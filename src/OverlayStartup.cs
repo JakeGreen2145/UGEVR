@@ -1,0 +1,55 @@
+using System;
+
+namespace Ugevr
+{
+    // One validated route for both the launch preset and manual BepInEx options.
+    internal sealed class OverlayStartup
+    {
+        internal bool CaptureOverlayCanvases, IncludeOverlayLayers, OverlayAfterImageEffects;
+        internal bool CopyPanelOnly, DepthSlice, MatchEyeFov, FlushDesktopLayoutBeforeBorrow;
+        internal bool CaptureBeforeUi, CaptureUncroppedUi;
+        internal double OverlayPlaneMeters, OverlayWidthMeters;
+        internal UiPanelClipping PanelClipping;
+        internal int OverlayIsolationLayer = -1;
+        internal int OverlaySceneScanLimit = OverlayLayerInventory.DefaultScanLimit;
+        internal string FullViewCanvas;
+
+        internal void ApplyPreset(string preset)
+        {
+            RenderPreset.Validate(preset);
+            CaptureOverlayCanvases=true;
+            OverlayAfterImageEffects=true;
+            IncludeOverlayLayers=false;
+            OverlayPlaneMeters=2;
+            OverlayWidthMeters=3.6f;
+            PanelClipping=UiPanelClipping.None;
+            DepthSlice=true;
+            MatchEyeFov=preset==RenderPreset.CopyEyeFov;
+            CopyPanelOnly=preset==RenderPreset.Copy || MatchEyeFov;
+            FlushDesktopLayoutBeforeBorrow=preset==RenderPreset.Flush;
+            OverlayIsolationLayer=-1;
+            OverlaySceneScanLimit=OverlayLayerInventory.DefaultScanLimit;
+        }
+
+        internal void Validate(bool canCopy)
+        {
+            bool isolated = CaptureOverlayCanvases && OverlayAfterImageEffects;
+            bool clipped = PanelClipping != UiPanelClipping.None;
+            if (!String.IsNullOrEmpty(FullViewCanvas) && (!DepthSlice || CopyPanelOnly))
+                throw new ArgumentException("FullViewCanvasName requires DepthSlice without CopyPanelOnly.");
+            if (clipped && !isolated)
+                throw new ArgumentException("UI.PanelClipping requires CaptureOverlayCanvases and OverlayAfterImageEffects.");
+            if (CaptureUncroppedUi && !CopyPanelOnly)
+                throw new ArgumentException("CaptureUncroppedUi requires CopyPanelOnly.");
+            if (CaptureBeforeUi && (!isolated || !canCopy))
+                throw new ArgumentException("CaptureBeforeUi requires isolated after-effects UI and basic texture copy support.");
+            if (CopyPanelOnly && (!isolated || clipped || !canCopy))
+                throw new ArgumentException("CopyPanelOnly requires isolated after-effects UI, PanelClipping=none and basic texture copy support.");
+            if (DepthSlice && (!isolated || clipped))
+                throw new ArgumentException("DepthSlice requires overlay capture, after-effects UI and PanelClipping=none.");
+            if (OverlayIsolationLayer != -1 && (OverlayIsolationLayer < 8 || OverlayIsolationLayer > 31))
+                throw new ArgumentOutOfRangeException("OverlayIsolationLayer", "Use -1 or 8 through 31.");
+            OverlayLayerInventory.ValidateScanLimit(OverlaySceneScanLimit);
+        }
+    }
+}

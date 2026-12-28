@@ -12,7 +12,7 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
-sys.path.insert(0, str(ROOT / "diagnostics/UnityIl2CppStereo"))
+sys.path.insert(0, str(ROOT / "scripts"))
 from generated_core import CALLBACKS, EXECUTE, ISSUE, LINKS, definitions, evidence, target_key
 
 CLI = ROOT / "controller/UGEVR.Controller/bin/Release/net10.0/UGEVR.Controller.dll"

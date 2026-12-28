@@ -13,6 +13,7 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <Windows.h>
+#include "../../src/Il2CppAbiSupport.h"
 
 #ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
 namespace {
@@ -52,6 +53,27 @@ void Require(bool cond, const char* msg) {
         std::fprintf(stderr, "ASSERT FAILED: %s\n", msg);
         std::exit(1);
     }
+}
+
+// Simulate two ABI modules linked into a single executable. A callback holding
+// one module's lock may enter another without losing its original ownership.
+void TestIndependentAbiLocks() {
+    using namespace ugevr::il2cpp;
+    AbiStateLock audio{}, other{};
+    {
+        SrwExclusiveGuard owner(audio);
+        Require(!owner.IsReentrant(), "First acquisition rejected");
+        {
+            SrwExclusiveGuard separate(other);
+            Require(!separate.IsReentrant(), "Writer ID leaked across ABI modules");
+            SrwSharedGuard read(audio);
+            SrwExclusiveGuard write(audio);
+            Require(read.IsReentrant() && write.IsReentrant(), "Nested ABI call admitted");
+        }
+        Require(audio.HeldBy(owner.CallerThreadId()), "Nested release lost outer ownership");
+    }
+    SrwSharedGuard read(audio);
+    Require(!read.IsReentrant(), "Reader rejected after writer release");
 }
 
 bool Near(float a, float b, float eps = 1e-3f) {
@@ -187,7 +209,8 @@ void RunSuite(const AbiFunctions& abi, const wchar_t* mockDllPath, bool isUnity6
     mock.ResetState(0u);
     {
         UgevrIl2CppAudioInitParams p{};
-        p.structSize = sizeof(p);
+        Require(abi.Initialize(nullptr) == UgevrIl2CppAudio_InvalidArgument, "Missing ABI header");
+        p.structSize = 0u; // Version takes precedence when both header fields are invalid.
         p.abiVersion = 99u;
         p.gameAssemblyModule = mock.mod;
         Require(abi.Initialize(&p) == UgevrIl2CppAudio_AbiVersionMismatch, "Expected AbiVersionMismatch");
@@ -495,6 +518,7 @@ void TestOffThreadDllUnloadCustody(const wchar_t* abiDllPath, const wchar_t* moc
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
+    TestIndependentAbiLocks();
 #ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
     if (argc < 3) {
         std::fprintf(stderr, "Usage: Il2CppAudioListenerAbiZeroAlloc.exe <mock2021.dll> <mock6000.dll>\n");

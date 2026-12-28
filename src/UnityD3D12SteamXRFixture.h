@@ -3,7 +3,7 @@
 #include "UnityD3D12Adapter.h"
 #include "UnityD3D12Producer.h"
 #include "OpenXRActionMailbox.h"
-#include "../diagnostics/UnityDirectSimulator/Projection.h"
+#include "StereoProjectionPattern.h"
 
 namespace ugevr::d3d12 {
 

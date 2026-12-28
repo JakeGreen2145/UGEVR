@@ -1,4 +1,5 @@
 #include "Il2CppTransformHierarchy.h"
+#include "Il2CppBridgeSupport.h"
 
 #include <algorithm>
 #include <cmath>
@@ -22,36 +23,6 @@ inline char ToLowerAscii(char c) noexcept {
 
 inline char WideCharToAscii(wchar_t ch) noexcept {
     return (ch >= 32 && ch <= 126) ? static_cast<char>(ch) : '?';
-}
-
-bool SafeCheckSubclass(
-    const Il2CppRuntimeExports& exports,
-    Il2CppObject* obj,
-    Il2CppClass* targetClass) noexcept {
-    if (!obj || !targetClass || !exports.object_get_class) return false;
-    __try {
-        Il2CppClass* cls = exports.object_get_class(obj);
-        if (!cls) return false;
-        if (cls == targetClass) return true;
-        if (exports.class_is_subclass_of) {
-            return exports.class_is_subclass_of(cls, targetClass, false);
-        }
-        if (!exports.class_get_parent) return false;
-        Il2CppClass* cur = exports.class_get_parent(cls);
-        for (int depth = 0; cur && depth < Il2CppRuntimeApi::kMaxInheritanceDepth; ++depth) {
-            if (cur == targetClass) return true;
-            Il2CppClass* next = exports.class_get_parent(cur);
-            if (next == cur) break;
-            cur = next;
-        }
-        return false;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
-                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
-                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
-                    ? EXCEPTION_EXECUTE_HANDLER
-                    : EXCEPTION_CONTINUE_SEARCH) {
-        return false;
-    }
 }
 
 struct SmallTransformQueue {
@@ -254,7 +225,7 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::ValidateAndResolveTarget(
         if (ptrStatus != Il2CppRuntimeStatus::Ok) {
             return ptrStatus;
         }
-        if (!transformClass_ || !SafeCheckSubclass(api_->Exports(), handle.managedObject, transformClass_)) {
+        if (!transformClass_ || SafeCheckSubclass(api_->Exports(), handle.managedObject, transformClass_) != SubclassCheckResult::Match) {
             return Il2CppRuntimeStatus::NotUnityObject;
         }
         *outCallTarget = (abiMode_ == Il2CppHierarchyAbiMode::Marshalled6000)
@@ -329,7 +300,7 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::WrapReturnedTransform(
     if (status != Il2CppRuntimeStatus::Ok) {
         return status;
     }
-    if (!transformClass_ || !SafeCheckSubclass(api_->Exports(), managed, transformClass_)) {
+    if (!transformClass_ || SafeCheckSubclass(api_->Exports(), managed, transformClass_) != SubclassCheckResult::Match) {
         return Il2CppRuntimeStatus::NotUnityObject;
     }
     outHandle->managedObject = managed;
@@ -762,7 +733,7 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::ReadPose(
                 auto* goObj = reinterpret_cast<Il2CppObject*>(go);
                 void* goNative = nullptr;
                 if (api_->TryReadCachedNativePtr(goObj, &goNative) == Il2CppRuntimeStatus::Ok && goNative &&
-                    gameObjectClass_ && SafeCheckSubclass(api_->Exports(), goObj, gameObjectClass_)) {
+                    gameObjectClass_ && SafeCheckSubclass(api_->Exports(), goObj, gameObjectClass_) == SubclassCheckResult::Match) {
                     outPose->activeInHierarchy = (getActiveInHierarchy_(go) != 0u);
                     outPose->hasActiveState = true;
                 }

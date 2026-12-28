@@ -14,6 +14,7 @@ param(
 $ErrorActionPreference='Stop'
 if ($IncludeOpenXRActions -and !$IncludeOpenXRHost) { throw 'Actions require IncludeOpenXRHost.' }
 $repo=Split-Path $PSScriptRoot -Parent
+& "$PSScriptRoot/Restore-VrSdk.ps1"
 $package=[IO.Path]::GetFullPath($Destination).TrimEnd([IO.Path]::DirectorySeparatorChar)
 $archive=$package+'.zip'
 if(Test-Path -LiteralPath $package) { throw 'Destination exists. Choose a fresh directory; packaging never overwrites or deletes a distribution.' }
@@ -88,7 +89,7 @@ foreach($name in 'UGEVR.Frontend.exe','UGEVR.Frontend.dll','UGEVR.Frontend.deps.
 }
 Copy-Item -LiteralPath (Join-Path $repo 'scripts/Deploy-Session.ps1'),(Join-Path $repo 'scripts/Deployment-Receipt.ps1'),(Join-Path $repo 'scripts/Manage-Installation.ps1'),(Join-Path $repo 'scripts/UGEVR.ps1') -Destination (Join-Path $package 'scripts')
 Copy-Item -LiteralPath (Join-Path $repo 'docs/examples') -Destination (Join-Path $package 'docs') -Recurse
-foreach($name in @('simulated-openvr-regression.md','camera-local-restoration-experiment.md','development-distribution.md','injector-session-protocol.md','native-frame-contract.md','session-deployment.md','persistent-installation.md','console-frontend.md','session-controller.md','gameplay-input.md','profiles.md','profile-packages.md','installed-player-inspection.md','guarded-camera-failure-evidence.md')) {
+foreach($name in @('development-distribution.md','injector-session-protocol.md','native-frame-contract.md','session-deployment.md','persistent-installation.md','console-frontend.md','session-controller.md','gameplay-input.md','profiles.md','profile-packages.md','installed-player-inspection.md')) {
     $source=Join-Path $repo ('docs/'+$name)
     if(Test-Path -LiteralPath $source) { Copy-Item -LiteralPath $source -Destination (Join-Path $package 'docs') }
 }

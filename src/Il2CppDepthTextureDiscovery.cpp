@@ -1,38 +1,10 @@
 #include "Il2CppDepthTextureDiscovery.h"
+#include "Il2CppBridgeSupport.h"
 
 #include <cstring>
 
 namespace ugevr::il2cpp {
 namespace {
-
-template <typename FnPtr>
-FnPtr ResolveSingle(void* (*resolver)(const char*), const char* name) noexcept {
-    if (!resolver || !name) return nullptr;
-    void* fn = resolver(name);
-    return fn ? reinterpret_cast<FnPtr>(fn) : nullptr;
-}
-
-int SehFilter(unsigned long code) noexcept {
-    return (code == EXCEPTION_ACCESS_VIOLATION ||
-            code == EXCEPTION_IN_PAGE_ERROR ||
-            code == EXCEPTION_DATATYPE_MISALIGNMENT)
-        ? EXCEPTION_EXECUTE_HANDLER
-        : EXCEPTION_CONTINUE_SEARCH;
-}
-
-bool SehReadObjectClass(
-    Il2CppClass* (*getClassFn)(Il2CppObject*),
-    Il2CppObject* obj,
-    Il2CppClass** outClass) noexcept {
-    *outClass = nullptr;
-    __try {
-        *outClass = getClassFn(obj);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outClass = nullptr;
-        return false;
-    }
-}
 
 bool SehGetInt32(int32_t (*fn)(void*), void* target, int32_t* outValue) noexcept {
     *outValue = 0;
@@ -50,17 +22,6 @@ bool SehSetInt32(void (*fn)(void*, int32_t), void* target, int32_t value) noexce
         fn(target, value);
         return true;
     } __except (SehFilter(GetExceptionCode())) {
-        return false;
-    }
-}
-
-bool SehGetPtr(void* (*fn)(void*), void* target, void** outPtr) noexcept {
-    *outPtr = nullptr;
-    __try {
-        *outPtr = fn(target);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outPtr = nullptr;
         return false;
     }
 }
@@ -106,21 +67,6 @@ bool SehPropertyToIdInjected(
         return true;
     } __except (SehFilter(GetExceptionCode())) {
         *outId = 0;
-        return false;
-    }
-}
-
-bool SehMarshalObject(
-    Il2CppDepthMarshalObjectFn fn,
-    void* nativePtr,
-    void* user,
-    Il2CppObject** outObj) noexcept {
-    *outObj = nullptr;
-    __try {
-        *outObj = fn(nativePtr, user);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outObj = nullptr;
         return false;
     }
 }

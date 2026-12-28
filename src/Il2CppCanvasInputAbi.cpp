@@ -5,9 +5,8 @@
 
 #include "Il2CppCanvasDiscovery.h"
 #include "Il2CppInputBridge.h"
+#include "Il2CppAbiSupport.h"
 
-#include <atomic>
-#include <cstring>
 #include <new>
 
 namespace {
@@ -31,100 +30,19 @@ struct AbiCanvasInputState {
 // No DllMain, no global C++ constructors/destructors, no global hooks.
 // If the DLL is unloaded off-thread without Shutdown(), g_state is intentionally not
 // deleted so il2cpp_gchandle_free is never called on a non-owner thread.
-SRWLOCK g_stateLock = SRWLOCK_INIT;
-std::atomic<uint32_t> g_lockHolderTid{0u};
-static_assert(std::atomic<uint32_t>::is_always_lock_free, "g_lockHolderTid must be lock-free");
+AbiStateLock g_stateLock{};
 AbiCanvasInputState* g_state = nullptr;
 
-class SrwExclusiveGuard final {
-public:
-    explicit SrwExclusiveGuard(SRWLOCK& lock) noexcept
-        : lock_(lock), tid_(GetCurrentThreadId()) {
-        if (g_lockHolderTid.load(std::memory_order_relaxed) == tid_) {
-            reentrant_ = true;
-            return;
-        }
-        AcquireSRWLockExclusive(&lock_);
-        g_lockHolderTid.store(tid_, std::memory_order_relaxed);
-        acquired_ = true;
-    }
-    ~SrwExclusiveGuard() noexcept {
-        if (acquired_) {
-            g_lockHolderTid.store(0u, std::memory_order_relaxed);
-            ReleaseSRWLockExclusive(&lock_);
-        }
-    }
-    bool IsReentrant() const noexcept { return reentrant_; }
-    uint32_t CallerThreadId() const noexcept { return tid_; }
-    SrwExclusiveGuard(const SrwExclusiveGuard&) = delete;
-    SrwExclusiveGuard& operator=(const SrwExclusiveGuard&) = delete;
-
-private:
-    SRWLOCK& lock_;
-    uint32_t tid_ = 0u;
-    bool acquired_ = false;
-    bool reentrant_ = false;
-};
-
-class SrwSharedGuard final {
-public:
-    explicit SrwSharedGuard(SRWLOCK& lock) noexcept
-        : lock_(lock), tid_(GetCurrentThreadId()) {
-        if (g_lockHolderTid.load(std::memory_order_relaxed) == tid_) {
-            reentrant_ = true;
-            return;
-        }
-        AcquireSRWLockShared(&lock_);
-        acquired_ = true;
-    }
-    ~SrwSharedGuard() noexcept {
-        if (acquired_) {
-            ReleaseSRWLockShared(&lock_);
-        }
-    }
-    bool IsReentrant() const noexcept { return reentrant_; }
-    SrwSharedGuard(const SrwSharedGuard&) = delete;
-    SrwSharedGuard& operator=(const SrwSharedGuard&) = delete;
-
-private:
-    SRWLOCK& lock_;
-    uint32_t tid_ = 0u;
-    bool acquired_ = false;
-    bool reentrant_ = false;
+constexpr AbiChecks<UgevrIl2CppCIStatus> abi{
+    UGEVR_IL2CPP_CANVAS_INPUT_ABI_VERSION, UgevrIl2CppCI_Ok,
+    UgevrIl2CppCI_InvalidArgument, UgevrIl2CppCI_AbiVersionMismatch, UgevrIl2CppCI_StructSizeMismatch,
+    UgevrIl2CppCI_Busy, UgevrIl2CppCI_NotInitialized, UgevrIl2CppCI_WrongThread
 };
 
 Il2CppObject* TrampolineMarshalCanvas(void* nativeObj, void* user) {
     auto* state = static_cast<AbiCanvasInputState*>(user);
     if (!state || !state->userMarshalFn || !nativeObj) return nullptr;
     return static_cast<Il2CppObject*>(state->userMarshalFn(nativeObj, state->userMarshalCtx));
-}
-
-template <typename T>
-UgevrIl2CppCIStatus ValidateHeader(const T* ptr) noexcept {
-    if (!ptr) return UgevrIl2CppCI_InvalidArgument;
-    if (ptr->abiVersion != UGEVR_IL2CPP_CANVAS_INPUT_ABI_VERSION) return UgevrIl2CppCI_AbiVersionMismatch;
-    if (ptr->structSize != sizeof(T)) return UgevrIl2CppCI_StructSizeMismatch;
-    return UgevrIl2CppCI_Ok;
-}
-
-template <typename T>
-void ClearOutputKeepingHeader(T* ptr) noexcept {
-    const uint32_t sz = ptr->structSize;
-    const uint32_t ver = ptr->abiVersion;
-    std::memset(ptr, 0, sizeof(T));
-    ptr->structSize = sz;
-    ptr->abiVersion = ver;
-}
-
-void CopyFixed64(char (&dst)[64], const char* src) noexcept {
-    dst[0] = '\0';
-    if (!src) return;
-    size_t i = 0u;
-    while (i < 63u && src[i] != '\0') {
-        dst[i] = src[i];
-        ++i;
-    }
-    dst[i] = '\0';
 }
 
 UgevrIl2CppCIStatus MapCanvasStatus(Il2CppCanvasStatus st) noexcept {
@@ -170,7 +88,7 @@ UGEVR_IL2CPP_CI_API uint32_t __cdecl UgevrIl2CppCI_GetAbiVersion() noexcept {
 UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_Initialize(
     const UgevrIl2CppCIInitParams* params) noexcept {
     try {
-        const UgevrIl2CppCIStatus hdrSt = ValidateHeader(params);
+        const UgevrIl2CppCIStatus hdrSt = abi.ValidateHeader(params);
         if (hdrSt != UgevrIl2CppCI_Ok) return hdrSt;
         if (!params->gameAssemblyModule) return UgevrIl2CppCI_InvalidArgument;
 
@@ -256,7 +174,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_Shutdown() noexcept {
 UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_ReadDiagnostics(
     UgevrIl2CppCIDiagnosticsC* outDiagnostics) noexcept {
     try {
-        const UgevrIl2CppCIStatus hdrSt = ValidateHeader(outDiagnostics);
+        const UgevrIl2CppCIStatus hdrSt = abi.ValidateHeader(outDiagnostics);
         if (hdrSt != UgevrIl2CppCI_Ok) return hdrSt;
         ClearOutputKeepingHeader(outDiagnostics);
 
@@ -312,16 +230,14 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_InspectCanvas(
     void* canvasObject,
     UgevrIl2CppCICanvasInfoC* outInfo) noexcept {
     try {
-        const UgevrIl2CppCIStatus hdrSt = ValidateHeader(outInfo);
+        const UgevrIl2CppCIStatus hdrSt = abi.ValidateHeader(outInfo);
         if (hdrSt != UgevrIl2CppCI_Ok) return hdrSt;
         ClearOutputKeepingHeader(outInfo);
         outInfo->renderMode = static_cast<int32_t>(Il2CppCanvasRenderMode::Unknown);
         if (!canvasObject) return UgevrIl2CppCI_InvalidArgument;
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppCI_Busy;
-        if (!g_state) return UgevrIl2CppCI_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppCI_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppCI_Ok) return status;
         if (!g_state->hasCanvasDiscovery) return UgevrIl2CppCI_MissingCapabilities;
 
         Il2CppCanvasInfo info;
@@ -346,7 +262,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_InspectCanvas(
         outInfo->hasIsRootCanvas = info.hasIsRootCanvas ? 1u : 0u;
         outInfo->hasIsActiveAndEnabled = info.hasIsActiveAndEnabled ? 1u : 0u;
         outInfo->isCurrentlyAdapted = info.isCurrentlyAdapted ? 1u : 0u;
-        if (info.name[0] != '\0') CopyFixed64(outInfo->name, info.name);
+        if (info.name[0] != '\0') CopyFixed(outInfo->name, info.name);
         return UgevrIl2CppCI_Ok;
     } catch (...) {
         return UgevrIl2CppCI_InternalError;
@@ -361,9 +277,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_ConvertOverlayToCamera(
         if (!canvasObject || !uiCameraObject) return UgevrIl2CppCI_InvalidArgument;
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppCI_Busy;
-        if (!g_state) return UgevrIl2CppCI_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppCI_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppCI_Ok) return status;
         if (g_state->shuttingDown) return UgevrIl2CppCI_ShuttingDown;
         if (!g_state->hasCanvasDiscovery) return UgevrIl2CppCI_MissingCapabilities;
 
@@ -384,9 +298,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_RestoreCanvas(
         if (!canvasObject) return UgevrIl2CppCI_InvalidArgument;
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppCI_Busy;
-        if (!g_state) return UgevrIl2CppCI_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppCI_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppCI_Ok) return status;
         if (!g_state->hasCanvasDiscovery) return UgevrIl2CppCI_MissingCapabilities;
 
         bool skippedCam = false;
@@ -404,15 +316,13 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_RestoreAllCanvases(
     UgevrIl2CppCIRestoreSummaryC* outSummary) noexcept {
     try {
         if (outSummary) {
-            const UgevrIl2CppCIStatus hdrSt = ValidateHeader(outSummary);
+            const UgevrIl2CppCIStatus hdrSt = abi.ValidateHeader(outSummary);
             if (hdrSt != UgevrIl2CppCI_Ok) return hdrSt;
             ClearOutputKeepingHeader(outSummary);
         }
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppCI_Busy;
-        if (!g_state) return UgevrIl2CppCI_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppCI_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppCI_Ok) return status;
         if (!g_state->hasCanvasDiscovery) return UgevrIl2CppCI_MissingCapabilities;
 
         Il2CppCanvasRestoreSummary summary{};
@@ -439,9 +349,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_GetAxisRaw(
         if (!axisName) return UgevrIl2CppCI_InvalidArgument;
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppCI_Busy;
-        if (!g_state) return UgevrIl2CppCI_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppCI_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppCI_Ok) return status;
         if (g_state->shuttingDown) return UgevrIl2CppCI_ShuttingDown;
         if (!g_state->hasInputBridge) return UgevrIl2CppCI_MissingCapabilities;
 
@@ -459,9 +367,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_GetKeyInt(
         *outPressed = 0u;
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppCI_Busy;
-        if (!g_state) return UgevrIl2CppCI_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppCI_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppCI_Ok) return status;
         if (g_state->shuttingDown) return UgevrIl2CppCI_ShuttingDown;
         if (!g_state->hasInputBridge) return UgevrIl2CppCI_MissingCapabilities;
 
@@ -482,9 +388,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_GetMouseButton(
         *outPressed = 0u;
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppCI_Busy;
-        if (!g_state) return UgevrIl2CppCI_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppCI_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppCI_Ok) return status;
         if (g_state->shuttingDown) return UgevrIl2CppCI_ShuttingDown;
         if (!g_state->hasInputBridge) return UgevrIl2CppCI_MissingCapabilities;
 
@@ -504,9 +408,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_GetMousePosition(
         *outPosition = {};
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppCI_Busy;
-        if (!g_state) return UgevrIl2CppCI_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppCI_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppCI_Ok) return status;
         if (g_state->shuttingDown) return UgevrIl2CppCI_ShuttingDown;
         if (!g_state->hasInputBridge) return UgevrIl2CppCI_MissingCapabilities;
 
@@ -526,9 +428,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_GetMousePosition(
 UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_ResetInputAxes() noexcept {
     try {
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppCI_Busy;
-        if (!g_state) return UgevrIl2CppCI_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppCI_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppCI_Ok) return status;
         if (g_state->shuttingDown) return UgevrIl2CppCI_ShuttingDown;
         if (!g_state->hasInputBridge) return UgevrIl2CppCI_MissingCapabilities;
 
@@ -545,9 +445,7 @@ UGEVR_IL2CPP_CI_API int32_t __cdecl UgevrIl2CppCI_ProbeJoystickCount(
         *outCount = 0u;
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppCI_Busy;
-        if (!g_state) return UgevrIl2CppCI_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppCI_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppCI_Ok) return status;
         if (g_state->shuttingDown) return UgevrIl2CppCI_ShuttingDown;
         if (!g_state->hasInputBridge) return UgevrIl2CppCI_MissingCapabilities;
 

@@ -9,15 +9,17 @@
 
 # Downloaded BepInEx package; Fetch-Dependencies.ps1 restores the pinned release
 /vendor/BepInEx/
+/vendor/openvr.h
+/vendor/openvr_api.cs
+/vendor/openvr_api.lib
+/vendor/openvr_api.dll
+/vendor/openxr/openxr.h
+/vendor/openxr/openxr_platform.h
+/vendor/openxr/openxr_platform_defines.h
 
 # Build outputs and generated absolute-path header
 **/bin/
 **/obj/
-/diagnostics/test-hmd-driver/source/pose_path.h
-/diagnostics/test-hmd-driver/source/profiles.h
-/diagnostics/test-hmd-driver/vendor/*.reference*
-/diagnostics/test-hmd-driver/vendor/SteamVR_*.reference.cs
-/diagnostics/test-hmd-driver/sync-review.txt
 *.pdb
 *.obj
 *.exp

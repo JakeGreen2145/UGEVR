@@ -1255,7 +1255,7 @@ namespace UnityEngine {
 
     def test_retained_camera_reads_and_wrapper_gaps(self):
         for name in ("camera", "graphics"):
-            facts = json.loads((ROOT / "diagnostics/Il2CppAdmission" / (name + ".json")).read_bytes())
+            facts = json.loads((ROOT / "tests/fixtures/Il2CppAdmission" / (name + ".json")).read_bytes())
             view = audit.camera_read_evidence(facts, "inspected")
             self.assertEqual(view["missing_wrapper_markers"], [])
             self.assertEqual(view["missing_generated_markers"], [])
@@ -1327,7 +1327,7 @@ namespace UnityEngine {
     def test_retained_scheduler_bodies_do_not_prove_disposal(self):
         # Exercise the historical rows only. Neither snapshot recorded the call.
         for name in ("camera", "graphics"):
-            facts = json.loads((ROOT / "diagnostics/Il2CppAdmission" / (name + ".json")).read_bytes())
+            facts = json.loads((ROOT / "tests/fixtures/Il2CppAdmission" / (name + ".json")).read_bytes())
             buffer = audit.command_buffer_evidence(facts, "inspected")
             self.assertEqual(buffer["targets"], dict.fromkeys(audit.BUFFER_TARGETS.values(), "not_recorded"))
             self.assertEqual(buffer["dispose_call"], "not_recorded")
@@ -1466,7 +1466,7 @@ namespace UnityEngine {
         # Original cooperative snapshots predate the report pairing gate.
         # Exercise only the row join, without qualifying them as new reports.
         for name in ("camera", "graphics"):
-            facts = json.loads((ROOT / "diagnostics/Il2CppAdmission" / (name + ".json")).read_bytes())
+            facts = json.loads((ROOT / "tests/fixtures/Il2CppAdmission" / (name + ".json")).read_bytes())
             rows = facts["interop_methods"]
             methods = {row["signature"]: row["body"] for row in rows}
             generated = {row["signature"]: row["generated_cpp"] for row in rows}

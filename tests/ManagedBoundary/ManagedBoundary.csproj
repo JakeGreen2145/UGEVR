@@ -7,174 +7,19 @@
     <Nullable>disable</Nullable>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="../../src/UnityPipelineAccess.cs" Link="UnityPipelineAccess.cs" />
-    <Compile Include="../../src/UnityValue.cs" Link="UnityValue.cs" />
     <Reference Include="0Harmony"><HintPath>../../vendor/BepInEx/BepInEx/core/0Harmony.dll</HintPath></Reference>
-    <Compile Include="../../src/RenderPreset.cs" Link="RenderPreset.cs" />
-    <Compile Include="../../src/GamePreset.cs" Link="GamePreset.cs" />
-    <Compile Include="../../src/GameCompatibility.cs" Link="GameCompatibility.cs" />
-    <Compile Include="../../src/OuterCloudGuard.cs" Link="OuterCloudGuard.cs" />
-    <Compile Include="../../src/RenderActivity.cs" Link="RenderActivity.cs" />
-    <Compile Include="../../src/FrameTimeTracker.cs" Link="FrameTimeTracker.cs" />
-    <Compile Include="../../src/CameraLifetime.cs" Link="CameraLifetime.cs" />
-    <Compile Include="../../src/UniversalCameraPass.cs" Link="UniversalCameraPass.cs" />
-    <Compile Include="../../src/HighDefinitionCameraPass.cs" Link="HighDefinitionCameraPass.cs" />
-    <Compile Include="../../src/DesktopRenderSuppression.cs" Link="DesktopRenderSuppression.cs" />
-    <Compile Include="../../src/SpectatorOutput.cs" Link="SpectatorOutput.cs" />
-    <Compile Include="../../src/CameraLifetime.Calibration.cs" Link="CameraLifetime.Calibration.cs" />
-    <Compile Include="../../diagnostics/UnityProfileCalibration/CalibrationScenario.cs" Link="CalibrationScenario.cs" />
-    <Compile Include="../../src/CameraViewport.cs" Link="CameraViewport.cs" />
-    <Compile Include="../../src/ViewmodelPass.cs" Link="ViewmodelPass.cs" />
-    <Compile Include="../../src/EyeTargetSize.cs" Link="EyeTargetSize.cs" />
-    <Compile Include="../../src/EyeClipLimit.cs" Link="EyeClipLimit.cs" />
-    <Compile Include="../../src/EyeTargetRecovery.cs" Link="EyeTargetRecovery.cs" />
-    <Compile Include="../../src/EyeCaptureWriter.cs" Link="EyeCaptureWriter.cs" />
-    <Compile Include="../../src/EyeShadowDistance.cs" Link="EyeShadowDistance.cs" />
-    <Compile Include="../../src/EyeShadowCap.cs" Link="EyeShadowCap.cs" />
-    <Compile Include="../../src/EyeHdrOverride.cs" Link="EyeHdrOverride.cs" />
-    <Compile Include="../../src/V5Presentation.cs" Link="V5Presentation.cs" />
-    <Compile Include="../../src/RuntimePacing.cs" Link="RuntimePacing.cs" />
-    <Compile Include="../../src/RootEyeCamera.cs" Link="RootEyeCamera.cs" />
-    <Compile Include="../../src/EyeView.cs" Link="EyeView.cs" />
-    <Compile Include="../../src/EyePositionRefinement.cs" Link="EyePositionRefinement.cs" />
-    <Compile Include="../../src/BaseCameraMotion.cs" />
-    <Compile Include="../../src/TrackingMath.cs" Link="TrackingMath.cs" />
-    <Compile Include="../../src/CameraOffset.cs" Link="CameraOffset.cs" />
-    <Compile Include="../../src/CameraShortcuts.cs" Link="CameraShortcuts.cs" />
-    <Compile Include="../../src/EyeProjection.cs" Link="EyeProjection.cs" />
-    <Compile Include="../../src/StereoOptics.cs" Link="StereoOptics.cs" />
-    <Compile Include="../../src/TrackingReacquisition.cs" Link="TrackingReacquisition.cs" />
-    <Compile Include="../../src/RawBitmapStorage.cs" Link="RawBitmapStorage.cs" />
-    <Compile Include="../../src/PoseCompletionBudget.cs" Link="PoseCompletionBudget.cs" />
-    <Compile Include="../../src/SpectatorSettings.cs" Link="SpectatorSettings.cs" />
-    <Compile Include="../../src/CameraMotionSettings.cs" Link="CameraMotionSettings.cs" />
-    <Compile Include="../../src/InjectorSession.cs" Link="InjectorSession.cs" />
-    <Compile Include="../../src/EngineCallbacks.cs" Link="EngineCallbacks.cs" />
-    <Compile Include="../../src/ExistingXr.cs" Link="ExistingXr.cs" />
-    <Compile Include="../../src/RecenterPanel.cs" Link="RecenterPanel.cs" />
-    <Compile Include="../../src/PoseCommands.cs" Link="PoseCommands.cs" />
-    <Compile Include="../../src/SessionTimeline.cs" Link="SessionTimeline.cs" />
-    <Compile Include="../../src/KeyboardEProbe.cs" Link="KeyboardEProbe.cs" />
-    <Compile Include="../../src/EngineEInputExperiment.cs" Link="EngineEInputExperiment.cs" />
-    <Compile Include="../../src/PublicEngineEKeyboard.cs" Link="PublicEngineEKeyboard.cs" />
-    <Compile Include="../../src/ControllerIdentityDiagnostics.cs" Link="ControllerIdentityDiagnostics.cs" />
-    <Compile Include="../../src/OpenVrGamepadDiagnostic.cs" Link="OpenVrGamepadDiagnostic.cs" />
-    <Compile Include="../../src/MovementConversion.cs" Link="MovementConversion.cs" />
-    <Compile Include="../../src/OpenVrDualGamepadDiagnostic.cs" Link="OpenVrDualGamepadDiagnostic.cs" />
-    <Compile Include="../../src/OpenVrDualCancelGamepadDiagnostic.cs" Link="OpenVrDualCancelGamepadDiagnostic.cs" />
-    <Compile Include="../../src/OpenVrDualCancelSource.cs" Link="OpenVrDualCancelSource.cs" />
-    <Compile Include="../../src/GamepadDiagnosticBinding.cs" Link="GamepadDiagnosticBinding.cs" />
-    <Compile Include="../../src/OpenVrPulseOutput.cs" Link="OpenVrPulseOutput.cs" />
-    <Compile Include="../../src/OpenVrLegacyPairReader.cs" Link="OpenVrLegacyPairReader.cs" />
-    <Compile Include="../../src/PublicOwnedGamepadFeedback.cs;../../src/OpenVrLegacyFeedback.cs" />
-    <Compile Include="../OwnedFeedback/CommandFixture.cs" />
-    <Compile Include="../../src/PublicOwnedGamepad.cs" Link="PublicOwnedGamepad.cs" />
-    <Compile Include="../../src/OuterGamepadCompatibilityProfile.cs" Link="OuterGamepadCompatibilityProfile.cs" />
-    <Compile Include="../../src/OpenVrLegacyRightReader.cs" Link="OpenVrLegacyRightReader.cs" />
-    <Compile Include="../../src/OpenVrRewiredPairReader.cs" Link="OpenVrRewiredPairReader.cs" />
-    <Compile Include="../../src/RewiredFiveInputDiagnostic.cs" Link="RewiredFiveInputDiagnostic.cs" />
-    <Compile Include="../../src/RewiredChannelDescriptor.cs" Link="RewiredChannelDescriptor.cs" />
-    <Compile Include="../../src/RewiredInputDiagnostic.cs" Link="RewiredInputDiagnostic.cs" />
-    <Compile Include="../../src/RewiredFailureDiagnostics.cs" Link="RewiredFailureDiagnostics.cs" />
-    <Compile Include="../../src/RewiredActionReadback.cs" Link="RewiredActionReadback.cs" />
-    <Compile Include="../../src/PublicOwnedRewiredInput.cs" Link="PublicOwnedRewiredInput.cs" />
-    <Compile Include="../../src/OpenVrRewiredRightReader.cs" Link="OpenVrRewiredRightReader.cs" />
-    <Compile Include="../../src/RewiredSourceObservation.cs" Link="RewiredSourceObservation.cs" />
-    <Compile Include="../../src/RewiredPairSourceObservation.cs" Link="RewiredPairSourceObservation.cs" />
-    <Compile Include="../../src/RewiredPairSourceReadiness.cs" Link="RewiredPairSourceReadiness.cs" />
     <Compile Include="../../vendor/openvr_api.cs" Link="OpenVR.cs" />
-    <Compile Include="../../src/CameraRestorationComparison.cs" Link="CameraRestorationComparison.cs" />
-    <Compile Include="../../src/CameraLocalRestoration.cs" Link="CameraLocalRestoration.cs" />
-    <Compile Include="../../src/CameraState.cs" Link="CameraState.cs" />
-    <Compile Include="../../src/EyeJitterScope.cs" Link="EyeJitterScope.cs" />
-    <Compile Include="../../src/StereoTaaHistory.cs" Link="StereoTaaHistory.cs" />
-    <Compile Include="../../src/CameraFieldOfViewScope.cs" Link="CameraFieldOfViewScope.cs" />
-    <Compile Include="../../src/EyeNearClipScope.cs" Link="EyeNearClipScope.cs" />
-    <Compile Include="../../src/EyeFarClipLimit.cs" Link="EyeFarClipLimit.cs" />
-    <Compile Include="../../src/SingleViewScript.cs" Link="SingleViewScript.cs" />
-    <Compile Include="../../src/EyeCameraProjection.cs" Link="EyeCameraProjection.cs" />
-    <Compile Include="../../src/GuardedCameraFailureDiagnostics.cs" Link="GuardedCameraFailureDiagnostics.cs" />
-    <Compile Include="../../src/CameraPoseCaptureRequests.cs" Link="CameraPoseCaptureRequests.cs" />
-    <Compile Include="../../src/CameraRestorationPoseDiagnostics.cs" Link="CameraRestorationPoseDiagnostics.cs" />
-    <Compile Include="../../src/CameraCurrentScope.cs" Link="CameraCurrentScope.cs" />
-    <Compile Include="../../src/CooperativeImguiCapture.cs;../../src/CooperativeHudFrames.cs;../../src/CooperativeHudConfirm.cs" />
-    <Compile Include="../../src/ScreenCameraHudCapture.cs" Link="ScreenCameraHudCapture.cs" />
-    <Compile Include="../../src/OverlayCanvasScope.cs" Link="OverlayCanvasScope.cs" />
-    <Compile Include="../../src/FlatDisplayCapture.cs" Link="FlatDisplayCapture.cs" />
-    <Compile Include="../../src/UiPanelClipScope.cs" Link="UiPanelClipScope.cs" />
-    <Compile Include="../../src/CanonicalUguiPanelClipAccess.cs" Link="CanonicalUguiPanelClipAccess.cs" />
-    <Compile Include="../../src/UiLayoutDiagnostics.cs" Link="UiLayoutDiagnostics.cs" />
-    <Compile Include="../../src/DesktopLayoutFlush.cs" Link="DesktopLayoutFlush.cs" />
-    <Compile Include="../../src/OverlayPanelGeometry.cs" Link="OverlayPanelGeometry.cs" />
-    <Compile Include="../../src/OverlayPanelPresentation.cs" Link="OverlayPanelPresentation.cs" />
-    <Compile Include="../../src/OverlayLayerLease.cs" Link="OverlayLayerLease.cs" />
-    <Compile Include="../../src/OverlayLayerInventory.cs" Link="OverlayLayerInventory.cs" />
-    <Compile Include="../../src/OverlayWallTiming.cs" Link="OverlayWallTiming.cs" />
-    <Compile Include="../../src/NativeUiStateDiagnostics.cs" Link="NativeUiStateDiagnostics.cs" />
-    <Compile Include="../../src/NativeUiGraphicDiagnostics.cs" Link="NativeUiGraphicDiagnostics.cs" />
-    <Compile Include="../../src/CaptureRequestAdmission.cs" Link="CaptureRequestAdmission.cs" />
-    <Compile Include="../../src/HierarchyInventoryComparison.cs" Link="HierarchyInventoryComparison.cs" />
-    <Compile Include="../../src/HierarchyInventoryProbe.cs" Link="HierarchyInventoryProbe.cs" />
-    <Compile Include="../../src/OverlayCameraPass.cs" Link="OverlayCameraPass.cs" />
-    <Compile Include="../../src/PanelPlacementSettings.cs" Link="PanelPlacementSettings.cs" />
-    <Compile Include="../../src/SrpReflection.cs" Link="SrpReflection.cs" />
-    <Compile Include="../../src/SrpDispatchChokepoint.cs" Link="SrpDispatchChokepoint.cs" />
-    <Compile Include="../../src/PostFxNeutralizer.cs" Link="PostFxNeutralizer.cs" />
-    <Compile Include="../../src/SharedStereoCulling.cs" Link="SharedStereoCulling.cs" />
-    <Compile Include="../../src/StereoShadowPassReuse.cs" Link="StereoShadowPassReuse.cs" />
-    <Compile Include="../../src/SrpStereoPipelineCoordinator.cs" Link="SrpStereoPipelineCoordinator.cs" />
-    <Compile Include="../../src/SrpVolumePostFxScanner.cs" Link="SrpVolumePostFxScanner.cs" />
-    <Compile Include="../../src/SrpRendererFeatureScanner.cs" Link="SrpRendererFeatureScanner.cs" />
-    <Compile Include="../../src/SrpHdrpFrameSettingsScanner.cs" Link="SrpHdrpFrameSettingsScanner.cs" />
-    <Compile Include="../../src/SrpLegacyPostProcessScanner.cs" Link="SrpLegacyPostProcessScanner.cs" />
-    <Compile Include="../../src/SrpLightFingerprintProvider.cs" Link="SrpLightFingerprintProvider.cs" />
-    <Compile Include="../../src/UnityShadowCascadeSink.cs" Link="UnityShadowCascadeSink.cs" />
-    <Compile Include="../../src/UnitySrpShadowMapHandoff.cs" Link="UnitySrpShadowMapHandoff.cs" />
-    <Compile Include="../../src/UnitySrpRightEyeCullConsumer.cs" Link="UnitySrpRightEyeCullConsumer.cs" />
-    <Compile Include="../../src/SrpEyeTargetParityValidator.cs" Link="SrpEyeTargetParityValidator.cs" />
-    <Compile Include="../../src/SrpCameraStackClassifier.cs" Link="SrpCameraStackClassifier.cs" />
-    <Compile Include="../../src/SrpOverlayStackStereoCoordinator.cs" Link="SrpOverlayStackStereoCoordinator.cs" />
-    <Compile Include="../../src/SrpDynamicResolutionGuard.cs" Link="SrpDynamicResolutionGuard.cs" />
-    <Compile Include="../../src/SrpMsaaAndHdrTargetGuard.cs" Link="SrpMsaaAndHdrTargetGuard.cs" />
-    <Compile Include="../../src/SrpSinglePassStereoCapabilityDetector.cs" Link="SrpSinglePassStereoCapabilityDetector.cs" />
-    <Compile Include="../../src/SrpPostFxStereoSafetyGuard.cs" Link="SrpPostFxStereoSafetyGuard.cs" />
-    <Compile Include="../../src/SrpRenderScaleAndViewportGuard.cs" Link="SrpRenderScaleAndViewportGuard.cs" />
-    <Compile Include="../../src/SrpStereoProjectionParityGuard.cs" Link="SrpStereoProjectionParityGuard.cs" />
-    <Compile Include="../../src/SrpShaderKeywordAndGlobalStateGuard.cs" Link="SrpShaderKeywordAndGlobalStateGuard.cs" />
-    <Compile Include="../../src/SrpStereoQualityPresetController.cs" Link="SrpStereoQualityPresetController.cs" />
-    <Compile Include="../../src/SrpStereoFoveationPolicyAdapter.cs" Link="SrpStereoFoveationPolicyAdapter.cs" />
-    <Compile Include="../../src/SrpVrsFoveationPolicyBridge.cs" Link="SrpVrsFoveationPolicyBridge.cs" />
-    <Compile Include="../../src/SrpVrsPolicyWiring.cs" Link="SrpVrsPolicyWiring.cs" />
-    <Compile Include="../../src/SrpStereoDynamicResolutionAdapter.cs" Link="SrpStereoDynamicResolutionAdapter.cs" />
-    <Compile Include="../../src/SrpCoordinatorDiagnostics.cs" Link="SrpCoordinatorDiagnostics.cs" />
-    <Compile Include="../../src/SrpStereoDiagnosticTelemetryExporter.cs" Link="SrpStereoDiagnosticTelemetryExporter.cs" />
-    <Compile Include="../../src/SrpCoordinatorRuntimeHost.cs" Link="SrpCoordinatorRuntimeHost.cs" />
-    <Compile Include="../../src/NativeInputCoordinatorBridge.cs" Link="NativeInputCoordinatorBridge.cs" />
-    <Compile Include="../../src/NativeInputRuntimeHost.cs" Link="NativeInputRuntimeHost.cs" />
-    <Compile Include="../../src/NativeInputOpenVrSource.cs" Link="NativeInputOpenVrSource.cs" />
-    <Compile Include="../../src/NativeInputOpenXrSource.cs" Link="NativeInputOpenXrSource.cs" />
-    <Compile Include="../../src/NativeInputV5Source.cs" Link="NativeInputV5Source.cs" />
-    <Compile Include="../../src/NativeInputHapticsRouter.cs" Link="NativeInputHapticsRouter.cs" />
-    <Compile Include="../../src/NativeInputOpenXrHapticsSink.cs" Link="NativeInputOpenXrHapticsSink.cs" />
-    <Compile Include="../../src/NativeInputOpenVrHapticsSink.cs" Link="NativeInputOpenVrHapticsSink.cs" />
-    <Compile Include="../../src/NativeInputSixDofPoseProvider.cs" Link="NativeInputSixDofPoseProvider.cs" />
-    <Compile Include="../../src/NativeInputHapticsWiring.cs" Link="NativeInputHapticsWiring.cs" />
-    <Compile Include="../../src/NativeInputSixDofWiring.cs" Link="NativeInputSixDofWiring.cs" />
-    <Compile Include="../../src/NativeInputWeaponMountController.cs" Link="NativeInputWeaponMountController.cs" />
-    <Compile Include="../../src/NativeInputTwoHandedAimSolver.cs" Link="NativeInputTwoHandedAimSolver.cs" />
-    <Compile Include="../../src/NativeInputWeaponMountWiring.cs" Link="NativeInputWeaponMountWiring.cs" />
-    <Compile Include="../../src/NativeInputSeatedStandingHeightCalibrator.cs" Link="NativeInputSeatedStandingHeightCalibrator.cs" />
-    <Compile Include="../../src/NativeInputLocomotionComfortController.cs" Link="NativeInputLocomotionComfortController.cs" />
-    <Compile Include="../../src/NativeInputHeightCalibrationWiring.cs" Link="NativeInputHeightCalibrationWiring.cs" />
-    <Compile Include="../../src/NativeInputPointerRayRouter.cs" Link="NativeInputPointerRayRouter.cs" />
-    <Compile Include="../../src/NativeInputComfortWiring.cs" Link="NativeInputComfortWiring.cs" />
-    <Compile Include="../../src/NativeInputControllerBindingsProfile.cs" Link="NativeInputControllerBindingsProfile.cs" />
-    <Compile Include="../../src/NativeInputPointerRayWiring.cs" Link="NativeInputPointerRayWiring.cs" />
-    <Compile Include="../../src/NativeInputControllerProfileWiring.cs" Link="NativeInputControllerProfileWiring.cs" />
-    <Compile Include="../../src/OpenXrDepthMotionBridge.cs" Link="OpenXrDepthMotionBridge.cs" />
-    <Compile Include="../../src/OpenXrDepthMotionRuntimeHost.cs" Link="OpenXrDepthMotionRuntimeHost.cs" />
-    <Compile Include="../../src/D3D12FoveatedVrsBridge.cs" Link="D3D12FoveatedVrsBridge.cs" />
-    <Compile Include="../../src/D3D12FoveatedVrsRuntimeHost.cs" Link="D3D12FoveatedVrsRuntimeHost.cs" />
-    <Compile Include="../../src/RewiredPanelReservation.cs" />
+    <Compile Include="../fixtures/CalibrationScenario.cs;../OwnedFeedback/CommandFixture.cs" />
+    <!-- Include new managed components automatically. Unity entry points and
+         separate host/authoring fixtures use their own projects. -->
+    <Compile Include="../../src/*.cs" />
+    <Compile Remove="../../src/Authoring*.cs;../../src/Injector.cs;../../src/Injector.*.cs" />
+    <Compile Remove="../../src/UnityD3D12*.cs;../../src/OpenXR*.cs;../../src/OpenXr*.cs" />
+    <Compile Include="../../src/OpenXrDepthMotion*.cs" />
+    <Compile Remove="../../src/AlternatingEyeSpectator.cs;../../src/CameraDiagnostics.cs;../../src/CameraMount.cs" />
+    <Compile Remove="../../src/EyeBodyFilter.cs;../../src/FlatDisplayStereo.cs;../../src/OuterTaaAdapter.cs" />
+    <Compile Remove="../../src/OpenVrActionFeedback.cs;../../src/OpenVrPoseHost.cs;../../src/*VisualAttachment.cs" />
+    <Compile Remove="../../src/RecenterPanelStereo.cs;../../src/RecenterPanelTexture.cs;../../src/StereoCaptureHistory.cs" />
+    <Compile Remove="../../src/V5MonoOptions.cs;../../src/V5RenderTransport.cs;../../src/V5StereoCamera.cs" />
   </ItemGroup>
 </Project>

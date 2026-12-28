@@ -1,50 +1,11 @@
 #include "Il2CppCanvasDiscovery.h"
+#include "Il2CppBridgeSupport.h"
 
 #include <cmath>
 #include <cstring>
 
 namespace ugevr::il2cpp {
 namespace {
-
-enum class SubclassCheckResult : uint8_t {
-    Match = 0,
-    Mismatch = 1,
-    ReadFault = 2,
-};
-
-SubclassCheckResult SafeCheckSubclass(
-    const Il2CppRuntimeExports& exports,
-    Il2CppObject* obj,
-    Il2CppClass* targetClass) noexcept {
-    if (!obj || !targetClass || !exports.object_get_class) {
-        return SubclassCheckResult::Mismatch;
-    }
-    __try {
-        Il2CppClass* cls = exports.object_get_class(obj);
-        if (!cls) return SubclassCheckResult::Mismatch;
-        if (cls == targetClass) return SubclassCheckResult::Match;
-        if (exports.class_is_subclass_of) {
-            return exports.class_is_subclass_of(cls, targetClass, false)
-                ? SubclassCheckResult::Match
-                : SubclassCheckResult::Mismatch;
-        }
-        if (!exports.class_get_parent) return SubclassCheckResult::Mismatch;
-        Il2CppClass* current = exports.class_get_parent(cls);
-        for (int depth = 0; current && depth < Il2CppRuntimeApi::kMaxInheritanceDepth; ++depth) {
-            if (current == targetClass) return SubclassCheckResult::Match;
-            Il2CppClass* next = exports.class_get_parent(current);
-            if (next == current) break;
-            current = next;
-        }
-        return SubclassCheckResult::Mismatch;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
-                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
-                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
-                    ? EXCEPTION_EXECUTE_HANDLER
-                    : EXCEPTION_CONTINUE_SEARCH) {
-        return SubclassCheckResult::ReadFault;
-    }
-}
 
 void CopyWidePtrToAscii64(const wchar_t* src, int32_t len, char (&dst)[64]) noexcept {
     dst[0] = '\0';
@@ -65,13 +26,6 @@ Il2CppCanvasRenderMode ParseRenderMode(int32_t raw) noexcept {
     case 2: return Il2CppCanvasRenderMode::WorldSpace;
     default: return Il2CppCanvasRenderMode::Unknown;
     }
-}
-
-template <typename FnPtr>
-FnPtr ResolveSingle(void* (*resolver)(const char*), const char* name) noexcept {
-    if (!resolver || !name) return nullptr;
-    void* fn = resolver(name);
-    return fn ? reinterpret_cast<FnPtr>(fn) : nullptr;
 }
 
 } // namespace

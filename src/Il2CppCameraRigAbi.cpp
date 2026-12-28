@@ -4,9 +4,8 @@
 #include "Il2CppCameraRigAbi.h"
 
 #include "Il2CppCameraRigBridge.h"
+#include "Il2CppAbiSupport.h"
 
-#include <atomic>
-#include <cstring>
 #include <new>
 
 namespace {
@@ -25,84 +24,14 @@ struct AbiRigState {
 // No DllMain, no global C++ constructors/destructors, no global hooks.
 // If the DLL is unloaded off-thread without Shutdown(), g_state is intentionally not
 // deleted so il2cpp_gchandle_free is never called on a non-owner thread.
-SRWLOCK g_stateLock = SRWLOCK_INIT;
-std::atomic<uint32_t> g_lockHolderTid{0u};
-static_assert(std::atomic<uint32_t>::is_always_lock_free, "g_lockHolderTid must be lock-free");
+AbiStateLock g_stateLock{};
 AbiRigState* g_state = nullptr;
 
-class SrwExclusiveGuard final {
-public:
-    explicit SrwExclusiveGuard(SRWLOCK& lock) noexcept
-        : lock_(lock), tid_(GetCurrentThreadId()) {
-        if (g_lockHolderTid.load(std::memory_order_relaxed) == tid_) {
-            reentrant_ = true;
-            return;
-        }
-        AcquireSRWLockExclusive(&lock_);
-        g_lockHolderTid.store(tid_, std::memory_order_relaxed);
-        acquired_ = true;
-    }
-    ~SrwExclusiveGuard() noexcept {
-        if (acquired_) {
-            g_lockHolderTid.store(0u, std::memory_order_relaxed);
-            ReleaseSRWLockExclusive(&lock_);
-        }
-    }
-    bool IsReentrant() const noexcept { return reentrant_; }
-    uint32_t CallerThreadId() const noexcept { return tid_; }
-    SrwExclusiveGuard(const SrwExclusiveGuard&) = delete;
-    SrwExclusiveGuard& operator=(const SrwExclusiveGuard&) = delete;
-
-private:
-    SRWLOCK& lock_;
-    uint32_t tid_ = 0u;
-    bool acquired_ = false;
-    bool reentrant_ = false;
+constexpr AbiChecks<UgevrIl2CppRigStatus> abi{
+    UGEVR_IL2CPP_CAMERA_RIG_ABI_VERSION, UgevrIl2CppRig_Ok,
+    UgevrIl2CppRig_InvalidArgument, UgevrIl2CppRig_AbiVersionMismatch, UgevrIl2CppRig_StructSizeMismatch,
+    UgevrIl2CppRig_Busy, UgevrIl2CppRig_NotInitialized, UgevrIl2CppRig_WrongThread
 };
-
-class SrwSharedGuard final {
-public:
-    explicit SrwSharedGuard(SRWLOCK& lock) noexcept
-        : lock_(lock), tid_(GetCurrentThreadId()) {
-        if (g_lockHolderTid.load(std::memory_order_relaxed) == tid_) {
-            reentrant_ = true;
-            return;
-        }
-        AcquireSRWLockShared(&lock_);
-        acquired_ = true;
-    }
-    ~SrwSharedGuard() noexcept {
-        if (acquired_) {
-            ReleaseSRWLockShared(&lock_);
-        }
-    }
-    bool IsReentrant() const noexcept { return reentrant_; }
-    SrwSharedGuard(const SrwSharedGuard&) = delete;
-    SrwSharedGuard& operator=(const SrwSharedGuard&) = delete;
-
-private:
-    SRWLOCK& lock_;
-    uint32_t tid_ = 0u;
-    bool acquired_ = false;
-    bool reentrant_ = false;
-};
-
-template <typename T>
-UgevrIl2CppRigStatus ValidateHeader(const T* ptr) noexcept {
-    if (!ptr) return UgevrIl2CppRig_InvalidArgument;
-    if (ptr->abiVersion != UGEVR_IL2CPP_CAMERA_RIG_ABI_VERSION) return UgevrIl2CppRig_AbiVersionMismatch;
-    if (ptr->structSize != sizeof(T)) return UgevrIl2CppRig_StructSizeMismatch;
-    return UgevrIl2CppRig_Ok;
-}
-
-template <typename T>
-void ClearOutputKeepingHeader(T* ptr) noexcept {
-    const uint32_t sz = ptr->structSize;
-    const uint32_t ver = ptr->abiVersion;
-    std::memset(ptr, 0, sizeof(T));
-    ptr->structSize = sz;
-    ptr->abiVersion = ver;
-}
 
 UgevrIl2CppRigStatus MapRigStatus(Il2CppRigStatus st) noexcept {
     switch (st) {
@@ -149,7 +78,7 @@ UGEVR_IL2CPP_RIG_API uint32_t __cdecl UgevrIl2CppRig_GetAbiVersion() noexcept {
 UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_Initialize(
     const UgevrIl2CppRigInitParams* params) noexcept {
     try {
-        const UgevrIl2CppRigStatus hdrSt = ValidateHeader(params);
+        const UgevrIl2CppRigStatus hdrSt = abi.ValidateHeader(params);
         if (hdrSt != UgevrIl2CppRig_Ok) return hdrSt;
         if (!params->gameAssemblyModule) return UgevrIl2CppRig_InvalidArgument;
         if (params->abiOverride > static_cast<uint32_t>(Il2CppRigAbiMode::Marshalled6000)) {
@@ -219,7 +148,7 @@ UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_Shutdown() noexcept {
 UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_ReadDiagnostics(
     UgevrIl2CppRigDiagnosticsC* outDiagnostics) noexcept {
     try {
-        const UgevrIl2CppRigStatus hdrSt = ValidateHeader(outDiagnostics);
+        const UgevrIl2CppRigStatus hdrSt = abi.ValidateHeader(outDiagnostics);
         if (hdrSt != UgevrIl2CppRig_Ok) return hdrSt;
         ClearOutputKeepingHeader(outDiagnostics);
 
@@ -263,9 +192,7 @@ UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_ReadWorldPose(
         if (!transformObject) return UgevrIl2CppRig_InvalidArgument;
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppRig_Busy;
-        if (!g_state) return UgevrIl2CppRig_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppRig_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppRig_Ok) return status;
 
         Il2CppRigPose pose{};
         const Il2CppRigStatus st = g_state->rig.ReadWorldPose(
@@ -286,9 +213,7 @@ UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_ReadLocalPose(
         if (!transformObject) return UgevrIl2CppRig_InvalidArgument;
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppRig_Busy;
-        if (!g_state) return UgevrIl2CppRig_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppRig_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppRig_Ok) return status;
 
         Il2CppRigPose pose{};
         const Il2CppRigStatus st = g_state->rig.ReadLocalPose(
@@ -307,9 +232,7 @@ UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_WriteWorldPose(
         if (!transformObject || !pose) return UgevrIl2CppRig_InvalidArgument;
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppRig_Busy;
-        if (!g_state) return UgevrIl2CppRig_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppRig_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppRig_Ok) return status;
         if (g_state->shuttingDown) return UgevrIl2CppRig_ShuttingDown;
 
         return MapRigStatus(g_state->rig.WriteWorldPose(
@@ -326,9 +249,7 @@ UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_WriteLocalPose(
         if (!transformObject || !pose) return UgevrIl2CppRig_InvalidArgument;
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppRig_Busy;
-        if (!g_state) return UgevrIl2CppRig_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppRig_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppRig_Ok) return status;
         if (g_state->shuttingDown) return UgevrIl2CppRig_ShuttingDown;
 
         return MapRigStatus(g_state->rig.WriteLocalPose(
@@ -344,9 +265,7 @@ UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_RestoreMount(
         if (!transformObject) return UgevrIl2CppRig_InvalidArgument;
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppRig_Busy;
-        if (!g_state) return UgevrIl2CppRig_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppRig_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppRig_Ok) return status;
 
         return MapRigStatus(g_state->rig.RestoreMount(
             static_cast<Il2CppObject*>(transformObject)));
@@ -359,15 +278,13 @@ UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_RestoreAll(
     UgevrIl2CppRigRestoreSummaryC* outSummary) noexcept {
     try {
         if (outSummary) {
-            const UgevrIl2CppRigStatus hdrSt = ValidateHeader(outSummary);
+            const UgevrIl2CppRigStatus hdrSt = abi.ValidateHeader(outSummary);
             if (hdrSt != UgevrIl2CppRig_Ok) return hdrSt;
             ClearOutputKeepingHeader(outSummary);
         }
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppRig_Busy;
-        if (!g_state) return UgevrIl2CppRig_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppRig_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppRig_Ok) return status;
 
         Il2CppRigRestoreSummary summary{};
         const Il2CppRigStatus st = g_state->rig.RestoreAll(&summary);
