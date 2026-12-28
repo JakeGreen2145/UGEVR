@@ -5,7 +5,9 @@ using UnityEngine;
 
 public partial class Injector
 {
-    MotionSettings motion = new MotionSettings((key, fallback) => fallback);
+    RuntimeAutoDetect.Motion motionModes;
+    // Routes without a motion binding (including V5) stay dormant.
+    MotionSettings motion = new RuntimeAutoDetect.Motion(new MotionSettings((key, fallback) => fallback)).Resolve(false);
     readonly MotionView motionView = new MotionView();
     Camera motionCamera;
     int motionScene;
@@ -105,11 +107,12 @@ public partial class Injector
 
     void BindMotionSettings()
     {
-        motion = new MotionSettings((key, fallback) =>
+        motionModes = new RuntimeAutoDetect.Motion(new MotionSettings((key, fallback) =>
             session?.StartupValue(MotionSettings.Prefix + key) ??
-            Config.Bind("Motion", key, fallback, "Restart required. See docs/motion-controls.md.").Value);
+            Config.Bind("Motion", key, fallback, "Restart required. See docs/motion-controls.md.").Value));
+        motion = motionModes.Resolve(!motionModes.Automatic);
 #if UGEVR_NO_PHYSICS
-        if (motion.Roomscale || motion.MoveSpeed > 0)
+        if (motion.Roomscale || (motion.Movement != "off" && motion.MoveSpeed > 0))
             Logger.LogWarning("Roomscale and direct stick movement require UnityEngine.PhysicsModule.");
 #endif
     }
@@ -271,7 +274,7 @@ public partial class Injector
                 ? host.LastComfortOutput.YawDeltaDegrees : 0;
             if (current) turnFrame = motionFrame;
             var result = motionView.Turn(anchor, head, calibration, scale, tilt, turn);
-            if (current && input != null && motion.Aim != "off")
+            if (current && input != null && input.Admitted && motion.Aim != "off")
             {
                 hasMotionAim = input.Aim(host.LastSixDofSnapshot, result, calibration, scale, tilt, out motionAim);
                 bool automatic = hasMotionAim && host.WeaponMountEnabled &&
@@ -286,7 +289,7 @@ public partial class Injector
             }
             else heldObjects.Release();
 #if !UGEVR_NO_PHYSICS
-            if (current && hasMotionAim && input != null && editorBrowser == null &&
+            if (current && hasMotionAim && input != null && editorBrowser == null && worldPhysicsAvailable &&
                 (motion.VisibleSurfaceSnapping || motion.HandBumpInteraction))
                 UpdateWorldInteraction(camera, host, result, calibration, (float)scale, tilt);
             else ClearWorldInteraction();

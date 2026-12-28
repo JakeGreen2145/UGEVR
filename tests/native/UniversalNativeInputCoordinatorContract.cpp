@@ -15,6 +15,50 @@ void Check(bool cond, const char* msg) {
     }
 }
 
+DWORD WINAPI PhysicalPad(DWORD, XINPUT_STATE* state) {
+    *state = {};
+    state->Gamepad = {XINPUT_GAMEPAD_B | XINPUT_GAMEPAD_RIGHT_SHOULDER, 145, 61, -2500, 300, 16000, -900};
+    return ERROR_SUCCESS;
+}
+
+void TestSimultaneousInput() {
+    UniversalNativeInputCoordinator coord({}, RealXInputDispatch{PhysicalPad});
+    VrControllerPairState vr{};
+    vr.left.connected = vr.right.connected = true;
+    vr.left.thumbstickX = vr.right.trigger = vr.right.grip = 1;
+    vr.right.thumbstickX = .01f;
+    vr.right.primaryButton = true;
+    coord.UpdateVrControllers(vr, .016f);
+    XINPUT_STATE state{};
+    auto& pad = state.Gamepad;
+    Check(coord.XInput().GetState(0, &state) == ERROR_SUCCESS &&
+          pad.sThumbLX == 32767 && pad.sThumbLY == 0 && pad.sThumbRX == 16000 && pad.sThumbRY == -900 &&
+          pad.bLeftTrigger == 145 && pad.bRightTrigger == 255 &&
+          (pad.wButtons & (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B)) == (XINPUT_GAMEPAD_A | XINPUT_GAMEPAD_B),
+          "Default merge ignores idle drift on either device and combines buttons and triggers");
+    SixDofAttachmentOwnership owned{};
+    owned.rightHandAttached = owned.managedRightTrigger = owned.managedRightGrip = true;
+    coord.SetSixDofOwnership(owned);
+    Check(coord.XInput().GetState(0, &state) == ERROR_SUCCESS && pad.bRightTrigger == 61 &&
+          (pad.wButtons & XINPUT_GAMEPAD_RIGHT_SHOULDER) && (pad.wButtons & XINPUT_GAMEPAD_A),
+          "Hand ownership suppresses only synthesized controls");
+    owned = {};
+    owned.uiPointerActive = true;
+    vr.right.thumbstickX = -1;
+    coord.UpdateVrControllers(vr, .016f);
+    coord.SetSixDofOwnership(owned);
+    Check(coord.XInput().GetState(0, &state) == ERROR_SUCCESS && pad.bRightTrigger == 61 &&
+          pad.sThumbRX == 16000 && pad.sThumbLX == 32767, "Pointer leaves physical look and trigger intact");
+    coord.UpdateVrControllers({}, .016f);
+    Check(coord.XInput().GetState(0, &state) == ERROR_SUCCESS && pad.sThumbLX == -2500 &&
+          !(pad.wButtons & XINPUT_GAMEPAD_A), "Disconnect returns untouched physical state");
+    Check(coord.XInput().ReadTarget(0, &state) == ERROR_SUCCESS &&
+          coord.XInput().ReadTarget(1, &state) == ERROR_DEVICE_NOT_CONNECTED, "Adapter reads only the target slot");
+    coord.Reset();
+    Check(coord.XInput().ReadTarget(0, &state) == ERROR_DEVICE_NOT_CONNECTED &&
+          coord.XInput().GetState(0, &state) == ERROR_SUCCESS, "Reset revokes adapter reads but leaves physical input intact");
+}
+
 void TestRoutingProfilesAndProfileSwitching() {
     UniversalInputConfig cfg{};
     cfg.profile = UniversalInputRoutingProfile::GamepadFirst;
@@ -217,6 +261,7 @@ void TestRawInputMidSessionReEnableSeedsHeldStateWithoutStaleLookMotion() {
 } // namespace
 
 int main() {
+    TestSimultaneousInput();
     TestRoutingProfilesAndProfileSwitching();
     TestSynchronizedSixDofArbitrationAcrossAllThreeBackends();
     TestConcurrentRoutingOwnershipAndFrameLatchSerialization();

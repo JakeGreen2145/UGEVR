@@ -6,6 +6,7 @@ namespace Ugevr
     public enum NativeInputRoutingProfile : uint
     {
         Disabled = 0,
+        // ABI v1 merges synthesized channels with the physical target slot.
         GamepadFirst = 1,
         KeyboardMouseOnly = 2,
         HybridAll = 3,

@@ -92,10 +92,10 @@ public partial class Injector
         // with motion, and leave scripted paired-action sessions keyboard-only.
         if (genericQuickSettings && !pairedActions && !motion.Controls)
         {
-            try { xrMenuRoute = new OpenXrMotionRoute(openXR.MotionToken, false); }
-            catch (EntryPointNotFoundException)
+            try { xrMenuRoute = new OpenXrMotionRoute(openXR.MotionToken, motionModes.Resolve(true).Haptics); }
+            catch (Exception error) when (error is EntryPointNotFoundException || error is InvalidOperationException)
             {
-                Logger.LogWarning("OpenXR action exports unavailable. Quick Settings will use the keyboard.");
+                if (!motionModes.Automatic) Logger.LogWarning("OpenXR action exports unavailable. Quick Settings will use the keyboard.");
             }
         }
     }

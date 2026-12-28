@@ -384,7 +384,7 @@ public partial class Injector : BaseUnityPlugin
         if (!RuntimeAutoDetect.Auto(value)) return RuntimeAutoDetect.Input(value, false, false);
         // Explicit motion controls already own a pose source, including for
         // game presets that transform the axes of their own paired device.
-        if (motion.Controls) return resolved.Routing("gamepad", true);
+        if (motion.Controls && !motionModes.Automatic) return resolved.Routing("gamepad", true);
         if (inputClaimed || pairedActions || localActions || resolved.Route.Name == SessionRoute.V5)
             return default;
         if (openXRRequested)
@@ -396,12 +396,16 @@ public partial class Injector : BaseUnityPlugin
             {
                 // Share the menu's one predicted sample. Wait for a valid
                 // controller pair before claiming the native input bridge.
-                if (xrMenuRoute == null) xrMenuRoute = new OpenXrMotionRoute(openXR.MotionToken, false);
+                if (xrMenuRoute == null) xrMenuRoute = new OpenXrMotionRoute(openXR.MotionToken, motionModes.Resolve(true).Haptics);
                 openXR.MotionOwner = this;
                 xrActionsAvailable = false;
                 automaticInput = waitForControllers = true;
             }
-            catch (Exception error) { Logger.LogWarning("Automatic OpenXR input unavailable. " + error.Message); }
+            catch (Exception error) when (error is EntryPointNotFoundException || error is InvalidOperationException)
+            {
+                // An actions-disabled host can still render and use physical input.
+                if (!motionModes.Automatic) Logger.LogWarning("Automatic OpenXR input unavailable. " + error.Message);
+            }
             return default;
         }
         waitForControllers = !OpenVrControllersPresent();
@@ -419,8 +423,16 @@ public partial class Injector : BaseUnityPlugin
         {
             waitForControllers = false;
             if (!RuntimeAutoDetect.InputAvailable(NativeInputCoordinatorBridge.OpenXr)) { automaticInput = false; return; }
+            motion = motionModes.Resolve(true);
             inputOptions = resolved.InputOptions(motion);
-            StartInput(RuntimeAutoDetect.Input("auto", true, false), new OpenXrNativeInputControllerSource(), null, null);
+            var routing = RuntimeAutoDetect.Input("auto", true, false);
+            if (motion.Controls)
+            {
+                StartOpenXrInput(routing);
+                ResolveControllerProfile(OpenXrProfile(xrActions));
+                ReportActiveInput();
+            }
+            else StartInput(routing, new OpenXrNativeInputControllerSource(), null, null);
             if (!HasActiveInput) { automaticInput = false; return; }
             liveXr = xrMenuRoute;
         }
@@ -441,6 +453,9 @@ public partial class Injector : BaseUnityPlugin
             resolved.Input(InputAdmission.Off);
             return false;
         }
+        if (motionModes.Automatic && !inputClaimed && !pairedActions && !localActions &&
+            (!openXRRequested || (OpenXrSixDofPoseFeed == null && OpenXrHapticsOutput == null)))
+            motion = motionModes.Resolve(true);
         inputOptions = resolved.InputOptions(motion);
         return true;
     }
@@ -542,7 +557,11 @@ public partial class Injector : BaseUnityPlugin
     void TickNativeInputHost()
     {
         if (waitForControllers && active && runtimeReady && !draining && !quitting && OpenVrControllersPresent())
+        {
             InitializeNativeInputHost();
+            // Motion samples the render poses later in this frame.
+            if (motion.Controls) return;
+        }
         if (!HasActiveInput) return;
         bool vrActiveAndFocused = !quitting && active && runtimeReady && !draining &&
             !tracking.Recovering && !tracking.Paused && Application.isFocused &&
@@ -557,6 +576,7 @@ public partial class Injector : BaseUnityPlugin
     void ShutdownNativeInputHost(string reason)
     {
         ReleaseMotion();
+        if (motionModes.Automatic) motion = motionModes.Resolve(false);
         openVrInputSource = null;
         openXrInputSource = null;
         NativeInputRuntimeHost.TryRelease(ref nativeInputHost, reason, Logger.LogWarning);

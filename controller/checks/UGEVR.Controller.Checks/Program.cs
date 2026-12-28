@@ -562,6 +562,12 @@ async Task CheckMotion()
         && Field(preview.Output, "current_Tracking_BaseYHalfLifeMs", "-1")
         && Field(preview.Output, "desired_Tracking_BaseZHalfLifeMs", "10"), "camera edits require restart" + (preview.Code == 0 ? "" : preview.Output));
     Require((await Cli("stop", "--session-dir", child.Directory, "--force", "true")).Code == 0, "stop motion child");
+    File.WriteAllText(layer, "[Motion]\nAim=auto\nMovement=auto\nTurn=auto\nHaptics=auto\n");
+    var automatic = await Launch("profile", selection);
+    Require(automatic.Code == 0 && File.ReadAllText(Path.Combine(automatic.Directory, "motion-profile.txt")) ==
+        "auto/auto/auto//auto/", "Automatic controls reach the injector without forcing a motor or roomscale");
+    Require((await Cli("stop", "--session-dir", automatic.Directory, "--force", "true")).Code == 0, "stop auto motion child");
+    File.WriteAllText(layer, "[Tracking]\nBaseZHalfLifeMs=10\n");
     var wrong = await Launch("wrong-motion", selection);
     Require(wrong.Code != 0 && Field(wrong.Output, "requested_Tracking_BaseZHalfLifeMs", "10"),
         "refuse unacknowledged motion");
