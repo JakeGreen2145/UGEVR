@@ -310,6 +310,7 @@ internal static partial class Program
             foreach (var argument in o.All("game-arg")) start.ArgumentList.Add(argument);
             start.Environment["UGEVR_SESSION_ID"] = session["run_id"];
             start.Environment["UGEVR_SESSION_DIRECTORY"] = directory;
+            start.Environment.Remove("UGEVR_FRAME_STANDALONE");
             var quickProfiles = QuickProfileOptions(o, directory, session);
             start.Environment.Remove("UGEVR_QUICK_PROFILE");
             if (quickProfiles != null) start.Environment["UGEVR_QUICK_PROFILE"] = "1";

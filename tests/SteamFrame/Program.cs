@@ -97,7 +97,8 @@ try
     Require(Path.GetFullPath(start.FileName) == Path.GetFullPath(entry) &&
         Path.GetFullPath(start.ArgumentList[2]) == Path.GetFullPath(Path.Join(proton, "proton"))
         && start.ArgumentList[4] == Path.Join(root, "Game Name.exe"), "preserve spaces without shell expansion");
-    Require(start.Environment["UGEVR_RENDER_SCALE"] == "0.5" && !start.Environment.ContainsKey("UGEVR_GAME_PRESET"),
+    Require(start.Environment["UGEVR_FRAME_STANDALONE"] == "1" &&
+        start.Environment["UGEVR_RENDER_SCALE"] == "0.5" && !start.Environment.ContainsKey("UGEVR_GAME_PRESET"),
         "apply render scale without implicit input");
     Directory.CreateDirectory(Path.Join(common, "Proton Other"));
     File.Copy(Path.Join(proton, "proton"), Path.Join(common, "Proton Other/proton"));

@@ -81,6 +81,7 @@ internal static partial class Program
         env["STEAM_COMPAT_SHADER_PATH"] = Path.Join(compat, "shadercache");
         env["WINEDLLOVERRIDES"] = ProtonOverrides(Environment.GetEnvironmentVariable("WINEDLLOVERRIDES"));
         env["UGEVR_SESSION_ID"] = session["run_id"];
+        env["UGEVR_FRAME_STANDALONE"] = "1";
         env["UGEVR_SESSION_DIRECTORY"] = WinePath(directory);
         ApplyInjectorSettings(start, session);
         return start;
@@ -133,7 +134,7 @@ internal static partial class Program
                     ulong pairs = FramePairs(status, session, modified);
                     if (!rendered && pairs > 0)
                     {
-                        Console.WriteLine($"OpenVR submitted {pairs} stereo pairs at {session["eye_width"]}x{session["eye_height"]} per eye.");
+                        Console.WriteLine($"OpenVR stereo pairs submitted: {pairs} at {session["eye_width"]}x{session["eye_height"]} per eye.");
                         rendered = true;
                     }
                 }

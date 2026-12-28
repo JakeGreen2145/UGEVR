@@ -12,7 +12,13 @@ tar -xzf ugevr-frame.tar.gz
 ./ugevr/UGEVR.Controller frame run --workspace "$HOME/firewatch-vr"
 ```
 
-Preparation checks the selected player, copies it to the workspace and adds the loader there. Run the second command again to reuse the copy. The prefix is private to the workspace. Steam services, cloud saves and game-specific external paths can still reach personal data. Use a test account or disposable saves for validation.
+Preparation checks the selected player, copies it to the workspace and adds the loader there. Repeat `frame run` to reuse the copy. The prefix is private to the workspace. Steam services, cloud saves and game-specific external paths can still reach personal data. Use a test account or disposable saves for validation.
+
+Over SSH, launch from the extracted folder through the SteamOS user session so the game can reach Gamescope. Put the headset on and close the Steam dashboard. The injector waits up to 60 seconds for the first valid pose. After tracking begins, a loss lasting five seconds pauses VR until an explicit retry with F8.
+
+```sh
+systemd-run --user --wait --pipe --collect "$PWD/ugevr/UGEVR.Controller" frame run --workspace "$HOME/firewatch-vr"
+```
 
 If discovery is ambiguous, pass `--steam-root`, `--proton` and `--runtime` directories to `frame run`. Frame uses Proton 11.0 (ARM64) with SteamLinuxRuntime_4-arm64. The override for winhttp is confined to the child process. No Steam launch option or Wine registry edit is needed.
 
@@ -25,7 +31,11 @@ Build the standard Mono development distribution using PowerShell 7, then run th
 ```powershell
 ./scripts/Fetch-Dependencies.ps1
 ./scripts/Package-DevelopmentDistribution.ps1 -Destination ./dist/dev -GameManaged $env:UGEVR_GAME_MANAGED -DisableBepInExDiskLog
-python tools/package_frame.py dist/dev dist/ugevr-frame.tar.gz
+python scripts/package_frame.py dist/dev dist/ugevr-frame.tar.gz
 ```
 
 Transfer only the resulting archive to the headset. It contains no games or Steam runtime files.
+
+## Controlled test
+
+On the coding machine, create an empty Unity 2019.4.31f1 project with Windows build support. Copy `diagnostics/SteamFrame/FrameScene.cs` into `Assets` and `BuildFrameScene.cs` into `Assets/Editor`. Run the editor in batch mode with `-projectPath` pointing to that project and `-executeMethod BuildFrameScene.Build -quit`. Transfer the resulting Player folder to the headset and prepare FrameScene.exe with a test app ID. The scene exits after 25 seconds. Check for active stereo submission and a successful exit.

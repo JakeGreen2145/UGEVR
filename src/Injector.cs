@@ -91,7 +91,7 @@ public partial class Injector : BaseUnityPlugin
     TrackingOrigin origin { get { return poseCommands.Origin; } }
     CameraOffset[] cameraSlots;
     BaseCameraMotion baseMotion;
-    readonly TrackingReacquisition tracking=new TrackingReacquisition(5);
+    TrackingReacquisition tracking=new TrackingReacquisition(5);
     InjectorSession session;
     KeyboardEProbe inputProbe;
     HierarchyInventoryProbe hierarchyProbe;
@@ -696,6 +696,8 @@ public partial class Injector : BaseUnityPlugin
             session=new InjectorSession(Environment.GetEnvironmentVariable("UGEVR_SESSION_ID"),
                 Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY"),Process.GetCurrentProcess().Id);
             session.Callbacks=callbacks;
+            if(session.Available && Environment.GetEnvironmentVariable("UGEVR_FRAME_STANDALONE")=="1")
+                tracking=new TrackingReacquisition(5,true);
             session.EnableCalibrationReporting();
             cameras=new CameraLifetime(renderActivity);
             if(Config.Bind("Rendering","SuppressRedundantDesktopRender",false,
@@ -2492,12 +2494,14 @@ public partial class Injector : BaseUnityPlugin
         if (disposition==PoseCallbackDisposition.PauseTracking)
         {
             SetEnabled(false);
-            trackingDiagnostic="tracking: VR paused after five seconds without a valid HMD pose. Wake/reconnect the headset, then explicitly enable VR with F8 or the session controller. Pending recenter was not applied; native drain may still be pending.";
+            trackingDiagnostic="tracking: VR paused after "+(tracking.WaitingForFirstPose?"60":"five")+" seconds without a valid HMD pose. Wake/reconnect the headset, then explicitly enable VR with F8 or the session controller. Pending recenter was not applied; native drain may still be pending.";
             Logger.LogWarning("TRACKING_PAUSED "+trackingDiagnostic);
         }
         else
         {
-            trackingDiagnostic="tracking: HMD pose is invalid or disconnected; reacquiring for up to five seconds. Eye rendering, submission and recenter are suspended.";
+            trackingDiagnostic=tracking.WaitingForFirstPose
+                ? "tracking: Waiting up to 60 seconds for the first valid Steam Frame pose. Put on the headset to start VR."
+                : "tracking: HMD pose is invalid or disconnected; reacquiring for up to five seconds. Eye rendering, submission and recenter are suspended.";
             if (ReportDue()) Report("TRACKING_REACQUIRING generation="+generation+" frame="+frameId);
         }
         if (session!=null) session.LastError=trackingDiagnostic;

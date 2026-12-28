@@ -10,6 +10,7 @@ UGEVR adds stereo rendering and head tracking to Windows Unity games that shippe
 
 | If you're interested in | Read first | Implementation |
 | --- | --- | --- |
+| Steam Frame standalone | [Prepare and launch a Windows Mono game on SteamOS](docs/steam-frame.md) | [ARM64 launcher](controller/UGEVR.Controller/Frame.cs) and [Proton integration](controller/UGEVR.Controller/FrameProton.cs) |
 | OpenVR tracking and stereo submission | [Native frame contract](docs/native-frame-contract.md) | [Unity camera loop](src/Injector.cs) and [render bridge](src/RenderBridge.cpp) |
 | Native Direct3D 12 | [Unity adapter](docs/unity-d3d12-adapter.md) and [texture transfer](docs/d3d12-transfer.md) | [GPU copies and fences](src/D3D12Transfer.cpp), [OpenVR](src/OpenVRD3D12Submission.cpp) and [OpenXR](src/UnityD3D12OpenXR.cpp) |
 | Runtime object inspection | [Inspect a selected camera and its children](docs/object-authoring.md) | [Object browser](src/AuthoringBrowser.cs) and [desktop selection](frontend/UGEVR.Frontend/ObjectSelection.cs) |
