@@ -520,10 +520,10 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                     $"{label}: clean session Dispose should free native library");
             }
 
-            // 2. Partial-render lease custody + callback Busy reentrancy + Dispose() while lease is active
-            //    MUST keep RetireFrameLease() and Shutdown() usable until custody is resolved cleanly!
-            mock.ResetAll(kStripCameraRenderOnly);
+            // Dispose before the partial-render token is published, or once the owner holds it.
+            foreach (bool disposeInCallback in new[] { false, true })
             {
+                mock.ResetAll(kStripCameraRenderOnly);
                 var session = new Il2CppStereoSessionAdapter(runtimeDllPath);
                 StereoFallbackTableNative fb = default;
                 fb.Size = (uint)sizeof(StereoFallbackTableNative);
@@ -532,7 +532,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 s_activeCallbackSession = session;
                 s_callbackInvoked = false;
                 s_sessionCallbackSawBusy = false;
-                s_sessionCallbackTriggerDispose = false;
+                s_sessionCallbackTriggerDispose = disposeInCallback;
 
                 Require(session.Initialize(mock.Handle, fallbacks: (IntPtr)(&fb), marshalObject: marshalFn) == UgevrIl2CppAbiStatus.Ok,
                     $"{label}: partial-render init failed");
@@ -540,20 +540,22 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 Il2CppStereoSessionFrameRequest req = StereoMockDll.MakeFrameRequest(1280, 720);
                 UgevrIl2CppAbiStatus st = session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult res);
                 s_activeCallbackSession = null;
+                s_sessionCallbackTriggerDispose = false;
 
                 Require(st == UgevrIl2CppAbiStatus.RenderFailed && s_callbackInvoked && s_sessionCallbackSawBusy,
                     $"{label}: expected RenderFailed + Busy reentrancy checks in session callback");
                 Require(res.RequiresLeaseRetirement && res.LeaseToken != 0 && session.ActiveLeaseToken == res.LeaseToken,
                     $"{label}: partial-render failure must retain lease token in session");
-                Require(session.RenderStereoFrame(in req, out _) == UgevrIl2CppAbiStatus.InFlightLeaseActive,
-                    $"{label}: session must block new frames until partial-render lease is retired");
                 Require(session.ReadDiagnostics(out Il2CppStereoSessionDiagnostics pDiag) == UgevrIl2CppAbiStatus.Ok &&
                         pDiag.PartialRenderLeasesRetained == 1 && pDiag.ActiveLeaseToken == res.LeaseToken,
                     $"{label}: expected PartialRenderLeasesRetained == 1");
 
-                // Regression (1): Dispose() with an existing live lease defers final disposal,
-                // quiesces new frames (ShuttingDown), and keeps RetireFrameLease() + Shutdown() working!
-                session.Dispose();
+                if (!disposeInCallback)
+                {
+                    Require(session.RenderStereoFrame(in req, out _) == UgevrIl2CppAbiStatus.InFlightLeaseActive,
+                        $"{label}: session must block new frames until partial-render lease is retired");
+                    session.Dispose();
+                }
                 Require(!session.IsDisposed && session.IsDisposePending && session.IsDraining,
                     $"{label}: Dispose while leased must defer final disposal and set Draining/DisposePending");
                 Require(session.RenderStereoFrame(in req, out _) == UgevrIl2CppAbiStatus.ShuttingDown,
@@ -569,50 +571,6 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                     $"{label}: Shutdown following deferred Dispose must finalize disposal and free native DLL");
                 Require(mock.LiveGpuResources() == 0 && mock.RtGcHandles() == 0,
                     $"{label}: expected 0 live GPU resources/GC handles after deferred disposal completes");
-            }
-
-            // 3. Regression (2): Dispose() invoked reentrantly from a render callback BEFORE the lease
-            //    token is published must defer disposal without deadlock, publish the retained lease token,
-            //    and let RetireFrameLease() + Shutdown() complete cleanly on the same owning adapter!
-            mock.ResetAll(kStripCameraRenderOnly);
-            {
-                var session = new Il2CppStereoSessionAdapter(runtimeDllPath);
-                StereoFallbackTableNative fb = default;
-                fb.Size = (uint)sizeof(StereoFallbackTableNative);
-                fb.CameraRender = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)&FallbackSessionCameraRenderCallback;
-
-                s_activeCallbackSession = session;
-                s_callbackInvoked = false;
-                s_sessionCallbackSawBusy = false;
-                s_sessionCallbackTriggerDispose = true;
-
-                Require(session.Initialize(mock.Handle, fallbacks: (IntPtr)(&fb), marshalObject: marshalFn) == UgevrIl2CppAbiStatus.Ok,
-                    $"{label}: callback-dispose init failed");
-
-                Il2CppStereoSessionFrameRequest req = StereoMockDll.MakeFrameRequest(1280, 720);
-                UgevrIl2CppAbiStatus st = session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult res);
-                s_activeCallbackSession = null;
-                s_sessionCallbackTriggerDispose = false;
-
-                Require(st == UgevrIl2CppAbiStatus.RenderFailed && s_callbackInvoked && s_sessionCallbackSawBusy,
-                    $"{label}: callback-dispose render failed unexpectedly");
-                Require(!session.IsDisposed && session.IsDisposePending && session.IsDraining,
-                    $"{label}: callback Dispose must defer disposal while lease is unpublished/active");
-                Require(res.RequiresLeaseRetirement && res.LeaseToken != 0 && session.ActiveLeaseToken == res.LeaseToken,
-                    $"{label}: callback Dispose must still publish retained lease token");
-                Require(session.RenderStereoFrame(in req, out _) == UgevrIl2CppAbiStatus.ShuttingDown,
-                    $"{label}: new frames after callback Dispose must return ShuttingDown");
-                Require(mock.LiveGpuResources() == 2u && mock.RtGcHandles() == 2u,
-                    $"{label}: GPU resources freed prematurely during callback Dispose");
-
-                Require(session.RetireFrameLease(res.LeaseToken) == UgevrIl2CppAbiStatus.Ok,
-                    $"{label}: RetireFrameLease after callback Dispose must succeed");
-                Require(session.Shutdown() == UgevrIl2CppAbiStatus.Ok,
-                    $"{label}: Shutdown after callback Dispose + retire must succeed");
-                Require(session.IsDisposed && !session.RetainedNativeLibraryOnDispose,
-                    $"{label}: Shutdown after callback Dispose must finalize disposal and free native DLL");
-                Require(mock.LiveGpuResources() == 0 && mock.RtGcHandles() == 0,
-                    $"{label}: expected 0 live GPU resources/GC handles after callback Dispose completes");
             }
         }
 

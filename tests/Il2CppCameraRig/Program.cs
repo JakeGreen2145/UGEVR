@@ -385,11 +385,14 @@ namespace Ugevr.Il2CppCameraRigTests
                     $"{label}: same-adapter Shutdown after deferred Dispose must finalize disposal cleanly");
             }
 
-            // 3. Reentrant callback Busy + callback-triggered Dispose() deferred until same-adapter Shutdown().
-            mock.ResetState(0u);
+            // Reentrant disposal must survive owner publication as well as an ordinary pose read.
+            foreach (bool duringStartup in new[] { false, true })
             {
-                var session = new Il2CppCameraRigSessionAdapter(runtimeDllPath);
-                Require(session.Initialize(mock.Handle) == UgevrIl2CppRigStatus.Ok, $"{label}: callback init failed");
+                mock.ResetState(0u);
+                using var client = new Il2CppCameraRigClient(runtimeDllPath);
+                var session = new Il2CppCameraRigSessionAdapter(client, ownsClient: !duringStartup);
+                if (!duringStartup)
+                    Require(session.Initialize(mock.Handle) == UgevrIl2CppRigStatus.Ok, $"{label}: callback init failed");
 
                 s_activeCallbackSession = session;
                 s_reenterMount = mock.LeftHand();
@@ -398,13 +401,14 @@ namespace Ugevr.Il2CppCameraRigTests
                 s_sessionCallbackTriggerDispose = true;
 
                 mock.SetReentrancyHook((IntPtr)(delegate* unmanaged[Cdecl]<void>)&SessionReentrancyNativeCallback);
-                UgevrIl2CppRigStatus readSt = session.ReadWorldPose(mock.RigRoot(), out UgevrIl2CppRigPoseNative pose);
+                bool ok = duringStartup
+                    ? session.Initialize(mock.Handle) == UgevrIl2CppRigStatus.Ok
+                    : session.ReadWorldPose(mock.RigRoot(), out var pose) == UgevrIl2CppRigStatus.Ok && Near(pose.PosX, 1.0f);
                 mock.SetReentrancyHook(IntPtr.Zero);
                 s_activeCallbackSession = null;
                 s_sessionCallbackTriggerDispose = false;
 
-                Require(readSt == UgevrIl2CppRigStatus.Ok && Near(pose.PosX, 1.0f) &&
-                        s_callbackInvoked && s_sessionCallbackSawBusy,
+                Require(ok && s_callbackInvoked && s_sessionCallbackSawBusy,
                     $"{label}: callback reentrancy Busy checks failed");
                 Require(!session.IsDisposed && session.IsDisposePending && session.IsDraining && session.RetainedNativeLibraryOnDispose,
                     $"{label}: callback Dispose must defer final disposal without deadlock");
@@ -414,6 +418,9 @@ namespace Ugevr.Il2CppCameraRigTests
                     $"{label}: same-adapter Shutdown after callback Dispose failed");
                 Require(session.IsDisposed && !session.RetainedNativeLibraryOnDispose,
                     $"{label}: same-adapter Shutdown after callback Dispose must finalize disposal cleanly");
+                if (duringStartup)
+                    Require(client.Initialize(mock.Handle) == UgevrIl2CppRigStatus.Ok && client.Shutdown() == UgevrIl2CppRigStatus.Ok,
+                        $"{label}: borrowed client must remain reusable after session disposal");
             }
         }
 

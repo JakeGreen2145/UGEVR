@@ -203,6 +203,7 @@ MOCK_EXPORT void il2cpp_gchandle_free(uint32_t h) {
 }
 
 MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
+    if (g_reentrancyHook) g_reentrancyHook();
     if (!name || (g_flags & kStripAll)) return nullptr;
 #ifdef MOCK_UNITY_6000
     if (std::strcmp(name, "UnityEngine.Transform::GetParent_Injected") == 0) return reinterpret_cast<void*>(&Icall_GetParent);
