@@ -25,7 +25,7 @@ namespace Ugevr
         internal RenderTexture Left { get { return left; } }
         internal RenderTexture Right { get { return right; } }
         internal RigidPose Head { get; private set; }
-        internal Func<Camera, RigidPose, IDisposable> Editor;
+        internal Func<Camera, RigidPose, IDisposable> Editor { get; set; }
         StereoHandles handles;
         ulong generation;
         long token;
