@@ -159,6 +159,7 @@ namespace UnityEngine
         public GameObject gameObject;
         public Transform transform = new Transform();
         public bool enabled = true, orthographic;
+        public string name = "Player";
         public float depth, nearClipPlane = .2f, farClipPlane = 200;
         public int cullingMask = 15;
         public RenderTexture targetTexture;

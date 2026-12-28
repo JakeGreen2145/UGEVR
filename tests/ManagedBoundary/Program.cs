@@ -187,6 +187,7 @@ class Program
         FlatDisplayChecks.Run(Assert);
         EngineCallbackChecks.Run(Assert);
         EyeTargetRecoveryChecks.Run(Assert);
+        FrameTimeChecks.Run(Assert);
         CameraLifetimeChecks.Run(Assert);
         DesktopRenderSuppressionChecks.Run(Assert);
         BaseMotionChecks();

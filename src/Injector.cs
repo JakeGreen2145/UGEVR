@@ -1705,6 +1705,11 @@ public partial class Injector : BaseUnityPlugin
         }
     }
 
+    void ObserveVrPair()
+    {
+        frameTimeTracker.RecordVrPairTimestamp(Stopwatch.GetTimestamp());
+    }
+
     // Unity can complete the render-thread wait during the desktop render.
     // Never touch the cameras here. Only the end-of-frame coroutine consumes
     // poses, retries tracking, renders eyes or applies a pending recenter.
@@ -1785,6 +1790,8 @@ public partial class Injector : BaseUnityPlugin
             if (diag.Generation!=generation || diag.Frame!=frameId) throw new InvalidOperationException("Stale OpenVR submission.");
             if (bridgeStatus!=0) throw new InvalidOperationException("Native bridge rejected submit: "+bridgeStatus);
             if (leftError!=0 || rightError!=0) throw new InvalidOperationException("OpenVR submit failed: "+leftError+","+rightError);
+            // Both eyes succeeded even if the camera token expired in flight.
+            ObserveVrPair();
             if(cameras.Submitted(pendingCamera,InputClock()))
             {
                 lastSubmittedAt=Time.realtimeSinceStartup;
@@ -2581,7 +2588,7 @@ public partial class Injector : BaseUnityPlugin
     {
         if(viewport!=null) return viewport.Find();
         Camera camera=Camera.main;
-        if (CameraLifetime.DesktopCandidate(camera)) return camera;
+        if (CameraLifetime.PreferredMain(camera)) return camera;
         int count=Camera.allCamerasCount;
         if (count<=0) return null;
         if (count>fallbackCameras.Length) fallbackCameras=new Camera[count];

@@ -47,6 +47,8 @@ public partial class Injector : UnityEngine.Object
             return new Setting { Value = optIn };
         }
     }
+    int observedPairs;
+    void ObserveVrPair() { ++observedPairs; }
     Camera SelectCamera()
     {
         if (cameraError) { Host.failed = true; throw new InvalidOperationException("camera"); }
@@ -99,7 +101,7 @@ public partial class Injector : UnityEngine.Object
         Camera scratch = null;
         Camera.during = c => scratch = c;
         PumpOpenXR();
-        Check(first.Submitted == 1 && scratch && Host.live == 1, "first pair");
+        Check(first.Submitted == 1 && observedPairs == 1 && scratch && Host.live == 1, "first pair");
         Host.failed = true;
         Host.snapshot.RequiredRestart = Host.Restart.Session;
         Host.snapshot.Stage = 9;

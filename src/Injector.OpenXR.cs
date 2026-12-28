@@ -111,6 +111,7 @@ public partial class Injector
                 {
                     if (!stopXR && openXrVrsPolicyWiring != null) openXrVrsPolicyWiring.BeginStereoFrameWork();
                     var pass = openXR.Pump(camera);
+                    if (pass == OpenXRD3D11Scheduler.Pass.Submitted) ObserveVrPair();
                     if (!stopXR) DeliverPairedActions(pass);
                     if (!stopXR) TickOpenXrNativeInputHost();
                     if (!stopXR && openXrDepthHost != null) openXrDepthHost.Tick();

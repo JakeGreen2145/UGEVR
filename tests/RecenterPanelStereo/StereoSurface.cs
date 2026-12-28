@@ -152,6 +152,7 @@ namespace UnityEngine
         public bool activeInHierarchy => true;
         public SceneManagement.Scene scene => default;
     }
+    enum CameraClearFlags { Skybox, SolidColor }
     sealed class Camera : Object
     {
         public static Camera[] allCameras = Array.Empty<Camera>();
@@ -168,6 +169,8 @@ namespace UnityEngine
         public int GetInstanceID() => GetHashCode();
         public int targetDisplay => 0;
         public Rect rect { get; set; } = new(0,0,1,1);
+        public int cullingMask => -1;
+        public CameraClearFlags clearFlags => CameraClearFlags.Skybox;
         public float depth => 1;
     }
 }

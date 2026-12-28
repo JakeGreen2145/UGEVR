@@ -176,7 +176,7 @@ namespace UnityEngine
         public static RenderTexture active {get {++ActiveQueries;if(ThrowActive) throw new System.InvalidOperationException();return savedActive;} set {savedActive=value;}}
     }
     public enum StereoTargetEyeMask {None=0,Left=1,Right=2,Both=3}
-    public enum CameraClearFlags { Skybox=1, Color=2, Depth=3, Nothing=4 }
+    public enum CameraClearFlags { Skybox=1, Color=2, SolidColor=Color, Depth=3, Nothing=4 }
     public class Transform : Component
     {
         public int childCount;

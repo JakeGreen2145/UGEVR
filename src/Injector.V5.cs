@@ -171,6 +171,7 @@ public partial class Injector
             // Keep closure creation in a separate method so C# does not hoist a
             // display class into PumpV5Mono on steady-state frames.
             bool retired = v5.Tick(selected, previous != 0 ? null : CreateV5OwnershipCheck(selected));
+            if (retired) ObserveVrPair();
             TickV5NativeInputHost();
             if (previous != 0 && v5.Revision != previous)
                 Logger.LogInfo("UGEVR_V5_MONO rebound revision=" + v5.Revision + " pairs=" + v5.Pairs);

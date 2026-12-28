@@ -46,6 +46,27 @@ namespace Ugevr
             return TryScene(candidate,out ignored) && candidate.targetTexture==null && !candidate.orthographic;
         }
 
+        // UI hints outweigh clear mode. A depth-only world camera can still
+        // be the best source, and menu-only scenes retain a usable fallback.
+        static int SceneRank(Camera candidate)
+        {
+            string name=candidate.name ?? String.Empty;
+            bool ui=candidate.cullingMask==(1<<5) ||
+                name.StartsWith("UICamera",StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith("UI Camera",StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("UI",StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith("HUD",StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith("Overlay",StringComparison.OrdinalIgnoreCase);
+            var flags=candidate.clearFlags;
+            bool clearsColor=flags==CameraClearFlags.Skybox || flags==CameraClearFlags.SolidColor;
+            return (ui ? 0 : 2)+(clearsColor ? 1 : 0);
+        }
+
+        public static bool PreferredMain(Camera candidate)
+        {
+            return DesktopCandidate(candidate) && SceneRank(candidate)==3;
+        }
+
         public static Camera Fallback(Camera[] candidates)
         {
             return candidates==null ? null : Fallback(candidates,candidates.Length);
@@ -56,11 +77,17 @@ namespace Ugevr
             if(candidates==null) return null;
             int limit=count<candidates.Length ? count : candidates.Length;
             Camera selected=null;
+            int best=-1;
             for(int i=0;i<limit;++i)
             {
                 Camera candidate=candidates[i];
-                if(DesktopCandidate(candidate) && (selected==null || candidate.depth>selected.depth))
+                if(!DesktopCandidate(candidate)) continue;
+                int rank=SceneRank(candidate);
+                if(rank>best || (rank==best && candidate.depth>selected.depth))
+                {
                     selected=candidate;
+                    best=rank;
+                }
             }
             return selected;
         }
