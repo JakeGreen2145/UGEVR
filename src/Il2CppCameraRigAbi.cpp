@@ -48,23 +48,6 @@ UgevrIl2CppRigStatus MapRigStatus(Il2CppRigStatus st) noexcept {
     }
 }
 
-Il2CppRigPose FromCPose(const UgevrIl2CppRigPoseC& p) noexcept {
-    Il2CppRigPose out{};
-    out.position = {p.posX, p.posY, p.posZ};
-    out.rotation = {p.rotX, p.rotY, p.rotZ, p.rotW};
-    return out;
-}
-
-void ToCPose(const Il2CppRigPose& p, UgevrIl2CppRigPoseC* out) noexcept {
-    out->posX = p.position.x;
-    out->posY = p.position.y;
-    out->posZ = p.position.z;
-    out->rotX = p.rotation.x;
-    out->rotY = p.rotation.y;
-    out->rotZ = p.rotation.z;
-    out->rotW = p.rotation.w;
-}
-
 } // namespace
 
 UGEVR_IL2CPP_RIG_API uint32_t __cdecl UgevrIl2CppRig_GetAbiVersion() noexcept {
@@ -126,7 +109,7 @@ UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_ReadWorldPose(
         Il2CppRigPose pose{};
         const Il2CppRigStatus st = state->rig.ReadWorldPose(
             static_cast<Il2CppObject*>(transformObject), &pose);
-        if (st == Il2CppRigStatus::Ok) ToCPose(pose, outPose);
+        if (st == Il2CppRigStatus::Ok) pose.CopyTo(*outPose);
         return MapRigStatus(st);
     });
 }
@@ -141,7 +124,7 @@ UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_ReadLocalPose(
         Il2CppRigPose pose{};
         const Il2CppRigStatus st = state->rig.ReadLocalPose(
             static_cast<Il2CppObject*>(transformObject), &pose);
-        if (st == Il2CppRigStatus::Ok) ToCPose(pose, outPose);
+        if (st == Il2CppRigStatus::Ok) pose.CopyTo(*outPose);
         return MapRigStatus(st);
     });
 }
@@ -154,7 +137,7 @@ UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_WriteWorldPose(
         if (state->shuttingDown) return UgevrIl2CppRig_ShuttingDown;
 
         return MapRigStatus(state->rig.WriteWorldPose(
-            static_cast<Il2CppObject*>(transformObject), FromCPose(*pose)));
+            static_cast<Il2CppObject*>(transformObject), UnityPose::FromC(*pose)));
     });
 }
 
@@ -166,7 +149,7 @@ UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_WriteLocalPose(
         if (state->shuttingDown) return UgevrIl2CppRig_ShuttingDown;
 
         return MapRigStatus(state->rig.WriteLocalPose(
-            static_cast<Il2CppObject*>(transformObject), FromCPose(*pose)));
+            static_cast<Il2CppObject*>(transformObject), UnityPose::FromC(*pose)));
     });
 }
 

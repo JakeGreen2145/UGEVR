@@ -163,6 +163,13 @@ int VerifyHierarchyBehavior(HMODULE mod, Il2CppHierarchyAbiMode expectedMode, in
         return codeBase + 17;
     }
 
+    // A stale managed wrapper must never redirect a write onto its replacement.
+    const Il2CppTransformHandle stale{weapon.managedObject, ctrl.GetNativeTransform(0)};
+    if (hierarchy.WriteLocalPose(stale, newPos, newRot) != Il2CppRuntimeStatus::DestroyedObject ||
+        hierarchy.ReadPose(stale, &pose) != Il2CppRuntimeStatus::DestroyedObject ||
+        hierarchy.ReadPose(weapon, &pose) != Il2CppRuntimeStatus::Ok ||
+        std::fabs(pose.localPosition.z - 0.3f) > 1e-4f) return codeBase + 38;
+
     // Non-unit quaternion must refuse BEFORE modifying position!
     const Il2CppVec3f bogusPos{99.0f, 99.0f, 99.0f};
     const Il2CppQuatf badQuat{0.0f, 0.0f, 0.0f, 0.0f};

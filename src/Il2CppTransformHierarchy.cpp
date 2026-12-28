@@ -101,18 +101,6 @@ struct FlatPtrSet {
 
 } // namespace
 
-bool Il2CppTransformHierarchy::IsFiniteVec3(const Il2CppVec3f& v) noexcept {
-    return std::isfinite(v.x) && std::isfinite(v.y) && std::isfinite(v.z);
-}
-
-bool Il2CppTransformHierarchy::IsValidUnitQuat(const Il2CppQuatf& q) noexcept {
-    if (!std::isfinite(q.x) || !std::isfinite(q.y) || !std::isfinite(q.z) || !std::isfinite(q.w)) {
-        return false;
-    }
-    const float normSq = q.x * q.x + q.y * q.y + q.z * q.z + q.w * q.w;
-    return std::fabs(normSq - 1.0f) <= 0.004f;
-}
-
 Il2CppRuntimeStatus Il2CppTransformHierarchy::Initialize(Il2CppRuntimeApi& runtimeApi) noexcept {
     Reset();
     if (!runtimeApi.IsInitialized() || !runtimeApi.Module()) {
@@ -139,11 +127,11 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::Initialize(Il2CppRuntimeApi& runti
     calls.Bind(getGameObject_, "UnityEngine.Component::get_gameObject");
     calls.Bind(getActiveInHierarchy_, "UnityEngine.GameObject::get_activeInHierarchy");
     calls.Bind(getObjectName_, "UnityEngine.Object::GetName");
-    calls.WorldPose(getPosition_, setPosition_, getRotation_, setRotation_);
-    calls.LocalPose(getLocalPosition_, setLocalPosition_, getLocalRotation_, setLocalRotation_);
+    calls.WorldPose(world_);
+    calls.LocalPose(local_);
     getLossyScale_ = ResolveSingle<GetVec3Fn>(resolver, "UnityEngine.Transform::get_lossyScale_Injected");
 
-    if (!getParent_ && !getChildCount_ && !getPosition_ && !getRotation_) {
+    if (!getParent_ && !getChildCount_ && !world_.getPosition && !world_.getRotation) {
         Reset();
         return Il2CppRuntimeStatus::MissingExport;
     }
@@ -166,21 +154,15 @@ void Il2CppTransformHierarchy::Reset() noexcept {
     getGameObject_ = nullptr;
     getActiveInHierarchy_ = nullptr;
     getObjectName_ = nullptr;
-    getPosition_ = nullptr;
-    setPosition_ = nullptr;
-    getRotation_ = nullptr;
-    setRotation_ = nullptr;
-    getLocalPosition_ = nullptr;
-    setLocalPosition_ = nullptr;
-    getLocalRotation_ = nullptr;
-    setLocalRotation_ = nullptr;
+    world_ = {};
+    local_ = {};
     getLossyScale_ = nullptr;
 }
 
 Il2CppRuntimeStatus Il2CppTransformHierarchy::ValidateAndResolveTarget(
     const Il2CppTransformHandle& handle,
     void** outCallTarget,
-    void** outIdentityKey) const noexcept {
+    void** outIdentityKey, bool typeChecked) const noexcept {
     if (!outCallTarget) return Il2CppRuntimeStatus::InvalidArgument;
     *outCallTarget = nullptr;
     if (outIdentityKey) *outIdentityKey = nullptr;
@@ -189,10 +171,11 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::ValidateAndResolveTarget(
 
     if (handle.managedObject != nullptr) {
         void* nativePtr = nullptr;
-        const Il2CppRuntimeStatus ptrStatus = api_->TryReadTypedNativePtr(handle.managedObject, transformClass_, &nativePtr);
-        if (ptrStatus != Il2CppRuntimeStatus::Ok) {
-            return ptrStatus;
-        }
+        const auto status = typeChecked && handle.nativePtr
+            ? api_->TryReadCachedNativePtr(handle.managedObject, &nativePtr)
+            : api_->TryReadTypedNativePtr(handle.managedObject, transformClass_, &nativePtr);
+        if (status != Il2CppRuntimeStatus::Ok) return status;
+        if (handle.nativePtr && nativePtr != handle.nativePtr) return Il2CppRuntimeStatus::DestroyedObject;
         *outCallTarget = (abiMode_ == Il2CppHierarchyAbiMode::Marshalled6000)
             ? nativePtr
             : static_cast<void*>(handle.managedObject);
@@ -209,42 +192,10 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::ValidateAndResolveTarget(
     return Il2CppRuntimeStatus::InvalidArgument;
 }
 
-Il2CppRuntimeStatus Il2CppTransformHierarchy::ValidateLiveTarget(
-    const Il2CppTransformHandle& handle,
-    void** outCallTarget,
-    void** outIdentityKey) const noexcept {
-    if (!outCallTarget) return Il2CppRuntimeStatus::InvalidArgument;
-    *outCallTarget = nullptr;
-    if (outIdentityKey) *outIdentityKey = nullptr;
-    if (!initialized_ || !api_) return Il2CppRuntimeStatus::NotInitialized;
-    if (handle.IsEmpty()) return Il2CppRuntimeStatus::InvalidArgument;
-
-    if (handle.managedObject != nullptr) {
-        if (handle.nativePtr == nullptr) {
-            return ValidateAndResolveTarget(handle, outCallTarget, outIdentityKey);
-        }
-        void* nativePtr = nullptr;
-        const Il2CppRuntimeStatus ptrStatus = api_->TryReadCachedNativePtr(handle.managedObject, &nativePtr);
-        if (ptrStatus != Il2CppRuntimeStatus::Ok) {
-            return ptrStatus;
-        }
-        if (nativePtr != handle.nativePtr) {
-            return Il2CppRuntimeStatus::DestroyedObject;
-        }
-        *outCallTarget = (abiMode_ == Il2CppHierarchyAbiMode::Marshalled6000)
-            ? nativePtr
-            : static_cast<void*>(handle.managedObject);
-        if (outIdentityKey) *outIdentityKey = nativePtr;
-        return Il2CppRuntimeStatus::Ok;
-    }
-
-    if (abiMode_ == Il2CppHierarchyAbiMode::Marshalled6000 && handle.nativePtr != nullptr) {
-        *outCallTarget = handle.nativePtr;
-        if (outIdentityKey) *outIdentityKey = handle.nativePtr;
-        return Il2CppRuntimeStatus::Ok;
-    }
-
-    return Il2CppRuntimeStatus::InvalidArgument;
+Il2CppRuntimeStatus Il2CppTransformHierarchy::ResolvePoseTarget(
+    const Il2CppTransformHandle& transform, void*& native, void*& target) const noexcept {
+    if (!native) return ValidateAndResolveTarget(transform, &target, &native);
+    return ValidateAndResolveTarget({transform.managedObject, native}, &target, nullptr, true);
 }
 
 Il2CppRuntimeStatus Il2CppTransformHierarchy::WrapReturnedTransform(
@@ -464,9 +415,7 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::BuildCanonicalPath(
         for (uint32_t depth = 0u; depth < kMaxHierarchyDepth; ++depth) {
             void* callTarget = nullptr;
             void* identityKey = nullptr;
-            const Il2CppRuntimeStatus targetStatus = (depth == 0u)
-                ? ValidateAndResolveTarget(current, &callTarget, &identityKey)
-                : ValidateLiveTarget(current, &callTarget, &identityKey);
+            const auto targetStatus = ValidateAndResolveTarget(current, &callTarget, &identityKey, depth != 0u);
             if (targetStatus != Il2CppRuntimeStatus::Ok) return targetStatus;
 
             for (uint32_t v = 0u; v < visitedCount; ++v) {
@@ -617,7 +566,7 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::FindDescendantByName(
             void* nodeTarget = nullptr;
             if (isRoot) {
                 nodeTarget = rootTarget;
-            } else if (ValidateLiveTarget(node, &nodeTarget) != Il2CppRuntimeStatus::Ok) {
+            } else if (ValidateAndResolveTarget(node, &nodeTarget, nullptr, true) != Il2CppRuntimeStatus::Ok) {
                 continue;
             }
 
@@ -660,21 +609,30 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::ReadPose(
     if (!outPose) return Il2CppRuntimeStatus::InvalidArgument;
     *outPose = {};
     if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!getPosition_ || !getRotation_) return Il2CppRuntimeStatus::MissingExport;
+    if (!world_.CanRead()) return Il2CppRuntimeStatus::MissingExport;
 
-    void* callTarget = nullptr;
-    const Il2CppRuntimeStatus targetStatus = ValidateAndResolveTarget(transform, &callTarget);
-    if (targetStatus != Il2CppRuntimeStatus::Ok) return targetStatus;
-
-    getPosition_(callTarget, &outPose->position);
-    getRotation_(callTarget, &outPose->rotation);
-
-    if (getLocalPosition_ && getLocalRotation_) {
-        getLocalPosition_(callTarget, &outPose->localPosition);
-        getLocalRotation_(callTarget, &outPose->localRotation);
-        outPose->hasLocalPose = true;
+    void* native = nullptr;
+    auto resolve = [&](void*& target) {
+        return ResolvePoseTarget(transform, native, target);
+    };
+    uint64_t faults = 0;
+    UnityPose pose;
+    auto status = world_.Read(resolve, pose, faults);
+    if (status != Il2CppRuntimeStatus::Ok) return status;
+    UnityPose local;
+    if (local_.CanRead()) {
+        status = local_.Read(resolve, local, faults);
+        if (status != Il2CppRuntimeStatus::Ok) return status;
     }
 
+    void* callTarget = nullptr;
+    status = resolve(callTarget);
+    if (status != Il2CppRuntimeStatus::Ok) return status;
+    outPose->position = pose.position;
+    outPose->rotation = pose.rotation;
+    outPose->localPosition = local.position;
+    outPose->localRotation = local.rotation;
+    outPose->hasLocalPose = local_.CanRead();
     if (getLossyScale_) {
         getLossyScale_(callTarget, &outPose->lossyScale);
         outPose->hasLossyScale = true;
@@ -707,38 +665,26 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::ReadPose(
     return Il2CppRuntimeStatus::Ok;
 }
 
-Il2CppRuntimeStatus Il2CppTransformHierarchy::WriteWorldPose(
-    const Il2CppTransformHandle& transform,
-    const Il2CppVec3f& position,
-    const Il2CppQuatf& rotation) const noexcept {
+Il2CppRuntimeStatus Il2CppTransformHierarchy::WritePose(
+    const Il2CppTransformHandle& transform, const TransformPoseCalls& calls, const UnityPose& pose) const noexcept {
     if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!setPosition_ || !setRotation_) return Il2CppRuntimeStatus::MissingExport;
-    if (!IsFiniteVec3(position) || !IsValidUnitQuat(rotation)) return Il2CppRuntimeStatus::InvalidArgument;
+    if (!calls.CanWrite()) return Il2CppRuntimeStatus::MissingExport;
+    if (!pose.Valid()) return Il2CppRuntimeStatus::InvalidArgument;
+    void* native = nullptr;
+    uint64_t faults = 0;
+    return calls.Write([&](void*& target) {
+        return ResolvePoseTarget(transform, native, target);
+    }, pose, faults);
+}
 
-    void* callTarget = nullptr;
-    const Il2CppRuntimeStatus targetStatus = ValidateAndResolveTarget(transform, &callTarget);
-    if (targetStatus != Il2CppRuntimeStatus::Ok) return targetStatus;
-
-    setPosition_(callTarget, &position);
-    setRotation_(callTarget, &rotation);
-    return Il2CppRuntimeStatus::Ok;
+Il2CppRuntimeStatus Il2CppTransformHierarchy::WriteWorldPose(
+    const Il2CppTransformHandle& transform, const Il2CppVec3f& position, const Il2CppQuatf& rotation) const noexcept {
+    return WritePose(transform, world_, {position, rotation});
 }
 
 Il2CppRuntimeStatus Il2CppTransformHierarchy::WriteLocalPose(
-    const Il2CppTransformHandle& transform,
-    const Il2CppVec3f& localPosition,
-    const Il2CppQuatf& localRotation) const noexcept {
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!setLocalPosition_ || !setLocalRotation_) return Il2CppRuntimeStatus::MissingExport;
-    if (!IsFiniteVec3(localPosition) || !IsValidUnitQuat(localRotation)) return Il2CppRuntimeStatus::InvalidArgument;
-
-    void* callTarget = nullptr;
-    const Il2CppRuntimeStatus targetStatus = ValidateAndResolveTarget(transform, &callTarget);
-    if (targetStatus != Il2CppRuntimeStatus::Ok) return targetStatus;
-
-    setLocalPosition_(callTarget, &localPosition);
-    setLocalRotation_(callTarget, &localRotation);
-    return Il2CppRuntimeStatus::Ok;
+    const Il2CppTransformHandle& transform, const Il2CppVec3f& position, const Il2CppQuatf& rotation) const noexcept {
+    return WritePose(transform, local_, {position, rotation});
 }
 
 } // namespace ugevr::il2cpp

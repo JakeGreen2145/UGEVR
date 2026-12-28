@@ -105,20 +105,20 @@ public:
     }
 
     // Struct-valued transform methods use out parameters on both Unity ABIs.
-    template<class GetVector, class SetVector, class GetQuat, class SetQuat>
-    void WorldPose(GetVector& pos, SetVector& setPos, GetQuat& rot, SetQuat& setRot) noexcept {
-        Assign(pos, resolve("UnityEngine.Transform::get_position_Injected"));
-        Assign(setPos, resolve("UnityEngine.Transform::set_position_Injected"));
-        Assign(rot, resolve("UnityEngine.Transform::get_rotation_Injected"));
-        Assign(setRot, resolve("UnityEngine.Transform::set_rotation_Injected"));
+    template<class PoseCalls>
+    void WorldPose(PoseCalls& pose) noexcept {
+        Assign(pose.getPosition, resolve("UnityEngine.Transform::get_position_Injected"));
+        Assign(pose.setPosition, resolve("UnityEngine.Transform::set_position_Injected"));
+        Assign(pose.getRotation, resolve("UnityEngine.Transform::get_rotation_Injected"));
+        Assign(pose.setRotation, resolve("UnityEngine.Transform::set_rotation_Injected"));
     }
 
-    template<class GetVector, class SetVector, class GetQuat, class SetQuat>
-    void LocalPose(GetVector& pos, SetVector& setPos, GetQuat& rot, SetQuat& setRot) noexcept {
-        Assign(pos, resolve("UnityEngine.Transform::get_localPosition_Injected"));
-        Assign(setPos, resolve("UnityEngine.Transform::set_localPosition_Injected"));
-        Assign(rot, resolve("UnityEngine.Transform::get_localRotation_Injected"));
-        Assign(setRot, resolve("UnityEngine.Transform::set_localRotation_Injected"));
+    template<class PoseCalls>
+    void LocalPose(PoseCalls& pose) noexcept {
+        Assign(pose.getPosition, resolve("UnityEngine.Transform::get_localPosition_Injected"));
+        Assign(pose.setPosition, resolve("UnityEngine.Transform::set_localPosition_Injected"));
+        Assign(pose.getRotation, resolve("UnityEngine.Transform::get_localRotation_Injected"));
+        Assign(pose.setRotation, resolve("UnityEngine.Transform::set_localRotation_Injected"));
     }
 };
 
@@ -217,20 +217,6 @@ Status ValidateTrackedObject(Il2CppRuntimeApi* api, uint64_t& readFaults, Il2Cpp
     if (expected && expected != native) return Status::DestroyedObject;
     if (output) *output = native;
     return Status::Ok;
-}
-
-template <typename Entry, size_t capacity>
-int32_t FindTracked(const Entry (&entries)[capacity], size_t used, void* Entry::*identity,
-                    void* native, int32_t* freeIndex) noexcept {
-    int32_t free = -1;
-    for (size_t i = 0; i < used; ++i) {
-        if (entries[i].occupied) {
-            if (entries[i].*identity == native) return static_cast<int32_t>(i);
-        } else if (free < 0) free = static_cast<int32_t>(i);
-    }
-    if (free < 0 && used < capacity) free = static_cast<int32_t>(used);
-    if (freeIndex) *freeIndex = free;
-    return -1;
 }
 
 } // namespace ugevr::il2cpp

@@ -16,10 +16,9 @@
 #include <cstdlib>
 #include <thread>
 
-namespace {
+#include "MockIl2CppRigFlags.h"
 
-constexpr uint32_t kStripAll = 1u << 0;
-constexpr uint32_t kRejectRestoreWrite = 1u << 2;
+namespace {
 
 using ReentrancyHookFn = void(__cdecl*)();
 

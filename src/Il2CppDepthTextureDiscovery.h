@@ -1,6 +1,6 @@
 #pragma once
 
-#include "Il2CppRuntimeApi.h"
+#include "Il2CppTrackedChanges.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -163,13 +163,7 @@ public:
     static const char* StatusName(Il2CppDepthStatus status) noexcept;
 
 private:
-    struct TrackedCameraEntry {
-        bool occupied = false;
-        Il2CppObject* managedObject = nullptr;
-        void* nativePtr = nullptr;
-        Il2CppGcHandle gcHandle = 0u;
-        uint32_t originalMode = 0u;
-    };
+    using Changes = TrackedChanges<Il2CppDepthStatus, uint32_t, kMaxTrackedCameras>;
 
     struct ManagedSpanWrapper {
         const void* begin;
@@ -195,9 +189,8 @@ private:
         void* expectedNativePtr,
         void** outNativePtr) noexcept;
     void* CallTarget(Il2CppObject* managedObj, void* nativePtr) const noexcept;
-    int32_t FindTrackedByNativePtr(void* nativePtr, int32_t* outFreeIdx = nullptr) const noexcept;
-    void FreeEntryGcHandle(TrackedCameraEntry& entry) noexcept;
-    Il2CppDepthStatus RestoreEntry(TrackedCameraEntry& entry, bool& outSkippedDestroyedOrReplaced) noexcept;
+    Il2CppDepthStatus WriteAndVerify(Il2CppObject* camera, void* native, uint32_t mode, uint32_t& observed) noexcept;
+    Il2CppDepthStatus RestoreEntry(Il2CppObject* object, const Changes::Entry& entry) noexcept;
     Il2CppDepthStatus QuerySingleGlobalTexture(int32_t propertyId, Il2CppGlobalTextureInfo* outInfo) noexcept;
 
     Il2CppRuntimeApi* api_ = nullptr;
@@ -207,7 +200,6 @@ private:
     Il2CppClass* textureClass_ = nullptr;
     bool initialized_ = false;
     uint32_t ownerThreadId_ = 0u;
-    size_t trackedHighWater_ = 0u;
     Il2CppDepthDiagnostics diagnostics_{};
 
     GetInt32Fn getDepthTextureMode_ = nullptr;
@@ -220,7 +212,7 @@ private:
     GetInt32Fn getTextureHeight_ = nullptr;
     decltype(Il2CppRuntimeExports::string_new) stringNew_ = nullptr;
 
-    TrackedCameraEntry tracked_[kMaxTrackedCameras]{};
+    Changes tracked_{api_, diagnostics_.trackedCameraCount, diagnostics_.destroyedOrReplacedSkips, diagnostics_.totalRestorations};
 };
 
 } // namespace ugevr::il2cpp
