@@ -645,7 +645,7 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
         (options.d3d11 && ext.d3d12VrsEnabled))
         return finish(Status::InvalidArgument);
     auto next = adaptive_;
-    const float scale = next.Update(ext, requested);
+    float scale = next.Update(ext, requested);
     auto desc = frameDesc.eyeTextureDesc;
     if (!Il2CppEyeTexturePool::ApplyScale(desc, scale)) return finish(Status::InvalidArgument);
     if (!request.HasFiniteMatrices()) return finish(Status::InvalidValue);
@@ -662,8 +662,22 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
 
     Il2CppEyeTexturePair pair{};
     auto& poolStatus = outSubmission->poolStatus;
-    const bool scaled = desc != frameDesc.eyeTextureDesc;
+    bool scaled = desc != frameDesc.eyeTextureDesc;
     poolStatus = eyePool_.AcquirePair(desc, &pair, scaled);
+    if (poolStatus != Il2CppEyeTexturePoolStatus::Ok && scaled && ext.dynamicResolutionEnabled) {
+        // Scaled-pool budget exceeded or scaled allocation rejected: fall back cleanly to native extent.
+        desc = frameDesc.eyeTextureDesc;
+        scaled = false;
+        scale = 1.0f;
+        next.scale = 20;
+        next.pressure = 0;
+        next.recovery = 0;
+        if (eyePool_.HasActivePair() && eyePool_.ActiveLeaseCount() && eyePool_.ActiveDesc() == desc) {
+            ++diagnostics_.rejectedWhilePairLeased;
+            return finish(Status::InFlightLeaseActive);
+        }
+        poolStatus = eyePool_.AcquirePair(desc, &pair, false);
+    }
     if (poolStatus != Il2CppEyeTexturePoolStatus::Ok) return finish(MapPoolStatus(poolStatus));
 
     uint64_t leaseToken = 0;

@@ -229,7 +229,10 @@ void UNITY_INTERFACE_API RenderPass(int id, void* data) {
                         cmd->fenceValue = receipt;
                         passes->cas.AdvanceRetire(nextFence, receipt);
                     } else {
-                        passes->cas.DiscardRetire(nextFence);
+                        // ExecuteCommandList was already invoked; Unity may have accepted the work.
+                        // Retain both slot and CAS flights rather than freeing potentially in-flight resources.
+                        cmd->fenceValue = UINT64_MAX;
+                        passes->cas.AdvanceRetire(nextFence, UINT64_MAX);
                     }
                 } else {
                     cmd->list->Close();
