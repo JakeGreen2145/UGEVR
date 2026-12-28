@@ -3,6 +3,7 @@ using System.IO;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Ugevr.Il2Cpp;
+using RestoreMode = Ugevr.Il2Cpp.Il2CppCameraMatrixRestoreMode;
 
 static class Program
 {
@@ -309,29 +310,30 @@ static class Program
         var leftProj = MakeDiagMatrix(1.1f, 1.2f, -1.01f, 0f);
         var rightProj = MakeDiagMatrix(1.15f, 1.2f, -1.01f, 0f);
 
+        var left = new Il2CppEyeRenderRequest((IntPtr)0x301, leftView, leftProj);
+        var right = new Il2CppEyeRenderRequest((IntPtr)0x302, rightView, rightProj);
+        Il2CppStereoPassRequest Request(RestoreMode view = RestoreMode.ResetToAutomatic,
+            RestoreMode projection = RestoreMode.ResetToAutomatic, bool main = false, bool alias = false) =>
+            new(main ? IntPtr.Zero : (IntPtr)0x100, left, alias ? left : right, view, projection);
+
         // 0. Fail-closed check: Unspecified restore mode for view or projection refuses BEFORE any camera mutation.
         {
             var transport = new StubTransport { CurrentTargetTexture = (IntPtr)0xBEEF };
             using var client = new Il2CppIcallClient(transport);
             var driver = new Il2CppStereoEyeDriver(client);
 
-            var reqDefault = new Il2CppStereoPassRequest(
-                (IntPtr)0x100,
-                new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
-                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj),
-                Il2CppCameraMatrixRestoreMode.Unspecified,
-                Il2CppCameraMatrixRestoreMode.ResetToAutomatic);
+            var alias = Request(alias: true);
+            Check(driver.RenderStereoPair(alias).Status == Il2CppStatus.InvalidArgument &&
+                  transport.SetTargetCount == 0 && transport.RenderCount == 0,
+                "Aliased render targets refused before mutation");
+
+            var reqDefault = Request(view: RestoreMode.Unspecified);
             var outDefault = driver.RenderStereoPair(in reqDefault);
             Check(outDefault.Status == Il2CppStatus.InvalidArgument && outDefault.RestoredCleanly &&
                   transport.SetTargetCount == 0 && transport.RenderCount == 0,
                 "Unspecified view restore mode must fail closed before mutation");
 
-            var reqProjUnspec = new Il2CppStereoPassRequest(
-                (IntPtr)0x100,
-                new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
-                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj),
-                Il2CppCameraMatrixRestoreMode.ResetToAutomatic,
-                Il2CppCameraMatrixRestoreMode.Unspecified);
+            var reqProjUnspec = Request(projection: RestoreMode.Unspecified);
             var outProjUnspec = driver.RenderStereoPair(in reqProjUnspec);
             Check(outProjUnspec.Status == Il2CppStatus.InvalidArgument && outProjUnspec.RestoredCleanly &&
                   transport.SetTargetCount == 0 && transport.RenderCount == 0,
@@ -345,12 +347,7 @@ static class Program
             using var client = new Il2CppIcallClient(transport);
             var driver = new Il2CppStereoEyeDriver(client);
 
-            var req = new Il2CppStereoPassRequest(
-                IntPtr.Zero,
-                new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
-                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj),
-                Il2CppCameraMatrixRestoreMode.ResetToAutomatic,
-                Il2CppCameraMatrixRestoreMode.ResetToAutomatic);
+            var req = Request(main: true);
 
             var outcome = driver.RenderStereoPair(in req);
             Check(outcome.Status == Il2CppStatus.Ok && outcome.BothEyesRendered && outcome.RestoredCleanly, "stereo happy path");
@@ -362,6 +359,14 @@ static class Program
             Check(transport.CurrentTargetTexture == (IntPtr)0xBEEF, "original targetTexture restored");
             Check(transport.ResetViewCount == 1 && transport.ResetProjCount == 1, "explicit view & proj matrices reset");
             Check(!transport.ExplicitViewMatrix && !transport.ExplicitProjMatrix, "automatic camera flags restored");
+
+            long before = GC.GetAllocatedBytesForCurrentThread();
+            for (int frame = 0; frame < 1000; ++frame)
+            {
+                var pair = driver.RenderStereoPair(req);
+                Check(pair.BothEyesRendered && pair.RestoredCleanly, "steady-state eye pair");
+            }
+            Check(GC.GetAllocatedBytesForCurrentThread() == before, "zero managed allocations for direct target pairs");
 
             // Regression check: subsequent Transform position & Camera FOV updates MUST drive view/projection matrices!
             Check(client.TrySetTransformPosition((IntPtr)0x200, new Il2CppVec3(12f, -4f, 9f)) == Il2CppStatus.Ok, "move transform");
@@ -396,12 +401,7 @@ static class Program
             using var client = new Il2CppIcallClient(transport);
             var driver = new Il2CppStereoEyeDriver(client);
 
-            var req = new Il2CppStereoPassRequest(
-                (IntPtr)0x100,
-                new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
-                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj),
-                Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrix,
-                Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrix);
+            var req = Request(view: RestoreMode.RestoreCapturedMatrix, projection: RestoreMode.RestoreCapturedMatrix);
 
             var outcome = driver.RenderStereoPair(in req);
             Check(outcome.Status == Il2CppStatus.Ok && outcome.BothEyesRendered && outcome.RestoredCleanly,
@@ -414,12 +414,7 @@ static class Program
 
             // Mixed mode: automatic view + explicit TAA-jittered projection.
             transport.ExplicitViewMatrix = false;
-            var mixedReq = new Il2CppStereoPassRequest(
-                (IntPtr)0x100,
-                new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
-                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj),
-                Il2CppCameraMatrixRestoreMode.ResetToAutomatic,
-                Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrix);
+            var mixedReq = Request(projection: RestoreMode.RestoreCapturedMatrix);
             var mixedOut = driver.RenderStereoPair(in mixedReq);
             Check(mixedOut.Status == Il2CppStatus.Ok && mixedOut.RestoredCleanly, "mixed mode succeeded");
             Check(!transport.ExplicitViewMatrix && transport.ExplicitProjMatrix &&
@@ -439,8 +434,8 @@ static class Program
                 (IntPtr)0x100,
                 new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
                 new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in badProj),
-                Il2CppCameraMatrixRestoreMode.ResetToAutomatic,
-                Il2CppCameraMatrixRestoreMode.ResetToAutomatic);
+                RestoreMode.ResetToAutomatic,
+                RestoreMode.ResetToAutomatic);
 
             var outcome = driver.RenderStereoPair(in req);
             Check(outcome.Status == Il2CppStatus.InvalidValue && outcome.RestoredCleanly, "NaN matrix pre-validated");
@@ -454,12 +449,7 @@ static class Program
             using var client = new Il2CppIcallClient(transport);
             var driver = new Il2CppStereoEyeDriver(client);
 
-            var req = new Il2CppStereoPassRequest(
-                (IntPtr)0x100,
-                new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
-                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj),
-                Il2CppCameraMatrixRestoreMode.ResetToAutomatic,
-                Il2CppCameraMatrixRestoreMode.ResetToAutomatic);
+            var req = Request();
 
             var outcome = driver.RenderStereoPair(in req);
             Check(outcome.Status == Il2CppStatus.DestroyedObject && outcome.RestoredCleanly, "right eye failure still restored");
@@ -482,12 +472,7 @@ static class Program
             using var client = new Il2CppIcallClient(transport, fallbacks);
             var driver = new Il2CppStereoEyeDriver(client);
 
-            var req = new Il2CppStereoPassRequest(
-                (IntPtr)0x100,
-                new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
-                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj),
-                Il2CppCameraMatrixRestoreMode.ResetToAutomatic,
-                Il2CppCameraMatrixRestoreMode.ResetToAutomatic);
+            var req = Request();
 
             bool threw = false;
             try { driver.RenderStereoPair(in req); }
@@ -523,12 +508,7 @@ static class Program
             using var client = new Il2CppIcallClient(transport, fallbacks);
             var driver = new Il2CppStereoEyeDriver(client);
 
-            var req = new Il2CppStereoPassRequest(
-                (IntPtr)0x100,
-                new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
-                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj),
-                Il2CppCameraMatrixRestoreMode.ResetToAutomatic,
-                Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrix);
+            var req = Request(projection: RestoreMode.RestoreCapturedMatrix);
 
             bool threw = false;
             try { driver.RenderStereoPair(in req); }
@@ -550,12 +530,7 @@ static class Program
             using var client = new Il2CppIcallClient(transport);
             var driver = new Il2CppStereoEyeDriver(client);
 
-            var req = new Il2CppStereoPassRequest(
-                (IntPtr)0x100,
-                new Il2CppEyeRenderRequest((IntPtr)0x301, in leftView, in leftProj),
-                new Il2CppEyeRenderRequest((IntPtr)0x302, in rightView, in rightProj),
-                Il2CppCameraMatrixRestoreMode.ResetToAutomatic,
-                Il2CppCameraMatrixRestoreMode.ResetToAutomatic);
+            var req = Request();
 
             var outcome = driver.RenderStereoPair(in req);
             Check(!outcome.RestoredCleanly && outcome.RestoreStatus == Il2CppStatus.DestroyedObject &&

@@ -67,7 +67,7 @@ namespace Ugevr.Il2Cpp
     // Enforces strict owner-thread discipline, per-frame SRP pipeline swap tracking, single-active
     // GPU frame lease custody (including partial-render retained leases), fail-closed matrix restore
     // mode validation, retryable quiescing Shutdown(), and safe Dispose() without premature DLL unload.
-    public sealed unsafe class Il2CppStereoSessionAdapter : IDisposable
+    public sealed class Il2CppStereoSessionAdapter : IDisposable
     {
         readonly Il2CppStereoRuntimeClient client;
         readonly NativeSession<Status> session;
@@ -105,24 +105,6 @@ namespace Ugevr.Il2Cpp
                 Status.Ok, Status.NotInitialized, Status.WrongThread, Status.Busy, Status.ShuttingDown);
         }
 
-        static bool IsValidRestoreMode(UgevrIl2CppMatrixRestoreMode mode)
-        {
-            return mode == UgevrIl2CppMatrixRestoreMode.ResetToAutomatic ||
-                   mode == UgevrIl2CppMatrixRestoreMode.RestoreCapturedMatrix;
-        }
-
-        static bool IsFiniteMat4(in Il2CppMat4 mat)
-        {
-            fixed (float* p = mat.M)
-            {
-                for (int i = 0; i < 16; i++)
-                {
-                    if (!float.IsFinite(p[i])) return false;
-                }
-            }
-            return true;
-        }
-
         static Status ValidateFrameRequest(in Il2CppStereoSessionFrameRequest req)
         {
             if (req.Width <= 0 || req.Width > 16384 || req.Height <= 0 || req.Height > 16384)
@@ -131,12 +113,11 @@ namespace Ugevr.Il2Cpp
                 return Status.InvalidValue;
             if (req.DepthBits < 0 || req.DepthBits > 32)
                 return Status.InvalidValue;
-            if (!IsValidRestoreMode(req.ViewMatrixRestoreMode) || !IsValidRestoreMode(req.ProjectionMatrixRestoreMode))
-                return Status.InvalidValue;
-            if (!IsFiniteMat4(in req.LeftWorldToCameraMatrix) ||
-                !IsFiniteMat4(in req.LeftProjectionMatrix) ||
-                !IsFiniteMat4(in req.RightWorldToCameraMatrix) ||
-                !IsFiniteMat4(in req.RightProjectionMatrix))
+            if (Il2CppStereoPreflight.Validate(
+                (Il2CppCameraMatrixRestoreMode)req.ViewMatrixRestoreMode,
+                (Il2CppCameraMatrixRestoreMode)req.ProjectionMatrixRestoreMode,
+                req.LeftWorldToCameraMatrix, req.LeftProjectionMatrix,
+                req.RightWorldToCameraMatrix, req.RightProjectionMatrix) != Il2CppStatus.Ok)
                 return Status.InvalidValue;
             if (req.RigRootName != null && req.RigRootName.Length >= 63)
                 return Status.InvalidArgument;
@@ -274,24 +255,20 @@ namespace Ugevr.Il2Cpp
                     framesAttempted++;
                     result.Status = renderStatus;
 
-                    if (renderStatus == Status.Ok && result.Submission.HasValidLease != 0 && result.Submission.LeaseToken != 0ul)
-                    {
-                        framesRendered++;
-                        activeLeaseToken = result.Submission.LeaseToken;
-                        result.LeaseToken = result.Submission.LeaseToken;
-                        result.RequiresLeaseRetirement = true;
-                    }
+                    bool rendered = renderStatus == Status.Ok && result.Submission.HasValidLease != 0 &&
+                                    result.Submission.LeaseToken != 0;
+                    bool retained = result.Submission.LeaseRetained != 0 && result.Submission.LeaseToken != 0;
+                    if (rendered) framesRendered++;
                     else
                     {
                         framesFailed++;
-                        if (result.Submission.LeaseRetained != 0 && result.Submission.LeaseToken != 0ul)
-                        {
-                            // Partial-render failure still holds GPU custody; caller must retire this lease.
-                            partialRenderLeasesRetained++;
-                            activeLeaseToken = result.Submission.LeaseToken;
-                            result.LeaseToken = result.Submission.LeaseToken;
-                            result.RequiresLeaseRetirement = true;
-                        }
+                        if (retained) partialRenderLeasesRetained++;
+                    }
+                    // The same retirement path handles a submitted pair and a partial GPU write.
+                    if (rendered || retained)
+                    {
+                        activeLeaseToken = result.LeaseToken = result.Submission.LeaseToken;
+                        result.RequiresLeaseRetirement = true;
                     }
                 }
             }

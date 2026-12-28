@@ -150,8 +150,6 @@ public:
     static const char* StatusName(Il2CppStereoHostStatus status) noexcept;
 
 private:
-    static bool IsFiniteMat4(const Il2CppMat4& mat) noexcept;
-    static bool IsValidRestoreMode(Il2CppMatrixRestoreMode mode) noexcept;
     static Il2CppStereoHostStatus MapPoolStatus(Il2CppEyeTexturePoolStatus st) noexcept;
     static Il2CppStereoHostStatus MapCoordinatorStatus(Il2CppStereoCoordinatorStatus st) noexcept;
     void RefreshPoolDiagnostics() noexcept;

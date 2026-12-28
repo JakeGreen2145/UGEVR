@@ -64,18 +64,6 @@ const char* Il2CppStereoCoordinator::StatusName(Il2CppStereoCoordinatorStatus st
     }
 }
 
-bool Il2CppStereoCoordinator::IsValidRestoreMode(Il2CppMatrixRestoreMode mode) noexcept {
-    return mode == Il2CppMatrixRestoreMode::ResetToAutomatic ||
-           mode == Il2CppMatrixRestoreMode::RestoreCapturedMatrix;
-}
-
-bool Il2CppStereoCoordinator::IsFiniteMat4(const Il2CppMat4& mat) noexcept {
-    for (int i = 0; i < 16; ++i) {
-        if (!std::isfinite(mat.m[i])) return false;
-    }
-    return true;
-}
-
 bool Il2CppStereoCoordinator::NameEquals(const char* a, const char* b, bool caseInsensitive) noexcept {
     if (!a || !b) return false;
     if (!caseInsensitive) {
@@ -210,69 +198,42 @@ Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::Initialize(
     return Il2CppStereoCoordinatorStatus::Ok;
 }
 
+static Il2CppStereoCoordinatorStatus ObjectStatus(Il2CppRuntimeStatus status) noexcept {
+    using Status = Il2CppStereoCoordinatorStatus;
+    switch (status) {
+    case Il2CppRuntimeStatus::Ok: return Status::Ok;
+    case Il2CppRuntimeStatus::ReadFault: return Status::ReadFault;
+    case Il2CppRuntimeStatus::DestroyedObject: return Status::DestroyedObject;
+    default: return Status::InvalidTargetObject;
+    }
+}
+
 Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::ValidateManagedObject(
-    Il2CppObject* obj,
-    Il2CppClass* requiredClass,
-    void** outNativePtr,
-    Il2CppRuntimeStatus* outRuntimeStatus) const noexcept {
-    if (outNativePtr) *outNativePtr = nullptr;
-    if (outRuntimeStatus) *outRuntimeStatus = Il2CppRuntimeStatus::Ok;
+    Il2CppObject* obj, Il2CppClass* requiredClass, void*& native, Il2CppRuntimeStatus& runtime) const noexcept {
+    native = nullptr;
     if (!obj) {
-        if (outRuntimeStatus) *outRuntimeStatus = Il2CppRuntimeStatus::InvalidArgument;
+        runtime = Il2CppRuntimeStatus::InvalidArgument;
         return Il2CppStereoCoordinatorStatus::InvalidArgument;
     }
     if (!api_) {
-        if (outRuntimeStatus) *outRuntimeStatus = Il2CppRuntimeStatus::NotInitialized;
+        runtime = Il2CppRuntimeStatus::NotInitialized;
         return Il2CppStereoCoordinatorStatus::NotInitialized;
     }
-
     if (!requiredClass) {
-        if (outRuntimeStatus) *outRuntimeStatus = Il2CppRuntimeStatus::NotUnityObject;
-        return Il2CppStereoCoordinatorStatus::InvalidTargetObject;
-    }
-
-    void* nativePtr = nullptr;
-    if (cachedPtrOffsetResolved_) {
-        const Il2CppRuntimeStatus fastStatus = SafeValidateAndReadCachedPtr(
-            api_->Exports(), obj, requiredClass, cachedPtrOffset_, &nativePtr);
-        if (outRuntimeStatus) *outRuntimeStatus = fastStatus;
-        if (fastStatus == Il2CppRuntimeStatus::Ok) {
-            if (outNativePtr) *outNativePtr = nativePtr;
-            return Il2CppStereoCoordinatorStatus::Ok;
+        runtime = Il2CppRuntimeStatus::NotUnityObject;
+    } else if (cachedPtrOffsetResolved_) {
+        runtime = SafeValidateAndReadCachedPtr(api_->Exports(), obj, requiredClass, cachedPtrOffset_, &native);
+    } else {
+        runtime = api_->TryReadCachedNativePtr(obj, &native);
+        if (runtime == Il2CppRuntimeStatus::Ok) {
+            const auto sub = SafeCheckSubclass(api_->Exports(), obj, requiredClass);
+            if (sub != SubclassCheckResult::Match)
+                runtime = sub == SubclassCheckResult::ReadFault ? Il2CppRuntimeStatus::ReadFault
+                                                               : Il2CppRuntimeStatus::NotUnityObject;
         }
-        if (fastStatus == Il2CppRuntimeStatus::ReadFault) {
-            return Il2CppStereoCoordinatorStatus::ReadFault;
-        }
-        if (fastStatus == Il2CppRuntimeStatus::DestroyedObject) {
-            return Il2CppStereoCoordinatorStatus::DestroyedObject;
-        }
-        return Il2CppStereoCoordinatorStatus::InvalidTargetObject;
     }
-
-    const Il2CppRuntimeStatus ptrStatus = api_->TryReadCachedNativePtr(obj, &nativePtr);
-    if (outRuntimeStatus) *outRuntimeStatus = ptrStatus;
-    if (ptrStatus == Il2CppRuntimeStatus::ReadFault) {
-        return Il2CppStereoCoordinatorStatus::ReadFault;
-    }
-    if (ptrStatus == Il2CppRuntimeStatus::DestroyedObject) {
-        return Il2CppStereoCoordinatorStatus::DestroyedObject;
-    }
-    if (ptrStatus != Il2CppRuntimeStatus::Ok) {
-        return Il2CppStereoCoordinatorStatus::InvalidTargetObject;
-    }
-
-    const SubclassCheckResult sub = SafeCheckSubclass(api_->Exports(), obj, requiredClass);
-    if (sub == SubclassCheckResult::ReadFault) {
-        if (outRuntimeStatus) *outRuntimeStatus = Il2CppRuntimeStatus::ReadFault;
-        return Il2CppStereoCoordinatorStatus::ReadFault;
-    }
-    if (sub != SubclassCheckResult::Match) {
-        if (outRuntimeStatus) *outRuntimeStatus = Il2CppRuntimeStatus::NotUnityObject;
-        return Il2CppStereoCoordinatorStatus::InvalidTargetObject;
-    }
-
-    if (outNativePtr) *outNativePtr = nativePtr;
-    return Il2CppStereoCoordinatorStatus::Ok;
+    if (runtime != Il2CppRuntimeStatus::Ok) native = nullptr;
+    return ObjectStatus(runtime);
 }
 
 static Il2CppRuntimeStatus SafeReadCachedPtrOnly(
@@ -293,96 +254,52 @@ static Il2CppRuntimeStatus SafeReadCachedPtrOnly(
 }
 
 Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::ValidateLiveNativePtr(
-    Il2CppObject* obj,
-    void* expectedNativePtr,
-    Il2CppRuntimeStatus* outRuntimeStatus) const noexcept {
-    if (outRuntimeStatus) *outRuntimeStatus = Il2CppRuntimeStatus::Ok;
+    Il2CppObject* obj, void* expectedNativePtr, Il2CppRuntimeStatus& runtime) const noexcept {
     if (!obj || !expectedNativePtr || !api_) {
-        if (outRuntimeStatus) *outRuntimeStatus = Il2CppRuntimeStatus::InvalidArgument;
+        runtime = Il2CppRuntimeStatus::InvalidArgument;
         return Il2CppStereoCoordinatorStatus::InvalidTargetObject;
     }
-
-    void* nativePtr = nullptr;
-    const Il2CppRuntimeStatus ptrStatus = cachedPtrOffsetResolved_
-        ? SafeReadCachedPtrOnly(obj, cachedPtrOffset_, &nativePtr)
-        : api_->TryReadCachedNativePtr(obj, &nativePtr);
-    if (outRuntimeStatus) *outRuntimeStatus = ptrStatus;
-    if (ptrStatus == Il2CppRuntimeStatus::ReadFault) {
-        return Il2CppStereoCoordinatorStatus::ReadFault;
-    }
-    if (ptrStatus == Il2CppRuntimeStatus::DestroyedObject) {
-        return Il2CppStereoCoordinatorStatus::DestroyedObject;
-    }
-    if (ptrStatus != Il2CppRuntimeStatus::Ok) {
-        return Il2CppStereoCoordinatorStatus::InvalidTargetObject;
-    }
-    if (nativePtr != expectedNativePtr) {
-        if (outRuntimeStatus) *outRuntimeStatus = Il2CppRuntimeStatus::DestroyedObject;
-        return Il2CppStereoCoordinatorStatus::DestroyedObject;
-    }
-    return Il2CppStereoCoordinatorStatus::Ok;
+    void* native = nullptr;
+    runtime = cachedPtrOffsetResolved_
+        ? SafeReadCachedPtrOnly(obj, cachedPtrOffset_, &native)
+        : api_->TryReadCachedNativePtr(obj, &native);
+    if (runtime == Il2CppRuntimeStatus::Ok && native != expectedNativePtr)
+        runtime = Il2CppRuntimeStatus::DestroyedObject;
+    return ObjectStatus(runtime);
 }
 
 Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::ResolveCameraForFrame(
     const Il2CppStereoFrameRequest& request,
-    Il2CppObject** outCameraObj,
-    void** outCameraNativePtr,
     Il2CppStereoFrameReport& report) noexcept {
-    *outCameraObj = nullptr;
-    *outCameraNativePtr = nullptr;
-
-    if (request.overrideCamera != nullptr) {
-        void* camNative = nullptr;
-        Il2CppRuntimeStatus rtStatus = Il2CppRuntimeStatus::Ok;
-        const Il2CppStereoCoordinatorStatus valStatus =
-            ValidateManagedObject(request.overrideCamera, cameraClass_, &camNative, &rtStatus);
-        report.runtimeStatus = rtStatus;
-        if (valStatus != Il2CppStereoCoordinatorStatus::Ok) {
-            return valStatus;
+    using Status = Il2CppStereoCoordinatorStatus;
+    const Il2CppCameraInfo* primary = nullptr;
+    Il2CppObject* camera = request.overrideCamera;
+    if (!camera) {
+        if (!discovery_.IsInitialized()) {
+            report.runtimeStatus = Il2CppRuntimeStatus::MissingExport;
+            return Status::MissingCapabilities;
         }
-        report.discoveredCameraCount = 1u;
-        *outCameraObj = request.overrideCamera;
-        *outCameraNativePtr = camNative;
-        return Il2CppStereoCoordinatorStatus::Ok;
+        report.runtimeStatus = discovery_.Discover(discoverySnapshot_);
+        report.discoveredCameraCount = discoverySnapshot_.inspectedCameraCount;
+        if (report.runtimeStatus != Il2CppRuntimeStatus::Ok) return Status::NoPrimaryCamera;
+        primary = discoverySnapshot_.PrimaryCamera();
+        if (!primary || !primary->managedObject) return Status::NoPrimaryCamera;
+        camera = primary->managedObject;
     }
 
-    if (!discovery_.IsInitialized()) {
-        report.runtimeStatus = Il2CppRuntimeStatus::MissingExport;
-        return Il2CppStereoCoordinatorStatus::MissingCapabilities;
-    }
-
-    const Il2CppRuntimeStatus discStatus = discovery_.Discover(discoverySnapshot_);
-    report.runtimeStatus = discStatus;
-    report.discoveredCameraCount = discoverySnapshot_.inspectedCameraCount;
-    if (discStatus != Il2CppRuntimeStatus::Ok) {
-        return Il2CppStereoCoordinatorStatus::NoPrimaryCamera;
-    }
-
-    const Il2CppCameraInfo* primary = discoverySnapshot_.PrimaryCamera();
-    if (!primary || !primary->managedObject) {
-        return Il2CppStereoCoordinatorStatus::NoPrimaryCamera;
-    }
-
-    void* camNative = nullptr;
-    Il2CppRuntimeStatus rtStatus = Il2CppRuntimeStatus::Ok;
-    const Il2CppStereoCoordinatorStatus valStatus =
-        ValidateManagedObject(primary->managedObject, cameraClass_, &camNative, &rtStatus);
-    report.runtimeStatus = rtStatus;
-    if (valStatus != Il2CppStereoCoordinatorStatus::Ok) {
-        return valStatus;
-    }
-
-    CopyFixedString(report.cameraName, sizeof(report.cameraName), primary->name);
-    *outCameraObj = primary->managedObject;
-    *outCameraNativePtr = camNative;
-    return Il2CppStereoCoordinatorStatus::Ok;
+    const auto status = ValidateManagedObject(camera, cameraClass_, report.cameraNativePtr, report.runtimeStatus);
+    if (status != Status::Ok) return status;
+    report.cameraObject = camera;
+    if (primary) CopyFixedString(report.cameraName, sizeof(report.cameraName), primary->name);
+    else report.discoveredCameraCount = 1u;
+    return Status::Ok;
 }
 
 bool Il2CppStereoCoordinator::ValidateCachedRigHandle(const Il2CppTransformHandle& handle) const noexcept {
     if (!handle.managedObject || !api_ || !transformClass_) return false;
     void* currentNative = nullptr;
     Il2CppRuntimeStatus rtStatus = Il2CppRuntimeStatus::Ok;
-    if (ValidateManagedObject(handle.managedObject, transformClass_, &currentNative, &rtStatus) !=
+    if (ValidateManagedObject(handle.managedObject, transformClass_, currentNative, rtStatus) !=
         Il2CppStereoCoordinatorStatus::Ok) {
         return false;
     }
@@ -443,7 +360,7 @@ void Il2CppStereoCoordinator::ResolveAndReadRigHandles(
     auto* camTransformObj = static_cast<Il2CppObject*>(rawCamTransform);
     void* camTransformNative = nullptr;
     Il2CppRuntimeStatus rtStatus = Il2CppRuntimeStatus::Ok;
-    if (ValidateManagedObject(camTransformObj, transformClass_, &camTransformNative, &rtStatus) !=
+    if (ValidateManagedObject(camTransformObj, transformClass_, camTransformNative, rtStatus) !=
         Il2CppStereoCoordinatorStatus::Ok) {
         return;
     }
@@ -492,7 +409,7 @@ void Il2CppStereoCoordinator::ResolveAndReadRigHandles(
                     parentKey = parent.nativePtr;
                 } else {
                     void* parentNative = nullptr;
-                    if (ValidateManagedObject(parent.managedObject, transformClass_, &parentNative, &rtStatus) !=
+                    if (ValidateManagedObject(parent.managedObject, transformClass_, parentNative, rtStatus) !=
                         Il2CppStereoCoordinatorStatus::Ok) {
                         break;
                     }
@@ -569,406 +486,231 @@ void Il2CppStereoCoordinator::ResolveAndReadRigHandles(
     }
 }
 
-Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::PrepareAndRenderEye(
-    Il2CppObject* cameraObj,
-    void* expectedCameraNativePtr,
-    const Il2CppStereoEyeTarget& eye,
-    void* expectedRtNativePtr,
-    const Il2CppBridgeDiagnostics& bridgeDiag,
-    bool& targetDirty,
-    bool& viewDirty,
-    bool& projDirty,
-    Il2CppStereoEyeReport& outEyeReport,
-    Il2CppStereoFrameReport& report) const noexcept {
-    outEyeReport = {};
-    outEyeReport.bridgeStatus = Il2CppOk;
+// A frame owns one camera snapshot and one rollback, including the failure
+// path where a setter mutates the camera and then reports an error.
+struct Il2CppStereoCoordinator::CameraPass {
+    using Status = Il2CppStereoCoordinatorStatus;
+    using Mode = Il2CppMatrixRestoreMode;
 
-    // Revalidate camera and eye RenderTexture liveness + exact nativePtr identity immediately
-    // before eye mutations (class/subclass checks already passed at ExecuteFrame entry).
-    Il2CppRuntimeStatus rtStatus = Il2CppRuntimeStatus::Ok;
-    const Il2CppStereoCoordinatorStatus camVal =
-        ValidateLiveNativePtr(cameraObj, expectedCameraNativePtr, &rtStatus);
-    report.runtimeStatus = rtStatus;
-    if (camVal != Il2CppStereoCoordinatorStatus::Ok) {
-        if (camVal == Il2CppStereoCoordinatorStatus::DestroyedObject) {
-            report.cameraDestroyedMidFrame = true;
-            outEyeReport.bridgeStatus = Il2CppDestroyedObject;
-        }
-        return camVal;
-    }
-
-    const Il2CppStereoCoordinatorStatus rtVal =
-        ValidateLiveNativePtr(eye.renderTexture, expectedRtNativePtr, &rtStatus);
-    report.runtimeStatus = rtStatus;
-    if (rtVal != Il2CppStereoCoordinatorStatus::Ok) {
-        if (rtVal == Il2CppStereoCoordinatorStatus::DestroyedObject) {
-            outEyeReport.bridgeStatus = Il2CppDestroyedObject;
-        }
-        return rtVal;
-    }
-
-    // Ensure RenderTexture backing GPU resource is created when requested.
-    if (eye.ensureRenderTextureCreated) {
-        if (!HasSymbol(bridgeDiag, Il2CppSymRenderTextureIsCreated) ||
-            !HasSymbol(bridgeDiag, Il2CppSymRenderTextureCreate)) {
-            outEyeReport.bridgeStatus = Il2CppSymbolUnavailable;
-            return Il2CppStereoCoordinatorStatus::MissingCapabilities;
-        }
-        uint8_t isCreated = 0u;
-        Il2CppStatus s = bridge_->RenderTextureIsCreated(eye.renderTexture, &isCreated);
-        if (s != Il2CppOk) {
-            outEyeReport.bridgeStatus = s;
-            return (s == Il2CppDestroyedObject)
-                ? Il2CppStereoCoordinatorStatus::DestroyedObject
-                : Il2CppStereoCoordinatorStatus::RenderTextureCreateFailed;
-        }
-        if (isCreated == 0u) {
-            uint8_t created = 0u;
-            s = bridge_->RenderTextureCreate(eye.renderTexture, &created);
-            if (s != Il2CppOk || created == 0u) {
-                outEyeReport.bridgeStatus = (s != Il2CppOk) ? s : Il2CppInvalidValue;
-                return Il2CppStereoCoordinatorStatus::RenderTextureCreateFailed;
-            }
-            outEyeReport.createdRenderTexture = true;
-        }
-    }
-
-    // Best-effort width/height and native GPU texture pointer query when symbols exist.
-    if (HasSymbol(bridgeDiag, Il2CppSymTextureGetWidth) && HasSymbol(bridgeDiag, Il2CppSymTextureGetHeight)) {
-        int32_t w = 0;
-        int32_t h = 0;
-        if (bridge_->TextureGetWidth(eye.renderTexture, &w) == Il2CppOk &&
-            bridge_->TextureGetHeight(eye.renderTexture, &h) == Il2CppOk) {
-            outEyeReport.width = w;
-            outEyeReport.height = h;
-        }
-    }
-    if (HasSymbol(bridgeDiag, Il2CppSymTextureGetNativeTexturePtr)) {
-        void* gpuPtr = nullptr;
-        if (bridge_->TextureGetNativeTexturePtr(eye.renderTexture, &gpuPtr) == Il2CppOk) {
-            outEyeReport.nativeTexturePtr = gpuPtr;
-        }
-    }
-
-    // Record restoration intent BEFORE invoking each setter so partial mutations still roll back.
-    targetDirty = true;
-    Il2CppStatus s = bridge_->CameraSetTargetTexture(cameraObj, eye.renderTexture);
-    if (s != Il2CppOk) {
-        outEyeReport.bridgeStatus = s;
-        return (s == Il2CppDestroyedObject)
-            ? Il2CppStereoCoordinatorStatus::DestroyedObject
-            : Il2CppStereoCoordinatorStatus::EyeRenderFailed;
-    }
-
-    viewDirty = true;
-    s = bridge_->CameraSetWorldToCameraMatrix(cameraObj, &eye.worldToCameraMatrix);
-    if (s != Il2CppOk) {
-        outEyeReport.bridgeStatus = s;
-        return (s == Il2CppDestroyedObject)
-            ? Il2CppStereoCoordinatorStatus::DestroyedObject
-            : Il2CppStereoCoordinatorStatus::EyeRenderFailed;
-    }
-
-    projDirty = true;
-    s = bridge_->CameraSetProjectionMatrix(cameraObj, &eye.projectionMatrix);
-    if (s != Il2CppOk) {
-        outEyeReport.bridgeStatus = s;
-        return (s == Il2CppDestroyedObject)
-            ? Il2CppStereoCoordinatorStatus::DestroyedObject
-            : Il2CppStereoCoordinatorStatus::EyeRenderFailed;
-    }
-
-    // Mark renderAttempted BEFORE invoking CameraRender() so downstream GPU lease owners
-    // know GPU work may have been queued even if CameraRender() returns a failure status.
-    outEyeReport.renderAttempted = true;
-    s = bridge_->CameraRender(cameraObj);
-    if (s != Il2CppOk) {
-        outEyeReport.bridgeStatus = s;
-        return (s == Il2CppDestroyedObject)
-            ? Il2CppStereoCoordinatorStatus::DestroyedObject
-            : Il2CppStereoCoordinatorStatus::EyeRenderFailed;
-    }
-
-    outEyeReport.rendered = true;
-    outEyeReport.bridgeStatus = Il2CppOk;
-    return Il2CppStereoCoordinatorStatus::Ok;
-}
-
-Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::ExecuteFrame(
-    const Il2CppStereoFrameRequest& request,
-    Il2CppStereoFrameReport* outReport) noexcept {
-    if (!outReport) {
-        return Il2CppStereoCoordinatorStatus::InvalidArgument;
-    }
-    *outReport = {};
-
-    if (!initialized_ || !api_ || !bridge_) {
-        outReport->status = Il2CppStereoCoordinatorStatus::NotInitialized;
-        return outReport->status;
-    }
-
-    ++diagnostics_.totalFramesAttempted;
-
-    // 1. Verify bridge is still bound and not drained before any work.
-    Il2CppBridgeDiagnostics bridgeDiag{};
-    const Il2CppStatus diagStatus = bridge_->ReadDiagnostics(&bridgeDiag);
-    if (diagStatus != Il2CppOk || bridgeDiag.bound == 0u || bridgeDiag.drained != 0u) {
-        outReport->bridgeStatus = (diagStatus != Il2CppOk) ? diagStatus : Il2CppDrained;
-        outReport->status = Il2CppStereoCoordinatorStatus::NotInitialized;
-        return outReport->status;
-    }
-    outReport->bridgeStatus = Il2CppOk;
-
-    // 2. Fail closed before any mutation if caller did not explicitly specify BOTH matrix restore modes.
-    if (!IsValidRestoreMode(request.viewMatrixRestoreMode) ||
-        !IsValidRestoreMode(request.projectionMatrixRestoreMode)) {
-        outReport->status = Il2CppStereoCoordinatorStatus::InvalidArgument;
-        return outReport->status;
-    }
-
-    // 3. Verify restore-mode icalls are present BEFORE any mutation.
-    if (request.viewMatrixRestoreMode == Il2CppMatrixRestoreMode::ResetToAutomatic &&
-        !HasSymbol(bridgeDiag, Il2CppSymCameraResetWorldToCameraMatrix)) {
-        outReport->bridgeStatus = Il2CppSymbolUnavailable;
-        outReport->status = Il2CppStereoCoordinatorStatus::MissingCapabilities;
-        return outReport->status;
-    }
-    if (request.viewMatrixRestoreMode == Il2CppMatrixRestoreMode::RestoreCapturedMatrix &&
-        !HasSymbol(bridgeDiag, Il2CppSymCameraGetWorldToCameraMatrix)) {
-        outReport->bridgeStatus = Il2CppSymbolUnavailable;
-        outReport->status = Il2CppStereoCoordinatorStatus::MissingCapabilities;
-        return outReport->status;
-    }
-    if (request.projectionMatrixRestoreMode == Il2CppMatrixRestoreMode::ResetToAutomatic &&
-        !HasSymbol(bridgeDiag, Il2CppSymCameraResetProjectionMatrix)) {
-        outReport->bridgeStatus = Il2CppSymbolUnavailable;
-        outReport->status = Il2CppStereoCoordinatorStatus::MissingCapabilities;
-        return outReport->status;
-    }
-    if (request.projectionMatrixRestoreMode == Il2CppMatrixRestoreMode::RestoreCapturedMatrix &&
-        !HasSymbol(bridgeDiag, Il2CppSymCameraGetProjectionMatrix)) {
-        outReport->bridgeStatus = Il2CppSymbolUnavailable;
-        outReport->status = Il2CppStereoCoordinatorStatus::MissingCapabilities;
-        return outReport->status;
-    }
-
-    // 4. Validate eye RenderTexture handles and eye matrices up front before touching any camera state.
-    if (!request.leftEye.renderTexture || !request.rightEye.renderTexture ||
-        request.leftEye.renderTexture == request.rightEye.renderTexture) {
-        outReport->status = Il2CppStereoCoordinatorStatus::InvalidArgument;
-        return outReport->status;
-    }
-    if (!IsFiniteMat4(request.leftEye.worldToCameraMatrix) ||
-        !IsFiniteMat4(request.leftEye.projectionMatrix) ||
-        !IsFiniteMat4(request.rightEye.worldToCameraMatrix) ||
-        !IsFiniteMat4(request.rightEye.projectionMatrix)) {
-        outReport->status = Il2CppStereoCoordinatorStatus::InvalidValue;
-        return outReport->status;
-    }
-
-    Il2CppRuntimeStatus rtStatus = Il2CppRuntimeStatus::Ok;
-    void* leftRtNative = nullptr;
-    const Il2CppStereoCoordinatorStatus leftRtVal =
-        ValidateManagedObject(request.leftEye.renderTexture, renderTextureClass_, &leftRtNative, &rtStatus);
-    if (leftRtVal != Il2CppStereoCoordinatorStatus::Ok) {
-        outReport->runtimeStatus = rtStatus;
-        outReport->status = leftRtVal;
-        return outReport->status;
-    }
-    void* rightRtNative = nullptr;
-    const Il2CppStereoCoordinatorStatus rightRtVal =
-        ValidateManagedObject(request.rightEye.renderTexture, renderTextureClass_, &rightRtNative, &rtStatus);
-    if (rightRtVal != Il2CppStereoCoordinatorStatus::Ok) {
-        outReport->runtimeStatus = rtStatus;
-        outReport->status = rightRtVal;
-        return outReport->status;
-    }
-    // Reject distinct managed wrappers aliasing the same native RenderTexture m_CachedPtr.
-    if (leftRtNative == rightRtNative) {
-        outReport->status = Il2CppStereoCoordinatorStatus::InvalidArgument;
-        return outReport->status;
-    }
-
-    // 5. Resolve primary world camera (or validate explicit override camera).
-    Il2CppObject* cameraObj = nullptr;
-    void* cameraNativePtr = nullptr;
-    const Il2CppStereoCoordinatorStatus camResolveStatus =
-        ResolveCameraForFrame(request, &cameraObj, &cameraNativePtr, *outReport);
-    if (camResolveStatus != Il2CppStereoCoordinatorStatus::Ok) {
-        outReport->status = camResolveStatus;
-        return outReport->status;
-    }
-    outReport->cameraObject = cameraObj;
-    outReport->cameraNativePtr = cameraNativePtr;
-
-    // 6. Optional HMD/6DOF rig root lookup (cached across frames with SEH liveness revalidation).
-    ResolveAndReadRigHandles(request, cameraObj, cameraNativePtr, *outReport);
-
-    // 7. Capture original camera clip planes, targetTexture, and (if requested) explicit matrices.
-    float nearClip = 0.0f;
-    float farClip = 0.0f;
-    Il2CppStatus s = bridge_->CameraGetNearClipPlane(cameraObj, &nearClip);
-    if (s != Il2CppOk) {
-        outReport->bridgeStatus = s;
-        outReport->status = (s == Il2CppDestroyedObject)
-            ? Il2CppStereoCoordinatorStatus::DestroyedObject
-            : Il2CppStereoCoordinatorStatus::EyeRenderFailed;
-        return outReport->status;
-    }
-    s = bridge_->CameraGetFarClipPlane(cameraObj, &farClip);
-    if (s != Il2CppOk) {
-        outReport->bridgeStatus = s;
-        outReport->status = (s == Il2CppDestroyedObject)
-            ? Il2CppStereoCoordinatorStatus::DestroyedObject
-            : Il2CppStereoCoordinatorStatus::EyeRenderFailed;
-        return outReport->status;
-    }
-    if (!std::isfinite(nearClip) || !std::isfinite(farClip) || nearClip <= 0.0f || farClip <= nearClip) {
-        outReport->status = Il2CppStereoCoordinatorStatus::InvalidValue;
-        return outReport->status;
-    }
-    outReport->nearClip = nearClip;
-    outReport->farClip = farClip;
-
-    void* originalTargetTexture = nullptr;
-    s = bridge_->CameraGetTargetTexture(cameraObj, &originalTargetTexture);
-    if (s != Il2CppOk) {
-        outReport->bridgeStatus = s;
-        outReport->status = (s == Il2CppDestroyedObject)
-            ? Il2CppStereoCoordinatorStatus::DestroyedObject
-            : Il2CppStereoCoordinatorStatus::EyeRenderFailed;
-        return outReport->status;
-    }
-
+    Il2CppStereoCoordinator& owner;
+    const Il2CppStereoFrameRequest& request;
+    Il2CppStereoFrameReport& report;
+    const Il2CppBridgeDiagnostics& bridgeDiag;
+    Il2CppIcallBridge& bridge = *owner.bridge_;
+    Il2CppObject* camera = report.cameraObject;
+    void* originalTarget = nullptr;
     Il2CppMat4 originalView{};
-    if (request.viewMatrixRestoreMode == Il2CppMatrixRestoreMode::RestoreCapturedMatrix) {
-        s = bridge_->CameraGetWorldToCameraMatrix(cameraObj, &originalView);
-        if (s != Il2CppOk) {
-            outReport->bridgeStatus = s;
-            outReport->status = (s == Il2CppDestroyedObject)
-                ? Il2CppStereoCoordinatorStatus::DestroyedObject
-                : Il2CppStereoCoordinatorStatus::EyeRenderFailed;
-            return outReport->status;
-        }
-        if (!IsFiniteMat4(originalView)) {
-            outReport->status = Il2CppStereoCoordinatorStatus::InvalidValue;
-            return outReport->status;
-        }
-    }
-
     Il2CppMat4 originalProj{};
-    if (request.projectionMatrixRestoreMode == Il2CppMatrixRestoreMode::RestoreCapturedMatrix) {
-        s = bridge_->CameraGetProjectionMatrix(cameraObj, &originalProj);
-        if (s != Il2CppOk) {
-            outReport->bridgeStatus = s;
-            outReport->status = (s == Il2CppDestroyedObject)
-                ? Il2CppStereoCoordinatorStatus::DestroyedObject
-                : Il2CppStereoCoordinatorStatus::EyeRenderFailed;
-            return outReport->status;
-        }
-        if (!IsFiniteMat4(originalProj)) {
-            outReport->status = Il2CppStereoCoordinatorStatus::InvalidValue;
-            return outReport->status;
-        }
-    }
-
-    // 8. Transactional Left/Right eye execution with guaranteed rollback.
     bool targetDirty = false;
     bool viewDirty = false;
     bool projDirty = false;
 
-    Il2CppStereoCoordinatorStatus renderStatus = PrepareAndRenderEye(
-        cameraObj, cameraNativePtr, request.leftEye, leftRtNative, bridgeDiag,
-        targetDirty, viewDirty, projDirty, outReport->leftEye, *outReport);
-
-    if (renderStatus == Il2CppStereoCoordinatorStatus::Ok) {
-        renderStatus = PrepareAndRenderEye(
-            cameraObj, cameraNativePtr, request.rightEye, rightRtNative, bridgeDiag,
-            targetDirty, viewDirty, projDirty, outReport->rightEye, *outReport);
+    Status Failure(Il2CppStatus status) noexcept {
+        report.bridgeStatus = status;
+        return status == Il2CppDestroyedObject ? Status::DestroyedObject : Status::EyeRenderFailed;
     }
 
-    // 9. Guaranteed rollback of all mutated camera properties.
-    if (targetDirty || viewDirty || projDirty) {
-        outReport->rollbackAttempted = true;
-        ++diagnostics_.totalRollbacks;
+    Status Capture() noexcept {
+        float nearClip = 0, farClip = 0;
+        auto status = bridge.CameraGetNearClipPlane(camera, &nearClip);
+        if (status == Il2CppOk) status = bridge.CameraGetFarClipPlane(camera, &farClip);
+        if (status != Il2CppOk) return Failure(status);
+        if (!std::isfinite(nearClip) || !std::isfinite(farClip) || nearClip <= 0 || farClip <= nearClip)
+            return Status::InvalidValue;
+        report.nearClip = nearClip;
+        report.farClip = farClip;
 
-        // Revalidate camera liveness before calling restore icalls so a camera destroyed
-        // mid-frame never invokes icalls on a dead native pointer.
-        void* postNativePtr = nullptr;
-        Il2CppRuntimeStatus postRtStatus = Il2CppRuntimeStatus::Ok;
-        const Il2CppStereoCoordinatorStatus postCamVal =
-            ValidateManagedObject(cameraObj, cameraClass_, &postNativePtr, &postRtStatus);
-        if (postCamVal != Il2CppStereoCoordinatorStatus::Ok || postNativePtr != cameraNativePtr) {
-            outReport->cameraDestroyedMidFrame = true;
-            outReport->restoredCleanly = false;
-            outReport->restoreStatus = Il2CppDestroyedObject;
-            outReport->runtimeStatus = postRtStatus;
-            ++diagnostics_.totalMidFrameDestructions;
-            InvalidateRigCache();
-            if (renderStatus == Il2CppStereoCoordinatorStatus::Ok) {
-                renderStatus = Il2CppStereoCoordinatorStatus::DestroyedObject;
+        status = bridge.CameraGetTargetTexture(camera, &originalTarget);
+        if (status != Il2CppOk) return Failure(status);
+        if (request.viewMatrixRestoreMode == Mode::RestoreCapturedMatrix) {
+            status = bridge.CameraGetWorldToCameraMatrix(camera, &originalView);
+            if (status != Il2CppOk) return Failure(status);
+            if (!originalView.IsFinite()) return Status::InvalidValue;
+        }
+        if (request.projectionMatrixRestoreMode == Mode::RestoreCapturedMatrix) {
+            status = bridge.CameraGetProjectionMatrix(camera, &originalProj);
+            if (status != Il2CppOk) return Failure(status);
+            if (!originalProj.IsFinite()) return Status::InvalidValue;
+        }
+        return Status::Ok;
+    }
+
+    Status Draw(const Il2CppStereoEyeTarget& eye, void* nativeTarget, Il2CppStereoEyeReport& result) noexcept {
+        result.bridgeStatus = Il2CppOk;
+        // A Unity callback in the first eye can replace either wrapper's backing object.
+        auto valid = owner.ValidateLiveNativePtr(camera, report.cameraNativePtr, report.runtimeStatus);
+        if (valid == Status::DestroyedObject) report.cameraDestroyedMidFrame = true;
+        if (valid == Status::Ok)
+            valid = owner.ValidateLiveNativePtr(eye.renderTexture, nativeTarget, report.runtimeStatus);
+        if (valid != Status::Ok) {
+            if (valid == Status::DestroyedObject) result.bridgeStatus = Il2CppDestroyedObject;
+            return valid;
+        }
+
+        // Ensure RenderTexture backing GPU resource is created when requested.
+        if (eye.ensureRenderTextureCreated) {
+            if (!HasSymbol(bridgeDiag, Il2CppSymRenderTextureIsCreated) ||
+                !HasSymbol(bridgeDiag, Il2CppSymRenderTextureCreate)) {
+                result.bridgeStatus = Il2CppSymbolUnavailable;
+                return Status::MissingCapabilities;
             }
-        } else {
-            Il2CppStatus firstRestoreFailure = Il2CppOk;
-            auto recordRestore = [&firstRestoreFailure](Il2CppStatus st) noexcept {
-                if (st != Il2CppOk && firstRestoreFailure == Il2CppOk) {
-                    firstRestoreFailure = st;
-                }
-            };
-
-            if (viewDirty) {
-                if (request.viewMatrixRestoreMode == Il2CppMatrixRestoreMode::ResetToAutomatic) {
-                    recordRestore(bridge_->CameraResetWorldToCameraMatrix(cameraObj));
-                } else {
-                    recordRestore(bridge_->CameraSetWorldToCameraMatrix(cameraObj, &originalView));
-                }
+            uint8_t isCreated = 0u;
+            Il2CppStatus s = bridge.RenderTextureIsCreated(eye.renderTexture, &isCreated);
+            if (s != Il2CppOk) {
+                result.bridgeStatus = s;
+                return (s == Il2CppDestroyedObject)
+                    ? Status::DestroyedObject
+                    : Status::RenderTextureCreateFailed;
             }
-
-            if (projDirty) {
-                if (request.projectionMatrixRestoreMode == Il2CppMatrixRestoreMode::ResetToAutomatic) {
-                    recordRestore(bridge_->CameraResetProjectionMatrix(cameraObj));
-                } else {
-                    recordRestore(bridge_->CameraSetProjectionMatrix(cameraObj, &originalProj));
+            if (isCreated == 0u) {
+                uint8_t created = 0u;
+                s = bridge.RenderTextureCreate(eye.renderTexture, &created);
+                if (s != Il2CppOk || created == 0u) {
+                    result.bridgeStatus = (s != Il2CppOk) ? s : Il2CppInvalidValue;
+                    return Status::RenderTextureCreateFailed;
                 }
-            }
-
-            if (targetDirty) {
-                void* restoreTarget = originalTargetTexture;
-                if (restoreTarget != nullptr) {
-                    void* origRtNative = nullptr;
-                    Il2CppRuntimeStatus origRtStatus = Il2CppRuntimeStatus::Ok;
-                    if (ValidateManagedObject(static_cast<Il2CppObject*>(restoreTarget),
-                                              renderTextureClass_, &origRtNative, &origRtStatus) !=
-                        Il2CppStereoCoordinatorStatus::Ok) {
-                        // Original targetTexture was destroyed mid-frame: clear to null rather than dangling.
-                        restoreTarget = nullptr;
-                        recordRestore(Il2CppDestroyedObject);
-                    }
-                }
-                recordRestore(bridge_->CameraSetTargetTexture(cameraObj, restoreTarget));
-            }
-
-            outReport->restoreStatus = firstRestoreFailure;
-            outReport->restoredCleanly = (firstRestoreFailure == Il2CppOk);
-            if (!outReport->restoredCleanly && renderStatus == Il2CppStereoCoordinatorStatus::Ok) {
-                renderStatus = Il2CppStereoCoordinatorStatus::RollbackFailed;
+                result.createdRenderTexture = true;
             }
         }
+
+        // Best-effort width/height and native GPU texture pointer query when symbols exist.
+        if (HasSymbol(bridgeDiag, Il2CppSymTextureGetWidth) && HasSymbol(bridgeDiag, Il2CppSymTextureGetHeight)) {
+            int32_t w = 0;
+            int32_t h = 0;
+            if (bridge.TextureGetWidth(eye.renderTexture, &w) == Il2CppOk &&
+                bridge.TextureGetHeight(eye.renderTexture, &h) == Il2CppOk) {
+                result.width = w;
+                result.height = h;
+            }
+        }
+        if (HasSymbol(bridgeDiag, Il2CppSymTextureGetNativeTexturePtr)) {
+            void* gpuPtr = nullptr;
+            if (bridge.TextureGetNativeTexturePtr(eye.renderTexture, &gpuPtr) == Il2CppOk) {
+                result.nativeTexturePtr = gpuPtr;
+            }
+        }
+
+        targetDirty = true;
+        auto status = bridge.CameraSetTargetTexture(camera, eye.renderTexture);
+        if (status == Il2CppOk) {
+            viewDirty = true;
+            status = bridge.CameraSetWorldToCameraMatrix(camera, &eye.worldToCameraMatrix);
+        }
+        if (status == Il2CppOk) {
+            projDirty = true;
+            status = bridge.CameraSetProjectionMatrix(camera, &eye.projectionMatrix);
+        }
+        if (status == Il2CppOk) {
+            // Even a failed Camera.Render can enqueue GPU work.
+            result.renderAttempted = true;
+            status = bridge.CameraRender(camera);
+            result.rendered = status == Il2CppOk;
+        }
+        result.bridgeStatus = status;
+        if (status == Il2CppOk) return Status::Ok;
+        return status == Il2CppDestroyedObject ? Status::DestroyedObject : Status::EyeRenderFailed;
     }
 
-    if (outReport->leftEye.bridgeStatus != Il2CppOk && outReport->leftEye.bridgeStatus != Il2CppNotBound) {
-        outReport->bridgeStatus = outReport->leftEye.bridgeStatus;
-    } else if (outReport->rightEye.bridgeStatus != Il2CppOk && outReport->rightEye.bridgeStatus != Il2CppNotBound) {
-        outReport->bridgeStatus = outReport->rightEye.bridgeStatus;
-    } else if (renderStatus == Il2CppStereoCoordinatorStatus::Ok) {
-        outReport->bridgeStatus = Il2CppOk;
+    Status Restore() noexcept {
+        if (!targetDirty) return Status::Ok;
+        report.rollbackAttempted = true;
+        ++owner.diagnostics_.totalRollbacks;
+
+        void* native = nullptr;
+        Il2CppRuntimeStatus runtime{};
+        if (owner.ValidateManagedObject(camera, owner.cameraClass_, native, runtime) != Status::Ok ||
+            native != report.cameraNativePtr) {
+            report.cameraDestroyedMidFrame = true;
+            report.restoreStatus = Il2CppDestroyedObject;
+            report.runtimeStatus = runtime;
+            ++owner.diagnostics_.totalMidFrameDestructions;
+            owner.InvalidateRigCache();
+            return Status::DestroyedObject;
+        }
+
+        // Keep trying every dirty property while preserving the first failure.
+        auto record = [&](Il2CppStatus status) noexcept {
+            if (report.restoreStatus == Il2CppOk) report.restoreStatus = status;
+        };
+        if (viewDirty) record(request.viewMatrixRestoreMode == Mode::ResetToAutomatic
+            ? bridge.CameraResetWorldToCameraMatrix(camera)
+            : bridge.CameraSetWorldToCameraMatrix(camera, &originalView));
+        if (projDirty) record(request.projectionMatrixRestoreMode == Mode::ResetToAutomatic
+            ? bridge.CameraResetProjectionMatrix(camera)
+            : bridge.CameraSetProjectionMatrix(camera, &originalProj));
+        if (originalTarget && owner.ValidateManagedObject(static_cast<Il2CppObject*>(originalTarget),
+                owner.renderTextureClass_, native, runtime) != Status::Ok) {
+            originalTarget = nullptr;
+            record(Il2CppDestroyedObject);
+        }
+        record(bridge.CameraSetTargetTexture(camera, originalTarget));
+        return report.restoreStatus == Il2CppOk ? Status::Ok : Status::RollbackFailed;
     }
 
-    outReport->status = renderStatus;
-    if (renderStatus == Il2CppStereoCoordinatorStatus::Ok) {
-        ++diagnostics_.totalFramesSucceeded;
+    Status Run(void* left, void* right) noexcept {
+        auto status = Capture();
+        if (status == Status::Ok) status = Draw(request.leftEye, left, report.leftEye);
+        if (status == Status::Ok) status = Draw(request.rightEye, right, report.rightEye);
+        const auto rollback = Restore();
+        report.restoredCleanly = rollback == Status::Ok;
+        if (status == Status::Ok) return rollback;
+        const auto failure = report.leftEye.bridgeStatus != Il2CppOk
+            ? report.leftEye.bridgeStatus : report.rightEye.bridgeStatus;
+        if (failure != Il2CppNotBound) report.bridgeStatus = failure;
+        return status;
     }
-    return renderStatus;
+};
+
+Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::ExecuteFrame(
+    const Il2CppStereoFrameRequest& request,
+    Il2CppStereoFrameReport* outReport) noexcept {
+    using Status = Il2CppStereoCoordinatorStatus;
+    using Mode = Il2CppMatrixRestoreMode;
+    if (!outReport) return Status::InvalidArgument;
+    auto& report = *outReport;
+    report = {};
+    if (!initialized_ || !api_ || !bridge_) return report.status;
+    ++diagnostics_.totalFramesAttempted;
+
+    Il2CppBridgeDiagnostics diag{};
+    report.bridgeStatus = bridge_->ReadDiagnostics(&diag);
+    if (report.bridgeStatus != Il2CppOk) return report.status;
+    if (!diag.bound || diag.drained) {
+        report.bridgeStatus = Il2CppDrained;
+        return report.status;
+    }
+
+    if (!request.HasValidRestoreModes()) return report.status = Status::InvalidArgument;
+    if (!HasSymbol(diag, request.viewMatrixRestoreMode == Mode::ResetToAutomatic
+            ? Il2CppSymCameraResetWorldToCameraMatrix : Il2CppSymCameraGetWorldToCameraMatrix) ||
+        !HasSymbol(diag, request.projectionMatrixRestoreMode == Mode::ResetToAutomatic
+            ? Il2CppSymCameraResetProjectionMatrix : Il2CppSymCameraGetProjectionMatrix)) {
+        report.bridgeStatus = Il2CppSymbolUnavailable;
+        return report.status = Status::MissingCapabilities;
+    }
+
+    auto* left = request.leftEye.renderTexture;
+    auto* right = request.rightEye.renderTexture;
+    if (!left || !right || left == right) return report.status = Status::InvalidArgument;
+    if (!request.HasFiniteMatrices()) return report.status = Status::InvalidValue;
+
+    void* leftNative = nullptr;
+    void* rightNative = nullptr;
+    report.status = ValidateManagedObject(left, renderTextureClass_, leftNative, report.runtimeStatus);
+    if (report.status != Status::Ok) return report.status;
+    report.status = ValidateManagedObject(right, renderTextureClass_, rightNative, report.runtimeStatus);
+    if (report.status != Status::Ok) return report.status;
+    // Distinct wrappers may alias the same native RenderTexture.
+    if (leftNative == rightNative) return report.status = Status::InvalidArgument;
+
+    report.status = ResolveCameraForFrame(request, report);
+    if (report.status != Status::Ok) return report.status;
+    ResolveAndReadRigHandles(request, report.cameraObject, report.cameraNativePtr, report);
+
+    CameraPass pass{*this, request, report, diag};
+    report.status = pass.Run(leftNative, rightNative);
+    if (report.status == Status::Ok) ++diagnostics_.totalFramesSucceeded;
+    return report.status;
 }
 
 } // namespace ugevr::il2cpp
