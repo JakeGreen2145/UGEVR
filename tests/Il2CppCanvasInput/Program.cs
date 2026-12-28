@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Ugevr.Il2Cpp;
+using Ugevr.Il2CppTests;
 
 namespace Ugevr.Il2CppCanvasInputTests
 {
@@ -98,59 +99,10 @@ namespace Ugevr.Il2CppCanvasInputTests
             if (!condition) throw new InvalidOperationException("ASSERT FAILED: " + message);
         }
 
-        sealed unsafe class MockDll : IDisposable
-        {
-            public IntPtr Handle { get; private set; }
-            public IntPtr MarshalNativeToManaged { get; }
-            readonly delegate* unmanaged[Cdecl]<uint, void> fnResetAll;
-            readonly delegate* unmanaged[Cdecl]<uint, void> fnSetFlags;
-            readonly delegate* unmanaged[Cdecl]<IntPtr, void> fnSetReentrancyHook;
-            readonly delegate* unmanaged[Cdecl]<IntPtr> fnGetOverlayHud;
-            readonly delegate* unmanaged[Cdecl]<IntPtr> fnGetOverlayWithCam;
-            readonly delegate* unmanaged[Cdecl]<IntPtr> fnGetUiCam;
-            readonly delegate* unmanaged[Cdecl]<uint> fnStringAllocCalls;
-            readonly delegate* unmanaged[Cdecl]<uint> fnActiveGcHandles;
-            readonly delegate* unmanaged[Cdecl]<uint> fnResetAxesCalls;
-
-            public MockDll(string path)
-            {
-                Handle = NativeLibrary.Load(path);
-                MarshalNativeToManaged = NativeLibrary.GetExport(Handle, "MockMarshalNativeToManaged");
-                fnResetAll = (delegate* unmanaged[Cdecl]<uint, void>)NativeLibrary.GetExport(Handle, "MockResetAll");
-                fnSetFlags = (delegate* unmanaged[Cdecl]<uint, void>)NativeLibrary.GetExport(Handle, "MockSetFlags");
-                fnSetReentrancyHook = (delegate* unmanaged[Cdecl]<IntPtr, void>)NativeLibrary.GetExport(Handle, "MockSetReentrancyHook");
-                fnGetOverlayHud = (delegate* unmanaged[Cdecl]<IntPtr>)NativeLibrary.GetExport(Handle, "MockGetOverlayHud");
-                fnGetOverlayWithCam = (delegate* unmanaged[Cdecl]<IntPtr>)NativeLibrary.GetExport(Handle, "MockGetOverlayWithCam");
-                fnGetUiCam = (delegate* unmanaged[Cdecl]<IntPtr>)NativeLibrary.GetExport(Handle, "MockGetUiCam");
-                fnStringAllocCalls = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockStringAllocCalls");
-                fnActiveGcHandles = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockActiveGcHandles");
-                fnResetAxesCalls = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockResetAxesCalls");
-            }
-
-            public void ResetAll(uint flags) => fnResetAll(flags);
-            public void SetFlags(uint flags) => fnSetFlags(flags);
-            public void SetReentrancyHook(IntPtr hook) => fnSetReentrancyHook(hook);
-            public IntPtr OverlayHud() => fnGetOverlayHud();
-            public IntPtr OverlayWithCam() => fnGetOverlayWithCam();
-            public IntPtr UiCam() => fnGetUiCam();
-            public uint StringAllocCalls() => fnStringAllocCalls();
-            public uint ActiveGcHandles() => fnActiveGcHandles();
-            public uint ResetAxesCalls() => fnResetAxesCalls();
-
-            public void Dispose()
-            {
-                if (Handle != IntPtr.Zero)
-                {
-                    NativeLibrary.Free(Handle);
-                    Handle = IntPtr.Zero;
-                }
-            }
-        }
-
         static void RunAbiSuite(string runtimeDllPath, string mockDllPath, bool isUnity6000)
         {
             string label = isUnity6000 ? "Unity6000_Injected" : "Direct2018To2023";
-            using var mock = new MockDll(mockDllPath);
+            using var mock = new CanvasInputMockDll(mockDllPath);
             IntPtr marshalFn = isUnity6000 ? mock.MarshalNativeToManaged : IntPtr.Zero;
 
             // 1. ABI/size checks, Canvas inspect/adapt/restore, Input reads, 1,000-frame 0 B allocs, clean Dispose.
@@ -342,7 +294,7 @@ namespace Ugevr.Il2CppCanvasInputTests
         static void RunSessionAdapterSuite(string runtimeDllPath, string mockDllPath, bool isUnity6000)
         {
             string label = isUnity6000 ? "Session_Unity6000" : "Session_Direct2018To2023";
-            using var mock = new MockDll(mockDllPath);
+            using var mock = new CanvasInputMockDll(mockDllPath);
             IntPtr marshalFn = isUnity6000 ? mock.MarshalNativeToManaged : IntPtr.Zero;
 
             // 1. Canvas adaptation + scene transition restore + input polling + wrong-thread guard + 1,000-frame 0 B allocs.

@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <Import Project="../Il2CppContract.props" />
   <ItemGroup>
+    <Compile Include="../fixtures/Il2Cpp/DepthMockDll.cs" />
     <Compile Include="../../adapters/Il2Cpp/Il2CppDepthTextureClient.cs" />
   </ItemGroup>
 </Project>

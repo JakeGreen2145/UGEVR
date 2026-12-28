@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <Import Project="../Il2CppContract.props" />
   <ItemGroup>
+    <Compile Include="../fixtures/Il2Cpp/SceneMockDll.cs" />
     <Compile Include="../../adapters/Il2Cpp/Il2CppSceneDiscoveryClient.cs" />
   </ItemGroup>
 </Project>

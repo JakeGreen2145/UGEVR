@@ -307,6 +307,14 @@ private:
     Il2CppStatus CheckActiveMainThread() const;
     Il2CppStatus PrepareTargetSelf(void* managedObj, void** outNativeSelf) const;
     Il2CppStatus FinishReturnedObject(void* rawReturn, void** outManagedObj) const;
+    Il2CppStatus ReadManagedObject(Il2CppSymbolId id, void* target, void** result,
+        Il2CppStatus(__cdecl* fallback)(void*, void*, void**)) const;
+    template<class T>
+    Il2CppStatus ReadScalar(Il2CppSymbolId id, void* target, T* result,
+        Il2CppStatus(__cdecl* fallback)(void*, void*, T*)) const;
+    template<class... Args>
+    Il2CppStatus InvokeCheckedVoid(Il2CppSymbolId id, void* target,
+        Il2CppStatus(__cdecl* fallback)(void*, void*, Args...), Args... args) const;
     bool HasFallback(Il2CppSymbolId id) const;
     void ResolveSymbols();
     uint64_t ComputeCapabilities() const;
