@@ -3,6 +3,7 @@
 #include <windows.h>
 #include "D3D12FoveatedVrsAbi.h"
 #include "D3D12FoveatedVrsBridge.h"
+#include <algorithm>
 #include <limits>
 #include <new>
 
@@ -83,24 +84,29 @@ struct SceneSession {
         ComPtr<ID3D12CommandAllocator> allocator;
         ComPtr<ID3D12GraphicsCommandList> upload;
         uint32_t width{}, height{};
-        uint64_t uploaded{}, drawn{};
+        uint64_t uploaded{}, retireFenceValue{};
+        bool awaitingRestore{};
+
+        bool DrawPending(uint64_t done) const noexcept {
+            return awaitingRestore || (retireFenceValue && (done == UINT64_MAX || done < retireFenceValue));
+        }
     } images[2]{};
     uintptr_t armed{};
     uint32_t activeEye{};
-    DWORD renderThread{};
     bool stopping{}, uncertain{};
 
     void Restore() noexcept {
-        if (!armed) return;
-        Hook::Restore(armed);
+        if (!armed || !Hook::Restore(armed)) return;
         armed = 0;
-        // A flush during the opaque pass can advance Unity's frame fence.
-        // Shutdown may run on the issuer, where querying Unity is illegal.
-        if (!stopping && GetCurrentThreadId() == renderThread) {
-            const auto next = binding.frame(gVrsDevice, fence.Get(), nullptr);
-            if (next == UINT64_MAX || next < images[activeEye].drawn) uncertain = true;
-            else images[activeEye].drawn = next;
-        }
+        // Close may already have cleared some lists. Sample only here, on
+        // the render thread after the last unbind, even when stopping. A
+        // mid-pass flush can have completed the prediction made at Begin.
+        const auto done = fence->GetCompletedValue();
+        const auto next = binding.frame(gVrsDevice, fence.Get(), nullptr);
+        auto& image = images[activeEye];
+        if (next == UINT64_MAX || next <= done) { uncertain = true; return; }
+        image.retireFenceValue = (std::max)(image.retireFenceValue, next);
+        image.awaitingRestore = false;
     }
 
     void Begin(const Ticket& ticket) noexcept {
@@ -111,14 +117,14 @@ struct SceneSession {
         const auto done = fence->GetCompletedValue();
         if (done == UINT64_MAX || done < image.uploaded || uncertain) return;
         const auto next = binding.frame(device, fence.Get(), nullptr);
-        if (next <= done || next == UINT64_MAX || next < image.drawn) return;
+        if (next <= done || next == UINT64_MAX || next < image.retireFenceValue) return;
         // ExecuteCommandList can return a later value than the prediction
         // passed to PrepareEye. Keep staging for both eyes until then.
         if (done >= images[eye.eye ^ 1u].uploaded) gVrsBridge->RetireCompleted(done);
         if (image.width != eye.width || image.height != eye.height) {
             // Submit once per extent. Never mutate an image referenced by
             // another frame, or bind one before its upload fence has passed.
-            if (done < image.drawn || gVrsBridge->InFlightResourceCount() >= 64) return;
+            if (image.DrawPending(done) || gVrsBridge->InFlightResourceCount() >= 64) return;
             image = {};
             constexpr auto direct = D3D12_COMMAND_LIST_TYPE_DIRECT;
             if (FAILED(device->CreateCommandAllocator(direct, IID_PPV_ARGS(&image.allocator))) ||
@@ -139,20 +145,19 @@ struct SceneSession {
         if (Hook::Arm(ticket.token, eye.width, eye.height, gVrsBridge->PreparedSri(eye.eye))) {
             armed = ticket.token;
             activeEye = eye.eye;
-            renderThread = GetCurrentThreadId();
-            image.drawn = next;
+            image.retireFenceValue = next;
+            image.awaitingRestore = true;
         }
     }
 
     bool Shutdown() noexcept {
         stopping = true;
-        Restore();
-        if (!Hook::Uninstall()) return false;
+        if (armed || uncertain) return false;
         const auto done = fence->GetCompletedValue();
-        if (uncertain || done == UINT64_MAX) return false;
+        if (done == UINT64_MAX) return false;
         for (const auto& image : images)
-            if (done < image.uploaded || done < image.drawn) return false;
-        return gVrsBridge->RetireCompleted(done) == 0;
+            if (done < image.uploaded || image.DrawPending(done)) return false;
+        return gVrsBridge->RetireCompleted(done) == 0 && Hook::Uninstall();
     }
 };
 
@@ -161,17 +166,18 @@ uintptr_t lastToken{};
 
 void __stdcall RenderScene(int32_t id, void* data) {
     SrwLockGuard lock(gVrsAbiLock);
-    if (!scene || scene->stopping || id != scene->binding.eventId) return;
+    if (!scene || id != scene->binding.eventId) return;
     const auto value = reinterpret_cast<uintptr_t>(data);
     const auto token = value & ~uintptr_t{3};
     const auto op = value & 3;
     auto& slot = scene->tickets[(token >> 2) % std::size(scene->tickets)];
-    if (!token || slot.token != token || op == 3) return;
-    if (!op) scene->Begin(slot);
-    else {
-        if (scene->armed == token) scene->Restore();
-        if (op == 2) slot = {};
-    }
+    if (!token || op == 3) return;
+    // An off-thread end can invalidate the ticket for new draws while
+    // its matching render-thread restore is still outstanding.
+    if (op && scene->armed == token) scene->Restore();
+    if (slot.token != token) return;
+    if (!op && !scene->stopping) scene->Begin(slot);
+    if (op == 2) slot = {};
 }
 
 } // namespace
@@ -501,7 +507,7 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_ReadDiagnostics(
         if (scene) {
             const auto done = scene->fence->GetCompletedValue();
             for (const auto& image : scene->images)
-                if (image.drawn && (done == UINT64_MAX || done < image.drawn)) ++outDiagnostics->inFlightResources;
+                if (image.DrawPending(done)) ++outDiagnostics->inFlightResources;
         }
         return UGEVR_VRS_OK;
     } catch (...) {

@@ -139,7 +139,7 @@ static void Wait(ID3D12CommandQueue* queue, ID3D12Fence* fence, UINT64 value) {
     CHECK(fence->GetCompletedValue() == value);
 }
 
-static void CheckHook(ID3D12Device* device, ID3D12CommandQueue* queue, bool hardware) {
+static void CheckHook(ID3D12Device* device, ID3D12CommandQueue* queue, bool hardware, bool closeFirst) {
     using namespace ugevr::vrs;
     Commands commands(device);
     ComPtr<ID3D12GraphicsCommandList5> list;
@@ -149,11 +149,20 @@ static void CheckHook(ID3D12Device* device, ID3D12CommandQueue* queue, bool hard
     void* saved[79]{};
     std::memcpy(saved, vtable, sizeof(saved));
 
+    struct Trace {
+        DWORD renderThread{GetCurrentThreadId()};
+        unsigned changes{};
+        bool image{};
+        Resource retained;
+    } trace;
+    static Trace* current;
+    current = &trace;
     static ID3D12CommandQueue* direct;
     direct = queue;
     ComPtr<ID3D12Fence> fence;
     OK(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence)));
     UgevrVrsUnityBinding binding{fence.Get(), [](void*, void* completion, void* upload) -> uint64_t {
+        CHECK(GetCurrentThreadId() == current->renderThread && !current->image);
         auto* frame = static_cast<ID3D12Fence*>(completion);
         const auto next = frame->GetCompletedValue() + 1;
         if (upload) {
@@ -166,7 +175,6 @@ static void CheckHook(ID3D12Device* device, ID3D12CommandQueue* queue, bool hard
     UgevrVrsEvent callback{};
     UgevrVrsInitConfigAbi config{sizeof(config), 1, 2};
     CHECK(UgevrVrs_Initialize(device, &config) == 0);
-    struct Trace { unsigned changes{}; bool image{}; } trace;
     VrsCommandSink sink{&trace,
         [](void* raw, D3D12_SHADING_RATE rate, const D3D12_SHADING_RATE_COMBINER* modes) {
             auto& t = *static_cast<Trace*>(raw);
@@ -177,7 +185,10 @@ static void CheckHook(ID3D12Device* device, ID3D12CommandQueue* queue, bool hard
         [](void* raw, ID3D12Resource* image) {
             auto& t = *static_cast<Trace*>(raw);
             CHECK(t.image == !image);
-            if (image) CHECK(image->GetDesc().Format == DXGI_FORMAT_R8_UINT);
+            if (image) {
+                CHECK(image->GetDesc().Format == DXGI_FORMAT_R8_UINT);
+                t.retained = image;
+            }
             t.image = image != nullptr;
         }};
     if (hardware) {
@@ -196,7 +207,7 @@ static void CheckHook(ID3D12Device* device, ID3D12CommandQueue* queue, bool hard
     }
     CHECK(callback && vtable[9] != saved[9] && vtable[46] != saved[46]);
     UgevrVrsSceneEye eye{0, width, height, 2, -0.8f, 0.8f, 0.8f, -0.8f};
-    const auto token = UgevrVrs_QueueSceneEye(&eye);
+    auto token = UgevrVrs_QueueSceneEye(&eye);
     CHECK(token && !(token & 3));
     auto event = [&](unsigned op) { callback(binding.eventId, reinterpret_cast<void*>(token + op)); };
     auto expect = [&](unsigned count) { CHECK(hardware || (trace.changes == count && trace.image == bool(count % 2))); };
@@ -246,16 +257,52 @@ static void CheckHook(ID3D12Device* device, ID3D12CommandQueue* queue, bool hard
     event(0); // Retired token is stale.
     draw.Draw(list.Get());
     expect(8);
+    event(2); // Finish the worker's retirement on the render thread.
+
+    token = UgevrVrs_QueueSceneEye(&eye);
+    CHECK(token);
+    event(0);
+    draw.Draw(list.Get());
+    expect(9);
+    // Flush the queue while the opaque list is still recording. Its next
+    // draw can no longer be covered by the original frame prediction.
+    constexpr UINT64 f1 = 2, f2 = 3;
+    Wait(queue, fence.Get(), f1);
+    const auto refs = hardware ? 0UL : References(trace.retained.Get());
     UgevrVrsDiagnosticsAbi diag{sizeof(diag), 1};
-    CHECK(UgevrVrs_ReadDiagnostics(&diag) == 0 && diag.inFlightResources == 1);
-    OK(list->Close());
+    auto draining = [&] {
+        CHECK(UgevrVrs_Shutdown(999) == UGEVR_VRS_IN_FLIGHT_WORK);
+        CHECK(vtable[9] != saved[9] && vtable[46] != saved[46]);
+        CHECK(UgevrVrs_ReadDiagnostics(&diag) == 0 && diag.eyePrepared[0] && diag.inFlightResources == 1);
+        CHECK(!UgevrVrs_QueueSceneEye(&eye));
+    };
+    std::thread issuer(draining);
+    issuer.join();
+    CHECK(hardware || (refs > 1 && References(trace.retained.Get()) == refs));
+    event(0); // A queued begin cannot restart or retire the armed eye.
+    list->DrawInstanced(3, 1, 0, 0);
+    expect(9);
+    if (closeFirst) {
+        OK(list->Close());
+        expect(10);
+        draining(); // Close unbound the list, but the eye is still armed.
+        std::thread finish([&] { event(2); });
+        finish.join();
+        draining(); // An off-thread end cannot confirm the frame fence.
+    }
+    event(1);
+    expect(10);
+    if (!closeFirst) OK(list->Close());
     ID3D12CommandList* lists[] = {list.Get()};
     queue->ExecuteCommandLists(1, lists);
-    CHECK(UgevrVrs_Shutdown(999) == UGEVR_VRS_IN_FLIGHT_WORK);
-    CHECK(!std::memcmp(saved, vtable, sizeof(saved)));
-    Wait(queue, fence.Get(), 2);
+    CHECK(fence->GetCompletedValue() == f1);
+    draining();
+    CHECK(hardware || References(trace.retained.Get()) > 1);
+    Wait(queue, fence.Get(), f2);
     CHECK(UgevrVrs_Shutdown(0) == 0);
+    CHECK(hardware || References(trace.retained.Get()) == 1);
     event(0);
+    current = nullptr;
     CHECK(!std::memcmp(saved, vtable, sizeof(saved)));
     puts(hardware ? "PASS WARP native Tier-2 commands" : "PASS WARP command-list hook with VRS command sink");
 }
@@ -273,9 +320,11 @@ int main() {
     ComPtr<ID3D12InfoQueue> messages;
     OK(device.As(&messages));
     auto queue = Queue(device.Get());
-    CheckHook(device.Get(), queue.Get(), false);
+    CheckHook(device.Get(), queue.Get(), false, false);
+    CheckHook(device.Get(), queue.Get(), false, true);
+    puts("PASS WARP shutdown holds the SRI and hook through the post-restore fence");
     if (ugevr::vrs::D3D12ShadingRateImageUploader::QueryCapabilities(device.Get()).tier2Supported)
-        CheckHook(device.Get(), queue.Get(), true);
+        CheckHook(device.Get(), queue.Get(), true, false);
     else puts("SKIP native Tier-2 commands: WARP lacks Tier 2");
     CheckSceneEvents(device.Get(), queue.Get());
     UgevrVrsInitConfigAbi setup{sizeof(setup), 1, 2, 1, 1, 1, 1, 1, 1, 16};
