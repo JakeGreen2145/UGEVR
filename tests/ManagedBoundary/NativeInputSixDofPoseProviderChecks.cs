@@ -1,5 +1,6 @@
 using System;
 using Ugevr;
+using static NativeInputFixtures;
 using Valve.VR;
 
 static class NativeInputSixDofPoseProviderChecks
@@ -66,17 +67,7 @@ static class NativeInputSixDofPoseProviderChecks
     public static void Run(Action<bool, string> assert)
     {
         // 1. Env opt-in defaults OFF, performs zero source calls & 0 B allocations when disabled.
-        string priorEnv = Environment.GetEnvironmentVariable(NativeInputSixDofPoseProvider.OptInEnvironmentKey);
-        try
-        {
-            Environment.SetEnvironmentVariable(NativeInputSixDofPoseProvider.OptInEnvironmentKey, null);
-            assert(!NativeInputSixDofPoseProvider.IsEnvOptInEnabled(),
-                "NativeInputSixDofPoseProvider env opt-in defaults OFF");
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(NativeInputSixDofPoseProvider.OptInEnvironmentKey, priorEnv);
-        }
+        CheckOptIn(assert, NativeInputSixDofPoseProvider.OptInEnvironmentKey, NativeInputSixDofPoseProvider.IsEnvOptInEnabled);
 
         var xrAdapter = new OpenXrSixDofPoseAdapter();
         var hmd = MakeValidPose(0.0f, 1.6f, 0.0f, 0.0f, 0.0f, 0.0f, 1.0f, 1000UL);

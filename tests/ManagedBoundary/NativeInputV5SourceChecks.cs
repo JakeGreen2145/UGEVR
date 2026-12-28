@@ -2,55 +2,10 @@ using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using Ugevr;
+using static NativeInputFixtures;
 
 static class NativeInputV5SourceChecks
 {
-    private sealed class MockAbiTransport : INativeInputAbiTransport
-    {
-        public uint ActiveProfile;
-        public int SetProfileCalls;
-        public int UpdateCalls;
-        public int BeginFrameCalls;
-        public int ResetCalls;
-        public NativeInputControllerPair LastPair;
-
-        public int SetRoutingProfile(uint abiVersion, uint profile)
-        {
-            SetProfileCalls++;
-            ActiveProfile = profile;
-            return 0;
-        }
-
-        public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership) { return 0; }
-
-        public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds)
-        {
-            UpdateCalls++;
-            LastPair = state;
-            return 0;
-        }
-
-        public int BeginUnityFrame(uint abiVersion, float deltaSeconds)
-        {
-            BeginFrameCalls++;
-            return 0;
-        }
-
-        public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics)
-        {
-            diagnostics.Profile = ActiveProfile;
-            diagnostics.PendingRawInputEvents = (ulong)UpdateCalls;
-            return 0;
-        }
-
-        public void Reset()
-        {
-            ResetCalls++;
-            ActiveProfile = 0u;
-            LastPair = default(NativeInputControllerPair);
-        }
-    }
-
     private sealed class MockV5Reader : IV5ControllerSnapshotReader
     {
         public bool Available = true;
@@ -87,7 +42,7 @@ static class NativeInputV5SourceChecks
     public static void Run(Action<bool, string> assert)
     {
         // 1. Disabled routing is a strict zero-cost no-op (0 native calls, 0 logs, null host).
-        var transport = new MockAbiTransport();
+        var transport = new RecordingTransport();
         var infos = new List<string>();
         var warns = new List<string>();
         var disabledHost = NativeInputV5ControllerSource.TryStartHost(
@@ -180,7 +135,7 @@ static class NativeInputV5SourceChecks
 
         // 6. Disable/re-enable route-isolation regression: OnEnable() resume must respect
         //    the active route and NEVER construct an OpenVR source on a V5 or OpenXR route.
-        var resumeTransport = new MockAbiTransport();
+        var resumeTransport = new RecordingTransport();
         var resumeInfos = new List<string>();
         var resumeWarns = new List<string>();
         var routingOn = NativeInputRoutingConfig.Resolve("kbm", null);
@@ -215,7 +170,7 @@ static class NativeInputV5SourceChecks
         assert(!missingReader.ProbeAvailable(), "Missing V5ReadActions export fails closed");
         var refusedV5Infos = new List<string>();
         var refusedV5Warns = new List<string>();
-        var refusedV5Transport = new MockAbiTransport();
+        var refusedV5Transport = new RecordingTransport();
         var refusedV5Host = NativeInputV5ControllerSource.TryStartHost(
             routingOn,
             new NativeInputV5ControllerSource(missingReader.ProbeAvailable() ? missingReader : null),
@@ -237,7 +192,7 @@ static class NativeInputV5SourceChecks
         var liveReader = new V5TransportControllerSnapshotReader(liveMailbox);
         assert(liveReader.ProbeAvailable(), "Live V5ReadActions export probes available");
 
-        var liveV5Transport = new MockAbiTransport();
+        var liveV5Transport = new RecordingTransport();
         var liveV5Source = new NativeInputV5ControllerSource(liveReader);
         var liveV5Host = NativeInputV5ControllerSource.TryStartHost(
             routingOn, liveV5Source, liveV5Transport, refusedV5Infos.Add, refusedV5Warns.Add);

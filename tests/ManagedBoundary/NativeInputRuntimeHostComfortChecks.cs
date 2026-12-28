@@ -1,39 +1,9 @@
 using System;
 using Ugevr;
+using static NativeInputFixtures;
 
 static class NativeInputRuntimeHostComfortChecks
 {
-    private sealed class FakeAbiTransport : INativeInputAbiTransport
-    {
-        public uint Profile;
-        public uint SixDofFlags;
-        public int ResetCalls;
-
-        public int SetRoutingProfile(uint abiVersion, uint profile) { Profile = profile; return 0; }
-        public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership) { SixDofFlags = ownership.Flags; return 0; }
-        public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds) { return 0; }
-        public int BeginUnityFrame(uint abiVersion, float deltaSeconds) { return 0; }
-        public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics) { diagnostics.Profile = Profile; return 0; }
-        public void Reset() { ResetCalls++; Profile = 0u; SixDofFlags = 0u; }
-    }
-
-    private sealed class FakeStickControllerSource : INativeInputControllerSource
-    {
-        public float LeftX = 0.0f;
-        public float LeftY = 0.0f;
-        public float RightX = 0.0f;
-
-        public bool TrySampleControllers(ref NativeInputControllerPair pair)
-        {
-            pair.Left.Connected = 1u;
-            pair.Left.ThumbstickX = LeftX;
-            pair.Left.ThumbstickY = LeftY;
-            pair.Right.Connected = 1u;
-            pair.Right.ThumbstickX = RightX;
-            return true;
-        }
-    }
-
     private sealed class ReentrantShutdownPoseSource : ISixDofPoseSource
     {
         public Action OnSample;
@@ -50,7 +20,7 @@ static class NativeInputRuntimeHostComfortChecks
     public static void Run(Action<bool, string> assert)
     {
         var config = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
-        var transport = new FakeAbiTransport();
+        var transport = new RoutingTransport();
         var bridge = new NativeInputCoordinatorBridge(true, transport);
         var ctrlSource = new FakeStickControllerSource();
 

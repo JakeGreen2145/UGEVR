@@ -1,5 +1,6 @@
 using System;
 using Ugevr;
+using static NativeInputFixtures;
 
 static class NativeInputHapticsRouterChecks
 {
@@ -101,20 +102,7 @@ static class NativeInputHapticsRouterChecks
     public static void Run(Action<bool, string> assert)
     {
         // 1. Env opt-in defaults OFF.
-        string prior = Environment.GetEnvironmentVariable(NativeInputHapticsRouter.OptInEnvironmentKey);
-        try
-        {
-            Environment.SetEnvironmentVariable(NativeInputHapticsRouter.OptInEnvironmentKey, null);
-            assert(!NativeInputHapticsRouter.IsEnvOptInEnabled(), "Haptics router env opt-in is OFF by default");
-            Environment.SetEnvironmentVariable(NativeInputHapticsRouter.OptInEnvironmentKey, "1");
-            assert(NativeInputHapticsRouter.IsEnvOptInEnabled(), "Haptics router env opt-in activates on =1");
-            Environment.SetEnvironmentVariable(NativeInputHapticsRouter.OptInEnvironmentKey, "0");
-            assert(!NativeInputHapticsRouter.IsEnvOptInEnabled(), "Haptics router env opt-in rejects =0");
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(NativeInputHapticsRouter.OptInEnvironmentKey, prior);
-        }
+        CheckOptIn(assert, NativeInputHapticsRouter.OptInEnvironmentKey, NativeInputHapticsRouter.IsEnvOptInEnabled);
 
         // 2. 6DOF preset flag resolution.
         assert(NativeInputHapticsRouter.ResolveFlags(NativeInputSixDofPreset.None, false) == NativeInputSixDofFlags.None,

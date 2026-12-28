@@ -1,58 +1,13 @@
 using System;
 using System.Collections.Generic;
 using Ugevr;
+using static NativeInputFixtures;
 
 static class NativeInputOpenXrSourceChecks
 {
-    private sealed class MockAbiTransport : INativeInputAbiTransport
-    {
-        public uint ActiveProfile;
-        public int SetProfileCalls;
-        public int UpdateCalls;
-        public int BeginFrameCalls;
-        public int ResetCalls;
-        public NativeInputControllerPair LastPair;
-
-        public int SetRoutingProfile(uint abiVersion, uint profile)
-        {
-            SetProfileCalls++;
-            ActiveProfile = profile;
-            return 0;
-        }
-
-        public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership) { return 0; }
-
-        public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds)
-        {
-            UpdateCalls++;
-            LastPair = state;
-            return 0;
-        }
-
-        public int BeginUnityFrame(uint abiVersion, float deltaSeconds)
-        {
-            BeginFrameCalls++;
-            return 0;
-        }
-
-        public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics)
-        {
-            diagnostics.Profile = ActiveProfile;
-            diagnostics.PendingRawInputEvents = (ulong)UpdateCalls;
-            return 0;
-        }
-
-        public void Reset()
-        {
-            ResetCalls++;
-            ActiveProfile = 0u;
-            LastPair = default(NativeInputControllerPair);
-        }
-    }
-
     public static void Run(Action<bool, string> assert)
     {
-        var transport = new MockAbiTransport();
+        var transport = new RecordingTransport();
         var xrSource = new OpenXrNativeInputControllerSource();
         var infos = new List<string>();
         var warns = new List<string>();
@@ -135,7 +90,7 @@ static class NativeInputOpenXrSourceChecks
 
         // 5. Injector OpenXR startup gate: routing opted in WITHOUT paired OpenXR action route
         //    must refuse startup with a clear diagnostic and zero native calls.
-        var gatedTransport = new MockAbiTransport();
+        var gatedTransport = new RecordingTransport();
         var gatedInfos = new List<string>();
         var gatedWarns = new List<string>();
         var gatedSource = new OpenXrNativeInputControllerSource();

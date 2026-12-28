@@ -1,6 +1,7 @@
 using System;
 using System.Runtime.InteropServices;
 using Ugevr;
+using static NativeInputFixtures;
 
 static class NativeInputCoordinatorBridgeChecks
 {
@@ -73,20 +74,7 @@ static class NativeInputCoordinatorBridgeChecks
         assert(Marshal.SizeOf(typeof(NativeInputDiagnostics)) == 48, "NativeInputDiagnostics ABI size == 48");
 
         // 2. Env opt-in defaults to OFF (fail-closed).
-        string prior = Environment.GetEnvironmentVariable(NativeInputCoordinatorBridge.OptInEnvironmentKey);
-        try
-        {
-            Environment.SetEnvironmentVariable(NativeInputCoordinatorBridge.OptInEnvironmentKey, null);
-            assert(!NativeInputCoordinatorBridge.IsEnvOptInEnabled(), "Env opt-in is OFF by default");
-            Environment.SetEnvironmentVariable(NativeInputCoordinatorBridge.OptInEnvironmentKey, "1");
-            assert(NativeInputCoordinatorBridge.IsEnvOptInEnabled(), "Env opt-in activates on =1");
-            Environment.SetEnvironmentVariable(NativeInputCoordinatorBridge.OptInEnvironmentKey, "0");
-            assert(!NativeInputCoordinatorBridge.IsEnvOptInEnabled(), "Env opt-in rejects =0");
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(NativeInputCoordinatorBridge.OptInEnvironmentKey, prior);
-        }
+        CheckOptIn(assert, NativeInputCoordinatorBridge.OptInEnvironmentKey, NativeInputCoordinatorBridge.IsEnvOptInEnabled);
 
         // 3. Disabled bridge fails closed without calling transport.
         var fake = new FakeTransport();

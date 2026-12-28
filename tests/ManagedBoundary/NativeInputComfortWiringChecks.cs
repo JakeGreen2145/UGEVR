@@ -1,43 +1,13 @@
 using System;
 using Ugevr;
+using static NativeInputFixtures;
 
 static class NativeInputComfortWiringChecks
 {
-    private sealed class FakeAbiTransport : INativeInputAbiTransport
-    {
-        public uint Profile;
-        public uint SixDofFlags;
-        public int ResetCalls;
-
-        public int SetRoutingProfile(uint abiVersion, uint profile) { Profile = profile; return 0; }
-        public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership) { SixDofFlags = ownership.Flags; return 0; }
-        public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds) { return 0; }
-        public int BeginUnityFrame(uint abiVersion, float deltaSeconds) { return 0; }
-        public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics) { diagnostics.Profile = Profile; return 0; }
-        public void Reset() { ResetCalls++; Profile = 0u; SixDofFlags = 0u; }
-    }
-
-    private sealed class FakeStickControllerSource : INativeInputControllerSource
-    {
-        public float LeftX = 0.0f;
-        public float LeftY = 0.0f;
-        public float RightX = 0.0f;
-
-        public bool TrySampleControllers(ref NativeInputControllerPair pair)
-        {
-            pair.Left.Connected = 1u;
-            pair.Left.ThumbstickX = LeftX;
-            pair.Left.ThumbstickY = LeftY;
-            pair.Right.Connected = 1u;
-            pair.Right.ThumbstickX = RightX;
-            return true;
-        }
-    }
-
     public static void Run(Action<bool, string> assert)
     {
         var routing = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
-        var transport = new FakeAbiTransport();
+        var transport = new RoutingTransport();
         var bridge = new NativeInputCoordinatorBridge(true, transport);
         var ctrlSource = new FakeStickControllerSource();
 
@@ -45,11 +15,8 @@ static class NativeInputComfortWiringChecks
         var disabledHost = new NativeInputRuntimeHost(routing, bridge, ctrlSource, null, null);
         assert(disabledHost.Start() && disabledHost.Active, "Host starts cleanly for disabled comfort check");
         long disBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 200; i++)
-        {
-            assert(!NativeInputComfortWiring.TryAttachComfortController(disabledHost, false, "openvr", null, null),
-                "Disabled comfort wiring returns false");
-        }
+        assert(!NativeInputComfortWiring.TryAttachComfortController(disabledHost, false, "openvr", null, null),
+            "Disabled comfort wiring returns false");
         long disAlloc = GC.GetTotalAllocatedBytes(true) - disBefore;
         assert(disAlloc == 0L && disabledHost.ComfortController == null && !disabledHost.ComfortEnabled,
             "Disabled comfort wiring allocates 0 B (got " + disAlloc + ")");

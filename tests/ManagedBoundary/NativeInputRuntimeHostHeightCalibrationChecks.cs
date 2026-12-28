@@ -1,48 +1,13 @@
 using System;
 using Ugevr;
+using static NativeInputFixtures;
 
 static class NativeInputRuntimeHostHeightCalibrationChecks
 {
-    private sealed class FakeAbiTransport : INativeInputAbiTransport
-    {
-        public uint Profile;
-        public uint SixDofFlags;
-        public int ResetCalls;
-
-        public int SetRoutingProfile(uint abiVersion, uint profile) { Profile = profile; return 0; }
-        public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership) { SixDofFlags = ownership.Flags; return 0; }
-        public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds) { return 0; }
-        public int BeginUnityFrame(uint abiVersion, float deltaSeconds) { return 0; }
-        public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics) { diagnostics.Profile = Profile; return 0; }
-        public void Reset() { ResetCalls++; Profile = 0u; SixDofFlags = 0u; }
-    }
-
-    private sealed class FakeControllerSource : INativeInputControllerSource
-    {
-        public bool TrySampleControllers(ref NativeInputControllerPair pair)
-        {
-            pair.Left.Connected = 1u;
-            pair.Right.Connected = 1u;
-            return true;
-        }
-    }
-
-    private static NativeInputHandPose MakeYawPose(float x, float y, float z, double yawDeg, ulong ts)
-    {
-        double hy = yawDeg * Math.PI / 360.0;
-        var p = new NativeInputHandPose();
-        p.IsTracked = true;
-        p.PoseValid = true;
-        p.Position = new NativeInputVec3(x, y, z);
-        p.Rotation = new NativeInputQuat(0f, (float)Math.Sin(hy), 0f, (float)Math.Cos(hy));
-        p.TimestampNs = ts;
-        return p;
-    }
-
     public static void Run(Action<bool, string> assert)
     {
         var config = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
-        var transport = new FakeAbiTransport();
+        var transport = new RoutingTransport();
         var bridge = new NativeInputCoordinatorBridge(true, transport);
         var ctrlSource = new FakeControllerSource();
 
