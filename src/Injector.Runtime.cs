@@ -159,7 +159,7 @@ public partial class Injector
         var hud = new RuntimeAutoDetect.Hud(
             Preference("UI", "CaptureScreenUiMode", "auto, on or off. Project safe Built-in screen-space HUDs into both eyes."),
             Preference("UI", "CaptureOverlayCanvases", "auto, true or false. Borrow screen overlay canvases and restore desktop state."),
-            Preference("UI", "CaptureScreenCameraCanvases", "auto, true or false. Use an isolated screen-camera and overlay HUD pass."),
+            Preference("UI", "CaptureScreenCameraCanvases", "auto, true or false. Project screen-space Canvas roots and dedicated orthographic NGUI cameras in a cropped Built-in stereo UI pass."),
             eligible);
         automaticHud = hud.Automatic;
         overlaySettings.CaptureScreenCameraCanvases = hud.Screen;

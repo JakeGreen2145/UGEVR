@@ -105,6 +105,10 @@ namespace Ugevr
         Camera uiCamera;
         readonly double unitsPerMeter;
         readonly double panelWidthMeters;
+        readonly ScreenUiCameraStack screenCameras;
+        readonly int screenCameraCount;
+        readonly double desktopAspect;
+        readonly bool usesBorrowedScreenCamera;
         CanvasState fullViewRoot;
         double fullViewWidth;
         internal void CoverEye(string name,EyeFrustum bounds,Position offset,Orientation rotation)
@@ -136,6 +140,32 @@ namespace Ugevr
         public int SelectedCameraRectRestorations { get; private set; }
         public int InactiveCanvasValidationPasses {get;private set;}
         public int SelectedCount { get { return canvases.Count; } }
+        internal bool HasUi { get { return SelectedCount != 0 || screenCameraCount != 0; } }
+        internal bool HasSeparateUi { get { return UiMask != 0 || (UsesScreenPanel && HasUi); } }
+        internal bool UsesScreenPanel { get { return screenCameras != null; } }
+
+        internal void RenderScreenCameras(RenderTexture scratch, RenderTexture target)
+        {
+            VerifyScreenRoots();
+            screenCameras.Render(uiCamera, scratch, target, commonHead, PlaneDistance, panelWidthMeters * unitsPerMeter, desktopAspect);
+            VerifyScreenRoots();
+        }
+
+        internal void VerifyScreenRoots()
+        {
+            foreach (var state in canvases)
+            {
+                var canvas=state.Canvas;
+                if (canvas==null || !canvas.isActiveAndEnabled || canvas.renderMode!=RenderMode.WorldSpace || canvas.worldCamera!=uiCamera)
+                    throw new ScreenUiChangedException();
+                if (state.Mode!=RenderMode.ScreenSpaceCamera) continue;
+                var source=state.WorldCamera;
+                // The world camera's viewport and target already belong to the eye lease.
+                if (source==null || (source!=camera && (!source.isActiveAndEnabled || source.targetTexture!=null ||
+                    !UnityValue.Same(source.rect,state.Viewport))))
+                    throw new ScreenUiChangedException();
+            }
+        }
         internal bool CanBorrowWithoutMovingCamera()
         {
             foreach (var state in canvases)
@@ -201,6 +231,8 @@ namespace Ugevr
             public AdditionalCanvasShaderChannels ShaderChannels;
             public RectTransform Root;
             public float Width,Height,ParentScale;
+            public Rect Viewport;
+            public int HierarchyDepth;
             public Vector2 Pivot;
             public string OriginalUiContext;
         }
@@ -222,6 +254,7 @@ namespace Ugevr
             internal readonly List<GameObject> IsolatedObjects=new List<GameObject>();
             internal readonly List<Component> ContextComponents=new List<Component>();
             internal readonly StringBuilder ContextBuffer=new StringBuilder(512);
+            internal ScreenUiCameraStack ScreenCameras;
             readonly Stack<RectState> free=new Stack<RectState>();
             readonly Stack<CanvasState> freeCanvases=new Stack<CanvasState>();
             bool leased;
@@ -287,6 +320,7 @@ namespace Ugevr
                 Release(IsolatedObjects);
                 Release(ContextComponents);
                 ContextBuffer.Length=0;
+                if (ScreenCameras != null) ScreenCameras.Clear();
                 if(ContextBuffer.Capacity>4096) ContextBuffer.Capacity=512;
                 foreach(var state in Active)
                 {
@@ -317,7 +351,23 @@ namespace Ugevr
 
         public OverlayCanvasScope(Camera camera,double unitsPerMeter,double planeDistanceMeters,bool includeLayers,double panelWidthMeters=1.8,bool captureLayoutInputs=false,string layoutInputRootRectIds=null,bool captureNativeUiState=false,int nativeUiRendererLimit=NativeUiStateDiagnostics.DefaultRendererLimit,UiPanelClipping panelClipping=UiPanelClipping.None,bool captureUiGraphicDetails=false)
             : this(camera,unitsPerMeter,planeDistanceMeters,includeLayers,panelWidthMeters,captureLayoutInputs,layoutInputRootRectIds,captureNativeUiState,nativeUiRendererLimit,panelClipping,null,captureUiGraphicDetails) {}
-        internal OverlayCanvasScope(Camera camera,double unitsPerMeter,double planeDistanceMeters,bool includeLayers,double panelWidthMeters,bool captureLayoutInputs,string layoutInputRootRectIds,bool captureNativeUiState,int nativeUiRendererLimit,UiPanelClipping panelClipping,Func<Canvas[],UiPanelClipScope> clipFactory,bool captureUiGraphicDetails=false,RectBuffer buffer=null,bool depthSliceOnly=false,bool screenCameraCanvases=false)
+        sealed class ParentFirst : IComparer<CanvasState>
+        {
+            internal static readonly ParentFirst Order = new ParentFirst();
+            public int Compare(CanvasState a, CanvasState b)
+            {
+                return a.HierarchyDepth == b.HierarchyDepth ? a.Id.CompareTo(b.Id) : a.HierarchyDepth.CompareTo(b.HierarchyDepth);
+            }
+        }
+
+        static bool IsScreenRoot(Canvas canvas, int display, bool includeScreenCamera)
+        {
+            return canvas.renderMode == RenderMode.ScreenSpaceOverlay ? canvas.targetDisplay == display :
+                includeScreenCamera && ScreenCameraHudCapture.DesktopCanvas(canvas, display) &&
+                ScreenUiCameraStack.ValidViewport(canvas.worldCamera.rect);
+        }
+
+        internal OverlayCanvasScope(Camera camera,double unitsPerMeter,double planeDistanceMeters,bool includeLayers,double panelWidthMeters,bool captureLayoutInputs,string layoutInputRootRectIds,bool captureNativeUiState,int nativeUiRendererLimit,UiPanelClipping panelClipping,Func<Canvas[],UiPanelClipScope> clipFactory,bool captureUiGraphicDetails=false,RectBuffer buffer=null,bool depthSliceOnly=false,bool screenCameraCanvases=false,Camera desktopCamera=null)
         {
             // A depth slice needs the renderer mask, but never borrows object layers.
             if(!depthSliceOnly) isolatedObjects=buffer==null?new List<GameObject>():buffer.IsolatedObjects;
@@ -327,6 +377,8 @@ namespace Ugevr
             if(captureLayoutInputs) layoutInputs=new UiLayoutDiagnostics(layoutInputRootRectIds);
             if(captureNativeUiState) nativeUiState=new NativeUiStateDiagnostics(camera,nativeUiRendererLimit,captureUiGraphicDetails);
             this.camera=camera; this.includeLayers=includeLayers;
+            desktopCamera=desktopCamera ?? camera;
+            int display=desktopCamera.targetDisplay;
             this.unitsPerMeter=unitsPerMeter;this.panelWidthMeters=panelWidthMeters;
             OriginalMask=camera.cullingMask; AppliedMask=OriginalMask;
             double near=camera.nearClipPlane,far=camera.farClipPlane;
@@ -343,11 +395,20 @@ namespace Ugevr
             var renderers=buffer?.Renderers??new List<CanvasRenderer>();
             var nestedCanvases=buffer?.Nested??new List<Canvas>();
             var descendants=buffer?.Descendants??new List<RectTransform>();
+            if (screenCameraCanvases)
+            {
+                var pixels=desktopCamera.pixelRect;
+                var viewport=desktopCamera.rect;
+                desktopAspect=ScreenUiCameraStack.ValidViewport(viewport) && pixels.width>0 && pixels.height>0
+                    ? (double)pixels.width * viewport.height / (pixels.height * viewport.width)
+                    : (double)Screen.width / Math.Max(1, Screen.height);
+                screenCameras=buffer==null ? new ScreenUiCameraStack() :
+                    buffer.ScreenCameras ?? (buffer.ScreenCameras=new ScreenUiCameraStack());
+            }
             foreach (Canvas canvas in UnityEngine.Object.FindObjectsOfType(typeof(Canvas)))
             {
                 if (canvas==null || !canvas.isActiveAndEnabled || !canvas.isRootCanvas) continue;
-                if (canvas.renderMode==RenderMode.ScreenSpaceOverlay ? canvas.targetDisplay!=camera.targetDisplay :
-                    !(screenCameraCanvases && ScreenCameraHudCapture.DesktopCanvas(canvas,camera.targetDisplay))) continue;
+                if (!IsScreenRoot(canvas,display,screenCameraCanvases)) continue;
                 if (canvases.Count==RootLimit) throw new InvalidOperationException("Overlay UI exceeds 64 active roots; an explicit profile selection is required.");
                 RectTransform root=canvas.transform as RectTransform;
                 if (root==null || root.rect.width<=0 || root.rect.height<=0) throw new InvalidOperationException("Overlay "+canvas.name+" has no usable desktop rectangle.");
@@ -367,6 +428,13 @@ namespace Ugevr
                 state.SortingOrder=canvas.sortingOrder;state.SortingLayer=canvas.sortingLayerID;state.TargetDisplay=canvas.targetDisplay;
                 state.OverrideSorting=canvas.overrideSorting;state.PixelPerfect=canvas.pixelPerfect;state.OverridePixelPerfect=canvas.overridePixelPerfect;state.ShaderChannels=canvas.additionalShaderChannels;
                 state.Root=root;state.Width=root.rect.width;state.Height=root.rect.height;state.Pivot=root.pivot;state.ParentScale=parentScale;state.OriginalUiContext=UiContext(canvas);
+                if (screenCameraCanvases)
+                {
+                    state.Viewport=state.Mode==RenderMode.ScreenSpaceCamera ? state.WorldCamera.rect : new Rect(0,0,1,1);
+                    if (state.Mode==RenderMode.ScreenSpaceCamera && state.WorldCamera==camera) usesBorrowedScreenCamera=true;
+                    state.HierarchyDepth=0;
+                    for (var parent=root.parent;parent!=null;parent=parent.parent) ++state.HierarchyDepth;
+                }
                 OverlayLayerMask|=1<<canvas.gameObject.layer;
                 isolatedObjects?.Add(canvas.gameObject);
                 if(nativeUiState!=null)nativeUiState.RegisterGraphicRoot(canvases[canvases.Count-1].Id,root);
@@ -396,7 +464,7 @@ namespace Ugevr
                                 SnapshotInactiveCanvas(nested,inactiveState);
                             }
                         }
-                        else
+                        else if (!screenCameraCanvases || !IsScreenRoot(nested,display,true))
                         {
                             throw new InvalidOperationException("Overlay "+BoundedName(canvas.name)+" contains independent canvas "+BoundedName(nested.name)+
                                 " id="+nested.GetInstanceID()+" mode="+nested.renderMode+" active="+nested.isActiveAndEnabled+" display="+nested.targetDisplay+
@@ -427,6 +495,12 @@ namespace Ugevr
                 renderers.Clear();
                 nestedCanvases.Clear();
                 descendants.Clear();
+            }
+            if (screenCameraCanvases)
+            {
+                canvases.Sort(ParentFirst.Order);
+                screenCameras.Discover(desktopCamera);
+                screenCameraCount=screenCameras.Count;
             }
             if(layoutInputs!=null) layoutInputs.FinishAdmission();
             CaptureLayoutPhase(0);
@@ -476,7 +550,11 @@ namespace Ugevr
         public void UseAfterEffectsCamera(Camera ui,int isolationLayer=-1,int sceneScanLimit=OverlayLayerInventory.DefaultScanLimit)
         {
             if(applied) throw new InvalidOperationException("UI pass selection cannot change between eyes.");
-            if(canvases.Count==0) return;
+            if(canvases.Count==0)
+            {
+                if(UsesScreenPanel) uiCamera=ui;
+                return;
+            }
             if(isolatedObjects==null) throw new InvalidOperationException("Depth-only inventory cannot borrow UI layers.");
             layerLease=new OverlayLayerLease(isolatedObjects,isolationLayer,sceneScanLimit,wallTiming);uiCamera=ui;
         }
@@ -533,6 +611,11 @@ namespace Ugevr
                 state.Canvas.renderMode=RenderMode.WorldSpace;
                 state.Canvas.worldCamera=uiCamera ?? camera;
                 state.Canvas.planeDistance=PlaneDistance;
+                if (UsesScreenPanel)
+                {
+                    if (state.Canvas.scaleFactor!=state.ScaleFactor) state.Canvas.scaleFactor=state.ScaleFactor;
+                    if (state.Canvas.referencePixelsPerUnit!=state.ReferencePixels) state.Canvas.referencePixelsPerUnit=state.ReferencePixels;
+                }
             }
             long rebuildStart=wallTiming==null?0:OverlayWallTiming.Timestamp();
             Canvas.ForceUpdateCanvases();
@@ -546,7 +629,20 @@ namespace Ugevr
                 state.Root.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical,state.Height);
                 double width=panelWidthMeters*unitsPerMeter;
                 if(state==fullViewRoot) width=Math.Max(width,fullViewWidth);
-                RigidPose panel=OverlayPanelGeometry.Place(commonHead,PlaneDistance,width,state.Width/state.Height,state.Pivot.x,state.Pivot.y);
+                var head=commonHead;
+                double aspect=state.Width/state.Height;
+                float parentScale=state.ParentScale;
+                if (UsesScreenPanel)
+                {
+                    var viewport=state.Viewport;
+                    head.Position+=head.Rotation.Rotate(new Position((viewport.x+viewport.width*.5-.5)*width,
+                        (viewport.y+viewport.height*.5-.5)*width/desktopAspect,0));
+                    width*=viewport.width;
+                    // The root metrics already include the desktop CanvasScaler.
+                    // Use the live parent scale after an independent ancestor was placed.
+                    if (state.Root.parent!=null) parentScale=state.Root.parent.lossyScale.x;
+                }
+                RigidPose panel=OverlayPanelGeometry.Place(head,PlaneDistance,width,aspect,state.Pivot.x,state.Pivot.y);
                 if(DepthSlice)
                 {
                     panel.Position=OverlayPanelGeometry.SlicePoint(commonHead,panel.Position,PlaneDistance);
@@ -554,7 +650,7 @@ namespace Ugevr
                 }
                 state.Root.position=new Vector3((float)panel.Position.X,(float)panel.Position.Y,(float)panel.Position.Z);
                 state.Root.rotation=new Quaternion((float)panel.Rotation.X,(float)panel.Rotation.Y,(float)panel.Rotation.Z,(float)panel.Rotation.W);
-                float scale=(float)OverlayPanelGeometry.PixelScale(width,state.Width,state.ParentScale);
+                float scale=(float)OverlayPanelGeometry.PixelScale(width,state.Width,parentScale);
                 state.Root.localScale=new Vector3(scale,scale,scale);
             }
             if (opacityLease!=null) opacityLease.Apply();
@@ -569,6 +665,7 @@ namespace Ugevr
         public void Dispose()
         {
             if (disposed) return; disposed=true;
+            if (screenCameras!=null) screenCameras.Clear();
             if(panelClip!=null){panelClip.Dispose();ReportPanelClipConflicts();}
             if (!applied) return;
             if (opacityLease!=null) opacityLease.Restore(Conflict);
@@ -577,7 +674,7 @@ namespace Ugevr
                 Canvas canvas=state.Canvas;
                 if (canvas==null) { ++DestroyedObjects; continue; }
                 SetCanvas(state," render mode",(c,s)=>c.renderMode=s.Mode);
-                SetCanvas(state," world camera",(c,s)=>c.worldCamera=s.WorldCamera);
+                SetCanvas(state," world camera",(c,s)=>c.worldCamera=s.WorldCamera!=null?s.WorldCamera:null);
                 SetCanvas(state," plane distance",(c,s)=>c.planeDistance=s.Distance);
                 // Mode changes can run callbacks. Inspect the live settings only
                 // after the borrowed fields are back, then verify again below.
@@ -601,8 +698,13 @@ namespace Ugevr
                 foreach(string error in layerLease.Errors) Conflict(error);
             }
             long rebuildStart=wallTiming==null?0:OverlayWallTiming.Timestamp();
-            try { Canvas.ForceUpdateCanvases(); }
-            catch (Exception error) { Conflict("restore canvas geometry: "+error.Message); }
+            // A desktop screen-camera root must not rebuild against the eye
+            // viewport. The final rebuild runs after CameraState is restored.
+            if (!usesBorrowedScreenCamera || camera==null || camera.targetTexture==null)
+            {
+                try { Canvas.ForceUpdateCanvases(); }
+                catch (Exception error) { Conflict("restore canvas geometry: "+error.Message); }
+            }
             if(wallTiming!=null) wallTiming.RestoreRebuildTicks=OverlayWallTiming.Timestamp()-rebuildStart;
             long restoreStart=wallTiming==null?0:OverlayWallTiming.Timestamp();
             foreach (RectState state in rects)
@@ -620,6 +722,16 @@ namespace Ugevr
                 RestoreRect(state,rect);
             }
             if(wallTiming!=null) wallTiming.RectRestoreTicks=OverlayWallTiming.Timestamp()-restoreStart;
+            VerifyRestoredCanvases();
+            if (camera!=null)
+            {
+                try { camera.cullingMask=OriginalMask; }
+                catch (Exception error) { Conflict("restore camera UI layers: "+error.Message); }
+            }
+            CaptureLayoutPhase(5);
+        }
+        void VerifyRestoredCanvases()
+        {
             foreach (CanvasState state in canvases)
             {
                 if (state.Canvas==null) continue;
@@ -632,12 +744,6 @@ namespace Ugevr
                 }
                 catch (Exception error) { Conflict(state.Name+" verify restoration: "+error.Message); }
             }
-            if (camera!=null)
-            {
-                try { camera.cullingMask=OriginalMask; }
-                catch (Exception error) { Conflict("restore camera UI layers: "+error.Message); }
-            }
-            CaptureLayoutPhase(5);
         }
         static bool SettingsMatch(Canvas canvas,CanvasState state)
         {
@@ -765,6 +871,7 @@ namespace Ugevr
             try { Canvas.ForceUpdateCanvases(); }
             catch (Exception error) { Conflict("final desktop canvas rebuild: "+error.Message); }
             if(wallTiming!=null) wallTiming.DesktopRebuildTicks=OverlayWallTiming.Timestamp()-rebuildStart;
+            if (UsesScreenPanel) VerifyRestoredCanvases();
             CaptureLayoutPhase(7);
             if(layerLease!=null)
             {
@@ -1267,6 +1374,7 @@ namespace Ugevr
                 .Append(",\"originalMask\":").Append(OriginalMask).Append(",\"appliedMask\":").Append(AppliedMask)
                 .Append(",\"overlayLayerMask\":").Append(OverlayLayerMask).Append(",\"excludedOverlayLayers\":").Append(OverlayLayerMask & ~AppliedMask)
                 .Append(",\"includeOverlayLayers\":").Append(includeLayers?"true":"false").Append(",\"selectedCount\":").Append(canvases.Count)
+                .Append(",\"screenUiCameraCount\":").Append(screenCameraCount)
                 .Append(",\"rectCount\":").Append(rects.Count).Append(",\"destroyedObjects\":").Append(DestroyedObjects)
                 .Append(",\"restorationConflicts\":").Append(RestorationConflicts).Append(",\"derivedPositionRoundoff\":").Append(DerivedPositionRoundoff)
                 .Append(",\"selectedCameraRectRestorations\":").Append(SelectedCameraRectRestorations)

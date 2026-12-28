@@ -13,6 +13,16 @@ namespace UnityEngine
     {
         public static RenderTexture Source,Destination;
         public static Action<RenderTexture,RenderTexture,Vector2,Vector2> OnBlit;
+        public static Action<RenderTexture,RenderTexture> OnCopy;
+        public static Action<RenderTexture,RenderTexture,int,int,int,int> OnCopyRegion;
+        public static void CopyTexture(RenderTexture source,RenderTexture destination) { OnCopy?.Invoke(source,destination); }
+        public static void CopyTexture(RenderTexture source,int element,int mip,int x,int y,int width,int height,
+            RenderTexture destination,int targetElement,int targetMip,int targetX,int targetY)
+        {
+            if (element!=0 || mip!=0 || targetElement!=0 || targetMip!=0 || x!=targetX || y!=targetY)
+                throw new InvalidOperationException("Unexpected panel copy route.");
+            OnCopyRegion?.Invoke(source,destination,x,y,width,height);
+        }
         public static void Blit(RenderTexture source,RenderTexture destination,Vector2 scale,Vector2 offset)
         {
             OnBlit?.Invoke(source,destination,scale,offset);

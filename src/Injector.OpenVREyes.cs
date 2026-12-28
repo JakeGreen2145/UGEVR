@@ -255,7 +255,7 @@ public partial class Injector
                 Matrix4x4 stackView = stacked ? camera.worldToCameraMatrix : default(Matrix4x4);
                 if (hierarchy != null) hierarchy[i] = CameraDiagnostics.EyeHierarchy(eyeTransform, atTranslationLimit, beforeAxis, beforeFinish);
                 if (overlays != null) overlays.ApplyEye(i);
-                bool separateUi = overlays != null && overlays.UiMask != 0;
+                bool separateUi = overlays != null && overlays.HasSeparateUi;
                 if (separateUi) PrepareOverlay(i, eye, canted);
                 // Copy the stable asymmetric frustum to the effect-free UI
                 // camera before applying the shared sample to the scene.
@@ -342,7 +342,7 @@ public partial class Injector
             }
             currentContext.MarkRender(owner.overlayCamera);
             if (eyeView != null) eyeView.SliceEye = i;
-            if (owner.overlaySettings.CopyPanelOnly || owner.overlaySettings.CaptureScreenCameraCanvases)
+            if (owner.overlaySettings.CopyPanelOnly || overlays.UsesScreenPanel)
                 owner.RenderPanelRegion(overlays, i, canted, captureAdmission.CaptureBeforeUi && owner.overlaySettings.CaptureUncroppedUi);
             else overlays.RenderUiEye(i);
             if (eyeView != null) eyeView.SliceEye = -1;
