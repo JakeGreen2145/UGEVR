@@ -34,6 +34,7 @@ namespace Ugevr
         internal bool Drained { get; private set; }
         internal bool Calibrated { get { return origin.Initialized; } }
         internal Scheduler.Pass? LastPass { get; private set; }
+        internal long SubmittedSelection { get; private set; }
         internal ulong Submitted { get; private set; }
         internal OpenXRD3D11Handoff.Frame LastScheduled { get; private set; }
         internal ulong Skipped { get; private set; }
@@ -122,10 +123,15 @@ namespace Ugevr
                 throw new InvalidOperationException("Expected a non-nested Unity main-thread pass.");
         }
 
-        internal bool Read(out Host.Status status)
+        internal bool Read(out Host.Status status, bool forPump = false)
         {
             CheckThread();
-            return scheduler.Read(out status);
+            return forPump ? scheduler.ReadForPump(out status) : scheduler.Read(out status);
+        }
+
+        internal void OnCameraRelease(Action restore)
+        {
+            selection.Releasing += restore;
         }
 
         internal Scheduler.Pass Pump(Camera candidate)
@@ -145,6 +151,7 @@ namespace Ugevr
                 LastPass = pass;
                 if (pass == Scheduler.Pass.Submitted)
                 {
+                    SubmittedSelection = pumpToken;
                     LastScheduled = pumpScheduled;
                     ++Submitted;
                 }

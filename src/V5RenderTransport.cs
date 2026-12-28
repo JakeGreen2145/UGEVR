@@ -252,6 +252,8 @@ namespace Ugevr
             ticks = retired = 0;
         }
 
+        internal bool Submitting { get; private set; }
+
         // Only the issuer can request a session replacement, and only for
         // the exact scheduled pair. Never cancel that pair to service a reset.
         internal bool RequestSessionReset(V5RenderTransport.Identity expected)
@@ -267,53 +269,68 @@ namespace Ugevr
             return true;
         }
 
-        internal bool Tick()
+        internal bool Tick(bool continuous = false)
         {
             if (busy) throw new InvalidOperationException("Reentrant V5 camera binding.");
             busy = true;
             try
             {
                 if (stopping || eyes == null || !owned()) throw new InvalidOperationException("V5 ownership lost.");
-                int width, height;
-                bool query = !resetRequested && retired >= ExtentInterval;
-                bool waiting = resetRequested && eyes.AwaitingRetirement;
-                if (resetRequested && ++ticks >= MaxWaitTicks)
-                    throw new TimeoutException("V5 session reset retirement timed out.");
-                // A display transition can leave both RenderTextures apparently
-                // intact. Drain the old session before another prediction. Never
-                // use desktop dimensions as an XR extent or change the display.
-                bool modeChanged = !SameMode();
-                var result = transport.Refresh(Revision, modeChanged || (resetRequested && !waiting),
-                                               query, out width, out height);
-                if (query) retired = 0;
-                if (resetRequested)
+                Submitting = false;
+                if (!RefreshBinding()) return false;
+                // V5Refresh can query extents only while native state is Idle.
+                // Leave the reset boundary idle until the next issuer tick.
+                bool extentDue = continuous && !resetRequested && retired + 1 >= ExtentInterval;
+                bool completed = eyes.Tick(continuous && !resetRequested && !extentDue);
+                if (completed)
                 {
-                    // Stay on the original binding until eyes.Tick retires it.
-                    // No further prediction is allowed before replacement.
-                    if (waiting != (result == V5RenderTransport.BindingState.Current))
-                        throw new InvalidOperationException("V5 binding changed during session reset.");
+                    ++retired;
+                    if (extentDue && RefreshBinding()) eyes.Tick();
                 }
-                else if (result == V5RenderTransport.BindingState.Current && !eyes.TargetsCurrent())
-                    result = transport.Refresh(Revision, true, false, out width, out height);
-                if (result == V5RenderTransport.BindingState.Pending)
-                {
-                    if (!resetRequested && ++ticks >= MaxWaitTicks) throw new TimeoutException("V5 reset or original fence retirement timed out.");
-                    return false;
-                }
-                if (result == V5RenderTransport.BindingState.Detached)
-                {
-                    resetRequested = false;
-                    Release();
-                    if (Revision > MaxReplacements) throw new InvalidOperationException("V5 recovery limit reached.");
-                    Bind(width, height);
-                    return false;
-                }
-                if (!eyes.Tick()) return false;
-                ++retired;
-                return true;
+                Submitting = !resetRequested && eyes.AwaitingRetirement;
+                return completed;
             }
             catch { stopping = true; throw; }
             finally { busy = false; }
+        }
+
+        bool RefreshBinding()
+        {
+            int width, height;
+            bool query = !resetRequested && retired >= ExtentInterval;
+            bool waiting = resetRequested && eyes.AwaitingRetirement;
+            if (resetRequested && ++ticks >= MaxWaitTicks)
+                throw new TimeoutException("V5 session reset retirement timed out.");
+            // A display transition can leave both RenderTextures apparently
+            // intact. Drain the old session before another prediction. Never
+            // use desktop dimensions as an XR extent or change the display.
+            bool modeChanged = !SameMode();
+            var result = transport.Refresh(Revision, modeChanged || (resetRequested && !waiting),
+                                           query, out width, out height);
+            if (query) retired = 0;
+            if (resetRequested)
+            {
+                // Stay on the original binding until eyes.Tick retires it.
+                // No further prediction is allowed before replacement.
+                if (waiting != (result == V5RenderTransport.BindingState.Current))
+                    throw new InvalidOperationException("V5 binding changed during session reset.");
+            }
+            else if (result == V5RenderTransport.BindingState.Current && !eyes.TargetsCurrent())
+                result = transport.Refresh(Revision, true, false, out width, out height);
+            if (result == V5RenderTransport.BindingState.Pending)
+            {
+                if (!resetRequested && ++ticks >= MaxWaitTicks) throw new TimeoutException("V5 reset or original fence retirement timed out.");
+                return false;
+            }
+            if (result == V5RenderTransport.BindingState.Detached)
+            {
+                resetRequested = false;
+                Release();
+                if (Revision > MaxReplacements) throw new InvalidOperationException("V5 recovery limit reached.");
+                Bind(width, height);
+                return false;
+            }
+            return true;
         }
 
         void Release()

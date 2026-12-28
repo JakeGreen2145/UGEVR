@@ -24,7 +24,7 @@ try {
     if ($LASTEXITCODE) { throw 'Plugin import failed' }
     & $tools.Compiler @flags /DUGEVR_V5_FIXTURE /DWARP_HOST /DUGEVR_V5_MONO "$repo\diagnostics\UnityV5Player\Checks.cpp" host.lib d3dcompiler.lib d3d12.lib dxgi.lib /FeWarpHost.dll
     if ($LASTEXITCODE) { throw 'WARP bridge compilation failed' }
-    $sources = 'ExistingXr','V5MonoOptions','OpenXRStartup','V5StereoCamera','V5RenderTransport','OpenXRD3D11Handoff','OpenXRStereo','CameraOffset','TrackingMath','EyeProjection' |
+    $sources = 'UnityValue','ExistingXr','V5MonoOptions','OpenXRStartup','V5StereoCamera','V5RenderTransport','OpenXRD3D11Handoff','OpenXRStereo','CameraOffset','TrackingMath','EyeProjection' |
         ForEach-Object { "$repo\src\$_.cs" }
     & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror /target:library /out:UnityEngine.XRModule.dll "$PSScriptRoot\XRSettings.cs"
     if ($LASTEXITCODE) { throw 'XR callback control compilation failed' }

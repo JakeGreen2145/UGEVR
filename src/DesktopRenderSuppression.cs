@@ -2,13 +2,20 @@ using UnityEngine;
 
 namespace Ugevr
 {
+    internal interface ISrpDesktopPass
+    {
+        bool CanSuppressDesktop(Camera source,Camera overlay,object pipeline);
+    }
+
     // One completed stereo pair buys at most one automatic desktop pass.
     // Delay writes until LateUpdate so ordinary game updates see their own
     // state. Redirecting targetTexture could overwrite a submitted eye and
     // would redirect SpectatorOutput's null-destination backbuffer blit.
     internal sealed class DesktopRenderSuppression
     {
-        Camera pending, owned;
+        Camera pending, owned, pendingOverlay;
+        object pendingPipeline;
+        ISrpDesktopPass pendingPass;
         int mask;
         CameraClearFlags clear;
         long selection;
@@ -24,20 +31,48 @@ namespace Ugevr
             if(!ReferenceEquals(owned,null)) Restore();
         }
 
-        public void AfterPair(Camera camera,long token,ulong session)
+        public void AfterPair(Camera camera,long token,ulong session,
+            ISrpDesktopPass pass=null,object pipeline=null,Camera overlay=null)
         {
             if(token!=selection || generation!=session) yielded=false;
             selection=token;
             generation=session;
-            if(!yielded) pending=camera;
+            if(yielded) return;
+            pending=camera;
+            pendingPass=pass;
+            pendingPipeline=pipeline;
+            pendingOverlay=overlay;
+        }
+
+        void Cancel()
+        {
+            pending=pendingOverlay=null;
+            pendingPass=null;
+            pendingPipeline=null;
         }
 
         public void BeforeDesktop(Camera selected,bool flat)
         {
             var camera=pending;
-            pending=null;
-            if(flat || !ReferenceEquals(camera,selected) ||
-                (!CameraLifetime.DesktopCandidate(camera) && !CameraLifetime.OffscreenSceneMain(camera))) return;
+            var pass=pendingPass;
+            var pipeline=pendingPipeline;
+            var overlay=pendingOverlay;
+            Cancel();
+            if(flat || !ReferenceEquals(camera,selected) || camera==null) return;
+            if(pass==null)
+            {
+                if(!ViewmodelPass.BuiltIn || pipeline!=null ||
+                    (!CameraLifetime.DesktopCandidate(camera) && !CameraLifetime.OffscreenSceneMain(camera))) return;
+            }
+            else
+            {
+                // Only borrow the desktop scene. URP overlays can belong to other
+                // stacks, and HDRP owns separate, disabled history cameras.
+                if(pipeline==null || !CameraLifetime.DesktopCandidate(camera) ||
+                    UnityPipelineAccess.GetPipeline==null || !ReferenceEquals(UnityPipelineAccess.GetPipeline(),pipeline) ||
+                    (!ReferenceEquals(overlay,null) && !CameraLifetime.DesktopCandidate(overlay)) ||
+                    !pass.CanSuppressDesktop(camera,overlay,pipeline)) return;
+            }
             mask=camera.cullingMask;
             if(mask==0) return;
             clear=camera.clearFlags;
@@ -56,7 +91,7 @@ namespace Ugevr
         // shutdown or failure cleanup in a retry loop.
         public void Restore()
         {
-            pending=null;
+            Cancel();
             var camera=owned;
             owned=null;
             if(ReferenceEquals(camera,null) || camera==null) return;

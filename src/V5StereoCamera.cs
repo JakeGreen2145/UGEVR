@@ -48,7 +48,9 @@ namespace Ugevr
         bool observePriorWinding;
 #endif
         internal bool AwaitingRetirement { get { return pending && !busy && !stopping && !stopped; } }
+#if UGEVR_V5_MONO
         internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
+#endif
 
         internal V5StereoCamera(Camera desktop, RenderTexture left, RenderTexture right, ulong textureRevision,
                                 TrackingOrigin tracking, double unitsPerMeter, IV5StereoTransport dispatch, Func<bool> ownership = null,
@@ -119,25 +121,26 @@ namespace Ugevr
             busy = true;
         }
 
-        // True once per retired pair. A tick either starts a prediction or
-        // advances the current one. It never writes into a leased target.
-        internal bool Tick()
+        // Report the prior pair even if the next prediction has no views.
+        // Only the issuer can opt into immediate reuse after fence retirement.
+        internal bool Tick(bool continueAfterRetirement = false)
         {
             Enter();
             try
             {
                 if (stopping) throw new InvalidOperationException("Stereo owner is stopping");
+                bool retired = pending;
                 if (pending)
                 {
                     CheckLease();
                     if (!transport.Retired(revision, frame)) return false;
                     CheckLease();
                     pending = false;
-                    return true;
+                    if (!continueAfterRetirement) return true;
                 }
-                CheckLease();
+                else CheckLease();
                 var next = transport.Predict(pointers[0], pointers[1], revision);
-                if (pacing != null && pacing.AwaitingFrame) return false;
+                if (pacing != null && pacing.AwaitingFrame) return retired;
                 if (next.Id.Generation == 0 || next.Id.Number <= frame.Id.Number || next.Id.DisplayTime <= frame.Id.DisplayTime ||
                     (frame.Id.Generation != 0 && next.Id.Generation != frame.Id.Generation))
                     throw new InvalidOperationException("Stale stereo prediction");
@@ -147,7 +150,7 @@ namespace Ugevr
                 // Render callbacks and camera restoration can re-enter Unity.
                 CheckLease();
                 transport.Stage(pointers[0], pointers[1], revision, frame);
-                return false;
+                return retired;
             }
             catch { stopping = true; throw; }
             finally { busy = false; }
@@ -211,6 +214,7 @@ namespace Ugevr
                 eye.stereoTargetEye = StereoTargetEyeMask.None;
                 eye.rect = new Rect(0, 0, 1, 1);
                 currentScope.Reset(source, true);
+#if UGEVR_V5_MONO
                 var host = CoordinatorHost;
                 var srpPair = (host != null && host.Active)
                     ? host.BeginPair(
@@ -219,8 +223,11 @@ namespace Ugevr
                         poses[1], rightFrustum,
                         QualitySettings.shadowDistance, QualitySettings.shadowCascades, false)
                     : default(SrpCoordinatorRuntimeHost.PairLease);
+#endif
                 using (currentScope)
+#if UGEVR_V5_MONO
                 using (srpPair)
+#endif
                 {
                     currentScope.AllowUiCamera(eye);
                     for (int i = 0; i < 2; ++i)
@@ -262,9 +269,11 @@ namespace Ugevr
                         observePriorWinding = priorWinding;
 #endif
                         currentScope.MarkRender(eye);
+#if UGEVR_V5_MONO
                         using (var srpEye = (srpPair.Active && host != null && host.Active)
                             ? host.BeginEye(i, eye, Time.frameCount, QualitySettings.shadowDistance, QualitySettings.shadowCascades, 0UL, QualitySettings.shadows != ShadowQuality.Disable, false)
                             : default(SrpCoordinatorRuntimeHost.EyeLease))
+#endif
                         {
                             Camera.onPreRender += observeCallback;
                             try
@@ -286,7 +295,9 @@ namespace Ugevr
                                 GL.invertCulling = priorWinding;
 #endif
                             }
+#if UGEVR_V5_MONO
                             if (srpEye.Active) srpEye.CommitLeftEyeIfAuthorized();
+#endif
                         }
                         CheckLease();
 #if UGEVR_V5_MONO
@@ -318,7 +329,9 @@ namespace Ugevr
             try
             {
                 stopping = stopped = true;
+#if UGEVR_V5_MONO
                 CoordinatorHost = null;
+#endif
                 if (eye) UnityEngine.Object.Destroy(eye.gameObject);
                 eye = null;
                 eyeTransform = null;
@@ -337,7 +350,9 @@ namespace Ugevr
                 if (eye) UnityEngine.Object.Destroy(eye.gameObject);
                 eye = null;
                 eyeTransform = null;
+#if UGEVR_V5_MONO
                 CoordinatorHost = null;
+#endif
                 stopped = true;
                 return true;
             }

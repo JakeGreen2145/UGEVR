@@ -53,6 +53,8 @@ namespace Ugevr
         [DllImport(Library)] static extern int UgevrXr11Queue(IntPtr token, ref Handoff.Frame id, IntPtr left, IntPtr right);
         [DllImport(Library)] static extern int UgevrXr11QueueLinearRGBA8(IntPtr token, ref Handoff.Frame id, IntPtr left, IntPtr right);
         [DllImport(Library)] static extern int UgevrXr11Stop(IntPtr token);
+        [DllImport(Library)] static extern void UgevrXr11WaitTick(IntPtr token, int tick);
+        internal void WaitTick(int tick) { UgevrXr11WaitTick(token, tick); }
         [DllImport(Library)] static extern int UgevrXr11Read(IntPtr token, out Status status);
         [DllImport(Library)] static extern int UgevrXr11Release(IntPtr token);
 

@@ -2,6 +2,9 @@ using System;
 using Ugevr;
 using UnityEngine;
 using UnityEngine.SceneManagement;
+using UnityEngine.Rendering;
+using System.Reflection;
+using System.Runtime.CompilerServices;
 
 namespace UnityEngine
 {
@@ -26,8 +29,166 @@ internal static class DesktopRenderSuppressionChecks
         return camera;
     }
 
+    static void V5Checks(Action<bool,string> check)
+    {
+        int sync=2, cap=45;
+        var pacing=new RuntimePacing(0,()=>cap,v=>cap=v,()=>sync,v=>sync=v);
+        var desktop=new DesktopRenderSuppression();
+        var source=Live();
+        void Tick(bool retired,bool submitting,Camera selected)
+        {
+            desktop.BeforeUpdate();
+            check(source.cullingMask==27 && source.clearFlags==CameraClearFlags.Skybox,
+                "V5 restores desktop before the hidden camera copies it");
+            pacing.Observe();
+            V5Presentation.AfterTick(pacing,desktop,retired,submitting,source,1,1,selected);
+        }
+        Tick(false,true,source);
+        check(cap==45 && sync==2 && source.cullingMask==27,"V5 waits for a completed pair");
+        Tick(true,true,source);
+        check(cap==-1 && sync==0 && source.cullingMask==0 && source.clearFlags==CameraClearFlags.Nothing,
+            "V5 releases desktop pacing and suppresses one scene pass");
+        Tick(false,true,source);
+        check(cap==-1 && sync==0 && source.cullingMask==27,"V5 pending fence cannot repeat a desktop skip");
+        Tick(true,false,source);
+        check(cap==45 && sync==2 && source.cullingMask==27,"V5 reset or no-view tick suspends overrides");
+        Tick(true,true,Live());
+        check(source.cullingMask==27 && !desktop.Pending,"V5 camera change cancels suppression");
+        cap=72;
+        Tick(true,true,source);
+        check(cap==72 && sync==2,"V5 yields to a foreign frame cap");
+        desktop.Restore();
+        pacing.Disable();
+        check(source.cullingMask==27 && source.clearFlags==CameraClearFlags.Skybox && cap==72 && sync==2,
+            "V5 stop restores the desktop and preserves a foreign cap");
+    }
+
+    // Replace only Unity package bindings. Exercise the same eligibility
+    // checks and camera cache used by the two production passes.
+    static void Set(object pass,string field,object value)
+    {
+        pass.GetType().GetField(field,BindingFlags.Instance|BindingFlags.NonPublic).SetValue(pass,value);
+    }
+
+    static void Srp(Action<bool,string> check)
+    {
+        var previous=GraphicsSettings.currentRenderPipeline;
+        try
+        {
+            var pipeline=GraphicsSettings.currentRenderPipeline=new object();
+            var scene=Live();
+            var overlay=Live();
+            overlay.depth=1;
+            overlay.clearFlags=CameraClearFlags.Depth;
+            overlay.cullingMask=32;
+            overlay.transform.parent=scene.transform;
+            overlay.transform.localRotation=new Quaternion(0,0,0,1);
+            var stack=new System.Collections.Generic.List<Camera> {overlay};
+            var urp=(UniversalCameraPass)RuntimeHelpers.GetUninitializedObject(typeof(UniversalCameraPass));
+            var data=new Component();
+            var extra=new Component();
+            Set(urp,"cachedBaseCamera",scene);
+            Set(urp,"cachedBaseData",data);
+            Set(urp,"cachedOverlayCamera",overlay);
+            Set(urp,"cachedOverlayData",extra);
+            Set(urp,"isBaseRenderType",(Func<object,bool>)(d=>ReferenceEquals(d,data)));
+            Set(urp,"isOverlayRenderType",(Func<object,bool>)(d=>ReferenceEquals(d,extra)));
+            Set(urp,"getStack",(Func<object,object>)(_=>stack));
+            Set(urp,"getPost",(Func<object,bool>)(_=>false));
+            Set(urp,"getClearDepth",(Func<object,bool>)(_=>true));
+            var scope=new DesktopRenderSuppression();
+            void Borrow(ISrpDesktopPass pass,Camera child=null,ulong session=1)
+            {
+                scope.AfterPair(scene,1,session,pass,pipeline,child);
+                scope.BeforeDesktop(scene,false);
+            }
+            Borrow(urp,overlay);
+            check(scene.cullingMask==0 && overlay.cullingMask==32 && overlay.enabled &&
+                overlay.clearFlags==CameraClearFlags.Depth && overlay.targetTexture==null &&
+                stack.Count==1 && stack[0]==overlay,"URP suppresses base draws without borrowing a shared overlay");
+            scope.BeforeUpdate();
+            check(scene.cullingMask==27 && scene.clearFlags==CameraClearFlags.Skybox,"URP restores after missed end of frame");
+            stack.Clear();
+            Borrow(urp,overlay);
+            check(scene.cullingMask==27 && !scope.Pending,"URP rejects changed stack");
+            Borrow(urp);
+            check(scene.cullingMask==0,"URP base without stack");
+            scope.Restore();
+            GraphicsSettings.currentRenderPipeline=new object();
+            Borrow(urp);
+            check(scene.cullingMask==27,"asset replacement cancels pending SRP borrow");
+            GraphicsSettings.currentRenderPipeline=pipeline;
+            scope.AfterPair(scene,1,1);
+            scope.BeforeDesktop(scene,false);
+            check(scene.cullingMask==27,"unknown SRP never falls through to Built-in");
+            var hd=(HighDefinitionCameraPass)RuntimeHelpers.GetUninitializedObject(typeof(HighDefinitionCameraPass));
+            var eyes=new[]{Live(),Live()};
+            eyes[0].enabled=eyes[1].enabled=false;
+            Set(hd,"eyes",eyes);
+            Set(hd,"asset",pipeline);
+            Set(hd,"owner",scene);
+            Set(hd,"ownerAdditional",data);
+            Set(hd,"getCustom",(Func<object,bool>)(_=>false));
+            Borrow(hd);
+            check(scene.cullingMask==0 && !eyes[0].enabled && !eyes[1].enabled &&
+                eyes[0].cullingMask==27 && eyes[1].cullingMask==27,"HDRP borrows only desktop owner");
+            scene.clearFlags=CameraClearFlags.Depth;
+            scope.Restore();
+            Borrow(hd);
+            check(scene.cullingMask==27 && scene.clearFlags==CameraClearFlags.Depth,"HDRP foreign edit wins and yields selection");
+            eyes[1].enabled=true;
+            Borrow(hd,null,2);
+            check(scene.cullingMask==27,"HDRP rejects lost private eye ownership");
+            eyes[1].enabled=false;
+            Borrow(hd,null,2);
+            scene.MaskSetter=()=>throw new InvalidOperationException("SRP mask fault");
+            bool fault=false;
+            try { scope.Restore(); }
+            catch(InvalidOperationException ex) when(ex.Message=="SRP mask fault") { fault=true; }
+            scope.Restore();
+            scene.MaskSetter=null;
+            check(fault && scene.clearFlags==CameraClearFlags.Depth && eyes[1].cullingMask==27,
+                "HDRP restore fault releases clear flags and leaves histories alone");
+            var targets=new[]{new RenderTexture(),new RenderTexture()};
+            var left=targets[0];
+            var right=targets[1];
+            Set(hd,"targets",targets);
+            Set(hd,"eyeAdditional",new Component[2]);
+            Set(hd,"getCurrentPipeline",(Func<object>)(()=>pipeline));
+            Set(hd,"cachedPipelineAssetType",pipeline.GetType());
+            var historyType=typeof(HighDefinitionCameraPass).GetNestedType("TemporalHistory",BindingFlags.NonPublic);
+            var history=RuntimeHelpers.GetUninitializedObject(historyType);
+            Set(history,"written",new[]{new object(),new object()});
+            Set(history,"lastFrame",new[]{Time.frameCount-1,Time.frameCount-1});
+            Set(hd,"temporal",history);
+            hd.ResetHistoryOnFrameGap=true;
+            hd.SelectPair(left,right);
+            check(eyes[0]!=null && eyes[1]!=null,"contiguous TAA frame needs no reset field");
+            Set(history,"lastFrame",new[]{Time.frameCount-3,Time.frameCount-3});
+            hd.SelectPair(left,right);
+            check(eyes[0]==null && eyes[1]==null && scene.enabled,"missing reset field on gap retires both private eyes before rendering");
+            eyes[0]=Live();
+            eyes[1]=Live();
+            targets[0]=left;
+            targets[1]=right;
+            hd.SelectPair(left,new RenderTexture());
+            check(eyes[0]==null && eyes[1]==null,"right-only target replacement starts fresh before left eye");
+            scene.cullingMask=27;
+            stack.Add(overlay);
+            Borrow(urp,overlay,3);
+            scope.Restore();
+            long before=GC.GetAllocatedBytesForCurrentThread();
+            for(int i=0;i<1000;i++) { Borrow(urp,overlay,3); scope.Restore(); }
+            long bytes=GC.GetAllocatedBytesForCurrentThread()-before;
+            check(bytes==0,"URP desktop stack steady state allocated "+bytes+" bytes");
+        }
+        finally { GraphicsSettings.currentRenderPipeline=previous; }
+    }
+
     public static void Run(Action<bool,string> check)
     {
+        V5Checks(check);
+        Srp(check);
         using var lifetime=new CameraLifetime(new RenderActivity());
         var suppression=new DesktopRenderSuppression();
         lifetime.Releasing+=suppression.Restore;

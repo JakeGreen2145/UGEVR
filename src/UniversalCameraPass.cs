@@ -7,7 +7,7 @@ namespace Ugevr
 {
     // The plugin also loads on Unity 2017. Bind the retained SRP events only
     // when the user selects this Unity 2019 Mono route.
-    internal sealed class UniversalCameraPass
+    internal sealed class UniversalCameraPass : ISrpDesktopPass
     {
         readonly Func<object> getCurrentPipeline;
         readonly Action addBegin,removeBegin,addEnd,removeEnd;
@@ -89,6 +89,11 @@ namespace Ugevr
             var extra=GetAdditionalData(child,ref cachedOverlayCamera,ref cachedOverlayData);
             return extra!=null && isOverlayRenderType(extra) &&
                    getClearDepth(extra) && !getPost(extra);
+        }
+
+        public bool CanSuppressDesktop(Camera source,Camera child,object pipeline)
+        {
+            return ReferenceEquals(camera,null) && Eligible(source,child);
         }
 
         void Begin<T>(T context,Camera rendering) { Observe(rendering,0); }

@@ -7,6 +7,8 @@ namespace UnityEngine
 {
     public static class QualitySettings
     {
+        public static int shadowCascades;
+        public static ShadowQuality shadows;
         public static float shadowDistance;
     }
 }

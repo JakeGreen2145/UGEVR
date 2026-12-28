@@ -78,6 +78,17 @@ namespace Ugevr
             return true;
         }
 
+        // LateUpdate may race either event in the previous command buffer.
+        // Bound the rendezvous in case Unity has buffered or dropped that work.
+        internal bool ReadForPump(out Host.Status status)
+        {
+            bool ready = Read(out status);
+            if (issuedTick == 0 || stopping || released ||
+                (ready && (status.State == Host.Phase.Failed || status.Tick >= issuedTick))) return ready;
+            host.WaitTick(issuedTick);
+            return Read(out status) && (status.State == Host.Phase.Failed || status.Tick >= issuedTick);
+        }
+
         static IntPtr Pointer(RenderTexture eye, Prediction prediction)
         {
             if (!eye || !eye.IsCreated() || eye.width != prediction.Width || eye.height != prediction.Height)
@@ -156,10 +167,9 @@ namespace Ugevr
             Host.Status observed;
             if (issuedTick != 0)
             {
-                if (!host.Read(out observed)) return Pass.Pending;
+                if (!ReadForPump(out observed)) return Pass.Pending;
                 if (observed.State == Host.Phase.Failed)
                     throw new HostFailed(observed);
-                if (observed.Tick < issuedTick) return Pass.Pending;
                 if (observed.Tick != issuedTick)
                     throw new InvalidOperationException("OpenXR tick owner changed.");
             }

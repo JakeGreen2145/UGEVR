@@ -445,10 +445,112 @@ static class SrpCoordinatorRuntimeHostChecks
                 if (reentrantHost != null)
                     reentrantHost.Dispose();
             }
+
+            // 10. Regression: EyeNearClipScope effective near plane keeps union culling aligned with near-field eyes.
+            var clipCam = new Camera { nearClipPlane = 0.3f, farClipPlane = 100f };
+            using (var nearScope = new EyeNearClipScope(clipCam, 0.05, 1.0))
+            {
+                check(Math.Abs(nearScope.EffectiveNear - 0.05f) < 1e-5f,
+                    "EyeNearClipScope exposes effective clamped near plane before Apply()");
+                var nearLeft = new EyeFrustum(-0.05, 0.05, -0.05, 0.05, nearScope.EffectiveNear, clipCam.farClipPlane);
+                var nearRight = new EyeFrustum(-0.05, 0.05, -0.05, 0.05, nearScope.EffectiveNear, clipCam.farClipPlane);
+                var union = StereoUnionFrustumBuilder.Build(leftPose, nearLeft, rightPose, nearRight);
+                var nearPoint = new Position(0, 0, 0.1);
+                check(union.NearPlane.SignedDistance(nearPoint) >= 0.0,
+                    "Union frustum built from EyeNearClipScope.EffectiveNear encloses near-field geometry at z=0.1");
+            }
+
+            // 11. Regression: Throwing external renderer hooks never throw out of readiness getters or abort Dispose().
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUniversalRenderPipelineAsset();
+            var throwingSuppressor = new ThrowingShadowSuppressor();
+            var throwingHost = SrpCoordinatorRuntimeHost.CreateForTargets(
+                new SrpCoordinatorConfig(true, false, false, true),
+                CreateTargets(),
+                null,
+                shadowPassSuppressor: throwingSuppressor);
+            check(!throwingHost.ShadowBridgeReady,
+                "ShadowBridgeReady catches external suppressor IsReady exceptions and returns false");
+            bool disposeThrew = false;
+            try { throwingHost.Dispose(); }
+            catch { disposeThrew = true; }
+            check(!disposeThrew && !throwingHost.Active,
+                "Dispose isolates throwing renderer hooks and still completes coordinator teardown");
+
+            var lateThrowingSuppressor = new ThrowingShadowSuppressor { ThrowOnReady = false, ThrowOnSuppressed = true };
+            var lateThrowingHost = SrpCoordinatorRuntimeHost.CreateForTargets(
+                new SrpCoordinatorConfig(true, false, false, true),
+                CreateTargets(),
+                null,
+                shadowPassSuppressor: lateThrowingSuppressor);
+            bool lateDisposeThrew = false;
+            try { lateThrowingHost.Dispose(); }
+            catch { lateDisposeThrew = true; }
+            check(!lateDisposeThrew && !lateThrowingHost.Active && lateThrowingSuppressor.RestoreCalls == 1,
+                "Dispose isolates throwing IsSuppressed getter, still attempts RestoreRightEyeShadows, and completes teardown");
+
+            // 12. Regression: Throwing external shadow bridge during CreateForUnity and left-eye capture fails closed without escaping.
+            var initThrowingBridge = new ThrowingShadowGlobalBridge { ThrowOnPropertyToId = true };
+            var okSuppressor = new ThrowingShadowSuppressor { ThrowOnReady = false, ThrowOnSuppressed = false, ThrowOnRestore = false };
+            bool createThrew = false;
+            SrpCoordinatorRuntimeHost safeInitHost = null;
+            try
+            {
+                safeInitHost = SrpCoordinatorRuntimeHost.CreateForUnity(
+                    new SrpCoordinatorConfig(true, false, false, true),
+                    shadowGlobalBridge: initThrowingBridge,
+                    shadowPassSuppressor: okSuppressor);
+            }
+            catch { createThrew = true; }
+            check(!createThrew && safeInitHost != null && !safeInitHost.ShadowBridgeReady,
+                "CreateForUnity catches throwing external shadow bridge constructor and fails closed");
+            if (safeInitHost != null) safeInitHost.Dispose();
+
+            var lateBridge = new ThrowingShadowGlobalBridge();
+            var lateHandoff = new UnitySrpShadowMapHandoff(lateBridge, SrpShadowPropertyProfile.Urp);
+            lateBridge.ThrowOnIsValid = true;
+            bool captureThrew = false;
+            bool captured = false;
+            try { captured = lateHandoff.CaptureLeftEyeShadows(4); }
+            catch { captureThrew = true; }
+            check(!captureThrew && !captured && !lateHandoff.IsReady,
+                "UnitySrpShadowMapHandoff catches late throwing bridge.IsValid during IsReady and CaptureLeftEyeShadows");
+            lateHandoff.Dispose();
         }
         finally
         {
             UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = prevPipeline;
         }
+    }
+
+    sealed class ThrowingShadowSuppressor : ISrpShadowPassSuppressor
+    {
+        public bool ThrowOnReady = true;
+        public bool ThrowOnSuppressed = true;
+        public bool ThrowOnRestore = true;
+        public int RestoreCalls;
+        public bool IsReady { get { if (ThrowOnReady) throw new InvalidOperationException("hook IsReady boom"); return true; } }
+        public bool IsSuppressed { get { if (ThrowOnSuppressed) throw new InvalidOperationException("hook IsSuppressed boom"); return true; } }
+        public bool SuppressRightEyeShadows(UnityEngine.Camera rightEyeCamera) { return true; }
+        public void RestoreRightEyeShadows()
+        {
+            ++RestoreCalls;
+            if (ThrowOnRestore) throw new InvalidOperationException("hook Restore boom");
+        }
+    }
+
+    sealed class ThrowingShadowGlobalBridge : ISrpShadowGlobalBridge
+    {
+        public bool ThrowOnIsValid;
+        public bool ThrowOnPropertyToId;
+        public bool IsValid { get { if (ThrowOnIsValid) throw new InvalidOperationException("bridge IsValid boom"); return true; } }
+        public int PropertyToId(string name) { if (ThrowOnPropertyToId) throw new InvalidOperationException("bridge PropertyToId boom"); return 1; }
+        public object GetGlobalTexture(int propertyId) => null;
+        public void SetGlobalTexture(int propertyId, object texture) { }
+        public bool CopyShadowTexture(object sourceTexture, ref object capturedTarget) => false;
+        public void ReleaseShadowTexture(ref object capturedTarget) { capturedTarget = null; }
+        public bool TryReadGlobalMatrixArray(int propertyId, ShadowMatrix4x4[] destination, out int count) { count = 0; return false; }
+        public void SetGlobalMatrixArray(int propertyId, ShadowMatrix4x4[] matrices, int count) { }
+        public ShadowVector4 GetGlobalVector(int propertyId) => default(ShadowVector4);
+        public void SetGlobalVector(int propertyId, ShadowVector4 value) { }
     }
 }

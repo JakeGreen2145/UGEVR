@@ -27,6 +27,13 @@ namespace UnityEngine
     public enum HideFlags {None=0,HideInHierarchy=1,DontSave=52,HideAndDontSave=61}
     public class GameObject : Object
     {
+        public T AddComponent<T>() where T:Component,new() => new T {gameObject=this};
+        public Component AddComponent(System.Type type)
+        {
+            var component=(Component)System.Activator.CreateInstance(type);
+            component.gameObject=this;
+            return component;
+        }
         public GameObject() {}
         public GameObject(string name) {this.name=name;}
         Transform cachedTransform;
@@ -309,8 +316,14 @@ namespace UnityEngine
             results.AddRange(Children<T>());
         }
     }
+    public static class Time { public static int frameCount; }
+    public enum ShadowQuality { Disable, All }
+    public struct Vector4 { public float x,y,z,w; public static Vector4 zero => default; }
     public class Camera : Component
     {
+        public Component GetComponent(System.Type type) => System.Array.Find(AttachedComponents,type.IsInstanceOfType);
+        public bool isActiveAndEnabled => enabled && gameObject.activeInHierarchy;
+        public Rect pixelRect;
         public static Camera main;
         public delegate void CameraCallback(Camera camera);
         public static CameraCallback onPreRender;

@@ -239,6 +239,8 @@ public sealed class V5PlayerProbe : MonoBehaviour
                 if (!injector) return;
                 lease = Field(injector, "v5");
                 Check(lease != null, "injector startup");
+                // This fixture inspects idle targets and injects losses between pairs.
+                lease.GetType().GetField("Continuous", Fields).SetValue(lease, false);
             }
             Check(!((bool)Field(injector, "stopXR")) && ReferenceEquals(Field(injector, "v5"), lease),
                 "injector stopped");

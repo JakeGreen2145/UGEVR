@@ -10,6 +10,7 @@ namespace Ugevr
         readonly float original,limit;
         readonly bool active;
         bool changed;
+        internal float EffectiveNear { get { return active && limit < original ? limit : original; } }
 
         public EyeNearClipScope(Camera camera,double meters,double unitsPerMeter)
         {

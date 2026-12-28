@@ -8,7 +8,7 @@ using Valve.VR;
 namespace UnityEngine
 {
     public class Behaviour : Component {public bool isActiveAndEnabled=true; public bool enabled=true;}
-    public static class Application {public static bool isFocused=true;}
+    public static class Application {public static string unityVersion="2019.4.31f1"; public static bool isFocused=true;}
 }
 static class RewiredInputChecks
 {

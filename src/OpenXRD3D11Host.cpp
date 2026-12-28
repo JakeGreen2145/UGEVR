@@ -1,5 +1,7 @@
 #include "OpenXRD3D11Handoff.h"
 #include <memory>
+#include <condition_variable>
+#include <chrono>
 #include <string>
 #ifdef UGEVR_OPENXR_ACTIONS
 #include "OpenXRActionMailbox.h"
@@ -161,6 +163,7 @@ struct Host {
 // One route per loaded plugin. The slot can only be freed after the owner
 // has destroyed the bridge. Neither event data nor managed handles are pointers.
 std::mutex gate;
+std::condition_variable completed;
 Host* slot = nullptr;
 uintptr_t identity = 0;
 uint64_t generationCounter = 0;
@@ -189,6 +192,7 @@ void __stdcall Render(int event, void* token) noexcept {
     }
     lock.lock();
     h->busy = false;
+    completed.notify_all();
 }
 }
 
@@ -340,7 +344,19 @@ HOST_API int UgevrXr11Stop(void* token) noexcept {
     auto h = Find(token);
     if (!h) return 0;
     h->stopping = true;
+    completed.notify_all();
     return 1;
+}
+
+// Wait only for already-issued work. A completion event can wake us before
+// the following prediction. Never inspect status while Run owns it.
+HOST_API void UgevrXr11WaitTick(void* token, int tick) noexcept {
+    std::unique_lock lock(gate);
+    completed.wait_for(lock, std::chrono::milliseconds(15), [=] {
+        auto h = Find(token);
+        return !h || h->stopping || tick > h->issued || h->owner == GetCurrentThreadId() ||
+            (!h->busy && (h->status.tick >= tick || h->status.phase == Phase::Failed));
+    });
 }
 
 HOST_API int UgevrXr11Read(void* token, Snapshot* output) noexcept {

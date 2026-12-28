@@ -3,10 +3,6 @@ using Ugevr;
 using UnityEngine;
 using Xr = Ugevr.OpenXRD3D11Handoff;
 
-namespace UnityEngine.Rendering
-{
-    static class GraphicsSettings { internal static object renderPipelineAsset { get { return null; } } }
-}
 namespace Ugevr
 {
     // OpenXRBuiltInSurface imports this alias and has no Camera.current API.
@@ -15,21 +11,24 @@ namespace Ugevr
     {
         internal bool Conflict { get { return false; } }
         internal CameraCurrentScope(Camera camera, bool enabled) {}
+        internal void Reset(Camera camera, bool enabled) {}
+        internal void ReleaseReferences() {}
         internal void AllowUiCamera(Camera camera) {}
         internal void MarkRender(Camera camera) {}
         public void Dispose() {}
     }
 }
 
-class OwnerChecks : IV5StereoTransport
+class OwnerChecks : IV5StereoTransport, IV5StereoPacing
 {
     int submitted, polls, draws, stops;
-    bool fail;
+    bool fail, continuous, delayed;
+    public bool AwaitingFrame { get; set; }
     static void Check(bool value) { if (!value) throw new Exception("Owner contract failed"); }
 
     public Xr.Prediction Predict(IntPtr l, IntPtr r, ulong revision)
     {
-        Check(revision == 42 && polls == 2 * submitted);
+        Check(revision == 42 && (continuous ? polls == submitted : polls == 2 * submitted));
         var view = new Xr.Eye { Qw = 1, AngleLeft = -.75f, AngleRight = .75f, AngleUp = .5f, AngleDown = -.5f };
         var a = view;
         a.X = submitted * .125f - .03125f;
@@ -46,6 +45,8 @@ class OwnerChecks : IV5StereoTransport
     public bool Retired(ulong revision, Xr.Prediction p)
     {
         Check(draws == 2 * submitted && p.Id.Number == (ulong)submitted);
+        if (delayed) return false;
+        if (continuous) { ++polls; return true; }
         return ++polls % 2 == 0;
     }
     public bool Stop() { return ++stops == 2; }
@@ -77,6 +78,27 @@ class OwnerChecks : IV5StereoTransport
             Camera.onPreRender == null && desktop.enabled && !desktop.targetTexture);
         Check(!owner.Stop() && eye.gameObject && owner.Stop() && !eye.gameObject && owner.Stop());
     }
+    void Cadence()
+    {
+        continuous = true;
+        var owner = new V5StereoCamera(new Camera(), new RenderTexture { pointer = new IntPtr(1) },
+            new RenderTexture { pointer = new IntPtr(2) }, 42, new TrackingOrigin(), 1, this);
+        Camera.during = delegate { ++draws; };
+        for (int tick = 1; tick <= 180; ++tick)
+        {
+            Check(owner.Tick(true) == (tick > 1));
+            Check(submitted == tick && draws == tick * 2 && owner.AwaitingRetirement);
+        }
+        delayed = true;
+        Check(!owner.Tick(true) && submitted == 180 && draws == 360 && owner.AwaitingRetirement);
+        delayed = false;
+        AwaitingFrame = true;
+        Check(owner.Tick(true) && submitted == 180 && !owner.AwaitingRetirement);
+        AwaitingFrame = false;
+        Check(!owner.Tick(true) && submitted == 181 && draws == 362);
+        Check(owner.Tick(false) && !owner.AwaitingRetirement && submitted == 181);
+        Check(!owner.Stop() && owner.Stop());
+    }
     void FormatChange()
     {
         var desktop = new Camera();
@@ -103,9 +125,10 @@ class OwnerChecks : IV5StereoTransport
     }
     static void Main()
     {
+        new OwnerChecks().Cadence();
         new OwnerChecks().FormatChange();
         new OwnerChecks().Run(false);
         new OwnerChecks().Run(true);
-        Console.WriteLine("PASS managed camera pairs, format drift, delayed retirement, render exception and restoration");
+        Console.WriteLine("PASS 180 continuous camera pairs, no-view recovery, format drift, delayed retirement, render exception and restoration");
     }
 }

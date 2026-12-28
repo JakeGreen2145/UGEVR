@@ -21,6 +21,11 @@ namespace UnityEngine.SceneManagement
 
 namespace UnityEngine.Rendering
 {
+    public static class GraphicsSettings
+    {
+        public static object currentRenderPipeline { get; set; }
+        public static object renderPipelineAsset { get; set; }
+    }
     public enum TextureDimension { Tex2D }
     public enum GraphicsDeviceType { Direct3D11 }
     public class CommandBuffer : IDisposable
@@ -47,7 +52,17 @@ namespace UnityEngine.Rendering
 namespace UnityEngine
 {
     enum ColorSpace { Gamma, Linear, Uninitialized }
-    static class QualitySettings { internal static ColorSpace activeColorSpace = ColorSpace.Linear; }
+    public struct Color { public float r,g,b,a; }
+    enum ShadowQuality { Disable }
+    static class Time { internal static int frameCount = 1; }
+    static class QualitySettings
+    {
+        internal static ColorSpace activeColorSpace = ColorSpace.Linear;
+        internal static int vSyncCount = 2;
+        internal static float shadowDistance = 0;
+        internal static int shadowCascades = 0;
+        internal static ShadowQuality shadows = ShadowQuality.Disable;
+    }
     static class SystemInfo
     {
         public static int maxTextureSize = 8192;
@@ -78,7 +93,7 @@ namespace UnityEngine
         public int GetInstanceID() { return GetHashCode(); }
     }
     public enum HideFlags { HideAndDontSave }
-    public enum CameraClearFlags { SolidColor, Skybox, Depth }
+    public enum CameraClearFlags { SolidColor, Skybox, Depth, Nothing }
     public enum StereoTargetEyeMask { Both, None }
     public enum RenderTextureReadWrite { Linear }
     public enum RenderTextureFormat { ARGB32, BGRA32 }
@@ -132,10 +147,16 @@ namespace UnityEngine
         public float x,y,z,w;
         public Quaternion(float x,float y,float z,float w) { this.x=x; this.y=y; this.z=z; this.w=w; }
     }
-    public struct Rect { public Rect(float x,float y,float w,float h) {} }
+    public struct Rect
+    {
+        public float x,y,width,height;
+        public Rect(float x,float y,float w,float h) { this.x=x; this.y=y; width=w; height=h; }
+    }
     public struct Matrix4x4
     {
         public float l,r,b,t,n,f;
+        public float m00 { get { return l; } }
+        public float m01,m02,m03,m10,m11,m12,m13,m20,m21,m22,m23,m30,m31,m32,m33;
         public float this[int i] { get { return l; } }
         public static Matrix4x4 Frustum(float l,float r,float b,float t,float n,float f)
         { return new Matrix4x4 { l=l,r=r,b=b,t=t,n=n,f=f }; }
@@ -198,6 +219,24 @@ namespace UnityEngine
 
 namespace Ugevr
 {
+    sealed class SrpCoordinatorRuntimeHost
+    {
+        public bool Active { get { return false; } }
+        public struct PairLease : IDisposable
+        {
+            public bool Active { get { return false; } }
+            public void Dispose() {}
+        }
+        public struct EyeLease : IDisposable
+        {
+            public bool Active { get { return false; } }
+            public void CommitLeftEyeIfAuthorized() { throw new Exception(); }
+            public void Dispose() {}
+        }
+        public PairLease BeginPair(params object[] args) { throw new Exception(); }
+        public EyeLease BeginEye(params object[] args) { throw new Exception(); }
+    }
+
     static class ViewmodelPass { internal static bool BuiltIn = true; }
 
 #if !UGEVR_OPENXR_DEPTH
@@ -226,7 +265,7 @@ namespace Ugevr
         int tick;
         internal static Xr.Prediction sample;
         internal static int takes;
-        internal static bool available, drained, failed, refuseRelease;
+        internal static bool available, drained, failed, refuseRelease, lagTick = false;
         internal static string loaderPath;
         internal OpenXRD3D11Host(string loader, IntPtr device, int format, bool linearScene, bool gammaScene)
         {
@@ -251,11 +290,12 @@ namespace Ugevr
             issue(IntPtr.Zero, 1, IntPtr.Zero);
             return true;
         }
+        internal void WaitTick(int expected) {}
         internal bool Read(out Status status)
         {
             reading();
             status = snapshot;
-            status.Tick = tick;
+            status.Tick = lagTick && tick > 0 ? tick - 1 : tick;
             status.DestroyInstance = destroyInstance;
             status.State = drained ? Phase.Drained : failed ? Phase.Failed : Phase.Running;
             return true;

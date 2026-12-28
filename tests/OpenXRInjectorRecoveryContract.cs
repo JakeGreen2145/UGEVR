@@ -12,6 +12,7 @@ namespace UnityEngine
     enum RuntimePlatform { WindowsPlayer }
     static class Application
     {
+        internal static int targetFrameRate = 60;
         internal static RuntimePlatform platform = RuntimePlatform.WindowsPlayer;
         internal static bool isEditor = false;
         internal static string dataPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data");
@@ -33,6 +34,36 @@ namespace UnityEngine
 
 public partial class Injector : UnityEngine.Object
 {
+    // The recovery fixture runs without optional input, depth, VRS or metrics services.
+    sealed class Service
+    {
+        public void Clear() {}
+        public void Tick() {}
+        public void BeginStereoFrameWork() {}
+        public void CompleteStereoFrameWork() {}
+        public void CancelStereoFrameWork() {}
+        public void ResetVrPairClock() {}
+    }
+    Service openXrInputSource = null, openXrVrsPolicyWiring = null, openXrVrsHost = null, openXrDepthHost = null;
+    readonly Service frameTimeTracker = new Service();
+    SrpCoordinatorRuntimeHost srpCoordinator = null;
+    void InitializeSrpCoordinator() {}
+    void DisposeSrpCoordinator() {}
+    void InitializeOpenXrNativeInputHost() {}
+    void InitializeOpenXrDepthMotionHost() {}
+    void InitializeOpenXrVrsHost() {}
+    void InitializeOpenXrVrsPolicyWiring() {}
+    int inputTicks;
+    void TickOpenXrNativeInputHost() { ++inputTicks; }
+    void ShutdownOpenXrDepthMotionHost(string reason) {}
+    void ShutdownOpenXrVrsHost(string reason) {}
+    void ShutdownNativeInputHost(string reason) {}
+    void FlushFrameTimeBaseline(long now, bool force) {}
+    DesktopRenderSuppression desktopSuppression;
+    RuntimePacing runtimePacing;
+    void RestoreDesktopSuppressionSafely() { if (desktopSuppression != null) desktopSuppression.Restore(); }
+    void ReleasePacing() { if (runtimePacing != null) runtimePacing.Disable(); }
+
     bool isActiveAndEnabled = true, runtimeReady = false;
     object system = null;
     Camera source = new GameObject("desktop").AddComponent<Camera>();
@@ -40,9 +71,15 @@ public partial class Injector : UnityEngine.Object
     static class Config
     {
         internal sealed class Setting { public bool Value; }
-        internal static bool optIn = false;
+        internal static bool optIn = false, desktop = true;
         internal static Setting Bind(string section, string key, bool fallback, string description)
         {
+            if (section == "Rendering")
+            {
+                Check((key == "RuntimePacing" && fallback) ||
+                    (key == "SuppressRedundantDesktopRender" && !fallback), "rendering defaults");
+                return new Setting { Value = desktop };
+            }
             Check(section == "Extensions" && key == "EnablePoseHost" && !fallback, "pose opt-in");
             return new Setting { Value = optIn };
         }
@@ -88,7 +125,8 @@ public partial class Injector : UnityEngine.Object
                 Check(textures.Count == 4 && !textures[0] && !textures[1] && !textures[2], "old lease");
             Host.drained = Host.failed = false;
         };
-        Check(TryOpenXR() && openXRRequested && !stopXR && PoseHost == null, "startup");
+        Config.desktop = scenario != "opt-out" && scenario != "explicit";
+        Check(TryOpenXR(scenario == "explicit") && openXRRequested && !stopXR && PoseHost == null, "startup");
         var first = openXR;
         const string key = "UGEVR.Mono.Injector.Started";
         var reservation = AppDomain.CurrentDomain.GetData(key);
@@ -102,6 +140,48 @@ public partial class Injector : UnityEngine.Object
         Camera.during = c => scratch = c;
         PumpOpenXR();
         Check(first.Submitted == 1 && observedPairs == 1 && scratch && Host.live == 1, "first pair");
+        if (!Config.desktop)
+        {
+            bool force = scenario == "explicit";
+            Check(Application.targetFrameRate == (force ? -1 : 60) &&
+                QualitySettings.vSyncCount == (force ? 0 : 2) && source.cullingMask == 15, "opt-out or explicit");
+            Texture2D.flush = () => Host.drained = true;
+            StopOpenXR();
+            Check(Application.targetFrameRate == 60 && QualitySettings.vSyncCount == 2, "disable pacing");
+            return;
+        }
+        Check(Application.targetFrameRate == -1 && QualitySettings.vSyncCount == 0 &&
+            source.cullingMask == 0 && source.clearFlags == CameraClearFlags.Nothing, "desktop overrides");
+        if (scenario == "desktop")
+        {
+            Texture2D.flush = () => Host.drained = true;
+            Camera.during = eye => Check(eye.cullingMask == 15 && eye.clearFlags == CameraClearFlags.SolidColor,
+                "suppressed desktop leaked into eye");
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(first.Submitted == 2 && source.cullingMask == 0, "consecutive stereo pairs");
+            Application.targetFrameRate = 75;
+            source.clearFlags = CameraClearFlags.Skybox;
+            ++Host.sample.Id.Number;
+            Camera.during = eye => Check(eye.cullingMask == 15 && eye.clearFlags == CameraClearFlags.Skybox,
+                "foreign clear mode lost");
+            PumpOpenXR();
+            Check(first.Submitted == 3 && source.cullingMask == 15 && QualitySettings.vSyncCount == 2 &&
+                Application.targetFrameRate == 75, "yield both overrides after game edits");
+            var old = source;
+            source = new GameObject("replacement").AddComponent<Camera>();
+            Camera.during = delegate {};
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(first.Submitted == 4 && source.cullingMask == 0 && old.cullingMask == 15 &&
+                old.clearFlags == CameraClearFlags.Skybox, "new selection");
+            Host.available = false;
+            PumpOpenXR();
+            Check(first.Submitted == 4 && source.cullingMask == 15, "no desktop suppression without pair");
+            StopOpenXR();
+            Check(Application.targetFrameRate == 75 && QualitySettings.vSyncCount == 2, "foreign cap lost");
+            return;
+        }
         Host.failed = true;
         Host.snapshot.RequiredRestart = Host.Restart.Session;
         Host.snapshot.Stage = 9;
@@ -157,6 +237,8 @@ public partial class Injector : UnityEngine.Object
         };
         PumpOpenXR();
         Check(reserved, "early release");
+        Check(Application.targetFrameRate == 60 && QualitySettings.vSyncCount == 2 &&
+            source.cullingMask == 15 && source.clearFlags == CameraClearFlags.SolidColor, "restore on loss or stop");
         if (scenario == "loss" || scenario == "frame" || scenario == "pending" ||
             scenario == "owner" || scenario == "scheduler")
         {
@@ -173,6 +255,13 @@ public partial class Injector : UnityEngine.Object
                 (c.targetTexture == textures[4] || c.targetTexture == textures[5]), "stale stereo state");
             PumpOpenXR();
             Check(openXR.Submitted == 1 && openXR.Calibrated && textures.Count == 6, "fresh pair");
+        // Regression: when WaitTick times out (status.Tick < issuedTick -> ReadForPump returns false),
+        // PumpOpenXR must still tick the native input host so focus-loss neutralization runs.
+        int beforeLagInputTicks = inputTicks;
+        Host.lagTick = true;
+        PumpOpenXR();
+        Host.lagTick = false;
+        Check(inputTicks == beforeLagInputTicks + 1 && openXR.Submitted == 1, "wait timeout still ticks OpenXR native input host");
             Texture2D.flush = () => Host.drained = true;
             Host.failed = true;
             PumpOpenXR();

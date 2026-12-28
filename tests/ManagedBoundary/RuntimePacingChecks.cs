@@ -11,14 +11,16 @@ static class RuntimePacingChecks
         check(RuntimePacing.Enabled(false,true,true) && !RuntimePacing.Enabled(false,true,false) &&
               !RuntimePacing.Enabled(false,false,true) && RuntimePacing.Enabled(true,false,false),
               "Automatic pacing follows the handoff and opt-out, with explicit legacy override");
+        check(RuntimePacing.Requested(new[]{"game",flag,"-ugevrOpenXR",@"C:\xr\openxr_loader.dll"}),
+              "OpenXR D3D11 accepts explicit pacing");
         foreach(var args in new[]{new[]{"game",flag,flag},new[]{"game",flag+"=false"},
-                                  new[]{"game",flag,"-ugevrOpenXR"},new[]{"game","-ugevrOpenXRV5",flag}})
+                                  new[]{"game","-ugevrOpenXRV5",flag}})
         {
             bool refused=false;
             try { RuntimePacing.Requested(args); }
             catch(ArgumentException) { refused=true; }
             catch(NotSupportedException) { refused=true; }
-            check(refused,"Reject ambiguous pacing requests and OpenXR");
+            check(refused,"Reject ambiguous pacing requests and unsupported OpenXR variants");
         }
 
         int cap=30, sync=2, writes=0;
@@ -108,5 +110,28 @@ static class RuntimePacingChecks
         refuseRestore=false;
         pacing.Disable();
         check(sync==2 && cap==60,"Keep the original until a later lifecycle cleanup succeeds");
+
+        // Native pacing ownership callback mirrors acquisition, foreign-edit yield, suspension, failure rollback, and disable.
+        var ownershipEvents=new System.Collections.Generic.List<bool>();
+        cap=60; sync=1; fault=false; refuseRestore=false;
+        var nativePacing=new RuntimePacing(0,
+            ()=>cap, value=>{cap=value;},
+            ()=>sync, value=>{sync=value; if(fault && value==0) throw new InvalidOperationException();},
+            owned=>ownershipEvents.Add(owned));
+        check(!nativePacing.Active && ownershipEvents.Count==0,"Native pacing starts unowned");
+        nativePacing.OnValidPose();
+        check(nativePacing.Active && ownershipEvents.Count==1 && ownershipEvents[0],"Valid pose enables native pacing ownership");
+        nativePacing.Suspend();
+        check(!nativePacing.Active && ownershipEvents.Count==2 && !ownershipEvents[1],"Suspend releases native pacing ownership");
+        nativePacing.OnValidPose();
+        sync=2;
+        check(nativePacing.Observe() && !nativePacing.Active && !ownershipEvents[ownershipEvents.Count-1],
+              "Foreign VSync edit immediately releases native pacing ownership");
+        nativePacing.Disable();
+        cap=60; sync=1; fault=true;
+        bool nativeFaulted=false;
+        try { nativePacing.OnValidPose(); } catch(InvalidOperationException) { nativeFaulted=true; }
+        check(nativeFaulted && !nativePacing.Active && !ownershipEvents[ownershipEvents.Count-1],
+              "Failed acquisition rolls back native pacing ownership");
     }
 }

@@ -821,11 +821,20 @@ static class SrpShadowMapHandoffChecks
             MockUnityShader.SetGlobalMatrixArray(uMatId, uMatList);
             MockUnityShader.SetGlobalVector(uParamsId, new MockUnityVec4(1f, 0.5f, 0.25f, 0.1f));
 
-            using (var prodHost = SrpCoordinatorRuntimeHost.CreateForUnity(optInCfg, null, null, 120, prodBridge, directSuppressor))
+            var registeredAsset = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+            bool incompleteRejected = false;
+            try { using (new SrpRendererHooks(registeredAsset, null, null, directSuppressor)) { } }
+            catch (ArgumentException) { incompleteRejected = true; }
+            check(incompleteRejected, "Generation suppression requires pipeline-owned atlas access");
+            using (var registration = new SrpRendererHooks(registeredAsset, null, prodBridge, directSuppressor))
+            using (var prodHost = SrpCoordinatorRuntimeHost.CreateForInjector(optInCfg))
             {
                 check(prodHost != null && prodHost.ShadowMapHandoff != null && prodHost.ShadowMapHandoff.IsReady,
                     "CreateForUnity() activates production UnitySrpShadowMapHandoff when EnableShadowReuse and suppressor are ready");
 
+                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUniversalRenderPipelineAsset();
+                check(!prodHost.ShadowBridgeReady, "Same-type asset swap invalidates renderer hooks");
+                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = registeredAsset;
                 const ulong prodHash = 0xAABBCCDDEEFF0011UL;
                 // Warm one pair (allocates the reusable MockUnityRenderTexture once)
                 using (var p = prodHost.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))

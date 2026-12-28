@@ -8,21 +8,24 @@ namespace Ugevr
         const string Option = "-ugevrRuntimePacing";
         readonly Func<int> cap, sync;
         readonly Action<int> setCap, setSync;
+        readonly Action<bool> onOwnershipChanged;
         int savedCap, savedSync;
         bool active, ownsCap, ownsSync, yielded;
+        internal bool Active { get { return active; } }
 
         internal static bool Requested(string[] args)
         {
-            bool requested=false, openXR=false;
+            bool requested=false, unsupportedXR=false;
             for(int i=1; i<args.Length; ++i)
             {
-                if(args[i].StartsWith("-ugevrOpenXR",StringComparison.OrdinalIgnoreCase)) openXR=true;
+                if(args[i].StartsWith("-ugevrOpenXR",StringComparison.OrdinalIgnoreCase) &&
+                   !String.Equals(args[i],"-ugevrOpenXR",StringComparison.OrdinalIgnoreCase)) unsupportedXR=true;
                 if(!args[i].StartsWith(Option,StringComparison.OrdinalIgnoreCase)) continue;
                 if(requested || !String.Equals(args[i],Option,StringComparison.OrdinalIgnoreCase))
                     throw new ArgumentException("Use "+Option+" once without a value.");
                 requested=true;
             }
-            if(requested && openXR) throw new NotSupportedException(Option+" requires OpenVR.");
+            if(requested && unsupportedXR) throw new NotSupportedException(Option+" requires OpenVR or OpenXR D3D11.");
             return requested;
         }
 
@@ -31,11 +34,13 @@ namespace Ugevr
             return requested || (steadyStatePose && automatic);
         }
 
-        internal RuntimePacing(int waitMs, Func<int> cap, Action<int> setCap, Func<int> sync, Action<int> setSync)
+        internal RuntimePacing(int waitMs, Func<int> cap, Action<int> setCap, Func<int> sync, Action<int> setSync,
+            Action<bool> onOwnershipChanged = null)
         {
             if(waitMs<0 || waitMs>15)
                 throw new ArgumentException("PoseCompletionWaitMs must be from 0 through 15.");
             this.cap=cap; this.setCap=setCap; this.sync=sync; this.setSync=setSync;
+            this.onOwnershipChanged=onOwnershipChanged;
         }
 
         internal void OnValidPose()
@@ -53,6 +58,7 @@ namespace Ugevr
                 if(sync()!=savedSync) throw new InvalidOperationException("VSync changed during pacing acquisition.");
                 if(savedSync!=0) { ownsSync=true; setSync(0); }
                 if(cap()!=-1 || sync()!=0) throw new InvalidOperationException("Unity refused runtime pacing.");
+                if(onOwnershipChanged!=null) onOwnershipChanged(true);
             }
             catch
             {
@@ -87,21 +93,28 @@ namespace Ugevr
             active=false;
             try
             {
-                if(ownsSync && sync()==0)
-                {
-                    setSync(savedSync);
-                    if(sync()==0) throw new InvalidOperationException("VSync restoration was refused.");
-                }
-                ownsSync=false;
+                if(onOwnershipChanged!=null) onOwnershipChanged(false);
             }
             finally
             {
-                if(ownsCap && cap()==-1)
+                try
                 {
-                    setCap(savedCap);
-                    if(cap()==-1) throw new InvalidOperationException("Frame cap restoration was refused.");
+                    if(ownsSync && sync()==0)
+                    {
+                        setSync(savedSync);
+                        if(sync()==0) throw new InvalidOperationException("VSync restoration was refused.");
+                    }
+                    ownsSync=false;
                 }
-                ownsCap=false;
+                finally
+                {
+                    if(ownsCap && cap()==-1)
+                    {
+                        setCap(savedCap);
+                        if(cap()==-1) throw new InvalidOperationException("Frame cap restoration was refused.");
+                    }
+                    ownsCap=false;
+                }
             }
         }
     }

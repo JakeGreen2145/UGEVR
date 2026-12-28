@@ -64,7 +64,7 @@ try {
     & $csc /nologo /warnaserror /platform:x64 /target:library /define:UNITY_EDITOR /out:editor-reference.dll /r:player-reference.dll @refs "/r:$managed/UnityEditor.dll" "$root\Assets\Editor\BuildOpenVrIl2Cpp.cs"
     if ($LASTEXITCODE) { throw 'Editor reference compile failed.' }
     $files = @($tools.Compiler,$dumpbin,$csc,$EditorPath,"$PSScriptRoot/Prepare.ps1","$PSScriptRoot/SceneClient.cpp",
-        "$repo/src/RenderBridge.cpp","$repo/src/NativeFrameContract.h","$repo/src/EyeGpuTiming.h","$PSScriptRoot/FixtureMirrorMatch.h","$PSScriptRoot/FixtureMirrorMatchTests.cpp",
+        "$repo/src/RenderBridge.cpp","$repo/src/NativeFrameContract.h","$repo/src/EyeGpuTiming.h","$repo/src/D3D11PresentHook.h","$PSScriptRoot/FixtureMirrorMatch.h","$PSScriptRoot/FixtureMirrorMatchTests.cpp",
         "$repo/vendor/openvr.h","$repo/vendor/openvr_api.lib") + @(
         Get-ChildItem -LiteralPath "$root/Assets","$root/Packages","$root/ProjectSettings" -File -Recurse | ForEach-Object FullName)
     $record = [ordered]@{

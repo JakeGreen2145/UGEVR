@@ -46,6 +46,7 @@ public partial class Injector : BaseUnityPlugin
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int ClaimNextPose(ulong generation,ulong frame,int timeoutMs);
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong GetCompletedDrainGeneration();
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong BeginDeferredMirrorCapture(string left,string right,ulong generation,ulong frame);
+    [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int SetPresentHookPacingEnabled(int enabled);
 
     CVRSystem system;
     CVRCompositor compositor;
@@ -300,10 +301,10 @@ public partial class Injector : BaseUnityPlugin
                 "Requires a shadow handoff and generation-only suppressor.").Value);
         if (srpConfig.Enabled)
         {
-            srpCoordinator = SrpCoordinatorRuntimeHost.CreateForUnity(
+            srpCoordinator = SrpCoordinatorRuntimeHost.CreateForInjector(
                 srpConfig,
                 msg => Logger.LogWarning(msg),
-                msg => Logger.LogInfo(msg));
+                msg => Logger.LogInfo(msg), viewport!=null && viewport.Stacked);
             Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx=" + srpConfig.NeutralizePostFx +
                 " sharedCulling=" + srpConfig.SharedStereoCulling +
                 " shadowReuse=" + srpConfig.StereoShadowReuse +
@@ -316,16 +317,24 @@ public partial class Injector : BaseUnityPlugin
 
     void DisposeSrpCoordinator()
     {
-        ShutdownOpenVrVrsPolicyWiring();
-        ShutdownOpenXrVrsPolicyWiring();
+        try { ShutdownOpenVrVrsPolicyWiring(); }
+        catch (Exception error) { Logger.LogError("OpenVR VRS policy shutdown failed: " + error); }
+        try { ShutdownOpenXrVrsPolicyWiring(); }
+        catch (Exception error) { Logger.LogError("OpenXR VRS policy shutdown failed: " + error); }
         if (highDefinition != null) highDefinition.CoordinatorHost = null;
-        if (srpCoordinator != null)
+        var coordinatorToDispose = srpCoordinator;
+        srpCoordinator = null;
+        if (coordinatorToDispose != null)
         {
-            SrpCoordinatorDiagnostics diag;
-            if (srpCoordinator.TryReadDiagnostics(out diag))
-                Logger.LogInfo(SrpCoordinatorDiagnostics.FormatLine(diag));
-            srpCoordinator.Dispose();
-            srpCoordinator = null;
+            try
+            {
+                SrpCoordinatorDiagnostics diag;
+                if (coordinatorToDispose.TryReadDiagnostics(out diag))
+                    Logger.LogInfo(SrpCoordinatorDiagnostics.FormatLine(diag));
+            }
+            catch (Exception error) { Logger.LogError("SRP coordinator diagnostics read failed: " + error); }
+            try { coordinatorToDispose.Dispose(); }
+            catch (Exception error) { Logger.LogError("SRP coordinator disposal failed: " + error); }
         }
     }
 
@@ -675,7 +684,7 @@ public partial class Injector : BaseUnityPlugin
         }
         catch(Exception error) { Logger.LogError(error); return; }
         frameTimeMetricsPath = Environment.GetEnvironmentVariable(FrameTimeTracker.MetricsPathEnvironmentKey);
-        if(TryOpenXR()) return;
+        if(TryOpenXR(requestPacing)) return;
         if(!callbacks.StartInjector())
         {
             Logger.LogWarning("UGEVR duplicate startup refused. Keep one injector installation and restart the player.");
@@ -690,7 +699,7 @@ public partial class Injector : BaseUnityPlugin
             session.EnableCalibrationReporting();
             cameras=new CameraLifetime(renderActivity);
             if(Config.Bind("Rendering","SuppressRedundantDesktopRender",false,
-                "Skip primary Built-in scene draws after stereo pairs. Set Spectator.Eye to Left or Right for a live desktop image. Restart required.").Value)
+                "Skip primary Built-in, URP 7 or HDRP 7 scene draws after stereo pairs. Set Spectator.Eye to Left or Right for a live desktop image. Restart required.").Value)
             {
                 desktopSuppression=new DesktopRenderSuppression();
                 cameras.Releasing+=desktopSuppression.Restore;
@@ -1124,8 +1133,13 @@ public partial class Injector : BaseUnityPlugin
             {
                 runtimePacing=new RuntimePacing(poseCompletionWaitMs,
                     ()=>Application.targetFrameRate, value=>Application.targetFrameRate=value,
-                    ()=>QualitySettings.vSyncCount, value=>QualitySettings.vSyncCount=value);
+                    ()=>QualitySettings.vSyncCount, value=>QualitySettings.vSyncCount=value,
+                    SyncNativePresentPacing);
                 Logger.LogWarning("Runtime pacing enabled. A valid OpenVR pose releases the desktop frame cap and VSync. GPU load and tearing may increase.");
+            }
+            else
+            {
+                SyncNativePresentPacing(false);
             }
             if(Config.Bind("Rendering","UseUniversalCameraPass",false,
                 "Experimental Unity 2019.4.31f1 URP 7 base camera. Requires CameraViewport, no post-processing.").Value)
@@ -1269,6 +1283,22 @@ public partial class Injector : BaseUnityPlugin
 
     void Update()
     {
+#if UGEVR_V5_MONO
+        if(v5Selected)
+        {
+            RestoreV5Desktop();
+            return;
+        }
+#endif
+        if(openXRRequested)
+        {
+            if(!stopXR && openXR!=null)
+            {
+                try { desktopSuppression?.BeforeUpdate(); }
+                catch(Exception error) { Logger.LogError(error); StopOpenXR(); }
+            }
+            return;
+        }
         if(!callbacks.Update()) return;
         try
         {
@@ -1755,7 +1785,7 @@ public partial class Injector : BaseUnityPlugin
             {
                 try
                 {
-                    if(!ViewmodelPass.BuiltIn || !active || draining || quitting) desktopSuppression.Restore();
+                    if(!active || draining || quitting) desktopSuppression.Restore();
                     else desktopSuppression.BeforeDesktop(SelectCamera(),displayTransitions!=null && displayTransitions.Flat);
                 }
                 catch(Exception error) { Fail(error); }
@@ -1980,6 +2010,7 @@ public partial class Injector : BaseUnityPlugin
         CameraPoseCaptureRequest poseRequest=null;
         CameraRestorationPoseRecord cameraPoseDetails=null;
         GuardedCameraFailureRecord guardedFailure=guardedFailureDiagnostics!=null && cameraTransformRestoration==CameraTransformRestoration.GuardedLocal?guardedFailureDiagnostics.Begin(frameId,generation,rendered+1):null;
+        object pairPipeline=null;
         using(var rectBuffer=captureHud?overlayRects.Begin():null)
         try
         {
@@ -2058,13 +2089,14 @@ public partial class Injector : BaseUnityPlugin
             optics=new StereoOptics(system);
             for(int side=0;side<2;++side)
                 actualEyes[side]=TrackingMath.ComposeEye(anchor,head,optics[side].EyeToHead,origin,unitsPerMeter,retainGameTilt);
-            var pairPipeline=highDefinition!=null?highDefinition.Select():universal==null?null:universal.Select();
+            pairPipeline=highDefinition!=null?highDefinition.SelectPair(eyes[0],eyes[1]):universal==null?null:universal.Select();
             var srpPair=default(SrpCoordinatorRuntimeHost.PairLease);
             if(srpCoordinator!=null && srpCoordinator.Active)
             {
                 bool shadowsReady=srpCoordinator.ShadowBridgeReady;
                 bool geometry=shadowsReady || srpCoordinator.CullBridgeReady;
-                float near=geometry?camera.nearClipPlane:0, far=geometry?camera.farClipPlane:0;
+                float near=geometry?(eyeNearClipLimitMeters>0?eyeClip.EffectiveNear:camera.nearClipPlane):0;
+                float far=geometry?(eyeFarClip!=null?farClip.Effective:camera.farClipPlane):0;
                 srpPair=srpCoordinator.BeginPair(
                     Time.frameCount,camera,
                     actualEyes[0],geometry?optics[0].Frustum(near,far):default(EyeFrustum),
@@ -2438,7 +2470,8 @@ public partial class Injector : BaseUnityPlugin
         }
         if(desktopSuppression!=null && active && !quitting && !draining && !desktopFailed &&
             cameras.Valid(selection))
-            desktopSuppression.AfterPair(camera,selection,generation);
+            desktopSuppression.AfterPair(camera,selection,generation,
+                (ISrpDesktopPass)universal ?? highDefinition,pairPipeline,universal!=null?viewport.Viewmodel:null);
     }
 
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)
@@ -2683,10 +2716,19 @@ public partial class Injector : BaseUnityPlugin
         try { if(desktopSuppression!=null) desktopSuppression.Restore(); }
         catch(Exception error) { Logger.LogError("Desktop render suppression restoration failed: "+error); }
     }
+    void SyncNativePresentPacing(bool enabled)
+    {
+        if (openXRRequested) return;
+        try { SetPresentHookPacingEnabled(enabled ? 1 : 0); }
+        catch (EntryPointNotFoundException) { }
+        catch (DllNotFoundException) { }
+        catch (Exception error) { Logger.LogWarning("Native present pacing update failed: " + error.Message); }
+    }
     void ReleasePacing()
     {
         try { if(runtimePacing!=null) runtimePacing.Disable(); }
         catch(Exception error) { Logger.LogError("Runtime pacing restoration failed: "+error); }
+        finally { SyncNativePresentPacing(false); }
     }
     void RestoreBackground() { if (ownsBackground) { if (Application.runInBackground) Application.runInBackground=oldBackground; ownsBackground=false; } }
     void Fail(Exception error)
