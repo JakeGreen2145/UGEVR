@@ -20,16 +20,11 @@ namespace Ugevr.Il2CppTimePhysicsTests
         static bool s_callbackSawBusyApply;
         static bool s_callbackSawBusyRestore;
         static bool s_callbackTriggerReentrantDispose;
-        static ManualResetEventSlim s_diagAdmitted;
-        static ManualResetEventSlim s_releaseDiagAfterDispose;
-        static Thread s_concurrentDiagThread;
-        static UgevrIl2CppTimeStatus s_concurrentDiagStatus;
-        static UgevrIl2CppTimeDiagnosticsNative s_concurrentDiagOutput;
-        static Exception s_concurrentDiagException;
+        static Il2CppDisposalProbe<UgevrIl2CppTimeStatus, UgevrIl2CppTimeDiagnosticsNative> s_disposal;
 
         // Cross-client callback disposal deadlock regression state:
-        // clientA holds native g_stateLock exclusive inside ReadTelemetry() -> callback spawns
-        // background thread calling clientB.ReadDiagnostics() (blocks on native g_stateLock) ->
+        // clientA holds the exclusive native lock inside ReadTelemetry() -> callback spawns
+        // background thread calling clientB.ReadDiagnostics() (blocks on the native lock) ->
         // callback calls clientB.Dispose() (and idle clientC.Dispose()) without deadlocking.
         static Il2CppTimeAndPhysicsClient s_crossClientB;
         static Il2CppTimeAndPhysicsClient s_crossClientC;
@@ -66,7 +61,7 @@ namespace Ugevr.Il2CppTimePhysicsTests
             {
                 try
                 {
-                    // Admitted on B, then genuinely blocks on native g_stateLock (held exclusive by clientA!).
+                    // Admitted on B, then genuinely blocks on the native lock (held exclusive by clientA!).
                     s_crossDiagStatus = clientB.ReadDiagnostics(out s_crossDiagOutput);
                 }
                 catch (Exception ex)
@@ -82,7 +77,7 @@ namespace Ugevr.Il2CppTimePhysicsTests
                 return;
             }
 
-            // Give background thread time to enter native UgevrIl2CppTime_ReadDiagnostics and block on g_stateLock.
+            // Give background thread time to enter native UgevrIl2CppTime_ReadDiagnostics and block on the native lock.
             Thread.Sleep(25);
 
             // Disposing non-owning B from inside A's native callback must NOT deadlock waiting for B's ReadDiagnostics!
@@ -113,34 +108,7 @@ namespace Ugevr.Il2CppTimePhysicsTests
 
             if (s_callbackTriggerReentrantDispose)
             {
-                int hookArmed = 1;
-                client.OnDiagnosticsAdmittedForTest = () =>
-                {
-                    if (Interlocked.Exchange(ref hookArmed, 0) == 1)
-                    {
-                        s_diagAdmitted.Set();
-                        s_releaseDiagAfterDispose.Wait(TimeSpan.FromSeconds(5));
-                    }
-                };
-
-                s_concurrentDiagThread = new Thread(() =>
-                {
-                    try
-                    {
-                        s_concurrentDiagStatus = client.ReadDiagnostics(out s_concurrentDiagOutput);
-                    }
-                    catch (Exception ex)
-                    {
-                        s_concurrentDiagException = ex;
-                    }
-                });
-                s_concurrentDiagThread.Start();
-                if (!s_diagAdmitted.Wait(TimeSpan.FromSeconds(5)))
-                {
-                    s_concurrentDiagException = new TimeoutException("Timed out waiting for concurrent ReadDiagnostics admission.");
-                }
-                client.Dispose();
-                s_releaseDiagAfterDispose.Set();
+                s_disposal.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics);
             }
         }
 
@@ -302,10 +270,7 @@ namespace Ugevr.Il2CppTimePhysicsTests
                 s_callbackSawBusyApply = false;
                 s_callbackSawBusyRestore = false;
                 s_callbackTriggerReentrantDispose = true;
-                s_diagAdmitted = new ManualResetEventSlim(false);
-                s_releaseDiagAfterDispose = new ManualResetEventSlim(false);
-                s_concurrentDiagThread = null;
-                s_concurrentDiagException = null;
+                s_disposal = new();
 
                 delegate* unmanaged[Cdecl]<void> hookPtr = &ReentrancyNativeCallback;
                 mock.SetReentrancyHook((IntPtr)hookPtr);
@@ -316,18 +281,14 @@ namespace Ugevr.Il2CppTimePhysicsTests
                 s_activeCallbackClient = null;
                 s_callbackTriggerReentrantDispose = false;
 
-                Require(s_concurrentDiagThread != null, $"{label}: concurrent diag thread not started");
-                s_concurrentDiagThread.Join();
-                s_diagAdmitted.Dispose();
-                s_releaseDiagAfterDispose.Dispose();
+                s_disposal.Join(label);
 
                 Require(s_callbackInvoked && s_callbackSawBusyDiag && s_callbackSawBusyShutdown &&
                         s_callbackSawBusyTelemetry && s_callbackSawBusyApply && s_callbackSawBusyRestore,
                     $"{label}: reentrant Busy checks failed");
-                Require(s_concurrentDiagException == null &&
-                        s_concurrentDiagStatus == UgevrIl2CppTimeStatus.Ok &&
-                        s_concurrentDiagOutput.Initialized == 1,
-                    $"{label}: concurrent admitted ReadDiagnostics failed during reentrant Dispose: {s_concurrentDiagException}");
+                Require(s_disposal.Status == UgevrIl2CppTimeStatus.Ok &&
+                        s_disposal.Output.Initialized == 1,
+                    $"{label}: concurrent admitted ReadDiagnostics failed during reentrant Dispose: {s_disposal.Status}");
 
                 Require(client.IsDisposePending && !client.IsDisposed && client.RetainedNativeLibraryOnDispose,
                     $"{label}: reentrant Dispose must defer cleanly");

@@ -22,12 +22,7 @@ namespace Ugevr.Il2CppCanvasInputTests
         static bool s_callbackSawBusyKey;
         static bool s_callbackSawBusyRestoreAll;
         static bool s_callbackTriggerReentrantDispose;
-        static ManualResetEventSlim s_diagAdmitted;
-        static ManualResetEventSlim s_releaseDiagAfterDispose;
-        static Thread s_concurrentDiagThread;
-        static UgevrIl2CppCIStatus s_concurrentDiagStatus;
-        static UgevrIl2CppCIDiagnosticsNative s_concurrentDiagOutput;
-        static Exception s_concurrentDiagException;
+        static Il2CppDisposalProbe<UgevrIl2CppCIStatus, UgevrIl2CppCIDiagnosticsNative> s_disposal;
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         static void ReentrancyNativeCallback()
@@ -44,34 +39,7 @@ namespace Ugevr.Il2CppCanvasInputTests
             if (s_callbackTriggerReentrantDispose)
             {
                 // Arm admission hook ONLY for the concurrent thread after owner-thread Busy checks above.
-                int hookArmed = 1;
-                client.OnDiagnosticsAdmittedForTest = () =>
-                {
-                    if (Interlocked.Exchange(ref hookArmed, 0) == 1)
-                    {
-                        s_diagAdmitted.Set();
-                        s_releaseDiagAfterDispose.Wait(TimeSpan.FromSeconds(5));
-                    }
-                };
-
-                s_concurrentDiagThread = new Thread(() =>
-                {
-                    try
-                    {
-                        s_concurrentDiagStatus = client.ReadDiagnostics(out s_concurrentDiagOutput);
-                    }
-                    catch (Exception ex)
-                    {
-                        s_concurrentDiagException = ex;
-                    }
-                });
-                s_concurrentDiagThread.Start();
-                if (!s_diagAdmitted.Wait(TimeSpan.FromSeconds(5)))
-                {
-                    s_concurrentDiagException = new TimeoutException("Timed out waiting for concurrent ReadDiagnostics admission.");
-                }
-                client.Dispose();
-                s_releaseDiagAfterDispose.Set();
+                s_disposal.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics);
             }
         }
 
@@ -237,12 +205,7 @@ namespace Ugevr.Il2CppCanvasInputTests
                 var client = new Il2CppCanvasInputClient(runtimeDllPath);
                 Require(client.Initialize(mock.Handle, marshalFn) == UgevrIl2CppCIStatus.Ok, $"{label}: reentrancy init failed");
 
-                s_diagAdmitted = new ManualResetEventSlim(false);
-                s_releaseDiagAfterDispose = new ManualResetEventSlim(false);
-                s_concurrentDiagThread = null;
-                s_concurrentDiagStatus = UgevrIl2CppCIStatus.InternalError;
-                s_concurrentDiagOutput = default;
-                s_concurrentDiagException = null;
+                s_disposal = new();
 
                 s_activeCallbackClient = client;
                 s_callbackInvoked = false;
@@ -258,11 +221,9 @@ namespace Ugevr.Il2CppCanvasInputTests
                 s_activeCallbackClient = null;
                 s_callbackTriggerReentrantDispose = false;
 
-                Require(s_concurrentDiagThread != null && s_concurrentDiagThread.Join(TimeSpan.FromSeconds(5)),
-                    $"{label}: concurrent ReadDiagnostics thread failed to finish");
-                Require(s_concurrentDiagException == null, $"{label}: concurrent ReadDiagnostics threw {s_concurrentDiagException}");
-                Require(s_concurrentDiagStatus == UgevrIl2CppCIStatus.Ok && s_concurrentDiagOutput.Initialized == 1,
-                    $"{label}: admitted concurrent ReadDiagnostics failed after reentrant Dispose (status={s_concurrentDiagStatus})");
+                s_disposal.Join(label);
+                Require(s_disposal.Status == UgevrIl2CppCIStatus.Ok && s_disposal.Output.Initialized == 1,
+                    $"{label}: admitted concurrent ReadDiagnostics failed after reentrant Dispose (status={s_disposal.Status})");
                 Require(axisSt == UgevrIl2CppCIStatus.Ok && MathF.Abs(val - 0.6f) < 1e-4f && s_callbackInvoked,
                     $"{label}: reentrant callback GetAxisRaw did not complete");
                 Require(s_callbackSawBusyDiag && s_callbackSawBusyShutdown && s_callbackSawBusyKey && s_callbackSawBusyRestoreAll,
@@ -278,8 +239,6 @@ namespace Ugevr.Il2CppCanvasInputTests
                 Require(client.IsDisposed && !client.RetainedNativeLibraryOnDispose,
                     $"{label}: same-client Shutdown after reentrant Dispose must finalize disposal cleanly");
 
-                s_diagAdmitted.Dispose();
-                s_releaseDiagAfterDispose.Dispose();
             }
 
             // 4. Stripped icalls fail-closed
