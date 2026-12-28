@@ -9,11 +9,6 @@ using Prediction = Ugevr.OpenXRD3D11Handoff.Prediction;
 
 namespace Ugevr
 {
-    internal sealed class ScreenUiChangedException : InvalidOperationException
-    {
-        internal ScreenUiChangedException() : base("Screen UI changed during stereo rendering.") {}
-    }
-
     // Optional adapter. Standalone hosts only need the Built-in camera surface.
     internal interface IOpenXRSrpEyes : IDisposable
     {

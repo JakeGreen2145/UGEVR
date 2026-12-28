@@ -1,5 +1,12 @@
+using System;
+
 namespace Ugevr
 {
+    internal sealed class ScreenUiChangedException : InvalidOperationException
+    {
+        internal ScreenUiChangedException() : base("Screen UI changed during stereo rendering.") {}
+    }
+
     // A restored, discarded panel pair may delay the next submit. Only a
     // successful submit can start or extend the input continuity interval.
     internal sealed class RenderActivity
