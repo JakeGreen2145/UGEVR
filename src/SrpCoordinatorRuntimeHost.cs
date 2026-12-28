@@ -170,7 +170,7 @@ namespace Ugevr
         }
 
         internal bool Current => ReferenceEquals(installed, this) && UnityPipelineAccess.GetPipeline != null &&
-            ReferenceEquals(asset, UnityPipelineAccess.GetPipeline());
+            UnityPipelineAccess.IsCurrent(asset);
 
         internal static SrpRendererHooks CurrentHooks => installed != null && installed.Current ? installed : null;
 
@@ -443,6 +443,7 @@ namespace Ugevr
         SrpSinglePassCapabilitySnapshot lastStereoCapabilitySnapshot;
         SrpPostFxStereoSafetyGuard.StereoPostFxScope activePostFxSafetyScope;
         SrpRenderScaleCheckResult lastRenderScaleResult;
+        SrpRenderScaleAndViewportGuard.Viewport leftViewport;
         SrpStereoProjectionParityResult lastProjectionParityResult;
         SrpShaderKeywordAndGlobalStateGuard.StereoShaderStateScope activeShaderStateScope;
         int scannedCameraId;
@@ -1041,6 +1042,7 @@ namespace Ugevr
                 if (activeRightEyeCullConsumer == null)
                     coordinator.CullSession.Invalidate();
                 pairActive = true;
+                leftViewport = default;
                 ++pairsStarted;
                 long gen = ++pairGeneration;
                 if (singlePassStereoDetector != null)
@@ -1088,6 +1090,20 @@ namespace Ugevr
                 }
                 EnsureEyePostFxScanned(eyeIndex, camera);
                 if (!IsCurrentPair(pair)) return default;
+                if (renderScaleGuard != null && renderScaleGuard.Enabled)
+                {
+                    var currentViewport = new SrpRenderScaleAndViewportGuard.Viewport(camera);
+                    if (eyeIndex == 0) leftViewport = currentViewport;
+                    else if (eyeIndex == 1 && leftViewport.Present)
+                    {
+                        // A mismatch is diagnostic. Do not suppress the second eye.
+                        var left = leftViewport;
+                        leftViewport = default;
+                        var result = renderScaleGuard.Validate(left, currentViewport);
+                        if (!IsCurrentPair(pair)) return default;
+                        lastRenderScaleResult = result;
+                    }
+                }
                 if (dynamicResolutionGuard != null)
                 {
                     var resolution = dynamicResolutionGuard.BeginScope(camera);

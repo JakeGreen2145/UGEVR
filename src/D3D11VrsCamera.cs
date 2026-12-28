@@ -5,6 +5,7 @@ using UnityEngine.Rendering;
 
 namespace Ugevr
 {
+    // Keep all signatures reachable from Built-in free of SRP-only Unity types.
     internal interface ID3D11VrsSrpDraws : IDisposable
     {
         void Begin(Camera scene, RenderTexture eye, CommandBuffer enable, CommandBuffer restore);

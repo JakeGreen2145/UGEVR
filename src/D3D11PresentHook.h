@@ -58,12 +58,30 @@ public:
         uint64_t postPresentHandoffCalls{};
     };
 
+    static void MarkProcessTerminating() noexcept {
+        processTerminating_.store(true, std::memory_order_release);
+    }
+
+    static bool IsProcessTerminating() noexcept {
+        return processTerminating_.load(std::memory_order_acquire);
+    }
+
     static D3D11PresentHook& Instance() {
         static D3D11PresentHook instance;
         return instance;
     }
 
     ~D3D11PresentHook() {
+        // Never acquire locks, change page protections, or call FreeLibrary under the
+        // Windows loader lock during process termination (DLL_PROCESS_DETACH with
+        // lpvReserved != nullptr): other threads may have been terminated while holding
+        // heap/DXGI/mutex state, which causes STATUS_HEAP_CORRUPTION (0xC0000374) or deadlocks.
+        if (IsProcessTerminating()) {
+            pendingPostPresentHandoff_.store(false, std::memory_order_release);
+            pacingOverrideEnabled_.store(false, std::memory_order_release);
+            active_.store(false, std::memory_order_release);
+            return;
+        }
         Uninstall();
     }
 
@@ -254,6 +272,7 @@ public:
     void Uninstall() {
         pendingPostPresentHandoff_.store(false, std::memory_order_release);
         active_.store(false, std::memory_order_release);
+        if (IsProcessTerminating()) return;
         std::lock_guard<std::mutex> lock(hookMutex_);
         UninstallLocked();
     }
@@ -906,6 +925,8 @@ private:
         dummyDevice->Release();
         return hookedAny;
     }
+
+    static inline std::atomic<bool> processTerminating_{false};
 
     mutable std::mutex hookMutex_;
     VtableSlot slots_[kMaxSlots]{};

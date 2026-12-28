@@ -168,7 +168,8 @@ bool D3D11DepthMotionSubmitBridge::BuildDepthPair(
         return false;
     }
 
-    if (!l.submitDepthCopy || !r.submitDepthCopy) {
+    if (!l.submitDepthCopy || !r.submitDepthCopy || l.submitDepthCopy.Get() == r.submitDepthCopy.Get() ||
+        l.submitDepthDesc.Format != r.submitDepthDesc.Format) {
         failClosedCount_++;
         return false;
     }
@@ -213,6 +214,9 @@ bool D3D11DepthMotionSubmitBridge::SaveDepthHistory(
     }
     context->CopySubresourceRegion(slot.prevDepthCopy.Get(), 0, 0, 0, 0, currDepth, 0, nullptr);
     slot.prevDepthFrame = frameNumber;
+    slot.prevNearMeters = slot.nearMeters;
+    slot.prevFarMeters = slot.farMeters;
+    slot.prevReversed = slot.snapshot.depthReversedZ;
     return true;
 }
 
@@ -260,8 +264,11 @@ bool D3D11DepthMotionSubmitBridge::ConvertSpaceWarpMotion(
         ID3D11Texture2D* prevDepth = nullptr;
         if (slot.prevDepthCopy &&
             slot.prevDepthFrame + 1 == frameNumber &&
+            slot.prevNearMeters == slot.nearMeters && slot.prevFarMeters == slot.farMeters &&
+            slot.prevReversed == slot.snapshot.depthReversedZ &&
             slot.prevDepthDesc.Width == slot.snapshot.depthDesc.Width &&
-            slot.prevDepthDesc.Height == slot.snapshot.depthDesc.Height) {
+            slot.prevDepthDesc.Height == slot.snapshot.depthDesc.Height &&
+            slot.prevDepthDesc.Format == slot.snapshot.depthDesc.Format) {
             prevDepth = slot.prevDepthCopy.Get();
         }
 

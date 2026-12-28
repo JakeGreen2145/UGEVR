@@ -170,7 +170,7 @@ namespace UnityEngine
         public float m01,m02,m03,m10,m11,m12,m13,m20,m21,m22,m23,m30,m31,m32,m33;
         public float this[int i] { get { return l; } }
         public static Matrix4x4 Frustum(float l,float r,float b,float t,float n,float f)
-        { return new Matrix4x4 { l=l,r=r,b=b,t=t,n=n,f=f }; }
+        { return new Matrix4x4 { l=l,r=r,b=b,t=t,n=n,f=f,m22=-(f+n)/(f-n),m23=-2*f*n/(f-n) }; }
     }
     public class Transform
     {
@@ -290,7 +290,7 @@ namespace Ugevr
         }
         internal static Status snapshot = new Status {
             RequiredRestart = Restart.None, LastOutcome = Outcome.Inactive, Generation = 0, Finished = 0,
-            LoaderError = 0, SessionState = 0,
+            LoaderError = 0, SessionState = 5,
             Stage = 0, Failure = int.MinValue, DestroyColor = 0, DestroySpace = 0, DestroySession = 0, DestroyInstance = 0
         };
         internal static Outcome submitOutcome = Outcome.Submitted;

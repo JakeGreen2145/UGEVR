@@ -854,7 +854,10 @@ namespace Ugevr.Il2Cpp
                 handleToFree = library;
                 library = IntPtr.Zero;
             }
-            NativeLibrary.Free(handleToFree);
+            if (!Environment.HasShutdownStarted)
+            {
+                NativeLibrary.Free(handleToFree);
+            }
         }
     }
 

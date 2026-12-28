@@ -6,6 +6,7 @@ namespace Ugevr
     internal sealed class OverlayStartup
     {
         internal bool CaptureOverlayCanvases, IncludeOverlayLayers, OverlayAfterImageEffects;
+        internal bool CaptureScreenCameraCanvases;
         internal bool CopyPanelOnly, DepthSlice, MatchEyeFov, FlushDesktopLayoutBeforeBorrow;
         internal bool CaptureBeforeUi, CaptureUncroppedUi;
         internal double OverlayPlaneMeters, OverlayWidthMeters;
@@ -39,6 +40,8 @@ namespace Ugevr
                 throw new ArgumentException("FullViewCanvasName requires DepthSlice without CopyPanelOnly.");
             if (clipped && !isolated)
                 throw new ArgumentException("UI.PanelClipping requires CaptureOverlayCanvases and OverlayAfterImageEffects.");
+            if (CaptureScreenCameraCanvases && (!isolated || clipped || DepthSlice || CopyPanelOnly || !canCopy))
+                throw new ArgumentException("UI.CaptureScreenCameraCanvases requires isolated UI with texture copy support, without depth slicing or experimental clipping.");
             if (CaptureUncroppedUi && !CopyPanelOnly)
                 throw new ArgumentException("CaptureUncroppedUi requires CopyPanelOnly.");
             if (CaptureBeforeUi && (!isolated || !canCopy))

@@ -12,6 +12,21 @@ namespace Ugevr
     internal sealed partial class OpenXRBuiltInOwner
     {
         internal OpenXRActionRoute ActionRoute { get; private set; }
+        internal Injector MotionOwner { get; set; }
+        internal IntPtr MotionToken { get { return scheduler.ActionToken; } }
+
+        partial void PrepareMotion(OpenXRStereo pair)
+        {
+            if (MotionOwner == null) return;
+            eyes.MotionAnchor = MotionOwner.PrepareOpenXrMotion(selection.Current, pumpToken, pair, origin, scale, retainTilt);
+        }
+
+        partial void FinishMotion()
+        {
+            if (MotionOwner == null) return;
+            MotionOwner.ProtectWorld(left);
+            MotionOwner.ProtectWorld(right);
+        }
         internal void EnablePairedActions(bool local, OpenXRActionSelection selection)
         {
             ActionRoute = new OpenXRActionRoute(scheduler.ActionToken, local, selection);
@@ -41,6 +56,7 @@ public partial class Injector
     internal int? LocalMenuReleasedFrame { get; private set; }
     partial void SelectPairedActions(string loader)
     {
+        if (loader != null) BindMotionSettings();
         const string flag = "-ugevrPairedActions";
         var args = Environment.GetCommandLineArgs();
         foreach (var arg in args) {
@@ -57,8 +73,11 @@ public partial class Injector
             unsubscribeBinding = () => entry.SettingChanged -= changed;
             return entry.Value;
         });
-        if (!pairedActions) return;
-        localActions = Config.Bind("Input","EnableOpenXRLocalPlayer",false,
+        if (loader == null) return;
+        if (pairedActions && motion.Controls)
+            throw new InvalidOperationException("Scripted actions and live Motion controls require separate sessions.");
+        if (!pairedActions && !motion.Controls) return;
+        localActions = pairedActions && Config.Bind("Input","EnableOpenXRLocalPlayer",false,
             "Deliver scripted paired actions only to an explicitly bound local component.").Value;
         if (Config.Bind("Input","GameplayInputProfile","none","Gameplay route").Value != "none" ||
             Config.Bind("Input","AllowOpenVrGamepadDiagnostic",false,"Gamepad diagnostic").Value ||
@@ -68,6 +87,18 @@ public partial class Injector
     }
     partial void StartPairedActions()
     {
+        if (!stopXR && motion.Enabled)
+        {
+            openXR.MotionOwner = this;
+            openXR.OnCameraRelease(SuspendMotion);
+            if (motion.Controls)
+            {
+                liveXr = new OpenXrMotionRoute(openXR.MotionToken, motion.Haptics);
+                OpenXrHapticsOutput = liveXr;
+                OpenXrSixDofPoseFeed = liveXr.Poses;
+                InitializeOpenXrNativeInputHost();
+            }
+        }
         if (!pairedActions || stopXR) return;
         RequireCurrentBindings();
         openXR.EnablePairedActions(localActions, actionSelection);
@@ -86,6 +117,7 @@ public partial class Injector
         try {
             // Seal new bindings before cancelling the old one. Leave any captured
             // stereo frame intact so that its eventual commit can drain normally.
+            SuspendMotion();
             openXR.ActionRoute.CancelLocalForMenu();
             return hold;
         } catch {
@@ -128,6 +160,7 @@ public partial class Injector
     }
     partial void DeliverPairedActions(OpenXRD3D11Scheduler.Pass pass)
     {
+        if (motion.Enabled && pass != OpenXRD3D11Scheduler.Pass.Submitted) SuspendMotion();
         if (!pairedActions) return;
         RequireCurrentBindings();
         if (pass == OpenXRD3D11Scheduler.Pass.Submitted) openXR.ActionRoute.Commit(openXR.LastScheduled);
@@ -136,6 +169,15 @@ public partial class Injector
     }
     partial void ClosePairedActions(bool replacing)
     {
+        if (openXR != null) openXR.MotionOwner = null;
+        if (replacing && liveXr != null) ShutdownNativeInputHost("openxr_replace");
+        if (liveXr != null)
+        {
+            liveXr = null;
+            OpenXrHapticsOutput = null;
+            OpenXrSixDofPoseFeed = null;
+            openXrInputSource = null;
+        }
         if (!replacing && unsubscribeBinding != null) {
             unsubscribeBinding();
             unsubscribeBinding = null;

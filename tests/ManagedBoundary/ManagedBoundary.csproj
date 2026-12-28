@@ -9,6 +9,7 @@
   <ItemGroup>
     <EmbeddedResource Include="../../src/hiddenarea.bundle" LogicalName="UGEVR.HiddenArea" />
     <Reference Include="0Harmony"><HintPath>../../vendor/BepInEx/BepInEx/core/0Harmony.dll</HintPath></Reference>
+    <Compile Include="../../sdk/roomscale/HorizontalRoomscale.cs" />
     <Compile Include="../../vendor/openvr_api.cs" Link="OpenVR.cs" />
     <Compile Include="../fixtures/CalibrationScenario.cs;../OwnedFeedback/CommandFixture.cs" />
     <!-- Include new managed components automatically. Unity entry points and

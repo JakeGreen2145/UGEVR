@@ -10,6 +10,24 @@ HOST_API int UgevrXr11EnableBoundActions(void* token, uint32_t touch, uint32_t i
     return 1;
 }
 
+HOST_API int UgevrXr11EnableMotion(void* token, int haptics) noexcept {
+    std::lock_guard lock(gate);
+    auto h = Find(token);
+    if (!h || h->busy || h->issued || h->stopping || h->actions.enabled ||
+        h->status.phase != Phase::Created) return 0;
+    h->actions.enabled = h->actions.motion = true;
+    h->actions.haptics = haptics != 0;
+    return 1;
+}
+
+HOST_API int UgevrXr11Haptic(void* token, unsigned hand, float amplitude, int64_t duration,
+                            float frequency, int64_t displayTime) noexcept {
+    std::lock_guard lock(gate);
+    auto h = Find(token);
+    if (!h || h->stopping || !h->actions.haptics) return 0;
+    return h->actions.feedback.Queue(hand, amplitude, duration, frequency, displayTime) ? 1 : 0;
+}
+
 HOST_API int UgevrXr11EnableActions(void* token) noexcept {
     return UgevrXr11EnableBoundActions(token, 0, 0);
 }

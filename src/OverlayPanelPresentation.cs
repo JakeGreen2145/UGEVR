@@ -32,6 +32,7 @@ namespace Ugevr
             return openingHead;
         }
 
+        internal bool Fixed => locked;
         internal void Clear() { selection=0; }
     }
 

@@ -6,6 +6,7 @@ using Ugevr;
 namespace Ugevr
 {
     public sealed class ControllerIdentitySnapshot {}
+    internal enum GameplayRoute { None, Gamepad, Rewired, Refused }
     internal class CameraShortcuts
     {
         internal bool UsesRightTrigger { get { throw new NotSupportedException(); } }

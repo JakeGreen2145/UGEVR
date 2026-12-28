@@ -36,24 +36,26 @@ internal sealed class DesktopLaunchDialog : Form
         if (offer != null)
         {
             offeredMenu = offer;
-            quickSettings = new CheckBox { AutoSize = true, Text = $"Enable {offer.Title} Quick Settings for this launch" };
+            quickSettings = new CheckBox { AutoSize = true, Text = offer.IsGeneric ? "Enable in-headset Quick Settings for this launch" : $"Enable {offer.Title} Quick Settings for this launch" };
             list.Controls.Add(quickSettings);
             string controls = offer.SteamAppId == "383870"
                 ? "Uses paired Rewired controllers. Aim and pull the right trigger to select."
                 : "Adds a Unity Input System gamepad for the paired controllers. Move the right stick to navigate, pull the right trigger to select and click the left trigger to go back.";
             list.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(530, 0),
-                Text = $"Uses {offer.Preset} to fill unset tracking and render scale values. {controls} " +
+                Text = offer.IsGeneric
+                    ? "Press F10 or click the left stick while pressing the right menu button. Use the arrow keys and Enter, or the right stick and trigger. Save Profile stores live tracking changes for this game."
+                    : $"Uses {offer.Preset} to fill unset tracking and render scale values. {controls} " +
                     "Click the right stick to open or close. Paired gameplay input stays neutral until you close and release both hands. " +
                     "In-headset Save Profile writes acknowledged changes to this game's stored profile." });
         }
         foreach (var requirement in new[] { ApplyRequirement.Live, ApplyRequirement.Restart })
         {
             list.Controls.Add(new Label { AutoSize = true, Text = requirement == ApplyRequirement.Live
-                ? "Live" : "Requires game restart" });
+                ? "Live (applies immediately)" : "Requires game restart" });
             foreach (var descriptor in ProfileModel.Settings.Values.Where(setting => setting.Apply == requirement))
             {
                 var value = profile.Values[descriptor.Name];
-                AddSettingRow(descriptor.Name, $"{value.Value}   ({value.Source})",
+                AddSettingRow(descriptor.Name, $"Next launch: {value.Value}   ({value.Source})",
                     $"{descriptor.Type}. Default {descriptor.DefaultValue}. Source: {value.Source}.");
             }
         }
@@ -93,7 +95,7 @@ internal sealed class DesktopLaunchDialog : Form
                 {
                     if (row.AccessibleName is not { } name || !values.TryGetValue(name, out var value)) continue;
                     var descriptor = ProfileModel.Settings[name];
-                    row.Text = $"{name}   {value.Value}   ({value.Source})";
+                    row.Text = $"{name}   Next launch: {value.Value}   ({value.Source})";
                     row.AccessibleDescription = $"{descriptor.Type}. Default {descriptor.DefaultValue}. Source: {value.Source}.";
                     help.SetToolTip(row, row.AccessibleDescription);
                 }

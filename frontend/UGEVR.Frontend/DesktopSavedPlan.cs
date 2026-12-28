@@ -6,7 +6,7 @@ using UGEVR.Controller;
 
 namespace UGEVR.Frontend;
 
-internal sealed class DesktopSavedPlan : Label
+internal sealed class DesktopSavedPlan : TextBox
 {
     string? reviewedRun, reviewedRevision;
     (long Global, long Personal) reviewedSaved;
@@ -14,9 +14,10 @@ internal sealed class DesktopSavedPlan : Label
     internal DesktopSavedPlan()
     {
         Dock = DockStyle.Top;
-        AutoSize = true;
-        MaximumSize = new Size(550, 0);
-        Padding = new Padding(4);
+        Height = 155;
+        Multiline = true;
+        ReadOnly = true;
+        ScrollBars = ScrollBars.Vertical;
         AccessibleName = "Saved profile plan";
     }
 
@@ -74,7 +75,21 @@ internal sealed class DesktopSavedPlan : Label
         reviewedRun = run;
         reviewedRevision = revision;
         reviewedSaved = (saved.GlobalRevision, saved.PersonalRevision);
-        Text = summary;
+        var lines = new List<string> { summary };
+        foreach (var requirement in new[] { "live", "restart" })
+        {
+            var fields = plan.Keys.Where(key => key.StartsWith("desired_", StringComparison.Ordinal))
+                .Select(key => key["desired_".Length..])
+                .Where(field => Get(field + "_apply") == requirement && Get(field + "_pending") == "true")
+                .OrderBy(field => field, StringComparer.Ordinal).ToArray();
+            if (fields.Length == 0) continue;
+            lines.Add(requirement == "live" ? "Live (applies immediately)" : "Requires game restart");
+            string savedState = requirement == "restart" || Get("operation_result") == "restart_required"
+                ? "Saved for next launch" : "Saved for live apply";
+            foreach (string field in fields)
+                lines.Add($"{Program.ProfileFieldLabel(field)} | Current session {Get("current_" + field)} | {savedState} {Get("desired_" + field)}");
+        }
+        Lines = lines.ToArray();
         InvalidateIfChanged(view, now, () => saved);
         // A modal prompt still pumps refresh events, which may invalidate this review.
         return reviewedRun != null && Get("operation_result") == "live_pending" &&

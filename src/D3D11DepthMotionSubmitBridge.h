@@ -87,6 +87,8 @@ private:
         bool valid = false;
 
         uint64_t prevDepthFrame = 0;
+        float prevNearMeters = 0, prevFarMeters = 0;
+        bool prevReversed = false;
         Microsoft::WRL::ComPtr<ID3D11Texture2D> prevDepthCopy;
         D3D11_TEXTURE2D_DESC prevDepthDesc{};
 

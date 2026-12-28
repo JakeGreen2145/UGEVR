@@ -172,6 +172,32 @@ static class SrpCoordinatorRuntimeHostChecks
             var leftF = EyeProjection.FromOpenVrRaw(-1.05, 0.88, -0.95, 0.98, 0.05, 250.0);
             var rightF = EyeProjection.FromOpenVrRaw(-0.88, 1.05, -0.95, 0.98, 0.05, 250.0);
 
+            var scaleConfig = new SrpCoordinatorConfig(true, false, false, false, enableRenderScaleGuard: true);
+            var scaleGuard = new SrpRenderScaleAndViewportGuard(new SrpRenderScaleGuardConfig(true), () => null);
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(scaleConfig, CreateTargets(), renderScaleGuard: scaleGuard))
+            {
+                var reused = new Camera { enabled = true, rect = new Rect(0, 0, 1, 1), pixelWidth = 64, pixelHeight = 64 };
+                using (var frame = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                {
+                    using (frame.BeginEye(0, reused)) { }
+                    reused.pixelWidth = 32;
+                    using (var eye = frame.BeginEye(1, reused))
+                        check(eye.Active, "Opt-in viewport diagnostics leave the right eye active");
+                }
+                var result = host.LastRenderScaleResult;
+                check(host.RenderScaleChecks == 1 && result.Status == SrpRenderScaleStatus.EyeDimensionMismatch &&
+                    result.LeftWidth == 64 && result.RightWidth == 32, "Reused camera retains both eye dimensions");
+                using (var skipped = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                    using (skipped.BeginEye(0, reused)) { }
+                check(host.RenderScaleChecks == 1, "An interrupted pair does not publish a viewport comparison");
+                using (var next = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                {
+                    using (next.BeginEye(0, reused)) { }
+                    using (next.BeginEye(1, reused)) { }
+                }
+                check(host.RenderScaleChecks == 2 && host.LastRenderScaleResult.IsOk, "Fresh pair replaces both measurements");
+            }
+
             var mockShadowSink = new MockShadowSink();
             var mockCullConsumer = new MockRightEyeCullConsumer();
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(envCfg, CreateTargets()))

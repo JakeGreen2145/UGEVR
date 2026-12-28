@@ -189,7 +189,7 @@ namespace Ugevr
             if (hdCameraDataType == null) return;
 
             getCameraData = cameraDataLookup ?? BindUnityGetComponent(hdCameraDataType);
-            getCustomRenderingSettings = BindBoolMember(hdCameraDataType, "customRenderingSettings");
+            getCustomRenderingSettings = SrpReflection.BindMemberGetter<bool>(hdCameraDataType, "customRenderingSettings");
             if (getCameraData == null || getCustomRenderingSettings == null) return;
 
             var frameSettingsField = hdCameraDataType.GetField(
@@ -355,37 +355,6 @@ namespace Ugevr
             {
                 return null;
             }
-        }
-
-        static Func<object, bool> BindBoolMember(Type type, string name)
-        {
-            var prop = type.GetProperty(name, BindingFlags.Instance | BindingFlags.Public);
-            if (prop != null && prop.PropertyType == typeof(bool) && prop.CanRead)
-                return SrpReflection.BindGetter<bool>(prop.DeclaringType, prop);
-            var field = type.GetField(name, BindingFlags.Instance | BindingFlags.Public);
-            if (field != null && field.FieldType == typeof(bool))
-            {
-                try
-                {
-                    var dm = new DynamicMethod(
-                        "GetHdrpBool_" + type.Name + "_" + name,
-                        typeof(bool),
-                        new[] { typeof(object) },
-                        field.DeclaringType,
-                        true);
-                    var il = dm.GetILGenerator();
-                    il.Emit(OpCodes.Ldarg_0);
-                    il.Emit(OpCodes.Castclass, field.DeclaringType);
-                    il.Emit(OpCodes.Ldfld, field);
-                    il.Emit(OpCodes.Ret);
-                    return (Func<object, bool>)dm.CreateDelegate(typeof(Func<object, bool>));
-                }
-                catch
-                {
-                    return target => (bool)field.GetValue(target);
-                }
-            }
-            return null;
         }
 
         static Func<Camera, object> BindUnityGetComponent(Type componentType)

@@ -96,7 +96,8 @@ public:
     // GPU-copies both eyes on `sessionQueue`, signals the internal copy fence,
     // retains copied resources through fence completion, releases the swapchain
     // images, and stages `D3D12ProjectionExtensions` for `FillProjectionExtensions()`.
-    // Fails closed on any error (releasing any acquired swapchain image cleanly).
+    // Release only after a successful wait. An unbalanced acquisition or
+    // session loss prevents further submissions on that session.
     [[nodiscard]] bool PrepareFrameForSubmit(
         const openxr::Frame& frame,
         XrSession activeSession,
@@ -196,7 +197,8 @@ private:
     std::vector<InFlightResource> inFlight_;
 
     bool preparedValid_ = false;
-    uint64_t preparedFrameNumber_ = 0;
+    XrSession blockedSession_ = XR_NULL_HANDLE;
+    openxr::Frame preparedFrame_{};
     openxr::D3D12ProjectionExtensions preparedExt_{};
 
     uint64_t framesPrepared_ = 0;

@@ -51,6 +51,19 @@ namespace Ugevr
 
         internal void Set(Position[] corners,int width,int height,bool oblique)
         {
+            Set(corners,width,height,oblique,false);
+        }
+
+        internal bool SetVisible(Position[] corners,int width,int height,float near)
+        {
+            for (int i = 0; i < 4; ++i)
+                if (!(corners[i].Z > near)) { Runs.Clear(); return false; }
+            Set(corners,width,height,true,true);
+            return Runs.Count != 0;
+        }
+
+        void Set(Position[] corners,int width,int height,bool oblique,bool allowEmpty)
+        {
             Runs.Clear();
             Oblique=oblique;
             if(!oblique)
@@ -65,7 +78,10 @@ namespace Ugevr
             {
                 Position a=corners[i],b=corners[(i+1)%4],c=corners[(i+2)%4];
                 if((b.X-a.X)*(c.Y-b.Y)>=(b.Y-a.Y)*(c.X-b.X))
+                {
+                    if (allowEmpty) return;
                     throw new InvalidOperationException("Invalid projected panel winding or convexity.");
+                }
                 left=Math.Min(left,a.X);
                 right=Math.Max(right,a.X);
             }
@@ -99,7 +115,7 @@ namespace Ugevr
                 }
                 Runs.Add(new PanelPixels(x,bottom,1,top-bottom));
             }
-            if(Runs.Count==0) throw new InvalidOperationException("Projected UI panel has no visible whole pixels.");
+            if(Runs.Count==0 && !allowEmpty) throw new InvalidOperationException("Projected UI panel has no visible whole pixels.");
         }
 
         internal bool SameRegion(PanelCoverage other)

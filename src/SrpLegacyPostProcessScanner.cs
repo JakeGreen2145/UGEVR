@@ -2,7 +2,6 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
-using System.Reflection.Emit;
 using UnityEngine;
 
 namespace Ugevr
@@ -372,7 +371,7 @@ namespace Ugevr
             if (enabledField != null && !enabledField.FieldType.IsValueType)
             {
                 paramType = enabledField.FieldType;
-                getEnabledParam = BindObjectFieldGetter(enabledField);
+                getEnabledParam = SrpReflection.BindFieldGetter<object>(enabledField);
             }
             else
             {
@@ -397,8 +396,8 @@ namespace Ugevr
             var valueField = paramType.GetField("value", flags);
             if (valueField != null && valueField.FieldType == typeof(bool))
             {
-                getParamValue = BindBoolFieldGetter(valueField);
-                setParamValue = BindBoolFieldSetter(valueField);
+                getParamValue = SrpReflection.BindFieldGetter<bool>(valueField);
+                setParamValue = SrpReflection.BindBoolFieldSetter(valueField);
             }
             else
             {
@@ -422,7 +421,7 @@ namespace Ugevr
             var field = profileType.GetField("settings", flags);
             if (field != null && typeof(IList).IsAssignableFrom(field.FieldType))
             {
-                var getter = BindObjectFieldGetter(field);
+                var getter = SrpReflection.BindFieldGetter<object>(field);
                 return target => getter(target) as IList;
             }
 
@@ -450,7 +449,7 @@ namespace Ugevr
 
             var activeField = type.GetField("isActiveAndEnabled", BindingFlags.Instance | BindingFlags.Public);
             if (activeField != null && activeField.FieldType == typeof(bool))
-                return BindBoolFieldGetter(activeField);
+                return SrpReflection.BindFieldGetter<bool>(activeField);
 
             var enabledProp = type.GetProperty("enabled", BindingFlags.Instance | BindingFlags.Public);
             if (enabledProp != null && enabledProp.PropertyType == typeof(bool) && enabledProp.CanRead)
@@ -458,7 +457,7 @@ namespace Ugevr
 
             var enabledField = type.GetField("enabled", BindingFlags.Instance | BindingFlags.Public);
             if (enabledField != null && enabledField.FieldType == typeof(bool))
-                return BindBoolFieldGetter(enabledField);
+                return SrpReflection.BindFieldGetter<bool>(enabledField);
 
             return null;
         }
@@ -470,7 +469,7 @@ namespace Ugevr
             if (field != null)
             {
                 if (field.FieldType == typeof(int))
-                    return BindIntFieldGetter(field);
+                    return SrpReflection.BindFieldGetter<int>(field);
 
                 var valueProp = field.FieldType.GetProperty("value", BindingFlags.Instance | BindingFlags.Public);
                 if (valueProp != null && valueProp.PropertyType == typeof(int) && valueProp.CanRead)
@@ -497,7 +496,7 @@ namespace Ugevr
         {
             var layerField = volumeType.GetField("layer", BindingFlags.Instance | BindingFlags.Public);
             if (layerField != null && layerField.FieldType == typeof(int))
-                return BindIntFieldGetter(layerField);
+                return SrpReflection.BindFieldGetter<int>(layerField);
 
             var layerProp = volumeType.GetProperty("layer", BindingFlags.Instance | BindingFlags.Public);
             if (layerProp != null && layerProp.PropertyType == typeof(int) && layerProp.CanRead)
@@ -565,128 +564,17 @@ namespace Ugevr
 
             var field = type.GetField(name, flags);
             if (field != null && !field.FieldType.IsValueType)
-                return BindObjectFieldGetter(field);
+                return SrpReflection.BindFieldGetter<object>(field);
 
             return null;
-        }
-
-        static Func<object, object> BindObjectFieldGetter(FieldInfo field)
-        {
-            try
-            {
-                var dm = new DynamicMethod(
-                    "LegacyPostFx_GetObj_" + field.DeclaringType.Name + "_" + field.Name,
-                    typeof(object),
-                    new[] { typeof(object) },
-                    field.DeclaringType,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, field.DeclaringType);
-                il.Emit(OpCodes.Ldfld, field);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, object>)dm.CreateDelegate(typeof(Func<object, object>));
-            }
-            catch
-            {
-                return target => field.GetValue(target);
-            }
-        }
-
-        static Func<object, bool> BindBoolFieldGetter(FieldInfo field)
-        {
-            try
-            {
-                var dm = new DynamicMethod(
-                    "LegacyPostFx_GetBool_" + field.DeclaringType.Name + "_" + field.Name,
-                    typeof(bool),
-                    new[] { typeof(object) },
-                    field.DeclaringType,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, field.DeclaringType);
-                il.Emit(OpCodes.Ldfld, field);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, bool>)dm.CreateDelegate(typeof(Func<object, bool>));
-            }
-            catch
-            {
-                return target => (bool)field.GetValue(target);
-            }
-        }
-
-        static Action<object, bool> BindBoolFieldSetter(FieldInfo field)
-        {
-            try
-            {
-                var dm = new DynamicMethod(
-                    "LegacyPostFx_SetBool_" + field.DeclaringType.Name + "_" + field.Name,
-                    typeof(void),
-                    new[] { typeof(object), typeof(bool) },
-                    field.DeclaringType,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, field.DeclaringType);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Stfld, field);
-                il.Emit(OpCodes.Ret);
-                return (Action<object, bool>)dm.CreateDelegate(typeof(Action<object, bool>));
-            }
-            catch
-            {
-                return (target, value) => field.SetValue(target, value);
-            }
         }
 
         static Action<object, bool> BindBoolPropertySetter(PropertyInfo property)
         {
             var setter = property.GetSetMethod(true);
             if (setter == null || setter.IsStatic) return null;
-            try
-            {
-                var dm = new DynamicMethod(
-                    "LegacyPostFx_SetPropBool_" + property.DeclaringType.Name + "_" + property.Name,
-                    typeof(void),
-                    new[] { typeof(object), typeof(bool) },
-                    property.DeclaringType,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, property.DeclaringType);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(setter.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, setter);
-                il.Emit(OpCodes.Ret);
-                return (Action<object, bool>)dm.CreateDelegate(typeof(Action<object, bool>));
-            }
-            catch
-            {
-                return (target, value) => setter.Invoke(target, new object[] { value });
-            }
-        }
-
-        static Func<object, int> BindIntFieldGetter(FieldInfo field)
-        {
-            try
-            {
-                var dm = new DynamicMethod(
-                    "LegacyPostFx_GetInt_" + field.DeclaringType.Name + "_" + field.Name,
-                    typeof(int),
-                    new[] { typeof(object) },
-                    field.DeclaringType,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, field.DeclaringType);
-                il.Emit(OpCodes.Ldfld, field);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, int>)dm.CreateDelegate(typeof(Func<object, int>));
-            }
-            catch
-            {
-                return target => (int)field.GetValue(target);
-            }
+            try { return SrpReflection.BindSetter<bool>(property); }
+            catch { return (target, value) => setter.Invoke(target, new object[] { value }); }
         }
 
         static Type ResolveFirstType(string[] typeNames)

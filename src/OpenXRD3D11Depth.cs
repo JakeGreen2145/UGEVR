@@ -61,6 +61,7 @@ namespace Ugevr
                 specified = true;
                 reverse = parts[2] == "reversed";
             }
+            if (requested > 1) throw new ArgumentException("Use -ugevrDepth once.");
             if (adjusted && !specified)
                 throw new ArgumentException("Depth scale requires -ugevrDepthCheck for the source camera.");
             if (!specified) return null;
@@ -188,7 +189,8 @@ namespace Ugevr
         internal void BindDepth(Frame id, RenderTexture l, RenderTexture r, float near, float far, double unitsPerMeter)
         {
             if (!depthActive) return;
-            if (depthBound || !id.Equals(depthFrame) || l.depth != 24 || r.depth != 24)
+            if (depthBound || !id.Equals(depthFrame) || id.Generation == 0 || id.Number == 0 || id.DisplayTime <= 0 ||
+                !(unitsPerMeter > 0 && unitsPerMeter <= Double.MaxValue) || l.depth != 24 || r.depth != 24)
                 throw new InvalidOperationException("Expected one D24 stereo pair for this OpenXR prediction.");
             nearMeters = (float)(near / unitsPerMeter);
             farMeters = (float)(far / unitsPerMeter);
@@ -199,7 +201,8 @@ namespace Ugevr
             colorRight = r.GetNativeTexturePtr();
             depthLeft = l.GetNativeDepthBufferPtr();
             depthRight = r.GetNativeDepthBufferPtr();
-            if (depthLeft == IntPtr.Zero || depthRight == IntPtr.Zero || depthLeft == depthRight ||
+            if (colorLeft == IntPtr.Zero || colorRight == IntPtr.Zero || colorLeft == colorRight ||
+                depthLeft == IntPtr.Zero || depthRight == IntPtr.Zero || depthLeft == depthRight ||
                 depthLeft == colorLeft || depthLeft == colorRight || depthRight == colorLeft || depthRight == colorRight)
                 throw new InvalidOperationException("Missing or aliased OpenXR depth attachments.");
             if (host.DepthCheck != null)
@@ -225,7 +228,7 @@ namespace Ugevr
         internal void CheckDepth(RenderTexture l, RenderTexture r)
         {
             if (!depthActive) return;
-            if (!depthBound || l.GetNativeDepthBufferPtr() != depthLeft || r.GetNativeDepthBufferPtr() != depthRight ||
+            if (!depthBound || l.depth != 24 || r.depth != 24 || l.GetNativeDepthBufferPtr() != depthLeft || r.GetNativeDepthBufferPtr() != depthRight ||
                 l.GetNativeTexturePtr() != colorLeft || r.GetNativeTexturePtr() != colorRight ||
                 SystemInfo.usesReversedZBuffer != reversed)
                 throw new InvalidOperationException("OpenXR eye attachments changed during render.");

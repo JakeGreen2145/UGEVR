@@ -9,6 +9,6 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="../../controller/UGEVR.Controller/UGEVR.Controller.csproj" />
-    <Compile Include="../../frontend/UGEVR.Frontend/SteamGameDiscovery.cs;../../frontend/UGEVR.Frontend/SteamTileArtwork.cs;../../frontend/UGEVR.Frontend/DesktopLibraryStore.cs" />
+    <Compile Include="../../frontend/UGEVR.Frontend/SteamGameDiscovery.cs;../../frontend/UGEVR.Frontend/StoreGameDiscovery.cs;../../frontend/UGEVR.Frontend/SteamTileArtwork.cs;../../frontend/UGEVR.Frontend/DesktopLibraryStore.cs" />
   </ItemGroup>
 </Project>

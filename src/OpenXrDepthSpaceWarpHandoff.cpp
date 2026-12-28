@@ -346,7 +346,15 @@ OpenXrProjectionExtensions::AttachResult OpenXrProjectionExtensions::AttachToVie
         spaceWarpInfos_[eye].next = nullptr;
     }
 
-    bool allDepthOk = input.enableDepthLayer;
+    const auto matchesColor = [&](const XrCompositionLayerProjectionView& view) {
+        const auto& sub = view.subImage;
+        return sub.swapchain != XR_NULL_HANDLE && sub.swapchain != input.depthSwapchain &&
+               sub.imageRect.extent.width == input.depthRect.extent.width &&
+               sub.imageRect.extent.height == input.depthRect.extent.height;
+    };
+    const bool matched = ugevr::depth::MatchedDepthPair(input.depth[0], input.depth[1], input.depthRect) &&
+                         matchesColor(views[0]) && matchesColor(views[1]);
+    bool allDepthOk = matched && input.enableDepthLayer;
     if (allDepthOk) {
         for (uint32_t eye = 0; eye < 2; ++eye) {
             if (!ugevr::depth::BuildDepthLayerInfo(
@@ -357,7 +365,9 @@ OpenXrProjectionExtensions::AttachResult OpenXrProjectionExtensions::AttachToVie
         }
     }
 
-    bool allSpaceWarpOk = input.enableSpaceWarp;
+    bool allSpaceWarpOk = matched && input.enableSpaceWarp && input.motionSwapchain != input.depthSwapchain &&
+                          input.motionSwapchain != views[0].subImage.swapchain &&
+                          input.motionSwapchain != views[1].subImage.swapchain;
     if (allSpaceWarpOk) {
         for (uint32_t eye = 0; eye < 2; ++eye) {
             if (!ugevr::depth::BuildSpaceWarpLayerInfo(

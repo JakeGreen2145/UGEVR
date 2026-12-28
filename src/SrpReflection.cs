@@ -1,5 +1,6 @@
 using System;
 using System.Reflection;
+using System.Reflection.Emit;
 
 namespace Ugevr
 {
@@ -171,6 +172,70 @@ namespace Ugevr
         {
             var typed = (Func<TResult>)Delegate.CreateDelegate(typeof(Func<TResult>), getter);
             return delegate { return typed(); };
+        }
+
+        internal static Func<object, T> BindMemberGetter<T>(Type type, string name, bool allowFallback = true)
+        {
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
+            var property = type.GetProperty(name, flags);
+            if (property != null && property.PropertyType == typeof(T) &&
+                property.GetGetMethod(false) != null && property.GetIndexParameters().Length == 0)
+                return BindGetter<T>(property.DeclaringType, property);
+            var field = type.GetField(name, flags);
+            return field != null && field.FieldType == typeof(T) ? BindFieldGetter<T>(field, allowFallback) : null;
+        }
+
+        // The hot-path guards require compiled access. Scanners that already
+        // support reflection may opt into a fallback on restricted runtimes.
+        internal static Func<object, T> BindFieldGetter<T>(FieldInfo field, bool allowFallback = true)
+        {
+            if (field.IsStatic || (field.FieldType != typeof(T) &&
+                (field.FieldType.IsValueType || !typeof(T).IsAssignableFrom(field.FieldType))))
+                throw new InvalidOperationException("Incompatible SRP field " + field.Name);
+            try
+            {
+                var method = new DynamicMethod("Read_" + field.Name, typeof(T), new[] { typeof(object) },
+                    typeof(SrpReflection).Module, true);
+                var il = method.GetILGenerator();
+                LoadInstance(il, field.DeclaringType);
+                il.Emit(OpCodes.Ldfld, field);
+                il.Emit(OpCodes.Ret);
+                return (Func<object, T>)method.CreateDelegate(typeof(Func<object, T>));
+            }
+            catch when (allowFallback) { return target => (T)field.GetValue(target); }
+        }
+
+        static void LoadInstance(ILGenerator il, Type type)
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(type.IsValueType ? OpCodes.Unbox : OpCodes.Castclass, type);
+        }
+
+        internal static Action<object, T> BindSetter<T>(MemberInfo member)
+        {
+            var field = member as FieldInfo;
+            var property = member as PropertyInfo;
+            var setter = property?.GetSetMethod(true);
+            if (field != null ? field.IsStatic || field.FieldType != typeof(T)
+                : setter == null || setter.IsStatic || property.PropertyType != typeof(T) || property.GetIndexParameters().Length != 0)
+                throw new InvalidOperationException("Incompatible SRP setter " + member.Name);
+            var method = new DynamicMethod("Write_" + member.Name, typeof(void),
+                new[] { typeof(object), typeof(T) }, typeof(SrpReflection).Module, true);
+            var il = method.GetILGenerator();
+            LoadInstance(il, member.DeclaringType);
+            il.Emit(OpCodes.Ldarg_1);
+            if (field != null) il.Emit(OpCodes.Stfld, field);
+            else il.Emit(setter.IsVirtual && !member.DeclaringType.IsValueType ? OpCodes.Callvirt : OpCodes.Call, setter);
+            il.Emit(OpCodes.Ret);
+            return (Action<object, T>)method.CreateDelegate(typeof(Action<object, T>));
+        }
+
+        static readonly object BoxedTrue = true, BoxedFalse = false;
+
+        internal static Action<object, bool> BindBoolFieldSetter(FieldInfo field)
+        {
+            try { return BindSetter<bool>(field); }
+            catch { return (target, value) => field.SetValue(target, value ? BoxedTrue : BoxedFalse); }
         }
 
         internal static Func<object, TResult> BindGetter<TResult>(Type instanceType, PropertyInfo property)

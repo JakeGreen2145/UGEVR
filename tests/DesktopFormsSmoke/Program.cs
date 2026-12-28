@@ -499,8 +499,13 @@ static class DesktopFormsSmoke
                     var setting = controls.OfType<ComboBox>().Single();
                     setting.SelectedIndex = setting.Items.Cast<string>().ToList()
                         .FindIndex(item => item.EndsWith("Tracking.CameraPreset1", StringComparison.Ordinal));
-                    Check(controls.OfType<TextBox>().Single(box => box.AccessibleName == "Saved value").Text == value,
-                        "editor loads the current game's saved setting after switching");
+                    var editValue = controls.OfType<TextBox>().Single(box => box.AccessibleName == "Profile value");
+                    Check(editValue.Text == value, "editor loads the current game's saved setting after switching");
+                    editValue.Text = "99,0,0";
+                    var state = controls.OfType<Label>().Single(label => label.AccessibleName == "Injector acknowledgment");
+                    Check(state.Text.Contains("Unsaved edit") && state.Text.Contains("Saved for next launch: " + value),
+                        "unsaved text and the saved profile value are both visible");
+                    editValue.Text = value;
                     var reviewPlan = controls.OfType<Button>().Single(button => button.Text == "&Review saved plan");
                     var plan = controls.OfType<DesktopSavedPlan>().Single();
                     var snapshot = new ProfileStore(profiles, game.GameId).Resolve(null, null);
@@ -534,6 +539,8 @@ static class DesktopFormsSmoke
                     Check(!plan.ShowResult(preview, view, snapshot, now, changes => { prompt = changes; return false; }) &&
                         prompt != null && prompt.Contains("Game units per meter: 1 → 2") && prompt.Contains("Camera slot: custom → 0"),
                         "cancel shows all proposed changes and refuses live apply");
+                    Check(plan.Text.Contains("Live (applies immediately)") && plan.Text.Contains("Current session 1 | Saved for live apply 2"),
+                        "saved plan displays the current session value beside the saved live value");
                     Check(!plan.ShowResult(preview, view, snapshot, now.AddSeconds(11), UnexpectedPrompt),
                         "expired evidence cannot prompt for live apply");
                     Check(!plan.ShowResult(preview, view, snapshot, now, _ =>
@@ -611,7 +618,7 @@ static class DesktopFormsSmoke
                     {
                         setting.SelectedIndex = setting.Items.Cast<string>().ToList()
                             .FindIndex(item => item.EndsWith(key, StringComparison.Ordinal));
-                        Check(setting.SelectedItem?.ToString()?.StartsWith("Live-capable", StringComparison.Ordinal) == true &&
+                        Check(setting.SelectedItem?.ToString()?.StartsWith("Live (applies immediately)", StringComparison.Ordinal) == true &&
                               effect.Text.Contains("no injector command") && effect.Text.Contains("apply separately"),
                             "live-capable tracking edits explicitly remain saved-only");
                         string valid = ProfileModel.Settings[key].DefaultValue;
@@ -649,14 +656,15 @@ static class DesktopFormsSmoke
         var profiles = Path.Combine(root, "profiles");
         var store = new ProfileStore(profiles, target.GameId);
         var empty = DesktopLaunchReview.Resolve(profiles, target, verifiedBuild);
-        Check(DesktopLaunchReview.OfferQuickSettings(target, verifiedBuild, empty) == null, "no saved game profile means no offer");
+        Check(DesktopLaunchReview.OfferQuickSettings(target, verifiedBuild, empty)?.IsGeneric == true, "no saved preset profile still offers generic Quick Settings");
         store.Edit("personal", 0, "Tracking.CameraPreset1", "11,0,0", false);
         var saved = DesktopLaunchReview.Resolve(profiles, target, verifiedBuild);
         var offer = DesktopLaunchReview.OfferQuickSettings(target, verifiedBuild, saved);
         Check(offer != null &&
-              DesktopLaunchReview.OfferQuickSettings(target, new string('b', 64), saved) == null &&
-              DesktopLaunchReview.OfferQuickSettings(target with { Executable = other.Executable }, verifiedBuild, saved) == null &&
-              DesktopLaunchReview.OfferQuickSettings(target with { GameId = "steam:1000" }, verifiedBuild, saved) == null,
+              !offer.IsGeneric &&
+              DesktopLaunchReview.OfferQuickSettings(target, new string('b', 64), saved)?.IsGeneric == true &&
+              DesktopLaunchReview.OfferQuickSettings(target with { Executable = other.Executable }, verifiedBuild, saved)?.IsGeneric == true &&
+              DesktopLaunchReview.OfferQuickSettings(target with { GameId = "steam:1000" }, verifiedBuild, saved)?.IsGeneric == true,
             "the offer requires the exact build, executable and stored game ID");
         Check(FirewatchQuickSettingsTarget.Match(target.Executable, verifiedBuild, target.GameId).HasValue == (steam == "383870"),
             "the legacy Firewatch-only matcher cannot select Outer Wilds");
@@ -682,7 +690,11 @@ static class DesktopFormsSmoke
                     var option = controls.OfType<CheckBox>().SingleOrDefault();
                     if (attempt == 2)
                     {
-                        Check(option == null, "ineligible selection has no menu opt-in");
+                        Check(option is { Checked: false } && controls.OfType<Label>().Any(label => label.Text.Contains("F10")),
+                            "generic games have an unchecked opt-in with their controls");
+                        option!.Checked = true;
+                        Check(dialog!.QuickSettings?.Arguments().SequenceEqual(["--quick-settings", "true"]) == true,
+                            "generic opt-in leaves the original launch route in place");
                         dialog!.CancelButton!.PerformClick();
                         return;
                     }

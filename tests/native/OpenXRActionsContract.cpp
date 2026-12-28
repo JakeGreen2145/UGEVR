@@ -15,7 +15,8 @@ constexpr const char* indexProfile = "/interaction_profiles/valve/index_controll
 auto set = reinterpret_cast<XrActionSet>(uintptr_t{10});
 std::map<XrAction, std::string> names;
 int frameNo, syncs, spaces, suggestions, locations, submitted;
-bool attached, located, synced, unsupported, partial;
+bool attached, located, synced, unsupported, partial, withFeedback;
+int pulses, stopped;
 std::string* bindingTrace;
 XrTime Time() { return frameNo * 11000000LL; }
 bool Held() { return frameNo == 4 || frameNo == 5 || frameNo == 6 || frameNo == 10 ||
@@ -42,7 +43,15 @@ XrResult NewAction(XrActionSet s, const XrActionCreateInfo* info, XrAction* out)
 XrResult Suggest(XrInstance i, const XrInteractionProfileSuggestedBinding* b) {
     const bool isTouch = b->interactionProfile == Path(touch);
     Check(i == instance && (isTouch || b->interactionProfile == Path(indexProfile)) &&
-        b->countSuggestedBindings == 12, "profile suggestion");
+        b->countSuggestedBindings == (withFeedback ? 14u : 12u), "profile suggestion");
+    if (withFeedback) {
+        for (int h = 0; h < 2; ++h) {
+            const auto& output = b->suggestedBindings[12 + h];
+            Check(names.at(output.action) == "vibration" &&
+                output.binding == Path(h ? "/user/hand/right/output/haptic" : "/user/hand/left/output/haptic"),
+                "explicit hand output bindings");
+        }
+    }
     if (bindingTrace) {
         for (uint32_t j = 0; j < b->countSuggestedBindings; ++j) {
             const auto& item = b->suggestedBindings[j];
@@ -162,10 +171,26 @@ XrResult DropSet(XrActionSet s) {
     trace += 'D';
     return XR_SUCCESS;
 }
+XrResult ApplyPulse(XrSession s, const XrHapticActionInfo* info, const XrHapticBaseHeader* header) {
+    const auto& pulse = *reinterpret_cast<const XrHapticVibration*>(header);
+    Check(s == session && names.at(info->action) == "vibration" && info->subactionPath == User(1) &&
+        pulse.type == XR_TYPE_HAPTIC_VIBRATION && pulse.amplitude == .5f && pulse.frequency == 160 &&
+        pulse.duration > 0 && pulse.duration <= 100000000, "bounded owned right pulse");
+    ++pulses;
+    return XR_SUCCESS;
+}
+XrResult StopPulse(XrSession s, const XrHapticActionInfo* info) {
+    Check(s == session && names.at(info->action) == "vibration" && info->subactionPath == User(1),
+        "stop only pulsed hand");
+    ++stopped;
+    return XR_SUCCESS;
+}
 XrResult Resolve(XrInstance i, const char* name, PFN_xrVoidFunction* address) {
     Check(i == instance, "same resolver instance");
 #define ENTRY(symbol, fn) if (!strcmp(name, #symbol)) { PFN_##symbol typed = fn; \
     memcpy(address, &typed, sizeof(typed)); return XR_SUCCESS; }
+    ENTRY(xrApplyHapticFeedback, ApplyPulse)
+    ENTRY(xrStopHapticFeedback, StopPulse)
     ENTRY(xrStringToPath, ToPath)
     ENTRY(xrCreateActionSet, NewSet)
     ENTRY(xrCreateAction, NewAction)
@@ -377,5 +402,26 @@ extern "C" __declspec(dllexport) void RunActionFixture(Actions::Publish publish)
     State(tracking, XR_SESSION_STATE_LOSS_PENDING);
     tracking.Stop();
     Check(!spaces && tracking.Status().destroyInput == XR_SUCCESS, "tracking cleanup");
+    attached = false;
+    suggestions = 0;
+    names.clear();
+    trace.clear();
+    withFeedback = true;
+    ActionFeedback feedback;
+    Actions motion(Resolve, [](void*, const ActionPair*, InputState) {}, nullptr, {}, ActionScope::FullPair, &feedback);
+    Check(motion.Attach(instance, session, space) == XR_SUCCESS, "motion feedback setup");
+    frameNo = 40;
+    located = true;
+    synced = false;
+    Check(motion.Sample({46, 40, Time()}) == XR_SUCCESS, "motion source admitted");
+    Check(!feedback.Queue(2, .5f, 1000, 160, Time()) && !feedback.Queue(0, .5f, 100000001, 160, Time()),
+        "reject invalid hand or deadline");
+    Check(feedback.Queue(0, .5f, 100000000, 160, Time()-1) && feedback.Queue(1, .5f, 100000000, 160, Time()),
+        "queue stale left and live right");
+    ++frameNo;
+    synced = false;
+    Check(motion.Sample({46, 41, Time()}) == XR_SUCCESS && pulses == 1 && !stopped, "one owned pulse");
+    motion.Cancel();
+    Check(stopped == 1 && motion.Close() == XR_SUCCESS && stopped == 1, "cancel once before cleanup");
     fflush(stdout);
 }

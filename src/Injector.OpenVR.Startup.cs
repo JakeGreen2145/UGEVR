@@ -17,12 +17,15 @@ public partial class Injector
         int processId;
         using (var process = Process.GetCurrentProcess()) processId = process.Id;
         session = new InjectorSession(runId, directory, processId);
+        BindMotionSettings();
         string launchScale = BindOpenVrSession();
         bool captureGuardedFailures, captureCameraRestorationPose;
         BindCaptureSettings(out captureGuardedFailures, out captureCameraRestorationPose);
         GamePreset game;
         GameCompatibility compatibility;
         BindGameplayInput(out game, out compatibility);
+        genericQuickSettings = game == null && (Environment.GetEnvironmentVariable(GamePreset.QuickSettingsEnvironmentKey) == "1" ||
+            Config.Bind("Input", "EnableQuickSettings", false, "Open Quick Settings with F10 or left stick click + right menu.").Value);
         string preset = BindRenderSettings(game, compatibility, launchScale);
         InitializeCaptureServices(directory, runId, processId, game, compatibility,
             captureGuardedFailures, captureCameraRestorationPose);
@@ -43,6 +46,7 @@ public partial class Injector
             tracking=new TrackingReacquisition(5,true);
         session.EnableCalibrationReporting();
         cameras=new CameraLifetime(renderActivity);
+        if (motion.Enabled) cameras.Releasing += SuspendMotion;
         hiddenArea=new HiddenAreaMeshPass(false, Config.Bind("Rendering","HiddenAreaMesh",true,
             "Pre-fill depth in lens-hidden regions when the headset supplies an occlusion mesh. Restart required.").Value,
             message => Logger.LogInfo(message));
@@ -66,6 +70,7 @@ public partial class Injector
         if(Config.Bind("Extensions","EnableControlledRecenterPanel",false,
             "Built-in OpenVR only. Allow a trusted in-process host to open the panel with its own exclusive pointer. No automatic activation or device binding.").Value)
             panelThread=System.Threading.Thread.CurrentThread;
+        authoringSessionThread=System.Threading.Thread.CurrentThread;
         BindPoseHost();
         return launchScale;
     }
@@ -304,7 +309,7 @@ public partial class Injector
         BindDisplayTransitions();
         overlaySettings.FullViewCanvas=Config.Bind("UI","FullViewCanvasName","","Optional exact root overlay canvas name for a dedicated fullscreen fade. Requires DepthSlice without CopyPanelOnly.").Value;
         if (game != null) overlaySettings.FullViewCanvas = compatibility.FullViewCanvas;
-        overlaySettings.Validate((overlaySettings.CaptureBeforeUi || overlaySettings.CopyPanelOnly) &&
+        overlaySettings.Validate((overlaySettings.CaptureBeforeUi || overlaySettings.CopyPanelOnly || overlaySettings.CaptureScreenCameraCanvases) &&
             (SystemInfo.copyTextureSupport & UnityEngine.Rendering.CopyTextureSupport.Basic) != 0);
         if (Double.IsNaN(unitsPerMeter) || Double.IsInfinity(unitsPerMeter) || unitsPerMeter <= 0)
             throw new ArgumentException("UnitsPerMeter must be finite and greater than zero.");
@@ -338,14 +343,16 @@ public partial class Injector
         disableOcclusionCulling=Config.Bind("Rendering","DisableOcclusionCulling",false,"Explicit fidelity remedy: disable the selected camera's occlusion culling only during eye rendering.").Value;
         useEyeCullingMatrix=Config.Bind("Rendering","UseEyeCullingMatrix",false,"Explicit fidelity remedy: replace a fixed desktop culling matrix with Unity's automatic per-eye frustum during stereo rendering.").Value;
         useDesktopJitter=Config.Bind("Rendering","UseDesktopJitter",false,"Experimental Built-in perspective projection correction. Preserve one measured desktop jitter sample across both eyes. Does not separate effect histories.").Value;
-        overlaySettings.CaptureOverlayCanvases=Config.Bind("UI","CaptureOverlayCanvases",false,"Experimental: borrow active screen overlay canvases during eye rendering and restore desktop state.").Value;
+        overlaySettings.CaptureScreenCameraCanvases=Config.Bind("UI","CaptureScreenCameraCanvases",false,
+            "Project screen-camera and overlay Canvas roots in an isolated Built-in stereo HUD pass.").Value;
+        overlaySettings.CaptureOverlayCanvases=Config.Bind("UI","CaptureOverlayCanvases",false,"Borrow active screen overlay canvases during eye rendering and restore desktop state.").Value || overlaySettings.CaptureScreenCameraCanvases;
         overlaySettings.FlushDesktopLayoutBeforeBorrow=Config.Bind("UI","FlushDesktopLayoutBeforeBorrow",false,"Explicit experimental fallback: flush pending desktop canvas layout once before current camera selection and all state snapshots. Runs game canvas callbacks; requires CaptureOverlayCanvases.").Value;
         cameraTransformRestoration=CameraLocalRestoration.Parse(Config.Bind("Rendering","CameraTransformRestoration","world","World retains legacy restoration. Explicit guarded-local restores canonical local pose only under unchanged finite sampled context and exact raw eye ownership; conflicts preserve foreign pose, attempt other camera field cleanup and prevent pair submission. local-with-world-fallback retains the earlier explicit experiment and its ownership limits. Default unchanged; guarded-local requires runtime validation.").Value);
         restoreBorrowedCameraCurrent=Config.Bind("Rendering","RestoreBorrowedCameraCurrent",false,"Explicit experiment: restore a live selected Camera.current after manual eye renders only from null or an owned rendered-camera context. Foreign current is preserved and reported; desktop fidelity remains unvalidated.").Value;
         overlaySettings.IncludeOverlayLayers=Config.Bind("UI","IncludeOverlayLayers",false,"Explicitly include selected overlay canvas renderer layers in the borrowed camera mask; may also reveal other geometry on those layers.").Value;
         overlaySettings.OverlayPlaneMeters=Config.Bind("UI","OverlayPlaneDistanceMeters",2f,"Experimental overlay camera plane distance in physical meters; bounded by game camera clipping.").Value;
         overlaySettings.OverlayWidthMeters=Config.Bind("UI","OverlayPanelWidthMeters",1.8f,"Experimental common physical panel width; desktop aspect/layout retained independently of game FOV.").Value;
-        overlaySettings.OverlayAfterImageEffects=Config.Bind("UI","OverlayAfterImageEffects",false,"Experimental opt-in: render selected overlay UI in an isolated no-effect pass after the game eye's effects. Requires explicit overlay capture activation.").Value;
+        overlaySettings.OverlayAfterImageEffects=Config.Bind("UI","OverlayAfterImageEffects",false,"Render selected overlay UI in an isolated no-effect pass after the game eye's effects. Requires explicit overlay capture activation.").Value || overlaySettings.CaptureScreenCameraCanvases;
         overlaySettings.PanelClipping=UiPanelClipScope.Parse(Config.Bind("UI","PanelClipping","none","Explicit experimental canonical-ugui-default-root-v1 crop, or none. Requires CaptureOverlayCanvases and OverlayAfterImageEffects. Only inspected canonical default-material Image/Text roots without masks, nested/inactive descendants or existing clips are admitted. Cleanup verifies the original false clip flag; foreign rectangle replacement is unobservable.").Value);
         overlaySettings.CopyPanelOnly=Config.Bind("UI","CopyPanelOnly",false,"Experimental: composite only the visible common panel rectangle. Requires isolated after-effects UI, matching projected panel coverage and texture copy support.").Value;
         overlaySettings.DepthSlice=Config.Bind("UI","DepthSlice",false,"Experimental after-effects UI without layer borrowing. Geometry intersecting the thin UI camera volume may show through. Parallel eyes only.").Value;
@@ -375,7 +382,7 @@ public partial class Injector
         if (disableOcclusionCulling) Logger.LogWarning("EXPLICIT_FIDELITY_REMEDY DisableOcclusionCulling=true; game culling is restored after the eye pair.");
         if (useEyeCullingMatrix) Logger.LogWarning("EXPLICIT_FIDELITY_REMEDY UseEyeCullingMatrix=true; scene culling follows the eye view and projection for this pair.");
         if (useDesktopJitter) Logger.LogWarning("EXPLICIT_FIDELITY_REMEDY UseDesktopJitter=true; both eyes share a desktop pixel offset. Effect histories remain game-owned.");
-        if (overlaySettings.CaptureOverlayCanvases) Logger.LogWarning("EXPERIMENTAL_UI_ADAPTER CaptureOverlayCanvases=true; only active root overlay canvases are borrowed; IncludeOverlayLayers="+overlaySettings.IncludeOverlayLayers+". Layout, canvas callbacks and headset readability require validation.");
+        if (overlaySettings.CaptureOverlayCanvases) Logger.LogWarning("EXPERIMENTAL_UI_ADAPTER CaptureOverlayCanvases=true; active screen-space roots are borrowed; IncludeOverlayLayers="+overlaySettings.IncludeOverlayLayers+". Layout, canvas callbacks and headset readability require validation.");
         if(overlaySettings.CaptureOverlayCanvases && overlaySettings.FlushDesktopLayoutBeforeBorrow) Logger.LogInfo("EXPLICIT_UI_FALLBACK FlushDesktopLayoutBeforeBorrow=true; pending desktop layout is flushed before fresh camera selection and state snapshots.");
         if(restoreBorrowedCameraCurrent) Logger.LogWarning("EXPLICIT_CAMERA_CONTEXT_EXPERIMENT RestoreBorrowedCameraCurrent=true; conditional current-camera restoration, desktop fidelity unknown.");
     }

@@ -62,7 +62,9 @@ void D3D12Frame::ChainExtensions(const Frame& frame, detail::Projection& project
         D3D12ProjectionExtensions ext{};
         if (source->FillProjectionExtensions(frame, ext) &&
             ext.ownerSession == owner.session &&
-            ext.frameDisplayTime == frame.displayTime) {
+            ext.frameDisplayTime == frame.displayTime && ext.depthSwapchain != owner.color &&
+            ext.depthRect.extent.width == extent.width && ext.depthRect.extent.height == extent.height &&
+            ugevr::depth::MatchedDepthPair(ext.depth[0], ext.depth[1], ext.depthRect)) {
             bool depthReady = owner.depthExtensionEnabled &&
                               ext.enableDepthLayer &&
                               ext.depthImageReleasedForFrame;
@@ -78,6 +80,7 @@ void D3D12Frame::ChainExtensions(const Frame& frame, detail::Projection& project
                 }
             }
             bool spaceWarpReady = owner.spaceWarpExtensionEnabled &&
+                                  ext.motionSwapchain != owner.color && ext.motionSwapchain != ext.depthSwapchain &&
                                   ext.enableSpaceWarp &&
                                   ext.depthImageReleasedForFrame &&
                                   ext.motionImageReleasedForFrame;

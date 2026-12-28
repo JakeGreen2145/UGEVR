@@ -162,7 +162,7 @@ namespace Ugevr
                 if (gm != null && !gm.IsStatic && sm != null && !sm.IsStatic)
                 {
                     getter = SrpReflection.BindGetter<bool>(prop.DeclaringType, prop);
-                    setter = CompileBoolPropertySetter(prop.DeclaringType, sm);
+                    setter = SrpReflection.BindSetter<bool>(prop);
                     return;
                 }
             }
@@ -170,59 +170,9 @@ namespace Ugevr
             var field = type.GetField(memberName, flags);
             if (field != null && field.FieldType == typeof(bool))
             {
-                getter = CompileBoolFieldGetter(field);
-                setter = CompileBoolFieldSetter(field);
+                getter = SrpReflection.BindFieldGetter<bool>(field, false);
+                setter = SrpReflection.BindSetter<bool>(field);
             }
-        }
-
-        static Action<object, bool> CompileBoolPropertySetter(Type declaringType, MethodInfo setMethod)
-        {
-            var dm = new DynamicMethod(
-                "Ugevr_Srp_SetProp_" + declaringType.Name,
-                typeof(void),
-                new[] { typeof(object), typeof(bool) },
-                declaringType,
-                true);
-            var il = dm.GetILGenerator();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Castclass, declaringType);
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(setMethod.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, setMethod);
-            il.Emit(OpCodes.Ret);
-            return (Action<object, bool>)dm.CreateDelegate(typeof(Action<object, bool>));
-        }
-
-        static Func<object, bool> CompileBoolFieldGetter(FieldInfo field)
-        {
-            var dm = new DynamicMethod(
-                "Ugevr_Srp_GetFld_" + field.DeclaringType.Name,
-                typeof(bool),
-                new[] { typeof(object) },
-                field.DeclaringType,
-                true);
-            var il = dm.GetILGenerator();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Castclass, field.DeclaringType);
-            il.Emit(OpCodes.Ldfld, field);
-            il.Emit(OpCodes.Ret);
-            return (Func<object, bool>)dm.CreateDelegate(typeof(Func<object, bool>));
-        }
-
-        static Action<object, bool> CompileBoolFieldSetter(FieldInfo field)
-        {
-            var dm = new DynamicMethod(
-                "Ugevr_Srp_SetFld_" + field.DeclaringType.Name,
-                typeof(void),
-                new[] { typeof(object), typeof(bool) },
-                field.DeclaringType,
-                true);
-            var il = dm.GetILGenerator();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Castclass, field.DeclaringType);
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Stfld, field);
-            il.Emit(OpCodes.Ret);
-            return (Action<object, bool>)dm.CreateDelegate(typeof(Action<object, bool>));
         }
     }
 

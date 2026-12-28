@@ -1,5 +1,7 @@
 # Controlled OpenXR gameplay input
 
+For the live Mono action route, see [Motion controls and roomscale](motion-controls.md).
+
 The opt-in native owner and managed consumer exercise one paired analog mapping
 with scripted dispatch on the existing D3D11 session. See the
 [ownership rules](openxr-action-client.md) for focus loss and teardown.

@@ -212,6 +212,37 @@ namespace Ugevr
             finally { busy = false; }
         }
 
+        internal AuthoringStatus PrepareReload(GameObject[] roots, RebindingVisualAttachment previous)
+        {
+            AuthoringHandle candidate;
+            var status = InspectTarget(roots, out candidate);
+            if (status != AuthoringStatus.Unique) return status;
+            busy = true;
+            try
+            {
+                status = CheckCurrentApproval(roots, candidate);
+                if (status == AuthoringStatus.Unique && previous != null && SameTarget(previous.attached, candidate))
+                    attached = candidate;
+                return status;
+            }
+            finally { busy = false; }
+        }
+
+        internal AuthoringStatus SaveSessionOffset(GameObject[] roots, Func<VisualAttachmentReset, AuthoringStatus> save)
+        {
+            if (Thread.CurrentThread != thread) return AuthoringStatus.WrongThread;
+            if (busy || attached == null) return AuthoringStatus.Disabled;
+            if (!sessionOffset.HasValue) return AuthoringStatus.Missing;
+            busy = true;
+            try
+            {
+                var status = CheckCurrentApproval(roots, attached);
+                if (status != AuthoringStatus.Unique) { ClearApproval(); return status; }
+                return save(new VisualAttachmentReset(attached, sessionOffset.Value, stored.SavedOffset));
+            }
+            finally { busy = false; }
+        }
+
         public AuthoringStatus PreviewReset(GameObject[] approvedRoots, out VisualAttachmentReset reset)
         {
             reset = null;

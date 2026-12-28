@@ -4,6 +4,15 @@ public partial class Injector
 {
     void BindMotionSticks(GamePreset game, GameplayRoute route)
     {
+        if (this.motion.Controls && (route == GameplayRoute.Gamepad || route == GameplayRoute.Rewired))
+        {
+            var mapped = new MotionSticks(TransformOwnedAxes);
+            if (route == GameplayRoute.Gamepad && gamepadBinding?.Dual != null)
+                gamepadBinding.Dual.Motion = mapped;
+            if (route == GameplayRoute.Rewired && rewiredFiveDiagnostic != null)
+                rewiredFiveDiagnostic.Motion = mapped;
+            return;
+        }
         bool move = Config.Bind("Input", "MotionGripMove", false,
             "On a paired OpenVR game preset, hold left grip and tilt down to move forward. Turn the hand to strafe.").Value;
         bool look = Config.Bind("Input", "MotionGripLook", false,

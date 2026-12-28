@@ -10,6 +10,11 @@ public partial class Injector
     bool openXRRequested, pumpingXR, stopXR, drainingXR, restartedXR;
     ulong confirmedOpenXrGeneration, confirmedOpenXrFrame;
     static OpenXRBuiltInOwner retainedXR;
+    partial void SelectFrameRuntime(string loader);
+    partial void BindOpenXrPipeline(ref IOpenXRSrpEyes pipeline, ref float near, ref float far);
+    partial void ValidateOpenXrHooks();
+    partial void RecordFrameSubmission();
+    partial void PublishFrameStatus(bool activePair, string error, bool closing);
     partial void SelectPairedActions(string loader);
     partial void StartPairedActions();
     partial void CheckLocalActionOwner();
@@ -25,6 +30,7 @@ public partial class Injector
         try
         {
             string loader = OpenXRStartup.Loader(Environment.GetCommandLineArgs());
+            SelectFrameRuntime(loader);
             SelectPairedActions(loader);
             if (loader == null)
             {
@@ -40,8 +46,14 @@ public partial class Injector
                 throw new FileNotFoundException("Missing explicit OpenXR loader or packaged D3D11 host.");
             ExistingXr.RequireInactive();
             BindPoseHost();
+            IOpenXRSrpEyes pipeline = null;
+            float near = 0, far = 0;
+            BindOpenXrPipeline(ref pipeline, ref near, ref far);
             InitializeSrpCoordinator();
-            openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true) { CoordinatorHost = srpCoordinator };
+            openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline)
+            {
+                CoordinatorHost = srpCoordinator, NearLimitMeters = near, FarLimitMeters = far
+            };
             openXR.HiddenArea = new HiddenAreaMeshPass(true, Config.Bind("Rendering", "HiddenAreaMesh", true,
                 "Pre-fill depth in lens-hidden regions when the runtime supplies an occlusion mesh. Restart required.").Value,
                 message => Logger.LogInfo(message));
@@ -56,11 +68,13 @@ public partial class Injector
             if (desktopSuppression != null)
                 openXR.OnCameraRelease(desktopSuppression.Restore);
             StartOpenXRServices(replacing: false);
-            Logger.LogInfo("OpenXR Built-in D3D11 selected. Automatic desktop camera, one unit per metre.");
+            Logger.LogInfo("OpenXR D3D11 selected. Pipeline=" + (pipeline == null ? "Built-in" : "SRP") + ", one unit per metre.");
+            PublishFrameStatus(false, null, false);
         }
         catch (Exception error)
         {
             Logger.LogError("OpenXR startup refused. " + error);
+            PublishFrameStatus(false, error.Message, false);
             StopOpenXR();
         }
         return true;
@@ -135,11 +149,14 @@ public partial class Injector
                 // Keep paired-action validation and focus-loss input neutralization
                 // running even when the previous render tick wait times out.
                 TickOpenXRServices(OpenXRD3D11Scheduler.Pass.Pending);
+                if (runtimePacing != null) runtimePacing.Suspend();
+                PublishFrameStatus(false, null, false);
                 if (!stopXR && vrsPolicy != null) vrsPolicy.Tick();
                 return;
             }
             if (status.State != Host.Phase.Failed)
             {
+                ValidateOpenXrHooks();
                 var camera = SelectCamera();
                 try
                 {
@@ -152,19 +169,32 @@ public partial class Injector
                     TickOpenXRServices(pass);
                     if (pass == OpenXRD3D11Scheduler.Pass.Submitted && !stopXR)
                     {
-                        if (runtimePacing != null) runtimePacing.OnValidPose();
                         PublishOpenXRPose();
                         Host.Status postStatus;
-                        bool postRead = openXR.Read(out postStatus, false) && postStatus.State != Host.Phase.Failed;
+                        bool available = openXR.Read(out postStatus, false);
+                        bool postRead = available && postStatus.State != Host.Phase.Failed;
                         bool confirmedCurrent = postRead && ConfirmOpenXrSubmission(postStatus);
                         bool currentOutcomeHealthy = postRead &&
                             (postStatus.LastOutcome == Host.Outcome.Submitted ||
                              postStatus.LastOutcome == Host.Outcome.Predicted);
-                        if (confirmedCurrent)
+                        // VISIBLE may render behind a dashboard. Leave desktop pacing
+                        // and the desktop camera alone until focus returns.
+                        const int focusedState = 5; // XR_SESSION_STATE_FOCUSED
+                        bool focused = postRead && postStatus.SessionState == focusedState;
+                        bool priorWhileBusy = !available && confirmedPrior &&
+                            status.Generation == openXR.LastScheduled.Generation;
+                        if (runtimePacing != null)
+                        {
+                            if ((focused && currentOutcomeHealthy) || (priorWhileBusy && status.SessionState == focusedState))
+                                runtimePacing.OnValidPose();
+                            else runtimePacing.Suspend();
+                        }
+                        PublishFrameStatus(confirmedCurrent || priorWhileBusy || (confirmedPrior && currentOutcomeHealthy), null, false);
+                        if (focused && confirmedCurrent)
                         {
                             TrySuppressOpenXrDesktop(camera, postStatus.Generation);
                         }
-                        else if (confirmedPrior && currentOutcomeHealthy &&
+                        else if (focused && confirmedPrior && currentOutcomeHealthy &&
                                  ReferenceEquals(priorCamera, camera) &&
                                  priorSelection == openXR.SubmittedSelection &&
                                  status.Generation == openXR.LastScheduled.Generation)
@@ -172,9 +202,17 @@ public partial class Injector
                             TrySuppressOpenXrDesktop(camera, status.Generation);
                         }
                     }
-                    else if (!stopXR && pass != OpenXRD3D11Scheduler.Pass.Pending && runtimePacing != null)
-                        runtimePacing.Suspend();
+                    else if (!stopXR && pass != OpenXRD3D11Scheduler.Pass.Pending)
+                    {
+                        if (runtimePacing != null) runtimePacing.Suspend();
+                        PublishFrameStatus(confirmedPrior, null, false);
+                    }
                     if (!stopXR && vrsPolicy != null) vrsPolicy.Tick();
+                    return;
+                }
+                catch (OpenXRBuiltInOwner.ResizeRequired)
+                {
+                    ReplaceOpenXR(status, true);
                     return;
                 }
                 catch (OpenXRD3D11Scheduler.HostFailed failure)
@@ -188,6 +226,7 @@ public partial class Injector
         {
             stopXR = true;
             Logger.LogError("OpenXR stopped. " + error);
+            PublishFrameStatus(false, error.Message, false);
         }
         finally
         {
@@ -209,6 +248,7 @@ public partial class Injector
         confirmedOpenXrGeneration = status.Generation;
         confirmedOpenXrFrame = status.Finished;
         ObserveVrPair(scheduled.DisplayTime);
+        RecordFrameSubmission();
         return true;
     }
 
@@ -225,9 +265,9 @@ public partial class Injector
 
     // Separate method so the lambda capturing `status` does not hoist a closure
     // display class allocation to the entry of PumpOpenXR() on every frame.
-    void ReplaceOpenXR(Host.Status status)
+    void ReplaceOpenXR(Host.Status status, bool resize = false)
     {
-        if (stopXR || restartedXR || !SessionLost(status))
+        if (stopXR || restartedXR || (resize ? !openXR.ResizePending : !SessionLost(status)))
             throw new InvalidOperationException("OpenXR restart refused. Restart the player. " + status);
         restartedXR = true;
         confirmedOpenXrGeneration = 0;
@@ -241,8 +281,18 @@ public partial class Injector
         StopD3D11Vrs();
         ClosePairedActions(true);
         ClosePoseHost();
-        Logger.LogInfo("OpenXR session lost. Attempting one replacement. " + status);
-        openXR = openXR.Replace(FlushOpenXR, final => VerifyReplacement(status, final));
+        PublishFrameStatus(false, null, false);
+        Logger.LogInfo((resize ? "OpenXR eye size changed." : "OpenXR session lost.") + " Attempting one replacement. " + status);
+        openXR = openXR.Replace(FlushOpenXR, final => {
+            if (!resize) VerifyReplacement(status, final);
+            else
+            {
+                LogCleanup(final);
+                if (final.RequiredRestart != Host.Restart.None || final.LoaderError != 0 || final.Failure != int.MinValue)
+                    throw new InvalidOperationException("OpenXR resize interrupted by runtime failure.");
+                ExistingXr.RequireInactive();
+            }
+        });
         InitializePerformancePresets();
         if (desktopSuppression != null) openXR.OnCameraRelease(desktopSuppression.Restore);
         StartOpenXRServices(replacing: true);
@@ -277,7 +327,15 @@ public partial class Injector
         StopD3D11Vrs();
         ClosePairedActions(false);
         ClosePoseHost();
-        if (openXR == null || pumpingXR || drainingXR || openXR.Drained) return;
+        if (pumpingXR || drainingXR) return;
+        PublishFrameStatus(false, null, true);
+        // A failed successor allocation can leave the previous owner drained.
+        // The managed hooks still belong to this injector in that case.
+        if (openXR == null || openXR.Drained)
+        {
+            DisposeSrpCoordinator();
+            return;
+        }
         drainingXR = true;
         // Disable/destroy may be the last callback. Keep the lease rooted if
         // the render thread cannot acknowledge shutdown before the player exits.
@@ -292,12 +350,16 @@ public partial class Injector
             OpenXRD3D11Host.Status status;
             if (!openXR.Read(out status)) throw new InvalidOperationException("Missing final host status.");
             retainedXR = null;
-            if (openXR != null) openXR.CoordinatorHost = null;
-            DisposeSrpCoordinator();
             LogCleanup(status);
         }
         catch (Exception error) { Logger.LogError("OpenXR cleanup failed. " + error); }
-        finally { drainingXR = false; }
+        finally
+        {
+            // Unpatch managed rendering even if native custody must be retained.
+            openXR.CoordinatorHost = null;
+            DisposeSrpCoordinator();
+            drainingXR = false;
+        }
     }
 
     void LogCleanup(Host.Status status)

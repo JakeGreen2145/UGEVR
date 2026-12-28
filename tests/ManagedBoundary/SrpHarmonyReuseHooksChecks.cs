@@ -3676,6 +3676,17 @@ static class SrpHarmonyReuseHooksChecks
             cameraTypeOverride: typeof(FakeSrpCameraApi)) == null,
             "Stacked URP refuses automatic stereo reuse installation");
 
+        var failedInstaller = SrpStereoReuseInstaller.TryInstallInternal(
+            cfg, true, false, _ => throw new InvalidOperationException("log failure"), null, null, globalBridge, activeBackend,
+            urpMainLightPassTypeOverride: typeof(FakeMainLightShadowCasterPass),
+            urpPipelineTypeOverride: typeof(FakeUniversalRenderPipeline),
+            scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
+            cullingResultsTypeOverride: typeof(FakeCullingResults),
+            cullingParametersTypeOverride: typeof(FakeScriptableCullingParameters),
+            cameraTypeOverride: typeof(FakeSrpCameraApi));
+        check(failedInstaller == null && SrpRendererHooks.CurrentHooks == null && activeBackend.ActivePatchCount == 0,
+            "Installer rolls back registration and Harmony patches after a late failure");
+
         // 4. Pipeline asset swap triggers clean disposal & unpatch
         var swappedInstaller = SrpStereoReuseInstaller.TryInstallInternal(
             cfg, true, false, null, null, null, globalBridge, activeBackend,

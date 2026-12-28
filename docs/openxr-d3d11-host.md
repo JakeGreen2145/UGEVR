@@ -20,13 +20,29 @@ or a controller session refuse startup without falling back to OpenVR.
 The standalone route uses one game unit per metre and retains game tilt.
 Each LateUpdate selects a valid desktop main camera or the highest-depth
 eligible fallback. It uses the owner and sequential stereo scheduler below.
-OpenVR controller commands, presets, camera stacks and SRP are outside
-this route. Disable, destruction and application quit are terminal, including
+OpenVR controller commands, presets and camera stacks are outside this route.
+The optional [Steam Frame launch](steam-frame.md) uses a separate reporting identity. Disable, destruction and application quit are terminal, including
 during recovery. A one-pixel readback flushes the queued drain on the Unity
 thread. If acknowledgement fails, retain resources and restart the player.
 If instance destruction fails, the Unity domain remains reserved until process exit. This refusal was checked offline after the controlled run.
 Inspect the BepInEx log for startup refusal, host failure and independent
 cleanup results. A drain by itself does not prove successful projection.
+
+### Experimental SRP cameras
+
+Unity 2019.4.31f1 players can select one URP 7 or HDRP 7 scene camera.
+Set `Rendering.CameraViewport` to the exact display and normalized rectangle
+(for example `0,0,0,1,1`) and enable the matching `UseUniversalCameraPass`
+or `UseHighDefinitionCameraPass`. URP requires a base camera without
+post-processing or overlays. HDRP uses separate persistent cameras for
+the two TAA histories. Both paths validate the pipeline asset, clip
+distances, matrices and camera callbacks for each draw.
+
+To request shared culling and shadow generation, enable both
+`EnableSrpCoordinator` and `EnableSrpStereoReuse`. Missing or incompatible
+hooks leave per-eye rendering in place. SRP accepts color only. A request
+for matched depth is refused because an intermediate render target can
+resolve color without transferring the matching scene depth.
 
 ### Optional matched depth
 
@@ -75,7 +91,14 @@ External runtime and physical presentation remain unverified.
 
 ### One standalone session replacement
 
-The opt-in injector permits one replacement per activation of the injector.
+The injector permits one replacement per activation. It can recover a
+verified session loss or a prediction with a new valid eye size. Resize
+skips the prediction, drains the old owner and requires clean destruction
+before allocating a new pair. A changed texture pointer alone is fatal.
+Losing focus or timing out while waiting for a render tick releases desktop
+pacing and suppression. A healthy focused pair can reacquire them.
+
+For session loss, the following checks apply.
 The failed host must request `Session`, have invalidated its generation and
 report either a `LOSS_PENDING` state event without an error or a frame result
 of `XR_SESSION_LOSS_PENDING` or `XR_ERROR_SESSION_LOST`. A session restart

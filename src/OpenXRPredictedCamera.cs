@@ -8,12 +8,16 @@ namespace Ugevr
     internal abstract class OpenXRPredictedCamera
     {
         internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
+        internal float NearLimitMeters { get; set; }
+        internal float FarLimitMeters { get; set; }
+        internal RigidPose? MotionAnchor { get; set; }
         protected Camera eye;
         Transform eyeTransform;
         GameObject owner;
         readonly Camera.CameraCallback onPreRenderCheck;
         RenderTexture drawTarget;
         Matrix4x4 drawWorldToCamera, drawCulling, drawProjection;
+        float drawNear, drawFar;
         int drawMask, drawObserved;
         CameraClearFlags drawClear;
         Rect drawRect;
@@ -49,6 +53,8 @@ namespace Ugevr
                 Projection = Matrix4x4.Frustum((float)bounds.Left, (float)bounds.Right,
                     (float)(flipY ? bounds.Top : bounds.Bottom), (float)(flipY ? bounds.Bottom : bounds.Top),
                     (float)bounds.Near, (float)bounds.Far);
+                if (!(Projection.m22 < -1 && Projection.m23 < 0))
+                    throw new ArgumentException("Unity projection lost its finite far plane.");
                 if (!Finite(Projection.m00) || !Finite(Projection.m01) || !Finite(Projection.m02) || !Finite(Projection.m03) ||
                     !Finite(Projection.m10) || !Finite(Projection.m11) || !Finite(Projection.m12) || !Finite(Projection.m13) ||
                     !Finite(Projection.m20) || !Finite(Projection.m21) || !Finite(Projection.m22) || !Finite(Projection.m23) ||
@@ -66,6 +72,10 @@ namespace Ugevr
             var position = transform.position;
             var rotation = transform.rotation;
             float near = source.nearClipPlane, far = source.farClipPlane;
+            if (!(near > 0 && near < far && far <= float.MaxValue)) return false;
+            drawNear = NearLimitMeters > 0 ? Math.Min(near, (float)(NearLimitMeters * scale)) : near;
+            drawFar = FarLimitMeters > 0 ? Math.Min(far, (float)(FarLimitMeters * scale)) : far;
+            if (!(drawNear > 0 && drawNear < drawFar)) return false;
             int mask = source.cullingMask;
             var projection = source.projectionMatrix;
             var worldToCamera = source.worldToCameraMatrix;
@@ -79,10 +89,11 @@ namespace Ugevr
             {
                 var anchor = new RigidPose(new Position(position.x, position.y, position.z),
                     new Orientation(rotation.x, rotation.y, rotation.z, rotation.w));
+                if (MotionAnchor.HasValue) anchor = MotionAnchor.Value;
                 leftPose = pair.ComposeEye(0, anchor, origin, scale, retainTilt);
                 rightPose = pair.ComposeEye(1, anchor, origin, scale, retainTilt);
-                leftFrustum = pair.Left.Frustum(near, far);
-                rightFrustum = pair.Right.Frustum(near, far);
+                leftFrustum = pair.Left.Frustum(drawNear, drawFar);
+                rightFrustum = pair.Right.Frustum(drawNear, drawFar);
                 l = new View(leftPose, leftFrustum, flipY);
                 r = new View(rightPose, rightFrustum, flipY);
             }
@@ -103,9 +114,11 @@ namespace Ugevr
             {
                 eye.CopyFrom(source);
                 eye.enabled = false;
+                eye.nearClipPlane = drawNear;
+                eye.farClipPlane = drawFar;
                 eye.stereoTargetEye = StereoTargetEyeMask.None;
                 eye.rect = new Rect(0, 0, 1, 1);
-                PreparePair(pair, near, far);
+                PreparePair(pair, drawNear, drawFar);
                 using (var frame = new StereoFrameExecutor(CoordinatorHost, source,
                     leftPose, leftFrustum, rightPose, rightFrustum))
                 {
@@ -147,11 +160,13 @@ namespace Ugevr
         protected virtual void PrepareEye(int index, RenderTexture target, OpenXRStereo pair) {}
         protected abstract bool PairCurrent(Camera source);
         protected abstract void RenderEye(int index, RenderTexture target, Matrix4x4 projection);
+        protected virtual bool TryRenderCustomEye(int index, RenderTexture target, StereoFrameExecutor frame) { return false; }
         protected virtual bool ViewCurrent() { return true; }
 
         bool DrawUnchanged()
         {
             return eye && eye.targetTexture == drawTarget && !eye.enabled && ViewCurrent() &&
+                eye.nearClipPlane == drawNear && eye.farClipPlane == drawFar &&
                 eye.stereoTargetEye == StereoTargetEyeMask.None && !eye.orthographic &&
                 eye.cullingMask == drawMask && eye.clearFlags == drawClear && UnityValue.Same(eye.rect, drawRect) &&
                 UnityValue.Same(eye.worldToCameraMatrix, drawWorldToCamera) && UnityValue.Same(eye.cullingMatrix, drawCulling) &&
@@ -176,6 +191,7 @@ namespace Ugevr
             try
             {
                 if (!ViewCurrent()) return false;
+                if (TryRenderCustomEye(index, target, frame)) return DrawUnchanged();
                 using (var lease = frame.BeginEye(index, eye))
                 {
                     Camera.onPreRender += onPreRenderCheck;

@@ -126,7 +126,7 @@ This option can stall the game thread. Capture JSON reports the configured budge
 
 The Mono injector enables `[Rendering] SteadyStatePose` and `RuntimePacing` by default. With both enabled, the first valid OpenVR pose with a selected camera saves the desktop settings, sets `Application.targetFrameRate` to ?1 and sets `QualitySettings.vSyncCount` to zero. The render thread waits for the next pose after a successful pair even when the game thread uses `PoseCompletionWaitMs = 0`. This can increase load or cause tearing. Actual cadence depends on the game and compositor.
 
-Set `RuntimePacing = false` to keep desktop limits. Disabling the handoff also disables automatic pacing. The legacy `-ugevrRuntimePacing` switch explicitly enables pacing regardless of those settings. Repeated switches and explicit requests with OpenXR are refused.
+Set `RuntimePacing = false` to keep desktop limits. Disabling the handoff also disables automatic pacing. The legacy `-ugevrRuntimePacing` switch explicitly enables pacing regardless of those settings. Repeated switches are refused. The standalone OpenXR D3D11 route also supports the explicit switch.
 
 Tracking interruption, camera loss or eye-target replacement restores the limits until a valid pose and camera return.
 Disable, failure and shutdown restore changed fields still at their owned

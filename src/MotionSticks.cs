@@ -7,6 +7,16 @@ namespace Ugevr
     // the owned device only, without assuming a player or world-space basis.
     internal sealed class MotionSticks
     {
+        internal delegate void TransformAxes(bool reserved, ref double moveX, ref double moveY, ref double lookX);
+        readonly TransformAxes transform;
+        internal bool UsesGrip { get { return transform == null; } }
+
+        internal MotionSticks(TransformAxes transform)
+        {
+            if (transform == null) throw new ArgumentNullException("transform");
+            this.transform = transform;
+        }
+
         const ulong Grip = 1UL << (int)EVRButtonId.k_EButton_Grip;
         const double Degrees = 180 / Math.PI;
         readonly bool move, look, invertLook;
@@ -43,6 +53,7 @@ namespace Ugevr
 
         internal MotionSticks Fresh()
         {
+            if (transform != null) return new MotionSticks(transform);
             return new MotionSticks(move, look, deadzone, fullScale, invertLook, panelOpen);
         }
 
@@ -50,6 +61,11 @@ namespace Ugevr
             ulong rightPressed, HmdVector3_t rightForward, ref double moveX, ref double moveY,
             ref double lookX, ref double lookY)
         {
+            if (transform != null)
+            {
+                transform(reserved, ref moveX, ref moveY, ref lookX);
+                return;
+            }
             bool blocked = reserved || panelOpen() || !Tracked(leftForward) || !Tracked(rightForward);
             if (move) Map(ref left, now, blocked, leftPressed, leftForward, -1, ref moveX, ref moveY);
             if (look) Map(ref right, now, blocked, rightPressed, rightForward, invertLook ? -1 : 1, ref lookX, ref lookY);
