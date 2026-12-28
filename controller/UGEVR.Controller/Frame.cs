@@ -1,5 +1,6 @@
 ﻿using System.Diagnostics;
 using System.Globalization;
+using System.Runtime.InteropServices;
 
 namespace UGEVR.Controller;
 
@@ -7,16 +8,24 @@ internal static partial class Program
 {
     const string FrameUsage = """
         UGEVR frame prepare --exe PATH --workspace NEW_DIR --steam-app-id ID [--distribution-root PAYLOAD]
-        UGEVR frame run --workspace DIR [--steam-root DIR] [--runtime DIR] [--proton DIR] [--vr-runtime openvr|openxr] [--openxr-loader PATH] [--render-scale 0.5] [--game-preset NAME]
+        UGEVR frame inspect [--workspace DIR] [--exe PATH] [--steam-root DIR] [--runtime DIR] [--proton DIR] [--compat-data DIR] [--steam-app-id ID] [--vr-runtime openvr|openxr] [--openxr-loader PATH] [--openxr-runtime-json PATH] [--openvr-paths PATH] [--graphics-api d3d11|d3d12] [--proton-enable-nvapi true|false] [--vkd3d-config FLAGS] [--fex-tso-enabled true|false] [--host-arch x64|arm64] [--format yaml|json]
+        UGEVR frame run --workspace DIR [--steam-root DIR] [--runtime DIR] [--proton DIR] [--compat-data DIR] [--vr-runtime openvr|openxr] [--openxr-loader PATH] [--openxr-runtime-json PATH] [--graphics-api d3d11|d3d12] [--render-scale 0.5] [--game-preset NAME] [--proton-enable-nvapi true|false] [--vkd3d-config FLAGS] [--fex-tso-enabled true|false]
         """;
 
-    static async Task<int> Frame(string[] args)
+    static Task<int> Frame(string[] args) => RunLinuxProtonCommand("frame", FrameUsage, args);
+
+    static Task<int> LinuxProtonCommand(string[] args) => RunLinuxProtonCommand("linux-proton", LinuxProton.Usage, args);
+
+    static async Task<int> RunLinuxProtonCommand(string command, string usage, string[] args)
     {
         if (args.Length == 0 || args[0] is "help" or "--help")
         {
-            Console.WriteLine(FrameUsage);
+            Console.WriteLine(usage);
             return 0;
         }
+        if (args[0] == "inspect")
+            return LinuxProton.RunInspectCli(args[1..], $"{command} inspect");
+
         var options = new Options(args[1..]);
         string workspace = Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.Required("workspace")));
         ProfileStore.CheckPath(workspace);
@@ -30,11 +39,13 @@ internal static partial class Program
                 Console.WriteLine($"Prepared local game in {workspace}");
                 return 0;
             case "run":
-                options.Allow("workspace", "steam-root", "runtime", "proton", "render-scale", "game-preset", "vr-runtime", "openxr-loader");
-                if (!OperatingSystem.IsLinux()) throw new InvalidOperationException("Run the prepared copy on SteamOS.");
+                options.Allow("workspace", "steam-root", "runtime", "proton", "compat-data", "render-scale", "game-preset",
+                    "vr-runtime", "openxr-loader", "openxr-runtime-json", "graphics-api",
+                    "proton-enable-nvapi", "vkd3d-config", "fex-tso-enabled");
+                if (!OperatingSystem.IsLinux()) throw new InvalidOperationException("Run the prepared copy on Linux or SteamOS.");
                 return await RunFrame(workspace, options);
             default:
-                throw new ArgumentException(FrameUsage);
+                throw new ArgumentException(usage);
         }
     }
 
@@ -143,7 +154,8 @@ internal static partial class Program
             HashFileSha256Lower(Path.Join(game, "openvr_api.dll")) != Field("openvr_sha256"))
             throw new IOException("Frame render libraries changed. Prepare a fresh copy.");
 
-        string runtime = FrameRuntime(o);
+        var launch = LinuxProton.ParseLaunchOptions(o, RuntimeInformation.ProcessArchitecture, requireOpenXrLoader: true);
+        string runtime = launch.VrRuntime;
         if (runtime == "openxr")
         {
             string host = Path.Join(game, "UGEVR.OpenXR.dll");
@@ -155,7 +167,10 @@ internal static partial class Program
         string scale = o.Has("render-scale") ? Ugevr.EyeTargetSize.ValidateScale(o.Required("render-scale")) : "0.5";
         var session = new Dictionary<string, string>
         {
-            ["run_id"] = Guid.NewGuid().ToString("D"), ["requested_runtime"] = runtime,
+            ["run_id"] = Guid.NewGuid().ToString("D"),
+            ["requested_runtime"] = runtime,
+            ["requested_graphics_api"] = LinuxProton.GraphicsApiName(launch.GraphicsApi),
+            ["requested_translation_layer"] = LinuxProton.TranslationLayerName(launch.TranslationLayer),
             ["requested_render_scale"] = runtime == "openxr" ? "1" : scale,
             ["requested_render_preset"] = runtime == "openxr" ? "" : Ugevr.RenderPreset.CopyEyeFov
         };
@@ -168,14 +183,16 @@ internal static partial class Program
         }
 
         string directory = Path.Join(workspace, "sessions", session["run_id"]);
-        string compat = Path.Join(workspace, "compatdata");
+        string compat = launch.CompatDataOverride != null
+            ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(launch.CompatDataOverride))
+            : Path.Join(workspace, "compatdata");
         ProfileStore.CheckPath(directory);
         using var lease = new FileStream(Path.Join(workspace, "frame.lock"), FileMode.OpenOrCreate,
             FileAccess.ReadWrite, FileShare.None);
         var start = ProtonStart(o, exe, appId, compat, directory, session);
         Directory.CreateDirectory(directory);
         Directory.CreateDirectory(compat);
-        Console.WriteLine($"Frame {runtime} session {directory}");
+        Console.WriteLine($"Linux Proton ({LinuxProton.ArchitectureName(RuntimeInformation.ProcessArchitecture)}, {LinuxProton.TranslationLayerName(launch.TranslationLayer)}) {runtime} session {directory}");
         return await MonitorFrame(start, directory, session);
     }
 }

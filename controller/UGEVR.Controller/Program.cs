@@ -32,6 +32,7 @@ internal static partial class Program
                 Console.WriteLine("UGEVR profile inspect-uevr|convert-uevr --uevr-config PATH.txt --game-id ID --build-sha256 HASH --profile-id GUID [--select-setting OpenXR_ResolutionScale] [--archive PATH.zip (required for selection or conversion)] [--expected-plan SHA256 (required for conversion)]");
                 Console.WriteLine("UGEVR live inspect|attachment-save|attachment-reload|attachment-detach|lua-load|lua-reload|lua-disable|lua-status --session-dir PATH --expected-run-id GUID [--approved-sha256 HASH (Lua load or reload)] [--timeout-seconds 30]\nLive extensions require a registered cooperative Unity host.");
                 Console.WriteLine(FrameUsage);
+                Console.WriteLine(LinuxProton.Usage);
                 Console.WriteLine(OpenXRBindingCli.Usage);
                 Console.WriteLine("UGEVR selector save|load --storage-root PATH --game-id ID --build-sha256 HASH [--input PATH.yaml (save only)]");
                 Console.WriteLine("UGEVR attachment save|load|remove|save-calibration|load-calibration|resolve --storage-root PATH --game-id ID --build-sha256 HASH --selector-revision N [--rule-revision N --calibration-revision N (resolve)] [--expected-revision N (writes)] [--source Hmd|LeftAim|LeftGrip|RightAim|RightGrip (save and calibration)] [--offset-world X,Y,Z --rotation-xyzw X,Y,Z,W (save-calibration)]");
@@ -49,6 +50,7 @@ internal static partial class Program
             }
             if (args[0] == "live") return await LiveAuthoring(args[1..]);
             if (args[0] == "frame") return await Frame(args[1..]);
+            if (args[0] == "linux-proton") return await LinuxProtonCommand(args[1..]);
             if (args[0] == "profile" && args.Length > 1 && args[1] is "preview" or "apply")
                 return await ProfileCommand(new Options(args[2..]), args[1] == "apply");
             if (args[0] == "profile") return ProfileCli.Run(args.Skip(1).ToArray());

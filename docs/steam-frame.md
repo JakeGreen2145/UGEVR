@@ -1,6 +1,6 @@
 ﻿# Steam Frame standalone preview
 
-The Linux ARM64 controller starts the Windows x64 Mono player locally through Steam's ARM64 Proton, FEX and DXVK. It defaults to the headset's OpenVR runtime. No PC streaming or system .NET installation is required.
+The Linux ARM64 controller starts the Windows x64 Mono player locally through Steam's ARM64 Proton, FEX and DXVK. It defaults to the headset's OpenVR runtime. No PC streaming or system .NET installation is required. For x86_64 desktop Linux, VKD3D-Proton (D3D12), Monado/WiVRn OpenXR, and full preflight options shared between `frame` and `linux-proton`, see [Linux and Steam Proton runtime layer](linux-proton.md).
 
 ## On SteamOS
 
@@ -9,10 +9,11 @@ Extract the archive in a private folder. Start SteamVR and use a terminal in the
 ```sh
 tar -xzf ugevr-frame.tar.gz
 ./ugevr/UGEVR.Controller frame prepare --exe "$HOME/games/Firewatch/Firewatch.exe" --steam-app-id 383870 --workspace "$HOME/firewatch-vr"
+./ugevr/UGEVR.Controller frame inspect --workspace "$HOME/firewatch-vr"
 ./ugevr/UGEVR.Controller frame run --workspace "$HOME/firewatch-vr"
 ```
 
-Preparation checks the selected player, copies it to the workspace and adds the loader there. Repeat `frame run` to reuse the copy. The prefix is private to the workspace. Steam services, cloud saves and game-specific external paths can still reach personal data. Use a test account or disposable saves for validation.
+Preparation checks the selected player, copies it to the workspace and adds the loader there. `frame inspect` runs read-only preflight diagnostics covering ARM64 Proton, `SteamLinuxRuntime_*-arm64`, Vulkan ICDs, DXVK/VKD3D-Proton libraries, prefix architecture, and VR runtime availability before launch. Repeat `frame run` to reuse the copy. The prefix is private to the workspace (override with `--compat-data DIR` when needed). Steam services, cloud saves and game-specific external paths can still reach personal data. Use a test account or disposable saves for validation.
 
 Over SSH, launch from the extracted folder through the SteamOS user session so the game can reach Gamescope. Put the headset on and close the Steam dashboard. The injector waits up to 60 seconds for the first valid pose. After tracking begins, a loss lasting five seconds pauses VR until an explicit retry with F8.
 
@@ -20,19 +21,19 @@ Over SSH, launch from the extracted folder through the SteamOS user session so t
 systemd-run --user --wait --pipe --collect "$PWD/ugevr/UGEVR.Controller" frame run --workspace "$HOME/firewatch-vr"
 ```
 
-If discovery is ambiguous, pass `--steam-root`, `--proton` and `--runtime` directories to `frame run`. Frame uses Proton 11.0 (ARM64) with SteamLinuxRuntime_4-arm64. The override for winhttp is confined to the child process. No Steam launch option or Wine registry edit is needed.
+If discovery is ambiguous, pass `--steam-root`, `--proton` and `--runtime` directories to `frame run`. Frame uses Proton 11.0 (ARM64) with SteamLinuxRuntime_4-arm64. The `WINEDLLOVERRIDES` composition (`dxgi=n;d3d11=n;winhttp=n,b` for DXVK, or `dxgi=n;d3d12=n;d3d12core=n;winhttp=n,b` for `--graphics-api d3d12` / VKD3D-Proton) is confined to the child process while preserving unrelated overrides and refusing unsafe overrides. Pass `--fex-tso-enabled false` to explicitly forward `STEAM_FEX_TSOENABLED=0` on ARM64 when benchmarking FEX. No Steam launch option or Wine registry edit is needed.
 
 On OpenVR the default per-axis scale is 0.5. Adjust with `--render-scale`. Game input is opt-in. For the recognized Firewatch build, add `--game-preset firewatch-v1` to enable its paired input settings. Exit through the game. The controller waits for Proton and reports whether it observed active stereo. Each run records player.log and injector-status.yaml in a fresh sessions directory. Exit 3 means it could not verify rendering or the heartbeat failed validation. Stereo submission alone does not verify lens output or comfort.
 
 ## Optional OpenXR launch
 
-Use a distribution built with `-IncludeOpenXRHost` and prepare a fresh workspace. Preparation records the hash of the packaged Windows host. Supply your own trusted Windows x64 loader and a Proton installation with a working OpenXR runtime.
+Use a distribution built with `-IncludeOpenXRHost` and prepare a fresh workspace. Preparation records the hash of the packaged Windows host. Supply your own trusted Windows x64 loader and a Proton installation with `wineopenxr` and a working OpenXR runtime (SteamVR OpenXR, Monado, or WiVRn).
 
 ```sh
 ./ugevr/UGEVR.Controller frame run --workspace "$HOME/firewatch-vr" --vr-runtime openxr --openxr-loader "$HOME/xr/openxr_loader.dll"
 ```
 
-`--runtime` still selects the Steam Linux Runtime directory. `--vr-runtime` selects `openvr` or `openxr`. The controller mounts the loader directory, passes its Wine path as one argument, and preserves the native runtime environment. The loader runs inside the game. The archive includes neither a loader nor an OpenXR runtime.
+`--runtime` still selects the Steam Linux Runtime directory. `--vr-runtime` selects `openvr` or `openxr`. Optionally pass `--openxr-runtime-json PATH` to validate and set `XR_RUNTIME_JSON`. The controller mounts the loader directory via `STEAM_COMPAT_MOUNTS`, exposes the native OpenXR runtime paths read-only via `PRESSURE_VESSEL_FILESYSTEMS_RO`, passes the loader's Wine path as one argument, and preserves the native runtime environment. The loader runs inside the game. The archive includes neither a loader nor an OpenXR runtime.
 
 OpenXR uses the runtime's eye dimensions at scale 1. Omit `--game-preset` and `--render-scale`. The controller checks the runtime, reporting identity and eye dimensions in the heartbeat. The injector counts confirmed submissions and keeps the OpenVR command channel disabled. Check the player log if the runtime cannot start. There is no automatic runtime switch. This route still needs validation on a physical Frame.
 
