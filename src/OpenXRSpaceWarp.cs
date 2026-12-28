@@ -498,6 +498,8 @@ namespace Ugevr
     {
         internal const string EnvironmentKey = "UGEVR_OPENXR_SPACE_WARP";
         internal const string DefaultConfigValue = "Auto";
+        internal const string ConfigDescription =
+            "OpenXR Application SpaceWarp for Built-in, URP and HDRP (Auto, true, false). Auto engages under sustained GPU pressure with zero idle overhead. UGEVR_OPENXR_SPACE_WARP overrides this. Restart required.";
         internal const double TeleportDistanceMeters = 5.0;
         const double TeleportDistanceSquared = TeleportDistanceMeters * TeleportDistanceMeters;
         // cos(45 deg): rejects >90 deg single-frame camera rotation cuts/teleports.

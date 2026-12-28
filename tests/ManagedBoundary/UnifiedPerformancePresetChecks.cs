@@ -107,19 +107,29 @@ static class UnifiedPerformancePresetChecks
               autoBuiltIn.HdrpVrPerformanceMode == HdrpVrPerformanceMode.Off,
             "Auto on desktop D3D11 Built-in enables Balanced SafeExtended VRS, BuiltInShadowReuse, and 0.85x CAS DynRes safety net");
 
-        // Auto tier on Desktop D3D12 (non-D3D11): VRS stays Off automatically (scope OpaqueOnly), BuiltInShadowReuse on, 0.85 DynRes on.
+        // Auto tier on Desktop D3D12: vendor-neutral Tier-2 VRS enables Balanced SafeExtended automatically,
+        // alongside BuiltInShadowReuse and 0.85x CAS DynRes safety net.
         var autoD3d12 = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: false, isD3d12: true),
             NoEnv);
         check(autoD3d12.Profile == VrPerformanceProfile.Auto &&
-              autoD3d12.FoveatedRendering == FoveatedRenderingPreset.Off &&
-              autoD3d12.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly &&
+              autoD3d12.FoveatedRendering == FoveatedRenderingPreset.Balanced &&
+              autoD3d12.VrsPassScope == FoveatedVrsPassScope.SafeExtended &&
               !autoD3d12.FoveatedAlphaAndPostFx &&
               !autoD3d12.Srp.Enabled &&
               autoD3d12.BuiltInShadowReuse &&
               autoD3d12.DynamicResolution &&
               Math.Abs(autoD3d12.DynamicResolutionMinScale - 0.85f) < 1e-5f,
-            "Auto on non-D3D11 (D3D12) leaves VRS Off by default while keeping BuiltInShadowReuse and 0.85x DynRes safety net");
+            "Auto on desktop D3D12 enables vendor-neutral Balanced SafeExtended VRS alongside BuiltInShadowReuse and 0.85x DynRes");
+
+        // Auto tier on unknown/non-D3D11/non-D3D12 backend keeps VRS Off and OpaqueOnly.
+        var autoUnknownApi = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: false, isD3d12: false),
+            NoEnv);
+        check(autoUnknownApi.FoveatedRendering == FoveatedRenderingPreset.Off &&
+              autoUnknownApi.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly &&
+              !autoUnknownApi.FoveatedAlphaAndPostFx,
+            "Auto on non-D3D11/non-D3D12 backend keeps VRS Off and OpaqueOnly");
 
         // Auto tier on Desktop D3D11 URP: Balanced SafeExtended VRS + SRP coordinator/reuse/singleContext, 0.85 CAS DynRes on, BuiltInShadowReuse off (SRP).
         var autoUrp = UnifiedPerformancePreset.Resolve(
@@ -289,7 +299,7 @@ static class UnifiedPerformancePresetChecks
                 "Steam Frame ARM64 Unity 6 HDRP preserves PerformanceLite default under " + tier);
         }
 
-        // Steam Frame ARM64 Auto leaves VRS Off (Adreno/DXVK without NVAPI) and enables DynRes (0.70 floor) to hold 72 Hz.
+        // Steam Frame ARM64 Auto on D3D11 leaves VRS Off (Adreno/DXVK without NVAPI) and enables DynRes (0.70 floor) to hold 72 Hz.
         var frameAuto = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(
                 VrPerformanceProfile.Auto,
@@ -299,11 +309,48 @@ static class UnifiedPerformancePresetChecks
                 isFrameArm64: true),
             frameEnv);
         check(frameAuto.FoveatedRendering == FoveatedRenderingPreset.Off &&
+              frameAuto.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly &&
               !frameAuto.FoveatedAlphaAndPostFx &&
               frameAuto.DynamicResolution &&
               Math.Abs(frameAuto.DynamicResolutionMinScale - 0.70f) < 1e-5f &&
               frameAuto.HdrpVrPerformanceMode == HdrpVrPerformanceMode.PerformanceLite,
-            "Steam Frame ARM64 Auto preserves PerformanceLite, enables DynRes (0.70 floor), and keeps VRS off");
+            "Steam Frame ARM64 D3D11 Auto preserves PerformanceLite, enables DynRes (0.70 floor), and keeps VRS off");
+
+        // Steam Frame ARM64 Auto on D3D12 enables vendor-neutral Tier-2 Balanced SafeExtended VRS (Adreno via VKD3D-Proton),
+        // while still respecting explicit UGEVR_D3D12_VRS=0 opt-out.
+        var frameAutoD3d12 = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(
+                VrPerformanceProfile.Auto,
+                RenderPipelineKind.HighDefinition,
+                isD3d11: false,
+                isD3d12: true,
+                isUnity6: true,
+                isFrameArm64: true),
+            frameEnv);
+        check(frameAutoD3d12.IsFrameArm64 &&
+              frameAutoD3d12.FoveatedRendering == FoveatedRenderingPreset.Balanced &&
+              frameAutoD3d12.VrsPassScope == FoveatedVrsPassScope.SafeExtended &&
+              !frameAutoD3d12.FoveatedAlphaAndPostFx &&
+              frameAutoD3d12.DynamicResolution &&
+              Math.Abs(frameAutoD3d12.DynamicResolutionMinScale - 0.70f) < 1e-5f &&
+              frameAutoD3d12.HdrpVrPerformanceMode == HdrpVrPerformanceMode.PerformanceLite,
+            "Steam Frame ARM64 D3D12 Auto enables vendor-neutral Balanced SafeExtended VRS while keeping 0.70 DynRes and PerformanceLite");
+
+        var frameAutoD3d12OptOut = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(
+                VrPerformanceProfile.Auto,
+                RenderPipelineKind.HighDefinition,
+                isD3d11: false,
+                isD3d12: true,
+                isUnity6: true,
+                isFrameArm64: true),
+            Env(
+                (UnifiedPerformancePreset.FrameStandaloneEnvironmentKey, "1"),
+                (UnifiedPerformancePreset.LinuxHostArchEnvironmentKey, "arm64"),
+                (D3D12FoveatedVrsBridge.OptInEnvironmentKey, "0")));
+        check(frameAutoD3d12OptOut.FoveatedRendering == FoveatedRenderingPreset.Off &&
+              frameAutoD3d12OptOut.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly,
+            "UGEVR_D3D12_VRS=0 opts out cleanly on Steam Frame ARM64 D3D12 Auto");
 
         var frameDynOptOutInput = UnifiedPerformancePresetInput.Default(
             VrPerformanceProfile.Auto,
@@ -566,13 +613,42 @@ static class UnifiedPerformancePresetChecks
         check(!dynResAliasWhitespace.DynamicResolution,
             "Whitespace-only UGEVR_DYNRES_ENABLED fails closed to false under Auto");
 
-        // 6. UGEVR_D3D12_VRS=1 enables VRS on D3D12 under Auto (and activates SafeExtended scope).
-        var d3d12VrsEnv = UnifiedPerformancePreset.Resolve(
+        // 6. UGEVR_D3D12_VRS overrides on D3D12: 0 opts out, invalid fails closed to Off, and 1 promotes explicit Off to Balanced.
+        var d3d12VrsOptOut = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: false, isD3d12: true),
+            Env((D3D12FoveatedVrsBridge.OptInEnvironmentKey, "0")));
+        check(d3d12VrsOptOut.FoveatedRendering == FoveatedRenderingPreset.Off &&
+              d3d12VrsOptOut.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly,
+            "UGEVR_D3D12_VRS=0 opts out of Auto Balanced VRS on D3D12 and resets scope to OpaqueOnly");
+
+        var d3d12VrsInvalid = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: false, isD3d12: true),
+            Env((D3D12FoveatedVrsBridge.OptInEnvironmentKey, "bogus")));
+        check(d3d12VrsInvalid.FoveatedRendering == FoveatedRenderingPreset.Off &&
+              d3d12VrsInvalid.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly,
+            "Invalid UGEVR_D3D12_VRS fails closed to Off and OpaqueOnly on D3D12");
+
+        var d3d12OffConfigInput = UnifiedPerformancePresetInput.Default(
+            VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: false, isD3d12: true);
+        d3d12OffConfigInput.FoveatedRenderingOverride = FoveatedRenderingPreset.Off;
+        var d3d12ConfigOptOut = UnifiedPerformancePreset.Resolve(d3d12OffConfigInput, NoEnv);
+        check(d3d12ConfigOptOut.FoveatedRendering == FoveatedRenderingPreset.Off &&
+              d3d12ConfigOptOut.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly,
+            "Explicit FoveatedRendering=Off config opts out of Auto D3D12 VRS");
+
+        var d3d12VrsEnv = UnifiedPerformancePreset.Resolve(
+            d3d12OffConfigInput,
             Env((D3D12FoveatedVrsBridge.OptInEnvironmentKey, "1")));
         check(d3d12VrsEnv.FoveatedRendering == FoveatedRenderingPreset.Balanced &&
               d3d12VrsEnv.VrsPassScope == FoveatedVrsPassScope.SafeExtended,
-            "UGEVR_D3D12_VRS=1 promotes Off to Balanced SafeExtended on D3D12");
+            "UGEVR_D3D12_VRS=1 promotes explicit Off to Balanced SafeExtended on D3D12");
+
+        var d3d12CustomEnv = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Custom, RenderPipelineKind.Universal, isD3d11: false, isD3d12: true),
+            Env((D3D12FoveatedVrsBridge.OptInEnvironmentKey, "1")));
+        check(d3d12CustomEnv.FoveatedRendering == FoveatedRenderingPreset.Balanced &&
+              d3d12CustomEnv.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly,
+            "UGEVR_D3D12_VRS=1 promotes Custom Off to Balanced OpaqueOnly on D3D12");
     }
 
     static void CheckInvalidEnvironmentFailClosed(Action<bool, string> check)

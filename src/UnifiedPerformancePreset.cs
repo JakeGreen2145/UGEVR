@@ -499,7 +499,7 @@ namespace Ugevr
             switch (profile)
             {
                 case VrPerformanceProfile.Auto:
-                    baseFfr = (input.IsD3D11 && !isFrameArm64)
+                    baseFfr = (input.IsD3D12 || (input.IsD3D11 && !isFrameArm64))
                         ? FoveatedRenderingPreset.Balanced
                         : FoveatedRenderingPreset.Off;
                     baseVrsPassScope = FoveatedVrsPassScope.SafeExtended;

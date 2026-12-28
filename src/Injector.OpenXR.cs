@@ -126,7 +126,7 @@ public partial class Injector
         BindStandalonePresentation();
 #if UGEVR_OPENXR_DEPTH
         string configuredWarp = Config.Bind("Rendering", "OpenXrSpaceWarp", OpenXRSpaceWarp.DefaultConfigValue,
-            "OpenXR Application SpaceWarp for Built-in, URP and HDRP on D3D11 (Auto, true, false). Auto engages under sustained GPU pressure with zero idle overhead. UGEVR_OPENXR_SPACE_WARP overrides this. Restart required.").Value;
+            OpenXRSpaceWarp.ConfigDescription).Value;
         resolved.ResolveSpaceWarp(configuredWarp, OpenXRBuiltInOwner.SupportsWarp(pipeline), SystemInfo.supportsMotionVectors);
         openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, resolved.Route.Depth, callbacks,
             resolved.SpaceWarpConfiguredMode, resolved.SpaceWarpUnavailableReason)

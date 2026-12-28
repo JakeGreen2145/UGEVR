@@ -11,6 +11,7 @@ public partial class Injector
 {
     S.Live mono12;
     UnityD3D12Eyes eyes12;
+    UnityD3D12VrsCamera vrsCamera12;
     static Injector retained12;
     RenderTexture syncTarget12;
     Texture2D syncPixel12;
@@ -63,9 +64,13 @@ public partial class Injector
             overrideScale12 = Environment.GetEnvironmentVariable(EyeTargetSize.EnvironmentKey);
             if (pairedActions || motion.Enabled)
                 throw new InvalidOperationException("OpenXR D3D12 does not provide paired action transport.");
-            warp = resolved.SpaceWarp(Config.Bind("Rendering", "OpenXrSpaceWarp", false,
-                "Experimental OpenXR Application SpaceWarp. Restart required.").Value,
+            string configuredWarp = Config.Bind("Rendering", "OpenXrSpaceWarp", OpenXRSpaceWarp.DefaultConfigValue,
+                OpenXRSpaceWarp.ConfigDescription).Value;
+            var warpMode = resolved.ResolveSpaceWarp(configuredWarp,
                 OpenXRBuiltInOwner.SupportsWarp(eyes12.Pipeline), SystemInfo.supportsMotionVectors);
+            warp = warpMode != OpenXrSpaceWarpMode.Off && String.IsNullOrEmpty(resolved.SpaceWarpUnavailableReason);
+            eyes12.ConfigureSpaceWarp(resolved.SpaceWarpConfiguredMode, resolved.SpaceWarpUnavailableReason);
+            Logger.LogInfo("OPENXR_SPACE_WARP_INIT route=d3d12 " + eyes12.ReadSpaceWarpDiagnostics().FormatSummary());
         }
         else
         {
@@ -89,8 +94,37 @@ public partial class Injector
         syncPixel12 = new Texture2D(1, 1, TextureFormat.RGBA32, false);
         mono12.Start(binding.Generation, compositorPtr, openXRRequested ? resolved.Route.PathToLoader : null,
             resolved.EyeTracked, warp);
+        StartD3D12Vrs();
         AcquireBackground();
         Logger.LogInfo("Selected " + RuntimeDiscovery.D3D12 + " " + resolved.RouteLabel + " generation=" + binding.Generation);
+    }
+
+    void StartD3D12Vrs()
+    {
+        if (vrsCamera12 == null && resolved.Preset != FoveatedRenderingPreset.Off && resolved.Pipeline.Supported)
+        {
+            vrsCamera12 = UnityD3D12VrsCamera.TryCreate(resolved.Preset, resolved.VrsPassScope);
+            if (vrsCamera12 != null)
+            {
+                if (openXRRequested)
+                    vrsCamera12.ConfigureEyeGaze(resolved.EyeTracked, resolved.GazeThreshold, msg => Logger.LogInfo(msg));
+                Logger.LogInfo("D3D12_VRS_ENABLED route=" + resolved.RouteLabel +
+                    " preset=" + vrsCamera12.Preset +
+                    " scope=" + vrsCamera12.PassScope +
+                    " srp=" + (!resolved.Pipeline.IsBuiltIn ? "true" : "false") +
+                    " eyeTracked=" + (resolved.EyeTracked ? "true" : "false"));
+            }
+        }
+        if (eyes12 != null) eyes12.VrsCamera = vrsCamera12;
+        resolved.ReportVrs(vrsCamera12 != null, false);
+    }
+
+    void StopD3D12Vrs()
+    {
+        var camera = vrsCamera12;
+        vrsCamera12 = null;
+        if (eyes12 != null) eyes12.VrsCamera = null;
+        if (camera != null) camera.Dispose();
     }
 
     // Force delivery only when the render thread has not caught up. Reuse the
@@ -215,6 +249,8 @@ public partial class Injector
             Confirm12(status.Frame.Generation, status.Frame.Number);
         else
         {
+            if (submission.Pending && status.Outcome != S.XROutcome.Predicted && status.Outcome != S.XROutcome.Inactive)
+                eyes12.NotifySpaceWarpFault("submission_fault");
             submission.Discard();
             eyes12.ResetHistory();
             runtimePacing?.Suspend();
@@ -234,12 +270,21 @@ public partial class Injector
             Width = status.Width, Height = status.Height,
             Left = UnityD3D12Eyes.View(status.Left), Right = UnityD3D12Eyes.View(status.Right)
         };
+        long renderStart = System.Diagnostics.Stopwatch.GetTimestamp();
         if (Draw12(prediction))
         {
-            mono12.XR(S.XRStep.Finish, frame, eyes12.Snapshot(frame, mono12.Output));
+            var snapshot = eyes12.Snapshot(frame, mono12.Output);
+            if (eyes12.SpaceWarpExpectsSnapshot && !snapshot.HasValue)
+                eyes12.NotifySpaceWarpFault("native_motion_rejected");
+            mono12.XR(S.XRStep.Finish, frame, snapshot);
             submission.Schedule(frame.Generation, frame.Number, frame.DisplayTime);
+            eyes12.ObserveSpaceWarpFrameTiming(renderStart, System.Diagnostics.Stopwatch.GetTimestamp());
         }
-        else if (callbacks.Running) mono12.XR(S.XRStep.Skip, frame);
+        else if (callbacks.Running)
+        {
+            eyes12.NotifySpaceWarpPaused("frame_skipped");
+            mono12.XR(S.XRStep.Skip, frame);
+        }
     }
 
     void PumpVR12()
@@ -345,6 +390,9 @@ public partial class Injector
     void RetireD3D12(bool final)
     {
         StopAgentContext();
+        StopD3D12Vrs();
+        if (openXRRequested && eyes12 != null)
+            Logger.LogInfo("OPENXR_SPACE_WARP_SUMMARY route=d3d12 " + eyes12.ReadSpaceWarpDiagnostics().FormatSummary());
         submission.Discard();
         FlushFrameTimeBaseline(System.Diagnostics.Stopwatch.GetTimestamp(), true);
         runtimePacing?.Disable();
@@ -389,6 +437,7 @@ public partial class Injector
                 }
             }
             if (system != null) { OpenVR.Shutdown(); system = null; compositor = null; }
+            StopD3D12Vrs();
             mono12.Dispose();
             if (syncPixel12) Destroy(syncPixel12);
             OpenXREyeTarget.Retire(syncTarget12);
