@@ -87,11 +87,7 @@ public partial class Injector
         clips = BindEyeClips(null, false, out _);
         if (ViewmodelPass.BuiltIn) return;
         viewport = BindViewport();
-        if (viewport == null || viewport.Stacked)
-            throw new NotSupportedException("OpenXR SRP requires one CameraViewport without a stack.");
         srpCamera = BindCameraPass();
-        if (srpCamera == null)
-            throw new NotSupportedException("Select the matching URP or HDRP camera pass for OpenXR.");
         pipeline = new OpenXrSrpEyes(srpCamera);
     }
 

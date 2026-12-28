@@ -140,7 +140,7 @@ namespace Ugevr
 
             bool Gap(int eye)
             {
-                return written[eye]!=null && unchecked(Time.frameCount-lastFrame[eye])!=1;
+                return SessionRoute.HistoryGap(written[eye] != null, unchecked(Time.frameCount - lastFrame[eye]));
             }
 
             // A skipped right eye leaves different sample ages even without a frame gap.

@@ -18,9 +18,35 @@ namespace Ugevr
                 throw new ArgumentException("Unknown route. Expected openvr, standalone-openxr-d3d11, openxr-v5 or hosted-il2cpp.");
         }
 
-        internal static string SceneEyeRefusal(string route, string pipeline, string effect)
+        internal const string CameraUnityVersion = "2019.4.31f1", CameraPipelineMajor = "7";
+
+        // Both Mono routes use the same SRP pass. Only OpenVR can draw a URP stack.
+        internal static string CameraPassRefusal(string route, bool universal, bool highDefinition,
+            bool hasViewport, bool stacked, bool conflictingAdapters)
         {
             RequireKnown(route);
+            if (route != OpenVr && route != OpenXr)
+                return "The camera pass requires OpenVR or standalone OpenXR D3D11.";
+            if (universal == highDefinition) return "Select exactly one URP or HDRP camera pass.";
+            if (!hasViewport || conflictingAdapters)
+                return "An SRP camera pass requires CameraViewport without UI, culling, current-camera or jitter adapters.";
+            if (stacked && (highDefinition || route == OpenXr))
+                return "This camera pass requires one CameraViewport without a stack.";
+            return String.Empty;
+        }
+
+        internal static bool HistoryGap(bool written, int delta) { return written && delta != 1; }
+
+        internal static string SceneEyeRefusal(string route, string pipeline, string effect, bool clipLimits = false)
+        {
+            RequireKnown(route);
+            if (clipLimits && route == OpenXr)
+            {
+                if (pipeline == "builtin") return String.Empty;
+                if (pipeline == "unknown") return "Confirm the OpenXR camera pipeline with --pipeline builtin, urp or hdrp.";
+                return CameraPassRefusal(route, pipeline == "urp", pipeline == "hdrp",
+                    hasViewport: true, stacked: false, conflictingAdapters: false);
+            }
             if (route != OpenVr) return effect + " requires Built-in OpenVR.";
             if (pipeline == "unknown") return "Confirm the Built-in pipeline with --pipeline builtin before previewing.";
             return pipeline == "builtin" ? String.Empty : effect + " is unavailable on scriptable render pipelines.";

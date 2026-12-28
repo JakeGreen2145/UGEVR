@@ -25,7 +25,7 @@ internal static class EyeClipControls
         foreach (string adapter in adapters)
             if (options.Boolean(adapter, false)) conflict ??= $"The far limit is unavailable with --{adapter} true.";
         bool available = SceneEyeControls.Describe(options, preview, "The combined eye clip preview", "clip_limits_apply", out var result,
-            "The combined clip preview requires a launch without game or render presets.", conflict);
+            "The combined clip preview requires a launch without game or render presets.", conflict, clipLimits: true);
         if (available)
         {
             result["near_setting"] = "Rendering.EyeNearClipLimitMeters";
@@ -34,15 +34,18 @@ internal static class EyeClipControls
             result["far_default"] = "off";
             result["far_range_meters"] = "off or 1..10000";
             result["limit_type"] = nameof(ProfileValueType.Meters);
-            result["requires"] = "Single scene camera without presets or " + string.Join(", ", adapters);
+            bool predicted = result["route"] == SessionRoute.OpenXr;
+            result["requires"] = predicted
+                ? "Standalone OpenXR D3D11 with a single camera. URP and HDRP require one CameraViewport and the matching SRP camera pass."
+                : "Single scene camera without presets or " + string.Join(", ", adapters);
             result["quality_warning"] = "Lowering near may reduce depth precision. Lowering far may hide geometry and effects.";
-            if (preview) Preview(options, result);
+            if (preview) Preview(options, result, predicted);
         }
         FlatYaml.Print(result);
         return 0;
     }
 
-    static void Preview(Options options, Dictionary<string, string> result)
+    static void Preview(Options options, Dictionary<string, string> result, bool predicted)
     {
         float originalNear = CameraPlane(options, "camera-near-units");
         float originalFar = CameraPlane(options, "camera-far-units");
@@ -54,15 +57,15 @@ internal static class EyeClipControls
         var clips = new EyeClipLimits(float.Parse(nearText, Invariant), farText == "off" ? 0 : EyeClipLimit.ParseFar(farText));
         if (!clips.TryResolve(originalNear, originalFar, units, out float near, out float far))
             throw new ArgumentException("Effective clip planes must be representable and ordered after scaling and rounding.");
-        if (farText != "off")
+        if (predicted || farText != "off")
         {
             // Estimate the same finite perspective depth rows checked on the actual Unity matrix.
             float z = -(far + near) / (far - near);
             float offset = -2 * far * near / (far - near);
-            if (!float.IsFinite(z) || !float.IsFinite(offset) || !(z < -1 && offset < 0))
+            if (!EyeClipLimits.FiniteDepth(z, offset))
                 throw new ArgumentException("The scaled range loses the finite far plane at single precision.");
-            result["player_argument"] = EyeClipLimit.FarOption + "=" + farText;
         }
+        if (farText != "off") result["player_argument"] = EyeClipLimit.FarOption + "=" + farText;
         result["units_per_meter"] = scale;
         result["camera_near_units"] = originalNear.ToString("R", Invariant);
         result["camera_far_units"] = originalFar.ToString("R", Invariant);

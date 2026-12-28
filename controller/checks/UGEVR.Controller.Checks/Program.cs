@@ -664,28 +664,9 @@ async Task CheckEyeHdrControls()
                 : !preview.Output.Contains("player_argument:") && !preview.Output.Contains(flag)),
             "preview HDR argument only on opt-in " + value);
     }
-    foreach (string[] route in new string[][]
-    {
-        ["--route","openvr"], ["--route","openvr","--pipeline","unknown"],
-        ["--route","openvr","--pipeline","urp"], ["--route","openvr","--pipeline","hdrp"],
-        // A Built-in scene in a local-action, V5 or hosted fixture is still not OpenVR.
-        ["--route","standalone-openxr-d3d11"], ["--route","standalone-openxr-d3d11","--pipeline","builtin"],
-        ["--route","openxr-v5"], ["--route","openxr-v5","--pipeline","builtin"],
-        ["--route","hosted-il2cpp"], ["--route","hosted-il2cpp","--pipeline","builtin"]
-    })
-    {
-        var unavailable = await Cli([command, ..route]);
-        Require(unavailable.Code == 0 && Field(unavailable.Output, "disable_eye_hdr_apply", "unavailable")
-            && unavailable.Output.Contains("reason:") && !unavailable.Output.Contains(flag),
-            "describe unavailable HDR " + string.Join(' ', route));
-        foreach (var value in new[] { "true", "false" })
-        {
-            var denied = await Cli([command, ..route, "--disable-eye-hdr", value]);
-            Require(denied.Code == 2 && denied.Output.Contains("error:") && !denied.Output.Contains(flag)
-                && !denied.Output.Contains("player_argument:"),
-                "reject unsupported HDR preview " + value + " " + string.Join(' ', route));
-        }
-    }
+    await CheckSceneRefusals(command, "disable_eye_hdr_apply", flag, [["--disable-eye-hdr","true"], ["--disable-eye-hdr","false"]],
+        ["--route","openvr","--pipeline","unknown"], ["--route","openxr-v5","--pipeline","builtin"],
+        ["--route","hosted-il2cpp","--pipeline","builtin"]);
     foreach (string[] bad in new string[][]
     {
         ["--disable-eye-hdr","true"], ["--pipeline","builtin"], ["--route","unknown"],
@@ -696,21 +677,26 @@ async Task CheckEyeHdrControls()
         Require((await Cli([command, ..bad])).Code == 2, "reject HDR input " + string.Join(' ', bad));
 }
 
-async Task CheckSceneRefusals(string command, string apply, string forbidden, string[] inputs, params string[][] conflicts)
+async Task CheckSceneRefusals(string command, string apply, string forbidden, string[][] previews, params string[][] conflicts)
 {
-    string[][] routes =
+    List<string[]> routes =
     [
         ["--route","openvr"], ["--route","openvr","--pipeline","urp"], ["--route","openvr","--pipeline","hdrp"],
-        ["--route","standalone-openxr-d3d11","--pipeline","builtin"], ["--route","openxr-v5"], ["--route","hosted-il2cpp"],
-        ["--route","openvr","--pipeline","builtin","--game-preset","firewatch-v1"], ..conflicts
+        ["--route","standalone-openxr-d3d11"], ["--route","openxr-v5"], ["--route","hosted-il2cpp"], ..conflicts
     ];
+    if (command != "eye-hdr-controls") routes.Add(["--route","openvr","--pipeline","builtin","--game-preset","firewatch-v1"]);
+    if (command != "eye-clip-controls") routes.Add(["--route","standalone-openxr-d3d11","--pipeline","builtin"]);
     foreach (var args in routes)
     {
         var info = await Cli([command, ..args]);
-        var denied = await Cli([command, ..args, ..inputs]);
         Require(info.Code == 0 && Field(info.Output, apply, "unavailable") && info.Output.Contains("reason:")
-            && denied.Code == 2 && !denied.Output.Contains(forbidden) && !denied.Output.Contains("player_argument:"),
-            $"refuse {command} {string.Join(' ', args)}");
+            && !info.Output.Contains(forbidden), $"describe unavailable {command} {string.Join(' ', args)}");
+        foreach (var inputs in previews)
+        {
+            var denied = await Cli([command, ..args, ..inputs]);
+            Require(denied.Code == 2 && denied.Output.Contains("error:") && !denied.Output.Contains(forbidden)
+                && !denied.Output.Contains("player_argument:"), $"refuse {command} {string.Join(' ', args)}");
+        }
     }
 }
 
@@ -741,7 +727,7 @@ async Task CheckShadowControls()
             && Field(result.Output, "before_units", before) && Field(result.Output, "during_draw_units", during)
             && Field(result.Output, "effect", effect), $"preview shadow cap {cap} at {scale} on {before}");
     }
-    await CheckSceneRefusals(command, "shadow_cap_apply", "during_draw_units:", sample);
+    await CheckSceneRefusals(command, "shadow_cap_apply", "during_draw_units:", [sample]);
     foreach (string[] bad in new string[][]
     {
         sample, [..route,"--cap-meters","20"], [..route, ..sample,"--cap-meters","10"],
@@ -793,7 +779,7 @@ async Task CheckCullingControls()
     var compatible = await Cli([command, ..taa, matrix, "false", occlusion, "true"]);
     Require(compatible.Code == 0 && Field(compatible.Output, "matrix_enable_available", "false")
         && Field(compatible.Output, "disable_occlusion_culling", "true"), "TAA only blocks enabling frustum replacement");
-    await CheckSceneRefusals(command, "culling_apply", "section:", [matrix,"true",occlusion,"true"],
+    await CheckSceneRefusals(command, "culling_apply", "section:", [[matrix,"true",occlusion,"true"]],
         [..route,"--render-preset","slice-copy-tilt-v1"]);
     foreach (string[] bad in new string[][]
     {
@@ -835,7 +821,20 @@ async Task CheckClipControls()
                 : Field(preview.Output,"player_argument","-ugevrEyeFarClipMeters="+inputs[3])),
             "clip preview " + string.Join(' ',inputs));
     }
-    await CheckSceneRefusals(command, "clip_limits_apply", "effective_far_units:", Inputs(),
+    string[] xr = ["--route", "standalone-openxr-d3d11", "--pipeline", "builtin"];
+    foreach (var pipeline in new[] { "builtin", "urp", "hdrp" })
+    {
+        var preview = await Cli([command, ..xr[..3], pipeline, ..Inputs()]);
+        Require(preview.Code == 0 && Field(preview.Output, "runtime_verified", "false") &&
+            Field(preview.Output, "supported_route", xr[1]) && Field(preview.Output, "pipeline", pipeline) &&
+            Field(preview.Output, "effective_near_units", "0.0875") && Field(preview.Output, "effective_far_units", "17.5") &&
+            Field(preview.Output, "player_argument", "-ugevrEyeFarClipMeters=20"), "OpenXR clips " + pipeline);
+    }
+    var unbounded = await Cli([command, ..xr, ..Inputs("0", "off", start:"0.000000000001")]);
+    Require(unbounded.Code == 2 && !unbounded.Output.Contains("effective_far_units:"),
+        "OpenXR validates perspective depth even without a far cap");
+    await CheckSceneRefusals(command, "clip_limits_apply", "effective_far_units:", [Inputs()],
+        [..xr,"--camera-stack","true"], [..xr,"--game-preset","firewatch-v1"],
         [..route,"--render-preset","slice-copy-tilt-v1"], [..route,"--camera-stack","true"],
         [..route,"--capture-overlay-canvases","true"], [..route,"--desktop-jitter","true"], [..route,"--outer-wilds-taa","true"]);
     foreach (string[] invalid in new string[][]
@@ -886,6 +885,13 @@ async Task CheckHistoryControls()
             $"private history reset {enabled} with delta {delta}");
         if (enabled == "true" && delta is "1" or "2") examples.Add(delta, result.Output);
     }
+    string[] xr = ["--route", "standalone-openxr-d3d11", ..Route()[2..]];
+    foreach (var example in examples)
+    {
+        var preview = await Cli([command, ..xr, ..Preview("true", example.Key)]);
+        Require(preview.Code == 0 && preview.Output == example.Value.Replace("\"openvr\"", "\"standalone-openxr-d3d11\""),
+            "Both HDRP transports use the same frame-gap decision " + example.Key);
+    }
     // The documented 120 -> 121 and 120 -> 122 cases differ only in the
     // interval and reset decision. Compare the full responses, including scope.
     static Dictionary<string,string> ExampleFields(string output) =>
@@ -912,7 +918,8 @@ async Task CheckHistoryControls()
     {
         ["--route","openvr"], ["--route","openvr","--pipeline","builtin"], ["--route","openvr","--pipeline","urp"],
         ["--route","standalone-openxr-d3d11"], ["--route","openxr-v5"], ["--route","hosted-il2cpp"],
-        Route(version:"2019.4.32f1"), Route(major:"8"), Route(aa:"none"), Route(aa:"smaa"), Route()[..^2]
+        [..xr, "--camera-stack", "true"], ["--route","openxr-v5", ..Route()[2..]],
+        ["--route","hosted-il2cpp", ..Route()[2..]], Route(version:"2019.4.32f1"), Route(major:"8"), Route(aa:"none"), Route(aa:"smaa"), Route()[..^2]
     }) await Unavailable(args);
     foreach (string flag in new[]{"dynamic-resolution","custom-render","fullscreen-passthrough","camera-stack",
         "capture-overlay-canvases","desktop-jitter","use-eye-culling-matrix","restore-borrowed-camera-current",
