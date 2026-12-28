@@ -2588,7 +2588,7 @@ public partial class Injector : BaseUnityPlugin
     {
         if(viewport!=null) return viewport.Find();
         Camera camera=Camera.main;
-        if (CameraLifetime.PreferredMain(camera)) return camera;
+        if (CameraLifetime.PreferredMain(camera) || CameraLifetime.OffscreenSceneMain(camera)) return camera;
         int count=Camera.allCamerasCount;
         if (count<=0) return null;
         if (count>fallbackCameras.Length) fallbackCameras=new Camera[count];

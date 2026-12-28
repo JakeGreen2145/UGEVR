@@ -67,6 +67,18 @@ namespace Ugevr
             return DesktopCandidate(candidate) && SceneRank(candidate)==3;
         }
 
+        // Some games (e.g. Escape Simulator) render Camera.main into a full-size
+        // offscreen RenderTexture and blit it from an overlay camera. CameraState
+        // saves and restores targetTexture, so admit a live color-clearing main
+        // camera whose RenderTexture is scene-sized rather than falling back to UI.
+        public static bool OffscreenSceneMain(Camera candidate)
+        {
+            Scene ignored;
+            if(!TryScene(candidate,out ignored) || candidate.orthographic) return false;
+            var target=candidate.targetTexture;
+            return target!=null && target.IsCreated() && target.width>=256 && target.height>=256 && SceneRank(candidate)==3;
+        }
+
         public static Camera Fallback(Camera[] candidates)
         {
             return candidates==null ? null : Fallback(candidates,candidates.Length);

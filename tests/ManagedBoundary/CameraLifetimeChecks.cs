@@ -270,6 +270,25 @@ internal static class CameraLifetimeChecks
         overlay.depth = main.depth;
         assert(CameraLifetime.Fallback(candidates) == overlay, "Equal scene depth keeps first camera");
 
+        var offscreenMain = Live();
+        offscreenMain.name = "MainCamera";
+        offscreenMain.depth = 0;
+        offscreenMain.clearFlags = CameraClearFlags.Skybox;
+        offscreenMain.cullingMask = 0x48808317;
+        offscreenMain.targetTexture = new RenderTexture { width = 1280, height = 720, created = true };
+        assert(!CameraLifetime.DesktopCandidate(offscreenMain) && CameraLifetime.OffscreenSceneMain(offscreenMain),
+            "Scene-sized offscreen Camera.main qualifies without changing DesktopCandidate");
+        offscreenMain.targetTexture = new RenderTexture { width = 128, height = 128, created = true };
+        assert(!CameraLifetime.OffscreenSceneMain(offscreenMain), "Tiny offscreen RT does not qualify as scene main");
+        offscreenMain.targetTexture = new RenderTexture { width = 1280, height = 720, created = false };
+        assert(!CameraLifetime.OffscreenSceneMain(offscreenMain), "Uncreated offscreen RT does not qualify as scene main");
+        offscreenMain.targetTexture = new RenderTexture { width = 1280, height = 720, created = true };
+        offscreenMain.clearFlags = CameraClearFlags.Depth;
+        assert(!CameraLifetime.OffscreenSceneMain(offscreenMain), "Depth-only offscreen camera does not qualify as scene main");
+        offscreenMain.clearFlags = CameraClearFlags.Skybox;
+        offscreenMain.name = "UICamera";
+        assert(!CameraLifetime.OffscreenSceneMain(offscreenMain), "Offscreen UI camera does not qualify as scene main");
+
         var first = Live();
         int id = first.GetInstanceID();
         long token = lifetime.Select(first);

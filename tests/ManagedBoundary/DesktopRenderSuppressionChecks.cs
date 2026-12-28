@@ -131,5 +131,21 @@ internal static class DesktopRenderSuppressionChecks
         Acquire();
         lifetime.Dispose();
         check(Original(),"shutdown restores active desktop borrow");
+
+        using var offscreenLifetime=new CameraLifetime(new RenderActivity());
+        var offscreenSuppression=new DesktopRenderSuppression();
+        var offscreenMain=Live();
+        offscreenMain.name="MainCamera";
+        offscreenMain.cullingMask=0x48808317;
+        offscreenMain.clearFlags=CameraClearFlags.Skybox;
+        offscreenMain.targetTexture=new RenderTexture { width=1280, height=720, created=true };
+        long offscreenToken=offscreenLifetime.Select(offscreenMain);
+        offscreenSuppression.AfterPair(offscreenMain,offscreenToken,1);
+        offscreenSuppression.BeforeDesktop(offscreenMain,false);
+        check(offscreenMain.cullingMask==0 && offscreenMain.clearFlags==CameraClearFlags.Nothing,
+            "suppression also skips scene-sized offscreen Camera.main desktop renders");
+        offscreenSuppression.Restore();
+        check(offscreenMain.cullingMask==0x48808317 && offscreenMain.clearFlags==CameraClearFlags.Skybox,
+            "offscreen Camera.main mask and clear flags restore cleanly");
     }
 }

@@ -36,7 +36,8 @@ namespace Ugevr
         {
             var camera=pending;
             pending=null;
-            if(flat || !ReferenceEquals(camera,selected) || !CameraLifetime.DesktopCandidate(camera)) return;
+            if(flat || !ReferenceEquals(camera,selected) ||
+                (!CameraLifetime.DesktopCandidate(camera) && !CameraLifetime.OffscreenSceneMain(camera))) return;
             mask=camera.cullingMask;
             if(mask==0) return;
             clear=camera.clearFlags;
