@@ -37,24 +37,18 @@ public partial class Injector
     OpenXrMotionRoute liveXr;
     internal IOpenXrHapticsOutput OpenXrHapticsOutput { get; set; }
     internal ISixDofPoseSource OpenXrSixDofPoseFeed { get; set; }
-    OpenXrDepthMotionRuntimeHost openXrDepthHost;
 
     InjectorSession frameOpenXr;
     ulong framePairs;
     bool frameRendering;
 
-    partial void SelectFrameRuntime(string loader, string directory)
+    partial void SelectFrameRuntime()
     {
-        if (!RuntimeSettings.OptIn("UGEVR_FRAME_STANDALONE")) return;
-        string requested = RuntimeSettings.Read("UGEVR_FRAME_RUNTIME") ?? "openvr";
-        if (requested == "openvr" && loader == null) return;
-        if (requested != "openxr" || loader == null)
-            throw new InvalidOperationException("Frame runtime does not match the explicit OpenXR loader selection.");
-        string id = RuntimeSettings.Read("UGEVR_FRAME_OPENXR_ID");
-        if (String.IsNullOrEmpty(id) || String.IsNullOrEmpty(directory))
-            throw new InvalidOperationException("Missing Frame OpenXR reporting identity.");
+        string id = resolved.FrameReportingId();
+        if (id == null) return;
         using (var process = System.Diagnostics.Process.GetCurrentProcess())
-            frameOpenXr = new InjectorSession(id, directory, process.Id) { OpenXrFrame = true, Callbacks = callbacks };
+            frameOpenXr = resolved.CreateReporter(process.Id, id);
+        frameOpenXr.Callbacks = callbacks;
         frameOpenXr.UseBackgroundFiles();
     }
 
@@ -74,7 +68,7 @@ public partial class Injector
         bool force = closing || error != null || frameRendering != activePair;
         frameRendering = activePair;
         frameOpenXr.Publish(DateTime.UtcNow, Application.unityVersion, !closing, !closing && error == null && framePairs > 0,
-            activePair, framePairs, force, confirmedOpenXrGeneration, confirmedOpenXrFrame);
+            activePair, framePairs, force, submission.ConfirmedGeneration, submission.ConfirmedFrame);
         if (closing)
         {
             if (!frameOpenXr.Files.Flush(2000)) Logger.LogWarning("Frame OpenXR status write unconfirmed.");
@@ -89,12 +83,6 @@ public partial class Injector
         viewport = BindViewport();
         srpCamera = BindCameraPass();
         pipeline = new OpenXrSrpEyes(srpCamera);
-    }
-
-    partial void ValidateOpenXrHooks()
-    {
-        if (srpStereoReuse != null && !srpStereoReuse.ValidateOrDisposeOnPipelineSwap())
-            srpStereoReuse = null;
     }
 
     void InitializeOpenXrNativeInputHost()
@@ -116,19 +104,10 @@ public partial class Injector
         bool hasActionRoute = liveXr != null || (openXR != null && openXR.ActionRoute != null);
         var candidateSource = new OpenXrNativeInputControllerSource();
         var hapticsRouter = NativeInputHapticsWiring.TryCreateOpenXrRouter(
-            motion.Haptics || inputOptions.Haptics, hasActionRoute, OpenXrHapticsOutput, Logger.LogInfo, Logger.LogWarning);
+            inputOptions.Haptics, hasActionRoute, OpenXrHapticsOutput, Logger.LogInfo, Logger.LogWarning);
         var sixDofProvider = NativeInputSixDofWiring.TryCreateOpenXrProvider(
-            liveXr != null || inputOptions.Poses, hasActionRoute, OpenXrSixDofPoseFeed, Logger.LogInfo, Logger.LogWarning);
-        nativeInputHost = OpenXrNativeInputControllerSource.TryStartHost(
-            routing,
-            hasActionRoute,
-            candidateSource,
-            customTransport: null,
-            hapticsRouter,
-            sixDofProvider,
-            Logger.LogInfo, Logger.LogWarning);
-        openXrInputSource = nativeInputHost != null ? candidateSource : null;
-        if (nativeInputHost != null) AttachInputControllers("openxr", null);
+            inputOptions.Poses, hasActionRoute, OpenXrSixDofPoseFeed, Logger.LogInfo, Logger.LogWarning);
+        StartInput(routing, candidateSource, hapticsRouter, sixDofProvider, hasActionRoute);
     }
 
     void StopOpenXrNativeInputHost(bool replacing)
@@ -141,7 +120,6 @@ public partial class Injector
             return;
         }
         ShutdownNativeInputHost(replacing ? "openxr_replace" : "openxr_stop");
-        openXrInputSource = null;
         if (liveXr == null) return;
         liveXr = null;
         OpenXrHapticsOutput = null;
@@ -170,7 +148,8 @@ public partial class Injector
                         SuspendMotion();
                         ControllerProfilePath = sample.Profile == 1 ? "/interaction_profiles/oculus/touch_controller"
                             : "/interaction_profiles/valve/index_controller";
-                        ResolveControllerProfile("openxr", null);
+                        ResolveControllerProfile(resolved.RouteLabel, null);
+                        resolved.Input(InputAdmission.Enabled, inputOptions, nativeInputHost, ControllerProfilesEnabled);
                         xrProfilePending = false;
                     }
                     TickActionSource(true, sample, MotionFocused);
@@ -204,38 +183,5 @@ public partial class Injector
                 true, snap.Right.X, snap.Right.Y, snap.Right.Trigger, snap.Right.Squeeze, snap.Right.Primary);
         else openXrInputSource?.Clear();
         nativeInputHost.Tick(Time.unscaledDeltaTime, focused, NativeInputSixDofFlags.None);
-    }
-
-    void InitializeOpenXrDepthMotionHost()
-    {
-        if (openXrDepthHost != null) return;
-        if (!OpenXrDepthMotionBridge.IsEnvOptInEnabled()) return;
-        // The standalone host owns its swapchains and submits SpaceWarp inside
-        // its frame loop. This separate external-provider ABI has no borrowed
-        // session or device and must not submit a second set of layers.
-        var prerequisites = new OpenXrDepthMotionPrerequisites
-        {
-            BackendApi = OpenXrDepthBackendApi.D3D11,
-            NativeDevice = IntPtr.Zero,
-            DepthExtensionEnabled = false,
-            SpaceWarpExtensionEnabled = false,
-            ExpectedWidth = 0u,
-            ExpectedHeight = 0u,
-            MinSceneDrawCalls = 2u,
-        };
-        openXrDepthHost = OpenXrDepthMotionRuntimeHost.TryStart(
-            true,
-            prerequisites,
-            null,
-            Logger.LogInfo, Logger.LogWarning);
-    }
-
-    void ShutdownOpenXrDepthMotionHost(string reason)
-    {
-        if (openXrDepthHost == null) return;
-        if (openXrDepthHost.TryShutdown(1000u, reason) || !openXrDepthHost.Draining)
-        {
-            openXrDepthHost = null;
-        }
     }
 }

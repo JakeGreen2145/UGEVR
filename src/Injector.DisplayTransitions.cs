@@ -92,7 +92,8 @@ public partial class Injector
         }
         else if (!CaptureDisplay(ref pass, optics, head, captureHud)) return true;
 
-        if (TryQueueStereoPair(pair, optics, head, false, false))
+        var untimed = default(StereoFrameWork);
+        if (TryQueueStereoPair(pair, optics, head, false, false, ref untimed))
             PresentDesktop(pair.Generation, pair.Number);
         return true;
     }

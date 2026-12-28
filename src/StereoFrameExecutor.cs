@@ -59,6 +59,46 @@ namespace Ugevr
     using System;
     using UnityEngine;
 
+    // One Unity producer, at most one outstanding pair. Queuing render-thread
+    // work does not commit a pair. Only a matching native success can do that.
+    // Retiring the session drops both pending work and its published identity.
+    internal struct StereoSubmission
+    {
+        ulong generation, number;
+        long displayTime;
+        internal ulong ConfirmedGeneration { get; private set; }
+        internal ulong ConfirmedFrame { get; private set; }
+        internal bool Pending { get { return number != 0; } }
+
+        internal void Schedule(ulong owner, ulong frame, long predictedTime = 0)
+        {
+            if (owner == 0 || frame == 0)
+                throw new InvalidOperationException("Missing stereo submission identity.");
+            generation = owner;
+            number = frame;
+            displayTime = predictedTime;
+        }
+
+        internal bool Matches(ulong owner, ulong frame)
+        {
+            return Pending && generation == owner && number == frame;
+        }
+
+        internal bool TryCommit(ulong owner, ulong frame, out long predictedTime)
+        {
+            predictedTime = 0;
+            if (!Matches(owner, frame)) return false;
+            number = 0;
+            if (ConfirmedGeneration == owner && ConfirmedFrame >= frame) return false;
+            ConfirmedGeneration = owner;
+            ConfirmedFrame = frame;
+            predictedTime = displayTime;
+            return true;
+        }
+
+        internal void Discard() { number = 0; }
+    }
+
     internal interface IStereoWorkTiming
     {
         void BeginStereoFrameWork();

@@ -2,12 +2,9 @@ using System;
 
 namespace Ugevr.Il2CppTests;
 
-sealed unsafe class AudioMockDll : NativeMock
+sealed unsafe class AudioMockDll : ReentrantMock
 {
     public IntPtr MarshalNativeToManaged { get; }
-    readonly delegate* unmanaged[Cdecl]<uint, void> fnResetState;
-    readonly delegate* unmanaged[Cdecl]<uint, void> fnSetFlags;
-    readonly delegate* unmanaged[Cdecl]<IntPtr, void> fnSetReentrancyHook;
     readonly delegate* unmanaged[Cdecl]<IntPtr> fnGetActiveListener;
     readonly delegate* unmanaged[Cdecl]<void> fnReplaceActiveTransformNativePtr;
     readonly delegate* unmanaged[Cdecl]<uint> fnGetReplacementSetterCalls;
@@ -19,9 +16,6 @@ sealed unsafe class AudioMockDll : NativeMock
     public AudioMockDll(string path) : base(path)
     {
         MarshalNativeToManaged = Export("MockMarshalNativeToManaged");
-        fnResetState = (delegate* unmanaged[Cdecl]<uint, void>)Export("MockResetState");
-        fnSetFlags = (delegate* unmanaged[Cdecl]<uint, void>)Export("MockSetFlags");
-        fnSetReentrancyHook = (delegate* unmanaged[Cdecl]<IntPtr, void>)Export("MockSetReentrancyHook");
         fnGetActiveListener = (delegate* unmanaged[Cdecl]<IntPtr>)Export("MockGetActiveListener");
         fnReplaceActiveTransformNativePtr = (delegate* unmanaged[Cdecl]<void>)Export("MockReplaceActiveTransformNativePtr");
         fnGetReplacementSetterCalls = (delegate* unmanaged[Cdecl]<uint>)Export("MockGetReplacementSetterCalls");
@@ -31,9 +25,6 @@ sealed unsafe class AudioMockDll : NativeMock
         fnFindObjectsCalls = (delegate* unmanaged[Cdecl]<uint>)Export("MockFindObjectsCalls");
     }
 
-    public void ResetState(uint flags) => fnResetState(flags);
-    public void SetFlags(uint flags) => fnSetFlags(flags);
-    public void SetReentrancyHook(IntPtr hook) => fnSetReentrancyHook(hook);
     public IntPtr GetActiveListener() => fnGetActiveListener();
     public void ReplaceActiveTransformNativePtr() => fnReplaceActiveTransformNativePtr();
     public uint GetReplacementSetterCalls() => fnGetReplacementSetterCalls();

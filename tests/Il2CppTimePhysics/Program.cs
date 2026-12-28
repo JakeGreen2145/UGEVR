@@ -12,16 +12,6 @@ namespace Ugevr.Il2CppTimePhysicsTests
         const uint kStripAll = 1u << 0;
         const uint kRoundRestoreNearby = 1u << 7;
 
-        static Il2CppTimeAndPhysicsClient s_activeCallbackClient;
-        static bool s_callbackInvoked;
-        static bool s_callbackSawBusyDiag;
-        static bool s_callbackSawBusyShutdown;
-        static bool s_callbackSawBusyTelemetry;
-        static bool s_callbackSawBusyApply;
-        static bool s_callbackSawBusyRestore;
-        static bool s_callbackTriggerReentrantDispose;
-        static Il2CppDisposalProbe<UgevrIl2CppTimeStatus, UgevrIl2CppTimeDiagnosticsNative> s_disposal;
-
         // Cross-client callback disposal deadlock regression state:
         // clientA holds the exclusive native lock inside ReadTelemetry() -> callback spawns
         // background thread calling clientB.ReadDiagnostics() (blocks on the native lock) ->
@@ -90,25 +80,6 @@ namespace Ugevr.Il2CppTimePhysicsTests
             {
                 clientC.Dispose();
                 s_crossCallbackSawCImmediateUnload = clientC.IsDisposed && !clientC.RetainedNativeLibraryOnDispose;
-            }
-        }
-
-        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        static void ReentrancyNativeCallback()
-        {
-            s_callbackInvoked = true;
-            Il2CppTimeAndPhysicsClient client = s_activeCallbackClient;
-            if (client == null) return;
-
-            s_callbackSawBusyDiag = client.ReadDiagnostics(out _) == UgevrIl2CppTimeStatus.Busy;
-            s_callbackSawBusyShutdown = client.Shutdown() == UgevrIl2CppTimeStatus.Busy;
-            s_callbackSawBusyTelemetry = client.ReadTelemetry(out _) == UgevrIl2CppTimeStatus.Busy;
-            s_callbackSawBusyApply = client.ApplyRefreshRateHz(90.0f) == UgevrIl2CppTimeStatus.Busy;
-            s_callbackSawBusyRestore = client.RestoreFixedDeltaTime() == UgevrIl2CppTimeStatus.Busy;
-
-            if (s_callbackTriggerReentrantDispose)
-            {
-                s_disposal.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics);
             }
         }
 
@@ -204,8 +175,7 @@ namespace Ugevr.Il2CppTimePhysicsTests
                     Require(client.ApplyRefreshRateHz(90.0f) == UgevrIl2CppTimeStatus.Ok, $"{label}: warmup apply");
                     Require(client.ReadDiagnostics(out _) == UgevrIl2CppTimeStatus.Ok, $"{label}: warmup diag");
                 }
-                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 0; i < 1000; i++)
+                NativeMock.CheckSteadyState(label, i =>
                 {
                     if (client.ReadTelemetry(out UgevrIl2CppTimeTelemetryNative t) != UgevrIl2CppTimeStatus.Ok ||
                         t.HasFixedDeltaTime != 1 ||
@@ -214,9 +184,7 @@ namespace Ugevr.Il2CppTimePhysicsTests
                     {
                         throw new InvalidOperationException($"{label}: 1000-frame steady-state loop failed at {i}");
                     }
-                }
-                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-                Require(allocDelta == 0L, $"{label}: expected 0 B across 1,000 steady-state frames, got {allocDelta} B");
+                });
 
                 Require(client.RestoreFixedDeltaTime() == UgevrIl2CppTimeStatus.Ok &&
                         mock.GetFixedDeltaTimeDirect() == 0.02f,
@@ -262,34 +230,19 @@ namespace Ugevr.Il2CppTimePhysicsTests
                 Require(client.Initialize(mock.Handle) == UgevrIl2CppTimeStatus.Ok, $"{label}: reentrancy init failed");
                 Require(client.ApplyRefreshRateHz(90.0f) == UgevrIl2CppTimeStatus.Ok, $"{label}: reentrancy apply failed");
 
-                s_activeCallbackClient = client;
-                s_callbackInvoked = false;
-                s_callbackSawBusyDiag = false;
-                s_callbackSawBusyShutdown = false;
-                s_callbackSawBusyTelemetry = false;
-                s_callbackSawBusyApply = false;
-                s_callbackSawBusyRestore = false;
-                s_callbackTriggerReentrantDispose = true;
-                s_disposal = new();
-
-                delegate* unmanaged[Cdecl]<void> hookPtr = &ReentrancyNativeCallback;
-                mock.SetReentrancyHook((IntPtr)hookPtr);
-
-                Require(client.ReadTelemetry(out _) == UgevrIl2CppTimeStatus.Ok,
-                    $"{label}: ReadTelemetry with reentrancy hook failed");
-                mock.SetReentrancyHook(IntPtr.Zero);
-                s_activeCallbackClient = null;
-                s_callbackTriggerReentrantDispose = false;
-
-                s_disposal.Join(label);
-
-                Require(s_callbackInvoked && s_callbackSawBusyDiag && s_callbackSawBusyShutdown &&
-                        s_callbackSawBusyTelemetry && s_callbackSawBusyApply && s_callbackSawBusyRestore,
-                    $"{label}: reentrant Busy checks failed");
-                Require(s_disposal.Status == UgevrIl2CppTimeStatus.Ok &&
-                        s_disposal.Output.Initialized == 1,
-                    $"{label}: concurrent admitted ReadDiagnostics failed during reentrant Dispose: {s_disposal.Status}");
-
+                var probe = new Il2CppDisposalProbe<UgevrIl2CppTimeStatus, UgevrIl2CppTimeDiagnosticsNative>();
+                mock.CheckReentrantDispose(label,
+                    () => client.ReadTelemetry(out _) == UgevrIl2CppTimeStatus.Ok,
+                    () => probe.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics),
+                    UgevrIl2CppTimeStatus.Busy,
+                    () => client.ReadDiagnostics(out _),
+                    client.Shutdown,
+                    () => client.ReadTelemetry(out _),
+                    () => client.ApplyRefreshRateHz(90.0f),
+                    () => client.RestoreFixedDeltaTime());
+                probe.Join(label);
+                Require(probe.Status == UgevrIl2CppTimeStatus.Ok && probe.Output.Initialized == 1,
+                    $"{label}: admitted diagnostics failed during reentrant disposal ({probe.Status})");
                 Require(client.IsDisposePending && !client.IsDisposed && client.RetainedNativeLibraryOnDispose,
                     $"{label}: reentrant Dispose must defer cleanly");
                 Require(client.Shutdown() == UgevrIl2CppTimeStatus.Ok && mock.GetFixedDeltaTimeDirect() == 0.02f,

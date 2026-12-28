@@ -49,14 +49,14 @@ namespace Ugevr
     {
         internal readonly bool Haptics, Poses, Profiles, Comfort, Pointer, WeaponMount, Height;
 
-        internal NativeInputSessionOptions(Func<string, string> read)
+        internal NativeInputSessionOptions(Func<string, string> read, MotionSettings motion = null)
         {
-            Haptics = RuntimeSettings.OptIn(NativeInputHapticsRouter.OptInEnvironmentKey, read);
-            Poses = RuntimeSettings.OptIn(NativeInputSixDofPoseProvider.OptInEnvironmentKey, read);
-            Profiles = RuntimeSettings.OptIn(NativeInputControllerBindingsProfile.OptInEnvironmentKey, read);
-            Comfort = RuntimeSettings.OptIn(NativeInputLocomotionComfortController.OptInEnvironmentKey, read);
+            Haptics = motion?.Haptics == true || RuntimeSettings.OptIn(NativeInputHapticsRouter.OptInEnvironmentKey, read);
+            Poses = motion?.Controls == true || RuntimeSettings.OptIn(NativeInputSixDofPoseProvider.OptInEnvironmentKey, read);
+            Profiles = motion?.Controls == true || RuntimeSettings.OptIn(NativeInputControllerBindingsProfile.OptInEnvironmentKey, read);
+            Comfort = (motion != null && motion.Turn != "off") || RuntimeSettings.OptIn(NativeInputLocomotionComfortController.OptInEnvironmentKey, read);
             Pointer = RuntimeSettings.OptIn(NativeInputPointerRayRouter.OptInEnvironmentKey, read);
-            WeaponMount = RuntimeSettings.OptIn(NativeInputWeaponMountController.OptInEnvironmentKey, read);
+            WeaponMount = (motion != null && motion.Aim != "off") || RuntimeSettings.OptIn(NativeInputWeaponMountController.OptInEnvironmentKey, read);
             Height = RuntimeSettings.OptIn(NativeInputSeatedStandingHeightCalibrator.OptInEnvironmentKey, read);
         }
     }

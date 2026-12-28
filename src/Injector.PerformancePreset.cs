@@ -108,12 +108,11 @@ public partial class Injector
         var deviceType = SystemInfo.graphicsDeviceType;
         bool isD3d11 = deviceType == GraphicsDeviceType.Direct3D11;
         bool isD3d12 = deviceType == GraphicsDeviceType.Direct3D12;
-        bool isFrameArm64 = isFrameArm64Override ?? (openXRRequested
-            ? UnifiedPerformancePreset.IsFrameArm64Session()
-            : IsFrameStandaloneSession());
+        bool isFrameArm64 = isFrameArm64Override ?? (resolved != null
+            ? resolved.FrameArm64
+            : UnifiedPerformancePreset.IsFrameArm64Session());
         bool frameRouteActive = frameHdrpStereoRouteActive ??
-            ((hdrpSinglePass != null && hdrpSinglePass.Ready) ||
-             (hdrpSharedCull != null && hdrpSharedCull.Ready));
+            (hdrpRenderer != null && hdrpRenderer.Ready);
 
         bool frameHdrpDefault = isFrameArm64 && isUnity6 && pipelineKind == RenderPipelineKind.HighDefinition;
         HdrpVrPerformanceMode hdrpDefault = frameHdrpModeBound
@@ -145,14 +144,18 @@ public partial class Injector
 
     UnifiedPerformancePreset ResolveUnifiedPerformancePreset(bool emitLog)
     {
+        bool? unused;
+        return ResolveUnifiedPerformancePreset(emitLog, out unused);
+    }
+
+    UnifiedPerformancePreset ResolveUnifiedPerformancePreset(bool emitLog, out bool? extendedVrsOverride)
+    {
         BindSrpCoordinatorSettings();
         BindDynamicPerformanceSettings();
         var input = BuildUnifiedPerformancePresetInput();
+        extendedVrsOverride = input.FoveatedAlphaAndPostFxOverride;
         resolvedPerformancePreset = UnifiedPerformancePreset.Resolve(input);
         performancePresetResolved = true;
-        foveatedRendering = resolvedPerformancePreset.FoveatedRendering;
-        foveatedAlphaAndPostFx = resolvedPerformancePreset.FoveatedAlphaAndPostFx;
-        foveatedAlphaAndPostFxOverride = input.FoveatedAlphaAndPostFxOverride;
         if (emitLog && !performancePresetLogged)
         {
             performancePresetLogged = true;

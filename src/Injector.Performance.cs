@@ -89,7 +89,7 @@ public partial class Injector
         VrQualityPreset quality = ParseVrQualityPresetSetting(rawQuality);
         ApplyUnifiedPerformancePreset(configuredDynamicRaw, rawMinScale, rawQuality,
             ref effectiveDynamic, ref minScale, ref quality);
-        var options = VrPerformanceConfig.Resolve(effectiveDynamic, minScale, maxScale, quality, targetHz);
+        var options = resolved.Performance(effectiveDynamic, minScale, maxScale, quality, targetHz);
         if (!options.Enabled) return;
         readPerformanceRefresh = options.TargetHz == 0 && !openXRRequested;
         performanceRefreshHz = 0;
@@ -217,6 +217,7 @@ public partial class Injector
 
     void DisableDynamicEyes(string reason)
     {
+        resolved.Record(SessionFeature.DynamicResolution, true, false, "target_unavailable");
         Logger.LogWarning("VR_PERFORMANCE falling back to base eye targets: " + reason);
         DisposePerformancePresets();
     }

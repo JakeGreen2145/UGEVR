@@ -2,12 +2,9 @@ using System;
 
 namespace Ugevr.Il2CppTests;
 
-sealed unsafe class DepthMockDll : NativeMock
+sealed unsafe class DepthMockDll : ReentrantMock
 {
     public IntPtr MarshalNativeToManaged { get; }
-    readonly delegate* unmanaged[Cdecl]<uint, void> fnResetState;
-    readonly delegate* unmanaged[Cdecl]<uint, void> fnSetFlags;
-    readonly delegate* unmanaged[Cdecl]<IntPtr, void> fnSetReentrancyHook;
     readonly delegate* unmanaged[Cdecl]<IntPtr> fnGetMainCamera;
     readonly delegate* unmanaged[Cdecl]<IntPtr> fnGetOverlayCamera;
     readonly delegate* unmanaged[Cdecl]<void> fnReplaceMainCameraNativePtr;
@@ -19,9 +16,6 @@ sealed unsafe class DepthMockDll : NativeMock
     public DepthMockDll(string path) : base(path)
     {
         MarshalNativeToManaged = Export("MockMarshalNativeToManaged");
-        fnResetState = (delegate* unmanaged[Cdecl]<uint, void>)Export("MockResetState");
-        fnSetFlags = (delegate* unmanaged[Cdecl]<uint, void>)Export("MockSetFlags");
-        fnSetReentrancyHook = (delegate* unmanaged[Cdecl]<IntPtr, void>)Export("MockSetReentrancyHook");
         fnGetMainCamera = (delegate* unmanaged[Cdecl]<IntPtr>)Export("MockGetMainCamera");
         fnGetOverlayCamera = (delegate* unmanaged[Cdecl]<IntPtr>)Export("MockGetOverlayCamera");
         fnReplaceMainCameraNativePtr = (delegate* unmanaged[Cdecl]<void>)Export("MockReplaceMainCameraNativePtr");
@@ -31,9 +25,6 @@ sealed unsafe class DepthMockDll : NativeMock
         fnPropertyToIdCalls = (delegate* unmanaged[Cdecl]<uint>)Export("MockPropertyToIdCalls");
     }
 
-    public void ResetState(uint flags) => fnResetState(flags);
-    public void SetFlags(uint flags) => fnSetFlags(flags);
-    public void SetReentrancyHook(IntPtr hook) => fnSetReentrancyHook(hook);
     public IntPtr GetMainCamera() => fnGetMainCamera();
     public IntPtr GetOverlayCamera() => fnGetOverlayCamera();
     public void ReplaceMainCameraNativePtr() => fnReplaceMainCameraNativePtr();

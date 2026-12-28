@@ -1,6 +1,4 @@
 using System;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Threading;
 using Ugevr.Il2Cpp;
 using Ugevr.Il2CppTests;
@@ -11,56 +9,6 @@ namespace Ugevr.Il2CppCameraRigTests
     {
         const uint kStripAll = 1u << 0;
         const uint kRejectRestoreWrite = 1u << 2;
-
-        static Il2CppCameraRigClient s_activeCallbackClient;
-        static Il2CppCameraRigSessionAdapter s_activeCallbackSession;
-        static bool s_sessionCallbackSawBusy;
-        static bool s_sessionCallbackTriggerDispose;
-        static IntPtr s_reenterMount;
-        static bool s_callbackInvoked;
-        static bool s_callbackSawBusyDiag;
-        static bool s_callbackSawBusyShutdown;
-        static bool s_callbackSawBusyReadLocal;
-        static bool s_callbackSawBusyRestoreAll;
-        static bool s_callbackTriggerReentrantDispose;
-        static Il2CppDisposalProbe<UgevrIl2CppRigStatus, UgevrIl2CppRigDiagnosticsNative> s_disposal;
-
-        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        static void ReentrancyNativeCallback()
-        {
-            s_callbackInvoked = true;
-            Il2CppCameraRigClient client = s_activeCallbackClient;
-            if (client == null) return;
-
-            s_callbackSawBusyDiag = client.ReadDiagnostics(out _) == UgevrIl2CppRigStatus.Busy;
-            s_callbackSawBusyShutdown = client.Shutdown() == UgevrIl2CppRigStatus.Busy;
-            s_callbackSawBusyReadLocal = client.ReadLocalPose(s_reenterMount, out _) == UgevrIl2CppRigStatus.Busy;
-            s_callbackSawBusyRestoreAll = client.RestoreAll(out _) == UgevrIl2CppRigStatus.Busy;
-
-            if (s_callbackTriggerReentrantDispose)
-            {
-                s_disposal.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics);
-            }
-        }
-
-        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        static void SessionReentrancyNativeCallback()
-        {
-            s_callbackInvoked = true;
-            Il2CppCameraRigSessionAdapter session = s_activeCallbackSession;
-            if (session == null) return;
-
-            bool b1 = session.ReadDiagnostics(out _) == UgevrIl2CppRigStatus.Busy;
-            bool b2 = session.Shutdown() == UgevrIl2CppRigStatus.Busy;
-            bool b3 = session.ReadLocalPose(s_reenterMount, out _) == UgevrIl2CppRigStatus.Busy;
-            bool b4 = session.RestoreAll(out _) == UgevrIl2CppRigStatus.Busy;
-            s_sessionCallbackSawBusy = b1 && b2 && b3 && b4;
-
-            if (s_sessionCallbackTriggerDispose)
-            {
-                session.Dispose();
-            }
-        }
 
         static void Require(bool condition, string message)
         {
@@ -124,8 +72,7 @@ namespace Ugevr.Il2CppCameraRigTests
                     Require(client.ReadDiagnostics(out _) == UgevrIl2CppRigStatus.Ok, $"{label}: warmup diag failed");
                 }
 
-                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-                for (int f = 0; f < 1000; f++)
+                NativeMock.CheckSteadyState(label, f =>
                 {
                     var next = new UgevrIl2CppRigPoseNative(2.0f + (f % 5) * 0.01f, 1.85f, 3.0f, 0.0f, invSqrt2, 0.0f, invSqrt2);
                     if (client.ReadWorldPose(mock.RigRoot(), out _) != UgevrIl2CppRigStatus.Ok ||
@@ -134,9 +81,7 @@ namespace Ugevr.Il2CppCameraRigTests
                     {
                         throw new InvalidOperationException($"{label}: 1000-frame steady-state failed at {f}");
                     }
-                }
-                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-                Require(allocDelta == 0L, $"{label}: 1000-frame steady-state allocated {allocDelta} bytes (expected 0)");
+                });
 
                 Require(client.Shutdown() == UgevrIl2CppRigStatus.Ok && mock.ActiveGcHandles() == 0u,
                     $"{label}: clean Shutdown failed");
@@ -185,30 +130,19 @@ namespace Ugevr.Il2CppCameraRigTests
                 var client = new Il2CppCameraRigClient(runtimeDllPath);
                 Require(client.Initialize(mock.Handle) == UgevrIl2CppRigStatus.Ok, $"{label}: reentrancy init failed");
 
-                s_disposal = new();
-
-                s_activeCallbackClient = client;
-                s_reenterMount = mock.LeftHand();
-                s_callbackInvoked = false;
-                s_callbackSawBusyDiag = false;
-                s_callbackSawBusyShutdown = false;
-                s_callbackSawBusyReadLocal = false;
-                s_callbackSawBusyRestoreAll = false;
-                s_callbackTriggerReentrantDispose = true;
-
-                mock.SetReentrancyHook((IntPtr)(delegate* unmanaged[Cdecl]<void>)&ReentrancyNativeCallback);
-                UgevrIl2CppRigStatus readSt = client.ReadWorldPose(mock.RigRoot(), out UgevrIl2CppRigPoseNative pose);
-                mock.SetReentrancyHook(IntPtr.Zero);
-                s_activeCallbackClient = null;
-                s_callbackTriggerReentrantDispose = false;
-
-                s_disposal.Join(label);
-                Require(s_disposal.Status == UgevrIl2CppRigStatus.Ok && s_disposal.Output.Initialized == 1,
-                    $"{label}: admitted concurrent ReadDiagnostics failed after reentrant Dispose (status={s_disposal.Status})");
-                Require(readSt == UgevrIl2CppRigStatus.Ok && Near(pose.PosX, 1.0f) && s_callbackInvoked,
-                    $"{label}: reentrant callback ReadWorldPose did not complete");
-                Require(s_callbackSawBusyDiag && s_callbackSawBusyShutdown && s_callbackSawBusyReadLocal && s_callbackSawBusyRestoreAll,
-                    $"{label}: expected Busy on reentrant ReadDiagnostics/Shutdown/ReadLocalPose/RestoreAll");
+                IntPtr mount = mock.LeftHand();
+                var probe = new Il2CppDisposalProbe<UgevrIl2CppRigStatus, UgevrIl2CppRigDiagnosticsNative>();
+                mock.CheckReentrantDispose(label,
+                    () => client.ReadWorldPose(mock.RigRoot(), out var pose) == UgevrIl2CppRigStatus.Ok && Near(pose.PosX, 1.0f),
+                    () => probe.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics),
+                    UgevrIl2CppRigStatus.Busy,
+                    () => client.ReadDiagnostics(out _),
+                    client.Shutdown,
+                    () => client.ReadLocalPose(mount, out _),
+                    () => client.RestoreAll(out _));
+                probe.Join(label);
+                Require(probe.Status == UgevrIl2CppRigStatus.Ok && probe.Output.Initialized == 1,
+                    $"{label}: admitted diagnostics failed during reentrant disposal ({probe.Status})");
                 Require(!client.IsDisposed && client.IsDisposePending && client.RetainedNativeLibraryOnDispose,
                     $"{label}: reentrant Dispose must defer final disposal until cleanup");
                 Require(client.WriteWorldPose(mock.RigRoot(), in vrRoot) == UgevrIl2CppRigStatus.ShuttingDown,
@@ -297,8 +231,7 @@ namespace Ugevr.Il2CppCameraRigTests
                     Require(session.ReadDiagnostics(out _) == UgevrIl2CppRigStatus.Ok, $"{label}: warmup diag failed");
                 }
 
-                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-                for (int f = 0; f < 1000; f++)
+                NativeMock.CheckSteadyState(label, f =>
                 {
                     var next = new UgevrIl2CppRigPoseNative(2.0f + (f % 5) * 0.01f, 1.85f, 3.0f, 0.0f, invSqrt2, 0.0f, invSqrt2);
                     if (session.ReadWorldPose(mock.RigRoot(), out _) != UgevrIl2CppRigStatus.Ok ||
@@ -307,9 +240,7 @@ namespace Ugevr.Il2CppCameraRigTests
                     {
                         throw new InvalidOperationException($"{label}: 1000-frame steady-state failed at {f}");
                     }
-                }
-                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-                Require(allocDelta == 0L, $"{label}: 1000-frame steady-state allocated {allocDelta} bytes (expected 0)");
+                });
 
                 Require(session.Shutdown() == UgevrIl2CppRigStatus.Ok && mock.ActiveGcHandles() == 0u,
                     $"{label}: clean Shutdown failed");
@@ -353,22 +284,16 @@ namespace Ugevr.Il2CppCameraRigTests
                 if (!duringStartup)
                     Require(session.Initialize(mock.Handle) == UgevrIl2CppRigStatus.Ok, $"{label}: callback init failed");
 
-                s_activeCallbackSession = session;
-                s_reenterMount = mock.LeftHand();
-                s_callbackInvoked = false;
-                s_sessionCallbackSawBusy = false;
-                s_sessionCallbackTriggerDispose = true;
-
-                mock.SetReentrancyHook((IntPtr)(delegate* unmanaged[Cdecl]<void>)&SessionReentrancyNativeCallback);
-                bool ok = duringStartup
-                    ? session.Initialize(mock.Handle) == UgevrIl2CppRigStatus.Ok
-                    : session.ReadWorldPose(mock.RigRoot(), out var pose) == UgevrIl2CppRigStatus.Ok && Near(pose.PosX, 1.0f);
-                mock.SetReentrancyHook(IntPtr.Zero);
-                s_activeCallbackSession = null;
-                s_sessionCallbackTriggerDispose = false;
-
-                Require(ok && s_callbackInvoked && s_sessionCallbackSawBusy,
-                    $"{label}: callback reentrancy Busy checks failed");
+                IntPtr mount = mock.LeftHand();
+                mock.CheckReentrantDispose(label,
+                    () => duringStartup ? session.Initialize(mock.Handle) == UgevrIl2CppRigStatus.Ok
+                        : session.ReadWorldPose(mock.RigRoot(), out var pose) == UgevrIl2CppRigStatus.Ok && Near(pose.PosX, 1.0f),
+                    session.Dispose,
+                    UgevrIl2CppRigStatus.Busy,
+                    () => session.ReadDiagnostics(out _),
+                    session.Shutdown,
+                    () => session.ReadLocalPose(mount, out _),
+                    () => session.RestoreAll(out _));
                 Require(!session.IsDisposed && session.IsDisposePending && session.IsDraining && session.RetainedNativeLibraryOnDispose,
                     $"{label}: callback Dispose must defer final disposal without deadlock");
                 Require(session.WriteWorldPose(mock.RigRoot(), in vrRoot) == UgevrIl2CppRigStatus.ShuttingDown,

@@ -7,7 +7,7 @@ bool warpFixture;
 const auto depthHandle = reinterpret_cast<XrSwapchain>(uintptr_t{5});
 const auto motionHandle = reinterpret_cast<XrSwapchain>(uintptr_t{6});
 Resource warpDepth, warpMotion, depthSources[2], motionSources[2];
-int depthStage, motionStage;
+int depthStage, motionStage, warpFrames;
 
 Resource DepthTexture(bool destination) {
     D3D12_HEAP_PROPERTIES heap{};
@@ -46,6 +46,15 @@ XrResult XRAPI_CALL WarpInstance(const XrInstanceCreateInfo* info, XrInstance* o
     return XR_SUCCESS;
 }
 
+XrResult XRAPI_CALL WarpProperties(XrInstance owner, XrSystemId, XrSystemProperties* info) {
+    CHECK(owner == instance && info && info->type == XR_TYPE_SYSTEM_PROPERTIES);
+    auto* warp = static_cast<XrSystemSpaceWarpPropertiesFB*>(info->next);
+    CHECK(warp && warp->type == XR_TYPE_SYSTEM_SPACE_WARP_PROPERTIES_FB);
+    warp->recommendedMotionVectorImageRectWidth = width;
+    warp->recommendedMotionVectorImageRectHeight = height;
+    return XR_SUCCESS;
+}
+
 XrResult XRAPI_CALL WarpFormats(XrSession, uint32_t n, uint32_t* count, int64_t* out) {
     *count = 3;
     if (n) {
@@ -77,6 +86,19 @@ XrResult XRAPI_CALL WarpEnumerate(XrSwapchain c, uint32_t n, uint32_t* count, Xr
 int& StageFor(XrSwapchain c) {
     CHECK(c == depthHandle || c == motionHandle);
     return c == depthHandle ? depthStage : motionStage;
+}
+
+XrResult XRAPI_CALL WarpLocate(XrSession s, const XrViewLocateInfo* info, XrViewState* state,
+    uint32_t capacity, uint32_t* count, XrView* views) {
+    auto result = Locate(s, info, state, capacity, count, views);
+    // The general scheduler fixture encodes time in Y, a 100 metre jump.
+    // Supply a stationary tracked head for the continuity check.
+    state->viewStateFlags |= XR_VIEW_STATE_POSITION_TRACKED_BIT | XR_VIEW_STATE_ORIENTATION_TRACKED_BIT;
+    for (uint32_t i = 0; i < *count; ++i) {
+        views[i].pose.position.y = 1.6f;
+        script.pair[i] = views[i];
+    }
+    return result;
 }
 
 XrResult XRAPI_CALL WarpAcquire(XrSwapchain c, const XrSwapchainImageAcquireInfo* info, uint32_t* index) {
@@ -114,10 +136,15 @@ XrResult XRAPI_CALL WarpEnd(XrSession s, const XrFrameEndInfo* info) {
               depth->subImage.swapchain == depthHandle && depth->subImage.imageArrayIndex == i &&
               depth->nearZ == 100 && depth->farZ == .1f);
         auto* motion = static_cast<const XrCompositionLayerSpaceWarpInfoFB*>(depth->next);
+        if (warpFrames == 0) {
+            CHECK(!motion); // The first depth frame establishes history.
+            continue;
+        }
         CHECK(motion && motion->type == XR_TYPE_COMPOSITION_LAYER_SPACE_WARP_INFO_FB && !motion->next &&
               motion->motionVectorSubImage.swapchain == motionHandle && motion->motionVectorSubImage.imageArrayIndex == i &&
               motion->depthSubImage.swapchain == depthHandle && motion->depthSubImage.imageArrayIndex == i);
     }
+    if (++warpFrames == 1) depthStage = motionStage = 0;
     script.calls += 'P';
     return XR_SUCCESS;
 }
@@ -126,6 +153,8 @@ bool WarpDispatch(const std::string& name, PFN_xrVoidFunction* out) {
     auto set = [&](auto f) { *out = ugevr::openxr::detail::Function<PFN_xrVoidFunction>(f); };
     if (name == "xrEnumerateInstanceExtensionProperties") set(WarpExtensions);
     else if (name == "xrCreateInstance") set(WarpInstance);
+    else if (name == "xrLocateViews") set(WarpLocate);
+    else if (name == "xrGetSystemProperties") set(WarpProperties);
     else if (name == "xrEnumerateSwapchainFormats") set(WarpFormats);
     else if (name == "xrCreateSwapchain") set(WarpCreate);
     else if (name == "xrEnumerateSwapchainImages") set(WarpEnumerate);
@@ -142,9 +171,10 @@ bool WarpDispatch(const std::string& name, PFN_xrVoidFunction* out) {
 extern "C" __declspec(dllexport) void WarpXR(ID3D12Resource** resources) {
     warpFixture = resources != nullptr;
     CHECK(_putenv_s("UGEVR_OPENXR_DEPTH_HANDOFF", warpFixture ? "1" : "") == 0);
+    CHECK(_putenv_s("UGEVR_OPENXR_SPACE_WARP", warpFixture ? "1" : "") == 0);
     CHECK(_putenv_s("UGEVR_D3D12_DEPTH_CAPTURE_SUBMIT", warpFixture ? "1" : "") == 0);
     if (!warpFixture) {
-        CHECK(depthStage == 4 && motionStage == 4);
+        CHECK(warpFrames == 2 && depthStage == 4 && motionStage == 4);
         return;
     }
     warpDepth = DepthTexture(true);

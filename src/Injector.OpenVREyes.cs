@@ -34,12 +34,63 @@ public partial class Injector
 
         public bool Current => pair.Current;
 
+        bool OwnsTargets(RenderTexture left, RenderTexture right) =>
+            Current && left && right && left != right && left.IsCreated() && right.IsCreated() &&
+            owner.eyes[0] == left && owner.eyes[1] == right;
+
+        internal bool RenderPair(StereoFrameExecutor frame, RenderTexture left, RenderTexture right, out bool topDown)
+        {
+            topDown = false;
+            if (!Current || !frame.AcceptTargets(left, right)) return false;
+            var profile = owner.hdrpVrProfile;
+            profile?.EnsureSessionQuality();
+            using (profile == null ? default(HdrpVrFrameProfile.Scope) : profile.Begin(camera))
+            {
+                bool paired = TryRenderHdrp(left, right);
+                if (!OwnsTargets(left, right)) return false;
+                topDown = paired;
+                if (paired)
+                {
+                    owner.ProtectWorld(left);
+                    owner.ProtectWorld(right);
+                    return Current;
+                }
+                bool rendered;
+                if (TryExecuteSingleContext(frame, left, right, out rendered)) return rendered;
+                return frame.Execute(ref this, left, right);
+            }
+        }
+
+        bool TryRenderHdrp(RenderTexture left, RenderTexture right)
+        {
+            if (owner.hdrpRenderer == null || owner.srpCamera != null || overlays != null || hierarchy != null ||
+                owner.useEyeCullingMatrix || (owner.viewport != null && owner.viewport.Stacked) ||
+                captureAdmission.CaptureBeforeUi || taa != null || owner.rootEye != null ||
+                owner.singleViewScript != null || owner.eyeShadows != null || owner.eyeHdr != null ||
+                jitter != null || owner.refineEyeView || owner.refineEyePosition ||
+                (owner.srpCoordinator != null && owner.srpCoordinator.Active)) return false;
+
+            while (OwnsTargets(left, right) && owner.hdrpRenderer != null)
+            {
+                var renderer = owner.hdrpRenderer;
+                currentContext.MarkRender(camera);
+                if (renderer.Ready && owner.RenderHdrp(renderer, camera, optics, left, right,
+                    ref eyeClip, farClip, measurePair, restore.RecordOwnedEyePose)) return true;
+                if (renderer.Ready || !ReferenceEquals(renderer, owner.hdrpRenderer)) return false;
+                owner.ReleaseHdrpRenderer();
+                owner.resolved.Record(renderer is HdrpSinglePassStereo ? SessionFeature.HdrpSinglePass :
+                    SessionFeature.HdrpMultiPass, true, false, "render_fault");
+                if (!owner.hdrpMultiPassFallbackAllowed || !OwnsTargets(left, right)) return false;
+                owner.InstallMultiPass();
+            }
+            return false;
+        }
+
         internal bool TryExecuteSingleContext(StereoFrameExecutor frameExecutor, RenderTexture left, RenderTexture right, out bool renderedBoth)
         {
             renderedBoth = false;
             if (!frameExecutor.SingleContextReady) return false;
-            if (!Current || !left || !right || left == right || !left.IsCreated() || !right.IsCreated() ||
-                owner.eyes[0] != left || owner.eyes[1] != right)
+            if (!OwnsTargets(left, right))
                 return false;
 
             bool stacked = owner.viewport != null && owner.viewport.Stacked;
@@ -200,8 +251,7 @@ public partial class Injector
 
         internal StereoFrameExecutor BeginFrame()
         {
-            if (owner.srpStereoReuse != null && !owner.srpStereoReuse.ValidateOrDisposeOnPipelineSwap())
-                owner.srpStereoReuse = null;
+            owner.ValidatePipeline();
             var host = owner.srpCoordinator;
             if (host == null || !host.Active) return default;
             bool geometry = host.ShadowBridgeReady || host.CullBridgeReady;

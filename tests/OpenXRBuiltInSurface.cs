@@ -464,7 +464,7 @@ namespace Ugevr
             if (deferSubmitComplete)
             {
                 pendingGeneration = id.Generation;
-                pendingFinished = submitOutcome == Outcome.Submitted ? id.Number : 0;
+                pendingFinished = id.Number;
                 pendingOutcome = submitOutcome;
                 hasPendingSubmit = true;
                 suppressPendingPublishOnce = true;
@@ -472,7 +472,7 @@ namespace Ugevr
             else
             {
                 snapshot.Generation = id.Generation;
-                snapshot.Finished = submitOutcome == Outcome.Submitted ? id.Number : 0;
+                snapshot.Finished = id.Number;
                 snapshot.LastOutcome = submitOutcome;
             }
             return true;
