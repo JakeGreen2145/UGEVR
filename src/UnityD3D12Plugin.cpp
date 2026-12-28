@@ -211,11 +211,17 @@ void UNITY_INTERFACE_API RenderPass(int id, void* data) {
         }
         bool ok = false;
         if (cmd) {
-            if (!cmd->allocator) {
+            if (!cmd->allocator || !cmd->list) {
+                cmd->list.Reset();
+                cmd->allocator.Reset();
                 ok = SUCCEEDED(passes->device->CreateCommandAllocator(
                          D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&cmd->allocator))) &&
                      SUCCEEDED(passes->device->CreateCommandList(
                          0, D3D12_COMMAND_LIST_TYPE_DIRECT, cmd->allocator.Get(), nullptr, IID_PPV_ARGS(&cmd->list)));
+                if (!ok) {
+                    cmd->list.Reset();
+                    cmd->allocator.Reset();
+                }
             } else {
                 ok = SUCCEEDED(cmd->allocator->Reset()) && SUCCEEDED(cmd->list->Reset(cmd->allocator.Get(), nullptr));
             }
