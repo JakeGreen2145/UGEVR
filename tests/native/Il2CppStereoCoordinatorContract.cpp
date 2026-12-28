@@ -3,37 +3,12 @@
 // Unity 2018-2023 direct and Unity 6000 _Injected marshalled ABIs.
 #include "../../src/Il2CppStereoCoordinator.h"
 
-#include <atomic>
+#include "AllocationProbe.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
-#include <new>
-
-namespace {
-
-std::atomic<bool> g_trackAllocations{false};
-std::atomic<uint64_t> g_allocationCount{0u};
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (g_trackAllocations.load(std::memory_order_relaxed)) {
-        g_allocationCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-    void* p = std::malloc(size ? size : 1u);
-    if (!p) throw std::bad_alloc();
-    return p;
-}
-
-void operator delete(void* p) noexcept {
-    std::free(p);
-}
-
-void operator delete(void* p, std::size_t) noexcept {
-    std::free(p);
-}
 
 namespace {
 
@@ -445,32 +420,32 @@ int RunAbiSuite(const char* dllName, bool isUnity6000) {
         if (!rep.BothEyesRendered() || !rep.hasRigRoot) return 77;
 
         // Prove our global operator new hook is active under /MD /O2.
-        g_allocationCount.store(0u, std::memory_order_relaxed);
-        g_trackAllocations.store(true, std::memory_order_release);
+        g_allocCount.store(0u, std::memory_order_relaxed);
+        g_countAllocs.store(true, std::memory_order_release);
         int* probe = new int(123);
         delete probe;
-        g_trackAllocations.store(false, std::memory_order_release);
-        if (g_allocationCount.load(std::memory_order_acquire) == 0u) {
+        g_countAllocs.store(false, std::memory_order_release);
+        if (g_allocCount.load(std::memory_order_acquire) == 0u) {
             std::fprintf(stderr, "%s operator new probe did not fire\n", dllName);
             return 78;
         }
 
         const uint64_t hitsBefore = steadyCoord.Diagnostics().rigCacheHits;
-        g_allocationCount.store(0u, std::memory_order_relaxed);
-        g_trackAllocations.store(true, std::memory_order_release);
+        g_allocCount.store(0u, std::memory_order_relaxed);
+        g_countAllocs.store(true, std::memory_order_release);
         for (int frame = 0; frame < 1000; ++frame) {
             mock.moveRigRoot(10.0f + static_cast<float>(frame) * 0.001f, 1.6f, 5.0f);
             if (steadyCoord.ExecuteFrame(req, &rep) != Il2CppStereoCoordinatorStatus::Ok ||
                 !rep.BothEyesRendered() || !rep.restoredCleanly || !rep.hasRigRootPose) {
-                g_trackAllocations.store(false, std::memory_order_release);
+                g_countAllocs.store(false, std::memory_order_release);
                 return 79;
             }
         }
-        g_trackAllocations.store(false, std::memory_order_release);
+        g_countAllocs.store(false, std::memory_order_release);
 
-        if (g_allocationCount.load(std::memory_order_acquire) != 0u) {
+        if (g_allocCount.load(std::memory_order_acquire) != 0u) {
             std::fprintf(stderr, "%s steady-state 1000-frame loop allocated %llu times\n",
-                         dllName, static_cast<unsigned long long>(g_allocationCount.load()));
+                         dllName, static_cast<unsigned long long>(g_allocCount.load()));
             return 80;
         }
         if (steadyCoord.Diagnostics().totalFramesSucceeded != 1001u) return 81;

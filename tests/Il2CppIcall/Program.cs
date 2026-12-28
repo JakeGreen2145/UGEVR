@@ -579,6 +579,18 @@ static class Program
 
         string bridgePath = Path.Combine(nativeDir, "UgevrIl2CppIcall.dll");
         string fakePath = Path.Combine(nativeDir, "FakeGameAssembly.dll");
+        // The public diagnostics indices must survive catalog changes.
+        Check((uint)Il2CppSymbolId.ComponentGetTransform == 1 && (uint)Il2CppSymbolId.CameraGetMain == 6 &&
+              (uint)Il2CppSymbolId.TransformGetPosition == 27 && (uint)Il2CppSymbolId.RenderTextureCreate == 35 &&
+              (uint)Il2CppSymbolId.TextureGetHeight == 40, "stable engine call IDs");
+        IntPtr bridge = NativeLibrary.Load(bridgePath);
+        try
+        {
+            for (uint i = 1; i < (uint)Il2CppSymbolId.Count; i++)
+                NativeLibrary.GetExport(bridge, "UgevrIl2Cpp" + (Il2CppSymbolId)i);
+        }
+        finally { NativeLibrary.Free(bridge); }
+
         IntPtr fakeMod = NativeLibrary.Load(fakePath);
         try
         {

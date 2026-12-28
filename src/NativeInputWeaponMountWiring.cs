@@ -15,15 +15,8 @@ namespace Ugevr
             Action<string> logInfo,
             Action<string> logWarning)
         {
-            if (!optInEnabled) return false;
-            return TryAttachWeaponMount(
-                host,
-                true,
-                route,
-                NativeInputWeaponMountConfig.DefaultRightHand(),
-                null,
-                logInfo,
-                logWarning);
+            return optInEnabled && TryAttachWeaponMount(host, true, route,
+                NativeInputWeaponMountConfig.DefaultRightHand(), null, logInfo, logWarning);
         }
 
         public static bool TryAttachWeaponMount(
@@ -35,42 +28,15 @@ namespace Ugevr
             Action<string> logInfo,
             Action<string> logWarning)
         {
-            if (!optInEnabled) return false;
-            if (host == null || !host.Active || host.WeaponMountController != null)
-            {
-                return false;
-            }
-            if (!host.SixDofEnabled)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("NATIVE_INPUT_WEAPON_MOUNT_DISABLED route=" + (route ?? "unknown") +
-                        " reason=missing_sixdof_provider prerequisite=UGEVR_NATIVE_INPUT_SIXDOF=1");
-                }
-                return false;
-            }
+            if (!optInEnabled || host?.WeaponMountController != null) return false;
+            if (host == null || !host.Active) return false;
+            if (!host.HasPoseSource("WEAPON_MOUNT", route, logWarning)) return false;
 
             var controller = new NativeInputWeaponMountController(true, config);
-            if (!host.AttachWeaponMountController(controller))
-            {
-                return false;
-            }
-
-            bool targetBound = !ReferenceEquals(initialTarget, null) && initialTarget != null &&
-                host.SetWeaponMountTarget(initialTarget);
-            if (logInfo != null)
-            {
-                if (targetBound)
-                {
-                    logInfo("NATIVE_INPUT_WEAPON_MOUNT_ENABLED route=" + (route ?? "unknown") +
-                        " hand=" + config.Hand + " targetBound=True");
-                }
-                else
-                {
-                    logInfo("NATIVE_INPUT_WEAPON_MOUNT_WAITING_FOR_TARGET route=" + (route ?? "unknown") +
-                        " hand=" + config.Hand + " targetBound=False");
-                }
-            }
+            if (!host.AttachWeaponMountController(controller)) return false;
+            bool bound = !ReferenceEquals(initialTarget, null) && initialTarget != null && host.SetWeaponMountTarget(initialTarget);
+            logInfo?.Invoke("NATIVE_INPUT_WEAPON_MOUNT_" + (bound ? "ENABLED" : "WAITING_FOR_TARGET") +
+                " route=" + (route ?? "unknown") + " hand=" + config.Hand + " targetBound=" + bound);
             return true;
         }
 
@@ -83,27 +49,15 @@ namespace Ugevr
             Action<string> logInfo,
             Action<string> logWarning)
         {
-            if (host == null || !host.Active || !host.WeaponMountEnabled)
-            {
-                return false;
-            }
+            if (host == null || !host.Active || !host.WeaponMountEnabled) return false;
             if (ReferenceEquals(target, null) || target == null)
             {
-                if (logWarning != null)
-                {
-                    logWarning("NATIVE_INPUT_WEAPON_MOUNT_WAITING_FOR_TARGET route=" + (route ?? "unknown") +
-                        " reason=null_or_destroyed_target targetBound=False");
-                }
+                logWarning?.Invoke("NATIVE_INPUT_WEAPON_MOUNT_WAITING_FOR_TARGET route=" + (route ?? "unknown") +
+                    " reason=null_or_destroyed_target targetBound=False");
                 return false;
             }
-            if (!host.SetWeaponMountTarget(target))
-            {
-                return false;
-            }
-            if (logInfo != null)
-            {
-                logInfo("NATIVE_INPUT_WEAPON_MOUNT_ENABLED route=" + (route ?? "unknown") + " targetBound=True");
-            }
+            if (!host.SetWeaponMountTarget(target)) return false;
+            logInfo?.Invoke("NATIVE_INPUT_WEAPON_MOUNT_ENABLED route=" + (route ?? "unknown") + " targetBound=True");
             return true;
         }
     }

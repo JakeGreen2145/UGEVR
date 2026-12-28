@@ -6,37 +6,6 @@
 namespace ugevr::il2cpp {
 namespace {
 
-bool SehGetInt32(int32_t (*fn)(void*), void* target, int32_t* outValue) noexcept {
-    *outValue = 0;
-    __try {
-        *outValue = fn(target);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outValue = 0;
-        return false;
-    }
-}
-
-bool SehSetInt32(void (*fn)(void*, int32_t), void* target, int32_t value) noexcept {
-    __try {
-        fn(target, value);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        return false;
-    }
-}
-
-bool SehGetGlobalTexture(void* (*fn)(int32_t), int32_t propId, void** outPtr) noexcept {
-    *outPtr = nullptr;
-    __try {
-        *outPtr = fn(propId);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outPtr = nullptr;
-        return false;
-    }
-}
-
 bool SehPropertyToIdDirect(
     Il2CppString* (*stringNewFn)(const char*),
     int32_t (*propToIdFn)(Il2CppString*),
@@ -108,52 +77,15 @@ void Il2CppDepthTextureDiscovery::FreeEntryGcHandle(TrackedCameraEntry& entry) n
 }
 
 int32_t Il2CppDepthTextureDiscovery::FindTrackedByNativePtr(void* nativePtr, int32_t* outFreeIdx) const noexcept {
-    int32_t firstFree = -1;
-    for (size_t i = 0u; i < trackedHighWater_; ++i) {
-        if (tracked_[i].occupied) {
-            if (tracked_[i].nativePtr == nativePtr) {
-                return static_cast<int32_t>(i);
-            }
-        } else if (firstFree < 0) {
-            firstFree = static_cast<int32_t>(i);
-        }
-    }
-    if (firstFree < 0 && trackedHighWater_ < kMaxTrackedCameras) {
-        firstFree = static_cast<int32_t>(trackedHighWater_);
-    }
-    if (outFreeIdx) *outFreeIdx = firstFree;
-    return -1;
+    return FindTracked(tracked_, trackedHighWater_, &TrackedCameraEntry::nativePtr, nativePtr, outFreeIdx);
 }
 
 Il2CppDepthStatus Il2CppDepthTextureDiscovery::ValidateLiveNativePtr(
     Il2CppObject* object,
     void* expectedNativePtr,
     void** outNativePtr) noexcept {
-    if (outNativePtr) *outNativePtr = nullptr;
-    if (!object) return Il2CppDepthStatus::InvalidArgument;
-    if (!api_) return Il2CppDepthStatus::MissingExport;
-
-    void* nativePtr = nullptr;
-    const Il2CppRuntimeStatus ptrSt = api_->TryReadCachedNativePtr(object, &nativePtr);
-    if (ptrSt == Il2CppRuntimeStatus::DestroyedObject) {
-        return Il2CppDepthStatus::DestroyedObject;
-    }
-    if (ptrSt == Il2CppRuntimeStatus::NotUnityObject) {
-        return Il2CppDepthStatus::InvalidObjectType;
-    }
-    if (ptrSt == Il2CppRuntimeStatus::ReadFault) {
-        diagnostics_.readFaults++;
-        return Il2CppDepthStatus::ReadFault;
-    }
-    if (ptrSt != Il2CppRuntimeStatus::Ok || nativePtr == nullptr) {
-        return Il2CppDepthStatus::DestroyedObject;
-    }
-    if (expectedNativePtr != nullptr && nativePtr != expectedNativePtr) {
-        return Il2CppDepthStatus::DestroyedObject;
-    }
-
-    if (outNativePtr) *outNativePtr = nativePtr;
-    return Il2CppDepthStatus::Ok;
+    return ValidateTrackedObject<Il2CppDepthStatus, false>(api_, diagnostics_.readFaults, object,
+        nullptr, expectedNativePtr, outNativePtr);
 }
 
 Il2CppDepthStatus Il2CppDepthTextureDiscovery::ValidateManagedObject(
@@ -161,55 +93,8 @@ Il2CppDepthStatus Il2CppDepthTextureDiscovery::ValidateManagedObject(
     Il2CppClass* requiredClass,
     void* expectedNativePtr,
     void** outNativePtr) noexcept {
-    if (outNativePtr) *outNativePtr = nullptr;
-    if (!object) return Il2CppDepthStatus::InvalidArgument;
-    if (!api_ || !requiredClass) return Il2CppDepthStatus::MissingExport;
-
-    void* nativePtr = nullptr;
-    const Il2CppRuntimeStatus ptrSt = api_->TryReadCachedNativePtr(object, &nativePtr);
-    if (ptrSt == Il2CppRuntimeStatus::DestroyedObject) {
-        return Il2CppDepthStatus::DestroyedObject;
-    }
-    if (ptrSt == Il2CppRuntimeStatus::NotUnityObject) {
-        return Il2CppDepthStatus::InvalidObjectType;
-    }
-    if (ptrSt == Il2CppRuntimeStatus::ReadFault) {
-        diagnostics_.readFaults++;
-        return Il2CppDepthStatus::ReadFault;
-    }
-    if (ptrSt != Il2CppRuntimeStatus::Ok || nativePtr == nullptr) {
-        return Il2CppDepthStatus::DestroyedObject;
-    }
-
-    const auto& exports = api_->Exports();
-    if (!exports.object_get_class) {
-        return Il2CppDepthStatus::MissingExport;
-    }
-
-    Il2CppClass* objClass = nullptr;
-    if (!SehReadObjectClass(exports.object_get_class, object, &objClass)) {
-        diagnostics_.readFaults++;
-        return Il2CppDepthStatus::ReadFault;
-    }
-    if (!objClass) {
-        return Il2CppDepthStatus::InvalidObjectType;
-    }
-
-    bool isSub = false;
-    const Il2CppRuntimeStatus subSt = api_->IsSubclassOf(objClass, requiredClass, &isSub);
-    if (subSt != Il2CppRuntimeStatus::Ok) {
-        return Il2CppDepthStatus::MissingExport;
-    }
-    if (!isSub) {
-        return Il2CppDepthStatus::InvalidObjectType;
-    }
-
-    if (expectedNativePtr != nullptr && nativePtr != expectedNativePtr) {
-        return Il2CppDepthStatus::DestroyedObject;
-    }
-
-    if (outNativePtr) *outNativePtr = nativePtr;
-    return Il2CppDepthStatus::Ok;
+    return ValidateTrackedObject<Il2CppDepthStatus, true>(api_, diagnostics_.readFaults, object,
+        requiredClass, expectedNativePtr, outNativePtr);
 }
 
 Il2CppDepthStatus Il2CppDepthTextureDiscovery::Initialize(
@@ -458,7 +343,7 @@ Il2CppDepthStatus Il2CppDepthTextureDiscovery::ReadDepthTextureMode(
     if (valSt != Il2CppDepthStatus::Ok) return valSt;
 
     int32_t rawMode = 0;
-    if (!SehGetInt32(getDepthTextureMode_, CallTarget(cameraObject, nativePtr), &rawMode)) {
+    if (!SehRead(&rawMode, getDepthTextureMode_, CallTarget(cameraObject, nativePtr))) {
         diagnostics_.readFaults++;
         return Il2CppDepthStatus::ReadFault;
     }
@@ -488,7 +373,7 @@ Il2CppDepthStatus Il2CppDepthTextureDiscovery::ConfigureDepthTextureMode(
     if (valSt != Il2CppDepthStatus::Ok) return valSt;
 
     int32_t rawCurrent = 0;
-    if (!SehGetInt32(getDepthTextureMode_, CallTarget(cameraObject, nativePtr), &rawCurrent)) {
+    if (!SehRead(&rawCurrent, getDepthTextureMode_, CallTarget(cameraObject, nativePtr))) {
         diagnostics_.readFaults++;
         return Il2CppDepthStatus::ReadFault;
     }
@@ -553,7 +438,7 @@ Il2CppDepthStatus Il2CppDepthTextureDiscovery::ConfigureDepthTextureMode(
         return preWriteVal;
     }
 
-    if (!SehSetInt32(setDepthTextureMode_, CallTarget(cameraObject, writeNativePtr), static_cast<int32_t>(targetMode))) {
+    if (!SehInvoke(setDepthTextureMode_, CallTarget(cameraObject, writeNativePtr), static_cast<int32_t>(targetMode))) {
         diagnostics_.readFaults++;
         // Keep entry tracked for caller restoration in case the setter mutated before faulting.
         return Il2CppDepthStatus::ReadFault;
@@ -573,7 +458,7 @@ Il2CppDepthStatus Il2CppDepthTextureDiscovery::ConfigureDepthTextureMode(
     }
 
     int32_t readBack = 0;
-    if (!SehGetInt32(getDepthTextureMode_, CallTarget(cameraObject, postWriteNativePtr), &readBack)) {
+    if (!SehRead(&readBack, getDepthTextureMode_, CallTarget(cameraObject, postWriteNativePtr))) {
         diagnostics_.readFaults++;
         return Il2CppDepthStatus::ReadFault;
     }
@@ -622,7 +507,7 @@ Il2CppDepthStatus Il2CppDepthTextureDiscovery::RestoreEntry(
         return valSt;
     }
 
-    if (!SehSetInt32(setDepthTextureMode_, CallTarget(targetObj, currentNativePtr), static_cast<int32_t>(entry.originalMode))) {
+    if (!SehInvoke(setDepthTextureMode_, CallTarget(targetObj, currentNativePtr), static_cast<int32_t>(entry.originalMode))) {
         diagnostics_.readFaults++;
         return Il2CppDepthStatus::ReadFault;
     }
@@ -643,7 +528,7 @@ Il2CppDepthStatus Il2CppDepthTextureDiscovery::RestoreEntry(
     }
 
     int32_t readBack = 0;
-    if (!SehGetInt32(getDepthTextureMode_, CallTarget(targetObj, verifyNativePtr), &readBack)) {
+    if (!SehRead(&readBack, getDepthTextureMode_, CallTarget(targetObj, verifyNativePtr))) {
         diagnostics_.readFaults++;
         return Il2CppDepthStatus::ReadFault;
     }
@@ -732,7 +617,7 @@ Il2CppDepthStatus Il2CppDepthTextureDiscovery::QuerySingleGlobalTexture(
     if (propertyId == 0) return Il2CppDepthStatus::MissingExport;
 
     void* rawTex = nullptr;
-    if (!SehGetGlobalTexture(getGlobalTexture_, propertyId, &rawTex)) {
+    if (!SehRead(&rawTex, getGlobalTexture_, propertyId)) {
         diagnostics_.readFaults++;
         return Il2CppDepthStatus::ReadFault;
     }
@@ -746,7 +631,7 @@ Il2CppDepthStatus Il2CppDepthTextureDiscovery::QuerySingleGlobalTexture(
         outInfo->unityNativePtr = rawTex;
         if (marshalNativeObject_ && textureClass_) {
             Il2CppObject* marshalled = nullptr;
-            if (!SehMarshalObject(marshalNativeObject_, rawTex, marshalUser_, &marshalled)) {
+            if (!SehRead(&marshalled, marshalNativeObject_, rawTex, marshalUser_)) {
                 diagnostics_.readFaults++;
                 return Il2CppDepthStatus::ReadFault;
             }
@@ -780,7 +665,7 @@ Il2CppDepthStatus Il2CppDepthTextureDiscovery::QuerySingleGlobalTexture(
     }
 
     void* gpuPtr = nullptr;
-    if (!SehGetPtr(getNativeTexturePtr_, callTarget, &gpuPtr)) {
+    if (!SehRead(&gpuPtr, getNativeTexturePtr_, callTarget)) {
         diagnostics_.readFaults++;
         *outInfo = {};
         return Il2CppDepthStatus::ReadFault;
@@ -795,8 +680,8 @@ Il2CppDepthStatus Il2CppDepthTextureDiscovery::QuerySingleGlobalTexture(
     if (getTextureWidth_ && getTextureHeight_) {
         int32_t w = 0;
         int32_t h = 0;
-        const bool okW = SehGetInt32(getTextureWidth_, callTarget, &w);
-        const bool okH = SehGetInt32(getTextureHeight_, callTarget, &h);
+        const bool okW = SehRead(&w, getTextureWidth_, callTarget);
+        const bool okH = SehRead(&h, getTextureHeight_, callTarget);
         if (!okW || !okH) {
             diagnostics_.readFaults++;
             *outInfo = {};

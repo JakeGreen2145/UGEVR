@@ -4,31 +4,11 @@
 // wrong-type / PAGE_NOACCESS SEH safety, stripped icalls, and 1,000-frame 0-alloc inspection.
 #include "../../src/Il2CppCanvasDiscovery.h"
 
-#include <atomic>
+#include "AllocationProbe.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <new>
-
-namespace {
-
-std::atomic<bool> g_trackAllocations{false};
-std::atomic<uint64_t> g_allocationCount{0u};
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (g_trackAllocations.load(std::memory_order_relaxed)) {
-        g_allocationCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-    void* p = std::malloc(size ? size : 1u);
-    if (!p) throw std::bad_alloc();
-    return p;
-}
-
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 namespace {
 
@@ -169,26 +149,26 @@ int RunAbiSuite(const char* dllName, Il2CppCanvasAbiMode expectedAbi) {
         }
 
         // --- 3. 1,000-frame steady-state 0-allocation inspection verification ---
-        g_allocationCount.store(0u, std::memory_order_relaxed);
-        g_trackAllocations.store(true, std::memory_order_release);
+        g_allocCount.store(0u, std::memory_order_relaxed);
+        g_countAllocs.store(true, std::memory_order_release);
         int* probe = new int(55);
         delete probe;
-        g_trackAllocations.store(false, std::memory_order_release);
-        if (g_allocationCount.load(std::memory_order_acquire) == 0u) { suiteRc = 21; goto cleanup; }
+        g_countAllocs.store(false, std::memory_order_release);
+        if (g_allocCount.load(std::memory_order_acquire) == 0u) { suiteRc = 21; goto cleanup; }
 
-        g_allocationCount.store(0u, std::memory_order_relaxed);
-        g_trackAllocations.store(true, std::memory_order_release);
+        g_allocCount.store(0u, std::memory_order_relaxed);
+        g_countAllocs.store(true, std::memory_order_release);
         for (int frame = 0; frame < 1000; ++frame) {
             if (canvasDisc.Inspect(hudCanvas, &info) != Il2CppCanvasStatus::Ok ||
                 info.renderMode != Il2CppCanvasRenderMode::ScreenSpaceCamera) {
-                g_trackAllocations.store(false, std::memory_order_release);
+                g_countAllocs.store(false, std::memory_order_release);
                 suiteRc = 22; goto cleanup;
             }
         }
-        g_trackAllocations.store(false, std::memory_order_release);
-        if (g_allocationCount.load(std::memory_order_acquire) != 0u) {
+        g_countAllocs.store(false, std::memory_order_release);
+        if (g_allocCount.load(std::memory_order_acquire) != 0u) {
             std::fprintf(stderr, "%s 1000-frame Inspect allocated %llu times\n",
-                         dllName, static_cast<unsigned long long>(g_allocationCount.load()));
+                         dllName, static_cast<unsigned long long>(g_allocCount.load()));
             suiteRc = 23; goto cleanup;
         }
 

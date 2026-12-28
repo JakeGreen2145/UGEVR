@@ -4,32 +4,12 @@
 #include "MockIl2CppStereoFlags.h"
 #include "../../src/Il2CppStereoRuntimeHost.h"
 
-#include <atomic>
+#include "AllocationProbe.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
-#include <new>
-
-namespace {
-
-std::atomic<bool> g_trackAllocations{false};
-std::atomic<uint64_t> g_allocationCount{0u};
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (g_trackAllocations.load(std::memory_order_relaxed)) {
-        g_allocationCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-    void* p = std::malloc(size ? size : 1u);
-    if (!p) throw std::bad_alloc();
-    return p;
-}
-
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 namespace {
 
@@ -222,15 +202,15 @@ int RunAbiSuite(const char* dllName, bool isUnity6000) {
         if (host.HasOutstandingLeases()) { suiteRc = 17; goto cleanup; }
 
         // --- 2. 1,000-frame steady-state 0-allocation frame-to-retire loop ---
-        g_allocationCount.store(0u, std::memory_order_relaxed);
-        g_trackAllocations.store(true, std::memory_order_release);
+        g_allocCount.store(0u, std::memory_order_relaxed);
+        g_countAllocs.store(true, std::memory_order_release);
         int* probe = new int(42);
         delete probe;
-        g_trackAllocations.store(false, std::memory_order_release);
-        if (g_allocationCount.load(std::memory_order_acquire) == 0u) { suiteRc = 18; goto cleanup; }
+        g_countAllocs.store(false, std::memory_order_release);
+        if (g_allocCount.load(std::memory_order_acquire) == 0u) { suiteRc = 18; goto cleanup; }
 
-        g_allocationCount.store(0u, std::memory_order_relaxed);
-        g_trackAllocations.store(true, std::memory_order_release);
+        g_allocCount.store(0u, std::memory_order_relaxed);
+        g_countAllocs.store(true, std::memory_order_release);
         for (int frame = 0; frame < 1000; ++frame) {
             Il2CppStereoSubmission sub{};
             if (host.RenderStereoFrame(desc2k, &sub) != Il2CppStereoHostStatus::Ok ||
@@ -238,14 +218,14 @@ int RunAbiSuite(const char* dllName, bool isUnity6000) {
                 sub.leftNativeTexturePtr != sub1.leftNativeTexturePtr ||
                 sub.rightNativeTexturePtr != sub1.rightNativeTexturePtr ||
                 host.RetireFrameLease(sub.leaseToken) != Il2CppStereoHostStatus::Ok) {
-                g_trackAllocations.store(false, std::memory_order_release);
+                g_countAllocs.store(false, std::memory_order_release);
                 suiteRc = 19; goto cleanup;
             }
         }
-        g_trackAllocations.store(false, std::memory_order_release);
-        if (g_allocationCount.load(std::memory_order_acquire) != 0u) {
+        g_countAllocs.store(false, std::memory_order_release);
+        if (g_allocCount.load(std::memory_order_acquire) != 0u) {
             std::fprintf(stderr, "%s 1000-frame steady-state allocated %llu times\n",
-                         dllName, static_cast<unsigned long long>(g_allocationCount.load()));
+                         dllName, static_cast<unsigned long long>(g_allocCount.load()));
             suiteRc = 20; goto cleanup;
         }
         if (host.Diagnostics().framesSucceeded != 1001u || host.Diagnostics().retiredLeases != 1001u) {

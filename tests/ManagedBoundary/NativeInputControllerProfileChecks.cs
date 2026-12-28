@@ -67,42 +67,31 @@ static class NativeInputControllerProfileChecks
 
     private static void CheckInteractionProfilePathClassification(Action<bool, string> assert)
     {
-        assert(NativeInputControllerBindingsProfile.ClassifyInteractionProfilePath("/interaction_profiles/oculus/touch_controller")
-            == NativeInputControllerFamily.MetaTouch, "Oculus Touch path must classify as MetaTouch");
-        assert(NativeInputControllerBindingsProfile.ClassifyInteractionProfilePath("/interaction_profiles/facebook/touch_controller_pro")
-            == NativeInputControllerFamily.MetaTouch, "Meta Touch Pro path must classify as MetaTouch");
-        assert(NativeInputControllerBindingsProfile.ClassifyInteractionProfilePath("/interaction_profiles/meta/touch_controller_plus")
-            == NativeInputControllerFamily.MetaTouch, "Meta Touch Plus path must classify as MetaTouch");
-        assert(NativeInputControllerBindingsProfile.ClassifyInteractionProfilePath("/interaction_profiles/valve/index_controller")
-            == NativeInputControllerFamily.ValveIndex, "Valve Index path must classify as ValveIndex");
-        assert(NativeInputControllerBindingsProfile.ClassifyInteractionProfilePath("knuckles")
-            == NativeInputControllerFamily.ValveIndex, "OpenVR knuckles must classify as ValveIndex");
-        assert(NativeInputControllerBindingsProfile.ClassifyInteractionProfilePath("/interaction_profiles/htc/vive_controller")
-            == NativeInputControllerFamily.ViveWand, "HTC Vive path must classify as ViveWand");
-        assert(NativeInputControllerBindingsProfile.ClassifyInteractionProfilePath("/interaction_profiles/microsoft/motion_controller")
-            == NativeInputControllerFamily.WindowsMixedReality, "Microsoft WMR path must classify as WindowsMixedReality");
-        assert(NativeInputControllerBindingsProfile.ClassifyInteractionProfilePath("/interaction_profiles/hp/mixed_reality_controller")
-            == NativeInputControllerFamily.WindowsMixedReality, "HP WMR OpenXR path must classify as WindowsMixedReality");
-        assert(NativeInputControllerBindingsProfile.ClassifyInteractionProfilePath("hpmotioncontroller")
-            == NativeInputControllerFamily.WindowsMixedReality, "HP WMR OpenVR alias must classify as WindowsMixedReality");
-        assert(NativeInputControllerBindingsProfile.ClassifyInteractionProfilePath("/interaction_profiles/khr/simple_controller")
-            == NativeInputControllerFamily.GenericOpenXr, "KHR simple controller path must classify as GenericOpenXr");
+        void Check(NativeInputControllerFamily expected, params string[] aliases)
+        {
+            foreach (var alias in aliases)
+            {
+                assert(NativeInputControllerBindingsProfile.ClassifyInteractionProfilePath(alias) == expected,
+                    "Unexpected controller family for " + (alias ?? "<null>"));
+                if (expected != NativeInputControllerFamily.Unknown)
+                    assert(NativeInputControllerBindingsProfile.ClassifyInteractionProfilePath(alias.ToUpperInvariant()) == expected,
+                        "Controller alias must be case-insensitive: " + alias);
+            }
+        }
 
-        // Fail-closed on null, empty, unrecognized, and unknown paths containing known controller tokens
-        assert(NativeInputControllerBindingsProfile.ClassifyInteractionProfilePath(null)
-            == NativeInputControllerFamily.Unknown, "Null path must classify as Unknown");
-        assert(NativeInputControllerBindingsProfile.ClassifyInteractionProfilePath("")
-            == NativeInputControllerFamily.Unknown, "Empty path must classify as Unknown");
-        assert(NativeInputControllerBindingsProfile.ClassifyInteractionProfilePath("/interaction_profiles/vendor/unrecognized_device")
-            == NativeInputControllerFamily.Unknown, "Unrecognized path must classify as Unknown");
-        assert(NativeInputControllerBindingsProfile.ClassifyInteractionProfilePath("/interaction_profiles/custom/index_controller_unrelated")
-            == NativeInputControllerFamily.Unknown, "Unknown path containing index_controller token must fail closed");
-        assert(NativeInputControllerBindingsProfile.ClassifyInteractionProfilePath("/interaction_profiles/custom/oculus/touch_controller/extra")
-            == NativeInputControllerFamily.Unknown, "Unknown path wrapping touch_controller token must fail closed");
-        assert(NativeInputControllerBindingsProfile.ClassifyInteractionProfilePath("/interaction_profiles/custom/vive_controller_clone")
-            == NativeInputControllerFamily.Unknown, "Unknown path containing vive_controller token must fail closed");
-        assert(NativeInputControllerBindingsProfile.ClassifyInteractionProfilePath("/interaction_profiles/custom/simple_controller_v2")
-            == NativeInputControllerFamily.Unknown, "Unknown path containing simple_controller token must fail closed");
+        Check(NativeInputControllerFamily.GenericOpenXr, "simple_controller", "generic_openxr",
+            "/interaction_profiles/khr/simple_controller");
+        Check(NativeInputControllerFamily.MetaTouch, "oculus_touch", "/interaction_profiles/oculus/touch_controller",
+            "/interaction_profiles/facebook/touch_controller_pro", "/interaction_profiles/meta/touch_pro_controller",
+            "/interaction_profiles/meta/touch_controller_plus");
+        Check(NativeInputControllerFamily.ValveIndex, "knuckles", "index_controller", "/interaction_profiles/valve/index_controller");
+        Check(NativeInputControllerFamily.ViveWand, "vive_wand", "vive_controller", "/interaction_profiles/htc/vive_controller");
+        Check(NativeInputControllerFamily.WindowsMixedReality, "windows_mixed_reality", "hpmotioncontroller",
+            "/interaction_profiles/microsoft/motion_controller", "/interaction_profiles/hp/mixed_reality_controller");
+        Check(NativeInputControllerFamily.Unknown, null, "", " knuckles", "vive_controller ",
+            "/interaction_profiles/vendor/unrecognized_device", "/interaction_profiles/custom/index_controller_unrelated",
+            "/interaction_profiles/custom/oculus/touch_controller/extra", "/interaction_profiles/custom/vive_controller_clone",
+            "/interaction_profiles/custom/simple_controller_v2");
 
         var profile = new NativeInputControllerBindingsProfile(true);
         NativeInputControllerProfileSpec unknownSpec;

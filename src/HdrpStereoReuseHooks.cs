@@ -3076,28 +3076,19 @@ namespace Ugevr
     {
         static HdrpCullResultsBridge activeInstance;
 
-        readonly ISrpHookBackend hookBackend;
-        readonly object pipelineAsset;
         readonly MethodInfo renderMethod;
         readonly SrpXrLayout layout;
         readonly MethodInfo tryCullCallerMethod;
-        readonly bool renderPatched;
-        readonly bool tryCullCallerPatched;
-        readonly bool setCustomLayoutPatched;
         readonly SrpCullHook hook;
         readonly Type interceptorType;
         SrpCullContext capture => hook.Context;
-
-        bool valid;
-        bool disposed;
-
         long setupFrameWipesBlocked;
 
-        public bool IsValid => !disposed && valid && ReferenceEquals(activeInstance, this);
+        public bool IsValid => ReferenceEquals(activeInstance, this) && hook != null && hook.Valid;
         public bool IsInRenderContext => IsValid && capture.InRender;
         public bool IsRightEyeBound => IsValid && capture.RightEyeBound;
         public bool HasXrCustomLayoutSupport => layout != null;
-        public bool HasActiveCustomLayout => !disposed && layout != null && layout.Active;
+        public bool HasActiveCustomLayout => IsValid && layout != null && layout.Active;
         public bool UsesSeparateTryCullCaller => tryCullCallerMethod != null && !ReferenceEquals(tryCullCallerMethod, renderMethod);
         public long CullCallsSkipped => capture.CullCallsSkipped;
         public long CrossContextRefusals => capture.CrossContextRefusals;
@@ -3179,8 +3170,6 @@ namespace Ugevr
             Type xrSystemType,
             Type xrPassType)
         {
-            this.pipelineAsset = pipelineAsset;
-
             // Verify XRPass & HDCamera compatibility (REA-verified members required for multi-pass shared culling).
             const BindingFlags instAny = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
             const BindingFlags statAny = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
@@ -3240,40 +3229,18 @@ namespace Ugevr
             var originalTryCullDelegate = Delegate.CreateDelegate(delegateType, tryCullMethod, false);
             if (originalTryCullDelegate == null) return;
 
-            hookBackend = hookBackendOverride ?? new HarmonySrpHookBackend("dev.ugevr.srp.hdrp.cull." + Guid.NewGuid().ToString("N"));
+            var hooks = new SrpHookSet(hookBackendOverride, "hdrp.cull");
+            hook = new SrpCullHook(pipelineAsset, layout, hooks, interceptorType, tryCullMethod, originalTryCullDelegate);
             activeInstance = this;
             try
             {
                 interceptorType.GetField("CopyReused").SetValue(null, copyReusedDelegate);
                 interceptorType.GetField("UpdateSkySettings").SetValue(null, updateSkyDelegate);
-
-                hook = new SrpCullHook(interceptorType, tryCullMethod, originalTryCullDelegate);
-                var renderPrefix = typeof(HdrpCullResultsBridge).GetMethod("BeforeHdrpRender", BindingFlags.Static | BindingFlags.NonPublic);
-                var renderTranspiler = typeof(HdrpCullResultsBridge).GetMethod("TranspileHdrpRenderTryCull", BindingFlags.Static | BindingFlags.NonPublic);
-                var renderFinalizer = typeof(HdrpCullResultsBridge).GetMethod("AfterHdrpRender", BindingFlags.Static | BindingFlags.NonPublic);
-
-                if (ReferenceEquals(tryCullCallerMethod, renderMethod))
-                {
-                    hookBackend.Patch(renderMethod, renderPrefix, null, renderTranspiler, renderFinalizer);
-                    renderPatched = true;
-                }
-                else
-                {
-                    hookBackend.Patch(renderMethod, renderPrefix, null, null, renderFinalizer);
-                    renderPatched = true;
-                    hookBackend.Patch(tryCullCallerMethod, null, null, renderTranspiler, null);
-                    tryCullCallerPatched = true;
-                }
-
-                if (!hook.Matched) return;
-
-                // Patch XRSystem.SetCustomLayout / SetLayoutOverride so HDRP's SetupFrame/Initialize
-                // null reset cannot wipe an actively installed UGEVR multi-pass layout callback.
-                var layoutPrefix = typeof(HdrpCullResultsBridge).GetMethod("BeforeSetCustomLayout", BindingFlags.Static | BindingFlags.NonPublic);
-                hookBackend.Patch(layout.Setter, layoutPrefix, null, null, null);
-                setCustomLayoutPatched = true;
-
-                valid = true;
+                var innerMethod = ReferenceEquals(tryCullCallerMethod, renderMethod) ? null : tryCullCallerMethod;
+                hook.Install(typeof(HdrpCullResultsBridge), renderMethod, innerMethod);
+                if (hook.Valid)
+                    hooks.Patch(layout.Setter, typeof(HdrpCullResultsBridge).GetMethod(
+                        nameof(BeforeSetCustomLayout), BindingFlags.Static | BindingFlags.NonPublic));
             }
             catch
             {
@@ -3289,10 +3256,10 @@ namespace Ugevr
         public void ClearCustomXrLayout() => layout?.Clear();
 
         public bool TryCaptureLeftEyeCull(ulong cullToken, int cullingMask, ref object capturedHandle)
-            => IsValid && UnityPipelineAccess.IsCurrent(pipelineAsset) && capture.Capture(cullToken, ref capturedHandle);
+            => IsValid && hook.Capture(cullToken, ref capturedHandle);
 
         public bool TryBindRightEyeCull(ulong cullToken, object capturedHandle)
-            => IsValid && UnityPipelineAccess.IsCurrent(pipelineAsset) && capture.Bind(cullToken, capturedHandle);
+            => IsValid && hook.Bind(cullToken, capturedHandle);
 
         public void RestoreRightEyeCull() => capture.Restore();
 
@@ -3300,10 +3267,8 @@ namespace Ugevr
 
         public void Dispose()
         {
-            if (disposed) return;
-            disposed = true;
-            valid = false;
-            try { hook?.Dispose(); } catch { }
+            if (!ReferenceEquals(activeInstance, this)) return;
+            activeInstance = null;
             try
             {
                 if (interceptorType != null)
@@ -3313,16 +3278,13 @@ namespace Ugevr
                 }
             }
             catch { }
-            ClearCustomXrLayout();
-            UnpatchAllSafe();
-            if (ReferenceEquals(activeInstance, this))
-                activeInstance = null;
+            hook?.Dispose();
         }
 
         static bool BeforeSetCustomLayout(object __0)
         {
             var inst = activeInstance;
-            if (inst == null || inst.disposed || inst.layout.Mutating)
+            if (inst == null || inst.layout.Mutating)
                 return true;
             // HDRP 7's XRSystem.SetupFrame / SRP Core 14's XRSystem.Initialize can pass null.
             // Protect our actively installed custom stereo layout!
@@ -3334,44 +3296,16 @@ namespace Ugevr
             return true;
         }
 
-        static void BeforeHdrpRender()
-        {
-            var inst = activeInstance;
-            if (inst != null && inst.IsValid) inst.capture.BeginRender();
-        }
+        static void BeforeRender() => activeInstance?.hook.BeginRender();
 
-        static Exception AfterHdrpRender(Exception __exception)
+        static Exception AfterRender(Exception __exception)
         {
-            var inst = activeInstance;
-            if (inst != null) inst.capture.EndRender();
+            activeInstance?.capture.EndRender();
             return __exception;
         }
 
-        static IEnumerable<CodeInstruction> TranspileHdrpRenderTryCull(IEnumerable<CodeInstruction> instructions)
+        static IEnumerable<CodeInstruction> TranspileCull(IEnumerable<CodeInstruction> instructions)
             => activeInstance?.hook.Rewrite(instructions) ?? instructions;
-
-        void UnpatchAllSafe()
-        {
-            if (hookBackend == null) return;
-            try
-            {
-                if (tryCullCallerPatched && tryCullCallerMethod != null)
-                    hookBackend.Unpatch(tryCullCallerMethod);
-            }
-            catch { }
-            try
-            {
-                if (renderPatched && renderMethod != null)
-                    hookBackend.Unpatch(renderMethod);
-            }
-            catch { }
-            try
-            {
-                if (setCustomLayoutPatched)
-                    hookBackend.Unpatch(layout.Setter);
-            }
-            catch { }
-        }
 
         static MethodInfo FindHdrpRenderMethod(Type hdrpType, Type contextType)
         {

@@ -14,14 +14,8 @@ namespace Ugevr
             Action<string> logInfo,
             Action<string> logWarning)
         {
-            if (!optInEnabled) return false;
-            return TryAttachComfortController(
-                host,
-                true,
-                route,
-                NativeInputLocomotionComfortConfig.DefaultSnapTurn(),
-                logInfo,
-                logWarning);
+            return optInEnabled && TryAttachComfortController(host, true, route,
+                NativeInputLocomotionComfortConfig.DefaultSnapTurn(), logInfo, logWarning);
         }
 
         public static bool TryAttachComfortController(
@@ -32,38 +26,21 @@ namespace Ugevr
             Action<string> logInfo,
             Action<string> logWarning)
         {
-            if (!optInEnabled) return false;
-            if (host != null && host.ComfortController != null)
-            {
-                return false;
-            }
+            if (!optInEnabled || host?.ComfortController != null) return false;
             if (host == null || !host.Active)
             {
-                if (logWarning != null)
-                {
-                    logWarning("NATIVE_INPUT_COMFORT_DISABLED route=" + (route ?? "unknown") +
-                        " reason=host_inactive");
-                }
+                logWarning?.Invoke("NATIVE_INPUT_COMFORT_DISABLED route=" + (route ?? "unknown") + " reason=host_inactive");
                 return false;
             }
 
             var controller = new NativeInputLocomotionComfortController(true, config);
             if (!host.AttachComfortController(controller))
             {
-                if (logWarning != null)
-                {
-                    logWarning("NATIVE_INPUT_COMFORT_DISABLED route=" + (route ?? "unknown") +
-                        " reason=attach_refused");
-                }
+                logWarning?.Invoke("NATIVE_INPUT_COMFORT_DISABLED route=" + (route ?? "unknown") + " reason=attach_refused");
                 return false;
             }
-
-            if (logInfo != null)
-            {
-                logInfo("NATIVE_INPUT_COMFORT_ENABLED route=" + (route ?? "unknown") +
-                    " turnMode=" + config.TurnMode +
-                    " vignette=" + config.VignetteEnabled);
-            }
+            logInfo?.Invoke("NATIVE_INPUT_COMFORT_ENABLED route=" + (route ?? "unknown") +
+                " turnMode=" + config.TurnMode + " vignette=" + config.VignetteEnabled);
             return true;
         }
     }

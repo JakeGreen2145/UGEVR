@@ -1,90 +1,13 @@
 using System;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 
 namespace Ugevr.Il2Cpp
 {
-    public enum UgevrIl2CppTimeStatus : int
-    {
-        Ok = 0,
-        NotInitialized = 1,
-        AlreadyInitialized = 2,
-        ShuttingDown = 3,
-        WrongThread = 4,
-        InvalidArgument = 5,
-        InvalidValue = 6,
-        AbiVersionMismatch = 7,
-        StructSizeMismatch = 8,
-        MissingCapabilities = 9,
-        ReadFault = 10,
-        WriteVerificationFailed = 11,
-        OutOfMemory = 12,
-        InternalError = 13,
-        Busy = 14
-    }
-
     public enum UgevrIl2CppTimeAbiMode : uint
     {
         Auto = 0u,
         Direct2018To2023 = 1u,
         Marshalled6000 = 2u
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppTimeInitParamsNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public IntPtr GameAssemblyModule;
-        public uint AbiOverride;
-        public uint Reserved;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public unsafe struct UgevrIl2CppTimeTelemetryNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public float DeltaTime;
-        public float UnscaledDeltaTime;
-        public float FixedDeltaTime;
-        public float TimeScale;
-        public int FrameCount;
-        public byte HasDeltaTime;
-        public byte HasUnscaledDeltaTime;
-        public byte HasFixedDeltaTime;
-        public byte HasTimeScale;
-        public byte HasFrameCount;
-        public fixed byte Reserved[3];
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppTimeDiagnosticsNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public uint OwnerThreadId;
-        public uint AbiMode;
-        public uint ResolvedIcallCount;
-        public float OriginalFixedDeltaTime;
-        public float AppliedFixedDeltaTime;
-        public byte Initialized;
-        public byte ShuttingDown;
-        public byte HasGetDeltaTime;
-        public byte HasGetUnscaledDeltaTime;
-        public byte HasGetFixedDeltaTime;
-        public byte HasSetFixedDeltaTime;
-        public byte HasGetTimeScale;
-        public byte HasGetFrameCount;
-        public byte SupportsTelemetry;
-        public byte SupportsReversibleFixedDeltaTime;
-        public byte OverrideActive;
-        public byte Reserved;
-        public ulong TotalTelemetryReads;
-        public ulong TotalFixedDeltaWrites;
-        public ulong TotalRestorations;
-        public ulong ReadFaults;
-        public ulong VerificationFailures;
     }
 
     // Zero-allocation managed P/Invoke client for UgevrIl2CppTimePhysics.dll.

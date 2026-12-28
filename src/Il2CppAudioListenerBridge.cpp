@@ -11,45 +11,6 @@ constexpr float kUnitQuatNormSqTolerance = 0.004f;
 constexpr float kPosVerifyTolerance = 1e-3f;
 constexpr float kQuatVerifyDotMin = 0.999f;
 
-bool SehFindObjects2(
-    Il2CppArray* (*fn)(Il2CppObject*, uint8_t),
-    Il2CppObject* typeObj,
-    Il2CppArray** outArr) noexcept {
-    *outArr = nullptr;
-    __try {
-        *outArr = fn(typeObj, 0u);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outArr = nullptr;
-        return false;
-    }
-}
-
-bool SehFindObjects1(
-    Il2CppArray* (*fn)(Il2CppObject*),
-    Il2CppObject* typeObj,
-    Il2CppArray** outArr) noexcept {
-    *outArr = nullptr;
-    __try {
-        *outArr = fn(typeObj);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outArr = nullptr;
-        return false;
-    }
-}
-
-bool SehReadArrayLength(uint32_t (*fn)(const Il2CppArray*), const Il2CppArray* arr, uint32_t* outLen) noexcept {
-    *outLen = 0u;
-    __try {
-        *outLen = fn(arr);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outLen = 0u;
-        return false;
-    }
-}
-
 bool SehReadArrayElements(
     const Il2CppArray* arr,
     size_t dataOffset,
@@ -60,57 +21,6 @@ bool SehReadArrayElements(
     __try {
         const uint8_t* base = reinterpret_cast<const uint8_t*>(arr) + dataOffset;
         std::memcpy(outElems, base, static_cast<size_t>(count) * sizeof(void*));
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        return false;
-    }
-}
-
-bool SehGetBoolByte(uint8_t (*fn)(void*), void* target, uint8_t* outVal) noexcept {
-    *outVal = 0u;
-    __try {
-        *outVal = fn(target);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outVal = 0u;
-        return false;
-    }
-}
-
-bool SehGetVec3(void (*fn)(void*, Il2CppAudioVec3*), void* target, Il2CppAudioVec3* outVec) noexcept {
-    *outVec = {};
-    __try {
-        fn(target, outVec);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outVec = {};
-        return false;
-    }
-}
-
-bool SehSetVec3(void (*fn)(void*, const Il2CppAudioVec3*), void* target, const Il2CppAudioVec3* vec) noexcept {
-    __try {
-        fn(target, vec);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        return false;
-    }
-}
-
-bool SehGetQuat(void (*fn)(void*, Il2CppAudioQuat*), void* target, Il2CppAudioQuat* outQuat) noexcept {
-    *outQuat = {};
-    __try {
-        fn(target, outQuat);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outQuat = {};
-        return false;
-    }
-}
-
-bool SehSetQuat(void (*fn)(void*, const Il2CppAudioQuat*), void* target, const Il2CppAudioQuat* quat) noexcept {
-    __try {
-        fn(target, quat);
         return true;
     } __except (SehFilter(GetExceptionCode())) {
         return false;
@@ -196,49 +106,19 @@ void Il2CppAudioListenerBridge::ClearCachedActiveListener(bool freeHandle) noexc
 int32_t Il2CppAudioListenerBridge::FindTrackedByListenerNativePtr(
     void* listenerNativePtr,
     int32_t* outFreeIdx) const noexcept {
-    int32_t firstFree = -1;
-    for (size_t i = 0u; i < trackedHighWater_; ++i) {
-        if (tracked_[i].occupied) {
-            if (tracked_[i].listenerNativePtr == listenerNativePtr) {
-                return static_cast<int32_t>(i);
-            }
-        } else if (firstFree < 0) {
-            firstFree = static_cast<int32_t>(i);
-        }
-    }
-    if (firstFree < 0 && trackedHighWater_ < kMaxTrackedListeners) {
-        firstFree = static_cast<int32_t>(trackedHighWater_);
-    }
-    if (outFreeIdx) *outFreeIdx = firstFree;
-    return -1;
+    return FindTracked(tracked_, trackedHighWater_, &TrackedListenerEntry::listenerNativePtr, listenerNativePtr, outFreeIdx);
 }
 
 Il2CppAudioStatus Il2CppAudioListenerBridge::ValidateLiveNativePtr(
     Il2CppObject* object,
     void* expectedNativePtr,
     void** outNativePtr) noexcept {
-    if (outNativePtr) *outNativePtr = nullptr;
-    if (!object || !expectedNativePtr) return Il2CppAudioStatus::InvalidArgument;
-    if (!api_) return Il2CppAudioStatus::MissingExport;
-
-    void* nativePtr = nullptr;
-    const Il2CppRuntimeStatus ptrSt = api_->TryReadCachedNativePtr(object, &nativePtr);
-    if (ptrSt == Il2CppRuntimeStatus::DestroyedObject) {
-        return Il2CppAudioStatus::DestroyedObject;
+    if (!expectedNativePtr) {
+        if (outNativePtr) *outNativePtr = nullptr;
+        return Il2CppAudioStatus::InvalidArgument;
     }
-    if (ptrSt == Il2CppRuntimeStatus::NotUnityObject) {
-        return Il2CppAudioStatus::InvalidObjectType;
-    }
-    if (ptrSt == Il2CppRuntimeStatus::ReadFault) {
-        diagnostics_.readFaults++;
-        return Il2CppAudioStatus::ReadFault;
-    }
-    if (ptrSt != Il2CppRuntimeStatus::Ok || nativePtr != expectedNativePtr) {
-        return Il2CppAudioStatus::DestroyedObject;
-    }
-
-    if (outNativePtr) *outNativePtr = nativePtr;
-    return Il2CppAudioStatus::Ok;
+    return ValidateTrackedObject<Il2CppAudioStatus, false>(api_, diagnostics_.readFaults, object,
+        nullptr, expectedNativePtr, outNativePtr);
 }
 
 Il2CppAudioStatus Il2CppAudioListenerBridge::ValidateManagedObject(
@@ -246,55 +126,8 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::ValidateManagedObject(
     Il2CppClass* requiredClass,
     void* expectedNativePtr,
     void** outNativePtr) noexcept {
-    if (outNativePtr) *outNativePtr = nullptr;
-    if (!object) return Il2CppAudioStatus::InvalidArgument;
-    if (!api_ || !requiredClass) return Il2CppAudioStatus::MissingExport;
-
-    void* nativePtr = nullptr;
-    const Il2CppRuntimeStatus ptrSt = api_->TryReadCachedNativePtr(object, &nativePtr);
-    if (ptrSt == Il2CppRuntimeStatus::DestroyedObject) {
-        return Il2CppAudioStatus::DestroyedObject;
-    }
-    if (ptrSt == Il2CppRuntimeStatus::NotUnityObject) {
-        return Il2CppAudioStatus::InvalidObjectType;
-    }
-    if (ptrSt == Il2CppRuntimeStatus::ReadFault) {
-        diagnostics_.readFaults++;
-        return Il2CppAudioStatus::ReadFault;
-    }
-    if (ptrSt != Il2CppRuntimeStatus::Ok || nativePtr == nullptr) {
-        return Il2CppAudioStatus::DestroyedObject;
-    }
-
-    const auto& exports = api_->Exports();
-    if (!exports.object_get_class) {
-        return Il2CppAudioStatus::MissingExport;
-    }
-
-    Il2CppClass* objClass = nullptr;
-    if (!SehReadObjectClass(exports.object_get_class, object, &objClass)) {
-        diagnostics_.readFaults++;
-        return Il2CppAudioStatus::ReadFault;
-    }
-    if (!objClass) {
-        return Il2CppAudioStatus::InvalidObjectType;
-    }
-
-    bool isSub = false;
-    const Il2CppRuntimeStatus subSt = api_->IsSubclassOf(objClass, requiredClass, &isSub);
-    if (subSt != Il2CppRuntimeStatus::Ok) {
-        return Il2CppAudioStatus::MissingExport;
-    }
-    if (!isSub) {
-        return Il2CppAudioStatus::InvalidObjectType;
-    }
-
-    if (expectedNativePtr != nullptr && nativePtr != expectedNativePtr) {
-        return Il2CppAudioStatus::DestroyedObject;
-    }
-
-    if (outNativePtr) *outNativePtr = nativePtr;
-    return Il2CppAudioStatus::Ok;
+    return ValidateTrackedObject<Il2CppAudioStatus, true>(api_, diagnostics_.readFaults, object,
+        requiredClass, expectedNativePtr, outNativePtr);
 }
 
 Il2CppAudioStatus Il2CppAudioListenerBridge::CheckListenerActive(
@@ -309,7 +142,7 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::CheckListenerActive(
     }
 
     uint8_t activeByte = 0u;
-    if (!SehGetBoolByte(getIsActiveAndEnabled_, CallTarget(listenerObject, listenerNativePtr), &activeByte)) {
+    if (!SehRead(&activeByte, getIsActiveAndEnabled_, CallTarget(listenerObject, listenerNativePtr))) {
         diagnostics_.readFaults++;
         return Il2CppAudioStatus::ReadFault;
     }
@@ -329,7 +162,7 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::ResolveListenerTransform(
     if (!getTransform_) return Il2CppAudioStatus::MissingExport;
 
     void* rawTransform = nullptr;
-    if (!SehGetPtr(getTransform_, CallTarget(listenerObject, listenerNativePtr), &rawTransform)) {
+    if (!SehRead(&rawTransform, getTransform_, CallTarget(listenerObject, listenerNativePtr))) {
         diagnostics_.readFaults++;
         return Il2CppAudioStatus::ReadFault;
     }
@@ -343,7 +176,7 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::ResolveListenerTransform(
         }
         Il2CppObject* marshalledTransform = nullptr;
         if (marshalNativeObject_ && transformClass_) {
-            if (!SehMarshalObject(marshalNativeObject_, rawTransform, marshalUser_, &marshalledTransform)) {
+            if (!SehRead(&marshalledTransform, marshalNativeObject_, rawTransform, marshalUser_)) {
                 diagnostics_.readFaults++;
                 return Il2CppAudioStatus::ReadFault;
             }
@@ -642,8 +475,8 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::DiscoverActiveListenerCore(
                     outInfo->transformNativePtr = xformNative;
                     if (readWorldPose && diagnostics_.hasWorldPoseRead) {
                         void* xfTarget = CallTarget(xformObj, xformNative);
-                        if (SehGetVec3(getPosition_, xfTarget, &outInfo->worldPose.position) &&
-                            SehGetQuat(getRotation_, xfTarget, &outInfo->worldPose.rotation)) {
+                        if (SehReadInjected(&outInfo->worldPose.position, getPosition_, xfTarget) &&
+                            SehReadInjected(&outInfo->worldPose.rotation, getRotation_, xfTarget)) {
                             diagnostics_.totalPoseReads++;
                         }
                     }
@@ -660,9 +493,9 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::DiscoverActiveListenerCore(
     Il2CppArray* arr = nullptr;
     bool findOk = false;
     if (findObjects2_) {
-        findOk = SehFindObjects2(findObjects2_, listenerReflectionType_, &arr);
+        findOk = SehRead(&arr, findObjects2_, listenerReflectionType_, uint8_t{0});
     } else if (findObjects1_) {
-        findOk = SehFindObjects1(findObjects1_, listenerReflectionType_, &arr);
+        findOk = SehRead(&arr, findObjects1_, listenerReflectionType_);
     }
     if (!findOk) {
         diagnostics_.readFaults++;
@@ -674,7 +507,7 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::DiscoverActiveListenerCore(
     }
 
     uint32_t totalLen = 0u;
-    if (!SehReadArrayLength(arrayLength_, arr, &totalLen)) {
+    if (!SehRead(&totalLen, arrayLength_, arr)) {
         diagnostics_.readFaults++;
         return Il2CppAudioStatus::ReadFault;
     }
@@ -729,8 +562,8 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::DiscoverActiveListenerCore(
         outInfo->transformNativePtr = xformNative;
         if (readWorldPose && diagnostics_.hasWorldPoseRead) {
             void* xfTarget = CallTarget(xformObj, xformNative);
-            if (SehGetVec3(getPosition_, xfTarget, &outInfo->worldPose.position) &&
-                SehGetQuat(getRotation_, xfTarget, &outInfo->worldPose.rotation)) {
+            if (SehReadInjected(&outInfo->worldPose.position, getPosition_, xfTarget) &&
+                SehReadInjected(&outInfo->worldPose.rotation, getRotation_, xfTarget)) {
                 diagnostics_.totalPoseReads++;
             }
         }
@@ -764,8 +597,8 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::ReadListenerPose(
 
     Il2CppAudioPose pose{};
     void* xfTarget = CallTarget(xformObj, xformNative);
-    if (!SehGetVec3(getPosition_, xfTarget, &pose.position) ||
-        !SehGetQuat(getRotation_, xfTarget, &pose.rotation)) {
+    if (!SehReadInjected(&pose.position, getPosition_, xfTarget) ||
+        !SehReadInjected(&pose.rotation, getRotation_, xfTarget)) {
         diagnostics_.readFaults++;
         return Il2CppAudioStatus::ReadFault;
     }
@@ -821,8 +654,8 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::SyncListenerPose(
 
     Il2CppAudioPose originalPose{};
     void* xfTarget = CallTarget(xformObj, xformNative);
-    if (!SehGetVec3(getPosition_, xfTarget, &originalPose.position) ||
-        !SehGetQuat(getRotation_, xfTarget, &originalPose.rotation)) {
+    if (!SehReadInjected(&originalPose.position, getPosition_, xfTarget) ||
+        !SehReadInjected(&originalPose.rotation, getRotation_, xfTarget)) {
         diagnostics_.readFaults++;
         return Il2CppAudioStatus::ReadFault;
     }
@@ -881,7 +714,7 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::SyncListenerPose(
         return preVal;
     }
 
-    if (!SehSetVec3(setPosition_, CallTarget(prePosXfObj, prePosXfNative), &hmdWorldPose.position)) {
+    if (!SehInvoke(setPosition_, CallTarget(prePosXfObj, prePosXfNative), &hmdWorldPose.position)) {
         diagnostics_.readFaults++;
         return Il2CppAudioStatus::ReadFault;
     }
@@ -898,10 +731,10 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::SyncListenerPose(
         return midVal;
     }
 
-    if (!SehSetQuat(setRotation_, CallTarget(preRotXfObj, preRotXfNative), &hmdWorldPose.rotation)) {
+    if (!SehInvoke(setRotation_, CallTarget(preRotXfObj, preRotXfNative), &hmdWorldPose.rotation)) {
         diagnostics_.readFaults++;
         // Roll back position write if rotation faulted.
-        (void)SehSetVec3(setPosition_, CallTarget(preRotXfObj, preRotXfNative), &originalPose.position);
+        (void)SehInvoke(setPosition_, CallTarget(preRotXfObj, preRotXfNative), &originalPose.position);
         return Il2CppAudioStatus::ReadFault;
     }
 
@@ -919,8 +752,8 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::SyncListenerPose(
 
     Il2CppAudioPose readBack{};
     void* postTarget = CallTarget(postXfObj, postXfNative);
-    if (!SehGetVec3(getPosition_, postTarget, &readBack.position) ||
-        !SehGetQuat(getRotation_, postTarget, &readBack.rotation)) {
+    if (!SehReadInjected(&readBack.position, getPosition_, postTarget) ||
+        !SehReadInjected(&readBack.rotation, getRotation_, postTarget)) {
         diagnostics_.readFaults++;
         return Il2CppAudioStatus::ReadFault;
     }
@@ -1022,7 +855,7 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::RestoreEntry(
         return xfVal;
     }
 
-    if (!SehSetVec3(setPosition_, CallTarget(xfObj, xfNative), &entry.savedPose.position)) {
+    if (!SehInvoke(setPosition_, CallTarget(xfObj, xfNative), &entry.savedPose.position)) {
         diagnostics_.readFaults++;
         return Il2CppAudioStatus::ReadFault;
     }
@@ -1046,7 +879,7 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::RestoreEntry(
         return midVal;
     }
 
-    if (!SehSetQuat(setRotation_, CallTarget(xfObj, xfNative), &entry.savedPose.rotation)) {
+    if (!SehInvoke(setRotation_, CallTarget(xfObj, xfNative), &entry.savedPose.rotation)) {
         diagnostics_.readFaults++;
         return Il2CppAudioStatus::ReadFault;
     }
@@ -1071,8 +904,8 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::RestoreEntry(
 
     Il2CppAudioPose readBack{};
     void* postTarget = CallTarget(xfObj, xfNative);
-    if (!SehGetVec3(getPosition_, postTarget, &readBack.position) ||
-        !SehGetQuat(getRotation_, postTarget, &readBack.rotation)) {
+    if (!SehReadInjected(&readBack.position, getPosition_, postTarget) ||
+        !SehReadInjected(&readBack.rotation, getRotation_, postTarget)) {
         diagnostics_.readFaults++;
         return Il2CppAudioStatus::ReadFault;
     }

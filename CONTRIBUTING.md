@@ -18,11 +18,16 @@ For the managed runtime tests on Windows, restore the pinned SDK files and BepIn
 dotnet run --project tests/ManagedBoundary -c Release
 ```
 
-For IL2CPP client changes, edit the exported signatures in the native
+For IL2CPP client changes, edit status codes, struct layouts and exported signatures in the native
 `src/Il2Cpp*Abi.h` headers. [Bindings.targets](adapters/Il2Cpp/Bindings.targets)
 calls Python 3.11+ during the managed build to generate the client bindings
 under `obj`. The same headers supply the DLL export checks. Run
 `./scripts/Test-Il2CppVrSessionOrchestrator.ps1` to exercise all seven modules.
+
+The direct Unity bridge shares [one method list](src/Il2CppIcallMethods.h)
+between C++ and C#. Append new entries to preserve existing symbol IDs and
+fallback slots. Import `Bindings.targets` when compiling the managed bridge.
+Run `./scripts/Test-Il2CppIcallBridge.ps1` to check the C ABI and managed calls.
 
 Run the relevant tests for the component you changed as well. The [contributor build](docs/contributor-build.md) lists the Windows and Unity tools needed for native and engine builds.
 

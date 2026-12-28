@@ -14,14 +14,8 @@ namespace Ugevr
             Action<string> logInfo,
             Action<string> logWarning)
         {
-            if (!optInEnabled) return false;
-            return TryAttachHeightCalibrator(
-                host,
-                true,
-                route,
-                NativeInputHeightCalibratorConfig.DefaultStanding(),
-                logInfo,
-                logWarning);
+            return optInEnabled && TryAttachHeightCalibrator(host, true, route,
+                NativeInputHeightCalibratorConfig.DefaultStanding(), logInfo, logWarning);
         }
 
         public static bool TryAttachHeightCalibrator(
@@ -32,32 +26,14 @@ namespace Ugevr
             Action<string> logInfo,
             Action<string> logWarning)
         {
-            if (!optInEnabled) return false;
-            if (host == null || !host.Active || host.HeightCalibrator != null)
-            {
-                return false;
-            }
-            if (!host.SixDofEnabled)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("NATIVE_INPUT_HEIGHT_CALIBRATION_DISABLED route=" + (route ?? "unknown") +
-                        " reason=missing_sixdof_provider prerequisite=UGEVR_NATIVE_INPUT_SIXDOF=1");
-                }
-                return false;
-            }
+            if (!optInEnabled || host?.HeightCalibrator != null) return false;
+            if (host == null || !host.Active) return false;
+            if (!host.HasPoseSource("HEIGHT_CALIBRATION", route, logWarning)) return false;
 
-            var calibrator = new NativeInputSeatedStandingHeightCalibrator(true, config);
-            if (!host.AttachHeightCalibrator(calibrator))
-            {
-                return false;
-            }
-
-            if (logInfo != null)
-            {
-                logInfo("NATIVE_INPUT_HEIGHT_CALIBRATION_ENABLED route=" + (route ?? "unknown") +
-                    " mode=" + config.Mode);
-            }
+            var controller = new NativeInputSeatedStandingHeightCalibrator(true, config);
+            if (!host.AttachHeightCalibrator(controller)) return false;
+            logInfo?.Invoke("NATIVE_INPUT_HEIGHT_CALIBRATION_ENABLED route=" + (route ?? "unknown") +
+                " mode=" + config.Mode);
             return true;
         }
     }

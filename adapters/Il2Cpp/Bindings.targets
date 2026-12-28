@@ -1,9 +1,9 @@
 <Project>
   <!-- Import in projects compiling the IL2CPP clients. Python 3.11+ emits
-       only the APIs in use, using src/Il2Cpp*Abi.h as the source of truth. -->
+       only the APIs in use, using the native ABI headers and icall catalog. -->
   <Target Name="GenerateIl2CppBindings" BeforeTargets="CoreCompile">
     <ItemGroup>
-      <_Client Include="@(Compile)" Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(Compile.Filename)', '^Il2Cpp\w+Client$'))" />
+      <_Client Include="@(Compile)" Condition="$([System.Text.RegularExpressions.Regex]::IsMatch('%(Compile.Filename)', '^Il2Cpp(\w+Client|IcallBridge)$'))" />
     </ItemGroup>
     <Exec Command="python -B &quot;$(MSBuildThisFileDirectory)bindings.py&quot; &quot;$(IntermediateOutputPath)Il2CppBindings.g.cs&quot; @(_Client->'%(Filename)', ' ')" />
     <ItemGroup>
