@@ -5,6 +5,8 @@ using UnityEngine;
 
 static class SrpCameraStackClassifierChecks
 {
+    sealed class MotionBlur { public bool active = true; }
+
     enum MockCameraRenderType
     {
         Base = 0,
@@ -238,6 +240,55 @@ static class SrpCameraStackClassifierChecks
                 long afterHost = GC.GetAllocatedBytesForCurrentThread();
                 check(afterHost == beforeHost,
                     "Expected 0 B allocated across 1,000 host BeginPair + TryReadOverlayStack cycles, got " + (afterHost - beforeHost));
+            }
+
+            var features = new SrpCoordinatorConfig(true, false, false, false, enableOverlayStackStereo: true,
+                enableDynamicResolutionGuard: true, enablePostFxSafetyGuard: true);
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(features, targets, cameraStackClassifier: urpClassifier))
+            {
+                baseCam.allowDynamicResolution = true;
+                var blur = new MotionBlur();
+                var components = new object[] { blur };
+                bool Overlay() => host.TryBeginEyeOverlayStereo(baseCam, default, new Quaternion(0, 0, 0, 1),
+                    new Matrix4x4 { Marker = 101 }, SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix);
+
+                // Optional scopes can start in either order. The overlay setter observes which
+                // features are still applied when the saved projection is restored.
+                using (var pair = host.BeginPair(1, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        bool overlayFirst = i == 0;
+                        bool restored = false;
+                        overlayHud.ProjectionSetter = value =>
+                        {
+                            if (value.Marker != 101)
+                                restored = !baseCam.allowDynamicResolution && blur.active == overlayFirst;
+                        };
+                        using (var eye = host.BeginEye(i, baseCam, 1, 80f, 4, 0, false, false))
+                        {
+                            if (overlayFirst) check(Overlay(), "Overlay before Post-FX");
+                            check(host.TryBeginEyePostFxSafetyScope(baseCam, components, 1), "Post-FX active");
+                            if (!overlayFirst) check(Overlay(), "Overlay after Post-FX");
+                        }
+                        check(restored && baseCam.allowDynamicResolution && blur.active,
+                            "Eye features restore in reverse acquisition order");
+                    }
+                }
+                using (var pair = host.BeginPair(2, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    var eye = host.BeginEye(0, baseCam, 2, 80f, 4, 0, false, false);
+                    overlayHud.ProjectionSetter = value => eye.Dispose();
+                    check(!Overlay() && !host.HasActiveOverlayStackStereo && overlayHud.projectionMatrix.Marker != 101,
+                        "Eye ending during overlay setup immediately restores the unpublished scope");
+                    overlayHud.ProjectionSetter = null;
+                }
+                var interrupted = host.BeginPair(3, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+                baseCam.AfterDynResWrite = enabled => { if (!enabled) interrupted.Dispose(); };
+                var rejected = host.BeginEye(0, baseCam, 3, 80f, 4, 0, false, false);
+                check(!rejected.Active && host.Active && baseCam.allowDynamicResolution,
+                    "Pair ending during resolution setup restores the camera and leaves the host reusable");
+                baseCam.AfterDynResWrite = null;
             }
 
             // Disposed host fails closed with zero cost

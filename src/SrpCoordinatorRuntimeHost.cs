@@ -431,6 +431,11 @@ namespace Ugevr
         long cameraStackOverflows;
         SrpCameraClassification lastCameraClassification;
         long hostDynamicResolutionRollbackFailures;
+        enum EyeFeature { DynamicResolution, ShaderState, PostFxSafety, OverlayStereo, Count }
+        // Keep the scopes unboxed. Only the acquisition order varies across eyes.
+        readonly EyeFeature[] featureOrder = new EyeFeature[(int)EyeFeature.Count];
+        int featureCount;
+        bool changingEye;
         SrpDynamicResolutionGuard.Scope activeDynamicResolutionScope;
         SrpOverlayStackStereoCoordinator.EyeScope activeOverlayStereoScope;
         Camera activeEyeCamera;
@@ -446,14 +451,7 @@ namespace Ugevr
         bool scannedSourceHdrpCustomEnabled;
         bool scannedSourceLegacyLayerEnabled;
         Camera scannedSourceCamera;
-        readonly int[] scannedHdrpEyeCameraIds = new int[2];
-        readonly int[] scannedHdrpEyePipelineChanges = new int[2];
-        readonly bool[] hasScannedHdrpEyeCamera = new bool[2];
-        readonly bool[] scannedHdrpEyeCustomEnabled = new bool[2];
-        readonly int[] scannedLegacyEyeCameraIds = new int[2];
-        readonly int[] scannedLegacyEyePipelineChanges = new int[2];
-        readonly bool[] hasScannedLegacyEyeCamera = new bool[2];
-        readonly bool[] scannedLegacyEyeLayerEnabled = new bool[2];
+        EyeScanCache hdrpEyes, legacyEyes;
         SrpVolumeScanSummary lastVolumeScan;
         SrpRendererFeatureScanSummary lastRendererFeatureScan;
         SrpHdrpFrameSettingsScanSummary lastHdrpFrameSettingsScan;
@@ -667,50 +665,18 @@ namespace Ugevr
         // Volume scanning cannot guarantee scene-wide dynamic Volume or RendererFeature coverage.
         public bool HasVerifiedUrpPostFxNeutralization => false;
 
-        // Diagnostic indicator: true only when at least one non-empty Volume profile has
-        // a VolumeComponent actually suppressed inside the current eye scope without mutations.
+        bool IsSuppressed(PostFxTargetKind kind) =>
+            Active && coordinator.IsEyeActive && postFx != null && postFx.IsInScope &&
+            postFx.CountActiveSuppressedByKind(kind) > 0 && postFx.GetReport().GameMutatedCount == 0;
+
         public bool HasActiveVolumeNeutralization =>
-            Active &&
-            lastVolumeScan.Succeeded &&
-            lastVolumeScan.ProfilesScanned > 0 &&
-            coordinator.IsEyeActive &&
-            postFx != null &&
-            postFx.IsInScope &&
-            postFx.CountActiveSuppressedByKind(PostFxTargetKind.VolumeComponent) > 0 &&
-            postFx.GetReport().GameMutatedCount == 0;
-
-        // Diagnostic indicator: true only when at least one ScriptableRendererFeature is
-        // actually suppressed inside the current eye scope without mutations.
+            lastVolumeScan.Succeeded && lastVolumeScan.ProfilesScanned > 0 && IsSuppressed(PostFxTargetKind.VolumeComponent);
         public bool HasActiveRendererFeatureNeutralization =>
-            Active &&
-            lastRendererFeatureScan.Succeeded &&
-            coordinator.IsEyeActive &&
-            postFx != null &&
-            postFx.IsInScope &&
-            postFx.CountActiveSuppressedByKind(PostFxTargetKind.RendererFeature) > 0 &&
-            postFx.GetReport().GameMutatedCount == 0;
-
-        // Diagnostic indicator: true only when at least one HDRP FrameSettings hazard bit
-        // is actually suppressed inside the current eye scope without mutations.
+            lastRendererFeatureScan.Succeeded && IsSuppressed(PostFxTargetKind.RendererFeature);
         public bool HasActiveHdrpFrameSettingsNeutralization =>
-            Active &&
-            lastHdrpFrameSettingsScan.Succeeded &&
-            coordinator.IsEyeActive &&
-            postFx != null &&
-            postFx.IsInScope &&
-            postFx.CountActiveSuppressedByKind(PostFxTargetKind.HdrpFrameSettings) > 0 &&
-            postFx.GetReport().GameMutatedCount == 0;
-
-        // Diagnostic indicator: true only when at least one Built-in Post-Processing Stack v2
-        // effect setting is actually suppressed inside the current eye scope without mutations.
+            lastHdrpFrameSettingsScan.Succeeded && IsSuppressed(PostFxTargetKind.HdrpFrameSettings);
         public bool HasActiveLegacyPostProcessNeutralization =>
-            Active &&
-            lastLegacyPostProcessScan.Succeeded &&
-            coordinator.IsEyeActive &&
-            postFx != null &&
-            postFx.IsInScope &&
-            postFx.CountActiveSuppressedByKind(PostFxTargetKind.LegacyPostProcess) > 0 &&
-            postFx.GetReport().GameMutatedCount == 0;
+            lastLegacyPostProcessScan.Succeeded && IsSuppressed(PostFxTargetKind.LegacyPostProcess);
 
         public string LastFaultMessage { get; private set; }
         public Exception LastFaultException { get; private set; }
@@ -1029,7 +995,7 @@ namespace Ugevr
             bool disableOcclusionCulling,
             ISrpRightEyeCullConsumer rightEyeCullConsumer = null)
         {
-            if (!Active || camera == null)
+            if (!Active || changingEye || camera == null)
                 return default(PairLease);
 
             try
@@ -1080,12 +1046,12 @@ namespace Ugevr
                 if (singlePassStereoDetector != null)
                 {
                     var probed = singlePassStereoDetector.Probe();
-                    if (!Active || !pairActive || pairGeneration != gen)
+                    if (!IsCurrentPair(gen))
                         return default(PairLease);
                     lastStereoCapabilitySnapshot = probed;
                 }
                 MaybeLogPipelineSwapDiagnostics();
-                if (!Active || !pairActive || pairGeneration != gen)
+                if (!IsCurrentPair(gen))
                     return default(PairLease);
                 return new PairLease(this, gen, true);
             }
@@ -1108,10 +1074,11 @@ namespace Ugevr
             bool disableOcclusionCulling,
             ISrpShadowCascadeSink shadowSink = null)
         {
-            if (!Active || !pairActive || camera == null)
+            if (!Active || !pairActive || eyeLeaseActive || changingEye || camera == null)
                 return default(EyeLease);
 
-            SrpDynamicResolutionGuard.Scope dynResScope = default(SrpDynamicResolutionGuard.Scope);
+            changingEye = true;
+            long pair = pairGeneration;
             try
             {
                 if (!HooksCurrent && activeUnityCullConsumer != null)
@@ -1119,10 +1086,16 @@ namespace Ugevr
                     coordinator.CullSession.Invalidate();
                     ReleaseActiveCullCapture();
                 }
-                EnsureEyeHdrpFrameSettingsScanned(eyeIndex, camera);
-                EnsureEyeLegacyPostProcessScanned(eyeIndex, camera);
+                EnsureEyePostFxScanned(eyeIndex, camera);
+                if (!IsCurrentPair(pair)) return default;
                 if (dynamicResolutionGuard != null)
-                    dynResScope = dynamicResolutionGuard.BeginScope(camera);
+                {
+                    var resolution = dynamicResolutionGuard.BeginScope(camera);
+                    bool current = IsCurrentPair(pair);
+                    if (resolution.Active)
+                        KeepFeature(EyeFeature.DynamicResolution, ref activeDynamicResolutionScope, resolution, current);
+                    if (!current) return default;
+                }
                 bool occlusion = activeRightEyeCullConsumer != null && !disableOcclusionCulling && camera.useOcclusionCulling;
                 int clampedCascades = cascadeCount < 0 ? 0 :
                     (cascadeCount > StereoShadowCascadePlanner.MaxCascades ? StereoShadowCascadePlanner.MaxCascades : cascadeCount);
@@ -1257,22 +1230,16 @@ namespace Ugevr
                 if (eyeIndex == 1 && cullPathWired &&
                     scope.CullDecision.Action == StereoCullAction.ReuseLeftEyeCull)
                 {
-                    bool consumed = false;
                     try
                     {
-                        consumed = activeRightEyeCullConsumer.ConsumeCullToken(scope.CullDecision.CullToken);
+                        if (!activeRightEyeCullConsumer.ConsumeCullToken(scope.CullDecision.CullToken))
+                            throw new InvalidOperationException("Right-eye cull consumer rejected shared cull token.");
                     }
                     catch
                     {
                         coordinator.CullSession.RevertRightEyeReuse();
                         scope.Dispose();
                         throw;
-                    }
-                    if (!consumed)
-                    {
-                        coordinator.CullSession.RevertRightEyeReuse();
-                        scope.Dispose();
-                        throw new InvalidOperationException("Right-eye cull consumer rejected shared cull token.");
                     }
                     ++cullHandoffsApplied;
                 }
@@ -1282,10 +1249,10 @@ namespace Ugevr
                 {
                     if (unityShadowSink != null)
                     {
-                        bool suppressed = false;
                         try
                         {
-                            suppressed = unityShadowSink.TrySuppressRightEyeShadowPass();
+                            if (!unityShadowSink.TrySuppressRightEyeShadowPass())
+                                throw new InvalidOperationException("Shadow handoff rejected Right-eye shadow map rebind.");
                         }
                         catch
                         {
@@ -1295,15 +1262,6 @@ namespace Ugevr
                             activeShadowHandoff = null;
                             scope.Dispose();
                             throw;
-                        }
-                        if (!suppressed)
-                        {
-                            coordinator.ShadowController.RevertRightEyeReuse();
-                            if (unityShadowSink.HasActiveSnapshot) unityShadowSink.Restore();
-                            unityShadowSink.ReleaseCapturedShadows();
-                            activeShadowHandoff = null;
-                            scope.Dispose();
-                            throw new InvalidOperationException("Shadow handoff rejected Right-eye shadow map rebind.");
                         }
                         activeShadowHandoff = unityShadowSink.Handoff as UnitySrpShadowMapHandoff;
                         ++shadowHandoffsApplied;
@@ -1337,7 +1295,7 @@ namespace Ugevr
                     }
                 }
 
-                activeDynamicResolutionScope = dynResScope;
+                if (!IsCurrentPair(pair)) return default;
                 activeEyeCamera = camera;
                 eyeLeaseActive = true;
                 long leaseGen = ++eyeLeaseGeneration;
@@ -1355,36 +1313,10 @@ namespace Ugevr
                         catch { }
                         throw;
                     }
-                    if (!Active || !eyeLeaseActive || eyeLeaseGeneration != leaseGen ||
-                        !ReferenceEquals(camera, activeEyeCamera) || activeShaderStateScope.Active)
-                    {
-                        if (shaderScope.Active)
-                        {
-                            try
-                            {
-                                shaderScope.Dispose();
-                            }
-                            catch (Exception rollbackEx)
-                            {
-                                ++rollbackCount;
-                                if (disposed || faulted)
-                                {
-                                    LastFaultException = LastFaultException != null
-                                        ? new SrpShaderStateRollbackException(LastFaultException, rollbackEx)
-                                        : rollbackEx;
-                                    if (string.IsNullOrEmpty(LastFaultMessage))
-                                        LastFaultMessage = "BeginEyeShaderStateReentrantRestore: " + rollbackEx.Message;
-                                }
-                                else
-                                {
-                                    TripFault("BeginEyeShaderStateReentrantRestore", rollbackEx);
-                                }
-                            }
-                        }
-                        return default(EyeLease);
-                    }
+                    bool current = IsCurrentEye(leaseGen, camera);
                     if (shaderScope.Active)
-                        activeShaderStateScope = shaderScope;
+                        current = KeepFeature(EyeFeature.ShaderState, ref activeShaderStateScope, shaderScope, current);
+                    if (!current) return default;
                 }
 
                 int leaseCullingMask = (cullPathWired && eyeIndex == 0 && activeUnityCullConsumer != null)
@@ -1394,34 +1326,12 @@ namespace Ugevr
             }
             catch (Exception ex)
             {
-                Exception faultEx = ex;
-                if (dynResScope.Active)
-                {
-                    try { dynResScope.Dispose(); }
-                    catch (Exception rollbackEx)
-                    {
-                        ++hostDynamicResolutionRollbackFailures;
-                        faultEx = new SrpDynamicResolutionRollbackException(ex, rollbackEx);
-                    }
-                }
-                activeDynamicResolutionScope = default(SrpDynamicResolutionGuard.Scope);
                 activeEyeCamera = null;
                 eyeLeaseActive = false;
-                ++rollbackCount;
-                if (disposed || faulted)
-                {
-                    LastFaultException = LastFaultException != null
-                        ? new SrpShaderStateRollbackException(LastFaultException, faultEx)
-                        : faultEx;
-                    if (string.IsNullOrEmpty(LastFaultMessage))
-                        LastFaultMessage = "BeginEye: " + faultEx.Message;
-                }
-                else
-                {
-                    TripFault("BeginEye", faultEx);
-                }
-                return default(EyeLease);
+                RecordEyeFailure("BeginEye", ex, EyeFeature.ShaderState);
+                return default;
             }
+            finally { changingEye = false; }
         }
 
         // Zero-allocation snapshot of all coordinator, scanner, Post-FX, culling,
@@ -1642,12 +1552,12 @@ namespace Ugevr
             catch (Exception ex)
             {
                 result = default(SrpStereoProjectionParityResult);
-                if (Active && pairActive && pairGeneration == expectedPairGen)
+                if (IsCurrentPair(expectedPairGen))
                     TripFault("CheckPairStereoProjectionParity", ex);
                 return false;
             }
 
-            if (!Active || !pairActive || pairGeneration != expectedPairGen)
+            if (!IsCurrentPair(expectedPairGen))
             {
                 result = default(SrpStereoProjectionParityResult);
                 return false;
@@ -1688,7 +1598,7 @@ namespace Ugevr
                 return false;
             }
 
-            if (!Active || !pairActive || pairGeneration != expectedPairGen)
+            if (!IsCurrentPair(expectedPairGen))
             {
                 result = default(SrpRenderScaleCheckResult);
                 return false;
@@ -1699,71 +1609,21 @@ namespace Ugevr
             return checkResult.IsOk;
         }
 
-        // Begins a reversible per-eye Post-FX stereo safety scope bound strictly to the active
-        // EyeLease and activeEyeCamera. Refuses mismatched camera or inactive eye before any mutation,
-        // revalidates the eye lease generation after setup (immediately disposing the scope if a
-        // reentrant getter/setter disposed the host or ended the eye), and ties transactional
-        // restoration into EndEye(), EndPair(), TripFault(), and Dispose().
         public bool TryBeginEyePostFxSafetyScope(Camera eyeCamera, object[] components, int count)
         {
-            if (!Active || !eyeLeaseActive || postFxSafetyGuard == null ||
-                activePostFxSafetyScope.Active || !ReferenceEquals(eyeCamera, activeEyeCamera))
-                return false;
+            long generation = eyeLeaseGeneration;
+            if (postFxSafetyGuard == null || activePostFxSafetyScope.Active ||
+                !IsCurrentEye(generation, eyeCamera)) return false;
 
-            long expectedEyeGen = eyeLeaseGeneration;
             try
             {
                 var scope = postFxSafetyGuard.BeginScope(components, count);
-                if (!scope.Active)
-                    return false;
-
-                // Revalidate that the exact same eye lease is still active after component
-                // getters/setters ran. A reentrant callback may have disposed the host, faulted,
-                // or ended/rotated the eye lease before this method stored activePostFxSafetyScope.
-                if (!Active || !eyeLeaseActive || eyeLeaseGeneration != expectedEyeGen ||
-                    !ReferenceEquals(eyeCamera, activeEyeCamera) || activePostFxSafetyScope.Active)
-                {
-                    try
-                    {
-                        scope.Dispose();
-                    }
-                    catch (Exception rollbackEx)
-                    {
-                        ++rollbackCount;
-                        if (disposed || faulted)
-                        {
-                            LastFaultException = LastFaultException != null
-                                ? new SrpPostFxSafetyRollbackException(LastFaultException, rollbackEx)
-                                : rollbackEx;
-                            if (string.IsNullOrEmpty(LastFaultMessage))
-                                LastFaultMessage = "BeginEyePostFxSafetyReentrantRestore: " + rollbackEx.Message;
-                        }
-                        else
-                        {
-                            TripFault("BeginEyePostFxSafetyReentrantRestore", rollbackEx);
-                        }
-                    }
-                    return false;
-                }
-
-                activePostFxSafetyScope = scope;
-                return true;
+                return scope.Active && KeepFeature(EyeFeature.PostFxSafety, ref activePostFxSafetyScope,
+                    scope, IsCurrentEye(generation, eyeCamera) && !activePostFxSafetyScope.Active);
             }
             catch (Exception ex)
             {
-                ++rollbackCount;
-                if (disposed || faulted)
-                {
-                    LastFaultException = LastFaultException != null
-                        ? new SrpPostFxSafetyRollbackException(LastFaultException, ex)
-                        : ex;
-                    if (string.IsNullOrEmpty(LastFaultMessage))
-                        LastFaultMessage = "BeginEyePostFxSafety: " + ex.Message;
-                }
-                else
-                {
-                    TripFault("BeginEyePostFxSafety", ex);
-                }
+                RecordEyeFailure("BeginEyePostFxSafety", ex, EyeFeature.PostFxSafety);
                 return false;
             }
         }
@@ -1782,9 +1642,9 @@ namespace Ugevr
             Matrix4x4 eyeWorldToCamera = default(Matrix4x4),
             SrpOverlayMatrixRestoreMode viewRestoreMode = SrpOverlayMatrixRestoreMode.Unspecified)
         {
-            if (!Active || !eyeLeaseActive || overlayStackStereoCoordinator == null ||
-                activeOverlayStereoScope.Active || !ReferenceEquals(baseCamera, activeEyeCamera))
-                return false;
+            long generation = eyeLeaseGeneration;
+            if (overlayStackStereoCoordinator == null || activeOverlayStereoScope.Active ||
+                !IsCurrentEye(generation, baseCamera)) return false;
 
             try
             {
@@ -1802,15 +1662,12 @@ namespace Ugevr
                     ++cameraStackOverflows;
                     return false;
                 }
-                if (!scope.Active)
-                    return false;
-                activeOverlayStereoScope = scope;
-                return true;
+                return scope.Active && KeepFeature(EyeFeature.OverlayStereo, ref activeOverlayStereoScope,
+                    scope, IsCurrentEye(generation, baseCamera) && !activeOverlayStereoScope.Active);
             }
             catch (Exception ex)
             {
-                ++rollbackCount;
-                TripFault("BeginEyeOverlayStereo", ex);
+                RecordEyeFailure("BeginEyeOverlayStereo", ex, EyeFeature.OverlayStereo);
                 return false;
             }
         }
@@ -1892,10 +1749,12 @@ namespace Ugevr
             }
         }
 
-        bool IsCurrentEyeLease(long generation)
-        {
-            return eyeLeaseActive && generation == eyeLeaseGeneration;
-        }
+        bool IsCurrentPair(long generation) => Active && pairActive && generation == pairGeneration;
+
+        bool IsCurrentEyeLease(long generation) => Active && eyeLeaseActive && generation == eyeLeaseGeneration;
+
+        bool IsCurrentEye(long generation, Camera camera) =>
+            IsCurrentEyeLease(generation) && ReferenceEquals(camera, activeEyeCamera);
 
         void EndEye(
             long generation,
@@ -1905,8 +1764,10 @@ namespace Ugevr
             UnitySrpShadowMapHandoff directShadowHandoff)
         {
             // Ignore stale or copied EyeLease structs from earlier eyes/pairs.
-            if (!eyeLeaseActive || generation != eyeLeaseGeneration)
-                return;
+            if (!IsCurrentEyeLease(generation)) return;
+            changingEye = true;
+            eyeLeaseActive = false;
+            activeEyeCamera = null;
             try
             {
                 try
@@ -1949,24 +1810,9 @@ namespace Ugevr
                 catch (Exception ex) { TripFault("EndEyeShadowRestore", ex); }
                 try { scope.Dispose(); }
                 catch (Exception ex) { TripFault("EndEye", ex); }
-                var shaderStateEx = TryReleaseActiveShaderStateScope();
-                if (shaderStateEx != null)
-                    TripFault("EndEyeShaderStateRestore", shaderStateEx);
-                var postFxSafetyEx = TryReleaseActivePostFxSafetyScope();
-                if (postFxSafetyEx != null)
-                    TripFault("EndEyePostFxSafetyRestore", postFxSafetyEx);
-                var overlayEx = TryReleaseActiveOverlayStereoScope();
-                if (overlayEx != null)
-                    TripFault("EndEyeOverlayStereoRestore", overlayEx);
-                var dynResEx = TryReleaseActiveDynamicResolutionScope();
-                if (dynResEx != null)
-                    TripFault("EndEyeDynamicResolutionRestore", dynResEx);
+                FinishRestores("EndEye", RestoreScopes());
             }
-            finally
-            {
-                activeEyeCamera = null;
-                eyeLeaseActive = false;
-            }
+            finally { changingEye = false; }
         }
 
         public void Dispose()
@@ -1977,15 +1823,9 @@ namespace Ugevr
             try { if (qualityPresetController != null) qualityPresetController.Reset(); } catch { }
             PerformancePresets?.Dispose();
             try { if (foveationPolicyAdapter != null) foveationPolicyAdapter.Reset(); } catch { }
-            // Dispose callbacks can re-enter and inspect failures of earlier scopes.
-            RecordDisposedRestores("Dispose", new RestoreFailures { Shader = TryReleaseActiveShaderStateScope() });
-            RecordDisposedRestores("Dispose", new RestoreFailures { PostFx = TryReleaseActivePostFxSafetyScope() });
-            RecordDisposedRestores("Dispose", new RestoreFailures { Overlay = TryReleaseActiveOverlayStereoScope() });
-            RecordDisposedRestores("Dispose", new RestoreFailures { Resolution = TryReleaseActiveDynamicResolutionScope() });
+            RestoreScopes(disposing: true);
             ReleaseOwnedBridges();
-            try { if (hdrpFrameSettingsScanner != null) hdrpFrameSettingsScanner.ClearCameraDataCache(); } catch { }
-            try { if (legacyPostProcessScanner != null) legacyPostProcessScanner.ClearCameraLayerCache(); } catch { }
-            try { if (cameraStackClassifier != null) cameraStackClassifier.ClearCache(); } catch { }
+            ClearCameraCaches();
             try
             {
                 if (telemetryExporter != null)
@@ -2076,13 +1916,10 @@ namespace Ugevr
             }
             catch (Exception ex)
             {
-                TripFault("EndPair", failures.Combine(ex));
+                TripFault("EndPair", failures?.Combine(ex) ?? ex);
                 return;
             }
-            if (disposed)
-                RecordDisposedRestores("EndPair", failures);
-            else if (failures.FirstStage != null)
-                TripFault("EndPair" + failures.FirstStage, failures.Combine(null));
+            FinishRestores("EndPair", failures);
         }
 
         void ResetSessionState()
@@ -2097,74 +1934,109 @@ namespace Ugevr
             lastProjectionParityResult = default(SrpStereoProjectionParityResult);
         }
 
-        // Keep the primary exception and all restoration failures in unwind order.
-        // The success path runs per frame, so it must not allocate an exception list.
-        struct RestoreFailures
+        // Setters can end the eye, rotate its lease or dispose the whole host.
+        // Never transfer such a scope to a different camera or a later generation.
+        bool KeepFeature<T>(EyeFeature feature, ref T slot, T scope, bool current) where T : struct, IDisposable
         {
-            public Exception Shader, PostFx, Overlay, Resolution;
-
-            public string FirstStage => Shader != null ? "ShaderStateRestore" :
-                PostFx != null ? "PostFxSafetyRestore" : Overlay != null ? "OverlayStereoRestore" :
-                Resolution != null ? "DynamicResolutionRestore" : null;
-
-            public Exception Combine(Exception primary)
+            if (current)
             {
-                if (Shader != null)
-                    primary = primary == null ? Shader : new SrpShaderStateRollbackException(primary, Shader);
-                if (PostFx != null)
-                    primary = primary == null ? PostFx : new SrpPostFxSafetyRollbackException(primary, PostFx);
-                if (Overlay != null)
-                    primary = primary == null ? Overlay : new SrpOverlayStereoRollbackException(primary, Overlay);
-                if (Resolution != null)
-                    primary = primary == null ? Resolution : new SrpDynamicResolutionRollbackException(primary, Resolution);
-                return primary;
+                slot = scope;
+                featureOrder[featureCount++] = feature;
+                return true;
+            }
+            try { scope.Dispose(); }
+            catch (Exception ex)
+            {
+                if (feature == EyeFeature.DynamicResolution) ++hostDynamicResolutionRollbackFailures;
+                RecordEyeFailure("BeginEye" + feature + "ReentrantRestore", ex, feature);
+            }
+            return false;
+        }
+
+        void RecordEyeFailure(string stage, Exception error, EyeFeature feature)
+        {
+            ++rollbackCount;
+            if (!disposed && !faulted)
+            {
+                TripFault(stage, error);
+                return;
+            }
+            LastFaultException = CombineFailure(feature, LastFaultException, error);
+            if (string.IsNullOrEmpty(LastFaultMessage))
+                LastFaultMessage = stage + ": " + error.Message;
+        }
+
+        static Exception CombineFailure(EyeFeature feature, Exception primary, Exception error)
+        {
+            if (primary == null) return error;
+            switch (feature)
+            {
+                case EyeFeature.ShaderState: return new SrpShaderStateRollbackException(primary, error);
+                case EyeFeature.PostFxSafety: return new SrpPostFxSafetyRollbackException(primary, error);
+                case EyeFeature.OverlayStereo: return new SrpOverlayStereoRollbackException(primary, error);
+                default: return new SrpDynamicResolutionRollbackException(primary, error);
             }
         }
 
-        RestoreFailures RestoreScopes()
+        // Only failures allocate. EndPair can still supply a primary error after unwind.
+        sealed class RestoreFailure
         {
-            return new RestoreFailures {
-                Shader = TryReleaseActiveShaderStateScope(),
-                PostFx = TryReleaseActivePostFxSafetyScope(),
-                Overlay = TryReleaseActiveOverlayStereoScope(),
-                Resolution = TryReleaseActiveDynamicResolutionScope()
-            };
+            public EyeFeature Feature;
+            public Exception Error;
+            public RestoreFailure Previous;
+            public EyeFeature First => Previous == null ? Feature : Previous.First;
+            public Exception Combine(Exception primary) =>
+                CombineFailure(Feature, Previous == null ? primary : Previous.Combine(primary), Error);
         }
 
-        void RecordDisposedRestores(string stage, RestoreFailures failures)
+        void FinishRestores(string stage, RestoreFailure failure)
         {
-            string last = failures.Resolution != null ? "DynamicResolutionRestore" :
-                failures.Overlay != null ? "OverlayStereoRestore" : failures.PostFx != null ? "PostFxSafetyRestore" :
-                failures.Shader != null ? "ShaderStateRestore" : null;
-            if (last == null) return;
-            LastFaultException = failures.Combine(LastFaultException);
-            LastFaultMessage = stage + last + ": " + LastFaultException.Message;
+            if (failure == null) return;
+            if (!disposed && !faulted)
+                TripFault(stage + failure.First + "Restore", failure.Combine(null));
+            else
+            {
+                LastFaultException = failure.Combine(LastFaultException);
+                LastFaultMessage = stage + failure.Feature + "Restore: " + LastFaultException.Message;
+            }
         }
 
-        // Clear ownership before Dispose, which can synchronously re-enter the host.
-        static Exception TryRelease<T>(ref T active) where T : struct, IDisposable
+        RestoreFailure RestoreScopes(bool disposing = false)
+        {
+            RestoreFailure failures = null;
+            while (featureCount > 0)
+            {
+                var feature = featureOrder[--featureCount];
+                try
+                {
+                    switch (feature)
+                    {
+                        case EyeFeature.ShaderState: Release(ref activeShaderStateScope); break;
+                        case EyeFeature.PostFxSafety: Release(ref activePostFxSafetyScope); break;
+                        case EyeFeature.OverlayStereo: Release(ref activeOverlayStereoScope); break;
+                        case EyeFeature.DynamicResolution: Release(ref activeDynamicResolutionScope); break;
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (feature == EyeFeature.DynamicResolution) ++hostDynamicResolutionRollbackFailures;
+                    failures = new RestoreFailure { Feature = feature, Error = ex, Previous = failures };
+                    // Dispose callbacks can inspect failures from earlier scopes.
+                    if (disposing)
+                    {
+                        FinishRestores("Dispose", failures);
+                        failures = null;
+                    }
+                }
+            }
+            return failures;
+        }
+
+        static void Release<T>(ref T active) where T : struct, IDisposable
         {
             var scope = active;
-            active = default(T);
-            try { scope.Dispose(); return null; }
-            catch (Exception ex) { return ex; }
-        }
-
-        Exception TryReleaseActiveShaderStateScope() =>
-            activeShaderStateScope.Active ? TryRelease(ref activeShaderStateScope) : null;
-
-        Exception TryReleaseActivePostFxSafetyScope() =>
-            activePostFxSafetyScope.Active ? TryRelease(ref activePostFxSafetyScope) : null;
-
-        Exception TryReleaseActiveOverlayStereoScope() =>
-            activeOverlayStereoScope.Active ? TryRelease(ref activeOverlayStereoScope) : null;
-
-        Exception TryReleaseActiveDynamicResolutionScope()
-        {
-            if (!activeDynamicResolutionScope.Active) return null;
-            var error = TryRelease(ref activeDynamicResolutionScope);
-            if (error != null) ++hostDynamicResolutionRollbackFailures;
-            return error;
+            active = default;
+            scope.Dispose();
         }
 
         void ReleaseOwnedBridges()
@@ -2273,14 +2145,7 @@ namespace Ugevr
             scannedPipelineChangeCount = pipelineChanges;
             scannedSourceHdrpCustomEnabled = sourceHdrpCustomNow;
             scannedSourceLegacyLayerEnabled = sourceLegacyLayerNow;
-            hasScannedHdrpEyeCamera[0] = false;
-            hasScannedHdrpEyeCamera[1] = false;
-            scannedHdrpEyeCustomEnabled[0] = false;
-            scannedHdrpEyeCustomEnabled[1] = false;
-            hasScannedLegacyEyeCamera[0] = false;
-            hasScannedLegacyEyeCamera[1] = false;
-            scannedLegacyEyeLayerEnabled[0] = false;
-            scannedLegacyEyeLayerEnabled[1] = false;
+            hdrpEyes = legacyEyes = default;
             postFx.Clear();
 
             scratchBehaviours.Clear();
@@ -2316,119 +2181,75 @@ namespace Ugevr
                 : default(SrpHdrpFrameSettingsScanSummary);
         }
 
-        // When HDRP renders via private eye cameras (HighDefinitionCameraPass.eyes[eye])
-        // distinct from the desktop source camera, scan and register the private eye camera's
-        // HDAdditionalCameraData before BeginEye() enters PostFxNeutralizer.BeginScope().
-        // Automatically rescans if customRenderingSettings flips false -> true, and evicts
-        // retired private eye FrameSettings registrations if an eye camera is replaced.
-        void EnsureEyeHdrpFrameSettingsScanned(int eyeIndex, Camera eyeCamera)
+        // A camera replacement or disabling a previously active layer invalidates
+        // registrations for both eyes of that kind. The other eye registers again on use.
+        struct EyeScanCache
         {
-            if (hdrpFrameSettingsScanner == null || postFx == null || eyeCamera == null)
-                return;
-            if (eyeIndex != 0 && eyeIndex != 1)
-                return;
-            int eyeId = eyeCamera.GetInstanceID();
-            if (hasScannedCamera && eyeId == scannedCameraId)
-                return;
-            int pipelineChanges = coordinator.Chokepoint.PipelineChangeCount;
-            bool customNow = hdrpFrameSettingsScanner.IsCustomRenderingSettingsEnabled(eyeCamera);
-            bool customChanged = scannedHdrpEyeCustomEnabled[eyeIndex] != customNow;
-            bool customTurnedOff = scannedHdrpEyeCustomEnabled[eyeIndex] && !customNow;
-            bool cameraReplaced = hasScannedHdrpEyeCamera[eyeIndex] && scannedHdrpEyeCameraIds[eyeIndex] != eyeId;
-
-            if (hasScannedHdrpEyeCamera[eyeIndex] &&
-                !cameraReplaced &&
-                scannedHdrpEyePipelineChanges[eyeIndex] == pipelineChanges &&
-                !customChanged)
-                return;
-
-            if (cameraReplaced || customTurnedOff)
+            struct Entry
             {
-                // Evict all old HdrpFrameSettings targets so retired or customRenderingSettings=false
-                // private eye cameras are never mutated by later scopes, then re-register the active
-                // source camera (if any) before registering the current eye camera.
-                postFx.RemoveTargetsByKind(PostFxTargetKind.HdrpFrameSettings);
-                hdrpFrameSettingsScanner.ClearCameraDataCache();
-                hasScannedHdrpEyeCamera[0] = false;
-                hasScannedHdrpEyeCamera[1] = false;
-                scannedHdrpEyeCustomEnabled[0] = false;
-                scannedHdrpEyeCustomEnabled[1] = false;
-                lastHdrpFrameSettingsScan = scannedSourceCamera != null
-                    ? hdrpFrameSettingsScanner.ScanAndRegister(scannedSourceCamera, postFx)
-                    : default(SrpHdrpFrameSettingsScanSummary);
+                public int CameraId, Pipeline;
+                public bool Enabled, Valid;
             }
+            Entry left, right;
 
-            hasScannedHdrpEyeCamera[eyeIndex] = true;
-            scannedHdrpEyeCameraIds[eyeIndex] = eyeId;
-            scannedHdrpEyePipelineChanges[eyeIndex] = pipelineChanges;
-            scannedHdrpEyeCustomEnabled[eyeIndex] = customNow;
-
-            var eyeScan = hdrpFrameSettingsScanner.ScanAndRegister(eyeCamera, postFx);
-            if (eyeScan.Succeeded && eyeScan.TargetsRegistered > 0)
+            public bool NeedsScan(int eye, int id, int pipeline, bool enabled, out bool evict)
             {
-                lastHdrpFrameSettingsScan = new SrpHdrpFrameSettingsScanSummary(
-                    lastHdrpFrameSettingsScan.CamerasInspected + eyeScan.CamerasInspected,
-                    lastHdrpFrameSettingsScan.FieldsInspected + eyeScan.FieldsInspected,
-                    lastHdrpFrameSettingsScan.TargetsRegistered + eyeScan.TargetsRegistered,
-                    true);
+                var cached = eye == 0 ? left : right;
+                evict = cached.Valid && (cached.CameraId != id || (cached.Enabled && !enabled));
+                if (!evict && cached.Valid && cached.Pipeline == pipeline && cached.Enabled == enabled)
+                    return false;
+                if (evict) left = right = default;
+                var current = new Entry { CameraId = id, Pipeline = pipeline, Enabled = enabled, Valid = true };
+                if (eye == 0) left = current;
+                else right = current;
+                return true;
             }
         }
 
-        // When Built-in RP renders via a separate eye camera carrying its own PostProcessLayer,
-        // scan and register matching PostProcessVolume settings before BeginEye() enters scope.
-        // Handles layer enabled toggles (false -> true and true -> false eviction) and camera
-        // replacement eviction cleanly with 0 B steady-state allocations.
-        void EnsureEyeLegacyPostProcessScanned(int eyeIndex, Camera eyeCamera)
+        void EnsureEyePostFxScanned(int eye, Camera camera)
         {
-            if (legacyPostProcessScanner == null || postFx == null || eyeCamera == null)
-                return;
-            if (coordinator.Chokepoint.Descriptor.Kind != RenderPipelineKind.BuiltIn)
-                return;
-            if (eyeIndex != 0 && eyeIndex != 1)
-                return;
-            int eyeId = eyeCamera.GetInstanceID();
-            if (hasScannedCamera && eyeId == scannedCameraId)
-                return;
-            int pipelineChanges = coordinator.Chokepoint.PipelineChangeCount;
-            bool layerNow = legacyPostProcessScanner.IsLayerEnabled(eyeCamera);
-            bool layerChanged = scannedLegacyEyeLayerEnabled[eyeIndex] != layerNow;
-            bool layerTurnedOff = scannedLegacyEyeLayerEnabled[eyeIndex] && !layerNow;
-            bool cameraReplaced = hasScannedLegacyEyeCamera[eyeIndex] && scannedLegacyEyeCameraIds[eyeIndex] != eyeId;
-
-            if (hasScannedLegacyEyeCamera[eyeIndex] &&
-                !cameraReplaced &&
-                scannedLegacyEyePipelineChanges[eyeIndex] == pipelineChanges &&
-                !layerChanged)
-                return;
-
-            if (cameraReplaced || layerTurnedOff)
+            if (postFx == null || (hdrpFrameSettingsScanner == null && legacyPostProcessScanner == null) ||
+                (eye != 0 && eye != 1)) return;
+            int id = camera.GetInstanceID();
+            if (hasScannedCamera && id == scannedCameraId) return;
+            var pipeline = coordinator.Chokepoint;
+            if (hdrpFrameSettingsScanner != null && hdrpEyes.NeedsScan(eye, id, pipeline.PipelineChangeCount,
+                hdrpFrameSettingsScanner.IsCustomRenderingSettingsEnabled(camera), out bool evictHdrp))
             {
-                postFx.RemoveTargetsByKind(PostFxTargetKind.LegacyPostProcess);
-                legacyPostProcessScanner.ClearCameraLayerCache();
-                hasScannedLegacyEyeCamera[0] = false;
-                hasScannedLegacyEyeCamera[1] = false;
-                scannedLegacyEyeLayerEnabled[0] = false;
-                scannedLegacyEyeLayerEnabled[1] = false;
-                lastLegacyPostProcessScan = scannedSourceCamera != null
-                    ? legacyPostProcessScanner.ScanAndRegister(scannedSourceCamera, postFx)
-                    : default(SrpLegacyPostProcessScanSummary);
+                if (evictHdrp)
+                {
+                    postFx.RemoveTargetsByKind(PostFxTargetKind.HdrpFrameSettings);
+                    hdrpFrameSettingsScanner.ClearCameraDataCache();
+                    lastHdrpFrameSettingsScan = scannedSourceCamera != null
+                        ? hdrpFrameSettingsScanner.ScanAndRegister(scannedSourceCamera, postFx) : default;
+                }
+                var scan = hdrpFrameSettingsScanner.ScanAndRegister(camera, postFx);
+                if (scan.Succeeded && scan.TargetsRegistered > 0)
+                    lastHdrpFrameSettingsScan = new SrpHdrpFrameSettingsScanSummary(
+                        lastHdrpFrameSettingsScan.CamerasInspected + scan.CamerasInspected,
+                        lastHdrpFrameSettingsScan.FieldsInspected + scan.FieldsInspected,
+                        lastHdrpFrameSettingsScan.TargetsRegistered + scan.TargetsRegistered, true);
             }
 
-            hasScannedLegacyEyeCamera[eyeIndex] = true;
-            scannedLegacyEyeCameraIds[eyeIndex] = eyeId;
-            scannedLegacyEyePipelineChanges[eyeIndex] = pipelineChanges;
-            scannedLegacyEyeLayerEnabled[eyeIndex] = layerNow;
-
-            var eyeScan = legacyPostProcessScanner.ScanAndRegister(eyeCamera, postFx);
-            if (eyeScan.Succeeded && eyeScan.TargetsRegistered > 0)
+            if (legacyPostProcessScanner != null && pipeline.Descriptor.Kind == RenderPipelineKind.BuiltIn &&
+                legacyEyes.NeedsScan(eye, id, pipeline.PipelineChangeCount,
+                    legacyPostProcessScanner.IsLayerEnabled(camera), out bool evictLegacy))
             {
-                lastLegacyPostProcessScan = new SrpLegacyPostProcessScanSummary(
-                    lastLegacyPostProcessScan.CamerasInspected + eyeScan.CamerasInspected,
-                    lastLegacyPostProcessScan.LayersActive + eyeScan.LayersActive,
-                    lastLegacyPostProcessScan.VolumesInspected + eyeScan.VolumesInspected,
-                    lastLegacyPostProcessScan.ProfilesScanned + eyeScan.ProfilesScanned,
-                    lastLegacyPostProcessScan.TargetsRegistered + eyeScan.TargetsRegistered,
-                    true);
+                if (evictLegacy)
+                {
+                    postFx.RemoveTargetsByKind(PostFxTargetKind.LegacyPostProcess);
+                    legacyPostProcessScanner.ClearCameraLayerCache();
+                    lastLegacyPostProcessScan = scannedSourceCamera != null
+                        ? legacyPostProcessScanner.ScanAndRegister(scannedSourceCamera, postFx) : default;
+                }
+                var scan = legacyPostProcessScanner.ScanAndRegister(camera, postFx);
+                if (scan.Succeeded && scan.TargetsRegistered > 0)
+                    lastLegacyPostProcessScan = new SrpLegacyPostProcessScanSummary(
+                        lastLegacyPostProcessScan.CamerasInspected + scan.CamerasInspected,
+                        lastLegacyPostProcessScan.LayersActive + scan.LayersActive,
+                        lastLegacyPostProcessScan.VolumesInspected + scan.VolumesInspected,
+                        lastLegacyPostProcessScan.ProfilesScanned + scan.ProfilesScanned,
+                        lastLegacyPostProcessScan.TargetsRegistered + scan.TargetsRegistered, true);
             }
         }
 
@@ -2436,26 +2257,19 @@ namespace Ugevr
         {
             hasScannedCamera = false;
             scannedSourceCamera = null;
-            scannedSourceHdrpCustomEnabled = false;
-            scannedSourceLegacyLayerEnabled = false;
-            hasScannedHdrpEyeCamera[0] = false;
-            hasScannedHdrpEyeCamera[1] = false;
-            scannedHdrpEyeCustomEnabled[0] = false;
-            scannedHdrpEyeCustomEnabled[1] = false;
-            hasScannedLegacyEyeCamera[0] = false;
-            hasScannedLegacyEyeCamera[1] = false;
-            scannedLegacyEyeLayerEnabled[0] = false;
-            scannedLegacyEyeLayerEnabled[1] = false;
-            lastVolumeScan = default(SrpVolumeScanSummary);
-            lastRendererFeatureScan = default(SrpRendererFeatureScanSummary);
-            lastHdrpFrameSettingsScan = default(SrpHdrpFrameSettingsScanSummary);
-            if (hdrpFrameSettingsScanner != null)
-                hdrpFrameSettingsScanner.ClearCameraDataCache();
-            if (legacyPostProcessScanner != null)
-                legacyPostProcessScanner.ClearCameraLayerCache();
-            if (cameraStackClassifier != null)
-                cameraStackClassifier.ClearCache();
-            lastLegacyPostProcessScan = default(SrpLegacyPostProcessScanSummary);
+            hdrpEyes = legacyEyes = default;
+            lastVolumeScan = default;
+            lastRendererFeatureScan = default;
+            lastHdrpFrameSettingsScan = default;
+            lastLegacyPostProcessScan = default;
+            ClearCameraCaches();
+        }
+
+        void ClearCameraCaches()
+        {
+            hdrpFrameSettingsScanner?.ClearCameraDataCache();
+            legacyPostProcessScanner?.ClearCameraLayerCache();
+            cameraStackClassifier?.ClearCache();
         }
 
         void TripFault(string stage, Exception ex)
@@ -2469,18 +2283,9 @@ namespace Ugevr
             PerformancePresets?.Dispose();
             if (foveationPolicyAdapter != null)
                 foveationPolicyAdapter.Reset();
-            Exception effectiveEx = RestoreScopes().Combine(ex);
+            Exception effectiveEx = RestoreScopes()?.Combine(ex) ?? ex;
             ReleaseOwnedBridges();
-            lastVolumeScan = default(SrpVolumeScanSummary);
-            lastRendererFeatureScan = default(SrpRendererFeatureScanSummary);
-            lastHdrpFrameSettingsScan = default(SrpHdrpFrameSettingsScanSummary);
-            if (hdrpFrameSettingsScanner != null)
-                hdrpFrameSettingsScanner.ClearCameraDataCache();
-            if (legacyPostProcessScanner != null)
-                legacyPostProcessScanner.ClearCameraLayerCache();
-            if (cameraStackClassifier != null)
-                cameraStackClassifier.ClearCache();
-            lastLegacyPostProcessScan = default(SrpLegacyPostProcessScanSummary);
+            InvalidatePostFxScan();
             LastFaultException = effectiveEx;
             LastFaultMessage = stage + ": " + effectiveEx.Message;
             if (!loggedFaultDiagnostics && logInfo != null && !disposed)
