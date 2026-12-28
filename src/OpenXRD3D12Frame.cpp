@@ -56,23 +56,10 @@ void D3D12Frame::ChainExtensions(const Frame& frame, detail::Projection& project
     if ((!owner.depthExtensionEnabled && !owner.spaceWarpExtensionEnabled) || !source) return;
     D3D12ProjectionExtensions ext{};
     if (!source->FillProjectionExtensions(frame, ext) || ext.ownerSession != owner.session ||
-        ext.frameDisplayTime != frame.displayTime || ext.depthSwapchain == owner.color ||
-        !ext.depthImageReleasedForFrame || ext.depthRect.extent.width != extent.width ||
-        ext.depthRect.extent.height != extent.height ||
-        !ugevr::depth::MatchedDepthPair(ext.depth[0], ext.depth[1], ext.depthRect)) return;
-
-    bool depthReady = owner.depthExtensionEnabled && ext.enableDepthLayer;
-    bool warpReady = owner.spaceWarpExtensionEnabled && ext.enableSpaceWarp &&
-                     ext.motionImageReleasedForFrame && ext.motionSwapchain != owner.color &&
-                     ext.motionSwapchain != ext.depthSwapchain;
-    for (uint32_t i = 0; i < 2; ++i) {
-        depthReady = depthReady && ugevr::depth::BuildDepthLayerInfo(
-            ext.depth[i], ext.depthSwapchain, i, ext.depthRect, projection.depth[i]);
-        warpReady = warpReady && ugevr::depth::BuildSpaceWarpLayerInfo(
-            ext.depth[i], ext.motion[i], ext.appSpaceDelta, ext.depthSwapchain, ext.motionSwapchain,
-            i, ext.depthRect, ext.motionRect, projection.warp[i]);
-    }
-    projection.Attach(depthReady, warpReady);
+        ext.frameDisplayTime != frame.displayTime || !ext.depthImageReleasedForFrame) return;
+    ext.enableDepthLayer &= owner.depthExtensionEnabled;
+    ext.enableSpaceWarp &= owner.spaceWarpExtensionEnabled && ext.motionImageReleasedForFrame;
+    (void)projection.extensions.AttachToViews(projection.pair, ext);
 }
 
 }

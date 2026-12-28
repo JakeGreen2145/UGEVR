@@ -1,5 +1,6 @@
 #pragma once
 #include "OpenXRFrame.h"
+#include "OpenXRProjection.h"
 #include "../vendor/openxr/openxr.h"
 #include <array>
 #include <vector>
@@ -56,21 +57,8 @@ struct Swapchain final : ImageAdapter {
 
 // All next pointers must remain alive until xrEndFrame returns.
 struct Projection {
-    XrCompositionLayerProjectionView pair[2];
-    XrCompositionLayerDepthInfoKHR depth[2];
-    XrCompositionLayerSpaceWarpInfoFB warp[2];
-
-    // Publish only complete pairs. The order of the per-eye extension
-    // chain is shared by locally copied and externally submitted depth.
-    void Attach(bool hasDepth, bool hasWarp = false) noexcept {
-        for (unsigned i = 0; i < 2; ++i) {
-            pair[i].next = hasWarp ? &warp[i] : nullptr;
-            if (hasDepth) {
-                depth[i].next = pair[i].next;
-                pair[i].next = &depth[i];
-            }
-        }
-    }
+    std::array<XrCompositionLayerProjectionView, 2> pair;
+    OpenXrProjectionExtensions extensions;
 };
 
 template<class Binding, class Image, class Source, class Transfer>
@@ -200,7 +188,7 @@ private:
                 views[i].fov, {owner.color, {{0, 0}, extent}, i}};
         ChainExtensions(frame, projection);
         XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr,
-            0, owner.space, 2, projection.pair};
+            0, owner.space, 2, projection.pair.data()};
         const auto* base = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer);
         info.layerCount = 1;
         info.layers = &base;

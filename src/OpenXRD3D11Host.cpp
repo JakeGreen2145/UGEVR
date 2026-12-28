@@ -110,15 +110,13 @@ struct Host {
             ComPtr<ID3D11Device> device;
             source->GetDevice(&device);
             source.Reset();
-            PFN_xrGetInstanceProcAddr resolve{};
 #ifdef UGEVR_OPENXR_ACTIONS
             if (actions.enabled && !actions.motion) {
                 // This controlled recipient requires the already-bound private
                 // probe. Reject other loaders before any instance or session call.
                 auto module = GetModuleHandleW(path.c_str());
-                if (module && GetProcAddress(module, "ProbeReadActions"))
-                    resolve = detail::Function<PFN_xrGetInstanceProcAddr>(GetProcAddress(module, "xrGetInstanceProcAddr"));
-                if (!resolve) {
+                if (!module || !GetProcAddress(module, "ProbeReadActions") ||
+                    !GetProcAddress(module, "xrGetInstanceProcAddr")) {
                     status.phase = Phase::Failed;
                     status.failedCall = "scripted action loader";
                     status.failure = XR_ERROR_FUNCTION_UNSUPPORTED;
@@ -133,11 +131,7 @@ struct Host {
                 return;
             }
             const bool gazeSupported = bridge->Instance().Status().eyeGazeSupported;
-            if (!resolve) {
-                // The instance owns this exact loader until input cleanup completes.
-                auto module = GetModuleHandleW(path.c_str());
-                if (module) resolve = detail::Function<PFN_xrGetInstanceProcAddr>(GetProcAddress(module, "xrGetInstanceProcAddr"));
-            }
+            const auto resolve = bridge->Instance().Resolver();
             std::unique_ptr<EyeGaze> gaze;
             if (gazeSupported) gaze.reset(new (std::nothrow) EyeGaze(resolve));
             std::unique_ptr<SessionInput> input;

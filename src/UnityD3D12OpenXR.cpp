@@ -448,7 +448,7 @@ void XRState::RenderStep(UnityAdapter* adapter, int id, const Stereo& pair, uint
         if (source.extensions.enableSpaceWarp && report.transfer != Result::Queued) return Stop();
         report.phase = report.transfer == Result::Queued ? XRPhase::Copying : XRPhase::Ready;
     } else if (step == XRStep::ExitSteam) {
-        if (!instance->RequestExit(host.get)) return Stop();
+        if (!instance->RequestExit()) return Stop();
         report.phase = XRPhase::Exiting;
     } else if (step == XRStep::PollSteamExit) {
         unsigned budget = 16;

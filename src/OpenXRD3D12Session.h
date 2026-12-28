@@ -31,19 +31,13 @@ struct D3D12ProjectionProducer {
 using D3D12Restart = Restart;
 using D3D12Stage = Stage;
 
-struct D3D12SessionStatus {
-    XrSessionState state = XR_SESSION_STATE_UNKNOWN;
-    uint64_t generation = 0; // Zero disables frame dispatch.
+struct D3D12SessionStatus : detail::SessionState {
     bool draining = false;
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
     std::optional<d3d12::Result> fence;
-    bool stopped = false;
     bool depthExtensionEnabled = false;
     bool spaceWarpExtensionEnabled = false;
-    D3D12Restart restart = D3D12Restart::None;
-    D3D12Stage reason = D3D12Stage::None;
-    std::optional<XrResult> failure, destroyColor, destroySpace, destroySession, destroyInput, endSession;
-
+    std::optional<XrResult> endSession;
     XrResult projectionCleanup = XR_SUCCESS;
 
     bool SessionLost() const noexcept {

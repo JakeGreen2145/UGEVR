@@ -3,7 +3,7 @@
 #include <atomic>
 #include <new>
 #ifdef UGEVR_V5_MONO
-#include "OpenXRInstance.h"
+#include "OpenXRD3D12Instance.h"
 #include "OpenXRActionMailbox.h"
 #endif
 
@@ -203,7 +203,7 @@ int V5Bind(XrInstance instance, XrSystemId system, const D3D12SessionDispatch* d
     }
 #ifdef UGEVR_V5_MONO
     if (actions.enabled && !route->AttachInput(std::unique_ptr<SessionInput>(
-            new (std::nothrow) Actions(resolveAction, ActionMailbox::Receive, &actions)))) {
+            new (std::nothrow) Actions(runtime.resolve, ActionMailbox::Receive, &actions)))) {
         state = State::Failed;
         return 0;
     }

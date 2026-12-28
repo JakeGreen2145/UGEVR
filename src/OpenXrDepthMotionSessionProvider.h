@@ -27,16 +27,11 @@ struct OpenXrDepthSessionBinding {
     uint32_t minSceneDrawCalls = 2;
 };
 
-struct OpenXrD3D11LayerAssemblyInput {
+struct OpenXrD3D11LayerAssemblyInput : ProjectionImages {
     XrSession activeSession = XR_NULL_HANDLE;
     XrTime predictedDisplayTime = 0;
     bool depthImageReleasedForFrame = false;
     bool motionImageReleasedForFrame = false;
-    XrRect2Di depthRect{};
-    XrRect2Di motionRect{};
-    ugevr::depth::DepthCaptureDescriptor depth[2]{};
-    ugevr::depth::MotionVectorCaptureDescriptor motion[2]{};
-    ugevr::depth::SpaceWarpPoseDelta appSpaceDelta{};
 };
 
 struct OpenXrDepthSessionProviderDiagnostics {

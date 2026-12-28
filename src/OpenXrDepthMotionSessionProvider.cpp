@@ -173,14 +173,9 @@ bool OpenXrDepthMotionSessionProvider::AssembleD3D11FrameLayers(
     std::array<XrCompositionLayerProjectionView, 2>& views,
     OpenXrProjectionExtensions::AttachResult& outResult) noexcept {
     outResult = {};
-    auto detachD3D11 = [&]() noexcept {
-        if (views[0].next == nullptr && views[1].next == nullptr) return;
-        OpenXrProjectionExtensions::AttachInput disabled{};
-        (void)d3d11ProjectionExtensions_.AttachToViews(views, disabled);
-    };
 
     if (!bound_ || !coordinator_.Active() || coordinator_.Draining() || !coordinator_.D3D11Bridge()) {
-        detachD3D11();
+        d3d11ProjectionExtensions_.Detach(views);
         return false;
     }
 
@@ -191,26 +186,19 @@ bool OpenXrDepthMotionSessionProvider::AssembleD3D11FrameLayers(
         input.predictedDisplayTime <= 0 ||
         !input.depthImageReleasedForFrame) {
         // Strip any previously attached nodes from reused views so fallback is clean color-only.
-        detachD3D11();
+        d3d11ProjectionExtensions_.Detach(views);
         ++providerFailClosedCount_;
         return false;
     }
 
-    OpenXrProjectionExtensions::AttachInput attach{};
+    OpenXrProjectionExtensions::AttachInput attach{input};
     attach.depthSwapchain = binding_.depthSwapchain;
     attach.motionSwapchain = binding_.motionSwapchain;
-    attach.depthRect = input.depthRect;
-    attach.motionRect = input.motionRect;
     attach.enableDepthLayer = coordinator_.DepthActive();
     attach.enableSpaceWarp =
         coordinator_.SpaceWarpActive() &&
         binding_.motionSwapchain != XR_NULL_HANDLE &&
         input.motionImageReleasedForFrame;
-    attach.depth[0] = input.depth[0];
-    attach.depth[1] = input.depth[1];
-    attach.motion[0] = input.motion[0];
-    attach.motion[1] = input.motion[1];
-    attach.appSpaceDelta = input.appSpaceDelta;
 
     outResult = d3d11ProjectionExtensions_.AttachToViews(views, attach);
     if (!outResult.depthAttached) {
@@ -262,8 +250,7 @@ bool OpenXrDepthMotionSessionProvider::AssembleD3D12FrameLayers(
 
 void OpenXrDepthMotionSessionProvider::DetachProjectionLayers(
     std::array<XrCompositionLayerProjectionView, 2>& views) noexcept {
-    OpenXrProjectionExtensions::AttachInput disabled{};
-    (void)d3d11ProjectionExtensions_.AttachToViews(views, disabled);
+    d3d11ProjectionExtensions_.Detach(views);
     coordinator_.DetachProjectionLayers(views);
 }
 
