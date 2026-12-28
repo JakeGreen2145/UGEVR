@@ -38,6 +38,7 @@ class Program
         if (args.Length == 1 && args[0] == "--session-checks")
         {
             var timer = Stopwatch.StartNew();
+            AgentChatChecks.Run(Assert);
             RecenterPanelChecks.Run(Assert);
             SessionChecks();
             Console.WriteLine($"Session checks passed in {timer.ElapsedMilliseconds} ms ({checks} assertions)");
@@ -215,6 +216,7 @@ class Program
         AfterEffectsChecks();
         CameraRectOrderChecks();
         InactiveCanvasChecks();
+        AgentChatChecks.Run(Assert);
         SessionChecks();
         TimelineChecks();
         KeyboardProbeChecks();

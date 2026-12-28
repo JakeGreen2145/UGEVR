@@ -316,6 +316,7 @@ public partial class Injector
 
     void ResetPanel()
     {
+        CloseAgentChat();
         panelMenu?.Disarm();
         panelAimHandoff?.Disarm();
         panelAimBlockedFrame = frameId;
@@ -476,12 +477,17 @@ public partial class Injector
                 panelSuspended = false;
                 if (panelAuthoringLines != null) panel.OpenDetails(panelAuthoringLines);
                 if (panelNavigation && panelEditingPlacement) panel.StartPlacementNavigation(panelPlacement);
-                else if (genericPanelOpen) RefreshQuickSettings();
+                else if (genericPanelOpen) { if (!agentChatActive) RefreshQuickSettings(); }
                 else if (panelNavigation) panel.StartProfileNavigation();
             }
             return;
         }
         panel.Move(anchor);
+        if (agentChatActive)
+        {
+            SampleOpenVrAgentChat(anchor);
+            return;
+        }
         if (genericPanelOpen && !panel.EditingProfile)
         {
             ApplyQuickSettings(pointer, head);
@@ -580,6 +586,6 @@ public partial class Injector
         if (!panel.Visible) return;
         if (!PanelFresh(InputClock()) || !PanelEligible() || !PanelEditCurrent()) { ResetPanel(); return; }
         if (panelStereo == null) panelStereo = new RecenterPanelStereo();
-        panelStereo.Draw(panel, head, optics, eyes, panelPlacement);
+        panelStereo.Draw(panel, head, optics, eyes, panelPlacement, agentChatActive ? agentChat : null);
     }
 }

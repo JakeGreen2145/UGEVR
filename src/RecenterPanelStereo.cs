@@ -6,24 +6,33 @@ namespace Ugevr
     internal sealed class RecenterPanelStereo : IDisposable
     {
         readonly RecenterPanelTexture surface = new RecenterPanelTexture();
+        AgentChatPanelTexture chatSurface;
         Material material;
 
         public static bool Supported { get { return StereoQuad.Supported; } }
 
         public void Draw(RecenterPanel panel, RigidPose head, StereoOptics optics, RenderTexture[] eyes,
-            ControlledPanelPlacement preview = ControlledPanelPlacement.Fixed)
+            ControlledPanelPlacement preview = ControlledPanelPlacement.Fixed, AgentChatOverlay chat = null)
         {
             if (!material) material = StereoQuad.CreateMaterial();
-            material.mainTexture = surface.Render(panel.Hover, panel.Pressed, panel.EditingPlacement, preview, panel.NavigatingPlacement, panel);
+            double width = RecenterPanel.Width / panel.ScaledPixelsPerMeter;
+            double height = RecenterPanel.Height / panel.ScaledPixelsPerMeter;
+            if (chat == null)
+                material.mainTexture = surface.Render(panel.Hover, panel.Pressed, panel.EditingPlacement, preview, panel.NavigatingPlacement, panel);
+            else
+            {
+                if (chatSurface == null) chatSurface = new AgentChatPanelTexture();
+                material.mainTexture = chatSurface.Render(chat);
+                width = AgentChatOverlay.Width / AgentChatOverlay.PixelsPerMeter;
+                height = AgentChatOverlay.Height / AgentChatOverlay.PixelsPerMeter;
+            }
             // Borrow a separate depth buffer so scene depth survives the overlay.
             var depth = RenderTexture.GetTemporary(eyes[0].width, eyes[0].height, 24, RenderTextureFormat.Depth);
             try
             {
                 if (!depth || (!depth.IsCreated() && !depth.Create()))
                     throw new InvalidOperationException("Panel depth unavailable.");
-                StereoQuad.Draw(material, eyes, optics, head, panel.Anchor,
-                    .5 * RecenterPanel.Width / panel.ScaledPixelsPerMeter,
-                    .5 * RecenterPanel.Height / panel.ScaledPixelsPerMeter, depth);
+                StereoQuad.Draw(material, eyes, optics, head, panel.Anchor, .5 * width, .5 * height, depth);
             }
             finally { if (depth) RenderTexture.ReleaseTemporary(depth); }
         }
@@ -31,7 +40,7 @@ namespace Ugevr
         public void Dispose()
         {
             try { if (material) UnityEngine.Object.Destroy(material); }
-            finally { material = null; surface.Dispose(); }
+            finally { material = null; surface.Dispose(); chatSurface?.Dispose(); }
         }
     }
 
