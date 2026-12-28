@@ -78,15 +78,13 @@ static class SrpVrsFoveationPolicyBridgeChecks
         // 2. Disabled bridge allocates 0 B and makes 0 sink calls across 1,200 frames
         var disabledBridge = new SrpVrsFoveationPolicyBridge(SrpVrsPolicyBridgeConfig.Disabled, sink);
         var subtleDec = MakeDecision(SrpFoveationTier.Subtle, true, 0.65f, 0.85f);
-        long beforeDis = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 1200; ++i)
+        NoAllocations.OnCurrentThread(check, 1200, i =>
         {
             if (disabledBridge.ApplyDecision(ref subtleDec))
                 throw new InvalidOperationException("Disabled VRS policy bridge must return false");
-        }
-        long afterDis = GC.GetAllocatedBytesForCurrentThread();
-        check(afterDis == beforeDis && sink.ApplyCalls == 0,
-            "Disabled SrpVrsFoveationPolicyBridge allocates 0 B and makes 0 sink calls across 1,200 frames, got " + (afterDis - beforeDis));
+        });
+        check(sink.ApplyCalls == 0,
+            "Disabled bridge never calls the sink");
 
         // 3. 1,200 steady-state unchanged frames: 0 B alloc and exactly 1 sink apply
         var bridge = new SrpVrsFoveationPolicyBridge(envOnCfg, sink);
@@ -96,17 +94,14 @@ static class SrpVrsFoveationPolicyBridgeChecks
               sink.ApplyCalls == 1,
             "First decision applies Subtle tier to sink");
 
-        long beforeSteady = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 1200; ++i)
+        NoAllocations.OnCurrentThread(check, 1200, i =>
         {
             if (!bridge.ApplyDecision(ref subtleDec))
                 throw new InvalidOperationException("Unchanged steady-state decision should return true");
-        }
-        long afterSteady = GC.GetAllocatedBytesForCurrentThread();
-        check(afterSteady == beforeSteady &&
-              sink.ApplyCalls == 1 &&
+        });
+        check(sink.ApplyCalls == 1 &&
               bridge.ReadDiagnostics().SkippedUnchanged == 1200,
-            "Expected 0 B allocated and 0 redundant sink calls across 1,200 unchanged frames, got " + (afterSteady - beforeSteady));
+            "Unchanged frames skip all redundant sink calls");
 
         // 4. Tier escalation & relaxation transitions apply only on change
         var balancedDec = MakeDecision(SrpFoveationTier.Balanced, true, 0.50f, 0.75f);
@@ -202,11 +197,18 @@ static class SrpVrsFoveationPolicyBridgeChecks
               afterReset.RejectedDecisions == 0,
             "Reset() clears applied-tier tracking and zeroes all counters");
 
-        // 9. Production-path regression: SrpVrsFoveationPolicyBridge.CreateForUnity -> D3D12VrsHostTierSink
-        //    -> D3D12FoveatedVrsRuntimeHost actually updates the native preset observed on the next
-        //    PrepareEye(), waits cleanly when GPU resources are in flight, and suspends PrepareEye()/BindEye()
-        //    when Disabled is applied.
-        var transport = new ProductionVrsTransport();
+        var custom = new MockVrsTierSink();
+        var customBridge = SrpVrsFoveationPolicyBridge.CreateForSink(envOnCfg, custom);
+        var narrower = MakeDecision(SrpFoveationTier.Balanced, inner: 0.45f, middle: 0.75f);
+        var wider = MakeDecision(SrpFoveationTier.Balanced, inner: 0.45f, middle: 0.80f);
+        check(customBridge.ApplyDecision(ref balancedDec), "Apply initial custom radii");
+        custom.FailNextApply = true;
+        check(!customBridge.ApplyDecision(ref narrower) && customBridge.ApplyDecision(ref narrower) &&
+              customBridge.ApplyDecision(ref wider) && customBridge.ApplyDecision(ref wider) &&
+              custom.ApplyCalls == 4 && custom.LastInner == 0.45f && custom.LastMiddle == 0.80f,
+            "A radii sink retries failed changes and skips only identical tier and radii");
+
+        var transport = new VrsTransport();
         var prereqs = new D3D12FoveatedVrsPrerequisites
         {
             D3D12Device = new IntPtr(0x1234),
@@ -231,7 +233,6 @@ static class SrpVrsFoveationPolicyBridgeChecks
         };
 
         // Escalate Subtle (1) -> Balanced (2): transport re-initializes at Preset=2 and next PrepareEye observes Preset=2;
-        // production D3D12VrsHostTierSink explicitly advertises ApplyMode == PresetOnly in diagnostics.
         check(prodBridge.ApplyDecision(ref balancedDec) &&
               prodBridge.AppliedTier == SrpFoveationTier.Balanced &&
               transport.ActivePreset == 2u &&
@@ -241,13 +242,16 @@ static class SrpVrsFoveationPolicyBridgeChecks
               prodBridge.ReadDiagnostics().FormatDiagnostic().IndexOf("applyMode=PresetOnly", StringComparison.Ordinal) >= 0,
             "Production bridge escalates D3D12FoveatedVrsRuntimeHost to Preset=2 and reports explicit PresetOnly apply mode");
 
+        check(prodBridge.ApplyDecision(ref narrower) && prodBridge.ReadDiagnostics().SkippedUnchanged == 1,
+            "A preset-only host skips custom radius changes within a tier");
+
         check(vrsHost.PrepareEye(new IntPtr(0x5678), ref eyeInput) &&
               transport.LastPreparedPreset == 2u &&
               transport.PrepareCalls == 1,
             "Next PrepareEye() on production host executes with updated Preset=2");
 
         // Escalate Balanced (2) -> Aggressive (3) while GPU work is in flight: fails closed without latching Aggressive
-        transport.InFlightResources = 1UL;
+        transport.InFlight = 1UL;
         check(!prodBridge.ApplyDecision(ref aggressiveDec) &&
               prodBridge.AppliedTier == SrpFoveationTier.Balanced &&
               transport.ActivePreset == 2u &&
@@ -256,7 +260,7 @@ static class SrpVrsFoveationPolicyBridgeChecks
 
         // Retire fence -> next frame retries Aggressive (3) and succeeds!
         ulong remaining;
-        transport.InFlightResources = 0UL;
+        transport.InFlight = 0UL;
         vrsHost.TryNotifyCompletedFence(1UL, out remaining);
         check(prodBridge.ApplyDecision(ref aggressiveDec) &&
               prodBridge.AppliedTier == SrpFoveationTier.Aggressive &&
@@ -308,7 +312,7 @@ static class SrpVrsFoveationPolicyBridgeChecks
             return deviceRefCount;
         };
 
-        var comTransport = new ComTrackedVrsTransport(addRef, release, () => deviceDestroyed);
+        var comTransport = new VrsTransport(addRef, release, () => deviceDestroyed);
         var comHost = D3D12FoveatedVrsRuntimeHost.TryStart(true, prereqs, comTransport, null, null, addRef, release);
         check(comHost != null && comHost.Active && deviceRefCount == 2 && !deviceDestroyed,
             "COM-tracked VRS host acquired native device ref (refCount=2)");
@@ -334,146 +338,5 @@ static class SrpVrsFoveationPolicyBridgeChecks
               deviceRefCount == 0 &&
               deviceDestroyed,
             "Failed re-initialization during preset transition still balances COM Release cleanly (refCount=0)");
-    }
-
-    sealed class ComTrackedVrsTransport : ID3D12FoveatedVrsAbiTransport
-    {
-        readonly Func<IntPtr, int> addRef;
-        readonly Func<IntPtr, int> release;
-        readonly Func<bool> isDestroyed;
-        IntPtr heldDevice;
-        public uint ActivePreset;
-        public uint LastPreparedPreset;
-        public bool FailNextInitialize;
-        public bool Initialized;
-
-        public ComTrackedVrsTransport(Func<IntPtr, int> addRef, Func<IntPtr, int> release, Func<bool> isDestroyed)
-        {
-            this.addRef = addRef;
-            this.release = release;
-            this.isDestroyed = isDestroyed;
-        }
-
-        public uint GetAbiVersion() => D3D12FoveatedVrsBridge.AbiVersion;
-
-        public int Initialize(IntPtr d3d12Device, ref D3D12VrsInitConfig config)
-        {
-            if (isDestroyed())
-                throw new InvalidOperationException("Dangling ID3D12Device passed to Initialize()");
-            if (FailNextInitialize)
-            {
-                FailNextInitialize = false;
-                return D3D12FoveatedVrsBridge.StatusFailed;
-            }
-            addRef(d3d12Device);
-            heldDevice = d3d12Device;
-            ActivePreset = config.Preset;
-            Initialized = true;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int PrepareEye(IntPtr d3d12CmdList, ref D3D12VrsPrepareEyeInput input)
-        {
-            if (!Initialized || isDestroyed()) return D3D12FoveatedVrsBridge.StatusNotActive;
-            LastPreparedPreset = ActivePreset;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int BindEye(IntPtr d3d12CmdList5, uint eyeIndex, uint passKind, ulong drawCompletionFenceValue)
-        {
-            return Initialized && !isDestroyed() ? D3D12FoveatedVrsBridge.StatusOk : D3D12FoveatedVrsBridge.StatusNotActive;
-        }
-
-        public int NotifyCompletedFence(ulong completedFenceValue, out ulong remainingInFlight)
-        {
-            remainingInFlight = 0UL;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int DiscardPendingEyeUpload(uint eyeIndex) => D3D12FoveatedVrsBridge.StatusOk;
-        public int InvalidateEye(uint eyeIndex) => Initialized ? D3D12FoveatedVrsBridge.StatusOk : D3D12FoveatedVrsBridge.StatusNotActive;
-
-        public int Shutdown(ulong completedFenceValue)
-        {
-            if (Initialized)
-            {
-                Initialized = false;
-                IntPtr dev = heldDevice;
-                heldDevice = IntPtr.Zero;
-                release(dev);
-            }
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int ReadDiagnostics(ref D3D12VrsDiagnostics outDiagnostics)
-        {
-            outDiagnostics.Preset = ActivePreset;
-            outDiagnostics.Active = Initialized ? 1u : 0u;
-            outDiagnostics.Tier2Supported = 1u;
-            outDiagnostics.TileSize = 16u;
-            outDiagnostics.InFlightResources = 0UL;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-    }
-
-    sealed class ProductionVrsTransport : ID3D12FoveatedVrsAbiTransport
-    {
-        public uint ActivePreset;
-        public uint LastPreparedPreset;
-        public ulong InFlightResources;
-        public int PrepareCalls;
-        public int BindCalls;
-        public bool Initialized;
-
-        public uint GetAbiVersion() => D3D12FoveatedVrsBridge.AbiVersion;
-
-        public int Initialize(IntPtr d3d12Device, ref D3D12VrsInitConfig config)
-        {
-            ActivePreset = config.Preset;
-            Initialized = true;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int PrepareEye(IntPtr d3d12CmdList, ref D3D12VrsPrepareEyeInput input)
-        {
-            if (!Initialized) return D3D12FoveatedVrsBridge.StatusNotActive;
-            ++PrepareCalls;
-            LastPreparedPreset = ActivePreset;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int BindEye(IntPtr d3d12CmdList5, uint eyeIndex, uint passKind, ulong drawCompletionFenceValue)
-        {
-            if (!Initialized) return D3D12FoveatedVrsBridge.StatusNotActive;
-            ++BindCalls;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int NotifyCompletedFence(ulong completedFenceValue, out ulong remainingInFlight)
-        {
-            remainingInFlight = InFlightResources;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int DiscardPendingEyeUpload(uint eyeIndex) => D3D12FoveatedVrsBridge.StatusOk;
-        public int InvalidateEye(uint eyeIndex) => Initialized ? D3D12FoveatedVrsBridge.StatusOk : D3D12FoveatedVrsBridge.StatusNotActive;
-
-        public int Shutdown(ulong completedFenceValue)
-        {
-            if (InFlightResources != 0UL)
-                return D3D12FoveatedVrsBridge.StatusInFlightWork;
-            Initialized = false;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int ReadDiagnostics(ref D3D12VrsDiagnostics outDiagnostics)
-        {
-            outDiagnostics.Preset = ActivePreset;
-            outDiagnostics.Active = Initialized ? 1u : 0u;
-            outDiagnostics.Tier2Supported = 1u;
-            outDiagnostics.TileSize = 16u;
-            outDiagnostics.InFlightResources = InFlightResources;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
     }
 }

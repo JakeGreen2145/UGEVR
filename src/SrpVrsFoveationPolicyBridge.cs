@@ -94,46 +94,32 @@ namespace Ugevr
         bool TryApplyTier(SrpFoveationTier tier, float innerRadiusNormalized, float middleRadiusNormalized);
     }
 
-    // Production ISrpVrsTierSink adapter wrapping D3D12FoveatedVrsRuntimeHost.
-    // Explicit preset-only contract (ApplyMode == PresetOnly): native UgevrD3D12FoveatedVrs
-    // ABI v1 selects shading-rate radii internally from D3D12VrsInitConfig.Preset, so this sink
-    // forwards SrpFoveationTier (Disabled=0, Subtle=1, Balanced=2, Aggressive=3) via
-    // TryApplyPolicyTier() and does not store or claim custom policy radii.
-    public sealed class D3D12VrsHostTierSink : ISrpVrsTierSink
+    internal interface IEyeTrackedVrsSink : ISrpVrsTierSink
     {
-        readonly D3D12FoveatedVrsRuntimeHost vrsHost;
-
-        public D3D12FoveatedVrsRuntimeHost VrsHost => vrsHost;
-        public uint ActivePreset => vrsHost != null ? vrsHost.ActivePolicyPreset : 0u;
-        public SrpVrsTierApplyMode ApplyMode => SrpVrsTierApplyMode.PresetOnly;
-
-        public bool IsAvailable =>
-            vrsHost != null && vrsHost.Active && !vrsHost.Draining && !vrsHost.Stopped;
-
-        public D3D12VrsHostTierSink(D3D12FoveatedVrsRuntimeHost vrsHost)
-        {
-            this.vrsHost = vrsHost;
-        }
-
-        public bool TryApplyTier(SrpFoveationTier tier, float innerRadius, float middleRadius)
-        {
-            if (!IsAvailable)
-                return false;
-
-            return vrsHost.TryApplyPolicyTier((uint)tier);
-        }
+        bool EyeTrackingActive { get; }
     }
 
-    // Opt-in, zero-alloc Pillar #2 -> Pillar #3 bridge connecting SrpStereoFoveationDecision
-    // to D3D12FoveatedVrsRuntimeHost (or an injectable ISrpVrsTierSink).
-    // Applies tier transitions ONLY when the tier actually changes, fails closed without
-    // latching failed tiers (so the next frame retries cleanly), and resets applied-tier
-    // tracking on Reset() or sink disconnect.
+    // Preserve the public adapter for callers that construct it directly.
+    public sealed class D3D12VrsHostTierSink : IEyeTrackedVrsSink
+    {
+        public D3D12FoveatedVrsRuntimeHost VrsHost { get; }
+        public uint ActivePreset => VrsHost?.ActivePolicyPreset ?? 0u;
+        public SrpVrsTierApplyMode ApplyMode => SrpVrsTierApplyMode.PresetOnly;
+        public bool IsAvailable => VrsHost?.Active == true;
+        bool IEyeTrackedVrsSink.EyeTrackingActive => VrsHost?.EyeTrackingActive == true;
+
+        public D3D12VrsHostTierSink(D3D12FoveatedVrsRuntimeHost vrsHost) => VrsHost = vrsHost;
+
+        public bool TryApplyTier(SrpFoveationTier tier, float innerRadius, float middleRadius)
+            => VrsHost?.TryApplyPolicyTier((uint)tier) == true;
+    }
+
     public sealed class SrpVrsFoveationPolicyBridge
     {
         readonly SrpVrsPolicyBridgeConfig config;
         readonly ISrpVrsTierSink sink;
-        readonly D3D12VrsHostTierSink directUnitySink;
+        SrpVrsTierApplyMode appliedMode;
+        float appliedInner, appliedMiddle;
 
         bool hasAppliedTier;
         SrpFoveationTier appliedTier;
@@ -147,24 +133,14 @@ namespace Ugevr
         public bool Enabled => config.Enabled;
         public bool HasAppliedTier => hasAppliedTier;
         // Sampling follows each stereo prediction, independently of tier changes.
-        public bool EyeTrackingActive
-        {
-            get
-            {
-                var nv = sink as D3D11NvapiVrsRuntimeHost;
-                if (nv != null) return nv.EyeTrackingActive;
-                return directUnitySink != null && directUnitySink.IsAvailable && directUnitySink.VrsHost.EyeTrackingActive;
-            }
-        }
+        public bool EyeTrackingActive => sink is IEyeTrackedVrsSink tracked && tracked.EyeTrackingActive;
         public SrpFoveationTier AppliedTier => hasAppliedTier ? appliedTier : SrpFoveationTier.Disabled;
 
         public static SrpVrsFoveationPolicyBridge CreateForUnity(
             SrpVrsPolicyBridgeConfig config,
             D3D12FoveatedVrsRuntimeHost vrsHost)
         {
-            if (!config.Enabled || vrsHost == null)
-                return null;
-            return new SrpVrsFoveationPolicyBridge(config, new D3D12VrsHostTierSink(vrsHost));
+            return CreateForSink(config, vrsHost);
         }
 
         public static SrpVrsFoveationPolicyBridge CreateForSink(
@@ -182,7 +158,6 @@ namespace Ugevr
         {
             this.config = config;
             this.sink = sink;
-            this.directUnitySink = sink as D3D12VrsHostTierSink;
         }
 
         public void Reset()
@@ -196,9 +171,8 @@ namespace Ugevr
             rejectedDecisions = 0;
         }
 
-        // Applies a foveation policy decision to the VRS sink only when the tier changes.
-        // Returns true if the target tier is active (newly applied or already applied);
-        // returns false fail-closed when disabled, decision is invalid, or sink fails/disconnects.
+        // Cache only what the sink successfully applied. Native preset-only
+        // hosts derive their radii from the tier and ignore radius changes.
         public bool ApplyDecision(ref SrpStereoFoveationDecision decision)
         {
             if (!config.Enabled)
@@ -210,10 +184,7 @@ namespace Ugevr
                 return false;
             }
 
-            bool sinkAvailable = directUnitySink != null
-                ? directUnitySink.IsAvailable
-                : (sink != null && sink.IsAvailable);
-            if (!sinkAvailable)
+            if (sink == null || !sink.IsAvailable)
             {
                 hasAppliedTier = false;
                 appliedTier = SrpFoveationTier.Disabled;
@@ -221,7 +192,10 @@ namespace Ugevr
                 return false;
             }
 
-            if (hasAppliedTier && appliedTier == decision.Tier)
+            var mode = sink.ApplyMode;
+            if (hasAppliedTier && appliedTier == decision.Tier && appliedMode == mode &&
+                (mode == SrpVrsTierApplyMode.PresetOnly ||
+                 (appliedInner == decision.InnerRadiusNormalized && appliedMiddle == decision.MiddleRadiusNormalized)))
             {
                 ++skippedUnchanged;
                 return true;
@@ -248,6 +222,9 @@ namespace Ugevr
 
             hasAppliedTier = true;
             appliedTier = decision.Tier;
+            appliedMode = mode;
+            appliedInner = decision.InnerRadiusNormalized;
+            appliedMiddle = decision.MiddleRadiusNormalized;
             ++appliedTransitions;
             return true;
         }

@@ -13,7 +13,7 @@ static class NativeInputLocomotionComfortControllerChecks
         assert(!disabled.Enabled, "Disabled comfort controller reports Enabled=false");
         NativeInputComfortOutput output;
         NativeInputComfortDiagnostics diag;
-        CheckNoAllocations(assert, 200, i =>
+        NoAllocations.OnAnyThread(assert, 200, i =>
         {
             assert(!disabled.Step(0.011f, true, 0.5f, 0.5f, 0.9f, out output) && !output.Valid,
                 "Disabled comfort controller returns false");
@@ -141,7 +141,7 @@ static class NativeInputLocomotionComfortControllerChecks
             "Reset clears vignette, snap latch, and diagnostics with zero carryover");
 
         // 7. 1,200 steady-state frames allocate 0 B.
-        CheckNoAllocations(assert, 1200, i =>
+        NoAllocations.OnAnyThread(assert, 1200, i =>
         {
             float turn = (i & 31) < 16 ? 0.85f : 0.0f;
             float moveY = (i & 15) < 8 ? 0.8f : 0.0f;

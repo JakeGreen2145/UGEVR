@@ -117,16 +117,14 @@ static class VrPerformancePresetHostChecks
         }
         check(pool.Current == first && host.Scale.ApplyCount == 1, "No second resize inside the cooldown");
         int lowWidth = 0, lowHeight = 0;
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 1000; ++i)
+        NoAllocations.OnCurrentThread(check, 1000, i =>
         {
             host.CompletedPair(i < 300 ? 25 : 4);
             pool.BeginPair(basis, 4096);
             if (i == 299) { lowWidth = pool.Size.Width; lowHeight = pool.Size.Height; }
-        }
-        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
-        check(bytes == 0 && allocator.Created == 6 && allocator.Released == 0,
-            "1,000 feedback and pooled selection ticks including scale changes allocated " + bytes + " B");
+        });
+        check(allocator.Created == 6 && allocator.Released == 0,
+            "Scale changes reuse the existing eye targets");
         check(lowWidth == 1052 && lowHeight == 772 && pool.Current == null && pool.Size == basis &&
             host.Quality.StepDownCount >= 6 && host.Quality.StepUpCount >= 6,
             "Sustained pressure reaches floor, headroom recovers original odd-sized pair exactly");
@@ -271,14 +269,11 @@ static class VrPerformancePresetHostChecks
         check(asset.Writes == 0, "Brief pressure is absorbed by hysteresis");
 
         float low = 1;
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 1000; ++i)
+        NoAllocations.OnCurrentThread(check, 1000, i =>
         {
             host.CompletedPair(tracker.RecordCompletedPairMs(tick += i < 300 ? 2000 : 400));
             if (i == 299) low = asset.Scale;
-        }
-        long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
-        check(allocated == 0, "1,000 timed feedback ticks allocated " + allocated + " B");
+        });
         check(low == .7f && asset.Scale == 1 && host.Quality.StepDownCount > 0 &&
             host.Quality.StepUpCount > 0 && host.Quality.ValidSamples == 1220 && host.Scale.ApplyCount == asset.Writes,
             "Slow pairs reach configured floor and fast pairs recover to ceiling");

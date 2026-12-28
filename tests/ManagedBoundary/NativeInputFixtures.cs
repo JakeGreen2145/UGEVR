@@ -4,18 +4,6 @@ using Valve.VR;
 
 static class NativeInputFixtures
 {
-    // Construct the delegate before measuring. Include all threads, as native
-    // input adapters can dispatch work to other managed threads.
-    internal static void CheckNoAllocations(Action<bool, string> assert, int iterations, Action<int> tick,
-        [System.Runtime.CompilerServices.CallerFilePath] string file = "",
-        [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
-    {
-        long before = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < iterations; i++) tick(i);
-        long bytes = GC.GetTotalAllocatedBytes(true) - before;
-        assert(bytes == 0, System.IO.Path.GetFileName(file) + " line " + line + " allocated " + bytes + " B");
-    }
-
     internal sealed class HapticsOutput : IOpenXrHapticsOutput, IOpenVrHapticsOutput
     {
         public bool IsAvailable { get; set; } = true;

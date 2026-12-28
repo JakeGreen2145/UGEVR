@@ -97,20 +97,14 @@ namespace Ugevr
         public bool Disposed => disposed;
         public SrpVrsFoveationPolicyBridge Bridge => disposed ? null : bridge;
 
-        public bool Active
+        public bool Active => !disposed && InactiveReason(srpHost, vrsHost) == null;
+
+        static string InactiveReason(SrpCoordinatorRuntimeHost srp, ISrpVrsTierSink vrs)
         {
-            get
-            {
-                if (disposed) return false;
-                var currentSrp = srpHost;
-                if (currentSrp == null || !currentSrp.Active) return false;
-                var quality = currentSrp.QualityPresetController;
-                if (quality == null || !quality.Enabled) return false;
-                var adapter = currentSrp.FoveationPolicyAdapter;
-                if (adapter == null || !adapter.Enabled) return false;
-                var currentVrs = vrsHost;
-                return currentVrs != null && currentVrs.IsAvailable;
-            }
+            if (srp == null || !srp.Active) return "srp_host_inactive";
+            if (srp.QualityPresetController?.Enabled != true) return "srp_quality_preset_disabled";
+            if (srp.FoveationPolicyAdapter?.Enabled != true) return "srp_foveation_policy_disabled";
+            return vrs != null && vrs.IsAvailable ? null : "vrs_host_inactive";
         }
 
         public static bool IsEnvOptInEnabled(Func<string, string> getEnv = null)
@@ -134,10 +128,7 @@ namespace Ugevr
             Func<long> getTimestampTicks = null,
             long timestampFrequency = 0L)
         {
-            if (!optInEnabled)
-                return null;
-
-            return TryCreateForSink(true, srpHost, vrsHost == null ? null : new D3D12VrsHostTierSink(vrsHost),
+            return TryCreateForSink(optInEnabled, srpHost, vrsHost,
                 route, logInfo, logWarning, getTimestampTicks, timestampFrequency);
         }
 
@@ -156,39 +147,14 @@ namespace Ugevr
 
             string resolvedRoute = string.IsNullOrEmpty(route) ? "unknown" : route;
 
-            if (srpHost == null || !srpHost.Active)
+            string reason = InactiveReason(srpHost, vrsHost);
+            if (reason != null)
             {
-                GpuFeatureLifetime.SafeLog(logWarning, "SRP_DYNAMIC_VRS_DISABLED route=" + resolvedRoute + " reason=srp_host_inactive");
+                GpuFeatureLifetime.SafeLog(logWarning, "SRP_DYNAMIC_VRS_DISABLED route=" + resolvedRoute + " reason=" + reason);
                 return null;
             }
 
-            if (srpHost.QualityPresetController == null || !srpHost.QualityPresetController.Enabled)
-            {
-                GpuFeatureLifetime.SafeLog(logWarning, "SRP_DYNAMIC_VRS_DISABLED route=" + resolvedRoute + " reason=srp_quality_preset_disabled");
-                return null;
-            }
-
-            if (srpHost.FoveationPolicyAdapter == null || !srpHost.FoveationPolicyAdapter.Enabled)
-            {
-                GpuFeatureLifetime.SafeLog(logWarning, "SRP_DYNAMIC_VRS_DISABLED route=" + resolvedRoute + " reason=srp_foveation_policy_disabled");
-                return null;
-            }
-
-            if (vrsHost == null || !vrsHost.IsAvailable)
-            {
-                GpuFeatureLifetime.SafeLog(logWarning, "SRP_DYNAMIC_VRS_DISABLED route=" + resolvedRoute + " reason=vrs_host_inactive");
-                return null;
-            }
-
-            var bridge = SrpVrsFoveationPolicyBridge.CreateForSink(
-                new SrpVrsPolicyBridgeConfig(true),
-                vrsHost);
-            if (bridge == null)
-            {
-                GpuFeatureLifetime.SafeLog(logWarning, "SRP_DYNAMIC_VRS_DISABLED route=" + resolvedRoute + " reason=bridge_unavailable");
-                return null;
-            }
-
+            var bridge = new SrpVrsFoveationPolicyBridge(new SrpVrsPolicyBridgeConfig(true), vrsHost);
             long resolvedFreq = timestampFrequency > 0L ? timestampFrequency : Stopwatch.Frequency;
             if (resolvedFreq <= 0L) resolvedFreq = 10000000L;
             var wiring = new SrpVrsPolicyWiring(
@@ -256,8 +222,7 @@ namespace Ugevr
                 return false;
 
             long startTicks = workStartTimestampTicks;
-            inStereoFrameWork = false;
-            workStartTimestampTicks = 0L;
+            CancelStereoFrameWork();
 
             long deltaTicks = getTimestampTicks() - startTicks;
             if (deltaTicks <= 0L)
@@ -336,16 +301,14 @@ namespace Ugevr
             if (disposed)
                 return;
 
-            if (bridge != null)
-                bridge.Reset();
+            bridge.Reset();
 
             totalTicks = 0;
             forwardedTicks = 0;
             failedTicks = 0;
             srpUnavailableTicks = 0;
             recordedFrameSamples = 0;
-            inStereoFrameWork = false;
-            workStartTimestampTicks = 0L;
+            CancelStereoFrameWork();
             loggedSrpUnavailable = false;
             loggedVrsUnavailable = false;
         }
@@ -373,26 +336,13 @@ namespace Ugevr
             if (disposed)
                 return;
 
-            var currentBridge = bridge;
-            finalBridgeDiagnostics = currentBridge != null
-                ? currentBridge.ReadDiagnostics()
-                : default(SrpVrsPolicyBridgeDiagnostics);
-
+            finalBridgeDiagnostics = bridge.ReadDiagnostics();
+            bridge.Reset();
             disposed = true;
-            inStereoFrameWork = false;
-            workStartTimestampTicks = 0L;
+            CancelStereoFrameWork();
             srpHost = null;
             vrsHost = null;
             bridge = null;
-
-            try
-            {
-                if (currentBridge != null)
-                    currentBridge.Reset();
-            }
-            catch
-            {
-            }
 
             if (logInfo != null)
             {

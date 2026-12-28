@@ -164,8 +164,7 @@ static class SrpCameraStackClassifierChecks
         urpClassifier.ResetStats();
         int lookupsBefore = lookupCalls;
 
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 1000; ++i)
+        NoAllocations.OnCurrentThread(check, 1000, i =>
         {
             var rBase = urpClassifier.Classify(baseCam, RenderPipelineKind.Universal);
             var rOver = urpClassifier.Classify(overlayHud, RenderPipelineKind.Universal, baseCam);
@@ -173,10 +172,7 @@ static class SrpCameraStackClassifierChecks
             bool ok = urpClassifier.TryReadOverlayStack(baseCam, stackBuf, out sc);
             if (rBase.Role != SrpCameraRole.WorldBase || rOver.Role != SrpCameraRole.Overlay || !ok || sc != 2)
                 throw new InvalidOperationException("Unexpected classification in 0-alloc steady-state loop");
-        }
-        long after = GC.GetAllocatedBytesForCurrentThread();
-        check(after == before,
-            "Expected 0 B allocated across 2,000 SrpCameraStackClassifier classifications + 1,000 stack reads, got " + (after - before));
+        });
         check(lookupCalls == lookupsBefore && urpClassifier.CacheMisses == 0 && urpClassifier.TotalClassifications == 2000,
             "100% cache hit rate with zero GetComponent lookups in steady state");
 
@@ -241,8 +237,7 @@ static class SrpCameraStackClassifierChecks
                     "FormatLine includes overlaysObserved=2 and cameraStackOverflows=1");
 
                 // 0 B steady-state allocation across 1,000 host BeginPair + TryReadOverlayStack cycles
-                long beforeHost = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 2; i < 1002; ++i)
+                NoAllocations.OnCurrentThread(check, 1000, i =>
                 {
                     using (var pair = host.BeginPair(i, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
                     {
@@ -251,10 +246,7 @@ static class SrpCameraStackClassifierChecks
                         if (!pair.Active || !host.TryReadOverlayStack(baseCam, stackBuf, out lw, out lr, out lt) || lt || lw != 2)
                             throw new InvalidOperationException("Unexpected host camera-stack state in 0-alloc loop");
                     }
-                }
-                long afterHost = GC.GetAllocatedBytesForCurrentThread();
-                check(afterHost == beforeHost,
-                    "Expected 0 B allocated across 1,000 host BeginPair + TryReadOverlayStack cycles, got " + (afterHost - beforeHost));
+                }, start: 2);
             }
 
             var features = new SrpCoordinatorConfig(true, false, false, true, enableOverlayStackStereo: true,

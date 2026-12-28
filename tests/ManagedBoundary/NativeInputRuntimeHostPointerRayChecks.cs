@@ -32,7 +32,7 @@ static class NativeInputRuntimeHostPointerRayChecks
             "AttachPointerRayRouter must refuse disabled router");
 
         disabledHost.Tick(0.011f, true, NativeInputSixDofFlags.None);
-        CheckNoAllocations(assert, 400, i => disabledHost.Tick(0.011f, true, NativeInputSixDofFlags.None));
+        NoAllocations.OnAnyThread(assert, 400, i => disabledHost.Tick(0.011f, true, NativeInputSixDofFlags.None));
         assert(!disabledHost.LastPointerRayState.Valid &&
             disabledHost.PointerRayDiagnostics.FramesStepped == 0,
             "Disabled pointer ray host stays inactive");
@@ -96,7 +96,7 @@ static class NativeInputRuntimeHostPointerRayChecks
         // 1,000 steady-state 0 B ticks
         ctrlSource.RightTrigger = 0.0f;
         host.Tick(0.011f, true, NativeInputSixDofFlags.None);
-        CheckNoAllocations(assert, 1000, i =>
+        NoAllocations.OnAnyThread(assert, 1000, i =>
         {
             ctrlSource.RightTrigger = (i % 40) < 20 ? 0.85f : 0.15f;
             host.Tick(0.011f, true, NativeInputSixDofFlags.None);

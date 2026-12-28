@@ -22,7 +22,7 @@ static class NativeInputTwoHandedAimSolverChecks
         NativeInputHandPose solved;
         bool isTwoHanded;
         NativeInputTwoHandedAimDiagnostics diag;
-        CheckNoAllocations(assert, 200, i =>
+        NoAllocations.OnAnyThread(assert, 200, i =>
         {
             assert(!disabled.Solve(ref snap, out solved, out isTwoHanded) && !isTwoHanded,
                 "Disabled two-handed aim solver returns false");
@@ -67,7 +67,7 @@ static class NativeInputTwoHandedAimSolverChecks
         assert(Math.Abs(aimFwd.Y - 1.0f) < 1e-4f, "Collinear straight-up aim points +Z straight up");
 
         // 5. 1,200 steady-state frames allocate 0 B.
-        CheckNoAllocations(assert, 1200, i =>
+        NoAllocations.OnAnyThread(assert, 1200, i =>
         {
             ulong ts = (ulong)(1000 + i);
             snap.TimestampNs = ts;

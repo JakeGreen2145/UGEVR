@@ -12,7 +12,7 @@ static class NativeInputHapticsWiringChecks
         assert(host.Tick(0.011f, true, NativeInputSixDofFlags.None) && output.Pulses == 2,
             route + " warmup emits left and right pulses");
         string tickMessage = route + " steady-state tick succeeds";
-        CheckNoAllocations(assert, 200, i =>
+        NoAllocations.OnAnyThread(assert, 200, i =>
         {
             transport.Sequence++;
             assert(host.Tick(0.011f, true, NativeInputSixDofFlags.None), tickMessage);

@@ -76,7 +76,7 @@ static class NativeInputSixDofPoseProviderChecks
 
         NativeInputSixDofSnapshot snap;
         NativeInputSixDofDiagnostics diag;
-        CheckNoAllocations(assert, 200, i => assert(!disabledProvider.Sample(out snap), "Disabled 6DOF provider returns false"));
+        NoAllocations.OnAnyThread(assert, 200, i => assert(!disabledProvider.Sample(out snap), "Disabled 6DOF provider returns false"));
         disabledProvider.ReadDiagnostics(out diag);
         assert(diag.FramesSampled == 0UL,
             "Disabled 6DOF provider performs 0 samples");
@@ -88,7 +88,7 @@ static class NativeInputSixDofPoseProviderChecks
             snap.LeftHand.PoseValid && snap.RightHand.PoseValid,
             "Warmup 6DOF sample succeeds for HMD + both hands");
 
-        CheckNoAllocations(assert, 1200, i =>
+        NoAllocations.OnAnyThread(assert, 1200, i =>
         {
             ulong ts = (ulong)(2000 + i);
             left.Position.X = -0.3f + (i & 7) * 0.01f;
@@ -219,7 +219,7 @@ static class NativeInputSixDofPoseProviderChecks
         // 0 B steady-state OpenVR sampling.
         vrPoses[1] = MakeOpenVrPose(-0.25f, 1.0f, 0.35f, true, true, true, ETrackingResult.Running_OK);
         vrPoses[2] = MakeOpenVrPose(0.25f, 1.0f, 0.35f, false, true, true, ETrackingResult.Running_OK);
-        CheckNoAllocations(assert, 1000, i =>
+        NoAllocations.OnAnyThread(assert, 1000, i =>
         {
             vrAdapter.UpdateFromTrackedPoses(vrPoses, 1u, 2u, (ulong)(10000 + i));
             assert(vrProvider.Sample(out snap) && snap.Valid && snap.LeftHand.PoseValid && snap.RightHand.PoseValid,

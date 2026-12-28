@@ -33,7 +33,7 @@ static class NativeInputRuntimeHostWeaponMountChecks
         assert(hostDisabled.SetWeaponMountTarget(target), "SetWeaponMountTarget succeeds on disabled mount host");
         assert(hostDisabled.Tick(0.011f, true, NativeInputSixDofFlags.None), "Warmup tick with disabled mount succeeds");
 
-        CheckNoAllocations(assert, 200, i =>
+        NoAllocations.OnAnyThread(assert, 200, i =>
         {
             assert(hostDisabled.Tick(0.011f, true, NativeInputSixDofFlags.None), "Disabled mount tick succeeds");
         });
@@ -55,7 +55,7 @@ static class NativeInputRuntimeHostWeaponMountChecks
             Math.Abs(target.position.z - 0.6f) < 1e-4f,
             "Active weapon mount host applies right-hand 6DOF pose to bound Transform");
 
-        CheckNoAllocations(assert, 1000, i =>
+        NoAllocations.OnAnyThread(assert, 1000, i =>
         {
             ulong ts = (ulong)(200 + i);
             right.Position.X = 0.5f + (i & 7) * 0.01f;

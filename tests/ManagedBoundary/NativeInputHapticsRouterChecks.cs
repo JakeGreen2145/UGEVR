@@ -71,7 +71,7 @@ static class NativeInputHapticsRouterChecks
         var sink = new FakeHapticsSink();
         var disabled = new NativeInputHapticsRouter(false, sink);
 
-        CheckNoAllocations(assert, 200, i =>
+        NoAllocations.OnAnyThread(assert, 200, i =>
         {
             if (disabled.PollAndDispatch(bridge, true)) throw new Exception("Disabled router must return false");
         });
@@ -91,7 +91,7 @@ static class NativeInputHapticsRouterChecks
             "Unchanged haptics sequence does not emit duplicate pulses");
 
         // 0 B steady-state allocation across 500 polls with incrementing sequences.
-        CheckNoAllocations(assert, 500, i =>
+        NoAllocations.OnAnyThread(assert, 500, i =>
         {
             transport.Sequence = (ulong)(i + 2);
             if (!router.PollAndDispatch(bridge, true)) throw new Exception("Steady-state PollAndDispatch failed");
@@ -181,7 +181,7 @@ static class NativeInputHapticsRouterChecks
             "Host starts cleanly with disabled haptics router");
         assert(hostDisabledHaptics.Tick(0.011f, true, NativeInputSixDofFlags.None), "Warm tick succeeds");
 
-        CheckNoAllocations(assert, 300, i =>
+        NoAllocations.OnAnyThread(assert, 300, i =>
         {
             if (!hostDisabledHaptics.Tick(0.011f, true, NativeInputSixDofFlags.None))
                 throw new Exception("Disabled-haptics host Tick failed");
@@ -204,7 +204,7 @@ static class NativeInputHapticsRouterChecks
             transport.SixDofFlags == (uint)enabledRouter.EffectiveSixDofFlags,
             "Host Tick dispatches haptics and synchronizes 6DOF preset flags");
 
-        CheckNoAllocations(assert, 300, i =>
+        NoAllocations.OnAnyThread(assert, 300, i =>
         {
             transport.Sequence = (ulong)(20 + i);
             if (!host.Tick(0.011f, true, NativeInputSixDofFlags.None))

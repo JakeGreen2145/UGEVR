@@ -3,7 +3,7 @@ using System;
 namespace Ugevr
 {
     // Device acquisition is deferred until Unity owns a live D3D11 eye texture.
-    public sealed class D3D11NvapiVrsRuntimeHost : ISrpVrsTierSink, IDisposable
+    public sealed class D3D11NvapiVrsRuntimeHost : IEyeTrackedVrsSink, IDisposable
     {
         readonly D3D11NvapiVrsBridge bridge;
         readonly Action<string> warn;

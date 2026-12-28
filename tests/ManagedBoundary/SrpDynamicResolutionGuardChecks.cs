@@ -178,8 +178,7 @@ static class SrpDynamicResolutionGuardChecks
         // 8. Zero-alloc steady-state verification across 2,000 scopes
         guard.ResetStats();
         cam.allowDynamicResolution = true;
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 2000; ++i)
+        NoAllocations.OnCurrentThread(check, 2000, i =>
         {
             using (var s = guard.BeginScope(cam))
             {
@@ -188,10 +187,7 @@ static class SrpDynamicResolutionGuardChecks
             }
             if (!cam.allowDynamicResolution)
                 throw new InvalidOperationException("Expected allowDynamicResolution restored in 0-alloc loop");
-        }
-        long after = GC.GetAllocatedBytesForCurrentThread();
-        check(after == before,
-            "Expected 0 B allocated across 2,000 SrpDynamicResolutionGuard scopes, got " + (after - before));
+        });
         check(guard.ReadDiagnostics().SuppressionsApplied == 2000,
             "Exact 2,000 suppressions tracked in diagnostics");
 
@@ -291,8 +287,7 @@ static class SrpDynamicResolutionGuardChecks
                 "FormatLine includes dynResScopesApplied=2 and dynResRollbackFailures=0");
 
             // 9c. Zero-alloc steady state across 1,000 stereo pairs (2,000 eye scopes)
-            long beforeHost = GC.GetAllocatedBytesForCurrentThread();
-            for (int f = 2; f < 1002; ++f)
+            NoAllocations.OnCurrentThread(check, 1000, f =>
             {
                 using (var pair = hostOn.BeginPair(f, unityCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
                 {
@@ -311,10 +306,7 @@ static class SrpDynamicResolutionGuardChecks
                     if (!unityCam.allowDynamicResolution)
                         throw new InvalidOperationException("Expected allowDynamicResolution=true after right eye");
                 }
-            }
-            long afterHost = GC.GetAllocatedBytesForCurrentThread();
-            check(afterHost == beforeHost,
-                "Expected 0 B allocated across 1,000 host stereo pairs with dynamic resolution guard, got " + (afterHost - beforeHost));
+            }, start: 2);
             check(hostOn.DynamicResolutionScopesApplied == 2002,
                 "Exact 2,002 dynamic resolution scopes applied across 1,001 pairs");
         }

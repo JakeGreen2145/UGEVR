@@ -28,7 +28,7 @@ static class NativeInputRuntimeHostHeightCalibrationChecks
         assert(!hostDisabled.TryRecenterPlayspace() && !hostDisabled.TryRecalibrateHeight() && !hostDisabled.SetStandingMode(false),
             "Disabled height calibrator refuses recenter/recalibrate/mode switch");
         assert(hostDisabled.Tick(0.011f, true, NativeInputSixDofFlags.None), "Warmup tick with disabled calibrator succeeds");
-        CheckNoAllocations(assert, 200, i =>
+        NoAllocations.OnAnyThread(assert, 200, i =>
         {
             assert(hostDisabled.Tick(0.011f, true, NativeInputSixDofFlags.None), "Disabled calibrator tick succeeds");
         });
@@ -75,7 +75,7 @@ static class NativeInputRuntimeHostHeightCalibrationChecks
             "SetStandingMode(true) restores standing height offset");
 
         // 3. 1,000 steady-state calibrated ticks allocate 0 B.
-        CheckNoAllocations(assert, 1000, i =>
+        NoAllocations.OnAnyThread(assert, 1000, i =>
         {
             ulong ts = (ulong)(200 + i);
             hmd.TimestampNs = ts;
