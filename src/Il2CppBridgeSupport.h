@@ -198,8 +198,7 @@ bool SehReadInjected(T* output, void (*fn)(Params...), Args... args) noexcept {
     return false;
 }
 
-// Audio and depth pin managed wrappers across eye renders. Check both the
-// managed type and the native identity before modifying or restoring state.
+// Check the managed type on admission and native identity before modifying or restoring state.
 template <typename Status, bool checkClass>
 Status ValidateTrackedObject(Il2CppRuntimeApi* api, uint64_t& readFaults, Il2CppObject* object,
                              Il2CppClass* requiredClass, void* expected, void** output) noexcept {
@@ -207,27 +206,14 @@ Status ValidateTrackedObject(Il2CppRuntimeApi* api, uint64_t& readFaults, Il2Cpp
     if (!object) return Status::InvalidArgument;
     if (!api || (checkClass && !requiredClass)) return Status::MissingExport;
     void* native = nullptr;
-    const auto status = api->TryReadCachedNativePtr(object, &native);
+    const auto status = checkClass ? api->TryReadTypedNativePtr(object, requiredClass, &native)
+                                   : api->TryReadCachedNativePtr(object, &native);
     if (status == Il2CppRuntimeStatus::NotUnityObject) return Status::InvalidObjectType;
     if (status == Il2CppRuntimeStatus::ReadFault) {
         ++readFaults;
         return Status::ReadFault;
     }
     if (status != Il2CppRuntimeStatus::Ok || !native) return Status::DestroyedObject;
-    if constexpr (checkClass) {
-        const auto getClass = api->Exports().object_get_class;
-        if (!getClass) return Status::MissingExport;
-        Il2CppClass* actual = nullptr;
-        if (!SehRead(&actual, getClass, object)) {
-            ++readFaults;
-            return Status::ReadFault;
-        }
-        if (!actual) return Status::InvalidObjectType;
-        bool matches = false;
-        if (api->IsSubclassOf(actual, requiredClass, &matches) != Il2CppRuntimeStatus::Ok)
-            return Status::MissingExport;
-        if (!matches) return Status::InvalidObjectType;
-    }
     if (expected && expected != native) return Status::DestroyedObject;
     if (output) *output = native;
     return Status::Ok;
@@ -245,50 +231,6 @@ int32_t FindTracked(const Entry (&entries)[capacity], size_t used, void* Entry::
     if (free < 0 && used < capacity) free = static_cast<int32_t>(used);
     if (freeIndex) *freeIndex = free;
     return -1;
-}
-
-enum class SubclassCheckResult : uint8_t {
-    Match = 0,
-    Mismatch = 1,
-    ReadFault = 2,
-};
-
-// Call under SEH. Some runtimes only expose parent traversal, which can fault.
-inline bool IsSubclass(
-    const Il2CppRuntimeExports& exports,
-    Il2CppClass* cls,
-    Il2CppClass* targetClass) noexcept {
-    if (!cls || !targetClass) return false;
-    if (cls == targetClass) return true;
-    if (exports.class_is_subclass_of) {
-        return exports.class_is_subclass_of(cls, targetClass, false);
-    }
-    if (!exports.class_get_parent) return false;
-    Il2CppClass* current = exports.class_get_parent(cls);
-    for (int depth = 0; current && depth < Il2CppRuntimeApi::kMaxInheritanceDepth; ++depth) {
-        if (current == targetClass) return true;
-        Il2CppClass* next = exports.class_get_parent(current);
-        if (next == current) break;
-        current = next;
-    }
-    return false;
-}
-
-inline SubclassCheckResult SafeCheckSubclass(
-    const Il2CppRuntimeExports& exports,
-    Il2CppObject* obj,
-    Il2CppClass* targetClass) noexcept {
-    if (!obj || !targetClass || !exports.object_get_class) {
-        return SubclassCheckResult::Mismatch;
-    }
-    __try {
-        Il2CppClass* cls = exports.object_get_class(obj);
-        return IsSubclass(exports, cls, targetClass)
-            ? SubclassCheckResult::Match
-            : SubclassCheckResult::Mismatch;
-    } __except (SehFilter(GetExceptionCode())) {
-        return SubclassCheckResult::ReadFault;
-    }
 }
 
 } // namespace ugevr::il2cpp

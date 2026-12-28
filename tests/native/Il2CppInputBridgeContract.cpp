@@ -1,3 +1,4 @@
+#include "MockIl2CppCanvasInputFlags.h"
 // Native contract tests for Il2CppInputBridge across Unity 2018-2023 direct
 // (Il2CppString*) and Unity 6000 _Injected (ManagedSpanWrapper*) ABIs.
 #include "../../src/Il2CppInputBridge.h"
@@ -11,13 +12,6 @@
 namespace {
 
 using namespace ugevr::il2cpp;
-
-constexpr uint32_t kStripAll = 1u << 0;
-constexpr uint32_t kStripAxisRaw = 1u << 1;
-constexpr uint32_t kStripAllAxis = 1u << 2;
-constexpr uint32_t kStripMousePos = 1u << 3;
-constexpr uint32_t kFaultOnGetKey = 1u << 4;
-constexpr uint32_t kReturnNanAxis = 1u << 5;
 
 struct MockApi {
     void (*resetState)(uint32_t) = nullptr;
@@ -315,11 +309,11 @@ int main() {
         std::fprintf(stderr, "TestUninitialized failed: %d\n", rc);
         return rc;
     }
-    if (const int rc = RunAbiSuite("MockIl2CppInput2021.dll", Il2CppInputAbiMode::Direct2018To2023)) {
+    if (const int rc = RunAbiSuite("MockIl2CppCanvasInput2021.dll", Il2CppInputAbiMode::Direct2018To2023)) {
         std::fprintf(stderr, "Direct2018To2023 suite failed: %d\n", rc);
         return rc;
     }
-    if (const int rc = RunAbiSuite("MockIl2CppInput6000.dll", Il2CppInputAbiMode::Marshalled6000)) {
+    if (const int rc = RunAbiSuite("MockIl2CppCanvasInput6000.dll", Il2CppInputAbiMode::Marshalled6000)) {
         std::fprintf(stderr, "Marshalled6000 suite failed: %d\n", rc);
         return rc;
     }

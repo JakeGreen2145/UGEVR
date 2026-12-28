@@ -29,46 +29,30 @@ size_t StripDllSuffixLength(const char* text) noexcept {
 }
 
 Il2CppRuntimeStatus SafeInspectAndReadCachedPtr(
-    const Il2CppRuntimeExports& exports,
-    Il2CppClass* unityObjectClass,
+    const Il2CppRuntimeApi& api,
+    Il2CppClass* requiredClass,
     size_t cachedPtrOffset,
     Il2CppObject* object,
     void** outNativePtr) noexcept {
     __try {
-        Il2CppClass* objClass = exports.object_get_class(object);
-        if (!objClass) {
-            return Il2CppRuntimeStatus::NotUnityObject;
-        }
-
-        bool isUnityObject = (objClass == unityObjectClass);
-        if (!isUnityObject) {
-            if (exports.class_is_subclass_of) {
-                isUnityObject = exports.class_is_subclass_of(objClass, unityObjectClass, false);
-            } else if (exports.class_get_parent) {
-                Il2CppClass* current = exports.class_get_parent(objClass);
-                for (int depth = 0; current && depth < Il2CppRuntimeApi::kMaxInheritanceDepth; ++depth) {
-                    if (current == unityObjectClass) {
-                        isUnityObject = true;
-                        break;
-                    }
-                    Il2CppClass* next = exports.class_get_parent(current);
-                    if (next == current) break;
-                    current = next;
-                }
-            } else {
-                return Il2CppRuntimeStatus::MissingExport;
-            }
-        }
-
-        if (!isUnityObject) {
-            return Il2CppRuntimeStatus::NotUnityObject;
-        }
+        Il2CppClass* cls = api.Exports().object_get_class(object);
+        if (!cls) return Il2CppRuntimeStatus::NotUnityObject;
+        bool matches = false;
+        auto status = api.IsSubclassOf(cls, api.UnityObjectClass(), &matches);
+        if (status != Il2CppRuntimeStatus::Ok) return status;
+        if (!matches) return Il2CppRuntimeStatus::NotUnityObject;
 
         const uint8_t* ptrAddress = reinterpret_cast<const uint8_t*>(object) + cachedPtrOffset;
         void* nativePtr = nullptr;
         std::memcpy(&nativePtr, ptrAddress, sizeof(void*));
+        if (!nativePtr) return Il2CppRuntimeStatus::DestroyedObject;
+        if (requiredClass) {
+            status = api.IsSubclassOf(cls, requiredClass, &matches);
+            if (status != Il2CppRuntimeStatus::Ok) return status;
+            if (!matches) return Il2CppRuntimeStatus::NotUnityObject;
+        }
         *outNativePtr = nativePtr;
-        return nativePtr != nullptr ? Il2CppRuntimeStatus::Ok : Il2CppRuntimeStatus::DestroyedObject;
+        return Il2CppRuntimeStatus::Ok;
     } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
                 GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
                 GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
@@ -246,99 +230,58 @@ Il2CppRuntimeStatus Il2CppRuntimeApi::FindClass(
     const char* ns = namespaceName ? namespaceName : "";
     const bool hasHint = assemblyHint && assemblyHint[0] != '\0';
 
-    if (hasHint && exports_.image_get_name) {
-        for (size_t i = 0u; i < assemblyCount; ++i) {
+    const bool prefer = hasHint && exports_.image_get_name;
+    if (hasHint && strictAssemblyHint && !prefer) return Il2CppRuntimeStatus::MissingExport;
+    // Search matching images first, then only nonmatching images if permitted.
+    const int passes = prefer && !strictAssemblyHint ? 2 : 1;
+    for (int pass = 0; pass < passes; ++pass) {
+        for (size_t i = 0; i < assemblyCount; ++i) {
             if (!assemblies[i]) continue;
-            const Il2CppImage* image = exports_.assembly_get_image(assemblies[i]);
+            const auto* image = exports_.assembly_get_image(assemblies[i]);
             if (!image) continue;
-            const char* imageName = exports_.image_get_name(image);
-            if (!AssemblyNameMatches(imageName, assemblyHint)) continue;
-            Il2CppClass* found = exports_.class_from_name(image, ns, className);
-            if (found) {
+            if (prefer && AssemblyNameMatches(exports_.image_get_name(image), assemblyHint) != (pass == 0)) continue;
+            if (auto* found = exports_.class_from_name(image, ns, className)) {
                 *outClass = found;
                 return Il2CppRuntimeStatus::Ok;
             }
         }
-        if (strictAssemblyHint) {
-            return Il2CppRuntimeStatus::NotFound;
-        }
-    } else if (hasHint && strictAssemblyHint) {
-        return Il2CppRuntimeStatus::MissingExport;
     }
+    return Il2CppRuntimeStatus::NotFound;
+}
 
-    for (size_t i = 0u; i < assemblyCount; ++i) {
-        if (!assemblies[i]) continue;
-        const Il2CppImage* image = exports_.assembly_get_image(assemblies[i]);
-        if (!image) continue;
-        if (hasHint && exports_.image_get_name &&
-            AssemblyNameMatches(exports_.image_get_name(image), assemblyHint)) {
-            continue;
-        }
-        Il2CppClass* found = exports_.class_from_name(image, ns, className);
-        if (found) {
-            *outClass = found;
-            return Il2CppRuntimeStatus::Ok;
-        }
+template<class Member, class Lookup, class... Args>
+static Il2CppRuntimeStatus FindMember(const Il2CppRuntimeApi& api, Il2CppClass* klass, const char* name,
+    Member** output, bool walkParents, Lookup lookup, Args... args) noexcept {
+    if (!output) return Il2CppRuntimeStatus::InvalidArgument;
+    *output = nullptr;
+    if (!klass || !name || !*name) return Il2CppRuntimeStatus::InvalidArgument;
+    if (!api.Module()) return Il2CppRuntimeStatus::NotInitialized;
+    if (!lookup) return Il2CppRuntimeStatus::MissingExport;
+
+    auto parent = walkParents ? api.Exports().class_get_parent : nullptr;
+    for (int depth = 0; klass && depth < Il2CppRuntimeApi::kMaxInheritanceDepth; ++depth) {
+        *output = lookup(klass, name, args...);
+        if (*output) return Il2CppRuntimeStatus::Ok;
+        if (!parent) break;
+        auto* next = parent(klass);
+        if (next == klass) break;
+        klass = next;
     }
-
     return Il2CppRuntimeStatus::NotFound;
 }
 
 Il2CppRuntimeStatus Il2CppRuntimeApi::FindField(
-    Il2CppClass* klass,
-    const char* fieldName,
-    FieldInfo** outField,
-    bool walkParents) const noexcept {
-    if (!outField) return Il2CppRuntimeStatus::InvalidArgument;
-    *outField = nullptr;
-    if (!klass || !fieldName || fieldName[0] == '\0') return Il2CppRuntimeStatus::InvalidArgument;
-    if (!module_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!exports_.class_get_field_from_name) return Il2CppRuntimeStatus::MissingExport;
-
-    Il2CppClass* current = klass;
-    for (int depth = 0; current && depth < kMaxInheritanceDepth; ++depth) {
-        FieldInfo* field = exports_.class_get_field_from_name(current, fieldName);
-        if (field) {
-            *outField = field;
-            return Il2CppRuntimeStatus::Ok;
-        }
-        if (!walkParents || !exports_.class_get_parent) break;
-        Il2CppClass* parent = exports_.class_get_parent(current);
-        if (parent == current) break;
-        current = parent;
-    }
-
-    return Il2CppRuntimeStatus::NotFound;
+    Il2CppClass* klass, const char* name, FieldInfo** output, bool walkParents) const noexcept {
+    return FindMember(*this, klass, name, output, walkParents, exports_.class_get_field_from_name);
 }
 
 Il2CppRuntimeStatus Il2CppRuntimeApi::FindMethod(
-    Il2CppClass* klass,
-    const char* methodName,
-    int argCount,
-    const MethodInfo** outMethod,
-    bool walkParents) const noexcept {
-    if (!outMethod) return Il2CppRuntimeStatus::InvalidArgument;
-    *outMethod = nullptr;
-    if (!klass || !methodName || methodName[0] == '\0' || argCount < -1) {
+    Il2CppClass* klass, const char* name, int argCount, const MethodInfo** output, bool walkParents) const noexcept {
+    if (argCount < -1) {
+        if (output) *output = nullptr;
         return Il2CppRuntimeStatus::InvalidArgument;
     }
-    if (!module_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!exports_.class_get_method_from_name) return Il2CppRuntimeStatus::MissingExport;
-
-    Il2CppClass* current = klass;
-    for (int depth = 0; current && depth < kMaxInheritanceDepth; ++depth) {
-        const MethodInfo* method = exports_.class_get_method_from_name(current, methodName, argCount);
-        if (method) {
-            *outMethod = method;
-            return Il2CppRuntimeStatus::Ok;
-        }
-        if (!walkParents || !exports_.class_get_parent) break;
-        Il2CppClass* parent = exports_.class_get_parent(current);
-        if (parent == current) break;
-        current = parent;
-    }
-
-    return Il2CppRuntimeStatus::NotFound;
+    return FindMember(*this, klass, name, output, walkParents, exports_.class_get_method_from_name, argCount);
 }
 
 Il2CppRuntimeStatus Il2CppRuntimeApi::IsSubclassOf(
@@ -432,6 +375,21 @@ Il2CppRuntimeStatus Il2CppRuntimeApi::ResolveUnityObjectCachedPtrOffset(size_t* 
 Il2CppRuntimeStatus Il2CppRuntimeApi::TryReadCachedNativePtr(
     Il2CppObject* object,
     void** outNativePtr) noexcept {
+    return ReadNativePtr(object, nullptr, outNativePtr);
+}
+
+Il2CppRuntimeStatus Il2CppRuntimeApi::TryReadTypedNativePtr(
+    Il2CppObject* object, Il2CppClass* requiredClass, void** outNativePtr) noexcept {
+    if (!outNativePtr) return Il2CppRuntimeStatus::InvalidArgument;
+    if (!requiredClass) {
+        *outNativePtr = nullptr;
+        return Il2CppRuntimeStatus::NotUnityObject;
+    }
+    return ReadNativePtr(object, requiredClass, outNativePtr);
+}
+
+Il2CppRuntimeStatus Il2CppRuntimeApi::ReadNativePtr(
+    Il2CppObject* object, Il2CppClass* requiredClass, void** outNativePtr) noexcept {
     if (!outNativePtr) return Il2CppRuntimeStatus::InvalidArgument;
     *outNativePtr = nullptr;
     if (!object) return Il2CppRuntimeStatus::DestroyedObject;
@@ -446,12 +404,7 @@ Il2CppRuntimeStatus Il2CppRuntimeApi::TryReadCachedNativePtr(
         }
     }
 
-    return SafeInspectAndReadCachedPtr(
-        exports_,
-        unityObjectClass_,
-        cachedPtrOffset_,
-        object,
-        outNativePtr);
+    return SafeInspectAndReadCachedPtr(*this, requiredClass, cachedPtrOffset_, object, outNativePtr);
 }
 
 Il2CppRuntimeStatus Il2CppRuntimeApi::IsUnityObjectAlive(

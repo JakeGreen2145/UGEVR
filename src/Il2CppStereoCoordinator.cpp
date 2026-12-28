@@ -7,35 +7,6 @@
 namespace ugevr::il2cpp {
 namespace {
 
-Il2CppRuntimeStatus SafeValidateAndReadCachedPtr(
-    const ugevr::il2cpp::Il2CppRuntimeExports& exports,
-    Il2CppObject* obj,
-    Il2CppClass* requiredClass,
-    size_t cachedPtrOffset,
-    void** outNativePtr) noexcept {
-    *outNativePtr = nullptr;
-    if (!obj || !requiredClass || !exports.object_get_class) {
-        return Il2CppRuntimeStatus::NotUnityObject;
-    }
-    __try {
-        Il2CppClass* cls = exports.object_get_class(obj);
-        if (!IsSubclass(exports, cls, requiredClass)) {
-            return Il2CppRuntimeStatus::NotUnityObject;
-        }
-        void* nativePtr = nullptr;
-        const auto* addr = reinterpret_cast<const uint8_t*>(obj) + cachedPtrOffset;
-        std::memcpy(&nativePtr, addr, sizeof(void*));
-        if (!nativePtr) {
-            return Il2CppRuntimeStatus::DestroyedObject;
-        }
-        *outNativePtr = nativePtr;
-        return Il2CppRuntimeStatus::Ok;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outNativePtr = nullptr;
-        return Il2CppRuntimeStatus::ReadFault;
-    }
-}
-
 bool HasSymbol(const Il2CppBridgeDiagnostics& diag, Il2CppSymbolId id) noexcept {
     return diag.sources[static_cast<size_t>(id)] != Il2CppSourceMissing;
 }
@@ -141,9 +112,9 @@ Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::Initialize(
     api_ = &runtimeApi;
     bridge_ = &icallBridge;
 
-    (void)api_->FindClass("UnityEngine", "Camera", &cameraClass_, "UnityEngine.CoreModule", false);
-    (void)api_->FindClass("UnityEngine", "RenderTexture", &renderTextureClass_, "UnityEngine.CoreModule", false);
-    (void)api_->FindClass("UnityEngine", "Transform", &transformClass_, "UnityEngine.CoreModule", false);
+    cameraClass_ = api_->FindUnityClass("Camera");
+    renderTextureClass_ = api_->FindUnityClass("RenderTexture");
+    transformClass_ = api_->FindUnityClass("Transform");
     cachedPtrOffsetResolved_ =
         (api_->ResolveUnityObjectCachedPtrOffset(&cachedPtrOffset_) == Il2CppRuntimeStatus::Ok);
 
@@ -219,20 +190,7 @@ Il2CppStereoCoordinatorStatus Il2CppStereoCoordinator::ValidateManagedObject(
         runtime = Il2CppRuntimeStatus::NotInitialized;
         return Il2CppStereoCoordinatorStatus::NotInitialized;
     }
-    if (!requiredClass) {
-        runtime = Il2CppRuntimeStatus::NotUnityObject;
-    } else if (cachedPtrOffsetResolved_) {
-        runtime = SafeValidateAndReadCachedPtr(api_->Exports(), obj, requiredClass, cachedPtrOffset_, &native);
-    } else {
-        runtime = api_->TryReadCachedNativePtr(obj, &native);
-        if (runtime == Il2CppRuntimeStatus::Ok) {
-            const auto sub = SafeCheckSubclass(api_->Exports(), obj, requiredClass);
-            if (sub != SubclassCheckResult::Match)
-                runtime = sub == SubclassCheckResult::ReadFault ? Il2CppRuntimeStatus::ReadFault
-                                                               : Il2CppRuntimeStatus::NotUnityObject;
-        }
-    }
-    if (runtime != Il2CppRuntimeStatus::Ok) native = nullptr;
+    runtime = api_->TryReadTypedNativePtr(obj, requiredClass, &native);
     return ObjectStatus(runtime);
 }
 

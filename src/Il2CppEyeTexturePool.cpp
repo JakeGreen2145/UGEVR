@@ -310,7 +310,7 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::Initialize(
 
     diagnostics_.hasGcHandles = HasCapability(runtimeApi.Capabilities(), Il2CppRuntimeCapabilities::GcHandles);
 
-    (void)runtimeApi.FindClass("UnityEngine", "RenderTexture", &renderTextureClass_, "UnityEngine.CoreModule", false);
+    renderTextureClass_ = runtimeApi.FindUnityClass("RenderTexture");
     diagnostics_.hasRenderTextureClass = (renderTextureClass_ != nullptr);
 
     auto resolver = runtimeApi.Exports().resolve_icall;

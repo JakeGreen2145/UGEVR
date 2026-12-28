@@ -134,32 +134,6 @@ bool SafeZeroArrayElements(
     }
 }
 
-bool SafeCheckCameraSubclass(
-    const Il2CppRuntimeExports& exports,
-    Il2CppObject* camObj,
-    Il2CppClass* cameraClass) noexcept {
-    if (!camObj || !cameraClass || !exports.object_get_class) return false;
-    __try {
-        Il2CppClass* objClass = exports.object_get_class(camObj);
-        if (!objClass) return false;
-        if (objClass == cameraClass) return true;
-        if (exports.class_is_subclass_of) {
-            return exports.class_is_subclass_of(objClass, cameraClass, false);
-        }
-        if (!exports.class_get_parent) return false;
-        Il2CppClass* current = exports.class_get_parent(objClass);
-        for (int depth = 0; current && depth < Il2CppRuntimeApi::kMaxInheritanceDepth; ++depth) {
-            if (current == cameraClass) return true;
-            Il2CppClass* next = exports.class_get_parent(current);
-            if (next == current) break;
-            current = next;
-        }
-        return false;
-    } __except (SehFilter(GetExceptionCode())) {
-        return false;
-    }
-}
-
 void CopyWidePtrToAscii64(const wchar_t* chars, int32_t len, char (&dest)[64]) noexcept {
     if (!chars || len <= 0) {
         dest[0] = '\0';
@@ -215,7 +189,7 @@ Il2CppRuntimeStatus Il2CppCameraDiscovery::Initialize(
     calls.Bind(getIsActiveAndEnabled_, "UnityEngine.Behaviour::get_isActiveAndEnabled");
     calls.Bind(getObjectName_, "UnityEngine.Object::GetName");
 
-    (void)api_->FindClass("UnityEngine", "Camera", &cameraClass_, "UnityEngine.CoreModule", false);
+    cameraClass_ = api_->FindUnityClass("Camera");
 
     if (!SupportsMultiCameraEnumeration() && !SupportsMainCameraFallback()) {
         Reset();
@@ -441,16 +415,7 @@ void Il2CppCameraDiscovery::ClassifyAndSelect(Il2CppCameraDiscoverySnapshot& sna
 bool Il2CppCameraDiscovery::ValidateManagedCamera(Il2CppObject* camObj, void** outNativePtr) const noexcept {
     if (!outNativePtr) return false;
     *outNativePtr = nullptr;
-    if (!api_ || !camObj || !cameraClass_) return false;
-    void* nativePtr = nullptr;
-    if (api_->TryReadCachedNativePtr(camObj, &nativePtr) != Il2CppRuntimeStatus::Ok || !nativePtr) {
-        return false;
-    }
-    if (!SafeCheckCameraSubclass(api_->Exports(), camObj, cameraClass_)) {
-        return false;
-    }
-    *outNativePtr = nativePtr;
-    return true;
+    return api_ && api_->TryReadTypedNativePtr(camObj, cameraClass_, outNativePtr) == Il2CppRuntimeStatus::Ok;
 }
 
 Il2CppRuntimeStatus Il2CppCameraDiscovery::Discover(Il2CppCameraDiscoverySnapshot& outSnapshot) noexcept {

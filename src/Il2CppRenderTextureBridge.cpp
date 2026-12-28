@@ -76,8 +76,8 @@ Il2CppRuntimeStatus Il2CppRenderTextureBridge::Initialize(Il2CppRuntimeApi& runt
     diagnostics_.hasResolveIcallExport = true;
 
     api_ = &runtimeApi;
-    (void)api_->FindClass("UnityEngine", "RenderTexture", &renderTextureClass_, "UnityEngine.CoreModule", false);
-    (void)api_->FindClass("UnityEngine", "Texture", &textureClass_, "UnityEngine.CoreModule", false);
+    renderTextureClass_ = api_->FindUnityClass("RenderTexture");
+    textureClass_ = api_->FindUnityClass("Texture");
     diagnostics_.hasRenderTextureClass = (renderTextureClass_ != nullptr);
     diagnostics_.hasTextureClass = (textureClass_ != nullptr);
 
@@ -173,23 +173,12 @@ Il2CppRuntimeStatus Il2CppRenderTextureBridge::ValidateAndResolveTarget(
     if (handle.managedObject == nullptr) return Il2CppRuntimeStatus::InvalidArgument;
 
     void* nativePtr = nullptr;
-    const Il2CppRuntimeStatus ptrStatus = api_->TryReadCachedNativePtr(handle.managedObject, &nativePtr);
+    const Il2CppRuntimeStatus ptrStatus = api_->TryReadTypedNativePtr(handle.managedObject, requiredClass, &nativePtr);
     if (ptrStatus != Il2CppRuntimeStatus::Ok) {
         return ptrStatus;
     }
     if (handle.nativePtr != nullptr && handle.nativePtr != nativePtr) {
         return Il2CppRuntimeStatus::InvalidArgument;
-    }
-    // Fail closed when the required UnityEngine.RenderTexture / Texture class could not be resolved.
-    if (!requiredClass) {
-        return Il2CppRuntimeStatus::NotUnityObject;
-    }
-    const SubclassCheckResult sub = SafeCheckSubclass(api_->Exports(), handle.managedObject, requiredClass);
-    if (sub == SubclassCheckResult::ReadFault) {
-        return Il2CppRuntimeStatus::ReadFault;
-    }
-    if (sub != SubclassCheckResult::Match) {
-        return Il2CppRuntimeStatus::NotUnityObject;
     }
     *outCallTarget = (diagnostics_.abiMode == Il2CppRenderTextureAbiMode::Marshalled6000)
         ? nativePtr
