@@ -16,6 +16,18 @@ foreach (var setting in ProfileModel.Settings.Values)
 }
 Require(ProfileModel.Settings["Rendering.RenderScale"].Apply == ApplyRequirement.Restart, "Offline metadata must not claim an unverified runtime capability.");
 Require(ProfileModel.Settings["Rendering.PortalMode"].DefaultValue == "false", "Portal Mode is opt-in.");
+var graphics = ProfileModel.Parse("[Rendering]\nDynamicResolution=True\nVrQualityPreset=Balanced\n" +
+    "[FoveatedRendering]\nMode=Performance\nEyeTracked=False\n[Motion]\nAim=auto\n");
+Require(graphics.Values["FoveatedRendering.Mode"] == "performance" &&
+    graphics.Values["Rendering.VrQualityPreset"] == "balanced" &&
+    ProfileModel.Parse(ProfileModel.Serialize(graphics)).Values.SequenceEqual(graphics.Values.OrderBy(pair => pair.Key, StringComparer.Ordinal)),
+    "Graphics overrides and automatic aim round-trip.");
+foreach (var (key, value) in new[] { ("Rendering.DynamicResolution", "maybe"), ("Rendering.VrQualityPreset", "fast"),
+    ("FoveatedRendering.Mode", "quality"), ("FoveatedRendering.EyeTracked", "yes"), ("Motion.Aim", "either") })
+{
+    try { ProfileModel.Validate(key, value); throw new InvalidOperationException("Accepted invalid " + key); }
+    catch (FormatException) { }
+}
 var portal = ProfileModel.Parse("[Rendering]\nPortalMode=True\nPortalWidthMeters=2.400\nPortalHeightMeters=1.35\nPortalDistanceMeters=3\nPortalLockMode=recenter-on-command\n");
 Require(portal.Values["Rendering.PortalMode"] == "true" && portal.Values["Rendering.PortalWidthMeters"] == "2.4" &&
     ProfileModel.Parse(ProfileModel.Serialize(portal)).Values.SequenceEqual(portal.Values.OrderBy(pair => pair.Key, StringComparer.Ordinal)),

@@ -40,7 +40,7 @@ public partial class Injector
 #if UGEVR_MONO_D3D12
         stereoApi |= SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D12;
 #endif
-        string modeRaw = Preference("FoveatedRendering", "Mode",
+        string modeRaw = RuntimeSettings.Read("UGEVR_FOVEATED_MODE") ?? Preference("FoveatedRendering", "Mode",
             "auto, Off, Conservative, Balanced or Performance. " + FoveatedRenderingConfig.Description);
         configuredFoveatedRenderingRaw = modeRaw;
         configuredFoveatedAlphaAndPostFxRaw = Config.Bind("Rendering", "FoveatedAlphaAndPostFx",
@@ -50,7 +50,8 @@ public partial class Injector
         BindPerformancePresetSettings();
         BindSrpCoordinatorSettings();
         string Setting(string key, string help) => Preference("Rendering", key, "auto, true or false. " + help);
-        bool eyeTracked = RuntimeAutoDetect.Enabled(Preference("FoveatedRendering", "EyeTracked",
+        bool eyeTracked = RuntimeAutoDetect.Enabled(RuntimeSettings.Read("UGEVR_FOVEATED_EYE_TRACKED") ??
+            Preference("FoveatedRendering", "EyeTracked",
             "auto, true or false. Use OpenXR gaze with active foveation, otherwise use centered fixed shading."), true);
         float gazeDirtyThreshold = Config.Bind("FoveatedRendering", "DirtyThreshold", FoveatedRenderingConfig.DefaultDirtyThreshold,
             "Minimum UV distance from the last shading-rate image center before updating it (0 to 0.1).").Value;

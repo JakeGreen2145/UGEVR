@@ -91,6 +91,7 @@ internal static partial class Program
 
     internal static string ProfileFieldLabel(string field) => field switch
     {
+        "runtime_preference" => "Rendering.Runtime",
         "spectator_mode" => "Rendering.Spectator",
         "suppress_redundant_desktop_render" => "Rendering.SuppressRedundantDesktopRender",
         "eye_near_clip_limit_meters" => "Rendering.EyeNearClipLimitMeters",
