@@ -151,7 +151,6 @@ private:
         Il2CppRigPose savedPose{};
     };
 
-    using ResolveIcallFn = void* (*)(const char*);
     using GetVec3Fn = void (*)(void*, Il2CppRigVec3*);
     using SetVec3Fn = void (*)(void*, const Il2CppRigVec3*);
     using GetQuatFn = void (*)(void*, Il2CppRigQuat*);

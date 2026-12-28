@@ -9,14 +9,6 @@
 namespace ugevr::il2cpp {
 namespace {
 
-template <typename FnPtr>
-FnPtr ResolveIcall(void* (*resolver)(const char*), const char* primary, const char* secondary = nullptr) noexcept {
-    if (!resolver) return nullptr;
-    void* fn = primary ? resolver(primary) : nullptr;
-    if (!fn && secondary) fn = resolver(secondary);
-    return reinterpret_cast<FnPtr>(fn);
-}
-
 inline char ToLowerAscii(char c) noexcept {
     return (c >= 'A' && c <= 'Z') ? static_cast<char>(c | 0x20) : c;
 }
@@ -127,7 +119,7 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::Initialize(Il2CppRuntimeApi& runti
         return Il2CppRuntimeStatus::NotInitialized;
     }
 
-    auto resolver = reinterpret_cast<ResolveIcallFn>(GetProcAddress(runtimeApi.Module(), "il2cpp_resolve_icall"));
+    auto resolver = runtimeApi.Exports().resolve_icall;
     if (!resolver) {
         return Il2CppRuntimeStatus::MissingExport;
     }
@@ -136,44 +128,20 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::Initialize(Il2CppRuntimeApi& runti
     (void)api_->FindClass("UnityEngine", "Transform", &transformClass_, "UnityEngine.CoreModule", false);
     (void)api_->FindClass("UnityEngine", "GameObject", &gameObjectClass_, "UnityEngine.CoreModule", false);
 
-    // Detect Unity 2018-2023 direct icalls vs Unity 6000 _Injected marshalled icalls.
-    void* directParent = resolver("UnityEngine.Transform::GetParent");
-    void* directChildCount = resolver("UnityEngine.Transform::get_childCount");
-    void* injectedParent = resolver("UnityEngine.Transform::GetParent_Injected");
-    void* injectedChildCount = resolver("UnityEngine.Transform::get_childCount_Injected");
-
-    if (!directParent && !directChildCount && (injectedParent || injectedChildCount)) {
-        abiMode_ = Il2CppHierarchyAbiMode::Marshalled6000;
-    } else {
-        abiMode_ = Il2CppHierarchyAbiMode::Direct2018To2023;
-    }
-
-    if (abiMode_ == Il2CppHierarchyAbiMode::Marshalled6000) {
-        getParent_ = ResolveIcall<GetPtrFn>(resolver, "UnityEngine.Transform::GetParent_Injected");
-        getChildCount_ = ResolveIcall<GetIntFn>(resolver, "UnityEngine.Transform::get_childCount_Injected");
-        getChild_ = ResolveIcall<GetChildFn>(resolver, "UnityEngine.Transform::GetChild_Injected");
-        getGameObject_ = ResolveIcall<GetPtrFn>(resolver, "UnityEngine.Component::get_gameObject_Injected");
-        getActiveInHierarchy_ = ResolveIcall<GetBoolByteFn>(resolver, "UnityEngine.GameObject::get_activeInHierarchy_Injected");
-        getObjectName_ = ResolveIcall<GetStringFn>(resolver, "UnityEngine.Object::GetName_Injected");
-    } else {
-        getParent_ = ResolveIcall<GetPtrFn>(resolver, "UnityEngine.Transform::GetParent");
-        getChildCount_ = ResolveIcall<GetIntFn>(resolver, "UnityEngine.Transform::get_childCount");
-        getChild_ = ResolveIcall<GetChildFn>(resolver, "UnityEngine.Transform::GetChild");
-        getGameObject_ = ResolveIcall<GetPtrFn>(resolver, "UnityEngine.Component::get_gameObject");
-        getActiveInHierarchy_ = ResolveIcall<GetBoolByteFn>(resolver, "UnityEngine.GameObject::get_activeInHierarchy");
-        getObjectName_ = ResolveIcall<GetStringFn>(resolver, "UnityEngine.Object::GetName");
-    }
-
-    // Struct _Injected icall names are shared across Unity 2018.2+ and Unity 6000.x.
-    getPosition_ = ResolveIcall<GetVec3Fn>(resolver, "UnityEngine.Transform::get_position_Injected");
-    setPosition_ = ResolveIcall<SetVec3Fn>(resolver, "UnityEngine.Transform::set_position_Injected");
-    getRotation_ = ResolveIcall<GetQuatFn>(resolver, "UnityEngine.Transform::get_rotation_Injected");
-    setRotation_ = ResolveIcall<SetQuatFn>(resolver, "UnityEngine.Transform::set_rotation_Injected");
-    getLocalPosition_ = ResolveIcall<GetVec3Fn>(resolver, "UnityEngine.Transform::get_localPosition_Injected");
-    setLocalPosition_ = ResolveIcall<SetVec3Fn>(resolver, "UnityEngine.Transform::set_localPosition_Injected");
-    getLocalRotation_ = ResolveIcall<GetQuatFn>(resolver, "UnityEngine.Transform::get_localRotation_Injected");
-    setLocalRotation_ = ResolveIcall<SetQuatFn>(resolver, "UnityEngine.Transform::set_localRotation_Injected");
-    getLossyScale_ = ResolveIcall<GetVec3Fn>(resolver, "UnityEngine.Transform::get_lossyScale_Injected");
+    IcallProbe probe(resolver);
+    const auto parent = probe.Probe("UnityEngine.Transform::GetParent");
+    const auto children = probe.Probe("UnityEngine.Transform::get_childCount");
+    abiMode_ = probe.Select(Il2CppHierarchyAbiMode::Direct2018To2023, IcallPreference::PreferDirect);
+    UnityIcalls calls(resolver, abiMode_);
+    calls.Bind(getParent_, parent);
+    calls.Bind(getChildCount_, children);
+    calls.Bind(getChild_, "UnityEngine.Transform::GetChild");
+    calls.Bind(getGameObject_, "UnityEngine.Component::get_gameObject");
+    calls.Bind(getActiveInHierarchy_, "UnityEngine.GameObject::get_activeInHierarchy");
+    calls.Bind(getObjectName_, "UnityEngine.Object::GetName");
+    calls.WorldPose(getPosition_, setPosition_, getRotation_, setRotation_);
+    calls.LocalPose(getLocalPosition_, setLocalPosition_, getLocalRotation_, setLocalRotation_);
+    getLossyScale_ = ResolveSingle<GetVec3Fn>(resolver, "UnityEngine.Transform::get_lossyScale_Injected");
 
     if (!getParent_ && !getChildCount_ && !getPosition_ && !getRotation_) {
         Reset();

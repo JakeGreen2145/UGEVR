@@ -119,7 +119,6 @@ public:
     static const char* StatusName(Il2CppSceneStatus status) noexcept;
 
 private:
-    using ResolveIcallFn = void* (*)(const char*);
     using GetActiveSceneFn = void (*)(Il2CppSceneHandle*);
     using GetSceneCountFn = int32_t (*)();
     using GetSceneAtFn = void (*)(int32_t, Il2CppSceneHandle*);

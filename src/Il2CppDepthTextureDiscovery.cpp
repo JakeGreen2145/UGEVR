@@ -132,15 +132,14 @@ Il2CppDepthStatus Il2CppDepthTextureDiscovery::Initialize(
     getTextureHeight_ = nullptr;
     stringNew_ = nullptr;
 
-    HMODULE mod = runtimeApi.Module();
-    auto resolveIcall = reinterpret_cast<ResolveIcallFn>(GetProcAddress(mod, "il2cpp_resolve_icall"));
+    auto resolveIcall = runtimeApi.Exports().resolve_icall;
     diagnostics_.hasResolveIcallExport = (resolveIcall != nullptr);
     if (!resolveIcall) {
         api_ = nullptr;
         return Il2CppDepthStatus::MissingExport;
     }
 
-    stringNew_ = reinterpret_cast<StringNewFn>(GetProcAddress(mod, "il2cpp_string_new"));
+    stringNew_ = runtimeApi.Exports().string_new;
 
     // Resolve Camera & Texture classes + cached m_CachedPtr offset.
     size_t cachedPtrOffset = 0u;
@@ -160,76 +159,29 @@ Il2CppDepthStatus Il2CppDepthTextureDiscovery::Initialize(
 
     diagnostics_.hasGcHandles = HasCapability(runtimeApi.Capabilities(), Il2CppRuntimeCapabilities::GcHandles);
 
-    // Probe Direct 2018-2023 vs Unity 6000 _Injected icalls.
-    auto getMode6000 = ResolveSingle<GetInt32Fn>(resolveIcall, "UnityEngine.Camera::get_depthTextureMode_Injected");
-    auto setMode6000 = ResolveSingle<SetInt32Fn>(resolveIcall, "UnityEngine.Camera::set_depthTextureMode_Injected");
-    auto propId6000 = ResolveSingle<PropertyToIdInjectedFn>(resolveIcall, "UnityEngine.Shader::PropertyToID_Injected");
-    auto getGlobal6000 = ResolveSingle<GetGlobalTextureFn>(resolveIcall, "UnityEngine.Shader::GetGlobalTextureImpl_Injected");
-    if (!getGlobal6000) {
-        getGlobal6000 = ResolveSingle<GetGlobalTextureFn>(resolveIcall, "UnityEngine.Shader::GetGlobalTexture_Injected");
-    }
-    auto getNativeTex6000 = ResolveSingle<GetPtrFn>(resolveIcall, "UnityEngine.Texture::GetNativeTexturePtr_Injected");
-    auto getWidth6000 = ResolveSingle<GetInt32Fn>(resolveIcall, "UnityEngine.Texture::GetDataWidth_Injected");
-    auto getHeight6000 = ResolveSingle<GetInt32Fn>(resolveIcall, "UnityEngine.Texture::GetDataHeight_Injected");
-
-    auto getModeDirect = ResolveSingle<GetInt32Fn>(resolveIcall, "UnityEngine.Camera::get_depthTextureMode");
-    auto setModeDirect = ResolveSingle<SetInt32Fn>(resolveIcall, "UnityEngine.Camera::set_depthTextureMode");
-    auto propIdDirect = ResolveSingle<PropertyToIdDirectFn>(resolveIcall, "UnityEngine.Shader::PropertyToID");
-    auto getGlobalDirect = ResolveSingle<GetGlobalTextureFn>(resolveIcall, "UnityEngine.Shader::GetGlobalTextureImpl");
-    if (!getGlobalDirect) {
-        getGlobalDirect = ResolveSingle<GetGlobalTextureFn>(resolveIcall, "UnityEngine.Shader::GetGlobalTexture");
-    }
-    auto getNativeTexDirect = ResolveSingle<GetPtrFn>(resolveIcall, "UnityEngine.Texture::GetNativeTexturePtr");
-    auto getWidthDirect = ResolveSingle<GetInt32Fn>(resolveIcall, "UnityEngine.Texture::GetDataWidth");
-    auto getHeightDirect = ResolveSingle<GetInt32Fn>(resolveIcall, "UnityEngine.Texture::GetDataHeight");
-
-    const bool hasAny6000 = (getMode6000 || setMode6000 || propId6000 || getGlobal6000 || getNativeTex6000);
-    const bool hasAnyDirect = (getModeDirect || setModeDirect || propIdDirect || getGlobalDirect || getNativeTexDirect);
-
-    Il2CppDepthAbiMode selectedMode = abiOverride;
-    if (selectedMode == Il2CppDepthAbiMode::Unknown) {
-        if (hasAny6000) {
-            selectedMode = Il2CppDepthAbiMode::Marshalled6000;
-        } else if (hasAnyDirect) {
-            selectedMode = Il2CppDepthAbiMode::Direct2018To2023;
-        }
-    }
-
+    IcallProbe probe(resolveIcall);
+    const auto getMode = probe.Probe("UnityEngine.Camera::get_depthTextureMode");
+    const auto setMode = probe.Probe("UnityEngine.Camera::set_depthTextureMode");
+    const auto property = probe.Probe("UnityEngine.Shader::PropertyToID");
+    const auto global = probe.Probe("UnityEngine.Shader::GetGlobalTextureImpl", "UnityEngine.Shader::GetGlobalTexture");
+    const auto native = probe.Probe("UnityEngine.Texture::GetNativeTexturePtr");
+    const auto selectedMode = abiOverride != Il2CppDepthAbiMode::Unknown
+        ? abiOverride : probe.Select(abiOverride, IcallPreference::PreferInjected);
     if (selectedMode == Il2CppDepthAbiMode::Unknown) {
         api_ = nullptr;
         return Il2CppDepthStatus::MissingExport;
     }
 
     diagnostics_.abiMode = selectedMode;
-    uint32_t resolvedCount = 0u;
-
-    if (selectedMode == Il2CppDepthAbiMode::Marshalled6000) {
-        getDepthTextureMode_ = getMode6000;
-        setDepthTextureMode_ = setMode6000;
-        propertyToIdInjected_ = propId6000;
-        getGlobalTexture_ = getGlobal6000;
-        getNativeTexturePtr_ = getNativeTex6000;
-        getTextureWidth_ = getWidth6000;
-        getTextureHeight_ = getHeight6000;
-    } else {
-        getDepthTextureMode_ = getModeDirect;
-        setDepthTextureMode_ = setModeDirect;
-        propertyToIdDirect_ = propIdDirect;
-        getGlobalTexture_ = getGlobalDirect;
-        getNativeTexturePtr_ = getNativeTexDirect;
-        getTextureWidth_ = getWidthDirect;
-        getTextureHeight_ = getHeightDirect;
-    }
-
-    if (getDepthTextureMode_) ++resolvedCount;
-    if (setDepthTextureMode_) ++resolvedCount;
-    if (propertyToIdDirect_ || propertyToIdInjected_) ++resolvedCount;
-    if (getGlobalTexture_) ++resolvedCount;
-    if (getNativeTexturePtr_) ++resolvedCount;
-    if (getTextureWidth_) ++resolvedCount;
-    if (getTextureHeight_) ++resolvedCount;
-
-    diagnostics_.resolvedIcallCount = resolvedCount;
+    UnityIcalls calls(resolveIcall, selectedMode);
+    calls.Bind(getDepthTextureMode_, getMode);
+    calls.Bind(setDepthTextureMode_, setMode);
+    calls.BindVariant(propertyToIdDirect_, propertyToIdInjected_, property);
+    calls.Bind(getGlobalTexture_, global);
+    calls.Bind(getNativeTexturePtr_, native);
+    calls.Bind(getTextureWidth_, "UnityEngine.Texture::GetDataWidth");
+    calls.Bind(getTextureHeight_, "UnityEngine.Texture::GetDataHeight");
+    diagnostics_.resolvedIcallCount = calls.count;
     diagnostics_.hasGetDepthTextureMode = (getDepthTextureMode_ != nullptr);
     diagnostics_.hasSetDepthTextureMode = (setDepthTextureMode_ != nullptr);
     diagnostics_.hasPropertyToId = (propertyToIdDirect_ != nullptr || propertyToIdInjected_ != nullptr);

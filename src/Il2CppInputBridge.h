@@ -131,9 +131,6 @@ private:
         Il2CppGcHandle gcHandle = 0u;
     };
 
-    using ResolveIcallFn = void* (*)(const char*);
-    using StringNewFn = Il2CppString* (*)(const char*);
-    using ArrayLengthFn = uint32_t (*)(void*);
     using GetAxisDirectFn = float (*)(Il2CppString*);
     using GetAxisInjectedFn = float (*)(const Il2CppManagedSpanWrapper*);
     using GetBoolByIntFn = uint8_t (*)(int32_t);
@@ -149,14 +146,10 @@ private:
     uint32_t ownerThreadId_ = 0u;
     Il2CppInputDiagnostics diagnostics_{};
 
-    StringNewFn stringNew_ = nullptr;
-    ArrayLengthFn arrayLength_ = nullptr;
+    decltype(Il2CppRuntimeExports::string_new) stringNew_ = nullptr;
+    decltype(Il2CppRuntimeExports::array_length) arrayLength_ = nullptr;
 
-    GetAxisDirectFn getAxisRawDirect_ = nullptr;
-    GetAxisDirectFn getAxisDirect_ = nullptr;
     GetAxisDirectFn activeAxisDirect_ = nullptr;
-    GetAxisInjectedFn getAxisRawInjected_ = nullptr;
-    GetAxisInjectedFn getAxisInjected_ = nullptr;
     GetAxisInjectedFn activeAxisInjected_ = nullptr;
     GetBoolByIntFn getKeyInt_ = nullptr;
     GetBoolByIntFn getMouseButton_ = nullptr;

@@ -129,8 +129,7 @@ Il2CppSceneStatus Il2CppSceneObjectDiscovery::Initialize(Il2CppRuntimeApi& runti
         return Il2CppSceneStatus::NotInitialized;
     }
 
-    auto resolver = reinterpret_cast<ResolveIcallFn>(
-        GetProcAddress(runtimeApi.Module(), "il2cpp_resolve_icall"));
+    auto resolver = runtimeApi.Exports().resolve_icall;
     diagnostics_.hasResolveIcallExport = (resolver != nullptr);
     hasStringsCapability_ = HasCapability(runtimeApi.Capabilities(), Il2CppRuntimeCapabilities::Strings);
 
@@ -139,67 +138,23 @@ Il2CppSceneStatus Il2CppSceneObjectDiscovery::Initialize(Il2CppRuntimeApi& runti
     }
 
     // SceneManager core icalls (identical signatures across Unity 2018-2023 and Unity 6000).
-    getActiveScene_ = ResolveSingle<GetActiveSceneFn>(
-        resolver, "UnityEngine.SceneManagement.SceneManager::GetActiveScene_Injected");
-    getSceneCount_ = ResolveSingle<GetSceneCountFn>(
-        resolver, "UnityEngine.SceneManagement.SceneManager::get_sceneCount");
-    getSceneAt_ = ResolveSingle<GetSceneAtFn>(
-        resolver, "UnityEngine.SceneManagement.SceneManager::GetSceneAt_Injected");
-    getIsLoaded_ = ResolveSingle<GetIsLoadedFn>(
-        resolver, "UnityEngine.SceneManagement.Scene::GetIsLoadedInternal");
-    getRootCount_ = ResolveSingle<GetRootCountFn>(
-        resolver, "UnityEngine.SceneManagement.Scene::GetRootCountInternal");
+    IcallProbe probe(resolver);
+    const auto name = probe.Probe("UnityEngine.SceneManagement.Scene::GetNameInternal");
+    const auto path = probe.Probe("UnityEngine.SceneManagement.Scene::GetPathInternal");
+    diagnostics_.abiMode = probe.Select(Il2CppSceneAbiMode::Direct2018To2023);
+    UnityIcalls calls(resolver, diagnostics_.abiMode);
+    diagnostics_.hasGetName = calls.BindVariant(getNameDirect_, getNameInjected_, name);
+    diagnostics_.hasGetPath = calls.BindVariant(getPathDirect_, getPathInjected_, path);
+    diagnostics_.hasGetActiveScene = calls.BindExact(getActiveScene_, "UnityEngine.SceneManagement.SceneManager::GetActiveScene_Injected");
+    diagnostics_.hasGetSceneCount = calls.BindExact(getSceneCount_, "UnityEngine.SceneManagement.SceneManager::get_sceneCount");
+    diagnostics_.hasGetSceneAt = calls.BindExact(getSceneAt_, "UnityEngine.SceneManagement.SceneManager::GetSceneAt_Injected");
+    diagnostics_.hasGetIsLoaded = calls.BindExact(getIsLoaded_, "UnityEngine.SceneManagement.Scene::GetIsLoadedInternal");
+    diagnostics_.hasGetRootCount = calls.BindExact(getRootCount_, "UnityEngine.SceneManagement.Scene::GetRootCountInternal");
+    diagnostics_.resolvedIcallCount = calls.count;
 
-    // Probe Unity 6000 _Injected (ManagedSpanWrapper out-param) vs Unity 2018-2023 direct (Il2CppString*).
-    // Never mix direct and _Injected string signatures in one instance.
-    auto nameInjected = ResolveSingle<GetSceneStringInjectedFn>(
-        resolver, "UnityEngine.SceneManagement.Scene::GetNameInternal_Injected");
-    auto pathInjected = ResolveSingle<GetSceneStringInjectedFn>(
-        resolver, "UnityEngine.SceneManagement.Scene::GetPathInternal_Injected");
-    auto nameDirect = ResolveSingle<GetSceneStringDirectFn>(
-        resolver, "UnityEngine.SceneManagement.Scene::GetNameInternal");
-    auto pathDirect = ResolveSingle<GetSceneStringDirectFn>(
-        resolver, "UnityEngine.SceneManagement.Scene::GetPathInternal");
-
-    const uint32_t injectedHits = (nameInjected ? 1u : 0u) + (pathInjected ? 1u : 0u);
-    const uint32_t directHits = (nameDirect ? 1u : 0u) + (pathDirect ? 1u : 0u);
-
-    if (injectedHits > directHits) {
-        diagnostics_.abiMode = Il2CppSceneAbiMode::Marshalled6000;
-        getNameInjected_ = nameInjected;
-        getPathInjected_ = pathInjected;
-    } else if (directHits > 0u) {
-        diagnostics_.abiMode = Il2CppSceneAbiMode::Direct2018To2023;
-        getNameDirect_ = nameDirect;
-        getPathDirect_ = pathDirect;
-    }
-
-    diagnostics_.hasGetActiveScene = (getActiveScene_ != nullptr);
-    diagnostics_.hasGetSceneCount = (getSceneCount_ != nullptr);
-    diagnostics_.hasGetSceneAt = (getSceneAt_ != nullptr);
-    diagnostics_.hasGetName = (getNameDirect_ != nullptr || getNameInjected_ != nullptr);
-    diagnostics_.hasGetPath = (getPathDirect_ != nullptr || getPathInjected_ != nullptr);
-    diagnostics_.hasGetIsLoaded = (getIsLoaded_ != nullptr);
-    diagnostics_.hasGetRootCount = (getRootCount_ != nullptr);
-
-    uint32_t count = 0u;
-    if (diagnostics_.hasGetActiveScene) ++count;
-    if (diagnostics_.hasGetSceneCount) ++count;
-    if (diagnostics_.hasGetSceneAt) ++count;
-    if (diagnostics_.hasGetName) ++count;
-    if (diagnostics_.hasGetPath) ++count;
-    if (diagnostics_.hasGetIsLoaded) ++count;
-    if (diagnostics_.hasGetRootCount) ++count;
-    diagnostics_.resolvedIcallCount = count;
-
-    // Require at least GetActiveScene_Injected or get_sceneCount to detect scene transitions.
     if (!diagnostics_.hasGetActiveScene && !diagnostics_.hasGetSceneCount) {
         diagnostics_.abiMode = Il2CppSceneAbiMode::Unknown;
         return Il2CppSceneStatus::MissingExport;
-    }
-
-    if (diagnostics_.abiMode == Il2CppSceneAbiMode::Unknown) {
-        diagnostics_.abiMode = Il2CppSceneAbiMode::Direct2018To2023;
     }
 
     api_ = &runtimeApi;
