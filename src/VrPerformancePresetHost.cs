@@ -19,19 +19,24 @@ namespace Ugevr
             TargetHz = targetHz;
         }
 
-        static bool DynamicEnabled(bool configured, Func<string, string> getEnv)
+        static bool DynamicEnabled(bool configured, Func<string, string> getEnv, bool failClosedOnInvalid = false)
         {
             string raw = RuntimeSettings.Read(SrpStereoDynamicResolutionConfig.EnvEnableDynamicResolution, getEnv);
             if (!string.IsNullOrEmpty(raw))
-                return RuntimeSettings.ParseFlag(raw) ?? configured;
+                return failClosedOnInvalid
+                    ? RuntimeSettings.ParseFlag(raw) == true
+                    : (RuntimeSettings.ParseFlag(raw) ?? configured);
             string alias = RuntimeSettings.Read(UnifiedPerformancePreset.DynResEnabledEnvironmentKey, getEnv);
-            return !string.IsNullOrEmpty(alias)
-                ? RuntimeSettings.ParseFlag(alias) ?? configured : configured;
+            if (!string.IsNullOrEmpty(alias))
+                return failClosedOnInvalid
+                    ? RuntimeSettings.ParseFlag(alias) == true
+                    : (RuntimeSettings.ParseFlag(alias) ?? configured);
+            return configured;
         }
 
         internal VrPerformanceConfig WithDynamic(bool configured, Func<string, string> getEnv)
         {
-            bool enabled = DynamicEnabled(configured, getEnv);
+            bool enabled = DynamicEnabled(configured, getEnv, failClosedOnInvalid: true);
             return enabled == Dynamic.Enabled ? this : new VrPerformanceConfig(
                 new SrpStereoDynamicResolutionConfig(enabled, Dynamic.MinScale, Dynamic.MaxScale,
                     Dynamic.ChangeDeadband, Dynamic.CooldownFrames), Preset, TargetHz);
