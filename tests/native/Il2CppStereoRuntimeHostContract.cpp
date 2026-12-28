@@ -10,6 +10,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <limits>
+#include <initializer_list>
 
 namespace {
 
@@ -302,33 +303,35 @@ int RunAbiSuite(const char* dllName, bool isUnity6000) {
             }
         }
 
-        // --- 5b. Partial render failure (Left eye rendered, camera destroyed before Right eye) RETAINS GPU lease ---
-        mock.resetAll(kDestroyCameraOnFirstRender);
-        if (host.Initialize(api, bridge) != Il2CppStereoHostStatus::Ok) { suiteRc = 45; goto cleanup; }
-        Il2CppStereoSubmission failedSub{};
-        if (host.RenderStereoFrame(desc2k, &failedSub) != Il2CppStereoHostStatus::DestroyedObject) {
-            suiteRc = 46; goto cleanup;
-        }
-        if (!published(failedSub) ||
-            !failedSub.coordinatorReport.leftEye.rendered || failedSub.coordinatorReport.rightEye.rendered ||
-            !failedSub.coordinatorReport.cameraDestroyedMidFrame) {
-            suiteRc = 47; goto cleanup;
-        }
-        if (!host.HasOutstandingLeases() || host.Diagnostics().retainedPartialFailureLeases != 1u ||
-            host.Diagnostics().autoReleasedFailedLeases != 0u || mock.deadIcallCount() != 0u) {
-            suiteRc = 48; goto cleanup;
-        }
-        // Shutdown MUST refuse premature teardown while left-eye GPU work is still unretired!
-        if (host.Shutdown() != Il2CppStereoHostStatus::InFlightLeaseActive ||
-            mock.releaseCalls() != 0u || mock.destroyImmediateCalls() != 0u ||
-            mock.liveGpuResources() != 2u || mock.rtGcHandles() != 2u) {
-            suiteRc = 49; goto cleanup;
-        }
-        // Once caller retires the retained lease token, textures release deterministically and Shutdown succeeds!
-        if (host.RetireFrameLease(failedSub.leaseToken) != Il2CppStereoHostStatus::Ok) { suiteRc = 50; goto cleanup; }
-        if (host.Shutdown() != Il2CppStereoHostStatus::Ok ||
-            mock.liveGpuResources() != 0u || mock.liveNativeRts() != 0u || mock.rtGcHandles() != 0u) {
-            suiteRc = 51; goto cleanup;
+        // A callback can replace the camera or either GPU allocation behind a live wrapper.
+        for (auto fault : {kDestroyCameraOnFirstRender, kReplaceLeftColorOnFirstRender, kReplaceLeftDepthOnSecondRender}) {
+            mock.resetAll(fault);
+            if (host.Initialize(api, bridge) != Il2CppStereoHostStatus::Ok) { suiteRc = 45; goto cleanup; }
+            Il2CppStereoSubmission failedSub{};
+            if (host.RenderStereoFrame(desc2k, &failedSub) != Il2CppStereoHostStatus::DestroyedObject) {
+                suiteRc = 46; goto cleanup;
+            }
+            const auto& report = failedSub.coordinatorReport;
+            if (!published(failedSub) || !report.leftEye.rendered ||
+                report.rightEye.rendered != (fault == kReplaceLeftDepthOnSecondRender) ||
+                report.cameraDestroyedMidFrame != (fault == kDestroyCameraOnFirstRender) ||
+                report.restoredCleanly == report.cameraDestroyedMidFrame) {
+                suiteRc = 47; goto cleanup;
+            }
+            if (!host.HasOutstandingLeases() || host.Diagnostics().retainedPartialFailureLeases != 1u ||
+                host.Diagnostics().autoReleasedFailedLeases != 0u || mock.deadIcallCount() != 0u) {
+                suiteRc = 48; goto cleanup;
+            }
+            if (host.Shutdown() != Il2CppStereoHostStatus::InFlightLeaseActive ||
+                mock.releaseCalls() != 0u || mock.destroyImmediateCalls() != 0u ||
+                mock.liveGpuResources() != 2u || mock.rtGcHandles() != 2u) {
+                suiteRc = 49; goto cleanup;
+            }
+            if (host.RetireFrameLease(failedSub.leaseToken) != Il2CppStereoHostStatus::Ok) { suiteRc = 50; goto cleanup; }
+            if (host.Shutdown() != Il2CppStereoHostStatus::Ok ||
+                mock.liveGpuResources() != 0u || mock.liveNativeRts() != 0u || mock.rtGcHandles() != 0u) {
+                suiteRc = 51; goto cleanup;
+            }
         }
 
         // --- 5c. First CameraRender() queues GPU work and then fails (leftEye.renderAttempted == true, rendered == false):

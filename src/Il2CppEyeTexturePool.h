@@ -174,10 +174,10 @@ public:
     // an outstanding GPU lease (never prematurely releases in-flight GPU textures).
     Il2CppEyeTexturePoolStatus Reset() noexcept;
 
-    bool IsInitialized() const noexcept { return initialized_; }
-    bool HasActivePair() const noexcept { return hasActivePair_; }
+    bool IsInitialized() const noexcept { return diagnostics_.initialized; }
+    bool HasActivePair() const noexcept { return diagnostics_.hasActivePair; }
     bool HasOutstandingLeases() const noexcept;
-    uint32_t ActiveLeaseCount() const noexcept { return activeLeaseCount_; }
+    uint32_t ActiveLeaseCount() const noexcept { return active_.leaseCount; }
     uint32_t QuarantinedPairCount() const noexcept { return diagnostics_.quarantinedPairCount; }
     const Il2CppEyeTextureDesc& ActiveDesc() const noexcept { return activeDesc_; }
     const Il2CppEyeTexturePoolDiagnostics& Diagnostics() const noexcept { return diagnostics_; }
@@ -190,26 +190,24 @@ public:
         const Il2CppEyeTextureDesc& desc,
         Il2CppEyeTexturePair* outPair) noexcept;
 
+    // Recheck the acquired generation without reallocating or updating its GPU handles.
+    bool IsCurrent(uint32_t generation) const noexcept;
+
     static const char* StatusName(Il2CppEyeTexturePoolStatus status) noexcept;
     static bool IsValidDesc(const Il2CppEyeTextureDesc& desc) noexcept;
 
 private:
     struct EyeSlot {
         Il2CppGcHandle gcHandle = 0u;
-        void* nativeObjectPtr = nullptr;
-        void* nativeTexturePtr = nullptr;
-        void* nativeDepthBufferPtr = nullptr;
-        Il2CppRenderTextureInfo lastInfo{};
-        bool active = false;
+        Il2CppEyeTextureTarget target{};
     };
 
-    struct QuarantinedPair {
-        EyeSlot left{};
-        EyeSlot right{};
-        uint32_t generation = 0u;
-        uint32_t leaseCount = 0u;
+    struct Pair {
+        EyeSlot left{}, right{};
+        uint32_t leaseCount = 0;
         uint64_t leaseTokens[kMaxLeasesPerPair]{};
-        bool occupied = false;
+
+        bool Retire(uint64_t token) noexcept;
     };
 
     using InternalCreateFn = void (*)(Il2CppObject*);
@@ -220,46 +218,37 @@ private:
     using DestroyImmediateFn = void (*)(void*, uint8_t);
 
     Il2CppObject* GetSlotManagedTarget(const EyeSlot& slot) const noexcept;
-    Il2CppEyeTexturePoolStatus ValidateCapabilitiesForDesc(const Il2CppEyeTextureDesc& desc) const noexcept;
+    bool Supports(const Il2CppEyeTextureDesc& desc) const noexcept;
     Il2CppEyeTexturePoolStatus CreateSlot(const Il2CppEyeTextureDesc& desc, EyeSlot& outSlot) noexcept;
     void DestroySlot(EyeSlot& slot) noexcept;
-    bool MoveActivePairToQuarantine() noexcept;
-    bool RevalidateSteadyStateSlot(
-        const Il2CppEyeTextureDesc& desc,
-        EyeSlot& slot,
-        bool& outDestroyed,
-        Il2CppObject*& outManagedObj) noexcept;
-    static void PopulateTarget(const EyeSlot& slot, Il2CppObject* managedObj, Il2CppEyeTextureTarget& outTarget) noexcept;
+    bool InspectSlot(const Il2CppEyeTextureDesc& desc, const EyeSlot& slot,
+                     Il2CppRenderTextureInfo& info, bool& destroyed) const noexcept;
+    bool Current(bool& destroyed) const noexcept;
 
     Il2CppRuntimeApi* api_ = nullptr;
     Il2CppRenderTextureBridge* rtBridge_ = nullptr;
     Il2CppClass* renderTextureClass_ = nullptr;
-    bool initialized_ = false;
-    bool hasActivePair_ = false;
-    uint32_t activeGeneration_ = 0u;
-    uint32_t activeLeaseCount_ = 0u;
-    uint64_t activeLeaseTokens_[kMaxLeasesPerPair]{};
     uint64_t nextLeaseToken_ = 1ull;
     Il2CppEyeTextureDesc activeDesc_{};
-    EyeSlot left_{};
-    EyeSlot right_{};
-    QuarantinedPair quarantine_[kMaxQuarantinedPairs]{};
+    Pair active_{};
+    Pair quarantine_[kMaxQuarantinedPairs]{};
     Il2CppEyeTexturePoolDiagnostics diagnostics_{};
 
-    decltype(Il2CppRuntimeExports::object_new) objectNew_ = nullptr;
-    InternalCreateFn internalCreate_ = nullptr;
-    SetInt32Fn setWidth_ = nullptr;
-    SetInt32Fn setHeight_ = nullptr;
-    SetInt32Fn setColorFormat_ = nullptr;
-    SetInt32Fn setGraphicsFormat_ = nullptr;
-    SetInt32Fn setLegacyFormat_ = nullptr;
-    SetInt32Fn setDepthStencilFormat_ = nullptr;
-    SetInt32Fn setDepthBits_ = nullptr;
-    SetInt32Fn setAntiAliasing_ = nullptr;
-    SetBoolByteFn setSrgbReadWrite_ = nullptr;
-    GetActiveRtFn getActive_ = nullptr;
-    SetActiveRtFn setActive_ = nullptr;
-    DestroyImmediateFn destroyImmediate_ = nullptr;
+    struct Calls {
+        decltype(Il2CppRuntimeExports::object_new) objectNew = nullptr;
+        InternalCreateFn internalCreate = nullptr;
+        SetInt32Fn setWidth = nullptr;
+        SetInt32Fn setHeight = nullptr;
+        SetInt32Fn setGraphicsFormat = nullptr;
+        SetInt32Fn setLegacyFormat = nullptr;
+        SetInt32Fn setDepthStencilFormat = nullptr;
+        SetInt32Fn setDepthBits = nullptr;
+        SetInt32Fn setAntiAliasing = nullptr;
+        SetBoolByteFn setSrgbReadWrite = nullptr;
+        GetActiveRtFn getActive = nullptr;
+        SetActiveRtFn setActive = nullptr;
+        DestroyImmediateFn destroyImmediate = nullptr;
+    } calls_{};
 };
 
 } // namespace ugevr::il2cpp
