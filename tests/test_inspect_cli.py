@@ -579,9 +579,16 @@ class Inspect(unittest.TestCase):
     def test_data_adjacent_embedded_mono_location(self):
         write(self.data/'Mono/EmbedRuntime/mono.dll',native(exports=['mono_get_root_domain','mono_runtime_invoke'],dll=True))
         self.assertEqual(self.cli()['backend']['interpretation'],'mono_content_candidate')
+    def test_large_mono_inventory_fits_with_loader_probes(self):
+        self.core('wrappers')
+        self.mono()
+        for i in range(270):write(self.data/'Managed'/f'a{i:03}.dll',native(dll=True))
+        r=self.cli()
+        self.assertTrue(r['discovery_complete'])
+        self.assertEqual(r['engine_adapter']['route'],'mono_candidate')
     def test_bounded_artifact_inventory_is_never_complete_subset(self):
-        for i in range(260):write(self.data/'Managed'/f'a{i:03}.dll',native(dll=True))
-        r=self.cli(expected=2);self.assertFalse(r['discovery_complete']);self.assertIn('artifact_count_exceeded',r['issues']);self.assertLessEqual(r['scope']['files_attempted'],256)
+        for i in range(390):write(self.data/'Managed'/f'a{i:03}.dll',native(dll=True))
+        r=self.cli(expected=2);self.assertFalse(r['discovery_complete']);self.assertIn('artifact_count_exceeded',r['issues']);self.assertLessEqual(r['scope']['files_attempted'],384)
         self.assertEqual(r['backend']['interpretation'],'unknown_incomplete_inventory')
     def test_directory_count_bound_and_no_implicit_other_data_selection(self):
         self.data.rmdir();(self.root/'Other_Data').mkdir();r=self.cli();self.assertIsNone(r['scope']['data_directory']);self.assertIn('Other_Data',r['scope']['adjacent_data_candidates'])

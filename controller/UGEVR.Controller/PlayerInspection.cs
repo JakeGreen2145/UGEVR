@@ -12,7 +12,7 @@ namespace UGEVR.Controller;
 
 internal sealed class InspectionBudget
 {
-    public const int MaximumFiles = 256, MaximumDirectoryEntries = 1024, MaximumOutput = 524288;
+    public const int MaximumFiles = 384, MaximumDirectoryEntries = 1024, MaximumOutput = 524288;
     public const long MaximumFileBytes = 134217728, MaximumTotalBytes = 536870912;
     readonly Stopwatch clock = Stopwatch.StartNew();
     public int Files;
