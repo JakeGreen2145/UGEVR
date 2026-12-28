@@ -432,8 +432,7 @@ namespace Ugevr
                 bool coordinated=host!=null && host.Active && host.Coordinator.IsFrameActive;
                 bool shadows=coordinated && host.ShadowBridgeReady;
                 using(var srpEye=coordinated
-                    ? host.BeginEye(eye,camera,Time.frameCount,shadows?QualitySettings.shadowDistance:0,
-                        shadows?QualitySettings.shadowCascades:0,0UL,shadows && QualitySettings.shadows!=ShadowQuality.Disable,false)
+                    ? StereoFrameExecutor.BeginEye(host,eye,camera,shadows,false)
                     : default(SrpCoordinatorRuntimeHost.EyeLease))
                 {
                     addBegin();

@@ -1633,20 +1633,19 @@ public partial class Injector : BaseUnityPlugin
             pairPipeline=highDefinition!=null?highDefinition.SelectPair(eyes[0],eyes[1]):universal==null?null:universal.Select();
             if(srpStereoReuse!=null && !srpStereoReuse.ValidateOrDisposeOnPipelineSwap())
                 srpStereoReuse=null;
-            var srpPair=default(SrpCoordinatorRuntimeHost.PairLease);
+            var frameExecutor=default(StereoFrameExecutor);
             if(srpCoordinator!=null && srpCoordinator.Active)
             {
                 bool shadowsReady=srpCoordinator.ShadowBridgeReady;
                 bool geometry=shadowsReady || srpCoordinator.CullBridgeReady;
                 float near=geometry?(eyeNearClipLimitMeters>0?eyeClip.EffectiveNear:camera.nearClipPlane):0;
                 float far=geometry?(eyeFarClip!=null?farClip.Effective:camera.farClipPlane):0;
-                srpPair=srpCoordinator.BeginPair(
-                    Time.frameCount,camera,
+                frameExecutor=new StereoFrameExecutor(srpCoordinator,camera,
                     actualEyes[0],geometry?optics[0].Frustum(near,far):default(EyeFrustum),
                     actualEyes[1],geometry?optics[1].Frustum(near,far):default(EyeFrustum),
-                    shadowsReady?QualitySettings.shadowDistance:0,shadowsReady?QualitySettings.shadowCascades:0,disableOcclusionCulling);
+                    disableOcclusionCulling,requireShadowBridge:true);
             }
-            using(srpPair)
+            using(frameExecutor)
             {
             if(overlays!=null && overlays.DepthSlice && !String.IsNullOrEmpty(overlaySettings.FullViewCanvas))
             {
@@ -1758,7 +1757,6 @@ public partial class Injector : BaseUnityPlugin
                 if(eyeView!=null) eyeView.Eye=i;
                 currentContext.MarkRender(camera);
                 if(measurePair) GL.IssuePluginEvent(timingEvent,9+3*i);
-                bool readShadows=srpPair.Active && srpCoordinator.ShadowBridgeReady;
                 // SpectatorOutput blits this very texture, including lens-hidden pixels.
                 var mask=DesktopSource==(i==0?SpectatorEye.Left:SpectatorEye.Right)?null:hiddenArea;
                 var shadows=eyeShadows==null?null:eyeShadows.Begin(unitsPerMeter,i);
@@ -1768,8 +1766,7 @@ public partial class Injector : BaseUnityPlugin
                 using(var script=singleViewScript==null?default(SingleViewScript.Draw):singleViewScript.Begin(camera))
                 using(highDefinition!=null || mask==null?default(HiddenAreaMeshPass.Scope):mask.Begin(camera,eyes[i],i,
                     universal!=null?HiddenAreaMeshPass.Pipeline.Universal:HiddenAreaMeshPass.Pipeline.BuiltIn))
-                using(var srpEye=(srpPair.Active && highDefinition==null)?srpCoordinator.BeginEye(i,camera,Time.frameCount,
-                    readShadows?QualitySettings.shadowDistance:0,readShadows?QualitySettings.shadowCascades:0,0UL,readShadows && QualitySettings.shadows!=ShadowQuality.Disable,disableOcclusionCulling):default(SrpCoordinatorRuntimeHost.EyeLease))
+                using(var srpEye=highDefinition==null?frameExecutor.BeginEye(i,camera):default(SrpCoordinatorRuntimeHost.EyeLease))
                 {
                     using (highDefinition != null || openVrVrsHost == null ? default(D3D11VrsCamera.Lease) : openVrVrsHost.Begin(camera, i, stableProjection))
                     {
