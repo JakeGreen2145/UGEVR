@@ -56,7 +56,7 @@ internal static partial class Program
             this.launchGame = launchGame;
             Text = "UGEVR";
             ClientSize = new Size(800, 520);
-            MinimumSize = new Size(640, 400);
+            MinimumSize = new Size(640, 440);
             BackColor = Color.FromArgb(22, 23, 25);
             ForeColor = Color.WhiteSmoke;
             var header = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(16, 8, 16, 8) };
@@ -386,6 +386,8 @@ internal static partial class Program
 
         void ShowSelection(string? summary = null)
         {
+            if (supportSession?.Game != selected) supportSession = null;
+            ReadSpectatorChoice();
             SetTrackingView(null);
             action = null;
             toggleVr.Enabled = false;
@@ -413,6 +415,8 @@ internal static partial class Program
         void RefreshLaunchActions()
         {
             bool canAct = selected != null && !busy;
+            spectator.Enabled = canAct;
+            exportSupport.Enabled = canAct && !exportingSupport && supportSession is { } support && support.Game == selected;
             bool canRetry = selected != null && sessionDirectory == null && firstPreflightRefusals.ContainsKey(selected);
             profiles.Enabled = edit.Enabled = canAct;
             canAct &= observedSession?.Game != selected;
@@ -616,6 +620,7 @@ internal static partial class Program
                     ProfileStore.CheckPath(profilesRoot);
                     Directory.CreateDirectory(profilesRoot);
                     sessionDirectory = unconfirmedDirectory = directory;
+                    supportSession = null;
                     ShowConnection("Starting the game and waiting for VR rendering…");
                     return new DesktopLaunchApproval(resolved.LaunchDigest(game.GameId, build), review.QuickSettings);
                 });

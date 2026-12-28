@@ -33,6 +33,7 @@ internal static partial class Program
                 Console.WriteLine("UGEVR live inspect|attachment-save|attachment-reload|attachment-detach|lua-load|lua-reload|lua-disable|lua-status --session-dir PATH --expected-run-id GUID [--approved-sha256 HASH (Lua load or reload)] [--timeout-seconds 30]\nLive extensions require a registered cooperative Unity host.");
                 Console.WriteLine(FrameUsage);
                 Console.WriteLine(LinuxProton.Usage);
+                Console.WriteLine("UGEVR support-bundle --session-dir PATH --expected-run-id GUID --archive PATH.zip (local export)");
                 Console.WriteLine(OpenXRBindingCli.Usage);
                 Console.WriteLine("UGEVR selector save|load --storage-root PATH --game-id ID --build-sha256 HASH [--input PATH.yaml (save only)]");
                 Console.WriteLine("UGEVR attachment save|load|remove|save-calibration|load-calibration|resolve --storage-root PATH --game-id ID --build-sha256 HASH --selector-revision N [--rule-revision N --calibration-revision N (resolve)] [--expected-revision N (writes)] [--source Hmd|LeftAim|LeftGrip|RightAim|RightGrip (save and calibration)] [--offset-world X,Y,Z --rotation-xyzw X,Y,Z,W (save-calibration)]");
@@ -71,6 +72,7 @@ internal static partial class Program
             {
                 "launch" => await Launch(o), "supervise" => await Supervise(o), "status" => Status(o),
                 "wait-session" => await WaitSession(o),
+                "support-bundle" => ExportSupportBundle(o),
                 "configure" => await Command(o, o.Boolean("enabled"), o.Has("recenter") ? o.Required("recenter") : null),
                 "disable" => await Command(o, false, null), "stop" => await Stop(o),
                 "attach" => throw new ArgumentException("Late attachment is unavailable. Use startup launch."),

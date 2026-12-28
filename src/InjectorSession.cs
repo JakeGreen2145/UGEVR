@@ -367,6 +367,17 @@ namespace Ugevr
         }
         readonly StringBuilder statusBuilder = new StringBuilder(1024);
         readonly SessionTimeline timeline;
+        ulong eyeSubmitGeneration, eyeSubmitFrame;
+        int eyeSubmitStatus, leftSubmitError, rightSubmitError;
+
+        internal void RecordEyeSubmission(ulong generation, ulong frame, int status, int left, int right)
+        {
+            eyeSubmitGeneration = generation;
+            eyeSubmitFrame = frame;
+            eyeSubmitStatus = status;
+            leftSubmitError = left;
+            rightSubmitError = right;
+        }
         internal string CaptureCorrelationJson()
         {
             return Available ? timeline.CaptureCorrelationJson(AcknowledgedRevision) : "null";
@@ -446,6 +457,12 @@ namespace Ugevr
                   .Append("\nrecommended_height: ").Append(EyeTarget.RecommendedHeight.ToString(CultureInfo.InvariantCulture))
                   .Append("\neye_width: ").Append(EyeTarget.Width.ToString(CultureInfo.InvariantCulture))
                   .Append("\neye_height: ").Append(EyeTarget.Height.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            if (!OpenXrFrame && eyeSubmitGeneration != 0)
+                sb.Append("eye_submit_generation: ").Append(eyeSubmitGeneration.ToString(CultureInfo.InvariantCulture))
+                  .Append("\neye_submit_frame: ").Append(eyeSubmitFrame.ToString(CultureInfo.InvariantCulture))
+                  .Append("\neye_submit_status: ").Append(eyeSubmitStatus.ToString(CultureInfo.InvariantCulture))
+                  .Append("\nleft_submit_error: ").Append(leftSubmitError.ToString(CultureInfo.InvariantCulture))
+                  .Append("\nright_submit_error: ").Append(rightSubmitError.ToString(CultureInfo.InvariantCulture)).Append('\n');
             string body = sb.ToString();
             if (Files!=null)
             {

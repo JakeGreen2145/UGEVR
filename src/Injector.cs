@@ -1120,6 +1120,7 @@ public partial class Injector : BaseUnityPlugin
         if (GetNativeFrameDiagnostics(out diag, NativeFrameDiagnosticsSize)==0 ||
             diag.CompletedSubmitGeneration!=generation || diag.CompletedSubmitFrame!=frameId) return false;
         if (diag.Generation!=generation || diag.Frame!=frameId) throw new InvalidOperationException("Stale OpenVR submission.");
+        session?.RecordEyeSubmission(generation, frameId, diag.Status, diag.LeftSubmitError, diag.RightSubmitError);
         if (diag.Status!=0) throw new InvalidOperationException("Native bridge rejected submit: "+diag.Status);
         if (diag.LeftSubmitError!=0 || diag.RightSubmitError!=0)
             throw new InvalidOperationException("OpenVR submit failed: "+diag.LeftSubmitError+","+diag.RightSubmitError);

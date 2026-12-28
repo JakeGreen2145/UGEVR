@@ -144,7 +144,19 @@ static class DesktopFormsSmoke
             Check(reopened.Font.SizeInPoints > Control.DefaultFont.SizeInPoints, "larger text survives reopening");
             CheckLayout(reopened);
             foreach (var button in reopened.Controls.OfType<FlowLayoutPanel>().SelectMany(panel => panel.Controls.OfType<Button>()))
-                if (button.Visible) Check(button.Parent!.ClientRectangle.Contains(button.Bounds), "header action remains fully visible");
+                if (button.Visible) Check(button.Parent!.ClientRectangle.Contains(button.Bounds),
+                    $"header action {button.Text} remains fully visible ({button.Bounds} in {button.Parent.ClientRectangle})");
+            var export = Descendants(reopened).OfType<Button>().Single(button => button.Text == "Export support bundle");
+            var spectator = Descendants(reopened).OfType<ComboBox>().Single(box => box.AccessibleName == "Spectator mode");
+            Check(!export.Enabled && export.Parent!.ClientRectangle.Contains(export.Bounds) &&
+                spectator.Parent!.ClientRectangle.Contains(spectator.Bounds), "session controls are visible and export requires a session");
+            Check(spectator.Enabled && spectator.AccessibleDescription!.Contains("restarting"),
+                "spectator control discloses restart");
+            spectator.SelectedItem = "Right flipped";
+            typeof(ComboBox).GetMethod("OnSelectionChangeCommitted", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(spectator, [EventArgs.Empty]);
+            var stored = new ProfileStore(profilesRoot, game.GameId).PreviewEdit("personal", "Rendering.Spectator", null);
+            Check(stored.Previous == "right-flipped", "desktop spectator saves the profile's startup value");
 
             using (var review = new DesktopLaunchDialog(game.Executable, saved, ["Synthetic adapter review"], FirewatchOffer(), reopened.Font, deploy: true))
             {
