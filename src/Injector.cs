@@ -58,6 +58,7 @@ public partial class Injector : BaseUnityPlugin
         public RenderTexture Opaque;
     }
     EyeTargetRecovery<TargetSet> targets;
+    HiddenAreaMeshPass hiddenArea;
     IntPtr waitedLeft,waitedRight;
     float nextSizeCheck;
     RenderTexture[] eyes { get { return targets.Current.Eyes; } }
@@ -649,9 +650,11 @@ public partial class Injector : BaseUnityPlugin
         }
     }
 
+    SpectatorEye DesktopSource { get { return session.SpectatorMode == null ? desktopEye.Value : profileEye; } }
+
     bool PresentDesktop(ulong pairGeneration, ulong pairFrame)
     {
-        var eye = session.SpectatorMode == null ? desktopEye.Value : profileEye;
+        var eye = DesktopSource;
         if (desktopFailed) return false;
         if (eye == SpectatorEye.Off) return true;
         var orientation = session.SpectatorMode == null ? desktopOrientation.Value : profileOrientation;
@@ -701,6 +704,8 @@ public partial class Injector : BaseUnityPlugin
             session.EnableCalibrationReporting();
             cameras=new CameraLifetime(renderActivity);
             session.ApplyStartupSpectator();
+            hiddenArea=new HiddenAreaMeshPass(false, Config.Bind("Rendering","HiddenAreaMesh",true,
+                "Pre-fill depth in lens-hidden regions when the headset supplies an occlusion mesh. Restart required.").Value);
             desktopSuppression=DesktopRenderSuppression.Bind((section,key,fallback,description)=>
                 Config.Bind(section,key,fallback,description).Value,session.ApplyStartupDesktopSuppression());
             if(desktopSuppression!=null)
@@ -1676,6 +1681,7 @@ public partial class Injector : BaseUnityPlugin
 
     void BeginDrain()
     {
+        if(hiddenArea!=null) hiddenArea.Dispose();
         RestoreDesktopSuppressionSafely();
         frameTimeTracker.ResetVrPairClock();
         ResetPanel();
@@ -2229,15 +2235,19 @@ public partial class Injector : BaseUnityPlugin
                 currentContext.MarkRender(camera);
                 if(measurePair) GL.IssuePluginEvent(timingEvent,9+3*i);
                 bool readShadows=srpPair.Active && srpCoordinator.ShadowBridgeReady;
+                // SpectatorOutput blits this very texture, including lens-hidden pixels.
+                var mask=DesktopSource==(i==0?SpectatorEye.Left:SpectatorEye.Right)?null:hiddenArea;
                 var shadows=eyeShadows==null?null:eyeShadows.Begin(unitsPerMeter,i);
                 using(shadows)
                 using(taa==null?default(StereoTaaHistory.Pass):taa.BeginEye(i,beforeRenderProjection[i]))
                 using(eyeHdr==null?default(EyeHdrOverride.Draw):eyeHdr.Begin(camera))
                 using(var script=singleViewScript==null?default(SingleViewScript.Draw):singleViewScript.Begin(camera))
+                using(highDefinition!=null || mask==null?default(HiddenAreaMeshPass.Scope):mask.Begin(camera,eyes[i],i,
+                    universal!=null?HiddenAreaMeshPass.Pipeline.Universal:HiddenAreaMeshPass.Pipeline.BuiltIn))
                 using(var srpEye=(srpPair.Active && highDefinition==null)?srpCoordinator.BeginEye(i,camera,Time.frameCount,
                     readShadows?QualitySettings.shadowDistance:0,readShadows?QualitySettings.shadowCascades:0,0UL,readShadows && QualitySettings.shadows!=ShadowQuality.Disable,disableOcclusionCulling):default(SrpCoordinatorRuntimeHost.EyeLease))
                 {
-                    if(highDefinition!=null) highDefinition.Render(camera,eyeView,pairPipeline,i);
+                    if(highDefinition!=null) highDefinition.Render(camera,eyeView,pairPipeline,i,mask);
                     else if(universal!=null && stacked)
                     {
                         var child=viewport.Viewmodel;

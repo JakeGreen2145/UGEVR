@@ -29,6 +29,25 @@ static ID3D11Texture2D* Texture(ID3D11Device* device,UINT size=16) {
     const GUID id={0x6587dcaa,0x5c9a,0x4e66,{0x95,0xe6,0x82,0x67,0x31,0x94,0xb2,0x88}};
     Check(SUCCEEDED(result->SetPrivateDataInterface(id,marker)),"set lifetime marker"); marker->Release(); return result;
 }
+static void CheckMasks(HMODULE dll) {
+    auto read = Load<ReadHiddenAreaMesh>(dll, "UgevrReadHiddenAreaMesh");
+    auto restart = Load<void (*)()>(dll, "TestRestartMasks");
+    int count{};
+    uint64_t generation{};
+    float xy[7]{42,0,0,0,0,0,43};
+    Check(read(0,nullptr,0,&count,&generation) && count==3 && generation, "mask size");
+    const auto initial = generation;
+    Check(!read(0,xy,2,&count,&generation) && count==3 && xy[0]==42, "short mask");
+    Check(read(0,xy,3,&count,&generation) && generation==initial && xy[0]==-1 && xy[1]==1 &&
+          xy[2]==1 && xy[3]==-1 && xy[4]==-.5f && xy[5]==-.5f && xy[6]==43, "OpenVR inverted V bounds");
+    Check(read(1,nullptr,0,&count,&generation) && !count, "empty mask");
+    Check(!read(2,xy,3,&count,&generation) && !count && !generation, "invalid mask eye");
+    Check(!read(0,xy,-1,&count,&generation) && !read(0,nullptr,3,&count,&generation) &&
+          !read(0,xy,3,nullptr,&generation), "invalid mask buffers");
+    restart();
+    Check(read(0,nullptr,0,&count,&generation) && generation>initial, "mask refresh");
+}
+
 static void CheckCaptureEncoder(HMODULE dll) {
     auto write = Load<HRESULT (*)(const wchar_t*, const BYTE*, UINT, UINT, UINT)>(dll, "WriteEyePng");
     BYTE pixels[] = {255,0,0, 0,255,0, 0,0,255, 255,255,255};
@@ -725,6 +744,7 @@ int main(int argc,char** argv) {
         HMODULE dll=LoadLibraryA(argv[1]); Check(dll!=nullptr,"load test DLL");
         auto waitPose=Load<WaitPose>(dll,"WaitForPoseCompletion");
         CheckCaptureEncoder(dll);
+        CheckMasks(dll);
         auto event=static_cast<void (__stdcall*)(int)>(Load<void* (*)()>(dll,"GetRenderEventFunc")());
         auto set=Load<void (*)(void*,void*)>(dll,"SetEyeTextures");
         auto frame=Load<void (*)(uint64_t,uint64_t)>(dll,"SetFrameState");

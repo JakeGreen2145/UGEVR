@@ -17,7 +17,7 @@ struct D3D11Graphics {
 class D3D11Instance final {
 public:
     explicit D3D11Instance(uint64_t& lastGeneration, bool requestDepth = false) noexcept
-        : counter(lastGeneration) { core.requestDepth = requestDepth; }
+        : counter(lastGeneration) { core.requestDepth = requestDepth; core.requestVisibilityMask = true; }
     ~D3D11Instance() { Stop(); }
     D3D11Instance(const D3D11Instance&) = delete;
     D3D11Instance& operator=(const D3D11Instance&) = delete;
@@ -37,6 +37,9 @@ public:
     void Stop() noexcept;
     const InstanceStatus& Status() const noexcept { return core.status; }
     const SessionStatus* Session() const noexcept { return session ? &session->Status() : nullptr; }
+    const HiddenAreaMesh* Mask(int eye) const noexcept {
+        return session && eye >= 0 && eye < 2 ? &session->Mask(eye) : nullptr;
+    }
 
 private:
     friend class D3D11Handoff;

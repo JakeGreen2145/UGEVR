@@ -1,6 +1,12 @@
 #pragma once
 #include <cstdint>
 
+// UgevrReadHiddenAreaMesh in both bridges: unindexed triangle list, D3D
+// clip XY (left/bottom -1, right/top +1, w=1). Capacity counts vertices,
+// each two floats. Null/0 queries count and generation. Short buffers return
+// 0 with required count and no writes. Success with zero vertices disables it.
+using ReadHiddenAreaMesh = int (__cdecl *)(int, float*, int, int*, uint64_t*);
+
 // Mono only. Events 4 and 5 belong to the IL2CPP fixture.
 constexpr int SubmitAndWaitForNextPose = 6;
 

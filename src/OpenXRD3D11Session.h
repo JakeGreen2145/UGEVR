@@ -1,6 +1,7 @@
 #pragma once
 #include "OpenXRD3D11Frame.h"
 #include "OpenXRSessionInput.h"
+#include "OpenXRHiddenAreaMesh.h"
 #include <memory>
 #include <wrl/client.h>
 
@@ -42,8 +43,8 @@ struct SessionStatus {
 // Keep the monotonic counter alive across replacement owners.
 class D3D11Session final {
 public:
-    D3D11Session(SessionDispatch api, uint64_t& lastGeneration) noexcept
-        : xr(api), counter(lastGeneration) {}
+    D3D11Session(SessionDispatch api, uint64_t& lastGeneration, PFN_xrGetVisibilityMaskKHR getMask = nullptr) noexcept
+        : xr(api), counter(lastGeneration), getVisibilityMask(getMask) {}
     ~D3D11Session() { Stop(); }
     D3D11Session(const D3D11Session&) = delete;
     D3D11Session& operator=(const D3D11Session&) = delete;
@@ -57,6 +58,7 @@ public:
     [[nodiscard]] StereoReport Run(uint64_t generation, uint64_t number, StereoSource&) noexcept;
     void Stop() noexcept;
     const SessionStatus& Status() const noexcept { return status; }
+    const HiddenAreaMesh& Mask(int eye) const noexcept { return masks[eye].mesh; }
 
 private:
     friend class D3D11Handoff;
@@ -71,6 +73,8 @@ private:
 
     const SessionDispatch xr;
     uint64_t& counter;
+    PFN_xrGetVisibilityMaskKHR getVisibilityMask;
+    VisibilityMask masks[2];
     SessionStatus status{};
     XrInstance instance{};
     Microsoft::WRL::ComPtr<ID3D11Device> device;

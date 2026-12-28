@@ -133,6 +133,7 @@ namespace UnityEngine
     }
     public struct Matrix4x4
     {
+        public static Matrix4x4 identity => default;
         public float Marker;
         public float[] Elements;
         public static Matrix4x4 Frustum(float left,float right,float bottom,float top,float near,float far)
@@ -166,14 +167,23 @@ namespace UnityEngine
         }
     }
     public struct Rect { public float x,y,width,height;public Rect(float x,float y,float width,float height){this.x=x;this.y=y;this.width=width;this.height=height;} }
-    public class Shader : Object {}
+    public class Shader : Object { public bool isSupported = true; }
     public class Texture : Object {}
     public class Sprite : Object {public Texture texture;}
-    public class Material : Object {public Shader shader=new Shader();public Texture mainTexture;}
+    public class Material : Object
+    {
+        public Shader shader;
+        public Texture mainTexture;
+        public Material() : this(new Shader()) {}
+        public Material(Shader shader) { this.shader = shader; }
+        public int FindPass(string pass) => pass == "HiddenAreaDepth" ? 0 : -1;
+    }
     public struct Color { public float r,g,b,a;public static Color clear {get {return new Color();}} }
     public enum RenderTextureFormat {ARGB32,ARGBHalf}
     public class RenderTexture : Object
     {
+        public int depth = 24;
+        public Rendering.TextureDimension dimension = Rendering.TextureDimension.Tex2D;
         public int width,height;
         public bool created=true,sRGB;
         public int antiAliasing=1;
@@ -319,7 +329,7 @@ namespace UnityEngine
     public static class Time { public static int frameCount; public static float timeScale=1; }
     public enum ShadowQuality { Disable, All }
     public struct Vector4 { public float x,y,z,w; public static Vector4 zero => default; }
-    public class Camera : Component
+    public partial class Camera : Component
     {
         public Component GetComponent(System.Type type) => System.Array.Find(AttachedComponents,type.IsInstanceOfType);
         public bool isActiveAndEnabled => enabled && gameObject.activeInHierarchy;

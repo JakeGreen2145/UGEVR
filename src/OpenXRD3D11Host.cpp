@@ -202,6 +202,17 @@ void __stdcall Render(int event, void* token) noexcept {
 #endif
 HOST_API Event UgevrXr11Event() noexcept { return Render; }
 
+// The DLL has one exclusive slot. Render releases gate while busy, so never
+// touch the session until its prediction has finished publishing both eyes.
+HOST_API int __cdecl UgevrReadHiddenAreaMesh(int eye, float* pairs, int capacity, int* count, uint64_t* version) noexcept {
+    std::lock_guard lock(gate);
+    if (slot && !slot->busy && !slot->stopping && slot->status.phase == Phase::Running && slot->bridge) {
+        if (auto mesh = slot->bridge->Instance().Mask(eye))
+            return mesh->Read(pairs, capacity, count, version);
+    }
+    return HiddenAreaMesh{}.Read(pairs, capacity, count, version);
+}
+
 static void* CreateHost(const wchar_t* path, ID3D11Texture2D* source, DXGI_FORMAT format,
                         SceneColor scene, bool requestDepth = false) noexcept {
     if (!path || !*path || !source) return nullptr;

@@ -7,6 +7,9 @@
     <Nullable>disable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <Compile Include="../../src/HiddenAreaMesh.cs" Link="HiddenAreaMesh.cs" />
+    <Compile Include="../../src/HiddenAreaSrp.cs" Link="HiddenAreaSrp.cs" />
+    <EmbeddedResource Include="../../src/hiddenarea.bundle" LogicalName="UGEVR.HiddenArea" />
     <Compile Include="../../src/UnityPipelineAccess.cs" Link="UnityPipelineAccess.cs" />
     <Compile Include="../../src/UnityValue.cs" Link="UnityValue.cs" />
     <Reference Include="0Harmony"><HintPath>../../vendor/BepInEx/BepInEx/core/0Harmony.dll</HintPath></Reference>

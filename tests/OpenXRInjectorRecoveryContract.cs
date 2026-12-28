@@ -76,7 +76,7 @@ public partial class Injector : UnityEngine.Object
         {
             if (section == "Rendering")
             {
-                Check((key == "RuntimePacing" || key == "SuppressRedundantDesktopRender") && fallback,
+                Check((key == "HiddenAreaMesh" || key == "RuntimePacing" || key == "SuppressRedundantDesktopRender") && fallback,
                     "rendering defaults");
                 return new Setting { Value = desktop && fallback };
             }

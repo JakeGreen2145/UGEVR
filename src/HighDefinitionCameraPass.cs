@@ -360,7 +360,7 @@ namespace Ugevr
             catch { UnityEngine.Object.Destroy(go); throw; }
         }
 
-        public void Render(Camera source,EyeView sample,object pipeline,int eye)
+        public void Render(Camera source,EyeView sample,object pipeline,int eye,HiddenAreaMeshPass hiddenArea=null)
         {
             if(!ReferenceEquals(rendering,null)) { changed=true; throw new InvalidOperationException("Recursive HDRP render."); }
             try
@@ -440,7 +440,12 @@ namespace Ugevr
                     try
                     {
                         addEnd();
-                        try { camera.Render(); }
+                        try
+                        {
+                            using(hiddenArea==null?default(HiddenAreaMeshPass.Scope):
+                                hiddenArea.Begin(camera,targets[eye],eye,HiddenAreaMeshPass.Pipeline.HighDefinition))
+                                camera.Render();
+                        }
                         finally { removeEnd(); }
                     }
                     finally { removeBegin(); }

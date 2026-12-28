@@ -13,6 +13,7 @@
 #pragma comment(lib, "windowscodecs.lib")
 #include "../vendor/openvr.h"
 #include "NativeFrameContract.h"
+#include "OpenVRHiddenAreaMesh.h"
 #include "EyeGpuTiming.h"
 #include "D3D11PresentHook.h"
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
@@ -21,6 +22,36 @@
 #endif
 
 #define EXPORT extern "C" __declspec(dllexport)
+
+namespace {
+ugevr::OpenVrMask masks[2];
+std::mutex maskMutex;
+#ifdef UGEVR_NATIVE_CONTRACT_TEST
+uint32_t testToken = 1;
+vr::HmdVector2_t testVertices[] = {{{0, 0}}, {{1, 1}}, {{.25f, .75f}}};
+#endif
+}
+
+#ifdef UGEVR_NATIVE_CONTRACT_TEST
+EXPORT void TestRestartMasks() { std::lock_guard lock(maskMutex); ++testToken; }
+#endif
+
+EXPORT int __cdecl UgevrReadHiddenAreaMesh(int eye, float* pairs, int capacity, int* count, uint64_t* version) noexcept {
+    if (eye < 0 || eye > 1) return ugevr::HiddenAreaMesh{}.Read(pairs, capacity, count, version);
+    std::lock_guard lock(maskMutex);
+#ifdef UGEVR_NATIVE_CONTRACT_TEST
+    const auto& mesh = masks[eye].Update(testToken, [eye] {
+        return eye ? vr::HiddenAreaMesh_t{} : vr::HiddenAreaMesh_t{testVertices, 1};
+    });
+#else
+    const auto& mesh = masks[eye].Update(vr::VR_GetInitToken(), [eye] {
+        auto system = vr::VRSystem();
+        return system ? system->GetHiddenAreaMesh(static_cast<vr::EVREye>(eye), vr::k_eHiddenAreaMesh_Standard)
+                      : vr::HiddenAreaMesh_t{};
+    });
+#endif
+    return mesh.Read(pairs, capacity, count, version);
+}
 
 template<class T> struct WicObject {
     T* ptr = nullptr;

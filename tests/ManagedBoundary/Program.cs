@@ -184,6 +184,7 @@ class Program
             return;
         }
         var suite = Stopwatch.StartNew();
+        HiddenAreaMeshChecks.Run(Assert);
         FlatDisplayChecks.Run(Assert);
         EngineCallbackChecks.Run(Assert);
         EyeTargetRecoveryChecks.Run(Assert);

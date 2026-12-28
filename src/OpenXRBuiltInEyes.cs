@@ -23,6 +23,7 @@ namespace Ugevr
         readonly double scale;
         readonly bool retainTilt;
         OpenXRBuiltInEyes eyes;
+        internal HiddenAreaMeshPass HiddenArea { get; set; }
         RenderTexture bootstrap, left, right;
         IntPtr leftPtr, rightPtr;
         bool active, requireFullCleanup;
@@ -192,6 +193,7 @@ namespace Ugevr
                 CheckLease(p);
                 eyes = new OpenXRBuiltInEyes(scheduler, selection, origin, scale, retainTilt, left, right)
                 {
+                    HiddenArea = HiddenArea,
                     CoordinatorHost = CoordinatorHost
                 };
             }
@@ -243,6 +245,7 @@ namespace Ugevr
                 verify(final);
                 return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, reservation)
                 {
+                    HiddenArea = HiddenArea,
                     CoordinatorHost = CoordinatorHost
                 };
             }
@@ -260,6 +263,7 @@ namespace Ugevr
             Stopping = active = true;
             try
             {
+                if (HiddenArea != null) HiddenArea.Dispose();
                 bool released = eyes == null ? scheduler.TryDrain() : eyes.TryDrain();
                 if (!released) return false;
                 selection.Dispose();
@@ -290,6 +294,7 @@ namespace Ugevr
     // One main-thread producer per scheduler. The owner leases the pair through drain.
     internal sealed class OpenXRBuiltInEyes
     {
+        internal HiddenAreaMeshPass HiddenArea { get; set; }
         readonly Scheduler scheduler;
         readonly Scheduler.RecordEyes recordEyes;
         internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
@@ -539,7 +544,11 @@ namespace Ugevr
                     : default(SrpCoordinatorRuntimeHost.EyeLease))
                 {
                     Camera.onPreRender += onPreRenderCheck;
-                    try { eye.Render(); }
+                    try
+                    {
+                        using (HiddenArea == null ? default(HiddenAreaMeshPass.Scope) : HiddenArea.Begin(eye, target, eyeIndex))
+                            eye.Render();
+                    }
                     finally { Camera.onPreRender -= onPreRenderCheck; }
                     if (srpEye.Active) srpEye.CommitLeftEyeIfAuthorized();
                 }

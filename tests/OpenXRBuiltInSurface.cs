@@ -5,6 +5,17 @@ using UnityEngine.SceneManagement;
 using Xr = Ugevr.OpenXRD3D11Handoff;
 using Scheduler = Ugevr.OpenXRD3D11Scheduler;
 
+namespace Ugevr
+{
+    internal sealed class HiddenAreaMeshPass : IDisposable
+    {
+        internal HiddenAreaMeshPass(bool xr, bool enabled) {}
+        internal struct Scope : IDisposable { public void Dispose() {} }
+        internal Scope Begin(Camera camera, RenderTexture target, int index) { return new Scope(); }
+        public void Dispose() {}
+    }
+}
+
 namespace UnityEngine.SceneManagement
 {
     public class Scene
