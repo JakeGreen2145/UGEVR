@@ -4,15 +4,70 @@ import re
 import sys
 
 
+def struct_name(name):
+    return name.removesuffix("C") + "Native"
+
+
 def managed(native):
     native = native.removeprefix("const ")
     if native == "void*":
         return "IntPtr"
     if re.fullmatch(r"UgevrIl2Cpp\w+\*", native):
-        return native[:-1].removesuffix("C") + "Native*"
+        return struct_name(native[:-1]) + "*"
     scalar = {"int32_t": "int", "uint32_t": "uint", "uint64_t": "ulong",
               "uint8_t": "byte", "float": "float", "char": "byte"}
     return scalar[native.removesuffix("*")] + ("*" if native.endswith("*") else "")
+
+
+def abi_types(source, status):
+    """Mirror only the plain, sequential C structs and explicit status values."""
+    body, = re.findall(rf"enum\s+{status}\s*:\s*int32_t\s*\{{([^}}]*)\}};", source)
+    lines = [f"public enum {status} : int", "{"]
+    for entry in body.strip().removesuffix(",").split(","):
+        match = re.fullmatch(rf"{status.removesuffix('Status')}_(\w+)\s*=\s*(\d+)", entry.strip())
+        if not match:
+            raise ValueError(f"Unexpected {status} value: {entry}")
+        lines.append(f"    {match[1]} = {match[2]},")
+    if status == "UgevrIl2CppSceneStatus":
+        # The managed lifetime rejects calls during shutdown before reaching the DLL.
+        lines.append("    ShuttingDown = 13,")
+    lines.append("}")
+
+    structs = re.findall(r"^struct\s+(UgevrIl2Cpp\w+)\s*\{([^{}]*)\};", source, re.M)
+    if (not structs or len(structs) != len(re.findall(r"^\s*struct\b", source, re.M))
+            or re.search(r"#\s*pragma\s+pack", source)):
+        raise ValueError(f"Unsupported ABI layout for {status}")
+    names = {name for name, _ in structs}
+    pointers = {"void*", "const char*", "const Il2CppFallbackTable*", "Il2CppUnmarshallObjectFn",
+                "Il2CppMarshalObjectFn", "UgevrIl2CppCIMarshalObjectFn"}
+    for name, fields in structs:
+        lines.extend(["", "[StructLayout(LayoutKind.Sequential)]",
+                      f"public unsafe partial struct {struct_name(name)}", "{"])
+        for field in fields.strip().removesuffix(";").split(";"):
+            native, member = field.strip().rsplit(None, 1)
+            member = member[0].upper() + member[1:]
+            if field.strip() == "UgevrIl2CppSceneEntryC scenes[UGEVR_IL2CPP_SCENE_MAX_ENUMERATED]":
+                # C# fixed buffers cannot hold structs. Expose the existing byte view.
+                count, = re.findall(r"UGEVR_IL2CPP_SCENE_MAX_ENUMERATED\s*=\s*(\d+)u;", source)
+                size, = re.findall(r"sizeof\(UgevrIl2CppSceneEntryC\)\s*==\s*(\d+)u", source)
+                lines.extend([f"    public const int MaxEnumeratedScenes = {count};",
+                              f"    public const int SceneEntryByteSize = {size};",
+                              "    public fixed byte ScenesRaw[MaxEnumeratedScenes * SceneEntryByteSize];"])
+                continue
+            if not re.fullmatch(r"\w+(?:\[\d+\])?", member):
+                raise ValueError(f"Unexpected {name} field: {field}")
+            if native in pointers:
+                kind = "IntPtr"
+            elif native in ("Il2CppMat4", "Il2CppVec3", "Il2CppQuat"):
+                kind = native
+            elif native in names:
+                kind = struct_name(native)
+            else:
+                kind = managed(native)
+            fixed = "fixed " if "[" in member else ""
+            lines.append(f"    public {fixed}{kind} {member};")
+        lines.append("}")
+    return "\n".join(lines) + "\n\n"
 
 
 def icall_bindings():
@@ -111,7 +166,7 @@ def bindings(client):
         signature = "delegate* unmanaged[Cdecl]<" + ", ".join(types + [managed(result)]) + ">"
         fields.append(f"    internal readonly {signature} {name};")
         loads.append(f'        {name} = ({signature})NativeLibrary.GetExport(handle, "{symbol}");')
-    return f"""internal readonly unsafe struct {module}Api : INativeModule<{status}, {diagnostics}>
+    return abi_types(source, status) + f"""internal readonly unsafe struct {module}Api : INativeModule<{status}, {diagnostics}>
 {{
 {chr(10).join(fields)}
 

@@ -1,117 +1,13 @@
 using System;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 
 namespace Ugevr.Il2Cpp
 {
-    public enum UgevrIl2CppAudioStatus : int
-    {
-        Ok = 0,
-        NotInitialized = 1,
-        AlreadyInitialized = 2,
-        ShuttingDown = 3,
-        WrongThread = 4,
-        InvalidArgument = 5,
-        InvalidValue = 6,
-        AbiVersionMismatch = 7,
-        StructSizeMismatch = 8,
-        MissingCapabilities = 9,
-        InvalidObjectType = 10,
-        DestroyedObject = 11,
-        NoActiveListener = 12,
-        ReadFault = 13,
-        CapacityReached = 14,
-        NotTracked = 15,
-        WriteVerificationFailed = 16,
-        AllocationFailed = 17,
-        OutOfMemory = 18,
-        InternalError = 19,
-        Busy = 20
-    }
-
     public enum UgevrIl2CppAudioAbiMode : uint
     {
         Auto = 0u,
         Direct2018To2023 = 1u,
         Marshalled6000 = 2u
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppAudioInitParamsNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public IntPtr GameAssemblyModule;
-        public uint AbiOverride;
-        public uint ArrayDataOffset;
-        public IntPtr MarshalObject;
-        public IntPtr MarshalUser;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppAudioPoseNative
-    {
-        public float PosX;
-        public float PosY;
-        public float PosZ;
-        public float RotX;
-        public float RotY;
-        public float RotZ;
-        public float RotW;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public unsafe struct UgevrIl2CppAudioListenerInfoNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public IntPtr ListenerObject;
-        public IntPtr ListenerNativePtr;
-        public IntPtr TransformObject;
-        public IntPtr TransformNativePtr;
-        public UgevrIl2CppAudioPoseNative WorldPose;
-        public byte Found;
-        public byte IsActiveAndEnabled;
-        public fixed byte Reserved[2];
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppAudioRestoreSummaryNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public uint AttemptedCount;
-        public uint RestoredCount;
-        public uint SkippedDestroyedOrReplacedCount;
-        public uint FaultCount;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public unsafe struct UgevrIl2CppAudioDiagnosticsNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public uint OwnerThreadId;
-        public uint AbiMode;
-        public uint ResolvedIcallCount;
-        public uint TrackedListenerCount;
-        public byte Initialized;
-        public byte ShuttingDown;
-        public byte HasFindObjectsOfType;
-        public byte HasIsActiveAndEnabled;
-        public byte HasGetTransform;
-        public byte HasWorldPoseRead;
-        public byte HasWorldPoseWrite;
-        public byte SupportsDiscovery;
-        public byte SupportsReversibleSync;
-        public fixed byte Reserved[7];
-        public ulong DiscoveryScans;
-        public ulong TotalPoseReads;
-        public ulong TotalPoseSyncs;
-        public ulong TotalRestorations;
-        public ulong DestroyedOrReplacedSkips;
-        public ulong ReadFaults;
-        public ulong VerificationFailures;
     }
 
     // Zero-allocation managed P/Invoke client for UgevrIl2CppAudioListener.dll.

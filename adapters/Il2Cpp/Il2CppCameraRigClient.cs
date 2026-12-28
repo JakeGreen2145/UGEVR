@@ -1,32 +1,7 @@
 using System;
-using System.Runtime.InteropServices;
 
 namespace Ugevr.Il2Cpp
 {
-    public enum UgevrIl2CppRigStatus : int
-    {
-        Ok = 0,
-        NotInitialized = 1,
-        AlreadyInitialized = 2,
-        ShuttingDown = 3,
-        WrongThread = 4,
-        InvalidArgument = 5,
-        InvalidValue = 6,
-        AbiVersionMismatch = 7,
-        StructSizeMismatch = 8,
-        MissingCapabilities = 9,
-        InvalidObjectType = 10,
-        DestroyedObject = 11,
-        ReadFault = 12,
-        CapacityReached = 13,
-        NotTracked = 14,
-        WriteVerificationFailed = 15,
-        AllocationFailed = 16,
-        OutOfMemory = 17,
-        InternalError = 18,
-        Busy = 19
-    }
-
     public enum UgevrIl2CppRigAbiMode : uint
     {
         Auto = 0u,
@@ -34,27 +9,8 @@ namespace Ugevr.Il2Cpp
         Marshalled6000 = 2u
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppRigInitParamsNative
+    public unsafe partial struct UgevrIl2CppRigPoseNative
     {
-        public uint StructSize;
-        public uint AbiVersion;
-        public IntPtr GameAssemblyModule;
-        public uint AbiOverride;
-        public uint Reserved;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppRigPoseNative
-    {
-        public float PosX;
-        public float PosY;
-        public float PosZ;
-        public float RotX;
-        public float RotY;
-        public float RotZ;
-        public float RotW;
-
         public UgevrIl2CppRigPoseNative(
             float posX, float posY, float posZ,
             float rotX, float rotY, float rotZ, float rotW)
@@ -67,42 +23,6 @@ namespace Ugevr.Il2Cpp
             RotZ = rotZ;
             RotW = rotW;
         }
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppRigRestoreSummaryNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public uint AttemptedCount;
-        public uint RestoredCount;
-        public uint SkippedDestroyedCount;
-        public uint FaultCount;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppRigDiagnosticsNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public uint OwnerThreadId;
-        public uint AbiMode;
-        public uint ResolvedIcallCount;
-        public uint TrackedMountCount;
-        public byte Initialized;
-        public byte ShuttingDown;
-        public byte HasWorldRead;
-        public byte HasWorldWrite;
-        public byte HasLocalRead;
-        public byte HasLocalWrite;
-        public byte SupportsReversibleWorldWrite;
-        public byte SupportsReversibleLocalWrite;
-        public ulong TotalPoseReads;
-        public ulong TotalPoseWrites;
-        public ulong TotalRestorations;
-        public ulong DestroyedSkips;
-        public ulong ReadFaults;
-        public ulong VerificationFailures;
     }
 
     // Zero-allocation managed P/Invoke client for UgevrIl2CppCameraRig.dll.

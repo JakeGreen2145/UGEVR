@@ -18,7 +18,7 @@ For the managed runtime tests on Windows, restore the pinned SDK files and BepIn
 dotnet run --project tests/ManagedBoundary -c Release
 ```
 
-For IL2CPP client changes, edit the exported signatures in the native
+For IL2CPP client changes, edit status codes, struct layouts and exported signatures in the native
 `src/Il2Cpp*Abi.h` headers. [Bindings.targets](adapters/Il2Cpp/Bindings.targets)
 calls Python 3.11+ during the managed build to generate the client bindings
 under `obj`. The same headers supply the DLL export checks. Run
