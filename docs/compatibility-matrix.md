@@ -1,12 +1,22 @@
 # Controlled rendering compatibility
 
+## What passed
+
+By 22 December 2026, controlled Unity test players had exercised all **24 rendering combinations** on an RTX 3080 with simulated VR hardware. The matrix combines two scripting backends (Mono and IL2CPP), three render pipelines (Built-in, URP and HDRP), two graphics APIs (Direct3D 11 and 12) and two runtimes (OpenVR and OpenXR).
+
+The last Direct3D 12 OpenVR tests covered [URP](https://github.com/JakeGreen2145/UGEVR/pull/990) and [HDRP](https://github.com/JakeGreen2145/UGEVR/pull/1066). The [OpenXR prediction experiment](https://github.com/JakeGreen2145/UGEVR/pull/1091) illustrates why submission throughput and visible presentation need separate measurements.
+
+The runs span different player builds and test harnesses. They establish specific rendering paths, not universal retail compatibility or a single release passing every combination. For game results see [software status](software-status.md).
+
+## Historical inventory and replay
+
 > **Historical SteamVR evidence.** The [driver audit](driver-isolation-audit.md) found both unityvrtest and SlimeVR in all five named diagnostic sessions, ten gameplay runs and three example stack sessions. These historical results do not establish driver isolation. See [current simulator admission requirements](software-status.md#headset-coverage).
 
 [Issue #44](https://github.com/JakeGreen2145/UGEVR/issues/44) covers 24 combinations of two scripting backends, three rendering pipelines, two VR runtimes and two graphics APIs. The offline inventory records only observations from packaged Unity stack players. Each observation retains its own Unity version, player and adapter hashes, package identity, stack options and run ID. A successful replay establishes evidence for that controlled build only.
 
 ## What the other rendering checks establish
 
-The matrix counts a combination only after the packaged stack player passes its full replay. Use these focused results to identify the next missing check for other paths.
+The original packaged-stack inventory counts a combination only after the packaged stack player passes its full replay. Use these focused results to identify the next missing check for other paths.
 
 | Build or route | Verified | Still needed for the route |
 |---|---|---|

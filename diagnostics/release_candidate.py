@@ -93,6 +93,13 @@ def committed_files(revision):
         return {name: bundle.read(name) for name in COMMITTED}
 
 
+def project_license(notices):
+    # Historical builds take notices from their own revision, not today's checkout.
+    if b"SPDX-License-Identifier: MIT" in notices.splitlines():
+        return "MIT"
+    return "not-declared"
+
+
 def loader_payload(path):
     raw = read_local(path.parent, path, 16 * 1024 * 1024)
     require(digest(raw) == BEPINEX, "BepInEx archive digest mismatch")
@@ -187,7 +194,8 @@ def pack(artifacts, expected, loader, version, destination):
         dist = dict(schema_version=1, package_version=version, source_revision=revision, source_dirty=False,
                     stage="release-candidate", support_state="unverified", physical_gameplay="unvalidated",
                     game_payload="payload", manifest_self_hash="excluded", bep_inex_version="5.4.23.5",
-                    bepinex_archive_sha256=BEPINEX, project_license="not-declared",
+                    bepinex_archive_sha256=BEPINEX,
+                    project_license=project_license(sources["THIRD_PARTY_NOTICES.md"]),
                     omissions=OMISSIONS + ([] if include_frontend else ["console frontend"]),
                     contributor_manifest_sha256=digest(manifest_bytes),
                     private_symbol_manifest_sha256=manifest["symbolManifestSha256"],

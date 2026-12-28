@@ -4,7 +4,7 @@ The single queued attempt at `8d73a5670c8db549c26fbcf5be5de5ce4961fd90` passed. 
 
 Postflight confirmed the exact clean checkout and zero remaining owned processes. The disposable project and logs were retained and the completed queue result released the lease. This evidence covers the synthetic Unity fixture.
 
-The evidence directory is `C:\Users\jakeg\AppData\Local\Temp\ugevr-turning-f34bf403148a4c8fb07eb3c7374ff37e`.
+The capture directory was local to the test machine and is excluded from the repository.
 
 | Artifact | SHA-256 |
 | --- | --- |

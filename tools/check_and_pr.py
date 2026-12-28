@@ -19,6 +19,7 @@ import subprocess
 import sys
 import time
 from typing import Sequence
+from urllib.parse import unquote
 
 LINK_RE = re.compile(r"\[[^\]]*\]\(([^)#\s]+)")
 DOTNET_ENV = {
@@ -144,6 +145,8 @@ def plan_checks(
         plans.append(CheckPlan(name="markdown-links", kind="md_links", targets=tuple(md_files)))
 
     py_test_files: set[str] = set()
+    if {"LICENSE", "THIRD_PARTY_NOTICES.md"} & set(norm):
+        py_test_files.add("tools/test_check_and_pr.py")
     for p in norm:
         if p.startswith("tools/validation_queue/"):
             py_test_files.update(
@@ -263,16 +266,31 @@ def _run_json_check(plan: CheckPlan, repo: Path) -> CheckResult:
 def _run_md_links(plan: CheckPlan, repo: Path) -> CheckResult:
     started = time.monotonic()
     broken: list[str] = []
+    # GitHub paths are case-sensitive even when the checkout is on Windows.
+    children: dict[Path, set[str]] = {}
     for rel in plan.targets:
         md_path = repo / rel
         text = md_path.read_text(encoding="utf-8-sig", errors="replace")
         for match in LINK_RE.finditer(text):
             target = match.group(1).strip()
-            if not target or target.startswith(("http://", "https://", "mailto:", "file://", "#")):
+            if not target or target.startswith(("http://", "https://", "mailto:", "#")):
                 continue
-            resolved = (md_path.parent / target).resolve()
-            if not resolved.exists():
+            path = unquote(target.split("?", 1)[0])
+            if path.startswith(("file:", "/", "\\")) or re.match(r"^[A-Za-z]:", path):
                 broken.append(f"{rel} -> {target}")
+                continue
+            relative = Path(os.path.normpath(Path(rel).parent / path))
+            parent = repo
+            for part in relative.parts:
+                if parent not in children:
+                    children[parent] = set(os.listdir(parent)) if parent.is_dir() else set()
+                if part not in children[parent]:
+                    broken.append(f"{rel} -> {target}")
+                    break
+                parent = parent / part
+            else:
+                if not parent.exists():
+                    broken.append(f"{rel} -> {target}")
     ok = not broken
     return CheckResult(
         name=plan.name,

@@ -141,7 +141,7 @@ $headers=[ordered]@{
     bepinex_disk_log_disabled=[bool]$DisableBepInExDiskLog;
     bepinex_archive_url='https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.5/BepInEx_win_x64_5.4.23.5.zip';
     openvr_revision=(Get-Content -LiteralPath (Join-Path $repo 'vendor/OpenVR-commit.txt')).Trim();
-    ugevr_license='not-declared'; manifest_self_hash='excluded'
+    ugevr_license='MIT'; manifest_self_hash='excluded'
 }
 if ($IncludeOpenXRActions) { $headers.openxr_scripted_actions='paired-v1' }
 if ($IncludeOpenXRHost) { $headers.openxr_d3d11_host='payload/UGEVR.OpenXR.dll' }

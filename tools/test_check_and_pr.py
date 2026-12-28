@@ -83,6 +83,24 @@ class CheckAndPrTests(unittest.TestCase):
         self.assertFalse(bad_md_res.ok)
         self.assertIn("nope.md", bad_md_res.summary)
 
+    def test_published_links_use_portable_case_sensitive_paths(self):
+        guide = self.repo / "docs" / "guide.md"
+        (self.repo / "An Example.md").touch()
+        plan = cap.CheckPlan("links", "md_links", targets=("docs/guide.md",))
+        guide.write_text("[valid](../An%20Example.md#heading)", encoding="utf-8")
+        self.assertTrue(cap.run_plan(plan, self.repo).ok)
+        for path in ("../an%20example.md", "file:///C:/private.txt", "../../outside", "C:/local"):
+            with self.subTest(path=path):
+                guide.write_text(f"[broken]({path})", encoding="utf-8")
+                self.assertFalse(cap.run_plan(plan, self.repo).ok)
+
+    def test_distribution_notice_carries_project_license(self):
+        root = Path(__file__).resolve().parents[1]
+        license_text = (root / "LICENSE").read_text(encoding="utf-8").strip()
+        notices = (root / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+        self.assertTrue(license_text)
+        self.assertIn(license_text, notices)
+
     def test_format_markdown_and_main_open_pr_comment_flow(self):
         good_py = self.repo / "tools" / "ok.py"
         good_py.write_text("VALUE = 1\n", encoding="utf-8")

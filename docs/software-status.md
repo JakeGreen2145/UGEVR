@@ -1,14 +1,29 @@
 # UGEVR software status
 
-19 December 2026. Two games reached simulated gameplay on Windows x64, Unity Mono, D3D11 and OpenVR. Each used a different pinned package. Current main requires fresh evidence before inheriting either result. Physical verification is deferred.
+## December 2026 development results
+
+The strongest gameplay evidence is for **Windows x64, Mono, Direct3D 11 and OpenVR**. Firewatch and Outer Wilds used separate builds. The five headset names below refer to simulated profiles. Physical gameplay, comfort, roomscale in these games and sustained 90 FPS remain open.
+
+| Test | Observed result | Limit |
+| --- | --- | --- |
+| Firewatch, 23 December | After a turn and walk, a development build submitted 1,468 unique stereo pairs in 30 seconds at 1252 x 1252 per eye with a 120 Hz simulator. That is 48.93 accepted pairs/s. A 90 Hz simulator run recorded 43.03 pairs/s. | These are application submissions on specific test builds. The simulator refresh rate and Unity update rate are different measurements. |
+| [Outer Wilds and earlier Firewatch tests](#headset-coverage) | Five simulated profiles per title, 25 stereo checkpoints per game | The historical sessions loaded two drivers. See the [driver audit](driver-isolation-audit.md). |
+| [Unity rendering matrix](compatibility-matrix.md) | All 24 combinations exercised in controlled players across multiple builds | A game can still have different shader, camera or input requirements. |
+| [Ori](../diagnostics/OriLoaderProbe/README.md) and [PowerWash Simulator](../diagnostics/PowerWashLoaderProbe/README.md) | Each IL2CPP probe submitted 30 accepted pairs. | Ori failed during exit. PowerWash left SteamVR processes at shutdown. |
+
+The [feature audit](software-coverage.md) records evidence and gaps for 149 targets. It is a historical engineering record. For current implementation entry points, use the [developer guide](README.md).
+
+## Engineering notes from 19 December 2026
+
+The remaining sections preserve earlier test conditions, failures and follow-up work. Later results above supersede the corresponding status summaries.
 
 - **Build and release.** The [full contributor build](contributor-build.md) now checks five Unity references, including PhysicsModule. Older four-reference exports remain usable for packaging. An earlier reproducibility check matched 13 of 14 outputs across two paths. Only the native PDB differed. A [private candidate](release-candidate.md) with the optional console passed inspection, preview, cancellation and rollback of 26 files on a synthetic player. The player never launched.
 - **Validation.** Workers run self-contained tests and builds in private worktrees. Only GPU or shared-resource jobs belong in the exclusive [desktop queue](../tools/validation_queue/USAGE.md). The [ZIP report](release-readiness.md) checks evidence against a specific archive. [New gameplay and stack receipts](smoke-driver-inventory.md) must link the player to its private server. [Five-profile replay](headset-profile-replay.md) also requires distinct diagnostic sessions on one pinned build.
-- **Review and merge.** Main requires `UGEVR / readiness` and `UGEVR / independent review` from UGEVR-Reviewer (App `6294629`), including for administrators. [#328](https://github.com/JakeGreen2145/UGEVR/pull/328), [#322](https://github.com/JakeGreen2145/UGEVR/pull/322) and [#329](https://github.com/JakeGreen2145/UGEVR/pull/329) demonstrated the repository-only workflow. [#292](https://github.com/JakeGreen2145/UGEVR/pull/292) at `1f3b14c` was the first merged PR to combine worker checks and an exclusive GPU result through both App checks. [Offline job and evidence utilities](https://github.com/JakeGreen2145/UGEVR/pull/330) are integrated at `861e46a`.
+- **Review and merge.** At this checkpoint main required `UGEVR / readiness` and `UGEVR / independent review` from UGEVR-Reviewer (App `6294629`), including for administrators. [#328](https://github.com/JakeGreen2145/UGEVR/pull/328), [#322](https://github.com/JakeGreen2145/UGEVR/pull/322) and [#329](https://github.com/JakeGreen2145/UGEVR/pull/329) demonstrated the repository-only workflow. [#292](https://github.com/JakeGreen2145/UGEVR/pull/292) at `1f3b14c` was the first merged PR to combine worker checks and an exclusive GPU result through both App checks. [Offline job and evidence utilities](https://github.com/JakeGreen2145/UGEVR/pull/330) are integrated at `861e46a`.
 - **Feature integration.** GitHub allows branches behind main. An unrelated merge alone does not require a rebase or another GPU run. The [review process](agents/pr-validation.md) still checks the current plan, source revisions and applicable evidence. Check for conflicts or functional overlap and rerun affected tests. Earlier observations retain their original scope.
 
 The Firewatch observed Continue step binds the confirmation to the inspected left-eye image SHA-256.
-A fresh isolated M5 title run is still pending.
+At this checkpoint, a fresh isolated gameplay run was pending.
 
 ## Headset coverage
 
