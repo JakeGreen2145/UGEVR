@@ -44,7 +44,7 @@ namespace Ugevr
         // Restore before FixedUpdate and Update, leaving an unused pair armed.
         public void BeforeUpdate()
         {
-            Override?.Restore();
+            if(Override!=null) Override.Restore();
             if(!ReferenceEquals(owned,null)) Restore();
         }
 
@@ -111,7 +111,7 @@ namespace Ugevr
         public void Restore()
         {
             Cancel();
-            Override?.Restore();
+            if(Override!=null) Override.Restore();
             var camera=owned;
             if(ReferenceEquals(camera,null) || camera==null)
             {
