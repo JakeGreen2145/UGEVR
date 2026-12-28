@@ -100,8 +100,34 @@ static class SrpVrsPolicyWiringChecks
             foveationPolicyAdapter: foveation);
     }
 
+    static void CheckIndependentWindows(Action<bool, string> check)
+    {
+        using var host = SrpCoordinatorRuntimeHost.CreateForTargets(
+            new SrpCoordinatorConfig(true, false, false, false,
+                enableQualityPresetController: true, enableFoveationPolicyAdapter: true),
+            new SrpBindingTargets(),
+            qualityPresetController: new SrpStereoQualityPresetController(new SrpStereoQualityPresetConfig(
+                true, targetRefreshHz: 100, emaAlpha: 1, stepDownHysteresisFrames: 3, stepUpHysteresisFrames: 2)),
+            foveationPolicyAdapter: new SrpStereoFoveationPolicyAdapter(new SrpStereoFoveationPolicyConfig(
+                true, escalateHysteresisFrames: 2, relaxHysteresisFrames: 3)));
+
+        void Sample(float ms, float scale, SrpFoveationTier tier) =>
+            check(host.TryRecordStereoFrameTimeMs(ms, out var quality) && quality.RenderScale == scale &&
+                host.LastFoveationTier == tier, "Quality and foveation require independent uninterrupted windows");
+
+        Sample(12, 1, SrpFoveationTier.Subtle);
+        Sample(8, 1, SrpFoveationTier.Subtle); // Deadband breaks both streaks.
+        Sample(12, 1, SrpFoveationTier.Subtle);
+        Sample(12, 1, SrpFoveationTier.Balanced);
+        Sample(12, .95f, SrpFoveationTier.Balanced);
+        Sample(4, .95f, SrpFoveationTier.Balanced);
+        Sample(4, 1, SrpFoveationTier.Balanced);
+        Sample(4, 1, SrpFoveationTier.Subtle);
+    }
+
     public static void Run(Action<bool, string> check)
     {
+        CheckIndependentWindows(check);
         // 1. Opt-in env parsing defaults to OFF
         check(!SrpVrsPolicyWiring.IsEnvOptInEnabled(_ => null),
             "UGEVR_SRP_DYNAMIC_VRS defaults to false when unset");

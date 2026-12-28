@@ -472,14 +472,31 @@ namespace Ugevr
         // Pair cadence includes runtime waits. Keep it separate from the VRS
         // controller's active-work samples so neither EMA sees two ticks per pair.
         internal VrPerformancePresetHost PerformancePresets { get; set; }
-        public SrpStereoQualityPreset LastQualityPreset =>
-            qualityPresetController != null && Active ? qualityPresetController.ActivePreset : SrpStereoQualityPreset.Balanced;
-        public SrpStereoHeadroomState LastHeadroomState =>
-            qualityPresetController != null && Active ? qualityPresetController.GetRecommendation().Headroom : SrpStereoHeadroomState.Disabled;
-        public float LastRecommendedRenderScale =>
-            qualityPresetController != null && Active ? qualityPresetController.GetRecommendation().RenderScale : 1.0f;
-        public int LastRecommendedMaxMsaaSamples =>
-            qualityPresetController != null && Active ? qualityPresetController.GetRecommendation().MaxMsaaSamples : 1;
+        // Report the policy controlling scale until it relinquishes ownership.
+        // The foveation adapter always consumes active-work recommendations.
+        SrpStereoQualityRecommendation CurrentQuality
+        {
+            get
+            {
+                if (Active)
+                {
+                    var performance = PerformancePresets;
+                    if (performance != null && !performance.Stopped)
+                    {
+                        var cadence = performance.Recommendation;
+                        if (cadence.Enabled) return cadence;
+                    }
+                    if (qualityPresetController != null) return qualityPresetController.GetRecommendation();
+                }
+                return new SrpStereoQualityRecommendation(false, SrpStereoQualityPreset.Balanced,
+                    SrpStereoHeadroomState.Disabled, 1f, SrpPostFxSafetyMask.None, 1, 0f, 0f);
+            }
+        }
+
+        public SrpStereoQualityPreset LastQualityPreset => CurrentQuality.Preset;
+        public SrpStereoHeadroomState LastHeadroomState => CurrentQuality.Headroom;
+        public float LastRecommendedRenderScale => CurrentQuality.RenderScale;
+        public int LastRecommendedMaxMsaaSamples => CurrentQuality.MaxMsaaSamples;
         public SrpStereoFoveationPolicyAdapter FoveationPolicyAdapter => foveationPolicyAdapter;
         public SrpStereoFoveationDecision CurrentFoveationDecision =>
             foveationPolicyAdapter != null && Active
@@ -924,13 +941,8 @@ namespace Ugevr
         SrpCoordinatorDiagnostics BuildDiagnosticsSnapshot()
         {
             var postReport = PostFx?.GetReport() ?? default;
-            bool qualityActive = qualityPresetController != null && Active;
-            var qualityRec = qualityActive
-                ? qualityPresetController.GetRecommendation()
-                : new SrpStereoQualityRecommendation(false, SrpStereoQualityPreset.Balanced, SrpStereoHeadroomState.Disabled, 1.0f, SrpPostFxSafetyMask.None, 1, 0f, 0f);
+            var qualityRec = CurrentQuality;
             var performance = PerformancePresets;
-            if (Active && performance != null && performance.Recommendation.Enabled)
-                qualityRec = performance.Recommendation;
             var choke = coordinator.Chokepoint;
             var cull = coordinator.CullSession;
             var shadow = coordinator.ShadowController;
