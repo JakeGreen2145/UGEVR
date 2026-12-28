@@ -4,6 +4,26 @@ using System.Runtime.InteropServices;
 namespace Ugevr
 {
     [StructLayout(LayoutKind.Sequential)]
+    internal struct D3D12VrsUnityBinding
+    {
+        internal IntPtr Fence, Frame;
+        internal int EventId;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct D3D12VrsSceneEye
+    {
+        internal uint Index, Width, Height, Preset;
+        internal float Left, Right, Up, Down;
+    }
+
+    internal interface ID3D12VrsSceneTransport
+    {
+        int EnableSceneHook(ref D3D12VrsUnityBinding binding, out IntPtr callback);
+        IntPtr QueueSceneEye(ref D3D12VrsSceneEye eye);
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
     public struct D3D12VrsInitConfig
     {
         public uint StructSize;
@@ -92,6 +112,8 @@ namespace Ugevr
         public const int StatusInternalError = -6;
         public const int StatusFailed = -7;
         public const int StatusBridgeUnavailable = -8;
+        internal const int StatusCommandList5Unsupported = -9;
+        internal const int StatusHookFailed = -10;
 
         private static readonly uint InitConfigSize = (uint)Marshal.SizeOf(typeof(D3D12VrsInitConfig));
         private static readonly uint PrepareEyeSize = (uint)Marshal.SizeOf(typeof(D3D12VrsPrepareEyeInput));
@@ -201,6 +223,38 @@ namespace Ugevr
         {
             if (!Available || (!cleanup && draining)) return false;
             return ReferenceEquals(NativeStateGate.ActiveOwner, this) || state.Record(StatusNotActive);
+        }
+
+        internal bool EnableSceneHook(ref D3D12VrsUnityBinding binding, out IntPtr callback)
+        {
+            callback = IntPtr.Zero;
+            if (!Available || binding.Fence == IntPtr.Zero || binding.Frame == IntPtr.Zero || binding.EventId < 0)
+                return false;
+            lock (NativeStateGate.SyncRoot)
+            {
+                if (!CanCallLocked() || !(transport is ID3D12VrsSceneTransport scene)) return false;
+                try
+                {
+                    int result = scene.EnableSceneHook(ref binding, out callback);
+                    return state.Record(result == StatusOk && callback == IntPtr.Zero ? StatusHookFailed : result);
+                }
+                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return state.MarkUnavailable(); }
+            }
+        }
+
+        internal IntPtr QueueSceneEye(ref D3D12VrsSceneEye eye)
+        {
+            if (!Available || eye.Index > 1 || eye.Width == 0 || eye.Height == 0) return IntPtr.Zero;
+            lock (NativeStateGate.SyncRoot)
+            {
+                if (!CanCallLocked() || !(transport is ID3D12VrsSceneTransport scene)) return IntPtr.Zero;
+                try { return scene.QueueSceneEye(ref eye); }
+                catch (Exception error) when (NativeBridgeFailure.Unavailable(error))
+                {
+                    state.MarkUnavailable();
+                    return IntPtr.Zero;
+                }
+            }
         }
 
         // Zero-allocation steady-state eye SRI preparation.
@@ -357,10 +411,18 @@ namespace Ugevr
             }
         }
 
-        private sealed class PInvokeTransport : ID3D12FoveatedVrsAbiTransport
+        private sealed class PInvokeTransport : ID3D12FoveatedVrsAbiTransport, ID3D12VrsSceneTransport
         {
             public static readonly PInvokeTransport Instance = new PInvokeTransport();
             private const string DllName = NativeLibraryName;
+
+            [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+            static extern int UgevrVrs_EnableSceneHook(ref D3D12VrsUnityBinding binding, out IntPtr callback);
+            [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
+            static extern IntPtr UgevrVrs_QueueSceneEye(ref D3D12VrsSceneEye eye);
+            public int EnableSceneHook(ref D3D12VrsUnityBinding binding, out IntPtr callback)
+                => UgevrVrs_EnableSceneHook(ref binding, out callback);
+            public IntPtr QueueSceneEye(ref D3D12VrsSceneEye eye) => UgevrVrs_QueueSceneEye(ref eye);
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
             private static extern uint UgevrVrs_GetAbiVersion();

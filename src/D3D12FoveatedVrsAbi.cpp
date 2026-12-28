@@ -13,6 +13,8 @@ namespace {
 // destructor runs to release GPU-referenced resources prematurely.
 SRWLOCK gVrsAbiLock = SRWLOCK_INIT;
 ugevr::vrs::D3D12FoveatedVrsBridge* gVrsBridge = nullptr;
+ID3D12Device* gVrsDevice{}; // Borrowed from the bridge's uploader.
+bool gOverride{};
 
 class SrwLockGuard final {
 public:
@@ -66,7 +68,157 @@ bool TryDecodePassKind(uint32_t raw, ugevr::depth::CapturePassKind& out) noexcep
     }
 }
 
+using namespace ugevr::vrs;
+using Microsoft::WRL::ComPtr;
+using Hook = D3D12VrsCommandHook;
+
+struct SceneSession {
+    UgevrVrsUnityBinding binding{};
+    ComPtr<ID3D12Fence> fence;
+    struct Ticket {
+        uintptr_t token{};
+        UgevrVrsSceneEye eye{};
+    } tickets[32]{};
+    struct Image {
+        ComPtr<ID3D12CommandAllocator> allocator;
+        ComPtr<ID3D12GraphicsCommandList> upload;
+        uint32_t width{}, height{};
+        uint64_t uploaded{}, drawn{};
+    } images[2]{};
+    uintptr_t armed{};
+    uint32_t activeEye{};
+    DWORD renderThread{};
+    bool stopping{}, uncertain{};
+
+    void Restore() noexcept {
+        if (!armed) return;
+        Hook::Restore(armed);
+        armed = 0;
+        // A flush during the opaque pass can advance Unity's frame fence.
+        // Shutdown may run on the issuer, where querying Unity is illegal.
+        if (!stopping && GetCurrentThreadId() == renderThread) {
+            const auto next = binding.frame(gVrsDevice, fence.Get(), nullptr);
+            if (next == UINT64_MAX || next < images[activeEye].drawn) uncertain = true;
+            else images[activeEye].drawn = next;
+        }
+    }
+
+    void Begin(const Ticket& ticket) noexcept {
+        if (armed) { Restore(); return; }
+        const auto& eye = ticket.eye;
+        auto& image = images[eye.eye];
+        auto* device = gVrsDevice;
+        const auto done = fence->GetCompletedValue();
+        if (done == UINT64_MAX || done < image.uploaded || uncertain) return;
+        const auto next = binding.frame(device, fence.Get(), nullptr);
+        if (next <= done || next == UINT64_MAX || next < image.drawn) return;
+        // ExecuteCommandList can return a later value than the prediction
+        // passed to PrepareEye. Keep staging for both eyes until then.
+        if (done >= images[eye.eye ^ 1u].uploaded) gVrsBridge->RetireCompleted(done);
+        if (image.width != eye.width || image.height != eye.height) {
+            // Submit once per extent. Never mutate an image referenced by
+            // another frame, or bind one before its upload fence has passed.
+            if (done < image.drawn || gVrsBridge->InFlightResourceCount() >= 64) return;
+            image = {};
+            constexpr auto direct = D3D12_COMMAND_LIST_TYPE_DIRECT;
+            if (FAILED(device->CreateCommandAllocator(direct, IID_PPV_ARGS(&image.allocator))) ||
+                FAILED(device->CreateCommandList(0, direct, image.allocator.Get(), nullptr,
+                    IID_PPV_ARGS(&image.upload)))) return;
+            const XrFovf fov{eye.left, eye.right, eye.up, eye.down};
+            if (!gVrsBridge->PrepareEye(image.upload.Get(), eye.eye, eye.width, eye.height, fov, {}, next) ||
+                FAILED(image.upload->Close())) {
+                gVrsBridge->DiscardPendingEyeUpload(eye.eye);
+                return;
+            }
+            image.uploaded = binding.frame(device, fence.Get(), image.upload.Get());
+            if (image.uploaded < next || image.uploaded == UINT64_MAX) { uncertain = true; return; }
+            image.width = eye.width;
+            image.height = eye.height;
+            return;
+        }
+        if (Hook::Arm(ticket.token, eye.width, eye.height, gVrsBridge->PreparedSri(eye.eye))) {
+            armed = ticket.token;
+            activeEye = eye.eye;
+            renderThread = GetCurrentThreadId();
+            image.drawn = next;
+        }
+    }
+
+    bool Shutdown() noexcept {
+        stopping = true;
+        Restore();
+        if (!Hook::Uninstall()) return false;
+        const auto done = fence->GetCompletedValue();
+        if (uncertain || done == UINT64_MAX) return false;
+        for (const auto& image : images)
+            if (done < image.uploaded || done < image.drawn) return false;
+        return gVrsBridge->RetireCompleted(done) == 0;
+    }
+};
+
+SceneSession* scene{};
+uintptr_t lastToken{};
+
+void __stdcall RenderScene(int32_t id, void* data) {
+    SrwLockGuard lock(gVrsAbiLock);
+    if (!scene || scene->stopping || id != scene->binding.eventId) return;
+    const auto value = reinterpret_cast<uintptr_t>(data);
+    const auto token = value & ~uintptr_t{3};
+    const auto op = value & 3;
+    auto& slot = scene->tickets[(token >> 2) % std::size(scene->tickets)];
+    if (!token || slot.token != token || op == 3) return;
+    if (!op) scene->Begin(slot);
+    else {
+        if (scene->armed == token) scene->Restore();
+        if (op == 2) slot = {};
+    }
+}
+
 } // namespace
+
+int32_t ugevr::vrs::EnableSceneHook(const UgevrVrsUnityBinding* binding, UgevrVrsEvent* callback,
+                                    const VrsCommandSink* sink) noexcept {
+    if (!callback) return UGEVR_VRS_INVALID_ARGUMENT;
+    *callback = nullptr;
+    if (!binding || !binding->frame || !binding->fence || binding->eventId < 0) return UGEVR_VRS_INVALID_ARGUMENT;
+    SrwLockGuard lock(gVrsAbiLock);
+    if (!gVrsBridge || !gVrsBridge->IsActive() || (!sink && gOverride)) return UGEVR_VRS_NOT_ACTIVE;
+    if (scene || gVrsBridge->InFlightResourceCount()) return UGEVR_VRS_IN_FLIGHT_WORK;
+    auto* fence = static_cast<ID3D12Fence*>(binding->fence);
+    ComPtr<ID3D12Device> owner;
+    if (FAILED(fence->GetDevice(IID_PPV_ARGS(&owner))) || owner.Get() != gVrsDevice ||
+        fence->GetCompletedValue() == UINT64_MAX) return UGEVR_VRS_INVALID_ARGUMENT;
+    auto* session = new (std::nothrow) SceneSession;
+    if (!session) return UGEVR_VRS_INTERNAL_ERROR;
+    const auto result = Hook::Install(gVrsDevice, sink);
+    if (result != Hook::Result::Ready) {
+        delete session;
+        if (result == Hook::Result::Unsupported) return UGEVR_VRS_NOT_ACTIVE;
+        return result == Hook::Result::NoList5 ? UGEVR_VRS_COMMAND_LIST5_UNSUPPORTED : UGEVR_VRS_HOOK_FAILED;
+    }
+    session->binding = *binding;
+    session->fence = fence;
+    scene = session;
+    *callback = RenderScene;
+    return UGEVR_VRS_OK;
+}
+
+int32_t __cdecl UgevrVrs_EnableSceneHook(const UgevrVrsUnityBinding* binding, UgevrVrsEvent* callback) noexcept {
+    return ugevr::vrs::EnableSceneHook(binding, callback, nullptr);
+}
+
+uintptr_t __cdecl UgevrVrs_QueueSceneEye(const UgevrVrsSceneEye* eye) noexcept {
+    SrwLockGuard lock(gVrsAbiLock);
+    if (!scene || scene->stopping || scene->uncertain || !eye || eye->eye > 1 || !eye->width || !eye->height ||
+        eye->width > kMaxRenderTargetDimension || eye->height > kMaxRenderTargetDimension ||
+        eye->preset != static_cast<uint32_t>(gVrsBridge->Status().preset) || lastToken > UINTPTR_MAX - 7) return 0;
+    const auto token = lastToken + 4;
+    auto& slot = scene->tickets[(token >> 2) % std::size(scene->tickets)];
+    if (slot.token) return 0;
+    lastToken = token;
+    slot = {token, *eye};
+    return token;
+}
 
 extern "C" __declspec(dllexport) uint32_t __cdecl UgevrVrs_GetAbiVersion() noexcept {
     return UGEVR_VRS_ABI_VERSION;
@@ -86,7 +238,7 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_Initialize(
 
     try {
         SrwLockGuard lock(gVrsAbiLock);
-        if (gVrsBridge && gVrsBridge->InFlightResourceCount() > 0) {
+        if (scene || (gVrsBridge && gVrsBridge->InFlightResourceCount() > 0)) {
             return UGEVR_VRS_IN_FLIGHT_WORK;
         }
 
@@ -134,6 +286,8 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_Initialize(
             delete gVrsBridge;
         }
         gVrsBridge = bridge;
+        gVrsDevice = static_cast<ID3D12Device*>(d3d12Device);
+        gOverride = overridePtr != nullptr;
         return UGEVR_VRS_OK;
     } catch (...) {
         return UGEVR_VRS_INTERNAL_ERROR;
@@ -154,7 +308,7 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_PrepareEye(
 
     try {
         SrwLockGuard lock(gVrsAbiLock);
-        if (!gVrsBridge || !gVrsBridge->IsActive()) {
+        if (scene || !gVrsBridge || !gVrsBridge->IsActive()) {
             return UGEVR_VRS_NOT_ACTIVE;
         }
 
@@ -198,7 +352,7 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_BindEye(
 
     try {
         SrwLockGuard lock(gVrsAbiLock);
-        if (!gVrsBridge || !gVrsBridge->IsActive()) {
+        if (scene || !gVrsBridge || !gVrsBridge->IsActive()) {
             return UGEVR_VRS_NOT_ACTIVE;
         }
 
@@ -219,7 +373,8 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_NotifyCompletedFence(
     uint64_t* outRemainingInFlight) noexcept {
     try {
         SrwLockGuard lock(gVrsAbiLock);
-        // D3D12 returns UINT64_MAX from ID3D12Fence::GetCompletedValue() on device removal;
+        if (scene) return UGEVR_VRS_NOT_ACTIVE;
+        // D3D12 returns UINT64_MAX from ID3D12Fence::GetCompletedValue() on device removal.
         // NEVER treat UINT64_MAX as proof of fence completion.
         if (completedFenceValue == UINT64_MAX) {
             if (outRemainingInFlight) {
@@ -248,6 +403,7 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_DiscardPendingEyeUploa
     if (eyeIndex >= 2u) return UGEVR_VRS_INVALID_ARGUMENT;
     try {
         SrwLockGuard lock(gVrsAbiLock);
+        if (scene) return UGEVR_VRS_NOT_ACTIVE;
         if (gVrsBridge) {
             gVrsBridge->DiscardPendingEyeUpload(eyeIndex);
         }
@@ -262,6 +418,7 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_InvalidateEye(
     if (eyeIndex >= 2u) return UGEVR_VRS_INVALID_ARGUMENT;
     try {
         SrwLockGuard lock(gVrsAbiLock);
+        if (scene) return UGEVR_VRS_NOT_ACTIVE;
         if (gVrsBridge) {
             gVrsBridge->DiscardPendingEyeUpload(eyeIndex);
         }
@@ -280,6 +437,11 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_Shutdown(
         SrwLockGuard lock(gVrsAbiLock);
         if (!gVrsBridge) {
             return UGEVR_VRS_OK;
+        }
+        if (scene) {
+            if (!scene->Shutdown()) return UGEVR_VRS_IN_FLIGHT_WORK;
+            delete scene;
+            scene = nullptr;
         }
         (void)gVrsBridge->RetireCompleted(completedFenceValue);
         if (gVrsBridge->InFlightResourceCount() > 0) {
@@ -336,6 +498,11 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_ReadDiagnostics(
             outDiagnostics->estimatedShadingCostRatio[i] = st.estimatedShadingCostRatio[i];
         }
         outDiagnostics->inFlightResources = static_cast<uint64_t>(st.inFlightResources);
+        if (scene) {
+            const auto done = scene->fence->GetCompletedValue();
+            for (const auto& image : scene->images)
+                if (image.drawn && (done == UINT64_MAX || done < image.drawn)) ++outDiagnostics->inFlightResources;
+        }
         return UGEVR_VRS_OK;
     } catch (...) {
         return UGEVR_VRS_INTERNAL_ERROR;

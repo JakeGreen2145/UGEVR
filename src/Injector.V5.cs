@@ -12,30 +12,36 @@ public partial class Injector
     static V5Lease retainedV5;
 
     [System.Runtime.InteropServices.DllImport("UgevrV5Transport")]
-    static extern IntPtr V5AcquireVrsDevice();
+    static extern IntPtr V5AcquireVrsBinding(out D3D12VrsUnityBinding binding);
 
-    void ProbeV5Vrs()
+    void StartV5Vrs()
     {
-        if (v5.VrsProbe != null || resolved.Preset == FoveatedRenderingPreset.Off) return;
+        if (resolved.Preset == FoveatedRenderingPreset.Off) return;
+        if (v5.Transport.Resolve4x)
+        {
+            Logger.LogWarning("D3D12_VRS_DISABLED reason=unsupported_msaa_sample_count");
+            return;
+        }
         IntPtr device = IntPtr.Zero;
+        D3D12VrsUnityBinding binding = default;
         try
         {
-            device = V5AcquireVrsDevice();
-            var host = D3D12FoveatedVrsRuntimeHost.TryStart(true,
+            device = V5AcquireVrsBinding(out binding);
+            v5.VrsHost = D3D12FoveatedVrsRuntimeHost.TryStart(true,
                 new D3D12FoveatedVrsPrerequisites { D3D12Device = device, Preset = (uint)resolved.Preset }, null, null, msg => Logger.LogWarning(msg));
-            if (host == null) return;
-            // Unity 2019's IUnityGraphicsD3D12v5 exposes ExecuteCommandList for
-            // copies. Shading state on a separate list cannot affect scene draws.
-            v5.VrsProbe = host;
-            if (!v5.CloseVrsProbe())
-            {
-                Logger.LogWarning("D3D12_VRS_DRAIN_INCOMPLETE reason=scene_command_list_unavailable");
-                return;
-            }
-            Logger.LogWarning("D3D12_VRS_DISABLED reason=unity_v5_scene_command_list_unavailable tier2=1");
+            v5.VrsCamera = UnityD3D12VrsCamera.TryCreateHook(v5.VrsHost, ref binding);
+            if (v5.VrsCamera == null) return;
+            v5.RenderWithVrs = v5.VrsCamera.Render;
+            resolved.ReportVrs(true, false);
+            Logger.LogInfo("D3D12_VRS_ENABLED route=v5 preset=" + resolved.Preset);
         }
         catch (Exception error) { Logger.LogWarning("D3D12_VRS_DISABLED reason=" + error.Message); }
-        finally { if (device != IntPtr.Zero) System.Runtime.InteropServices.Marshal.Release(device); }
+        finally
+        {
+            if (binding.Fence != IntPtr.Zero) System.Runtime.InteropServices.Marshal.Release(binding.Fence);
+            if (device != IntPtr.Zero) System.Runtime.InteropServices.Marshal.Release(device);
+            if (v5.VrsCamera == null) v5.CloseVrs();
+        }
     }
 
     sealed class V5Lease
@@ -103,20 +109,28 @@ public partial class Injector
             }
             if (!ReferenceEquals(selection.Current, camera)) throw new InvalidOperationException("Desktop camera changed.");
             var prior = Transport.Current;
-            if (!eyes.Tick(Continuous)) return false;
+            V5StereoCamera.RenderWithVrs = RenderWithVrs;
+            try { if (!eyes.Tick(Continuous)) return false; }
+            finally { V5StereoCamera.RenderWithVrs = null; }
             LastRetired = prior;
             ++Pairs;
             deadline = Time.realtimeSinceStartup + 30;
             return true;
         }
 
-        internal D3D12FoveatedVrsRuntimeHost VrsProbe;
+        internal D3D12FoveatedVrsRuntimeHost VrsHost;
+        internal bool RebindVrs;
+        internal UnityD3D12VrsCamera VrsCamera;
+        internal Action<Camera, int> RenderWithVrs;
 
-        internal bool CloseVrsProbe()
+        internal bool CloseVrs()
         {
-            if (VrsProbe == null) return true;
-            if (!VrsProbe.TryShutdown("scene_command_list_unavailable")) return false;
-            VrsProbe = null;
+            RenderWithVrs = null;
+            VrsCamera?.Dispose();
+            VrsCamera = null;
+            if (VrsHost == null) return true;
+            if (!VrsHost.Stopped && !VrsHost.TryShutdown("v5_shutdown")) return false;
+            VrsHost = null;
             return true;
         }
 
@@ -125,7 +139,7 @@ public partial class Injector
             if (Closed) return true;
             if (selection != null) { selection.Dispose(); selection = null; }
             if (Started && !(eyes == null ? Transport.Stop() : eyes.Stop())) return false;
-            if (!CloseVrsProbe()) return false;
+            if (!CloseVrs()) return false;
             Closed = true;
             return true;
         }
@@ -191,7 +205,16 @@ public partial class Injector
         V5Presentation.AfterTick(runtimePacing, desktopSuppression, retired, v5.Submitting && !stopXR,
             selected, v5.SelectionToken, v5.LastRetired.Frame.Generation);
         TickV5NativeInputHost();
-        if (previous == 0 && v5.Revision != 0) ProbeV5Vrs();
+        if (v5.Revision != previous && resolved.Preset != FoveatedRenderingPreset.Off)
+        {
+            resolved.ReportVrs(false, false);
+            v5.RebindVrs = true;
+        }
+        if (v5.RebindVrs && v5.CloseVrs())
+        {
+            v5.RebindVrs = false;
+            StartV5Vrs();
+        }
         if (previous != 0 && v5.Revision != previous)
         {
             frameTimeTracker.ResetVrPairClock();
