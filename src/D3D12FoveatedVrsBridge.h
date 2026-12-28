@@ -157,6 +157,7 @@ public:
                  const VrsCommandSink* sink = nullptr) noexcept;
     bool Drained(uint64_t completed) noexcept;
     uintptr_t BoundTicket() const noexcept { return bound_; }
+    bool EyeUsedEtfr(uint32_t eye) const noexcept { return bridge_.Status().eyeUsedEtfr[eye & 1u]; }
     [[nodiscard]] D3D12FoveatedVrsBridgeStatus Status() const noexcept { return bridge_.Status(); }
 
 private:

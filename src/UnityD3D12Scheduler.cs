@@ -116,6 +116,108 @@ namespace Ugevr
         [return: MarshalAs(UnmanagedType.I1)]
         static extern bool UgevrD3D12Drain([MarshalAs(UnmanagedType.I1)] bool stop);
 
+        [DllImport(Library, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        static extern bool UgevrD3D12HamUpload(uint eye, [In] float[] xy, uint vertexCount, ulong generation);
+        [DllImport(Library, ExactSpelling = true)]
+        static extern Request UgevrD3D12HamQueue(uint eye, IntPtr depth, [MarshalAs(UnmanagedType.I1)] bool reversedZ);
+        [DllImport(Library, ExactSpelling = true)]
+        static extern void UgevrD3D12HamClear();
+        [DllImport(Library, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        static extern bool UgevrD3D12CasIsAvailable();
+        [DllImport(Library, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        static extern bool UgevrD3D12CasFailed();
+        [DllImport(Library, ExactSpelling = true)]
+        static extern Request UgevrD3D12CasQueuePair(ref Stereo pair, float sharpness, uint leftFlags, uint rightFlags);
+        [DllImport(Library, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        static extern bool UgevrD3D12CancelPass(IntPtr ticket);
+
+        internal static bool HamUpload(uint eye, float[] xy, ulong meshGeneration)
+        {
+            if (stopping || eye > 1 || xy == null || xy.Length == 0 || xy.Length % 6 != 0 ||
+                xy.Length > 65532 * 2 || meshGeneration == 0) return false;
+            try
+            {
+                RequireIssuer();
+                return UgevrD3D12HamUpload(eye, xy, (uint)(xy.Length / 2), meshGeneration);
+            }
+            catch (Exception) { return false; }
+        }
+
+        // The caller inserts this one-shot buffer after depth clear, before
+        // scene rendering. Cancel the token only if the buffer was discarded.
+        internal static bool HamQueue(CommandBuffer commands, uint eye, IntPtr depth, bool reversedZ, out IntPtr ticket)
+        {
+            ticket = IntPtr.Zero;
+            if (stopping || commands == null || eye > 1 || depth == IntPtr.Zero) return false;
+            try
+            {
+                RequireIssuer();
+                Bind();
+                commands.Clear();
+                var request = UgevrD3D12HamQueue(eye, depth, reversedZ);
+                if (!RecordPass(commands, request)) return false;
+                ticket = request.Token;
+                return true;
+            }
+            catch (Exception) { return false; }
+        }
+
+        internal static bool CancelPass(IntPtr discarded)
+        {
+            try { RequireIssuer(); return discarded != IntPtr.Zero && UgevrD3D12CancelPass(discarded); }
+            catch (Exception) { return false; }
+        }
+
+        internal static void HamClear()
+        {
+            try { RequireIssuer(); UgevrD3D12HamClear(); }
+            catch (Exception) { }
+        }
+
+        static bool RecordPass(CommandBuffer commands, Request request)
+        {
+            if (request.Callback == IntPtr.Zero || request.Token == IntPtr.Zero) return false;
+            try { record(commands, request.Callback, request.EventId, request.Token); }
+            catch { CancelPass(request.Token); throw; }
+            return true;
+        }
+
+        internal static bool CasIsAvailable()
+        {
+            if (stopping || IntPtr.Size != 8) return false;
+            try { RequireIssuer(); Bind(); return UgevrD3D12CasIsAvailable(); }
+            catch (Exception) { return false; }
+        }
+
+        internal static bool CasFailed()
+        {
+            if (stopping || IntPtr.Size != 8) return false;
+            try { RequireIssuer(); return UgevrD3D12CasFailed(); }
+            catch (Exception) { return false; }
+        }
+
+        internal static bool CasQueuePair(CommandBuffer commands, ref Stereo pair, float sharpness,
+            uint leftFlags, uint rightFlags)
+        {
+            Enter();
+            try
+            {
+                if (stopping) return false;
+                Bind();
+                commands.Clear();
+                var request = UgevrD3D12CasQueuePair(ref pair, sharpness, leftFlags, rightFlags);
+                if (!RecordPass(commands, request)) return false;
+                // After handoff the callback may already be running. Never cancel or replay it.
+                execute(commands);
+                return true;
+            }
+            finally { busy = false; }
+        }
+
         delegate void Record(CommandBuffer commands, IntPtr callback, int id, IntPtr token);
         static Record record;
         static Action<CommandBuffer> execute;

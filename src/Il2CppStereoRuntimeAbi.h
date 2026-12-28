@@ -211,6 +211,71 @@ struct UgevrIl2CppPerformanceOptionsC {
 static_assert(sizeof(UgevrIl2CppEyeEventsC) == 40u, "UgevrIl2CppEyeEventsC layout mismatch");
 static_assert(sizeof(UgevrIl2CppPerformanceOptionsC) == 64u, "UgevrIl2CppPerformanceOptionsC layout mismatch");
 
+// The v1 entry point validates an exact 64-byte header. Set this bit in
+// foveatedRendering to pass a versioned extension through scheduleUser.
+// The extension carries the original callback user. Legacy callers never
+// opt in and an older runtime rejects the unknown preset before rendering.
+constexpr uint32_t UGEVR_IL2CPP_PERFORMANCE_EXTENDED = 0x80000000u;
+enum UgevrIl2CppUpscaler : uint32_t {
+    UgevrIl2CppUpscaler_Auto = 0,
+    UgevrIl2CppUpscaler_Bilinear = 1,
+    UgevrIl2CppUpscaler_Cas = 2,
+};
+
+// Run the supplied work exactly once, synchronously on the exclusive D3D11
+// immediate-context thread after both eyes. Never retain work or its data.
+using UgevrIl2CppRunGraphicsFn = void (__cdecl *)(void* user, void (__cdecl *work)(void*), void* data);
+// Enqueue callback(eventId, ticket | op) through Unity's graphics stream.
+// Before render install op 0/1 around opaque draws. After render detach
+// the hooks and enqueue op 2 to retire the ticket, even on render failure.
+using UgevrIl2CppScheduleVrsFn = void (__cdecl *)(void* user, void* camera, uint32_t eye,
+    uint32_t afterRender, void* callback, int32_t eventId, uintptr_t ticket);
+
+struct UgevrIl2CppPerformanceResultC {
+    float currentScale;
+    uint32_t casActive;
+    uint32_t casBypassed;
+    uint32_t spaceWarpActive;
+    int32_t d3d12VrsStatus;
+    uint32_t d3d12VrsTier2;
+    uint64_t stepDowns;
+    uint64_t stepUps;
+    void* leftMotionTexturePtr;
+    void* rightMotionTexturePtr;
+};
+static_assert(sizeof(UgevrIl2CppPerformanceResultC) == 56u, "UgevrIl2CppPerformanceResultC layout mismatch");
+
+struct UgevrIl2CppPerformanceExtensionC {
+    uint32_t structSize;
+    uint32_t abiVersion;
+    void* scheduleUser;
+    void* runGraphics;
+    uint32_t upscalerMode;
+    float casSharpness;
+    // Zero-initialized options select 0.6. Set this flag for explicit zero.
+    uint32_t overrideSharpness;
+    uint32_t dynamicResolutionEnabled;
+    // Zero bounds and refresh select 0.85, 1.0 and 90 Hz respectively.
+    float minScale;
+    float maxScale;
+    float targetRefreshHz;
+    float lastFrameTimeMs;
+    // 0 off, 1 auto, 2 always. Supply distinct per-eye motion snapshots
+    // matching the depth attachments and retained until lease retirement.
+    uint32_t spaceWarpEnabled;
+    uint32_t motionWidth;
+    uint32_t motionHeight;
+    uint32_t d3d12VrsEnabled;
+    void* leftMotionTexturePtr;
+    void* rightMotionTexturePtr;
+    void* d3d12Device;
+    // Borrowed UgevrVrsUnityBinding and UgevrIl2CppScheduleVrsFn.
+    void* d3d12UnityBinding;
+    void* scheduleVrs;
+    UgevrIl2CppPerformanceResultC* result;
+};
+static_assert(sizeof(UgevrIl2CppPerformanceExtensionC) == 120u, "UgevrIl2CppPerformanceExtensionC layout mismatch");
+
 UGEVR_IL2CPP_STEREO_API uint32_t __cdecl UgevrIl2Cpp_GetAbiVersion() noexcept;
 
 UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_Initialize(

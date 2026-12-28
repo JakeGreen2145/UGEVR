@@ -47,7 +47,6 @@ static void CheckSceneEvents(ID3D12Device* device, ID3D12CommandQueue* queue) {
     CHECK(!scene.Restore(list.Get(), 4, &sink) && !scene.Drained(0) && !scene.Drained(UINT64_MAX));
     commands.Run(queue);
     CHECK(scene.Drained(commands.fence->GetCompletedValue()));
-
     // Verify D3D12VrsScene ETFR eye-gaze center shift, hysteresis reuse, FFR fallback, and Restore.
     D3D12VrsScene etfr(device, &caps);
     const auto beginEtfr = [&](ID3D12GraphicsCommandList5* cl, uintptr_t token, uint64_t done, uint64_t next,
@@ -62,7 +61,7 @@ static void CheckSceneEvents(ID3D12Device* device, ID3D12CommandQueue* queue) {
         CHECK(beginEtfr(l1.Get(), 12, 0, 1, GazeSample::FromCenter(0.75f, 0.35f, 0.02f, true), true));
         auto st = etfr.Status();
         CHECK(st.active && st.capabilities.tileSize == 16 && st.eyeGaze.active &&
-              st.eyePrepared[0] && st.eyeUsedEtfr[0] && st.inFlightResources == 2u && trace.image);
+              st.eyePrepared[0] && st.eyeUsedEtfr[0] && etfr.EyeUsedEtfr(0) && st.inFlightResources == 2u && trace.image);
         auto* shiftedSri = trace.image;
         CHECK(etfr.Restore(l1.Get(), 12, &sink) && !etfr.BoundTicket() && !trace.image);
         c1.Run(queue);
@@ -104,12 +103,11 @@ static void CheckSceneEvents(ID3D12Device* device, ID3D12CommandQueue* queue) {
         OK(c5.list.As(&l5));
         CHECK(beginEtfr(l5.Get(), 28, 4, 5, GazeSample::FromCenter(0.8f, 0.2f, 0.02f, true), false));
         st = etfr.Status();
-        CHECK(trace.image && !st.eyeGaze.active && !st.eyeUsedEtfr[0]);
+        CHECK(trace.image && !st.eyeGaze.active && !st.eyeUsedEtfr[0] && !etfr.EyeUsedEtfr(0));
         CHECK(etfr.Restore(l5.Get(), 28, &sink) && !trace.image);
         c5.Run(queue);
         CHECK(etfr.Drained(5));
     }
-
     caps.tier2Supported = false;
     D3D12VrsScene unsupported(device, &caps);
     const unsigned callsBefore = trace.calls;

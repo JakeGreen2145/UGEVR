@@ -13,8 +13,36 @@ class LiveSpaceWarp final : public openxr::D3D12ProjectionProducer {
     ID3D12Device* device;
     ID3D12CommandQueue* queue;
     uint32_t width, height;
+    XrSession boundSession{XR_NULL_HANDLE};
+    openxr::D3D12SessionDispatch dispatch{};
     PFN_xrDestroySwapchain destroy{};
+    bool swapchainsCreated{};
+    bool failed{};
     D3D12DepthMotionSubmitBridge bridge;
+
+    bool EnsureSwapchains() noexcept {
+        if (swapchainsCreated) return true;
+        if (failed || !boundSession || !dispatch.createColor) return false;
+        try {
+            if (!Create(depthChain, boundSession, dispatch, false) ||
+                !Create(motionChain, boundSession, dispatch, true) ||
+                depthChain.binding.swapchain == motionChain.binding.swapchain) {
+                failed = true;
+                for (auto* chain : {&motionChain, &depthChain}) {
+                    auto& handle = chain->binding.swapchain;
+                    if (handle && destroy) destroy(handle);
+                    handle = XR_NULL_HANDLE;
+                    chain->images.clear();
+                }
+                return false;
+            }
+            swapchainsCreated = true;
+            return true;
+        } catch (const std::bad_alloc&) {
+            failed = true;
+            return false;
+        }
+    }
 
     bool Create(Chain& chain, XrSession session, const openxr::D3D12SessionDispatch& xr, bool motion) {
         auto& b = chain.binding;
@@ -53,8 +81,14 @@ public:
     LiveSpaceWarp(ID3D12Device* graphics, ID3D12CommandQueue* direct, uint32_t w, uint32_t h)
         : device(graphics), queue(direct), width(w), height(h), bridge(graphics, {true, true}) {}
 
+    bool AllocationFailed() const noexcept { return failed; }
+
     bool Bind(XrSession session, const openxr::D3D12SessionDispatch& xr) noexcept override {
+        boundSession = session;
+        dispatch = xr;
         destroy = xr.destroyColor;
+        swapchainsCreated = false;
+        failed = false;
         try {
             std::vector<int64_t> formats;
             if (!bridge.Ready() || openxr::detail::ReadList(int64_t{},
@@ -62,12 +96,14 @@ public:
                 formats, XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED) != XR_SUCCESS) return false;
             for (auto format : {DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_R16G16B16A16_FLOAT})
                 if (std::find(formats.begin(), formats.end(), format) == formats.end()) return false;
-            return Create(depthChain, session, xr, false) && Create(motionChain, session, xr, true) &&
-                depthChain.binding.swapchain != motionChain.binding.swapchain;
+            // Defer auxiliary depth/motion swapchain allocation until SpaceWarp actually
+            // engages so dormant Auto sessions incur zero auxiliary swapchain overhead.
+            return true;
         } catch (const std::bad_alloc&) { return false; }
     }
 
     bool Submit(const XRSpaceWarpFrame& input, openxr::D3D12ProjectionExtensions& ext) noexcept {
+        if (!EnsureSwapchains()) return false;
         for (unsigned i = 0; i < 2; ++i) {
             for (const auto* chain : {&depthChain, &motionChain})
                 for (const auto& image : chain->images)

@@ -113,20 +113,27 @@ public partial class Injector
     partial void PopulateSubRectAdmissionContext(bool nativeCasAvailable, ref SubRectAdmissionContext context)
     {
         object pipelineAsset = UnityPipelineAccess.GetPipeline != null ? UnityPipelineAccess.GetPipeline() : null;
-        Camera sceneCamera = Camera.main;
-        context.HasScreenSpacePostFx = DynamicResolutionUpscalerConfig.ProbeCameraHasScreenSpacePostFx(sceneCamera, pipelineAsset);
-        bool msaaVerified = false;
-        if (context.IsOpenVr && context.IsD3D11 && sceneCamera != null)
+        Camera sceneCamera = cameras != null && cameras.Current != null ? cameras.Current : Camera.main;
+        var currentTargets = targets != null ? targets.Current : null;
+        var currentEyes = currentTargets != null ? currentTargets.Eyes : null;
+        int targetAntiAliasing = 1;
+        if (currentEyes != null)
         {
-            var currentTargets = targets != null ? targets.Current : null;
-            var currentEyes = currentTargets != null ? currentTargets.Eyes : null;
-            bool targetMsaaOk = currentEyes == null || currentEyes[0] == null || currentEyes[0].antiAliasing <= 1;
-            msaaVerified = targetMsaaOk && (!sceneCamera.allowMSAA || QualitySettings.antiAliasing <= 1);
+            if (currentEyes.Length > 0 && currentEyes[0] != null && currentEyes[0].antiAliasing > targetAntiAliasing)
+                targetAntiAliasing = currentEyes[0].antiAliasing;
+            if (currentEyes.Length > 1 && currentEyes[1] != null && currentEyes[1].antiAliasing > targetAntiAliasing)
+                targetAntiAliasing = currentEyes[1].antiAliasing;
         }
-        context.MsaaParityVerified = msaaVerified;
-        // Unity documents that Camera.targetTexture ignores Camera.rect/pixelRect and
-        // renders into the entire target texture; keep SubRect viewport parity unverified
-        // until an actual GPU viewport path and matching compositor bounds are verified.
+        bool vrsActive = vrsCamera != null && vrsCamera.Host != null && vrsCamera.Host.IsAvailable;
+        DynamicEyePostFxProbe.ApplySubRectParity(
+            ref context,
+            sceneCamera,
+            pipelineAsset,
+            targetAntiAliasing,
+            QualitySettings.antiAliasing,
+            vrsActive);
+        // Fail closed in production until actual GPU-rendered sub-rect viewport bounds
+        // are independently verified on the target Unity version and render path.
         context.ViewportParityVerified = false;
     }
 }

@@ -22,6 +22,10 @@ static class OpenXRSpaceWarpChecks
     static void CheckModeAndEnvParsing(Action<bool, string> assert)
     {
         assert(OpenXRSpaceWarp.DefaultConfigValue == "Auto", "Default config token is Auto");
+        assert(!string.IsNullOrEmpty(OpenXRSpaceWarp.ConfigDescription) &&
+            OpenXRSpaceWarp.ConfigDescription.Contains("(Auto, true, false)") &&
+            OpenXRSpaceWarp.ConfigDescription.Contains(OpenXRSpaceWarp.EnvironmentKey),
+            "Shared SpaceWarp config description documents tri-state Auto/true/false and env override");
         assert(OpenXRSpaceWarp.ResolveMode(null, null) == OpenXrSpaceWarpMode.Auto, "Null config defaults to Auto");
         assert(OpenXRSpaceWarp.ResolveMode("", null) == OpenXrSpaceWarpMode.Auto, "Empty config defaults to Auto");
         assert(OpenXRSpaceWarp.ResolveMode("Auto", null) == OpenXrSpaceWarpMode.Auto, "Auto config parses");
@@ -115,6 +119,25 @@ static class OpenXRSpaceWarpChecks
         assert(xrOff.ResolveSpaceWarp("true", true, true) == OpenXrSpaceWarpMode.Off &&
             xrOff.SpaceWarpUnavailableReason == "disabled_by_config",
             "Env 0 overrides true config to Off");
+
+        // D3D12 OpenXR Auto parity: Auto enables Balanced VRS + admits Auto SpaceWarp with 0 idle cost,
+        // while explicit false or UGEVR_OPENXR_SPACE_WARP=0 opts out completely.
+        env.Clear();
+        var xrD3d12Auto = new ResolvedSession(xrRoute,
+            (kind, arm) => UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, kind, isD3d11: false, isD3d12: true, isFrameArm64: arm),
+            false, .01f, key => env.TryGetValue(key, out string v) ? v : null);
+        assert(xrD3d12Auto.Preset == FoveatedRenderingPreset.Balanced &&
+            xrD3d12Auto.VrsPassScope == FoveatedVrsPassScope.SafeExtended &&
+            xrD3d12Auto.ResolveSpaceWarp(OpenXRSpaceWarp.DefaultConfigValue, true, true) == OpenXrSpaceWarpMode.Auto &&
+            xrD3d12Auto.SpaceWarpUnavailableReason == null,
+            "D3D12 OpenXR Auto session enables Balanced SafeExtended VRS and admits Auto SpaceWarp");
+
+        var xrD3d12OptOut = new ResolvedSession(xrRoute,
+            (kind, arm) => UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, kind, isD3d11: false, isD3d12: true, isFrameArm64: arm),
+            false, .01f, key => env.TryGetValue(key, out string v) ? v : null);
+        assert(xrD3d12OptOut.ResolveSpaceWarp("false", true, true) == OpenXrSpaceWarpMode.Off &&
+            xrD3d12OptOut.SpaceWarpUnavailableReason == "disabled_by_config",
+            "D3D12 OpenXR respects explicit OpenXrSpaceWarp=false opt-out");
     }
 
     static void CheckDisplayPeriodInferenceAndTimingMerge(Action<bool, string> assert)

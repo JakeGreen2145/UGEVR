@@ -19,6 +19,9 @@ static partial class Contract
 {
     [DllImport(Fixture)] static extern IntPtr LiveSetup([Out] IntPtr[] resources, int interfaceVersion);
     [DllImport(Fixture)] static extern void LiveTransition(int restore);
+    [DllImport("UgevrUnityD3D12.dll", ExactSpelling = true)]
+    [return: MarshalAs(UnmanagedType.I1)]
+    static extern bool UgevrD3D12VrsAvailable();
 
     static void LiveMono(string mode)
     {
@@ -28,6 +31,8 @@ static partial class Contract
         var registry = Setup(resources);
         var vr = LiveSetup(aux, mode == "V5" ? 5 : mode == "V6" ? 6 : 7);
         UnityPluginLoad(registry);
+        // Hardware probe fails closed cleanly on WARP (no Tier-2 VRS) without crashing or poisoning the adapter.
+        Check(!UgevrD3D12VrsAvailable());
         var gen = S.Read().Generation;
         var live = new S.Live();
         var input = new S.MonoInput { Left = resources[0], Right = resources[1], Width = 13, Height = 7 };
@@ -42,7 +47,11 @@ static partial class Contract
             TraceXR("QSHKVGCI", IntPtr.Zero);
             Check(live.Ready() && live.Warp);
             input.DepthLeft = aux[0]; input.DepthRight = aux[1]; input.MotionLeft = aux[2]; input.MotionRight = aux[3];
-            for (ulong number = 1; number <= 3; ++number)
+            // Exercise adaptive SpaceWarp on a warp-capable XR session:
+            // frame 1 = Dormant (color-only, zero depth/motion staged),
+            // frame 2 = Active seed (History=0, color-only submission),
+            // frames 3-4 = Active continuous SpaceWarp submissions.
+            for (ulong number = 1; number <= 4; ++number)
             {
                 var frame = XR(S.XRPhase.Ready).Frame;
                 frame.Number = number;
@@ -51,15 +60,25 @@ static partial class Contract
                 frame = XR(S.XRPhase.Predicted).Frame;
                 DrawXR(0);
                 LiveTransition(0);
-                input.History = number == 1 ? 0u : 1u;
-                live.Prepare(input);
+                var frameInput = input;
+                if (number == 1)
+                {
+                    frameInput.DepthLeft = frameInput.DepthRight = IntPtr.Zero;
+                    frameInput.MotionLeft = frameInput.MotionRight = IntPtr.Zero;
+                    frameInput.History = 0;
+                }
+                else
+                {
+                    frameInput.History = number == 2 ? 0u : 1u;
+                }
+                live.Prepare(frameInput);
                 Deliver();
                 FinishCopy();
                 Check(live.Ready());
                 var o = live.Output;
-                Check((o.DepthLeft == IntPtr.Zero) == (number == 1));
+                Check((o.DepthLeft != IntPtr.Zero) == (number >= 3));
                 S.XRSpaceWarpFrame? warp = null;
-                if (number > 1) warp = new S.XRSpaceWarpFrame {
+                if (number >= 3) warp = new S.XRSpaceWarpFrame {
                     Frame = frame, NearMeters = .1f, FarMeters = 100, Reversed = 1, LeftDraws = 2, RightDraws = 2,
                     DepthLeft = o.DepthLeft, DepthRight = o.DepthRight, MotionLeft = o.MotionLeft,
                     MotionRight = o.MotionRight, Qw = 1, Encoding = 4, VerifiedHistory = 1

@@ -48,14 +48,16 @@ static class FrameOpenXrEtfrChecks
         check(frameD3d11.FoveatedRendering == FoveatedRenderingPreset.Off,
             "Auto on ARM64 Steam Frame D3D11 keeps VRS Off");
 
-        // 3. Desktop + D3D12 under Auto -> Off (existing desktop behavior unchanged).
+        // 3. Desktop + D3D12 under Auto -> Balanced (SafeExtended, vendor-neutral Tier-2 VRS).
         var desktopD3d12 = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(
                 VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn,
                 isD3d11: false, isD3d12: true, isUnity6: false, isFrameArm64: false),
             desktopEnv);
-        check(desktopD3d12.FoveatedRendering == FoveatedRenderingPreset.Off,
-            "Auto on desktop D3D12 keeps VRS Off");
+        check(desktopD3d12.FoveatedRendering == FoveatedRenderingPreset.Balanced &&
+              desktopD3d12.VrsPassScope == FoveatedVrsPassScope.SafeExtended &&
+              !desktopD3d12.FoveatedAlphaAndPostFx,
+            "Auto on desktop D3D12 resolves Balanced SafeExtended VRS");
 
         // 4. Desktop + D3D11 under Auto -> Balanced (existing desktop behavior unchanged).
         var desktopD3d11 = UnifiedPerformancePreset.Resolve(

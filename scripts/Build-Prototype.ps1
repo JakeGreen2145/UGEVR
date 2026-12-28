@@ -48,6 +48,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'OpenXR depth/motion native build failed' }
     & $buildTools.Compiler /nologo /LD /EHsc /std:c++17 /W4 /WX /MD /O2 'src\FoveatedShadingRateImage.cpp' 'src\D3D11NvapiVrs.cpp' 'src\D3D11NvapiVrsAbi.cpp' d3d11.lib dxgi.lib /Febuild\UgevrD3D11NvapiVrs.dll /Fobuild/ /link @linkFlags
     if ($LASTEXITCODE -ne 0) { throw 'D3D11 NVAPI VRS native build failed' }
+    & $buildTools.Compiler /nologo /LD /EHsc /std:c++17 /W4 /WX /MD /O2 'src\D3D11BuiltInShadowBridge.cpp' d3d11.lib /Febuild\UgevrD3D11ShadowReuse.dll /Fobuild/ /link @linkFlags
+    if ($LASTEXITCODE -ne 0) { throw 'D3D11 Built-in shadow reuse native build failed' }
     & $buildTools.Compiler /nologo /LD /EHsc /std:c++17 /W4 /WX /MD /O2 'src\FoveatedShadingRateImage.cpp' 'src\D3D12ShadingRateImageUploader.cpp' 'src\D3D12FoveatedVrsBridge.cpp' 'src\D3D12FoveatedVrsAbi.cpp' d3d12.lib dxgi.lib /Febuild\UgevrD3D12FoveatedVrs.dll /Fobuild/ /link @linkFlags
     if ($LASTEXITCODE -ne 0) { throw 'D3D12 foveated VRS native build failed' }
     foreach ($module in (Get-Il2CppModules).Values) {

@@ -3,6 +3,7 @@
 #define XR_USE_GRAPHICS_API_D3D12
 #include <d3d12.h>
 #include "Il2CppTransport.h"
+#include "Il2CppStereoRuntimeHost.h"
 #include "StereoColor.h"
 #include "OpenXrHostSnapshot.h"
 #include "OpenXRActions.h"
@@ -35,6 +36,11 @@ struct Host11 {
     int (*read)(void*, Snapshot*){};
     int (*queue)(void*, const Frame*, ID3D11Texture2D*, ID3D11Texture2D*){};
     decltype(queue) linear{};
+    void* (*createWarp)(const wchar_t*, ID3D11Texture2D*, int, int, int){};
+    UnityRenderingEventAndData (*capture)(){};
+    int (*warpState)(void*){};
+    int (*queueWarp)(void*, const Frame*, ID3D11Texture2D*, ID3D11Texture2D*,
+        IUnknown*, IUnknown*, float, float, uint32_t, const WarpSample*){};
     int (*enable)(void*, int){};
     int (*actions)(void*, const Frame*, ActionPair*, uint64_t*){};
     int (*haptic)(void*, unsigned, float, int64_t, float, int64_t){};
@@ -49,6 +55,10 @@ struct Host11 {
         XR11(read, Read);
         XR11(queue, Queue);
         XR11(linear, QueueLinearRGBA8);
+        XR11(createWarp, CreateWithSpaceWarp);
+        XR11(capture, SpaceWarpEvent);
+        XR11(warpState, SpaceWarpState);
+        XR11(queueWarp, QueueWithSpaceWarp);
         XR11(stop, Stop);
         XR11(release, Release);
         XR11(gaze, EnableEyeGaze);
@@ -69,6 +79,7 @@ struct Plugin12 {
     decltype(&UgevrD3D12OpenVR) submit{};
     decltype(&UgevrD3D12Outcome) outcome{};
     decltype(&UgevrD3D12XR) xr{};
+    decltype(&UgevrD3D12XRFinishWarp) finishWarp{};
     decltype(&UgevrD3D12XRStatus) report{};
     RenderRequest (*motion)(uint64_t, const XROwner*){};
     RenderRequest (*gaze)(uint64_t, XRStep, const XROwner*){};
@@ -95,6 +106,7 @@ struct Plugin12 {
         PLUGIN(submit, OpenVR);
         PLUGIN(outcome, Outcome);
         PLUGIN(xr, XR);
+        PLUGIN(finishWarp, XRFinishWarp);
         PLUGIN(report, XRStatus);
         PLUGIN(motion, StartMotion);
         PLUGIN(gaze, StartXRWithGaze);
@@ -148,6 +160,10 @@ struct Session {
     IssueEvent issue{};
     std::atomic<bool> pending{}, stopping{};
     bool automatic{}, motion{}, drained{}, retry{};
+    bool requestWarp{}, warpAvailable{}, useWarp{};
+    DepthPair depth{};
+    WarpSample sample{};
+    XRSpaceWarpFrame snapshots{};
     void* eyes[2]{};
     Host11 host;
     Plugin12 plugin;
@@ -196,15 +212,25 @@ bool Xr11(Session& s, Tracking& t) {
     auto& h = s.host;
     auto& p = s.prediction;
     if (!h.token) {
-        h.token = h.create(s.path.c_str(), static_cast<ID3D11Texture2D*>(s.eyes[0]), DXGI_FORMAT_R8G8B8A8_UNORM);
+        auto* source = static_cast<ID3D11Texture2D*>(s.eyes[0]);
+        if (s.requestWarp && h.createWarp && h.capture && h.warpState && h.queueWarp)
+            h.token = h.createWarp(s.path.c_str(), source, 1, 0, 1);
+        if (!h.token) h.token = h.create(s.path.c_str(), source, DXGI_FORMAT_R8G8B8A8_UNORM);
         if (!h.token) return false;
         if (h.gaze) h.gaze(h.token);
         if (s.motion && h.enable && h.actions) h.enable(h.token, 1);
         s.client->bootstrap = false;
     } else if (p.frame.number) {
         auto queue = s.eyes[0] && h.linear ? h.linear : h.queue;
-        int id = queue(h.token, &p.frame, static_cast<ID3D11Texture2D*>(s.eyes[0]),
-                         static_cast<ID3D11Texture2D*>(s.eyes[1]));
+        auto* left = static_cast<ID3D11Texture2D*>(s.eyes[0]);
+        auto* right = static_cast<ID3D11Texture2D*>(s.eyes[1]);
+        int id = 0;
+        if (s.useWarp && s.warpAvailable) {
+            const auto& z = s.depth;
+            id = h.queueWarp(h.token, &p.frame, left, right, z.left, z.right,
+                z.nearMeters, z.farMeters, z.reversed, &s.sample);
+        }
+        if (!id) id = queue(h.token, &p.frame, left, right);
         if (!id) return false;
         h.event()(id, h.token);
         Snapshot snapshot{};
@@ -217,7 +243,9 @@ bool Xr11(Session& s, Tracking& t) {
     h.event()(tick, h.token);
     Snapshot snapshot{};
     if (!h.read(h.token, &snapshot) || snapshot.phase == Phase::Failed) return false;
+    s.warpAvailable = false;
     if (h.take(h.token, &p)) {
+        s.warpAvailable = s.requestWarp && h.capture && h.queueWarp && h.warpState && h.warpState(h.token) > 0;
         ActionPair pair{};
         uint64_t epoch{};
         bool active = h.actions && h.actions(h.token, &p.frame, &pair, &epoch) == 1;
@@ -253,8 +281,11 @@ bool Xr12(Session& s, Tracking& t) {
     if (report.phase == XRPhase::Predicted) {
         Texture eyes[2]{{static_cast<ID3D12Resource*>(s.eyes[0]), D3D12_RESOURCE_STATE_RENDER_TARGET},
                         {static_cast<ID3D12Resource*>(s.eyes[1]), D3D12_RESOURCE_STATE_RENDER_TARGET}};
-        if (!d.Run(d.xr(d.generation, s.eyes[0] ? XRStep::Finish : XRStep::Skip,
-                         &p.frame, s.eyes[0] ? eyes : nullptr, nullptr))) return false;
+        RenderRequest finish{};
+        if (s.useWarp && d.finishWarp) finish = d.finishWarp(d.generation, &p.frame, eyes, &s.snapshots);
+        if (!finish.callback) finish = d.xr(d.generation, s.eyes[0] ? XRStep::Finish : XRStep::Skip,
+                                            &p.frame, s.eyes[0] ? eyes : nullptr, nullptr);
+        if (!d.Run(finish)) return false;
         report = d.report();
     } else if (report.phase == XRPhase::Copying) {
         if (!d.Run(d.xr(d.generation, XRStep::Fence, nullptr, nullptr, nullptr))) return false;
@@ -471,12 +502,13 @@ bool Manifest() {
 }
 } // namespace
 
-bool Transport::Start(int graphics, IssueEvent issue, bool motion) {
+bool Transport::Start(int graphics, IssueEvent issue, bool motion, bool spaceWarp) {
     if (graphics != 2 && graphics != 18) return false;
     session = new Session;
     auto& s = *session;
     s.client = this;
     s.motion = motion;
+    s.requestWarp = spaceWarp;
     s.issue = issue;
     d3d12 = graphics == 18;
     if (d3d12) {
@@ -515,9 +547,43 @@ bool Transport::Start(int graphics, IssueEvent issue, bool motion) {
     return backend == Backend::OpenXR || (backend == Backend::OpenVR && StartVr(s));
 }
 
+MotionCapture Transport::CaptureForEye(unsigned eye) const {
+    if (!session || session->pending.load(std::memory_order_acquire) || eye > 1 ||
+        d3d12 || backend != Backend::OpenXR || !session->warpAvailable) return {};
+    const auto number = session->prediction.frame.number;
+    if (!number || number > INT_MAX) return {};
+    return {session->host.capture(), session->host.token, static_cast<int>(number) * (eye ? -1 : 1)};
+}
+
+void Transport::Schedule(const Il2CppStereoSubmission& pair, const WarpSample* sample,
+                         const XRSpaceWarpFrame* snapshots) {
+    auto& s = *session;
+    if (s.plugin.copying || pair.status != Il2CppStereoHostStatus::Ok || !pair.hasValidLease) return Schedule();
+    bool warp = false;
+    if (backend == Backend::OpenXR && s.requestWarp && pair.spaceWarpActive && pair.HasWarpInputs()) {
+        if (d3d12 && snapshots && snapshots->motion[0] == pair.leftMotionTexturePtr &&
+            snapshots->motion[1] == pair.rightMotionTexturePtr) {
+            s.snapshots = *snapshots;
+            warp = true;
+        } else if (!d3d12 && s.warpAvailable && sample && sample->continuity && sample->continuity <= 2) {
+            s.depth = {static_cast<ID3D11Texture2D*>(pair.leftNativeDepthBufferPtr),
+                       static_cast<ID3D11Texture2D*>(pair.rightNativeDepthBufferPtr),
+                       pair.coordinatorReport.nearClip, pair.coordinatorReport.farClip, pair.reversedZ};
+            s.sample = *sample;
+            warp = true;
+        }
+    }
+    Enqueue(pair.leftNativeTexturePtr, pair.rightNativeTexturePtr, warp);
+}
+
 void Transport::Schedule(void* left, void* right) {
+    Enqueue(left, right, false);
+}
+
+void Transport::Enqueue(void* left, void* right, bool warp) {
     auto& s = *session;
     if (!s.plugin.copying) {
+        s.useWarp = warp;
         s.eyes[0] = left;
         s.eyes[1] = right;
     }

@@ -187,7 +187,7 @@ namespace UnityEngine
     public enum RenderTextureFormat { ARGB32, BGRA32, RGHalf, RGFloat }
 #if UGEVR_SRP_WARP_CONTRACT
     public enum DepthTextureMode { Depth = 1, MotionVectors = 4 }
-    public enum CameraEvent { BeforeImageEffects }
+    public enum CameraEvent { BeforeImageEffects, BeforeGBuffer, BeforeForwardOpaque }
     public enum BuiltinRenderTextureType { MotionVectors, CameraTarget }
     static partial class Application { public static bool isFocused = true; }
     static class Debug { public static void Log(string message) {} }
@@ -281,7 +281,7 @@ namespace UnityEngine
         public Vector3 position;
         public Quaternion rotation = new Quaternion(0,0,0,1);
     }
-#if UGEVR_V5_MONO
+#if UGEVR_V5_MONO || UGEVR_SRP_WARP_CONTRACT
     public enum RenderingPath { Forward, DeferredShading }
 #endif
     public class Camera : Object
@@ -289,6 +289,7 @@ namespace UnityEngine
 #if UGEVR_SRP_WARP_CONTRACT
         public DepthTextureMode depthTextureMode;
         public Matrix4x4 nonJitteredProjectionMatrix;
+        public RenderingPath actualRenderingPath;
         internal int addedCommandBuffers, removedCommandBuffers;
         internal CommandBuffer activeCommandBuffer;
         public void AddCommandBuffer(CameraEvent when, CommandBuffer commands)
@@ -306,7 +307,9 @@ namespace UnityEngine
         public static Camera current;
         public static void SetupCurrent(Camera camera) { current = camera; }
         public bool allowMSAA;
+#if !UGEVR_SRP_WARP_CONTRACT
         public RenderingPath actualRenderingPath;
+#endif
 #endif
         public delegate void CameraCallback(Camera c);
         public static CameraCallback onPreRender, during;

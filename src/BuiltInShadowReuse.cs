@@ -303,6 +303,7 @@ namespace Ugevr
         readonly Func<Light, float[]> getLayerShadowCullDistances;
         readonly Action<Light, float[]> setLayerShadowCullDistances;
         readonly Func<Camera, Light, RenderTexture, long, BuiltInShadowSourceAttachment> verifySourceAttachment;
+        readonly D3D11BuiltInShadowBridge nativeBridge;
 
         readonly List<Matrix4x4> matrixScratch = new List<Matrix4x4>(4);
         readonly List<Vector4> sphereScratch = new List<Vector4>(4);
@@ -325,7 +326,8 @@ namespace Ugevr
         CommandBuffer eye1RebindCmd;
         CommandBuffer eye1CleanupCmd;
         RenderTexture capturedShadowMap;
-        int capturedResolution;
+        int capturedNativeFormat;
+        bool probing;
 
         Light eye0Owner, eye1Owner;
         bool cleanupFailed;
@@ -374,7 +376,7 @@ namespace Ugevr
         }
 
         public bool HasLayerCullSuppression => getLayerShadowCullDistances != null && setLayerShadowCullDistances != null;
-        public bool HasSourceAttachmentVerifier => verifySourceAttachment != null;
+        public bool HasSourceAttachmentVerifier => nativeBridge != null || verifySourceAttachment != null;
         public bool HasCapturedSnapshot => !disposed && hasCaptured && capturedShadowMap != null && capturedShadowMap.IsCreated();
         public RenderTexture CapturedShadowMap => capturedShadowMap;
         public bool Eye0CommandAttached => eye0Attached || eye0BeforeMaskAttached || eye0AfterMaskAttached;
@@ -389,7 +391,8 @@ namespace Ugevr
             Func<Light, float[]> customGetLayerCullDistances,
             Action<Light, float[]> customSetLayerCullDistances,
             Func<Camera, Light, RenderTexture, long, BuiltInShadowSourceAttachment> customVerifySourceAttachment = null,
-            bool allowReflectionFallback = true)
+            bool allowReflectionFallback = true,
+            D3D11BuiltInShadowBridge nativeBridge = null)
         {
             capturedShadowMapPropId = Shader.PropertyToID(CapturedShadowMapProperty);
             beforeMaskSentinelPropId = Shader.PropertyToID(BeforeMaskSentinelProperty);
@@ -399,6 +402,7 @@ namespace Ugevr
             shadowSplitSpheresPropId = Shader.PropertyToID(ShadowSplitSpheresProperty);
             shadowSplitSqRadiiPropId = Shader.PropertyToID(ShadowSplitSqRadiiProperty);
             verifySourceAttachment = customVerifySourceAttachment;
+            this.nativeBridge = nativeBridge;
 
             if (customGetLayerCullDistances != null && customSetLayerCullDistances != null)
             {
@@ -449,23 +453,35 @@ namespace Ugevr
                    (resolution & (resolution - 1)) == 0;
         }
 
-        bool EnsureCapturedShadowMap(int resolution)
+        bool EnsureCapturedShadowMap(int width, int height, D3D11BuiltInShadowBridge.Receipt source = default)
         {
-            if (capturedShadowMap != null && capturedResolution == resolution && capturedShadowMap.IsCreated())
+            if (capturedShadowMap != null && capturedShadowMap.width == width && capturedShadowMap.height == height &&
+                capturedNativeFormat == source.ObservedFormat && capturedShadowMap.IsCreated())
                 return true;
 
             ReleaseCapturedShadowMap();
+            bool created = false;
             try
             {
-                capturedShadowMap = new RenderTexture(resolution, resolution, 16, RenderTextureFormat.Shadowmap);
+                int bits = nativeBridge == null ? 16 : source.DepthBits;
+                capturedShadowMap = new RenderTexture(width, height, bits, RenderTextureFormat.Shadowmap);
                 capturedShadowMap.hideFlags = HideFlags.HideAndDontSave;
+                // Newer players can select the precise depth/stencil format.
+                // On older players the native copy still checks the actual allocation.
+                if (nativeBridge != null)
+                {
+                    var format = typeof(RenderTexture).GetProperty("depthStencilFormat");
+                    if (format != null && format.CanWrite && Enum.IsDefined(format.PropertyType, source.DepthFormat))
+                        format.SetValue(capturedShadowMap, Enum.Parse(format.PropertyType, source.DepthFormat), null);
+                }
                 if (!capturedShadowMap.Create() || !capturedShadowMap.IsCreated()) return false;
-                capturedResolution = resolution;
+                capturedNativeFormat = source.ObservedFormat;
+                created = true;
                 return true;
             }
             finally
             {
-                if (capturedResolution == 0) ReleaseCapturedShadowMap();
+                if (!created) ReleaseCapturedShadowMap();
             }
         }
 
@@ -477,7 +493,7 @@ namespace Ugevr
                 try { UnityEngine.Object.Destroy(capturedShadowMap); } catch { }
                 capturedShadowMap = null;
             }
-            capturedResolution = 0;
+            capturedNativeFormat = 0;
         }
 
         static bool IsScreenspaceMaskCompatiblePath(Camera camera, int cascadeCount)
@@ -538,14 +554,14 @@ namespace Ugevr
                 return false;
             }
 
-            if (!SystemInfo.supportsShadows || (SystemInfo.copyTextureSupport & CopyTextureSupport.Basic) == 0)
+            if (!SystemInfo.supportsShadows || (nativeBridge == null && (SystemInfo.copyTextureSupport & CopyTextureSupport.Basic) == 0))
             {
                 failReason = "shadow_copy_unsupported";
                 return false;
             }
 
             // Refuse reuse when actual source shadowmap attachment compatibility cannot be verified.
-            if (verifySourceAttachment == null)
+            if (!HasSourceAttachmentVerifier)
             {
                 failReason = "source_attachment_unverified";
                 return false;
@@ -559,19 +575,20 @@ namespace Ugevr
                 return false;
             }
 
-            // Require an explicit power-of-two shadowCustomResolution so CopyTexture matches
-            // Unity's internal shadowmap RT dimensions without guessing engine heuristics.
-            int res = light.shadowCustomResolution;
-            if (!IsValidPowerOfTwoResolution(res))
+            // Even a custom resolution does not specify the native depth format.
+            if (nativeBridge == null)
             {
-                failReason = "shadow_map_resolution_unknown";
-                return false;
-            }
-
-            if (!EnsureCapturedShadowMap(res))
-            {
-                failReason = "shadow_map_target_creation_failed";
-                return false;
+                int res = light.shadowCustomResolution;
+                if (!IsValidPowerOfTwoResolution(res))
+                {
+                    failReason = "shadow_map_resolution_unknown";
+                    return false;
+                }
+                if (!EnsureCapturedShadowMap(res, res))
+                {
+                    failReason = "shadow_map_target_creation_failed";
+                    return false;
+                }
             }
 
             var currentCullDistances = getLayerShadowCullDistances(light);
@@ -606,9 +623,28 @@ namespace Ugevr
             {
                 eye0Owner = light;
                 eye0CaptureCmd.Clear();
-                eye0CaptureCmd.CopyTexture(
-                    new RenderTargetIdentifier(BuiltinRenderTextureType.CurrentActive),
-                    new RenderTargetIdentifier(capturedShadowMap));
+                if (nativeBridge != null)
+                {
+                    probing = capturedShadowMap == null || !capturedShadowMap.IsCreated();
+                    if (!nativeBridge.Record(eye0CaptureCmd, probing ? null : capturedShadowMap, pairId, lightId))
+                    {
+                        EndEye0Capture(light);
+                        failReason = "shadow_capture_queue_failed";
+                        return false;
+                    }
+                    if (probing)
+                    {
+                        eye0Attached = true;
+                        light.AddCommandBuffer(LightEvent.AfterShadowMap, eye0CaptureCmd);
+                        return true;
+                    }
+                }
+                else
+                {
+                    eye0CaptureCmd.CopyTexture(
+                        new RenderTargetIdentifier(BuiltinRenderTextureType.CurrentActive),
+                        new RenderTargetIdentifier(capturedShadowMap));
+                }
                 eye0CaptureCmd.SetGlobalTexture(
                     capturedShadowMapPropId,
                     new RenderTargetIdentifier(capturedShadowMap));
@@ -662,20 +698,23 @@ namespace Ugevr
                 return false;
             }
 
-            if (!ReferenceEquals(eye0Owner, light) || !eye0Attached || !eye0BeforeMaskAttached || !eye0AfterMaskAttached ||
-                light.commandBufferCount != 3 || !ArraysEqual32(getLayerShadowCullDistances(light), capturedDistances))
+            if (!ReferenceEquals(eye0Owner, light) || !eye0Attached ||
+                (!probing && (!eye0BeforeMaskAttached || !eye0AfterMaskAttached)) ||
+                light.commandBufferCount != (probing ? 1 : 3) || !ArraysEqual32(getLayerShadowCullDistances(light), capturedDistances))
             {
                 failReason = "eye0_light_state_changed";
                 return false;
             }
 
+            int lightId = light.GetInstanceID();
+            if (nativeBridge != null && !VerifyNativeCapture(pairId, lightId, out failReason)) return false;
             if (capturedShadowMap == null || !capturedShadowMap.IsCreated())
             {
                 failReason = "eye0_shadow_map_lost";
                 return false;
             }
 
-            if (verifySourceAttachment == null)
+            if (!HasSourceAttachmentVerifier)
             {
                 failReason = "source_attachment_unverified";
                 return false;
@@ -689,23 +728,23 @@ namespace Ugevr
                 return false;
             }
 
-            // Verify the actual source shadowmap attachment matched destination layout and CopyTexture succeeded
-            // for this exact pair and light. Never treat SetGlobalTexture alone as CopyTexture proof.
-            int lightId = light.GetInstanceID();
-            var attachment = verifySourceAttachment(camera, light, capturedShadowMap, pairId);
-            if (!attachment.CopySucceeded || attachment.PairId != pairId || attachment.LightInstanceId != lightId)
+            if (nativeBridge == null)
             {
-                failReason = "shadow_copy_unverified";
-                return false;
-            }
-            int dstSamples = capturedShadowMap.antiAliasing > 0 ? capturedShadowMap.antiAliasing : 1;
-            if (attachment.Width != capturedShadowMap.width ||
-                attachment.Height != capturedShadowMap.height ||
-                attachment.Format != capturedShadowMap.format ||
-                attachment.SampleCount != dstSamples)
-            {
-                failReason = "source_attachment_incompatible";
-                return false;
+                var attachment = verifySourceAttachment(camera, light, capturedShadowMap, pairId);
+                if (!attachment.CopySucceeded || attachment.PairId != pairId || attachment.LightInstanceId != lightId)
+                {
+                    failReason = "shadow_copy_unverified";
+                    return false;
+                }
+                int dstSamples = capturedShadowMap.antiAliasing > 0 ? capturedShadowMap.antiAliasing : 1;
+                if (attachment.Width != capturedShadowMap.width ||
+                    attachment.Height != capturedShadowMap.height ||
+                    attachment.Format != capturedShadowMap.format ||
+                    attachment.SampleCount != dstSamples)
+                {
+                    failReason = "source_attachment_incompatible";
+                    return false;
+                }
             }
 
             // Verify Eye 0 executed both BeforeScreenspaceMask and AfterScreenspaceMask on this path
@@ -788,8 +827,32 @@ namespace Ugevr
             return true;
         }
 
+        bool VerifyNativeCapture(long pairId, int lightId, out string failReason)
+        {
+            failReason = "shadow_copy_unverified";
+            if (!nativeBridge.TryRead(out var source) || source.PairId != pairId || source.LightInstanceId != lightId ||
+                source.ValidSource != 1 || source.DepthFormat == null || source.ObservedWidth <= 0 ||
+                source.ObservedHeight <= 0 || source.ObservedWidth > 16384 || source.ObservedHeight > 16384)
+                return false;
+
+            // A changed attachment is also the probe for the next pair. Even a
+            // compatible typeless-to-typed change invalidates this pair's proof.
+            if (probing || capturedShadowMap == null || capturedShadowMap.width != source.ObservedWidth ||
+                capturedShadowMap.height != source.ObservedHeight || capturedNativeFormat != source.ObservedFormat)
+            {
+                failReason = EnsureCapturedShadowMap(source.ObservedWidth, source.ObservedHeight, source)
+                    ? "shadow_map_layout_discovered" : "shadow_map_target_creation_failed";
+                return false;
+            }
+            if (source.CopySucceeded != 1 || capturedShadowMap.antiAliasing != 1) return false;
+            failReason = null;
+            return true;
+        }
+
         public void EndEye0Capture(Light light)
         {
+            probing = false;
+            try { nativeBridge?.Cancel(); } catch { cleanupFailed = true; }
             light = eye0Owner;
             if (eye0AfterMaskAttached)
             {
@@ -831,6 +894,12 @@ namespace Ugevr
             if (pairId != capturedPairId || lightId != capturedLightId || capturedCascadeCount <= 0)
             {
                 failReason = "eye1_light_mismatch";
+                return false;
+            }
+
+            if (nativeBridge != null && !nativeBridge.MatchesDestination(capturedShadowMap))
+            {
+                failReason = "eye1_shadow_map_replaced";
                 return false;
             }
 
@@ -1091,6 +1160,7 @@ namespace Ugevr
             if (eye1RebindCmd != null) { try { eye1RebindCmd.Dispose(); } catch { } eye1RebindCmd = null; }
             if (eye1CleanupCmd != null) { try { eye1CleanupCmd.Dispose(); } catch { } eye1CleanupCmd = null; }
             ReleaseCapturedShadowMap();
+            nativeBridge?.Dispose();
         }
 
         static bool IsFinite(float v) => !float.IsNaN(v) && !float.IsInfinity(v);
@@ -1242,6 +1312,12 @@ namespace Ugevr
             }
         }
 
+        internal BuiltInShadowReuse(BuiltInShadowReuseConfig config, D3D11BuiltInShadowBridge bridge, Action<string> logInfo)
+            : this(config, backend: new UnityBuiltInShadowBackend(null, null, nativeBridge: bridge), logInfo: logInfo)
+        {
+            ownsBackend = true;
+        }
+
         public BuiltInShadowReuse(
             BuiltInShadowReuseConfig config,
             IBuiltInShadowBackend backend = null,
@@ -1253,7 +1329,7 @@ namespace Ugevr
         {
             this.config = config;
             this.isBuiltInPipeline = isBuiltInPipeline ?? DefaultIsBuiltInPipeline;
-            this.findLights = findLights ?? FindUnityLights;
+            this.findLights = findLights;
             this.getSunLight = getSunLight ?? DefaultGetSunLight;
             this.getFrameCount = getFrameCount ?? DefaultGetFrameCount;
             this.logInfo = logInfo;
@@ -1295,17 +1371,6 @@ namespace Ugevr
         static bool DefaultIsBuiltInPipeline() => ViewmodelPass.BuiltIn;
         static Light DefaultGetSunLight() => RenderSettings.sun;
         static int DefaultGetFrameCount() => Time.frameCount;
-
-        static Light[] FindUnityLights()
-        {
-            var objects = UnityEngine.Object.FindObjectsOfType(typeof(Light));
-            if (objects == null || objects.Length == 0)
-                return new Light[0];
-            var result = new Light[objects.Length];
-            for (int i = 0; i < objects.Length; ++i)
-                result[i] = objects[i] as Light;
-            return result;
-        }
 
         void OnActiveSceneChanged(Scene previous, Scene next)
         {
@@ -1934,7 +1999,8 @@ namespace Ugevr
             cachedLight = null;
             discoveredDirectionalCount = 0;
 
-            Light[] allLights = findLights != null ? findLights() : null;
+            // Scan Unity's result directly without allocating a second array.
+            UnityEngine.Object[] allLights = findLights != null ? findLights() : UnityEngine.Object.FindObjectsOfType(typeof(Light));
             if (allLights == null || allLights.Length == 0) return;
 
             Light found = null;
@@ -1942,7 +2008,7 @@ namespace Ugevr
             bool sunSeen = false;
             for (int i = 0; i < allLights.Length; ++i)
             {
-                Light candidate = allLights[i];
+                Light candidate = allLights[i] as Light;
                 if (!IsValidShadowCastingDirectional(candidate))
                     continue;
                 if (ReferenceEquals(candidate, currentSun))

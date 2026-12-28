@@ -43,8 +43,12 @@ struct Player {
     bool started{};
     Il2CppMat4 origin{};
     uint64_t lease = 0, pairs = 0, lastHeartbeat = 0;
+    LARGE_INTEGER qpcFreq{}, lastTickStamp{};
+    float lastFrameTimeMs = 0.0f;
+    UgevrIl2CppPerformanceResultC perfResult{};
     int lastFrame = -1;
     bool initialized = false, active = false, stopped = false, retainTilt = false;
+    bool wantDynamicRes = true;
     char version[32]{}, unitsText[32]{"1"}, scale[24]{"auto"};
     float units = 1;
     uint32_t width = 0, height = 0;
@@ -52,7 +56,24 @@ struct Player {
     std::wstring statusPath;
     char run[37]{};
 
+    static bool ReadFlagEnv(const char* name, bool fallback, bool* wasSet = nullptr) noexcept {
+        char buf[32]{};
+        const DWORD n = GetEnvironmentVariableA(name, buf, static_cast<DWORD>(sizeof(buf)));
+        if (!n || n >= sizeof(buf)) {
+            if (wasSet) *wasSet = false;
+            return fallback;
+        }
+        if (wasSet) *wasSet = true;
+        if (!_stricmp(buf, "1") || !_stricmp(buf, "true") || !_stricmp(buf, "on") || !_stricmp(buf, "yes")) return true;
+        if (!_stricmp(buf, "0") || !_stricmp(buf, "false") || !_stricmp(buf, "off") || !_stricmp(buf, "no")) return false;
+        return false;
+    }
+
     Player() {
+        QueryPerformanceFrequency(&qpcFreq);
+        bool canonicalSet = false;
+        wantDynamicRes = ReadFlagEnv("UGEVR_SRP_DYNAMIC_RESOLUTION", true, &canonicalSet);
+        if (!canonicalSet) wantDynamicRes = ReadFlagEnv("UGEVR_DYNRES_ENABLED", true);
         wchar_t directory[32768]{};
         auto n = GetEnvironmentVariableW(L"UGEVR_SESSION_DIRECTORY", directory, 32768);
         if (n && n < 32768 && GetEnvironmentVariableA("UGEVR_SESSION_ID", run, 37) == 36 &&
@@ -342,8 +363,17 @@ struct Player {
             }
         }
         if (!started) {
-            started = transport.Start(graphicsApi, issue, motion.enabled);
+            started = transport.Start(graphicsApi, issue, motion.enabled, false);
             if (!started) { Stop("Native VR runtime or Unity graphics plugin unavailable"); return; }
+        }
+        LARGE_INTEGER nowStamp{};
+        if (qpcFreq.QuadPart > 0 && QueryPerformanceCounter(&nowStamp)) {
+            if (lastTickStamp.QuadPart > 0 && nowStamp.QuadPart > lastTickStamp.QuadPart) {
+                const double ms = 1000.0 * static_cast<double>(nowStamp.QuadPart - lastTickStamp.QuadPart) /
+                    static_cast<double>(qpcFreq.QuadPart);
+                if (ms > 0.0 && ms < 250.0) lastFrameTimeMs = static_cast<float>(ms);
+            }
+            lastTickStamp = nowStamp;
         }
         auto& t = transport.tracking;
         if (!t.valid && !transport.bootstrap) {
@@ -380,14 +410,30 @@ struct Player {
         UgevrIl2CppSubmissionC result{};
         result.structSize = sizeof(result);
         result.abiVersion = frame.abiVersion;
+        UgevrIl2CppPerformanceExtensionC ext{};
+        ext.structSize = sizeof(ext);
+        ext.abiVersion = frame.abiVersion;
+        ext.scheduleUser = overlay ? &*ui : nullptr;
+        ext.upscalerMode = UgevrIl2CppUpscaler_Bilinear;
+        // Enable adaptive dynamic resolution only on OpenVR D3D11 where scaled eye
+        // textures submit directly without violating fixed OpenXR/D3D12 swapchain extents.
+        ext.dynamicResolutionEnabled = (!transport.d3d12 && transport.backend == Backend::OpenVR &&
+                                        wantDynamicRes && !transport.bootstrap) ? 1u : 0u;
+        ext.minScale = 0.85f;
+        ext.maxScale = 1.0f;
+        ext.targetRefreshHz = 90.0f;
+        ext.lastFrameTimeMs = lastFrameTimeMs;
+        ext.result = &perfResult;
+
         UgevrIl2CppPerformanceOptionsC options{};
         options.structSize = sizeof(options);
         options.abiVersion = frame.abiVersion;
-        options.eyeScale = 1;
-        options.scheduleUser = &*ui;
-        options.scheduleEye = reinterpret_cast<void*>(ScreenUi::Composite);
-        auto status = overlay ? UgevrIl2Cpp_RenderStereoFrameWithPerformance(&frame, &options, &result) :
-                                UgevrIl2Cpp_RenderStereoFrame(&frame, &result);
+        options.eyeScale = 1.0f;
+        options.foveatedRendering = UGEVR_IL2CPP_PERFORMANCE_EXTENDED;
+        options.d3d11 = 0u;
+        options.scheduleUser = &ext;
+        options.scheduleEye = overlay ? reinterpret_cast<void*>(ScreenUi::Composite) : nullptr;
+        auto status = UgevrIl2Cpp_RenderStereoFrameWithPerformance(&frame, &options, &result);
         ui->End();
         motion.Restore();
         if (result.hasValidLease) lease = result.leaseToken;

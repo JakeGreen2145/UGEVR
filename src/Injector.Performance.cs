@@ -18,6 +18,7 @@ public partial class Injector
     partial void ResetOpenVrEyeTextureBounds();
     partial void ResolvePresetUpscaler(ref DynamicResolutionUpscaler upscaler);
     partial void PopulateSubRectAdmissionContext(bool nativeCasAvailable, ref SubRectAdmissionContext context);
+    partial void TryCreateD3D12SpatialUpscaler(bool openXr, Action<string> log, ref ISpatialUpscaler upscaler);
 
     void BindDynamicControls()
     {
@@ -25,7 +26,7 @@ public partial class Injector
             UnifiedPerformancePreset.AutoSettingToken,
             "Adapt eye render dimensions to completed stereo pairs (Auto, true, false). Auto inherits from PerformancePreset (enabled on Steam Frame ARM64 and off on desktop); explicit false opts out. UGEVR_SRP_DYNAMIC_RESOLUTION overrides this.");
         dynamicUpscalerSetting = Config.Bind("Rendering", "DynamicResolutionUpscaler", DynamicResolutionUpscaler.Auto,
-            "Dynamic resolution upscaler: Auto (D3D11 CAS with Bilinear fallback), Bilinear, Cas, or SubRect (zero-copy viewport scaling). UGEVR_DYNRES_UPSCALER overrides this.");
+            "Dynamic resolution upscaler: Auto (zero-copy SubRect when Built-in parity holds without VRS, or D3D11/D3D12 CAS with Bilinear fallback), Bilinear, Cas, or SubRect (zero-copy viewport scaling). UGEVR_DYNRES_UPSCALER overrides this.");
         dynamicSharpnessSetting = Config.Bind("Rendering", "DynamicResolutionSharpness", DynamicResolutionUpscalerConfig.DefaultSharpness,
             "Contrast-adaptive sharpening strength for dynamic resolution CAS upscaling (0.0 to 1.0, default 0.6).");
         configuredDynamicRaw = dynamicSetting.Value;
@@ -55,12 +56,11 @@ public partial class Injector
             if (mono12 != null)
             {
                 predicted = true;
-                requestedUpscaler = DynamicResolutionUpscaler.Bilinear;
             }
 #endif
             ISpatialUpscaler nativeUpscaler = requestedUpscaler == DynamicResolutionUpscaler.Bilinear
                 ? null
-                : D3D11NativeSpatialUpscaler.TryCreate(openXRRequested, message => Logger.LogWarning(message));
+                : TryCreateSpatialUpscaler();
             var admission = BuildSubRectAdmissionContext(nativeUpscaler != null && nativeUpscaler.IsAvailable);
             if (predicted)
             {
@@ -85,19 +85,59 @@ public partial class Injector
         if (srpCoordinator != null) srpCoordinator.PerformancePresets = performancePresets;
     }
 
+    // Extensible API-agnostic CAS upscaler factory:
+    // - D3D11 binds D3D11NativeSpatialUpscaler (D3D11SpatialUpscalerBridge native exports).
+    // - D3D12 invokes the partial TryCreateD3D12SpatialUpscaler hook ready for D3D12SpatialUpscalerBridge.TryCreate().
+    ISpatialUpscaler TryCreateSpatialUpscaler()
+    {
+        var deviceType = UnityEngine.SystemInfo.graphicsDeviceType;
+        if (deviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11)
+        {
+            return D3D11NativeSpatialUpscaler.TryCreate(openXRRequested, LogUpscalerWarning);
+        }
+        if (deviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D12)
+        {
+            ISpatialUpscaler d3d12Upscaler = null;
+            TryCreateD3D12SpatialUpscaler(openXRRequested, LogUpscalerWarning, ref d3d12Upscaler);
+            return d3d12Upscaler;
+        }
+        return null;
+    }
+
+    void LogUpscalerWarning(string message)
+    {
+        Logger.LogWarning(message);
+    }
+
     SubRectAdmissionContext BuildSubRectAdmissionContext(bool nativeCasAvailable)
     {
+        var deviceType = UnityEngine.SystemInfo.graphicsDeviceType;
         var context = new SubRectAdmissionContext
         {
             IsOpenVr = !openXRRequested && (resolved == null || resolved.Route.Name == SessionRoute.OpenVr),
-            IsD3D11 = UnityEngine.SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11,
+            IsD3D11 = deviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11,
+            IsD3D12 = deviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D12,
             NativeCasAvailable = nativeCasAvailable,
             HasScreenSpacePostFx = true,
             MsaaParityVerified = false,
-            ViewportParityVerified = false
+            ViewportParityVerified = false,
+            VrsActive = false
         };
         PopulateSubRectAdmissionContext(nativeCasAvailable, ref context);
         return context;
+    }
+
+    void RefreshDynamicAdmission()
+    {
+        if (dynamicEyes == null) return;
+        var admission = BuildSubRectAdmissionContext(dynamicEyes.HasNativeUpscaler);
+        if (dynamicEyes.UpdateAdmission(admission))
+        {
+            if (!dynamicEyes.IsSubRectMode) ResetOpenVrEyeTextureBounds();
+            Logger.LogInfo("VR_DYNRES_UPSCALER transition requested=" + dynamicEyes.RequestedUpscaler +
+                " effective=" + dynamicEyes.EffectiveUpscaler +
+                " reason=" + dynamicEyes.UpscalerReason);
+        }
     }
 
     static EyeTargetSet AllocateOpenXrTargets(EyeTargetSize size)
@@ -142,6 +182,7 @@ public partial class Injector
         if (performancePaused || dynamicEyes == null) return;
         try
         {
+            RefreshDynamicAdmission();
             // Session readiness validates the submission dimensions against the
             // launch RenderScale. Keep EyeTarget bound to that native pair.
             dynamicEyes.BeginPair(targets.Size, UnityEngine.SystemInfo.maxTextureSize);
@@ -155,6 +196,7 @@ public partial class Injector
         renderingPair = true;
         try
         {
+            RefreshDynamicAdmission();
             var set = dynamicEyes.BeginPair(width, height, UnityEngine.SystemInfo.maxTextureSize);
             if (set == null) return null;
             var size = dynamicEyes.Size;

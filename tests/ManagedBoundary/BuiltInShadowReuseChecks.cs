@@ -474,6 +474,7 @@ static class BuiltInShadowReuseChecks
             CheckEligibilityGating(check);
             CheckMidPairMutationInvalidation(check);
             CheckEye0CaptureProofsAndFailClosed(check);
+            CheckNativeShadowDiscovery(check);
             CheckEndToEndReuseAndAtomicRestoration(check);
             CheckExceptionAndDestructionRestoration(check);
             CheckSceneInvalidationAndDisposeCleanup(check);
@@ -1380,6 +1381,173 @@ static class BuiltInShadowReuseChecks
                 check(light.TotalAttachedBuffers == 0, "Direct backend disposal detaches the capture buffers");
             }
         }
+    }
+
+    // Exercise the real wrapper and Unity command path with deterministic
+    // native entry points. The WARP contract covers the underlying D3D calls.
+    sealed unsafe class ShadowPlugin
+    {
+        static readonly IntPtr callback = new IntPtr(42);
+        IntPtr token;
+        long sequence;
+        bool executed;
+        D3D11BuiltInShadowBridge.Receipt receipt;
+        internal int Width = 2048, Height = 1024, Format = 44;
+        internal bool WrongPair, WrongLight, SkipEvent, RefuseCopy, InvalidSource, ReplaceTarget;
+        int targetId = 2;
+        internal int Probes, Copies, Cancellations;
+        internal RenderTexture Target;
+
+        internal D3D11BuiltInShadowBridge Create()
+        {
+            return new D3D11BuiltInShadowBridge(callback, Queue, Read, t => new IntPtr(1),
+                t => { Target = t; return new IntPtr(targetId); });
+        }
+
+        IntPtr Queue(IntPtr anchor, IntPtr destination, long pairId, int lightId)
+        {
+            if (token != IntPtr.Zero || anchor != new IntPtr(1)) return IntPtr.Zero;
+            if (destination == IntPtr.Zero) { ++Probes; Target = null; }
+            else ++Copies;
+            receipt = new D3D11BuiltInShadowBridge.Receipt
+            {
+                PairId = WrongPair ? pairId - 1 : pairId,
+                LightInstanceId = WrongLight ? lightId + 1 : lightId
+            };
+            executed = false;
+            return token = new IntPtr(++sequence);
+        }
+
+        internal void Execute(CommandBuffer command)
+        {
+            if (SkipEvent || command == null || command.HasShadowCopy || command.Callback != callback ||
+                command.EventId != 1 || command.LastData != token || token == IntPtr.Zero) return;
+            executed = true;
+            receipt.ObservedWidth = Width;
+            receipt.ObservedHeight = Height;
+            receipt.ObservedFormat = Format;
+            receipt.ValidSource = InvalidSource ? 0 : 1;
+            receipt.CopySucceeded = !InvalidSource && !RefuseCopy && Target != null && Target.width == Width &&
+                Target.height == Height && Target.depth == receipt.DepthBits ? 1 : 0;
+            if (ReplaceTarget) ++targetId;
+        }
+
+        int Read(IntPtr request, D3D11BuiltInShadowBridge.Receipt* output)
+        {
+            if (request != token || token == IntPtr.Zero) return -1;
+            if (output == null) { ++Cancellations; token = IntPtr.Zero; return -1; }
+            if (!executed) return 0;
+            *output = receipt;
+            token = IntPtr.Zero;
+            return 1;
+        }
+    }
+
+    static void CheckNativeShadowDiscovery(Action<bool, string> check)
+    {
+        ConfigureValidBuiltInQuality();
+        Shader.ResetGlobalsForTest();
+        PublishValidEye0ShadowGlobals(CreateValidShadowMatrices(), CreateEnclosingCascadeSpheres());
+        var camera = CreatePerspectiveCamera();
+        var light = CreatePrimaryDirectionalLight();
+        light.shadowCustomResolution = 0;
+        RenderSettings.sun = light;
+        var lights = new[] { light };
+        var plugin = new ShadowPlugin();
+        using var backend = new UnityBuiltInShadowBackend(null, null, nativeBridge: plugin.Create());
+        using var reuse = new BuiltInShadowReuse(new BuiltInShadowReuseConfig(true), backend, findLights: () => lights);
+        bool verified = false, armed = false, reused = false, clean = true;
+        int attached = 0;
+        Action<int> run = frame =>
+        {
+            Time.frameCount = frame;
+            using (reuse.BeginPair(camera, LeftPose, LeftFrustum, RightPose, RightFrustum))
+            {
+                using (var eye = reuse.BeginEye(0, camera))
+                {
+                    attached = light.commandBufferCount;
+                    Camera.onPreRender?.Invoke(camera);
+                    plugin.Execute(light.GetAttached(LightEvent.AfterShadowMap));
+                    light.ExecuteCommandBufferEvent(LightEvent.AfterShadowMap);
+                    light.ExecuteCommandBufferEvent(LightEvent.BeforeScreenspaceMask);
+                    light.ExecuteCommandBufferEvent(LightEvent.AfterScreenspaceMask);
+                    verified = eye.Active && eye.CompleteEye();
+                }
+                using (var eye = reuse.BeginEye(1, camera))
+                {
+                    armed = eye.Active;
+                    Camera.onPreRender?.Invoke(camera);
+                    light.ExecuteCommandBufferEvent(LightEvent.BeforeScreenspaceMask);
+                    light.ExecuteCommandBufferEvent(LightEvent.AfterScreenspaceMask);
+                    reused = armed && eye.CompleteEye();
+                }
+            }
+            clean &= light.commandBufferCount == 0 && light.shadowCustomResolution == 0 &&
+                light.layerShadowCullDistances[0] == 0 && camera.AutomaticCulling && !backend.HasCapturedSnapshot;
+        };
+
+        run(0);
+        var first = backend.CapturedShadowMap;
+        check(attached == 1 && plugin.Probes == 1 && plugin.Copies == 0 && !verified && !armed &&
+            light.LayerCullWrites == 0 && first != null && first.width == 2048 && first.height == 1024 && first.depth == 24,
+            "Automatic resolution probes only AfterShadowMap and allocates the observed rectangular D24 target");
+        run(1);
+        check(attached == 3 && verified && reused && plugin.Target == first && plugin.Copies == 1,
+            "A verified native copy enables Eye 1 on the next pair");
+        plugin.Width = plugin.Height = 1024;
+        run(2);
+        check(!verified && !armed && !first.IsCreated() && backend.CapturedShadowMap.width == 1024,
+            "A changed size rejects the stale pair and supplies the next resolution");
+        run(3);
+        check(reused && plugin.Target.width == 1024 && plugin.Target.height == 1024, "Reuse resumes after resizing");
+        plugin.Format = 39;
+        run(4);
+        check(!armed && backend.CapturedShadowMap.depth == 32, "A format change selects a D32 shadow map");
+        run(5);
+        check(reused, "D32 shadows can be reused");
+        plugin.Format = 40;
+        run(6);
+        check(!armed, "A compatible format change still invalidates the current pair");
+        plugin.Format = 53;
+        run(7);
+        check(!armed && backend.CapturedShadowMap.depth == 16, "D16 discovery selects 16-bit depth");
+        run(8);
+        check(reused, "Reuse resumes with 16-bit depth");
+        plugin.WrongPair = true;
+        run(9);
+        check(!armed, "A stale pair receipt cannot arm Eye 1");
+        plugin.WrongPair = false;
+        plugin.WrongLight = true;
+        run(10);
+        check(!armed, "A foreign light receipt cannot arm Eye 1");
+        plugin.WrongLight = false;
+        plugin.SkipEvent = true;
+        run(11);
+        check(!armed && plugin.Cancellations == 1, "Pending events are cancelled even when all sentinels ran");
+        plugin.SkipEvent = false;
+        plugin.RefuseCopy = true;
+        run(12);
+        check(!armed, "A failed native copy cannot arm Eye 1");
+        plugin.RefuseCopy = false;
+        plugin.InvalidSource = true;
+        plugin.Width = 512;
+        run(13);
+        check(!armed && backend.CapturedShadowMap.width == 1024, "Invalid sources cannot resize the target");
+        plugin.InvalidSource = false;
+        plugin.Width = 1024;
+        light.ThrowOnAddCommandBuffer = true;
+        run(14);
+        check(!armed && plugin.Cancellations == 2 && clean, "Failed attachment cancels the queued native token");
+        light.ThrowOnAddCommandBuffer = false;
+        plugin.ReplaceTarget = true;
+        run(15);
+        check(verified && !armed, "A recreated native destination invalidates the copy before Eye 1 suppression");
+        plugin.ReplaceTarget = false;
+        run(16);
+        long before = reuse.Eye1ReusesCompleted;
+        NoAllocations.OnCurrentThread(check, 1000, run, start: 100);
+        check(reuse.Eye1ReusesCompleted - before == 1000 && clean && plugin.Probes == 1,
+            "All 1,000 native shadow pairs restored automatic resolution, culling and light state");
     }
 
     static void CheckZeroAllocSteadyState(Action<bool, string> check)

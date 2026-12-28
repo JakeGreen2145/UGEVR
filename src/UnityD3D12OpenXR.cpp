@@ -239,9 +239,11 @@ void XRState::RenderStep(UnityAdapter* adapter, int id, const Stereo& pair, uint
                 *monoColorFormat = instance->Session()->format;
             if (!steam && instance->Status().depthEnabled && instance->Status().spaceWarpEnabled &&
                 monoWarp.value_or(ResolveDepthMotionSubmitEnabledFromEnv())) {
-                warp = std::make_shared<LiveSpaceWarp>(adapter->Device(), queue,
-                    instance->Status().width, instance->Status().height);
-                if (!instance->AttachProjection(warp)) return Stop();
+                try {
+                    auto candidate = std::make_shared<LiveSpaceWarp>(adapter->Device(), queue,
+                        instance->Status().width, instance->Status().height);
+                    if (instance->AttachProjection(candidate)) warp = std::move(candidate);
+                } catch (const std::bad_alloc&) { warp.reset(); }
             }
             std::unique_ptr<openxr::EyeGaze> gaze;
             if (instance->Status().eyeGazeSupported) gaze.reset(new (std::nothrow) openxr::EyeGaze(host.get));
@@ -439,8 +441,15 @@ void XRState::RenderStep(UnityAdapter* adapter, int id, const Stereo& pair, uint
         source.eyes = {queue, pair.left, pair.right};
         if (snapshots.frame.generation) {
             if (!warp || !warp->Submit(snapshots, source.extensions)) {
-                report.transfer = Result::InvalidTexture;
-                return Stop();
+                if (warp && warp->AllocationFailed()) {
+                    // Lazy auxiliary swapchain creation failed on first engagement:
+                    // drop SpaceWarp and preserve ordinary color-only stereo submission.
+                    source.extensions = {};
+                    warp.reset();
+                } else {
+                    report.transfer = Result::InvalidTexture;
+                    return Stop();
+                }
             }
             held = {};
             snapshots = {};
