@@ -341,6 +341,10 @@ MOCK_EXPORT void MockExternalDestroyRenderTexture(void* managedObj) {
     }
 }
 
+MOCK_EXPORT void MockReplaceColor(void* obj, void* color) {
+    static_cast<MockNativeRenderTexture*>(static_cast<MockManagedObject*>(obj)->cachedPtr)->gpuColorPtr = color;
+}
+
 MOCK_EXPORT void MockExternalReleaseGpuResource(void* managedObj) {
     if (!managedObj) return;
     auto* obj = static_cast<MockManagedObject*>(managedObj);

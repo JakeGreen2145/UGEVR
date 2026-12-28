@@ -324,6 +324,15 @@ Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetNativeDepthBufferPtr(
     return ReadProperty(handle, renderTextureClass_, getNativeDepthBufferPtr_, outNativeDepthPtr);
 }
 
+bool Il2CppRenderTextureBridge::MatchesBuffers(
+    const Il2CppRenderTextureHandle& handle, void* color, void* depth) const noexcept {
+    void* target = nullptr;
+    return handle.nativePtr && color && isCreated_ && getNativeTexturePtr_ &&
+           ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr) == Il2CppRuntimeStatus::Ok &&
+           isCreated_(target) && getNativeTexturePtr_(target) == color &&
+           (getNativeDepthBufferPtr_ ? getNativeDepthBufferPtr_(target) : nullptr) == depth;
+}
+
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::EnsureCreatedAndGetNativeTexturePtr(
     const Il2CppRenderTextureHandle& handle,
     void** outNativeTexturePtr,

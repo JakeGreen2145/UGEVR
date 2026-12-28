@@ -207,6 +207,8 @@ public:
         const Il2CppRenderTextureHandle& handle,
         void** outNativeDepthPtr) const noexcept;
 
+    bool MatchesBuffers(const Il2CppRenderTextureHandle& handle, void* color, void* depth) const noexcept;
+
     // Ensures a RenderTexture is created (calling Create() if IsCreated() is false)
     // and extracts a non-null native GPU texture pointer. Returns NotFound if the
     // texture remains uncreated or produces a null native pointer.

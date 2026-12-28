@@ -22,6 +22,7 @@ constexpr uint32_t kClampAaTo4 = 1u << 7;
 struct MockApi {
     void (*resetPool)(uint32_t) = nullptr;
     void (*externalDestroy)(void*) = nullptr;
+    void (*replaceColor)(void*, void*) = nullptr;
     void (*externalReleaseGpu)(void*) = nullptr;
     uint32_t (*activeGcHandles)() = nullptr;
     uint32_t (*liveGpuResources)() = nullptr;
@@ -40,6 +41,7 @@ bool LoadMockApi(HMODULE mod, MockApi& m) {
     };
     m.resetPool = reinterpret_cast<decltype(m.resetPool)>(load("MockResetPool"));
     m.externalDestroy = reinterpret_cast<decltype(m.externalDestroy)>(load("MockExternalDestroyRenderTexture"));
+    m.replaceColor = reinterpret_cast<decltype(m.replaceColor)>(load("MockReplaceColor"));
     m.externalReleaseGpu = reinterpret_cast<decltype(m.externalReleaseGpu)>(load("MockExternalReleaseGpuResource"));
     m.activeGcHandles = reinterpret_cast<decltype(m.activeGcHandles)>(load("MockActiveGcHandles"));
     m.liveGpuResources = reinterpret_cast<decltype(m.liveGpuResources)>(load("MockLiveGpuResources"));
@@ -50,7 +52,7 @@ bool LoadMockApi(HMODULE mod, MockApi& m) {
     m.uncreatedNativePtrCalls = reinterpret_cast<decltype(m.uncreatedNativePtrCalls)>(load("MockUncreatedNativePtrCalls"));
     m.setActiveRt = reinterpret_cast<decltype(m.setActiveRt)>(load("MockSetActiveRenderTexture"));
     m.releasedWhileActiveCount = reinterpret_cast<decltype(m.releasedWhileActiveCount)>(load("MockReleasedWhileActiveCount"));
-    return m.resetPool && m.externalDestroy && m.externalReleaseGpu &&
+    return m.resetPool && m.replaceColor && m.externalDestroy && m.externalReleaseGpu &&
            m.activeGcHandles && m.liveGpuResources && m.liveNativeObjects &&
            m.releaseCalls && m.destroyImmediateCalls && m.deadIcallCount &&
            m.uncreatedNativePtrCalls && m.setActiveRt && m.releasedWhileActiveCount;
@@ -356,6 +358,17 @@ int RunAbiSuite(const char* dllName, Il2CppRenderTextureAbiMode expectedAbi) {
             mock.liveGpuResources() != 0u || mock.liveNativeObjects() != 0u) {
             suiteRc = 48; goto cleanup;
         }
+        pool.Reset();
+
+        // A live wrapper can return another eye's GPU pointer on reuse.
+        mock.resetPool(0);
+        if (pool.Initialize(api, rtBridge) != Il2CppEyeTexturePoolStatus::Ok ||
+            pool.AcquirePair(desc1, &failedPair) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 110; goto cleanup; }
+        mock.replaceColor(failedPair.right.managedObject, failedPair.left.nativeTexturePtr);
+        if (pool.AcquirePair(desc1, &failedPair) != Il2CppEyeTexturePoolStatus::Ok ||
+            !failedPair.reallocatedThisCall || failedPair.generation != 2u ||
+            failedPair.left.nativeTexturePtr == failedPair.right.nativeTexturePtr ||
+            mock.liveGpuResources() != 2u || mock.activeGcHandles() != 2u) { suiteRc = 111; goto cleanup; }
         pool.Reset();
 
         // --- 8. Clamped AA mismatch fails closed during creation (prevents infinite realloc loop) ---

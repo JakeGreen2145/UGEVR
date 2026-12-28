@@ -221,6 +221,14 @@ void Icall_CameraRender(void* s) {
     if ((c->renderCalls & 1u) == 0u) c->lastLeftTarget = c->targetTexture;
     else c->lastRightTarget = c->targetTexture;
     ++c->renderCalls;
+    auto* left = static_cast<MockManagedObject*>(c->lastLeftTarget);
+    if (left && left->cachedPtr) {
+        auto* rt = static_cast<MockNativeRenderTexture*>(left->cachedPtr);
+        if (c->renderCalls == 1u && (g_flags & kReplaceLeftColorOnFirstRender))
+            rt->gpuColorPtr = reinterpret_cast<void*>(0xD001ull);
+        if (c->renderCalls == 2u && (g_flags & kReplaceLeftDepthOnSecondRender))
+            rt->gpuDepthPtr = reinterpret_cast<void*>(0xD002ull);
+    }
     if (c->renderCalls == 1u && (g_flags & kDestroyCameraOnFirstRender)) {
         g_mainCamObj.cachedPtr = nullptr;
     }
