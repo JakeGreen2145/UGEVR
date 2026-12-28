@@ -34,30 +34,7 @@ public partial class Injector
         if (worldInteractionFault || interactionFrame == motionFrame) return;
         try
         {
-            var scene = camera.gameObject.scene.GetPhysicsScene();
-            if (!scene.IsValid()) { ClearWorldInteraction(); return; }
-            if (interactions == null) interactions = new UniversalWorldInteraction();
-            interactionFrame = motionFrame;
-            foreach (var line in motionMarkers)
-                if (line) line.enabled = false;
-            var controller = camera.GetComponentInParent<CharacterController>();
-            var body = controller ? controller.transform : null;
-            if (motion.VisibleSurfaceSnapping)
-            {
-                var ray = new Ray(Vector(motionAim.Position), Vector(motionAim.Rotation.Rotate(new Position(0, 0, 1))));
-                var hit = interactions.Aim(scene, camera, body, ray, Math.Min(camera.farClipPlane, 30 * scale), motionTime);
-                if (hit.Target)
-                {
-                    var end = hit.Point - ray.direction * (.002f * scale);
-                    Marker(camera, 0, ray.origin, end, .001f * scale);
-                    Dot(camera, 1, end, .009f * scale);
-                }
-            }
-            if (!motion.HandBumpInteraction) return;
-            TouchWorld(camera, scene, body, host, anchor, calibration, scale, tilt, motion.Left);
-            // Click handlers may have opened a menu or destroyed the camera.
-            if (hasMotionAim && camera && MotionFocused && host == nativeInputHost && host.Motion.Admitted)
-                TouchWorld(camera, scene, body, host, anchor, calibration, scale, tilt, !motion.Left);
+            UpdateSceneContact(camera, host, anchor, calibration, scale, tilt);
         }
         catch (Exception error)
         {
@@ -67,21 +44,51 @@ public partial class Injector
         }
     }
 
-    void TouchWorld(Camera camera, PhysicsScene scene, Transform body, NativeInputRuntimeHost host,
-        RigidPose anchor, TrackingOrigin calibration, float scale, bool tilt, bool left)
+    // Unity 2017 lacks PhysicsScene. Keep it out of the component's method
+    // signatures and JIT this optional code inside the fault boundary above.
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
+    void UpdateSceneContact(Camera camera, NativeInputRuntimeHost host, RigidPose anchor,
+        TrackingOrigin calibration, float scale, bool tilt)
     {
-        var hand = left ? interactions.Left : interactions.Right;
-        var state = left ? host.Motion.Hands.Left : host.Motion.Hands.Right;
-        var pose = left ? host.LastSixDofSnapshot.LeftHand : host.LastSixDofSnapshot.RightHand;
-        if (state.Connected == 0 || !pose.IsTracked || !pose.PoseValid)
+        var scene = camera.gameObject.scene.GetPhysicsScene();
+        if (!scene.IsValid()) { ClearWorldInteraction(); return; }
+        if (interactions == null) interactions = new UniversalWorldInteraction();
+        interactionFrame = motionFrame;
+        foreach (var line in motionMarkers)
+            if (line) line.enabled = false;
+        var controller = camera.GetComponentInParent<CharacterController>();
+        var body = controller ? controller.transform : null;
+        if (motion.VisibleSurfaceSnapping)
         {
-            hand.Reset();
-            return;
+            var ray = new Ray(Vector(motionAim.Position), Vector(motionAim.Rotation.Rotate(new Position(0, 0, 1))));
+            var hit = interactions.Aim(scene, camera, body, ray, Math.Min(camera.farClipPlane, 30 * scale), motionTime);
+            if (hit.Target)
+            {
+                var end = hit.Point - ray.direction * (.002f * scale);
+                Marker(camera, 0, ray.origin, end, .001f * scale);
+                Dot(camera, 1, end, .009f * scale);
+            }
         }
-        var world = TrackingMath.ComposeEye(anchor, MotionInput.Pose(pose), MotionView.Center, calibration, scale, tilt);
-        var hit = interactions.Touch(scene, camera, body, Vector(world.Position), .045f * scale, motionTime, hand.Hover);
-        if (hit.Target) Dot(camera, left ? 2 : 3, hit.Point, .016f * scale);
-        hand.Process(hit, host, left, motionTime);
+        if (!motion.HandBumpInteraction) return;
+        for (int index = 0; index < 2; index++)
+        {
+            // The first click may have opened a menu or destroyed the camera.
+            if (index != 0 && (!hasMotionAim || !camera || !MotionFocused || host != nativeInputHost || !host.Motion.Admitted))
+                break;
+            bool left = index == 0 ? motion.Left : !motion.Left;
+            var hand = left ? interactions.Left : interactions.Right;
+            var state = left ? host.Motion.Hands.Left : host.Motion.Hands.Right;
+            var pose = left ? host.LastSixDofSnapshot.LeftHand : host.LastSixDofSnapshot.RightHand;
+            if (state.Connected == 0 || !pose.IsTracked || !pose.PoseValid)
+            {
+                hand.Reset();
+                continue;
+            }
+            var world = TrackingMath.ComposeEye(anchor, MotionInput.Pose(pose), MotionView.Center, calibration, scale, tilt);
+            var hit = interactions.Touch(scene, camera, body, Vector(world.Position), .045f * scale, motionTime, hand.Hover);
+            if (hit.Target) Dot(camera, left ? 2 : 3, hit.Point, .016f * scale);
+            hand.Process(hit, host, left, motionTime);
+        }
     }
 
     void Dot(Camera camera, int index, Vector3 point, float size)
