@@ -1,4 +1,7 @@
 #include "D3D12FoveatedVrsBridge.h"
+#include <array>
+#include <atomic>
+#include <new>
 #include <cmath>
 #include <cstring>
 #include <cwchar>
@@ -291,6 +294,296 @@ bool D3D12VrsScene::Restore(ID3D12GraphicsCommandList5* list, uintptr_t ticket,
 
 bool D3D12VrsScene::Drained(uint64_t completed) noexcept {
     return completed != UINT64_MAX && bridge_.RetireCompleted(completed) == 0;
+}
+
+namespace {
+using Microsoft::WRL::ComPtr;
+using List = ID3D12GraphicsCommandList;
+using List5 = ID3D12GraphicsCommandList5;
+using Handle = D3D12_CPU_DESCRIPTOR_HANDLE;
+
+struct RenderTargets {
+    std::array<SIZE_T, D3D12_SIMULTANEOUS_RENDER_TARGET_COUNT> colors{};
+    SIZE_T depth{};
+    bool operator==(const RenderTargets& other) const noexcept {
+        return depth == other.depth && colors == other.colors;
+    }
+};
+
+struct Recording {
+    ComPtr<List5> list;
+    bool viewport{}, bound{};
+    RenderTargets targets{};
+};
+
+// No destructor at DLL detach. A stale dispatch may already have loaded a
+// thunk when shutdown restores the table, so its originals remain immutable.
+struct Interceptor {
+    ComPtr<ID3D12Device> device;
+    ComPtr<ID3D12Resource> image;
+    VrsCommandSink sink{};
+    uintptr_t ticket{};
+    DWORD thread{};
+    UINT width{}, height{};
+    UINT stride{};
+    RenderTargets targets{};
+    Recording recordings[16]{};
+};
+
+Interceptor* hook{};
+std::atomic<bool> watching{};
+SRWLOCK hookLock = SRWLOCK_INIT;
+thread_local bool insideHook;
+
+struct HookGuard {
+    HookGuard() noexcept { insideHook = true; AcquireSRWLockExclusive(&hookLock); }
+    ~HookGuard() { ReleaseSRWLockExclusive(&hookLock); insideHook = false; }
+};
+
+void SetRate(Recording& slot, bool enable) noexcept {
+    if (slot.bound == enable) return;
+    const D3D12_SHADING_RATE_COMBINER modes[] = {
+        D3D12_SHADING_RATE_COMBINER_PASSTHROUGH,
+        enable ? D3D12_SHADING_RATE_COMBINER_OVERRIDE : D3D12_SHADING_RATE_COMBINER_PASSTHROUGH
+    };
+    auto* image = enable ? hook->image.Get() : nullptr;
+    const auto& sink = hook->sink;
+    if (sink.setShadingRate) {
+        sink.setShadingRateImage(sink.context, image);
+        sink.setShadingRate(sink.context, D3D12_SHADING_RATE_1X1, modes);
+    } else {
+        slot.list->RSSetShadingRateImage(image);
+        slot.list->RSSetShadingRate(D3D12_SHADING_RATE_1X1, modes);
+    }
+    slot.bound = enable;
+}
+
+bool HasBindings() noexcept {
+    for (const auto& slot : hook->recordings) if (slot.bound) return true;
+    return false;
+}
+
+// The caller holds hookLock. Never issue commands into a list from a
+// shutdown thread. A transferred recording restores on its next operation.
+void Retire() noexcept {
+    hook->ticket = 0;
+    for (auto& slot : hook->recordings) {
+        if (hook->thread == GetCurrentThreadId()) SetRate(slot, false);
+        if (!slot.bound) slot = {};
+    }
+    if (!HasBindings()) {
+        hook->image.Reset();
+        watching.store(false, std::memory_order_release);
+    }
+}
+
+enum class Operation { Forget, Draw, Viewport, Targets };
+void Observe(List* list, Operation op, UINT count = 0, const D3D12_VIEWPORT* view = nullptr,
+             const Handle* colors = nullptr, const Handle* depth = nullptr, BOOL contiguous = FALSE) noexcept {
+    HookGuard guard;
+    if (!hook) return;
+    Recording* found = nullptr;
+    Recording* free = nullptr;
+    for (auto& slot : hook->recordings) {
+        if (slot.list.Get() == list) { found = &slot; break; }
+        if (!slot.list) free = &slot;
+    }
+    if (!hook->ticket || hook->thread != GetCurrentThreadId() || op == Operation::Forget) {
+        if (found) {
+            SetRate(*found, false);
+            *found = {};
+            if (!hook->ticket && !HasBindings()) {
+                hook->image.Reset();
+                watching.store(false, std::memory_order_release);
+            }
+        }
+        return;
+    }
+    if (!found) {
+        if (!free || op == Operation::Draw || list->GetType() != D3D12_COMMAND_LIST_TYPE_DIRECT) return;
+        ComPtr<ID3D12Device> owner;
+        ComPtr<List5> current;
+        if (FAILED(list->GetDevice(IID_PPV_ARGS(&owner))) || owner != hook->device ||
+            FAILED(list->QueryInterface(IID_PPV_ARGS(&current))) || current.Get() != list) return;
+        free->list = std::move(current);
+        found = free;
+    }
+    auto& slot = *found;
+    if (op == Operation::Viewport) {
+        slot.viewport = count == 1 && view && view->TopLeftX == 0 && view->TopLeftY == 0 &&
+            view->Width == static_cast<float>(hook->width) && view->Height == static_cast<float>(hook->height);
+        if (!slot.viewport) SetRate(slot, false);
+    } else if (op == Operation::Targets) {
+        // RTV descriptors are opaque. Require an explicit color binding and
+        // eye-sized viewport within this pass. Lock the first eligible RTV/DSV
+        // pair for the ticket, including intermediate deferred targets.
+        SetRate(slot, false);
+        if (slot.targets.colors[0]) slot.viewport = false;
+        slot.targets = {};
+        if (!count || !colors || !colors->ptr || count > slot.targets.colors.size()) {
+            slot.viewport = false;
+            return;
+        }
+        for (UINT i = 0; i < count; ++i)
+            slot.targets.colors[i] = contiguous ? colors->ptr + i * hook->stride : colors[i].ptr;
+        slot.targets.depth = depth ? depth->ptr : 0;
+    } else if (!slot.bound && slot.viewport && slot.targets.colors[0]) {
+        if (!hook->targets.colors[0]) hook->targets = slot.targets;
+        SetRate(slot, slot.targets == hook->targets);
+    }
+}
+
+// ID3D12GraphicsCommandList5 inherits these slots from the base list and
+// list4. Close must restore while recording. A legal Reset follows Close.
+enum Slot : size_t { Close = 9, Reset = 10, Clear = 11, Draw = 12, Indexed = 13,
+                     Viewports = 21, Targets = 46, BeginPass = 68 };
+void* originals[BeginPass + 1]{};
+void** table{};
+
+inline bool Watching() noexcept {
+    return watching.load(std::memory_order_acquire) && !insideHook;
+}
+
+HRESULT STDMETHODCALLTYPE OnClose(List* list) {
+    if (Watching()) Observe(list, Operation::Forget);
+    return reinterpret_cast<decltype(&OnClose)>(originals[Close])(list);
+}
+HRESULT STDMETHODCALLTYPE OnReset(List* list, ID3D12CommandAllocator* allocator, ID3D12PipelineState* state) {
+    if (Watching()) Observe(list, Operation::Forget);
+    return reinterpret_cast<decltype(&OnReset)>(originals[Reset])(list, allocator, state);
+}
+void STDMETHODCALLTYPE OnClear(List* list, ID3D12PipelineState* state) {
+    if (Watching()) Observe(list, Operation::Forget);
+    reinterpret_cast<decltype(&OnClear)>(originals[Clear])(list, state);
+}
+void STDMETHODCALLTYPE OnDraw(List* list, UINT vertices, UINT instances, UINT first, UINT start) {
+    if (Watching()) Observe(list, Operation::Draw);
+    reinterpret_cast<decltype(&OnDraw)>(originals[Draw])(list, vertices, instances, first, start);
+}
+void STDMETHODCALLTYPE OnIndexed(List* list, UINT indices, UINT instances, UINT first, INT base, UINT start) {
+    if (Watching()) Observe(list, Operation::Draw);
+    reinterpret_cast<decltype(&OnIndexed)>(originals[Indexed])(list, indices, instances, first, base, start);
+}
+void STDMETHODCALLTYPE OnViewports(List* list, UINT count, const D3D12_VIEWPORT* views) {
+    if (Watching()) Observe(list, Operation::Viewport, count, views);
+    reinterpret_cast<decltype(&OnViewports)>(originals[Viewports])(list, count, views);
+}
+void STDMETHODCALLTYPE OnTargets(List* list, UINT count, const Handle* views, BOOL contiguous, const Handle* depth) {
+    if (Watching()) Observe(list, Operation::Targets, count, nullptr, views, depth, contiguous);
+    reinterpret_cast<decltype(&OnTargets)>(originals[Targets])(list, count, views, contiguous, depth);
+}
+void STDMETHODCALLTYPE OnBeginPass(ID3D12GraphicsCommandList4* list, UINT count,
+    const D3D12_RENDER_PASS_RENDER_TARGET_DESC* targets, const D3D12_RENDER_PASS_DEPTH_STENCIL_DESC* depth,
+    D3D12_RENDER_PASS_FLAGS flags) {
+    if (Watching()) Observe(list, Operation::Forget);
+    reinterpret_cast<decltype(&OnBeginPass)>(originals[BeginPass])(list, count, targets, depth, flags);
+}
+
+struct Patch { Slot slot; void* thunk; };
+const Patch patches[] = {
+    {Close, reinterpret_cast<void*>(&OnClose)}, {Reset, reinterpret_cast<void*>(&OnReset)},
+    {Clear, reinterpret_cast<void*>(&OnClear)}, {Draw, reinterpret_cast<void*>(&OnDraw)},
+    {Indexed, reinterpret_cast<void*>(&OnIndexed)}, {Viewports, reinterpret_cast<void*>(&OnViewports)},
+    {Targets, reinterpret_cast<void*>(&OnTargets)}, {BeginPass, reinterpret_cast<void*>(&OnBeginPass)}
+};
+
+bool PatchTable(bool install) noexcept {
+    auto* first = &table[Close];
+    constexpr size_t bytes = (BeginPass - Close + 1) * sizeof(void*);
+    MEMORY_BASIC_INFORMATION region{};
+    DWORD old{};
+    if (!VirtualQuery(first, &region, sizeof(region)) ||
+        reinterpret_cast<uintptr_t>(first) + bytes > reinterpret_cast<uintptr_t>(region.BaseAddress) + region.RegionSize ||
+        (region.Protect != PAGE_READONLY && region.Protect != PAGE_READWRITE) ||
+        !VirtualProtect(first, bytes, PAGE_READWRITE, &old)) return false;
+    bool success = true;
+    size_t changed = 0;
+    for (const auto& patch : patches) {
+        auto& original = originals[patch.slot];
+        auto* address = &table[patch.slot];
+        if (!original) original = *address;
+        void* expected = install ? original : patch.thunk;
+        void* replacement = install ? patch.thunk : original;
+        auto* previous = InterlockedCompareExchangePointer(address, replacement, expected);
+        if (previous != expected && (install || previous != original)) {
+            success = false;
+            if (install) break;
+        }
+        ++changed;
+    }
+    DWORD unused{};
+    if (success && VirtualProtect(first, bytes, old, &unused)) return true;
+    if (install) {
+        // Roll back only the entries we replaced, preserving foreign hooks.
+        while (changed) {
+            const auto& patch = patches[--changed];
+            InterlockedCompareExchangePointer(&table[patch.slot], originals[patch.slot], patch.thunk);
+        }
+    }
+    VirtualProtect(first, bytes, old, &unused);
+    return false;
+}
+} // namespace
+
+D3D12VrsCommandHook::Result D3D12VrsCommandHook::Install(ID3D12Device* device, const VrsCommandSink* sink) noexcept {
+    if (!device || FAILED(device->GetDeviceRemovedReason()) ||
+        (sink ? !sink->setShadingRate || !sink->setShadingRateImage :
+         !D3D12ShadingRateImageUploader::QueryCapabilities(device).tier2Supported)) return Result::Unsupported;
+    ComPtr<ID3D12CommandAllocator> allocator;
+    ComPtr<List> probe;
+    ComPtr<List5> v5;
+    constexpr auto direct = D3D12_COMMAND_LIST_TYPE_DIRECT;
+    if (FAILED(device->CreateCommandAllocator(direct, IID_PPV_ARGS(&allocator))) ||
+        FAILED(device->CreateCommandList(0, direct, allocator.Get(), nullptr, IID_PPV_ARGS(&probe))) ||
+        FAILED(probe->Close())) return Result::InstallFailed;
+    if (FAILED(probe.As(&v5)) || probe.Get() != v5.Get()) return Result::NoList5;
+    auto** concrete = *reinterpret_cast<void***>(probe.Get());
+    HookGuard guard;
+    if (hook || (table && table != concrete)) return Result::InstallFailed;
+    // Cached function pointers and already-dispatched calls can outlive the
+    // unpatch. Keep thunk code mapped even if Unity unloads its plugin.
+    HMODULE module{};
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                           reinterpret_cast<LPCWSTR>(&hook), &module)) return Result::InstallFailed;
+    auto* state = new (std::nothrow) Interceptor;
+    if (!state) return Result::InstallFailed;
+    table = concrete;
+    if (!PatchTable(true)) { delete state; return Result::InstallFailed; }
+    hook = state;
+    hook->device = device;
+    hook->stride = device->GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_RTV);
+    if (sink) hook->sink = *sink;
+    return Result::Ready;
+}
+
+bool D3D12VrsCommandHook::Arm(uintptr_t ticket, uint32_t width, uint32_t height, ID3D12Resource* image) noexcept {
+    HookGuard guard;
+    if (!hook || !ticket || !width || !height || !image || hook->ticket || HasBindings()) return false;
+    hook->ticket = ticket;
+    hook->thread = GetCurrentThreadId();
+    hook->width = width;
+    hook->height = height;
+    hook->targets = {};
+    hook->image = image;
+    watching.store(true, std::memory_order_release);
+    return true;
+}
+
+bool D3D12VrsCommandHook::Restore(uintptr_t ticket) noexcept {
+    HookGuard guard;
+    if (!hook || !ticket || hook->ticket != ticket) return false;
+    Retire();
+    return true;
+}
+
+bool D3D12VrsCommandHook::Uninstall() noexcept {
+    HookGuard guard;
+    if (!hook) return true;
+    Retire();
+    if (HasBindings() || !PatchTable(false)) return false;
+    delete hook;
+    hook = nullptr;
+    return true;
 }
 
 } // namespace ugevr::vrs

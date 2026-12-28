@@ -171,6 +171,14 @@ namespace Ugevr
         }
 
 #if UGEVR_V5_MONO
+        // The exclusive issuer scopes this to its own binding tick, including
+        // any replacement cameras created during a display transition.
+        [ThreadStatic] static Action<Camera, int> renderWithVrs;
+        internal static Action<Camera, int> RenderWithVrs
+        {
+            get { return renderWithVrs; }
+            set { renderWithVrs = value; }
+        }
         bool rendering, priorWinding;
         bool MsaaAvailable { get { return !resolve4x || (eye.allowMSAA && eye.actualRenderingPath == RenderingPath.Forward); } }
 
@@ -189,7 +197,8 @@ namespace Ugevr
             try
             {
                 GL.invertCulling = !priorWinding;
-                eye.Render();
+                if (RenderWithVrs != null && !resolve4x) RenderWithVrs(eye, index);
+                else eye.Render();
                 if (GL.invertCulling == priorWinding)
                     throw new InvalidOperationException("Eye winding changed during render");
                 if (!MsaaAvailable)
