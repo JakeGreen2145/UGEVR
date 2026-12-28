@@ -7,6 +7,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Ugevr.Il2Cpp;
 
 namespace UGEVR.Controller;
 
@@ -36,7 +37,11 @@ internal sealed record ManagedFileFacts(string AssemblyName, string AssemblyVers
 internal sealed record PeFileFacts(string Machine, string MachineCode, string Format, string ImageKind,
     string[] RetainedExportNames, string[] FixedProductVersions, ManagedFileFacts? Managed);
 internal sealed record ArtifactFacts(string Path, string Role, string State, long? Length = null,
-    string? Sha256 = null, PeFileFacts? Pe = null, int? Il2CppMetadataVersion = null, string? ReasonCode = null);
+    string? Sha256 = null, PeFileFacts? Pe = null, int? Il2CppMetadataVersion = null, string? ReasonCode = null)
+{
+    internal PeFileFacts? NativeDll => State == "observed" && Pe is { Managed: null, ImageKind: "dll" } ? Pe : null;
+    internal bool IsNativeX64Dll => NativeDll?.Machine == "x64";
+}
 internal sealed record EvidenceVersion(string Artifact, string Source, string Value, string? Family, string? ReleaseTag);
 
 // Reads data from one opened file. It never loads an assembly or native module.
@@ -46,17 +51,17 @@ internal sealed class PlayerFileReader(FileStream file, InspectionBudget budget,
     static string? MatchExportMarker(ReadOnlySpan<byte> name) => name.Length switch
     {
         9 => name.SequenceEqual("UnityMain"u8) ? "UnityMain" : null,
-        17 => name.SequenceEqual("il2cpp_domain_get"u8) ? "il2cpp_domain_get"
-            : name.SequenceEqual("il2cpp_object_new"u8) ? "il2cpp_object_new" : null,
+        17 => Ascii.Equals(name, Il2CppModules.DomainGet) ? Il2CppModules.DomainGet
+            : Ascii.Equals(name, Il2CppModules.ObjectNew) ? Il2CppModules.ObjectNew : null,
         18 => name.SequenceEqual("mono_thread_attach"u8) ? "mono_thread_attach" : null,
         19 => name.SequenceEqual("mono_runtime_invoke"u8) ? "mono_runtime_invoke"
-            : name.SequenceEqual("il2cpp_gchandle_new"u8) ? "il2cpp_gchandle_new" : null,
+            : Ascii.Equals(name, Il2CppModules.GcHandleNew) ? Il2CppModules.GcHandleNew : null,
         20 => name.SequenceEqual("mono_get_root_domain"u8) ? "mono_get_root_domain"
             : name.SequenceEqual("il2cpp_thread_attach"u8) ? "il2cpp_thread_attach"
-            : name.SequenceEqual("il2cpp_resolve_icall"u8) ? "il2cpp_resolve_icall"
-            : name.SequenceEqual("il2cpp_gchandle_free"u8) ? "il2cpp_gchandle_free" : null,
+            : Ascii.Equals(name, Il2CppModules.ResolveIcall) ? Il2CppModules.ResolveIcall
+            : Ascii.Equals(name, Il2CppModules.GcHandleFree) ? Il2CppModules.GcHandleFree : null,
         21 => name.SequenceEqual("mono_jit_init_version"u8) ? "mono_jit_init_version"
-            : name.SequenceEqual("il2cpp_runtime_invoke"u8) ? "il2cpp_runtime_invoke" : null,
+            : Ascii.Equals(name, Il2CppModules.RuntimeInvoke) ? Il2CppModules.RuntimeInvoke : null,
         _ => null
     };
     internal static bool PipelineName(string name) => name is "Unity.RenderPipelines.Universal.Runtime" or "Unity.RenderPipelines.HighDefinition.Runtime" or "Unity.RenderPipelines.Core.Runtime";
@@ -356,11 +361,11 @@ internal sealed partial class PlayerInspection
             throw new InvalidOperationException("IL2CPP launch refused (loader_conflict): Unhollower or partial interop files are present. Use a clean player copy with the pinned Il2CppInterop loader.");
 
         var readiness = il2cpp.NativeRuntimeReadiness;
-        if (!readiness.DirectIcallExportObserved || readiness.MissingNativeExports.Length > 0)
+        if (!il2cpp.DirectIcallExportsReady)
             throw new InvalidOperationException(
                 "IL2CPP launch refused (missing_direct_icall_exports): GameAssembly.dll is missing required exports: " +
                 string.Join(", ", readiness.MissingNativeExports) + ".");
-        if (readiness.ShippedXrPlugins.Length > 0)
+        if (il2cpp.HasShippedXrConflict)
             throw new InvalidOperationException(
                 "IL2CPP launch refused (shipped_xr_conflict): shipped XR plugin(s) observed (" +
                 string.Join(", ", readiness.ShippedXrPlugins) + "). Isolate XR runtime conflicts before IL2CPP launch.");
@@ -496,8 +501,8 @@ internal sealed partial class PlayerInspection
         }
         catch (InspectionRefusal error) {discoveryComplete = false;issues.Add(error.Code);}
         bool engine = artifacts.Any(a => a.State == "observed" && (a.Role == "managed_inventory" && a.Pe?.Managed?.AssemblyName is "UnityEngine" or "UnityEngine.CoreModule" || a.Role == "unity_player_module" && a.Pe?.RetainedExportNames.Contains("UnityMain") == true));
-        bool mono = artifacts.Any(a => a.Role == "mono_runtime_candidate" && a.State == "observed" &&
-            a.Pe is { Managed: null, ImageKind: "dll" } && a.Pe.RetainedExportNames.Contains("mono_get_root_domain") && a.Pe.RetainedExportNames.Contains("mono_runtime_invoke"));
+        bool mono = artifacts.Any(a => a.Role == "mono_runtime_candidate" && a.NativeDll is { } dll &&
+            dll.RetainedExportNames.Contains("mono_get_root_domain") && dll.RetainedExportNames.Contains("mono_runtime_invoke"));
         var preflight = Il2CppPreflight.Describe(artifacts);
         bool il2cpp = preflight?.Candidate == true;
         var versions = artifacts.Where(a => a.State == "observed" && (a.Role == "unity_player_module" && a.Pe?.RetainedExportNames.Contains("UnityMain")==true || a.Role == "managed_inventory" && a.Pe?.Managed?.AssemblyName is "UnityEngine" or "UnityEngine.CoreModule"))

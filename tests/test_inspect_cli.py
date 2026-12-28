@@ -131,8 +131,11 @@ class Inspect(unittest.TestCase):
     def core(self,variant='core',filename=None):
         source=self.managed[variant];write(self.data/'Managed'/(filename or source.name),source.read_bytes())
     def mono(self,machine=0x8664):write(self.root/'MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll',native(machine,exports=['mono_get_root_domain','mono_runtime_invoke'],dll=True))
-    def il2cpp(self):
-        write(self.root/'GameAssembly.dll',native(exports=['il2cpp_domain_get','il2cpp_runtime_invoke'],dll=True))
+    def il2cpp(self, *, direct=False):
+        exports = ['il2cpp_domain_get', 'il2cpp_runtime_invoke']
+        if direct:
+            exports.extend(['il2cpp_resolve_icall', 'il2cpp_object_new', 'il2cpp_gchandle_new', 'il2cpp_gchandle_free'])
+        write(self.root/'GameAssembly.dll', native(exports=exports, dll=True))
         write(self.data/'il2cpp_data/Metadata/global-metadata.dat',struct.pack('<II',0xfab11baf,24))
     def adapter(self, route, *, mono=False, interop=False):
         adapter = self.cli()['engine_adapter']
@@ -376,14 +379,12 @@ class Inspect(unittest.TestCase):
         readiness = self.cli()['engine_adapter']['il2_cpp']['native_runtime_readiness']
         self.assertEqual(readiness['state'], 'missing_direct_icall_exports')
         self.assertFalse(readiness['direct_icall_export_observed'])
-        self.assertIn('il2cpp_resolve_icall', readiness['missing_native_exports'])
+        self.assertEqual(readiness['missing_native_exports'], [
+            'il2cpp_resolve_icall', 'il2cpp_object_new', 'il2cpp_gchandle_new', 'il2cpp_gchandle_free',
+        ])
         self.assertTrue(readiness['live_retail_confirmation_required'])
 
-        full_exports = [
-            'il2cpp_domain_get', 'il2cpp_runtime_invoke', 'il2cpp_resolve_icall',
-            'il2cpp_object_new', 'il2cpp_gchandle_new', 'il2cpp_gchandle_free',
-        ]
-        write(self.root/'GameAssembly.dll', native(exports=full_exports, dll=True))
+        self.il2cpp(direct=True)
         readiness = self.cli()['engine_adapter']['il2_cpp']['native_runtime_readiness']
         self.assertEqual(readiness['state'], 'missing_native_runtime')
         self.assertTrue(readiness['direct_icall_export_observed'])
@@ -424,49 +425,32 @@ class Inspect(unittest.TestCase):
         script = self.scope/'il2cpp-never-deploy.ps1'
         script.write_text("throw 'Refused IL2CPP opt-in launch must never reach deployment.'")
 
-        def try_opt_in(expected_pin=None):
+        def refused(reason, pin=None):
             args = ['dotnet', str(CLI), 'launch', '--exe', str(self.exe),
                     '--session-dir', str(session), '--game-root', str(self.root),
                     '--distribution-root', str(distribution), '--deployment-script', str(script),
                     '--il2cpp-opt-in', 'true', '--timeout-seconds', '1']
-            if expected_pin is not None:
-                args.extend(['--expected-adapter-sha256', expected_pin])
-            return subprocess.run(args, capture_output=True, text=True, timeout=10)
+            if pin is not None:
+                args.extend(['--expected-adapter-sha256', pin])
+            res = subprocess.run(args, capture_output=True, text=True, timeout=10)
+            self.assertEqual(res.returncode, 2, res.stdout)
+            self.assertIn(reason, res.stdout)
+            self.assertFalse(session.exists())
 
-        # 1. Opt-in without --expected-adapter-sha256 pin is refused before session creation.
-        res = try_opt_in()
-        self.assertEqual(res.returncode, 2, res.stdout)
-        self.assertIn('missing_adapter_pin', res.stdout)
-        self.assertFalse(session.exists())
+        def inspect_pin():
+            return self.cli()['engine_adapter']['inputs_sha256']
 
-        # 2. Missing direct-icall core exports fail closed before loader check.
-        pin = self.cli()['engine_adapter']['inputs_sha256']
-        res = try_opt_in(pin)
-        self.assertEqual(res.returncode, 2, res.stdout)
-        self.assertIn('missing_direct_icall_exports', res.stdout)
-        self.assertFalse(session.exists())
+        refused('missing_adapter_pin')
+        original = inspect_pin()
+        refused('missing_direct_icall_exports', original)
 
-        # 3. Shipped XR plugin conflict fails closed.
-        full_exports = [
-            'il2cpp_domain_get', 'il2cpp_runtime_invoke', 'il2cpp_resolve_icall',
-            'il2cpp_object_new', 'il2cpp_gchandle_new', 'il2cpp_gchandle_free',
-        ]
-        write(self.root/'GameAssembly.dll', native(exports=full_exports, dll=True))
+        self.il2cpp(direct=True)
+        refused('Adapter inputs changed', original)
         openxr = self.data/'Plugins/x86_64/UnityOpenXR.dll'
         write(openxr, native(dll=True))
-        pin = self.cli()['engine_adapter']['inputs_sha256']
-        res = try_opt_in(pin)
-        self.assertEqual(res.returncode, 2, res.stdout)
-        self.assertIn('shipped_xr_conflict', res.stdout)
-        self.assertFalse(session.exists())
+        refused('shipped_xr_conflict', inspect_pin())
         openxr.unlink()
-
-        # 4. Unverified / incomplete IL2CPP loader distribution fails closed.
-        pin = self.cli()['engine_adapter']['inputs_sha256']
-        res = try_opt_in(pin)
-        self.assertEqual(res.returncode, 2, res.stdout)
-        self.assertIn('IL2CPP loader preflight refused', res.stdout)
-        self.assertFalse(session.exists())
+        refused('IL2CPP loader preflight refused', inspect_pin())
 
     def test_il2cpp_architecture_action_precedes_loader(self):
         self.il2cpp()
