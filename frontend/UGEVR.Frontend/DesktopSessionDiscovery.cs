@@ -44,6 +44,17 @@ internal static class DesktopSessionDiscovery
     // rewriting the original session or caching a mutable deployment receipt.
     internal static bool RecoveredAfterCrash(string directory, Dictionary<string, string> saved)
     {
+        if (!OwnersExited(saved)) return false;
+        return saved.GetValueOrDefault("prepared_mode") switch
+        {
+            "true" => saved.GetValueOrDefault("deployment_restored") == "not_applicable",
+            "false" => !NeedsRecovery(directory, saved),
+            _ => false
+        };
+    }
+
+    internal static bool OwnersExited(Dictionary<string, string> saved)
+    {
         if (saved.GetValueOrDefault("cleanup_complete") != "false" ||
             saved.GetValueOrDefault("schema_version") != "1" ||
             !Guid.TryParseExact(saved.GetValueOrDefault("run_id"), "D", out _) ||
@@ -51,12 +62,7 @@ internal static class DesktopSessionDiscovery
             !Exited("supervisor_process_id", "supervisor_start_utc_ticks") ||
             !Exited("process_id", "process_start_utc_ticks")) return false;
 
-        return saved.GetValueOrDefault("prepared_mode") switch
-        {
-            "true" => saved.GetValueOrDefault("deployment_restored") == "not_applicable",
-            "false" => !NeedsRecovery(directory, saved),
-            _ => false
-        };
+        return true;
 
         bool Exited(string idKey, string timeKey)
         {

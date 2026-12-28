@@ -2,6 +2,7 @@
 #include <d3d11.h>
 #include <dxgi1_2.h>
 #include <atomic>
+#include <cstring>
 #include <thread>
 #include <stdexcept>
 #include <cstdio>
@@ -273,6 +274,32 @@ static HRESULT STDMETHODCALLTYPE ThirdPartyChainedPresent(IDXGISwapChain* sc, UI
     return gThirdPartyNextPresent(sc, syncInterval, flags);
 }
 
+static void* gInlineDetourTarget = nullptr;
+static uint8_t gInlineDetourSaved[12]{};
+static uint8_t gInlineDetourJump[12]{};
+static int gInlineOverlayCalls = 0;
+
+static void WriteCodeBytesForTest(void* address, const uint8_t* bytes, size_t size) {
+    DWORD oldProtect = 0;
+    Check(VirtualProtect(address, size, PAGE_EXECUTE_READWRITE, &oldProtect) != 0,
+          "test VirtualProtect RWX");
+    std::memcpy(address, bytes, size);
+    DWORD dummy = 0;
+    Check(VirtualProtect(address, size, oldProtect, &dummy) != 0,
+          "test VirtualProtect code restore");
+    FlushInstructionCache(GetCurrentProcess(), address, size);
+}
+
+static HRESULT STDMETHODCALLTYPE InlineOverlayChainedPresent(
+    IDXGISwapChain* sc, UINT syncInterval, UINT flags) {
+    ++gInlineOverlayCalls;
+    WriteCodeBytesForTest(gInlineDetourTarget, gInlineDetourSaved, sizeof(gInlineDetourSaved));
+    auto fn = reinterpret_cast<PresentFn>(gInlineDetourTarget);
+    const HRESULT hr = fn(sc, syncInterval, flags);
+    WriteCodeBytesForTest(gInlineDetourTarget, gInlineDetourJump, sizeof(gInlineDetourJump));
+    return hr;
+}
+
 static void PatchPointerForTest(void** slot, void* value) {
     DWORD oldProtect = 0;
     Check(VirtualProtect(slot, sizeof(void*), PAGE_READWRITE, &oldProtect) != 0, "test VirtualProtect RW");
@@ -303,6 +330,7 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
     auto setCompanionHwnd = Load<void (*)(void*)>(dll, "TestSetPresentHookCompanionWindow");
     auto isSelfPinned = Load<int (*)()>(dll, "TestIsPresentHookSelfPinned");
     auto installDummy = Load<int (*)()>(dll, "TestInstallDummyPresentHook");
+    auto dummyDiscoveries = Load<uint64_t (*)()>(dll, "TestGetPresentHookDummyDiscoveries");
     auto uninstall = Load<void (*)()>(dll, "TestUninstallPresentHook");
     auto setHandoffCb = Load<void (*)(void (__cdecl*)(void*), void*)>(dll, "TestSetPostPresentHandoffCallback");
     auto handoffCalls = Load<uint64_t (*)()>(dll, "TestGetPostPresentHandoffCalls");
@@ -686,25 +714,96 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
     uninstall();
     Check(vtable[8] == origSlot, "vtable restored after third-party unhooked");
 
+    // 17b. Inline-patched third-party overlay on our detour entry point (Steam Overlay model):
+    //      drain and disable must preserve vtable[8] pointing at our detour in inactive passthrough
+    //      mode so a later swapchain creation never inline-hooks origPresent into a recursive cycle.
+    Check(installOnSc(static_cast<IDXGISwapChain*>(&mock)) == 1, "install before inline overlay hook");
+    void* detourAddr = vtable[8];
+    Check(detourAddr != nullptr && detourAddr != origSlot, "detour installed before inline overlay hook");
+    gInlineDetourTarget = detourAddr;
+    gInlineOverlayCalls = 0;
+    std::memcpy(gInlineDetourSaved, detourAddr, sizeof(gInlineDetourSaved));
+    gInlineDetourJump[0] = 0x48;
+    gInlineDetourJump[1] = 0xB8;
+    const uintptr_t overlayAddr = reinterpret_cast<uintptr_t>(&InlineOverlayChainedPresent);
+    std::memcpy(&gInlineDetourJump[2], &overlayAddr, sizeof(overlayAddr));
+    gInlineDetourJump[10] = 0xFF;
+    gInlineDetourJump[11] = 0xE0;
+    WriteCodeBytesForTest(detourAddr, gInlineDetourJump, sizeof(gInlineDetourJump));
+    frame(22, 1); set(left, right); event(0); event(1);
+    Check(setPacingEnabled(1) == 1, "enable pacing with inline overlay hook");
+    const uint64_t handoffsBeforeInline = handoffCalls();
+    mock.calls.clear(); events.clear();
+    Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "active present with inline overlay");
+    Check(gInlineOverlayCalls == 1 && mock.calls.size() == 1 &&
+          mock.calls[0].syncInterval == 0 && mock.calls[0].flags == DXGI_PRESENT_ALLOW_TEARING &&
+          handoffCalls() == handoffsBeforeInline + 1 &&
+          events.size() == 3 && events[2] == "handoff",
+          "inline overlay + active hook paces Present and delivers handoff");
+    event(3); // Drain while inline overlay patches our detour prologue.
+    Check(hookStatus() == 0 && getPacingEnabled() == 0, "drain deactivates inline-chained hook");
+    Check(vtable[8] == detourAddr,
+          "drain preserves detour in vtable when detour prologue is inline-hooked");
+    Check(isSelfPinned() == 1, "inline-chained detour keeps bridge DLL pinned");
+    mock.calls.clear();
+    Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "drained present with inline overlay");
+    Check(gInlineOverlayCalls == 2 && mock.calls.size() == 1 &&
+          mock.calls[0].syncInterval == 1 && mock.calls[0].flags == 0 &&
+          handoffCalls() == handoffsBeforeInline + 1,
+          "drained inline-chained hook passes through without modifying Present");
+    // Re-enable VR after drain: must reclaim without overwriting vtable or recursing.
+    Check(installOnSc(static_cast<IDXGISwapChain*>(&mock)) == 1, "reclaim inline-chained hook on re-enable");
+    Check(vtable[8] == detourAddr, "reclaim keeps detour slot intact");
+    frame(23, 1); set(left, right); event(0); event(1);
+    Check(setPacingEnabled(1) == 1, "re-enable pacing after inline-chained drain");
+    mock.calls.clear(); events.clear();
+    Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "re-enabled present with inline overlay");
+    Check(gInlineOverlayCalls == 3 && mock.calls.size() == 1 &&
+          mock.calls[0].syncInterval == 0 && mock.calls[0].flags == DXGI_PRESENT_ALLOW_TEARING &&
+          handoffCalls() == handoffsBeforeInline + 2 &&
+          events.size() == 3 && events[2] == "handoff",
+          "re-enabled inline-chained hook paces Present and fires handoff without recursion");
+    Check(setEnabled(0) == -1 && hookStatus() == -1 && vtable[8] == detourAddr,
+          "explicit disable also preserves inline-chained detour in vtable");
+    mock.calls.clear();
+    Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "disabled present with inline overlay");
+    Check(gInlineOverlayCalls == 4 && mock.calls.size() == 1 &&
+          mock.calls[0].syncInterval == 1 && mock.calls[0].flags == 0 &&
+          handoffCalls() == handoffsBeforeInline + 2,
+          "disabled inline-chained hook passes through unmodified");
+    Check(setEnabled(1) == 0 && hookStatus() == 0, "re-enable after inline-chained disable");
+    event(3);
+    // Cleanly remove simulated inline overlay and verify normal vtable restoration resumes.
+    WriteCodeBytesForTest(detourAddr, gInlineDetourSaved, sizeof(gInlineDetourSaved));
+    Check(installOnSc(static_cast<IDXGISwapChain*>(&mock)) == 1, "reclaim after inline overlay removed");
+    uninstall();
+    Check(vtable[8] == origSlot, "vtable restored cleanly once inline overlay is removed");
+
     // 18. Heap-allocated (MEM_PRIVATE) vtable is rejected by image-backed discovery;
-    //     real DXGI dummy swapchain discovery (MEM_IMAGE) succeeds and restores cleanly.
+    //     real DXGI dummy swapchain discovery (MEM_IMAGE) succeeds, reclaims without
+    //     re-creating dummy swapchains on re-enable, and restores cleanly.
     std::vector<void*> heapVtable(16, reinterpret_cast<void*>(&ThirdPartyChainedPresent));
     Check(installImageVtable(heapVtable.data()) == 0,
           "image-backed vtable discovery refuses per-instance heap/private vtables");
-    Check(installDummy() == 1, "dummy DXGI swapchain vtable discovery succeeds");
+    const uint64_t discoveriesBefore = dummyDiscoveries();
+    Check(installDummy() == 1 && dummyDiscoveries() == discoveriesBefore + 1,
+          "dummy DXGI swapchain vtable discovery succeeds");
+    uninstall();
+    Check(installDummy() == 1 && dummyDiscoveries() == discoveriesBefore + 1,
+          "re-enabling after drain reclaims discovered DXGI vtable without creating another dummy swapchain");
     uninstall();
 
     // 19. Delayed hook installation during event 0 must NOT publish pose completion early.
-    frame(22, 1); set(left, right);
+    frame(24, 1); set(left, right);
     blockInstall();
     bool sawEarlyCompletion = false;
     int concurrentStatus = BridgeNotReady;
     bool finalWaitOk = false;
     std::thread poseWaiter([&] {
         Check(waitInstallBlocked(2000) == 1, "event 0 entered delayed hook install window");
-        sawEarlyCompletion = waitPose(22, 1, 5) != 0;
+        sawEarlyCompletion = waitPose(24, 1, 5) != 0;
         unblockInstall();
-        finalWaitOk = waitPose(22, 1, 15) == 1;
+        finalWaitOk = waitPose(24, 1, 15) == 1;
         concurrentStatus = bridgeStatus();
     });
     event(0);

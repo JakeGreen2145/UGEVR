@@ -2,6 +2,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <cstring>
 #include <mutex>
 #include <windows.h>
 #include <d3d11.h>
@@ -45,6 +46,7 @@ public:
 
     static constexpr size_t kPresentVtableIndex = 8;
     static constexpr size_t kMaxSlots = 8;
+    static constexpr size_t kPrologueSnapshotBytes = 16;
     static constexpr UINT kDxgiPresentTest = 0x00000001u;
     static constexpr UINT kDxgiPresentAllowTearing = 0x00000200u;
     static constexpr UINT kDxgiSwapChainFlagAllowTearing = 0x00000800u;
@@ -107,6 +109,10 @@ public:
 
     bool IsSelfPinnedForExternalChain() const {
         return selfPinned_.load(std::memory_order_acquire);
+    }
+
+    uint64_t GetDummyDiscoveryCount() const {
+        return dummyDiscoveryCount_.load(std::memory_order_acquire);
     }
 
     void SetTargetSwapChain(IDXGISwapChain* swapChain) {
@@ -181,7 +187,10 @@ public:
             return true;
         }
         if (installFailed_.load(std::memory_order_acquire)) return false;
-        const bool ok = DiscoverAndInstallLocked();
+        bool ok = ReclaimDiscoveredSlotsLocked();
+        if (!ok) {
+            ok = DiscoverAndInstallLocked();
+        }
         if (!ok) {
             installFailed_.store(true, std::memory_order_release);
             active_.store(false, std::memory_order_release);
@@ -197,7 +206,7 @@ public:
         if (!vtable) return false;
         std::lock_guard<std::mutex> lock(hookMutex_);
         if (!enabled_.load(std::memory_order_acquire)) return false;
-        const bool ok = PatchVtableLocked(vtable, false);
+        const bool ok = PatchVtableLocked(vtable, false, false);
         if (ok) {
             targetSwapChain_.store(static_cast<void*>(swapChain), std::memory_order_release);
             installFailed_.store(false, std::memory_order_release);
@@ -213,13 +222,16 @@ public:
         if (!vtable) return false;
         std::lock_guard<std::mutex> lock(hookMutex_);
         if (!enabled_.load(std::memory_order_acquire)) return false;
-        return PatchVtableLocked(vtable, true);
+        return PatchVtableLocked(vtable, true, false);
     }
 
     bool InstallViaDummySwapChain() {
         std::lock_guard<std::mutex> lock(hookMutex_);
         if (!enabled_.load(std::memory_order_acquire)) return false;
-        const bool ok = DiscoverAndInstallLocked();
+        bool ok = ReclaimDiscoveredSlotsLocked();
+        if (!ok) {
+            ok = DiscoverAndInstallLocked();
+        }
         if (!ok) installFailed_.store(true, std::memory_order_release);
         else installFailed_.store(false, std::memory_order_release);
         return ok;
@@ -295,9 +307,12 @@ private:
         HMODULE pinnedModule = nullptr;
         std::atomic<PresentFn> origPresent{nullptr};
         PresentFn detourFn = nullptr;
+        uint8_t cleanPrologue[kPrologueSnapshotBytes]{};
+        bool prologueCaptured = false;
         bool patched = false;
         bool chainedExternally = false;
         bool imageBacked = false;
+        bool discovered = false;
     };
 
     D3D11PresentHook() {
@@ -309,6 +324,9 @@ private:
         slots_[5].detourFn = &DetourPresent<5>;
         slots_[6].detourFn = &DetourPresent<6>;
         slots_[7].detourFn = &DetourPresent<7>;
+        for (size_t i = 0; i < kMaxSlots; ++i) {
+            CapturePrologue(slots_[i]);
+        }
     }
 
     D3D11PresentHook(const D3D11PresentHook&) = delete;
@@ -516,7 +534,28 @@ private:
         return protect != PAGE_NOACCESS && (mbi->Protect & PAGE_GUARD) == 0;
     }
 
-    bool PatchVtableLocked(void** vtable, bool requireImageBacked) {
+    static void CapturePrologue(VtableSlot& slot) {
+        if (!slot.detourFn) return;
+        void* fnAddr = reinterpret_cast<void*>(slot.detourFn);
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (!QueryVtableMemory(fnAddr, &mbi)) return;
+        const auto regionEnd = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+        if (reinterpret_cast<uintptr_t>(fnAddr) + kPrologueSnapshotBytes > regionEnd) return;
+        std::memcpy(slot.cleanPrologue, fnAddr, kPrologueSnapshotBytes);
+        slot.prologueCaptured = true;
+    }
+
+    static bool IsDetourPrologueModified(const VtableSlot& slot) {
+        if (!slot.prologueCaptured || !slot.detourFn) return false;
+        void* fnAddr = reinterpret_cast<void*>(slot.detourFn);
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (!QueryVtableMemory(fnAddr, &mbi)) return true;
+        const auto regionEnd = reinterpret_cast<uintptr_t>(mbi.BaseAddress) + mbi.RegionSize;
+        if (reinterpret_cast<uintptr_t>(fnAddr) + kPrologueSnapshotBytes > regionEnd) return true;
+        return std::memcmp(slot.cleanPrologue, fnAddr, kPrologueSnapshotBytes) != 0;
+    }
+
+    bool PatchVtableLocked(void** vtable, bool requireImageBacked, bool fromDiscovery) {
         if (!vtable) return false;
         void** vtableSlot = &vtable[kPresentVtableIndex];
         MEMORY_BASIC_INFORMATION mbi{};
@@ -545,7 +584,10 @@ private:
         }
         if (!targetSlot) return false;
 
-        if (targetSlot->patched) return true;
+        if (targetSlot->patched) {
+            if (fromDiscovery) targetSlot->discovered = true;
+            return true;
+        }
 
         HMODULE pinnedMod = nullptr;
         if (isImage) {
@@ -562,9 +604,9 @@ private:
             ~PinGuard() { if (mod) FreeLibrary(mod); }
         } pinGuard{pinnedMod};
 
-        // If a third-party hook chained on top of our detour prior to an earlier
-        // Uninstall(), inspect the current slot before touching it so we never
-        // create a recursive cycle.
+        // If a third-party hook chained on top of our detour (via vtable replacement
+        // or inline detour) prior to an earlier Uninstall(), inspect the current slot
+        // before touching it so we never create a recursive cycle.
         if (targetSlot->chainedExternally) {
             void* cur = *vtableSlot;
             if (cur == reinterpret_cast<void*>(targetSlot->detourFn)) {
@@ -572,6 +614,7 @@ private:
                 targetSlot->patched = true;
                 targetSlot->allocationBase = mbi.AllocationBase;
                 targetSlot->imageBacked = isImage;
+                if (fromDiscovery) targetSlot->discovered = true;
                 if (!targetSlot->pinnedModule) { targetSlot->pinnedModule = pinGuard.mod; pinGuard.mod = nullptr; }
                 RecountInstalledLocked();
                 return true;
@@ -582,6 +625,7 @@ private:
                 targetSlot->patched = true;
                 targetSlot->allocationBase = mbi.AllocationBase;
                 targetSlot->imageBacked = isImage;
+                if (fromDiscovery) targetSlot->discovered = true;
                 if (!targetSlot->pinnedModule) { targetSlot->pinnedModule = pinGuard.mod; pinGuard.mod = nullptr; }
                 RecountInstalledLocked();
                 return true;
@@ -598,6 +642,7 @@ private:
                 if (!slots_[i].slotAddr) slots_[i].slotAddr = vtableSlot;
                 slots_[i].allocationBase = mbi.AllocationBase;
                 slots_[i].imageBacked = isImage;
+                if (fromDiscovery) slots_[i].discovered = true;
                 if (!slots_[i].pinnedModule) { slots_[i].pinnedModule = pinGuard.mod; pinGuard.mod = nullptr; }
                 RecountInstalledLocked();
                 return true;
@@ -632,9 +677,33 @@ private:
             return false;
         }
         targetSlot->patched = true;
+        if (fromDiscovery) targetSlot->discovered = true;
         if (!targetSlot->pinnedModule) { targetSlot->pinnedModule = pinGuard.mod; pinGuard.mod = nullptr; }
         RecountInstalledLocked();
         return true;
+    }
+
+    bool ReclaimDiscoveredSlotsLocked() {
+        bool reclaimedAny = false;
+        for (size_t i = 0; i < kMaxSlots; ++i) {
+            VtableSlot& slot = slots_[i];
+            if (!slot.discovered || !slot.slotAddr) continue;
+            if (slot.patched) {
+                reclaimedAny = true;
+                continue;
+            }
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (!QueryVtableMemory(slot.slotAddr, &mbi) ||
+                (slot.allocationBase && mbi.AllocationBase != slot.allocationBase) ||
+                (slot.imageBacked && mbi.Type != MEM_IMAGE)) {
+                continue;
+            }
+            void** vtable = slot.slotAddr - kPresentVtableIndex;
+            if (PatchVtableLocked(vtable, slot.imageBacked, true)) {
+                reclaimedAny = true;
+            }
+        }
+        return reclaimedAny;
     }
 
     bool PinSelfModuleLocked() {
@@ -663,6 +732,18 @@ private:
             const PresentFn orig = slot.origPresent.load(std::memory_order_acquire);
             if (!orig) {
                 slot.patched = false;
+                if (slot.pinnedModule) { FreeLibrary(slot.pinnedModule); slot.pinnedModule = nullptr; }
+                continue;
+            }
+            // If a third-party overlay (such as Steam Overlay) inline-patched our
+            // detour entry point, restoring the vtable back to origPresent would
+            // detach its hook chain and let a later swapchain creation hook
+            // origPresent into a recursive cycle with our detour. Keep our detour
+            // in the vtable in inactive passthrough mode and keep our DLL pinned.
+            if (IsDetourPrologueModified(slot)) {
+                slot.patched = false;
+                slot.chainedExternally = true;
+                PinSelfModuleLocked();
                 if (slot.pinnedModule) { FreeLibrary(slot.pinnedModule); slot.pinnedModule = nullptr; }
                 continue;
             }
@@ -779,14 +860,15 @@ private:
         }
 
         void** bltVtable = *reinterpret_cast<void***>(dummySwapChain);
-        bool hookedAny = PatchVtableLocked(bltVtable, true);
         // Release the blt swapchain before creating a flip swapchain on the same
         // dummy HWND so DXGI never rejects two live swapchains on one window.
         dummySwapChain->Release();
         dummySwapChain = nullptr;
 
-        // Also check flip-model swapchain vtable on the isolated dummy device in
-        // case a DXGI wrapper uses a distinct vtable for CreateSwapChainForHwnd.
+        // Discover the flip-model swapchain vtable BEFORE patching any vtable so
+        // overlay CreateSwapChain hooks never observe our detour in dxgi's vtable
+        // while creating the second dummy swapchain.
+        void** flipVtable = nullptr;
         IDXGIDevice* dxgiDevice = nullptr;
         if (SUCCEEDED(dummyDevice->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgiDevice))) && dxgiDevice) {
             IDXGIAdapter* adapter = nullptr;
@@ -804,10 +886,7 @@ private:
                     IDXGISwapChain1* dummyFlip = nullptr;
                     if (SUCCEEDED(factory2->CreateSwapChainForHwnd(dummyDevice, hwnd, &desc1, nullptr, nullptr, &dummyFlip)) &&
                         dummyFlip) {
-                        void** flipVtable = *reinterpret_cast<void***>(dummyFlip);
-                        if (flipVtable && flipVtable != bltVtable) {
-                            hookedAny = PatchVtableLocked(flipVtable, true) || hookedAny;
-                        }
+                        flipVtable = *reinterpret_cast<void***>(dummyFlip);
                         dummyFlip->Release();
                     }
                     factory2->Release();
@@ -815,6 +894,12 @@ private:
                 adapter->Release();
             }
             dxgiDevice->Release();
+        }
+
+        dummyDiscoveryCount_.fetch_add(1, std::memory_order_acq_rel);
+        bool hookedAny = PatchVtableLocked(bltVtable, true, true);
+        if (flipVtable && flipVtable != bltVtable) {
+            hookedAny = PatchVtableLocked(flipVtable, true, true) || hookedAny;
         }
 
         if (dummyContext) dummyContext->Release();
@@ -844,6 +929,7 @@ private:
     std::atomic<uint64_t> pacedPresentCalls_{0};
     std::atomic<uint64_t> allowTearingPresentCalls_{0};
     std::atomic<uint64_t> postPresentHandoffCalls_{0};
+    std::atomic<uint64_t> dummyDiscoveryCount_{0};
 };
 
 } // namespace ugevr

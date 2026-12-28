@@ -7,7 +7,7 @@ public partial class Injector
     ControlledPanelMenu firewatchPanelBinding;
     RewiredPairSample firewatchPanelSample;
     ulong firewatchPanelSequence, firewatchPanelGeneration;
-    RewiredPanelReservation firewatchPanelGate;
+    PairedPanelReservation firewatchPanelGate;
     bool firewatchPanelTriggerDown;
 
     // Called only on the active, identity-checked Rewired owner immediately before publishing its values.
@@ -15,7 +15,7 @@ public partial class Injector
     {
         if (firewatchPanelBinding != null && firewatchPanelGeneration != generation)
             ReleaseFirewatchPanelInput();
-        if (HasCompetingFirewatchInput())
+        if (HasCompetingPanelInput())
         {
             ReleaseFirewatchPanelInput();
             return firewatchPanelGate.Sample(false, false, false, neutral);

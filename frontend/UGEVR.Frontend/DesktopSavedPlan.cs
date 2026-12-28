@@ -20,8 +20,30 @@ internal sealed class DesktopSavedPlan : Label
         AccessibleName = "Saved profile plan";
     }
 
-    internal void ShowResult(IReadOnlyDictionary<string, string> plan, IReadOnlyDictionary<string, string> view,
-        ProfileResolution saved, DateTime now)
+    internal static bool Confirm(Form owner, string executable, string changes)
+    {
+        using var prompt = new Form
+        {
+            Text = "Apply saved changes to this session", Font = owner.Font, StartPosition = FormStartPosition.CenterParent,
+            FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
+            AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(12)
+        };
+        var content = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
+        content.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(520, 0), UseMnemonic = false,
+            Text = $"Apply these saved changes to {executable} now?\n\n{changes}\n\nUnsaved edits are excluded." });
+        var actions = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
+        var cancel = new Button { AutoSize = true, Text = "Cancel", DialogResult = DialogResult.Cancel };
+        actions.Controls.Add(cancel);
+        actions.Controls.Add(new Button { AutoSize = true, Text = "Apply live", DialogResult = DialogResult.OK });
+        content.Controls.Add(actions);
+        prompt.Controls.Add(content);
+        prompt.CancelButton = cancel;
+        prompt.Shown += (_, _) => cancel.Focus();
+        return prompt.ShowDialog(owner) == DialogResult.OK;
+    }
+
+    internal bool ShowResult(IReadOnlyDictionary<string, string> plan, IReadOnlyDictionary<string, string> view,
+        ProfileResolution saved, DateTime now, Func<string, bool>? confirmApply = null)
     {
         string? Get(string key) => plan.GetValueOrDefault(key);
         string? run = Get("run_id"), revision = Get("acknowledged_revision");
@@ -33,8 +55,8 @@ internal sealed class DesktopSavedPlan : Label
             Get("personal_revision") != saved.PersonalRevision.ToString(CultureInfo.InvariantCulture) ||
             Get("plan_sha256") is not { } digest || !ProfileStore.ValidHash(digest))
         {
-            ShowUnavailable("The saved plan or session changed. Review again.");
-            return;
+            ShowMessage("The saved plan or session changed. Review again.");
+            return false;
         }
 
         string? summary = Get("operation_result") switch
@@ -46,14 +68,50 @@ internal sealed class DesktopSavedPlan : Label
         };
         if (summary == null)
         {
-            ShowUnavailable("The controller did not return a supported saved plan result.");
-            return;
+            ShowMessage("The controller did not return a supported saved plan result.");
+            return false;
         }
         reviewedRun = run;
         reviewedRevision = revision;
         reviewedSaved = (saved.GlobalRevision, saved.PersonalRevision);
         Text = summary;
         InvalidateIfChanged(view, now, () => saved);
+        // A modal prompt still pumps refresh events, which may invalidate this review.
+        return reviewedRun != null && Get("operation_result") == "live_pending" &&
+            confirmApply != null && confirmApply(LiveChanges(plan)) && reviewedRun == run;
+    }
+
+    static string LiveChanges(IReadOnlyDictionary<string, string> preview)
+    {
+        var changes = new List<string>();
+        foreach (var key in preview.Keys)
+        {
+            if (!key.StartsWith("desired_", StringComparison.Ordinal)) continue;
+            var field = key["desired_".Length..];
+            var current = preview.GetValueOrDefault("current_" + field);
+            if (current == null || preview.GetValueOrDefault(field + "_pending") != (preview[key] == current ? "false" : "true"))
+                throw new IOException("The plan has inconsistent changes. Review again.");
+        }
+        foreach (var (key, pending) in preview)
+        {
+            if (!key.EndsWith("_pending", StringComparison.Ordinal) || pending == "false") continue;
+            var field = key[..^"_pending".Length];
+            var label = field switch
+            {
+                "Tracking_UnitsPerMeter" => "Game units per meter",
+                "Tracking_RetainGamePitchAndRoll" => "Keep game pitch and roll",
+                "Tracking_CameraSlot" => "Camera slot",
+                _ => throw new IOException("The plan includes a change that cannot be applied live.")
+            };
+            if (pending != "true" || preview.GetValueOrDefault(field + "_apply") != "live" ||
+                preview.GetValueOrDefault("current_" + field) is not { Length: > 0 } current ||
+                preview.GetValueOrDefault("desired_" + field) is not { Length: > 0 } desired ||
+                current.Any(char.IsControl) || desired.Any(char.IsControl))
+                throw new IOException("Incomplete live change. Review again.");
+            changes.Add($"{label}: {current} → {desired}");
+        }
+        if (changes.Count == 0) throw new IOException("The plan did not identify any live changes.");
+        return string.Join(Environment.NewLine, changes);
     }
 
     internal void InvalidateIfChanged(IReadOnlyDictionary<string, string>? current, DateTime now,
@@ -67,7 +125,7 @@ internal sealed class DesktopSavedPlan : Label
             !long.TryParse(Get("injector_sample_utc_ticks"), NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) ||
             ticks <= 0 || ticks > now.Ticks || now.Ticks - ticks > TimeSpan.FromSeconds(10).Ticks)
         {
-            ShowUnavailable("The session changed or its evidence expired. Review the saved plan again.");
+            ShowMessage("The session changed or its evidence expired. Review the saved plan again.");
             return;
         }
 
@@ -75,15 +133,15 @@ internal sealed class DesktopSavedPlan : Label
         {
             var saved = readSaved();
             if (reviewedSaved != (saved.GlobalRevision, saved.PersonalRevision))
-                ShowUnavailable("Saved settings changed. Reopen the editor and review the saved plan again.");
+                ShowMessage("Saved settings changed. Reopen the editor and review the saved plan again.");
         }
         catch (Exception error) when (Program.DesktopLibrary.IsLibraryError(error))
         {
-            ShowUnavailable("Could not verify the saved revisions. Review the saved plan again.");
+            ShowMessage("Could not verify the saved revisions. Review the saved plan again.");
         }
     }
 
-    internal void ShowUnavailable(string message)
+    internal void ShowMessage(string message)
     {
         reviewedRun = reviewedRevision = null;
         Text = message;

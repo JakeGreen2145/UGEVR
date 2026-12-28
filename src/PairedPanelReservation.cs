@@ -1,7 +1,7 @@
 namespace Ugevr
 {
     // Keep held controls out of gameplay across close, cancellation, and owner replacement.
-    internal struct RewiredPanelReservation
+    internal struct PairedPanelReservation
     {
         bool waitingForNeutral;
 

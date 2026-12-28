@@ -123,6 +123,7 @@ try {
     Assert ($frontendRuntime.runtimeOptions.frameworks.name -contains 'Microsoft.WindowsDesktop.App') 'The packaged frontend must include the desktop library.'
     & dotnet run --project (Join-Path $repo 'tests/DesktopLaunchVerification') -c Release -- (Join-Path $extracted 'controller')
     Assert ($LASTEXITCODE -eq 0) 'The desktop launcher refused its own package.'
+    & (Join-Path $repo 'tests/Test-DesktopLaunchLifecycle.ps1') -PackageRoot $extracted
     & (Join-Path $repo 'tests/Test-Frontend.ps1') -FrontendPath $frontend
     & (Join-Path $repo 'tests/Test-FrontendPreferences.ps1') -FrontendPath $frontend
     & (Join-Path $repo 'tests/Test-FrontendSelection.ps1') -FrontendPath $frontend

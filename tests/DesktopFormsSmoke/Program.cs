@@ -43,6 +43,11 @@ static class DesktopFormsSmoke
                     await ExerciseDesktopText(root.FullName, preferences);
                     return;
                 }
+                if (args is ["--quick-settings-only"])
+                {
+                    ExerciseMenuConsent(root.FullName);
+                    return;
+                }
                 if (args is ["--profile-edit-only"])
                 {
                     ExerciseSelectedProfile(Path.Combine(root.FullName, "selected-profile"));
@@ -58,7 +63,7 @@ static class DesktopFormsSmoke
                 Check(GetGuiResources(process.Handle, 0) <= gdi, "GDI handle count grew after form disposal");
                 Check(GetGuiResources(process.Handle, 1) <= user, "USER handle count grew after form disposal");
                 ExerciseSelectedProfile(Path.Combine(root.FullName, "selected-profile"));
-                ExerciseFirewatchConsent(Path.Combine(root.FullName, "firewatch-consent"));
+                ExerciseMenuConsent(root.FullName);
                 await ExerciseDesktopText(Path.Combine(root.FullName, "text-size"), preferences);
                 ExerciseCancelledVrRecovery(Path.Combine(root.FullName, "cancelled-vr"));
             }
@@ -141,7 +146,7 @@ static class DesktopFormsSmoke
             foreach (var button in reopened.Controls.OfType<FlowLayoutPanel>().SelectMany(panel => panel.Controls.OfType<Button>()))
                 if (button.Visible) Check(button.Parent!.ClientRectangle.Contains(button.Bounds), "header action remains fully visible");
 
-            using (var review = new DesktopLaunchDialog(game.Executable, saved, ["Synthetic adapter review"], true, reopened.Font, deploy: true))
+            using (var review = new DesktopLaunchDialog(game.Executable, saved, ["Synthetic adapter review"], FirewatchOffer(), reopened.Font, deploy: true))
             {
                 review.Size = review.MinimumSize;
                 review.Show(reopened);
@@ -269,8 +274,36 @@ static class DesktopFormsSmoke
         Check(!await NeedsRecovery(game), "abandoned prepared launch needs no deployment receipt");
         saved["prepared_mode"] = "false";
         saved["deployment_restored"] = "false";
+        Receipt("conflict");
         FlatYaml.Write(session, saved);
-        Receipt("restored");
+        var store = new DesktopLibraryStore(Path.Combine(data, "Frontend", "library.json"));
+        store.Select(executable, add: true, discoveredGameId: game.GameId);
+        using (var form = new Frontend.DesktopLibrary(data,
+            (_, _, _) => throw new InvalidOperationException("Cleanup must not trigger a launch.")))
+        {
+            form.Show();
+            var launch = Descendants(form).OfType<Button>().Single(button => button.Text == "Launch in VR");
+            bool Message(string text) => Descendants(form).OfType<Label>().Any(label => label.Text.Contains(text));
+            await Until(() => Message("Temporary setup needs recovery") && Message(directory) && !launch.Enabled,
+                "a dead supervisor cannot complete cleanup, show the recovery directory");
+            saved["cleanup_complete"] = "true";
+            saved["state"] = "stopped";
+            saved["failure_kind"] = "initialization";
+            saved["initialization_error"] = "OpenVR initialization failed: 216";
+            saved["last_error"] = saved["initialization_error"];
+            FlatYaml.Write(session, saved);
+            await Until(() => Message("Temporary setup needs recovery"), "show restoration conflict");
+            Check(!launch.Enabled && !Message("Temporary setup restored"), "conflict cannot be presented as clean exit");
+            Receipt("restored");
+            await Until(() => launch.Enabled && Message("No VR session"), "manual restoration unlocks fresh review");
+            Check(Message("OpenVR initialization failed: 216"), "cleanup retains the original VR startup diagnostic");
+        }
+        saved.Remove("failure_kind");
+        saved.Remove("initialization_error");
+        saved["cleanup_complete"] = "false";
+        saved["state"] = "active";
+        saved["last_error"] = "";
+        FlatYaml.Write(session, saved);
 
         foreach (bool remembered in new[] { false, true })
         {
@@ -483,12 +516,40 @@ static class DesktopFormsSmoke
                         ["global_revision"] = snapshot.GlobalRevision.ToString(), ["personal_revision"] = snapshot.PersonalRevision.ToString(),
                         ["plan_sha256"] = new string('a', 64), ["operation_result"] = "restart_required"
                     };
-                    plan.ShowResult(preview, view, snapshot, now);
+                    bool UnexpectedPrompt(string _) => throw new Exception("Ineligible plan offered live apply.");
+                    Check(!plan.ShowResult(preview, view, snapshot, now, UnexpectedPrompt), "mixed plans cannot apply");
                     Check(reviewPlan.TabStop && plan.Visible && plan.Text.Contains("whole saved plan") &&
                           plan.Text.Contains("including any live-capable changes") && plan.Text.Contains("sent no command"),
                         "mixed planner receipt displays a whole-plan restart without partial success");
                     preview["operation_result"] = "live_pending";
-                    plan.ShowResult(preview, view, snapshot, now);
+                    preview["Tracking_UnitsPerMeter_apply"] = "live";
+                    preview["Tracking_UnitsPerMeter_pending"] = "true";
+                    preview["current_Tracking_UnitsPerMeter"] = "1";
+                    preview["desired_Tracking_UnitsPerMeter"] = "2";
+                    preview["Tracking_CameraSlot_apply"] = "live";
+                    preview["Tracking_CameraSlot_pending"] = "true";
+                    preview["current_Tracking_CameraSlot"] = "custom";
+                    preview["desired_Tracking_CameraSlot"] = "0";
+                    string? prompt = null;
+                    Check(!plan.ShowResult(preview, view, snapshot, now, changes => { prompt = changes; return false; }) &&
+                        prompt != null && prompt.Contains("Game units per meter: 1 → 2") && prompt.Contains("Camera slot: custom → 0"),
+                        "cancel shows all proposed changes and refuses live apply");
+                    Check(!plan.ShowResult(preview, view, snapshot, now.AddSeconds(11), UnexpectedPrompt),
+                        "expired evidence cannot prompt for live apply");
+                    Check(!plan.ShowResult(preview, view, snapshot, now, _ =>
+                    {
+                        plan.InvalidateIfChanged(view, now.AddSeconds(11), () => snapshot);
+                        return true;
+                    }), "evidence expiry during approval prevents dispatch");
+                    preview["Tracking_CameraSlot_pending"] = "false";
+                    try
+                    {
+                        plan.ShowResult(preview, view, snapshot, now, UnexpectedPrompt);
+                        throw new Exception("Hidden live changes escaped review.");
+                    }
+                    catch (IOException) { }
+                    preview["Tracking_CameraSlot_pending"] = "true";
+                    Check(plan.ShowResult(preview, view, snapshot, now, _ => true), "fresh live plan takes explicit approval");
                     Check(plan.Text.Contains("separate approval") && plan.Text.Contains("sent no command"),
                         "live-only planner receipt displays saved changes without claiming acknowledgment");
                     plan.InvalidateIfChanged(view, now.AddSeconds(11), () => snapshot);
@@ -568,25 +629,38 @@ static class DesktopFormsSmoke
         Check(!Directory.Exists(Path.Combine(root, "sessions")), "profile switching created no session");
     }
 
-    static void ExerciseFirewatchConsent(string root)
+    const string FirewatchBuild = "170aa58530cefbd07f24b1a10c95bb8cc1dde8cb36642627d1e4d976fa92d7c0";
+    static QuickSettingsTarget? FirewatchOffer() => QuickSettingsTarget.Match("Firewatch.exe", FirewatchBuild, "steam:383870");
+
+    static void ExerciseMenuConsent(string root)
     {
-        const string verifiedBuild = "170aa58530cefbd07f24b1a10c95bb8cc1dde8cb36642627d1e4d976fa92d7c0";
+        ExerciseConsent(Path.Combine(root, "firewatch-consent"), "Firewatch", "383870", FirewatchBuild,
+            "firewatch-observed-v1", "firewatch-quick-settings", "paired Rewired");
+        ExerciseConsent(Path.Combine(root, "outer-consent"), "OuterWilds", "753640",
+            "622d709d1cc428f28526904219e4a9764850f012e9f859c4356f16f5ef9b0265",
+            "outer-wilds-v1", "outer-wilds-quick-settings", "Unity Input System");
+    }
+
+    static void ExerciseConsent(string root, string title, string steam, string verifiedBuild, string preset, string flag, string route)
+    {
         var library = new DesktopLibraryStore(Path.Combine(root, "Frontend", "library.json"));
-        var firewatch = library.Select(Path.Combine(root, "Firewatch.exe"), true, "steam:383870");
+        var target = library.Select(Path.Combine(root, title + ".exe"), true, "steam:" + steam);
         var other = library.Select(Path.Combine(root, "Other.exe"), true, "steam:1000");
         var profiles = Path.Combine(root, "profiles");
-        var store = new ProfileStore(profiles, firewatch.GameId);
-        var empty = DesktopLaunchReview.Resolve(profiles, firewatch, verifiedBuild);
-        Check(!DesktopLaunchReview.OffersFirewatchQuickSettings(firewatch, verifiedBuild, empty), "no saved game profile means no offer");
+        var store = new ProfileStore(profiles, target.GameId);
+        var empty = DesktopLaunchReview.Resolve(profiles, target, verifiedBuild);
+        Check(DesktopLaunchReview.OfferQuickSettings(target, verifiedBuild, empty) == null, "no saved game profile means no offer");
         store.Edit("personal", 0, "Tracking.CameraPreset1", "11,0,0", false);
-        var saved = DesktopLaunchReview.Resolve(profiles, firewatch, verifiedBuild);
-        Check(DesktopLaunchReview.OffersFirewatchQuickSettings(firewatch, verifiedBuild, saved) &&
-              !DesktopLaunchReview.OffersFirewatchQuickSettings(firewatch, new string('b', 64), saved) &&
-              !DesktopLaunchReview.OffersFirewatchQuickSettings(firewatch with { GameId = "steam:1000" }, verifiedBuild, saved),
-            "the offer requires the exact build and stored Firewatch game ID");
-
-        Check(DesktopLaunchReview.FirewatchQuickSettingsArguments(firewatch.Executable, verifiedBuild, firewatch.GameId)
-            .SequenceEqual(["--steam-app-id", "383870", "--game-preset", "firewatch-observed-v1", "--firewatch-quick-settings", "true"]),
+        var saved = DesktopLaunchReview.Resolve(profiles, target, verifiedBuild);
+        var offer = DesktopLaunchReview.OfferQuickSettings(target, verifiedBuild, saved);
+        Check(offer != null &&
+              DesktopLaunchReview.OfferQuickSettings(target, new string('b', 64), saved) == null &&
+              DesktopLaunchReview.OfferQuickSettings(target with { Executable = other.Executable }, verifiedBuild, saved) == null &&
+              DesktopLaunchReview.OfferQuickSettings(target with { GameId = "steam:1000" }, verifiedBuild, saved) == null,
+            "the offer requires the exact build, executable and stored game ID");
+        Check(FirewatchQuickSettingsTarget.Match(target.Executable, verifiedBuild, target.GameId).HasValue == (steam == "383870"),
+            "the legacy Firewatch-only matcher cannot select Outer Wilds");
+        Check(offer!.Arguments().SequenceEqual(["--steam-app-id", steam, "--game-preset", preset, "--" + flag, "true"]),
             "approved launch adds only the verified preset and explicit menu opt-in");
 
         int reviews = 0;
@@ -596,8 +670,8 @@ static class DesktopFormsSmoke
         {
             int attempt = ++reviews;
             string exe = args[1];
-            Check(!retry && !args.Contains("--firewatch-quick-settings"), "initial review carries no menu consent");
-            Check(exe == (attempt == 2 ? other.Executable : firewatch.Executable), "review bound to current selection");
+            Check(!retry && !args.Contains("--" + flag), "initial review carries no menu consent");
+            Check(exe == (attempt == 2 ? other.Executable : target.Executable), "review bound to current selection");
             owner!.BeginInvoke(() =>
             {
                 var dialog = Application.OpenForms.OfType<DesktopLaunchDialog>().SingleOrDefault();
@@ -612,10 +686,24 @@ static class DesktopFormsSmoke
                         dialog!.CancelButton!.PerformClick();
                         return;
                     }
-                    Check(option is { Checked: false } &&
+                    Check(option is { Checked: false } && controls.OfType<Label>().Any(label => label.Text.Contains(route)) &&
                           controls.OfType<Label>().Any(label => label.Text.Contains("Save Profile writes acknowledged changes")),
                         "eligible review starts unchecked with explicit input and persistence consent");
-                    if (attempt == 1) option!.Checked = true;
+                    if (attempt == 1)
+                    {
+                        TextBox Row(string name) => controls.OfType<TextBox>().Single(box => box.AccessibleName == name);
+                        var slot = Row("Tracking.CameraSlot");
+                        var original = slot.Text;
+                        option!.Checked = true;
+                        Check(slot.Text.Contains($"2   ({preset})") && slot.AccessibleDescription!.Contains(preset) &&
+                            Row("Tracking.UnitsPerMeter").Text.Contains(steam == "383870" ? "1.25" : "0.875") &&
+                            Row("Rendering.RenderScale").Text.Contains(steam == "383870" ? "1.25" : "0.75") &&
+                            Row("Tracking.CameraPreset1").Text.Contains("11,0,0   (personal)"),
+                            "opt-in shows effective preset values and preserves overrides");
+                        option.Checked = false;
+                        Check(slot.Text == original && !slot.AccessibleDescription!.Contains(preset), "unchecking restores the original preview");
+                        option.Checked = true;
+                    }
                     controls.OfType<Button>().Single(button => button.DialogResult == DialogResult.OK).PerformClick();
                 }
                 catch (Exception error)
@@ -632,23 +720,23 @@ static class DesktopFormsSmoke
                 return Task.FromResult(2);
             }
 
-            Check(approval?.FirewatchQuickSettings == (attempt == 1), "approved menu consent belongs to this launch only");
-            Check(approval?.ProfileDigest == saved.LaunchDigest(firewatch.GameId, verifiedBuild), "consent binds the reviewed profile");
+            Check(approval?.QuickSettings == (attempt == 1 ? offer : null), "approved menu consent belongs to this launch only");
+            Check(approval?.ProfileDigest == saved.LaunchDigest(target.GameId, verifiedBuild), "consent binds the reviewed profile");
             // Model a controller refusal before a session directory or player is created.
             throw new Frontend.ControllerLaunchRefusal("Synthetic pre-session refusal");
         });
         owner = form;
         form.Show();
         var buttons = Descendants(form).OfType<Button>().ToArray();
-        var firewatchTile = buttons.Single(button => button.Text == "Firewatch");
-        firewatchTile.PerformClick();
+        var targetTile = buttons.Single(button => button.Text == title);
+        targetTile.PerformClick();
         buttons.Single(button => button.Text == "Other").PerformClick();
-        firewatchTile.PerformClick();
+        targetTile.PerformClick();
         Check(reviews == 2, "switching back does not silently retry a refused launch");
         buttons.Single(button => button.Text == "Retry preflight").PerformClick();
         if (failure != null) throw failure;
         Check(reviews == 3 && !Directory.Exists(Path.Combine(root, "sessions")), "explicit fresh retry leaves no fixture session");
-        Console.WriteLine("PASS desktop Firewatch consent eligibility, switching, and fresh retry");
+        Console.WriteLine($"PASS desktop {title} consent eligibility, switching, and fresh retry");
     }
 
     static void CheckLayout(Form form)

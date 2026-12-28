@@ -24,6 +24,13 @@ The controller refuses conflicting files and restores unchanged files it added a
 If restoration fails, check the session's deployment receipt and resolve the conflict
 before launching that copy again. External edits are preserved.
 
+The session bar shows **VR connected** while a ready runtime waits for stereo
+submissions. **VR rendering** requires an active session, a fresh matching
+injector report and at least one submitted stereo pair. It does not verify
+headset delivery. **Turn off VR** leaves the game running. Exit the game
+normally and wait for cleanup. After temporary setup is restored, choose
+**Launch in VR** to review the saved profile again.
+
 After a supervisor crash, close the game and [restore the temporary deployment](session-deployment.md)
 using the original session directory. The library checks that both recorded processes
 have exited and that the receipt shows restoration for the same game folder. Prepared

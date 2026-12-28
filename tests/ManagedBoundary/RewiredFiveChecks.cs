@@ -4,7 +4,7 @@ using System.Text;
 using Ugevr;
 using Valve.VR;
 
-static class RewiredFiveChecks
+static partial class RewiredFiveChecks
 {
     sealed class Runtime
     {
@@ -530,7 +530,7 @@ static class RewiredFiveChecks
         check(b.Values.MoveX>0 && b.Values.MoveY<0 && b.Values.LookX<0 && b.Values.LookY>0 && b.Values.Trigger==.7 && Math.Abs(b.Expires-.6)<1e-9 && b.Readbacks==0,"Independent radial sticks and raw trigger retain signs with500ms expiry and no default readback queries");
         var panelBackend = new Backend();
         var panelFeed = new RewiredFiveInputDiagnostic(() => panelBackend, 5, .2, "refuse", sessionInput: true);
-        var reservation = new RewiredPanelReservation();
+        var reservation = new PairedPanelReservation();
         bool panelOpen = true;
         bool panelWasOpen = false;
         int panelReads = 0;

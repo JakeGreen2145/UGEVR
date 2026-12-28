@@ -36,7 +36,8 @@ public partial class Injector
         if (!ok) throw new Exception(message);
     }
 
-    bool HasCompetingFirewatchInput() => false;
+    bool competing;
+    bool HasCompetingPanelInput() => competing;
 
     void CheckQuickProfileInput()
     {
@@ -59,7 +60,7 @@ public partial class Injector
             DrawPanel(optics, head);
             return captured;
         }
-        panelThread = Thread.CurrentThread;
+        ProductionPanelThread = Thread.CurrentThread;
         ReleaseProductionPanelInput = ReleaseFirewatchPanelInput;
         Check(!Step(false), "neutral input arms the Firewatch binding without capturing gameplay");
         Check(Step(false, stick: true) && panel.Visible && !panel.EditingPlacement,

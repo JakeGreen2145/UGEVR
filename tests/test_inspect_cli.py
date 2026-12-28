@@ -240,10 +240,52 @@ class Inspect(unittest.TestCase):
     def test_loader_product_il2cpp_never_selects_mono(self):
         self.il2cpp()
         report = self.cli()
-        self.assertEqual(report['loader']['intended_product'], report['engine_adapter']['il2_cpp']['diagnostic_loader'])
+        self.assertEqual(report['loader']['intended_product'], 'unavailable')
+        self.assertIn('diagnostic-only', report['engine_adapter']['next_step'])
         write(self.root/'BepInEx/core/BepInEx.dll', self.managed['bep'].read_bytes())
         self.assertEqual(self.cli()['loader']['intended_product'], 'unavailable')
         self.assert_launch_refused('il2cpp_host_unavailable')
+
+    def test_unhollower_is_separate_from_chart_interop_and_mono(self):
+        self.il2cpp()
+        host = 'BepInEx/core/BepInEx.IL2CPP.dll'
+        legacy = 'BepInEx/unhollowed/UnityEngine.CoreModule.dll'
+        write(self.root/host, self.managed['bep'].read_bytes())
+        write(self.root/legacy, self.managed['wrappers'].read_bytes())
+        report = self.cli()
+        adapter = report['engine_adapter']
+        self.assertCountEqual(adapter['il2_cpp']['unhollower_files'], [host, legacy])
+        self.assertEqual(adapter['interop_wrappers']['sources'], [])
+        self.assertFalse(adapter['il2_cpp']['launch_supported'])
+        self.assertEqual(report['loader']['product']['state'], 'partial_or_unknown')
+        self.assertIsNone(report['loader']['product']['product'])
+        self.assertEqual(report['loader']['intended_product'], 'unavailable')
+        self.assert_launch_refused('il2cpp_host_unavailable', 'Unhollower')
+        write(self.root/'BepInEx/interop/UnityEngine.CoreModule.dll', self.managed['wrappers'].read_bytes())
+        self.assertEqual(self.cli()['loader']['product']['state'], 'mixed_or_foreign')
+
+    def test_partial_unhollower_blocks_mono_even_without_core_loader(self):
+        self.mono()
+        self.core('wrappers')
+        for path in ['BepInEx/unhollowed/UnityEngine.CoreModule.dll', 'BepInEx/unhollowed/Il2Cppmscorlib.dll',
+                     'BepInEx/core/UnhollowerBaseLib.dll', 'BepInEx/core/UnhollowerRuntimeLib.dll',
+                     'BepInEx/interop/Il2Cppmscorlib.dll']:
+            with self.subTest(path=path):
+                write(self.root/path, self.managed['wrappers'].read_bytes())
+                report = self.cli()
+                self.assertEqual(report['engine_adapter']['route'], 'loader_conflict')
+                self.assertEqual(report['loader']['intended_product'], 'unavailable')
+                (self.root/path).unlink()
+        write(self.root/'BepInEx/unhollowed/UnityEngine.CoreModule.dll', b'unknown')
+        self.assert_launch_refused('loader_conflict')
+
+    def test_il2cpp_export_names_on_executable_do_not_establish_backend(self):
+        self.il2cpp()
+        write(self.root/'GameAssembly.dll', native(exports=['il2cpp_domain_get', 'il2cpp_runtime_invoke']))
+        report = self.cli()
+        self.assertFalse(report['engine_adapter']['il2_cpp']['export_pair_observed'])
+        self.assertEqual(report['backend']['interpretation'], 'unknown')
+        self.assert_launch_refused('il2cpp_exports_unavailable')
 
     def test_loader_product_foreign_payload_before_session(self):
         self.mono()
@@ -253,10 +295,10 @@ class Inspect(unittest.TestCase):
         script.write_text("throw 'must not deploy'")
         session = self.scope/'refused'
         for relative in ('BepInEx/core/BepInEx.Unity.IL2CPP.dll', 'BepInEx/patchers/Unknown.dll',
+                         'BepInEx/unhollowed/UnityEngine.CoreModule.dll',
                          'GameAssembly.dll', 'UnityPlayer.dll', 'Game_Data/Managed/UnityEngine.dll',
                          'BepInEx/core/Other.dll', 'winhttp.dll', 'doorstop_config.ini'):
             path = dist/relative
-            write(dist/'winhttp.dll', b'partial')
             write(path, b'untrusted')
             result = subprocess.run(['dotnet', str(CLI), 'launch', '--exe', str(self.exe),
                                      '--session-dir', str(session), '--game-root', str(self.root),
@@ -579,9 +621,19 @@ class Inspect(unittest.TestCase):
     def test_data_adjacent_embedded_mono_location(self):
         write(self.data/'Mono/EmbedRuntime/mono.dll',native(exports=['mono_get_root_domain','mono_runtime_invoke'],dll=True))
         self.assertEqual(self.cli()['backend']['interpretation'],'mono_content_candidate')
+    def test_mono_inventory_capacity_with_fixed_loader_probes(self):
+        self.mono()
+        self.core('wrappers')
+        for i in range(213):write(self.data/'Managed'/f'a{i:03}.dll',native(dll=True))
+        report=self.cli()
+        self.assertTrue(report['discovery_complete'])
+        self.assertEqual(report['engine_adapter']['route'],'mono_candidate')
+        self.assertEqual(report['scope']['files_attempted'],262)
+        write(self.data/'Managed'/'overflow.dll',native(dll=True))
+        self.assertIn('artifact_count_exceeded', self.cli(expected=2)['issues'])
     def test_bounded_artifact_inventory_is_never_complete_subset(self):
         for i in range(260):write(self.data/'Managed'/f'a{i:03}.dll',native(dll=True))
-        r=self.cli(expected=2);self.assertFalse(r['discovery_complete']);self.assertIn('artifact_count_exceeded',r['issues']);self.assertLessEqual(r['scope']['files_attempted'],256)
+        r=self.cli(expected=2);self.assertFalse(r['discovery_complete']);self.assertIn('artifact_count_exceeded',r['issues']);self.assertLessEqual(r['scope']['files_attempted'],262)
         self.assertEqual(r['backend']['interpretation'],'unknown_incomplete_inventory')
     def test_directory_count_bound_and_no_implicit_other_data_selection(self):
         self.data.rmdir();(self.root/'Other_Data').mkdir();r=self.cli();self.assertIsNone(r['scope']['data_directory']);self.assertIn('Other_Data',r['scope']['adjacent_data_candidates'])

@@ -25,6 +25,8 @@ public partial class Injector
                 Environment.SetEnvironmentVariable("UGEVR_QUICK_PROFILE", "1");
                 var injector = new Injector(folder, profile: true, controller: null);
                 using (injector.cameras) injector.CheckQuickProfileInput();
+                var outer = new Injector(folder, profile: true, controller: null);
+                using (outer.cameras) outer.CheckOuterPanel();
             }
             finally
             {

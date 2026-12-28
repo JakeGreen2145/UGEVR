@@ -2,7 +2,7 @@
 
 namespace UGEVR.Frontend;
 
-internal sealed record DesktopLaunchApproval(string ProfileDigest, bool FirewatchQuickSettings);
+internal sealed record DesktopLaunchApproval(string ProfileDigest, QuickSettingsTarget? QuickSettings);
 
 internal delegate DesktopLaunchApproval? ApproveDesktopLaunch(
     string executable, string build, IReadOnlyList<string> diagnostics, DesktopDeployment? deployment);
@@ -19,16 +19,9 @@ internal static class DesktopLaunchReview
         ["--exe", game.Executable, "--session-dir", directory,
          "--game-id", game.GameId, "--storage-root", root, "--wait-for-render", "true"];
 
-    internal static bool OffersFirewatchQuickSettings(LibraryGame game, string build, ProfileResolution profile) =>
-        (profile.PersonalRevision > 0 || profile.Metadata.GetValueOrDefault("shared_profile") is { } shared && shared != "absent") &&
-        FirewatchQuickSettingsTarget.Match(game.Executable, build, game.GameId) != null;
-
-    internal static string[] FirewatchQuickSettingsArguments(string executable, string build, string gameId)
-    {
-        if (FirewatchQuickSettingsTarget.Match(executable, build, gameId) is not { } firewatch)
-            throw new InvalidOperationException("The selected launch is ineligible for Firewatch Quick Settings.");
-        return ["--steam-app-id", firewatch.SteamAppId, "--game-preset", firewatch.Preset, "--firewatch-quick-settings", "true"];
-    }
+    internal static QuickSettingsTarget? OfferQuickSettings(LibraryGame game, string build, ProfileResolution profile) =>
+        QuickSettingsTarget.HasStoredProfile(profile.PersonalRevision, profile.Metadata.GetValueOrDefault("shared_profile"))
+            ? QuickSettingsTarget.Match(game.Executable, build, game.GameId) : null;
 
     internal static ProfileResolution Resolve(string root, LibraryGame game, string build)
     {

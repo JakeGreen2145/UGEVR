@@ -360,6 +360,8 @@ public partial class Injector : BaseUnityPlugin
         if (nativeInputHost != null && !nativeInputHost.Active)
             ShutdownNativeInputHost("resume_retry");
         if (nativeInputHost != null || !NativeInputRouteGuard.AllowsOpenVrInput(openXRRequested)) return;
+        // A routing change on resume must not claim grips already in use.
+        if (gamepadBinding?.Dual?.Motion != null || rewiredFiveDiagnostic?.Motion != null) return;
         var routing = ReadNativeInputRouting();
         if (!routing.Enabled) return;
         var bridge = new NativeInputCoordinatorBridge(true, null);
@@ -572,7 +574,8 @@ public partial class Injector : BaseUnityPlugin
     void TickNativeInputHost()
     {
         if (nativeInputHost == null || !nativeInputHost.Active) return;
-        bool vrActiveAndFocused = !quitting && active && runtimeReady && !draining && !tracking.Paused && Application.isFocused;
+        bool vrActiveAndFocused = !quitting && active && runtimeReady && !draining &&
+            !tracking.Recovering && !tracking.Paused && Application.isFocused;
         if (openVrSixDofAdapter != null && system != null && runtimeReady)
         {
             uint leftIndex = system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.LeftHand);
@@ -1021,7 +1024,7 @@ public partial class Injector : BaseUnityPlugin
         rewiredStartCamera=null;
         Logger.LogInfo("REWIRED_DIAGNOSTIC start camera matched after stable submissions");
     }
-    bool HasCompetingFirewatchInput() => nativeInputHost != null && nativeInputHost.Active;
+    bool HasCompetingPanelInput() => nativeInputHost != null && nativeInputHost.Active;
 
     void TickRewiredFiveDiagnostic()
     {

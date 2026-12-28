@@ -87,6 +87,7 @@ namespace Ugevr
         private bool weaponMountQuiesced;
         private bool shutdownLogged;
         private bool sentNeutralAfterPause;
+        private bool comfortAwaitingCenter;
         private ulong tickCount;
 
         public NativeInputRuntimeHost(
@@ -343,7 +344,8 @@ namespace Ugevr
 
         public bool StepComfort(float moveX, float moveY, float turnX, float deltaSeconds)
         {
-            if (!active || faulted || comfortController == null || !comfortController.Enabled)
+            if (!active || faulted || comfortController == null || !comfortController.Enabled || comfortAwaitingCenter ||
+                (lastSixDofFlags & NativeInputSixDofFlags.UiPointerActive) != 0)
             {
                 return false;
             }
@@ -644,23 +646,34 @@ namespace Ugevr
 
             if (active && !faulted && comfortController != null && comfortController.Enabled)
             {
-                if (!vrActiveAndFocused)
+                // Keep the pointer live, but never interpret its menu input as a
+                // comfort turn. A missing hand cannot count as a centered stick.
+                if (!vrActiveAndFocused || sentNeutralAfterPause ||
+                    (effectiveSixDof & NativeInputSixDofFlags.UiPointerActive) != 0)
                 {
+                    comfortAwaitingCenter = true;
                     comfortController.Step(dt, false, 0.0f, 0.0f, 0.0f, out lastComfortOutput);
                 }
-                else if (!sentNeutralAfterPause)
+                else
                 {
+                    float turn = pairBuffer.Right.ThumbstickX;
+                    if (pairBuffer.Right.Connected == 0)
+                    {
+                        comfortAwaitingCenter = true;
+                        turn = 0.0f;
+                    }
+                    else if (comfortAwaitingCenter)
+                    {
+                        if (comfortController.TurnCentered(turn)) comfortAwaitingCenter = false;
+                        turn = 0.0f;
+                    }
                     comfortController.Step(
                         dt,
                         true,
                         pairBuffer.Left.ThumbstickX,
                         pairBuffer.Left.ThumbstickY,
-                        pairBuffer.Right.ThumbstickX,
+                        turn,
                         out lastComfortOutput);
-                }
-                else
-                {
-                    comfortController.Step(dt, true, 0.0f, 0.0f, 0.0f, out lastComfortOutput);
                 }
             }
 

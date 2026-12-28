@@ -20,6 +20,12 @@ internal static partial class Program
         if (!launch.Has("storage-root") || !launch.Has("game-id") || launch.Has("session-config") ||
             launch.Has("provider-exe") || session.GetValueOrDefault("profile_game_id") != launch.Required("game-id"))
             return null;
+        if (session.ContainsKey("requested_game_preset"))
+        {
+            long.TryParse(session.GetValueOrDefault("profile_personal_revision"), NumberStyles.None,
+                CultureInfo.InvariantCulture, out var revision);
+            if (!QuickSettingsTarget.HasStoredProfile(revision, session.GetValueOrDefault("shared_profile"))) return null;
+        }
         return new(["--session-dir", directory, "--storage-root", launch.Required("storage-root"),
             "--game-id", launch.Required("game-id")]);
     }
