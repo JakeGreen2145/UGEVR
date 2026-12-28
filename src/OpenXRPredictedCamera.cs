@@ -65,6 +65,47 @@ namespace Ugevr
             static bool Finite(float value) { return !Single.IsNaN(value) && !Single.IsInfinity(value); }
         }
 
+        struct PredictedEyes : IStereoEyePass
+        {
+            internal OpenXRPredictedCamera renderer;
+            internal OpenXRStereo pair;
+            internal View left, right;
+            internal Camera source;
+            internal Transform transform;
+            internal Vector3 position;
+            internal Quaternion rotation;
+            internal float near, far;
+            internal int mask;
+            internal CameraClearFlags clear;
+            internal Matrix4x4 projection, worldToCamera;
+
+            public bool Draw(int index, RenderTexture target, StereoFrameExecutor frame)
+            {
+                var view = index == 0 ? left : right;
+                renderer.PrepareEye(index, target, pair);
+                var camera = renderer.eye;
+                camera.targetTexture = target;
+                renderer.eyeTransform.position = view.Position;
+                renderer.eyeTransform.rotation = view.Rotation;
+                camera.ResetWorldToCameraMatrix();
+                camera.projectionMatrix = view.Projection;
+                camera.ResetCullingMatrix();
+                return renderer.Draw(index, target, ref view, frame);
+            }
+
+            public bool Current
+            {
+                get
+                {
+                    return renderer.PairCurrent(source) && source &&
+                        UnityValue.Same(transform.position, position) && UnityValue.Same(transform.rotation, rotation) &&
+                        source.nearClipPlane == near && source.farClipPlane == far && source.cullingMask == mask &&
+                        source.clearFlags == clear && UnityValue.Same(source.projectionMatrix, projection) &&
+                        UnityValue.Same(source.worldToCameraMatrix, worldToCamera);
+                }
+            }
+        }
+
         protected bool RenderPair(Camera source, OpenXRStereo pair, TrackingOrigin origin, double scale,
             bool retainTilt, RenderTexture left, RenderTexture right, bool flipY)
         {
@@ -76,15 +117,17 @@ namespace Ugevr
             drawNear = NearLimitMeters > 0 ? Math.Min(near, (float)(NearLimitMeters * scale)) : near;
             drawFar = FarLimitMeters > 0 ? Math.Min(far, (float)(FarLimitMeters * scale)) : far;
             if (!(drawNear > 0 && drawNear < drawFar)) return false;
-            int mask = source.cullingMask;
-            var projection = source.projectionMatrix;
-            var worldToCamera = source.worldToCameraMatrix;
-            var clear = source.clearFlags;
+            var pass = new PredictedEyes
+            {
+                renderer = this, source = source, pair = pair, transform = transform,
+                position = position, rotation = rotation, near = near, far = far,
+                mask = source.cullingMask, clear = source.clearFlags,
+                projection = source.projectionMatrix, worldToCamera = source.worldToCameraMatrix
+            };
 
             // Resolve both views before a render callback can change calibration.
             RigidPose leftPose, rightPose;
             EyeFrustum leftFrustum, rightFrustum;
-            View l, r;
             try
             {
                 var anchor = new RigidPose(new Position(position.x, position.y, position.z),
@@ -94,8 +137,8 @@ namespace Ugevr
                 rightPose = pair.ComposeEye(1, anchor, origin, scale, retainTilt);
                 leftFrustum = pair.Left.Frustum(drawNear, drawFar);
                 rightFrustum = pair.Right.Frustum(drawNear, drawFar);
-                l = new View(leftPose, leftFrustum, flipY);
-                r = new View(rightPose, rightFrustum, flipY);
+                pass.left = new View(leftPose, leftFrustum, flipY);
+                pass.right = new View(rightPose, rightFrustum, flipY);
             }
             catch (ArgumentException) { return false; }
 
@@ -121,26 +164,7 @@ namespace Ugevr
                 PreparePair(pair, drawNear, drawFar);
                 using (var frame = new StereoFrameExecutor(CoordinatorHost, source,
                     leftPose, leftFrustum, rightPose, rightFrustum))
-                {
-                    for (int i = 0; i < 2; ++i)
-                    {
-                        var target = i == 0 ? left : right;
-                        var view = i == 0 ? l : r;
-                        PrepareEye(i, target, pair);
-                        eye.targetTexture = target;
-                        eyeTransform.position = view.Position;
-                        eyeTransform.rotation = view.Rotation;
-                        eye.ResetWorldToCameraMatrix();
-                        eye.projectionMatrix = view.Projection;
-                        eye.ResetCullingMatrix();
-                        if (!Draw(i, target, ref view, frame) || !PairCurrent(source) || !source ||
-                            !UnityValue.Same(transform.position, position) || !UnityValue.Same(transform.rotation, rotation) ||
-                            source.nearClipPlane != near || source.farClipPlane != far || source.cullingMask != mask ||
-                            source.clearFlags != clear || !UnityValue.Same(source.projectionMatrix, projection) ||
-                            !UnityValue.Same(source.worldToCameraMatrix, worldToCamera)) return false;
-                    }
-                }
-                return true;
+                    return frame.Execute(ref pass, left, right);
             }
             finally
             {
