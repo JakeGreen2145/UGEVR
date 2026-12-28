@@ -254,7 +254,11 @@ class Il2CppOpenVrEvidence(unittest.TestCase):
                 native = "DisplayProgressNotification: Build Successful"
                 success = f"UGEVR_SRP_BUILD_SUCCESS pipeline={route} backend=IL2CPP api=D3D11"
                 log = "\n".join(pre + [native, success] + post).encode()
-                evidence.check_srp_inputs(project, route, stage_raw, lock_raw, log)
+                for portable_log in (log.replace(b"\\", b"/"), log.replace(b"/", b"\\")):
+                    evidence.check_srp_inputs(project, route, stage_raw, lock_raw, portable_log)
+                with self.assertRaisesRegex(ValueError, "Wrong pre-build"):
+                    evidence.check_srp_inputs(project, route, stage_raw, lock_raw,
+                                              log.replace(b"PinnedPackages", b"OtherPackages", 1))
                 if route == "HDRP":
                     for changed_module in (None, dict(lock[module], source="local"),
                                            dict(lock[module], depth=1), dict(lock[module], version="2.0.0")):
