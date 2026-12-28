@@ -1,0 +1,157 @@
+﻿using System.Diagnostics;
+using System.Globalization;
+
+namespace UGEVR.Controller;
+
+internal static partial class Program
+{
+    const string FrameUsage = """
+        UGEVR frame prepare --exe PATH --workspace NEW_DIR --steam-app-id ID [--distribution-root PAYLOAD]
+        UGEVR frame run --workspace DIR [--steam-root DIR] [--runtime DIR] [--proton DIR] [--render-scale 0.5] [--game-preset NAME]
+        """;
+
+    static async Task<int> Frame(string[] args)
+    {
+        if (args.Length == 0 || args[0] is "help" or "--help")
+        {
+            Console.WriteLine(FrameUsage);
+            return 0;
+        }
+        var options = new Options(args[1..]);
+        string workspace = Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.Required("workspace")));
+        ProfileStore.CheckPath(workspace);
+        switch (args[0])
+        {
+            case "prepare":
+                options.Allow("workspace", "exe", "distribution-root", "steam-app-id");
+                var payload = options.Has("distribution-root") ? Path.GetFullPath(options.Required("distribution-root"))
+                    : Path.Join(AppContext.BaseDirectory, "payload");
+                PrepareFrame(workspace, Path.GetFullPath(options.Required("exe")), payload, options.Required("steam-app-id"));
+                Console.WriteLine($"Prepared local game in {workspace}");
+                return 0;
+            case "run":
+                options.Allow("workspace", "steam-root", "runtime", "proton", "render-scale", "game-preset");
+                if (!OperatingSystem.IsLinux()) throw new InvalidOperationException("Run the prepared copy on SteamOS.");
+                return await RunFrame(workspace, options);
+            default:
+                throw new ArgumentException(FrameUsage);
+        }
+    }
+
+    static void CheckAppId(string id)
+    {
+        if (!uint.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var n) ||
+            n == 0 || id != n.ToString(CultureInfo.InvariantCulture))
+            throw new ArgumentException("Expected a positive Steam app ID.");
+    }
+
+    // Keep the Steam installation read-only. Publish a separate, reusable copy
+    // only once both the source and the deployed Mono adapter pass inspection.
+    static void PrepareFrame(string workspace, string exe, string payload, string appId)
+    {
+        CheckAppId(appId);
+        RejectReparsePoints(exe);
+        RejectReparsePoints(payload);
+        string source = Path.GetDirectoryName(exe)!;
+        if (Path.Exists(workspace) || !Directory.Exists(Path.GetDirectoryName(workspace)))
+            throw new IOException("Choose a new workspace under an existing directory.");
+        foreach (var root in new[] { source, payload })
+        {
+            string relative = Path.GetRelativePath(root, workspace);
+            if (!Path.IsPathRooted(relative) && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
+                throw new IOException("Keep the workspace outside the game and payload.");
+        }
+        if (!File.Exists(Path.Join(payload, "UnityVRRenderBridge.dll")) ||
+            !File.Exists(Path.Join(payload, "openvr_api.dll")) || !PlayerInspection.HasStartupFiles(payload))
+            throw new IOException("Expected a complete OpenVR distribution payload.");
+        if (PlayerInspection.HasStartupFiles(source))
+            throw new IOException("Select a clean game without a loader.");
+        string hash = HashFileSha256Lower(exe);
+        PlayerInspection.CheckLaunch(exe, hash, null, payload, source, out _, out var before);
+        string staging = workspace + ".preparing-" + Guid.NewGuid().ToString("N");
+        string game = Path.Join(staging, "game");
+        Directory.CreateDirectory(game);
+        try
+        {
+            CopyFrameTree(source, game);
+            CopyFrameTree(payload, game);
+            string name = Path.GetFileName(exe);
+            var adapter = PlayerInspection.CheckLaunch(Path.Join(game, name), hash, null, null, game, out _, out var after);
+            if (!before.SequenceEqual(after)) throw new IOException("Player inputs changed during copy.");
+            FlatYaml.Write(Path.Join(staging, "frame.yaml"), new()
+            {
+                ["executable"] = name, ["steam_app_id"] = appId, ["executable_sha256"] = hash,
+                ["adapter_sha256"] = adapter.InputsSha256!,
+                ["bridge_sha256"] = HashFileSha256Lower(Path.Join(game, "UnityVRRenderBridge.dll")),
+                ["openvr_sha256"] = HashFileSha256Lower(Path.Join(game, "openvr_api.dll"))
+            });
+            Directory.Move(staging, workspace);
+        }
+        catch
+        {
+            Console.Error.WriteLine($"Incomplete copy retained at {staging}");
+            throw;
+        }
+    }
+
+    static void CopyFrameTree(string source, string destination)
+    {
+        var names = Directory.EnumerateFileSystemEntries(destination)
+            .Select(Path.GetFileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        foreach (var entry in new DirectoryInfo(source).EnumerateFileSystemInfos())
+        {
+            Cancellation.Token.ThrowIfCancellationRequested();
+            if ((entry.Attributes & FileAttributes.ReparsePoint) != 0 || !names.Add(entry.Name))
+                throw new IOException($"Link or conflicting Windows filename: {entry.FullName}");
+            string target = Path.Join(destination, entry.Name);
+            if (entry is DirectoryInfo)
+            {
+                Directory.CreateDirectory(target);
+                CopyFrameTree(entry.FullName, target);
+            }
+            else File.Copy(entry.FullName, target);
+        }
+    }
+
+    static async Task<int> RunFrame(string workspace, Options o)
+    {
+        RejectReparsePoints(Path.Join(workspace, "frame.yaml"));
+        var receipt = FlatYaml.Read(Path.Join(workspace, "frame.yaml"));
+        string Field(string key) => receipt.GetValueOrDefault(key) ?? throw new FormatException("Missing Frame field: " + key);
+        string name = Field("executable"), appId = Field("steam_app_id");
+        CheckAppId(appId);
+        if (name != Path.GetFileName(name) || !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
+            throw new FormatException("Expected a local Windows player name.");
+        string game = Path.Join(workspace, "game"), exe = Path.Join(game, name);
+        PlayerInspection.CheckLaunch(exe, Field("executable_sha256"), Field("adapter_sha256"), null, game, out _, out _);
+        if (HashFileSha256Lower(Path.Join(game, "UnityVRRenderBridge.dll")) != Field("bridge_sha256") ||
+            HashFileSha256Lower(Path.Join(game, "openvr_api.dll")) != Field("openvr_sha256"))
+            throw new IOException("Frame render libraries changed. Prepare a fresh copy.");
+
+        string scale = o.Has("render-scale") ? Ugevr.EyeTargetSize.ValidateScale(o.Required("render-scale")) : "0.5";
+        var session = new Dictionary<string, string>
+        {
+            ["run_id"] = Guid.NewGuid().ToString("D"), ["requested_render_scale"] = scale,
+            ["requested_render_preset"] = Ugevr.RenderPreset.CopyEyeFov
+        };
+        if (o.Has("game-preset"))
+        {
+            var preset = Ugevr.GamePreset.Parse(o.Required("game-preset"));
+            preset.CheckTarget(appId, name, Field("executable_sha256"));
+            ApplyGamePreset(session, preset, scale);
+            session["requested_camera_offset"] = Preset(session, session["requested_Tracking_CameraSlot"]).ToString();
+        }
+
+        string directory = Path.Join(workspace, "sessions", session["run_id"]);
+        string compat = Path.Join(workspace, "compatdata");
+        ProfileStore.CheckPath(directory);
+        ProfileStore.CheckPath(compat);
+        var start = ProtonStart(o, exe, appId, compat, directory, session);
+        using var lease = new FileStream(Path.Join(workspace, "frame.lock"), FileMode.OpenOrCreate,
+            FileAccess.ReadWrite, FileShare.None);
+        Directory.CreateDirectory(directory);
+        Directory.CreateDirectory(compat);
+        Console.WriteLine($"Frame session {directory}");
+        return await MonitorFrame(start, directory, session);
+    }
+}

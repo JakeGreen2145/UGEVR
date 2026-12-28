@@ -9,6 +9,22 @@ permissions:
   contents: read
 
 jobs:
+  steam-frame:
+    name: Steam Frame controller (Linux ARM64)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@26b0ec14cb23fa6904739307f278c14f94c95bf1
+        with:
+          dotnet-version: '10.0.x'
+      - run: dotnet run --project tests/SteamFrame -c Release
+      - run: |
+          dotnet publish controller/UGEVR.Controller -c Release -r linux-arm64 --self-contained -o build/frame
+          build/frame/UGEVR.Controller frame help
+
   offline-tests:
     name: Offline VR and distribution tests
     runs-on: ubuntu-latest
