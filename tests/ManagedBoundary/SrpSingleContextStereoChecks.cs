@@ -813,8 +813,13 @@ static class SrpSingleContextStereoChecks
                     }
                     bool reused = owner.TryReuse(ref incoming, out var reusedResult, right);
                     if (!reused && mode.StartsWith("right", StringComparison.Ordinal))
+                    {
                         assert(owner.OcclusionReason.StartsWith("native_", StringComparison.Ordinal) && !owner.RightEyeBound,
                             "Native refusal disarms right eye with a diagnostic for " + mode);
+                        if (mode == "rightSphericalDefaultFar" || mode == "rightTightLayerOffsetOrigin")
+                            assert(owner.NativeRightRefusal == "native_layer_distance",
+                                "Expected native_layer_distance refusal for " + mode + ", got " + owner.NativeRightRefusal);
+                    }
                     assert(reused == (mode == "normal" || mode == "alreadyClear" || mode == "rightReduced" ||
                         mode == "unlimitedBoth" || mode == "unlimitedLeftCappedRight" || mode == "defaultFarLayerDistance") &&
                         (!reused || reusedResult.Id == result.Id), "Recheck at consumption for " + mode);
