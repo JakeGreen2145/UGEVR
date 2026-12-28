@@ -229,7 +229,7 @@ public partial class Injector
             // Keep closure creation in a separate method so C# does not hoist a
             // display class into PumpV5Mono on steady-state frames.
             bool retired = v5.Tick(selected, previous != 0 ? null : CreateV5OwnershipCheck(selected));
-            if (retired) ObserveVrPair();
+            if (retired) ObserveVrPair(v5.LastRetired.Frame.DisplayTime);
             V5Presentation.AfterTick(runtimePacing, desktopSuppression, retired, v5.Submitting && !stopXR,
                 selected, v5.SelectionToken, v5.LastRetired.Frame.Generation,
                 retired && desktopSuppression != null ? SelectCamera() : null);
@@ -263,6 +263,7 @@ public partial class Injector
     void StopV5Mono()
     {
         stopXR = true;
+        DisposePerformancePresets();
         RestoreDesktopSuppressionSafely();
         ReleasePacing();
         ShutdownNativeInputHost("v5_mono_stop");

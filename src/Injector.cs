@@ -324,10 +324,12 @@ public partial class Injector : BaseUnityPlugin
                 " lockDynamicRes=" + srpConfig.EnableDynamicResolutionGuard +
                 " overlayStereo=" + srpConfig.EnableOverlayStackStereo);
         }
+        InitializePerformancePresets();
     }
 
     void DisposeSrpCoordinator()
     {
+        DisposePerformancePresets();
         try { ShutdownOpenVrVrsPolicyWiring(); }
         catch (Exception error) { Logger.LogError("OpenVR VRS policy shutdown failed: " + error); }
         try { ShutdownOpenXrVrsPolicyWiring(); }
@@ -1607,6 +1609,7 @@ public partial class Injector : BaseUnityPlugin
             {
                 ++generation; frameId=0; phase=0; skippedSkewedPairs=0; active=true; tracking.Reset(); ClearTrackingDiagnostic(); AcquireBackground();
                 frameTimeTracker.ResetVrPairClock();
+                InitializePerformancePresets();
                 if(allowDualResume && gamepadBinding!=null) gamepadBinding.RequestDualResume();
                 if(allowRewiredResume && rewiredFiveDiagnostic!=null)
                 {
@@ -1741,9 +1744,10 @@ public partial class Injector : BaseUnityPlugin
         }
     }
 
-    void ObserveVrPair()
+    void ObserveVrPair(long displayTime = 0)
     {
-        frameTimeTracker.RecordVrPairTimestamp(Stopwatch.GetTimestamp());
+        float elapsedMs = frameTimeTracker.RecordCompletedPairMs(Stopwatch.GetTimestamp());
+        if (performancePresets != null) RecordPerformancePair(elapsedMs, displayTime);
     }
 
     // Unity can complete the render-thread wait during the desktop render.

@@ -85,7 +85,9 @@ public partial class Injector : UnityEngine.Object
         }
     }
     int observedPairs;
-    void ObserveVrPair() { ++observedPairs; }
+    void ObserveVrPair(long displayTime) { ++observedPairs; }
+    void InitializePerformancePresets() {}
+    void DisposePerformancePresets() {}
     Camera SelectCamera()
     {
         if (cameraError) { Host.failed = true; throw new InvalidOperationException("camera"); }

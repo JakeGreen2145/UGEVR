@@ -327,7 +327,7 @@ namespace UnityEngine
         }
     }
     public static class Time { public static int frameCount; public static float timeScale=1; }
-    public enum ShadowQuality { Disable, All }
+    public enum ShadowQuality { Disable, HardOnly, All }
     public struct Vector4 { public float x,y,z,w; public static Vector4 zero => default; }
     public partial class Camera : Component
     {

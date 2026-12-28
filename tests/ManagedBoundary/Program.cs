@@ -77,6 +77,7 @@ class Program
             SrpVrsPolicyWiringChecks.Run(Assert);
             SrpStereoDynamicResolutionAdapterChecks.Run(Assert);
             SrpHarmonyReuseHooksChecks.Run(Assert);
+            VrPerformancePresetHostChecks.Run(Assert);
             Console.WriteLine("SRP coordinator, volume, light/shadow, Built-in, renderer-feature, HDRP FrameSettings, PPv2, shadow-handoff, right-eye cull, eye-target parity, camera-stack, dynres-guard & diagnostics checks passed: " + checks);
             return;
         }
@@ -221,6 +222,7 @@ class Program
         SrpVrsPolicyWiringChecks.Run(Assert);
         SrpStereoDynamicResolutionAdapterChecks.Run(Assert);
         SrpHarmonyReuseHooksChecks.Run(Assert);
+        VrPerformancePresetHostChecks.Run(Assert);
         NativeInputCoordinatorBridgeChecks.Run(Assert);
         NativeInputRuntimeHostChecks.Run(Assert);
         NativeInputOpenXrSourceChecks.Run(Assert);

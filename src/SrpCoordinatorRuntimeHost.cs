@@ -571,6 +571,9 @@ namespace Ugevr
         public long ShaderStateRollbackFailures =>
             shaderGlobalStateGuard != null ? shaderGlobalStateGuard.ReadDiagnostics().RollbackFailures : 0L;
         public SrpStereoQualityPresetController QualityPresetController => qualityPresetController;
+        // Pair cadence includes runtime waits. Keep it separate from the VRS
+        // controller's active-work samples so neither EMA sees two ticks per pair.
+        internal VrPerformancePresetHost PerformancePresets { get; set; }
         public SrpStereoQualityPreset LastQualityPreset =>
             qualityPresetController != null && Active ? qualityPresetController.ActivePreset : SrpStereoQualityPreset.Balanced;
         public SrpStereoHeadroomState LastHeadroomState =>
@@ -1464,6 +1467,9 @@ namespace Ugevr
             var qualityRec = qualityActive
                 ? qualityPresetController.GetRecommendation()
                 : new SrpStereoQualityRecommendation(false, SrpStereoQualityPreset.Balanced, SrpStereoHeadroomState.Disabled, 1.0f, SrpPostFxSafetyMask.None, 1, 0f, 0f);
+            var performance = PerformancePresets;
+            if (Active && performance != null && performance.Recommendation.Enabled)
+                qualityRec = performance.Recommendation;
             bool foveationActive = foveationPolicyAdapter != null && Active;
             var foveationTier = foveationActive ? foveationPolicyAdapter.ActiveTier : SrpFoveationTier.Disabled;
             var foveationMode = foveationActive ? foveationPolicyAdapter.Aggressiveness : SrpFoveationAggressiveness.Off;
@@ -1530,7 +1536,9 @@ namespace Ugevr
                 qualityRec.RenderScale,
                 qualityRec.MaxMsaaSamples,
                 foveationTier,
-                foveationMode);
+                foveationMode,
+                performance != null ? performance.PairSamples : 0,
+                performance != null ? performance.Scale.ApplyCount : 0);
         }
 
         // Records a live stereo frame time (ms) into the opt-in quality preset controller and
@@ -1966,6 +1974,7 @@ namespace Ugevr
             lastRenderScaleResult = default(SrpRenderScaleCheckResult);
             lastProjectionParityResult = default(SrpStereoProjectionParityResult);
             try { if (qualityPresetController != null) qualityPresetController.Reset(); } catch { }
+            PerformancePresets?.Dispose();
             try { if (foveationPolicyAdapter != null) foveationPolicyAdapter.Reset(); } catch { }
             var shaderStateEx = TryReleaseActiveShaderStateScope();
             if (shaderStateEx != null)
@@ -2517,6 +2526,7 @@ namespace Ugevr
             lastProjectionParityResult = default(SrpStereoProjectionParityResult);
             if (qualityPresetController != null)
                 qualityPresetController.Reset();
+            PerformancePresets?.Dispose();
             if (foveationPolicyAdapter != null)
                 foveationPolicyAdapter.Reset();
             var shaderStateRollbackEx = TryReleaseActiveShaderStateScope();

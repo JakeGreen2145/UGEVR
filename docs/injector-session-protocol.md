@@ -141,6 +141,20 @@ for the simulated 90 Hz pose source, 30 Hz desktop and half-speed game
 clock. Both schedules must advance 0.5 game seconds and 25 physics steps
 per simulated second. This does not measure actual player cadence.
 
+### VR quality and dynamic resolution
+
+In the Mono injector's BepInEx `[Rendering]` section, start with `VrQualityPreset = Balanced` for a fixed cap. For adaptive scaling on a supported SRP asset, set `DynamicResolution = true`. Both work independently of `EnableSrpCoordinator`. Restart after editing the config. To return to the defaults, use `VrQualityPreset = Off` and `DynamicResolution = false` and clear any environment overrides.
+
+| Preset | Built-in (OpenVR, OpenXR D3D11 and V5 Mono) | Fixed SRP scale cap |
+| --- | --- | --- |
+| Quality | Cap MSAA at 4x | 1.0 |
+| Balanced | Cap MSAA at 2x and cascades at 2, disable soft particles | 0.95 |
+| Performance | Cap cascades at 2, limit shadows to hard, disable MSAA, soft particles and realtime reflection probes | 0.85 |
+
+Dynamic resolution uses the preset's tuning and adjusts a writable URP or HDRP `renderScale` between `DynamicResolutionMinScale` (default 0.7, range 0.5–1) and `DynamicResolutionMaxScale` (default 1, range 0.5–1.5). Unsupported assets are skipped. The timing signal includes waits between completed pairs. Set `TargetFrameRateHz` to 45–240 to override automatic refresh detection (default 0, fallback 90 Hz). This sets a timing budget and leaves the headset refresh rate unchanged.
+
+`UGEVR_SRP_DYNAMIC_RESOLUTION` and `UGEVR_SRP_QUALITY_PRESET` override their switches with 1 or 0. Enabling presets without a selection chooses Balanced. These global settings can also affect desktop rendering. VR shutdown restores owned settings. Built-in yields individual fields changed by the game. An SRP asset swap or unexpected scale change restores the modified asset's original scale and stops adjusting it for that session. Check the `VR_PERFORMANCE` log lines for activation and restoration.
+
 ### Shared rendering and culling settings
 
 The S1 adapter rejects a non-x64 or non-D3D11 process before passing any texture pointer to the native bridge. It retains the game's near/far clip and occlusion setting by default. Invalid clip distances fail with an actionable error. `Rendering.DisableOcclusionCulling=false` is an explicit, logged fidelity remedy when enabled; it affects eye rendering and restores the game value afterward. Runtime correctness still needs frustum-edge and culling probes.

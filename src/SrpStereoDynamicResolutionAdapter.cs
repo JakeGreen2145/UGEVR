@@ -610,7 +610,8 @@ namespace Ugevr
                 ++framesSinceLastApply;
 
             float delta = Math.Abs(clamped - appliedScale);
-            if (delta < config.ChangeDeadband || delta == 0f)
+            if ((delta < config.ChangeDeadband || delta == 0f) &&
+                appliedScale >= config.MinScale && appliedScale <= config.MaxScale)
             {
                 ++skippedDeadbandCount;
                 return true;
