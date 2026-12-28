@@ -62,6 +62,7 @@ class Program
             Console.WriteLine("Eye culling checks passed: " + checks);
             return;
         }
+        if (args.Length == 1 && args[0] == "--auto-detect") { RuntimeAutoDetectChecks.Run(Assert); Console.WriteLine("Auto-detection checks passed: " + checks); return; }
         if (args.Length == 1 && args[0] == "--srp-coordinator")
         {
             RunSuites("Srp");
