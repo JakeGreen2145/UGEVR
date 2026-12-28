@@ -108,7 +108,7 @@ static class RuntimeAutoDetectChecks
             var hud = new OverlayStartup();
             hud.ApplyPreset(game.Render);
             check(!srp.Coordinator && !srp.AutomaticPass && !Auto.Input("auto", true, game != null).Enabled &&
-                Auto.Foveation("auto", true, game != null) == Preset.Off && hud.DepthSlice &&
+                hud.DepthSlice &&
                 hud.CaptureOverlayCanvases && !hud.CaptureScreenCameraCanvases, "Preserve named preset " + name);
         }
         foreach (bool present in new[] { false, true })
@@ -143,13 +143,9 @@ static class RuntimeAutoDetectChecks
 
     static void Foveation(Action<bool, string> check)
     {
-        var preset = Auto.Foveation("auto", true, false);
-        check(preset == Preset.Balanced && Auto.Foveation("auto", false, false) == Preset.Off,
-            "Only D3D11 NVIDIA candidates probe Balanced by default");
-        foreach (Preset value in Enum.GetValues<Preset>())
-            check(Auto.Foveation(value.ToString(), true, false) == value, "Explicit preset " + value);
-        foreach (var value in new[] { "Off", "false", "disabled", "invalid" })
-            check(Auto.Foveation(value, true, false) == Preset.Off, "Explicit or invalid mode fails closed");
+        var preset = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: true),
+            _ => null).FoveatedRendering;
         var route = new SessionRoute(new[] { "game", "-ugevrOpenXR", @"C:\xr\openxr_loader.dll" });
         ResolvedSession Resolve(string gaze, string env) => new ResolvedSession(route, default, preset,
             Auto.Enabled(gaze, true), .005f, false, key => key == D3D11NvapiVrsBridge.OptInEnvironmentKey ? env : null);

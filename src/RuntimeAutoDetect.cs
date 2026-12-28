@@ -77,15 +77,6 @@ namespace Ugevr
             return NativeInputRoutingConfig.Resolve(value, null);
         }
 
-        internal static FoveatedRenderingPreset Foveation(string value, bool d3d11Nvidia, bool preset)
-        {
-            if (Auto(value)) return d3d11Nvidia && !preset ? FoveatedRenderingPreset.Balanced : FoveatedRenderingPreset.Off;
-            if (Is(value, "Conservative") || value == "1") return FoveatedRenderingPreset.Conservative;
-            if (Is(value, "Balanced") || value == "2" || Is(value, "true") || Is(value, "on")) return FoveatedRenderingPreset.Balanced;
-            if (Is(value, "Performance") || value == "3") return FoveatedRenderingPreset.Performance;
-            return FoveatedRenderingPreset.Off;
-        }
-
         // The NVAPI bridge probes the actual device on the first live eye.
         // Host construction alone proves neither VRS nor tracked gaze.
         internal static string VrsMode(D3D11NvapiVrsRuntimeHost host, bool supported)

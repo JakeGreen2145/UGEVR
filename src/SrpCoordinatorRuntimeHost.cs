@@ -160,6 +160,7 @@ namespace Ugevr
         Camera activeEyeCamera;
         int activeEyeIndex = -1;
         StereoCullAction activeEyeCullAction;
+        string leftCullFallback, rightCullFallback;
 
         public SrpCoordinatorConfig Config => config;
         public SrpStereoPipelineCoordinator Coordinator => coordinator;
@@ -530,6 +531,12 @@ namespace Ugevr
             activeEyeCamera = eye.Camera;
             activeEyeIndex = eye.Index;
             activeEyeCullAction = scope.CullDecision.Action;
+            if (eye.Index == 0)
+            {
+                leftCullFallback = scope.CullDecision.FallbackReason;
+                rightCullFallback = null;
+            }
+            else rightCullFallback = scope.CullDecision.FallbackReason;
             eyeLeaseActive = true;
             eyeLeaseGeneration = eye.Generation;
             return true;
@@ -841,10 +848,20 @@ namespace Ugevr
             LogDiagnostics();
         }
 
+        string FormatCheckpoint()
+        {
+            var bridge = reuse.SingleContextBridge;
+            return SrpCoordinatorDiagnostics.FormatLine(BuildDiagnosticsSnapshot()) +
+                " singleContextPairs=" + (bridge?.PairsCompleted ?? 0) +
+                " singleContextFallbacks=" + (bridge?.Fallbacks ?? 0) +
+                " leftCullFallback=" + (leftCullFallback ?? "none") +
+                " rightCullFallback=" + (rightCullFallback ?? "none");
+        }
+
         void LogDiagnostics()
         {
             if (logInfo == null || disposed) return;
-            try { logInfo(SrpCoordinatorDiagnostics.FormatLine(BuildDiagnosticsSnapshot())); }
+            try { logInfo(FormatCheckpoint()); }
             catch { }
         }
 
@@ -1067,7 +1084,7 @@ namespace Ugevr
                 LastFaultMessage = stage + ": " + LastFaultException.Message;
                 if (logInfo != null && !disposed)
                 {
-                    try { logInfo(SrpCoordinatorDiagnostics.FormatLine(BuildDiagnosticsSnapshot())); }
+                    try { logInfo(FormatCheckpoint()); }
                     catch { }
                 }
             }

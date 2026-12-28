@@ -6,8 +6,6 @@ using UnityEngine;
 
 public partial class Injector
 {
-    string lastSingleContextStatus;
-
     // OpenVR borrows the game camera and may render a separate HUD. These
     // references are scoped to one pair and never survive on the injector.
     struct OpenVrEyes : IStereoEyePass, IStereoCameraDraw<OpenVrEyes.BorrowedDraw>
@@ -90,16 +88,6 @@ public partial class Injector
             return false;
         }
 
-        StereoPairProgress SkipSingleContext(string reason)
-        {
-            if (owner.lastSingleContextStatus != reason)
-            {
-                owner.lastSingleContextStatus = reason;
-                owner.Logger.LogInfo("SRP_SINGLE_CONTEXT_FALLBACK reason=" + reason);
-            }
-            return StereoPairProgress.None;
-        }
-
         StereoPairProgress TryExecuteSingleContext(StereoFrameExecutor frameExecutor, RenderTexture left, RenderTexture right)
         {
             if (!frameExecutor.SingleContextReady) return StereoPairProgress.None;
@@ -107,18 +95,16 @@ public partial class Injector
                 return StereoPairProgress.None;
 
             bool stacked = owner.viewport != null && owner.viewport.Stacked;
-            string blocker = stacked ? "camera_stack" : overlays != null ? "overlay" :
-                owner.rootEye != null ? "root_eye" : jitter != null ? "jitter" :
-                taa != null || owner.outerTaa != null ? "taa_history" :
-                owner.eyeShadows != null ? "eye_shadows" : owner.singleViewScript != null ? "single_view" :
-                owner.useEyeCullingMatrix ? "eye_culling_matrix" : owner.eyeHdr != null ? "eye_hdr" :
-                owner.restoreBorrowedCameraCurrent ? "camera_current" : pairCaptureEnabled ? "capture" : null;
-            if (blocker != null) return SkipSingleContext(blocker);
+            if (stacked || overlays != null || owner.rootEye != null || jitter != null || taa != null ||
+                owner.outerTaa != null || owner.eyeShadows != null || owner.singleViewScript != null ||
+                owner.useEyeCullingMatrix || owner.eyeHdr != null || owner.restoreBorrowedCameraCurrent ||
+                pairCaptureEnabled)
+                return StereoPairProgress.None;
 
             var bridge = frameExecutor.Host.SingleContextBridge;
-            if (bridge == null || !bridge.IsValid) return SkipSingleContext("bridge_invalid");
+            if (bridge == null || !bridge.IsValid) return StereoPairProgress.None;
             var pipeline = owner.srpCamera;
-            if (pipeline != null && bridge.PipelineKind != pipeline.Pipeline) return SkipSingleContext("pipeline_changed");
+            if (pipeline != null && bridge.PipelineKind != pipeline.Pipeline) return StereoPairProgress.None;
 
             // Stage the right eye first so the borrowed camera remains on the left.
             var rightView = PrepareSingleContextEye(1, right);
@@ -132,7 +118,7 @@ public partial class Injector
             if (outcome == SrpSingleContextOutcome.NotAttempted || outcome == SrpSingleContextOutcome.NotArmed)
             {
                 if (subRectActive) camera.rect = new Rect(0, 0, 1, 1);
-                return SkipSingleContext(outcome == SrpSingleContextOutcome.NotArmed ? "not_armed" : "camera_pass_declined");
+                return StereoPairProgress.None;
             }
 
             if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 10);
@@ -140,7 +126,6 @@ public partial class Injector
             VerifyFarClip(true);
             if (outcome == SrpSingleContextOutcome.CompletedBothEyes)
             {
-                owner.lastSingleContextStatus = null;
                 camera.rect = new Rect(0, 0, 1, 1);
                 owner.ProtectWorld(left);
                 owner.ProtectWorld(right);
@@ -149,7 +134,6 @@ public partial class Injector
             }
             if (outcome == SrpSingleContextOutcome.LeftEyeOnlyFallback)
             {
-                SkipSingleContext("left_eye_only");
                 camera.rect = new Rect(0, 0, 1, 1);
                 owner.ProtectWorld(left);
                 if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 11);
