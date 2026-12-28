@@ -12,11 +12,9 @@ namespace Ugevr
     {
         const string Owner = "dev.codex.unityvrinjector.vrs.d3d11";
         readonly Harmony harmony = new Harmony(Owner);
+        readonly D3D11VrsRenderGraphDraws renderGraph;
         [ThreadStatic] static D3D11VrsSrpDraws active;
-        readonly ShaderTagId[] opaque = {
-            new ShaderTagId("UniversalForward"), new ShaderTagId("LightweightForward"),
-            new ShaderTagId("Forward"), new ShaderTagId("ForwardOnly"), new ShaderTagId("GBuffer")
-        };
+        readonly ShaderTagId[] opaque = D3D11VrsRenderGraphDraws.BuildOpaqueTags();
         Camera expectedCamera;
         RenderTexture target;
         CommandBuffer begin, end;
@@ -38,7 +36,9 @@ namespace Ugevr
                         finalizer: new HarmonyMethod(typeof(D3D11VrsSrpDraws), "After"));
                     ++count;
                 }
-                if (count == 0) throw new NotSupportedException("No compatible SRP DrawRenderers.");
+                renderGraph = D3D11VrsRenderGraphDraws.TryCreate();
+                if (count == 0 && renderGraph == null)
+                    throw new NotSupportedException("No compatible SRP DrawRenderers or RenderGraph DrawRendererList.");
                 RenderPipelineManager.beginCameraRendering += CameraBegin;
                 RenderPipelineManager.endCameraRendering += CameraEnd;
             }
@@ -54,9 +54,11 @@ namespace Ugevr
             matchDepth = nestedOtherDepth = 0;
             matching = inside = false;
             active = this;
+            if (renderGraph != null) renderGraph.Begin(scene, enable, restore);
         }
         public void End()
         {
+            if (renderGraph != null) renderGraph.End();
             active = null;
             expectedCamera = null;
             target = null;
@@ -84,6 +86,7 @@ namespace Ugevr
             {
                 matching = false;
             }
+            if (renderGraph != null) renderGraph.SetMatching(matching);
         }
         void CameraEnd(ScriptableRenderContext context, Camera camera)
         {
@@ -101,6 +104,7 @@ namespace Ugevr
             {
                 matching = false;
             }
+            if (renderGraph != null) renderGraph.SetMatching(matching);
         }
 
         static void Before(ref ScriptableRenderContext __instance, ref DrawingSettings __1,
@@ -134,6 +138,7 @@ namespace Ugevr
         public void Dispose()
         {
             End();
+            if (renderGraph != null) renderGraph.Dispose();
             RenderPipelineManager.beginCameraRendering -= CameraBegin;
             RenderPipelineManager.endCameraRendering -= CameraEnd;
             foreach (var method in typeof(ScriptableRenderContext).GetMethods())

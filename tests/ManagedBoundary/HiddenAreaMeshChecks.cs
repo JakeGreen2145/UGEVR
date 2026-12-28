@@ -45,7 +45,7 @@ namespace UnityEngine.Rendering
 {
     public enum TextureDimension { Tex2D, Tex2DArray }
     public enum CameraEvent { BeforeDepthTexture, BeforeGBuffer, BeforeForwardOpaque }
-    public class CommandBuffer : IDisposable
+    public partial class CommandBuffer : IDisposable
     {
         public string name;
         public Mesh Mesh;
