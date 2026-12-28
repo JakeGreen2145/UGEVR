@@ -19,6 +19,7 @@ struct InstanceStatus : StereoExtent {
     const char* failedCall = nullptr;
     std::optional<XrResult> failure, destroyInstance;
     DWORD loaderError = ERROR_SUCCESS;
+    XrExtent2Di warpExtent{};
     bool ready = false, stopped = false;
     bool depthEnabled = false, spaceWarpEnabled = false, eyeGazeSupported = false;
 };
@@ -232,6 +233,12 @@ struct InstanceCore {
             handle = XR_NULL_HANDLE;
             result = create(&info, &handle);
         }
+        if (status.spaceWarpEnabled && result == XR_ERROR_EXTENSION_NOT_PRESENT) {
+            status.spaceWarpEnabled = false;
+            --info.enabledExtensionCount;
+            handle = XR_NULL_HANDLE;
+            result = create(&info, &handle);
+        }
         if (XR_SUCCEEDED(result)) instance = handle;
         destroy = release;
         if (result != XR_SUCCESS || !instance)
@@ -261,6 +268,20 @@ struct InstanceCore {
             status.eyeGazeSupported = get(instance, "xrGetSystemProperties", &raw) == XR_SUCCESS && raw &&
                 Function<PFN_xrGetSystemProperties>(raw)(instance, system, &properties) == XR_SUCCESS &&
                 eyes.supportsEyeGazeInteraction == XR_TRUE;
+        }
+        // Optional even when advertised. Never invent a fallback resolution.
+        if (status.spaceWarpEnabled) {
+            PFN_xrVoidFunction raw{};
+            XrSystemSpaceWarpPropertiesFB warp{XR_TYPE_SYSTEM_SPACE_WARP_PROPERTIES_FB};
+            XrSystemProperties properties{XR_TYPE_SYSTEM_PROPERTIES, &warp};
+            if (get(instance, "xrGetSystemProperties", &raw) == XR_SUCCESS && raw &&
+                Function<PFN_xrGetSystemProperties>(raw)(instance, system, &properties) == XR_SUCCESS &&
+                warp.recommendedMotionVectorImageRectWidth && warp.recommendedMotionVectorImageRectHeight &&
+                warp.recommendedMotionVectorImageRectWidth <= Graphics::limit &&
+                warp.recommendedMotionVectorImageRectHeight <= Graphics::limit) {
+                status.warpExtent = {static_cast<int32_t>(warp.recommendedMotionVectorImageRectWidth),
+                                     static_cast<int32_t>(warp.recommendedMotionVectorImageRectHeight)};
+            } else status.spaceWarpEnabled = false;
         }
 
         constexpr auto stereo = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;

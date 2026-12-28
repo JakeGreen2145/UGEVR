@@ -156,10 +156,12 @@ static class SrpCoordinatorRuntimeHostChecks
         second.Record(42);
         check(!second.Bind(7, handle), "Matching token and generation cannot cross pipelines");
         first.BeginRender();
-        check(first.Bind(7, handle) && first.TryReuse(out var value) && value == 41,
-            "Nested render shares the outer cull context");
+        check(!first.Bind(7, handle) && !first.TryReuse(out _),
+            "Nested render cannot bind or consume the outer cull context");
         first.EndRender();
-        check(first.RightEyeBound, "Nested exit preserves outer binding");
+        first.Record(41);
+        check(first.Capture(7, ref handle) && first.Bind(7, handle) && first.TryReuse(out var value) && value == 41 && !first.RightEyeBound,
+            "Outer render consumes its bound cull handle once");
         first.EndRender();
         first.BeginRender();
         first.Record(43);

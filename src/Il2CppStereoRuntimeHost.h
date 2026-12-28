@@ -1,13 +1,19 @@
 #pragma once
 
+#include "HiddenAreaMesh.h"
 #include "Il2CppEyeTexturePool.h"
 #include "Il2CppIcallBridge.h"
 #include "Il2CppRenderTextureBridge.h"
 #include "Il2CppRuntimeApi.h"
 #include "Il2CppStereoCoordinator.h"
+#include "Il2CppStereoRuntimeAbi.h"
+#include <d3d11.h>
+#include <wrl/client.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
 namespace ugevr::il2cpp {
 
@@ -127,7 +133,8 @@ public:
     // lease if rendering fails. Zero steady-state heap allocations.
     Il2CppStereoHostStatus RenderStereoFrame(
         const Il2CppStereoHostFrameDesc& frameDesc,
-        Il2CppStereoSubmission* outSubmission) noexcept;
+        Il2CppStereoSubmission* outSubmission,
+        const UgevrIl2CppPerformanceOptionsC* performance = nullptr) noexcept;
 
     // Retires a previously returned `leaseToken` after downstream GPU work completes.
     // Valid both while active and during quiesced shutdown.
@@ -153,12 +160,23 @@ private:
     static Il2CppStereoHostStatus MapPoolStatus(Il2CppEyeTexturePoolStatus st) noexcept;
     static Il2CppStereoHostStatus MapCoordinatorStatus(Il2CppStereoCoordinatorStatus st) noexcept;
     void RefreshPoolDiagnostics() noexcept;
+    void StopVrs() noexcept;
+    void PrepareEyeEvents(const UgevrIl2CppPerformanceOptionsC& options, const Il2CppEyeTextureTarget& target,
+        uint32_t generation, const Il2CppMat4& projection, uint32_t eye, UgevrIl2CppEyeEventsC& events) noexcept;
 
     // Member declaration order preserves destructor dependency safety:
     // coordinator_ -> eyePool_ -> rtBridge_ (rtBridge_ outlives eyePool_).
     Il2CppRenderTextureBridge rtBridge_{};
     Il2CppEyeTexturePool eyePool_{};
     Il2CppStereoCoordinator coordinator_{};
+    Microsoft::WRL::ComPtr<ID3D11Device> vrsDevice_;
+    uint32_t vrsOwner_ = 0;
+    void* vrsCallback_ = nullptr;
+    void* probedResource_[2]{};
+    uint32_t probedGeneration_[2]{};
+    uint64_t probeToken_[2]{};
+    std::shared_ptr<std::atomic<uint64_t>> d3d11ThreadSafety_[2]; // packed (token << 2) | safety (0=Unknown,1=ST,2=MT)
+    HiddenAreaMesh hiddenArea_[2];
 
     bool initialized_ = false;
     bool shuttingDown_ = false;

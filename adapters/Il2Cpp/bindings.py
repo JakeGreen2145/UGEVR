@@ -325,7 +325,10 @@ def bindings(client):
             diagnostics = types[0].removesuffix("*")
         signature = "delegate* unmanaged[Cdecl]<" + ", ".join(types + [managed(result)]) + ">"
         fields.append(f"    internal readonly {signature} {name};")
-        loads.append(f'        {name} = ({signature})NativeLibrary.GetExport(handle, "{symbol}");')
+        if name == "RenderStereoFrameWithPerformance":
+            loads.append(f'        {name} = NativeLibrary.TryGetExport(handle, "{symbol}", out var optional) ? ({signature})optional : null;')
+        else:
+            loads.append(f'        {name} = ({signature})NativeLibrary.GetExport(handle, "{symbol}");')
     layouts = abi_types(source, status)
     client_code = client_binding(source, client, status, init, diagnostics)
     return layouts + client_code + f"""internal readonly unsafe struct {module}Api : INativeModule<{status}, {diagnostics}>, INativeStartup<{status}, {init}>

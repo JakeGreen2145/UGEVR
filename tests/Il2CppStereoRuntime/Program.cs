@@ -405,9 +405,15 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 // Frame 1 with Built-In SRP (baseline, SrpSwapped=false)
                 mock.SetSrpMode(0);
                 Il2CppStereoSessionFrameRequest req = StereoMockDll.MakeFrameRequest(1280, 720);
+                req.Performance = new UgevrIl2CppPerformanceOptionsNative
+                {
+                    EyeScale = 0.78f,
+                    FoveatedRenderingPreset = Il2CppFoveatedRendering.Quality
+                };
                 Require(session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult res1) == UgevrIl2CppAbiStatus.Ok,
                     $"{label}: Frame 1 failed");
                 Require(res1.RequiresLeaseRetirement && res1.LeaseToken != 0 &&
+                        res1.Submission.Width == 1024 && res1.Submission.Height == 576 &&
                         res1.HasSrpInfo && res1.SrpInfo.SrpKind == UgevrIl2CppSrpKind.BuiltIn && !res1.SrpSwapped,
                     $"{label}: Frame 1 SRP/lease state mismatch");
 
@@ -423,8 +429,10 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                     $"{label}: exact lease retire failed");
 
                 // SRP swap: BuiltIn -> URP (swap #1), steady URP (no swap), URP -> HDRP (swap #2)
+                req.Performance = null;
                 mock.SetSrpMode(1);
                 Require(session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult resUrp) == UgevrIl2CppAbiStatus.Ok &&
+                        resUrp.Submission.Width == 1280 && resUrp.Submission.Height == 720 &&
                         resUrp.HasSrpInfo && resUrp.SrpInfo.SrpKind == UgevrIl2CppSrpKind.URP && resUrp.SrpSwapped,
                     $"{label}: expected URP swap");
                 Require(session.RetireFrameLease(resUrp.LeaseToken) == UgevrIl2CppAbiStatus.Ok, $"{label}: retire URP failed");
@@ -566,6 +574,8 @@ namespace Ugevr.Il2CppStereoRuntimeTests
 
             Require(sizeof(StereoFallbackTableNative) == 336, $"StereoFallbackTableNative size {sizeof(StereoFallbackTableNative)} != 336");
             Require(sizeof(UgevrIl2CppInitParamsNative) == 64, $"UgevrIl2CppInitParamsNative size {sizeof(UgevrIl2CppInitParamsNative)} != 64");
+            Require(sizeof(UgevrIl2CppPerformanceOptionsNative) == 64, "Performance options ABI size mismatch");
+            Require(sizeof(UgevrIl2CppEyeEventsNative) == 40, "Eye events ABI size mismatch");
 
             RunAbiSuite(args[0], args[1], isUnity6000: false);
             RunAbiSuite(args[0], args[2], isUnity6000: true);

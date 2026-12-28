@@ -19,6 +19,15 @@ namespace Ugevr
         readonly Camera[] eyes=new Camera[2];
         readonly Component[] eyeAdditional=new Component[2];
         readonly RenderTexture[] targets=new RenderTexture[2];
+        SrpSingleContextEyeSession singleContextSession;
+        readonly Action scRenderEye0,scOnEye0End,scOnEye1Begin,scOnEye1End,scBeforeArmEye0;
+        readonly Action<int,Camera> scOnEyeBegin;
+        HiddenAreaMeshPass scLeftHiddenArea,scRightHiddenArea;
+        D3D11VrsCamera scVrs;
+        Matrix4x4 scLeftVrsProj,scRightVrsProj;
+        EyeView scSample;
+        HiddenAreaMeshPass.Scope scActiveHidden;
+        D3D11VrsCamera.Lease scActiveVrs;
         Camera owner;
         Component ownerAdditional;
         TemporalHistory temporal;
@@ -53,6 +62,12 @@ namespace Ugevr
                 foreach (var field in extra) field.SetValue(destination, field.GetValue(source));
                 persistent.SetValue(destination, BoxedTrue);
             });
+            scRenderEye0 = SingleContextRenderEye0;
+            scBeforeArmEye0 = SingleContextBeforeArmEye0;
+            scOnEyeBegin = SingleContextOnEyeBegin;
+            scOnEye0End = SingleContextOnEye0End;
+            scOnEye1Begin = SingleContextOnEye1Begin;
+            scOnEye1End = SingleContextOnEye1End;
         }
 
         static Action<object,object> TryBindCopyExtraAndPersistent(Type additional,FieldInfo[] extra,FieldInfo persistent)
@@ -262,8 +277,187 @@ namespace Ugevr
             if (usingTaa) temporal.Check(rendering, eye);
         }
 
+        void PrepareSingleContextEye(Camera source,Component data,int eye,RenderTexture eyeTarget,
+            Vector3 eyePos,Quaternion eyeRot,Matrix4x4 eyeView,Matrix4x4 eyeProj,bool taa)
+        {
+            targets[eye]=eyeTarget;
+            if(eyes[eye]==null) eyes[eye]=Create(eye);
+            var camera=eyes[eye];
+            camera.CopyFrom(source);
+            camera.enabled=false;
+            if(taa) camera.depthTextureMode|=DepthTextureMode.MotionVectors|DepthTextureMode.Depth;
+            camera.transform.position=eyePos;
+            camera.transform.rotation=eyeRot;
+            camera.rect=new Rect(0,0,1,1);
+            camera.targetTexture=eyeTarget;
+            camera.worldToCameraMatrix=eyeView;
+            camera.projectionMatrix=eyeProj;
+            camera.ResetCullingMatrix();
+            var hd=eyeAdditional[eye]!=null?eyeAdditional[eye]:camera.GetComponent(additional);
+            copyTo(data,hd);
+            copyExtraAndPersistent(data,hd);
+            if(taa && ResetHistoryOnFrameGap) temporal.Prepare(camera,eye);
+        }
+
+        internal SrpSingleContextOutcome TryRenderSingleContextPair(
+            Camera source,EyeView sample,object pipeline,
+            RenderTexture leftTarget,Vector3 leftPos,Quaternion leftRot,Matrix4x4 leftView,Matrix4x4 leftProj,Matrix4x4 leftVrsProj,
+            RenderTexture rightTarget,Vector3 rightPos,Quaternion rightRot,Matrix4x4 rightView,Matrix4x4 rightProj,Matrix4x4 rightVrsProj,
+            StereoFrameExecutor frame,HiddenAreaMeshPass leftHiddenArea,HiddenAreaMeshPass rightHiddenArea,D3D11VrsCamera vrs)
+        {
+            if(!frame.SingleContextReady) return SrpSingleContextOutcome.NotAttempted;
+            var bridge=frame.Host.SingleContextBridge;
+            if(bridge==null || !bridge.IsValid || bridge.PipelineKind!=RenderPipelineKind.HighDefinition)
+                return SrpSingleContextOutcome.NotAttempted;
+            if(!ReferenceEquals(rendering,null))
+                return SrpSingleContextOutcome.NotAttempted;
+            if(source==null || leftTarget==null || rightTarget==null || leftTarget==rightTarget || !ReferenceEquals(Select(),pipeline))
+                return SrpSingleContextOutcome.NotAttempted;
+
+            var data=(owner==source && ownerAdditional!=null)?ownerAdditional:source.GetComponent(additional);
+            if(data==null || getCustom(data))
+                return SrpSingleContextOutcome.NotAttempted;
+            int mode=antialiasing(data);
+            bool taa=mode==taaMode;
+            if(dynamicResolution(data) || passthrough(data) || (!taa && mode!=noneMode))
+                return SrpSingleContextOutcome.NotAttempted;
+
+            try
+            {
+                if(owner!=source || !ReferenceEquals(asset,pipeline) || usingTaa!=taa ||
+                   (!ReferenceEquals(targets[0],null) && targets[0]!=leftTarget) ||
+                   (!ReferenceEquals(targets[1],null) && targets[1]!=rightTarget))
+                    Dispose();
+
+                if(singleContextSession==null)
+                {
+                    singleContextSession=SrpSingleContextEyeSession.TryCreate();
+                    if(singleContextSession==null) return SrpSingleContextOutcome.NotAttempted;
+                }
+
+                usingTaa=taa;
+                if(taa && temporal==null) temporal=new TemporalHistory(additional.Assembly);
+                owner=source;
+                ownerAdditional=data;
+                asset=pipeline;
+
+                PrepareSingleContextEye(source,data,0,leftTarget,leftPos,leftRot,leftView,leftProj,taa);
+                PrepareSingleContextEye(source,data,1,rightTarget,rightPos,rightRot,rightView,rightProj,taa);
+
+                rendering=eyes[0];
+                scLeftHiddenArea=leftHiddenArea;
+                scRightHiddenArea=rightHiddenArea;
+                scVrs=vrs;
+                scLeftVrsProj=leftVrsProj[0,0]>0 && leftVrsProj[1,1]>0 ? leftVrsProj : leftProj;
+                scRightVrsProj=rightVrsProj[0,0]>0 && rightVrsProj[1,1]>0 ? rightVrsProj : rightProj;
+                scSample=sample;
+                scActiveHidden=default(HiddenAreaMeshPass.Scope);
+                scActiveVrs=default(D3D11VrsCamera.Lease);
+
+                bool useShadows=frame.UseShadows;
+                var outcome=singleContextSession.Execute(
+                    frame.Host,
+                    bridge,
+                    eyes[0],
+                    eyes[1],
+                    Time.frameCount,
+                    useShadows ? QualitySettings.shadowDistance : 0f,
+                    useShadows ? QualitySettings.shadowCascades : 0,
+                    useShadows && QualitySettings.shadows!=ShadowQuality.Disable,
+                    false,
+                    scRenderEye0,
+                    scOnEyeBegin,
+                    scOnEye0End,
+                    scOnEye1Begin,
+                    scOnEye1End,
+                    scBeforeArmEye0);
+
+                if(outcome==SrpSingleContextOutcome.CompletedBothEyes)
+                {
+                    if(eyes[0]==null || eyes[1]==null || eyes[0].enabled || eyes[1].enabled ||
+                       eyes[0].targetTexture!=leftTarget || eyes[1].targetTexture!=rightTarget ||
+                       !leftTarget || !rightTarget || !leftTarget.IsCreated() || !rightTarget.IsCreated() ||
+                       !ReferenceEquals(Select(),pipeline))
+                        return SrpSingleContextOutcome.FailedMidPair;
+                    if(taa)
+                    {
+                        temporal.Check(eyes[0],0);
+                        temporal.Check(eyes[1],1);
+                    }
+                }
+                else if(outcome==SrpSingleContextOutcome.LeftEyeOnlyFallback)
+                {
+                    if(eyes[0]==null || eyes[0].enabled || eyes[0].targetTexture!=leftTarget ||
+                       !leftTarget || !leftTarget.IsCreated() || !ReferenceEquals(Select(),pipeline))
+                        return SrpSingleContextOutcome.FailedMidPair;
+                    if(taa) temporal.Check(eyes[0],0);
+                }
+                return outcome;
+            }
+            catch { Dispose(); throw; }
+            finally
+            {
+                try { CloseSingleContextPeripherals(); } catch { }
+                scLeftHiddenArea=scRightHiddenArea=null;
+                scVrs=null;
+                scSample=null;
+                try
+                {
+                    if(eyes[0]!=null) eyes[0].targetTexture=null;
+                    if(eyes[1]!=null) eyes[1].targetTexture=null;
+                }
+                finally { rendering=null; }
+            }
+        }
+
+        void SingleContextRenderEye0() => eyes[0].Render();
+
+        void SingleContextBeforeArmEye0()
+        {
+            if(scLeftHiddenArea!=null)
+                scActiveHidden=scLeftHiddenArea.Begin(eyes[0],targets[0],0);
+            if(scVrs!=null)
+                scActiveVrs=scVrs.Begin(eyes[0],0,scLeftVrsProj,ignoredSibling: eyes[1],alreadyBegun: false);
+        }
+
+        void SingleContextOnEyeBegin(int eyeIdx,Camera cam)
+        {
+            if(scSample!=null)
+            {
+                scSample.Eye=eyeIdx;
+                scSample.RecordEye(cam);
+            }
+        }
+
+        void SingleContextOnEye0End() => CloseSingleContextPeripherals();
+
+        void SingleContextOnEye1Begin()
+        {
+            if(scRightHiddenArea!=null)
+                scActiveHidden=scRightHiddenArea.Begin(eyes[1],targets[1],1);
+            if(scVrs!=null)
+                scActiveVrs=scVrs.Begin(eyes[1],1,scRightVrsProj,ignoredSibling: null,alreadyBegun: true);
+        }
+
+        void SingleContextOnEye1End() => CloseSingleContextPeripherals();
+
+        void CloseSingleContextPeripherals()
+        {
+            var v=scActiveVrs;
+            scActiveVrs=default(D3D11VrsCamera.Lease);
+            var h=scActiveHidden;
+            scActiveHidden=default(HiddenAreaMeshPass.Scope);
+            try { v.Dispose(); }
+            finally { h.Dispose(); }
+        }
+
         public override void Dispose()
         {
+            if(singleContextSession!=null)
+            {
+                singleContextSession.Dispose();
+                singleContextSession=null;
+            }
             for(int i=0;i<2;i++)
             {
                 if(eyes[i]!=null)

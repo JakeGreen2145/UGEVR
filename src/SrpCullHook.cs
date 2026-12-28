@@ -24,17 +24,21 @@ namespace Ugevr
         {
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
             var methods = pipelineType.GetMethods(flags);
+            MethodInfo arrayOverload = null;
             for (int i = 0; i < methods.Length; ++i)
             {
                 var m = methods[i];
                 if (m.Name != "Render" || m.ReturnType != typeof(void)) continue;
                 var ps = m.GetParameters();
-                if (ps.Length == 2 && ps[0].ParameterType == contextType &&
-                    (ps[1].ParameterType == typeof(Camera[]) ||
-                     (ps[1].ParameterType.IsGenericType && ps[1].ParameterType.GetGenericTypeDefinition() == typeof(List<>))))
+                if (ps.Length != 2 || ps[0].ParameterType != contextType) continue;
+                if (ps[1].ParameterType.IsGenericType &&
+                    ps[1].ParameterType.GetGenericTypeDefinition() == typeof(List<>) &&
+                    ps[1].ParameterType.GetGenericArguments()[0] == typeof(Camera))
                     return m;
+                if (ps[1].ParameterType == typeof(Camera[]))
+                    arrayOverload = m;
             }
-            return null;
+            return arrayOverload;
         }
 
         internal SrpCullHook(object pipeline, SrpXrLayout layout, SrpHookSet patches,
@@ -53,7 +57,8 @@ namespace Ugevr
 
         // HDRP calls TryCull directly in Render. URP calls Cull inside RenderSingleCamera.
         // In either case, only the outer Render owns the lifetime of the native results.
-        internal void Install(Type bridge, MethodInfo render, MethodInfo inner = null)
+        internal void Install(Type bridge, MethodInfo render, MethodInfo inner = null,
+            MethodInfo innerPrefix = null, MethodInfo innerFinalizer = null)
         {
             const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
             var prefix = bridge.GetMethod("BeforeRender", flags);
@@ -61,7 +66,7 @@ namespace Ugevr
             var rewrite = bridge.GetMethod("TranspileCull", flags);
             if (prefix == null || finalizer == null || rewrite == null) return;
             patches.Patch(render, prefix, finalizer: finalizer, transpiler: inner == null ? rewrite : null);
-            if (inner != null) patches.Patch(inner, transpiler: rewrite);
+            if (inner != null) patches.Patch(inner, prefix: innerPrefix, transpiler: rewrite, finalizer: innerFinalizer);
             Valid = matched;
         }
 

@@ -108,9 +108,11 @@ namespace Ugevr
         public bool CullInstalled => !disposed && hooks.Cull != null && hooks.Cull.IsValid;
         public bool ShadowInstalled => !disposed && hooks.Shadows != null && hooks.Shadows.IsReady &&
                                        hooks.Globals != null && hooks.Globals.IsValid;
+        public bool SingleContextInstalled => !disposed && hooks.SingleContext != null && hooks.SingleContext.IsValid;
         public ISrpCullResultsBridge CullBridge => hooks.Cull;
         public ISrpShadowPassSuppressor ShadowSuppressor => hooks.Shadows;
         public ISrpShadowGlobalBridge ShadowGlobalBridge => hooks.Globals;
+        public ISrpSingleContextStereoBridge SingleContextBridge => hooks.SingleContext;
 
         SrpStereoReuseInstaller(
             RenderPipelineKind pipelineKind,
@@ -264,6 +266,7 @@ namespace Ugevr
             ISrpCullResultsBridge cull = null;
             ISrpShadowPassSuppressor shadows = null;
             ISrpShadowGlobalBridge globals = null;
+            ISrpSingleContextStereoBridge singleContext = null;
             SrpRendererHooks hooks = null;
             try
             {
@@ -296,33 +299,45 @@ namespace Ugevr
                             hdrpXrSystemTypeOverride, hdrpXrPassTypeOverride);
                 }
 
+                if (config.SingleContextStereo && cull != null)
+                {
+                    singleContext = SrpSingleContextStereoBridge.TryInstallInternal(
+                        asset, logWarning, hookBackendOverride,
+                        urp ? urpPipelineTypeOverride : hdrpPipelineTypeOverride,
+                        scriptableRenderContextTypeOverride);
+                }
+
                 if (cull == null && shadows == null)
                 {
+                    Release(hooks, cull, shadows, singleContext);
                     if (logInfo != null)
-                        logInfo("SRP_STEREO_REUSE_UNAVAILABLE pipeline=" + kind + " cull=false shadow=false");
+                        logInfo("SRP_STEREO_REUSE_UNAVAILABLE pipeline=" + kind + " cull=false shadow=false singleContext=false");
                     return null;
                 }
 
-                hooks = new SrpRendererHooks(asset, cull, globals, shadows);
+                hooks = new SrpRendererHooks(asset, cull, globals, shadows, singleContext);
                 var installer = new SrpStereoReuseInstaller(kind, asset, hooks, logInfo);
                 if (logInfo != null)
                     logInfo("SRP_STEREO_REUSE_INSTALLED pipeline=" + kind +
                             " cull=" + installer.CullInstalled +
-                            " shadow=" + installer.ShadowInstalled);
+                            " shadow=" + installer.ShadowInstalled +
+                            " singleContext=" + installer.SingleContextInstalled);
                 return installer;
             }
             catch (Exception ex)
             {
-                Release(hooks, cull, shadows);
+                Release(hooks, cull, shadows, singleContext);
                 if (logWarning != null)
                     logWarning("SRP_STEREO_REUSE install failed closed: " + ex.Message);
                 return null;
             }
         }
 
-        static void Release(SrpRendererHooks hooks, ISrpCullResultsBridge cull, ISrpShadowPassSuppressor shadows)
+        static void Release(SrpRendererHooks hooks, ISrpCullResultsBridge cull, ISrpShadowPassSuppressor shadows,
+            ISrpSingleContextStereoBridge singleContext)
         {
             hooks?.Dispose();
+            try { (singleContext as IDisposable)?.Dispose(); } catch { }
             try { (cull as IDisposable)?.Dispose(); } catch { }
             try { (shadows as IDisposable)?.Dispose(); } catch { }
         }
@@ -342,7 +357,7 @@ namespace Ugevr
         {
             if (disposed) return;
             disposed = true;
-            Release(hooks, hooks.Cull, hooks.Shadows);
+            Release(hooks, hooks.Cull, hooks.Shadows, hooks.SingleContext);
             if (logInfo != null)
             {
                 try { logInfo("SRP_STEREO_REUSE_DISPOSED pipeline=" + pipelineKind); }

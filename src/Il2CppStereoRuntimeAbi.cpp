@@ -175,9 +175,10 @@ UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_PollSrp(
     });
 }
 
-UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_RenderStereoFrame(
+static int32_t RenderStereoFrame(
     const UgevrIl2CppFrameDescC* frameDesc,
-    UgevrIl2CppSubmissionC* outSubmission) noexcept {
+    UgevrIl2CppSubmissionC* outSubmission,
+    const UgevrIl2CppPerformanceOptionsC* options) noexcept {
     const UgevrIl2CppAbiStatus descHdr = abi.ValidateHeader(frameDesc);
     if (descHdr != UgevrIl2CppAbi_Ok) return descHdr;
     if (const auto header = abi.PrepareOutput(outSubmission); header != UgevrIl2CppAbi_Ok) return header;
@@ -206,7 +207,7 @@ UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_RenderStereoFrame(
         desc.forceRediscover = (frameDesc->forceRediscover != 0u);
 
         Il2CppStereoSubmission sub;
-        const Il2CppStereoHostStatus hostSt = state->host.RenderStereoFrame(desc, &sub);
+        const Il2CppStereoHostStatus hostSt = state->host.RenderStereoFrame(desc, &sub, options);
 
         outSubmission->hostStatus = static_cast<int32_t>(sub.status);
         outSubmission->poolStatus = static_cast<int32_t>(sub.poolStatus);
@@ -256,6 +257,21 @@ UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_RenderStereoFrame(
 
         return MapHostStatus(hostSt);
     });
+}
+
+UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_RenderStereoFrame(
+    const UgevrIl2CppFrameDescC* frameDesc,
+    UgevrIl2CppSubmissionC* outSubmission) noexcept {
+    return RenderStereoFrame(frameDesc, outSubmission, nullptr);
+}
+
+UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_RenderStereoFrameWithPerformance(
+    const UgevrIl2CppFrameDescC* frameDesc,
+    const UgevrIl2CppPerformanceOptionsC* options,
+    UgevrIl2CppSubmissionC* outSubmission) noexcept {
+    const auto status = abi.ValidateHeader(options);
+    if (status != UgevrIl2CppAbi_Ok) return status;
+    return RenderStereoFrame(frameDesc, outSubmission, options);
 }
 
 UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_RetireFrameLease(

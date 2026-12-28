@@ -198,6 +198,28 @@ static class OverlayIsolationChecks
             assert(renderFailure && timedCamera.targetTexture==null && timing.DiagnosticJson().Contains("\"uiAttempted\":true,\"uiReturned\":false"),"Timing records a failed UI render while retaining exception propagation and target cleanup");
             for(int i=0;i<20;++i) timing.RecordScan("bounded",1,1,true,0,0);
             assert(timing.DiagnosticJson().Contains("\"scanCapacity\":16") && !timing.DiagnosticJson().Contains("\"droppedScans\":0"),"Per-pair scan timing evidence has a fixed record capacity");
+
+            // Regression (R1 P1 #6): when SpaceWarp uses a separate right-eye camera freshly copied from an
+            // all-layers desktop camera, ApplyMaskTo(rightCamera) must apply the prepared HUD exclusion mask.
+            Canvas.Instances.Clear();Resources.Extras.Clear();
+            var hudRect=new RectTransform {localScale=new Vector3(1,1,1),sizeDelta=new Vector2(1920,1080),pivot=new Vector2(.5f,.5f)};
+            hudRect.gameObject.layer=5;
+            var hudCanvas=new Canvas {name="spacewarp hud",renderMode=RenderMode.ScreenSpaceOverlay,Rects=new[]{hudRect},Renderers=new CanvasRenderer[0]};
+            hudCanvas.gameObject=hudRect.gameObject;Canvas.Instances.Add(hudCanvas);
+            var leftScene=new Camera {nearClipPlane=.3f,farClipPlane=100,cullingMask=~0};
+            var rightScene=new Camera {nearClipPlane=.3f,farClipPlane=100,cullingMask=~0};
+            using(var hudScope=new OverlayCanvasScope(leftScene,1,2,false))
+            {
+                hudScope.SetCommonHead(new RigidPose(new Position(0,1.6,0),Orientation.Identity));
+                hudScope.UseAfterEffectsCamera(new Camera(),20);
+                hudScope.ApplyEye(0);
+                assert(hudScope.SelectedCount==1 && (leftScene.cullingMask & (1<<20))==0,"Left scene camera excludes isolated HUD layer");
+                assert((rightScene.cullingMask & (1<<20))!=0,"Freshly copied right camera initially still includes isolated HUD layer");
+                hudScope.ApplyMaskTo(rightScene);
+                assert(rightScene.cullingMask==hudScope.AppliedMask && (rightScene.cullingMask & (1<<20))==0,
+                    "ApplyMaskTo excludes isolated HUD layer on separate SpaceWarp right-eye camera");
+            }
+            Canvas.Instances.Clear();Resources.Extras.Clear();
         }
         finally {Canvas.Instances.Clear();Canvas.ForceAction=null;Resources.Extras.Clear();Resources.QueryTypes.Clear();LayerMask.Name=null;}
     }

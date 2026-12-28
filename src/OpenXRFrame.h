@@ -24,6 +24,10 @@ struct Adapter : ImageAdapter {
     virtual int32_t BeginFrame() noexcept = 0;
     virtual int32_t LocateStereo(const Frame&, bool& valid) noexcept = 0;
     virtual ImageAdapter* Depth() noexcept { return nullptr; }
+    // Only request the two optional images after a qualified stereo write.
+    virtual ImageAdapter* Motion() noexcept { return nullptr; }
+    virtual ImageAdapter* WarpDepth() noexcept { return nullptr; }
+    virtual void WriteWarp() noexcept {}
     virtual bool WriteStereo(const Frame&, uint32_t index) noexcept = 0;
     virtual int32_t EndFrame(const Frame&, bool includeProjection) noexcept = 0;
 };
@@ -49,7 +53,7 @@ struct Report {
     struct DepthReport {
         std::optional<int32_t> acquire, imageWait, retry, release;
         bool imageOutstanding = false;
-    } depth;
+    } depth, motion, warpDepth;
 
     FrameFailure Failure() const noexcept;
 };

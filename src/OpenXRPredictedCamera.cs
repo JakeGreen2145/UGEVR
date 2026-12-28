@@ -65,11 +65,15 @@ namespace Ugevr
     internal abstract class OpenXRPredictedCamera
     {
         internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
+        internal Func<int, int, EyeTargetSet> SelectTargets { get; set; }
         internal EyeClipLimits ClipLimits { get; set; }
         internal RigidPose? MotionAnchor { get; set; }
         protected Camera eye;
         Transform eyeTransform;
-        GameObject owner;
+        GameObject owner, rightOwner;
+        Camera leftCamera, rightCamera;
+        protected virtual bool SeparateEyes { get { return false; } }
+        protected RigidPose AppAnchor { get; private set; }
         readonly Camera.CameraCallback onPreRenderCheck;
         RenderTexture drawTarget;
         Matrix4x4 drawWorldToCamera, drawCulling, drawProjection;
@@ -86,7 +90,9 @@ namespace Ugevr
         protected void DestroyEye()
         {
             if (owner) UnityEngine.Object.Destroy(owner);
-            owner = null;
+            if (rightOwner) UnityEngine.Object.Destroy(rightOwner);
+            owner = rightOwner = null;
+            leftCamera = rightCamera = null;
             eye = null;
             eyeTransform = null;
         }
@@ -124,6 +130,7 @@ namespace Ugevr
         struct PredictedEyes : IStereoEyePass
         {
             internal OpenXRPredictedCamera renderer;
+            internal OpenXRStereo pair;
             internal View left, right;
             internal Camera source;
             internal Transform transform;
@@ -137,6 +144,9 @@ namespace Ugevr
             public bool Draw(int index, RenderTexture target, StereoFrameExecutor frame)
             {
                 var view = index == 0 ? left : right;
+                if (index == 1 && renderer.SeparateEyes)
+                    renderer.SelectEye(renderer.rightCamera, source);
+                renderer.PrepareEye(index, target, pair);
                 var camera = renderer.eye;
                 camera.targetTexture = target;
                 renderer.eyeTransform.position = view.Position;
@@ -170,7 +180,7 @@ namespace Ugevr
             if (!ClipLimits.TryResolve(near, far, scale, out drawNear, out drawFar)) return false;
             var pass = new PredictedEyes
             {
-                renderer = this, source = source, transform = transform,
+                renderer = this, pair = pair, source = source, transform = transform,
                 position = position, rotation = rotation, near = near, far = far,
                 mask = source.cullingMask, clear = source.clearFlags,
                 projection = source.projectionMatrix, worldToCamera = source.worldToCameraMatrix
@@ -184,6 +194,7 @@ namespace Ugevr
                 var anchor = new RigidPose(new Position(position.x, position.y, position.z),
                     new Orientation(rotation.x, rotation.y, rotation.z, rotation.w));
                 if (MotionAnchor.HasValue) anchor = MotionAnchor.Value;
+                AppAnchor = anchor;
                 leftPose = pair.ComposeEye(0, anchor, origin, scale, retainTilt);
                 rightPose = pair.ComposeEye(1, anchor, origin, scale, retainTilt);
                 leftFrustum = pair.Left.Frustum(drawNear, drawFar);
@@ -193,45 +204,70 @@ namespace Ugevr
             }
             catch (ArgumentException) { return false; }
 
-            if (!eye)
+            if (!leftCamera || (SeparateEyes && !rightCamera))
             {
                 DestroyEye();
                 owner = new GameObject("UGEVR predicted eye");
                 owner.hideFlags = HideFlags.HideAndDontSave;
-                eye = owner.AddComponent<Camera>();
-                eyeTransform = eye.transform;
-                eye.enabled = false;
+                leftCamera = owner.AddComponent<Camera>();
+                leftCamera.enabled = false;
+                if (SeparateEyes)
+                {
+                    rightOwner = new GameObject("UGEVR predicted right eye");
+                    rightOwner.hideFlags = HideFlags.HideAndDontSave;
+                    rightCamera = rightOwner.AddComponent<Camera>();
+                    rightCamera.enabled = false;
+                }
             }
 
+            // Freeze both render targets before any camera callbacks. Only the
+            // original pair may be handed to the transport, even on a scale step.
+            var scaled = SelectTargets == null || !CanScale ? null : SelectTargets(left.width, left.height);
+            var drawLeft = scaled == null ? left : scaled.Eyes[0];
+            var drawRight = scaled == null ? right : scaled.Eyes[1];
             var active = RenderTexture.active;
             try
             {
-                eye.CopyFrom(source);
-                eye.enabled = false;
-                eye.nearClipPlane = drawNear;
-                eye.farClipPlane = drawFar;
-                eye.stereoTargetEye = StereoTargetEyeMask.None;
-                eye.rect = new Rect(0, 0, 1, 1);
-                PreparePair(pair, drawNear, drawFar);
+                SelectEye(leftCamera, source);
+                PreparePair(pair, drawNear, drawFar, drawLeft, drawRight);
                 using (var frame = new StereoFrameExecutor(CoordinatorHost, source,
                     leftPose, leftFrustum, rightPose, rightFrustum))
-                    return frame.Execute(ref pass, left, right);
+                    if (!frame.Execute(ref pass, drawLeft, drawRight)) return false;
             }
             finally
             {
                 try
                 {
-                    if (eye)
-                    {
-                        eye.enabled = false;
-                        eye.targetTexture = null;
-                    }
+                    if (leftCamera) { leftCamera.enabled = false; leftCamera.targetTexture = null; }
+                    if (rightCamera) { rightCamera.enabled = false; rightCamera.targetTexture = null; }
                 }
                 finally { RenderTexture.active = active; }
             }
+            if (scaled != null)
+            {
+                if (!pass.Current) return false;
+                scaled.ResolveTo(left, right);
+            }
+            return true;
         }
 
-        protected virtual void PreparePair(OpenXRStereo pair, float near, float far) {}
+        protected virtual bool CanScale { get { return true; } }
+
+        void SelectEye(Camera camera, Camera source)
+        {
+            eye = camera;
+            eyeTransform = eye.transform;
+            eye.CopyFrom(source);
+            eye.enabled = false;
+            eye.nearClipPlane = drawNear;
+            eye.farClipPlane = drawFar;
+            eye.stereoTargetEye = StereoTargetEyeMask.None;
+            eye.rect = new Rect(0, 0, 1, 1);
+        }
+
+        protected virtual void PreparePair(OpenXRStereo pair, float near, float far,
+            RenderTexture drawLeft, RenderTexture drawRight) {}
+        protected virtual void PrepareEye(int index, RenderTexture target, OpenXRStereo pair) {}
         protected abstract bool PairCurrent(Camera source);
         protected abstract void RenderEye(int index, RenderTexture target, Matrix4x4 projection);
         protected virtual bool TryRenderCustomEye(int index, RenderTexture target, StereoFrameExecutor frame) { return false; }

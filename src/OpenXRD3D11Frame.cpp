@@ -21,6 +21,16 @@ XrResult D3D11Frame::Initialize() {
     if (owner.fallback != SceneColor::Exact && !conversion.Initialize(owner.device, owner.fallback, owner.format))
         return XR_ERROR_FEATURE_UNSUPPORTED;
     if (!immediateContext.TryVerify(owner.device)) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
+    if (owner.motion && owner.warpDepth) {
+        auto warp = WarpImages(owner.motion, motionImages);
+        if (warp == XR_SUCCESS) warp = WarpImages(owner.warpDepth, warpDepthImages);
+        if (warp == XR_ERROR_INSTANCE_LOST || warp == XR_ERROR_SESSION_LOST || warp == XR_SESSION_LOSS_PENDING)
+            return warp;
+        if (warp != XR_SUCCESS || !converter.Initialize(owner.device)) {
+            motionImages.clear();
+            warpDepthImages.clear();
+        }
+    }
     images.swap(colors);
     imageTargets.swap(targets);
     return XR_SUCCESS;
@@ -39,7 +49,7 @@ XrResult D3D11Frame::Images(XrSwapchain chain, std::vector<XrSwapchainImageD3D11
         VerifiedD3D11Target verified;
         if (!verified.TryVerify(owner.device, image.texture)) return XR_ERROR_GRAPHICS_DEVICE_INVALID;
         const auto& desc = verified.Desc();
-        if (owner.depth && (desc.Width != owner.width || desc.Height != owner.height ||
+        if ((owner.depth || owner.motion) && (desc.Width != owner.width || desc.Height != owner.height ||
             desc.ArraySize != 2 || desc.MipLevels != 1 || desc.SampleDesc.Count != 1 ||
             desc.SampleDesc.Quality != 0 || desc.Usage != D3D11_USAGE_DEFAULT))
             return XR_ERROR_VALIDATION_FAILURE;
@@ -85,9 +95,9 @@ bool D3D11Frame::Resolved(ID3D11Texture2D* texture, D3D11_TEXTURE2D_DESC desc, b
     context->CopyResource(readback.Get(), texture);
     D3D11_MAPPED_SUBRESOURCE mapped{};
     if (FAILED(context->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped))) return false;
-    bool interior = false, varying = false, valid = true;
+    bool interior = false, varying = false, depthValid = true;
     uint32_t first = 0;
-    for (UINT y = 0; y < desc.Height && valid; ++y) {
+    for (UINT y = 0; y < desc.Height && depthValid; ++y) {
         auto* row = static_cast<const BYTE*>(mapped.pData) + size_t(y) * mapped.RowPitch;
         for (UINT x = 0; x < desc.Width; ++x) {
             uint32_t bits;
@@ -95,7 +105,7 @@ bool D3D11Frame::Resolved(ID3D11Texture2D* texture, D3D11_TEXTURE2D_DESC desc, b
             if (floating) {
                 float z;
                 std::memcpy(&z, &bits, sizeof(z));
-                if (!(z >= 0 && z <= 1)) { valid = false; break; }
+                if (!(z >= 0 && z <= 1)) { depthValid = false; break; }
                 interior |= z > 0 && z < 1;
             } else {
                 bits &= 0xffffffu;
@@ -108,7 +118,7 @@ bool D3D11Frame::Resolved(ID3D11Texture2D* texture, D3D11_TEXTURE2D_DESC desc, b
         if (!floating && varying && interior) break;
     }
     context->Unmap(readback.Get(), 0);
-    return valid && varying && interior;
+    return depthValid && varying && interior;
 }
 
 bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
@@ -187,13 +197,24 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
         nearZ = z.reversed ? z.farMeters : z.nearMeters;
         farZ = z.reversed ? z.nearMeters : z.farMeters;
     }
+    if (WarpEnabled()) PrepareWarp(frame, eyes);
     const auto& targetDesc = imageTargets[index].Desc();
     extent = {static_cast<int32_t>(targetDesc.Width), static_cast<int32_t>(targetDesc.Height)};
     return true;
 }
 
-void D3D11Frame::ChainExtensions(const Frame&, detail::Projection& projection) noexcept {
-    if (owner.depth) projection.extensions.AttachCopiedDepth(projection.pair, owner.depth, nearZ, farZ);
+void D3D11Frame::ChainExtensions(const Frame& frame, detail::Projection& projection) noexcept {
+    // Reached only after successful release. Keep private copies because Unity
+    // overwrites both eye attachments on its next draw.
+    if (seed && (!eligible || converted)) {
+        for (unsigned eye = 0; eye < 2; ++eye)
+            immediateContext.Context()->CopyResource(history[eye].Get(), current[eye]);
+        previous = frame;
+    }
+    current[0] = current[1] = nullptr;
+    projection.extensions.AttachCopied(
+        projection.pair, owner.depth, nearZ, farZ,
+        converted, owner.motion, owner.warpDepth, owner.warpExtent, delta, warpNear, warpFar);
 }
 
 }

@@ -503,7 +503,7 @@ bool D3D12DepthMotionSubmitBridge::PrepareFrameForSubmit(
                 // verified SpaceWarpRgba16F motion resources on both eyes for this exact frame.
                 // When eligible and validated, batch into the same command list as the depth copy
                 // to eliminate a second allocator/cmdList reset, ExecuteCommandLists, Wait, and Signal.
-                if (config_.enableSpaceWarp &&
+                if (config_.enableSpaceWarp && appSpaceDelta && !appSpaceDelta->frameSkip &&
                     motionBinding != nullptr &&
                     motionBinding->swapchain != depthBinding.swapchain &&
                     ValidateSwapchainBinding(*motionBinding, activeSession) &&
@@ -611,9 +611,7 @@ bool D3D12DepthMotionSubmitBridge::PrepareFrameForSubmit(
         ext.motionRect = {{0, 0}, {static_cast<int32_t>(mvW), static_cast<int32_t>(mvH)}};
         ext.motion[0] = slots_[0].verifiedMotionDesc;
         ext.motion[1] = slots_[1].verifiedMotionDesc;
-        if (appSpaceDelta) {
-            ext.appSpaceDelta = *appSpaceDelta;
-        }
+        ext.appSpaceDelta = *appSpaceDelta;
         spaceWarpSubmissions_++;
     }
 

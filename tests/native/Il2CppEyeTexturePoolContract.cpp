@@ -98,6 +98,16 @@ int RunAbiSuite(HMODULE mod, bool isUnity6000) {
     // --- 2. 1,000-frame steady-state 0-allocation reuse ---
     CheckAllocationProbe();
 
+    {
+        Il2CppEyeTexturePair pair{};
+        auto scaled = MakeDesc(4096, 4096, 2);
+        if (Il2CppEyeTexturePool::ApplyScale(scaled, 1.01f) ||
+            !Il2CppEyeTexturePool::ApplyScale(scaled, 0.51f) || scaled.width != 2048 ||
+            pool.AcquirePair(scaled, &pair, true) != Il2CppEyeTexturePoolStatus::ScaledBudgetExceeded) {
+            return 80;
+        }
+    }
+
     g_allocCount.store(0u, std::memory_order_relaxed);
     g_countAllocs.store(true, std::memory_order_release);
     Il2CppEyeTexturePair reusePair{};

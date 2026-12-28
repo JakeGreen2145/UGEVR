@@ -45,6 +45,27 @@ public:
         }
     }
 
+    // Local D3D11 copy with optional Application SpaceWarp extension chain.
+    void AttachCopied(Views& views, XrSwapchain depthChain, float nearZ, float farZ,
+                      bool hasWarp, XrSwapchain motionChain, XrSwapchain warpDepthChain,
+                      XrExtent2Di warpExtent, const XrPosef& delta, float warpNear, float warpFar) noexcept {
+        Detach(views);
+        for (unsigned i = 0; i < 2; ++i) {
+            auto& next = views[i].next;
+            if (hasWarp) {
+                XrRect2Di rect{{0, 0}, warpExtent};
+                warpInfo[i] = {XR_TYPE_COMPOSITION_LAYER_SPACE_WARP_INFO_FB, next, 0,
+                    {motionChain, rect, i}, delta, {warpDepthChain, rect, i}, 0, 1, warpNear, warpFar};
+                next = &warpInfo[i];
+            }
+            if (depthChain) {
+                depthInfo[i] = {XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR, next,
+                    {depthChain, views[i].subImage.imageRect, i}, 0, 1, nearZ, farZ};
+                next = &depthInfo[i];
+            }
+        }
+    }
+
     [[nodiscard]] AttachResult AttachToViews(Views& views, const AttachInput& input) noexcept {
         Detach(views);
         if (!depth::MatchedDepthPair(input.depth[0], input.depth[1], input.depthRect)) return {};

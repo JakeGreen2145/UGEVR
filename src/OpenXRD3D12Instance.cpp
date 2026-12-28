@@ -25,7 +25,10 @@ D3D12Instance::D3D12Instance(uint64_t& lastGeneration, bool requestDepthHandoff,
     : counter(lastGeneration), state(std::make_unique<State>()) {
     state->requestEyeGaze = requestEyeGaze;
     state->requestDepth = requestDepthHandoff;
-    state->requestSpaceWarp = requestDepthHandoff;
+    wchar_t value[8]{};
+    const DWORD len = GetEnvironmentVariableW(L"UGEVR_OPENXR_SPACE_WARP", value, 8);
+    state->requestSpaceWarp = requestDepthHandoff &&
+        ((len == 1 && value[0] == L'1') || (len == 4 && !_wcsicmp(value, L"true")));
 }
 
 D3D12Instance::~D3D12Instance() {
@@ -66,7 +69,7 @@ bool D3D12Instance::CreateSession(ID3D12Device* device, ID3D12CommandQueue* queu
     auto& session = state->session.emplace(state->api, counter);
     return session.Create(state->instance, state->system, device, queue,
                           state->status.width, state->status.height, format,
-                          state->status.depthEnabled, state->status.spaceWarpEnabled, flightSlots);
+                          state->status.depthEnabled, state->status.spaceWarpEnabled, flightSlots, state->status.warpExtent);
 }
 
 bool D3D12Instance::AttachProjection(std::shared_ptr<D3D12ProjectionProducer> producer) noexcept {

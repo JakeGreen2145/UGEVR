@@ -257,6 +257,17 @@ public partial class Injector : BaseUnityPlugin
     SrpCameraPass srpCamera;
     SrpCoordinatorRuntimeHost srpCoordinator;
     SrpStereoReuseInstaller srpStereoReuse;
+    SrpSingleContextEyeSession srpSingleContextSession;
+    SrpSecondaryEyeCamera srpSecondaryEye;
+    RenderPipelineKind srpSecondaryEyeKind;
+    Camera scGenEye0, scGenEye1;
+    RenderTexture scGenLeftTarget, scGenRightTarget;
+    HiddenAreaMeshPass scGenLeftHidden, scGenRightHidden;
+    Matrix4x4 scGenLeftVrsProj, scGenRightVrsProj;
+    bool scGenTwoPhase;
+    HiddenAreaMeshPass.Scope scGenActiveHidden;
+    D3D11VrsCamera.Lease scGenActiveVrs;
+    Action scGenRenderEye0, scGenBeforeArmEye0, scGenOnEye0End, scGenOnEye1Begin, scGenOnEye1End;
     NativeInputRuntimeHost nativeInputHost;
     NativeInputPointerRayState terminalPointerRayState;
     NativeInputControllerBindingsProfile controllerProfileCatalog;
@@ -276,6 +287,8 @@ public partial class Injector : BaseUnityPlugin
         if (srpCoordinator != null) return;
         bool reuse = Config.Bind("Rendering", "EnableSrpStereoReuse", false,
             "Opt into URP/HDRP culling and shadow reuse. UGEVR_SRP_STEREO_REUSE=0 disables both.").Value;
+        bool enableSingleContextStereo = Config.Bind("Rendering", "SrpSingleContextStereo", true,
+            "Render both URP/HDRP stereo eyes inside one ScriptableRenderContext when EnableSrpCoordinator and EnableSrpStereoReuse are enabled. Overridden by UGEVR_SRP_SINGLE_CONTEXT_STEREO=1/0.").Value;
         var srpConfig = SrpCoordinatorConfig.Resolve(
             Config.Bind("Rendering", "EnableSrpCoordinator", false,
                 "Opt-in unified SRP stereo coordinator (dispatch chokepoint, Post-FX neutralization, shared culling, shadow reuse). Off by default.").Value,
@@ -284,7 +297,8 @@ public partial class Injector : BaseUnityPlugin
             reuse || Config.Bind("Rendering", "SrpSharedStereoCulling", false,
                 "Requires a cull bridge. UGEVR_SRP_STEREO_REUSE=1 requests both reuse paths with the coordinator enabled.").Value,
             reuse || Config.Bind("Rendering", "SrpStereoShadowReuse", false,
-                "Requires a shadow handoff and generation-only suppressor.").Value);
+                "Requires a shadow handoff and generation-only suppressor.").Value,
+            configSingleContextStereo: enableSingleContextStereo);
         if (srpConfig.Enabled)
         {
             bool isStacked = viewport!=null && viewport.Stacked;
@@ -302,8 +316,10 @@ public partial class Injector : BaseUnityPlugin
                 Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx=" + srpConfig.NeutralizePostFx +
                     " sharedCulling=" + srpConfig.SharedStereoCulling +
                     " shadowReuse=" + srpConfig.StereoShadowReuse +
+                    " singleContextStereo=" + srpConfig.SingleContextStereo +
                     " cullBridgeReady=" + srpCoordinator.CullBridgeReady +
                     " shadowBridgeReady=" + srpCoordinator.ShadowBridgeReady +
+                    " singleContextReady=" + srpCoordinator.SingleContextStereoReady +
                     " lockDynamicRes=" + srpConfig.EnableDynamicResolutionGuard +
                     " overlayStereo=" + srpConfig.EnableOverlayStackStereo);
             }
@@ -335,6 +351,21 @@ public partial class Injector : BaseUnityPlugin
             catch (Exception error) { Logger.LogError("SRP coordinator diagnostics read failed: " + error); }
             try { coordinatorToDispose.Dispose(); }
             catch (Exception error) { Logger.LogError("SRP coordinator disposal failed: " + error); }
+        }
+        var sessionToDispose = srpSingleContextSession;
+        srpSingleContextSession = null;
+        if (sessionToDispose != null)
+        {
+            try { sessionToDispose.Dispose(); }
+            catch (Exception error) { Logger.LogError("SRP single-context session disposal failed: " + error); }
+        }
+        var secondaryToDispose = srpSecondaryEye;
+        srpSecondaryEye = null;
+        srpSecondaryEyeKind = RenderPipelineKind.BuiltIn;
+        if (secondaryToDispose != null)
+        {
+            try { secondaryToDispose.Dispose(); }
+            catch (Exception error) { Logger.LogError("SRP secondary eye disposal failed: " + error); }
         }
         var reuseToDispose = srpStereoReuse;
         srpStereoReuse = null;
@@ -995,6 +1026,7 @@ public partial class Injector : BaseUnityPlugin
             ClosePoseHost();
         }
         srpCamera?.Dispose();
+        if(srpSecondaryEye!=null) { srpSecondaryEye.Dispose(); srpSecondaryEye=null; srpSecondaryEyeKind=RenderPipelineKind.BuiltIn; }
         if(outerTaa!=null)
         {
             try { outerTaa.Dispose(); }
@@ -1265,6 +1297,7 @@ public partial class Injector : BaseUnityPlugin
             ResetPanel();
             if(runtimePacing!=null) runtimePacing.Suspend();
             srpCamera?.Dispose();
+            if(srpSecondaryEye!=null) { srpSecondaryEye.Dispose(); srpSecondaryEye=null; srpSecondaryEyeKind=RenderPipelineKind.BuiltIn; }
             if(outerTaa!=null) outerTaa.Dispose();
             phase=0;
             if (session!=null) session.LastError="camera: "+(viewport!=null?viewport.Failure:
@@ -1277,6 +1310,7 @@ public partial class Injector : BaseUnityPlugin
         if (selection!=pendingCamera)
         {
             srpCamera?.Dispose();
+            if(srpSecondaryEye!=null) { srpSecondaryEye.Dispose(); srpSecondaryEye=null; srpSecondaryEyeKind=RenderPipelineKind.BuiltIn; }
             if(session!=null) session.CameraSelected(camera.GetInstanceID(),generation,frameId,submittedPairs);
             Logger.LogInfo("CAMERA selected="+camera.name+" depth="+camera.depth);
         }
@@ -1288,11 +1322,7 @@ public partial class Injector : BaseUnityPlugin
             if (!active || draining || quitting || !cameras.Valid(selection)) return;
             RenderStereoPair(camera, selection, head, captureHud, desktopFlush);
         }
-        finally
-        {
-            renderingPair=false;
-            if (releaseEyesPending) ReleaseDynamicEyes();
-        }
+        finally { FinishPerformancePair(); }
     }
 
     bool TryReadPose(out RigidPose head)
@@ -1523,38 +1553,49 @@ public partial class Injector : BaseUnityPlugin
                     using (var frame = pass.BeginFrame())
                     {
                         pass.PreparePanel();
-                        bool spiDone = false;
-                        if (hdrpVrProfile != null) hdrpVrProfile.EnsureSessionQuality();
-                        using (hdrpVrProfile == null ? default(HdrpVrFrameProfile.Scope) : hdrpVrProfile.Begin(camera))
+                        if (!frame.AcceptTargets(eyes[0], eyes[1]))
                         {
-                            bool frameRouteEligible = srpCamera == null && overlays == null &&
-                                (viewport == null || !viewport.Stacked) && !captureAdmission.CaptureBeforeUi &&
-                                taa == null && rootEye == null && singleViewScript == null && eyeShadows == null &&
-                                eyeHdr == null && jitter == null && !refineEyeView && !refineEyePosition &&
-                                (srpCoordinator == null || !srpCoordinator.Active) && cameras.Valid(selection);
-                            if (frameRouteEligible && hdrpSinglePass != null && hdrpSinglePass.Ready)
+                            if (eyeTextureTopDownState) { SetEyeTextureTopDown(0); eyeTextureTopDownState = false; }
+                            renderedBoth = false;
+                        }
+                        else
+                        {
+                            bool spiDone = false;
+                            if (hdrpVrProfile != null) hdrpVrProfile.EnsureSessionQuality();
+                            using (hdrpVrProfile == null ? default(HdrpVrFrameProfile.Scope) : hdrpVrProfile.Begin(camera))
                             {
-                                currentContext.MarkRender(camera);
-                                spiDone = TryRenderHdrpSinglePass(camera, optics, actualEyes, beforeRenderProjection,
-                                    ref pass.eyeClip, pass.farClip, eyeFov, measurePair, restore.RecordOwnedEyePose);
+                                bool frameRouteEligible = srpCamera == null && overlays == null &&
+                                    (viewport == null || !viewport.Stacked) && !captureAdmission.CaptureBeforeUi &&
+                                    taa == null && rootEye == null && singleViewScript == null && eyeShadows == null &&
+                                    eyeHdr == null && jitter == null && !refineEyeView && !refineEyePosition &&
+                                    (srpCoordinator == null || !srpCoordinator.Active) && cameras.Valid(selection);
+                                if (frameRouteEligible && hdrpSinglePass != null && hdrpSinglePass.Ready)
+                                {
+                                    currentContext.MarkRender(camera);
+                                    spiDone = TryRenderHdrpSinglePass(camera, optics, actualEyes, beforeRenderProjection,
+                                        ref pass.eyeClip, pass.farClip, eyeFov, measurePair, restore.RecordOwnedEyePose);
+                                }
+                                if (!spiDone && frameRouteEligible && hdrpSharedCull != null && hdrpSharedCull.Ready)
+                                {
+                                    currentContext.MarkRender(camera);
+                                    spiDone = TryRenderHdrpSharedCull(camera, optics, actualEyes, beforeRenderProjection,
+                                        ref pass.eyeClip, pass.farClip, eyeFov, measurePair, restore.RecordOwnedEyePose);
+                                }
+                                if (spiDone)
+                                {
+                                    ProtectWorld(eyes[0]);
+                                    ProtectWorld(eyes[1]);
+                                }
+                                if (spiDone != eyeTextureTopDownState)
+                                {
+                                    SetEyeTextureTopDown(spiDone ? 1 : 0);
+                                    eyeTextureTopDownState = spiDone;
+                                }
+                                if (spiDone)
+                                    renderedBoth = true;
+                                else if (!pass.TryExecuteSingleContext(frame, eyes[0], eyes[1], out renderedBoth))
+                                    renderedBoth = frame.Execute(ref pass, eyes[0], eyes[1]);
                             }
-                            if (!spiDone && frameRouteEligible && hdrpSharedCull != null && hdrpSharedCull.Ready)
-                            {
-                                currentContext.MarkRender(camera);
-                                spiDone = TryRenderHdrpSharedCull(camera, optics, actualEyes, beforeRenderProjection,
-                                    ref pass.eyeClip, pass.farClip, eyeFov, measurePair, restore.RecordOwnedEyePose);
-                            }
-                            if (spiDone)
-                            {
-                                ProtectWorld(eyes[0]);
-                                ProtectWorld(eyes[1]);
-                            }
-                            if (spiDone != eyeTextureTopDownState)
-                            {
-                                SetEyeTextureTopDown(spiDone ? 1 : 0);
-                                eyeTextureTopDownState = spiDone;
-                            }
-                            renderedBoth = spiDone || frame.Execute(ref pass, eyes[0], eyes[1]);
                         }
                     }
                     copiedEyes = pass.copiedEyes;

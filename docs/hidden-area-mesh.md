@@ -5,9 +5,8 @@ The Mono injector enables `Rendering.HiddenAreaMesh` by default. Set it to
 only. Missing or invalid geometry, unsupported shaders, and unknown render
 pass layouts leave the eye unchanged.
 
-The OpenVR D3D11 bridge supports the Built-in path and the injector's explicit
-Unity 2019.4 URP 7 and HDRP 7 camera routes. The OpenXR D3D11 host uses the
-existing Built-in eye producer. An eye selected as the OpenVR spectator
+The OpenVR and OpenXR D3D11 hosts support the Built-in path and the injector's
+explicit Unity 2019.4 URP 7 and HDRP 7 camera routes. An eye selected as the OpenVR spectator
 source is left unmasked because the desktop blit can expose its corners.
 
 ## ABI and orientation
@@ -36,7 +35,10 @@ The [shader](../src/HiddenAreaMesh.shader) takes clip coordinates directly
 and writes only near depth. Rebuild its embedded Windows bundle with
 [scripts/Build-HiddenAreaShader.ps1](../scripts/Build-HiddenAreaShader.ps1)
 and Unity Editor 2019.4.31f1. Regular injector builds embed the checked-in
-bundle without starting Unity.
+bundle without starting Unity. If the shader is unavailable, both D3D11
+hosts can stage the current mesh with `UgevrPrepareHiddenAreaD3D11` and
+record the callback from `UgevrGetHiddenAreaRenderEventFunc`. Unity's render
+thread creates the GPU resources and draws with no pixel shader.
 
 Built-in command buffers live only inside the eye render scope. URP 7 and
 HDRP 7 bind and clear intermediate targets after the camera begin event.

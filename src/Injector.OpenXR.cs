@@ -81,10 +81,25 @@ public partial class Injector
         var clips = default(EyeClipLimits);
         BindOpenXrPipeline(ref pipeline, ref clips);
         BindStandalonePresentation(launch.RequestPacing);
+#if UGEVR_OPENXR_DEPTH
+        bool warp = OpenXRSpaceWarp.Enabled(Config.Bind("Rendering", "OpenXrSpaceWarp", false,
+            "Experimental OpenXR Application SpaceWarp for Built-in D3D11. Restart required.").Value,
+            Environment.GetEnvironmentVariable("UGEVR_OPENXR_SPACE_WARP"));
+        if (warp && (pipeline != null || !SystemInfo.supportsMotionVectors))
+        {
+            Logger.LogInfo("OPENXR_SPACE_WARP unavailable on this pipeline or device");
+            warp = false;
+        }
+        openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, launch.Depth, callbacks, warp)
+        {
+            CoordinatorHost = srpCoordinator, ClipLimits = clips
+        };
+#else
         openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, launch.Depth, callbacks)
         {
             CoordinatorHost = srpCoordinator, ClipLimits = clips
         };
+#endif
         openXR.HiddenArea = BindHiddenArea(true);
         StartOpenXRServices();
         Logger.LogInfo("OpenXR D3D11 selected. Pipeline=" + (pipeline == null ? "Built-in" : "SRP") + ".");
@@ -223,6 +238,7 @@ public partial class Injector
         try
         {
             PrepareDesktop();
+            RefreshPerformancePresets();
 #if UGEVR_V5_MONO
             PumpV5Mono();
 #else
@@ -233,7 +249,11 @@ public partial class Injector
         {
             if (!stopXR) FailStandalone(error);
         }
-        finally { callbacks.LeaveWork(); }
+        finally
+        {
+            try { FinishPerformancePair(); }
+            finally { callbacks.LeaveWork(); }
+        }
     }
 
     void PumpD3D11()
@@ -343,11 +363,9 @@ public partial class Injector
     {
         if (stopXR || openXR == null || desktopSuppression == null || !ViewmodelPass.BuiltIn || generation == 0)
             return;
-        if (currentCamera == null || !ReferenceEquals(currentCamera, openXR.SubmittedCamera) ||
-            !CameraLifetime.DesktopCandidate(currentCamera) || !ReferenceEquals(currentCamera, SelectCamera()))
+        if (currentCamera == null || !ReferenceEquals(currentCamera, openXR.SubmittedCamera))
             return;
         desktopSuppression.AfterPair(currentCamera, openXR.SubmittedSelection, generation);
-        desktopSuppression.BeforeDesktop(currentCamera, false);
     }
 
     // Separate method so the lambda capturing `status` does not hoist a closure
@@ -376,6 +394,7 @@ public partial class Injector
 
     void StartOpenXRServices()
     {
+        openXR.SelectTargets = SelectOpenXrTargets;
         if (desktopSuppression != null) openXR.OnCameraRelease(desktopSuppression.Restore);
         StartPairedActions();
         // An active host survives a handoff. A replaced motion transport

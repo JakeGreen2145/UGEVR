@@ -35,6 +35,10 @@ FrameFailure Report::Failure() const noexcept {
     observe("xrLocateViews", locate);
     image("xrAcquireSwapchainImage", "xrWaitSwapchainImage", *this);
     image("xrAcquireSwapchainImage(depth)", "xrWaitSwapchainImage(depth)", depth);
+    image("xrAcquireSwapchainImage(motion)", "xrWaitSwapchainImage(motion)", motion);
+    image("xrAcquireSwapchainImage(warp depth)", "xrWaitSwapchainImage(warp depth)", warpDepth);
+    observe("xrReleaseSwapchainImage(warp depth)", warpDepth.release);
+    observe("xrReleaseSwapchainImage(motion)", motion.release);
     observe("xrReleaseSwapchainImage(depth)", depth.release);
     observe("xrReleaseSwapchainImage", release);
     observe("xrEndFrame", end);
@@ -182,6 +186,17 @@ Report FrameLoop::Finish(const Frame& frame, bool submit) noexcept {
             report.outcome = waitForImage(*depth, report.depth, depthIndex);
         if (report.outcome == Outcome::Submitted && !runtime.WriteStereo(report.frame, index))
             report.outcome = Outcome::WriteFailed;
+        auto* motion = runtime.Motion();
+        auto* warpDepth = runtime.WarpDepth();
+        if (motion && warpDepth && report.outcome == Outcome::Submitted) {
+            uint32_t unused = 0;
+            report.outcome = waitForImage(*motion, report.motion, unused);
+            if (report.outcome == Outcome::Submitted)
+                report.outcome = waitForImage(*warpDepth, report.warpDepth, unused);
+            if (report.outcome == Outcome::Submitted) runtime.WriteWarp();
+            release(*warpDepth, report.warpDepth);
+            release(*motion, report.motion);
+        }
         if (depth) release(*depth, report.depth);
         release(runtime, report);
     }
