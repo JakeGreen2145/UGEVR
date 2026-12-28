@@ -1099,6 +1099,7 @@ public partial class Injector : BaseUnityPlugin
         pendingCamera = selection;
         skippedSkewedPairs = 0;
         DrawPanel(optics, head);
+        if (!callbacks.Running || !active || draining) return false;
         renderTargets.ResolveTo(targets.Current);
         SetEyeTextures(waitedLeft, waitedRight);
         if (measure)

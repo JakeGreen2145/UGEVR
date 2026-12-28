@@ -263,6 +263,7 @@ public partial class Injector
                 if (pass == OpenXRD3D11Scheduler.Pass.Submitted && !stopXR)
                 {
                     PublishOpenXRPose();
+                    if (stopXR) return;
                     Host.Status postStatus;
                     bool available = openXR.Read(out postStatus, false);
                     bool postRead = available && postStatus.State != Host.Phase.Failed;
@@ -402,7 +403,7 @@ public partial class Injector
         ShutdownOpenXrDepthMotionHost(replacing ? "openxr_replace" : "openxr_stop");
         StopD3D11Vrs();
         ClosePairedActions(replacing);
-        ClosePoseHost();
+        if (replacing) ClosePoseHost();
 #endif
     }
 
@@ -411,7 +412,10 @@ public partial class Injector
         if (callbacks.Running)
         {
             stopXR = true;
-            callbacks.Stop();
+            // Revoke new SDK registrations immediately. Close lets a current
+            // borrow finish before the callback gate retires the native owner.
+            try { ClosePoseHost(); }
+            finally { callbacks.Stop(); }
         }
         else if (callbacks.CanRetryDrain)
         {

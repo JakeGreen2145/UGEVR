@@ -113,13 +113,24 @@ public partial class Injector
     void OnDisable()
     {
         if (openXRRequested) StopOpenXR();
+        else StopOpenVr(false);
+    }
+
+    void StopOpenVr(bool final)
+    {
+        if (callbacks.Running)
+        {
+            active = false;
+            ClosePoseHost();
+        }
+        if (final) callbacks.Stop();
         else callbacks.Suspend();
     }
 
     void StopOwnedWork()
     {
         if (openXRRequested) StopOpenXR();
-        else callbacks.Stop();
+        else StopOpenVr(true);
         if (!FrameTimeTracker.DrainAsyncWrites(2000))
             Logger.LogWarning("Frame time async write pending at shutdown.");
     }
