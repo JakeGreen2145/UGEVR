@@ -27,7 +27,7 @@ namespace Ugevr
         readonly IV5StereoTransport transport;
         readonly IV5StereoPacing pacing;
         readonly RenderTexture left, right;
-        readonly IntPtr leftPtr, rightPtr;
+        readonly StereoHandles handles;
         readonly CameraCurrentScope currentScope = new CameraCurrentScope(null, false);
         readonly TrackingOrigin origin;
         readonly double scale;
@@ -52,8 +52,7 @@ namespace Ugevr
             pacing = dispatch as IV5StereoPacing;
             this.left = left;
             this.right = right;
-            leftPtr = left.GetNativeTexturePtr();
-            rightPtr = right.GetNativeTexturePtr();
+            handles = new StereoHandles(left, right);
             revision = textureRevision;
             width = left.width;
             height = left.height;
@@ -66,7 +65,7 @@ namespace Ugevr
         {
             if ((stillOwned != null && !stillOwned()) || !source || !source.enabled || source.targetTexture || source.orthographic ||
                 (source.clearFlags != CameraClearFlags.SolidColor && source.clearFlags != CameraClearFlags.Skybox) ||
-                GraphicsSettings.renderPipelineAsset != null || leftPtr == rightPtr)
+                GraphicsSettings.renderPipelineAsset != null)
                 throw new InvalidOperationException("Desktop camera or eye binding changed");
             if (!TargetsCurrent()) throw new InvalidOperationException("Eye resource changed");
 #if UGEVR_V5_MONO
@@ -77,8 +76,7 @@ namespace Ugevr
 
         internal bool TargetsCurrent()
         {
-            return OpenXREyeTarget.Current(left, leftPtr, width, height, resolve4x) &&
-                OpenXREyeTarget.Current(right, rightPtr, width, height, resolve4x);
+            return OpenXREyeTarget.Current(left, right, handles, width, height, resolve4x);
         }
 
         void Enter()
@@ -105,7 +103,7 @@ namespace Ugevr
                     if (!continueAfterRetirement) return true;
                 }
                 else CheckLease();
-                var next = transport.Predict(leftPtr, rightPtr, revision);
+                var next = transport.Predict(handles.Left, handles.Right, revision);
                 if (pacing != null && pacing.AwaitingFrame) return retired;
                 if (next.Id.Generation == 0 || next.Id.Number <= frame.Id.Number || next.Id.DisplayTime <= frame.Id.DisplayTime ||
                     (frame.Id.Generation != 0 && next.Id.Generation != frame.Id.Generation))
@@ -115,7 +113,7 @@ namespace Ugevr
                 Render(new OpenXRStereo(frame));
                 // Render callbacks and camera restoration can re-enter Unity.
                 CheckLease();
-                transport.Stage(leftPtr, rightPtr, revision, frame);
+                transport.Stage(handles.Left, handles.Right, revision, frame);
                 return retired;
             }
             catch { stopping = true; throw; }

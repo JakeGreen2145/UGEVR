@@ -59,10 +59,7 @@ namespace Ugevr
             RigidPose head, RigidPose anchor, double halfWidth, double halfHeight, RenderTexture overlayDepth,
             RenderTexture rightSource = null)
         {
-            var previous = RenderTexture.active;
-            bool write = GL.sRGBWrite, invert = GL.invertCulling;
-            GL.PushMatrix();
-            try
+            using (new RenderTargetScope(pushMatrix: true))
             {
                 GL.invertCulling = false;
                 for (int i = 0; i < 2; ++i)
@@ -74,19 +71,6 @@ namespace Ugevr
                     GL.Clear(true, !overlayDepth, Color.black);
                     if (i == 1 && rightSource) material.mainTexture = rightSource;
                     DrawEye(material, optics[i], head, anchor, halfWidth, halfHeight);
-                }
-            }
-            finally
-            {
-                try { GL.PopMatrix(); }
-                finally
-                {
-                    try { RenderTexture.active = previous; }
-                    finally
-                    {
-                        try { GL.sRGBWrite = write; }
-                        finally { GL.invertCulling = invert; }
-                    }
                 }
             }
         }

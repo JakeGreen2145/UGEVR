@@ -8,7 +8,7 @@ static class SrpEyeTargetParityChecks
     {
         public int NativePtrCalls;
 
-        public IntPtr GetNativeTexturePtr()
+        public override IntPtr GetNativeTexturePtr()
         {
             ++NativePtrCalls;
             throw new InvalidOperationException("SrpEyeTargetParityValidator must never call GetNativeTexturePtr() per-frame");

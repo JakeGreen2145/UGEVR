@@ -330,6 +330,12 @@ static class Contract
         Camera.during = c => Camera.onPreRender(c);
         pump(Pass.Skipped,"L23");
         Check(replacement.Trace == "[(0)]", "duplicate render callback committed or leaked a lease");
+        replacement.Trace = "";
+        Camera.during = delegate {};
+        Camera.afterPreRender = c => c.projectionMatrix.l = 0;
+        pump(Pass.Skipped,"L23");
+        Camera.afterPreRender = null;
+        Check(replacement.Trace == "[(0)]", "a changed projection committed left-eye reuse");
         producer.CoordinatorHost = null;
         source.nearClipPlane = 1e-12f;
         pump(Pass.Skipped,"23");
@@ -356,8 +362,6 @@ static class Contract
         Camera.during = c => { if (c.targetTexture == right) left.pointer = new IntPtr(3); };
         pump(Pass.Skipped,"LR23");
         left.pointer = new IntPtr(1);
-        Camera.during = c => c.projectionMatrix.l = 0;
-        pump(Pass.Skipped,"L23");
         Camera.during = c => source.nearClipPlane++;
         pump(Pass.Skipped,"L23");
         Camera.during = c => selection.Select(new GameObject("replacement").AddComponent<Camera>());

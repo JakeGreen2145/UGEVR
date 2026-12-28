@@ -52,7 +52,7 @@ public partial class Injector : BaseUnityPlugin
     CVRCompositor compositor;
     EyeTargetRecovery<EyeTargetSet> targets;
     HiddenAreaMeshPass hiddenArea;
-    IntPtr waitedLeft,waitedRight;
+    StereoHandles waited;
     float nextSizeCheck;
     EyeTargetSet renderTargets => dynamicEyes?.Current ?? targets.Current;
     RenderTexture[] eyes => renderTargets.Eyes;
@@ -961,7 +961,7 @@ public partial class Injector : BaseUnityPlugin
         if(hiddenArea!=null) hiddenArea.Dispose();
         ResetPanel();
         ResetDisplayTransitions();
-        ReleasePortalMode();
+        if (portalMode != null && (!active || quitting)) portalMode.Reset();
         if (!active || quitting)
         {
             SuspendAuthoringSessionCommands();
@@ -1064,26 +1064,56 @@ public partial class Injector : BaseUnityPlugin
         catch(Exception error) { Fail(error); }
     }
 
-    // The flat and game camera paths both borrow the native targets associated
-    // with the pose. Only hand them off after all camera state has unwound.
-    bool TryQueueStereoPair(ulong pairGeneration, ulong pairFrame, long selection,
-        StereoOptics optics, RigidPose head, bool capturePending, bool measure)
+    // All OpenVR routes borrow the camera and pose for one frame. Callbacks
+    // can retire either while the camera, HUD or panel is being restored.
+    readonly struct OpenVrFrame
     {
-        if (!callbacks.Running || !active || draining || pairGeneration != generation ||
-            pairFrame != frameId) return false;
-        if (!cameras.Valid(selection))
+        internal readonly Injector Owner;
+        internal readonly long Selection;
+        internal readonly ulong Generation, Number;
+
+        internal OpenVrFrame(Injector owner, long selection)
         {
-            ResetPanel();
-            phase = 0;
+            Owner = owner;
+            Selection = selection;
+            Generation = owner.generation;
+            Number = owner.frameId;
+        }
+
+        internal bool Running => Owner.callbacks.Running && Owner.active && !Owner.draining &&
+            Generation == Owner.generation && Number == Owner.frameId;
+        internal bool Current => Running && Owner.cameras.Valid(Selection);
+
+        internal bool CheckCamera(bool revalidate = false)
+        {
+            if (!Running) return false;
+            if (revalidate && Owner.viewport != null) Owner.viewport.Revalidate(Owner.cameras);
+            if (Current) return true;
+            if (Running)
+            {
+                Owner.ResetPanel();
+                Owner.phase = 0;
+            }
             return false;
         }
-        if (!WaitedTargetsCurrent()) return false;
-        pendingCamera = selection;
+    }
+
+    bool TryQueueStereoPair(OpenVrFrame frame, StereoOptics optics, RigidPose head, bool capturePending, bool measure)
+    {
+        if (!frame.CheckCamera() || !WaitedTargetsCurrent()) return false;
+        pendingCamera = frame.Selection;
         skippedSkewedPairs = 0;
-        DrawPanel(optics, head);
-        if (!callbacks.Running || !active || draining) return false;
-        renderTargets.ResolveTo(targets.Current);
-        SetEyeTextures(waitedLeft, waitedRight);
+        if (panel.Visible)
+        {
+            DrawPanel(optics, head);
+            if (!frame.CheckCamera() || !WaitedTargetsCurrent()) return false;
+        }
+        if (renderTargets != targets.Current)
+        {
+            renderTargets.ResolveTo(targets.Current);
+            if (!frame.CheckCamera() || !WaitedTargetsCurrent()) return false;
+        }
+        SetEyeTextures(waited.Left, waited.Right);
         if (measure)
         {
             pairTiming.Submitted = Stopwatch.GetTimestamp();
@@ -1154,14 +1184,13 @@ public partial class Injector : BaseUnityPlugin
                 return;
             }
             SetFrameState(generation,frameId);
-            waitedLeft=targets.Current.Eyes[0].GetNativeTexturePtr();
-            waitedRight=targets.Current.Eyes[1].GetNativeTexturePtr();
-            if(waitedLeft==IntPtr.Zero || waitedRight==IntPtr.Zero || waitedLeft==waitedRight)
+            waited = new StereoHandles(targets.Current.Eyes[0], targets.Current.Eyes[1]);
+            if (!waited.Valid)
             {
                 RefreshTargets(false);
                 return;
             }
-            SetEyeTextures(waitedLeft,waitedRight);
+            SetEyeTextures(waited.Left, waited.Right);
             if(pairTiming.Start!=0) pairTiming.PoseQueued=Stopwatch.GetTimestamp();
             poseRequestFrame=Time.frameCount;
             GL.IssuePluginEvent(renderEvent,0);
@@ -1221,8 +1250,7 @@ public partial class Injector : BaseUnityPlugin
         renderingPair=true;
         try
         {
-            if (TryRenderPortalMode(camera,selection,head,captureHud) ||
-                TryRenderFlatDisplay(camera,selection,head,captureHud)) { SuspendMotion(); return; }
+            if (TryRenderDisplay(camera, selection, head, captureHud)) { SuspendMotion(); return; }
             PrepareOpenVrMotion(camera, selection, head);
             if (!active || draining || quitting || !cameras.Valid(selection)) return;
             RenderStereoPair(camera, selection, head, captureHud, desktopFlush);
@@ -1317,9 +1345,7 @@ public partial class Injector : BaseUnityPlugin
     // must never inherit a pose requested for the previous pair.
     bool WaitedTargetsCurrent()
     {
-        if (targets.Current.Eyes[0].GetNativeTexturePtr() == waitedLeft &&
-            targets.Current.Eyes[1].GetNativeTexturePtr() == waitedRight)
-            return true;
+        if (waited.Current(targets.Current.Eyes[0], targets.Current.Eyes[1])) return true;
         RefreshTargets(false);
         return false;
     }
@@ -1357,7 +1383,7 @@ public partial class Injector : BaseUnityPlugin
             captureReady=false;
         if(captureError!=null) Logger.LogWarning("CAPTURE_WRITE_FAILED "+captureError);
         poseRequest=poseRequests==null?null:poseRequests.BeforePair(captureReady,poseDiagnostics.Attempts<CameraRestorationPoseDiagnostics.MaximumCaptures);
-        ulong pairGeneration = generation, pairFrame = frameId;
+        var pair = new OpenVrFrame(this, selection);
         string admittedRequest=poseRequest==null?request:poseRequest.RequestPath;
         bool pairCaptureEnabled=captureReady && (poseRequests==null || poseRequest!=null);
         // Freeze capture admission before choosing the submit event. Late files
@@ -1422,8 +1448,7 @@ public partial class Injector : BaseUnityPlugin
         {
             var pass = new OpenVrEyes
             {
-                owner = this, camera = camera, selection = selection,
-                pairGeneration = pairGeneration, pairFrame = pairFrame, measurePair = measurePair,
+                pair = pair, camera = camera, measurePair = measurePair,
                 pairCaptureEnabled = pairCaptureEnabled, captureAdmission = captureAdmission,
                 overlays = overlays, currentContext = currentContext, restore = restore,
                 cameraPoseDetails = cameraPoseDetails, hierarchy = hierarchy, eyeView = eyeView,
@@ -1487,13 +1512,11 @@ public partial class Injector : BaseUnityPlugin
         if (overlays!=null && overlays.RestorationConflicts>0) throw new InvalidOperationException("UI state could not be fully restored: "+overlays.RestorationError);
         // Scene callbacks can run inside Camera.Render. Always unwind the
         // borrowed state first, then discard both eyes before native handoff.
-        if(viewport!=null) viewport.Revalidate(cameras);
-        if(!cameras.Valid(selection))
+        if (!pair.CheckCamera(true))
         {
+            if (!pair.Running) return;
             SuspendMotion();
-            ResetPanel();
             skippedSkewedPairs=0;
-            phase=0;
             Report("CAMERA_CHANGED_DURING_PAIR");
             Publish(true);
             return;
@@ -1508,10 +1531,10 @@ public partial class Injector : BaseUnityPlugin
             renderActivity.SkipPanelPair(); phase=0;
             return;
         }
-        if(!callbacks.Running || !active || draining || !CheckTargets(false)) return;
+        if (!pair.Running || !CheckTargets(false)) return;
         if (!renderedBoth)
         {
-            if (pairGeneration == generation && pairFrame == frameId) phase = 0;
+            if (pair.Running) phase = 0;
             return;
         }
         if(taa!=null)
@@ -1521,9 +1544,9 @@ public partial class Injector : BaseUnityPlugin
         }
         if (overlays!=null && overlays.UnexpectedGeometryChanges>0 && ReportDue()) Report("UI_RENDER_STATE_CHANGED count="+overlays.UnexpectedGeometryChanges+"; inspect appliedEyes/afterRenderEyes before claiming UI stereo correctness.");
         if(measurePair) pairTiming.Restored=Stopwatch.GetTimestamp();
-        if (!TryQueueStereoPair(pairGeneration, pairFrame, selection, optics, head, pairCaptureEnabled, measurePair)) return;
+        if (!TryQueueStereoPair(pair, optics, head, pairCaptureEnabled, measurePair)) return;
         work.Submitted();
-        desktopReady=PresentDesktop(pairGeneration, pairFrame);
+        desktopReady=PresentDesktop(pair.Generation, pair.Number);
         // A producer may still hold capture-request open. A diagnostic file
         // conflict must not tear down an already submitted stereo session.
         bool consumeCapture=false;

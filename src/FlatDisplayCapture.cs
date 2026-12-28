@@ -94,17 +94,10 @@ namespace Ugevr
                 throw new InvalidOperationException("Flat HUD restoration conflict: " + hud.RestorationError);
             if (camera == null || camera.targetTexture != target || !UnityValue.Same(camera.rect, rect) ||
                 !UnityValue.Same(camera.transform.position, position) || !UnityValue.Same(camera.transform.rotation, rotation) ||
-                !SameMatrix(camera.projectionMatrix,projection) || !SameMatrix(camera.worldToCameraMatrix,view) ||
+                !UnityValue.ExactFiniteMatrixEqual(camera.projectionMatrix,projection) || !UnityValue.ExactFiniteMatrixEqual(camera.worldToCameraMatrix,view) ||
                 camera.cullingMask != mask || camera.clearFlags != clear ||
                 !UnityValue.Same(camera.backgroundColor, background) || camera.useOcclusionCulling != occlusion)
                 throw new InvalidOperationException("Flat display did not retain the original camera state.");
-        }
-
-        static bool SameMatrix(Matrix4x4 current, Matrix4x4 expected)
-        {
-            for (int i = 0; i < 16; i++)
-                if (current[i] != expected[i]) return false;
-            return true;
         }
     }
 }

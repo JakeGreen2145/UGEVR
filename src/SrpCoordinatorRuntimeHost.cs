@@ -209,7 +209,7 @@ namespace Ugevr
 
             savedCulling = target.cullingMatrix;
             target.ResetCullingMatrix();
-            wasAutomatic = Equal(savedCulling, target.cullingMatrix);
+            wasAutomatic = UnityValue.ExactFiniteMatrixEqual(savedCulling, target.cullingMatrix);
             if (!wasAutomatic)
                 target.cullingMatrix = savedCulling;
             hasSnapshot = true;
@@ -248,13 +248,6 @@ namespace Ugevr
                 target.ResetCullingMatrix();
             else
                 target.cullingMatrix = savedCulling;
-        }
-
-        static bool Equal(Matrix4x4 a, Matrix4x4 b)
-        {
-            for (int i = 0; i < 16; ++i)
-                if (a[i] != b[i]) return false;
-            return true;
         }
     }
 

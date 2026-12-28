@@ -70,7 +70,7 @@ public partial class Injector
         frameId=0;
         skippedSkewedPairs=0;
         mirrorQueued=handoffQueued=claimHandoff=false;
-        waitedLeft=waitedRight=IntPtr.Zero;
+        waited = default;
         // Even an allocation failure resumes the old eyes in a fresh render generation.
         if (active && !quitting) NotifyEyeResize(acknowledged-1);
         if (pending!=command || !active || quitting)
@@ -115,16 +115,7 @@ public partial class Injector
 
     bool TargetsIntact(EyeTargetSet set,EyeTargetSize size)
     {
-        for (int i=0;i<2;i++)
-        {
-            if (!Intact(set.Eyes[i],size) ||
-                (overlaySettings.CaptureBeforeUi && !Intact(set.BeforeUi[i],size)) ||
-                (overlaySettings.CaptureUncroppedUi && !Intact(set.Uncropped[i],size))) return false;
-        }
-        if (captureOpaqueLeft && !Intact(set.Opaque,size)) return false;
-        var left=set.Eyes[0].GetNativeTexturePtr();
-        var right=set.Eyes[1].GetNativeTexturePtr();
-        return left!=IntPtr.Zero && right!=IntPtr.Zero && left!=right;
+        return Intact(set, size) && new StereoHandles(set.Eyes[0], set.Eyes[1]).Valid;
     }
 
     static void ReleaseTargets(EyeTargetSet set)

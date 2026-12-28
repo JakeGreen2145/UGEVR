@@ -6,7 +6,6 @@ using UnityEngine;
 public partial class Injector
 {
     PortalModeHost portalMode;
-    Material portalMaterial;
     bool portalUnsupported;
 
     void BindPortalMode()
@@ -34,147 +33,60 @@ public partial class Injector
         return Single.Parse(PortalModeSettings.ValidateMeters(value), CultureInfo.InvariantCulture);
     }
 
-    void ReleasePortalMode()
+    PortalModeHost SelectPortal()
     {
-        if (portalMode != null && (!active || quitting)) portalMode.Reset();
-        if (portalMaterial) Destroy(portalMaterial);
-        portalMaterial = null;
-    }
-
-    bool TryRenderPortalMode(Camera camera, long selection, RigidPose head, bool captureHud)
-    {
-        var portal = portalMode;
-        if (portal == null) return false;
+        if (portalMode == null) return null;
         if (srpCamera != null || !ViewmodelPass.BuiltIn ||
             (viewport != null && viewport.Stacked) || !StereoQuad.Supported)
         {
             if (!portalUnsupported)
                 Logger.LogWarning("Portal Mode requires Built-in OpenVR, a single scene camera, and the Unlit/Texture shader.");
             portalUnsupported = true;
-            return false;
+            return null;
         }
         portalUnsupported = false;
-
-        ulong pairGeneration = generation, pairFrame = frameId;
-        var optics = new StereoOptics(system);
-        portal.Track(head, poseCommands.RecenterRevision);
-        float near = camera.nearClipPlane, far = camera.farClipPlane;
-        PortalModeProjection.Eye left, right;
-        if (portal.TryEye(head, optics[0].EyeToHead, near, far, out left) &&
-            portal.TryEye(head, optics[1].EyeToHead, near, far, out right))
-        {
-            if (!RenderPortalPair(portal, camera, selection, head, optics, left, right, captureHud, pairGeneration, pairFrame))
-                return true;
-        }
-        else
-        {
-            if (!PortalPairCurrent(selection, pairGeneration, pairFrame)) return true;
-            ClearPortalTarget(eyes[0]);
-            ClearPortalTarget(eyes[1]);
-        }
-
-        if (TryQueueStereoPair(pairGeneration, pairFrame, selection, optics, head, false, false))
-            PresentDesktop(pairGeneration, pairFrame);
-        return true;
+        return portalMode;
     }
 
-    bool PortalPairCurrent(long selection, ulong pairGeneration, ulong pairFrame)
+    struct PortalEyes : IStereoEyePass
     {
-        return PortalCameraCurrent(selection, pairGeneration, pairFrame) && CheckTargets(false) && WaitedTargetsCurrent();
-    }
+        internal OpenVrFrame pair;
+        internal PortalModeHost portal;
+        internal Camera camera;
+        internal CameraCurrentScope current;
+        internal OverlayCanvasScope hud;
+        internal PortalModeProjection.Eye left, right;
 
-    bool PortalCameraCurrent(long selection, ulong pairGeneration, ulong pairFrame)
-    {
-        if (!callbacks.Running || !active || draining || pairGeneration != generation || pairFrame != frameId)
-            return false;
-        if (viewport != null) viewport.Revalidate(cameras);
-        if (!cameras.Valid(selection))
-        {
-            ResetPanel();
-            phase = 0;
-            return false;
-        }
-        return true;
-    }
+        public bool Current => pair.CheckCamera(true);
 
-    bool RenderPortalPair(PortalModeHost portal, Camera camera, long selection, RigidPose head, StereoOptics optics,
-        PortalModeProjection.Eye left, PortalModeProjection.Eye right, bool captureHud, ulong pairGeneration, ulong pairFrame)
-    {
-        int width, height;
-        FlatDisplayCapture.Fit(portal.Width / portal.Height, eyes[0].width, eyes[0].height, out width, out height);
-        RenderTexture leftSource = null, rightSource = null;
-        bool write = GL.sRGBWrite;
-        try
+        public bool Draw(int index, RenderTexture target, StereoFrameExecutor frame)
         {
-            leftSource = RenderTexture.GetTemporary(width, height, 24, RenderTextureFormat.ARGB32);
-            rightSource = RenderTexture.GetTemporary(width, height, 24, RenderTextureFormat.ARGB32);
-            ClearPortalTarget(leftSource);
-            ClearPortalTarget(rightSource);
-            var current = new CameraCurrentScope(camera, restoreBorrowedCameraCurrent);
-            using (current)
-            using (var rectBuffer = captureHud ? overlayRects.Begin() : null)
-            {
-                if (current.Conflict) throw new InvalidOperationException("Portal camera context conflict: " + current.Outcome);
-                var hud = captureHud ? new OverlayCanvasScope(camera, unitsPerMeter, overlaySettings.OverlayPlaneMeters,
-                    overlaySettings.IncludeOverlayLayers, overlaySettings.OverlayWidthMeters, false, null, false,
-                    NativeUiStateDiagnostics.DefaultRendererLimit, UiPanelClipping.None, null, false, rectBuffer) : null;
-                try
-                {
-                    if (hud != null)
-                    {
-                        if (!hud.CanBorrowWithoutMovingCamera())
-                            throw new InvalidOperationException("The Portal camera is below a borrowed HUD root.");
-                        hud.SetCommonHead(new RigidPose(Position(camera.transform.position), Rotation(camera.transform.rotation)));
-                        hud.ApplyEye(0);
-                    }
-                    portal.RenderEye(camera, leftSource, left, unitsPerMeter, current);
-                    if (!PortalCameraCurrent(selection, pairGeneration, pairFrame)) return false;
-                    if (hud != null) hud.ApplyEye(1);
-                    portal.RenderEye(camera, rightSource, right, unitsPerMeter, current);
-                    if (hud != null) hud.ValidateInactiveCanvases("after portal scene render");
-                }
-                finally
-                {
-                    if (hud != null)
-                    {
-                        hud.Dispose();
-                        hud.RebuildRestoredGeometry();
-                    }
-                }
-                if (hud != null && hud.RestorationConflicts != 0)
-                    throw new InvalidOperationException("Portal HUD restoration conflict: " + hud.RestorationError);
-            }
-            if (current.Conflict) throw new InvalidOperationException("Portal camera context conflict: " + current.Outcome);
-            if (!PortalPairCurrent(selection, pairGeneration, pairFrame)) return false;
-            if (!portalMaterial) portalMaterial = StereoQuad.CreateMaterial();
-            portalMaterial.mainTexture = leftSource;
-            try { StereoQuad.Draw(portalMaterial, eyes, optics, head, portal.Window, portal.Width * .5, portal.Height * .5, null, rightSource); }
-            finally { if (portalMaterial) portalMaterial.mainTexture = null; }
+            hud?.ApplyEye(index);
+            portal.RenderEye(camera, target, index == 0 ? left : right, pair.Owner.unitsPerMeter, current);
             return true;
         }
-        finally
-        {
-            GL.sRGBWrite = write;
-            if (rightSource) RenderTexture.ReleaseTemporary(rightSource);
-            if (leftSource) RenderTexture.ReleaseTemporary(leftSource);
-        }
-    }
 
-    static void ClearPortalTarget(RenderTexture target)
-    {
-        if (!target || !target.IsCreated()) throw new InvalidOperationException("Portal render target unavailable.");
-        var previous = RenderTexture.active;
-        bool write = GL.sRGBWrite;
-        try
+        internal bool Render(RenderTexture leftSource, RenderTexture rightSource, RigidPose desktop)
         {
-            RenderTexture.active = target;
-            GL.sRGBWrite = target.sRGB;
-            GL.Clear(true, true, Color.black);
-        }
-        finally
-        {
-            try { RenderTexture.active = previous; }
-            finally { GL.sRGBWrite = write; }
+            try
+            {
+                if (hud != null)
+                {
+                    if (!hud.CanBorrowWithoutMovingCamera())
+                        throw new InvalidOperationException("The Portal camera is below a borrowed HUD root.");
+                    hud.SetCommonHead(desktop);
+                }
+                // Portal is Built-in only and renders into temporary sources.
+                var frame = default(StereoFrameExecutor);
+                if (!frame.Execute(ref this, leftSource, rightSource)) return false;
+                hud?.ValidateInactiveCanvases("after portal scene render");
+                return true;
+            }
+            finally
+            {
+                hud?.Dispose();
+                hud?.RebuildRestoredGeometry();
+            }
         }
     }
 }

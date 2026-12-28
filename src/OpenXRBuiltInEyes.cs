@@ -39,7 +39,7 @@ namespace Ugevr
         OpenXRBuiltInEyes eyes;
         internal HiddenAreaMeshPass HiddenArea { get; set; }
         RenderTexture bootstrap, left, right;
-        IntPtr leftPtr, rightPtr;
+        StereoHandles handles;
         bool active, requireFullCleanup;
         ulong calibratedGeneration;
         long pumpToken;
@@ -119,9 +119,7 @@ namespace Ugevr
 
         void CheckLease()
         {
-            if (leftPtr == rightPtr ||
-                !OpenXREyeTarget.Current(left, leftPtr, (int)EyeWidth, (int)EyeHeight, false) ||
-                !OpenXREyeTarget.Current(right, rightPtr, (int)EyeWidth, (int)EyeHeight, false))
+            if (!OpenXREyeTarget.Current(left, right, handles, (int)EyeWidth, (int)EyeHeight, false))
                 throw new InvalidOperationException("OpenXR target lease changed. Drain before replacement.");
         }
 
@@ -210,8 +208,10 @@ namespace Ugevr
             if (!selection.Valid(pumpToken)) return false;
             if (eyes == null)
             {
+                IntPtr leftPtr, rightPtr;
                 left = OpenXREyeTarget.Create((int)p.Width, (int)p.Height, out leftPtr);
                 right = OpenXREyeTarget.Create((int)p.Width, (int)p.Height, out rightPtr);
+                handles = new StereoHandles(leftPtr, rightPtr);
                 EyeWidth = p.Width;
                 EyeHeight = p.Height;
                 CheckLease();
@@ -361,7 +361,7 @@ namespace Ugevr
         readonly RenderTexture left, right;
         long activeSelectionToken;
         Prediction prediction;
-        IntPtr leftPtr, rightPtr;
+        StereoHandles handles;
 
         internal OpenXRBuiltInEyes(Scheduler scheduler, CameraLifetime selection, TrackingOrigin origin,
             double unitsPerMeter, bool retainGameTilt, RenderTexture left, RenderTexture right)
@@ -436,9 +436,8 @@ namespace Ugevr
         {
             var source = selection.Current;
             if (!Valid(token, source, p) || !origin.Initialized || origin.Offset == null) return false;
-            leftPtr = left.GetNativeTexturePtr();
-            rightPtr = right.GetNativeTexturePtr();
-            if (leftPtr == IntPtr.Zero || rightPtr == IntPtr.Zero || leftPtr == rightPtr) return false;
+            handles = new StereoHandles(left, right);
+            if (!handles.Valid) return false;
             activeSelectionToken = token;
             prediction = p;
             try { return RenderPair(source, pair, origin, scale, retainTilt, left, right, false); }
@@ -448,10 +447,9 @@ namespace Ugevr
         protected override bool PairCurrent(Camera source)
         {
             // Reject either target being recreated by a render callback.
-            if (!Valid(activeSelectionToken, source, prediction) ||
-                left.GetNativeTexturePtr() != leftPtr || right.GetNativeTexturePtr() != rightPtr) return false;
+            if (!Valid(activeSelectionToken, source, prediction) || !handles.Current(left, right)) return false;
 #if UGEVR_OPENXR_DEPTH
-            scheduler.CheckDepth(left, right);
+            scheduler.CheckDepth(left, right, handles);
 #endif
             return true;
         }

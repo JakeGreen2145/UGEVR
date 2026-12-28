@@ -166,8 +166,8 @@ namespace Ugevr.Il2Cpp
             {
                 var left = request.LeftEye;
                 var right = request.RightEye;
-                if (left.TargetRenderTexture == IntPtr.Zero || right.TargetRenderTexture == IntPtr.Zero ||
-                    left.TargetRenderTexture == right.TargetRenderTexture) return Il2CppStatus.InvalidArgument;
+                if (!new StereoHandles(left.TargetRenderTexture, right.TargetRenderTexture).Valid)
+                    return Il2CppStatus.InvalidArgument;
                 var status = Il2CppStereoPreflight.Validate(request.ViewMatrixRestoreMode,
                     request.ProjectionMatrixRestoreMode, left.WorldToCameraMatrix, left.ProjectionMatrix,
                     right.WorldToCameraMatrix, right.ProjectionMatrix);
@@ -212,7 +212,7 @@ namespace Ugevr.Il2Cpp
                         Right = Prepare(request.RightEye);
                         Status = Right.Status;
                     }
-                    if (Status == Il2CppStatus.Ok && Left.NativeTexturePtr == Right.NativeTexturePtr)
+                    if (Status == Il2CppStatus.Ok && !new StereoHandles(Left.NativeTexturePtr, Right.NativeTexturePtr).Valid)
                         Status = Il2CppStatus.InvalidArgument;
                     // Creating the second target can also invalidate the first one.
                     if (Status == Il2CppStatus.Ok && Right.CreatedRenderTexture)
