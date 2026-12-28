@@ -33,9 +33,19 @@ try
     }
     var package = Path.Combine(root.FullName, "Extracted package");
     var controller = Directory.CreateDirectory(Path.Combine(package, "controller")).FullName;
-    Check(DesktopDeployment.Resolve("mono_pinned", controller) == null, "prepared player needs no package");
-    Refuses(() => DesktopDeployment.Resolve("partial_or_unknown", controller), "unknown loader cannot trigger setup");
-    Refuses(() => DesktopDeployment.Resolve("absent", controller), "missing distribution cannot trigger setup");
+    var digest = new string('a', 64);
+    foreach (var (route, pinned, other) in new[] {
+        (AdapterLaunch.MonoCandidate, AdapterLaunch.MonoPinned, AdapterLaunch.Il2CppPinned),
+        (AdapterLaunch.Il2CppCandidate, AdapterLaunch.Il2CppPinned, AdapterLaunch.MonoPinned) })
+    {
+        var prepared = new AdapterLaunch(route, digest, null, pinned);
+        Check(DesktopDeployment.Resolve(prepared, controller) == null, route + " prepared player needs no package");
+        foreach (var state in new[] { other, "partial_or_unknown", "mixed_or_foreign", "incomplete", null })
+            Refuses(() => DesktopDeployment.Resolve(prepared with { LoaderState = state }, controller),
+                route + " rejects mismatched or incomplete loader " + state);
+    }
+    var clean = new AdapterLaunch(AdapterLaunch.MonoCandidate, digest, null, "absent");
+    Refuses(() => DesktopDeployment.Resolve(clean, controller), "missing distribution cannot trigger setup");
     var manifest = new List<string> { "source_files:", "files:" };
     foreach (var item in new[] { "scripts/Deploy-Session.ps1", "scripts/Deployment-Receipt.ps1",
         "payload/BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll", "payload/UnityVRRenderBridge.dll", "payload/openvr_api.dll" })
@@ -47,7 +57,9 @@ try
         manifest.Add("    sha256: " + JsonSerializer.Serialize(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(filePath)))));
     }
     File.WriteAllLines(Path.Combine(package, "distribution.yaml"), manifest);
-    var setup = DesktopDeployment.Resolve("absent", controller + Path.DirectorySeparatorChar)!;
+    Refuses(() => DesktopDeployment.Resolve(clean with { Route = AdapterLaunch.Il2CppCandidate }, controller),
+        "desktop Mono payload cannot deploy to a clean IL2CPP player");
+    var setup = DesktopDeployment.Resolve(clean, controller + Path.DirectorySeparatorChar)!;
     setup.Verify();
     Check(setup.Arguments(path).SequenceEqual(["--game-root", root.FullName, "--distribution-root",
         Path.Combine(package, "payload"), "--deployment-script", Path.Combine(package, "scripts", "Deploy-Session.ps1")]),
@@ -62,7 +74,7 @@ try
 
     if (args is [var extractedController])
     {
-        DesktopDeployment.Resolve("absent", extractedController)!.Verify();
+        DesktopDeployment.Resolve(clean, extractedController)!.Verify();
         Check(true, "the extracted package contains a complete desktop deployment");
     }
 

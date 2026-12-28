@@ -11,7 +11,7 @@ The default is nested YAML 1.2 with JSON-quoted strings. `--format json` seriali
 
 ## Engine adapter preflight
 
-`engine_adapter.route` identifies the next action for the current Mono distribution. A `mono_candidate` requires a native x64 executable, complete inventory, unambiguous Mono evidence, no detected version or loader conflict and one game-owned `UnityEngine.CoreModule` with these public declarations.
+`engine_adapter.route` identifies the next action for the inspected backend. Both the frontend and controller use the same adapter fingerprint and loader policy. A candidate route identifies the engine even when its installed loader prevents launch. Check `engine_adapter.launch_supported` and `loader.intended_product` together. Launch still validates the actual payload before creating a session. A `mono_candidate` requires a native x64 executable, complete inventory, unambiguous Mono evidence, no detected version or loader conflict and one game-owned `UnityEngine.CoreModule` with these public declarations.
 
 | Report key | Required declaration |
 | --- | --- |
@@ -21,9 +21,9 @@ The default is nested YAML 1.2 with JSON-quoted strings. `--format json` seriali
 
 The inspector checks public types, calling convention, parameter types and return type using metadata. It does not invoke these methods. Missing declarations indicate a gap in this route. They do not prove stripping or rule out other adapters. `mono_wrappers` and `interop_wrappers` list their sources separately. An interop DLL cannot supply missing game-owned methods. Native export markers, AOT implementations and native callability remain distinct observations.
 
-Read `engine_adapter.il2_cpp.native_runtime_readiness` for missing direct-call exports, shipped XR plugin conflicts and detected x64 runtime DLLs. The `ready` state means the required direct-icall exports, metadata, x64 native stereo runtime, and live retail confirmation gate are satisfied without shipped XR plugin conflicts.
+Read `engine_adapter.il2_cpp.native_runtime_readiness` for missing direct-call exports, shipped XR plugin conflicts and detected x64 runtime DLLs. The `ready` state means the required direct-icall exports, metadata and x64 native stereo runtime were observed without shipped XR plugin conflicts. The schema v1 `live_retail_confirmation_required` field remains false.
 
-When GameAssembly, global metadata or a BepInEx IL2CPP host is present, `engine_adapter.il2_cpp` separates the native export pair, metadata file state and header version from loader pin evidence. `launch_supported` is true when all required direct-icall exports and metadata are present without shipped XR, Unhollower, or partial-interop conflicts; clean builds route to `il2cpp_candidate`. Inspection compares eight binary SHA-256 values from BepInEx Unity.IL2CPP win-x64 6.0.0-be.794+54792c7. `missing_loader_files` lists absent files. `unverified_loader_files` includes changed, unreadable or uninspected files. Empty lists cannot confirm the full package, configuration, interop generation, opt-in or callback delivery.
+When GameAssembly, global metadata or a BepInEx IL2CPP host is present, `engine_adapter.il2_cpp` separates the native export pair, metadata file state and header version from loader pin evidence. The nested `launch_supported` field mirrors the shared launch decision for an `il2cpp_candidate`. A missing native runtime can come from the supplied payload. Architecture, inventory, version, backend and loader conflicts still block launch. Inspection compares eight binary SHA-256 values from BepInEx Unity.IL2CPP win-x64 6.0.0-be.794+54792c7. `missing_loader_files` lists absent files. `unverified_loader_files` includes changed, unreadable or uninspected files. Empty lists cannot confirm the full package, configuration, interop generation, opt-in or callback delivery.
 
 | Refusal | Next action |
 | --- | --- |
@@ -32,7 +32,7 @@ When GameAssembly, global metadata or a BepInEx IL2CPP host is present, `engine_
 | `il2cpp_exports_unavailable` or `il2cpp_unconfirmed` | Verify the original GameAssembly and metadata together. Filenames alone cannot identify the backend. |
 | `backend_conflict` | Select a clean build. Partial IL2CPP files or a hosted IL2CPP loader also prevent automatic Mono selection. |
 | `loader_conflict` | Review the loader installation. An interop CoreModule or Il2CppInterop dependency without its IL2CPP host blocks Mono deployment. Shared proxy, Harmony, CoreCLR and generic BepInEx files alone do not identify IL2CPP. |
-| `il2cpp_host_unavailable` | Use a separately validated x64 Mono build for launch. Leave existing loaders intact. |
+| `il2cpp_host_unavailable` | Read the specific export, shipped XR or loader conflict in `next_step`. Leave existing loaders intact. |
 
 The optional `engine_adapter.openxr_scheduler` field reports the [D3D11 scheduler](openxr-d3d11-scheduler.md) declarations separately. It requires one game-owned CoreModule for attribution. The inspector looks for public instance `void UnityEngine.Rendering.CommandBuffer.IssuePluginEventAndData(IntPtr, int, IntPtr)` and public static `void UnityEngine.Graphics.ExecuteCommandBuffer(CommandBuffer)` using that same local buffer type. Missing or ambiguous evidence leaves the OpenVR route decision unchanged. Both declarations still require runtime verification.
 
@@ -75,7 +75,7 @@ evidence. The loader inventory is independent of this backend decision.
   the existing files and inspect a clean copy. Review `missing` and
   `mismatched`. Explicit replacement options cannot bypass the product check.
 
-For Mono player deployment the controller checks the target and payload
+For both backends the controller checks the target and payload
 before creating the session, repeats the checks under the directory lease
 and checks the deployed loader before process start. It rejects backend files
 in a distribution and compares player and runtime hashes again after deployment,

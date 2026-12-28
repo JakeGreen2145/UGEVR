@@ -303,72 +303,26 @@ internal sealed partial class PlayerInspection
         var inspection = new PlayerInspection(path);
         inspection.Run();
         var adapter = inspection.Adapter!;
-        // Explicit IL2CPP inspection can explain a gated candidate in detail.
-        // Normal launches always require a supported route before payload checks.
-        var pin = il2cppOptIn ? adapter.InputsSha256 : adapter.Launch.Pin;
-        if (pin == null)
-            throw new InvalidOperationException(il2cppOptIn
-                ? $"IL2CPP launch refused ({adapter.Route}): incomplete inspection evidence. {adapter.NextStep}"
-                : adapter.Launch.Refusal);
-        if (inspection.artifacts.Single(a => a.Role == "selected_executable").Sha256 != executableHash ||
-            expected != null && !string.Equals(expected, pin, StringComparison.OrdinalIgnoreCase))
+        var launch = adapter.Launch;
+        // An explicit backend request may constrain the inspected route, never promote it.
+        if (expected != null && adapter.InputsSha256 != null &&
+            !string.Equals(expected, adapter.InputsSha256, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Adapter inputs changed. Inspect this build again before launch.");
+        if (launch.Pin == null) throw new InvalidOperationException(launch.Refusal);
+        if (il2cppOptIn && !launch.IsIl2Cpp)
+            throw new InvalidOperationException($"IL2CPP launch refused ({adapter.Route}). Select an IL2CPP player.");
+        if (inspection.artifacts.Single(a => a.Role == "selected_executable").Sha256 != executableHash)
             throw new InvalidOperationException("Adapter inputs changed. Inspect this build again before launch.");
 
-        var product = inspection.product;
-        var payload = distribution ?? inspection.root;
-        bool il2cpp = il2cppOptIn || adapter.Route == AdapterLaunch.Il2CppCandidate;
-        if (il2cpp)
-        {
-            RequireIl2CppCandidate(adapter);
-            if (product.State is not ("absent" or "diagnostic_pins_only"))
-                throw new InvalidOperationException($"IL2CPP loader preflight refused ({product.State}). Use a clean copy or the pinned x64 {Il2CppProduct} package. Do not mix loaders.");
-        }
-        else if (product.State is not ("absent" or "mono_pinned"))
-            throw new InvalidOperationException($"Loader preflight refused ({product.State}). Use a clean copy or restore the exact x64 Mono package. Do not mix loaders.");
-
-        string loader = "development_helper";
-        string[] modules = [];
-        if (il2cpp || product.State == "mono_pinned" ||
-            inspection.artifacts.Any(a => a.Role == "unity_player_module" && a.State != "absent") ||
-            distribution != null && RequiresPayloadCheck(distribution))
-        {
-            if (gameRoot != null && !Path.TrimEndingDirectorySeparator(gameRoot).Equals(inspection.root, StringComparison.OrdinalIgnoreCase))
-                throw new InvalidOperationException("Deploy the loader beside the selected player executable.");
-            if (il2cpp)
-            {
-                modules = RequireIl2CppPayload(payload, distribution != null);
-                if (!Il2CppPreflight.LiveRetailConfirmationPassed)
-                    throw new InvalidOperationException(
-                        "IL2CPP launch refused (il2cpp_live_retail_unconfirmed): Pinned IL2CPP loader and x64 native stereo runtime passed offline preflight, but production IL2CPP launch remains gated until live retail confirmation passes with zero exit crashes and zero lingering SteamVR processes.");
-                if (adapter.Route != AdapterLaunch.Il2CppCandidate)
-                    throw new InvalidOperationException(adapter.Launch.Refusal);
-                loader = Il2CppProduct;
-            }
-            else
-            {
-                RequirePayload(payload, distribution != null);
-                loader = MonoProduct;
-            }
-        }
-        return new(adapter, loader, BackendInventory(inspection.artifacts), modules);
-    }
-
-    static void RequireIl2CppCandidate(EngineAdapterFacts adapter)
-    {
-        if (adapter.Route is not (AdapterLaunch.Il2CppCandidate or "il2cpp_host_unavailable") || adapter.Il2Cpp is not { Candidate: true } il2cpp)
-            throw new InvalidOperationException($"IL2CPP launch refused ({adapter.Route}). {adapter.NextStep}");
-        if (il2cpp.UnhollowerFiles.Length > 0 || il2cpp.PartialInterop)
-            throw new InvalidOperationException("IL2CPP launch refused (loader_conflict): Unhollower or partial interop files are present. Use a clean player copy with the pinned Il2CppInterop loader.");
-
-        var readiness = il2cpp.NativeRuntimeReadiness;
-        if (!il2cpp.DirectIcallExportsReady)
-            throw new InvalidOperationException(
-                "IL2CPP launch refused (missing_direct_icall_exports): GameAssembly.dll is missing required exports: " +
-                string.Join(", ", readiness.MissingNativeExports) + ".");
-        if (il2cpp.HasShippedXrConflict)
-            throw new InvalidOperationException(
-                "IL2CPP launch refused (shipped_xr_conflict): shipped XR plugin(s) observed (" +
-                string.Join(", ", readiness.ShippedXrPlugins) + "). Isolate XR runtime conflicts before IL2CPP launch.");
+        bool helper = !launch.IsIl2Cpp && launch.LoaderState == "absent" &&
+            !inspection.artifacts.Any(a => a.Role == "unity_player_module" && a.State != "absent") &&
+            (distribution == null || !RequiresPayloadCheck(distribution));
+        var backend = BackendInventory(inspection.artifacts);
+        if (helper) return new(adapter, "development_helper", backend, []);
+        if (gameRoot != null && !Path.TrimEndingDirectorySeparator(gameRoot).Equals(inspection.root, StringComparison.OrdinalIgnoreCase))
+            throw new InvalidOperationException("Deploy the loader beside the selected player executable.");
+        var modules = RequirePayload(launch, distribution ?? inspection.root, distribution != null);
+        return new(adapter, launch.IntendedProduct, backend, modules);
     }
 
     // Deployment changes the loader inventory. Compare the original player
@@ -516,7 +470,7 @@ internal sealed partial class PlayerInspection
         bool conflict = loaders.Any(a => a.ManagedIdentity?.StartsWith("BepInEx", StringComparison.Ordinal) == true) && loaders.Any(a => a.ManagedIdentity == "MelonLoader");
         bool mainOk = selected?.State == "observed" && selected.Pe != null;
         bool complete = discoveryComplete && artifacts.All(a => a.State is "observed" or "absent");
-        Adapter = EngineAdapterFacts.Describe(artifacts, selected?.Pe, complete, mono, preflight, architectureConflict, versionConflict, conflict);
+        Adapter = EngineAdapterFacts.Describe(artifacts, selected?.Pe, complete, mono, preflight, architectureConflict, versionConflict, conflict, product.State);
         var report = new
         {
             SchemaVersion = 1, Command = "inspect", State = mainOk && discoveryComplete ? "completed" : "refused", InstallationRoot = root,
@@ -527,7 +481,7 @@ internal sealed partial class PlayerInspection
             Unity = new { Interpretation = !discoveryComplete ? "unknown_incomplete_inventory" : engine ? "unity_content_candidate" : "unconfirmed", RuntimeUnityVersion="unobserved", VersionState = versionConflict ? "conflicting_version_evidence" : families.Length == 1 ? "version_family_evidence" : "unknown", VersionFamily = !versionConflict&&families.Length == 1 ? families[0] : null, VersionEvidence = versions },
             Backend = new { Interpretation = !discoveryComplete ? "unknown_incomplete_inventory" : architectureConflict ? "ambiguous_architecture_evidence" : mono && il2cpp ? "ambiguous_mono_and_il2cpp_content" : mono ? "mono_content_candidate" : il2cpp ? "il2cpp_content_candidate" : "unknown", ArchitectureConflict=architectureConflict, MonoExportEvidence = mono, Il2CppExportAndHeaderEvidence = il2cpp, CallableImplementations = "unobserved" },
             Pipeline = new { ActivePipeline = "unknown", RetainedArtifacts = pipeline, AbsenceProvesBuiltIn = false },
-            Loader = new { Interpretation = conflict ? "potential_loader_conflict" : product.State != "absent" || loaders.Length != 0 ? "present_unverified" : "no_known_artifacts_observed", Compatibility = "unknown", IntendedProduct = IntendedProduct(Adapter), Product = product, Files = loaders },
+            Loader = new { Interpretation = conflict ? "potential_loader_conflict" : product.State != "absent" || loaders.Length != 0 ? "present_unverified" : "no_known_artifacts_observed", Compatibility = "unknown", Adapter.Launch.IntendedProduct, Product = product, Files = loaders },
             ActiveGraphicsApi = "unknown", VrRuntimeState = "unobserved", Artifacts = artifacts, Issues = issues.Distinct().Order(StringComparer.Ordinal).ToArray(),
             StartupRoute=selected?.Pe?.Managed?.IlOnly==true?"managed_launcher_requires_separate_validation":selected?.Pe?.Machine!="x64"?"not_current_x64_startup_route":"unvalidated_x64_file_candidate",
             NextSteps = new[] { "Use file evidence to select a separately validated adapter; no supported-player verdict is made.", "Resolve inaccessible/refused/conflicting observations before relying on a complete inventory.", "Validate exact engine/backend/pipeline, graphics, loader ownership and recurring callbacks in a separately authorized runtime probe." },

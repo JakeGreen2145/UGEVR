@@ -126,7 +126,14 @@ class Inspect(unittest.TestCase):
         self.assertEqual(p.stderr,'');self.assertEqual(p.returncode,expected,p.stdout)
         report=json.loads(p.stdout);self.assertEqual(report['schema_version'],1)
         self.assertIs(report['runtime_support_established'],False);self.assertIs(report['tested_compatibility_established'],False);self.assertIs(report['writes_performed'],False)
-        self.assertLessEqual(len(p.stdout.encode()),524289);return report
+        self.assertLessEqual(len(p.stdout.encode()),524289)
+        adapter = report.get('engine_adapter')
+        if adapter:
+            self.assertEqual(adapter['launch_supported'], report['loader']['intended_product'] != 'unavailable')
+            if adapter.get('il2_cpp'):
+                self.assertEqual(adapter['il2_cpp']['launch_supported'],
+                                 adapter['launch_supported'] and adapter['route'] == 'il2cpp_candidate')
+        return report
     def artifact(self,report,name):return next(a for a in report['artifacts'] if a['path']==name)
     def core(self,variant='core',filename=None):
         source=self.managed[variant];write(self.data/'Managed'/(filename or source.name),source.read_bytes())
@@ -146,16 +153,21 @@ class Inspect(unittest.TestCase):
             self.assertCountEqual(adapter[key]['observed'], WRAPPER_KEYS if present else [])
             self.assertCountEqual(adapter[key]['missing'], [] if present else WRAPPER_KEYS)
         return adapter['inputs_sha256']
-    def assert_launch_refused(self, route, action=None):
+    def assert_launch_refused(self, route, action=None, *, il2cpp=False, pin=None):
         session = self.scope/'uncreated session'
         distribution = self.scope/'dummy payload'
-        distribution.mkdir()
+        distribution.mkdir(exist_ok=True)
         script = self.scope/'never-deploy.ps1'
         script.write_text("throw 'Synthetic inspection fixture must never reach deployment.'")
-        result = subprocess.run(['dotnet', str(CLI), 'launch', '--exe', str(self.exe),
-                                 '--session-dir', str(session), '--game-root', str(self.root),
-                                 '--distribution-root', str(distribution), '--deployment-script', str(script),
-                                 '--timeout-seconds', '1'], capture_output=True, text=True, timeout=10)
+        args = ['dotnet', str(CLI), 'launch', '--exe', str(self.exe),
+                '--session-dir', str(session), '--game-root', str(self.root),
+                '--distribution-root', str(distribution), '--deployment-script', str(script),
+                '--timeout-seconds', '1']
+        if il2cpp:
+            args.extend(['--il2cpp-opt-in', 'true'])
+        if pin is not None:
+            args.extend(['--expected-adapter-sha256', pin])
+        result = subprocess.run(args, capture_output=True, text=True, timeout=10)
         self.assertEqual(result.returncode, 2, result.stdout + result.stderr)
         self.assertIn('error:', result.stdout)
         self.assertIn(route, result.stdout)
@@ -244,7 +256,7 @@ class Inspect(unittest.TestCase):
         self.il2cpp()
         report = self.cli()
         self.assertEqual(report['loader']['intended_product'], 'unavailable')
-        self.assertIn('diagnostic-only', report['engine_adapter']['next_step'])
+        self.assertIn('missing_direct_icall_exports', report['engine_adapter']['next_step'])
         write(self.root/'BepInEx/core/BepInEx.dll', self.managed['bep'].read_bytes())
         self.assertEqual(self.cli()['loader']['intended_product'], 'unavailable')
         self.assert_launch_refused('il2cpp_host_unavailable')
@@ -372,7 +384,7 @@ class Inspect(unittest.TestCase):
         self.assertNotIn(host, after['missing_loader_files'])
         self.assertIn(host, after['unverified_loader_files'])
         self.assertFalse(after['launch_supported'])
-        self.assert_launch_refused('il2cpp_host_unavailable', 'diagnostic-only')
+        self.assert_launch_refused('il2cpp_host_unavailable', 'missing_direct_icall_exports')
 
     def test_il2cpp_native_runtime_readiness_and_shipped_xr_conflict(self):
         self.il2cpp()
@@ -412,7 +424,9 @@ class Inspect(unittest.TestCase):
 
         stereo_dll = self.root/'BepInEx/plugins/UnityVRInjector/UgevrIl2CppStereoRuntime.dll'
         write(stereo_dll, native(0x14c, dll=True))
-        self.assertEqual(self.cli()['engine_adapter']['route'], 'architecture_conflict')
+        conflict = self.cli()['engine_adapter']
+        self.assertEqual(conflict['route'], 'architecture_conflict')
+        self.assertFalse(conflict['il2_cpp']['launch_supported'])
 
         write(stereo_dll, native(0x8664, dll=True))
         report = self.cli()
@@ -421,28 +435,36 @@ class Inspect(unittest.TestCase):
         self.assertEqual(readiness['state'], 'ready')
         self.assertTrue(readiness['stereo_runtime_dll_observed'])
         self.assertFalse(readiness['live_retail_confirmation_required'])
-        self.assertTrue(adapter['il2_cpp']['launch_supported'])
+        # A valid native module by itself is an incomplete loader installation.
+        self.assertFalse(adapter['il2_cpp']['launch_supported'])
+        self.assertEqual(report['loader']['intended_product'], 'unavailable')
         self.assertEqual(adapter['route'], 'il2cpp_candidate')
+
+    def test_backend_launch_admission_matches_inspection(self):
+        for route in ('mono_candidate', 'il2cpp_candidate'):
+            with self.subTest(route=route):
+                self.root = self.scope/route
+                self.exe, self.data = self.root/'Game.exe', self.root/'Game_Data'
+                write(self.exe, native())
+                if route == 'mono_candidate':
+                    self.mono()
+                    self.core('wrappers')
+                else:
+                    self.il2cpp(direct=True)
+                adapter = self.cli()['engine_adapter']
+                self.assertEqual(adapter['route'], route)
+                self.assertTrue(adapter['launch_supported'])
+                write(self.root/'winhttp.dll', native(dll=True))
+                adapter = self.cli()['engine_adapter']
+                self.assertEqual(adapter['route'], route)
+                self.assertFalse(adapter['launch_supported'])
+                self.assert_launch_refused('preflight refused', 'partial_or_unknown')
 
     def test_il2cpp_opt_in_launch_preflight_chain_remains_fail_closed(self):
         self.il2cpp()
-        session = self.scope/'il2cpp-opt-in-session'
-        distribution = self.scope/'il2cpp-opt-in-dist'
-        distribution.mkdir()
-        script = self.scope/'il2cpp-never-deploy.ps1'
-        script.write_text("throw 'Refused IL2CPP opt-in launch must never reach deployment.'")
 
         def refused(reason, pin=None):
-            args = ['dotnet', str(CLI), 'launch', '--exe', str(self.exe),
-                    '--session-dir', str(session), '--game-root', str(self.root),
-                    '--distribution-root', str(distribution), '--deployment-script', str(script),
-                    '--il2cpp-opt-in', 'true', '--timeout-seconds', '1']
-            if pin is not None:
-                args.extend(['--expected-adapter-sha256', pin])
-            res = subprocess.run(args, capture_output=True, text=True, timeout=10)
-            self.assertEqual(res.returncode, 2, res.stdout)
-            self.assertIn(reason, res.stdout)
-            self.assertFalse(session.exists())
+            self.assert_launch_refused(reason, il2cpp=True, pin=pin)
 
         def inspect_pin():
             return self.cli()['engine_adapter']['inputs_sha256']

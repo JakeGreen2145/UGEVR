@@ -3,7 +3,7 @@
 Use this workflow when you have prepared a player with the startup loader and
 injector and have a trusted local launcher that implements the
 [cooperative receipt protocol](session-controller.md#launch-through-a-cooperative-provider).
-The frontend uses the same Mono candidate inspection as direct startup for a
+The frontend uses the same Mono or IL2CPP candidate inspection as direct startup for a
 new launch. File inspection supplies a preflight result. It establishes neither
 loader compatibility nor runtime readiness.
 

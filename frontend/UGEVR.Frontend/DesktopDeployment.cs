@@ -23,11 +23,12 @@ internal sealed class DesktopDeployment
         manifest = File.ReadAllBytes(path);
     }
 
-    internal static DesktopDeployment? Resolve(string loaderState, string frontendDirectory)
+    internal static DesktopDeployment? Resolve(AdapterLaunch launch, string frontendDirectory)
     {
-        if (loaderState == "mono_pinned") return null;
-        if (loaderState != "absent")
-            throw new IOException("Unrecognized or incomplete loader. Restore a clean game copy or the complete UGEVR installation.");
+        if (launch.Pin == null) throw new IOException(launch.Refusal);
+        if (launch.LoaderState == launch.PinnedState) return null;
+        // The desktop distribution only bundles the Mono deployment payload.
+        if (launch.IsIl2Cpp) throw new IOException("Prepare this player with the pinned IL2CPP loader and native stereo runtime before desktop launch.");
         var folder = new DirectoryInfo(frontendDirectory);
         if (!folder.Name.Equals("controller", StringComparison.OrdinalIgnoreCase) || folder.Parent == null)
             throw new IOException(Incomplete);

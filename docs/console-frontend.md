@@ -38,7 +38,7 @@ games need only the process checks. A fresh launch review leaves the old session
 
 An existing pinned Mono installation uses **Launch in VR** with no deployment.
 A standalone build with `-p:UgevrDesktop=true` can use prepared games. It needs the
-extracted package layout to set up a clean game. IL2CPP remains unsupported here.
+extracted package layout to set up a clean game. For IL2CPP, prepare the pinned loader and native stereo runtime separately. The desktop setup package deploys Mono only.
 
 If preflight refuses before a session is created, the library displays the reason
 and enables **Retry preflight**. Correct the reported condition, then choose
@@ -114,7 +114,7 @@ From an extracted [development package](development-distribution.md), choose a c
     --game-arg '-force-d3d11'
 ```
 
-Type `LAUNCH Example.exe` for this example. Enter cancels without creating a session. The frontend requires a complete Mono candidate inspection and passes the displayed adapter fingerprint to the controller. The controller checks it again before creating the session. A changed player or mismatched explicit `--expected-adapter-sha256` requires another review. The fingerprint covers [inspected binary inputs](installed-player-inspection.md), excluding configuration and the selected deployment payload.
+Type `LAUNCH Example.exe` for this example. Enter cancels without creating a session. The frontend requires a complete Mono or IL2CPP candidate inspection with a matching loader or clean target and passes the displayed adapter fingerprint to the controller. The controller checks it again before creating the session. A changed player or mismatched explicit `--expected-adapter-sha256` requires another review. The fingerprint covers [inspected binary inputs](installed-player-inspection.md), excluding configuration and the selected deployment payload.
 
 Use `--prepared true` without deployment options only for a player that already has the injector. Use [retry-launch](#retry-a-completed-launch) for an earlier run. Both commands use the same exit codes. After a timeout or unconfirmed result, check the new session before trying again.
 

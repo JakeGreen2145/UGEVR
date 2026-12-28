@@ -51,7 +51,7 @@ internal static partial class Program
         return (child.ExitCode, await output);
     }
 
-    static async Task<AdapterLaunch> Inspect(string path, List<string>? details = null, Action<string, string>? recordBuild = null)
+    static async Task<AdapterLaunch> Inspect(string path, List<string>? details = null, Action<string>? recordBuild = null)
     {
         void Line(string text)
         {
@@ -75,7 +75,9 @@ internal static partial class Program
         {
             Field("Adapter route", Display(adapter.GetProperty("route").GetString() ?? "unknown"),
                               "Engine adapter route from file evidence");
-            if (adapter.TryGetProperty("openxr_scheduler", out var scheduler))
+            if (adapter.TryGetProperty("il2_cpp", out var il2cpp) && il2cpp.ValueKind == JsonValueKind.Object)
+                Field("Native stereo runtime", Display(il2cpp.GetProperty("native_runtime_readiness").GetProperty("state").GetString() ?? "unknown"));
+            else if (adapter.TryGetProperty("openxr_scheduler", out var scheduler))
             {
                 var missing = scheduler.GetProperty("missing");
                 Field("OpenXR scheduler", scheduler.GetProperty("sources").GetArrayLength() != 1
@@ -98,10 +100,7 @@ internal static partial class Program
             throw new IOException(message);
         }
         if (recordBuild != null && report.GetProperty("selected_executable").TryGetProperty("sha256", out var build))
-        {
-            var product = report.GetProperty("loader").GetProperty("product");
-            recordBuild(build.GetString() ?? "", product.GetProperty("state").GetString() ?? "");
-        }
+            recordBuild(build.GetString() ?? "");
         var pe = report.GetProperty("selected_executable").GetProperty("pe");
         var machine = pe.GetProperty("machine").GetString();
         var unity = report.GetProperty("unity").GetProperty("interpretation").GetString();
@@ -117,8 +116,8 @@ internal static partial class Program
             Line("Select the x64 player executable for the startup route.");
         if (unity != "unity_content_candidate" || pe.GetProperty("managed").ValueKind != JsonValueKind.Null)
             Line("Check the actual Unity player path. Provider handoff requires a trusted cooperative launcher and a prepared player.");
-        if (!hasAdapter && backend != "mono_content_candidate")
-            Line("Verify Mono player files before using this adapter.");
+        if (!hasAdapter)
+            Line("Verify player files before choosing a backend.");
         if (loader != "no_known_artifacts_observed")
             Line("Review existing loader ownership before deployment. No files were replaced.");
         return AdapterLaunch.FromReport(report);
@@ -487,7 +486,8 @@ internal static partial class Program
             ? ReviewProvider(options, Absolute("provider-exe"), exe, prepared) : null;
         int timeout = options.Integer("timeout-seconds", 30, 1, 300);
         string? fingerprint = null;
-        string build = "", loaderState = "";
+        string build = "";
+        AdapterLaunch inspected = default;
         DesktopDeployment? deployment = null;
         if (approveDesktop != null)
         {
@@ -517,8 +517,7 @@ internal static partial class Program
             if (options.Has("retry-session-dir"))
                 throw new ArgumentException("Use retry-launch to select a previous session.");
             preferences.Field("Executable", exe);
-            var inspected = await Inspect(exe, details, approveDesktop == null ? null :
-                (hash, loader) => (build, loaderState) = (hash, loader));
+            inspected = await Inspect(exe, details, approveDesktop == null ? null : hash => build = hash);
             fingerprint = inspected.Pin ?? throw new LaunchPreflightRefusal(Display(inspected.Refusal));
             if (options.Has("expected-adapter-sha256") &&
                 !fingerprint.Equals(options.Required("expected-adapter-sha256"), StringComparison.OrdinalIgnoreCase))
@@ -527,7 +526,7 @@ internal static partial class Program
         preferences.Field("New session", next);
         if (approveDesktop != null)
         {
-            try { deployment = DesktopDeployment.Resolve(loaderState, AppContext.BaseDirectory); }
+            try { deployment = DesktopDeployment.Resolve(inspected, AppContext.BaseDirectory); }
             catch (IOException e) { throw new LaunchPreflightRefusal(e.Message); }
             prepared = deployment == null;
             arguments = [.. arguments, .. (deployment?.Arguments(exe) ?? ["--prepared", "true"])];

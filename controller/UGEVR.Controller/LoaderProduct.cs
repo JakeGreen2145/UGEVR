@@ -40,8 +40,6 @@ internal sealed partial class PlayerInspection
         "UnityPlayer.dll", "GameAssembly.dll", "Mono", "MonoBleedingEdge"
     ];
     const string Injector = "BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll";
-    const string MonoProduct = "BepInEx_win_x64_5.4.23.5";
-    internal const string Il2CppProduct = "BepInEx_UnityIL2CPP_win_x64_6.0.0-be.794+54792c7";
     internal const string Il2CppPluginDirectoryPrefix = "BepInEx/plugins/UnityVRInjector/";
     internal const string Il2CppStereoRuntimeDllName = Il2CppModules.StereoDllFileName;
     internal const string RenderBridgeDllName = Il2CppModules.RenderBridgeDllFileName;
@@ -78,14 +76,6 @@ internal sealed partial class PlayerInspection
         if (HasStartupFiles(directory)) return true;
         var probe = new PlayerInspection(Path.Combine(directory, "winhttp.dll"));
         return probe.Entries(directory).Any(PlayerFile) || !probe.discoveryComplete;
-    }
-
-    string IntendedProduct(EngineAdapterFacts adapter)
-    {
-        if (adapter.Launch.Pin == null) return "unavailable";
-        if (adapter.Route == AdapterLaunch.Il2CppCandidate)
-            return product.State is "absent" or "diagnostic_pins_only" ? Il2CppProduct : "unavailable";
-        return product.State is "mono_pinned" or "absent" ? MonoProduct : "unavailable";
     }
 
     LoaderProduct ReadProduct()
@@ -162,7 +152,7 @@ internal sealed partial class PlayerInspection
             var probe = Il2CppPreflight.Describe(artifacts);
             if (probe == null) return new("partial_or_unknown", null, [], extra);
             return new(probe.MissingLoaderFiles.Length == 0 && probe.UnverifiedLoaderFiles.Length == 0
-                ? "diagnostic_pins_only" : "partial_or_unknown", probe.DiagnosticLoader,
+                ? AdapterLaunch.Il2CppPinned : "partial_or_unknown", probe.DiagnosticLoader,
                 probe.MissingLoaderFiles, probe.UnverifiedLoaderFiles);
         }
         var pluginEntries = Entries(Path.Combine(root, "BepInEx", "plugins"));
@@ -208,43 +198,21 @@ internal sealed partial class PlayerInspection
         if (extra.Length != 0) mismatchList.AddRange(extra);
         string[] missing = missingList.Count == 0 ? [] : missingList.ToArray();
         string[] mismatch = mismatchList.Count == 0 ? [] : mismatchList.ToArray();
-        return new(missing.Length == 0 && mismatch.Length == 0 ? "mono_pinned" : "partial_or_unknown",
-                   MonoProduct, missing, mismatch);
+        return new(missing.Length == 0 && mismatch.Length == 0 ? AdapterLaunch.MonoPinned : "partial_or_unknown",
+                   AdapterLaunch.MonoProduct, missing, mismatch);
     }
 
-    static void RequirePayload(string directory, bool distribution)
-    {
-        var probe = new PlayerInspection(Path.Combine(directory, "winhttp.dll"));
-        LoaderProduct loader;
-        try
-        {
-            if (distribution && probe.Entries(directory).Any(PlayerFile))
-                throw new InvalidOperationException("Loader preflight refused player backend files in the distribution.");
-            loader = probe.ReadProduct();
-            if (loader.State == "mono_pinned" &&
-                probe.Inspect(Injector, "injector", "pe") is { State: "observed", Pe.Managed.AssemblyName: "UnityVRInjector" })
-                return;
-        }
-        catch (InspectionRefusal error)
-        {
-            throw new InvalidOperationException($"Loader preflight refused ({error.Code}). Inspect a complete local distribution.");
-        }
-        throw new InvalidOperationException($"Loader preflight refused ({loader.State}). Supply the complete pinned x64 Mono distribution with its injector.");
-    }
-
-    // Validates a pinned x64 IL2CPP loader + native direct-icall stereo runtime payload.
-    // Returns the sorted list of verified x64 IL2CPP native runtime DLL filenames present
-    // under BepInEx/plugins/UnityVRInjector/ (always containing UgevrIl2CppStereoRuntime.dll).
-    internal static string[] RequireIl2CppPayload(string directory, bool distribution)
+    // One target/payload preflight for both adapters. Only the injector and
+    // native module inventories differ after the loader pins have matched.
+    static string[] RequirePayload(AdapterLaunch launch, string directory, bool distribution)
     {
         var probe = new PlayerInspection(Path.Combine(directory, "winhttp.dll"));
         try
         {
             if (distribution && probe.Entries(directory).Any(PlayerFile))
-                throw new InvalidOperationException("IL2CPP loader preflight refused player backend files in the distribution.");
-
+                throw new InvalidOperationException($"{launch.LoaderPrefix} preflight refused player backend files in the distribution.");
             var loader = probe.ReadProduct();
-            if (loader.State != "diagnostic_pins_only")
+            if (loader.State != launch.PinnedState)
             {
                 string detail = loader.Missing.Length > 0
                     ? "missing: " + string.Join(", ", loader.Missing)
@@ -252,63 +220,73 @@ internal sealed partial class PlayerInspection
                         ? "mismatched: " + string.Join(", ", loader.Mismatched)
                         : "unverified loader files";
                 throw new InvalidOperationException(
-                    $"IL2CPP loader preflight refused ({loader.State}: {detail}). Supply the complete pinned x64 {Il2CppProduct} distribution.");
+                    $"{launch.LoaderPrefix} preflight refused ({loader.State}: {detail}). Supply the complete pinned x64 {launch.IntendedProduct} distribution.");
             }
-
-            // Reject unexpected plugins or patchers outside BepInEx/plugins/UnityVRInjector.
-            var pluginEntries = probe.Entries(Path.Combine(directory, "BepInEx", "plugins"));
-            var patcherEntries = probe.Entries(Path.Combine(directory, "BepInEx", "patchers"));
-            var injectorEntries = probe.Entries(Path.Combine(directory, "BepInEx", "plugins", "UnityVRInjector"));
-            if (!probe.discoveryComplete)
-                throw new InvalidOperationException("IL2CPP loader preflight refused (incomplete): unable to enumerate plugin directories.");
-
-            if (patcherEntries.Length > 0)
-                throw new InvalidOperationException($"IL2CPP loader preflight refused unexpected patcher: {probe.Relative(patcherEntries[0])}.");
-            for (int i = 0; i < pluginEntries.Length; ++i)
+            if (!launch.IsIl2Cpp)
             {
-                string rel = probe.Relative(pluginEntries[i]);
-                if (!rel.Equals("BepInEx/plugins/UnityVRInjector", StringComparison.OrdinalIgnoreCase))
-                    throw new InvalidOperationException($"IL2CPP loader preflight refused unexpected plugin entry: {rel}.");
+                if (probe.Inspect(Injector, "injector", "pe") is { State: "observed", Pe.Managed.AssemblyName: "UnityVRInjector" })
+                    return [];
+                throw new InvalidOperationException("Loader preflight refused a missing or invalid Mono injector.");
             }
-
-            var allowedPluginFiles = new HashSet<string>(Il2CppNativeRuntimeFileNames, StringComparer.OrdinalIgnoreCase)
-            {
-                RenderBridgeDllName,
-                "openvr_api.dll",
-                "UnityVRInjector.dll",
-            };
-            for (int i = 0; i < injectorEntries.Length; ++i)
-            {
-                string name = Path.GetFileName(injectorEntries[i]);
-                if (!allowedPluginFiles.Contains(name))
-                    throw new InvalidOperationException($"IL2CPP loader preflight refused unexpected plugin file: {probe.Relative(injectorEntries[i])}.");
-            }
-
-            bool CheckModule(string dllName)
-            {
-                var artifact = probe.Inspect(Il2CppPluginDirectoryPrefix + dllName, "il2cpp_native_runtime_candidate");
-                if (artifact.State == "absent") return false;
-                if (!artifact.IsNativeX64Dll)
-                    throw new InvalidOperationException(
-                        $"IL2CPP loader preflight refused (invalid_native_runtime): {artifact.Path} must be a readable x64 native DLL.");
-                return true;
-            }
-
-            var verifiedNative = new List<string>(Il2CppNativeRuntimeFileNames.Length);
-            foreach (string dllName in Il2CppNativeRuntimeFileNames)
-            {
-                if (CheckModule(dllName)) verifiedNative.Add(dllName);
-                else if (dllName == Il2CppStereoRuntimeDllName)
-                    throw new InvalidOperationException(
-                        $"IL2CPP loader preflight refused (missing_native_runtime): x64 {Il2CppStereoRuntimeDllName} is required under {Il2CppPluginDirectoryPrefix}.");
-            }
-            CheckModule(RenderBridgeDllName); // Optional bridge has no module flag.
-            verifiedNative.Sort(StringComparer.Ordinal);
-            return verifiedNative.ToArray();
+            return probe.RequireIl2CppModules(directory);
         }
         catch (InspectionRefusal error)
         {
-            throw new InvalidOperationException($"IL2CPP loader preflight refused ({error.Code}). Inspect a complete local distribution.");
+            throw new InvalidOperationException($"{launch.LoaderPrefix} preflight refused ({error.Code}). Inspect a complete local distribution.");
         }
+    }
+
+    string[] RequireIl2CppModules(string directory)
+    {
+        // Reject unexpected plugins or patchers outside BepInEx/plugins/UnityVRInjector.
+        var pluginEntries = Entries(Path.Combine(directory, "BepInEx", "plugins"));
+        var patcherEntries = Entries(Path.Combine(directory, "BepInEx", "patchers"));
+        var injectorEntries = Entries(Path.Combine(directory, "BepInEx", "plugins", "UnityVRInjector"));
+        if (!discoveryComplete)
+            throw new InvalidOperationException("IL2CPP loader preflight refused (incomplete): unable to enumerate plugin directories.");
+
+        if (patcherEntries.Length > 0)
+            throw new InvalidOperationException($"IL2CPP loader preflight refused unexpected patcher: {Relative(patcherEntries[0])}.");
+        for (int i = 0; i < pluginEntries.Length; ++i)
+        {
+            string rel = Relative(pluginEntries[i]);
+            if (!rel.Equals("BepInEx/plugins/UnityVRInjector", StringComparison.OrdinalIgnoreCase))
+                throw new InvalidOperationException($"IL2CPP loader preflight refused unexpected plugin entry: {rel}.");
+        }
+
+        var allowedPluginFiles = new HashSet<string>(Il2CppNativeRuntimeFileNames, StringComparer.OrdinalIgnoreCase)
+        {
+            RenderBridgeDllName,
+            "openvr_api.dll",
+            "UnityVRInjector.dll",
+        };
+        for (int i = 0; i < injectorEntries.Length; ++i)
+        {
+            string name = Path.GetFileName(injectorEntries[i]);
+            if (!allowedPluginFiles.Contains(name))
+                throw new InvalidOperationException($"IL2CPP loader preflight refused unexpected plugin file: {Relative(injectorEntries[i])}.");
+        }
+
+        bool CheckModule(string dllName)
+        {
+            var artifact = Inspect(Il2CppPluginDirectoryPrefix + dllName, "il2cpp_native_runtime_candidate");
+            if (artifact.State == "absent") return false;
+            if (!artifact.IsNativeX64Dll)
+                throw new InvalidOperationException(
+                    $"IL2CPP loader preflight refused (invalid_native_runtime): {artifact.Path} must be a readable x64 native DLL.");
+            return true;
+        }
+
+        var verifiedNative = new List<string>(Il2CppNativeRuntimeFileNames.Length);
+        foreach (string dllName in Il2CppNativeRuntimeFileNames)
+        {
+            if (CheckModule(dllName)) verifiedNative.Add(dllName);
+            else if (dllName == Il2CppStereoRuntimeDllName)
+                throw new InvalidOperationException(
+                    $"IL2CPP loader preflight refused (missing_native_runtime): x64 {Il2CppStereoRuntimeDllName} is required under {Il2CppPluginDirectoryPrefix}.");
+        }
+        CheckModule(RenderBridgeDllName); // Optional bridge has no module flag.
+        verifiedNative.Sort(StringComparer.Ordinal);
+        return verifiedNative.ToArray();
     }
 }
