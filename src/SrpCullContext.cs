@@ -288,12 +288,12 @@ namespace Ugevr
             }
             // Revalidate Eye 1 culling compatibility at consumption time so post-bind mutations
             // (e.g. an Eye 1 BeginCameraRendering callback changing cullingMask or enabling occlusion)
-            // cannot bypass SharedStereoCulling invariants.
+            // cannot bypass SharedStereoCulling invariants. Shared culling strictly requires
+            // occlusion culling disabled on both eyes (conservative union visibility).
             if (effective != null && hasCapturedCameraState &&
                 (effective.cullingMask != capturedCullingMask ||
                  effective.orthographic != capturedOrthographic ||
-                 effective.useOcclusionCulling != capturedOcclusion ||
-                 (requireOcclusionDisabled && effective.useOcclusionCulling)))
+                 capturedOcclusion || effective.useOcclusionCulling))
             {
                 ResetCapture();
                 value = default(T);

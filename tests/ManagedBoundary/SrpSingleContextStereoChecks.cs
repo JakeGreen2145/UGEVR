@@ -868,6 +868,149 @@ static class SrpSingleContextStereoChecks
                         "Eye 1 post-bind cullingMask mutation disarms TryReuse, runs native cull, and reverts SharedCullHits");
                 }
 
+                // Regression (R4 P1 #3): Both eyes enabling useOcclusionCulling in begin-render callbacks
+                // when disableOcclusion=false MUST still disarm TryReuse (shared culling requires occlusion off).
+                ++Time.frameCount;
+                SrpCoordinatorDiagnostics diagBeforeOcc;
+                host.TryReadDiagnostics(out diagBeforeOcc);
+                int nativeBeforeOcc = FakeScriptableRenderContext.NativeCullCalls;
+                long skipsBeforeOcc = urpCull.CullCallsSkipped;
+                int occEye0Id = 0, occEye1Id = 0;
+                using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, false))
+                {
+                    var occOutcome = session.Execute(
+                        host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, false,
+                        renderEye0: () =>
+                        {
+                            var cams = new[] { eye0 };
+                            backend.InvokeRenderArray(renderMethod, ref cams, batch =>
+                            {
+                                var ctx = default(FakeScriptableRenderContext);
+                                backend.EnterSingleCamera(renderSingle, batch[0]);
+                                try
+                                {
+                                    FakeSrpRenderPipelineManager.RaiseBeginCamera(ctx, batch[0]);
+                                    batch[0].useOcclusionCulling = true;
+                                    var cp0 = new FakeScriptableCullingParameters { Stamp = 1 };
+                                    occEye0Id = cullDel(ref ctx, ref cp0).Id;
+                                    FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
+                                }
+                                finally
+                                {
+                                    batch[0].useOcclusionCulling = false;
+                                    backend.ExitSingleCamera(renderSingle);
+                                }
+
+                                backend.EnterSingleCamera(renderSingle, batch[1]);
+                                try
+                                {
+                                    FakeSrpRenderPipelineManager.RaiseBeginCamera(ctx, batch[1]);
+                                    batch[1].useOcclusionCulling = true;
+                                    var cp1 = new FakeScriptableCullingParameters { Stamp = 2 };
+                                    occEye1Id = cullDel(ref ctx, ref cp1).Id;
+                                    FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[1]);
+                                }
+                                finally
+                                {
+                                    batch[1].useOcclusionCulling = false;
+                                    backend.ExitSingleCamera(renderSingle);
+                                }
+                            });
+                        });
+                    SrpCoordinatorDiagnostics diagAfterOcc;
+                    host.TryReadDiagnostics(out diagAfterOcc);
+                    assert(occOutcome == SrpSingleContextOutcome.CompletedBothEyes &&
+                           urpCull.CullCallsSkipped == skipsBeforeOcc &&
+                           FakeScriptableRenderContext.NativeCullCalls == nativeBeforeOcc + 2 &&
+                           occEye1Id != occEye0Id &&
+                           diagAfterOcc.SharedCullHits == diagBeforeOcc.SharedCullHits,
+                        "Both eyes enabling occlusion in callbacks rejects shared cull reuse even when disableOcclusion=false");
+                }
+
+                // Regression (R4 P1 #4): Temporary target redirection during Eye 1 render restored before return
+                // MUST be detected at callback time and return FailedMidPair.
+                ++Time.frameCount;
+                var tempRt = new RenderTexture { width = 64, height = 64 };
+                using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                {
+                    var redirectOutcome = session.Execute(
+                        host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                        renderEye0: () =>
+                        {
+                            var cams = new[] { eye0 };
+                            backend.InvokeRenderArray(renderMethod, ref cams, batch =>
+                            {
+                                var ctx = default(FakeScriptableRenderContext);
+                                backend.EnterSingleCamera(renderSingle, batch[0]);
+                                try
+                                {
+                                    FakeSrpRenderPipelineManager.RaiseBeginCamera(ctx, batch[0]);
+                                    var cp0 = new FakeScriptableCullingParameters { Stamp = 1 };
+                                    cullDel(ref ctx, ref cp0);
+                                    FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
+                                }
+                                finally { backend.ExitSingleCamera(renderSingle); }
+
+                                backend.EnterSingleCamera(renderSingle, batch[1]);
+                                var origRt = batch[1].targetTexture;
+                                try
+                                {
+                                    batch[1].targetTexture = tempRt;
+                                    FakeSrpRenderPipelineManager.RaiseBeginCamera(ctx, batch[1]);
+                                    var cp1 = new FakeScriptableCullingParameters { Stamp = 2 };
+                                    cullDel(ref ctx, ref cp1);
+                                    FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[1]);
+                                }
+                                finally
+                                {
+                                    batch[1].targetTexture = origRt;
+                                    backend.ExitSingleCamera(renderSingle);
+                                }
+                            });
+                        });
+                    assert(redirectOutcome == SrpSingleContextOutcome.FailedMidPair,
+                        "Temporary Eye 1 targetTexture redirection restored before return is caught at callback time");
+                }
+
+                // Regression (R4 P2 #1): Exception thrown after right-eye reuse binding but before TryReuse
+                // consumption MUST reconcile SharedCullHits in exception-safe finally.
+                ++Time.frameCount;
+                SrpCoordinatorDiagnostics diagBeforeEx;
+                host.TryReadDiagnostics(out diagBeforeEx);
+                bool caughtEx = false;
+                using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                {
+                    try
+                    {
+                        session.Execute(
+                            host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                            renderEye0: () =>
+                            {
+                                var cams = new[] { eye0 };
+                                backend.InvokeRenderArray(renderMethod, ref cams, batch =>
+                                {
+                                    var ctx = default(FakeScriptableRenderContext);
+                                    backend.EnterSingleCamera(renderSingle, batch[0]);
+                                    try
+                                    {
+                                        FakeSrpRenderPipelineManager.RaiseBeginCamera(ctx, batch[0]);
+                                        var cp0 = new FakeScriptableCullingParameters { Stamp = 1 };
+                                        cullDel(ref ctx, ref cp0);
+                                        FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
+                                    }
+                                    finally { backend.ExitSingleCamera(renderSingle); }
+
+                                    throw new InvalidOperationException("Simulated URP failure before Eye 1 cull");
+                                });
+                            });
+                    }
+                    catch (InvalidOperationException) { caughtEx = true; }
+                    SrpCoordinatorDiagnostics diagAfterEx;
+                    host.TryReadDiagnostics(out diagAfterEx);
+                    assert(caughtEx && diagAfterEx.SharedCullHits == diagBeforeEx.SharedCullHits,
+                        "Exception after Eye 1 cull binding but before consumption reverts SharedCullHits");
+                }
+
                 // Regression (R3 P1 #1): shadow-only host without a cull notifier declines single-context (NotAttempted).
                 using (var noCullHost = SrpCoordinatorRuntimeHost.CreateForTargets(config, CreateFakeTargets()))
                 using (noCullHost.BeginPair(++Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))

@@ -176,8 +176,6 @@ private:
     uint32_t probedGeneration_[2]{};
     uint64_t probeToken_[2]{};
     std::shared_ptr<std::atomic<uint64_t>> d3d11ThreadSafety_[2]; // packed (token << 2) | safety (0=Unknown,1=ST,2=MT)
-    bool everProbedMultiThreaded_ = false;
-    bool everSawSingleThreaded_ = false;
     HiddenAreaMesh hiddenArea_[2];
 
     bool initialized_ = false;

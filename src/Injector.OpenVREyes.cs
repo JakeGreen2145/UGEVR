@@ -546,9 +546,9 @@ public partial class Injector
     {
         var v = scGenActiveVrs;
         scGenActiveVrs = default(D3D11VrsCamera.Lease);
-        v.Dispose();
         var h = scGenActiveHidden;
         scGenActiveHidden = default(HiddenAreaMeshPass.Scope);
-        h.Dispose();
+        try { v.Dispose(); }
+        finally { h.Dispose(); }
     }
 }

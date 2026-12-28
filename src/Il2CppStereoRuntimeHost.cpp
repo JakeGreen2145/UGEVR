@@ -170,7 +170,6 @@ void Il2CppStereoRuntimeHost::PrepareEyeEvents(const UgevrIl2CppPerformanceOptio
     const uint64_t packed = safetyCell->load(std::memory_order_acquire);
     const uint64_t safety = ((packed >> 2) == expectedToken) ? (packed & kProbeStateMask) : kProbeUnknown;
     if (safety == kProbeSingleThreaded) {
-        everSawSingleThreaded_ = true;
         return;
     }
     if (safety == kProbeUnknown) {
@@ -185,7 +184,6 @@ void Il2CppStereoRuntimeHost::PrepareEyeEvents(const UgevrIl2CppPerformanceOptio
         }
         return;
     }
-    everProbedMultiThreaded_ = true;
 
     Microsoft::WRL::ComPtr<ID3D11Device> device;
     resource->GetDevice(&device);
@@ -520,8 +518,6 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::Shutdown() noexcept {
         return Il2CppStereoHostStatus::InFlightLeaseActive;
     }
 
-    bool singleThreadedSeen = everSawSingleThreaded_;
-    bool multiThreadedProven = everProbedMultiThreaded_;
     for (uint32_t eye = 0u; eye < 2u; ++eye) {
         auto& safetyCell = d3d11ThreadSafety_[eye];
         {
@@ -534,24 +530,18 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::Shutdown() noexcept {
             }
         }
         if (safetyCell) {
-            const uint64_t prev = safetyCell->exchange(0u, std::memory_order_acq_rel);
-            const uint64_t st = ((prev >> 2) == probeToken_[eye] && probeToken_[eye] != 0u)
-                ? (prev & kProbeStateMask)
-                : kProbeUnknown;
-            if (st == kProbeSingleThreaded) singleThreadedSeen = true;
-            if (st == kProbeMultiThreaded) multiThreadedProven = true;
+            (void)safetyCell->exchange(0u, std::memory_order_acq_rel);
         }
         probedResource_[eye] = nullptr;
         probedGeneration_[eye] = 0u;
     }
-    everProbedMultiThreaded_ = false;
-    everSawSingleThreaded_ = false;
-    if (multiThreadedProven && !singleThreadedSeen) {
+    // vrsDevice_ is only ever populated after a live render-thread multithreaded
+    // probe on that exact device. ResetHiddenAreaDepth() checks pipeline.singleThreaded
+    // recorded on the render thread for the actual cached device before releasing COM.
+    if (vrsDevice_) {
         StopVrs();
-        ResetHiddenAreaDepth();
-    } else {
-        ClearStagedHiddenAreaDepth();
     }
+    ResetHiddenAreaDepth();
     for (auto& mesh : hiddenArea_) mesh = {};
 
     coordinator_.Reset();

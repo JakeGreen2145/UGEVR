@@ -91,6 +91,9 @@ namespace Ugevr
         readonly bool disableOcclusion;
         readonly bool requireShadowBridge;
         SrpCoordinatorRuntimeHost.PairLease pair;
+        RenderTexture checkedLeft;
+        RenderTexture checkedRight;
+        bool targetsAccepted;
 
         internal StereoFrameExecutor(SrpCoordinatorRuntimeHost host, Camera camera,
             RigidPose left, EyeFrustum leftBounds, RigidPose right, EyeFrustum rightBounds,
@@ -100,6 +103,9 @@ namespace Ugevr
             this.disableOcclusion = disableOcclusion;
             this.requireShadowBridge = requireShadowBridge;
             pair = default(SrpCoordinatorRuntimeHost.PairLease);
+            checkedLeft = null;
+            checkedRight = null;
+            targetsAccepted = false;
             if (host == null || !host.Active) return;
             bool shadows = !requireShadowBridge || host.ShadowBridgeReady;
             pair = host.BeginPair(Time.frameCount, camera, left, leftBounds, right, rightBounds,
@@ -110,15 +116,27 @@ namespace Ugevr
         // Built-in-only adapters omit the optional SRP target policy.
         partial void CheckTargets(RenderTexture left, RenderTexture right, ref bool accepted);
 
+        // Shared target admission check (parity + MSAA/HDR target guard + created targets).
+        // Cached per exact (left, right) target pair so single-context fallback never double-counts checks.
+        internal bool AcceptTargets(RenderTexture left, RenderTexture right)
+        {
+            if (left == right) return false;
+            if (checkedLeft != null && ReferenceEquals(left, checkedLeft) && ReferenceEquals(right, checkedRight))
+                return targetsAccepted && Ready(left, right);
+            bool accepted = true;
+            CheckTargets(left, right, ref accepted);
+            checkedLeft = left;
+            checkedRight = right;
+            targetsAccepted = accepted;
+            return accepted && Ready(left, right);
+        }
+
         // The caller owns the pair lease around any route-specific preparation.
         // Constrained calls keep mutable eye state on the stack without boxing.
         internal bool Execute<T>(ref T pass, RenderTexture left, RenderTexture right)
             where T : struct, IStereoEyePass
         {
-            if (left == right) return false;
-            bool accepted = true;
-            CheckTargets(left, right, ref accepted);
-            if (!accepted || !Ready(left, right)) return false;
+            if (!AcceptTargets(left, right)) return false;
             for (int index = 0; index < 2; ++index)
             {
                 if (!pass.Draw(index, index == 0 ? left : right, this)) return false;

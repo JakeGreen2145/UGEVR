@@ -604,10 +604,10 @@ namespace Ugevr
         {
             var v=scActiveVrs;
             scActiveVrs=default(D3D11VrsCamera.Lease);
-            v.Dispose();
             var h=scActiveHidden;
             scActiveHidden=default(HiddenAreaMeshPass.Scope);
-            h.Dispose();
+            try { v.Dispose(); }
+            finally { h.Dispose(); }
         }
 
         public void Dispose()

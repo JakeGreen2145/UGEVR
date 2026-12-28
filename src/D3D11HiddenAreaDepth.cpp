@@ -29,10 +29,12 @@ struct Pipeline {
     ComPtr<ID3D11DepthStencilState> depth;
     ComPtr<ID3D11BlendState> blend;
     GpuMask masks[4];
+    bool singleThreaded = false;
 
     // Must run strictly on the graphics/render thread (Unity 2017 D3D11 devices
     // may be created with D3D11_CREATE_DEVICE_SINGLETHREADED).
     bool Initialize(ID3D11Device* owner) noexcept {
+        singleThreaded = (owner->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0;
         struct Compiler {
             HMODULE module = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
             ~Compiler() { if (module) FreeLibrary(module); }
@@ -265,7 +267,19 @@ void ClearStagedHiddenAreaDepth() noexcept {
 
 void ResetHiddenAreaDepth() noexcept {
     std::lock_guard lock(mutex);
-    for (auto& slot : staged) slot = {};
-    pipeline = {};
+    for (auto& slot : staged) {
+        if (slot.deferredDevice) {
+            slot.vertices.clear();
+            slot.expectedColor = nullptr;
+            slot.generation = 0;
+        } else {
+            slot = {};
+        }
+    }
+    // Never release COM resources on the owner thread when the actual cached
+    // device was created with D3D11_CREATE_DEVICE_SINGLETHREADED.
+    if (!pipeline.singleThreaded) {
+        pipeline = {};
+    }
 }
 }

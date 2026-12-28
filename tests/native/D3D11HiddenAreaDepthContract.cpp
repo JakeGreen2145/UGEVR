@@ -159,5 +159,39 @@ int main() {
         }
     }
     ugevr::ResetHiddenAreaDepth();
+
+    // Regression (R4 P1 #2): Deferred single-threaded device records singleThreaded on the
+    // render thread so ResetHiddenAreaDepth() clears CPU staged state without releasing
+    // single-threaded COM objects from the owner thread.
+    {
+        ComPtr<ID3D11Device> stDevice;
+        ComPtr<ID3D11DeviceContext> stCtx;
+        Check(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr,
+            D3D11_CREATE_DEVICE_SINGLETHREADED, nullptr, 0, D3D11_SDK_VERSION,
+            &stDevice, nullptr, &stCtx)), "create single-threaded WARP device");
+        CD3D11_TEXTURE2D_DESC stColorDesc(DXGI_FORMAT_R8G8B8A8_UNORM, size, size, 1, 1, D3D11_BIND_RENDER_TARGET);
+        CD3D11_TEXTURE2D_DESC stDepthDesc(DXGI_FORMAT_D32_FLOAT, size, size, 1, 1, D3D11_BIND_DEPTH_STENCIL);
+        ComPtr<ID3D11Texture2D> stColor, stDepth;
+        ComPtr<ID3D11RenderTargetView> stRtv;
+        ComPtr<ID3D11DepthStencilView> stDsv;
+        Check(SUCCEEDED(stDevice->CreateTexture2D(&stColorDesc, nullptr, &stColor)) &&
+              SUCCEEDED(stDevice->CreateTexture2D(&stDepthDesc, nullptr, &stDepth)) &&
+              SUCCEEDED(stDevice->CreateRenderTargetView(stColor.Get(), nullptr, &stRtv)) &&
+              SUCCEEDED(stDevice->CreateDepthStencilView(stDepth.Get(), nullptr, &stDsv)), "create single-threaded views");
+        stCtx->OMSetRenderTargets(1, stRtv.GetAddressOf(), stDsv.Get());
+        D3D11_VIEWPORT stVp{0, 0, static_cast<float>(size), static_cast<float>(size), 0, 1};
+        stCtx->RSSetViewports(1, &stVp);
+        ugevr::HiddenAreaMesh stMesh;
+        stMesh.xy = {-1.0f, 1.0f, 1.0f, 1.0f, -1.0f, -1.0f};
+        stMesh.generation = 99;
+        Check(ugevr::PrepareHiddenAreaDepthDeferred(stColor.Get(), stMesh, 0), "prepare deferred single-threaded");
+        ugevr::HiddenAreaDepthEvent(0);
+        // ResetHiddenAreaDepth() must safely preserve single-threaded pipeline COM ownership while clearing staged CPU data.
+        ugevr::ResetHiddenAreaDepth();
+        // Verify subsequent ResetHiddenAreaDepth() is safe and subsequent re-staging works.
+        Check(ugevr::PrepareHiddenAreaDepthDeferred(stColor.Get(), stMesh, 0), "re-prepare after reset");
+        ugevr::ClearStagedHiddenAreaDepth();
+    }
+
     std::puts("D3D11 hidden-area WARP contract passed for both eyes and depth conventions.");
 }

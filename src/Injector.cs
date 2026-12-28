@@ -1498,7 +1498,9 @@ public partial class Injector : BaseUnityPlugin
                     using (var frame = pass.BeginFrame())
                     {
                         pass.PreparePanel();
-                        if (!pass.TryExecuteSingleContext(frame, eyes[0], eyes[1], out renderedBoth))
+                        if (!frame.AcceptTargets(eyes[0], eyes[1]))
+                            renderedBoth = false;
+                        else if (!pass.TryExecuteSingleContext(frame, eyes[0], eyes[1], out renderedBoth))
                             renderedBoth = frame.Execute(ref pass, eyes[0], eyes[1]);
                     }
                     copiedEyes = pass.copiedEyes;
