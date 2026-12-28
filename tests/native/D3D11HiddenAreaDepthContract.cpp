@@ -103,6 +103,13 @@ int main() {
             ctx->ClearDepthStencilView(dsv.Get(), D3D11_CLEAR_DEPTH, reversed ? 0.0f : 1.0f, 0);
             ctx->ClearRenderTargetView(rtv.Get(), clear);
             ugevr::HiddenAreaDepthEvent(event);
+            if (eye == 1 && reversed) {
+                // Verify zero-COM-call deferred staging acquires device on the render thread cleanly.
+                Check(ugevr::PrepareHiddenAreaDepthDeferred(color.Get(), mesh, event), "prepare deferred hidden area");
+                ctx->ClearDepthStencilView(dsv.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
+                ugevr::HiddenAreaDepthEvent(event);
+                ugevr::ClearStagedHiddenAreaDepth();
+            }
 
             ComPtr<ID3D11VertexShader> actualVs;
             ComPtr<ID3D11PixelShader> actualPs;

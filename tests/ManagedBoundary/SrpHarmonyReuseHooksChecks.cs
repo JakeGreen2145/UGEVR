@@ -30,6 +30,7 @@ static class SrpHarmonyReuseHooksChecks
 
             public Action PrefixVoid;
             public Action<object> PrefixInstance;
+            public Action<CameraData> PrefixCameraData;
             public Action<object, object> PrefixInstanceArg;
             public PrefixInstanceRefLightDataDelegate PrefixInstanceRefLightData;
             public Func<object, bool> PrefixBoolInstance;
@@ -72,8 +73,10 @@ static class SrpHarmonyReuseHooksChecks
                 var ps = prefix.GetParameters();
                 if (prefix.ReturnType == typeof(void) && ps.Length == 0)
                     rec.PrefixVoid = (Action)Delegate.CreateDelegate(typeof(Action), prefix);
-                else if (prefix.ReturnType == typeof(void) && ps.Length == 1)
+                else if (prefix.ReturnType == typeof(void) && ps.Length == 1 && ps[0].ParameterType == typeof(object))
                     rec.PrefixInstance = (Action<object>)Delegate.CreateDelegate(typeof(Action<object>), prefix);
+                else if (prefix.ReturnType == typeof(void) && ps.Length == 1 && ps[0].ParameterType == typeof(CameraData))
+                    rec.PrefixCameraData = (Action<CameraData>)Delegate.CreateDelegate(typeof(Action<CameraData>), prefix);
                 else if (prefix.ReturnType == typeof(void) && ps.Length == 2 && ps[1].ParameterType == typeof(FakeLightData).MakeByRefType())
                     rec.PrefixInstanceRefLightData = (PrefixInstanceRefLightDataDelegate)Delegate.CreateDelegate(typeof(PrefixInstanceRefLightDataDelegate), prefix);
                 else if (prefix.ReturnType == typeof(void) && ps.Length == 2)
@@ -617,14 +620,26 @@ static class SrpHarmonyReuseHooksChecks
         {
             var p = new FakeScriptableCullingParameters { CullingMask = cameraData.camera != null ? cameraData.camera.cullingMask : -1 };
             var hook = activeBackend != null ? activeBackend.Get(RenderSingleMethod) : null;
-            FakeCullingResults res;
-            if (hook != null && hook.CullInterceptor is UrpCullCallInterceptor<FakeScriptableRenderContext, FakeScriptableCullingParameters, FakeCullingResults>.CullDelegate intercept)
-                res = intercept(ref context, ref p);
-            else
-                res = context.Cull(ref p);
+            if (hook != null && hook.PrefixCameraData != null)
+                hook.PrefixCameraData(cameraData);
+            Exception caught = null;
+            try
+            {
+                FakeCullingResults res;
+                if (hook != null && hook.CullInterceptor is UrpCullCallInterceptor<FakeScriptableRenderContext, FakeScriptableCullingParameters, FakeCullingResults>.CullDelegate intercept)
+                    res = intercept(ref context, ref p);
+                else
+                    res = context.Cull(ref p);
 
-            int slot = cameraData.camera != null && cameraData.camera.name == "RightEye" ? 1 : 0;
-            LastResults[slot] = res;
+                int slot = cameraData.camera != null && cameraData.camera.name == "RightEye" ? 1 : 0;
+                LastResults[slot] = res;
+            }
+            catch (Exception ex) { caught = ex; throw; }
+            finally
+            {
+                if (hook != null && hook.FinalizerEx != null)
+                    hook.FinalizerEx(caught);
+            }
         }
     }
 

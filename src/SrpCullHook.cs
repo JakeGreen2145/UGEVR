@@ -57,7 +57,8 @@ namespace Ugevr
 
         // HDRP calls TryCull directly in Render. URP calls Cull inside RenderSingleCamera.
         // In either case, only the outer Render owns the lifetime of the native results.
-        internal void Install(Type bridge, MethodInfo render, MethodInfo inner = null)
+        internal void Install(Type bridge, MethodInfo render, MethodInfo inner = null,
+            MethodInfo innerPrefix = null, MethodInfo innerFinalizer = null)
         {
             const BindingFlags flags = BindingFlags.Static | BindingFlags.NonPublic;
             var prefix = bridge.GetMethod("BeforeRender", flags);
@@ -65,7 +66,7 @@ namespace Ugevr
             var rewrite = bridge.GetMethod("TranspileCull", flags);
             if (prefix == null || finalizer == null || rewrite == null) return;
             patches.Patch(render, prefix, finalizer: finalizer, transpiler: inner == null ? rewrite : null);
-            if (inner != null) patches.Patch(inner, transpiler: rewrite);
+            if (inner != null) patches.Patch(inner, prefix: innerPrefix, transpiler: rewrite, finalizer: innerFinalizer);
             Valid = matched;
         }
 

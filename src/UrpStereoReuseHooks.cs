@@ -668,10 +668,46 @@ namespace Ugevr
                 {
                     capturedContext = context;
                     capturedGeneration = capture.Generation;
+                    capture.Record(results);
                 }
-                capture.Record(results);
+                else
+                {
+                    capture.ObserveNativeCull();
+                    capture.Record(results);
+                }
             }
             return results;
+        }
+    }
+
+    // Zero-allocation RenderSingleCamera tracker binding exact CameraData.camera identity
+    // even for procedural RenderSingleCamera calls that bypass RenderPipelineManager events.
+    internal static class UrpSingleCameraTracker<TCameraData>
+    {
+        public delegate Camera ReadCameraDelegate(ref TCameraData data);
+#pragma warning disable 0649
+        public static ReadCameraDelegate ReadCamera;
+        public static SrpCullContext ActiveContext;
+#pragma warning restore 0649
+
+        static void BeforeByVal(TCameraData __1)
+        {
+            var ctx = ActiveContext;
+            var reader = ReadCamera;
+            if (ctx != null && reader != null) ctx.BeginCamera(reader(ref __1));
+        }
+
+        static void BeforeByRef(ref TCameraData __1)
+        {
+            var ctx = ActiveContext;
+            var reader = ReadCamera;
+            if (ctx != null && reader != null) ctx.BeginCamera(reader(ref __1));
+        }
+
+        static Exception After(Exception __exception)
+        {
+            ActiveContext?.EndCamera();
+            return __exception;
         }
     }
 
@@ -689,6 +725,7 @@ namespace Ugevr
 
         readonly SrpXrLayout layout;
         readonly SrpCullHook hook;
+        readonly Type singleCameraTrackerType;
         SrpCullContext capture => hook.Context;
 
         public bool IsValid => ReferenceEquals(activeInstance, this) && hook != null && hook.Valid;
@@ -697,6 +734,8 @@ namespace Ugevr
         public bool HasModernXrLayoutOverride => layout != null;
         public bool HasActiveModernXrLayoutOverride => IsValid && layout != null && layout.Active;
         public long CullCallsSkipped => capture.CullCallsSkipped;
+        public long LeftCullCount => capture.LeftCullCount;
+        public long RightCullCount => capture.RightCullCount;
         public long CrossContextRefusals => capture.CrossContextRefusals;
 
         public static UrpCullResultsBridge TryInstall(
@@ -827,6 +866,19 @@ namespace Ugevr
             if (renderMethod == null || renderSingleCameraMethod == null)
                 return;
 
+            var singlePs = renderSingleCameraMethod.GetParameters();
+            bool cameraDataByRef = singlePs[1].ParameterType.IsByRef;
+            Type cameraDataType = cameraDataByRef ? singlePs[1].ParameterType.GetElementType() : singlePs[1].ParameterType;
+            var trackerType = typeof(UrpSingleCameraTracker<>).MakeGenericType(cameraDataType);
+            var readCamDelegateType = trackerType.GetNestedType("ReadCameraDelegate").MakeGenericType(cameraDataType);
+            var readCamDelegate = CompileCameraDataCameraReader(readCamDelegateType, cameraDataType);
+            if (readCamDelegate == null)
+                return;
+            var innerPrefix = trackerType.GetMethod(cameraDataByRef ? "BeforeByRef" : "BeforeByVal", BindingFlags.Static | BindingFlags.NonPublic);
+            var innerFinalizer = trackerType.GetMethod("After", BindingFlags.Static | BindingFlags.NonPublic);
+            if (innerPrefix == null || innerFinalizer == null)
+                return;
+
             // Probe SRP Core 14+/17+ XRSystem.SetLayoutOverride + XRPass multi-pass shared culling surface.
             if (modernXrSystemType != null && modernXrPassType != null &&
                 modernXrPassType.GetMethod("AssignCullingParams", pubInst | BindingFlags.NonPublic) != null)
@@ -841,10 +893,13 @@ namespace Ugevr
 
             var hooks = new SrpHookSet(hookBackendOverride, "urp.cull");
             hook = new SrpCullHook(pipelineAsset, layout, hooks, interceptorType, cullMethod, originalCullDelegate);
+            singleCameraTrackerType = trackerType;
+            trackerType.GetField("ReadCamera").SetValue(null, readCamDelegate);
+            trackerType.GetField("ActiveContext").SetValue(null, hook.Context);
             activeInstance = this;
             try
             {
-                hook.Install(typeof(UrpCullResultsBridge), renderMethod, renderSingleCameraMethod);
+                hook.Install(typeof(UrpCullResultsBridge), renderMethod, renderSingleCameraMethod, innerPrefix, innerFinalizer);
             }
             catch
             {
@@ -880,13 +935,12 @@ namespace Ugevr
 
         void ISrpSingleContextCullNotifier.OnCameraBegin(Camera camera)
         {
-            capture?.BeginCamera(camera);
+            // RenderSingleCamera Prefix/Finalizer owns cameraDepth & currentCamera directly from CameraData.camera;
+            // only check for foreign camera events here without double-counting cameraDepth.
+            capture?.NotifyTwoPhaseCameraBegin(camera);
         }
 
-        void ISrpSingleContextCullNotifier.OnCameraEnd()
-        {
-            capture?.EndCamera();
-        }
+        void ISrpSingleContextCullNotifier.OnCameraEnd() { }
 
         public bool TrySetModernXrLayoutOverride(Delegate layoutOverride) =>
             IsValid && layout != null && layout.TrySet(layoutOverride);
@@ -897,6 +951,15 @@ namespace Ugevr
         {
             if (!ReferenceEquals(activeInstance, this)) return;
             activeInstance = null;
+            if (singleCameraTrackerType != null)
+            {
+                try
+                {
+                    var f = singleCameraTrackerType.GetField("ActiveContext");
+                    if (f != null && ReferenceEquals(f.GetValue(null), capture)) f.SetValue(null, null);
+                }
+                catch { }
+            }
             hook.Dispose();
         }
 
@@ -933,6 +996,35 @@ namespace Ugevr
                 }
             }
             return candidate;
+        }
+
+        static Delegate CompileCameraDataCameraReader(Type delegateType, Type cameraDataType)
+        {
+            try
+            {
+                const BindingFlags inst = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
+                var field = cameraDataType.GetField("camera", inst);
+                var prop = field == null ? cameraDataType.GetProperty("camera", inst) : null;
+                var getter = prop != null ? prop.GetGetMethod(true) : null;
+                if ((field == null || field.FieldType != typeof(Camera)) &&
+                    (getter == null || getter.ReturnType != typeof(Camera)))
+                    return null;
+
+                var dm = new DynamicMethod(
+                    "Ugevr_UrpReadCameraDataCamera",
+                    typeof(Camera),
+                    new[] { cameraDataType.MakeByRefType() },
+                    typeof(UrpCullResultsBridge).Module,
+                    true);
+                var il = dm.GetILGenerator();
+                il.Emit(OpCodes.Ldarg_0);
+                if (!cameraDataType.IsValueType) il.Emit(OpCodes.Ldind_Ref);
+                if (field != null) il.Emit(OpCodes.Ldfld, field);
+                else il.Emit(cameraDataType.IsValueType ? OpCodes.Call : OpCodes.Callvirt, getter);
+                il.Emit(OpCodes.Ret);
+                return dm.CreateDelegate(delegateType);
+            }
+            catch { return null; }
         }
 
         static Delegate CompileStructCullDelegate(

@@ -59,16 +59,20 @@ public partial class Injector
             var eyeTransform = camera.transform;
 
             // Prepare Eye 1 pose, view, and projection first so Eye 0 remains active on `camera`.
+            // Record owned pose immediately after each transform mutation so any subsequent
+            // fallible operation (refinement, clip, projection) still unwinds to the saved desktop pose.
             Vector3 rightPos = Vector(actualEyes[1].Position);
             Quaternion rightRot = QuaternionValue(actualEyes[1].Rotation);
             eyeTransform.position = rightPos;
             eyeTransform.rotation = rightRot;
+            restore.RecordOwnedEyePose();
             if (owner.refineEyePosition)
             {
                 bool unusedLimit;
                 Vector3? unusedA, unusedB;
                 EyePositionRefinement.Apply(eyeTransform, actualEyes[1].Position,
                     (float)owner.unitsPerMeter, out unusedLimit, out unusedA, out unusedB);
+                restore.RecordOwnedEyePose();
             }
             owner.ReapplyMotionTarget(camera);
             camera.ResetWorldToCameraMatrix();
@@ -88,14 +92,15 @@ public partial class Injector
             Quaternion leftRot = QuaternionValue(actualEyes[0].Rotation);
             eyeTransform.position = leftPos;
             eyeTransform.rotation = leftRot;
+            restore.RecordOwnedEyePose();
             if (owner.refineEyePosition)
             {
                 bool unusedLimit;
                 Vector3? unusedA, unusedB;
                 EyePositionRefinement.Apply(eyeTransform, actualEyes[0].Position,
                     (float)owner.unitsPerMeter, out unusedLimit, out unusedA, out unusedB);
+                restore.RecordOwnedEyePose();
             }
-            restore.RecordOwnedEyePose();
             owner.ReapplyMotionTarget(camera);
             camera.ResetWorldToCameraMatrix();
             eyeClip.Apply();
@@ -472,8 +477,9 @@ public partial class Injector
 
         try
         {
+            object activePipeline = UnityPipelineAccess.GetPipeline != null ? UnityPipelineAccess.GetPipeline() : null;
             bool useShadows = frameExecutor.UseShadows;
-            return srpSingleContextSession.Execute(
+            var outcome = srpSingleContextSession.Execute(
                 frameExecutor.Host,
                 bridge,
                 eye0,
@@ -489,6 +495,22 @@ public partial class Injector
                 scGenOnEye1Begin,
                 scGenOnEye1End,
                 scGenBeforeArmEye0);
+
+            bool pipelineIntact = activePipeline == null || UnityPipelineAccess.IsCurrent(activePipeline);
+            if (outcome == SrpSingleContextOutcome.CompletedBothEyes)
+            {
+                if (!pipelineIntact || eye0 == null || eye1 == null || eye1.enabled ||
+                    eye0.targetTexture != leftTarget || eye1.targetTexture != rightTarget ||
+                    !leftTarget || !rightTarget || !leftTarget.IsCreated() || !rightTarget.IsCreated())
+                    return SrpSingleContextOutcome.FailedMidPair;
+            }
+            else if (outcome == SrpSingleContextOutcome.LeftEyeOnlyFallback)
+            {
+                if (!pipelineIntact || eye0 == null || eye0.targetTexture != leftTarget ||
+                    !leftTarget || !leftTarget.IsCreated())
+                    return SrpSingleContextOutcome.FailedMidPair;
+            }
+            return outcome;
         }
         finally
         {

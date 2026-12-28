@@ -45,6 +45,8 @@ namespace Ugevr
     internal interface ISrpSingleContextCullNotifier
     {
         long CullCallsSkipped { get; }
+        long LeftCullCount { get; }
+        long RightCullCount { get; }
         void SetLeftEyeRecordedCallback(Action callback);
         void AuthorizeCameras(Camera left, Camera right);
         void ClearAuthorizedCameras();
@@ -478,6 +480,8 @@ namespace Ugevr
                 onBeforeArmEye0?.Invoke();
 
                 long cullSkipsBefore = activeCullNotifier != null ? activeCullNotifier.CullCallsSkipped : 0L;
+                long leftCullBefore = activeCullNotifier != null ? activeCullNotifier.LeftCullCount : 0L;
+                long rightCullBefore = activeCullNotifier != null ? activeCullNotifier.RightCullCount : 0L;
                 if (activeCullNotifier != null)
                 {
                     activeCullNotifier.AuthorizeCameras(eye0, eye1);
@@ -493,7 +497,9 @@ namespace Ugevr
                 if (!bridge.LastRenderExpanded)
                 {
                     CloseEye0PeripheralsSafe();
-                    bool leftRendered = sawEye0Begin && sawEye0End && !transitionFaulted && !bridge.LastRenderFaulted;
+                    bool leftCullVerified = activeCullNotifier == null || activeCullNotifier.LeftCullCount > leftCullBefore;
+                    bool leftRendered = sawEye0Begin && sawEye0End && leftCullVerified &&
+                        !transitionFaulted && !bridge.LastRenderFaulted;
                     if (eye0Lease.Active)
                     {
                         if (leftRendered)
@@ -517,8 +523,11 @@ namespace Ugevr
 
                 bool eye1BeginVerified = sawEye1Begin ||
                     (activeTwoPhase && activeCullNotifier != null && activeCullNotifier.CullCallsSkipped > cullSkipsBefore);
-                if (!transitionFaulted && sawEye0Begin && sawEye0End && transitionedToEye1 &&
-                    eye1BeginVerified && sawEye1End && !bridge.LastRenderFaulted)
+                bool leftCullDone = activeCullNotifier == null || activeCullNotifier.LeftCullCount > leftCullBefore;
+                bool rightCullDone = activeCullNotifier == null || activeCullNotifier.RightCullCount > rightCullBefore;
+                if (!transitionFaulted && sawEye0Begin && sawEye0End && leftCullDone &&
+                    transitionedToEye1 && eye1BeginVerified && sawEye1End && rightCullDone &&
+                    !bridge.LastRenderFaulted)
                 {
                     bridge.RecordPairCompleted();
                     return SrpSingleContextOutcome.CompletedBothEyes;

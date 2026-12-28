@@ -10,6 +10,7 @@
 #include <d3d11.h>
 #include <wrl/client.h>
 
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 
@@ -170,6 +171,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Device> vrsDevice_;
     uint32_t vrsOwner_ = 0;
     void* vrsCallback_ = nullptr;
+    std::atomic<int> d3d11ThreadSafety_{0}; // 0=Unknown, 1=SingleThreaded, 2=MultiThreaded
     HiddenAreaMesh hiddenArea_[2];
 
     bool initialized_ = false;

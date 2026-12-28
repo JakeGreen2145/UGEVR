@@ -719,7 +719,7 @@ namespace Ugevr
     // Verified against:
     //   1) Unity.RenderPipelines.HighDefinition.Runtime.dll (HDRP 7, Unity 2019.4, non-RenderGraph):
     //      HDRenderPipeline.RenderShadowMaps -> HDShadowManager.RenderShadows -> PushShadowGlobalParams -> SyncData + BindResources.
-    //   2) Unity.RenderPipelines.HighDefinition.Runtime.dll (HDRP 14.0.12, Unity 2022.3.62f2 / Lethal Company, RenderGraph):
+    //   2) Unity.RenderPipelines.HighDefinition.Runtime.dll (HDRP 14.0.12, Unity 2022.3.62f2, RenderGraph):
     //      HDShadowManager.PrepareGPUShadowDatas(CullingResults, HDCamera) uploads m_ShadowDataBuffer / m_DirectionalShadowDataBuffer,
     //      HDRenderPipeline.ExecuteWithRenderGraph -> HDShadowManager.RenderShadows(RenderGraph, in ShaderVariablesGlobal, HDCamera, CullingResults, ref ShadowResult)
     //      -> m_CascadeAtlas (m_UseSharedTexture == true, m_BlurAlgorithm == None) -> HDShadowAtlas.RenderShadowMaps -> RenderFunc callback.
@@ -1083,7 +1083,7 @@ namespace Ugevr
                 return;
             }
 
-            // Otherwise try HDRP 14 RenderGraph path (Lethal Company HDRP 14.0.12 verified).
+            // Otherwise try HDRP 14 RenderGraph path (HDRP 14.0.12 verified).
             isRenderGraphMode = true;
             readShadowRequestIdentities = CompileShadowRequestIdentityReader(mgrType, true);
             if (readShadowRequestIdentities == null) return;
@@ -1750,7 +1750,7 @@ namespace Ugevr
         }
 
         // =========================================================================
-        // HDRP 14 RenderGraph hooks (Lethal Company HDRP 14.0.12 verified)
+        // HDRP 14 RenderGraph hooks (HDRP 14.0.12 verified)
         // =========================================================================
 
         internal static void AfterPrepareGpuShadowDatasCore<TCullingResults>(
@@ -3069,8 +3069,13 @@ namespace Ugevr
                 {
                     capturedContext = renderContext;
                     capturedGeneration = capture.Generation;
+                    capture.Record(cullingResults, camera);
                 }
-                capture.Record(cullingResults, camera);
+                else
+                {
+                    capture.ObserveNativeCull(camera);
+                    capture.Record(cullingResults, camera);
+                }
             }
             return ok;
         }
@@ -3108,6 +3113,8 @@ namespace Ugevr
         public bool HasActiveCustomLayout => IsValid && layout != null && layout.Active;
         public bool UsesSeparateTryCullCaller => tryCullCallerMethod != null && !ReferenceEquals(tryCullCallerMethod, renderMethod);
         public long CullCallsSkipped => capture.CullCallsSkipped;
+        public long LeftCullCount => capture.LeftCullCount;
+        public long RightCullCount => capture.RightCullCount;
         public long CrossContextRefusals => capture.CrossContextRefusals;
         public long SetupFrameWipesBlocked => setupFrameWipesBlocked;
 

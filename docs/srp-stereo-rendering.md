@@ -334,7 +334,7 @@ against real Unity SRP assemblies on disk:
   * **HDRP 7 (non-RenderGraph `RenderShadowMaps`):** Shadow suppression (both
     world-space and camera-relative) and single-context `TryCull` +
     `XRSystem.SetCustomLayout` guard bind cleanly.
-  * **HDRP 14 (RenderGraph shadow passes, e.g. Lethal Company HDRP 14.0.12):**
+  * **HDRP 14 (RenderGraph shadow passes, HDRP 14.0.12 verified):**
     RenderGraph shadow caster callback suppression (world-space and
     camera-relative, requiring persistent shared `m_CascadeAtlas` with
     `BlurAlgorithm.None`, non-cached directional cascades, and confirmed Eye 0

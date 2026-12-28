@@ -21,8 +21,8 @@ namespace Ugevr
         int cameraDepth;
         long generation;
         protected bool hasCapture;
-        Camera authorizedLeftCamera;
-        Camera authorizedRightCamera;
+        protected Camera authorizedLeftCamera;
+        protected Camera authorizedRightCamera;
         Camera currentCamera;
         internal Action OnRecorded;
 
@@ -32,6 +32,8 @@ namespace Ugevr
         public bool RightEyeBound { get; protected set; }
         public long CrossContextRefusals { get; private set; }
         public long CullCallsSkipped { get; protected set; }
+        public long LeftCullCount { get; protected set; }
+        public long RightCullCount { get; protected set; }
 
         public void AuthorizeCameras(Camera left, Camera right)
         {
@@ -197,6 +199,16 @@ namespace Ugevr
     {
         T results;
 
+        public void ObserveNativeCull(Camera camera = null)
+        {
+            if (!IsOuterScope) return;
+            var effective = ResolveCamera(camera);
+            if (authorizedLeftCamera != null && ReferenceEquals(effective, authorizedLeftCamera))
+                ++LeftCullCount;
+            else if (authorizedRightCamera != null && ReferenceEquals(effective, authorizedRightCamera))
+                ++RightCullCount;
+        }
+
         public bool CanRecord(Camera camera = null)
         {
             if (!IsOuterScope || RightEyeBound) return false;
@@ -225,6 +237,7 @@ namespace Ugevr
             }
             results = value;
             hasCapture = true;
+            ++LeftCullCount;
             var callback = OnRecorded;
             if (callback != null)
             {
@@ -257,6 +270,7 @@ namespace Ugevr
             // One-shot consumption for the authorized right eye.
             RightEyeBound = false;
             ++CullCallsSkipped;
+            ++RightCullCount;
             value = results;
             return true;
         }

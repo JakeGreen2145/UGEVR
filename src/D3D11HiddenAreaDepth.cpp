@@ -14,6 +14,7 @@ struct StagedMask {
     ID3D11Resource* expectedColor = nullptr; // Identity only. The eye lease owns the resource.
     std::vector<Vertex> vertices;
     uint64_t generation{};
+    bool deferredDevice = false;
 };
 struct GpuMask {
     ComPtr<ID3D11Buffer> vertices;
@@ -113,9 +114,41 @@ bool PrepareHiddenAreaDepth(ID3D11Device* device, const HiddenAreaMesh& mesh, in
         slot.expectedColor = expectedColor;
         slot.vertices = std::move(vertices);
         slot.generation = mesh.generation;
+        slot.deferredDevice = false;
         return true;
     } catch (...) {
         slot = {};
+        return false;
+    }
+}
+
+bool PrepareHiddenAreaDepthDeferred(ID3D11Resource* expectedColor, const HiddenAreaMesh& mesh,
+                                    int eventId) noexcept {
+    if (!expectedColor || static_cast<unsigned>(eventId) >= 4) return false;
+    if (!mesh.generation || mesh.xy.empty() || mesh.xy.size() % 6 || mesh.xy.size() > HiddenAreaMesh::Limit * 2)
+        return false;
+    std::lock_guard lock(mutex);
+    auto& slot = staged[eventId];
+    if (slot.deferredDevice && slot.generation == mesh.generation && !slot.vertices.empty()) {
+        slot.expectedColor = expectedColor;
+        return true;
+    }
+    try {
+        std::vector<Vertex> vertices(mesh.xy.size() / 2);
+        const float z = (eventId & 2) ? 1.0f : 0.0f;
+        for (size_t i = 0; i < vertices.size(); ++i)
+            vertices[i] = {mesh.xy[i * 2], mesh.xy[i * 2 + 1], z};
+        // Never release any prior COM device pointer on the caller thread; deferred
+        // slots own only CPU vertices and raw resource identity.
+        slot.expectedColor = expectedColor;
+        slot.vertices = std::move(vertices);
+        slot.generation = mesh.generation;
+        slot.deferredDevice = true;
+        return true;
+    } catch (...) {
+        slot.vertices.clear();
+        slot.expectedColor = nullptr;
+        slot.generation = 0;
         return false;
     }
 }
@@ -124,11 +157,21 @@ void __stdcall HiddenAreaDepthEvent(int eventId) noexcept {
     if (static_cast<unsigned>(eventId) >= 4) return;
     std::lock_guard lock(mutex);
     const auto& src = staged[eventId];
-    if (!src.device || !src.generation || src.vertices.empty()) return;
+    if (!src.generation || src.vertices.empty()) return;
+    ComPtr<ID3D11Device> deferredDev;
+    ID3D11Device* activeDevice = nullptr;
+    if (src.deferredDevice) {
+        if (!src.expectedColor) return;
+        src.expectedColor->GetDevice(&deferredDev);
+        activeDevice = deferredDev.Get();
+    } else {
+        activeDevice = src.device.Get();
+    }
+    if (!activeDevice) return;
 
-    if (pipeline.device.Get() != src.device.Get()) {
+    if (pipeline.device.Get() != activeDevice) {
         pipeline = {};
-        if (!pipeline.Initialize(src.device.Get())) return;
+        if (!pipeline.Initialize(activeDevice)) return;
     }
     auto& mask = pipeline.masks[eventId];
     if (mask.generation != src.generation || !mask.vertices) {
@@ -207,6 +250,17 @@ void __stdcall HiddenAreaDepthEvent(int eventId) noexcept {
     context->IASetVertexBuffers(0, 1, vertexBuffer.GetAddressOf(), &stride, &offset);
     context->IASetPrimitiveTopology(topology);
     context->IASetInputLayout(layout.Get());
+}
+
+void ClearStagedHiddenAreaDepth() noexcept {
+    std::lock_guard lock(mutex);
+    for (auto& slot : staged) {
+        if (slot.deferredDevice) {
+            slot.vertices.clear();
+            slot.expectedColor = nullptr;
+            slot.generation = 0;
+        }
+    }
 }
 
 void ResetHiddenAreaDepth() noexcept {

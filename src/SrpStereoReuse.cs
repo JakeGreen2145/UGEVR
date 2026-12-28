@@ -117,7 +117,8 @@ namespace Ugevr
         }
         internal ISrpSingleContextStereoBridge SingleContextBridge => SingleContextReady ? Hooks.SingleContext : null;
         internal ISrpSingleContextCullNotifier SingleContextCullNotifier =>
-            HooksCurrent ? Hooks?.Cull as ISrpSingleContextCullNotifier : null;
+            (HooksCurrent ? Hooks?.Cull as ISrpSingleContextCullNotifier : null) ??
+            (UnityConsumer?.Bridge as ISrpSingleContextCullNotifier);
         internal bool ShadowReady
         {
             get

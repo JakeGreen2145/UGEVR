@@ -2,11 +2,60 @@
 #include "D3D11HiddenAreaDepth.h"
 #include "D3D11NvapiVrsAbi.h"
 #include <algorithm>
+#include <mutex>
 
 extern "C" IMAGE_DOS_HEADER __ImageBase;
 
 namespace ugevr::il2cpp {
 namespace {
+
+constexpr int kProbeUnknown = 0;
+constexpr int kProbeSingleThreaded = 1;
+constexpr int kProbeMultiThreaded = 2;
+constexpr int kIl2CppD3D11ProbeEventId = 0x55474550;
+
+struct D3D11RenderThreadProbe {
+    std::mutex mutex;
+    ID3D11Resource* resource = nullptr;
+    std::atomic<int>* targetState = nullptr;
+};
+
+D3D11RenderThreadProbe& ProbeSlot() noexcept {
+    static D3D11RenderThreadProbe slot;
+    return slot;
+}
+
+void __stdcall Il2CppD3D11ProbeEvent(int eventId) noexcept {
+    if (eventId != kIl2CppD3D11ProbeEventId) return;
+    ID3D11Resource* resource = nullptr;
+    std::atomic<int>* targetState = nullptr;
+    {
+        auto& slot = ProbeSlot();
+        std::lock_guard lock(slot.mutex);
+        resource = slot.resource;
+        targetState = slot.targetState;
+        slot.resource = nullptr;
+        slot.targetState = nullptr;
+    }
+    if (!resource || !targetState) return;
+    // Runs strictly on Unity's graphics/render thread: safe even when the device
+    // was created with D3D11_CREATE_DEVICE_SINGLETHREADED.
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    resource->GetDevice(&device);
+    if (!device) return;
+    const bool singleThreaded = (device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0;
+    device.Reset();
+    targetState->store(singleThreaded ? kProbeSingleThreaded : kProbeMultiThreaded, std::memory_order_release);
+}
+
+bool PinModuleForRenderCallbacks() noexcept {
+    static const bool pinned = []() noexcept {
+        HMODULE module = nullptr;
+        return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+            reinterpret_cast<LPCWSTR>(&__ImageBase), &module) != 0;
+    }();
+    return pinned;
+}
 
 struct Nvapi {
     decltype(&UgevrNv_Initialize) initialize = nullptr;
@@ -58,14 +107,10 @@ void Il2CppStereoRuntimeHost::PrepareEyeEvents(const UgevrIl2CppPerformanceOptio
     const auto* api = options.foveatedRendering ? &VrsApi() : nullptr;
     if (!hasMesh && (!api || !api->initialize)) return;
     auto* resource = static_cast<ID3D11Resource*>(target.nativeTexturePtr);
-    Microsoft::WRL::ComPtr<ID3D11Device> device;
-    resource->GetDevice(&device);
-    if (!device) return;
-    // Il2CppStereoRuntimeHost runs on the Unity owner thread without a render-thread
-    // shutdown drain event; fail closed on single-threaded D3D11 devices to preserve
-    // D3D11_CREATE_DEVICE_SINGLETHREADED ownership invariants.
-    if ((device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0) return;
+    if (!resource) return;
 
+    // Hidden-area staging is 100% CPU-only; HiddenAreaDepthEvent acquires ID3D11Device
+    // from expectedColor strictly on Unity's render thread (safe on single-threaded devices).
     if (hasMesh) {
         auto& mesh = hiddenArea_[eye];
         if (mesh.xy.size() != count || std::memcmp(mesh.xy.data(), xy, count * sizeof(float)) != 0) {
@@ -76,14 +121,7 @@ void Il2CppStereoRuntimeHost::PrepareEyeEvents(const UgevrIl2CppPerformanceOptio
             }
         }
         const int event = static_cast<int>(eye | (options.reversedZ << 1));
-        // The managed client may unload its DLL after shutdown while Unity
-        // still owns queued callbacks. The callback code must stay mapped.
-        static const bool pinned = []() noexcept {
-            HMODULE module = nullptr;
-            return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
-                reinterpret_cast<LPCWSTR>(&__ImageBase), &module) != 0;
-        }();
-        if (pinned && PrepareHiddenAreaDepth(device.Get(), mesh, event, resource)) {
+        if (PinModuleForRenderCallbacks() && PrepareHiddenAreaDepthDeferred(resource, mesh, event)) {
             events.hiddenAreaCallback = reinterpret_cast<void*>(&HiddenAreaDepthEvent);
             events.hiddenAreaEvent = event;
         }
@@ -92,6 +130,26 @@ void Il2CppStereoRuntimeHost::PrepareEyeEvents(const UgevrIl2CppPerformanceOptio
     if (!api || !api->initialize) return;
     const auto& m = projection.m;
     if (m[0] <= 0 || m[5] <= 0 || m[11] != -1.0f || m[15] != 0.0f) return;
+
+    // Never call ID3D11Resource::GetDevice or UgevrNv_Initialize on the Unity owner thread
+    // until Unity's render thread has confirmed the device is NOT D3D11_CREATE_DEVICE_SINGLETHREADED.
+    const int safety = d3d11ThreadSafety_.load(std::memory_order_acquire);
+    if (safety == kProbeSingleThreaded) return;
+    if (safety == kProbeUnknown) {
+        if (PinModuleForRenderCallbacks()) {
+            auto& slot = ProbeSlot();
+            std::lock_guard lock(slot.mutex);
+            slot.resource = resource;
+            slot.targetState = &d3d11ThreadSafety_;
+            events.vrsCallback = reinterpret_cast<void*>(&Il2CppD3D11ProbeEvent);
+            events.vrsCleanupEvent = kIl2CppD3D11ProbeEventId;
+        }
+        return;
+    }
+
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    resource->GetDevice(&device);
+    if (!device) return;
     if (vrsDevice_.Get() != device.Get()) StopVrs();
     if (!vrsDevice_) {
         UgevrNvEvent callback = nullptr;
@@ -398,8 +456,21 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::Shutdown() noexcept {
         return Il2CppStereoHostStatus::InFlightLeaseActive;
     }
 
-    StopVrs();
-    ResetHiddenAreaDepth();
+    {
+        auto& slot = ProbeSlot();
+        std::lock_guard lock(slot.mutex);
+        if (slot.targetState == &d3d11ThreadSafety_) {
+            slot.resource = nullptr;
+            slot.targetState = nullptr;
+        }
+    }
+    const int safety = d3d11ThreadSafety_.exchange(kProbeUnknown, std::memory_order_acq_rel);
+    if (safety == kProbeMultiThreaded) {
+        StopVrs();
+        ResetHiddenAreaDepth();
+    } else {
+        ClearStagedHiddenAreaDepth();
+    }
     for (auto& mesh : hiddenArea_) mesh = {};
 
     coordinator_.Reset();
