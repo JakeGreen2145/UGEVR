@@ -248,6 +248,11 @@ void XRState::RenderStep(UnityAdapter* adapter, int id, const Stereo& pair, uint
                     &steam->actions, openxr::ActionBindings{}, openxr::ActionScope::RightTrigger);
                 hands->gaze = std::move(gaze);
                 if (!instance->AttachInput(std::move(hands))) return Stop();
+            } else if (motion.enabled) {
+                auto hands = std::make_unique<openxr::Actions>(host.get, openxr::ActionMailbox::Receive,
+                    &motion, motion.bindings, openxr::ActionScope::FullPair, &motion.feedback);
+                hands->gaze = std::move(gaze);
+                if (!instance->AttachInput(std::move(hands))) return Stop();
             } else if (gaze && !instance->AttachInput(std::move(gaze))) return Stop();
         } catch (const std::bad_alloc&) { return Stop(); }
         report.width = instance->Status().width;
@@ -409,7 +414,7 @@ void XRState::RenderStep(UnityAdapter* adapter, int id, const Stereo& pair, uint
                 if (steam->srp) report.phase = XRPhase::RenderingSrp;
                 else startSteamProducer(false);
             } else {
-                if (instance->Status().eyeGazeSupported) (void)instance->SampleInput(report.frame);
+                if (motion.enabled || instance->Status().eyeGazeSupported) (void)instance->SampleInput(report.frame);
                 report.phase = XRPhase::Predicted;
             }
         }

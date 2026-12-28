@@ -12,7 +12,13 @@ static bool OnDevice(ID3D12DeviceChild* child, ID3D12Device* expected) noexcept 
     return SUCCEEDED(child->GetDevice(IID_PPV_ARGS(&owner))) && owner.Get() == expected;
 }
 
-static Result Validate(ID3D12Device* device, const Texture* textures, unsigned count, bool staged, DXGI_FORMAT runtimeFormat) noexcept {
+static Result Validate(ID3D12Device* device, const Texture* textures, unsigned count, bool staged, DXGI_FORMAT runtimeFormat, bool shaderRead) noexcept {
+    // The Unity render targets may be typeless. Both OpenVR destinations
+    // must still agree on a concrete view in that exact channel family.
+    if (shaderRead && count == 4 && textures[2].resource && textures[3].resource) {
+        runtimeFormat = textures[2].resource->GetDesc().Format;
+        if (textures[3].resource->GetDesc().Format != runtimeFormat) return Result::InvalidTexture;
+    }
     const bool runtimeCopy = runtimeFormat != DXGI_FORMAT_UNKNOWN && count == 3 && !staged;
     D3D12_RESOURCE_DESC first{};
     for (unsigned i = 0; i < count; ++i) {
@@ -26,7 +32,7 @@ static Result Validate(ID3D12Device* device, const Texture* textures, unsigned c
         const bool input = staged && i < 2;
         if (input && textures[i].state != D3D12_RESOURCE_STATE_COPY_SOURCE) return Result::InvalidState;
         if (i == 0) first = desc;
-        const bool matchesFormat = runtimeCopy ? MatchesStorage(desc.Format, runtimeFormat)
+        const bool matchesFormat = (runtimeCopy || shaderRead) ? MatchesStorage(desc.Format, runtimeFormat)
                                                : desc.Format == first.Format && SupportedColor(first.Format);
         const auto flags = input ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
         const bool matchesFlags = desc.Flags == flags ||
@@ -167,7 +173,7 @@ Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const
     if (status != Result::Ready && status != Result::Complete) return status;
     const Texture textures[] = {pair.left, pair.right, pair.target, pair.secondTarget};
     const unsigned count = pair.secondTarget.resource ? 4 : 3;
-    const auto valid = Validate(f.device.Get(), textures, count, staged, runtimeFormat);
+    const auto valid = Validate(f.device.Get(), textures, count, staged, runtimeFormat, shaderRead);
     if (valid != Result::Ready) return valid;
 
     auto& slot = f.slots[f.nextSlot];

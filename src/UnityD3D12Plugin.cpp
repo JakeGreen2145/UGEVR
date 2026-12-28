@@ -203,7 +203,10 @@ Result RenderOpenVR(int id) {
     }
     const auto report = producing ? submission->Queue(queue, frame, ready, OpenVRSubmission::Destination::ShaderRead) :
                         status.inFlight ? submission->Submit(frame, runtime) :
-                        submission->Queue(queue, frame, ticket->pair);
+                        submission->Queue(queue, frame, ticket->pair,
+                            ticket->pair.target.state == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE &&
+                            ticket->pair.secondTarget.state == D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+                                ? OpenVRSubmission::Destination::ShaderRead : OpenVRSubmission::Destination::CopySource);
     if (producing) {
         producing = false;
         (void)producer.Collect();
@@ -458,9 +461,22 @@ XRStatus UNITY_INTERFACE_API UgevrD3D12XRStatus() {
     return xr ? xr->report : XRStatus{};
 }
 
+extern "C" UNITY_INTERFACE_EXPORT bool UNITY_INTERFACE_API UgevrD3D12ReadActions(
+    const ugevr::openxr::Frame* frame, ugevr::openxr::ActionPair* pair) {
+    std::lock_guard lock(mutex);
+    return xr && !status.callbackOutstanding && frame && pair && xr->report.phase == XRPhase::Predicted &&
+        xr->motion.Snapshot(*frame, *pair);
+}
+
+extern "C" UNITY_INTERFACE_EXPORT bool UNITY_INTERFACE_API UgevrD3D12Haptic(
+    unsigned hand, float amplitude, int64_t time) {
+    std::lock_guard lock(mutex);
+    return xr && xr->motion.enabled && xr->motion.feedback.Queue(hand, amplitude, amplitude > 0 ? 30000000 : 0, 0, time);
+}
+
 static RenderRequest RequestXR(uint64_t generation, XRStep step,
     const ugevr::openxr::Frame* frame, const Texture* eyes, const XROwner* host, bool gaze,
-    const XRSpaceWarpFrame* snapshots) {
+    const XRSpaceWarpFrame* snapshots, bool motion = false) {
     std::lock_guard lock(mutex);
     if (mono) {
         if (mono->compositor || (host && (host != &mono->xrHost || step != XRStep::Start))) return {};
@@ -481,6 +497,7 @@ static RenderRequest RequestXR(uint64_t generation, XRStep step,
         xr.emplace(generation, *host);
         xr->requestEyeGaze = gaze;
         if (mono && host == &mono->xrHost) xr->monoWarp = mono->warp;
+        xr->motion.enabled = motion;
         status.ownerPending = true;
     }
     if (!xr || xr->generation != generation || !xr->Prepare(step, frame, eyes)) return {};
@@ -496,6 +513,11 @@ static RenderRequest RequestXR(uint64_t generation, XRStep step,
     }
     status.callbackOutstanding = true;
     return {Render, status.eventId, reinterpret_cast<void*>(++lastToken)};
+}
+
+extern "C" UNITY_INTERFACE_EXPORT RenderRequest UNITY_INTERFACE_API UgevrD3D12StartMotion(
+    uint64_t generation, const XROwner* host) {
+    return RequestXR(generation, XRStep::Start, nullptr, nullptr, host, true, nullptr, true);
 }
 
 RenderRequest UNITY_INTERFACE_API UgevrD3D12XR(uint64_t generation, XRStep step,
