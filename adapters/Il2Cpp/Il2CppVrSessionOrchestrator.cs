@@ -273,29 +273,17 @@ namespace Ugevr.Il2Cpp
             {
                 stereo = new Il2CppStereoSessionAdapter(stereoRuntimeDllPath);
                 if (!string.IsNullOrWhiteSpace(canvasInputDllPath))
-                {
                     canvasInput = new Il2CppCanvasInputSessionAdapter(canvasInputDllPath);
-                }
                 if (!string.IsNullOrWhiteSpace(cameraRigDllPath))
-                {
                     cameraRig = new Il2CppCameraRigSessionAdapter(cameraRigDllPath);
-                }
                 if (!string.IsNullOrWhiteSpace(sceneDiscoveryDllPath))
-                {
                     sceneDiscovery = new Il2CppSceneDiscoveryClient(sceneDiscoveryDllPath);
-                }
                 if (!string.IsNullOrWhiteSpace(depthTextureDllPath))
-                {
                     depthTexture = new Il2CppDepthTextureClient(depthTextureDllPath);
-                }
                 if (!string.IsNullOrWhiteSpace(audioListenerDllPath))
-                {
                     audioListener = new Il2CppAudioListenerClient(audioListenerDllPath);
-                }
                 if (!string.IsNullOrWhiteSpace(timePhysicsDllPath))
-                {
                     timePhysics = new Il2CppTimeAndPhysicsClient(timePhysicsDllPath);
-                }
             }
             catch
             {
@@ -326,118 +314,47 @@ namespace Ugevr.Il2Cpp
             configured = ConfiguredSubsystems();
         }
 
-        static Il2CppVrSessionStatus MapStereoStatus(UgevrIl2CppAbiStatus status)
+        // Six ABIs share the first seven status codes. Busy is module-specific
+        // and stereo alone treats a live GPU lease as a retryable outcome.
+        static Il2CppVrSessionStatus CommonStatus(int code, int busy) => code switch
         {
-            switch (status)
-            {
-                case UgevrIl2CppAbiStatus.Ok: return Il2CppVrSessionStatus.Ok;
-                case UgevrIl2CppAbiStatus.NotInitialized: return Il2CppVrSessionStatus.NotInitialized;
-                case UgevrIl2CppAbiStatus.AlreadyInitialized: return Il2CppVrSessionStatus.AlreadyInitialized;
-                case UgevrIl2CppAbiStatus.WrongThread: return Il2CppVrSessionStatus.WrongThread;
-                case UgevrIl2CppAbiStatus.InvalidArgument: return Il2CppVrSessionStatus.InvalidArgument;
-                case UgevrIl2CppAbiStatus.InvalidValue: return Il2CppVrSessionStatus.InvalidValue;
-                case UgevrIl2CppAbiStatus.ShuttingDown: return Il2CppVrSessionStatus.ShuttingDown;
-                case UgevrIl2CppAbiStatus.Busy: return Il2CppVrSessionStatus.Busy;
-                case UgevrIl2CppAbiStatus.InFlightLeaseActive: return Il2CppVrSessionStatus.InFlightLeaseActive;
-                default: return Il2CppVrSessionStatus.SubsystemFailed;
-            }
-        }
+            (int)UgevrIl2CppAbiStatus.Ok => Il2CppVrSessionStatus.Ok,
+            (int)UgevrIl2CppAbiStatus.NotInitialized => Il2CppVrSessionStatus.NotInitialized,
+            (int)UgevrIl2CppAbiStatus.AlreadyInitialized => Il2CppVrSessionStatus.AlreadyInitialized,
+            (int)UgevrIl2CppAbiStatus.ShuttingDown => Il2CppVrSessionStatus.ShuttingDown,
+            (int)UgevrIl2CppAbiStatus.WrongThread => Il2CppVrSessionStatus.WrongThread,
+            (int)UgevrIl2CppAbiStatus.InvalidArgument => Il2CppVrSessionStatus.InvalidArgument,
+            (int)UgevrIl2CppAbiStatus.InvalidValue => Il2CppVrSessionStatus.InvalidValue,
+            _ => code == busy ? Il2CppVrSessionStatus.Busy : Il2CppVrSessionStatus.SubsystemFailed
+        };
 
-        static Il2CppVrSessionStatus MapCanvasInputStatus(UgevrIl2CppCIStatus status)
-        {
-            switch (status)
-            {
-                case UgevrIl2CppCIStatus.Ok: return Il2CppVrSessionStatus.Ok;
-                case UgevrIl2CppCIStatus.NotInitialized: return Il2CppVrSessionStatus.NotInitialized;
-                case UgevrIl2CppCIStatus.AlreadyInitialized: return Il2CppVrSessionStatus.AlreadyInitialized;
-                case UgevrIl2CppCIStatus.WrongThread: return Il2CppVrSessionStatus.WrongThread;
-                case UgevrIl2CppCIStatus.InvalidArgument: return Il2CppVrSessionStatus.InvalidArgument;
-                case UgevrIl2CppCIStatus.InvalidValue: return Il2CppVrSessionStatus.InvalidValue;
-                case UgevrIl2CppCIStatus.ShuttingDown: return Il2CppVrSessionStatus.ShuttingDown;
-                case UgevrIl2CppCIStatus.Busy: return Il2CppVrSessionStatus.Busy;
-                default: return Il2CppVrSessionStatus.SubsystemFailed;
-            }
-        }
+        static Il2CppVrSessionStatus MapStatus(UgevrIl2CppAbiStatus status) =>
+            status == UgevrIl2CppAbiStatus.InFlightLeaseActive ? Il2CppVrSessionStatus.InFlightLeaseActive :
+                CommonStatus((int)status, (int)UgevrIl2CppAbiStatus.Busy);
+        static Il2CppVrSessionStatus MapStatus(UgevrIl2CppCIStatus status) =>
+            CommonStatus((int)status, (int)UgevrIl2CppCIStatus.Busy);
+        static Il2CppVrSessionStatus MapStatus(UgevrIl2CppRigStatus status) =>
+            CommonStatus((int)status, (int)UgevrIl2CppRigStatus.Busy);
+        static Il2CppVrSessionStatus MapStatus(UgevrIl2CppDepthStatus status) =>
+            CommonStatus((int)status, (int)UgevrIl2CppDepthStatus.Busy);
+        static Il2CppVrSessionStatus MapStatus(UgevrIl2CppAudioStatus status) =>
+            CommonStatus((int)status, (int)UgevrIl2CppAudioStatus.Busy);
+        static Il2CppVrSessionStatus MapStatus(UgevrIl2CppTimeStatus status) =>
+            CommonStatus((int)status, (int)UgevrIl2CppTimeStatus.Busy);
 
-        static Il2CppVrSessionStatus MapRigStatus(UgevrIl2CppRigStatus status)
+        // Scene discovery places ShuttingDown after Busy, shifting the other codes.
+        static Il2CppVrSessionStatus MapStatus(UgevrIl2CppSceneStatus status) => status switch
         {
-            switch (status)
-            {
-                case UgevrIl2CppRigStatus.Ok: return Il2CppVrSessionStatus.Ok;
-                case UgevrIl2CppRigStatus.NotInitialized: return Il2CppVrSessionStatus.NotInitialized;
-                case UgevrIl2CppRigStatus.AlreadyInitialized: return Il2CppVrSessionStatus.AlreadyInitialized;
-                case UgevrIl2CppRigStatus.WrongThread: return Il2CppVrSessionStatus.WrongThread;
-                case UgevrIl2CppRigStatus.InvalidArgument: return Il2CppVrSessionStatus.InvalidArgument;
-                case UgevrIl2CppRigStatus.InvalidValue: return Il2CppVrSessionStatus.InvalidValue;
-                case UgevrIl2CppRigStatus.ShuttingDown: return Il2CppVrSessionStatus.ShuttingDown;
-                case UgevrIl2CppRigStatus.Busy: return Il2CppVrSessionStatus.Busy;
-                default: return Il2CppVrSessionStatus.SubsystemFailed;
-            }
-        }
-
-        static Il2CppVrSessionStatus MapSceneStatus(UgevrIl2CppSceneStatus status)
-        {
-            switch (status)
-            {
-                case UgevrIl2CppSceneStatus.Ok: return Il2CppVrSessionStatus.Ok;
-                case UgevrIl2CppSceneStatus.NotInitialized: return Il2CppVrSessionStatus.NotInitialized;
-                case UgevrIl2CppSceneStatus.AlreadyInitialized: return Il2CppVrSessionStatus.AlreadyInitialized;
-                case UgevrIl2CppSceneStatus.WrongThread: return Il2CppVrSessionStatus.WrongThread;
-                case UgevrIl2CppSceneStatus.InvalidArgument: return Il2CppVrSessionStatus.InvalidArgument;
-                case UgevrIl2CppSceneStatus.InvalidValue: return Il2CppVrSessionStatus.InvalidValue;
-                case UgevrIl2CppSceneStatus.ShuttingDown: return Il2CppVrSessionStatus.ShuttingDown;
-                case UgevrIl2CppSceneStatus.Busy: return Il2CppVrSessionStatus.Busy;
-                default: return Il2CppVrSessionStatus.SubsystemFailed;
-            }
-        }
-
-        static Il2CppVrSessionStatus MapDepthStatus(UgevrIl2CppDepthStatus status)
-        {
-            switch (status)
-            {
-                case UgevrIl2CppDepthStatus.Ok: return Il2CppVrSessionStatus.Ok;
-                case UgevrIl2CppDepthStatus.NotInitialized: return Il2CppVrSessionStatus.NotInitialized;
-                case UgevrIl2CppDepthStatus.AlreadyInitialized: return Il2CppVrSessionStatus.AlreadyInitialized;
-                case UgevrIl2CppDepthStatus.WrongThread: return Il2CppVrSessionStatus.WrongThread;
-                case UgevrIl2CppDepthStatus.InvalidArgument: return Il2CppVrSessionStatus.InvalidArgument;
-                case UgevrIl2CppDepthStatus.InvalidValue: return Il2CppVrSessionStatus.InvalidValue;
-                case UgevrIl2CppDepthStatus.ShuttingDown: return Il2CppVrSessionStatus.ShuttingDown;
-                case UgevrIl2CppDepthStatus.Busy: return Il2CppVrSessionStatus.Busy;
-                default: return Il2CppVrSessionStatus.SubsystemFailed;
-            }
-        }
-
-        static Il2CppVrSessionStatus MapAudioStatus(UgevrIl2CppAudioStatus status)
-        {
-            switch (status)
-            {
-                case UgevrIl2CppAudioStatus.Ok: return Il2CppVrSessionStatus.Ok;
-                case UgevrIl2CppAudioStatus.NotInitialized: return Il2CppVrSessionStatus.NotInitialized;
-                case UgevrIl2CppAudioStatus.AlreadyInitialized: return Il2CppVrSessionStatus.AlreadyInitialized;
-                case UgevrIl2CppAudioStatus.WrongThread: return Il2CppVrSessionStatus.WrongThread;
-                case UgevrIl2CppAudioStatus.InvalidArgument: return Il2CppVrSessionStatus.InvalidArgument;
-                case UgevrIl2CppAudioStatus.InvalidValue: return Il2CppVrSessionStatus.InvalidValue;
-                case UgevrIl2CppAudioStatus.ShuttingDown: return Il2CppVrSessionStatus.ShuttingDown;
-                case UgevrIl2CppAudioStatus.Busy: return Il2CppVrSessionStatus.Busy;
-                default: return Il2CppVrSessionStatus.SubsystemFailed;
-            }
-        }
-
-        static Il2CppVrSessionStatus MapTimeStatus(UgevrIl2CppTimeStatus status)
-        {
-            switch (status)
-            {
-                case UgevrIl2CppTimeStatus.Ok: return Il2CppVrSessionStatus.Ok;
-                case UgevrIl2CppTimeStatus.NotInitialized: return Il2CppVrSessionStatus.NotInitialized;
-                case UgevrIl2CppTimeStatus.AlreadyInitialized: return Il2CppVrSessionStatus.AlreadyInitialized;
-                case UgevrIl2CppTimeStatus.WrongThread: return Il2CppVrSessionStatus.WrongThread;
-                case UgevrIl2CppTimeStatus.InvalidArgument: return Il2CppVrSessionStatus.InvalidArgument;
-                case UgevrIl2CppTimeStatus.InvalidValue: return Il2CppVrSessionStatus.InvalidValue;
-                case UgevrIl2CppTimeStatus.ShuttingDown: return Il2CppVrSessionStatus.ShuttingDown;
-                case UgevrIl2CppTimeStatus.Busy: return Il2CppVrSessionStatus.Busy;
-                default: return Il2CppVrSessionStatus.SubsystemFailed;
-            }
-        }
+            UgevrIl2CppSceneStatus.Ok => Il2CppVrSessionStatus.Ok,
+            UgevrIl2CppSceneStatus.NotInitialized => Il2CppVrSessionStatus.NotInitialized,
+            UgevrIl2CppSceneStatus.AlreadyInitialized => Il2CppVrSessionStatus.AlreadyInitialized,
+            UgevrIl2CppSceneStatus.WrongThread => Il2CppVrSessionStatus.WrongThread,
+            UgevrIl2CppSceneStatus.InvalidArgument => Il2CppVrSessionStatus.InvalidArgument,
+            UgevrIl2CppSceneStatus.InvalidValue => Il2CppVrSessionStatus.InvalidValue,
+            UgevrIl2CppSceneStatus.ShuttingDown => Il2CppVrSessionStatus.ShuttingDown,
+            UgevrIl2CppSceneStatus.Busy => Il2CppVrSessionStatus.Busy,
+            _ => Il2CppVrSessionStatus.SubsystemFailed
+        };
 
         void DisposeOwnedAdapters()
         {
@@ -459,6 +376,20 @@ namespace Ugevr.Il2Cpp
             readonly Il2CppVrSessionOrchestrator previous;
             public readonly Il2CppVrSessionStatus Status;
             public bool Admitted => owner != null;
+
+            // A rejected call never entered the DLL. No native error or
+            // output is available, even when the caller reused an old buffer.
+            public Il2CppVrSessionStatus Reject<T>(out T value)
+            {
+                value = default;
+                return Status;
+            }
+
+            public Il2CppVrSessionStatus Reject<T, U>(out T first, out U second)
+            {
+                first = default;
+                return Reject(out second);
+            }
 
             public OwnerCall(Il2CppVrSessionStatus status)
             {
@@ -516,8 +447,12 @@ namespace Ugevr.Il2Cpp
 
         public Il2CppVrSessionStatus Initialize(
             in Il2CppVrSessionInitRequest request,
-            out Il2CppVrSessionInitResult result)
+            out Il2CppVrSessionInitResult result) => Initialize(in request, out result, out _);
+
+        internal Il2CppVrSessionStatus Initialize(in Il2CppVrSessionInitRequest request,
+            out Il2CppVrSessionInitResult result, out Subsystem failed)
         {
+            failed = Subsystem.None;
             result = default;
             result.HasCanvasInput = canvasInput != null;
             result.HasCameraRig = cameraRig != null;
@@ -529,40 +464,21 @@ namespace Ugevr.Il2Cpp
             if (request.StereoGameAssemblyModule == IntPtr.Zero)
             {
                 result.Status = Il2CppVrSessionStatus.InvalidArgument;
+                failed = Subsystem.Stereo;
                 result.StereoStatus = UgevrIl2CppAbiStatus.InvalidArgument;
                 return result.Status;
             }
-            if (ReferenceEquals(currentCallOrchestrator, this))
-            {
-                result.Status = Il2CppVrSessionStatus.Busy;
-                return result.Status;
-            }
+            if (ReferenceEquals(currentCallOrchestrator, this)) return result.Status = Il2CppVrSessionStatus.Busy;
 
             int callerTid = Environment.CurrentManagedThreadId;
             Il2CppVrSessionOrchestrator prev = currentCallOrchestrator;
 
             lock (orchestratorLock)
             {
-                if (disposed)
-                {
-                    result.Status = Il2CppVrSessionStatus.NotInitialized;
-                    return result.Status;
-                }
-                if (inCall)
-                {
-                    result.Status = Il2CppVrSessionStatus.Busy;
-                    return result.Status;
-                }
-                if (draining || disposePending)
-                {
-                    result.Status = Il2CppVrSessionStatus.ShuttingDown;
-                    return result.Status;
-                }
-                if (active != Subsystem.None)
-                {
-                    result.Status = Il2CppVrSessionStatus.AlreadyInitialized;
-                    return result.Status;
-                }
+                if (disposed) return result.Status = Il2CppVrSessionStatus.NotInitialized;
+                if (inCall) return result.Status = Il2CppVrSessionStatus.Busy;
+                if (draining || disposePending) return result.Status = Il2CppVrSessionStatus.ShuttingDown;
+                if (active != Subsystem.None) return result.Status = Il2CppVrSessionStatus.AlreadyInitialized;
                 inCall = true;
             }
 
@@ -571,7 +487,7 @@ namespace Ugevr.Il2Cpp
             bool ready = false;
             try
             {
-                result.Status = StartSubsystems(in request, ref result, ref started);
+                result.Status = StartSubsystems(in request, ref result, ref started, out failed);
                 ready = result.Status == Il2CppVrSessionStatus.Ok;
                 if (!ready)
                 {
@@ -601,88 +517,45 @@ namespace Ugevr.Il2Cpp
         }
 
         Il2CppVrSessionStatus StartSubsystems(in Il2CppVrSessionInitRequest request,
-            ref Il2CppVrSessionInitResult result, ref Subsystem started)
+            ref Il2CppVrSessionInitResult result, ref Subsystem started, out Subsystem failed)
         {
             IntPtr fallback = request.StereoGameAssemblyModule;
             IntPtr Module(IntPtr specific) => specific != IntPtr.Zero ? specific : fallback;
 
-            result.StereoStatus = stereo.Initialize(
-                request.StereoGameAssemblyModule,
-                request.UnityVersionOverride,
-                request.StereoFallbacks,
-                request.StereoUnmarshallObject,
-                request.StereoMarshalObject,
-                request.StereoMarshalUser,
-                request.CameraArrayDataOffset);
-            if (result.StereoStatus != UgevrIl2CppAbiStatus.Ok)
-                return MapStereoStatus(result.StereoStatus);
-            started |= Subsystem.Stereo;
-
-            if (canvasInput != null)
+            // Rollback always unwinds the exact reverse of this sequence.
+            for (int i = RollbackOrder.Length - 1; i >= 0; --i)
             {
-                IntPtr ciModule = Module(request.CanvasInputGameAssemblyModule);
-                result.CanvasInputStatus = canvasInput.Initialize(
-                    ciModule,
-                    request.CanvasInputMarshalObject,
-                    request.CanvasInputMarshalUser);
-                if (result.CanvasInputStatus != UgevrIl2CppCIStatus.Ok)
-                    return MapCanvasInputStatus(result.CanvasInputStatus);
-                started |= Subsystem.CanvasInput;
+                var subsystem = RollbackOrder[i];
+                if ((configured & subsystem) == 0) continue;
+                var status = subsystem switch
+                {
+                    Subsystem.Stereo => MapStatus(result.StereoStatus = stereo.Initialize(
+                        fallback, request.UnityVersionOverride, request.StereoFallbacks, request.StereoUnmarshallObject,
+                        request.StereoMarshalObject, request.StereoMarshalUser, request.CameraArrayDataOffset)),
+                    Subsystem.CanvasInput => MapStatus(result.CanvasInputStatus = canvasInput.Initialize(
+                        Module(request.CanvasInputGameAssemblyModule), request.CanvasInputMarshalObject, request.CanvasInputMarshalUser)),
+                    Subsystem.CameraRig => MapStatus(result.CameraRigStatus = cameraRig.Initialize(
+                        Module(request.CameraRigGameAssemblyModule), request.CameraRigAbiOverride)),
+                    Subsystem.SceneDiscovery => MapStatus(result.SceneDiscoveryStatus = sceneDiscovery.Initialize(
+                        Module(request.SceneDiscoveryGameAssemblyModule))),
+                    Subsystem.DepthTexture => MapStatus(result.DepthTextureStatus = depthTexture.Initialize(
+                        Module(request.DepthTextureGameAssemblyModule), request.DepthTextureAbiOverride,
+                        request.DepthTextureMarshalObject, request.DepthTextureMarshalUser)),
+                    Subsystem.AudioListener => MapStatus(result.AudioListenerStatus = audioListener.Initialize(
+                        Module(request.AudioListenerGameAssemblyModule), request.AudioListenerAbiOverride,
+                        request.AudioListenerMarshalObject, request.AudioListenerMarshalUser, request.AudioListenerArrayDataOffset)),
+                    Subsystem.TimePhysics => MapStatus(result.TimePhysicsStatus = timePhysics.Initialize(
+                        Module(request.TimePhysicsGameAssemblyModule), request.TimePhysicsAbiOverride)),
+                    _ => throw new InvalidOperationException("Unknown session subsystem")
+                };
+                if (status != Il2CppVrSessionStatus.Ok)
+                {
+                    failed = subsystem;
+                    return status;
+                }
+                started |= subsystem;
             }
-
-            if (cameraRig != null)
-            {
-                IntPtr rigModule = Module(request.CameraRigGameAssemblyModule);
-                result.CameraRigStatus = cameraRig.Initialize(rigModule, request.CameraRigAbiOverride);
-                if (result.CameraRigStatus != UgevrIl2CppRigStatus.Ok)
-                    return MapRigStatus(result.CameraRigStatus);
-                started |= Subsystem.CameraRig;
-            }
-
-            if (sceneDiscovery != null)
-            {
-                IntPtr sceneModule = Module(request.SceneDiscoveryGameAssemblyModule);
-                result.SceneDiscoveryStatus = sceneDiscovery.Initialize(sceneModule);
-                if (result.SceneDiscoveryStatus != UgevrIl2CppSceneStatus.Ok)
-                    return MapSceneStatus(result.SceneDiscoveryStatus);
-                started |= Subsystem.SceneDiscovery;
-            }
-
-            if (depthTexture != null)
-            {
-                IntPtr depthModule = Module(request.DepthTextureGameAssemblyModule);
-                result.DepthTextureStatus = depthTexture.Initialize(
-                    depthModule,
-                    request.DepthTextureAbiOverride,
-                    request.DepthTextureMarshalObject,
-                    request.DepthTextureMarshalUser);
-                if (result.DepthTextureStatus != UgevrIl2CppDepthStatus.Ok)
-                    return MapDepthStatus(result.DepthTextureStatus);
-                started |= Subsystem.DepthTexture;
-            }
-
-            if (audioListener != null)
-            {
-                IntPtr audioModule = Module(request.AudioListenerGameAssemblyModule);
-                result.AudioListenerStatus = audioListener.Initialize(
-                    audioModule,
-                    request.AudioListenerAbiOverride,
-                    request.AudioListenerMarshalObject,
-                    request.AudioListenerMarshalUser,
-                    request.AudioListenerArrayDataOffset);
-                if (result.AudioListenerStatus != UgevrIl2CppAudioStatus.Ok)
-                    return MapAudioStatus(result.AudioListenerStatus);
-                started |= Subsystem.AudioListener;
-            }
-
-            if (timePhysics != null)
-            {
-                IntPtr timeModule = Module(request.TimePhysicsGameAssemblyModule);
-                result.TimePhysicsStatus = timePhysics.Initialize(timeModule, request.TimePhysicsAbiOverride);
-                if (result.TimePhysicsStatus != UgevrIl2CppTimeStatus.Ok)
-                    return MapTimeStatus(result.TimePhysicsStatus);
-                started |= Subsystem.TimePhysics;
-            }
+            failed = Subsystem.None;
             return Il2CppVrSessionStatus.Ok;
         }
 
@@ -703,7 +576,7 @@ namespace Ugevr.Il2Cpp
             }
 
             stereoStatus = stereo.PollSrp(out srpInfo, out swapped);
-            return MapStereoStatus(stereoStatus);
+            return MapStatus(stereoStatus);
         }
 
         public Il2CppVrSessionStatus RenderStereoFrame(
@@ -711,14 +584,9 @@ namespace Ugevr.Il2Cpp
             out Il2CppStereoSessionFrameResult result)
         {
             using var call = BeginCall(Subsystem.Stereo);
-            if (!call.Admitted)
-            {
-                result = default;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out result);
             UgevrIl2CppAbiStatus st = stereo.RenderStereoFrame(in request, out result);
-            return MapStereoStatus(st);
+            return MapStatus(st);
         }
 
         public Il2CppVrSessionStatus RetireFrameLease(ulong leaseToken, out UgevrIl2CppAbiStatus stereoStatus)
@@ -733,7 +601,7 @@ namespace Ugevr.Il2Cpp
             if (!call.Admitted) return call.Status;
 
             stereoStatus = stereo.RetireFrameLease(leaseToken);
-            return MapStereoStatus(stereoStatus);
+            return MapStatus(stereoStatus);
         }
 
         // --- Canvas & Input subsystem (optional) ---
@@ -744,15 +612,9 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppCIStatus canvasStatus)
         {
             using var call = BeginCall(Subsystem.CanvasInput, allowWhileDraining: true);
-            if (!call.Admitted)
-            {
-                info = default;
-                canvasStatus = UgevrIl2CppCIStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out info, out canvasStatus);
             canvasStatus = canvasInput.InspectCanvas(canvasObject, out info);
-            return MapCanvasInputStatus(canvasStatus);
+            return MapStatus(canvasStatus);
         }
 
         public Il2CppVrSessionStatus AdaptOverlayCanvas(
@@ -761,12 +623,10 @@ namespace Ugevr.Il2Cpp
             float optionalPlaneDistance,
             out UgevrIl2CppCIStatus canvasStatus)
         {
-            canvasStatus = UgevrIl2CppCIStatus.Ok;
             using var call = BeginCall(Subsystem.CanvasInput);
-            if (!call.Admitted) return call.Status;
-
+            if (!call.Admitted) return call.Reject(out canvasStatus);
             canvasStatus = canvasInput.AdaptOverlayCanvas(canvasObject, uiCameraObject, optionalPlaneDistance);
-            return MapCanvasInputStatus(canvasStatus);
+            return MapStatus(canvasStatus);
         }
 
         public Il2CppVrSessionStatus RestoreCanvas(
@@ -774,13 +634,10 @@ namespace Ugevr.Il2Cpp
             out bool skippedDestroyedCamera,
             out UgevrIl2CppCIStatus canvasStatus)
         {
-            skippedDestroyedCamera = false;
-            canvasStatus = UgevrIl2CppCIStatus.Ok;
             using var call = BeginCall(Subsystem.CanvasInput, allowWhileDraining: true);
-            if (!call.Admitted) return call.Status;
-
+            if (!call.Admitted) return call.Reject(out skippedDestroyedCamera, out canvasStatus);
             canvasStatus = canvasInput.RestoreCanvas(canvasObject, out skippedDestroyedCamera);
-            return MapCanvasInputStatus(canvasStatus);
+            return MapStatus(canvasStatus);
         }
 
         public Il2CppVrSessionStatus RestoreAllCanvases(
@@ -788,48 +645,34 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppCIStatus canvasStatus)
         {
             using var call = BeginCall(Subsystem.CanvasInput, allowWhileDraining: true);
-            if (!call.Admitted)
-            {
-                summary = default;
-                canvasStatus = UgevrIl2CppCIStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out summary, out canvasStatus);
             canvasStatus = canvasInput.RestoreAllCanvases(out summary);
-            return MapCanvasInputStatus(canvasStatus);
+            return MapStatus(canvasStatus);
         }
 
         public Il2CppVrSessionStatus GetAxisRaw(string axisName, out float value, out UgevrIl2CppCIStatus inputStatus)
         {
             value = 0.0f;
-            inputStatus = UgevrIl2CppCIStatus.Ok;
             using var call = BeginCall(Subsystem.CanvasInput);
-            if (!call.Admitted) return call.Status;
-
+            if (!call.Admitted) return call.Reject(out inputStatus);
             inputStatus = canvasInput.GetAxisRaw(axisName, out value);
-            return MapCanvasInputStatus(inputStatus);
+            return MapStatus(inputStatus);
         }
 
         public Il2CppVrSessionStatus GetKeyInt(int keyCode, out bool pressed, out UgevrIl2CppCIStatus inputStatus)
         {
-            pressed = false;
-            inputStatus = UgevrIl2CppCIStatus.Ok;
             using var call = BeginCall(Subsystem.CanvasInput);
-            if (!call.Admitted) return call.Status;
-
+            if (!call.Admitted) return call.Reject(out pressed, out inputStatus);
             inputStatus = canvasInput.GetKeyInt(keyCode, out pressed);
-            return MapCanvasInputStatus(inputStatus);
+            return MapStatus(inputStatus);
         }
 
         public Il2CppVrSessionStatus GetMouseButton(int button, out bool pressed, out UgevrIl2CppCIStatus inputStatus)
         {
-            pressed = false;
-            inputStatus = UgevrIl2CppCIStatus.Ok;
             using var call = BeginCall(Subsystem.CanvasInput);
-            if (!call.Admitted) return call.Status;
-
+            if (!call.Admitted) return call.Reject(out pressed, out inputStatus);
             inputStatus = canvasInput.GetMouseButton(button, out pressed);
-            return MapCanvasInputStatus(inputStatus);
+            return MapStatus(inputStatus);
         }
 
         public Il2CppVrSessionStatus GetMousePosition(
@@ -837,36 +680,25 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppCIStatus inputStatus)
         {
             using var call = BeginCall(Subsystem.CanvasInput);
-            if (!call.Admitted)
-            {
-                position = default;
-                inputStatus = UgevrIl2CppCIStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out position, out inputStatus);
             inputStatus = canvasInput.GetMousePosition(out position);
-            return MapCanvasInputStatus(inputStatus);
+            return MapStatus(inputStatus);
         }
 
         public Il2CppVrSessionStatus ResetInputAxes(out UgevrIl2CppCIStatus inputStatus)
         {
-            inputStatus = UgevrIl2CppCIStatus.Ok;
             using var call = BeginCall(Subsystem.CanvasInput);
-            if (!call.Admitted) return call.Status;
-
+            if (!call.Admitted) return call.Reject(out inputStatus);
             inputStatus = canvasInput.ResetInputAxes();
-            return MapCanvasInputStatus(inputStatus);
+            return MapStatus(inputStatus);
         }
 
         public Il2CppVrSessionStatus ProbeJoystickCount(out uint count, out UgevrIl2CppCIStatus inputStatus)
         {
-            count = 0u;
-            inputStatus = UgevrIl2CppCIStatus.Ok;
             using var call = BeginCall(Subsystem.CanvasInput);
-            if (!call.Admitted) return call.Status;
-
+            if (!call.Admitted) return call.Reject(out count, out inputStatus);
             inputStatus = canvasInput.ProbeJoystickCount(out count);
-            return MapCanvasInputStatus(inputStatus);
+            return MapStatus(inputStatus);
         }
 
         // --- Camera Rig 6DOF subsystem (optional) ---
@@ -877,15 +709,9 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppRigStatus rigStatus)
         {
             using var call = BeginCall(Subsystem.CameraRig, allowWhileDraining: true);
-            if (!call.Admitted)
-            {
-                pose = default;
-                rigStatus = UgevrIl2CppRigStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out pose, out rigStatus);
             rigStatus = cameraRig.ReadWorldPose(transformObject, out pose);
-            return MapRigStatus(rigStatus);
+            return MapStatus(rigStatus);
         }
 
         public Il2CppVrSessionStatus ReadLocalPose(
@@ -894,15 +720,9 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppRigStatus rigStatus)
         {
             using var call = BeginCall(Subsystem.CameraRig, allowWhileDraining: true);
-            if (!call.Admitted)
-            {
-                pose = default;
-                rigStatus = UgevrIl2CppRigStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out pose, out rigStatus);
             rigStatus = cameraRig.ReadLocalPose(transformObject, out pose);
-            return MapRigStatus(rigStatus);
+            return MapStatus(rigStatus);
         }
 
         public Il2CppVrSessionStatus WriteWorldPose(
@@ -910,12 +730,10 @@ namespace Ugevr.Il2Cpp
             in UgevrIl2CppRigPoseNative pose,
             out UgevrIl2CppRigStatus rigStatus)
         {
-            rigStatus = UgevrIl2CppRigStatus.Ok;
             using var call = BeginCall(Subsystem.CameraRig);
-            if (!call.Admitted) return call.Status;
-
+            if (!call.Admitted) return call.Reject(out rigStatus);
             rigStatus = cameraRig.WriteWorldPose(transformObject, in pose);
-            return MapRigStatus(rigStatus);
+            return MapStatus(rigStatus);
         }
 
         public Il2CppVrSessionStatus WriteLocalPose(
@@ -923,22 +741,18 @@ namespace Ugevr.Il2Cpp
             in UgevrIl2CppRigPoseNative pose,
             out UgevrIl2CppRigStatus rigStatus)
         {
-            rigStatus = UgevrIl2CppRigStatus.Ok;
             using var call = BeginCall(Subsystem.CameraRig);
-            if (!call.Admitted) return call.Status;
-
+            if (!call.Admitted) return call.Reject(out rigStatus);
             rigStatus = cameraRig.WriteLocalPose(transformObject, in pose);
-            return MapRigStatus(rigStatus);
+            return MapStatus(rigStatus);
         }
 
         public Il2CppVrSessionStatus RestoreMount(IntPtr transformObject, out UgevrIl2CppRigStatus rigStatus)
         {
-            rigStatus = UgevrIl2CppRigStatus.Ok;
             using var call = BeginCall(Subsystem.CameraRig, allowWhileDraining: true);
-            if (!call.Admitted) return call.Status;
-
+            if (!call.Admitted) return call.Reject(out rigStatus);
             rigStatus = cameraRig.RestoreMount(transformObject);
-            return MapRigStatus(rigStatus);
+            return MapStatus(rigStatus);
         }
 
         public Il2CppVrSessionStatus RestoreAllMounts(
@@ -946,15 +760,9 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppRigStatus rigStatus)
         {
             using var call = BeginCall(Subsystem.CameraRig, allowWhileDraining: true);
-            if (!call.Admitted)
-            {
-                summary = default;
-                rigStatus = UgevrIl2CppRigStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out summary, out rigStatus);
             rigStatus = cameraRig.RestoreAll(out summary);
-            return MapRigStatus(rigStatus);
+            return MapStatus(rigStatus);
         }
 
         // --- Depth & Motion-Vector Texture subsystem (optional, Pillar #1 -> Pillar #3) ---
@@ -965,15 +773,9 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppDepthStatus depthStatus)
         {
             using var call = BeginCall(Subsystem.DepthTexture, allowWhileDraining: true);
-            if (!call.Admitted)
-            {
-                modeFlags = 0u;
-                depthStatus = UgevrIl2CppDepthStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out modeFlags, out depthStatus);
             depthStatus = depthTexture.ReadDepthTextureMode(cameraObject, out modeFlags);
-            return MapDepthStatus(depthStatus);
+            return MapStatus(depthStatus);
         }
 
         public Il2CppVrSessionStatus ConfigureDepthTextureMode(
@@ -983,14 +785,9 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppDepthStatus depthStatus)
         {
             using var call = BeginCall(Subsystem.DepthTexture);
-            if (!call.Admitted)
-            {
-                depthStatus = UgevrIl2CppDepthStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out depthStatus);
             depthStatus = depthTexture.ConfigureDepthTextureMode(cameraObject, modeFlags, replaceExisting);
-            return MapDepthStatus(depthStatus);
+            return MapStatus(depthStatus);
         }
 
         public Il2CppVrSessionStatus QueryGlobalDepthTextures(
@@ -998,15 +795,9 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppDepthStatus depthStatus)
         {
             using var call = BeginCall(Subsystem.DepthTexture);
-            if (!call.Admitted)
-            {
-                snapshot = default;
-                depthStatus = UgevrIl2CppDepthStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out snapshot, out depthStatus);
             depthStatus = depthTexture.QueryGlobalTextures(out snapshot);
-            return MapDepthStatus(depthStatus);
+            return MapStatus(depthStatus);
         }
 
         public Il2CppVrSessionStatus RestoreDepthCamera(
@@ -1014,14 +805,9 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppDepthStatus depthStatus)
         {
             using var call = BeginCall(Subsystem.DepthTexture, allowWhileDraining: true);
-            if (!call.Admitted)
-            {
-                depthStatus = UgevrIl2CppDepthStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out depthStatus);
             depthStatus = depthTexture.RestoreCamera(cameraObject);
-            return MapDepthStatus(depthStatus);
+            return MapStatus(depthStatus);
         }
 
         public Il2CppVrSessionStatus RestoreAllDepthCameras(
@@ -1029,15 +815,9 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppDepthStatus depthStatus)
         {
             using var call = BeginCall(Subsystem.DepthTexture, allowWhileDraining: true);
-            if (!call.Admitted)
-            {
-                summary = default;
-                depthStatus = UgevrIl2CppDepthStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out summary, out depthStatus);
             depthStatus = depthTexture.RestoreAllCameras(out summary);
-            return MapDepthStatus(depthStatus);
+            return MapStatus(depthStatus);
         }
 
         // --- Spatial Audio Listener subsystem (optional, Pillar #1) ---
@@ -1048,15 +828,9 @@ namespace Ugevr.Il2Cpp
             bool forceRediscover = false)
         {
             using var call = BeginCall(Subsystem.AudioListener);
-            if (!call.Admitted)
-            {
-                info = default;
-                audioStatus = UgevrIl2CppAudioStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out info, out audioStatus);
             audioStatus = audioListener.DiscoverActiveListener(out info, forceRediscover);
-            return MapAudioStatus(audioStatus);
+            return MapStatus(audioStatus);
         }
 
         public Il2CppVrSessionStatus ReadAudioListenerPose(
@@ -1065,15 +839,9 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppAudioStatus audioStatus)
         {
             using var call = BeginCall(Subsystem.AudioListener, allowWhileDraining: true);
-            if (!call.Admitted)
-            {
-                pose = default;
-                audioStatus = UgevrIl2CppAudioStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out pose, out audioStatus);
             audioStatus = audioListener.ReadListenerPose(listenerObject, out pose);
-            return MapAudioStatus(audioStatus);
+            return MapStatus(audioStatus);
         }
 
         public Il2CppVrSessionStatus SyncActiveAudioListenerPose(
@@ -1083,15 +851,9 @@ namespace Ugevr.Il2Cpp
             bool forceRediscover = false)
         {
             using var call = BeginCall(Subsystem.AudioListener);
-            if (!call.Admitted)
-            {
-                syncedInfo = default;
-                audioStatus = UgevrIl2CppAudioStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out syncedInfo, out audioStatus);
             audioStatus = audioListener.SyncActiveListenerPose(in hmdWorldPose, out syncedInfo, forceRediscover);
-            return MapAudioStatus(audioStatus);
+            return MapStatus(audioStatus);
         }
 
         public Il2CppVrSessionStatus SyncActiveAudioListenerPose(
@@ -1100,14 +862,9 @@ namespace Ugevr.Il2Cpp
             bool forceRediscover = false)
         {
             using var call = BeginCall(Subsystem.AudioListener);
-            if (!call.Admitted)
-            {
-                audioStatus = UgevrIl2CppAudioStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out audioStatus);
             audioStatus = audioListener.SyncActiveListenerPose(in hmdWorldPose, forceRediscover);
-            return MapAudioStatus(audioStatus);
+            return MapStatus(audioStatus);
         }
 
         public Il2CppVrSessionStatus SyncAudioListenerPose(
@@ -1116,14 +873,9 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppAudioStatus audioStatus)
         {
             using var call = BeginCall(Subsystem.AudioListener);
-            if (!call.Admitted)
-            {
-                audioStatus = UgevrIl2CppAudioStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out audioStatus);
             audioStatus = audioListener.SyncListenerPose(listenerObject, in hmdWorldPose);
-            return MapAudioStatus(audioStatus);
+            return MapStatus(audioStatus);
         }
 
         public Il2CppVrSessionStatus RestoreAudioListener(
@@ -1131,14 +883,9 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppAudioStatus audioStatus)
         {
             using var call = BeginCall(Subsystem.AudioListener, allowWhileDraining: true);
-            if (!call.Admitted)
-            {
-                audioStatus = UgevrIl2CppAudioStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out audioStatus);
             audioStatus = audioListener.RestoreListener(listenerObject);
-            return MapAudioStatus(audioStatus);
+            return MapStatus(audioStatus);
         }
 
         public Il2CppVrSessionStatus RestoreAllAudioListeners(
@@ -1146,15 +893,9 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppAudioStatus audioStatus)
         {
             using var call = BeginCall(Subsystem.AudioListener, allowWhileDraining: true);
-            if (!call.Admitted)
-            {
-                summary = default;
-                audioStatus = UgevrIl2CppAudioStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out summary, out audioStatus);
             audioStatus = audioListener.RestoreAllListeners(out summary);
-            return MapAudioStatus(audioStatus);
+            return MapStatus(audioStatus);
         }
 
         // --- Time & Physics Pacing subsystem (optional, Pillar #1) ---
@@ -1164,15 +905,9 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppTimeStatus timeStatus)
         {
             using var call = BeginCall(Subsystem.TimePhysics, allowWhileDraining: true);
-            if (!call.Admitted)
-            {
-                telemetry = default;
-                timeStatus = UgevrIl2CppTimeStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out telemetry, out timeStatus);
             timeStatus = timePhysics.ReadTelemetry(out telemetry);
-            return MapTimeStatus(timeStatus);
+            return MapStatus(timeStatus);
         }
 
         public Il2CppVrSessionStatus ApplyFixedDeltaTime(
@@ -1180,14 +915,9 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppTimeStatus timeStatus)
         {
             using var call = BeginCall(Subsystem.TimePhysics);
-            if (!call.Admitted)
-            {
-                timeStatus = UgevrIl2CppTimeStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out timeStatus);
             timeStatus = timePhysics.ApplyFixedDeltaTime(targetSeconds);
-            return MapTimeStatus(timeStatus);
+            return MapStatus(timeStatus);
         }
 
         public Il2CppVrSessionStatus ApplyRefreshRateHz(
@@ -1195,28 +925,18 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppTimeStatus timeStatus)
         {
             using var call = BeginCall(Subsystem.TimePhysics);
-            if (!call.Admitted)
-            {
-                timeStatus = UgevrIl2CppTimeStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out timeStatus);
             timeStatus = timePhysics.ApplyRefreshRateHz(refreshHz);
-            return MapTimeStatus(timeStatus);
+            return MapStatus(timeStatus);
         }
 
         public Il2CppVrSessionStatus RestoreFixedDeltaTime(
             out UgevrIl2CppTimeStatus timeStatus)
         {
             using var call = BeginCall(Subsystem.TimePhysics, allowWhileDraining: true);
-            if (!call.Admitted)
-            {
-                timeStatus = UgevrIl2CppTimeStatus.Ok;
-                return call.Status;
-            }
-
+            if (!call.Admitted) return call.Reject(out timeStatus);
             timeStatus = timePhysics.RestoreFixedDeltaTime();
-            return MapTimeStatus(timeStatus);
+            return MapStatus(timeStatus);
         }
 
         // --- Coordinated Scene Discovery, Transition & Shutdown ---
@@ -1319,7 +1039,7 @@ namespace Ugevr.Il2Cpp
                 result.SceneStatus = sceneDiscovery.PollScene(out result.Snapshot);
                 if (result.SceneStatus != UgevrIl2CppSceneStatus.Ok)
                 {
-                    result.Status = MapSceneStatus(result.SceneStatus);
+                    result.Status = MapStatus(result.SceneStatus);
                     return result.Status;
                 }
 
@@ -1411,40 +1131,17 @@ namespace Ugevr.Il2Cpp
             foreach (var subsystem in order)
             {
                 if ((remaining & subsystem) == 0) continue;
-                bool stopped;
-                switch (subsystem)
+                bool stopped = subsystem switch
                 {
-                    case Subsystem.Stereo:
-                        result.StereoStatus = stereo.Shutdown();
-                        stopped = result.StereoStatus == UgevrIl2CppAbiStatus.Ok;
-                        break;
-                    case Subsystem.CanvasInput:
-                        result.CanvasInputStatus = canvasInput.Shutdown();
-                        stopped = result.CanvasInputStatus == UgevrIl2CppCIStatus.Ok;
-                        break;
-                    case Subsystem.CameraRig:
-                        result.CameraRigStatus = cameraRig.Shutdown();
-                        stopped = result.CameraRigStatus == UgevrIl2CppRigStatus.Ok;
-                        break;
-                    case Subsystem.SceneDiscovery:
-                        result.SceneDiscoveryStatus = sceneDiscovery.Shutdown();
-                        stopped = result.SceneDiscoveryStatus == UgevrIl2CppSceneStatus.Ok;
-                        break;
-                    case Subsystem.DepthTexture:
-                        result.DepthTextureStatus = depthTexture.Shutdown();
-                        stopped = result.DepthTextureStatus == UgevrIl2CppDepthStatus.Ok;
-                        break;
-                    case Subsystem.AudioListener:
-                        result.AudioListenerStatus = audioListener.Shutdown();
-                        stopped = result.AudioListenerStatus == UgevrIl2CppAudioStatus.Ok;
-                        break;
-                    case Subsystem.TimePhysics:
-                        result.TimePhysicsStatus = timePhysics.Shutdown();
-                        stopped = result.TimePhysicsStatus == UgevrIl2CppTimeStatus.Ok;
-                        break;
-                    default:
-                        throw new InvalidOperationException("Unknown session subsystem");
-                }
+                    Subsystem.Stereo => (result.StereoStatus = stereo.Shutdown()) == UgevrIl2CppAbiStatus.Ok,
+                    Subsystem.CanvasInput => (result.CanvasInputStatus = canvasInput.Shutdown()) == UgevrIl2CppCIStatus.Ok,
+                    Subsystem.CameraRig => (result.CameraRigStatus = cameraRig.Shutdown()) == UgevrIl2CppRigStatus.Ok,
+                    Subsystem.SceneDiscovery => (result.SceneDiscoveryStatus = sceneDiscovery.Shutdown()) == UgevrIl2CppSceneStatus.Ok,
+                    Subsystem.DepthTexture => (result.DepthTextureStatus = depthTexture.Shutdown()) == UgevrIl2CppDepthStatus.Ok,
+                    Subsystem.AudioListener => (result.AudioListenerStatus = audioListener.Shutdown()) == UgevrIl2CppAudioStatus.Ok,
+                    Subsystem.TimePhysics => (result.TimePhysicsStatus = timePhysics.Shutdown()) == UgevrIl2CppTimeStatus.Ok,
+                    _ => throw new InvalidOperationException("Unknown session subsystem")
+                };
                 if (stopped) remaining &= ~subsystem;
             }
         }
@@ -1459,11 +1156,7 @@ namespace Ugevr.Il2Cpp
             result.HasAudioListener = audioListener != null;
             result.HasTimePhysics = timePhysics != null;
 
-            if (ReferenceEquals(currentCallOrchestrator, this))
-            {
-                result.Status = Il2CppVrSessionStatus.Busy;
-                return result.Status;
-            }
+            if (ReferenceEquals(currentCallOrchestrator, this)) return result.Status = Il2CppVrSessionStatus.Busy;
 
             int callerTid = Environment.CurrentManagedThreadId;
             Il2CppVrSessionOrchestrator prev = currentCallOrchestrator;
@@ -1472,18 +1165,10 @@ namespace Ugevr.Il2Cpp
 
             lock (orchestratorLock)
             {
-                if (disposed)
-                {
-                    result.Status = Il2CppVrSessionStatus.NotInitialized;
-                    return result.Status;
-                }
+                if (disposed) return result.Status = Il2CppVrSessionStatus.NotInitialized;
                 // Initialization also holds an exclusive call. It must unwind
                 // before a shutdown request can release any owned adapters.
-                if (active == Subsystem.None && inCall)
-                {
-                    result.Status = Il2CppVrSessionStatus.Busy;
-                    return result.Status;
-                }
+                if (active == Subsystem.None && inCall) return result.Status = Il2CppVrSessionStatus.Busy;
                 remaining = active;
                 if (active == Subsystem.None)
                 {
@@ -1497,16 +1182,8 @@ namespace Ugevr.Il2Cpp
                 }
                 else
                 {
-                    if (callerTid != ownerManagedThreadId)
-                    {
-                        result.Status = Il2CppVrSessionStatus.WrongThread;
-                        return result.Status;
-                    }
-                    if (inCall)
-                    {
-                        result.Status = Il2CppVrSessionStatus.Busy;
-                        return result.Status;
-                    }
+                    if (callerTid != ownerManagedThreadId) return result.Status = Il2CppVrSessionStatus.WrongThread;
+                    if (inCall) return result.Status = Il2CppVrSessionStatus.Busy;
                     draining = true;
                     inCall = true;
                 }
