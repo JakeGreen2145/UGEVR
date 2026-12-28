@@ -73,8 +73,8 @@ namespace Ugevr
 
             try
             {
-                getEnabled = BindBoolMember(lightType, "isActiveAndEnabled")
-                          ?? BindBoolMember(lightType, "enabled");
+                getEnabled = SrpReflection.BindMemberGetter<bool>(lightType, "isActiveAndEnabled")
+                          ?? SrpReflection.BindMemberGetter<bool>(lightType, "enabled");
 
                 var typeProp = lightType.GetProperty("type", BindingFlags.Instance | BindingFlags.Public);
                 if (typeProp != null && typeProp.PropertyType.IsEnum && typeProp.CanRead)
@@ -84,11 +84,11 @@ namespace Ugevr
                 if (shadowsProp != null && shadowsProp.PropertyType.IsEnum && shadowsProp.CanRead)
                     getShadowsInt = BindEnumToInt(shadowsProp.DeclaringType, shadowsProp);
 
-                getIntensity = BindFloatMember(lightType, "intensity");
-                getShadowStrength = BindFloatMember(lightType, "shadowStrength");
-                getShadowBias = BindFloatMember(lightType, "shadowBias");
-                getShadowNormalBias = BindFloatMember(lightType, "shadowNormalBias");
-                getTransform = BindTransformMember(lightType);
+                getIntensity = SrpReflection.BindMemberGetter<float>(lightType, "intensity");
+                getShadowStrength = SrpReflection.BindMemberGetter<float>(lightType, "shadowStrength");
+                getShadowBias = SrpReflection.BindMemberGetter<float>(lightType, "shadowBias");
+                getShadowNormalBias = SrpReflection.BindMemberGetter<float>(lightType, "shadowNormalBias");
+                getTransform = SrpReflection.BindMemberGetter<Transform>(lightType, "transform");
 
                 bindingValid = getEnabled != null &&
                                isDirectional != null &&
@@ -266,62 +266,6 @@ namespace Ugevr
             hash ^= ((value >> 24) & 0xFFu);
             hash *= FnvPrime;
             return hash;
-        }
-
-        static Func<object, bool> BindBoolMember(Type type, string name)
-        {
-            var prop = type.GetProperty(name, BindingFlags.Instance | BindingFlags.Public);
-            if (prop != null && prop.PropertyType == typeof(bool) && prop.CanRead)
-                return SrpReflection.BindGetter<bool>(prop.DeclaringType, prop);
-            var field = type.GetField(name, BindingFlags.Instance | BindingFlags.Public);
-            if (field != null && field.FieldType == typeof(bool))
-                return CompileFieldGetter<bool>(field);
-            return null;
-        }
-
-        static Func<object, float> BindFloatMember(Type type, string name)
-        {
-            var prop = type.GetProperty(name, BindingFlags.Instance | BindingFlags.Public);
-            if (prop != null && prop.PropertyType == typeof(float) && prop.CanRead)
-                return SrpReflection.BindGetter<float>(prop.DeclaringType, prop);
-            var field = type.GetField(name, BindingFlags.Instance | BindingFlags.Public);
-            if (field != null && field.FieldType == typeof(float))
-                return CompileFieldGetter<float>(field);
-            return null;
-        }
-
-        static Func<object, Transform> BindTransformMember(Type type)
-        {
-            var prop = type.GetProperty("transform", BindingFlags.Instance | BindingFlags.Public);
-            if (prop != null && prop.PropertyType == typeof(Transform) && prop.CanRead)
-                return SrpReflection.BindGetter<Transform>(prop.DeclaringType, prop);
-            var field = type.GetField("transform", BindingFlags.Instance | BindingFlags.Public);
-            if (field != null && field.FieldType == typeof(Transform))
-                return CompileFieldGetter<Transform>(field);
-            return null;
-        }
-
-        static Func<object, T> CompileFieldGetter<T>(FieldInfo field)
-        {
-            try
-            {
-                var dm = new DynamicMethod(
-                    "Get_" + field.DeclaringType.Name + "_" + field.Name,
-                    typeof(T),
-                    new[] { typeof(object) },
-                    field.DeclaringType,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, field.DeclaringType);
-                il.Emit(OpCodes.Ldfld, field);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, T>)dm.CreateDelegate(typeof(Func<object, T>));
-            }
-            catch
-            {
-                return target => (T)field.GetValue(target);
-            }
         }
 
         static Func<object, int> BindEnumToInt(Type declaringType, PropertyInfo prop)

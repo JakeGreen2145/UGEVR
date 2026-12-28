@@ -1,11 +1,8 @@
 using System;
 using System.Globalization;
-using System.Reflection;
-using System.Reflection.Emit;
 using System.Text;
 using UnityEngine;
 using UnityEngine.Rendering;
-using static Ugevr.SrpGuardBindings;
 
 namespace Ugevr
 {
@@ -178,23 +175,13 @@ namespace Ugevr
     {
         const int TypeCacheCapacity = 8;
 
-        delegate void PipelineSettingsReader(object asset, out int msaaSampleCount, out int hdrFlagOrColorBuffer);
-
-        struct PipelineTypeBinding
-        {
-            public RenderPipelineKind Kind;
-            public PipelineSettingsReader ReadSettings;
-            public HdrFormats HdrColorBuffers;
-            public bool UsesColorBufferFormat;
-        }
-
         static readonly Func<object> DefaultPipelineAssetProvider =
             UnityPipelineAccess.GetPipeline ?? (() => null);
 
         readonly SrpMsaaAndHdrTargetGuardConfig config;
         readonly Func<object> getActivePipelineAsset;
-        readonly SrpBindingCache<PipelineTypeBinding> typeCache =
-            new SrpBindingCache<PipelineTypeBinding>(TypeCacheCapacity, BuildTypeBinding);
+        readonly SrpBindingCache<SrpTargetBinding> typeCache =
+            new SrpBindingCache<SrpTargetBinding>(TypeCacheCapacity, SrpTargetBinding.Targets);
 
         SrpMsaaHdrStatus lastStatus;
         SrpMsaaHdrMismatchFlags lastFlags;
@@ -326,49 +313,16 @@ namespace Ugevr
                     0, false, laa, raa, lhdr, rhdr, lw, lh, rw, rh);
             }
 
-            ref PipelineTypeBinding binding = ref typeCache.Get(pipelineAsset.GetType());
+            ref SrpTargetBinding binding = ref typeCache.Get(pipelineAsset.GetType());
 
-            if (binding.ReadSettings == null)
-            {
+            if (!binding.TryRead(pipelineAsset, out var settings) || !binding.TryGetHdr(settings.Hdr, out bool pipeHdr))
                 return RecordResult(
                     SrpMsaaHdrStatus.UnsupportedOrUnavailable,
                     SrpMsaaHdrMismatchFlags.PipelineAssetUnavailable,
                     binding.Kind,
                     0, false, laa, raa, lhdr, rhdr, lw, lh, rw, rh);
-            }
 
-            int pipeMsaa;
-            bool pipeHdr;
-            try
-            {
-                int rawHdr;
-                binding.ReadSettings(pipelineAsset, out pipeMsaa, out rawHdr);
-                if (!binding.UsesColorBufferFormat)
-                {
-                    pipeHdr = rawHdr != 0;
-                }
-                else
-                {
-                    if (!binding.HdrColorBuffers.Contains(rawHdr))
-                    {
-                        return RecordResult(
-                            SrpMsaaHdrStatus.UnsupportedOrUnavailable,
-                            SrpMsaaHdrMismatchFlags.PipelineAssetUnavailable,
-                            binding.Kind,
-                            0, false, laa, raa, lhdr, rhdr, lw, lh, rw, rh);
-                    }
-                    pipeHdr = true;
-                }
-            }
-            catch
-            {
-                return RecordResult(
-                    SrpMsaaHdrStatus.UnsupportedOrUnavailable,
-                    SrpMsaaHdrMismatchFlags.PipelineAssetUnavailable,
-                    binding.Kind,
-                    0, false, laa, raa, lhdr, rhdr, lw, lh, rw, rh);
-            }
-
+            int pipeMsaa = settings.Msaa;
             if (pipeMsaa < 1)
                 pipeMsaa = 1;
 
@@ -457,197 +411,6 @@ namespace Ugevr
             return new SrpMsaaAndHdrCheckResult(
                 status, flags, kind, pipeMsaa, pipeHdr,
                 laa, raa, lhdr, rhdr, lw, lh, rw, rh);
-        }
-
-        static PipelineTypeBinding BuildTypeBinding(Type assetType)
-        {
-            var asmName = assetType.Assembly != null ? assetType.Assembly.GetName().Name : null;
-            var kind = SrpPipelineClassifier.ClassifyTypeName(assetType.FullName, asmName);
-
-            ResolvedMember msaaMember = ResolveIntOrEnumMember(assetType, "msaaSampleCount", false);
-            ResolvedMember hdrMember = ResolveBoolMember(assetType, "supportsHDR", false);
-            bool usesColorBufferFormat = false;
-            HdrFormats hdrColorBuffers = default(HdrFormats);
-
-            MethodInfo outerGet = null;
-            FieldInfo outerField = null;
-            Type settingsType = null;
-
-            // HDRP stores MSAA/HDR configuration under currentPlatformRenderPipelineSettings
-            if (!msaaMember.Found || !hdrMember.Found)
-            {
-                const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
-                var settingsProp = assetType.GetProperty("currentPlatformRenderPipelineSettings", flags);
-                var settingsField = settingsProp == null ? assetType.GetField("currentPlatformRenderPipelineSettings", flags) : null;
-                if (settingsProp != null && settingsProp.CanRead)
-                {
-                    var gm = settingsProp.GetGetMethod(false);
-                    if (gm != null && !gm.IsStatic)
-                    {
-                        outerGet = gm;
-                        settingsType = settingsProp.PropertyType;
-                    }
-                }
-                else if (settingsField != null)
-                {
-                    outerField = settingsField;
-                    settingsType = settingsField.FieldType;
-                }
-
-                if (settingsType != null)
-                {
-                    if (!msaaMember.Found)
-                        msaaMember = ResolveIntOrEnumMember(settingsType, "msaaSampleCount", true);
-                    if (!hdrMember.Found)
-                        hdrMember = ResolveBoolMember(settingsType, "supportsHDR", true);
-                    if (!hdrMember.Found)
-                    {
-                        ResolvedMember colorBufMember = ResolveIntOrEnumMember(settingsType, "colorBufferFormat", true);
-                        if (colorBufMember.Found && colorBufMember.MemberType != null && colorBufMember.MemberType.IsEnum)
-                        {
-                            if (HdrFormats.TryBind(colorBufMember.MemberType, out hdrColorBuffers))
-                            {
-                                hdrMember = colorBufMember;
-                                usesColorBufferFormat = true;
-                            }
-                        }
-                    }
-                }
-            }
-
-            PipelineSettingsReader reader = null;
-            if (!assetType.IsValueType && msaaMember.Found && hdrMember.Found)
-            {
-                reader = CompileCombinedSettingsReader(
-                    assetType,
-                    outerGet,
-                    outerField,
-                    settingsType,
-                    ref msaaMember,
-                    ref hdrMember);
-            }
-
-            return new PipelineTypeBinding
-            {
-                Kind = kind,
-                ReadSettings = reader,
-                HdrColorBuffers = hdrColorBuffers,
-                UsesColorBufferFormat = usesColorBufferFormat
-            };
-        }
-
-        static PipelineSettingsReader CompileCombinedSettingsReader(
-            Type assetType,
-            MethodInfo outerGet,
-            FieldInfo outerField,
-            Type innerType,
-            ref ResolvedMember msaaMember,
-            ref ResolvedMember hdrMember)
-        {
-            try
-            {
-                var dm = new DynamicMethod(
-                    "Ugevr_MsaaGuard_ReadSettings_" + assetType.Name,
-                    typeof(void),
-                    new[] { typeof(object), typeof(int).MakeByRefType(), typeof(int).MakeByRefType() },
-                    assetType,
-                    true);
-                var il = dm.GetILGenerator();
-
-                var assetLocal = il.DeclareLocal(assetType);
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, assetType);
-                il.Emit(OpCodes.Stloc, assetLocal);
-
-                LocalBuilder settingsLocal = null;
-                bool useFieldAddrDirectly = false;
-                if (msaaMember.IsNested || hdrMember.IsNested)
-                {
-                    if (outerGet != null)
-                    {
-                        settingsLocal = il.DeclareLocal(innerType);
-                        il.Emit(OpCodes.Ldloc, assetLocal);
-                        il.Emit(OpCodes.Callvirt, outerGet);
-                        il.Emit(OpCodes.Stloc, settingsLocal);
-                    }
-                    else if (innerType.IsValueType &&
-                             !(msaaMember.IsNested && msaaMember.GetMethod != null) &&
-                             !(hdrMember.IsNested && hdrMember.GetMethod != null))
-                    {
-                        // Safe zero-copy address shortcut only when every nested read is a direct field load
-                        // (no nested property getter can mutate the asset's live struct field).
-                        useFieldAddrDirectly = true;
-                    }
-                    else
-                    {
-                        settingsLocal = il.DeclareLocal(innerType);
-                        il.Emit(OpCodes.Ldloc, assetLocal);
-                        il.Emit(OpCodes.Ldfld, outerField);
-                        il.Emit(OpCodes.Stloc, settingsLocal);
-                    }
-                }
-
-                // Write msaaSampleCount to out int arg1
-                il.Emit(OpCodes.Ldarg_1);
-                if (msaaMember.IsNested)
-                {
-                    if (useFieldAddrDirectly)
-                    {
-                        il.Emit(OpCodes.Ldloc, assetLocal);
-                        il.Emit(OpCodes.Ldflda, outerField);
-                    }
-                    else
-                    {
-                        il.Emit(innerType.IsValueType ? OpCodes.Ldloca : OpCodes.Ldloc, settingsLocal);
-                    }
-                    EmitReadMember(il, innerType, ref msaaMember);
-                }
-                else
-                {
-                    il.Emit(OpCodes.Ldloc, assetLocal);
-                    EmitReadMember(il, assetType, ref msaaMember);
-                }
-                il.Emit(OpCodes.Stind_I4);
-
-                // Write hdrFlagOrColorBuffer to out int arg2
-                il.Emit(OpCodes.Ldarg_2);
-                if (hdrMember.IsNested)
-                {
-                    if (useFieldAddrDirectly)
-                    {
-                        il.Emit(OpCodes.Ldloc, assetLocal);
-                        il.Emit(OpCodes.Ldflda, outerField);
-                    }
-                    else
-                    {
-                        il.Emit(innerType.IsValueType ? OpCodes.Ldloca : OpCodes.Ldloc, settingsLocal);
-                    }
-                    EmitReadMember(il, innerType, ref hdrMember);
-                }
-                else
-                {
-                    il.Emit(OpCodes.Ldloc, assetLocal);
-                    EmitReadMember(il, assetType, ref hdrMember);
-                }
-                il.Emit(OpCodes.Stind_I4);
-
-                il.Emit(OpCodes.Ret);
-                return (PipelineSettingsReader)dm.CreateDelegate(typeof(PipelineSettingsReader));
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        static void EmitReadMember(ILGenerator il, Type containerType, ref ResolvedMember member)
-        {
-            if (member.GetMethod != null)
-                il.Emit(containerType.IsValueType ? OpCodes.Call : OpCodes.Callvirt, member.GetMethod);
-            else
-                il.Emit(OpCodes.Ldfld, member.Field);
-            if (member.MemberType.IsEnum)
-                il.Emit(OpCodes.Conv_I4);
         }
     }
 }

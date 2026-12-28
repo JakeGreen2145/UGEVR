@@ -1,6 +1,5 @@
 using System;
 using System.Reflection;
-using System.Reflection.Emit;
 
 namespace Ugevr
 {
@@ -22,8 +21,6 @@ namespace Ugevr
     // if the game mutates renderShadows mid-eye.
     public sealed class UnityShadowCascadeSink : ISrpShadowCascadeSink
     {
-        static readonly object BoxedTrue = true;
-        static readonly object BoxedFalse = false;
         static readonly MethodInfo BindBoolSetterMethod =
             typeof(UnityShadowCascadeSink).GetMethod("BindBoolSetterGeneric", BindingFlags.Static | BindingFlags.NonPublic);
 
@@ -80,8 +77,8 @@ namespace Ugevr
             var field = cameraDataType.GetField(renderShadowsMemberName, BindingFlags.Instance | BindingFlags.Public);
             if (field != null && field.FieldType == typeof(bool))
             {
-                getRenderShadows = CompileBoolFieldGetter(field);
-                setRenderShadows = CompileBoolFieldSetter(field);
+                getRenderShadows = SrpReflection.BindFieldGetter<bool>(field);
+                setRenderShadows = SrpReflection.BindBoolFieldSetter(field);
             }
         }
 
@@ -194,53 +191,6 @@ namespace Ugevr
         {
             var typed = (Action<TInstance, bool>)Delegate.CreateDelegate(typeof(Action<TInstance, bool>), setMethod);
             return (target, value) => typed((TInstance)target, value);
-        }
-
-        static Func<object, bool> CompileBoolFieldGetter(FieldInfo field)
-        {
-            try
-            {
-                var dm = new DynamicMethod(
-                    "GetShadowBool_" + field.DeclaringType.Name + "_" + field.Name,
-                    typeof(bool),
-                    new[] { typeof(object) },
-                    field.DeclaringType,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, field.DeclaringType);
-                il.Emit(OpCodes.Ldfld, field);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, bool>)dm.CreateDelegate(typeof(Func<object, bool>));
-            }
-            catch
-            {
-                return target => (bool)field.GetValue(target);
-            }
-        }
-
-        static Action<object, bool> CompileBoolFieldSetter(FieldInfo field)
-        {
-            try
-            {
-                var dm = new DynamicMethod(
-                    "SetShadowBool_" + field.DeclaringType.Name + "_" + field.Name,
-                    typeof(void),
-                    new[] { typeof(object), typeof(bool) },
-                    field.DeclaringType,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, field.DeclaringType);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Stfld, field);
-                il.Emit(OpCodes.Ret);
-                return (Action<object, bool>)dm.CreateDelegate(typeof(Action<object, bool>));
-            }
-            catch
-            {
-                return (target, value) => field.SetValue(target, value ? BoxedTrue : BoxedFalse);
-            }
         }
     }
 }
