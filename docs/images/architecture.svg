@@ -1,0 +1,51 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="900" height="522" viewBox="0 0 900 522" role="img" aria-labelledby="title desc">
+  <title id="title">UGEVR session and frame ownership</title>
+  <desc id="desc">The desktop and command line use one controller. A game runs either the Mono injector or the native IL2CPP host. Both paths render a stereo pair and restore camera state. Graphics adapters transfer the result to OpenVR or OpenXR. Session status returns to the controller.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 8 8" refX="7" refY="4" markerWidth="7" markerHeight="7" orient="auto"><path fill="#ff9659" d="M0 0 8 4 0 8Z"/></marker>
+    <style>
+      text { font-family: "Segoe UI", Arial, sans-serif; font-size: 16px; fill: #ced4df }
+      .heading { font-size: 20px; font-weight: 600; fill: #fff }
+      .label { font-size: 13px; letter-spacing: 2px; font-weight: 700; fill: #ffab7c }
+      .box { fill: #21252f; stroke: #454b59 }
+      .flow { fill: none; stroke: #ff9659; stroke-width: 2; marker-end: url(#arrow) }
+    </style>
+  </defs>
+  <rect width="900" height="522" rx="16" fill="#121419"/>
+  <text x="30" y="39" class="label">01   LAUNCH</text>
+  <text x="30" y="156" class="label">02   GAME</text>
+  <text x="30" y="358" class="label">03   GRAPHICS</text>
+  <text x="30" y="467" class="label">04   RUNTIME</text>
+  <g class="box">
+    <rect x="174" y="20" width="628" height="77" rx="10"/>
+    <rect x="174" y="139" width="304" height="133" rx="10"/>
+    <rect x="498" y="139" width="304" height="133" rx="10"/>
+    <rect x="174" y="316" width="628" height="78" rx="10"/>
+    <rect x="174" y="438" width="304" height="60" rx="10"/>
+    <rect x="498" y="438" width="304" height="60" rx="10"/>
+  </g>
+  <g text-anchor="middle">
+    <text class="heading" x="488" y="51">Desktop or CLI → Session controller</text>
+    <text x="488" y="77">Inspect build · Review profile · Deploy and restore files</text>
+    <text class="heading" x="326" y="172">Mono injector</text>
+    <text x="326" y="201">Resolve session policy</text>
+    <text x="326" y="224">Run the stereo frame executor</text>
+    <text x="326" y="247">Restore borrowed camera state</text>
+    <text class="heading" x="650" y="172">Native IL2CPP host</text>
+    <text x="650" y="201">Bind supported Unity calls</text>
+    <text x="650" y="224">Coordinate both eye draws</text>
+    <text x="650" y="247">Restore camera and retire targets</text>
+    <text class="heading" x="488" y="348">Direct3D 11 or Direct3D 12</text>
+    <text x="488" y="374">Transfer eye textures · Synchronize GPU access</text>
+    <text class="heading" x="326" y="475">OpenVR</text>
+    <text class="heading" x="650" y="475">OpenXR</text>
+    <text transform="translate(872 177) rotate(-90)" class="label">SESSION STATUS</text>
+  </g>
+  <path class="flow" d="M326 97V136"/>
+  <path class="flow" d="M650 97V136"/>
+  <path class="flow" d="M326 272V313"/>
+  <path class="flow" d="M650 272V313"/>
+  <path class="flow" d="M326 394V435"/>
+  <path class="flow" d="M650 394V435"/>
+  <path class="flow" stroke-dasharray="5 5" d="M326 294H845V59H805"/>
+</svg>

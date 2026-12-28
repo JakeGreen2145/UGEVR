@@ -48,7 +48,7 @@ renderer owns stereo, the coordinator leaves those hooks to that renderer.
 | Profile | Foveated VRS | SRP Coordinator / Reuse / Single-Context (non-Frame SRP) | Dynamic Resolution | `VrQualityPreset` | Desktop Unity 6 `HdrpVrPerformanceMode` |
 | --- | --- | --- | --- | --- | --- |
 | `Custom` | Per-key config | Per-key config | Per-key config | Per-key config | Per-key config |
-| `Auto` (default) | `Balanced` (opaque-only on desktop D3D11; `Off` on D3D12/ARM64 Frame) | Enabled (skipped when Steam Frame `HdrpSinglePassStereo`/`HdrpSharedStereoCull` is active) | Off | `Off` | `Off` (preserves `PerformanceLite` on ARM64 Steam Frame) |
+| `Auto` (default) | `Balanced` (opaque-only on desktop D3D11; `Off` on D3D12/ARM64 Frame) | Enabled (skipped when Steam Frame `HdrpSinglePassStereo`/`HdrpSharedStereoCull` is active) | On for ARM64 Steam Frame, off on desktop | `Off` | `Off` (preserves `PerformanceLite` on ARM64 Steam Frame) |
 | `Quality` | `Conservative` (opaque-only) | Enabled (skipped when Steam Frame HDRP route is active) | Off | `Off` | `Off` |
 | `Balanced` | `Balanced` (opaque-only) | Enabled (skipped when Steam Frame HDRP route is active) | Off (`0.85` min-scale floor if opted in) | `Balanced` | `Balanced` |
 | `Performance` | `Performance` (extended alpha/post-FX) | Enabled (skipped when Steam Frame HDRP route is active) | Enabled (`0.70–1.0`) | `Performance` | `Performance` |
