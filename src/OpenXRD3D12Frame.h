@@ -29,6 +29,15 @@ struct D3D12ProjectionExtensions : OpenXrProjectionExtensions::AttachInput {
     XrTime frameDisplayTime = 0;
     bool depthImageReleasedForFrame = false;
     bool motionImageReleasedForFrame = false;
+
+    // Only narrow the producer's claims. A missing motion image still permits depth.
+    bool Admit(XrSession session, XrTime displayTime, bool depthEnabled, bool warpEnabled) noexcept {
+        if (!session || ownerSession != session || frameDisplayTime != displayTime ||
+            !depthImageReleasedForFrame) return false;
+        enableDepthLayer &= depthEnabled;
+        enableSpaceWarp &= warpEnabled && motionImageReleasedForFrame;
+        return enableDepthLayer || enableSpaceWarp;
+    }
 };
 
 struct D3D12Eyes {

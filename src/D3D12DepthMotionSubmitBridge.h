@@ -11,12 +11,7 @@
 
 namespace ugevr::d3d12 {
 
-struct DepthMotionSubmitConfig {
-    // Opt-in only; OFF by default so default behavior is 100% unchanged and color-only.
-    bool enabled = false;
-    bool enableSpaceWarp = false;
-    DepthMotionCaptureConfig capture{};
-};
+using depth::DepthMotionSubmitConfig;
 
 // Reads UGEVR_D3D12_DEPTH_CAPTURE_SUBMIT ("1" enables; unset/anything else is false).
 [[nodiscard]] bool ResolveDepthMotionSubmitEnabledFromEnv() noexcept;

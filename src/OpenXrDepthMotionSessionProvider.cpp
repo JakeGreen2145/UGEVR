@@ -1,5 +1,6 @@
 #include "OpenXrDepthMotionSessionProvider.h"
 #include <cstring>
+#include <type_traits>
 
 namespace ugevr::openxr {
 
@@ -59,198 +60,94 @@ OpenXrDepthMotionSessionProvider::~OpenXrDepthMotionSessionProvider() {
     (void)Shutdown(nullptr, 5000);
 }
 
-bool OpenXrDepthMotionSessionProvider::BindD3D11Session(
-    ID3D11Device* device,
-    const OpenXrDepthSessionBinding& binding) noexcept {
-    if (coordinator_.Draining()) {
-        ++providerFailClosedCount_;
-        return false;
-    }
-    if (bound_ && !Shutdown(nullptr, 0)) {
+template<class Device>
+bool OpenXrDepthMotionSessionProvider::Bind(
+    Device* device, ID3D12CommandQueue* queue, const OpenXrDepthSessionBinding& binding) noexcept {
+    if (Draining() || (session_ && !Shutdown(nullptr, 0))) {
         ++providerFailClosedCount_;
         return false;
     }
 
-    // Zero-cost clean no-op when disabled or depth extension is absent.
-    if (!binding.optInEnabled || !binding.enabledExtensions.depthSupported) {
-        OpenXrDepthCoordinatorConfig disabledCfg{};
-        disabledCfg.enabled = false;
-        disabledCfg.depthExtensionEnabled = false;
-        disabledCfg.spaceWarpExtensionEnabled = false;
-        (void)coordinator_.InitializeD3D11(nullptr, disabledCfg);
-        binding_ = {};
-        bound_ = false;
-        return true;
+    constexpr bool needsQueue = std::is_same_v<Device, ID3D12Device>;
+    OpenXrDepthCoordinatorConfig config{};
+    if (binding.optInEnabled && binding.enabledExtensions.depthSupported) {
+        if (!device || (needsQueue && !queue) || !binding.session || !binding.depthSwapchain) {
+            ++providerFailClosedCount_;
+            return false;
+        }
+        config.enabled = config.depthExtensionEnabled = true;
+        config.session = binding.session;
+        config.depthSwapchain = binding.depthSwapchain;
+        config.motionSwapchain = binding.motionSwapchain;
+        config.spaceWarpExtensionEnabled = binding.enabledExtensions.spaceWarpSupported && binding.motionSwapchain;
+        config.expectedWidth = binding.expectedWidth;
+        config.expectedHeight = binding.expectedHeight;
+        if (binding.minSceneDrawCalls) config.minSceneDrawCalls = binding.minSceneDrawCalls;
     }
 
-    // Fail closed if required session, swapchain, or device is missing.
-    if (!device || binding.session == XR_NULL_HANDLE || binding.depthSwapchain == XR_NULL_HANDLE) {
+    bool initialized;
+    if constexpr (needsQueue) initialized = coordinator_.InitializeD3D12(device, config);
+    else initialized = coordinator_.InitializeD3D11(device, config);
+    if (!initialized) {
         ++providerFailClosedCount_;
         return false;
     }
-
-    const bool spaceWarpReady =
-        binding.enabledExtensions.spaceWarpSupported && binding.motionSwapchain != XR_NULL_HANDLE;
-
-    OpenXrDepthCoordinatorConfig cfg{};
-    cfg.enabled = true;
-    cfg.depthExtensionEnabled = true;
-    cfg.spaceWarpExtensionEnabled = spaceWarpReady;
-    cfg.expectedWidth = binding.expectedWidth;
-    cfg.expectedHeight = binding.expectedHeight;
-    cfg.minSceneDrawCalls = binding.minSceneDrawCalls > 0u ? binding.minSceneDrawCalls : 2u;
-
-    if (!coordinator_.InitializeD3D11(device, cfg)) {
-        ++providerFailClosedCount_;
-        return false;
-    }
-
-    binding_ = binding;
-    binding_.enabledExtensions.spaceWarpSupported = spaceWarpReady;
-    boundD3D12Queue_.Reset();
-    bound_ = true;
+    session_ = config.session;
+    boundD3D12Queue_ = session_ ? queue : nullptr;
     return true;
 }
 
+bool OpenXrDepthMotionSessionProvider::BindD3D11Session(
+    ID3D11Device* device, const OpenXrDepthSessionBinding& binding) noexcept {
+    return Bind(device, nullptr, binding);
+}
+
 bool OpenXrDepthMotionSessionProvider::BindD3D12Session(
-    ID3D12Device* device,
-    ID3D12CommandQueue* submitQueue,
-    const OpenXrDepthSessionBinding& binding) noexcept {
-    if (coordinator_.Draining()) {
+    ID3D12Device* device, ID3D12CommandQueue* submitQueue, const OpenXrDepthSessionBinding& binding) noexcept {
+    return Bind(device, submitQueue, binding);
+}
+
+template<class Emit>
+bool OpenXrDepthMotionSessionProvider::Assemble(
+    XrSession session, XrTime displayTime, bool backendReady,
+    std::array<XrCompositionLayerProjectionView, 2>& views,
+    OpenXrProjectionExtensions::AttachResult& result, Emit emit) noexcept {
+    result = {};
+    if (session_ && backendReady) {
+        ++layerAssemblies_;
+        if (session == session_ && displayTime > 0 && emit()) {
+            ++depthLayersEmitted_;
+            if (result.spaceWarpAttached) ++spaceWarpLayersEmitted_;
+            return true;
+        }
         ++providerFailClosedCount_;
-        return false;
     }
-    if (bound_ && !Shutdown(nullptr, 0)) {
-        ++providerFailClosedCount_;
-        return false;
-    }
-
-    // Zero-cost clean no-op when disabled or depth extension is absent.
-    if (!binding.optInEnabled || !binding.enabledExtensions.depthSupported) {
-        OpenXrDepthCoordinatorConfig disabledCfg{};
-        disabledCfg.enabled = false;
-        disabledCfg.depthExtensionEnabled = false;
-        disabledCfg.spaceWarpExtensionEnabled = false;
-        (void)coordinator_.InitializeD3D12(nullptr, disabledCfg);
-        binding_ = {};
-        boundD3D12Queue_.Reset();
-        bound_ = false;
-        return true;
-    }
-
-    // Fail closed if required device, submit queue, session, or swapchain is missing.
-    if (!device || !submitQueue || binding.session == XR_NULL_HANDLE ||
-        binding.depthSwapchain == XR_NULL_HANDLE) {
-        ++providerFailClosedCount_;
-        return false;
-    }
-
-    const bool spaceWarpReady =
-        binding.enabledExtensions.spaceWarpSupported && binding.motionSwapchain != XR_NULL_HANDLE;
-
-    OpenXrDepthCoordinatorConfig cfg{};
-    cfg.enabled = true;
-    cfg.depthExtensionEnabled = true;
-    cfg.spaceWarpExtensionEnabled = spaceWarpReady;
-    cfg.expectedWidth = binding.expectedWidth;
-    cfg.expectedHeight = binding.expectedHeight;
-    cfg.minSceneDrawCalls = binding.minSceneDrawCalls > 0u ? binding.minSceneDrawCalls : 2u;
-
-    if (!coordinator_.InitializeD3D12(device, cfg)) {
-        ++providerFailClosedCount_;
-        return false;
-    }
-
-    binding_ = binding;
-    binding_.enabledExtensions.spaceWarpSupported = spaceWarpReady;
-    boundD3D12Queue_ = submitQueue;
-    bound_ = true;
-    return true;
+    DetachProjectionLayers(views);
+    return false;
 }
 
 bool OpenXrDepthMotionSessionProvider::AssembleD3D11FrameLayers(
     const OpenXrD3D11LayerAssemblyInput& input,
     std::array<XrCompositionLayerProjectionView, 2>& views,
     OpenXrProjectionExtensions::AttachResult& outResult) noexcept {
-    outResult = {};
-
-    if (!bound_ || !coordinator_.Active() || coordinator_.Draining() || !coordinator_.D3D11Bridge()) {
-        d3d11ProjectionExtensions_.Detach(views);
-        return false;
-    }
-
-    ++layerAssemblies_;
-
-    // Verify session ownership, valid display time, and current-frame depth release.
-    if (input.activeSession != binding_.session ||
-        input.predictedDisplayTime <= 0 ||
-        !input.depthImageReleasedForFrame) {
-        // Strip any previously attached nodes from reused views so fallback is clean color-only.
-        d3d11ProjectionExtensions_.Detach(views);
-        ++providerFailClosedCount_;
-        return false;
-    }
-
-    OpenXrProjectionExtensions::AttachInput attach{input};
-    attach.depthSwapchain = binding_.depthSwapchain;
-    attach.motionSwapchain = binding_.motionSwapchain;
-    attach.enableDepthLayer = coordinator_.DepthActive();
-    attach.enableSpaceWarp =
-        coordinator_.SpaceWarpActive() &&
-        binding_.motionSwapchain != XR_NULL_HANDLE &&
-        input.motionImageReleasedForFrame;
-
-    outResult = d3d11ProjectionExtensions_.AttachToViews(views, attach);
-    if (!outResult.depthAttached) {
-        ++providerFailClosedCount_;
-        return false;
-    }
-
-    ++depthLayersEmitted_;
-    if (outResult.spaceWarpAttached) {
-        ++spaceWarpLayersEmitted_;
-    }
-    return true;
+    return Assemble(input.activeSession, input.predictedDisplayTime, D3D11Bridge() != nullptr, views, outResult, [&] {
+        if (!input.depthImageReleasedForFrame) return false;
+        outResult = coordinator_.EmitD3D11ProjectionLayers(views, input, input.motionImageReleasedForFrame);
+        return outResult.depthAttached;
+    });
 }
 
 bool OpenXrDepthMotionSessionProvider::AssembleD3D12FrameLayers(
-    XrSession activeSession,
-    const Frame& frame,
+    XrSession activeSession, const Frame& frame,
     std::array<XrCompositionLayerProjectionView, 2>& views,
     OpenXrProjectionExtensions::AttachResult& outResult) noexcept {
-    outResult = {};
-    if (!bound_ || !coordinator_.Active() || coordinator_.Draining() || !coordinator_.D3D12Bridge()) {
-        if (views[0].next != nullptr || views[1].next != nullptr) {
-            coordinator_.DetachProjectionLayers(views);
-        }
-        return false;
-    }
-
-    ++layerAssemblies_;
-
-    if (activeSession != binding_.session || frame.displayTime <= 0) {
-        if (views[0].next != nullptr || views[1].next != nullptr) {
-            coordinator_.DetachProjectionLayers(views);
-        }
-        ++providerFailClosedCount_;
-        return false;
-    }
-
-    if (!coordinator_.EmitD3D12ProjectionLayers(frame, views, outResult)) {
-        ++providerFailClosedCount_;
-        return false;
-    }
-
-    ++depthLayersEmitted_;
-    if (outResult.spaceWarpAttached) {
-        ++spaceWarpLayersEmitted_;
-    }
-    return true;
+    return Assemble(activeSession, frame.displayTime, D3D12Bridge() != nullptr, views, outResult, [&] {
+        return coordinator_.EmitD3D12ProjectionLayers(frame, views, outResult);
+    });
 }
 
 void OpenXrDepthMotionSessionProvider::DetachProjectionLayers(
     std::array<XrCompositionLayerProjectionView, 2>& views) noexcept {
-    d3d11ProjectionExtensions_.Detach(views);
     coordinator_.DetachProjectionLayers(views);
 }
 
@@ -274,17 +171,16 @@ bool OpenXrDepthMotionSessionProvider::Shutdown(
     }
 
     boundD3D12Queue_.Reset();
-    binding_ = {};
-    bound_ = false;
+    session_ = XR_NULL_HANDLE;
     return true;
 }
 
 OpenXrDepthSessionProviderDiagnostics OpenXrDepthMotionSessionProvider::Diagnostics() const noexcept {
     OpenXrDepthSessionProviderDiagnostics d{};
     d.coordinator = coordinator_.Diagnostics();
-    d.bound = bound_;
-    d.depthExtensionEnabled = bound_ && binding_.enabledExtensions.depthSupported;
-    d.spaceWarpExtensionEnabled = bound_ && binding_.enabledExtensions.spaceWarpSupported;
+    d.bound = session_ != XR_NULL_HANDLE;
+    d.depthExtensionEnabled = d.bound;
+    d.spaceWarpExtensionEnabled = d.bound && coordinator_.SpaceWarpActive();
     d.layerAssemblies = layerAssemblies_;
     d.depthLayersEmitted = depthLayersEmitted_;
     d.spaceWarpLayersEmitted = spaceWarpLayersEmitted_;
