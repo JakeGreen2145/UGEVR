@@ -311,21 +311,9 @@ static class SrpOverlayStackStereoCoordinatorChecks
         // 11. SrpCoordinatorRuntimeHost integration: strictly opt-in UGEVR_SRP_OVERLAY_STEREO=1,
         //     restore-mode allowlist, EndEye/EndPair/TripFault/Dispose teardown fault preservation,
         //     diagnostics & FormatLine, and 0 B steady-state allocations.
-        var hostDefaultCfg = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
-        check(hostDefaultCfg.Enabled && !hostDefaultCfg.EnableOverlayStackStereo,
-            "EnableOverlayStackStereo defaults to false when UGEVR_SRP_OVERLAY_STEREO is unset");
-
-        var hostEnvOnCfg = SrpCoordinatorConfig.Resolve(
-            true, false, false, false,
-            k => k == SrpCoordinatorConfig.EnvEnableOverlayStereo ? "1" : null);
-        check(hostEnvOnCfg.Enabled && hostEnvOnCfg.EnableOverlayStackStereo,
-            "UGEVR_SRP_OVERLAY_STEREO=1 enables EnableOverlayStackStereo on SrpCoordinatorConfig");
-
-        var hostDisabledCoordCfg = SrpCoordinatorConfig.Resolve(
-            false, false, false, false,
-            k => k == SrpCoordinatorConfig.EnvEnableOverlayStereo ? "1" : null);
-        check(!hostDisabledCoordCfg.Enabled && !hostDisabledCoordCfg.EnableOverlayStackStereo,
-            "EnableOverlayStackStereo stays false when coordinator is disabled");
+        SrpCoordinatorRuntimeHostChecks.CheckOptIn(check,
+            SrpCoordinatorConfig.EnvEnableOverlayStereo, cfg => cfg.EnableOverlayStackStereo,
+            out var hostDefaultCfg, out var hostEnvOnCfg);
 
         var targets = new SrpBindingTargets
         {

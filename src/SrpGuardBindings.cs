@@ -5,9 +5,138 @@ using UnityEngine;
 
 namespace Ugevr
 {
+    // Each guard owns its bindings. Keep the last type hot and evict in insertion order.
+    internal sealed class SrpBindingCache<T>
+    {
+        struct Entry
+        {
+            public Type Type;
+            public T Binding;
+        }
+
+        readonly Entry[] entries;
+        readonly Func<Type, T> build;
+        int count;
+        int last;
+        int nextEviction;
+
+        public long Misses { get; set; }
+
+        public SrpBindingCache(int capacity, Func<Type, T> build)
+        {
+            entries = new Entry[capacity];
+            this.build = build;
+        }
+
+        public ref T Get(Type type)
+        {
+            if (ReferenceEquals(entries[last].Type, type))
+                return ref entries[last].Binding;
+
+            for (int i = 0; i < count; i++)
+            {
+                if (ReferenceEquals(entries[i].Type, type))
+                {
+                    last = i;
+                    return ref entries[i].Binding;
+                }
+            }
+
+            ++Misses;
+            T binding = build(type);
+            if (count < entries.Length)
+                last = count++;
+            else
+            {
+                last = nextEviction;
+                nextEviction = (nextEviction + 1) % entries.Length;
+            }
+            entries[last] = new Entry { Type = type, Binding = binding };
+            return ref entries[last].Binding;
+        }
+    }
+
     // Bind on discovery so each eye can read and restore state without boxing.
     internal static class SrpGuardBindings
     {
+        internal struct ResolvedMember
+        {
+            public MethodInfo GetMethod;
+            public FieldInfo Field;
+            public Type MemberType;
+            public bool IsNested;
+            public bool Found => GetMethod != null || Field != null;
+        }
+
+        internal static ResolvedMember ResolveIntOrEnumMember(Type type, string name, bool nested)
+            => ResolveMember(type, name, typeof(int), nested);
+
+        internal static ResolvedMember ResolveBoolMember(Type type, string name, bool nested)
+            => ResolveMember(type, name, typeof(bool), nested);
+
+        internal static ResolvedMember ResolveFloatMember(Type type, string name, bool nested)
+            => ResolveMember(type, name, typeof(float), nested);
+
+        static bool Matches(Type actual, Type expected)
+            => expected == null || actual == expected || (expected == typeof(int) && actual.IsEnum);
+
+        internal static ResolvedMember ResolveMember(Type type, string name, Type expected = null, bool nested = false)
+        {
+            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
+            try
+            {
+                var prop = type.GetProperty(name, flags);
+                if (prop != null && Matches(prop.PropertyType, expected))
+                {
+                    var getter = prop.GetGetMethod(false);
+                    if (getter != null && getter.GetParameters().Length == 0)
+                        return new ResolvedMember { GetMethod = getter, MemberType = prop.PropertyType, IsNested = nested };
+                }
+                var field = type.GetField(name, flags);
+                if (field != null && Matches(field.FieldType, expected))
+                    return new ResolvedMember { Field = field, MemberType = field.FieldType, IsNested = nested };
+            }
+            catch { } // Ambiguous or unavailable metadata leaves the optional feature unbound.
+            return default(ResolvedMember);
+        }
+
+        internal struct HdrFormats
+        {
+            ulong mask;
+            int[] other;
+
+            public bool Contains(int value)
+            {
+                if ((uint)value < 64u)
+                    return (mask & (1UL << value)) != 0;
+                return other != null && Array.IndexOf(other, value) >= 0;
+            }
+
+            public static bool TryBind(Type enumType, out HdrFormats formats)
+            {
+                formats = default(HdrFormats);
+                var names = new[] { "R11G11B10", "R16G16B16A16", "R11G11B10Float", "R16G16B16A16Float" };
+                foreach (string name in names)
+                {
+                    try
+                    {
+                        if (!Enum.IsDefined(enumType, name)) continue;
+                        int value = Convert.ToInt32(Enum.Parse(enumType, name));
+                        if ((uint)value < 64u)
+                            formats.mask |= 1UL << value;
+                        else
+                        {
+                            int index = formats.other == null ? 0 : formats.other.Length;
+                            Array.Resize(ref formats.other, index + 1);
+                            formats.other[index] = value;
+                        }
+                    }
+                    catch { } // Ignore values outside the supported integer range.
+                }
+                return formats.mask != 0 || formats.other != null;
+            }
+        }
+
         internal static bool IsNullOrDestroyed(object obj)
         {
             if (obj == null) return true;

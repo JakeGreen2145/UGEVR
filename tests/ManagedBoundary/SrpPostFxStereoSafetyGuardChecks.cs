@@ -211,21 +211,9 @@ static class SrpPostFxStereoSafetyGuardChecks
         // 11. SrpCoordinatorRuntimeHost integration: strictly opt-in UGEVR_SRP_POSTFX_GUARD=1,
         //     active-eye camera binding, EndEye/EndPair/TripFault/Dispose teardown fault preservation,
         //     diagnostics & FormatLine, and 0 B disabled + steady-state allocations.
-        var hostDefaultCfg = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
-        check(hostDefaultCfg.Enabled && !hostDefaultCfg.EnablePostFxSafetyGuard,
-            "EnablePostFxSafetyGuard defaults to false when UGEVR_SRP_POSTFX_GUARD is unset");
-
-        var hostEnvOnCfg = SrpCoordinatorConfig.Resolve(
-            true, false, false, false,
-            k => k == SrpCoordinatorConfig.EnvEnablePostFxGuard ? "1" : null);
-        check(hostEnvOnCfg.Enabled && hostEnvOnCfg.EnablePostFxSafetyGuard,
-            "UGEVR_SRP_POSTFX_GUARD=1 enables EnablePostFxSafetyGuard on SrpCoordinatorConfig");
-
-        var hostDisabledCoordCfg = SrpCoordinatorConfig.Resolve(
-            false, false, false, false,
-            k => k == SrpCoordinatorConfig.EnvEnablePostFxGuard ? "1" : null);
-        check(!hostDisabledCoordCfg.Enabled && !hostDisabledCoordCfg.EnablePostFxSafetyGuard,
-            "EnablePostFxSafetyGuard stays false when coordinator is disabled");
+        SrpCoordinatorRuntimeHostChecks.CheckOptIn(check,
+            SrpCoordinatorConfig.EnvEnablePostFxGuard, cfg => cfg.EnablePostFxSafetyGuard,
+            out var hostDefaultCfg, out var hostEnvOnCfg);
 
         using (var unityHostOff = SrpCoordinatorRuntimeHost.CreateForUnity(hostDefaultCfg))
         {

@@ -241,21 +241,9 @@ static class SrpSinglePassStereoCapabilityDetectorChecks
         // 12. SrpCoordinatorRuntimeHost integration: strictly opt-in UGEVR_SRP_SPI_PROBE=1,
         //     BeginPair probing, post-EndPair diagnostics preservation, pipeline-swap updates,
         //     Dispose()/TripFault() cleanup, and 0 B disabled + steady-state allocations.
-        var hostDefaultCfg = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
-        check(hostDefaultCfg.Enabled && !hostDefaultCfg.EnableSinglePassStereoProbe,
-            "EnableSinglePassStereoProbe defaults to false when UGEVR_SRP_SPI_PROBE is unset");
-
-        var hostEnvOnCfg = SrpCoordinatorConfig.Resolve(
-            true, false, false, false,
-            k => k == SrpCoordinatorConfig.EnvEnableSpiProbe ? "1" : null);
-        check(hostEnvOnCfg.Enabled && hostEnvOnCfg.EnableSinglePassStereoProbe,
-            "UGEVR_SRP_SPI_PROBE=1 enables EnableSinglePassStereoProbe on SrpCoordinatorConfig");
-
-        var hostDisabledCoordCfg = SrpCoordinatorConfig.Resolve(
-            false, false, false, false,
-            k => k == SrpCoordinatorConfig.EnvEnableSpiProbe ? "1" : null);
-        check(!hostDisabledCoordCfg.Enabled && !hostDisabledCoordCfg.EnableSinglePassStereoProbe,
-            "EnableSinglePassStereoProbe stays false when coordinator is disabled");
+        SrpCoordinatorRuntimeHostChecks.CheckOptIn(check,
+            SrpCoordinatorConfig.EnvEnableSpiProbe, cfg => cfg.EnableSinglePassStereoProbe,
+            out var hostDefaultCfg, out var hostEnvOnCfg);
 
         using (var unityHostOff = SrpCoordinatorRuntimeHost.CreateForUnity(hostDefaultCfg))
         {

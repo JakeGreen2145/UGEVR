@@ -248,18 +248,9 @@ static class SrpStereoProjectionParityGuardChecks
         // 10. SrpCoordinatorRuntimeHost opt-in wiring, diagnostics, 0 B steady-state,
         //     two-world-scale pass-through, post-EndPair retention, reentrant Dispose(),
         //     and Dispose()/TripFault() clearing.
-        var hostDefaultCfg = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
-        check(!hostDefaultCfg.EnableProjectionParityGuard,
-            "SrpCoordinatorConfig defaults EnableProjectionParityGuard to false");
-
-        var hostEnvOnCfg = SrpCoordinatorConfig.Resolve(
-            true,
-            false,
-            false,
-            false,
-            k => k == SrpCoordinatorConfig.EnvEnableProjectionParityGuard ? "1" : null);
-        check(hostEnvOnCfg.EnableProjectionParityGuard,
-            "UGEVR_SRP_PROJECTION_PARITY_GUARD=1 enables SrpCoordinatorConfig.EnableProjectionParityGuard");
+        SrpCoordinatorRuntimeHostChecks.CheckOptIn(check,
+            SrpCoordinatorConfig.EnvEnableProjectionParityGuard, cfg => cfg.EnableProjectionParityGuard,
+            out var hostDefaultCfg, out var hostEnvOnCfg);
 
         using (var unityOff = SrpCoordinatorRuntimeHost.CreateForUnity(hostDefaultCfg))
         using (var unityOn = SrpCoordinatorRuntimeHost.CreateForUnity(hostEnvOnCfg))

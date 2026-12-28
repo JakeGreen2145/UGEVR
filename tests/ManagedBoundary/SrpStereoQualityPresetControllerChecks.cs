@@ -217,18 +217,9 @@ static class SrpStereoQualityPresetControllerChecks
         // 11. SrpCoordinatorRuntimeHost opt-in wiring, 0 B disabled & steady-state,
         //     preset switch, post-Dispose()/TripFault() fail-closed reset & refusal,
         //     and SrpCoordinatorDiagnostics + FormatLine formatting.
-        var hostDefaultCfg = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
-        check(!hostDefaultCfg.EnableQualityPresetController,
-            "SrpCoordinatorConfig defaults EnableQualityPresetController to false");
-
-        var hostEnvOnCfg = SrpCoordinatorConfig.Resolve(
-            true,
-            false,
-            false,
-            false,
-            k => k == SrpCoordinatorConfig.EnvEnableQualityPreset ? "1" : null);
-        check(hostEnvOnCfg.EnableQualityPresetController,
-            "UGEVR_SRP_QUALITY_PRESET=1 enables SrpCoordinatorConfig.EnableQualityPresetController");
+        SrpCoordinatorRuntimeHostChecks.CheckOptIn(check,
+            SrpCoordinatorConfig.EnvEnableQualityPreset, cfg => cfg.EnableQualityPresetController,
+            out var hostDefaultCfg, out var hostEnvOnCfg);
 
         using (var unityOff = SrpCoordinatorRuntimeHost.CreateForUnity(hostDefaultCfg))
         using (var unityOn = SrpCoordinatorRuntimeHost.CreateForUnity(hostEnvOnCfg))
