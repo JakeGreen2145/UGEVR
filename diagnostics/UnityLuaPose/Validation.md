@@ -32,17 +32,15 @@ events, and rejects altered replay inputs. Expect
 `PASS offline callback, persistence, retirement, cleanup and replay controls`.
 Offline success alone establishes no Unity result.
 
-## Exclusive validator only
+## Controlled run
 
-Require independent READY on the exact SHA, coordinator authorization within
-existing limits and a positive exclusive [queue claim](../../tools/validation_queue/USAGE.md)
-for that same SHA. Use a clean validation worktree at that commit. Confirm
-a fresh build environment, no conflicting editor, player, game or VR processes,
+Reserve exclusive use of the test machine and use a clean checkout at
+the approved commit. Confirm a fresh build environment, no conflicting editor, player, game or VR processes,
 and the prerequisites above. Budget about 90 seconds total. Never start a
 game, VR service, headset or graphics workload. The private openvr_api.dll is
 a native import only. No OpenVR initialization or physical input is requested.
 
-Set `$sha` from the approved queue request. Run once from the repository root
+Set `$sha` to the approved commit. Run once from the repository root
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File diagnostics/UnityLuaPose/Test.ps1 -RunPlayer -ReviewedCommit $sha
@@ -80,8 +78,8 @@ the exact sequence below in both CLR and player logs.
 
 Require host close, successful final release, Stopped on re-registration and
 removal of the private settings file and directory. The runner removes its
-disposable project. Record the exact request result and evidence through the
-queue, then submit evidence for independent review. Timings describe synthetic
+disposable project. Record the commit, results and evidence for independent
+review. Timings describe synthetic
 callbacks only. This covers neither injection nor live tracking or game performance.
 
 ## Controlled result at aa8c732

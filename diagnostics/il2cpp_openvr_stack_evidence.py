@@ -513,9 +513,9 @@ def check_srp_inputs(project, pipeline, stage_raw, lock_raw, editor_log):
     require(marker == managed and relevant[len(allowed) - 1][0] < lines.index(native) < middle,
             "Original package phases do not straddle successful build")
     for phase, rows in (("pre", relevant[:len(allowed)]), ("post", relevant[len(allowed) + 1:])):
-        observed = sorted(f"UGEVR_SRP_PACKAGE {phase} {name} {srp_inputs.VERSION} "
-                          f"{project / 'PinnedPackages' / name}" for name in allowed)
-        require(sorted(line.replace("/", "\\") for _, line in rows) == observed,
+        expected = sorted(f"UGEVR_SRP_PACKAGE {phase} {name} {srp_inputs.VERSION} "
+                          f"{(project / 'PinnedPackages' / name).as_posix()}" for name in allowed)
+        require(sorted(line.replace("\\", "/") for _, line in rows) == expected,
                 f"Wrong {phase}-build SRP package observations")
 
 

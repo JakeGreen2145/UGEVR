@@ -15,7 +15,7 @@ The third command compiles the same runtime source and build entry point against
 
 ## Headless player procedure
 
-The implementation worker runs the applicable self-contained repository checks above. Apply the [resource-based validation policy](../../docs/agents/pr-validation.md#resource-classification-and-exclusive-queue) before any headless run. The fixture uses Null graphics, synthetic inputs and a disposable project. Those facts alone establish no GPU or shared-resource requirement. If the editor installation, license or another resource is shared or its isolation is uncertain, stop for trusted classification. Only confirmed exclusive scope uses the queue.
+Run the offline checks first. This fixture uses Null graphics, synthetic inputs and a disposable project. If the Unity installation, license or machine is shared, confirm exclusive access before launching the editor.
 
 This procedure grants no launch authorization. The recorded attempt below has no retry. Any later authorized run requires the reviewed exact source commit, a fresh run directory, the repository's reviewed .NET and Python toolchains with PyYAML, and a trusted Unity 2019.4.31f1 editor. Retain the reviewed 120-second editor and 60-second runner caps unless separately authorized. An editor timeout ends the attempt before the player starts, even if that editor later exits successfully. Firewatch, SteamVR, saves and existing holds remain separate.
 

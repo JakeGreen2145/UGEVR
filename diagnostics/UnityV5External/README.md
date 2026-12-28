@@ -12,12 +12,9 @@ inventory is in the [SteamXR collector plan](../../docs/openxr-steamvr-collector
 records the D3D12 inputs to that inventory. Neither staging nor replay
 authorizes a player build, a driver change or an external session.
 
-[The catalog at #567](../../tools/pr_readiness/catalog.json) covers the
-17 changed paths in [#562](https://github.com/JakeGreen2145/UGEVR/pull/562).
-The external scene uses `v5-external-offline` for reference compilation,
-shader checks and receipt controls. The native session contract uses
-`d3d12-session-warp`. Changes to the shared staged header also select
-`v5-copy-warp`, `v5-mono-offline` and the private `v5-mono` player.
+The external scene needs reference compilation, shader checks and receipt
+controls. Also test the native D3D12 session and copy paths when changing
+the shared staged header.
 
 At `bb726e7` the private player rendered 48 single-sample RGBA8 pairs
 in 96 draws. Replay verified 8,192 pixels per eye, stable bindings,

@@ -15,7 +15,7 @@ From the repository root on Windows, run `dotnet run --project tests/Roomscale`.
 
 ## Exclusive controlled-player validation
 
-Run only for the reviewed exact commit under the exclusive validation queue with separate execution authorization. This is a standalone synthetic pose script in an empty scene. It uses no XR loader, SteamVR, physical device, or graphics device. Allow 120 seconds total including the Unity editor build and a player timeout of 15 seconds.
+Run only for the reviewed exact commit with approval and exclusive use of the test machine. This is a standalone synthetic pose script in an empty scene. It uses no XR loader, SteamVR, physical device, or graphics device. Allow 120 seconds total including the Unity editor build and a player timeout of 15 seconds.
 
 In PowerShell at the exact source root, stage the disposable project and keep the receipt directory for review.
 

@@ -73,24 +73,10 @@ This is compile evidence for [#58](https://github.com/JakeGreen2145/UGEVR/issues
 Release packaging, in-game activation, deployment and runtime compatibility
 require separate validation.
 
-For PRs, send the exact commit and scoped build results to the assigned
-reviewer. Keep private build directories, symbols and input paths local.
-See [PR readiness and validation](agents/pr-validation.md) for evidence
-bindings, the shadow rollout and the desktop queue handoff.
-
-For repo-only work, run the applicable repository checks yourself and report
-actual commands and outcomes for independent review. Keep build and runtime
-claims tied to their own evidence. Route only GPU or genuine singleton or
-shared-resource tests to exclusive validation when trusted policy requires
-them. A mixed PR keeps the repository checks with its implementation worker
-and submits only the ready exclusive portion.
-
-Before rebuilding, compare the committed source, toolchain and dependency
-inputs, and the check scope against retained provenance. Reuse trusted exact-source
-artifacts for matching inputs under current gates. Automate repeatable checks
-and rerun the checks affected by changed inputs or required by the current gate.
-Share a short summary of new results and references to retained evidence.
-See [PR checks and review](agents/pr-validation.md) for the contribution workflow.
+Report the commit, toolchain, checks and results in the pull request.
+Keep private build directories, symbols and input paths local. Build evidence
+alone cannot establish runtime behavior. See [Contributing](../CONTRIBUTING.md)
+for the offline tests and reporting guidelines.
 
 ## Include the offline Lua SDK example
 

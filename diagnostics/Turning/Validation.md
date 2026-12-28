@@ -29,7 +29,7 @@ The receipt captures before/after transforms for the local body, composed HMD an
 
 Before the clear turn, the roomscale adapter accepts a .25-unit sweep along world X. Replay requires its view correction to change from (-.25, 0, 0) to (0, 0, .25) when rebased to the turned basis, then checks that the anchor moves by (-.25, 0, -.25) while the HMD stays fixed. Reconciling against the pre-rebase correction would produce a zero anchor delta and fail replay.
 
-Run only after independent review of the exact fixture commit and separate authorization from the exclusive validation queue. Use the primary desktop and allow 120 seconds for editor build plus 15 seconds for the player.
+Run only after independent review of the exact fixture commit and authorization for exclusive use of the test machine. Use the primary desktop and allow 120 seconds for editor build plus 15 seconds for the player.
 
 ```powershell
 & ./diagnostics/Turning/Run-Headless.ps1 -ReviewedCommit 'FULL_REVIEWED_SHA'
