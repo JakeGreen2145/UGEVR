@@ -73,7 +73,7 @@ custody.
 ## Independent observer mode
 
 Use the opt-in runtime DLL and observer script from the direct joint observer
-runtime. Start the built player through `run_observed.py` under `tools/gpu_run.py`.
+runtime. Start the built player through `run_observed.py` in an isolated Windows Job Object.
 The launcher starts two separate observers, one for each instance, and
 atomically publishes both original observer identities before the first
 render callback. The player waits for each exact frame acknowledgment on
@@ -88,10 +88,12 @@ assemblies directly with the shipped compiler before the Null graphics editor
 build. Build method and player path remain `BuildDirectSimulator.Build` and
 `Player/DirectSimulator.exe`.
 
-Example launch under the GPU runner, using fresh X-drive evidence paths.
+Run the following command inside a Windows Job Object with kill-on-close
+and a 75-second timeout. Reserve the GPU, use fresh X-drive evidence paths
+and verify that the job has drained before reusing the machine.
 
 ```powershell
-python tools/gpu_run.py --repo <checkout> --kind simulated --game-dir <Player-directory> --artifact-dir <runner-evidence> --metrics-json <observer-audit>/metrics.json --timeout 75 -- python -I -B diagnostics/UnityDirectSimulator/run_observed.py --player <DirectSimulator.exe> --runtime <openxr_simulator.dll> --runtime-sha256 <SHA256> --observer <joint_observer.py> --audit <fresh-observer-audit>
+python -I -B diagnostics/UnityDirectSimulator/run_observed.py --player <DirectSimulator.exe> --runtime <openxr_simulator.dll> --runtime-sha256 <SHA256> --observer <joint_observer.py> --audit <fresh-observer-audit>
 ```
 
 Metrics join ten original frame keys across both processes and require both

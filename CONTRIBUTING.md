@@ -7,13 +7,13 @@ UGEVR is a development preview. The [developer guide](docs/README.md) points to 
 Start a branch from the latest `origin/main`. From the repository root, use Python 3.11 or later for these game-free checks.
 
 ```powershell
-python -B -m unittest tools.test_check_and_pr
-python tools/check_and_pr.py
+python -m pip install PyYAML==6.0.2
+python -B -m unittest tests.test_distribution_docs tests.test_smoke_evidence tests.test_il2cpp_openvr_stack_evidence tests.test_openvr_vsync_slot_selection
 ```
 
-The second command chooses checks from the changed files. For C# changes, install the .NET 10 SDK and build the affected project. The [contributor build](docs/contributor-build.md) lists the Windows and Unity tools needed for native and engine builds.
+These tests cover the distribution notices, smoke evidence and OpenVR timing. Run the relevant tests for the component you changed as well. For C# changes, install the .NET 10 SDK and build the affected project. The [contributor build](docs/contributor-build.md) lists the Windows and Unity tools needed for native and engine builds.
 
-For a pull request, describe the behavior that changed, how you tested it and any untested paths. Add a regression test for a bug where practical. Runtime changes need a matching [GPU test](docs/agents/pr-validation.md) and every change needs independent review. Leave live testing to the project runner if you lack the setup.
+For a pull request, describe the behavior that changed, how you tested it and any untested paths. Add a regression test for a bug where practical. For runtime changes, state the graphics API, runtime and test setup. If you cannot run a live test, explain what still needs verification. Every change needs independent review.
 
 ## Report a compatibility problem
 

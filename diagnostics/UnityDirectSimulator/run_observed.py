@@ -1,4 +1,4 @@
-"""Run the opted-in player and two independent observers inside gpu_run's Job."""
+"""Run the opted-in player and two independent observers inside a Windows Job Object."""
 import argparse
 import ctypes as c
 from ctypes import wintypes as w
