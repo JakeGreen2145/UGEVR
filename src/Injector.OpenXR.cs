@@ -121,7 +121,6 @@ public partial class Injector
                 if (!stopXR) TickOpenXrNativeInputHost();
                 if (!stopXR && openXrDepthHost != null) openXrDepthHost.Tick();
                 if (!stopXR && openXrVrsPolicyWiring != null) openXrVrsPolicyWiring.Tick();
-                if (!stopXR && openXrVrsHost != null) openXrVrsHost.Tick();
                 return;
             }
             if (status.State != Host.Phase.Failed)
@@ -143,7 +142,6 @@ public partial class Injector
                             openXrVrsPolicyWiring.CancelStereoFrameWork();
                         openXrVrsPolicyWiring.Tick();
                     }
-                    if (!stopXR && openXrVrsHost != null) openXrVrsHost.Tick();
                     if (pass == OpenXRD3D11Scheduler.Pass.Submitted && !stopXR)
                     {
                         if (runtimePacing != null) runtimePacing.OnValidPose();

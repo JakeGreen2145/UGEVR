@@ -41,6 +41,7 @@ namespace Ugevr
         internal ulong Skipped { get; private set; }
         internal string Failure { get; private set; }
         internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
+        internal D3D11VrsCamera VrsCamera { get; set; }
 
         internal OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
             double unitsPerMeter, bool retainGameTilt)
@@ -201,6 +202,7 @@ namespace Ugevr
             {
                 eyes.CoordinatorHost = CoordinatorHost;
             }
+            eyes.VrsCamera = VrsCamera;
             bool rendered = eyes.Render(pumpToken, p, pair);
             RequireRoute();
             CheckLease(p);
@@ -298,6 +300,7 @@ namespace Ugevr
         readonly Scheduler scheduler;
         readonly Scheduler.RecordEyes recordEyes;
         internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
+        internal D3D11VrsCamera VrsCamera { get; set; }
 
         readonly Camera.CameraCallback onPreRenderCheck;
         readonly CameraLifetime selection;
@@ -547,6 +550,7 @@ namespace Ugevr
                     try
                     {
                         using (HiddenArea == null ? default(HiddenAreaMeshPass.Scope) : HiddenArea.Begin(eye, target, eyeIndex))
+                        using (VrsCamera == null ? default(D3D11VrsCamera.Lease) : VrsCamera.Begin(eye, eyeIndex, drawProjection))
                             eye.Render();
                     }
                     finally { Camera.onPreRender -= onPreRenderCheck; }

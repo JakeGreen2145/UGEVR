@@ -8,7 +8,7 @@ public partial class Injector
     internal IOpenXrHapticsOutput OpenXrHapticsOutput { get; set; }
     internal ISixDofPoseSource OpenXrSixDofPoseFeed { get; set; }
     OpenXrDepthMotionRuntimeHost openXrDepthHost;
-    D3D12FoveatedVrsRuntimeHost openXrVrsHost;
+    D3D11VrsCamera openXrVrsHost;
     SrpVrsPolicyWiring openXrVrsPolicyWiring;
 
     void InitializeOpenXrNativeInputHost()
@@ -120,34 +120,14 @@ public partial class Injector
     void InitializeOpenXrVrsHost()
     {
         if (openXrVrsHost != null) return;
-        if (!D3D12FoveatedVrsBridge.IsEnvOptInEnabled()) return;
-        // Built-in OpenXR runs on D3D11 and does not yet expose an ID3D12Device*
-        // to managed code; pass honest prerequisites so TryStart fails closed
-        // with an explicit diagnostic until a D3D12 device provider is wired.
-        var prerequisites = new D3D12FoveatedVrsPrerequisites
-        {
-            D3D12Device = IntPtr.Zero,
-            Preset = 2u, // Balanced
-        };
-        openXrVrsHost = D3D12FoveatedVrsRuntimeHost.TryStart(
-            true,
-            prerequisites,
-            null,
-            msg => Logger.LogInfo(msg),
-            msg => Logger.LogWarning(msg));
+        openXrVrsHost = CreateD3D11VrsCamera(false);
+        openXR.VrsCamera = openXrVrsHost;
     }
 
     void InitializeOpenXrVrsPolicyWiring()
     {
         if (openXrVrsPolicyWiring != null) return;
-        if (!SrpVrsPolicyWiring.IsEnvOptInEnabled()) return;
-        openXrVrsPolicyWiring = SrpVrsPolicyWiring.TryCreate(
-            true,
-            srpCoordinator,
-            openXrVrsHost,
-            "openxr",
-            msg => Logger.LogInfo(msg),
-            msg => Logger.LogWarning(msg));
+        openXrVrsPolicyWiring = CreateVrsPolicy(openXrVrsHost, "openxr");
     }
 
     void ShutdownOpenXrVrsPolicyWiring()
@@ -161,9 +141,7 @@ public partial class Injector
     {
         ShutdownOpenXrVrsPolicyWiring();
         if (openXrVrsHost == null) return;
-        if (openXrVrsHost.TryShutdown(reason) || !openXrVrsHost.Draining)
-        {
-            openXrVrsHost = null;
-        }
+        openXrVrsHost.Dispose();
+        openXrVrsHost = null;
     }
 }

@@ -277,7 +277,7 @@ public partial class Injector : BaseUnityPlugin
     NativeInputControllerBindingsProfile controllerProfileCatalog;
     NativeInputControllerProfileState controllerProfileState;
     OpenVrSixDofPoseAdapter openVrSixDofAdapter;
-    D3D12FoveatedVrsRuntimeHost openVrVrsHost;
+    D3D11VrsCamera openVrVrsHost;
     SrpVrsPolicyWiring openVrVrsPolicyWiring;
     ulong submittedPairs;
     readonly SpectatorOutput spectator = new SpectatorOutput();
@@ -599,32 +599,13 @@ public partial class Injector : BaseUnityPlugin
     void InitializeOpenVrVrsHost()
     {
         if (openVrVrsHost != null || openXRRequested) return;
-        if (!D3D12FoveatedVrsBridge.IsEnvOptInEnabled()) return;
-        bool isD3D12 = SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D12;
-        // Managed OpenVR route does not yet expose a raw ID3D12Device*; pass honest
-        // prerequisites so D3D11 fails closed with non_d3d12_graphics_api and D3D12
-        // fails closed with missing_d3d12_device until a device provider is wired.
-        openVrVrsHost = D3D12FoveatedVrsRuntimeHost.TryStartForOpenVrRoute(
-            true,
-            isD3D12,
-            IntPtr.Zero,
-            2u, // Balanced
-            null,
-            msg => Logger.LogInfo(msg),
-            msg => Logger.LogWarning(msg));
+        openVrVrsHost = CreateD3D11VrsCamera(universal != null || highDefinition != null);
     }
 
     void InitializeOpenVrVrsPolicyWiring()
     {
         if (openVrVrsPolicyWiring != null || openXRRequested) return;
-        if (!SrpVrsPolicyWiring.IsEnvOptInEnabled()) return;
-        openVrVrsPolicyWiring = SrpVrsPolicyWiring.TryCreate(
-            true,
-            srpCoordinator,
-            openVrVrsHost,
-            "openvr",
-            msg => Logger.LogInfo(msg),
-            msg => Logger.LogWarning(msg));
+        openVrVrsPolicyWiring = CreateVrsPolicy(openVrVrsHost, "openvr");
     }
 
     void ShutdownOpenVrVrsPolicyWiring()
@@ -637,17 +618,14 @@ public partial class Injector : BaseUnityPlugin
     void TickOpenVrVrsHost()
     {
         if (openVrVrsPolicyWiring != null) openVrVrsPolicyWiring.Tick();
-        if (openVrVrsHost != null) openVrVrsHost.Tick();
     }
 
     void ShutdownOpenVrVrsHost(string reason)
     {
         ShutdownOpenVrVrsPolicyWiring();
         if (openVrVrsHost == null) return;
-        if (openVrVrsHost.TryShutdown(reason) || !openVrVrsHost.Draining)
-        {
-            openVrVrsHost = null;
-        }
+        openVrVrsHost.Dispose();
+        openVrVrsHost = null;
     }
 
     SpectatorEye DesktopSource { get { return session.SpectatorMode == null ? desktopEye.Value : profileEye; } }
@@ -681,6 +659,8 @@ public partial class Injector : BaseUnityPlugin
         bool requestPacing;
         try
         {
+            foveatedRendering = Config.Bind("Rendering", "FoveatedRendering", FoveatedRenderingPreset.Off,
+                FoveatedRenderingConfig.Description).Value;
             var args=Environment.GetCommandLineArgs();
             disableEyeHdr=EyeHdrOverride.Requested(args);
             requestPacing=RuntimePacing.Requested(args);
@@ -2176,6 +2156,7 @@ public partial class Injector : BaseUnityPlugin
                 camera.rect=new Rect(0,0,1,1);
                 camera.targetTexture=eyes[i];
                 beforeRenderProjection[i]=camera.projectionMatrix;
+                var stableProjection=beforeRenderProjection[i];
                 if(refineEyeView) EyeView.Refine(camera,actualEyes[i].Position,unitsPerMeter);
                 bool stacked=viewport!=null && viewport.Stacked;
                 Matrix4x4 stackView=stacked?camera.worldToCameraMatrix:default(Matrix4x4);
@@ -2247,18 +2228,21 @@ public partial class Injector : BaseUnityPlugin
                 using(var srpEye=(srpPair.Active && highDefinition==null)?srpCoordinator.BeginEye(i,camera,Time.frameCount,
                     readShadows?QualitySettings.shadowDistance:0,readShadows?QualitySettings.shadowCascades:0,0UL,readShadows && QualitySettings.shadows!=ShadowQuality.Disable,disableOcclusionCulling):default(SrpCoordinatorRuntimeHost.EyeLease))
                 {
-                    if(highDefinition!=null) highDefinition.Render(camera,eyeView,pairPipeline,i,mask);
-                    else if(universal!=null && stacked)
+                    using (openVrVrsHost == null ? default(D3D11VrsCamera.Lease) : openVrVrsHost.Begin(camera, i, stableProjection))
                     {
-                        var child=viewport.Viewmodel;
-                        if(child==null) throw new InvalidOperationException("Selected URP overlay disappeared.");
-                        universal.RenderStack(camera,eyeView,pairPipeline,child,
-                            EyeCameraProjection.Projection(eye,child.nearClipPlane,child.farClipPlane));
+                        if(highDefinition!=null) highDefinition.Render(camera,eyeView,pairPipeline,i,mask);
+                        else if(universal!=null && stacked)
+                        {
+                            var child=viewport.Viewmodel;
+                            if(child==null) throw new InvalidOperationException("Selected URP overlay disappeared.");
+                            universal.RenderStack(camera,eyeView,pairPipeline,child,
+                                EyeCameraProjection.Projection(eye,child.nearClipPlane,child.farClipPlane));
+                        }
+                        else if(universal!=null) universal.Render(camera,eyeView,pairPipeline);
+                        else if(i==0 && separateUi && captureAdmission.CaptureBeforeUi && captureOpaqueLeft)
+                            RenderWithOpaqueCapture(camera,overlays);
+                        else if(overlays!=null) overlays.RenderGameEye(i);else camera.Render();
                     }
-                    else if(universal!=null) universal.Render(camera,eyeView,pairPipeline);
-                    else if(i==0 && separateUi && captureAdmission.CaptureBeforeUi && captureOpaqueLeft)
-                        RenderWithOpaqueCapture(camera,overlays);
-                    else if(overlays!=null) overlays.RenderGameEye(i);else camera.Render();
                     if(srpEye.Active) srpEye.CommitLeftEyeIfAuthorized();
                     if(singleViewScript!=null) script.Verify();
                     if(eyeFarClip!=null)

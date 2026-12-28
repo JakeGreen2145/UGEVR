@@ -321,6 +321,13 @@ static class D3D12FoveatedVrsBridgeChecks
             EyeGazeActive = true,
         };
 
+        var configured = D3D12FoveatedVrsRuntimeHost.TryStartConfigured(FoveatedRenderingPreset.Performance,
+            validPrereqs, new FakeVrsTransport(), null, null, _ => null);
+        assert(configured != null && configured.ActivePolicyPreset == 3 && configured.TryShutdown("configured"),
+            "D3D12 host starts from config without environment opt-in");
+        assert(D3D12FoveatedVrsRuntimeHost.TryStartConfigured(FoveatedRenderingPreset.Performance,
+            validPrereqs, fake, null, null, _ => "0") == null && fake.InitCalls == 0, "Environment disables D3D12 config");
+
         // 1. Disabled TryStart allocates 0 B and makes zero native calls.
         long disabledBefore = GC.GetTotalAllocatedBytes(true);
         for (int i = 0; i < 200; i++)

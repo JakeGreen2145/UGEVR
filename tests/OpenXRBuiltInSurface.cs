@@ -230,6 +230,12 @@ namespace UnityEngine
 
 namespace Ugevr
 {
+    sealed class D3D11VrsCamera
+    {
+        public struct Lease : IDisposable { public void Dispose() {} }
+        public Lease Begin(UnityEngine.Camera camera, int eye, UnityEngine.Matrix4x4 projection) { throw new Exception(); }
+    }
+
     sealed class SrpCoordinatorRuntimeHost
     {
         public bool Active { get { return false; } }

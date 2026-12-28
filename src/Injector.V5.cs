@@ -14,6 +14,28 @@ public partial class Injector
     int v5CleanupTicks;
     static V5Lease retainedV5;
 
+    [System.Runtime.InteropServices.DllImport("UgevrV5Transport")]
+    static extern IntPtr V5AcquireVrsDevice();
+
+    void ProbeV5Vrs()
+    {
+        if (FoveatedRenderingConfig.Resolve(foveatedRendering, true) == FoveatedRenderingPreset.Off) return;
+        IntPtr device = IntPtr.Zero;
+        try
+        {
+            device = V5AcquireVrsDevice();
+            var host = D3D12FoveatedVrsRuntimeHost.TryStartConfigured(foveatedRendering,
+                new D3D12FoveatedVrsPrerequisites { D3D12Device = device }, null, null, msg => Logger.LogWarning(msg));
+            if (host == null) return;
+            // Unity 2019's IUnityGraphicsD3D12v5 exposes ExecuteCommandList for
+            // copies. Shading state on a separate list cannot affect scene draws.
+            host.TryShutdown("scene_command_list_unavailable");
+            Logger.LogWarning("D3D12_VRS_DISABLED reason=unity_v5_scene_command_list_unavailable tier2=1");
+        }
+        catch (Exception error) { Logger.LogWarning("D3D12_VRS_DISABLED reason=" + error.Message); }
+        finally { if (device != IntPtr.Zero) System.Runtime.InteropServices.Marshal.Release(device); }
+    }
+
     sealed class V5Lease
     {
         internal readonly V5RenderTransport Transport;
@@ -212,6 +234,7 @@ public partial class Injector
                 selected, v5.SelectionToken, v5.LastRetired.Frame.Generation,
                 retired && desktopSuppression != null ? SelectCamera() : null);
             TickV5NativeInputHost();
+            if (previous == 0 && v5.Revision != 0) ProbeV5Vrs();
             if (previous != 0 && v5.Revision != previous)
                 Logger.LogInfo("UGEVR_V5_MONO rebound revision=" + v5.Revision + " pairs=" + v5.Pairs);
             if (v5.Revision != previous)

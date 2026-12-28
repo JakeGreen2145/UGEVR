@@ -71,7 +71,7 @@ $plugins=Join-Path $payload 'BepInEx/plugins/UnityVRInjector'
 $config=Join-Path $payload 'BepInEx/config'
 $null=New-Item -ItemType Directory -Path $plugins,$config
 Copy-Item -LiteralPath (Join-Path $repo 'src/bin/Release/net35/UnityVRInjector.dll') -Destination $plugins
-Copy-Item -LiteralPath (Join-Path $repo 'build/UnityVRRenderBridge.dll'),(Join-Path $repo 'vendor/openvr_api.dll') -Destination $payload
+Copy-Item -LiteralPath (Join-Path $repo 'build/UnityVRRenderBridge.dll'),(Join-Path $repo 'build/UgevrD3D11NvapiVrs.dll'),(Join-Path $repo 'vendor/openvr_api.dll') -Destination $payload
 # The loader rewrites partial configs, which would invalidate the deployment receipt.
 $template=Join-Path $PSScriptRoot 'templates/BepInEx-5.4.23.5.cfg'
 if((Get-FileHash -LiteralPath $template).Hash -ne '3242f51c5393320a62629921512da863e47bfd837528b635c253f390c9a01c96') {
@@ -112,7 +112,7 @@ $instructions=@(
     'Use controller/UGEVR.Controller.exe. Pass payload/ as --distribution-root and',
     'scripts/Deploy-Session.ps1 as --deployment-script. The controller, docs and',
     'metadata are not deployed to the game. See docs/development-distribution.md.','',
-    'There is one UnityVRInjector.dll and one native bridge in this distribution.',
+    'The injector includes the native render bridge and optional D3D11 NVAPI VRS support.',
     'Game assemblies, PDBs, local evidence and Frame Testbench are excluded.',
     'Do not treat this development package as a passed physical compatibility gate.'
 ) -join "`n"

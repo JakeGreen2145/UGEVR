@@ -17,7 +17,7 @@ namespace Ugevr
     }
 
     // Opt-in, fail-closed managed runtime host for D3D12FoveatedVrsBridge.
-    // Disabled by default (UGEVR_D3D12_VRS=1): performs zero P/Invokes and 0 B
+    // Disabled by default. Performs zero P/Invokes and 0 B
     // allocations when disabled, refuses startup with an explicit diagnostic when
     // D3D12 device or Tier-2 VRS prerequisites are absent, rejects D3D12's
     // UINT64_MAX device-removed fence sentinel, executes per-eye Prepare/Bind/Notify
@@ -98,6 +98,15 @@ namespace Ugevr
                 Preset = preset,
             };
             return TryStart(true, prerequisites, customTransport, logInfo, logWarning);
+        }
+
+        public static D3D12FoveatedVrsRuntimeHost TryStartConfigured(
+            FoveatedRenderingPreset configured, D3D12FoveatedVrsPrerequisites prerequisites,
+            ID3D12FoveatedVrsAbiTransport customTransport, Action<string> logInfo, Action<string> logWarning,
+            Func<string, string> getEnv = null)
+        {
+            prerequisites.Preset = (uint)FoveatedRenderingConfig.Resolve(configured, true, getEnv);
+            return TryStart(prerequisites.Preset != 0, prerequisites, customTransport, logInfo, logWarning);
         }
 
         public static D3D12FoveatedVrsRuntimeHost TryStart(

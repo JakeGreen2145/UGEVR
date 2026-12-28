@@ -44,7 +44,7 @@ public partial class Injector : UnityEngine.Object
         public void CancelStereoFrameWork() {}
         public void ResetVrPairClock() {}
     }
-    Service openXrInputSource = null, openXrVrsPolicyWiring = null, openXrVrsHost = null, openXrDepthHost = null;
+    Service openXrInputSource = null, openXrVrsPolicyWiring = null, openXrDepthHost = null;
     readonly Service frameTimeTracker = new Service();
     SrpCoordinatorRuntimeHost srpCoordinator = null;
     void InitializeSrpCoordinator() {}
