@@ -11,12 +11,7 @@
 
 namespace ugevr::d3d11 {
 
-struct D3D11DepthSubmitConfig {
-    // Opt-in only; OFF by default so default D3D11 submission is unchanged and fail-closed.
-    bool enabled = false;
-    bool enableSpaceWarp = false;
-    DepthMotionCaptureConfig capture{};
-};
+using D3D11DepthSubmitConfig = depth::DepthMotionSubmitConfig;
 
 // Reads UGEVR_D3D11_DEPTH_CAPTURE_SUBMIT ("1" enables; unset/anything else is false).
 [[nodiscard]] bool ResolveD3D11DepthSubmitEnabledFromEnv() noexcept;
@@ -87,6 +82,8 @@ private:
         bool valid = false;
 
         uint64_t prevDepthFrame = 0;
+        float prevNearMeters = 0, prevFarMeters = 0;
+        bool prevReversed = false;
         Microsoft::WRL::ComPtr<ID3D11Texture2D> prevDepthCopy;
         D3D11_TEXTURE2D_DESC prevDepthDesc{};
 

@@ -1,5 +1,6 @@
 #include "../../src/Il2CppCameraDiscovery.h"
 
+#include "Il2CppContract.h"
 #include <cstdio>
 #include <cstring>
 
@@ -8,42 +9,22 @@ namespace {
 using namespace ugevr::il2cpp;
 
 struct StackControls {
-    void (*Reset)() = nullptr;
-    void (*ResetCameraList)() = nullptr;
-    void* (*GetManagedCamera)(int32_t) = nullptr;
-    void* (*GetNativeCamera)(int32_t) = nullptr;
-    void* (*GetNonCameraObject)() = nullptr;
-    void (*SetMainIndex)(int32_t) = nullptr;
-    void (*SetMainRawPointer)(void*) = nullptr;
-    void (*SetHideCameraClass)(int32_t) = nullptr;
-    void (*AppendExtraCameras)(int32_t) = nullptr;
-    void (*AppendRawPointer)(void*) = nullptr;
-    int32_t (*GetActiveGcHandles)() = nullptr;
+    HMODULE mod;
+    void (*Reset)() = Symbol<decltype(Reset)>(mod, "MockCamStack_Reset");
+    void (*ResetCameraList)() = Symbol<decltype(ResetCameraList)>(mod, "MockCamStack_ResetCameraList");
+    void* (*GetManagedCamera)(int32_t) = Symbol<decltype(GetManagedCamera)>(mod, "MockCamStack_GetManagedCamera");
+    void* (*GetNativeCamera)(int32_t) = Symbol<decltype(GetNativeCamera)>(mod, "MockCamStack_GetNativeCamera");
+    void* (*GetNonCameraObject)() = Symbol<decltype(GetNonCameraObject)>(mod, "MockCamStack_GetNonCameraObject");
+    void (*SetMainIndex)(int32_t) = Symbol<decltype(SetMainIndex)>(mod, "MockCamStack_SetMainIndex");
+    void (*SetMainRawPointer)(void*) = Symbol<decltype(SetMainRawPointer)>(mod, "MockCamStack_SetMainRawPointer");
+    void (*SetHideCameraClass)(int32_t) = Symbol<decltype(SetHideCameraClass)>(mod, "MockCamStack_SetHideCameraClass");
+    void (*AppendExtraCameras)(int32_t) = Symbol<decltype(AppendExtraCameras)>(mod, "MockCamStack_AppendExtraCameras");
+    void (*AppendRawPointer)(void*) = Symbol<decltype(AppendRawPointer)>(mod, "MockCamStack_AppendRawPointer");
+    int32_t (*GetActiveGcHandles)() = Symbol<decltype(GetActiveGcHandles)>(mod, "MockCamStack_GetActiveGcHandles");
 };
 
-template <typename Fn>
-bool LoadFn(HMODULE m, const char* name, Fn& out) {
-    out = reinterpret_cast<Fn>(GetProcAddress(m, name));
-    return out != nullptr;
-}
-
-bool LoadControls(HMODULE m, StackControls& c) {
-    return LoadFn(m, "MockCamStack_Reset", c.Reset) &&
-           LoadFn(m, "MockCamStack_ResetCameraList", c.ResetCameraList) &&
-           LoadFn(m, "MockCamStack_GetManagedCamera", c.GetManagedCamera) &&
-           LoadFn(m, "MockCamStack_GetNativeCamera", c.GetNativeCamera) &&
-           LoadFn(m, "MockCamStack_GetNonCameraObject", c.GetNonCameraObject) &&
-           LoadFn(m, "MockCamStack_SetMainIndex", c.SetMainIndex) &&
-           LoadFn(m, "MockCamStack_SetMainRawPointer", c.SetMainRawPointer) &&
-           LoadFn(m, "MockCamStack_SetHideCameraClass", c.SetHideCameraClass) &&
-           LoadFn(m, "MockCamStack_AppendExtraCameras", c.AppendExtraCameras) &&
-           LoadFn(m, "MockCamStack_AppendRawPointer", c.AppendRawPointer) &&
-           LoadFn(m, "MockCamStack_GetActiveGcHandles", c.GetActiveGcHandles);
-}
-
 int TestDirect2021Stack(HMODULE mod) {
-    StackControls ctrl{};
-    if (!LoadControls(mod, ctrl)) return 10;
+    StackControls ctrl{mod};
     ctrl.Reset();
 
     Il2CppRuntimeApi runtimeApi;
@@ -118,8 +99,7 @@ int TestDirect2021Stack(HMODULE mod) {
 }
 
 int TestUnity6000MarshalledStack(HMODULE mod) {
-    StackControls ctrl{};
-    if (!LoadControls(mod, ctrl)) return 50;
+    StackControls ctrl{mod};
     ctrl.Reset();
     ctrl.SetMainIndex(2);
 
@@ -148,8 +128,7 @@ int TestUnity6000MarshalledStack(HMODULE mod) {
 }
 
 int TestStrippedMainCameraFallback(HMODULE mod) {
-    StackControls ctrl{};
-    if (!LoadControls(mod, ctrl)) return 80;
+    StackControls ctrl{mod};
     ctrl.Reset();
     ctrl.SetMainIndex(2);
 
@@ -208,34 +187,8 @@ int TestStrippedMainCameraFallback(HMODULE mod) {
 
 } // namespace
 
-int main() {
-    HMODULE mod2021 = LoadLibraryW(L"MockIl2CppCameraStack2021.dll");
-    if (!mod2021) return 1;
-    const int rc1 = TestDirect2021Stack(mod2021);
-    FreeLibrary(mod2021);
-    if (rc1 != 0) {
-        std::fprintf(stderr, "TestDirect2021Stack failed: %d\n", rc1);
-        return rc1;
-    }
-
-    HMODULE mod6000 = LoadLibraryW(L"MockIl2CppCameraStack6000.dll");
-    if (!mod6000) return 2;
-    const int rc2 = TestUnity6000MarshalledStack(mod6000);
-    FreeLibrary(mod6000);
-    if (rc2 != 0) {
-        std::fprintf(stderr, "TestUnity6000MarshalledStack failed: %d\n", rc2);
-        return rc2;
-    }
-
-    HMODULE modStripped = LoadLibraryW(L"MockIl2CppCameraStackStripped.dll");
-    if (!modStripped) return 3;
-    const int rc3 = TestStrippedMainCameraFallback(modStripped);
-    FreeLibrary(modStripped);
-    if (rc3 != 0) {
-        std::fprintf(stderr, "TestStrippedMainCameraFallback failed: %d\n", rc3);
-        return rc3;
-    }
-
-    std::printf("Il2CppCameraDiscoveryContract passed\n");
-    return 0;
+int wmain(int argc, wchar_t** argv) {
+    return RunBridgeContract(argc, argv, [](HMODULE mod, bool injected) {
+        return injected ? TestUnity6000MarshalledStack(mod) : TestDirect2021Stack(mod);
+    }, nullptr, TestStrippedMainCameraFallback);
 }

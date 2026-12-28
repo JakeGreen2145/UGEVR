@@ -21,7 +21,7 @@ static class GameCompatibilityChecks
                   !GamePreset.AllowsOuterQuickSettings(preset, false) &&
                   GamePreset.AllowsFirewatchQuickSettings(preset, true) == fire &&
                   !GamePreset.AllowsFirewatchQuickSettings(preset, false), name + " Quick Settings route");
-            check(policy.UsesRewired == fire && policy.InputProfile == profile &&
+            check(policy.Preset == preset && policy.UsesRewired == fire && policy.InputProfile == profile &&
                   policy.InputConflict == (fire ? "refuse" : "prefer-owned"), name + " input");
             check(policy.LoadingCamera == (fire ? "LoadingCamera" : "") &&
                   policy.ConfirmCamera == (fire ? "Main Camera" : "") &&

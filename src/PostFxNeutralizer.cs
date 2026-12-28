@@ -2,7 +2,6 @@ using System;
 using System.Collections;
 using System.Collections.Generic;
 using System.Reflection;
-using System.Reflection.Emit;
 
 namespace Ugevr
 {
@@ -280,15 +279,6 @@ namespace Ugevr
             }
         }
 
-        static readonly object BoxedTrue = true;
-        static readonly object BoxedFalse = false;
-        static readonly MethodInfo BindPropGetterMethod =
-            typeof(PostFxAccessorCache).GetMethod("BindBoolPropertyGetterGeneric", BindingFlags.Static | BindingFlags.NonPublic);
-        static readonly MethodInfo BindPropSetterMethod =
-            typeof(PostFxAccessorCache).GetMethod("BindBoolPropertySetterGeneric", BindingFlags.Static | BindingFlags.NonPublic);
-        static readonly MethodInfo BindObjectFieldGetterMethod =
-            typeof(PostFxAccessorCache).GetMethod("BindObjectFieldGetterGeneric", BindingFlags.Static | BindingFlags.NonPublic);
-
         readonly Dictionary<Type, ToggleAccessor> cache = new Dictionary<Type, ToggleAccessor>();
 
         public ToggleAccessor GetOrBind(Type type)
@@ -323,224 +313,34 @@ namespace Ugevr
                     (target, value) => ((ILegacyPostProcessToggleTarget)target).active = value);
             }
 
-            // 1. ScriptableRendererFeature style: bool isActive property + SetActive(bool) method
-            var isActiveProp = type.GetProperty("isActive", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            var setActiveMethod = type.GetMethod("SetActive", BindingFlags.Instance | BindingFlags.Public, null, new[] { typeof(bool) }, null);
-            if (isActiveProp != null && isActiveProp.PropertyType == typeof(bool) && setActiveMethod != null)
+            const BindingFlags instance = BindingFlags.Instance | BindingFlags.Public;
+            var active = type.GetProperty("isActive", instance | BindingFlags.NonPublic);
+            var setActive = type.GetMethod("SetActive", instance, null, new[] { typeof(bool) }, null);
+            if (active?.PropertyType == typeof(bool) && active.GetGetMethod(true) != null &&
+                active.GetIndexParameters().Length == 0 && setActive?.ReturnType == typeof(void))
+                return new ToggleAccessor(PostFxTargetKind.RendererFeature,
+                    SrpReflection.BindGetter<bool>(active.DeclaringType, active, true),
+                    SrpReflection.BindBoolSetter(setActive));
+
+            // PPv2 can wrap the active flag in a BoolParameter. Always resolve
+            // the current parameter because the game can replace it between eyes.
+            var parameter = type.GetField("active", instance | BindingFlags.NonPublic);
+            if (parameter != null && !parameter.FieldType.IsValueType &&
+                SrpReflection.BindBoolMember(parameter.FieldType, "value", out var read, out var write,
+                    privateAccessors: true, preferredField: parameter.FieldType.GetField("value", instance)))
             {
-                var getter = BindBoolPropertyGetter(type, isActiveProp);
-                var setter = BindBoolMethodSetter(type, setActiveMethod);
-                if (getter != null && setter != null)
-                    return new ToggleAccessor(PostFxTargetKind.RendererFeature, getter, setter);
+                var get = SrpReflection.BindFieldGetter<object>(parameter);
+                return new ToggleAccessor(PostFxTargetKind.VolumeComponent,
+                    target => get(target) is object value && read(value),
+                    (target, enabled) => { if (get(target) is object value) write(value, enabled); });
             }
 
-            // 2. URP/HDRP VolumeComponent style: public bool active field or property
-            var activeField = type.GetField("active", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-            if (activeField != null)
-            {
-                if (activeField.FieldType == typeof(bool))
-                {
-                    return new ToggleAccessor(
-                        PostFxTargetKind.VolumeComponent,
-                        BindBoolFieldGetter(type, activeField),
-                        BindBoolFieldSetter(type, activeField));
-                }
+            if (SrpReflection.BindBoolMember(type, "active", out var getter, out var setter,
+                privateAccessors: true, preferredField: parameter))
+                return new ToggleAccessor(PostFxTargetKind.VolumeComponent, getter, setter);
 
-                // PostProcessing v2 PostProcessEffectSettings: BoolParameter active { public bool value; }
-                var wrapped = TryBindWrappedBoolParameter(type, activeField);
-                if (wrapped != null) return wrapped;
-            }
-
-            var activeProp = type.GetProperty("active", BindingFlags.Instance | BindingFlags.Public);
-            if (activeProp != null && activeProp.PropertyType == typeof(bool) && activeProp.CanRead && activeProp.CanWrite)
-            {
-                var getter = BindBoolPropertyGetter(type, activeProp);
-                var setter = BindBoolPropertySetter(type, activeProp);
-                if (getter != null && setter != null)
-                    return new ToggleAccessor(PostFxTargetKind.VolumeComponent, getter, setter);
-            }
-
-            // 3. Built-in Behaviour / MonoBehaviour style: public bool enabled property or field
-            var enabledProp = type.GetProperty("enabled", BindingFlags.Instance | BindingFlags.Public);
-            if (enabledProp != null && enabledProp.PropertyType == typeof(bool) && enabledProp.CanRead && enabledProp.CanWrite)
-            {
-                var getter = BindBoolPropertyGetter(type, enabledProp);
-                var setter = BindBoolPropertySetter(type, enabledProp);
-                if (getter != null && setter != null)
-                    return new ToggleAccessor(PostFxTargetKind.BehaviourComponent, getter, setter);
-            }
-
-            var enabledField = type.GetField("enabled", BindingFlags.Instance | BindingFlags.Public);
-            if (enabledField != null && enabledField.FieldType == typeof(bool))
-            {
-                return new ToggleAccessor(
-                    PostFxTargetKind.BehaviourComponent,
-                    BindBoolFieldGetter(type, enabledField),
-                    BindBoolFieldSetter(type, enabledField));
-            }
-
-            return null;
-        }
-
-        static ToggleAccessor TryBindWrappedBoolParameter(Type ownerType, FieldInfo paramField)
-        {
-            var paramType = paramField.FieldType;
-            if (paramType.IsValueType) return null;
-
-            Func<object, object> getParam = BindObjectFieldGetter(ownerType, paramField);
-            if (getParam == null) return null;
-
-            var valueField = paramType.GetField("value", BindingFlags.Instance | BindingFlags.Public);
-            if (valueField != null && valueField.FieldType == typeof(bool))
-            {
-                var getVal = BindBoolFieldGetter(paramType, valueField);
-                var setVal = BindBoolFieldSetter(paramType, valueField);
-                return new ToggleAccessor(
-                    PostFxTargetKind.VolumeComponent,
-                    target =>
-                    {
-                        var p = getParam(target);
-                        return p != null && getVal(p);
-                    },
-                    (target, value) =>
-                    {
-                        var p = getParam(target);
-                        if (p != null) setVal(p, value);
-                    });
-            }
-
-            var valueProp = paramType.GetProperty("value", BindingFlags.Instance | BindingFlags.Public);
-            if (valueProp != null && valueProp.PropertyType == typeof(bool) && valueProp.CanRead && valueProp.CanWrite)
-            {
-                var getVal = BindBoolPropertyGetter(paramType, valueProp);
-                var setVal = BindBoolPropertySetter(paramType, valueProp);
-                if (getVal != null && setVal != null)
-                {
-                    return new ToggleAccessor(
-                        PostFxTargetKind.VolumeComponent,
-                        target =>
-                        {
-                            var p = getParam(target);
-                            return p != null && getVal(p);
-                        },
-                        (target, value) =>
-                        {
-                            var p = getParam(target);
-                            if (p != null) setVal(p, value);
-                        });
-                }
-            }
-
-            return null;
-        }
-
-        static Func<object, bool> BindBoolPropertyGetter(Type instanceType, PropertyInfo prop)
-        {
-            var getMethod = prop.GetGetMethod(true);
-            if (getMethod == null || getMethod.IsStatic) return null;
-            var binder = BindPropGetterMethod.MakeGenericMethod(getMethod.DeclaringType);
-            return (Func<object, bool>)binder.Invoke(null, new object[] { getMethod });
-        }
-
-        static Func<object, bool> BindBoolPropertyGetterGeneric<TInstance>(MethodInfo getMethod)
-        {
-            var typed = (Func<TInstance, bool>)Delegate.CreateDelegate(typeof(Func<TInstance, bool>), getMethod);
-            return target => typed((TInstance)target);
-        }
-
-        static Action<object, bool> BindBoolPropertySetter(Type instanceType, PropertyInfo prop)
-        {
-            var setMethod = prop.GetSetMethod(true);
-            if (setMethod == null || setMethod.IsStatic) return null;
-            return BindBoolMethodSetter(setMethod.DeclaringType, setMethod);
-        }
-
-        static Action<object, bool> BindBoolMethodSetter(Type declaringType, MethodInfo method)
-        {
-            var binder = BindPropSetterMethod.MakeGenericMethod(method.DeclaringType);
-            return (Action<object, bool>)binder.Invoke(null, new object[] { method });
-        }
-
-        static Action<object, bool> BindBoolPropertySetterGeneric<TInstance>(MethodInfo setMethod)
-        {
-            var typed = (Action<TInstance, bool>)Delegate.CreateDelegate(typeof(Action<TInstance, bool>), setMethod);
-            return (target, value) => typed((TInstance)target, value);
-        }
-
-        static Func<object, bool> BindBoolFieldGetter(Type ownerType, FieldInfo field)
-        {
-            try
-            {
-                var dm = new DynamicMethod(
-                    "GetBool_" + ownerType.Name + "_" + field.Name,
-                    typeof(bool),
-                    new[] { typeof(object) },
-                    field.DeclaringType,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, field.DeclaringType);
-                il.Emit(OpCodes.Ldfld, field);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, bool>)dm.CreateDelegate(typeof(Func<object, bool>));
-            }
-            catch
-            {
-                return target => (bool)field.GetValue(target);
-            }
-        }
-
-        static Action<object, bool> BindBoolFieldSetter(Type ownerType, FieldInfo field)
-        {
-            try
-            {
-                var dm = new DynamicMethod(
-                    "SetBool_" + ownerType.Name + "_" + field.Name,
-                    typeof(void),
-                    new[] { typeof(object), typeof(bool) },
-                    field.DeclaringType,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, field.DeclaringType);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Stfld, field);
-                il.Emit(OpCodes.Ret);
-                return (Action<object, bool>)dm.CreateDelegate(typeof(Action<object, bool>));
-            }
-            catch
-            {
-                return (target, value) => field.SetValue(target, value ? BoxedTrue : BoxedFalse);
-            }
-        }
-
-        static Func<object, object> BindObjectFieldGetter(Type ownerType, FieldInfo field)
-        {
-            try
-            {
-                var dm = new DynamicMethod(
-                    "GetObj_" + ownerType.Name + "_" + field.Name,
-                    typeof(object),
-                    new[] { typeof(object) },
-                    field.DeclaringType,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, field.DeclaringType);
-                il.Emit(OpCodes.Ldfld, field);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, object>)dm.CreateDelegate(typeof(Func<object, object>));
-            }
-            catch
-            {
-                var binder = BindObjectFieldGetterMethod.MakeGenericMethod(ownerType);
-                return (Func<object, object>)binder.Invoke(null, new object[] { field });
-            }
-        }
-
-        static Func<object, object> BindObjectFieldGetterGeneric<TInstance>(FieldInfo field)
-        {
-            return target => field.GetValue((TInstance)target);
+            return SrpReflection.BindBoolMember(type, "enabled", out getter, out setter, privateAccessors: true)
+                ? new ToggleAccessor(PostFxTargetKind.BehaviourComponent, getter, setter) : null;
         }
     }
 
@@ -563,7 +363,7 @@ namespace Ugevr
     // Detects and suppresses VR-breaking full-screen post-FX across Built-in, URP,
     // HDRP, and Custom SRPs, restoring exact original state on scope exit while
     // relinquishing ownership if the game mutates a setting mid-frame.
-    public sealed class PostFxNeutralizer
+    public sealed class PostFxNeutralizer : ISrpEyeFeature
     {
         struct TrackedToggle
         {
@@ -601,7 +401,7 @@ namespace Ugevr
                 {
                     var current = owner;
                     owner = null;
-                    current.EndScopeFromDispose(generation);
+                    current.lifetime.End(current, EyeFeature.Neutralization, generation);
                 }
             }
         }
@@ -613,9 +413,7 @@ namespace Ugevr
         readonly List<string> scratchProps = new List<string>(8);
 
         PostFxHazardKind enabledMask;
-        bool inScope;
-        bool endingScope;
-        long scopeGeneration;
+        SrpFeatureLifetime lifetime;
 
         public PostFxSignatureCatalog Catalog => catalog;
         public PostFxHazardKind EnabledHazards
@@ -624,7 +422,7 @@ namespace Ugevr
             set => enabledMask = value;
         }
 
-        public bool IsInScope => inScope;
+        public bool IsInScope => lifetime.Busy;
         public int RegisteredTargetCount => toggles.Count + materialParams.Count;
 
         public PostFxNeutralizer(
@@ -644,11 +442,7 @@ namespace Ugevr
                 : (catalog.ClassifyName(explicitName, explicitName) | catalog.ClassifyType(type));
             if ((hazard & enabledMask) == 0) return false;
 
-            for (int i = 0; i < toggles.Count; ++i)
-            {
-                if (ReferenceEquals(toggles[i].Target, target))
-                    return false;
-            }
+            if (Owns(target)) return false;
 
             var accessor = accessors.GetOrBind(type);
             if (accessor == null) return false;
@@ -662,21 +456,40 @@ namespace Ugevr
             return true;
         }
 
+        bool Owns(object target)
+        {
+            for (int i = 0; i < toggles.Count; ++i)
+                if (ReferenceEquals(toggles[i].Target, target)) return true;
+            return false;
+        }
+
         // Scans a URP/HDRP VolumeProfile (`components` list) or PostProcessing v2
         // PostProcessProfile (`settings` list) and registers all matching hazard components.
-        public int RegisterVolumeProfile(object volumeProfile)
+        public int RegisterVolumeProfile(object volumeProfile) => RegisterVolumeProfile(volumeProfile, this, null);
+
+        internal static int RegisterVolumeProfile(object volumeProfile, PostFxNeutralizer effects, Action<object> unclaimed)
         {
             if (volumeProfile == null) return 0;
             var type = volumeProfile.GetType();
-            IList list = ExtractListMember(volumeProfile, type, "components")
-                      ?? ExtractListMember(volumeProfile, type, "settings");
-            if (list == null) return 0;
+            IList list = ExtractListMember(volumeProfile, type, "components");
+            if (list == null)
+            {
+                // Legacy PPv2 settings require their own layer and parameter policy.
+                if (effects == null) return 0;
+                unclaimed = null;
+                list = ExtractListMember(volumeProfile, type, "settings");
+                if (list == null) return 0;
+            }
 
             int added = 0;
             for (int i = 0; i < list.Count; ++i)
             {
-                if (RegisterTarget(list[i]))
-                    ++added;
+                var component = list[i];
+                if (effects != null && effects.RegisterTarget(component)) ++added;
+                // Never claim a duplicate, an allowlisted type or a toggle the game reclaimed.
+                else if (component != null && unclaimed != null && (effects == null ||
+                    (!effects.Owns(component) && effects.catalog.ClassifyType(component.GetType()) != PostFxHazardKind.None)))
+                    unclaimed(component);
             }
             return added;
         }
@@ -730,7 +543,7 @@ namespace Ugevr
 
         public void Clear()
         {
-            if (inScope)
+            if (lifetime.Busy)
                 throw new InvalidOperationException("Cannot clear PostFxNeutralizer while a scope is active.");
             toggles.Clear();
             materialParams.Clear();
@@ -738,7 +551,7 @@ namespace Ugevr
 
         public int RemoveTargetsByKind(PostFxTargetKind kind)
         {
-            if (inScope)
+            if (lifetime.Busy)
                 throw new InvalidOperationException("Cannot remove targets from PostFxNeutralizer while a scope is active.");
             if (kind == PostFxTargetKind.ShaderMaterial)
             {
@@ -762,10 +575,9 @@ namespace Ugevr
 
         public Scope BeginScope()
         {
-            if (inScope)
+            if (lifetime.Busy)
                 throw new InvalidOperationException("Nested PostFxNeutralizer scope is not supported.");
-            inScope = true;
-            long generation = ++scopeGeneration;
+            long generation = lifetime.Begin();
 
             try
             {
@@ -806,98 +618,67 @@ namespace Ugevr
             }
             catch (Exception primary)
             {
-                Exception cleanup = EndScopeCore();
-                if (cleanup != null)
-                {
-                    throw new PostFxScopeException(
-                        "PostFxNeutralizer scope acquisition failed and cleanup also threw.",
-                        primary,
-                        cleanup);
-                }
+                lifetime.End(this, EyeFeature.Neutralization, generation, primary);
                 throw;
             }
         }
 
-        void EndScopeFromDispose(long generation)
+        Exception ISrpEyeFeature.Restore(bool rollback)
         {
-            // Reject stale or copied Scope structs from earlier acquisitions.
-            if (!inScope || generation != scopeGeneration)
-                return;
-            Exception cleanup = EndScopeCore();
-            if (cleanup != null)
-                throw cleanup;
-        }
-
-        Exception EndScopeCore()
-        {
-            if (!inScope || endingScope) return null;
-            endingScope = true;
-
             Exception firstCleanupException = null;
-
-            try
+            // Material parameters were applied last, so restore them first.
+            for (int i = materialParams.Count - 1; i >= 0; --i)
             {
-                // Restore in strict reverse acquisition order (material params, then toggles),
-                // keeping inScope = true throughout so re-entrant callbacks cannot call
-                // BeginScope() or Clear() while the loops are iterating.
-                for (int i = materialParams.Count - 1; i >= 0; --i)
-                {
-                    var entry = materialParams[i];
-                    if (!entry.SuppressedInScope) continue;
-                    entry.SuppressedInScope = false;
-                    materialParams[i] = entry;
+                var entry = materialParams[i];
+                if (!entry.SuppressedInScope) continue;
+                entry.SuppressedInScope = false;
+                materialParams[i] = entry;
 
-                    try
+                try
+                {
+                    if (entry.Material.GetFloat(entry.PropertyName) != 0f)
                     {
-                        if (entry.Material.GetFloat(entry.PropertyName) != 0f)
-                        {
-                            entry.GameMutated = true;
-                            materialParams[i] = entry;
-                        }
-                        else
-                        {
-                            entry.Material.SetFloat(entry.PropertyName, entry.SavedValue);
-                        }
+                        entry.GameMutated = true;
+                        materialParams[i] = entry;
                     }
-                    catch (Exception ex)
+                    else
                     {
-                        if (firstCleanupException == null)
-                            firstCleanupException = ex;
+                        entry.Material.SetFloat(entry.PropertyName, entry.SavedValue);
                     }
                 }
-
-                for (int i = toggles.Count - 1; i >= 0; --i)
+                catch (Exception ex)
                 {
-                    var entry = toggles[i];
-                    if (!entry.SuppressedInScope) continue;
-                    entry.SuppressedInScope = false;
-                    toggles[i] = entry;
-
-                    try
-                    {
-                        // If the game externally re-enabled the effect during the render pass,
-                        // relinquish ownership permanently instead of clobbering the game's state.
-                        if (entry.Accessor.GetActive(entry.Target))
-                        {
-                            entry.GameMutated = true;
-                            toggles[i] = entry;
-                        }
-                        else
-                        {
-                            entry.Accessor.SetActive(entry.Target, true);
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        if (firstCleanupException == null)
-                            firstCleanupException = ex;
-                    }
+                    if (firstCleanupException == null)
+                        firstCleanupException = ex;
                 }
             }
-            finally
+
+            for (int i = toggles.Count - 1; i >= 0; --i)
             {
-                endingScope = false;
-                inScope = false;
+                var entry = toggles[i];
+                if (!entry.SuppressedInScope) continue;
+                entry.SuppressedInScope = false;
+                toggles[i] = entry;
+
+                try
+                {
+                    // If the game externally re-enabled the effect during the render pass,
+                    // relinquish ownership permanently instead of clobbering the game's state.
+                    if (entry.Accessor.GetActive(entry.Target))
+                    {
+                        entry.GameMutated = true;
+                        toggles[i] = entry;
+                    }
+                    else
+                    {
+                        entry.Accessor.SetActive(entry.Target, true);
+                    }
+                }
+                catch (Exception ex)
+                {
+                    if (firstCleanupException == null)
+                        firstCleanupException = ex;
+                }
             }
 
             return firstCleanupException;

@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Ugevr.Il2Cpp;
 
 namespace UGEVR.Controller;
 
@@ -13,9 +14,6 @@ internal sealed record HostedCapability(string WrapperStatus, string Reason, str
 
     internal static HostedCapability Describe(InteropMethod[] rows)
     {
-        if (rows.Length == 0)
-            return new("unavailable", "core_wrapper_unavailable",
-                "Check the interop_wrapper_candidate artifact and supply the readable CoreModule interop for this build.", rows);
         bool allUnknown = true, hasGap = false, hasNonRuntimeInvoke = false;
         for (int i = 0; i < rows.Length; ++i)
         {
@@ -62,17 +60,114 @@ internal sealed record HostedCapabilities(HostedCapability RenderTargets, Hosted
     }
 }
 
+internal sealed record Il2CppNativeRuntimeReadiness(
+    string State,
+    bool DirectIcallExportObserved,
+    string[] RequiredNativeExportsObserved,
+    string[] MissingNativeExports,
+    string[] ShippedXrPlugins,
+    string[] NativeRuntimeDllsObserved,
+    bool StereoRuntimeDllObserved,
+    bool LiveRetailConfirmationRequired,
+    string NextStep)
+{
+    internal static Il2CppNativeRuntimeReadiness Describe(
+        bool exportPairObserved,
+        int? metadataHeaderVersion,
+        string[] exports,
+        List<ArtifactFacts> files)
+    {
+        var required = Il2CppModules.DirectIcallExports;
+        var observedExports = new List<string>(required.Length);
+        var missingExports = new List<string>(required.Length);
+        foreach (string name in required)
+            (Array.IndexOf(exports, name) >= 0 ? observedExports : missingExports).Add(name);
+
+        var shippedXr = new List<string>();
+        var nativeRuntimeDlls = new List<string>();
+        bool stereoDllObserved = false;
+        foreach (var a in files)
+        {
+            if (a.Role == "shipped_xr_plugin_candidate" && a.NativeDll != null)
+                shippedXr.Add(a.Path);
+            if (a.Role != "il2cpp_native_runtime_candidate" || !a.IsNativeX64Dll) continue;
+            nativeRuntimeDlls.Add(a.Path);
+            if (a.Path.EndsWith("/" + PlayerInspection.Il2CppStereoRuntimeDllName, StringComparison.OrdinalIgnoreCase))
+                stereoDllObserved = true;
+        }
+        shippedXr.Sort(StringComparer.Ordinal);
+        nativeRuntimeDlls.Sort(StringComparer.Ordinal);
+
+        string state, nextStep;
+        if (!exportPairObserved)
+        {
+            state = "missing_exports";
+            nextStep = "Verify x64 GameAssembly.dll with retained il2cpp_domain_get and il2cpp_runtime_invoke exports.";
+        }
+        else if (!metadataHeaderVersion.HasValue)
+        {
+            state = "missing_metadata";
+            nextStep = "Verify matching <game>_Data/il2cpp_data/Metadata/global-metadata.dat for this build.";
+        }
+        else if (missingExports.Count > 0)
+        {
+            state = "missing_direct_icall_exports";
+            nextStep = "Direct-icall IL2CPP runtime requires GameAssembly.dll exports: " +
+                string.Join(", ", missingExports) + ". Production IL2CPP launch remains gated.";
+        }
+        else if (shippedXr.Count > 0)
+        {
+            state = "shipped_xr_conflict";
+            nextStep = "Shipped XR plugin(s) observed (" + string.Join(", ", shippedXr) +
+                "). Verify XR runtime isolation and clean OpenVR detach before live testing; production IL2CPP launch remains gated on live retail confirmation.";
+        }
+        else if (!stereoDllObserved)
+        {
+            state = "missing_native_runtime";
+            nextStep = "Deploy x64 " + PlayerInspection.Il2CppStereoRuntimeDllName +
+                " for isolated live validation; production IL2CPP launch remains gated on live retail confirmation.";
+        }
+        else if (!Il2CppPreflight.LiveRetailConfirmationPassed)
+        {
+            state = "unverified_live_retail";
+            nextStep = "Offline direct-icall exports, metadata, and x64 native stereo runtime observed without shipped XR plugin conflicts. Production IL2CPP launch remains gated pending live retail confirmation of startup, stereo output, and clean shutdown.";
+        }
+        else
+        {
+            state = "ready";
+            nextStep = "Offline direct-icall exports, metadata, x64 native stereo runtime, and live retail confirmation gate satisfied.";
+        }
+
+        return new(
+            state,
+            observedExports.Contains(Il2CppModules.ResolveIcall),
+            observedExports.ToArray(),
+            missingExports.ToArray(),
+            shippedXr.ToArray(),
+            nativeRuntimeDlls.ToArray(),
+            stereoDllObserved,
+            LiveRetailConfirmationRequired: !Il2CppPreflight.LiveRetailConfirmationPassed,
+            nextStep);
+    }
+}
+
 internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataState, int? MetadataHeaderVersion, bool PartialInterop,
     string[] UnhollowerFiles,
     string[] MissingLoaderFiles, string[] UnverifiedLoaderFiles, InteropMethod[] InteropMethods,
-    HostedCapabilities HostedCapabilities)
+    HostedCapabilities HostedCapabilities, Il2CppNativeRuntimeReadiness NativeRuntimeReadiness)
 {
     // Selected binary hashes from the controlled probe's pinned archive. Even a full
     // match here says nothing about config, generated interop or callable methods.
+    // Production IL2CPP launch stays fail-closed until live retail confirmation passes
+    // with zero exit crashes and zero lingering SteamVR processes.
+    internal static readonly bool LiveRetailConfirmationPassed = false;
     public string DiagnosticPlayer => "Unity 2019.4.31f1 Windows x64 HostedCamera.exe";
     public string DiagnosticLoader => "BepInEx Unity.IL2CPP win-x64 6.0.0-be.794+54792c7";
-    public bool LaunchSupported => false;
+    public bool LaunchSupported => LiveRetailConfirmationPassed;
     internal bool Candidate => ExportPairObserved && MetadataHeaderVersion.HasValue;
+    internal bool DirectIcallExportsReady => NativeRuntimeReadiness.DirectIcallExportObserved && NativeRuntimeReadiness.MissingNativeExports.Length == 0;
+    internal bool HasShippedXrConflict => NativeRuntimeReadiness.ShippedXrPlugins.Length > 0;
+    internal static IReadOnlyDictionary<string, string> PinnedLoaderFiles => ProbeFiles;
     internal const string Host = "BepInEx/core/BepInEx.Unity.IL2CPP.dll";
     internal const string LegacyHost = "BepInEx/core/BepInEx.IL2CPP.dll";
     internal static readonly string[] UnhollowerPaths =
@@ -98,9 +193,11 @@ internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataS
         int interopCount = 0;
         bool host = false, partialCandidate = false;
         List<string> unhollower = [];
-        for (int i = 0; i < files.Count; ++i)
+        var byPath = new Dictionary<string, ArtifactFacts>(ProbeFiles.Count, StringComparer.Ordinal);
+        foreach (var a in files)
         {
-            var a = files[i];
+            if (ProbeFiles.ContainsKey(a.Path) && !byPath.TryAdd(a.Path, a))
+                throw new InvalidOperationException("Sequence contains more than one matching element");
             if (a.Role == "il2cpp_native_candidate")
             {
                 if (native != null) throw new InvalidOperationException("Sequence contains more than one matching element");
@@ -131,15 +228,7 @@ internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataS
             !host && !legacyHost && !partial) return null;
         if (interopCount > 1) throw new InvalidOperationException("Sequence contains more than one matching element");
 
-        var byPath = new Dictionary<string, ArtifactFacts>(files.Count, StringComparer.Ordinal);
-        for (int i = 0; i < files.Count; ++i)
-        {
-            var a = files[i];
-            if (ProbeFiles.ContainsKey(a.Path) && !byPath.TryAdd(a.Path, a))
-                throw new InvalidOperationException("Sequence contains more than one matching element");
-        }
-        var exports = native is { State: "observed", Pe: { Managed: null, ImageKind: "dll" } }
-            ? native.Pe.RetainedExportNames : [];
+        var exports = native?.NativeDll?.RetainedExportNames ?? [];
         List<string> missing = [], unverified = [];
         foreach (var (path, hash) in ProbeFiles)
         {
@@ -148,9 +237,14 @@ internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataS
             else if (file?.State != "observed" || file.Sha256 != hash) unverified.Add(path);
         }
         var surface = interop?.Pe?.Managed?.Interop ?? InteropInspection.Unavailable();
-        return new(Array.IndexOf(exports, "il2cpp_domain_get") >= 0 && Array.IndexOf(exports, "il2cpp_runtime_invoke") >= 0,
+        bool exportPairObserved = Array.IndexOf(exports, Il2CppModules.DomainGet) >= 0 &&
+            Array.IndexOf(exports, Il2CppModules.RuntimeInvoke) >= 0;
+        var nativeReadiness = Il2CppNativeRuntimeReadiness.Describe(
+            exportPairObserved, metadata?.Il2CppMetadataVersion, exports, files);
+        return new(exportPairObserved,
             metadata?.State ?? "not_inspected", metadata?.Il2CppMetadataVersion, partial, unhollower.ToArray(),
-            missing.ToArray(), unverified.ToArray(), surface.Methods, HostedCapabilities.Describe(surface));
+            missing.ToArray(), unverified.ToArray(), surface.Methods, HostedCapabilities.Describe(surface),
+            nativeReadiness);
     }
 }
 
@@ -159,6 +253,9 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
     Il2CppPreflight? Il2Cpp,
     string AotImplementations = "unobserved", string NativeCallability = "unobserved")
 {
+    // Describe only fingerprints a complete inventory with a readable executable.
+    internal AdapterLaunch Launch => new(Route, InputsSha256, NextStep);
+
     private static readonly string[] Required = ["camera_render", "camera_main", "object_equality"];
 
     private static readonly string[] Scheduler = ["issue_plugin_event_and_data", "execute_command_buffer"];
@@ -328,6 +425,8 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
                 ("il2cpp_exports_unavailable", "Verify the matching native GameAssembly.dll and its il2cpp_domain_get and il2cpp_runtime_invoke exports. Metadata alone cannot establish launch support."),
             (_, _, { Candidate: true, UnhollowerFiles.Length: > 0 }) => ("il2cpp_host_unavailable",
                 "IL2CPP launch is unsupported. Unhollower files belong to a different loader family from the diagnostic-only hosted chart. Leave the existing installation intact and select a validated x64 Mono build."),
+            (_, _, { Candidate: true, LaunchSupported: true, PartialInterop: false, DirectIcallExportsReady: true, HasShippedXrConflict: false }) when complete && !loaderConflict && !versionConflict =>
+                (AdapterLaunch.Il2CppCandidate, "Validate pinned IL2CPP loader, x64 native stereo runtime, and clean shutdown on this exact build."),
             (_, _, { Candidate: true }) => ("il2cpp_host_unavailable",
                 $"IL2CPP launch is unsupported. Select a validated x64 Mono build. {il2cpp.DiagnosticLoader} is diagnostic-only for {il2cpp.DiagnosticPlayer}. Do not replace the installed loader."),
             (_, _, not null) => ("il2cpp_unconfirmed", "Verify GameAssembly.dll and global-metadata.dat belong to this player. Select a validated x64 Mono build for launch."),
@@ -337,7 +436,7 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
             (_, false, _) => ("unknown", "Verify the scripting backend and select a Mono player."),
             _ when managed.Sources.Length > 1 => ("ambiguous_core", "Resolve duplicate UnityEngine.CoreModule identities."),
             _ when managed.Missing.Length > 0 => ("mono_wrapper_gap", "Check the player CoreModule for missing signatures: " + string.Join(", ", managed.Missing)),
-            _ => ("mono_candidate", "Validate startup, recurring callbacks and stereo output on this exact build.")
+            _ => (AdapterLaunch.MonoCandidate, "Validate startup, recurring callbacks and stereo output on this exact build.")
         };
         // Relative paths and content only. Local configuration is not a binary dependency.
         string? fingerprint = null;

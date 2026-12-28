@@ -131,8 +131,11 @@ class Inspect(unittest.TestCase):
     def core(self,variant='core',filename=None):
         source=self.managed[variant];write(self.data/'Managed'/(filename or source.name),source.read_bytes())
     def mono(self,machine=0x8664):write(self.root/'MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll',native(machine,exports=['mono_get_root_domain','mono_runtime_invoke'],dll=True))
-    def il2cpp(self):
-        write(self.root/'GameAssembly.dll',native(exports=['il2cpp_domain_get','il2cpp_runtime_invoke'],dll=True))
+    def il2cpp(self, *, direct=False):
+        exports = ['il2cpp_domain_get', 'il2cpp_runtime_invoke']
+        if direct:
+            exports.extend(['il2cpp_resolve_icall', 'il2cpp_object_new', 'il2cpp_gchandle_new', 'il2cpp_gchandle_free'])
+        write(self.root/'GameAssembly.dll', native(exports=exports, dll=True))
         write(self.data/'il2cpp_data/Metadata/global-metadata.dat',struct.pack('<II',0xfab11baf,24))
     def adapter(self, route, *, mono=False, interop=False):
         adapter = self.cli()['engine_adapter']
@@ -370,6 +373,84 @@ class Inspect(unittest.TestCase):
         self.assertIn(host, after['unverified_loader_files'])
         self.assertFalse(after['launch_supported'])
         self.assert_launch_refused('il2cpp_host_unavailable', 'diagnostic-only')
+
+    def test_il2cpp_native_runtime_readiness_and_shipped_xr_conflict(self):
+        self.il2cpp()
+        readiness = self.cli()['engine_adapter']['il2_cpp']['native_runtime_readiness']
+        self.assertEqual(readiness['state'], 'missing_direct_icall_exports')
+        self.assertFalse(readiness['direct_icall_export_observed'])
+        self.assertEqual(readiness['missing_native_exports'], [
+            'il2cpp_resolve_icall', 'il2cpp_object_new', 'il2cpp_gchandle_new', 'il2cpp_gchandle_free',
+        ])
+        self.assertTrue(readiness['live_retail_confirmation_required'])
+
+        self.il2cpp(direct=True)
+        readiness = self.cli()['engine_adapter']['il2_cpp']['native_runtime_readiness']
+        self.assertEqual(readiness['state'], 'missing_native_runtime')
+        self.assertTrue(readiness['direct_icall_export_observed'])
+        self.assertEqual(readiness['missing_native_exports'], [])
+        self.assertFalse(readiness['stereo_runtime_dll_observed'])
+
+        openxr = self.data/'Plugins/x86_64/UnityOpenXR.dll'
+        loader = self.data/'Plugins/x86_64/openxr_loader.dll'
+        write(openxr, native(dll=True))
+        write(loader, native(dll=True))
+        readiness = self.cli()['engine_adapter']['il2_cpp']['native_runtime_readiness']
+        self.assertEqual(readiness['state'], 'shipped_xr_conflict')
+        self.assertCountEqual(
+            readiness['shipped_xr_plugins'],
+            ['Game_Data/Plugins/x86_64/UnityOpenXR.dll', 'Game_Data/Plugins/x86_64/openxr_loader.dll'],
+        )
+        openxr.unlink()
+        loader.unlink()
+
+        stereo_dll = self.root/'BepInEx/plugins/UnityVRInjector/UgevrIl2CppStereoRuntime.dll'
+        write(stereo_dll, native(0x14c, dll=True))
+        self.assertEqual(self.cli()['engine_adapter']['route'], 'architecture_conflict')
+
+        write(stereo_dll, native(0x8664, dll=True))
+        adapter = self.cli()['engine_adapter']
+        readiness = adapter['il2_cpp']['native_runtime_readiness']
+        self.assertEqual(readiness['state'], 'unverified_live_retail')
+        self.assertTrue(readiness['stereo_runtime_dll_observed'])
+        self.assertTrue(readiness['live_retail_confirmation_required'])
+        self.assertFalse(adapter['il2_cpp']['launch_supported'])
+        self.assert_launch_refused('il2cpp_host_unavailable')
+
+    def test_il2cpp_opt_in_launch_preflight_chain_remains_fail_closed(self):
+        self.il2cpp()
+        session = self.scope/'il2cpp-opt-in-session'
+        distribution = self.scope/'il2cpp-opt-in-dist'
+        distribution.mkdir()
+        script = self.scope/'il2cpp-never-deploy.ps1'
+        script.write_text("throw 'Refused IL2CPP opt-in launch must never reach deployment.'")
+
+        def refused(reason, pin=None):
+            args = ['dotnet', str(CLI), 'launch', '--exe', str(self.exe),
+                    '--session-dir', str(session), '--game-root', str(self.root),
+                    '--distribution-root', str(distribution), '--deployment-script', str(script),
+                    '--il2cpp-opt-in', 'true', '--timeout-seconds', '1']
+            if pin is not None:
+                args.extend(['--expected-adapter-sha256', pin])
+            res = subprocess.run(args, capture_output=True, text=True, timeout=10)
+            self.assertEqual(res.returncode, 2, res.stdout)
+            self.assertIn(reason, res.stdout)
+            self.assertFalse(session.exists())
+
+        def inspect_pin():
+            return self.cli()['engine_adapter']['inputs_sha256']
+
+        refused('missing_adapter_pin')
+        original = inspect_pin()
+        refused('missing_direct_icall_exports', original)
+
+        self.il2cpp(direct=True)
+        refused('Adapter inputs changed', original)
+        openxr = self.data/'Plugins/x86_64/UnityOpenXR.dll'
+        write(openxr, native(dll=True))
+        refused('shipped_xr_conflict', inspect_pin())
+        openxr.unlink()
+        refused('IL2CPP loader preflight refused', inspect_pin())
 
     def test_il2cpp_architecture_action_precedes_loader(self):
         self.il2cpp()

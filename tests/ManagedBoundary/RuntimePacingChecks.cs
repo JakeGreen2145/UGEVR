@@ -6,18 +6,18 @@ static class RuntimePacingChecks
     public static void Run(Action<bool,string> check)
     {
         const string flag="-ugevrRuntimePacing";
-        check(!RuntimePacing.Requested(new[]{"game"}) && RuntimePacing.Requested(new[]{"game",flag}),
+        check(!new SessionRoute(new[]{"game"}).RequestPacing && new SessionRoute(new[]{"game",flag}).RequestPacing,
               "Parse the legacy runtime pacing switch");
         check(RuntimePacing.Enabled(false,true,true) && !RuntimePacing.Enabled(false,true,false) &&
               !RuntimePacing.Enabled(false,false,true) && RuntimePacing.Enabled(true,false,false),
               "Automatic pacing follows the handoff and opt-out, with explicit legacy override");
-        check(RuntimePacing.Requested(new[]{"game",flag,"-ugevrOpenXR",@"C:\xr\openxr_loader.dll"}),
+        check(new SessionRoute(new[]{"game",flag,"-ugevrOpenXR",@"C:\xr\openxr_loader.dll"}).RequestPacing,
               "OpenXR D3D11 accepts explicit pacing");
         foreach(var args in new[]{new[]{"game",flag,flag},new[]{"game",flag+"=false"},
                                   new[]{"game","-ugevrOpenXRV5",flag}})
         {
             bool refused=false;
-            try { RuntimePacing.Requested(args); }
+            try { new SessionRoute(args); }
             catch(ArgumentException) { refused=true; }
             catch(NotSupportedException) { refused=true; }
             check(refused,"Reject ambiguous pacing requests and unsupported OpenXR variants");

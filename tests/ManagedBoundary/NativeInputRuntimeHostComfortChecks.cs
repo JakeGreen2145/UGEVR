@@ -23,23 +23,10 @@ static class NativeInputRuntimeHostComfortChecks
             return true;
         }
     }
-    private sealed class ReentrantShutdownPoseSource : ISixDofPoseSource
-    {
-        public Action OnSample;
-        public bool IsAvailable { get { return true; } }
-
-        public bool TrySampleRawSnapshot(out NativeInputSixDofSnapshot rawSnapshot)
-        {
-            rawSnapshot = default(NativeInputSixDofSnapshot);
-            if (OnSample != null) OnSample();
-            return false;
-        }
-    }
-
     public static void Run(Action<bool, string> assert)
     {
         var config = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
-        var transport = new RoutingTransport();
+        var transport = new RecordingTransport();
         var bridge = new NativeInputCoordinatorBridge(true, transport);
         var ctrlSource = new FakeStickControllerSource();
 
@@ -53,14 +40,12 @@ static class NativeInputRuntimeHostComfortChecks
         assert(!hostDisabled.StepComfort(0f, 1f, 0.9f, 0.011f),
             "StepComfort returns false when no comfort controller is attached");
         assert(hostDisabled.Tick(0.011f, true, NativeInputSixDofFlags.None), "Warmup tick without comfort succeeds");
-        long disBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 200; i++)
+        NoAllocations.OnAnyThread(assert, 200, i =>
         {
             assert(hostDisabled.Tick(0.011f, true, NativeInputSixDofFlags.None), "Disabled comfort tick succeeds");
-        }
-        long disAlloc = GC.GetTotalAllocatedBytes(true) - disBefore;
-        assert(disAlloc == 0L && !hostDisabled.LastComfortOutput.Valid,
-            "Host without comfort controller allocates 0 B (got " + disAlloc + ")");
+        });
+        assert(!hostDisabled.LastComfortOutput.Valid,
+            "Host without comfort controller stays inactive");
         hostDisabled.Shutdown("disabled_done");
 
         // 2. Active snap-turn + vignette via Tick(), duplicate attach no-op, focus-loss reset.
@@ -130,15 +115,13 @@ static class NativeInputRuntimeHostComfortChecks
 
         ctrlSource.LeftY = 0.75f;
         ctrlSource.RightX = 0.50f;
-        long steadyBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 1000; i++)
+        NoAllocations.OnAnyThread(assert, 1000, i =>
         {
             assert(host.Tick(0.011f, true, NativeInputSixDofFlags.None) && host.LastComfortOutput.Valid,
                 "Steady-state comfort host tick succeeds");
-        }
-        long steadyAlloc = GC.GetTotalAllocatedBytes(true) - steadyBefore;
-        assert(steadyAlloc == 0L && host.ComfortDiagnostics.SmoothTurnFrames >= 1000UL,
-            "1000 steady-state comfort host ticks allocate 0 B (got " + steadyAlloc + ")");
+        });
+        assert(host.ComfortDiagnostics.SmoothTurnFrames >= 1000UL,
+            "1000 steady-state comfort host ticks stay active");
 
         // 4. Dispose resets comfort state cleanly and post-dispose StepComfort fails closed.
         host.Dispose();
@@ -153,7 +136,7 @@ static class NativeInputRuntimeHostComfortChecks
 
         // 5. Re-entrant Shutdown() from a 6DOF sampling callback during Tick() must NOT
         // republish a valid comfort output on the stopped host.
-        var reentrantPoseSource = new ReentrantShutdownPoseSource();
+        var reentrantPoseSource = new FakePoseSource();
         var reentrantSixDof = new NativeInputSixDofPoseProvider(true, reentrantPoseSource);
         var reentrantComfort = new NativeInputLocomotionComfortController(true, NativeInputLocomotionComfortConfig.DefaultSnapTurn());
         NativeInputRuntimeHost reentrantHost = null;

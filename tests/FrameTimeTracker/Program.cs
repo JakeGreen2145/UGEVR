@@ -85,15 +85,14 @@ static class Program
             Assert(content.Contains("\"p99_ms\":99.01"), "JSON p99_ms: " + content);
             Assert(content.Contains("\"sample_count\":100"), "JSON sample_count: " + content);
 
-            // 5. Async queued JSON write offloads periodic I/O from the main thread.
+            // 5. Async queued JSON write offloads periodic I/O from the main thread and drains cleanly on shutdown.
             string asyncPath = Path.Combine(tmpDir, "frame-time-async.json");
             Assert(FrameTimeTracker.QueueWriteJson(asyncPath, s), "QueueWriteJson should enqueue");
-            var deadline = DateTime.UtcNow.AddSeconds(5);
-            while (!File.Exists(asyncPath) && DateTime.UtcNow < deadline)
-                System.Threading.Thread.Sleep(10);
+            Assert(FrameTimeTracker.DrainAsyncWrites(5000), "DrainAsyncWrites should wait for queued write completion");
             Assert(File.Exists(asyncPath), "Queued async JSON file should be written");
             string asyncContent = File.ReadAllText(asyncPath);
             Assert(asyncContent.Contains("\"avg_ms\":50.50"), "Async JSON avg_ms: " + asyncContent);
+            Assert(FrameTimeTracker.DrainAsyncWrites(0), "DrainAsyncWrites returns true immediately when idle");
 
             // 6. Regression test: a stale queued periodic write cannot overwrite a newer synchronous final write.
             string racePath = Path.Combine(tmpDir, "frame-time-race.json");

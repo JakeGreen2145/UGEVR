@@ -42,8 +42,7 @@ namespace Ugevr
             Func<string, string> getEnv = null,
             int ringCapacity = DefaultRingCapacity)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnableTelemetry), configEnabled);
+            bool enabled = RuntimeSettings.Flag(EnvEnableTelemetry, configEnabled, getEnv);
             return new SrpTelemetryExporterConfig(enabled, ringCapacity);
         }
     }

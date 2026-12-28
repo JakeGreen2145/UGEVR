@@ -7,7 +7,7 @@ static class NativeInputRuntimeHostHeightCalibrationChecks
     public static void Run(Action<bool, string> assert)
     {
         var config = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
-        var transport = new RoutingTransport();
+        var transport = new RecordingTransport();
         var bridge = new NativeInputCoordinatorBridge(true, transport);
         var ctrlSource = new FakeControllerSource();
 
@@ -28,14 +28,12 @@ static class NativeInputRuntimeHostHeightCalibrationChecks
         assert(!hostDisabled.TryRecenterPlayspace() && !hostDisabled.TryRecalibrateHeight() && !hostDisabled.SetStandingMode(false),
             "Disabled height calibrator refuses recenter/recalibrate/mode switch");
         assert(hostDisabled.Tick(0.011f, true, NativeInputSixDofFlags.None), "Warmup tick with disabled calibrator succeeds");
-        long disBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 200; i++)
+        NoAllocations.OnAnyThread(assert, 200, i =>
         {
             assert(hostDisabled.Tick(0.011f, true, NativeInputSixDofFlags.None), "Disabled calibrator tick succeeds");
-        }
-        long disAlloc = GC.GetTotalAllocatedBytes(true) - disBefore;
-        assert(disAlloc == 0L && hostDisabled.HeightCalibratorDiagnostics.YawRecenters == 0UL,
-            "Disabled height calibrator host allocates 0 B (got " + disAlloc + ")");
+        });
+        assert(hostDisabled.HeightCalibratorDiagnostics.YawRecenters == 0UL,
+            "Disabled height calibrator host stays inactive");
         hostDisabled.Shutdown("disabled_done");
 
         // 2. Active calibrator: TryRecenterPlayspace + TryRecalibrateHeight + SetStandingMode(Seated/Standing).
@@ -77,8 +75,7 @@ static class NativeInputRuntimeHostHeightCalibrationChecks
             "SetStandingMode(true) restores standing height offset");
 
         // 3. 1,000 steady-state calibrated ticks allocate 0 B.
-        long steadyBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 1000; i++)
+        NoAllocations.OnAnyThread(assert, 1000, i =>
         {
             ulong ts = (ulong)(200 + i);
             hmd.TimestampNs = ts;
@@ -87,10 +84,7 @@ static class NativeInputRuntimeHostHeightCalibrationChecks
             xrAdapter.UpdatePoses(ts, ref hmd, ref left, ref right);
             assert(host.Tick(0.011f, true, NativeInputSixDofFlags.None) && host.LastCalibratedSixDofSnapshot.Valid,
                 "Steady-state calibrated tick succeeds");
-        }
-        long steadyAlloc = GC.GetTotalAllocatedBytes(true) - steadyBefore;
-        assert(steadyAlloc == 0L,
-            "1000 steady-state height-calibrated ticks allocate 0 B (got " + steadyAlloc + ")");
+        });
 
         // 4. Untracked HMD fails closed on TryRecenterPlayspace / TryRecalibrateHeight.
         hmd.IsTracked = false;

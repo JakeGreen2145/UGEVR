@@ -8,7 +8,6 @@
 
 namespace ugevr::il2cpp {
 
-struct Il2CppArray;
 
 enum class Il2CppCameraAbiMode : uint8_t {
     Direct2018To2023 = 0,
@@ -107,9 +106,6 @@ public:
     static int32_t ScoreCandidate(const Il2CppCameraInfo& info) noexcept;
 
 private:
-    using ResolveIcallFn = void* (*)(const char*);
-    using ArrayNewFn = Il2CppArray* (*)(Il2CppClass*, uintptr_t);
-    using ArrayLengthFn = uint32_t (*)(Il2CppArray*);
     using GetAllCamerasCountFn = int32_t (*)();
     using GetAllCamerasImplFn = int32_t (*)(Il2CppArray*);
     using GetMainFn = void* (*)();
@@ -134,9 +130,8 @@ private:
     Il2CppCameraAbiMode abiMode_ = Il2CppCameraAbiMode::Direct2018To2023;
     bool initialized_ = false;
 
-    ResolveIcallFn resolveIcall_ = nullptr;
-    ArrayNewFn arrayNew_ = nullptr;
-    ArrayLengthFn arrayLength_ = nullptr;
+    decltype(Il2CppRuntimeExports::array_new) arrayNew_ = nullptr;
+    decltype(Il2CppRuntimeExports::array_length) arrayLength_ = nullptr;
 
     GetAllCamerasCountFn getAllCamerasCount_ = nullptr;
     GetAllCamerasImplFn getAllCamerasImpl_ = nullptr;

@@ -237,8 +237,8 @@ namespace Ugevr
             left = allocate(width, height);
             right = allocate(width, height);
             if (!owned() || !SameMode()) throw new InvalidOperationException("V5 ownership lost during allocation.");
-            if (!V5StereoCamera.MatchesEye(left, transport.Resolve4x) ||
-                !V5StereoCamera.MatchesEye(right, transport.Resolve4x))
+            if (!OpenXREyeTarget.Matches(left, width, height, transport.Resolve4x) ||
+                !OpenXREyeTarget.Matches(right, width, height, transport.Resolve4x))
                 throw new InvalidOperationException("V5 eye format or sample count changed before binding.");
             // A Unity reset can recycle instance IDs and native addresses.
             transport.Connect(left.GetNativeTexturePtr(), right.GetNativeTexturePtr(), ++Revision);

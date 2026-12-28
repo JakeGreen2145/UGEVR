@@ -24,17 +24,11 @@ static class NativeInputPointerRayRouterChecks
         bool tracked = true,
         bool valid = true)
     {
-        return new NativeInputHandPose
-        {
-            IsTracked = tracked,
-            PoseValid = valid,
-            Position = new NativeInputVec3(x, y, z),
-            Rotation = rot,
-            LinearVelocity = NativeInputVec3.Zero,
-            AngularVelocity = NativeInputVec3.Zero,
-            VelocityValid = true,
-            TimestampNs = 1000,
-        };
+        var pose = NativeInputFixtures.MakePose(x, y, z, 1000, rot);
+        pose.IsTracked = tracked;
+        pose.PoseValid = valid;
+        pose.VelocityValid = true;
+        return pose;
     }
 
     private static NativeInputQuat YawDegrees(float degrees)
@@ -71,17 +65,14 @@ static class NativeInputPointerRayRouterChecks
             assert(!warm.Valid && !warm.Pressed && !warm.JustPressed && !warm.JustReleased,
                 "Disabled router must return empty invalid ray state");
 
-            long before = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 600; ++i)
+            NoAllocations.OnCurrentThread(assert, 600, i =>
             {
                 var state = router.Step(ref hand, 1.0f, 0.011f, true);
                 if (state.Valid || state.Pressed)
                 {
                     assert(false, "Disabled router must never produce valid or pressed state");
                 }
-            }
-            long after = GC.GetAllocatedBytesForCurrentThread();
-            assert(after - before == 0, "Disabled pointer ray router must allocate 0 bytes");
+            });
 
             var diag = router.ReadDiagnostics();
             assert(diag.FramesStepped == 0 && diag.ValidRayFrames == 0 && diag.PressTransitions == 0,
@@ -407,8 +398,7 @@ static class NativeInputPointerRayRouterChecks
         router.Step(ref hand, 0.8f, 1.0f / 90.0f, true);
         router.Step(ref hand, 0.2f, 1.0f / 90.0f, true);
 
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 1200; ++i)
+        NoAllocations.OnCurrentThread(assert, 1200, i =>
         {
             float t = (i % 40) < 20 ? 0.85f : 0.15f;
             hand.Position.X = 0.1f + (i % 7) * 0.001f;
@@ -417,9 +407,7 @@ static class NativeInputPointerRayRouterChecks
             {
                 assert(false, "Steady-state frame must be valid");
             }
-        }
-        long after = GC.GetAllocatedBytesForCurrentThread();
-        assert(after - before == 0, "1200 steady-state pointer ray frames must allocate 0 bytes");
+        });
 
         var diag = router.ReadDiagnostics();
         assert(diag.ValidRayFrames == 1202, "Diagnostics must count all valid steady-state frames");

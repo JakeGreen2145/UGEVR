@@ -93,8 +93,22 @@ static class Program
         Assert(catalog.ClassifyName("CustomWobblePass") == PostFxHazardKind.LensDistortion, "Custom signature override");
     }
 
+    sealed class CustomVignette
+    {
+        bool active { get; set; } = true;
+        public bool enabled { get; private set; } = true;
+        public bool InternalState => active;
+    }
+
     static void TestCrossPipelineSuppressionAndExactRestore()
     {
+        var custom = new CustomVignette();
+        var toggles = new PostFxNeutralizer();
+        Assert(toggles.RegisterTarget(custom), "Custom toggle registered");
+        using (toggles.BeginScope())
+            Assert(!custom.enabled && custom.InternalState, "Select the public control and preserve private state");
+        Assert(custom.enabled, "Restore through a private setter");
+
         var urpProfile = new UnityEngine.Rendering.Universal.VolumeProfile();
         var vignette = new UnityEngine.Rendering.Universal.Vignette { active = true };
         var distortion = new UnityEngine.Rendering.Universal.LensDistortion { active = true };

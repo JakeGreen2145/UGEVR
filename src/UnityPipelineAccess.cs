@@ -6,7 +6,44 @@ namespace Ugevr
     {
         // Newer engines expose the effective asset including quality
         // overrides. The older Built-in player only has renderPipelineAsset.
-        internal static readonly Func<object> GetPipeline=BindPipelineGetter();
+        internal static readonly Func<object> GetPipeline = BindPipelineGetter();
+
+        // Built-in legitimately has no asset. Some guards need to distinguish
+        // that case from a getter that failed during a pipeline transition.
+        internal static bool TryRead(Func<object> provider, out object asset)
+        {
+            try { asset = provider == null ? null : provider(); return true; }
+            catch { asset = null; return false; }
+        }
+
+        internal static object Read(Func<object> provider)
+        {
+            object asset;
+            TryRead(provider, out asset);
+            return asset;
+        }
+
+        internal static bool IsCurrent(object pipelineAsset)
+        {
+            if (GetPipeline == null) return true;
+            object active;
+            return TryRead(GetPipeline, out active) && ReferenceEquals(pipelineAsset, active);
+        }
+
+        internal static Type FindLoadedType(string fullName)
+        {
+            var assemblies = AppDomain.CurrentDomain.GetAssemblies();
+            for (int i = 0; i < assemblies.Length; ++i)
+            {
+                try
+                {
+                    var t = assemblies[i].GetType(fullName, false);
+                    if (t != null) return t;
+                }
+                catch { }
+            }
+            return null;
+        }
 
         static Func<object> BindPipelineGetter()
         {

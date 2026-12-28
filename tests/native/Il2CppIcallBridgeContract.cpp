@@ -179,6 +179,8 @@ void TestUnity2019DirectAndAlternate(HMODULE fakeMod) {
     for (int i = 0; i < 16; ++i) proj.m[i] = static_cast<float>(i + 1);
     CHECK(bridge.CameraSetProjectionMatrix(mainCam, &proj) == Il2CppOk);
     Il2CppMat4 readProj{};
+    readProj.m[15] = std::numeric_limits<float>::quiet_NaN();
+    CHECK(bridge.CameraSetProjectionMatrix(mainCam, &readProj) == Il2CppInvalidValue);
     CHECK(bridge.CameraGetProjectionMatrix(mainCam, &readProj) == Il2CppOk && readProj.m[15] == 16.0f);
     CHECK(bridge.CameraResetProjectionMatrix(mainCam) == Il2CppOk);
     CHECK(bridge.CameraGetProjectionMatrix(mainCam, &readProj) == Il2CppOk && readProj.m[0] == 1.0f && readProj.m[15] == 1.0f && readProj.m[1] == 0.0f);
@@ -314,6 +316,12 @@ void TestUnity6000MarshalledAbi(HMODULE fakeMod) {
     CHECK(unity6.CameraSetTargetTexture(mainCam, &rtWrap) == Il2CppOk);
     void* boundRt = nullptr;
     CHECK(unity6.CameraGetTargetTexture(mainCam, &boundRt) == Il2CppOk && boundRt == &rtWrap);
+    // Only the Unity object above needs wrapping. A hardware handle stays opaque.
+    const auto wraps = mctx.marshalCalls;
+    void* gpu = nullptr;
+    CHECK(unity6.TextureGetNativeTexturePtr(&rtWrap, &gpu) == Il2CppOk);
+    CHECK(gpu == reinterpret_cast<void*>(0x12345678ULL) && mctx.marshalCalls == wraps);
+    CHECK(unity6.TextureGetNativeTexturePtr(&destroyedWrap, &gpu) == Il2CppDestroyedObject && !gpu);
     CHECK(unity6.CameraSetTargetTexture(mainCam, nullptr) == Il2CppOk);
     CHECK(unity6.CameraGetTargetTexture(mainCam, &boundRt) == Il2CppOk && boundRt == nullptr);
     CHECK(unity6.CameraRender(mainCam) == Il2CppOk && getRenderCount() == 1);

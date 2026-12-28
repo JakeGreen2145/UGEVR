@@ -5,13 +5,15 @@ using UnityEngine;
 
 static class SrpCameraStackClassifierChecks
 {
+    sealed class MotionBlur { public bool active = true; }
+
     enum MockCameraRenderType
     {
         Base = 0,
         Overlay = 1
     }
 
-    sealed class MockUniversalAdditionalCameraData
+    sealed class MockUniversalAdditionalCameraData : Component
     {
         public MockCameraRenderType renderType { get; set; }
         public List<Camera> cameraStack { get; } = new List<Camera>();
@@ -64,6 +66,21 @@ static class SrpCameraStackClassifierChecks
 
         var weaponData = new MockUniversalAdditionalCameraData { renderType = MockCameraRenderType.Overlay };
         var hudData = new MockUniversalAdditionalCameraData { renderType = MockCameraRenderType.Overlay };
+
+        var automatic = new SrpCameraStackClassifier(typeof(MockUniversalAdditionalCameraData));
+        var first = new Camera { enabled = true, InstanceIdOverride = 7, AttachedComponents = new Component[] { baseData } };
+        var temporary = new MockUniversalAdditionalCameraData { renderType = MockCameraRenderType.Overlay };
+        var second = new Camera { enabled = true, InstanceIdOverride = 7, AttachedComponents = new Component[] { temporary } };
+        check(automatic.Classify(first, RenderPipelineKind.Universal).IsBaseWithStack &&
+            automatic.Classify(second, RenderPipelineKind.Universal).Role == SrpCameraRole.Overlay,
+            "A reused camera ID never inherits the previous camera's component");
+        temporary.Destroyed = true;
+        second.AttachedComponents = new Component[0];
+        check(!automatic.Classify(second, RenderPipelineKind.Universal).HasUrpCameraData,
+            "A destroyed component is evicted");
+        second.AttachedComponents = new Component[] { baseData };
+        check(automatic.Classify(second, RenderPipelineKind.Universal).IsBaseWithStack,
+            "Missing data is resolved when a component appears");
 
         int lookupCalls = 0;
         var urpClassifier = new SrpCameraStackClassifier(
@@ -147,8 +164,7 @@ static class SrpCameraStackClassifierChecks
         urpClassifier.ResetStats();
         int lookupsBefore = lookupCalls;
 
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 1000; ++i)
+        NoAllocations.OnCurrentThread(check, 1000, i =>
         {
             var rBase = urpClassifier.Classify(baseCam, RenderPipelineKind.Universal);
             var rOver = urpClassifier.Classify(overlayHud, RenderPipelineKind.Universal, baseCam);
@@ -156,10 +172,7 @@ static class SrpCameraStackClassifierChecks
             bool ok = urpClassifier.TryReadOverlayStack(baseCam, stackBuf, out sc);
             if (rBase.Role != SrpCameraRole.WorldBase || rOver.Role != SrpCameraRole.Overlay || !ok || sc != 2)
                 throw new InvalidOperationException("Unexpected classification in 0-alloc steady-state loop");
-        }
-        long after = GC.GetAllocatedBytesForCurrentThread();
-        check(after == before,
-            "Expected 0 B allocated across 2,000 SrpCameraStackClassifier classifications + 1,000 stack reads, got " + (after - before));
+        });
         check(lookupCalls == lookupsBefore && urpClassifier.CacheMisses == 0 && urpClassifier.TotalClassifications == 2000,
             "100% cache hit rate with zero GetComponent lookups in steady state");
 
@@ -224,8 +237,7 @@ static class SrpCameraStackClassifierChecks
                     "FormatLine includes overlaysObserved=2 and cameraStackOverflows=1");
 
                 // 0 B steady-state allocation across 1,000 host BeginPair + TryReadOverlayStack cycles
-                long beforeHost = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 2; i < 1002; ++i)
+                NoAllocations.OnCurrentThread(check, 1000, i =>
                 {
                     using (var pair = host.BeginPair(i, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
                     {
@@ -234,10 +246,87 @@ static class SrpCameraStackClassifierChecks
                         if (!pair.Active || !host.TryReadOverlayStack(baseCam, stackBuf, out lw, out lr, out lt) || lt || lw != 2)
                             throw new InvalidOperationException("Unexpected host camera-stack state in 0-alloc loop");
                     }
+                }, start: 2);
+            }
+
+            var features = new SrpCoordinatorConfig(true, false, false, true, enableOverlayStackStereo: true,
+                enableDynamicResolutionGuard: true, enablePostFxSafetyGuard: true);
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(features, targets, cameraStackClassifier: urpClassifier))
+            {
+                baseCam.allowDynamicResolution = true;
+                var blur = new MotionBlur();
+                var components = new object[] { blur };
+                bool Overlay() => host.TryBeginEyeOverlayStereo(baseCam, default, new Quaternion(0, 0, 0, 1),
+                    new Matrix4x4 { Marker = 101 }, SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix);
+
+                // Optional scopes can start in either order. The overlay setter observes which
+                // features are still applied when the saved projection is restored.
+                using (var pair = host.BeginPair(1, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    for (int i = 0; i < 2; ++i)
+                    {
+                        bool overlayFirst = i == 0;
+                        bool restored = false;
+                        overlayHud.ProjectionSetter = value =>
+                        {
+                            if (value.Marker != 101)
+                                restored = host.Coordinator.IsEyeActive && !baseCam.allowDynamicResolution && blur.active == overlayFirst;
+                        };
+                        using (var eye = host.BeginEye(i, baseCam, 1, 80f, 4, 0, false, false))
+                        {
+                            if (overlayFirst) check(Overlay(), "Overlay before Post-FX");
+                            check(host.TryBeginEyePostFxSafetyScope(baseCam, components, 1), "Post-FX active");
+                            if (!overlayFirst) check(Overlay(), "Overlay after Post-FX");
+                        }
+                        check(restored && baseCam.allowDynamicResolution && blur.active,
+                            "Eye features restore in reverse acquisition order");
+                    }
                 }
-                long afterHost = GC.GetAllocatedBytesForCurrentThread();
-                check(afterHost == beforeHost,
-                    "Expected 0 B allocated across 1,000 host BeginPair + TryReadOverlayStack cycles, got " + (afterHost - beforeHost));
+                using (var pair = host.BeginPair(2, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                {
+                    var eye = host.BeginEye(0, baseCam, 2, 80f, 4, 0, false, false);
+                    overlayHud.ProjectionSetter = value => eye.Dispose();
+                    check(!Overlay() && !host.HasActiveOverlayStackStereo && overlayHud.projectionMatrix.Marker != 101,
+                        "Eye ending during overlay setup immediately restores the unpublished scope");
+                    overlayHud.ProjectionSetter = null;
+                }
+                var interrupted = host.BeginPair(3, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+                baseCam.AfterDynResWrite = enabled => { if (!enabled) interrupted.Dispose(); };
+                var rejected = host.BeginEye(0, baseCam, 3, 80f, 4, 0, false, false);
+                check(!rejected.Active && host.Active && baseCam.allowDynamicResolution,
+                    "Pair ending during resolution setup restores the camera and leaves the host reusable");
+                baseCam.AfterDynResWrite = null;
+
+                var early = host.BeginPair(4, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+                var stale = host.BeginEye(0, baseCam, 4, 80f, 4, 0, false, false);
+                check(stale.Active && Overlay() && host.TryBeginEyePostFxSafetyScope(baseCam, components, 1),
+                    "Early pair exit begins with all eye features active");
+                early.Dispose();
+                check(host.Active && !host.Coordinator.IsFrameActive && !host.Coordinator.IsEyeActive &&
+                    baseCam.allowDynamicResolution && blur.active && overlayHud.projectionMatrix.Marker != 101,
+                    "Ending a pair first unwinds the eye, its pipeline and camera state");
+                using (var next = host.BeginPair(5, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var eye = host.BeginEye(0, baseCam, 5, 80f, 4, 0, false, false))
+                {
+                    stale.CommitLeftEyeIfAuthorized();
+                    stale.Dispose();
+                    check(next.Active && eye.Active && host.Coordinator.IsEyeActive && !baseCam.allowDynamicResolution,
+                        "A revoked eye cannot commit or release the next pair");
+                }
+
+                using (var pair = host.BeginPair(6, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var eye = host.BeginEye(0, baseCam, 6, 80f, 4, 1, true, false,
+                    new SrpDynamicResolutionGuardChecks.ThrowingRestoreShadowSink()))
+                {
+                    check(eye.Active && Overlay(), "Shadow and overlay scopes active");
+                    overlayHud.ProjectionSetter = _ => throw new InvalidOperationException("overlay restore");
+                }
+                overlayHud.ProjectionSetter = null;
+                var fault = host.LastFaultException as SrpOverlayStereoRollbackException;
+                check(host.Faulted && baseCam.allowDynamicResolution &&
+                    fault?.PrimaryException.Message.Contains("shadow sink restore fault") == true &&
+                    fault.RollbackException.Message == "overlay restore",
+                    "An earlier overlay rollback failure preserves the primary shadow failure");
             }
 
             // Disposed host fails closed with zero cost

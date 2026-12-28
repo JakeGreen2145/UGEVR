@@ -107,7 +107,7 @@ namespace Ugevr
             moveDeadzoneSq = (double)config.MoveDeadzone * config.MoveDeadzone;
         }
 
-        public static bool IsEnvOptInEnabled() => Environment.GetEnvironmentVariable(OptInEnvironmentKey) == "1";
+        public static bool IsEnvOptInEnabled() => RuntimeSettings.OptIn(OptInEnvironmentKey);
 
         public bool Enabled { get { return enabled; } }
         public float CurrentVignetteIntensity { get { return currentVignette; } }
@@ -117,6 +117,19 @@ namespace Ugevr
         {
             return Math.Abs(turnX) <= (config.TurnMode == NativeInputTurnMode.Snap
                 ? config.SnapReleaseThreshold : config.TurnDeadzone);
+        }
+
+        internal NativeInputLocomotionComfortConfig Config { get { return config; } }
+
+        internal NativeInputTurnMode TurnMode
+        {
+            get { return config.TurnMode; }
+            set
+            {
+                var next = config;
+                next.TurnMode = value;
+                UpdateConfig(next);
+            }
         }
 
         public void UpdateConfig(NativeInputLocomotionComfortConfig nextConfig)

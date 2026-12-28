@@ -6,9 +6,38 @@
 
 Initialize once and serialize calls without reentry. Use `Run` or pass the exact prediction from `Predict` to `Finish` with a source or null to skip. Only a successfully waited, in-range image reaches the copy path. The source supplies two distinct eyes for that frame and those views, their actual uniform states and the queue on which both writes were submitted. Keep the pair alive through Finish and any backing heaps alive through completion. No enumerated image may be an eye.
 
+If a focus or size change invalidates the producer after prediction, the
+Unity scheduler accepts `AdvanceXR(XRStep.Skip, frame)` for that exact
+non-Steam prediction. It ends the frame empty and returns to Ready after
+the callback. A stale frame or repeated skip is refused.
+
+The non-Steam Unity scheduler permits one replacement per activation on
+explicit session loss or a valid changed runtime extent. It drains the queue,
+checks destruction results and reopens on the same Unity binding. Continue
+fence polling while Copying. After replacement, read the new dimensions and
+generation before producing fresh eyes. Repeated loss, device changes and
+unconfirmed cleanup cannot authorize another automatic start.
+
 Request a two-slice color array with color attachment, sampled and transfer destination usage. The strict transfer subset accepts only the render-target resource flag, matching typed RGBA8 or BGRA8 UNORM including sRGB, one sample, one mip and identical dimensions. Additional runtime flags or typeless images can cause refusal.
 
 [XR_KHR_D3D12_enable](https://registry.khronos.org/OpenXR/specs/1.1/html/xrspec.html#khr_d3d12_enable-state) specifies render-target state and availability on the binding queue at wait and release. Transfer transitions the eyes to COPY_SOURCE and the selected array to COPY_DEST as needed, copies left and right into slices 0 and 1 and restores all states on the same command list. The loop releases after submission on that queue. Only a queued pair and successful release allow projection. A copy refusal still releases the waited image and ends empty. The report separates transfer status, image index, protocol outcome and raw cleanup results.
+
+## Opt-in SpaceWarp producer
+
+Set both `UGEVR_OPENXR_DEPTH_HANDOFF=1` and `UGEVR_D3D12_DEPTH_CAPTURE_SUBMIT=1`
+before starting the Unity D3D12 scheduler. The trusted producer supplies an
+`XRSpaceWarpFrame` to `AdvanceXR(Finish, ...)` for the exact prediction.
+Supply private, full-eye D32 depth snapshots in COPY_DEST and RGBA16F motion
+in RENDER_TARGET, already ordered on the session queue. Keep all four immutable
+until the fence retires. Supply finite metric clips, scene draw counts,
+the app-space pose delta and verified same-surface RGB NDC deltas
+(`Encoding=4`, `VerifiedHistory=1`). Raw Unity UV motion is ineligible.
+
+The host requires both runtime extensions and matching auxiliary swapchains.
+A rejected handoff never attaches stale layers. An issuer can skip the
+prediction if it lacks valid motion, or use the ordinary color-only finish.
+The scheduler does not infer motion from color or install scene capture hooks.
+The V5 staged transport has a separate queue and remains color-only.
 
 ## Retirement
 

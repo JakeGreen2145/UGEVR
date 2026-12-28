@@ -96,10 +96,11 @@ namespace Ugevr
         public static RenderPipelineKind ClassifyAsset(object pipelineAsset)
         {
             if (pipelineAsset == null) return RenderPipelineKind.BuiltIn;
-            var type = pipelineAsset.GetType();
-            var asmName = type.Assembly != null ? type.Assembly.GetName().Name : null;
-            return ClassifyTypeName(type.FullName, asmName);
+            return ClassifyType(pipelineAsset.GetType());
         }
+
+        internal static RenderPipelineKind ClassifyType(Type type) =>
+            ClassifyTypeName(type.FullName, type.Assembly.GetName().Name);
 
         public static RenderPipelineKind ClassifyTypeName(string fullTypeName, string assemblyName)
         {
@@ -139,31 +140,9 @@ namespace Ugevr
     // so per-frame/per-eye callbacks never box ScriptableRenderContext or invoke reflection.
     public sealed class SrpDispatchChokepoint : IDisposable
     {
-        static readonly MethodInfo BindSrpCameraMethod =
-            typeof(SrpDispatchChokepoint).GetMethod("BindSrpCameraGeneric", BindingFlags.Instance | BindingFlags.NonPublic);
-        static readonly MethodInfo BindSrpContextMethod =
-            typeof(SrpDispatchChokepoint).GetMethod("BindSrpContextGeneric", BindingFlags.Instance | BindingFlags.NonPublic);
-        static readonly MethodInfo BindSrpFrameMethod =
-            typeof(SrpDispatchChokepoint).GetMethod("BindSrpFrameGeneric", BindingFlags.Instance | BindingFlags.NonPublic);
-        static readonly MethodInfo BindBuiltInCameraMethod =
-            typeof(SrpDispatchChokepoint).GetMethod("BindBuiltInCameraGeneric", BindingFlags.Instance | BindingFlags.NonPublic);
-
         readonly Func<object> getCurrentPipeline;
-        readonly Action addSrpCameraBegin, removeSrpCameraBegin;
-        readonly Action addSrpCameraEnd, removeSrpCameraEnd;
-        readonly Action addSrpContextBegin, removeSrpContextBegin;
-        readonly Action addSrpContextEnd, removeSrpContextEnd;
-        readonly Action addSrpFrameBegin, removeSrpFrameBegin;
-        readonly Action addSrpFrameEnd, removeSrpFrameEnd;
-        readonly Action addBuiltInPreRender, removeBuiltInPreRender;
-        readonly Action addBuiltInPostRender, removeBuiltInPostRender;
+        readonly SrpEventPair cameras, context, frame, builtIn;
         readonly Action addPipelineTypeChanged, removePipelineTypeChanged;
-
-        readonly bool hasSrpCameraHooks;
-        readonly bool hasSrpContextHooks;
-        readonly bool hasSrpFrameHooks;
-        readonly bool hasBuiltInHooks;
-        readonly bool hasPipelineTypeChangedHook;
 
         Action<SrpDispatchEvent> listener;
         Action<Exception> faultListener;
@@ -172,9 +151,6 @@ namespace Ugevr
         bool hasCachedAsset;
         SrpPipelineDescriptor currentDescriptor;
         bool attached;
-        bool attachedSrp;
-        bool attachedBuiltIn;
-        bool attachedPipelineTypeChanged;
         bool disposed;
 
         long sequence;
@@ -200,7 +176,7 @@ namespace Ugevr
         public SrpPipelineDescriptor CachedDescriptor => currentDescriptor;
 
         public bool IsAttached => attached;
-        public bool HasPipelineTypeChangedEvent => hasPipelineTypeChangedHook;
+        public bool HasPipelineTypeChangedEvent => addPipelineTypeChanged != null;
         public long EventCount => sequence;
         public int ActiveDepth => activeDepth;
         public int MaxObservedDepth => maxObservedDepth;
@@ -211,9 +187,9 @@ namespace Ugevr
 
         public static SrpDispatchChokepoint CreateForUnity()
         {
-            var cameraType = ResolveUnityType("UnityEngine.Camera");
-            var graphicsSettingsType = ResolveUnityType("UnityEngine.Rendering.GraphicsSettings");
-            var managerType = ResolveUnityType("UnityEngine.Rendering.RenderPipelineManager");
+            var cameraType = SrpReflection.UnityType("UnityEngine.Camera");
+            var graphicsSettingsType = SrpReflection.UnityType("UnityEngine.Rendering.GraphicsSettings");
+            var managerType = SrpReflection.UnityType("UnityEngine.Rendering.RenderPipelineManager");
             return new SrpDispatchChokepoint(new SrpBindingTargets
             {
                 GraphicsSettingsType = graphicsSettingsType,
@@ -226,55 +202,18 @@ namespace Ugevr
         {
             if (targets == null) throw new ArgumentNullException("targets");
 
-            getCurrentPipeline = BindPipelineGetter(targets.GraphicsSettingsType);
+            getCurrentPipeline = SrpReflection.BindPipelineGetter(targets.GraphicsSettingsType, allowLegacy: true);
 
-            if (targets.RenderPipelineManagerType != null)
+            var manager = targets.RenderPipelineManagerType;
+            if (manager != null)
             {
-                hasSrpCameraHooks = TryBindSrpCameraPair(
-                    targets.RenderPipelineManagerType,
-                    "beginCameraRendering",
-                    "endCameraRendering",
-                    out addSrpCameraBegin,
-                    out removeSrpCameraBegin,
-                    out addSrpCameraEnd,
-                    out removeSrpCameraEnd);
-
-                hasSrpContextHooks = TryBindSrpContextPair(
-                    targets.RenderPipelineManagerType,
-                    "beginContextRendering",
-                    "endContextRendering",
-                    out addSrpContextBegin,
-                    out removeSrpContextBegin,
-                    out addSrpContextEnd,
-                    out removeSrpContextEnd);
-
-                if (!hasSrpContextHooks)
-                {
-                    hasSrpFrameHooks = TryBindSrpFramePair(
-                        targets.RenderPipelineManagerType,
-                        "beginFrameRendering",
-                        "endFrameRendering",
-                        out addSrpFrameBegin,
-                        out removeSrpFrameBegin,
-                        out addSrpFrameEnd,
-                        out removeSrpFrameEnd);
-                }
-
-                hasPipelineTypeChangedHook = TryBindPipelineTypeChanged(
-                    targets.RenderPipelineManagerType,
-                    out addPipelineTypeChanged,
-                    out removePipelineTypeChanged);
+                cameras = SrpEventPair.Bind(manager, "CameraRendering", BindCamera);
+                context = SrpEventPair.Bind(manager, "ContextRendering", BindContext);
+                if (context == null)
+                    frame = SrpEventPair.Bind(manager, "FrameRendering", BindFrame);
+                BindPipelineTypeChanged(manager, out addPipelineTypeChanged, out removePipelineTypeChanged);
             }
-
-            if (targets.CameraType != null)
-            {
-                hasBuiltInHooks = TryBindBuiltInCameraPair(
-                    targets.CameraType,
-                    out addBuiltInPreRender,
-                    out removeBuiltInPreRender,
-                    out addBuiltInPostRender,
-                    out removeBuiltInPostRender);
-            }
+            if (targets.CameraType != null) builtIn = BindBuiltIn(targets.CameraType);
 
             RefreshDescriptor();
         }
@@ -302,10 +241,10 @@ namespace Ugevr
                 assetType != null ? assetType.FullName : null,
                 assetType != null && assetType.Assembly != null ? assetType.Assembly.GetName().Name : null,
                 isSrp,
-                isSrp ? hasSrpCameraHooks : hasBuiltInHooks,
-                isSrp && hasSrpContextHooks,
-                isSrp && hasSrpFrameHooks,
-                hasPipelineTypeChangedHook);
+                (isSrp ? cameras : builtIn) != null,
+                isSrp && context != null,
+                isSrp && frame != null,
+                HasPipelineTypeChangedEvent);
 
             if (changed)
             {
@@ -333,7 +272,8 @@ namespace Ugevr
             RefreshDescriptor();
             if (attached) return;
             attached = true;
-            AttachPipelineTypeChangedHook();
+            try { addPipelineTypeChanged?.Invoke(); }
+            catch { Detach(); throw; }
             ReconcileAttachedHooks();
         }
 
@@ -341,136 +281,75 @@ namespace Ugevr
         {
             if (!attached) return;
             attached = false;
-            DetachPipelineTypeChangedHook();
-            DetachSrpHooks();
-            DetachBuiltInHooks();
             activeDepth = 0;
+            try { DetachSrpHooks(); }
+            finally
+            {
+                try { builtIn?.Dispose(); }
+                finally { removePipelineTypeChanged?.Invoke(); }
+            }
         }
 
         public void Dispose()
         {
             if (disposed) return;
             disposed = true;
-            Detach();
             listener = null;
             faultListener = null;
+            Detach();
         }
 
         void ReconcileAttachedHooks()
         {
-            bool isSrp = currentDescriptor != null && currentDescriptor.UsesScriptableRenderContext;
-            if (isSrp)
+            try
             {
-                DetachBuiltInHooks();
-                AttachSrpHooks();
+                if (currentDescriptor.UsesScriptableRenderContext)
+                {
+                    builtIn?.Dispose();
+                    (context ?? frame)?.Attach();
+                    cameras?.Attach();
+                }
+                else
+                {
+                    DetachSrpHooks();
+                    builtIn?.Attach();
+                }
             }
-            else
+            catch
             {
-                DetachSrpHooks();
-                AttachBuiltInHooks();
+                // Do not leave the frame handlers live after a camera failure.
+                Detach();
+                throw;
             }
-        }
-
-        void AttachSrpHooks()
-        {
-            if (attachedSrp) return;
-            if (hasSrpContextHooks)
-            {
-                addSrpContextBegin();
-                addSrpContextEnd();
-            }
-            else if (hasSrpFrameHooks)
-            {
-                addSrpFrameBegin();
-                addSrpFrameEnd();
-            }
-            if (hasSrpCameraHooks)
-            {
-                addSrpCameraBegin();
-                addSrpCameraEnd();
-            }
-            attachedSrp = true;
         }
 
         void DetachSrpHooks()
         {
-            if (!attachedSrp) return;
-            attachedSrp = false;
-            if (hasSrpCameraHooks)
-            {
-                removeSrpCameraEnd();
-                removeSrpCameraBegin();
-            }
-            if (hasSrpContextHooks)
-            {
-                removeSrpContextEnd();
-                removeSrpContextBegin();
-            }
-            else if (hasSrpFrameHooks)
-            {
-                removeSrpFrameEnd();
-                removeSrpFrameBegin();
-            }
-        }
-
-        void AttachPipelineTypeChangedHook()
-        {
-            if (attachedPipelineTypeChanged || !hasPipelineTypeChangedHook) return;
-            addPipelineTypeChanged();
-            attachedPipelineTypeChanged = true;
-        }
-
-        void DetachPipelineTypeChangedHook()
-        {
-            if (!attachedPipelineTypeChanged) return;
-            attachedPipelineTypeChanged = false;
-            removePipelineTypeChanged();
+            try { cameras?.Dispose(); }
+            finally { (context ?? frame)?.Dispose(); }
         }
 
         void OnPipelineTypeChanged()
         {
             if (!attached || disposed) return;
-            try
-            {
-                RefreshDescriptor();
-            }
-            catch (Exception ex)
-            {
-                ++faultCount;
-                lastException = ex;
-                var onFault = faultListener;
-                if (onFault != null)
-                {
-                    try { onFault(ex); }
-                    catch { }
-                }
-            }
+            try { RefreshDescriptor(); }
+            catch (Exception ex) { ReportFault(ex); }
         }
 
-        void AttachBuiltInHooks()
+        void ReportFault(Exception ex)
         {
-            if (attachedBuiltIn || !hasBuiltInHooks) return;
-            addBuiltInPreRender();
-            addBuiltInPostRender();
-            attachedBuiltIn = true;
-        }
-
-        void DetachBuiltInHooks()
-        {
-            if (!attachedBuiltIn) return;
-            attachedBuiltIn = false;
-            removeBuiltInPostRender();
-            removeBuiltInPreRender();
+            ++faultCount;
+            lastException = ex;
+            try { faultListener?.Invoke(ex); }
+            catch { }
         }
 
         void Dispatch(SrpRenderStage stage, object camera, int cameraCount)
         {
             if (!attached || disposed) return;
-
-            // Keep descriptor synchronized if a quality-tier change swapped the pipeline.
-            object asset = getCurrentPipeline != null ? getCurrentPipeline() : null;
-            if (!hasCachedAsset || !ReferenceEquals(asset, cachedAsset))
-                RefreshDescriptor();
+            // A quality-tier change can force event rebinding during a callback.
+            try { RefreshDescriptor(); }
+            catch (Exception ex) { ReportFault(ex); return; }
 
             int depth;
             if (stage == SrpRenderStage.FrameBegin)
@@ -506,243 +385,91 @@ namespace Ugevr
 
             if (handler == null) return;
 
-            // Never propagate managed exceptions into Unity's native render loop.
-            try
+            try { handler(evt); }
+            catch (Exception ex) { ReportFault(ex); }
+        }
+
+        // The signatures differ only in the second argument (camera, list or
+        // array). Close each method once at registration, without boxing context.
+        Delegate BindCamera(EventInfo ev, bool begin) =>
+            BindRenderEvent(ev, begin ? nameof(CameraBegin) : nameof(CameraEnd), null);
+
+        Delegate BindContext(EventInfo ev, bool begin) =>
+            BindRenderEvent(ev, begin ? nameof(ContextBegin) : nameof(ContextEnd), typeof(List<>));
+
+        Delegate BindFrame(EventInfo ev, bool begin) =>
+            BindRenderEvent(ev, begin ? nameof(FrameBegin) : nameof(FrameEnd), typeof(Array));
+
+        Delegate BindRenderEvent(EventInfo ev, string method, Type collection)
+        {
+            var parameters = ev.EventHandlerType.GetMethod("Invoke").GetParameters();
+            if (parameters.Length != 2) return null;
+            var camera = parameters[1].ParameterType;
+            if (collection == typeof(Array))
             {
-                handler(evt);
+                if (!camera.IsArray || camera.GetArrayRank() != 1) return null;
+                camera = camera.GetElementType();
             }
-            catch (Exception ex)
+            else if (collection != null)
             {
-                ++faultCount;
-                lastException = ex;
-                var onFault = faultListener;
-                if (onFault != null)
-                {
-                    try { onFault(ex); }
-                    catch { }
-                }
+                if (!camera.IsGenericType || camera.GetGenericTypeDefinition() != collection) return null;
+                camera = camera.GetGenericArguments()[0];
             }
+            if (camera.IsValueType || camera.IsByRef || camera.IsPointer) return null;
+            var callback = GetType().GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic);
+            return Delegate.CreateDelegate(ev.EventHandlerType, this,
+                callback.MakeGenericMethod(parameters[0].ParameterType, camera));
         }
 
-        static Func<object> BindPipelineGetter(Type graphicsSettingsType)
-        {
-            if (graphicsSettingsType == null) return null;
-            var prop = graphicsSettingsType.GetProperty("currentRenderPipeline", BindingFlags.Static | BindingFlags.Public)
-                    ?? graphicsSettingsType.GetProperty("renderPipelineAsset", BindingFlags.Static | BindingFlags.Public);
-            if (prop == null) return null;
-            var getter = prop.GetGetMethod(false);
-            if (getter == null || !getter.IsStatic || getter.ReturnType.IsValueType) return null;
-            return SrpReflection.BindStaticObjectGetter(prop);
-        }
+        void CameraBegin<TContext, TCamera>(TContext context, TCamera camera) where TCamera : class =>
+            Dispatch(SrpRenderStage.CameraBegin, camera, 1);
+        void CameraEnd<TContext, TCamera>(TContext context, TCamera camera) where TCamera : class =>
+            Dispatch(SrpRenderStage.CameraEnd, camera, 1);
+        void ContextBegin<TContext, TCamera>(TContext context, List<TCamera> cameras) =>
+            Dispatch(SrpRenderStage.FrameBegin, null, cameras?.Count ?? 0);
+        void ContextEnd<TContext, TCamera>(TContext context, List<TCamera> cameras) =>
+            Dispatch(SrpRenderStage.FrameEnd, null, cameras?.Count ?? 0);
+        void FrameBegin<TContext, TCamera>(TContext context, TCamera[] cameras) =>
+            Dispatch(SrpRenderStage.FrameBegin, null, cameras?.Length ?? 0);
+        void FrameEnd<TContext, TCamera>(TContext context, TCamera[] cameras) =>
+            Dispatch(SrpRenderStage.FrameEnd, null, cameras?.Length ?? 0);
 
-        bool TryBindSrpCameraPair(
-            Type managerType,
-            string beginName,
-            string endName,
-            out Action addBegin,
-            out Action removeBegin,
-            out Action addEnd,
-            out Action removeEnd)
-        {
-            addBegin = removeBegin = addEnd = removeEnd = null;
-            var beginEv = managerType.GetEvent(beginName, BindingFlags.Static | BindingFlags.Public);
-            var endEv = managerType.GetEvent(endName, BindingFlags.Static | BindingFlags.Public);
-            if (beginEv == null || endEv == null) return false;
-
-            var beginDelegate = CreateSrpCameraDelegate(beginEv, SrpRenderStage.CameraBegin);
-            var endDelegate = CreateSrpCameraDelegate(endEv, SrpRenderStage.CameraEnd);
-            if (beginDelegate == null || endDelegate == null) return false;
-
-            SrpReflection.BindStaticEvent(beginEv, beginDelegate, out addBegin, out removeBegin);
-            SrpReflection.BindStaticEvent(endEv, endDelegate, out addEnd, out removeEnd);
-            return true;
-        }
-
-        Delegate CreateSrpCameraDelegate(EventInfo ev, SrpRenderStage stage)
-        {
-            var invoke = ev.EventHandlerType.GetMethod("Invoke");
-            if (invoke == null) return null;
-            var parameters = invoke.GetParameters();
-            if (parameters.Length != 2) return null;
-            var binder = BindSrpCameraMethod.MakeGenericMethod(parameters[0].ParameterType, parameters[1].ParameterType);
-            return (Delegate)binder.Invoke(this, new object[] { ev.EventHandlerType, stage });
-        }
-
-        Delegate BindSrpCameraGeneric<TContext, TCamera>(Type handlerType, SrpRenderStage stage)
-            where TCamera : class
-        {
-            Action<TContext, TCamera> callback = stage == SrpRenderStage.CameraBegin
-                ? (Action<TContext, TCamera>)((TContext _, TCamera cam) => Dispatch(SrpRenderStage.CameraBegin, cam, 1))
-                : (Action<TContext, TCamera>)((TContext _, TCamera cam) => Dispatch(SrpRenderStage.CameraEnd, cam, 1));
-            if (handlerType == typeof(Action<TContext, TCamera>))
-                return callback;
-            return Delegate.CreateDelegate(handlerType, callback.Target, callback.Method);
-        }
-
-        bool TryBindSrpContextPair(
-            Type managerType,
-            string beginName,
-            string endName,
-            out Action addBegin,
-            out Action removeBegin,
-            out Action addEnd,
-            out Action removeEnd)
-        {
-            addBegin = removeBegin = addEnd = removeEnd = null;
-            var beginEv = managerType.GetEvent(beginName, BindingFlags.Static | BindingFlags.Public);
-            var endEv = managerType.GetEvent(endName, BindingFlags.Static | BindingFlags.Public);
-            if (beginEv == null || endEv == null) return false;
-
-            var beginDelegate = CreateSrpContextDelegate(beginEv, SrpRenderStage.FrameBegin);
-            var endDelegate = CreateSrpContextDelegate(endEv, SrpRenderStage.FrameEnd);
-            if (beginDelegate == null || endDelegate == null) return false;
-
-            SrpReflection.BindStaticEvent(beginEv, beginDelegate, out addBegin, out removeBegin);
-            SrpReflection.BindStaticEvent(endEv, endDelegate, out addEnd, out removeEnd);
-            return true;
-        }
-
-        Delegate CreateSrpContextDelegate(EventInfo ev, SrpRenderStage stage)
-        {
-            var invoke = ev.EventHandlerType.GetMethod("Invoke");
-            if (invoke == null) return null;
-            var parameters = invoke.GetParameters();
-            if (parameters.Length != 2) return null;
-            var listType = parameters[1].ParameterType;
-            if (!listType.IsGenericType || listType.GetGenericTypeDefinition() != typeof(List<>))
-                return null;
-            var camType = listType.GetGenericArguments()[0];
-            var binder = BindSrpContextMethod.MakeGenericMethod(parameters[0].ParameterType, camType);
-            return (Delegate)binder.Invoke(this, new object[] { ev.EventHandlerType, stage });
-        }
-
-        Delegate BindSrpContextGeneric<TContext, TCamera>(Type handlerType, SrpRenderStage stage)
-            where TCamera : class
-        {
-            Action<TContext, List<TCamera>> callback = stage == SrpRenderStage.FrameBegin
-                ? (Action<TContext, List<TCamera>>)((TContext _, List<TCamera> cams) =>
-                    Dispatch(SrpRenderStage.FrameBegin, null, cams != null ? cams.Count : 0))
-                : (Action<TContext, List<TCamera>>)((TContext _, List<TCamera> cams) =>
-                    Dispatch(SrpRenderStage.FrameEnd, null, cams != null ? cams.Count : 0));
-            if (handlerType == typeof(Action<TContext, List<TCamera>>))
-                return callback;
-            return Delegate.CreateDelegate(handlerType, callback.Target, callback.Method);
-        }
-
-        bool TryBindSrpFramePair(
-            Type managerType,
-            string beginName,
-            string endName,
-            out Action addBegin,
-            out Action removeBegin,
-            out Action addEnd,
-            out Action removeEnd)
-        {
-            addBegin = removeBegin = addEnd = removeEnd = null;
-            var beginEv = managerType.GetEvent(beginName, BindingFlags.Static | BindingFlags.Public);
-            var endEv = managerType.GetEvent(endName, BindingFlags.Static | BindingFlags.Public);
-            if (beginEv == null || endEv == null) return false;
-
-            var beginDelegate = CreateSrpFrameDelegate(beginEv, SrpRenderStage.FrameBegin);
-            var endDelegate = CreateSrpFrameDelegate(endEv, SrpRenderStage.FrameEnd);
-            if (beginDelegate == null || endDelegate == null) return false;
-
-            SrpReflection.BindStaticEvent(beginEv, beginDelegate, out addBegin, out removeBegin);
-            SrpReflection.BindStaticEvent(endEv, endDelegate, out addEnd, out removeEnd);
-            return true;
-        }
-
-        Delegate CreateSrpFrameDelegate(EventInfo ev, SrpRenderStage stage)
-        {
-            var invoke = ev.EventHandlerType.GetMethod("Invoke");
-            if (invoke == null) return null;
-            var parameters = invoke.GetParameters();
-            if (parameters.Length != 2) return null;
-            var arrayType = parameters[1].ParameterType;
-            if (!arrayType.IsArray || arrayType.GetArrayRank() != 1)
-                return null;
-            var camType = arrayType.GetElementType();
-            var binder = BindSrpFrameMethod.MakeGenericMethod(parameters[0].ParameterType, camType);
-            return (Delegate)binder.Invoke(this, new object[] { ev.EventHandlerType, stage });
-        }
-
-        Delegate BindSrpFrameGeneric<TContext, TCamera>(Type handlerType, SrpRenderStage stage)
-            where TCamera : class
-        {
-            Action<TContext, TCamera[]> callback = stage == SrpRenderStage.FrameBegin
-                ? (Action<TContext, TCamera[]>)((TContext _, TCamera[] cams) =>
-                    Dispatch(SrpRenderStage.FrameBegin, null, cams != null ? cams.Length : 0))
-                : (Action<TContext, TCamera[]>)((TContext _, TCamera[] cams) =>
-                    Dispatch(SrpRenderStage.FrameEnd, null, cams != null ? cams.Length : 0));
-            if (handlerType == typeof(Action<TContext, TCamera[]>))
-                return callback;
-            return Delegate.CreateDelegate(handlerType, callback.Target, callback.Method);
-        }
-
-        bool TryBindPipelineTypeChanged(
-            Type managerType,
-            out Action add,
-            out Action remove)
+        void BindPipelineTypeChanged(Type managerType, out Action add, out Action remove)
         {
             add = remove = null;
             var ev = managerType.GetEvent("activeRenderPipelineTypeChanged", BindingFlags.Static | BindingFlags.Public);
-            if (ev == null) return false;
-            var invoke = ev.EventHandlerType.GetMethod("Invoke");
-            if (invoke == null || invoke.GetParameters().Length != 0) return false;
-
-            Action handler = OnPipelineTypeChanged;
-            Delegate typed = ev.EventHandlerType == typeof(Action)
-                ? (Delegate)handler
-                : Delegate.CreateDelegate(ev.EventHandlerType, handler.Target, handler.Method);
+            if (ev == null || ev.EventHandlerType.GetMethod("Invoke").GetParameters().Length != 0) return;
+            var typed = Delegate.CreateDelegate(ev.EventHandlerType, this, nameof(OnPipelineTypeChanged));
             SrpReflection.BindStaticEvent(ev, typed, out add, out remove);
-            return true;
         }
 
-        bool TryBindBuiltInCameraPair(
-            Type cameraType,
-            out Action addPre,
-            out Action removePre,
-            out Action addPost,
-            out Action removePost)
+        SrpEventPair BindBuiltIn(Type camera)
         {
-            addPre = removePre = addPost = removePost = null;
-            var preField = cameraType.GetField("onPreRender", BindingFlags.Static | BindingFlags.Public);
-            var postField = cameraType.GetField("onPostRender", BindingFlags.Static | BindingFlags.Public);
-            if (preField == null || postField == null) return false;
-
-            var preInvoke = preField.FieldType.GetMethod("Invoke");
-            var postInvoke = postField.FieldType.GetMethod("Invoke");
-            if (preInvoke == null || postInvoke == null) return false;
-            var preParams = preInvoke.GetParameters();
-            var postParams = postInvoke.GetParameters();
-            if (preParams.Length != 1 || postParams.Length != 1) return false;
-
-            var binder = BindBuiltInCameraMethod.MakeGenericMethod(preParams[0].ParameterType);
-            var preDel = (Delegate)binder.Invoke(this, new object[] { preField.FieldType, SrpRenderStage.CameraBegin });
-            var postDel = (Delegate)binder.Invoke(this, new object[] { postField.FieldType, SrpRenderStage.CameraEnd });
-
-            addPre = () => preField.SetValue(null, Delegate.Combine((Delegate)preField.GetValue(null), preDel));
-            removePre = () => preField.SetValue(null, Delegate.Remove((Delegate)preField.GetValue(null), preDel));
-            addPost = () => postField.SetValue(null, Delegate.Combine((Delegate)postField.GetValue(null), postDel));
-            removePost = () => postField.SetValue(null, Delegate.Remove((Delegate)postField.GetValue(null), postDel));
-            return true;
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.Public;
+            var pre = camera.GetField("onPreRender", flags);
+            var post = camera.GetField("onPostRender", flags);
+            if (pre == null || post == null) return null;
+            var begin = BindField(pre, nameof(BuiltInBegin));
+            var end = BindField(post, nameof(BuiltInEnd));
+            if (begin == null || end == null) return null;
+            return new SrpEventPair(
+                () => pre.SetValue(null, Delegate.Combine((Delegate)pre.GetValue(null), begin)),
+                () => pre.SetValue(null, Delegate.Remove((Delegate)pre.GetValue(null), begin)),
+                () => post.SetValue(null, Delegate.Combine((Delegate)post.GetValue(null), end)),
+                () => post.SetValue(null, Delegate.Remove((Delegate)post.GetValue(null), end)));
         }
 
-        Delegate BindBuiltInCameraGeneric<TCamera>(Type delegateType, SrpRenderStage stage)
-            where TCamera : class
+        Delegate BindField(FieldInfo field, string method)
         {
-            Action<TCamera> callback = stage == SrpRenderStage.CameraBegin
-                ? (Action<TCamera>)((TCamera cam) => Dispatch(SrpRenderStage.CameraBegin, cam, 1))
-                : (Action<TCamera>)((TCamera cam) => Dispatch(SrpRenderStage.CameraEnd, cam, 1));
-            if (delegateType == typeof(Action<TCamera>))
-                return callback;
-            return Delegate.CreateDelegate(delegateType, callback.Target, callback.Method);
+            var args = field.FieldType.GetMethod("Invoke")?.GetParameters();
+            if (args == null || args.Length != 1 || args[0].ParameterType.IsValueType) return null;
+            var callback = GetType().GetMethod(method, BindingFlags.Instance | BindingFlags.NonPublic);
+            return Delegate.CreateDelegate(field.FieldType, this, callback.MakeGenericMethod(args[0].ParameterType));
         }
 
-        static Type ResolveUnityType(string fullName)
-        {
-            return Type.GetType(fullName + ", UnityEngine.CoreModule", false)
-                ?? Type.GetType(fullName + ", UnityEngine", false);
-        }
+        void BuiltInBegin<TCamera>(TCamera camera) where TCamera : class =>
+            Dispatch(SrpRenderStage.CameraBegin, camera, 1);
+        void BuiltInEnd<TCamera>(TCamera camera) where TCamera : class =>
+            Dispatch(SrpRenderStage.CameraEnd, camera, 1);
     }
 }

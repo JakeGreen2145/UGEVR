@@ -60,17 +60,26 @@ float Clamp01(float v) noexcept {
 
 } // namespace
 
+bool ReuseCenter(const EyeFoveationCenter& uploaded, const EyeFoveationCenter& requested,
+                 float threshold) noexcept {
+    if (!(threshold >= 0.f && threshold <= 0.1f)) threshold = 0.005f;
+    if (!requested.usedEyeTracking && requested.u == 0.5f && requested.v == 0.5f)
+        threshold = 0.f; // Complete even the last sub-threshold step back to FFR.
+    const float dx = requested.u - uploaded.u, dy = requested.v - uploaded.v;
+    return dx*dx + dy*dy <= threshold*threshold;
+}
+
 EyeFoveationCenter ResolveEyeFoveationCenter(
     const GazeSample& gaze,
     const XrFovf& eyeFov,
     FoveationMode mode) noexcept {
     EyeFoveationCenter out{};
-    if (!IsValidFov(eyeFov)) {
-        out.u = 0.5f;
-        out.v = 0.5f;
-        out.usedEyeTracking = false;
-        return out;
+    if (!IsValidFov(eyeFov) || mode != FoveationMode::EyeTrackedWithFfrFallback) return out;
+    if (gaze.projected) {
+        if (!std::isfinite(gaze.centerX) || !std::isfinite(gaze.centerY)) return out;
+        return {Clamp01(gaze.centerX), Clamp01(gaze.centerY), gaze.valid};
     }
+    if (!gaze.valid) return out;
 
     const float tanL = std::tan(eyeFov.angleLeft);
     const float tanR = std::tan(eyeFov.angleRight);
@@ -78,17 +87,6 @@ EyeFoveationCenter ResolveEyeFoveationCenter(
     const float tanD = std::tan(eyeFov.angleDown);
     const float spanX = tanR - tanL;
     const float spanY = tanU - tanD;
-
-    // Exact lens optical axis (0, 0, -1) in D3D UV space for FFR fallback.
-    const float ffrU = Clamp01((0.0f - tanL) / spanX);
-    const float ffrV = Clamp01((tanU - 0.0f) / spanY);
-    out.u = ffrU;
-    out.v = ffrV;
-    out.usedEyeTracking = false;
-
-    if (mode != FoveationMode::EyeTrackedWithFfrFallback || !gaze.valid) {
-        return out;
-    }
 
     const auto& q = gaze.pose.orientation;
     if (!std::isfinite(q.x) || !std::isfinite(q.y) || !std::isfinite(q.z) || !std::isfinite(q.w)) {

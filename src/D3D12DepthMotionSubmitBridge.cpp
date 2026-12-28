@@ -23,7 +23,6 @@ bool ValidateSwapchainBinding(const OpenXrSwapchainBinding& b, XrSession activeS
 }
 
 bool AreDepthFormatsCopyCompatible(DXGI_FORMAT srcFmt, DXGI_FORMAT dstFmt) noexcept {
-    if (srcFmt == dstFmt) return true;
     auto group = [](DXGI_FORMAT f) noexcept -> int {
         switch (f) {
         case DXGI_FORMAT_D32_FLOAT:
@@ -172,6 +171,46 @@ bool D3D12DepthMotionSubmitBridge::FinishEyeCapture(
     return true;
 }
 
+bool D3D12DepthMotionSubmitBridge::SetEyeSnapshots(uint32_t eyeIndex, uint64_t frameNumber,
+    ID3D12Resource* depth, ID3D12Resource* motion, float nearZ, float farZ,
+    bool reversed, uint32_t sceneDraws, uint32_t width, uint32_t height) noexcept {
+    if (eyeIndex >= slots_.size()) return false;
+    auto& slot = slots_[eyeIndex];
+    slot = {};
+    if (!initialized_ || !config_.enableSpaceWarp || !frameNumber || !depth || !motion ||
+        !IsValidClipRange(nearZ, farZ) || sceneDraws < 2) return false;
+    for (auto* resource : {depth, motion}) {
+        Microsoft::WRL::ComPtr<ID3D12Device> owner;
+        const auto desc = resource->GetDesc();
+        if (FAILED(resource->GetDevice(IID_PPV_ARGS(&owner))) || owner.Get() != device_.Get() ||
+            desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.Width != width ||
+            desc.Height != height || desc.DepthOrArraySize != 1 || desc.MipLevels != 1 ||
+            desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality != 0) return false;
+    }
+    const auto desc = depth->GetDesc();
+    if ((desc.Format != DXGI_FORMAT_R32_TYPELESS && desc.Format != DXGI_FORMAT_D32_FLOAT) ||
+        motion->GetDesc().Format != DXGI_FORMAT_R16G16B16A16_FLOAT ||
+        !(motion->GetDesc().Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET)) return false;
+    ugevr::depth::MotionVectorCaptureDescriptor verified{};
+    verified.valid = 1;
+    verified.encoding = ugevr::depth::MotionVectorEncoding::SpaceWarpRgba16F;
+    verified.target.dxgiFormat = DXGI_FORMAT_R16G16B16A16_FLOAT;
+    verified.target.width = width;
+    verified.target.height = height;
+    if (!SetVerifiedSpaceWarpMotion(eyeIndex, frameNumber, motion,
+        D3D12_RESOURCE_STATE_RENDER_TARGET, verified)) return false;
+    slot.snapshot.depthResource = depth;
+    slot.snapshot.depthDesc = desc;
+    slot.snapshot.depthViewFormat = DXGI_FORMAT_D32_FLOAT;
+    slot.snapshot.depthReversedZ = reversed;
+    slot.snapshot.depthSceneDraws = sceneDraws;
+    slot.nearZ = nearZ;
+    slot.farZ = farZ;
+    slot.frameNumber = frameNumber;
+    slot.depthValid = true;
+    return true;
+}
+
 bool D3D12DepthMotionSubmitBridge::SetVerifiedSpaceWarpMotion(
     uint32_t eyeIndex,
     uint64_t frameNumber,
@@ -206,13 +245,17 @@ bool D3D12DepthMotionSubmitBridge::ValidateStereoCopySpec(const StereoCopySpec& 
     if (!spec.leftSrc || !spec.rightSrc || !spec.dstSwapchainTex || spec.width == 0 || spec.height == 0) {
         return false;
     }
-    return spec.dstDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
+    return spec.leftSrc != spec.rightSrc && spec.leftSrc != spec.dstSwapchainTex &&
+           spec.rightSrc != spec.dstSwapchainTex &&
+           spec.leftDesc.SampleDesc.Count == 1 && spec.rightDesc.SampleDesc.Count == 1 &&
+           spec.dstDesc.SampleDesc.Count == 1 &&
+           spec.dstDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
            spec.leftDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
            spec.rightDesc.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D &&
            spec.dstDesc.DepthOrArraySize >= 2 &&
-           spec.dstDesc.Width >= spec.width && spec.dstDesc.Height >= spec.height &&
-           spec.leftDesc.Width >= spec.width && spec.leftDesc.Height >= spec.height &&
-           spec.rightDesc.Width >= spec.width && spec.rightDesc.Height >= spec.height;
+           spec.dstDesc.Width == spec.width && spec.dstDesc.Height == spec.height &&
+           spec.leftDesc.Width == spec.width && spec.leftDesc.Height == spec.height &&
+           spec.rightDesc.Width == spec.width && spec.rightDesc.Height == spec.height;
 }
 
 bool D3D12DepthMotionSubmitBridge::CopyStereoPairsToSwapchains(
@@ -292,7 +335,7 @@ bool D3D12DepthMotionSubmitBridge::CopyStereoPairsToSwapchains(
         const UINT leftDstSub = 0u;
         const UINT rightDstSub = mipLevels;
 
-        D3D12_BOX box{0, 0, 0, spec.width, spec.height, 1};
+        // Depth/stencil copies require an entire subresource and a null source box.
         D3D12_TEXTURE_COPY_LOCATION srcLoc{};
         srcLoc.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
         srcLoc.SubresourceIndex = 0;
@@ -303,11 +346,11 @@ bool D3D12DepthMotionSubmitBridge::CopyStereoPairsToSwapchains(
 
         srcLoc.pResource = spec.leftSrc;
         dstLoc.SubresourceIndex = leftDstSub;
-        cmdList_->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, &box);
+        cmdList_->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
 
         srcLoc.pResource = spec.rightSrc;
         dstLoc.SubresourceIndex = rightDstSub;
-        cmdList_->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, &box);
+        cmdList_->CopyTextureRegion(&dstLoc, 0, 0, 0, &srcLoc, nullptr);
     }
 
     if (restoreCount > 0) {
@@ -376,11 +419,12 @@ bool D3D12DepthMotionSubmitBridge::PrepareFrameForSubmit(
     RetireInternalCompleted();
 
     if (!config_.enabled) return false;
-    if (frame.number == 0 || frame.displayTime == 0 || !sessionQueue) {
+    if (!frame.generation || !frame.number || frame.displayTime <= 0 || !sessionQueue ||
+        (producerFence == nullptr) != (producerFenceValue == 0)) {
         failClosedCount_++;
         return false;
     }
-    if (!ValidateSwapchainBinding(depthBinding, activeSession)) {
+    if (activeSession == blockedSession_ || !ValidateSwapchainBinding(depthBinding, activeSession)) {
         failClosedCount_++;
         return false;
     }
@@ -395,7 +439,11 @@ bool D3D12DepthMotionSubmitBridge::PrepareFrameForSubmit(
     const auto& lDesc = slots_[0].snapshot.depthDesc;
     const auto& rDesc = slots_[1].snapshot.depthDesc;
     if (lDesc.Width == 0 || lDesc.Height == 0 ||
-        lDesc.Width != rDesc.Width || lDesc.Height != rDesc.Height) {
+        lDesc.Width != rDesc.Width || lDesc.Height != rDesc.Height ||
+        lDesc.Width > INT32_MAX || lDesc.Height > INT32_MAX ||
+        slots_[0].nearZ != slots_[1].nearZ || slots_[0].farZ != slots_[1].farZ ||
+        slots_[0].snapshot.depthReversedZ != slots_[1].snapshot.depthReversedZ ||
+        slots_[0].snapshot.depthResource.Get() == slots_[1].snapshot.depthResource.Get()) {
         failClosedCount_++;
         return false;
     }
@@ -403,24 +451,35 @@ bool D3D12DepthMotionSubmitBridge::PrepareFrameForSubmit(
     const uint32_t depthH = lDesc.Height;
 
     // Acquire -> Wait -> Copy -> Release OpenXR depth swapchain image.
-    XrSwapchainImageAcquireInfo acqInfo{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+    // Qualified successes (timeout/loss pending) never authorize a copy.
+    // A release is legal only after the acquired image became available.
+    bool abortSession = false;
+    auto acquireReady = [&](const OpenXrSwapchainBinding& binding, uint32_t& index, bool& release) {
+        XrSwapchainImageAcquireInfo acquire{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
+        const auto acquired = binding.acquire(binding.swapchain, &acquire, &index);
+        if (XR_FAILED(acquired)) {
+            abortSession |= acquired == XR_ERROR_SESSION_LOST || acquired == XR_ERROR_INSTANCE_LOST;
+            return false;
+        }
+        XrSwapchainImageWaitInfo wait{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, XR_INFINITE_DURATION};
+        const auto waited = binding.waitImage(binding.swapchain, &wait);
+        release = waited == XR_SUCCESS || waited == XR_SESSION_LOSS_PENDING;
+        // Without a successful wait the next wait could select the old
+        // image instead of the newly acquired one. Require a new session.
+        abortSession |= acquired != XR_SUCCESS || waited != XR_SUCCESS;
+        return acquired == XR_SUCCESS && waited == XR_SUCCESS &&
+               index < binding.imageCount && binding.images[index].texture;
+    };
     uint32_t depthIndex = 0;
-    if (XR_FAILED(depthBinding.acquire(depthBinding.swapchain, &acqInfo, &depthIndex)) ||
-        depthIndex >= depthBinding.imageCount ||
-        !depthBinding.images[depthIndex].texture) {
-        failClosedCount_++;
-        return false;
-    }
-
     bool depthCopied = false;
-    bool mvAcquired = false;
+    bool depthReady = false;
+    bool mvReady = false;
     bool mvBatched = false;
     uint32_t mvW = 0;
     uint32_t mvH = 0;
-    XrSwapchainImageWaitInfo waitInfo{XR_TYPE_SWAPCHAIN_IMAGE_WAIT_INFO, nullptr, XR_INFINITE_DURATION};
     XrSwapchainImageReleaseInfo relInfo{XR_TYPE_SWAPCHAIN_IMAGE_RELEASE_INFO};
 
-    if (XR_SUCCEEDED(depthBinding.waitImage(depthBinding.swapchain, &waitInfo))) {
+    if (acquireReady(depthBinding, depthIndex, depthReady)) {
         ID3D12Resource* dstDepth = depthBinding.images[depthIndex].texture;
         const auto dstDepthDesc = dstDepth->GetDesc();
         if (AreDepthFormatsCopyCompatible(lDesc.Format, dstDepthDesc.Format) &&
@@ -456,50 +515,45 @@ bool D3D12DepthMotionSubmitBridge::PrepareFrameForSubmit(
                     mvW = slots_[0].verifiedMotionDesc.target.width;
                     mvH = slots_[0].verifiedMotionDesc.target.height;
                     uint32_t mvIndex = 0;
-                    if (XR_SUCCEEDED(motionBinding->acquire(motionBinding->swapchain, &acqInfo, &mvIndex))) {
-                        mvAcquired = true;
-                        if (mvIndex < motionBinding->imageCount &&
-                            motionBinding->images[mvIndex].texture &&
-                            XR_SUCCEEDED(motionBinding->waitImage(motionBinding->swapchain, &waitInfo))) {
-                            ID3D12Resource* dstMv = motionBinding->images[mvIndex].texture;
-                            const auto dstMvDesc = dstMv->GetDesc();
-                            if (dstMvDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ||
-                                dstMvDesc.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS) {
-                                StereoCopySpec mvSpec{};
-                                mvSpec.leftSrc = slots_[0].verifiedMotionResource.Get();
-                                mvSpec.leftSrcState = slots_[0].verifiedMotionState;
-                                mvSpec.leftDesc = mvSpec.leftSrc->GetDesc();
-                                mvSpec.rightSrc = slots_[1].verifiedMotionResource.Get();
-                                mvSpec.rightSrcState = slots_[1].verifiedMotionState;
-                                mvSpec.rightDesc = mvSpec.rightSrc->GetDesc();
-                                mvSpec.dstSwapchainTex = dstMv;
-                                mvSpec.dstSwapchainState = motionBinding->swapchainState;
-                                mvSpec.dstDesc = dstMvDesc;
-                                mvSpec.width = mvW;
-                                mvSpec.height = mvH;
-                                const bool distinctFromDepth =
-                                    mvSpec.leftSrc != specs[0].leftSrc &&
-                                    mvSpec.leftSrc != specs[0].rightSrc &&
-                                    mvSpec.leftSrc != specs[0].dstSwapchainTex &&
-                                    mvSpec.rightSrc != specs[0].leftSrc &&
-                                    mvSpec.rightSrc != specs[0].rightSrc &&
-                                    mvSpec.rightSrc != specs[0].dstSwapchainTex &&
-                                    mvSpec.dstSwapchainTex != specs[0].leftSrc &&
-                                    mvSpec.dstSwapchainTex != specs[0].rightSrc &&
-                                    mvSpec.dstSwapchainTex != specs[0].dstSwapchainTex &&
-                                    mvSpec.dstSwapchainTex != mvSpec.leftSrc &&
-                                    mvSpec.dstSwapchainTex != mvSpec.rightSrc;
-                                if (distinctFromDepth && ValidateStereoCopySpec(mvSpec)) {
-                                    specs[1] = mvSpec;
-                                    specCount = 2u;
-                                    mvBatched = true;
-                                }
+                    if (acquireReady(*motionBinding, mvIndex, mvReady)) {
+                        ID3D12Resource* dstMv = motionBinding->images[mvIndex].texture;
+                        const auto dstMvDesc = dstMv->GetDesc();
+                        if (dstMvDesc.Format == DXGI_FORMAT_R16G16B16A16_FLOAT ||
+                            dstMvDesc.Format == DXGI_FORMAT_R16G16B16A16_TYPELESS) {
+                            StereoCopySpec mvSpec{};
+                            mvSpec.leftSrc = slots_[0].verifiedMotionResource.Get();
+                            mvSpec.leftSrcState = slots_[0].verifiedMotionState;
+                            mvSpec.leftDesc = mvSpec.leftSrc->GetDesc();
+                            mvSpec.rightSrc = slots_[1].verifiedMotionResource.Get();
+                            mvSpec.rightSrcState = slots_[1].verifiedMotionState;
+                            mvSpec.rightDesc = mvSpec.rightSrc->GetDesc();
+                            mvSpec.dstSwapchainTex = dstMv;
+                            mvSpec.dstSwapchainState = motionBinding->swapchainState;
+                            mvSpec.dstDesc = dstMvDesc;
+                            mvSpec.width = mvW;
+                            mvSpec.height = mvH;
+                            const bool distinctFromDepth =
+                                mvSpec.leftSrc != specs[0].leftSrc &&
+                                mvSpec.leftSrc != specs[0].rightSrc &&
+                                mvSpec.leftSrc != specs[0].dstSwapchainTex &&
+                                mvSpec.rightSrc != specs[0].leftSrc &&
+                                mvSpec.rightSrc != specs[0].rightSrc &&
+                                mvSpec.rightSrc != specs[0].dstSwapchainTex &&
+                                mvSpec.dstSwapchainTex != specs[0].leftSrc &&
+                                mvSpec.dstSwapchainTex != specs[0].rightSrc &&
+                                mvSpec.dstSwapchainTex != specs[0].dstSwapchainTex &&
+                                mvSpec.dstSwapchainTex != mvSpec.leftSrc &&
+                                mvSpec.dstSwapchainTex != mvSpec.rightSrc;
+                            if (distinctFromDepth && ValidateStereoCopySpec(mvSpec)) {
+                                specs[1] = mvSpec;
+                                specCount = 2u;
+                                mvBatched = true;
                             }
                         }
                     }
                 }
 
-                depthCopied = CopyStereoPairsToSwapchains(
+                depthCopied = !abortSession && CopyStereoPairsToSwapchains(
                     sessionQueue,
                     specs,
                     specCount,
@@ -509,12 +563,15 @@ bool D3D12DepthMotionSubmitBridge::PrepareFrameForSubmit(
         }
     }
 
-    const XrResult relResult = depthBinding.release(depthBinding.swapchain, &relInfo);
+    const XrResult relResult = depthReady ? depthBinding.release(depthBinding.swapchain, &relInfo)
+                                          : XR_ERROR_RUNTIME_FAILURE;
     XrResult mvRel = XR_ERROR_RUNTIME_FAILURE;
-    if (mvAcquired) {
+    if (mvReady) {
         mvRel = motionBinding->release(motionBinding->swapchain, &relInfo);
     }
-    if (!depthCopied || XR_FAILED(relResult)) {
+    if (abortSession || (depthReady && relResult != XR_SUCCESS) || (mvReady && mvRel != XR_SUCCESS))
+        blockedSession_ = activeSession;
+    if (!depthCopied || blockedSession_ == activeSession) {
         failClosedCount_++;
         return false;
     }
@@ -547,7 +604,7 @@ bool D3D12DepthMotionSubmitBridge::PrepareFrameForSubmit(
         d.sceneDrawCalls = slots_[eye].snapshot.depthSceneDraws;
     }
 
-    if (mvBatched && XR_SUCCEEDED(mvRel)) {
+    if (mvBatched && mvRel == XR_SUCCESS) {
         ext.motionImageReleasedForFrame = true;
         ext.enableSpaceWarp = true;
         ext.motionSwapchain = motionBinding->swapchain;
@@ -561,7 +618,7 @@ bool D3D12DepthMotionSubmitBridge::PrepareFrameForSubmit(
     }
 
     preparedExt_ = ext;
-    preparedFrameNumber_ = frame.number;
+    preparedFrame_ = frame;
     preparedValid_ = true;
     framesPrepared_++;
     depthSubmissions_++;
@@ -573,7 +630,7 @@ bool D3D12DepthMotionSubmitBridge::FillProjectionExtensions(
     openxr::D3D12ProjectionExtensions& out) const noexcept {
     out = {};
     if (!config_.enabled || !preparedValid_ ||
-        preparedFrameNumber_ != frame.number ||
+        preparedFrame_.generation != frame.generation || preparedFrame_.number != frame.number ||
         preparedExt_.frameDisplayTime != frame.displayTime) {
         return false;
     }
@@ -673,7 +730,7 @@ bool D3D12DepthMotionSubmitBridge::DrainForShutdown(
 
 void D3D12DepthMotionSubmitBridge::ClearPrepared() noexcept {
     preparedValid_ = false;
-    preparedFrameNumber_ = 0;
+    preparedFrame_ = {};
     preparedExt_ = {};
 }
 

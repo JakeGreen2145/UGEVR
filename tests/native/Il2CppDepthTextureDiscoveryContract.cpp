@@ -1,38 +1,11 @@
 #include "../../src/Il2CppDepthTextureDiscovery.h"
 
-#include <atomic>
+#include "AllocationProbe.h"
 #include <cstdio>
 #include <cstdlib>
-#include <new>
 #include <thread>
 
 using namespace ugevr::il2cpp;
-
-// Live operator new / delete heap-allocation counter for 1,000-frame 0-alloc proof.
-namespace {
-std::atomic<bool> g_countAllocs{false};
-std::atomic<size_t> g_allocCount{0u};
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (g_countAllocs.load(std::memory_order_relaxed)) {
-        g_allocCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-    void* p = std::malloc(size == 0 ? 1u : size);
-    if (!p) throw std::bad_alloc();
-    return p;
-}
-
-void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
-    if (g_countAllocs.load(std::memory_order_relaxed)) {
-        g_allocCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-    return std::malloc(size == 0 ? 1u : size);
-}
-
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
 
 namespace {
 
@@ -44,64 +17,27 @@ constexpr uint32_t kFaultOnGetDepthMode = 1u << 4;
 constexpr uint32_t kFaultOnGetGlobalTexture = 1u << 5;
 constexpr uint32_t kNoBoundGlobalTextures = 1u << 6;
 
-void Require(bool cond, const char* msg) {
-    if (!cond) {
-        std::fprintf(stderr, "ASSERT FAILED: %s\n", msg);
-        std::exit(1);
-    }
-}
-
 struct MockControls {
-    HMODULE mod = nullptr;
-    void (*ResetState)(uint32_t) = nullptr;
-    void (*SetFlags)(uint32_t) = nullptr;
-    void* (*GetMainCamera)() = nullptr;
-    void* (*GetOverlayCamera)() = nullptr;
-    void* (*GetWrongTypeObject)() = nullptr;
-    void* (*GetExtraCamera)(size_t) = nullptr;
-    void (*DestroyMainCamera)() = nullptr;
-    void (*ReplaceMainCameraNativePtr)() = nullptr;
-    int32_t (*GetReplacementCameraMode)() = nullptr;
-    uint32_t (*GetReplacementSetterCalls)() = nullptr;
-    uint32_t (*ActiveGcHandles)() = nullptr;
-    uint32_t (*FreeGcHandleCalls)() = nullptr;
-    uint32_t (*StringNewCalls)() = nullptr;
-    uint32_t (*PropertyToIdCalls)() = nullptr;
-    Il2CppDepthMarshalObjectFn MarshalNativeToManaged = nullptr;
-
-    void Load(const wchar_t* path) {
-        mod = LoadLibraryW(path);
-        Require(mod != nullptr, "LoadLibraryW mock depth DLL failed");
-        ResetState = reinterpret_cast<void(*)(uint32_t)>(GetProcAddress(mod, "MockResetState"));
-        SetFlags = reinterpret_cast<void(*)(uint32_t)>(GetProcAddress(mod, "MockSetFlags"));
-        GetMainCamera = reinterpret_cast<void*(*)()>(GetProcAddress(mod, "MockGetMainCamera"));
-        GetOverlayCamera = reinterpret_cast<void*(*)()>(GetProcAddress(mod, "MockGetOverlayCamera"));
-        GetWrongTypeObject = reinterpret_cast<void*(*)()>(GetProcAddress(mod, "MockGetWrongTypeObject"));
-        GetExtraCamera = reinterpret_cast<void*(*)(size_t)>(GetProcAddress(mod, "MockGetExtraCamera"));
-        DestroyMainCamera = reinterpret_cast<void(*)()>(GetProcAddress(mod, "MockDestroyMainCamera"));
-        ReplaceMainCameraNativePtr = reinterpret_cast<void(*)()>(GetProcAddress(mod, "MockReplaceMainCameraNativePtr"));
-        GetReplacementCameraMode = reinterpret_cast<int32_t(*)()>(GetProcAddress(mod, "MockGetReplacementCameraMode"));
-        GetReplacementSetterCalls = reinterpret_cast<uint32_t(*)()>(GetProcAddress(mod, "MockGetReplacementSetterCalls"));
-        ActiveGcHandles = reinterpret_cast<uint32_t(*)()>(GetProcAddress(mod, "MockActiveGcHandles"));
-        FreeGcHandleCalls = reinterpret_cast<uint32_t(*)()>(GetProcAddress(mod, "MockFreeGcHandleCalls"));
-        StringNewCalls = reinterpret_cast<uint32_t(*)()>(GetProcAddress(mod, "MockStringNewCalls"));
-        PropertyToIdCalls = reinterpret_cast<uint32_t(*)()>(GetProcAddress(mod, "MockPropertyToIdCalls"));
-        MarshalNativeToManaged = reinterpret_cast<Il2CppDepthMarshalObjectFn>(GetProcAddress(mod, "MockMarshalNativeToManaged"));
-        Require(ResetState && SetFlags && GetMainCamera && GetOverlayCamera && GetWrongTypeObject &&
-                GetExtraCamera && DestroyMainCamera && ReplaceMainCameraNativePtr &&
-                GetReplacementCameraMode && GetReplacementSetterCalls && ActiveGcHandles &&
-                FreeGcHandleCalls && StringNewCalls && PropertyToIdCalls && MarshalNativeToManaged,
-            "Missing mock export");
-    }
-
-    ~MockControls() {
-        if (mod) FreeLibrary(mod);
-    }
+    HMODULE mod;
+    void (*ResetState)(uint32_t) = Symbol<decltype(ResetState)>(mod, "MockResetState");
+    void (*SetFlags)(uint32_t) = Symbol<decltype(SetFlags)>(mod, "MockSetFlags");
+    void* (*GetMainCamera)() = Symbol<decltype(GetMainCamera)>(mod, "MockGetMainCamera");
+    void* (*GetOverlayCamera)() = Symbol<decltype(GetOverlayCamera)>(mod, "MockGetOverlayCamera");
+    void* (*GetWrongTypeObject)() = Symbol<decltype(GetWrongTypeObject)>(mod, "MockGetWrongTypeObject");
+    void* (*GetExtraCamera)(size_t) = Symbol<decltype(GetExtraCamera)>(mod, "MockGetExtraCamera");
+    void (*DestroyMainCamera)() = Symbol<decltype(DestroyMainCamera)>(mod, "MockDestroyMainCamera");
+    void (*ReplaceMainCameraNativePtr)() = Symbol<decltype(ReplaceMainCameraNativePtr)>(mod, "MockReplaceMainCameraNativePtr");
+    int32_t (*GetReplacementCameraMode)() = Symbol<decltype(GetReplacementCameraMode)>(mod, "MockGetReplacementCameraMode");
+    uint32_t (*GetReplacementSetterCalls)() = Symbol<decltype(GetReplacementSetterCalls)>(mod, "MockGetReplacementSetterCalls");
+    uint32_t (*ActiveGcHandles)() = Symbol<decltype(ActiveGcHandles)>(mod, "MockActiveGcHandles");
+    uint32_t (*FreeGcHandleCalls)() = Symbol<decltype(FreeGcHandleCalls)>(mod, "MockFreeGcHandleCalls");
+    uint32_t (*StringNewCalls)() = Symbol<decltype(StringNewCalls)>(mod, "MockStringNewCalls");
+    uint32_t (*PropertyToIdCalls)() = Symbol<decltype(PropertyToIdCalls)>(mod, "MockPropertyToIdCalls");
+    Il2CppDepthMarshalObjectFn MarshalNativeToManaged = Symbol<decltype(MarshalNativeToManaged)>(mod, "MockMarshalNativeToManaged");
 };
 
-void RunSuite(const wchar_t* dllPath, bool isUnity6000) {
-    MockControls mock;
-    mock.Load(dllPath);
+int RunSuite(HMODULE mod, bool isUnity6000) {
+    MockControls mock{mod};
 
     Il2CppRuntimeApi api;
     Require(api.Initialize(mock.mod) == Il2CppRuntimeStatus::Ok, "Il2CppRuntimeApi::Initialize failed");
@@ -207,6 +143,7 @@ void RunSuite(const wchar_t* dllPath, bool isUnity6000) {
         // 1,000-frame live operator new 0-alloc probe across Read + Configure + QueryGlobalTextures.
         const uint32_t strBefore = mock.StringNewCalls();
         const uint32_t propBefore = mock.PropertyToIdCalls();
+        CheckAllocationProbe();
         g_allocCount.store(0u, std::memory_order_relaxed);
         g_countAllocs.store(true, std::memory_order_seq_cst);
         for (int i = 0; i < 1000; ++i) {
@@ -362,19 +299,11 @@ void RunSuite(const wchar_t* dllPath, bool isUnity6000) {
             "Capacity test cleanup failed");
     }
 
-    std::printf("Il2CppDepthTextureDiscovery contract suite passed (%s, 1000-frame 0-alloc)\n",
-                isUnity6000 ? "Unity 6000 _Injected" : "Direct 2018-2023");
+    return 0;
 }
 
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc < 3) {
-        std::fprintf(stderr, "Usage: Il2CppDepthTextureDiscoveryContract.exe <mock2021.dll> <mock6000.dll>\n");
-        return 2;
-    }
-    RunSuite(argv[1], false);
-    RunSuite(argv[2], true);
-    std::printf("All Il2CppDepthTextureDiscovery contract tests passed (Direct 2018-2023 + Marshalled 6000)\n");
-    return 0;
+    return RunBridgeContract(argc, argv, RunSuite);
 }

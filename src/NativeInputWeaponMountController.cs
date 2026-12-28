@@ -15,6 +15,9 @@ namespace Ugevr
         public NativeInputVec3 LocalPositionOffset;
         public NativeInputQuat LocalRotationOffset;
         public bool UseLocalSpace;
+        // Camera-relative weapon targets need a local baseline even when the
+        // hand position is supplied in world coordinates.
+        internal bool RestoreLocalBaseline;
         public bool RestoreOnTrackingLoss;
 
         public static NativeInputWeaponMountConfig DefaultRightHand()
@@ -94,7 +97,7 @@ namespace Ugevr
             twoHandedAimSolver = optionalTwoHandedSolver;
         }
 
-        public static bool IsEnvOptInEnabled() => Environment.GetEnvironmentVariable(OptInEnvironmentKey) == "1";
+        public static bool IsEnvOptInEnabled() => RuntimeSettings.OptIn(OptInEnvironmentKey);
 
         public bool Enabled { get { return enabled && !disposed; } }
         public bool IsMutated { get { return isMutated; } }
@@ -215,7 +218,7 @@ namespace Ugevr
             {
                 try
                 {
-                    baselineUseLocalSpace = config.UseLocalSpace;
+                    baselineUseLocalSpace = config.UseLocalSpace || config.RestoreLocalBaseline;
                     if (baselineUseLocalSpace)
                     {
                         baselinePosition = target.localPosition;
@@ -242,7 +245,7 @@ namespace Ugevr
 
             try
             {
-                if (baselineUseLocalSpace)
+                if (config.UseLocalSpace)
                 {
                     target.localPosition = nextPos;
                     target.localRotation = nextRot;

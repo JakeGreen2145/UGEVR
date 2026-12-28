@@ -4,34 +4,135 @@ using Valve.VR;
 
 static class NativeInputFixtures
 {
-    internal sealed class RoutingTransport : INativeInputAbiTransport
+    internal sealed class HapticsOutput : IOpenXrHapticsOutput, IOpenVrHapticsOutput
     {
-        public uint Profile;
-        public uint SixDofFlags;
-        public int ResetCalls;
+        public bool IsAvailable { get; set; } = true;
+        public bool ThrowOnLeftStop, ReturnFalseOnLeftStop, ReturnFalseOnRightStop, RejectPulse;
+        public int ApplyCalls, TriggerCalls, LeftStopCalls, RightStopCalls;
+        public int Pulses => TriggerCalls + ApplyCalls;
+        public int Stops => LeftStopCalls + RightStopCalls;
+        public bool LastRightHand;
+        public float LastAmplitude, LastFrequencyHz;
+        public long LastDurationNs;
+        public ushort LastDurationMicros;
 
-        public int SetRoutingProfile(uint abiVersion, uint profile) { Profile = profile; return 0; }
-        public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership) { SixDofFlags = ownership.Flags; return 0; }
-        public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds) { return 0; }
-        public int BeginUnityFrame(uint abiVersion, float deltaSeconds) { return 0; }
-        public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics) { diagnostics.Profile = Profile; return 0; }
-        public void Reset() { ResetCalls++; Profile = 0u; SixDofFlags = 0u; }
+        public bool ApplyHapticFeedback(bool rightHand, float amplitude, long durationNs, float frequencyHz)
+        {
+            ++ApplyCalls;
+            LastDurationNs = durationNs;
+            return Record(rightHand, amplitude, frequencyHz);
+        }
+
+        public bool TriggerPulse(bool rightHand, ushort durationMicroseconds, float amplitude, float frequencyHz)
+        {
+            ++TriggerCalls;
+            LastDurationMicros = durationMicroseconds;
+            return Record(rightHand, amplitude, frequencyHz);
+        }
+
+        bool Record(bool rightHand, float amplitude, float frequencyHz)
+        {
+            LastRightHand = rightHand;
+            LastAmplitude = amplitude;
+            LastFrequencyHz = frequencyHz;
+            return !RejectPulse;
+        }
+
+        public bool StopPulse(bool rightHand) { return StopHapticFeedback(rightHand); }
+        public bool StopHapticFeedback(bool rightHand)
+        {
+            if (rightHand)
+            {
+                ++RightStopCalls;
+                bool failed = ReturnFalseOnRightStop;
+                ReturnFalseOnRightStop = false;
+                return !failed;
+            }
+            ++LeftStopCalls;
+            if (ThrowOnLeftStop)
+            {
+                ThrowOnLeftStop = false;
+                throw new InvalidOperationException("left_stop_failed");
+            }
+            bool rejected = ReturnFalseOnLeftStop;
+            ReturnFalseOnLeftStop = false;
+            return !rejected;
+        }
     }
 
-    internal sealed class FakeStickControllerSource : INativeInputControllerSource
+    // Exercise the native ABI contract in every host, wiring and feedback test.
+    internal sealed class RecordingTransport : INativeInputAbiTransport
     {
-        public float LeftX = 0.0f;
-        public float LeftY = 0.0f;
-        public float RightX = 0.0f;
+        public bool ThrowOnCall, ThrowMissingDiagnosticsExport, RejectOwnership;
+        public int ReturnStatus, SetProfileCalls, SetSixDofCalls, UpdateCalls, BeginFrameCalls, ReadCalls, ResetCalls;
+        public uint Profile, SixDofFlags, HapticsActive;
+        public float LeftAmp, RightAmp;
+        public ulong Sequence;
+        public NativeInputControllerPair LastPair;
 
-        public bool TrySampleControllers(ref NativeInputControllerPair pair)
+        public static RecordingTransport WithHaptics(float left, float right)
         {
-            pair.Left.Connected = 1u;
-            pair.Left.ThumbstickX = LeftX;
-            pair.Left.ThumbstickY = LeftY;
-            pair.Right.Connected = 1u;
-            pair.Right.ThumbstickX = RightX;
-            return true;
+            return new RecordingTransport { HapticsActive = 1, Sequence = 1, LeftAmp = left, RightAmp = right };
+        }
+
+        int Status(uint abiVersion)
+        {
+            if (ThrowOnCall) throw new DllNotFoundException("missing");
+            return abiVersion == NativeInputCoordinatorBridge.AbiVersion ? ReturnStatus : -2;
+        }
+
+        public int SetRoutingProfile(uint abiVersion, uint profile)
+        {
+            SetProfileCalls++;
+            int result = Status(abiVersion);
+            if (result == 0) Profile = profile;
+            return result;
+        }
+
+        public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership)
+        {
+            SetSixDofCalls++;
+            if (RejectOwnership || ownership.StructSize != 16) return -3;
+            int result = Status(ownership.AbiVersion);
+            if (result == 0) SixDofFlags = ownership.Flags;
+            return result;
+        }
+
+        public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds)
+        {
+            UpdateCalls++;
+            if (state.StructSize != 80) return -3;
+            LastPair = state;
+            return Status(state.AbiVersion);
+        }
+
+        public int BeginUnityFrame(uint abiVersion, float deltaSeconds)
+        {
+            BeginFrameCalls++;
+            return Status(abiVersion);
+        }
+
+        public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics)
+        {
+            ReadCalls++;
+            if (ThrowMissingDiagnosticsExport) throw new EntryPointNotFoundException("UgevrInput_ReadDiagnostics");
+            if (diagnostics.StructSize != 48) return -3;
+            diagnostics.Profile = Profile;
+            diagnostics.ActiveXInputSuppressionMask = SixDofFlags;
+            diagnostics.PendingRawInputEvents = (ulong)UpdateCalls;
+            diagnostics.HapticsActive = HapticsActive;
+            diagnostics.HapticsLeftAmplitude = LeftAmp;
+            diagnostics.HapticsRightAmplitude = RightAmp;
+            diagnostics.HapticsSequence = Sequence;
+            return Status(diagnostics.AbiVersion);
+        }
+
+        public void Reset()
+        {
+            ResetCalls++;
+            if (ThrowOnCall) throw new DllNotFoundException("missing");
+            Profile = SixDofFlags = HapticsActive = 0;
+            LastPair = default;
         }
     }
 
@@ -52,10 +153,22 @@ static class NativeInputFixtures
 
     internal sealed class FakeControllerSource : INativeInputControllerSource
     {
+        public float LeftY, RightX, RightTrigger;
+        public bool Connected = true;
+        public bool LeftOnly;
+        public Action OnSample;
+
         public bool TrySampleControllers(ref NativeInputControllerPair pair)
         {
-            pair.Left.Connected = 1u;
-            pair.Right.Connected = 1u;
+            OnSample?.Invoke();
+            pair.TimestampNs += 16000000UL;
+            pair.Left.Connected = 1;
+            pair.Left.ThumbstickY = LeftY;
+            if (!Connected) return false;
+            if (LeftOnly) return true;
+            pair.Right.Connected = 1;
+            pair.Right.ThumbstickX = RightX;
+            pair.Right.Trigger = RightTrigger;
             return true;
         }
     }
@@ -63,83 +176,51 @@ static class NativeInputFixtures
     internal static NativeInputHandPose MakeYawPose(float x, float y, float z, double yawDeg, ulong ts)
     {
         double hy = yawDeg * Math.PI / 360.0;
-        var p = new NativeInputHandPose();
-        p.IsTracked = true;
-        p.PoseValid = true;
-        p.Position = new NativeInputVec3(x, y, z);
-        p.Rotation = new NativeInputQuat(0f, (float)Math.Sin(hy), 0f, (float)Math.Cos(hy));
-        p.TimestampNs = ts;
-        return p;
+        return MakePose(x, y, z, ts, new NativeInputQuat(0f, (float)Math.Sin(hy), 0f, (float)Math.Cos(hy)));
     }
 
-    internal sealed class RecordingTransport : INativeInputAbiTransport
+    internal static void CheckNormalizedHands(Action<bool, string> assert, string route, NativeInputControllerPair pair)
     {
-        public uint ActiveProfile;
-        public int SetProfileCalls;
-        public int UpdateCalls;
-        public int BeginFrameCalls;
-        public int ResetCalls;
-        public NativeInputControllerPair LastPair;
-
-        public int SetRoutingProfile(uint abiVersion, uint profile)
-        {
-            SetProfileCalls++;
-            ActiveProfile = profile;
-            return 0;
-        }
-
-        public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership) { return 0; }
-
-        public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds)
-        {
-            UpdateCalls++;
-            LastPair = state;
-            return 0;
-        }
-
-        public int BeginUnityFrame(uint abiVersion, float deltaSeconds)
-        {
-            BeginFrameCalls++;
-            return 0;
-        }
-
-        public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics)
-        {
-            diagnostics.Profile = ActiveProfile;
-            diagnostics.PendingRawInputEvents = (ulong)UpdateCalls;
-            return 0;
-        }
-
-        public void Reset()
-        {
-            ResetCalls++;
-            ActiveProfile = 0u;
-            LastPair = default(NativeInputControllerPair);
-        }
+        var left = pair.Left;
+        var right = pair.Right;
+        assert(left.Connected == 1 && left.ThumbstickX == 0.5f && left.ThumbstickY == 0f &&
+               left.Trigger == 1f && left.Grip == 0f && left.Buttons == (uint)NativeInputHandButtons.Primary,
+               route + " sanitizes nonfinite stick and out-of-range trigger and grip");
+        assert(right.Connected == 1 && right.ThumbstickX == -1f && right.ThumbstickY == 0.25f &&
+               right.Trigger == 0.75f && right.Grip == 0.4f && right.Buttons == 0,
+               route + " clamps stick and preserves analog input");
     }
 
-    internal sealed class FakeTriggerControllerSource : INativeInputControllerSource
+    internal sealed class FakePoseSource : ISixDofPoseSource
     {
-        public float LeftTrigger = 0.0f;
-        public float RightTrigger = 0.0f;
+        public bool Available = true;
+        public bool ThrowOnSample;
+        public int SampleCalls;
+        public Action OnSample;
+        public NativeInputSixDofSnapshot Next;
 
-        public bool TrySampleControllers(ref NativeInputControllerPair pair)
+        public bool IsAvailable { get { return Available; } }
+
+        public bool TrySampleRawSnapshot(out NativeInputSixDofSnapshot rawSnapshot)
         {
-            pair.Left.Connected = 1u;
-            pair.Left.Trigger = LeftTrigger;
-            pair.Right.Connected = 1u;
-            pair.Right.Trigger = RightTrigger;
-            return true;
+            SampleCalls++;
+            if (OnSample != null) OnSample();
+            if (ThrowOnSample)
+            {
+                throw new InvalidOperationException("pose_source_fault");
+            }
+            rawSnapshot = Next;
+            return Next.Valid;
         }
     }
 
-    internal static NativeInputHandPose MakePose(float x, float y, float z, ulong ts)
+    internal static NativeInputHandPose MakePose(float x, float y, float z, ulong ts, NativeInputQuat? rotation = null)
     {
         var p = new NativeInputHandPose();
         p.IsTracked = true;
         p.PoseValid = true;
         p.Position = new NativeInputVec3(x, y, z);
-        p.Rotation = NativeInputQuat.Identity;
+        p.Rotation = rotation ?? NativeInputQuat.Identity;
         p.TimestampNs = ts;
         return p;
     }

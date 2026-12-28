@@ -243,9 +243,11 @@ False never requests a reset. The preview reports the request only. The
 desktop camera is untouched. Repeated resets can reduce temporal smoothing
 and affect exposure and motion blur. They do not change pose prediction.
 `EarlyPose` changes request scheduling and cannot guarantee consecutive frames.
-The preview requires OpenVR, Unity 2019.4.31f1, HDRP 7 and TAA. The player
-also needs `UseHighDefinitionCameraPass`, a single `CameraViewport`, standard
-HD camera data, the retained reset API and a working TAA pass. The injector
+The preview accepts OpenVR and standalone OpenXR D3D11. Both require
+Unity 2019.4.31f1, HDRP 7 and TAA. The player also needs
+`UseHighDefinitionCameraPass`, a single `CameraViewport` and standard HD
+camera data. If the reset flag is unavailable, a gap recreates both private
+cameras before the next pair. The injector
 does not verify a specific HDRP patch. Declare conflicts from the
 `incompatible` list as Boolean switches, for example `--dynamic-resolution true`.
 Unsupported descriptions return a reason. Incompatible or incomplete previews
@@ -253,7 +255,11 @@ exit with code 2. The command never checks live jitter or buffer continuity.
 
 ## Preview the near and far planes together
 
-Run `UGEVR eye-clip-controls` to see the combined Built-in OpenVR controls.
+Run `UGEVR eye-clip-controls` for the Built-in OpenVR defaults.
+For standalone OpenXR D3D11, use `--route standalone-openxr-d3d11` and
+`--pipeline builtin`, `--pipeline urp` or `--pipeline hdrp`. Set the near
+limit in the standalone injector configuration. The [SRP camera passes](openxr-d3d11-host.md#experimental-srp-cameras)
+require a single viewport and the matching camera adapter.
 For a preview, supply the original camera planes in game units, the tracking
 scale in game units per physical meter and both limits in meters.
 
@@ -275,9 +281,10 @@ launch a game or request depth submission.
   the far range may hide distant objects. A zero far limit is invalid.
 
 The preview requires a positive ordered camera range and checks the effective
-range after scaling and single-precision rounding. With a far limit enabled,
-it also estimates whether the perspective matrix can represent a finite far
-plane. The player checks its actual projection separately.
+range after scaling and single-precision rounding. OpenXR always checks
+whether the perspective matrix can represent a finite far plane. OpenVR
+makes that check when a far limit is enabled. The preview estimates this
+from the two distances and the player checks the actual projection.
 
 Declare incompatible settings with `--game-preset NAME`, `--render-preset NAME`,
 `--camera-stack true`, `--capture-overlay-canvases true`, `--desktop-jitter true`
@@ -342,8 +349,9 @@ limit applies first. The resulting near plane must stay below the far plane,
 and the projection must still represent a finite far plane at single precision.
 
 Use a single scene camera without game or render presets, camera stacks,
-overlay canvas capture, desktop jitter or the Outer Wilds TAA adapter. OpenXR,
-URP and HDRP are unsupported. A malformed or incompatible request stops
+overlay canvas capture, desktop jitter or the Outer Wilds TAA adapter.
+OpenVR URP and HDRP are unsupported. The separate
+[OpenXR D3D11 route](openxr-d3d11-host.md) also accepts this cap. A malformed or incompatible request stops
 injector initialization. Look for `EXPLICIT_FIDELITY_REMEDY EyeFarClipMeters`
 at selection. The first pair to pass both eye checks logs `EYE_FAR_CLIP`
 with generation, frame, original and effective distances in game units, and

@@ -164,9 +164,12 @@ public partial class Injector
     bool readingPanel, panelSuspended, panelRecoverySubmitted, panelEditingPlacement, menuPanelOpen;
     bool panelNavigation, panelWristGaze;
 
+    partial void SuspendMotionFromPanel();
+
     void OnApplicationFocus(bool focused)
     {
         if (focused) return;
+        SuspendMotionFromPanel();
         ReleaseProductionPanelInput?.Invoke();
         panelMenu?.Disarm();
         panelAimHandoff?.Disarm();
@@ -175,7 +178,7 @@ public partial class Injector
 
     bool PanelEnvironmentEligible()
     {
-        return universal == null && highDefinition == null &&
+        return srpCamera == null &&
             ViewmodelPass.BuiltIn && system.IsInputAvailable() &&
             compositor.GetTrackingSpace() == ETrackingUniverseOrigin.TrackingUniverseStanding;
     }
@@ -300,6 +303,7 @@ public partial class Injector
         panelDistanceMeters = distanceMeters;
         panelScale = scale;
         panelReader = reader;
+        SuspendMotionFromPanel();
         panelAimHandoff?.Disarm();
         return true;
     }
@@ -316,6 +320,7 @@ public partial class Injector
         panelAimHandoff?.Disarm();
         panelAimBlockedFrame = frameId;
         menuPanelOpen = false;
+        genericPanelOpen = false;
         panelReader = null;
         panelAuthoringLines = null;
         panelEditingPlacement = false;
@@ -471,11 +476,17 @@ public partial class Injector
                 panelSuspended = false;
                 if (panelAuthoringLines != null) panel.OpenDetails(panelAuthoringLines);
                 if (panelNavigation && panelEditingPlacement) panel.StartPlacementNavigation(panelPlacement);
+                else if (genericPanelOpen) RefreshQuickSettings();
                 else if (panelNavigation) panel.StartProfileNavigation();
             }
             return;
         }
         panel.Move(anchor);
+        if (genericPanelOpen && !panel.EditingProfile)
+        {
+            ApplyQuickSettings(pointer, head);
+            return;
+        }
         var quickProfiles = session.QuickProfiles;
         panel.ProfileAvailable = !panel.ShowingDetails && quickProfiles != null && !panelEditingPlacement && !panelWristGaze;
         if (panel.ProfileAvailable && panel.EditingProfile)

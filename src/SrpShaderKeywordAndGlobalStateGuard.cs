@@ -6,22 +6,6 @@ using UnityEngine;
 
 namespace Ugevr
 {
-    public sealed class SrpShaderStateRollbackException : Exception
-    {
-        public Exception PrimaryException { get; }
-        public Exception RollbackException { get; }
-
-        public SrpShaderStateRollbackException(Exception primaryException, Exception rollbackException)
-            : base(
-                "Shader global state rollback failed after primary exception: " +
-                (rollbackException != null ? rollbackException.Message : "unknown"),
-                rollbackException)
-        {
-            PrimaryException = primaryException;
-            RollbackException = rollbackException;
-        }
-    }
-
     public readonly struct SrpShaderStateGuardConfig
     {
         public const string EnvEnableShaderStateGuard = "UGEVR_SRP_SHADER_STATE_GUARD";
@@ -49,8 +33,7 @@ namespace Ugevr
             int maxEntries = DefaultMaxEntries,
             Func<string, string> getEnv = null)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnableShaderStateGuard), configEnabled);
+            bool enabled = RuntimeSettings.Flag(EnvEnableShaderStateGuard, configEnabled, getEnv);
             return new SrpShaderStateGuardConfig(enabled, maxEntries);
         }
     }
@@ -211,7 +194,7 @@ namespace Ugevr
     // (unity_StereoEyeIndex, stereo/VR keywords, and bounded caller-registered global float/int IDs).
     // Uses record-before-mutate staging, reverse-order restore, stale-copy generation guard, and
     // SrpShaderStateRollbackException preservation on double-throw.
-    public sealed class SrpShaderKeywordAndGlobalStateGuard
+    public sealed class SrpShaderKeywordAndGlobalStateGuard : ISrpEyeFeature
     {
         public const string StereoEyeIndexPropertyName = "unity_StereoEyeIndex";
 
@@ -254,7 +237,7 @@ namespace Ugevr
             public readonly bool Overflowed;
             bool disposed;
 
-            public bool Active => !disposed && owner != null && owner.IsActiveScope(generation);
+            public bool Active => !disposed && owner != null && owner.lifetime.Current(generation);
 
             internal StereoShaderStateScope(
                 SrpShaderKeywordAndGlobalStateGuard owner,
@@ -274,7 +257,7 @@ namespace Ugevr
                 if (disposed) return;
                 disposed = true;
                 if (owner != null)
-                    owner.EndScope(generation);
+                    owner.lifetime.End(owner, EyeFeature.ShaderState, generation);
             }
         }
 
@@ -286,20 +269,17 @@ namespace Ugevr
         int registeredCount;
         int savedCount;
 
-        bool inScope;
-        bool beginning;
-        bool restoring;
-        long scopeGeneration;
+        SrpFeatureLifetime lifetime;
         long scopesApplied;
         long entriesMutatedTotal;
         long overflows;
-        long rollbacks;
-        long rollbackFailures;
 
         public SrpShaderStateGuardConfig Config => config;
         public bool Enabled => config.Enabled;
         public bool IsReady => config.Enabled && bridge != null && bridge.IsValid;
-        public bool IsInScope => inScope;
+        public bool IsInScope => lifetime.Busy;
+        internal long ScopesApplied => scopesApplied;
+        internal long RollbackFailures => lifetime.Failures;
         public int RegisteredCount => registeredCount;
         public int StereoEyeIndexPropertyId => stereoEyeIndexPropId;
 
@@ -328,7 +308,7 @@ namespace Ugevr
 
         public bool TryRegisterGlobalFloat(string propertyName, float leftValue, float rightValue)
         {
-            if (!IsReady || inScope || beginning || restoring || string.IsNullOrEmpty(propertyName))
+            if (!IsReady || lifetime.Busy || string.IsNullOrEmpty(propertyName))
                 return false;
             int id = bridge.PropertyToId(propertyName);
             return TryRegisterGlobalFloatId(id, leftValue, rightValue);
@@ -336,7 +316,7 @@ namespace Ugevr
 
         public bool TryRegisterGlobalFloatId(int propertyId, float leftValue, float rightValue)
         {
-            if (!IsReady || inScope || beginning || restoring)
+            if (!IsReady || lifetime.Busy)
                 return false;
             if (registeredCount >= config.MaxEntries)
             {
@@ -355,7 +335,7 @@ namespace Ugevr
 
         public bool TryRegisterGlobalInt(string propertyName, int leftValue, int rightValue)
         {
-            if (!IsReady || inScope || beginning || restoring || string.IsNullOrEmpty(propertyName))
+            if (!IsReady || lifetime.Busy || string.IsNullOrEmpty(propertyName))
                 return false;
             int id = bridge.PropertyToId(propertyName);
             return TryRegisterGlobalIntId(id, leftValue, rightValue);
@@ -363,7 +343,7 @@ namespace Ugevr
 
         public bool TryRegisterGlobalIntId(int propertyId, int leftValue, int rightValue)
         {
-            if (!IsReady || inScope || beginning || restoring)
+            if (!IsReady || lifetime.Busy)
                 return false;
             if (registeredCount >= config.MaxEntries)
             {
@@ -382,7 +362,7 @@ namespace Ugevr
 
         public bool TryRegisterKeyword(string keyword, bool leftEnabled, bool rightEnabled)
         {
-            if (!IsReady || inScope || beginning || restoring || string.IsNullOrEmpty(keyword))
+            if (!IsReady || lifetime.Busy || string.IsNullOrEmpty(keyword))
                 return false;
             if (registeredCount >= config.MaxEntries)
             {
@@ -401,7 +381,7 @@ namespace Ugevr
 
         public bool ClearRegisteredEntries()
         {
-            if (inScope || beginning || restoring)
+            if (lifetime.Busy)
                 return false;
             if (registeredCount > 0)
             {
@@ -416,29 +396,29 @@ namespace Ugevr
             scopesApplied = 0;
             entriesMutatedTotal = 0;
             overflows = 0;
-            rollbacks = 0;
-            rollbackFailures = 0;
+            lifetime.Rollbacks = 0;
+            lifetime.Failures = 0;
         }
 
         public SrpShaderStateGuardDiagnostics ReadDiagnostics()
         {
             return new SrpShaderStateGuardDiagnostics(
                 config.Enabled,
-                inScope,
+                lifetime.Busy,
                 registeredCount,
                 config.MaxEntries,
                 scopesApplied,
                 entriesMutatedTotal,
                 overflows,
-                rollbacks,
-                rollbackFailures);
+                lifetime.Rollbacks,
+                lifetime.Failures);
         }
 
         // Begins a record-before-mutate transactional per-eye shader global state scope.
         // Fails closed with Overflowed=true (zero mutations) if total required entries exceed MaxEntries.
         public StereoShaderStateScope BeginEye(int eyeIndex, bool setStereoEyeIndex = true)
         {
-            if (!IsReady || inScope || beginning || restoring || (eyeIndex != 0 && eyeIndex != 1))
+            if (!IsReady || lifetime.Busy || (eyeIndex != 0 && eyeIndex != 1))
                 return default(StereoShaderStateScope);
 
             int required = (setStereoEyeIndex ? 1 : 0) + registeredCount;
@@ -451,7 +431,7 @@ namespace Ugevr
                 return new StereoShaderStateScope(null, 0L, 0, true);
             }
 
-            beginning = true;
+            long gen = lifetime.Begin();
             savedCount = 0;
             try
             {
@@ -504,58 +484,18 @@ namespace Ugevr
                     }
                 }
 
-                ++scopeGeneration;
-                inScope = true;
                 ++scopesApplied;
                 entriesMutatedTotal += savedCount;
-                return new StereoShaderStateScope(this, scopeGeneration, savedCount, false);
+                return new StereoShaderStateScope(this, gen, savedCount, false);
             }
             catch (Exception primaryEx)
             {
-                ++rollbacks;
-                Exception firstRollbackEx = RestoreSavedReverseAndClear();
-                if (firstRollbackEx != null)
-                {
-                    ++rollbackFailures;
-                    throw new SrpShaderStateRollbackException(primaryEx, firstRollbackEx);
-                }
+                lifetime.End(this, EyeFeature.ShaderState, gen, primaryEx);
                 throw;
             }
-            finally
-            {
-                beginning = false;
-            }
         }
 
-        bool IsActiveScope(long generation)
-        {
-            return inScope && generation == scopeGeneration;
-        }
-
-        void EndScope(long generation)
-        {
-            if (!inScope || restoring || generation != scopeGeneration)
-                return;
-
-            restoring = true;
-            inScope = false;
-            Exception firstRollbackEx;
-            try
-            {
-                firstRollbackEx = RestoreSavedReverseAndClear();
-            }
-            finally
-            {
-                restoring = false;
-            }
-            if (firstRollbackEx != null)
-            {
-                ++rollbackFailures;
-                throw firstRollbackEx;
-            }
-        }
-
-        Exception RestoreSavedReverseAndClear()
+        Exception ISrpEyeFeature.Restore(bool rollback)
         {
             Exception firstEx = null;
             int count = savedCount;

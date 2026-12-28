@@ -1,5 +1,3 @@
-using Ugevr;
-
 namespace UGEVR.Controller;
 
 // Describe configuration edits only. An omitted option says nothing about
@@ -12,32 +10,13 @@ internal static class EyeCullingControls
         const string occlusion = "disable-occlusion-culling";
         options.Allow("route", "pipeline", "game-preset", "render-preset", "outer-wilds-taa", matrix, occlusion);
         bool preview = options.Has(matrix) || options.Has(occlusion);
-        var (route, pipeline, reason) = SceneEyeRoute.Read(options, preview, "The eye culling preview");
         bool taa = options.Boolean("outer-wilds-taa", false);
-        if (options.Has("game-preset") && options.Has("render-preset"))
-            throw new ArgumentException("Declare one game or render preset.");
-        if (options.Has("game-preset")) GamePreset.Parse(options.Required("game-preset"));
-        if (options.Has("render-preset")) RenderPreset.Validate(options.Required("render-preset"));
-        if (options.Has("game-preset") || options.Has("render-preset"))
-            reason ??= "Game and render presets bypass both scene culling settings.";
-        if (preview && reason != null) throw new ArgumentException(reason);
-
-        var result = new Dictionary<string,string>
-        {
-            ["schema_version"] = "1",
-            ["operation"] = preview ? "preview" : "describe",
-            ["route"] = route,
-            ["pipeline"] = pipeline,
-            ["supported_route"] = "openvr",
-            ["supported_pipeline"] = "builtin",
-            ["runtime_verified"] = "false",
-            ["setting_type"] = "Boolean",
-            ["use_eye_culling_matrix_default"] = "false",
-            ["disable_occlusion_culling_default"] = "false",
-            ["culling_apply"] = reason == null ? "startup" : "unavailable"
-        };
-        if (reason != null) result["reason"] = reason;
-        else
+        bool available = SceneEyeControls.Describe(options, preview, "The eye culling preview", "culling_apply", out var result,
+            "Game and render presets bypass both scene culling settings.");
+        result["setting_type"] = "Boolean";
+        result["use_eye_culling_matrix_default"] = "false";
+        result["disable_occlusion_culling_default"] = "false";
+        if (available)
         {
             result["section"] = "Rendering";
             result["matrix_setting"] = "UseEyeCullingMatrix";

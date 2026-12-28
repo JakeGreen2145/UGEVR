@@ -32,7 +32,7 @@ namespace Ugevr
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        struct Request
+        internal struct Request
         {
             internal IntPtr Callback;
             internal int EventId;
@@ -78,7 +78,7 @@ namespace Ugevr
         }
 
         [StructLayout(LayoutKind.Sequential)]
-        struct Stereo
+        internal struct Stereo
         {
             internal Texture Left, Right, Target, SecondTarget;
         }
@@ -102,14 +102,6 @@ namespace Ugevr
 
         [DllImport(Library, ExactSpelling = true)]
         static extern Request UgevrD3D12OpenVR(ref Frame frame, ref Stereo pair, IntPtr owner);
-        [DllImport(Library, ExactSpelling = true)]
-        static extern Request UgevrD3D12PatternOpenVR(ref Frame frame, ref Stereo pair, IntPtr owner);
-        [DllImport(Library, ExactSpelling = true)]
-        static extern Request UgevrD3D12PatternProbe(ref Frame frame, ref Stereo pair);
-        [DllImport(Library, ExactSpelling = true)]
-        [return: MarshalAs(UnmanagedType.I1)]
-        internal static extern bool UgevrD3D12ReadPattern(ref Frame frame, [Out] byte[] left, [Out] byte[] right,
-            uint bytes, out ulong expected, out ulong observed);
         [DllImport(Library, ExactSpelling = true)]
         internal static extern Outcome UgevrD3D12Outcome();
 
@@ -275,7 +267,8 @@ namespace Ugevr
             Texture target, Texture? secondTarget = null)
         {
             RequireIssuer();
-            return Start(generation, Resources.Claim(resources), left, right, target, secondTarget, null, IntPtr.Zero);
+            return Start(new Frame { Generation = generation }, Resources.Claim(resources), left, right,
+                target, secondTarget, IntPtr.Zero, null);
         }
 
         internal static bool SubmitOpenVR(Frame frame, IntPtr owner, IDisposable resources,
@@ -285,23 +278,21 @@ namespace Ugevr
             return SubmitOwnedOpenVR(frame, owner, Resources.Claim(resources), left, right, first, second);
         }
 
+        // All frame producers share admission, resource transfer and retirement.
+        // Only the native request differs. Bind once, outside the frame loop.
+        internal delegate Request FrameRequest(ref Frame frame, ref Stereo pair, IntPtr owner);
+        static readonly FrameRequest openVR = UgevrD3D12OpenVR;
+
         internal static bool SubmitOwnedOpenVR(Frame frame, IntPtr owner, Resources resources,
-            Texture left, Texture right, Texture first, Texture second, bool pattern = false)
+            Texture left, Texture right, Texture first, Texture second, FrameRequest submit = null)
         {
-            return Start(frame.Generation, resources, left, right, first, second, frame, owner, pattern);
+            return Start(frame, resources, left, right, first, second, owner, submit ?? openVR);
         }
 
-        internal static bool ProbePattern(Frame frame, IDisposable resources,
-            Texture left, Texture right, Texture first, Texture second)
+        static bool Start(Frame frame, Resources resources, Texture left, Texture right,
+            Texture target, Texture? secondTarget, IntPtr owner, FrameRequest submit)
         {
-            RequireIssuer();
-            return Start(frame.Generation, Resources.Claim(resources), left, right, first, second,
-                         frame, IntPtr.Zero, false, true);
-        }
-
-        static bool Start(ulong generation, Resources resources, Texture left, Texture right,
-            Texture target, Texture? secondTarget, Frame? submission, IntPtr owner, bool pattern = false, bool probe = false)
-        {
+            ulong generation = frame.Generation;
             if (resources == null || !resources.Held || ReferenceEquals(resources, lease)) return false;
             try { Enter(); }
             catch
@@ -318,11 +309,8 @@ namespace Ugevr
                     SecondTarget = secondTarget.GetValueOrDefault() };
                 using (var commands = new CommandBuffer())
                 {
-                    var frame = submission.GetValueOrDefault();
-                    var request = probe ? UgevrD3D12PatternProbe(ref frame, ref pair) :
-                        pattern ? UgevrD3D12PatternOpenVR(ref frame, ref pair, owner) :
-                        submission.HasValue ? UgevrD3D12OpenVR(ref frame, ref pair, owner) :
-                        UgevrD3D12Copy(generation, ref pair);
+                    var request = submit == null ? UgevrD3D12Copy(generation, ref pair) :
+                        submit(ref frame, ref pair, owner);
                     if (request.Callback == IntPtr.Zero) return false;
                     lease = resources;
                     resources = null;
@@ -365,36 +353,6 @@ namespace Ugevr
             }
             finally { busy = false; }
         }
-
-#if UGEVR_FIXTURE_SCENE
-        static readonly Resources[] parkedWarmups = new Resources[68];
-        static int warmupsParked;
-
-        [DllImport(Library, ExactSpelling = true)]
-        [return: MarshalAs(UnmanagedType.I1)]
-        static extern bool UgevrD3D12ParkWarmup(ref Frame frame, IntPtr finalToken);
-
-        internal static bool ParkWarmup(Frame frame)
-        {
-            Enter();
-            try
-            {
-                if (stopping || xrActive || lease == null || warmupsParked >= parkedWarmups.Length ||
-                    (frame.Number <= 64 && frame.Number != (ulong)warmupsParked + 1) ||
-                    frame.Generation != ownerGeneration || token == IntPtr.Zero ||
-                    !UgevrD3D12ParkWarmup(ref frame, token)) return false;
-                // Native parking cleared the table. Release the active slot
-                // while retaining the allocation, custody and managed lineage.
-                lease.ReleaseCallbacks();
-                parkedWarmups[warmupsParked++] = lease;
-                lease = null;
-                token = IntPtr.Zero;
-                ownerGeneration = 0;
-                return true;
-            }
-            finally { busy = false; }
-        }
-#endif
 
         // Requires exclusive access to retired queues. Success does not join Unity callbacks.
         internal static bool TryDrain(bool stop)

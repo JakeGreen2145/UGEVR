@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using Ugevr;
 using static NativeInputFixtures;
 
@@ -12,20 +13,20 @@ static class NativeInputOpenXrSourceChecks
         var infos = new List<string>();
         var warns = new List<string>();
 
-        // 1. Disabled routing host is a strict no-op (0 native calls, 0 logs).
-        var disabledConfig = NativeInputRoutingConfig.Resolve("disabled", null);
-        var disabledHost = new NativeInputRuntimeHost(
-            disabledConfig,
-            new NativeInputCoordinatorBridge(false, transport),
-            xrSource,
-            infos.Add,
-            warns.Add);
-        assert(!disabledHost.Start(), "Disabled OpenXR input host Start returns false");
-        assert(!disabledHost.Tick(0.011f, true, NativeInputSixDofFlags.None), "Disabled OpenXR input host Tick is no-op");
-        disabledHost.Shutdown("openxr_stop");
-        assert(transport.SetProfileCalls == 0 && transport.UpdateCalls == 0 &&
-               transport.BeginFrameCalls == 0 && transport.ResetCalls == 0,
-            "Disabled OpenXR input host performs zero native calls");
+        // Observe real P/Invoke selection without loading either player DLL.
+        bool probing = true, requested = false;
+        NativeLibrary.SetDllImportResolver(typeof(NativeInputCoordinatorBridge).Assembly, (library, _, _) =>
+        {
+            if (!probing) return IntPtr.Zero;
+            if (library != "UGEVR.OpenXR.dll") throw new InvalidOperationException("Unexpected OpenXR input host " + library);
+            requested = true;
+            throw new DllNotFoundException(library);
+        });
+        NativeInputRuntimeHost Start(string profile) => OpenXrNativeInputControllerSource.TryStartHost(
+            NativeInputRoutingConfig.Resolve(profile, null), true, xrSource, null, null, null);
+        assert(Start("disabled") == null && !requested, "Disabled routing skips native input");
+        assert(Start("gamepad") == null && requested, "Missing OpenXR host cannot fall back to OpenVR");
+        probing = false;
 
         // 2. Enabled host forwards OpenXR action snapshots, sanitizes non-finite/out-of-range axes, and releases on Clear().
         var activeConfig = NativeInputRoutingConfig.Resolve("gamepad", null);
@@ -40,25 +41,17 @@ static class NativeInputOpenXrSourceChecks
         xrSource.UpdateFromActionValues(
             true,
             1234567890L,
-            true, 0.75f, float.NaN, 1.4f, -0.2f, 1u,
-            true, -1.5f, 0.5f, 0.9f, 0.6f, 0u);
+            true, 0.5f, float.NaN, 1.4f, -0.2f, 2u,
+            true, -1.5f, 0.25f, 0.75f, 0.4f, 0u);
         assert(activeHost.Tick(0.011f, true, NativeInputSixDofFlags.None), "OpenXR host tick 1 succeeds");
         assert(transport.UpdateCalls == 1 && transport.BeginFrameCalls == 1, "Tick forwards controllers and advances Unity frame");
         assert(transport.LastPair.TimestampNs == 1234567890UL, "OpenXR display time forwarded");
-        assert(transport.LastPair.Left.Connected == 1u &&
-               Math.Abs(transport.LastPair.Left.ThumbstickX - 0.75f) < 1e-5f &&
-               transport.LastPair.Left.ThumbstickY == 0.0f &&
-               transport.LastPair.Left.Trigger == 1.0f &&
-               transport.LastPair.Left.Grip == 0.0f &&
-               transport.LastPair.Left.Buttons == (uint)NativeInputHandButtons.Primary,
-            "Left OpenXR hand sanitized and mapped accurately");
-        assert(transport.LastPair.Right.Connected == 1u &&
-               transport.LastPair.Right.ThumbstickX == -1.0f &&
-               Math.Abs(transport.LastPair.Right.ThumbstickY - 0.5f) < 1e-5f &&
-               Math.Abs(transport.LastPair.Right.Trigger - 0.9f) < 1e-5f &&
-               Math.Abs(transport.LastPair.Right.Grip - 0.6f) < 1e-5f &&
-               transport.LastPair.Right.Buttons == 0u,
-            "Right OpenXR hand sanitized and mapped accurately");
+        CheckNormalizedHands(assert, "OpenXr", transport.LastPair);
+
+        var openVr = new Valve.VR.VRControllerState_t();
+        openVr.rAxis0.y = float.NaN;
+        assert(!OpenVrNativeInputControllerSource.TryDecode(openVr, out var rejected) && rejected.Connected == 0,
+            "OpenVR rejects a missing stick reading before normalization can manufacture a centered stick");
 
         // Clearing OpenXR source on session loss/unfocus emits a neutral release once.
         xrSource.Clear();
@@ -67,25 +60,32 @@ static class NativeInputOpenXrSourceChecks
                transport.LastPair.Left.Connected == 0u && transport.LastPair.Right.Connected == 0u,
             "Clear() sends neutral release");
 
+        var pair = transport.LastPair;
+        var header = (pair.StructSize, pair.AbiVersion);
+        xrSource.UpdateFromActionValues(true, 42, false, 1, 1, 1, 1, 1, true, 1, 1, 1, 1, 1);
+        assert(xrSource.TrySampleControllers(ref pair) && pair.Left.Connected == 0 &&
+               pair.Left.Trigger == 0 && pair.Left.Buttons == 0 && pair.Right.Connected == 1,
+               "A disconnected hand ignores stale actions without releasing the other hand");
+        xrSource.UpdateFromActionValues(false, 43, true, 1, 1, 1, 1, 1, true, 1, 1, 1, 1, 1);
+        assert(!xrSource.TrySampleControllers(ref pair) && pair.Left.Connected == 0 && pair.Right.Connected == 0 &&
+               pair.TimestampNs == 42 && header == (pair.StructSize, pair.AbiVersion),
+               "Invalid snapshot releases both hands and preserves ABI header and last sample time");
+
         // 3. Steady-state 0 B allocation check over 500 OpenXR snapshot updates + ticks.
         xrSource.UpdateFromActionValues(true, 2000000L, true, 0.2f, 0.4f, 0.5f, 0.1f, 0u, true, -0.3f, 0.1f, 0.8f, 0.0f, 1u);
         activeHost.Tick(0.011f, true, NativeInputSixDofFlags.None); // warm
-        long beforeBytes = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 500; i++)
+        NoAllocations.OnAnyThread(assert, 500, i =>
         {
             xrSource.UpdateFromActionValues(
                 true, 2000000L + i * 11111111L,
                 true, 0.2f, 0.4f, 0.5f, 0.1f, 0u,
                 true, -0.3f, 0.1f, 0.8f, 0.0f, 1u);
             activeHost.Tick(0.011f, true, NativeInputSixDofFlags.None);
-        }
-        long allocatedBytes = GC.GetTotalAllocatedBytes(true) - beforeBytes;
-        assert(allocatedBytes == 0L,
-            "OpenXrNativeInputControllerSource + NativeInputRuntimeHost allocates 0 B in steady state (got " + allocatedBytes + ")");
+        });
 
         // 4. Clean teardown resets native coordinator once.
         activeHost.Shutdown("openxr_stop");
-        assert(!activeHost.Active && transport.ResetCalls == 1 && transport.ActiveProfile == 0u,
+        assert(!activeHost.Active && transport.ResetCalls == 1 && transport.Profile == 0u,
             "Shutdown cleanly resets native coordinator");
 
         // 5. Injector OpenXR startup gate: routing opted in WITHOUT paired OpenXR action route

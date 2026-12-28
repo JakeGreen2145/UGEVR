@@ -1,11 +1,7 @@
 using System;
 using System.Globalization;
-using System.Reflection;
-using System.Reflection.Emit;
 using System.Text;
-using UnityEngine;
-using UnityEngine.Rendering;
-using static Ugevr.SrpGuardBindings;
+using Status = Ugevr.SrpStereoRenderCapability;
 
 namespace Ugevr
 {
@@ -51,8 +47,7 @@ namespace Ugevr
             bool configEnabled = false,
             Func<string, string> getEnv = null)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnableSpiProbe), configEnabled);
+            bool enabled = RuntimeSettings.Flag(EnvEnableSpiProbe, configEnabled, getEnv);
             return new SrpSinglePassStereoProbeConfig(enabled);
         }
     }
@@ -147,40 +142,16 @@ namespace Ugevr
     public sealed class SrpSinglePassStereoCapabilityDetector
     {
         const int TypeCacheCapacity = 8;
-        const float RenderScaleEpsilon = 0.001f;
-
-        delegate void PipelineCapabilityReader(
-            object pipelineAsset,
-            out int msaaSampleCount,
-            out int hdrRawValue,
-            out float renderScale,
-            out int shadowCascadeCount,
-            out int xrSupportRaw);
-
-        struct PipelineTypeBinding
-        {
-            public RenderPipelineKind Kind;
-            public PipelineCapabilityReader ReadCapabilities;
-            public HdrFormats HdrColorBuffers;
-            public bool UsesColorBufferFormat;
-        }
-
-        static readonly Func<object> DefaultPipelineAssetProvider =
-            UnityPipelineAccess.GetPipeline ?? (() => null);
 
         readonly SrpSinglePassStereoProbeConfig config;
         readonly Func<object> getActivePipelineAsset;
         readonly Func<bool> getEnvironmentSinglePassSupport;
-        readonly SrpBindingCache<PipelineTypeBinding> typeCache =
-            new SrpBindingCache<PipelineTypeBinding>(TypeCacheCapacity, BuildTypeBinding);
+        readonly SrpBindingCache<SrpTargetBinding> typeCache =
+            new SrpBindingCache<SrpTargetBinding>(TypeCacheCapacity, SrpTargetBinding.Capabilities);
 
-        SrpStereoRenderCapability lastCapability;
-        SrpStereoCapabilityFlags lastFlags;
+        readonly SrpGuardStats<Status, SrpStereoCapabilityFlags> stats =
+            new SrpGuardStats<Status, SrpStereoCapabilityFlags>(Status.UnsupportedOrUnavailable, s => (int)s);
         RenderPipelineKind lastPipelineKind;
-        long totalProbes;
-        long singlePassCandidateCount;
-        long multiPassRequiredCount;
-        long unavailableCount;
 
         public SrpSinglePassStereoProbeConfig Config => config;
         public bool Enabled => config.Enabled;
@@ -190,10 +161,8 @@ namespace Ugevr
             Func<bool> getEnvironmentSinglePassSupport = null)
         {
             if (!config.Enabled) return null;
-            return new SrpSinglePassStereoCapabilityDetector(
-                config,
-                DefaultPipelineAssetProvider,
-                getEnvironmentSinglePassSupport ?? DefaultEnvironmentSinglePassSupport);
+            return new SrpSinglePassStereoCapabilityDetector(config,
+                getEnvironmentSinglePassSupport: getEnvironmentSinglePassSupport);
         }
 
         public SrpSinglePassStereoCapabilityDetector(
@@ -202,66 +171,32 @@ namespace Ugevr
             Func<bool> getEnvironmentSinglePassSupport = null)
         {
             this.config = config;
-            this.getActivePipelineAsset = getActivePipelineAsset ?? DefaultPipelineAssetProvider;
+            this.getActivePipelineAsset = getActivePipelineAsset ?? UnityPipelineAccess.GetPipeline;
             this.getEnvironmentSinglePassSupport = getEnvironmentSinglePassSupport ?? DefaultEnvironmentSinglePassSupport;
         }
 
         public void ResetStats()
         {
-            lastCapability = config.Enabled ? SrpStereoRenderCapability.MultiPassRequired : SrpStereoRenderCapability.Disabled;
-            lastFlags = SrpStereoCapabilityFlags.None;
-            lastPipelineKind = RenderPipelineKind.BuiltIn;
-            totalProbes = 0;
-            singlePassCandidateCount = 0;
-            multiPassRequiredCount = 0;
-            unavailableCount = 0;
+            stats.Reset(Enabled ? Status.MultiPassRequired : Status.Disabled);
+            lastPipelineKind = default;
             typeCache.Misses = 0;
         }
 
         public SrpSinglePassProbeDiagnostics ReadDiagnostics()
         {
-            return new SrpSinglePassProbeDiagnostics(
-                config.Enabled,
-                config.Enabled ? lastCapability : SrpStereoRenderCapability.Disabled,
-                lastFlags,
-                lastPipelineKind,
-                totalProbes,
-                singlePassCandidateCount,
-                multiPassRequiredCount,
-                unavailableCount,
-                typeCache.Misses);
+            return new SrpSinglePassProbeDiagnostics(Enabled, stats.LastStatus, stats.LastFlags,
+                lastPipelineKind, stats.Total,
+                stats[Status.SinglePassInstancedCandidate], stats[Status.MultiPassRequired],
+                stats[Status.UnsupportedOrUnavailable], typeCache.Misses);
         }
 
-        public SrpSinglePassCapabilitySnapshot Probe()
-        {
-            if (!config.Enabled)
-            {
-                return new SrpSinglePassCapabilitySnapshot(
-                    SrpStereoRenderCapability.Disabled,
-                    SrpStereoCapabilityFlags.None,
-                    RenderPipelineKind.BuiltIn,
-                    0, false, 1.0f, 0, false);
-            }
-
-            object asset = null;
-            try { asset = getActivePipelineAsset(); }
-            catch { asset = null; }
-
-            return Probe(asset);
-        }
+        public SrpSinglePassCapabilitySnapshot Probe() =>
+            Probe(Enabled ? UnityPipelineAccess.Read(getActivePipelineAsset) : null);
 
         public SrpSinglePassCapabilitySnapshot Probe(object pipelineAsset)
         {
-            if (!config.Enabled)
-            {
-                return new SrpSinglePassCapabilitySnapshot(
-                    SrpStereoRenderCapability.Disabled,
-                    SrpStereoCapabilityFlags.None,
-                    RenderPipelineKind.BuiltIn,
-                    0, false, 1.0f, 0, false);
-            }
-
-            ++totalProbes;
+            if (!Enabled)
+                return new SrpSinglePassCapabilitySnapshot(Status.Disabled, default, default, 0, false, 1f, 0, false);
 
             bool envSpi = false;
             try { envSpi = getEnvironmentSinglePassSupport(); }
@@ -273,108 +208,49 @@ namespace Ugevr
                 var builtInFlags = SrpStereoCapabilityFlags.BuiltInPipeline;
                 if (envSpi) builtInFlags |= SrpStereoCapabilityFlags.HasXrSinglePassSupport;
                 return Record(
-                    SrpStereoRenderCapability.MultiPassRequired,
+                    Status.MultiPassRequired,
                     builtInFlags,
                     RenderPipelineKind.BuiltIn,
                     1, false, 1.0f, 0, envSpi);
             }
 
-            ref PipelineTypeBinding binding = ref typeCache.Get(pipelineAsset.GetType());
+            ref SrpTargetBinding binding = ref typeCache.Get(pipelineAsset.GetType());
 
             SrpStereoCapabilityFlags kindFlag = MapKindFlag(binding.Kind);
 
-            if (binding.ReadCapabilities == null)
-            {
+            if (!binding.TryRead(pipelineAsset, out var settings))
                 return Record(
-                    SrpStereoRenderCapability.UnsupportedOrUnavailable,
+                    Status.UnsupportedOrUnavailable,
                     kindFlag | SrpStereoCapabilityFlags.PipelinePropertiesMissing,
                     binding.Kind,
                     0, false, 1.0f, 0, false);
-            }
 
-            int msaa;
-            int hdrRaw;
-            float renderScale;
-            int shadowCascades;
-            int xrSupportRaw;
-            try
-            {
-                binding.ReadCapabilities(
-                    pipelineAsset,
-                    out msaa,
-                    out hdrRaw,
-                    out renderScale,
-                    out shadowCascades,
-                    out xrSupportRaw);
-            }
-            catch
-            {
+            int msaa = settings.Msaa, shadowCascades = settings.Cascades;
+            float renderScale = settings.Scale;
+            if (msaa < 1 || !SrpRenderScale.Valid(renderScale) ||
+                !binding.TryGetHdr(settings.Hdr, out bool supportsHdr))
                 return Record(
-                    SrpStereoRenderCapability.UnsupportedOrUnavailable,
-                    kindFlag | SrpStereoCapabilityFlags.PipelinePropertiesMissing,
-                    binding.Kind,
-                    0, false, 1.0f, 0, false);
-            }
-
-            if (msaa < 1 || float.IsNaN(renderScale) || float.IsInfinity(renderScale) || renderScale <= 0.0f)
-            {
-                return Record(
-                    SrpStereoRenderCapability.UnsupportedOrUnavailable,
+                    Status.UnsupportedOrUnavailable,
                     kindFlag | SrpStereoCapabilityFlags.UnrecognizedPipelineValue,
                     binding.Kind,
                     msaa, false, renderScale, shadowCascades, false);
-            }
-
-            bool supportsHdr;
-            if (binding.UsesColorBufferFormat)
-            {
-                if (!binding.HdrColorBuffers.Contains(hdrRaw))
-                {
-                    return Record(
-                        SrpStereoRenderCapability.UnsupportedOrUnavailable,
-                        kindFlag | SrpStereoCapabilityFlags.UnrecognizedPipelineValue,
-                        binding.Kind,
-                        msaa, false, renderScale, shadowCascades, false);
-                }
-                supportsHdr = true;
-            }
-            else
-            {
-                supportsHdr = hdrRaw != 0;
-            }
 
             SrpStereoCapabilityFlags flags = kindFlag;
             if (supportsHdr) flags |= SrpStereoCapabilityFlags.HasHdrEnabled;
             if (msaa > 1) flags |= SrpStereoCapabilityFlags.HasMsaaEnabled;
-            bool nonUnitScale = Math.Abs(renderScale - 1.0f) > RenderScaleEpsilon;
+            bool nonUnitScale = !SrpRenderScale.IsUnit(renderScale);
             if (nonUnitScale) flags |= SrpStereoCapabilityFlags.HasNonUnitRenderScale;
             if (shadowCascades > 1) flags |= SrpStereoCapabilityFlags.HasShadowCascades;
 
             // xrSupportRaw: -1 = property absent (defer to env), 0 = explicitly disabled on asset, 1 = explicitly enabled
-            bool assetAllowsXrSpi = xrSupportRaw != 0;
+            bool assetAllowsXrSpi = settings.Xr != 0;
             bool spiSupported = envSpi && assetAllowsXrSpi;
             if (spiSupported) flags |= SrpStereoCapabilityFlags.HasXrSinglePassSupport;
 
-            SrpStereoRenderCapability capability;
-            if ((binding.Kind == RenderPipelineKind.Universal || binding.Kind == RenderPipelineKind.HighDefinition) &&
-                spiSupported && !nonUnitScale)
-            {
-                capability = SrpStereoRenderCapability.SinglePassInstancedCandidate;
-            }
-            else
-            {
-                capability = SrpStereoRenderCapability.MultiPassRequired;
-            }
-
-            return Record(
-                capability,
-                flags,
-                binding.Kind,
-                msaa,
-                supportsHdr,
-                renderScale,
-                shadowCascades,
-                spiSupported);
+            bool supported = binding.Kind == RenderPipelineKind.Universal || binding.Kind == RenderPipelineKind.HighDefinition;
+            var capability = supported && spiSupported && !nonUnitScale
+                ? Status.SinglePassInstancedCandidate : Status.MultiPassRequired;
+            return Record(capability, flags, binding.Kind, msaa, supportsHdr, renderScale, shadowCascades, spiSupported);
         }
 
         SrpSinglePassCapabilitySnapshot Record(
@@ -387,281 +263,10 @@ namespace Ugevr
             int shadowCascades,
             bool supportsXrSpi)
         {
-            lastCapability = capability;
-            lastFlags = flags;
+            stats.Record(capability, flags);
             lastPipelineKind = kind;
-            switch (capability)
-            {
-                case SrpStereoRenderCapability.SinglePassInstancedCandidate:
-                    ++singlePassCandidateCount;
-                    break;
-                case SrpStereoRenderCapability.MultiPassRequired:
-                    ++multiPassRequiredCount;
-                    break;
-                case SrpStereoRenderCapability.UnsupportedOrUnavailable:
-                    ++unavailableCount;
-                    break;
-            }
-
             return new SrpSinglePassCapabilitySnapshot(
                 capability, flags, kind, msaa, hdr, renderScale, shadowCascades, supportsXrSpi);
-        }
-
-        static PipelineTypeBinding BuildTypeBinding(Type assetType)
-        {
-            var asmName = assetType.Assembly != null ? assetType.Assembly.GetName().Name : null;
-            var kind = SrpPipelineClassifier.ClassifyTypeName(assetType.FullName, asmName);
-
-            ResolvedMember msaaMember = ResolveIntOrEnumMember(assetType, "msaaSampleCount", false);
-            ResolvedMember hdrMember = ResolveBoolMember(assetType, "supportsHDR", false);
-            ResolvedMember scaleMember = ResolveFloatMember(assetType, "renderScale", false);
-            ResolvedMember cascadeMember = ResolveIntOrEnumMember(assetType, "shadowCascadeCount", false);
-            ResolvedMember xrMember = ResolveBoolMember(assetType, "supportsSinglePassInstanced", false);
-            if (!xrMember.Found)
-                xrMember = ResolveBoolMember(assetType, "supportXR", false);
-
-            bool usesColorBufferFormat = false;
-            HdrFormats hdrColorBuffers = default(HdrFormats);
-
-            MethodInfo outerGet = null;
-            FieldInfo outerField = null;
-            Type settingsType = null;
-
-            if (!msaaMember.Found || !hdrMember.Found || !xrMember.Found || !cascadeMember.Found)
-            {
-                const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
-                var settingsProp = assetType.GetProperty("currentPlatformRenderPipelineSettings", flags);
-                var settingsField = settingsProp == null ? assetType.GetField("currentPlatformRenderPipelineSettings", flags) : null;
-                if (settingsProp != null && settingsProp.CanRead)
-                {
-                    var gm = settingsProp.GetGetMethod(false);
-                    if (gm != null && !gm.IsStatic)
-                    {
-                        outerGet = gm;
-                        settingsType = settingsProp.PropertyType;
-                    }
-                }
-                else if (settingsField != null)
-                {
-                    outerField = settingsField;
-                    settingsType = settingsField.FieldType;
-                }
-
-                if (settingsType != null)
-                {
-                    if (!msaaMember.Found)
-                        msaaMember = ResolveIntOrEnumMember(settingsType, "msaaSampleCount", true);
-                    if (!hdrMember.Found)
-                        hdrMember = ResolveBoolMember(settingsType, "supportsHDR", true);
-                    if (!hdrMember.Found)
-                    {
-                        ResolvedMember colorBufMember = ResolveIntOrEnumMember(settingsType, "colorBufferFormat", true);
-                        if (colorBufMember.Found && colorBufMember.MemberType != null && colorBufMember.MemberType.IsEnum)
-                        {
-                            if (HdrFormats.TryBind(colorBufMember.MemberType, out hdrColorBuffers))
-                            {
-                                hdrMember = colorBufMember;
-                                usesColorBufferFormat = true;
-                            }
-                        }
-                    }
-                    if (!cascadeMember.Found)
-                        cascadeMember = ResolveIntOrEnumMember(settingsType, "shadowCascadeCount", true);
-                    if (!xrMember.Found)
-                        xrMember = ResolveBoolMember(settingsType, "supportXR", true);
-                    if (!xrMember.Found)
-                        xrMember = ResolveBoolMember(settingsType, "supportsXR", true);
-                }
-            }
-
-            PipelineCapabilityReader reader = null;
-            if (!assetType.IsValueType && msaaMember.Found && hdrMember.Found)
-            {
-                reader = CompileCombinedReader(
-                    assetType,
-                    outerGet,
-                    outerField,
-                    settingsType,
-                    ref msaaMember,
-                    ref hdrMember,
-                    ref scaleMember,
-                    ref cascadeMember,
-                    ref xrMember);
-            }
-
-            return new PipelineTypeBinding
-            {
-                Kind = kind,
-                ReadCapabilities = reader,
-                HdrColorBuffers = hdrColorBuffers,
-                UsesColorBufferFormat = usesColorBufferFormat
-            };
-        }
-
-        // Compiles ONE DynamicMethod reading all discovered pipeline properties in a single pass.
-        // Fetches currentPlatformRenderPipelineSettings at most once per call; uses Ldflda strictly
-        // when all nested reads are direct fields, and copies to a local whenever any nested member
-        // is a property getter so a mutating struct property getter never mutates the asset field.
-        static PipelineCapabilityReader CompileCombinedReader(
-            Type assetType,
-            MethodInfo outerGet,
-            FieldInfo outerField,
-            Type settingsType,
-            ref ResolvedMember msaaMember,
-            ref ResolvedMember hdrMember,
-            ref ResolvedMember scaleMember,
-            ref ResolvedMember cascadeMember,
-            ref ResolvedMember xrMember)
-        {
-            try
-            {
-                var dm = new DynamicMethod(
-                    "Ugevr_SpiProbe_Read_" + assetType.Name,
-                    typeof(void),
-                    new[]
-                    {
-                        typeof(object),
-                        typeof(int).MakeByRefType(),
-                        typeof(int).MakeByRefType(),
-                        typeof(float).MakeByRefType(),
-                        typeof(int).MakeByRefType(),
-                        typeof(int).MakeByRefType()
-                    },
-                    assetType,
-                    true);
-
-                var il = dm.GetILGenerator();
-                var assetLocal = il.DeclareLocal(assetType);
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, assetType);
-                il.Emit(OpCodes.Stloc, assetLocal);
-
-                bool anyNested = msaaMember.IsNested || hdrMember.IsNested ||
-                                 (scaleMember.Found && scaleMember.IsNested) ||
-                                 (cascadeMember.Found && cascadeMember.IsNested) ||
-                                 (xrMember.Found && xrMember.IsNested);
-
-                bool anyNestedProperty = (msaaMember.IsNested && msaaMember.GetMethod != null) ||
-                                         (hdrMember.IsNested && hdrMember.GetMethod != null) ||
-                                         (scaleMember.Found && scaleMember.IsNested && scaleMember.GetMethod != null) ||
-                                         (cascadeMember.Found && cascadeMember.IsNested && cascadeMember.GetMethod != null) ||
-                                         (xrMember.Found && xrMember.IsNested && xrMember.GetMethod != null);
-
-                LocalBuilder settingsLocal = null;
-                bool useDirectFieldAddress = false;
-
-                if (anyNested && settingsType != null)
-                {
-                    if (outerGet != null)
-                    {
-                        settingsLocal = il.DeclareLocal(settingsType);
-                        il.Emit(OpCodes.Ldloc, assetLocal);
-                        il.Emit(outerGet.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, outerGet);
-                        il.Emit(OpCodes.Stloc, settingsLocal);
-                    }
-                    else if (outerField != null)
-                    {
-                        if (settingsType.IsValueType && !anyNestedProperty)
-                        {
-                            // Direct field reads only: safe to use Ldflda without copying struct
-                            useDirectFieldAddress = true;
-                        }
-                        else
-                        {
-                            // Reference type OR struct with at least one property getter: copy to local!
-                            settingsLocal = il.DeclareLocal(settingsType);
-                            il.Emit(OpCodes.Ldloc, assetLocal);
-                            il.Emit(OpCodes.Ldfld, outerField);
-                            il.Emit(OpCodes.Stloc, settingsLocal);
-                        }
-                    }
-                }
-
-                // arg1: out int msaaSampleCount
-                il.Emit(OpCodes.Ldarg_1);
-                EmitLoadMember(il, assetLocal, settingsLocal, outerField, settingsType, useDirectFieldAddress, ref msaaMember, true);
-                il.Emit(OpCodes.Stind_I4);
-
-                // arg2: out int hdrRawValue (bool 0/1 or enum int)
-                il.Emit(OpCodes.Ldarg_2);
-                EmitLoadMember(il, assetLocal, settingsLocal, outerField, settingsType, useDirectFieldAddress, ref hdrMember, true);
-                il.Emit(OpCodes.Stind_I4);
-
-                // arg3: out float renderScale (default 1.0f)
-                il.Emit(OpCodes.Ldarg_3);
-                if (scaleMember.Found)
-                    EmitLoadMember(il, assetLocal, settingsLocal, outerField, settingsType, useDirectFieldAddress, ref scaleMember, false);
-                else
-                    il.Emit(OpCodes.Ldc_R4, 1.0f);
-                il.Emit(OpCodes.Stind_R4);
-
-                // arg4: out int shadowCascadeCount (default 1)
-                il.Emit(OpCodes.Ldarg_S, (byte)4);
-                if (cascadeMember.Found)
-                    EmitLoadMember(il, assetLocal, settingsLocal, outerField, settingsType, useDirectFieldAddress, ref cascadeMember, true);
-                else
-                    il.Emit(OpCodes.Ldc_I4_1);
-                il.Emit(OpCodes.Stind_I4);
-
-                // arg5: out int xrSupportRaw (-1 if absent, 0/1 if bool present)
-                il.Emit(OpCodes.Ldarg_S, (byte)5);
-                if (xrMember.Found)
-                    EmitLoadMember(il, assetLocal, settingsLocal, outerField, settingsType, useDirectFieldAddress, ref xrMember, true);
-                else
-                    il.Emit(OpCodes.Ldc_I4_M1);
-                il.Emit(OpCodes.Stind_I4);
-
-                il.Emit(OpCodes.Ret);
-                return (PipelineCapabilityReader)dm.CreateDelegate(typeof(PipelineCapabilityReader));
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        static void EmitLoadMember(
-            ILGenerator il,
-            LocalBuilder assetLocal,
-            LocalBuilder settingsLocal,
-            FieldInfo outerField,
-            Type settingsType,
-            bool useDirectFieldAddress,
-            ref ResolvedMember member,
-            bool convertToInt32)
-        {
-            if (member.IsNested)
-            {
-                if (useDirectFieldAddress)
-                {
-                    il.Emit(OpCodes.Ldloc, assetLocal);
-                    il.Emit(OpCodes.Ldflda, outerField);
-                }
-                else if (settingsType.IsValueType)
-                {
-                    il.Emit(OpCodes.Ldloca, settingsLocal);
-                }
-                else
-                {
-                    il.Emit(OpCodes.Ldloc, settingsLocal);
-                }
-
-                if (member.GetMethod != null)
-                    il.Emit(settingsType.IsValueType ? OpCodes.Call : (member.GetMethod.IsVirtual ? OpCodes.Callvirt : OpCodes.Call), member.GetMethod);
-                else
-                    il.Emit(OpCodes.Ldfld, member.Field);
-            }
-            else
-            {
-                il.Emit(OpCodes.Ldloc, assetLocal);
-                if (member.GetMethod != null)
-                    il.Emit(member.GetMethod.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, member.GetMethod);
-                else
-                    il.Emit(OpCodes.Ldfld, member.Field);
-            }
-
-            if (convertToInt32 && member.MemberType != null && member.MemberType.IsEnum)
-                il.Emit(OpCodes.Conv_I4);
         }
 
         static SrpStereoCapabilityFlags MapKindFlag(RenderPipelineKind kind)

@@ -12,8 +12,10 @@ namespace UnityEngine
     static class Graphics
     {
         public static RenderTexture Source,Destination;
+        public static Action<RenderTexture,RenderTexture,Vector2,Vector2> OnBlit;
         public static void Blit(RenderTexture source,RenderTexture destination,Vector2 scale,Vector2 offset)
         {
+            OnBlit?.Invoke(source,destination,scale,offset);
             Source=source;
             Destination=destination;
         }
@@ -58,8 +60,7 @@ internal static class DesktopRenderSuppressionChecks
             Environment.SetEnvironmentVariable(SpectatorSettings.EnvironmentKey,"off");
             Environment.SetEnvironmentVariable(key,null);
             var session=new InjectorSession(Guid.NewGuid().ToString(),System.IO.Path.GetTempPath(),123);
-            session.ApplyStartupSpectator();
-            check(session.ApplyStartupDesktopSuppression()==false && session.DesktopSuppressionOverride==null,
+            check(session.ApplyStartupDesktopSuppression()==false && session.SpectatorMode=="off" && session.DesktopSuppressionOverride==null,
                 "legacy spectator-off profile keeps normal desktop draws without inventing a saved override");
             Environment.SetEnvironmentVariable(key,"true");
             check(session.ApplyStartupDesktopSuppression()==true,"explicit override takes precedence over spectator-off fallback");
@@ -108,8 +109,38 @@ internal static class DesktopRenderSuppressionChecks
             "V5 stop restores the desktop and preserves a foreign cap");
     }
 
-    // Replace only Unity package bindings. Exercise the same eligibility
-    // checks and camera cache used by the two production passes.
+    enum CameraRole { Base, Overlay }
+
+    sealed class UrpData : Component
+    {
+        public CameraRole renderType { get; set; }
+        public bool renderPostProcessing => false;
+        public bool clearDepth => true;
+        public System.Collections.Generic.List<Camera> cameraStack { get; } = new();
+    }
+
+    sealed class HdData : Component
+    {
+        public enum Mode { None, TemporalAntialiasing, Other }
+        public Mode antialiasing = Mode.None;
+        public bool hasCustomRender => false;
+        public bool hasPersistentHistory = false, allowDynamicResolution = false, fullscreenPassthrough = false;
+        public int taaSharpenStrength = 1, stopNaNs = 2, SMAAQuality = 3, flipYMode = 4, invertFaceCulling = 5, probeLayerMask = 6;
+        public void CopyTo(HdData destination) { }
+    }
+
+    static class PipelineEvents
+    {
+        public static event Action<ScriptableRenderContext, Camera> beginCameraRendering, endCameraRendering;
+        public static void Draw(Camera camera)
+        {
+            beginCameraRendering?.Invoke(default, camera);
+            endCameraRendering?.Invoke(default, camera);
+        }
+    }
+
+    sealed class UniversalRenderPipelineAsset { }
+
     static void Set(object pass,string field,object value)
     {
         pass.GetType().GetField(field,BindingFlags.Instance|BindingFlags.NonPublic).SetValue(pass,value);
@@ -120,7 +151,7 @@ internal static class DesktopRenderSuppressionChecks
         var previous=GraphicsSettings.currentRenderPipeline;
         try
         {
-            var pipeline=GraphicsSettings.currentRenderPipeline=new object();
+            var pipeline=GraphicsSettings.currentRenderPipeline=new UniversalRenderPipelineAsset();
             var scene=Live();
             var overlay=Live();
             overlay.depth=1;
@@ -128,19 +159,79 @@ internal static class DesktopRenderSuppressionChecks
             overlay.cullingMask=32;
             overlay.transform.parent=scene.transform;
             overlay.transform.localRotation=new Quaternion(0,0,0,1);
-            var stack=new System.Collections.Generic.List<Camera> {overlay};
-            var urp=(UniversalCameraPass)RuntimeHelpers.GetUninitializedObject(typeof(UniversalCameraPass));
-            var data=new Component();
-            var extra=new Component();
-            Set(urp,"cachedBaseCamera",scene);
-            Set(urp,"cachedBaseData",data);
-            Set(urp,"cachedOverlayCamera",overlay);
-            Set(urp,"cachedOverlayData",extra);
-            Set(urp,"isBaseRenderType",(Func<object,bool>)(d=>ReferenceEquals(d,data)));
-            Set(urp,"isOverlayRenderType",(Func<object,bool>)(d=>ReferenceEquals(d,extra)));
-            Set(urp,"getStack",(Func<object,object>)(_=>stack));
-            Set(urp,"getPost",(Func<object,bool>)(_=>false));
-            Set(urp,"getClearDepth",(Func<object,bool>)(_=>true));
+            var data = new UrpData();
+            var stack = data.cameraStack;
+            stack.Add(overlay);
+            scene.AttachedComponents = new Component[] { data };
+            overlay.AttachedComponents = new Component[] { new UrpData { renderType = CameraRole.Overlay } };
+            var urp = new UniversalCameraPass(typeof(UrpData).AssemblyQualifiedName,
+                pipeline.GetType().FullName, typeof(PipelineEvents));
+            var config = new SrpCoordinatorConfig(true, false, false, false, enableOverlayStackStereo: true);
+            var bindings = new SrpBindingTargets { GraphicsSettingsType = typeof(GraphicsSettings), CameraType = typeof(Camera) };
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(config, bindings,
+                cameraStackClassifier: urp.Stack))
+            {
+                var target = new RenderTexture();
+                var projection = new Matrix4x4 { Marker = 81 };
+                var desktop = overlay.rect;
+                overlay.projectionMatrix = new Matrix4x4 { Marker = 63 };
+                overlay.cullingMatrix = new Matrix4x4 { Marker = 42 };
+                scene.rect = new Rect(0, 0, 1, 1);
+                var executor = default(StereoFrameExecutor);
+                bool cancel = false;
+                scene.RenderAction = () =>
+                {
+                    if (overlay.targetTexture != target || !overlay.AutomaticCulling || overlay.projectionMatrix.Marker != 81 ||
+                        overlay.worldToCameraMatrix.Marker != scene.worldToCameraMatrix.Marker || !host.HasActiveOverlayStackStereo)
+                        throw new Exception("URP drew an unprepared child");
+                    PipelineEvents.Draw(scene);
+                    if (cancel)
+                    {
+                        executor.Dispose();
+                        if (!Restored()) throw new Exception("Eye teardown left an overlay borrowed");
+                    }
+                    PipelineEvents.Draw(overlay);
+                };
+                void Render(int frame)
+                {
+                    Time.frameCount = frame;
+                    executor = new StereoFrameExecutor(host, scene, default, default, default, default);
+                    scene.targetTexture = target;
+                    try { urp.RenderEye(scene, null, pipeline, 0, executor, default, default, overlay, projection); }
+                    finally { executor.Dispose(); scene.targetTexture = null; }
+                }
+                bool Restored() => !host.HasActiveOverlayStackStereo && overlay.targetTexture == null &&
+                    overlay.AutomaticView && overlay.projectionMatrix.Marker == 63 && overlay.cullingMatrix.Marker == 42 &&
+                    UnityValue.Same(overlay.rect, desktop);
+                for (int frame = 1; frame <= 10; ++frame) Render(frame);
+                long start = GC.GetAllocatedBytesForCurrentThread();
+                for (int frame = 11; frame <= 1010; ++frame) Render(frame);
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+                check(allocated == 0 && host.OverlayStereoScopesApplied == 1010 && Restored(),
+                    "URP aligned child borrows once per eye, restores desktop state and allocated " + allocated + " bytes");
+                cancel = true;
+                bool rejected = false;
+                try { Render(1011); } catch (InvalidOperationException) { rejected = true; }
+                check(rejected && Restored(), "Revoking the URP eye inside a callback restores the child and rejects the draw");
+                scene.RenderAction = () => { PipelineEvents.Draw(scene); PipelineEvents.Draw(overlay); };
+                scene.targetTexture = target;
+                urp.RenderStack(scene, null, pipeline, overlay, projection);
+                check(Restored(), "URP stack works without the opt-in coordinator");
+                overlay.ProjectionSetter = matrix =>
+                {
+                    if (matrix.Marker == 81) scene.worldToCameraMatrix = new Matrix4x4 { Marker = 91 };
+                };
+                rejected = false;
+                try { urp.RenderStack(scene, null, pipeline, overlay, projection); }
+                catch (InvalidOperationException) { rejected = true; }
+                check(rejected && Restored(), "Reject a base view changed while applying the child projection");
+                overlay.ProjectionSetter = null;
+                scene.ResetWorldToCameraMatrix();
+                scene.targetTexture = null;
+                scene.RenderAction = null;
+                overlay.ResetProjectionMatrix();
+                overlay.ResetCullingMatrix();
+            }
             var scope=new DesktopRenderSuppression();
             void Borrow(ISrpDesktopPass pass,Camera child=null,ulong session=1)
             {
@@ -169,14 +260,42 @@ internal static class DesktopRenderSuppressionChecks
             scope.AfterPair(scene,1,1);
             scope.BeforeDesktop(scene,false);
             check(scene.cullingMask==27,"unknown SRP never falls through to Built-in");
-            var hd=(HighDefinitionCameraPass)RuntimeHelpers.GetUninitializedObject(typeof(HighDefinitionCameraPass));
-            var eyes=new[]{Live(),Live()};
-            eyes[0].enabled=eyes[1].enabled=false;
-            Set(hd,"eyes",eyes);
-            Set(hd,"asset",pipeline);
-            Set(hd,"owner",scene);
-            Set(hd,"ownerAdditional",data);
-            Set(hd,"getCustom",(Func<object,bool>)(_=>false));
+            var hd = new HighDefinitionCameraPass(typeof(HdData).AssemblyQualifiedName,
+                pipeline.GetType().FullName, typeof(PipelineEvents));
+            var hdData = new HdData();
+            scene.AttachedComponents = new Component[] { hdData };
+            var eyes = (Camera[])typeof(HighDefinitionCameraPass).GetField("eyes", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(hd);
+            var left = new RenderTexture();
+            var right = new RenderTexture();
+            var predicted = Live();
+            void Draw(int i)
+            {
+                scene.targetTexture = i == 0 ? left : right;
+                predicted.CopyFrom(scene);
+                try { hd.RenderEye(scene, null, pipeline, i, default, default, scene.projectionMatrix, predicted: predicted); }
+                finally { scene.targetTexture = null; }
+            }
+            Camera.PipelineRender = PipelineEvents.Draw;
+            try
+            {
+                hdData.antialiasing = HdData.Mode.Other;
+                bool rejected = false;
+                try { Draw(0); } catch (InvalidOperationException) { rejected = true; }
+                check(rejected && eyes[0] == null, "HDRP rejects unsupported anti-aliasing before borrowing a camera");
+                hdData.antialiasing = HdData.Mode.None;
+                Draw(0);
+                Draw(1);
+                check(eyes[0] != eyes[1] && !eyes[0].targetTexture && !eyes[1].targetTexture,
+                    "HDRP rendered separate private eyes and released both targets");
+                Camera.PipelineRender = camera => { predicted.targetTexture = null; PipelineEvents.Draw(camera); };
+                rejected = false;
+                try { Draw(0); } catch (InvalidOperationException) { rejected = true; }
+                check(rejected && eyes[0] == null && eyes[1] == null, "Prediction changed during HDRP draw retires both histories");
+                Camera.PipelineRender = PipelineEvents.Draw;
+                Draw(0);
+                Draw(1);
+            }
+            finally { Camera.PipelineRender = null; }
             Borrow(hd);
             check(scene.cullingMask==0 && !eyes[0].enabled && !eyes[1].enabled &&
                 eyes[0].cullingMask==27 && eyes[1].cullingMask==27,"HDRP borrows only desktop owner");
@@ -204,13 +323,7 @@ internal static class DesktopRenderSuppressionChecks
             scene.MaskSetter=null;
             check(fault && scene.clearFlags==CameraClearFlags.Depth && eyes[1].cullingMask==27,
                 "HDRP restore fault releases clear flags and leaves histories alone");
-            var targets=new[]{new RenderTexture(),new RenderTexture()};
-            var left=targets[0];
-            var right=targets[1];
-            Set(hd,"targets",targets);
-            Set(hd,"eyeAdditional",new Component[2]);
-            Set(hd,"getCurrentPipeline",(Func<object>)(()=>pipeline));
-            Set(hd,"cachedPipelineAssetType",pipeline.GetType());
+            var targets = (RenderTexture[])typeof(HighDefinitionCameraPass).GetField("targets", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(hd);
             var historyType=typeof(HighDefinitionCameraPass).GetNestedType("TemporalHistory",BindingFlags.NonPublic);
             var history=RuntimeHelpers.GetUninitializedObject(historyType);
             Set(history,"written",new[]{new object(),new object()});
@@ -228,7 +341,15 @@ internal static class DesktopRenderSuppressionChecks
             targets[1]=right;
             hd.SelectPair(left,new RenderTexture());
             check(eyes[0]==null && eyes[1]==null,"right-only target replacement starts fresh before left eye");
+            eyes[0]=Live();
+            eyes[1]=Live();
+            Set(hd,"temporal",history);
+            Set(history,"lastFrame",new[]{Time.frameCount-1,Time.frameCount-2});
+            hd.ResetHistoryOnFrameGap=false;
+            hd.SelectPair(left,right);
+            check(eyes[0]==null && eyes[1]==null,"aborted HDRP pair retires both histories even without gap resets");
             scene.cullingMask=27;
+            scene.AttachedComponents = new Component[] { data };
             stack.Add(overlay);
             Borrow(urp,overlay,3);
             scope.Restore();

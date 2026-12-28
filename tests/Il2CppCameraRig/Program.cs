@@ -23,12 +23,7 @@ namespace Ugevr.Il2CppCameraRigTests
         static bool s_callbackSawBusyReadLocal;
         static bool s_callbackSawBusyRestoreAll;
         static bool s_callbackTriggerReentrantDispose;
-        static ManualResetEventSlim s_diagAdmitted;
-        static ManualResetEventSlim s_releaseDiagAfterDispose;
-        static Thread s_concurrentDiagThread;
-        static UgevrIl2CppRigStatus s_concurrentDiagStatus;
-        static UgevrIl2CppRigDiagnosticsNative s_concurrentDiagOutput;
-        static Exception s_concurrentDiagException;
+        static Il2CppDisposalProbe<UgevrIl2CppRigStatus, UgevrIl2CppRigDiagnosticsNative> s_disposal;
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         static void ReentrancyNativeCallback()
@@ -44,34 +39,7 @@ namespace Ugevr.Il2CppCameraRigTests
 
             if (s_callbackTriggerReentrantDispose)
             {
-                int hookArmed = 1;
-                client.OnDiagnosticsAdmittedForTest = () =>
-                {
-                    if (Interlocked.Exchange(ref hookArmed, 0) == 1)
-                    {
-                        s_diagAdmitted.Set();
-                        s_releaseDiagAfterDispose.Wait(TimeSpan.FromSeconds(5));
-                    }
-                };
-
-                s_concurrentDiagThread = new Thread(() =>
-                {
-                    try
-                    {
-                        s_concurrentDiagStatus = client.ReadDiagnostics(out s_concurrentDiagOutput);
-                    }
-                    catch (Exception ex)
-                    {
-                        s_concurrentDiagException = ex;
-                    }
-                });
-                s_concurrentDiagThread.Start();
-                if (!s_diagAdmitted.Wait(TimeSpan.FromSeconds(5)))
-                {
-                    s_concurrentDiagException = new TimeoutException("Timed out waiting for concurrent ReadDiagnostics admission.");
-                }
-                client.Dispose();
-                s_releaseDiagAfterDispose.Set();
+                s_disposal.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics);
             }
         }
 
@@ -217,12 +185,7 @@ namespace Ugevr.Il2CppCameraRigTests
                 var client = new Il2CppCameraRigClient(runtimeDllPath);
                 Require(client.Initialize(mock.Handle) == UgevrIl2CppRigStatus.Ok, $"{label}: reentrancy init failed");
 
-                s_diagAdmitted = new ManualResetEventSlim(false);
-                s_releaseDiagAfterDispose = new ManualResetEventSlim(false);
-                s_concurrentDiagThread = null;
-                s_concurrentDiagStatus = UgevrIl2CppRigStatus.InternalError;
-                s_concurrentDiagOutput = default;
-                s_concurrentDiagException = null;
+                s_disposal = new();
 
                 s_activeCallbackClient = client;
                 s_reenterMount = mock.LeftHand();
@@ -239,11 +202,9 @@ namespace Ugevr.Il2CppCameraRigTests
                 s_activeCallbackClient = null;
                 s_callbackTriggerReentrantDispose = false;
 
-                Require(s_concurrentDiagThread != null && s_concurrentDiagThread.Join(TimeSpan.FromSeconds(5)),
-                    $"{label}: concurrent ReadDiagnostics thread failed to finish");
-                Require(s_concurrentDiagException == null, $"{label}: concurrent ReadDiagnostics threw {s_concurrentDiagException}");
-                Require(s_concurrentDiagStatus == UgevrIl2CppRigStatus.Ok && s_concurrentDiagOutput.Initialized == 1,
-                    $"{label}: admitted concurrent ReadDiagnostics failed after reentrant Dispose (status={s_concurrentDiagStatus})");
+                s_disposal.Join(label);
+                Require(s_disposal.Status == UgevrIl2CppRigStatus.Ok && s_disposal.Output.Initialized == 1,
+                    $"{label}: admitted concurrent ReadDiagnostics failed after reentrant Dispose (status={s_disposal.Status})");
                 Require(readSt == UgevrIl2CppRigStatus.Ok && Near(pose.PosX, 1.0f) && s_callbackInvoked,
                     $"{label}: reentrant callback ReadWorldPose did not complete");
                 Require(s_callbackSawBusyDiag && s_callbackSawBusyShutdown && s_callbackSawBusyReadLocal && s_callbackSawBusyRestoreAll,
@@ -258,8 +219,6 @@ namespace Ugevr.Il2CppCameraRigTests
                 Require(client.IsDisposed && !client.RetainedNativeLibraryOnDispose,
                     $"{label}: same-client Shutdown after reentrant Dispose must finalize disposal cleanly");
 
-                s_diagAdmitted.Dispose();
-                s_releaseDiagAfterDispose.Dispose();
             }
 
             // 4. Stripped icalls fail-closed
@@ -385,11 +344,14 @@ namespace Ugevr.Il2CppCameraRigTests
                     $"{label}: same-adapter Shutdown after deferred Dispose must finalize disposal cleanly");
             }
 
-            // 3. Reentrant callback Busy + callback-triggered Dispose() deferred until same-adapter Shutdown().
-            mock.ResetState(0u);
+            // Reentrant disposal must survive owner publication as well as an ordinary pose read.
+            foreach (bool duringStartup in new[] { false, true })
             {
-                var session = new Il2CppCameraRigSessionAdapter(runtimeDllPath);
-                Require(session.Initialize(mock.Handle) == UgevrIl2CppRigStatus.Ok, $"{label}: callback init failed");
+                mock.ResetState(0u);
+                using var client = new Il2CppCameraRigClient(runtimeDllPath);
+                var session = new Il2CppCameraRigSessionAdapter(client, ownsClient: !duringStartup);
+                if (!duringStartup)
+                    Require(session.Initialize(mock.Handle) == UgevrIl2CppRigStatus.Ok, $"{label}: callback init failed");
 
                 s_activeCallbackSession = session;
                 s_reenterMount = mock.LeftHand();
@@ -398,13 +360,14 @@ namespace Ugevr.Il2CppCameraRigTests
                 s_sessionCallbackTriggerDispose = true;
 
                 mock.SetReentrancyHook((IntPtr)(delegate* unmanaged[Cdecl]<void>)&SessionReentrancyNativeCallback);
-                UgevrIl2CppRigStatus readSt = session.ReadWorldPose(mock.RigRoot(), out UgevrIl2CppRigPoseNative pose);
+                bool ok = duringStartup
+                    ? session.Initialize(mock.Handle) == UgevrIl2CppRigStatus.Ok
+                    : session.ReadWorldPose(mock.RigRoot(), out var pose) == UgevrIl2CppRigStatus.Ok && Near(pose.PosX, 1.0f);
                 mock.SetReentrancyHook(IntPtr.Zero);
                 s_activeCallbackSession = null;
                 s_sessionCallbackTriggerDispose = false;
 
-                Require(readSt == UgevrIl2CppRigStatus.Ok && Near(pose.PosX, 1.0f) &&
-                        s_callbackInvoked && s_sessionCallbackSawBusy,
+                Require(ok && s_callbackInvoked && s_sessionCallbackSawBusy,
                     $"{label}: callback reentrancy Busy checks failed");
                 Require(!session.IsDisposed && session.IsDisposePending && session.IsDraining && session.RetainedNativeLibraryOnDispose,
                     $"{label}: callback Dispose must defer final disposal without deadlock");
@@ -414,6 +377,9 @@ namespace Ugevr.Il2CppCameraRigTests
                     $"{label}: same-adapter Shutdown after callback Dispose failed");
                 Require(session.IsDisposed && !session.RetainedNativeLibraryOnDispose,
                     $"{label}: same-adapter Shutdown after callback Dispose must finalize disposal cleanly");
+                if (duringStartup)
+                    Require(client.Initialize(mock.Handle) == UgevrIl2CppRigStatus.Ok && client.Shutdown() == UgevrIl2CppRigStatus.Ok,
+                        $"{label}: borrowed client must remain reusable after session disposal");
             }
         }
 

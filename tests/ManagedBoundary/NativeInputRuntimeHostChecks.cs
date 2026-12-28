@@ -1,94 +1,48 @@
 using System;
 using System.Collections.Generic;
 using Ugevr;
+using static NativeInputFixtures;
 
 static class NativeInputRuntimeHostChecks
 {
-    private sealed class MockTransport : INativeInputAbiTransport
+    static void CheckProfileSwitch(Action<bool, string> assert, NativeInputHapticsRouter feedback)
     {
-        public bool ThrowOnCall;
-        public bool ThrowMissingDiagnosticsExport;
-        public int ReturnStatus = 0;
-        public uint ActiveProfile;
-        public uint ActiveSixDof;
-        public int SetProfileCalls;
-        public int SetSixDofCalls;
-        public int UpdateCalls;
-        public int BeginFrameCalls;
-        public int ResetCalls;
-        public NativeInputControllerPair LastPair;
-
-        public int SetRoutingProfile(uint abiVersion, uint profile)
+        var transport = new RecordingTransport();
+        var config = NativeInputRoutingConfig.Resolve("gamepad", null);
+        NativeInputRuntimeHost Start() => NativeInputRuntimeHost.TryStart(config, new FakeControllerSource(),
+            transport, null, null, feedback);
+        const NativeInputSixDofFlags menu = NativeInputSixDofFlags.UiPointerActive;
+        feedback?.SetSixDofPreset(NativeInputSixDofPreset.RightHandWeapon);
+        using (var host = Start())
         {
-            SetProfileCalls++;
-            if (ThrowOnCall) throw new DllNotFoundException("missing");
-            ActiveProfile = profile;
-            return ReturnStatus;
+            assert(host.Tick(.01f, true, menu) && host.ApplyProfileSwitch(NativeInputRoutingProfile.HybridAll) &&
+                transport.SixDofFlags == (uint)(menu | (feedback?.EffectiveSixDofFlags ?? 0)),
+                "Profile changes preserve menu and hand ownership together");
+            assert(host.ApplyProfileSwitch(NativeInputRoutingProfile.Disabled) && !host.Active &&
+                transport.Profile == 0 && transport.SixDofFlags == 0,
+                "Disabling routing releases ownership even without a feedback device");
+            using (var replacement = Start())
+            {
+                host.Shutdown("late_retry");
+                assert(transport.Profile == (uint)replacement.Profile && transport.ResetCalls == 1,
+                    "Late teardown of a disabled host cannot reset its replacement");
+            }
         }
 
-        public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership)
+        using (var host = Start())
         {
-            SetSixDofCalls++;
-            if (ThrowOnCall) throw new DllNotFoundException("missing");
-            ActiveSixDof = ownership.Flags;
-            return ReturnStatus;
-        }
-
-        public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds)
-        {
-            UpdateCalls++;
-            if (ThrowOnCall) throw new DllNotFoundException("missing");
-            LastPair = state;
-            return ReturnStatus;
-        }
-
-        public int BeginUnityFrame(uint abiVersion, float deltaSeconds)
-        {
-            BeginFrameCalls++;
-            if (ThrowOnCall) throw new DllNotFoundException("missing");
-            return ReturnStatus;
-        }
-
-        public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics)
-        {
-            if (ThrowOnCall) throw new DllNotFoundException("missing");
-            if (ThrowMissingDiagnosticsExport) throw new EntryPointNotFoundException("UgevrInput_ReadDiagnostics");
-            diagnostics.Profile = ActiveProfile;
-            diagnostics.ActiveXInputSuppressionMask = ActiveSixDof;
-            diagnostics.PendingRawInputEvents = (ulong)UpdateCalls;
-            return ReturnStatus;
-        }
-
-        public void Reset()
-        {
-            ResetCalls++;
-            if (ThrowOnCall) throw new DllNotFoundException("missing");
-            ActiveProfile = 0u;
-            ActiveSixDof = 0u;
-            LastPair = default(NativeInputControllerPair);
-        }
-    }
-
-    private sealed class MockControllerSource : INativeInputControllerSource
-    {
-        public bool Connected = true;
-        public float RightTrigger = 0.85f;
-        public float LeftStickY = 1.0f;
-
-        public bool TrySampleControllers(ref NativeInputControllerPair pair)
-        {
-            if (!Connected) return false;
-            pair.TimestampNs += 16000000UL;
-            pair.Left.Connected = 1u;
-            pair.Left.ThumbstickY = LeftStickY;
-            pair.Right.Connected = 1u;
-            pair.Right.Trigger = RightTrigger;
-            return true;
+            transport.RejectOwnership = true;
+            assert(!host.ApplyProfileSwitch(NativeInputRoutingProfile.HybridAll) && host.Faulted &&
+                !host.Active && transport.Profile == 0 && transport.SixDofFlags == 0,
+                "A rejected ownership update cannot leave a partially switched native profile active");
         }
     }
 
     public static void Run(Action<bool, string> assert)
     {
+        CheckProfileSwitch(assert, new NativeInputHapticsRouter(true, null));
+        CheckProfileSwitch(assert, null);
+
         // 1. Routing config resolution defaults to Disabled and honors env override.
         assert(NativeInputRoutingConfig.ParseProfile(null) == NativeInputRoutingProfile.Disabled, "Null routing parses to Disabled");
         assert(NativeInputRoutingConfig.ParseProfile("") == NativeInputRoutingProfile.Disabled, "Empty routing parses to Disabled");
@@ -98,6 +52,16 @@ static class NativeInputRuntimeHostChecks
         assert(NativeInputRoutingConfig.ParseProfile("Hybrid") == NativeInputRoutingProfile.HybridAll, "Hybrid parses to HybridAll");
         assert(NativeInputRoutingConfig.ParseProfile("unknown-mode") == NativeInputRoutingProfile.Disabled, "Unknown routing fails closed");
 
+        string enabledKey = NativeInputHapticsRouter.OptInEnvironmentKey;
+        Func<string, string> readOption = key => key == enabledKey ? "1" : "true";
+        assert(!RuntimeSettings.OptIn("feature", readOption) && RuntimeSettings.Flag("feature", false, readOption),
+            "A friendly SRP preference cannot opt in to a native hook");
+        var initial = new NativeInputSessionOptions(readOption);
+        enabledKey = NativeInputSixDofPoseProvider.OptInEnvironmentKey;
+        var resumed = new NativeInputSessionOptions(readOption);
+        assert(initial.Haptics && !initial.Poses && !resumed.Haptics && resumed.Poses,
+            "Late devices use startup opt-ins while a resumed session reads them again");
+
         var resolvedEnvOverride = NativeInputRoutingConfig.Resolve("disabled", "kbm");
         assert(resolvedEnvOverride.Profile == NativeInputRoutingProfile.KeyboardMouseOnly && resolvedEnvOverride.Enabled,
             "Env var overrides config when set");
@@ -106,8 +70,8 @@ static class NativeInputRuntimeHostChecks
             "Default routing stays Disabled");
 
         // 2. Disabled host is a strict no-op (zero native calls, zero logs).
-        var transport = new MockTransport();
-        var source = new MockControllerSource();
+        var transport = new RecordingTransport();
+        var source = new FakeControllerSource { LeftY = 1, RightTrigger = .85f };
         var infos = new List<string>();
         var warns = new List<string>();
         var disabledBridge = new NativeInputCoordinatorBridge(false, transport);
@@ -130,12 +94,12 @@ static class NativeInputRuntimeHostChecks
             infos.Add,
             warns.Add);
         assert(activeHost.Start(), "Enabled host starts cleanly");
-        assert(activeHost.Active && transport.ActiveProfile == (uint)NativeInputRoutingProfile.KeyboardMouseOnly,
+        assert(activeHost.Active && transport.Profile == (uint)NativeInputRoutingProfile.KeyboardMouseOnly,
             "Enabled host sets requested routing profile");
         assert(infos.Count == 1 && infos[0].StartsWith("NATIVE_INPUT_ENABLED"), "Emits one-line startup diagnostic");
 
         assert(activeHost.Tick(0.016f, true, NativeInputSixDofFlags.UiPointerActive), "Tick 1 succeeds");
-        assert(transport.SetSixDofCalls == 1 && transport.ActiveSixDof == (uint)NativeInputSixDofFlags.UiPointerActive,
+        assert(transport.SetSixDofCalls == 1 && transport.SixDofFlags == (uint)NativeInputSixDofFlags.UiPointerActive,
             "SixDof ownership sent on first tick");
         assert(transport.UpdateCalls == 1 && transport.LastPair.Right.Trigger > 0.8f, "Live VR sample forwarded");
         assert(transport.BeginFrameCalls == 1 && activeHost.TickCount == 1UL, "BeginUnityFrame called once per tick");
@@ -153,26 +117,31 @@ static class NativeInputRuntimeHostChecks
         assert(transport.UpdateCalls == 3 && transport.BeginFrameCalls == 4,
             "Subsequent paused ticks do not spam neutral updates");
 
+        source.LeftOnly = true;
+        assert(activeHost.Tick(.016f, true, NativeInputSixDofFlags.None) && transport.LastPair.Left.Connected == 1 &&
+            transport.LastPair.Right.Connected == 0 && transport.LastPair.Right.Trigger == 0,
+            "A partial sample after resume cannot replay the other hand");
+        source.Connected = false;
+        assert(activeHost.Tick(.016f, true, NativeInputSixDofFlags.None) && transport.LastPair.Left.Connected == 0 &&
+            activeHost.Tick(.016f, true, NativeInputSixDofFlags.None) && transport.UpdateCalls == 5,
+            "Failed partial reads send one neutral release");
+        source.Connected = true;
+        source.LeftOnly = false;
+
         // 4. Zero-allocation hot-path check over 500 live ticks.
         activeHost.Tick(0.016f, true, NativeInputSixDofFlags.None); // warm
-        long beforeBytes = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 500; i++)
-        {
-            activeHost.Tick(0.016f, true, NativeInputSixDofFlags.None);
-        }
-        long allocatedBytes = GC.GetTotalAllocatedBytes(true) - beforeBytes;
-        assert(allocatedBytes == 0L, "NativeInputRuntimeHost.Tick allocates 0 bytes on hot path (got " + allocatedBytes + ")");
+        NoAllocations.OnAnyThread(assert, 500, i => activeHost.Tick(0.016f, true, NativeInputSixDofFlags.None));
 
         // Clean shutdown resets native coordinator and emits one-line shutdown diagnostic (idempotent).
         activeHost.Shutdown("game_lifecycle_end");
         activeHost.Dispose();
-        assert(!activeHost.Active && transport.ResetCalls == 1 && transport.ActiveProfile == 0u,
+        assert(!activeHost.Active && transport.ResetCalls == 1 && transport.Profile == 0u,
             "Shutdown resets native coordinator once");
         assert(infos.Count == 2 && infos[1].StartsWith("NATIVE_INPUT_SHUTDOWN reason=game_lifecycle_end"),
             "Emits single one-line shutdown diagnostic");
 
         // 5. Native DLL fault mid-session fails closed cleanly and stops further native calls.
-        var faultTransport = new MockTransport();
+        var faultTransport = new RecordingTransport();
         var faultInfos = new List<string>();
         var faultWarns = new List<string>();
         var faultBridge = new NativeInputCoordinatorBridge(true, faultTransport);
@@ -193,8 +162,23 @@ static class NativeInputRuntimeHostChecks
         assert(faultInfos.Count == 2 && faultInfos[1].Contains("NATIVE_INPUT_SHUTDOWN"),
             "Fault emits shutdown diagnostic");
 
+        foreach (string reason in new[] { "source_shutdown", "controller_source_exception", "set_sixdof_failed" })
+        {
+            var calls = new RecordingTransport();
+            var lines = new List<string>();
+            var host = NativeInputRuntimeHost.TryStart(resolvedEnvOverride, source, calls, lines.Add, null);
+            if (reason == "source_shutdown") source.OnSample = () => host.Shutdown(reason);
+            else if (reason == "controller_source_exception") source.OnSample = () => throw new InvalidOperationException();
+            else calls.ReturnStatus = -3;
+            assert(!host.Tick(.016f, true, NativeInputSixDofFlags.None) && !host.Active &&
+                calls.ResetCalls == 1 && calls.UpdateCalls == 0 && calls.BeginFrameCalls == 0 &&
+                lines.Count == 2 && lines[1].Contains("reason=" + reason) && lines[1].Contains("lastStatus=" + calls.ReturnStatus),
+                "Stop before publishing and report the original cause on " + reason);
+            source.OnSample = null;
+        }
+
         // 6. Missing diagnostics export during Shutdown must NOT skip native Reset().
-        var partialTransport = new MockTransport { ThrowMissingDiagnosticsExport = true };
+        var partialTransport = new RecordingTransport { ThrowMissingDiagnosticsExport = true };
         var partialInfos = new List<string>();
         var partialWarns = new List<string>();
         var partialBridge = new NativeInputCoordinatorBridge(true, partialTransport);
@@ -205,10 +189,10 @@ static class NativeInputRuntimeHostChecks
             partialInfos.Add,
             partialWarns.Add);
         assert(partialHost.Start(), "Partial-export host starts");
-        assert(partialTransport.ActiveProfile == (uint)NativeInputRoutingProfile.KeyboardMouseOnly,
+        assert(partialTransport.Profile == (uint)NativeInputRoutingProfile.KeyboardMouseOnly,
             "Routing profile active before shutdown");
         partialHost.Shutdown("game_lifecycle_end");
-        assert(partialTransport.ResetCalls == 1 && partialTransport.ActiveProfile == 0u,
+        assert(partialTransport.ResetCalls == 1 && partialTransport.Profile == 0u,
             "Shutdown still calls native Reset() when ReadDiagnostics export is missing");
         assert(!partialBridge.Available && partialBridge.LastStatus == -5,
             "Missing diagnostics export preserves unavailable/fault status after Reset()");

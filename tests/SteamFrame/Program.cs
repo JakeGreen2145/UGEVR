@@ -1,4 +1,7 @@
-﻿using System.Diagnostics;
+﻿using System.Buffers.Binary;
+using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Text.Json;
 using UGEVR.Controller;
 using Host = UGEVR.Controller.Program;
 
@@ -45,6 +48,15 @@ if (args.Length != 0)
     FlatYaml.Write(Path.Join(directory, "injector-status.yaml"), Status(Environment.GetEnvironmentVariable("UGEVR_SESSION_ID")!));
     return 0;
 }
+
+Require(Host.FrameRuntime(new Options([])) == "openvr", "default Frame runtime");
+Require(Host.FrameRuntime(new Options(["--vr-runtime","openxr","--openxr-loader","test"])) == "openxr",
+    "explicit OpenXR selection");
+foreach (string[] invalid in new string[][] {
+    ["--vr-runtime","unknown"], ["--vr-runtime","openxr"], ["--openxr-loader","test"],
+    ["--vr-runtime","openxr","--openxr-loader","test","--game-preset","test"],
+    ["--vr-runtime","openxr","--openxr-loader","test","--render-scale","0.5"] })
+    Refuses(() => Host.FrameRuntime(new Options(invalid)), "refuse incompatible runtime options");
 
 Require(Host.ProtonOverrides(null) == "winhttp=n,b", "Doorstop override");
 Require(Host.ProtonOverrides("a,b=b;WINHTTP,c=n;*winhttp.dll=;d=") == "a,b=b;c=n;d=;winhttp=n,b",
@@ -121,13 +133,37 @@ foreach (string flag in new[] { "engine_ready", "runtime_ready", "rendering_acti
     Require(Check(inactive) == 0, "ignore inactive " + flag);
 }
 
+var forward = new ProcessStartInfo();
+forward.Environment.Clear();
+forward.Environment["STEAM_COMPAT_MOUNTS"] = "/home/game";
+forward.Environment["XR_RUNTIME_JSON"] = "/home/steam/runtime.json";
+Host.ApplyFrameOpenXr(forward, "/home/Trusted Loader/openxr_loader.dll", id);
+Require(forward.ArgumentList.SequenceEqual(["-ugevrOpenXR", @"Z:\home\Trusted Loader\openxr_loader.dll"]) &&
+    forward.Environment["STEAM_COMPAT_MOUNTS"] == "/home/game:/home/Trusted Loader" &&
+    forward.Environment["XR_RUNTIME_JSON"] == "/home/steam/runtime.json" &&
+    forward.Environment["UGEVR_FRAME_OPENXR_ID"] == id && !forward.Environment.ContainsKey("UGEVR_SESSION_ID"),
+    "forward trusted Windows loader, preserve Linux runtime and separate reporting identity");
+Refuses(() => Host.ApplyFrameOpenXr(forward, "/home/invalid:mount/openxr_loader.dll", id), "reject ambiguous mounts");
+Refuses(() => Host.ApplyFrameOpenXr(forward, "/openxr_loader.dll", id), "reject root loader mount");
+var xrSession = new Dictionary<string, string> {
+    ["run_id"] = id, ["requested_runtime"] = "openxr", ["requested_render_scale"] = "1", ["requested_render_preset"] = ""
+};
+var xrStatus = Status(id);
+xrStatus["runtime"] = "openxr";
+xrStatus.Remove("render_preset");
+xrStatus["eye_width"] = xrStatus["eye_height"] = "2644";
+xrStatus["render_scale"] = "1";
+Require(Host.FramePairs(xrStatus, xrSession, DateTime.UtcNow) == 23, "accept native-size OpenXR heartbeat");
+Refuses(() => Host.FramePairs(Status(id), xrSession, DateTime.UtcNow), "reject silent OpenVR fallback");
+
 string root = Directory.CreateTempSubdirectory("Frame game ").FullName;
 try
 {
     string testExe = Environment.ProcessPath!;
     string common = Path.Join(root, "steamapps/common");
     string proton = Directory.CreateDirectory(Path.Join(common, "Proton Test")).FullName;
-    string runtime = Directory.CreateDirectory(Path.Join(common, "SteamLinuxRuntime_test")).FullName;
+    Directory.CreateDirectory(Path.Join(proton, "files/bin-arm64"));
+    string runtime = Directory.CreateDirectory(Path.Join(common, "SteamLinuxRuntime_test-arm64")).FullName;
     string entry = Path.Join(runtime, "_v2-entry-point");
     File.WriteAllText(entry, "#!/bin/sh\nset -eu\n[ \"$1\" = --verb=waitforexitandrun ] && [ \"$2\" = -- ] || exit 10\nshift 2\nexec \"$@\"\n");
     File.WriteAllText(Path.Join(proton, "proton"), "#!/bin/sh\nexec \"$TEST_EXE\" \"$@\"\n");
@@ -145,6 +181,8 @@ try
     Require(Path.GetFullPath(start.FileName) == Path.GetFullPath(entry) &&
         Path.GetFullPath(start.ArgumentList[2]) == Path.GetFullPath(Path.Join(proton, "proton"))
         && start.ArgumentList[4] == Path.Join(root, "Game Name.exe"), "preserve spaces without shell expansion");
+    Require(start.Environment["UGEVR_FRAME_RUNTIME"] == "openvr" && start.Environment["UGEVR_SESSION_ID"] == id &&
+        !start.Environment.ContainsKey("UGEVR_FRAME_OPENXR_ID"), "separate OpenVR controller identity");
     Require(start.Environment["UGEVR_FRAME_STANDALONE"] == "1" &&
         start.Environment["UGEVR_RENDER_SCALE"] == "0.5" && !start.Environment.ContainsKey("UGEVR_GAME_PRESET"),
         "apply render scale without implicit input");
@@ -155,6 +193,14 @@ try
     if (OperatingSystem.IsLinux())
     {
         string compat = Directory.CreateDirectory(Path.Join(root, "compatdata")).FullName;
+        string loader = Path.Join(root, "openxr_loader.dll");
+        File.WriteAllText(loader, "test");
+        var xrOptions = new Options(["--steam-root",root,"--vr-runtime","openxr","--openxr-loader",loader]);
+        var xr = Host.ProtonStart(xrOptions, Path.Join(root, "Game Name.exe"), "383870", compat, root, xrSession);
+        Require(xr.ArgumentList[^2] == "-ugevrOpenXR" && xr.ArgumentList[^1] == @"Z:" + loader.Replace('/', '\\') &&
+            xr.Environment["UGEVR_FRAME_RUNTIME"] == "openxr" && xr.Environment["UGEVR_FRAME_OPENXR_ID"] == id &&
+            !xr.Environment.ContainsKey("UGEVR_SESSION_ID") && !xr.Environment.ContainsKey("UGEVR_RENDER_SCALE"),
+            "forward loader as one Wine path without OpenVR session or presets");
         string prefix = Path.Join(compat, "pfx");
         var external = Directory.CreateTempSubdirectory("Other game ");
         try
@@ -176,7 +222,7 @@ try
         }
         finally { external.Delete(); }
     }
-    Directory.CreateDirectory(Path.Join(common, "Proton Other"));
+    Directory.CreateDirectory(Path.Join(common, "Proton Other/files/bin-arm64"));
     File.Copy(Path.Join(proton, "proton"), Path.Join(common, "Proton Other/proton"));
     Refuses(() => Build(), "refuse ambiguous Proton versions");
     Require(await Host.MonitorFrame(new ProcessStartInfo(testExe, "empty"), root, session) == 3, "exit alone is no proof");
@@ -188,4 +234,399 @@ try
     Require(await Host.MonitorFrame(start, root, session) == 0, "short-lived player heartbeat");
 }
 finally { Directory.Delete(root, true); }
+
+// --- Linux + Steam Proton (x86_64 desktop Linux & ARM64 Steam Frame) breadth checks ---
+
+static byte[] MinimalPeImage(bool x64, bool isDll)
+{
+    // Construct a minimal, structurally valid PE32/PE32+ image for PlayerFileReader.Pe().
+    byte[] bytes = new byte[512];
+    bytes[0] = (byte)'M';
+    bytes[1] = (byte)'Z';
+    const int peOffset = 0x80;
+    BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(60), peOffset);
+    bytes[peOffset] = (byte)'P';
+    bytes[peOffset + 1] = (byte)'E';
+    ushort machine = x64 ? (ushort)0x8664 : (ushort)0x014c;
+    ushort optionalSize = x64 ? (ushort)240 : (ushort)224;
+    ushort characteristics = isDll ? (ushort)0x2002 : (ushort)0x0002;
+    BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(peOffset + 4), machine);
+    BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(peOffset + 6), 1); // 1 section
+    BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(peOffset + 20), optionalSize);
+    BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(peOffset + 22), characteristics);
+
+    int opt = peOffset + 24;
+    BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(opt), x64 ? (ushort)0x020b : (ushort)0x010b);
+    BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(opt + 32), 0x1000); // SectionAlignment
+    BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(opt + 36), 0x0200); // FileAlignment
+    BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(opt + 56), 0x2000); // SizeOfImage
+    BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(opt + 60), 0x0200); // SizeOfHeaders
+    BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(opt + (x64 ? 108 : 92)), 16); // NumberOfRvaAndSizes
+
+    int sec = opt + optionalSize;
+    ".text"u8.CopyTo(bytes.AsSpan(sec));
+    BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(sec + 8), 0x200);  // VirtualSize
+    BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(sec + 12), 0x1000); // VirtualAddress
+    BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(sec + 16), 0x200);  // SizeOfRawData
+    BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(sec + 20), 0x000);  // PointerToRawData
+    return bytes;
+}
+
+static JsonElement SerializeReport(object report)
+{
+    var json = JsonSerializer.Serialize(report, new JsonSerializerOptions
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower
+    });
+    return JsonDocument.Parse(json).RootElement;
+}
+
+static bool HasIssue(JsonElement report, string code) =>
+    report.GetProperty("blocking_issues").EnumerateArray().Any(e => e.GetString() == code);
+
+// 1. Host architecture helpers & parsing
+Require(LinuxProton.ArchitectureName(Architecture.X64) == "x64" &&
+    LinuxProton.HostProfileName(Architecture.X64) == "linux-x64-desktop" &&
+    LinuxProton.IsSupportedHostArchitecture(Architecture.X64), "x64 desktop Linux host profile");
+Require(LinuxProton.ArchitectureName(Architecture.Arm64) == "arm64" &&
+    LinuxProton.HostProfileName(Architecture.Arm64) == "linux-arm64-steam-frame" &&
+    LinuxProton.IsSupportedHostArchitecture(Architecture.Arm64), "arm64 Steam Frame host profile");
+Require(!LinuxProton.IsSupportedHostArchitecture(Architecture.X86) &&
+    LinuxProton.ArchitectureName(Architecture.X86) == "x86", "reject 32-bit x86 host architecture");
+Require(LinuxProton.ParseHostArchitecture("x86_64") == Architecture.X64 &&
+    LinuxProton.ParseHostArchitecture("aarch64") == Architecture.Arm64, "parse canonical architecture aliases");
+Refuses(() => LinuxProton.ParseHostArchitecture("x86"), "refuse unsupported --host-arch");
+
+// 2. DXVK vs VKD3D-Proton WINEDLLOVERRIDES composition & unsafe override refusal
+Require(LinuxProton.ComposeWineDllOverrides("custom=b;WINHTTP,extra=n;dxgi=n", LinuxTranslationLayer.Dxvk, "openvr") ==
+    "custom=b;extra=n;dxgi=n;d3d11=n;winhttp=n,b",
+    "DXVK override composition preserves unrelated overrides and deduplicates dxgi/winhttp");
+Require(LinuxProton.ComposeWineDllOverrides("custom=b;d3d12=n", LinuxTranslationLayer.Vkd3dProton, "openxr") ==
+    "custom=b;dxgi=n;d3d12=n;d3d12core=n;winhttp=n,b",
+    "VKD3D-Proton override composition sets dxgi/d3d12/d3d12core native and preserves Doorstop");
+
+foreach (var (badOverride, layer, vrRuntime, label) in new (string, LinuxTranslationLayer, string, string)[]
+{
+    ("d3d11=b", LinuxTranslationLayer.Dxvk, "openvr", "refuse builtin d3d11 under DXVK"),
+    ("d3d11=", LinuxTranslationLayer.Dxvk, "openvr", "refuse disabled d3d11 under DXVK"),
+    ("d3d11=b,n", LinuxTranslationLayer.Dxvk, "openvr", "refuse builtin-first d3d11 under DXVK"),
+    ("dxgi=b", LinuxTranslationLayer.Dxvk, "openvr", "refuse builtin dxgi under DXVK"),
+    ("d3d12=b", LinuxTranslationLayer.Vkd3dProton, "openvr", "refuse builtin d3d12 under VKD3D-Proton"),
+    ("d3d12core=", LinuxTranslationLayer.Vkd3dProton, "openvr", "refuse disabled d3d12core under VKD3D-Proton"),
+    ("dxgi=", LinuxTranslationLayer.Vkd3dProton, "openvr", "refuse disabled dxgi under VKD3D-Proton"),
+    ("wineopenxr=", LinuxTranslationLayer.Dxvk, "openxr", "refuse disabled wineopenxr under OpenXR"),
+    ("openxr_loader=b", LinuxTranslationLayer.Dxvk, "openxr", "refuse builtin openxr_loader under OpenXR"),
+    ("vrclient_x64=", LinuxTranslationLayer.Dxvk, "openvr", "refuse disabled vrclient_x64 under OpenVR"),
+    ("foo=invalid", LinuxTranslationLayer.Dxvk, "openvr", "refuse invalid Wine override mode"),
+    ("foo=n,n", LinuxTranslationLayer.Dxvk, "openvr", "refuse duplicate Wine override mode tokens"),
+    ("foo=n\nbar=b", LinuxTranslationLayer.Dxvk, "openvr", "refuse control characters in WINEDLLOVERRIDES")
+})
+    Refuses(() => LinuxProton.ComposeWineDllOverrides(badOverride, layer, vrRuntime), label);
+
+// 3. VKD3D_CONFIG validation & launch option cross-checks
+Require(LinuxProton.ValidateVkd3dConfig("dxr,no_upload_hvv,force_static_cbv") == "dxr,no_upload_hvv,force_static_cbv",
+    "accept valid comma-separated VKD3D_CONFIG flags");
+foreach (string badVkd3d in new[] { "", "dxr,,no_upload_hvv", "dxr;rm", "dxr,dxr", "dxr=1", "dxr no_upload_hvv" })
+    Refuses(() => LinuxProton.ValidateVkd3dConfig(badVkd3d), "refuse invalid VKD3D_CONFIG: " + badVkd3d);
+
+Refuses(() => LinuxProton.ParseLaunchOptions(new Options(["--graphics-api", "d3d11", "--vkd3d-config", "dxr"]), Architecture.X64),
+    "refuse --vkd3d-config under D3D11/DXVK");
+Refuses(() => LinuxProton.ParseLaunchOptions(new Options(["--graphics-api", "d3d12", "--game-preset", "firewatch-v1"]), Architecture.X64),
+    "refuse --game-preset under D3D12/VKD3D-Proton");
+Refuses(() => LinuxProton.ParseLaunchOptions(new Options(["--proton-enable-nvapi", "true"]), Architecture.Arm64),
+    "refuse --proton-enable-nvapi true on ARM64 Steam Frame");
+Refuses(() => LinuxProton.ParseLaunchOptions(new Options(["--fex-tso-enabled", "false"]), Architecture.X64),
+    "refuse --fex-tso-enabled on x64 desktop Linux");
+Refuses(() => LinuxProton.ParseLaunchOptions(new Options(["--vr-runtime", "openvr", "--openxr-runtime-json", "/tmp/xr.json"]), Architecture.X64),
+    "refuse --openxr-runtime-json with OpenVR");
+
+// 4. OpenXR PRESSURE_VESSEL_FILESYSTEMS_RO forwarding & mount validation
+var pvStart = new ProcessStartInfo();
+pvStart.Environment.Clear();
+pvStart.Environment["STEAM_COMPAT_MOUNTS"] = "/home/game";
+pvStart.Environment["PRESSURE_VESSEL_FILESYSTEMS_RO"] = "/opt/existing";
+pvStart.Environment["XR_RUNTIME_JSON"] = "/opt/monado/openxr_monado.json";
+Host.ApplyFrameOpenXr(pvStart, "/home/xr/openxr_loader.dll", id);
+Require(pvStart.Environment["PRESSURE_VESSEL_FILESYSTEMS_RO"] == "/opt/existing:/opt/monado" &&
+    pvStart.Environment["XR_RUNTIME_JSON"] == "/opt/monado/openxr_monado.json" &&
+    !pvStart.Environment.ContainsKey("UGEVR_SESSION_ID") &&
+    pvStart.Environment["UGEVR_FRAME_OPENXR_ID"] == id,
+    "ApplyFrameOpenXr preserves and appends PRESSURE_VESSEL_FILESYSTEMS_RO without OpenVR fallback");
+
+var pvBadRoot = new ProcessStartInfo();
+pvBadRoot.Environment.Clear();
+pvBadRoot.Environment["XR_RUNTIME_JSON"] = "/runtime.json";
+Refuses(() => Host.ApplyFrameOpenXr(pvBadRoot, "/home/xr/openxr_loader.dll", id),
+    "refuse root-level XR_RUNTIME_JSON mount");
+
+// 5. Full Linux + Proton fixture tests (x64 desktop Linux, ARM64 Steam Frame, OpenVR, Monado/WiVRn/SteamVR OpenXR, prefixes, 32-bit players, CLI inspect)
+string lpRoot = Directory.CreateTempSubdirectory("LinuxProtonTest ").FullName;
+try
+{
+    string steamRoot = Directory.CreateDirectory(Path.Join(lpRoot, "steam")).FullName;
+    string common = Directory.CreateDirectory(Path.Join(steamRoot, "steamapps/common")).FullName;
+    string icdDir = Directory.CreateDirectory(Path.Join(lpRoot, "vulkan/icd.d")).FullName;
+    File.WriteAllText(Path.Join(icdDir, "mesa_icd.json"), """{"file_format_version":"1.0.0","ICD":{"library_path":"/usr/lib/libvulkan_radeon.so"}}""");
+
+    // Create x64 Proton 9.0 with full DXVK, VKD3D-Proton, vrclient_x64.dll, wineopenxr
+    string protonX64 = Directory.CreateDirectory(Path.Join(common, "Proton 9.0")).FullName;
+    File.WriteAllText(Path.Join(protonX64, "proton"), "#!/bin/sh\n");
+    Directory.CreateDirectory(Path.Join(protonX64, "files/bin"));
+    File.WriteAllText(Path.Join(protonX64, "files/bin/wine64"), "");
+    Directory.CreateDirectory(Path.Join(protonX64, "files/lib64/wine/dxvk"));
+    File.WriteAllText(Path.Join(protonX64, "files/lib64/wine/dxvk/d3d11.dll"), "");
+    File.WriteAllText(Path.Join(protonX64, "files/lib64/wine/dxvk/dxgi.dll"), "");
+    Directory.CreateDirectory(Path.Join(protonX64, "files/lib64/wine/vkd3d-proton"));
+    File.WriteAllText(Path.Join(protonX64, "files/lib64/wine/vkd3d-proton/d3d12.dll"), "");
+    File.WriteAllText(Path.Join(protonX64, "files/lib64/wine/vkd3d-proton/d3d12core.dll"), "");
+    Directory.CreateDirectory(Path.Join(protonX64, "files/lib64/wine/x86_64-windows"));
+    File.WriteAllText(Path.Join(protonX64, "files/lib64/wine/x86_64-windows/vrclient_x64.dll"), "");
+    File.WriteAllText(Path.Join(protonX64, "files/lib64/wine/x86_64-windows/wineopenxr.dll"), "");
+
+    // Create ARM64 Proton 11.0 (Steam Frame) alongside x64 Proton
+    string protonArm64 = Directory.CreateDirectory(Path.Join(common, "Proton 11.0 (ARM64)")).FullName;
+    File.WriteAllText(Path.Join(protonArm64, "proton"), "#!/bin/sh\n");
+    Directory.CreateDirectory(Path.Join(protonArm64, "files/bin-arm64"));
+    Directory.CreateDirectory(Path.Join(protonArm64, "files/lib/wine/dxvk"));
+    File.WriteAllText(Path.Join(protonArm64, "files/lib/wine/dxvk/d3d11.dll"), "");
+    File.WriteAllText(Path.Join(protonArm64, "files/lib/wine/dxvk/dxgi.dll"), "");
+    Directory.CreateDirectory(Path.Join(protonArm64, "files/lib/wine/x86_64-windows"));
+    File.WriteAllText(Path.Join(protonArm64, "files/lib/wine/x86_64-windows/vrclient_x64.dll"), "");
+    Directory.CreateDirectory(Path.Join(protonArm64, "files/lib/wine/aarch64-unix"));
+    File.WriteAllText(Path.Join(protonArm64, "files/lib/wine/aarch64-unix/wineopenxr.so"), "");
+
+    // Create Steam Linux Runtimes: Sniper (x64), Soldier (legacy x64), and Frame ARM64
+    string runtimeSniper = Directory.CreateDirectory(Path.Join(common, "SteamLinuxRuntime_sniper")).FullName;
+    File.WriteAllText(Path.Join(runtimeSniper, "_v2-entry-point"), "#!/bin/sh\n");
+    string runtimeSoldier = Directory.CreateDirectory(Path.Join(common, "SteamLinuxRuntime_soldier")).FullName;
+    File.WriteAllText(Path.Join(runtimeSoldier, "_v2-entry-point"), "#!/bin/sh\n");
+    string runtimeArm64 = Directory.CreateDirectory(Path.Join(common, "SteamLinuxRuntime_4-arm64")).FullName;
+    File.WriteAllText(Path.Join(runtimeArm64, "_v2-entry-point"), "#!/bin/sh\n");
+
+    // Create SteamVR Linux runtime + openvrpaths.vrpath
+    string steamVrDir = Directory.CreateDirectory(Path.Join(common, "SteamVR")).FullName;
+    Directory.CreateDirectory(Path.Join(steamVrDir, "bin/linux64"));
+    File.WriteAllText(Path.Join(steamVrDir, "bin/linux64/vrcompositor"), "");
+    string vrPathsFile = Path.Join(lpRoot, "openvrpaths.vrpath");
+    File.WriteAllText(vrPathsFile, JsonSerializer.Serialize(new { runtime = new[] { steamVrDir } }));
+
+    // Create OpenXR manifests for Monado (relative lib), WiVRn, and SteamVR OpenXR
+    string monadoDir = Directory.CreateDirectory(Path.Join(lpRoot, "xr/monado")).FullName;
+    File.WriteAllText(Path.Join(monadoDir, "libopenxr_monado.so"), "");
+    string monadoJson = Path.Join(monadoDir, "openxr_monado.json");
+    File.WriteAllText(monadoJson, """{"file_format_version":"1.0.0","runtime":{"name":"Monado","library_path":"./libopenxr_monado.so"}}""");
+
+    string wivrnDir = Directory.CreateDirectory(Path.Join(lpRoot, "xr/wivrn")).FullName;
+    string wivrnLib = Path.Join(wivrnDir, "libopenxr_wivrn.so");
+    File.WriteAllText(wivrnLib, "");
+    string wivrnJson = Path.Join(wivrnDir, "openxr_wivrn.json");
+    File.WriteAllText(wivrnJson, JsonSerializer.Serialize(new
+    {
+        file_format_version = "1.0.0",
+        runtime = new { name = "WiVRn", library_path = wivrnLib }
+    }));
+
+    string steamXrLib = Path.Join(steamVrDir, "bin/linux64/libxr_steam.so");
+    File.WriteAllText(steamXrLib, "");
+    string steamXrJson = Path.Join(steamVrDir, "steamxr_linux64.json");
+    File.WriteAllText(steamXrJson, JsonSerializer.Serialize(new
+    {
+        file_format_version = "1.0.0",
+        runtime = new { name = "SteamVR", library_path = steamXrLib }
+    }));
+
+    // Create real x64 and x86 PE openxr_loader.dll fixtures
+    string loaderDir = Directory.CreateDirectory(Path.Join(lpRoot, "loaders/x64")).FullName;
+    string loaderX64 = Path.Join(loaderDir, "openxr_loader.dll");
+    File.WriteAllBytes(loaderX64, MinimalPeImage(x64: true, isDll: true));
+
+    string loaderX86Dir = Directory.CreateDirectory(Path.Join(lpRoot, "loaders/x86")).FullName;
+    string loaderX86 = Path.Join(loaderX86Dir, "openxr_loader.dll");
+    File.WriteAllBytes(loaderX86, MinimalPeImage(x64: false, isDll: true));
+
+    // Create 64-bit and 32-bit Proton prefixes
+    string compatWin64 = Directory.CreateDirectory(Path.Join(lpRoot, "compat64")).FullName;
+    Directory.CreateDirectory(Path.Join(compatWin64, "pfx"));
+    File.WriteAllText(Path.Join(compatWin64, "pfx/system.reg"), "WINE REGISTRY Version 2\n#arch=win64\n");
+    File.WriteAllText(Path.Join(compatWin64, "version"), "9.0-4\n");
+
+    string compatWin32 = Directory.CreateDirectory(Path.Join(lpRoot, "compat32")).FullName;
+    Directory.CreateDirectory(Path.Join(compatWin32, "pfx"));
+    File.WriteAllText(Path.Join(compatWin32, "pfx/system.reg"), "WINE REGISTRY Version 2\n#arch=win32\n");
+
+    // Create 32-bit x86 player PE fixture
+    string player32Path = Path.Join(lpRoot, "OldGame32.exe");
+    File.WriteAllBytes(player32Path, MinimalPeImage(x64: false, isDll: false));
+
+    var x64Env = new LinuxProtonEnvironment(
+        Architecture.X64,
+        IsLinuxHost: true,
+        UserProfile: lpRoot,
+        EnvironmentVariables: new Dictionary<string, string>
+        {
+            ["WINEDLLOVERRIDES"] = "custom=b",
+            ["PROTON_USE_WINED3D"] = "1",
+            ["PROTON_ENABLE_NVAPI"] = "1",
+            ["STEAM_FEX_TSOENABLED"] = "0"
+        },
+        VulkanIcdSearchDirectories: [icdDir]);
+
+    var arm64Env = new LinuxProtonEnvironment(
+        Architecture.Arm64,
+        IsLinuxHost: true,
+        UserProfile: lpRoot,
+        EnvironmentVariables: new Dictionary<string, string>
+        {
+            ["WINEDLLOVERRIDES"] = "custom=b"
+        },
+        VulkanIcdSearchDirectories: [icdDir]);
+
+    // 5a. Cross-arch tool selection (x64 selects Proton 9.0 + Sniper over Soldier/ARM64; ARM64 selects Proton 11.0 ARM64 + Runtime ARM64)
+    var x64Start = Host.ProtonStart(
+        new Options(["--steam-root", steamRoot, "--graphics-api", "d3d12", "--vkd3d-config", "dxr,no_upload_hvv", "--proton-enable-nvapi", "true"]),
+        Path.Join(lpRoot, "Game.exe"), "383870", compatWin64, "/home/user/session", session,
+        hostArchitecture: Architecture.X64, environment: x64Env);
+    Require(Path.GetFullPath(x64Start.FileName) == Path.GetFullPath(Path.Join(runtimeSniper, "_v2-entry-point")) &&
+        Path.GetFullPath(x64Start.ArgumentList[2]) == Path.GetFullPath(Path.Join(protonX64, "proton")) &&
+        x64Start.ArgumentList[5] == "-force-d3d12" &&
+        x64Start.Environment["WINEDLLOVERRIDES"] == "custom=b;dxgi=n;d3d12=n;d3d12core=n;winhttp=n,b" &&
+        x64Start.Environment["VKD3D_CONFIG"] == "dxr,no_upload_hvv" &&
+        x64Start.Environment["PROTON_ENABLE_NVAPI"] == "1" &&
+        !x64Start.Environment.ContainsKey("PROTON_USE_WINED3D") &&
+        !x64Start.Environment.ContainsKey("STEAM_FEX_TSOENABLED") &&
+        x64Start.Environment["UGEVR_LINUX_HOST_ARCH"] == "x64" &&
+        x64Start.Environment["UGEVR_LINUX_TRANSLATION_LAYER"] == "vkd3d-proton",
+        "x64 desktop Linux D3D12/VKD3D-Proton launch selects Sniper + x64 Proton and strips ambient pollution");
+
+    var arm64Start = Host.ProtonStart(
+        new Options(["--steam-root", steamRoot, "--fex-tso-enabled", "false"]),
+        Path.Join(lpRoot, "Game.exe"), "383870", compatWin64, "/home/steamos/session", session,
+        hostArchitecture: Architecture.Arm64, environment: arm64Env);
+    Require(Path.GetFullPath(arm64Start.FileName) == Path.GetFullPath(Path.Join(runtimeArm64, "_v2-entry-point")) &&
+        Path.GetFullPath(arm64Start.ArgumentList[2]) == Path.GetFullPath(Path.Join(protonArm64, "proton")) &&
+        arm64Start.ArgumentList[5] == "-force-d3d11" &&
+        arm64Start.Environment["WINEDLLOVERRIDES"] == "custom=b;dxgi=n;d3d11=n;winhttp=n,b" &&
+        arm64Start.Environment["STEAM_FEX_TSOENABLED"] == "0" &&
+        !arm64Start.Environment.ContainsKey("PROTON_ENABLE_NVAPI") &&
+        arm64Start.Environment["UGEVR_LINUX_HOST_ARCH"] == "arm64" &&
+        arm64Start.Environment["UGEVR_LINUX_TRANSLATION_LAYER"] == "dxvk",
+        "ARM64 Steam Frame D3D11/DXVK launch selects ARM64 Proton/runtime and forwards explicit STEAM_FEX_TSOENABLED");
+
+    // 5b. Refuse 32-bit prefix on launch
+    Refuses(() => Host.ProtonStart(
+        new Options(["--steam-root", steamRoot]),
+        Path.Join(lpRoot, "Game.exe"), "383870", compatWin32, "/home/user/session", session,
+        hostArchitecture: Architecture.X64, environment: x64Env),
+        "refuse 32-bit Wine/Proton prefix in ProtonStart");
+
+    // 5c. Inspect x64 OpenVR ready
+    var (openvrReportObj, openvrExit) = LinuxProton.Inspect(
+        new Options(["--steam-root", steamRoot, "--compat-data", compatWin64, "--openvr-paths", vrPathsFile, "--host-arch", "x64"]),
+        x64Env);
+    var openvrReport = SerializeReport(openvrReportObj);
+    Require(openvrExit == 0 &&
+        openvrReport.GetProperty("ready").GetBoolean() &&
+        openvrReport.GetProperty("proton").GetProperty("family").GetString() == "proton-9+" &&
+        openvrReport.GetProperty("proton").GetProperty("major_version").GetInt32() == 9 &&
+        openvrReport.GetProperty("steam_linux_runtime").GetProperty("kind").GetString() == "sniper" &&
+        openvrReport.GetProperty("vr_runtime").GetProperty("openvr").GetProperty("available").GetBoolean() &&
+        !openvrReport.GetProperty("vr_runtime").GetProperty("silent_openvr_fallback_allowed").GetBoolean(),
+        "inspect reports ready x64 DXVK OpenVR configuration");
+
+    // 5d. Inspect OpenXR across Monado, WiVRn, and SteamVR OpenXR manifests
+    foreach (var (jsonFile, expectedVendor) in new[] { (monadoJson, "monado"), (wivrnJson, "wivrn"), (steamXrJson, "steamvr") })
+    {
+        var (xrRepObj, xrExit) = LinuxProton.Inspect(
+            new Options(["--steam-root", steamRoot, "--compat-data", compatWin64, "--vr-runtime", "openxr",
+                         "--openxr-runtime-json", jsonFile, "--openxr-loader", loaderX64, "--graphics-api", "d3d12",
+                         "--vkd3d-config", "dxr", "--host-arch", "x64"]),
+            x64Env);
+        var xrRep = SerializeReport(xrRepObj);
+        Require(xrExit == 0 &&
+            xrRep.GetProperty("ready").GetBoolean() &&
+            xrRep.GetProperty("vr_runtime").GetProperty("openxr").GetProperty("vendor").GetString() == expectedVendor &&
+            xrRep.GetProperty("vr_runtime").GetProperty("openxr").GetProperty("library_exists").GetBoolean() &&
+            xrRep.GetProperty("vr_runtime").GetProperty("openxr").GetProperty("wineopenxr_found").GetBoolean() &&
+            xrRep.GetProperty("vr_runtime").GetProperty("openxr").GetProperty("loader_valid").GetBoolean() &&
+            xrRep.GetProperty("vr_runtime").GetProperty("openxr").GetProperty("loader_architecture").GetString() == "x64",
+            $"inspect resolves {expectedVendor} OpenXR manifest, wineopenxr, x64 loader, and VKD3D-Proton");
+    }
+
+    // 5e. Inspect ARM64 Steam Frame OpenVR ready
+    var (armRepObj, armExit) = LinuxProton.Inspect(
+        new Options(["--steam-root", steamRoot, "--compat-data", compatWin64, "--openvr-paths", vrPathsFile,
+                     "--fex-tso-enabled", "false", "--host-arch", "arm64"]),
+        arm64Env);
+    var armRep = SerializeReport(armRepObj);
+    Require(armExit == 0 &&
+        armRep.GetProperty("ready").GetBoolean() &&
+        armRep.GetProperty("host").GetProperty("profile").GetString() == "linux-arm64-steam-frame" &&
+        armRep.GetProperty("proton").GetProperty("has_arm64_binaries").GetBoolean() &&
+        armRep.GetProperty("steam_linux_runtime").GetProperty("is_arm64").GetBoolean(),
+        "inspect reports ready ARM64 Steam Frame configuration");
+
+    // 5f. Preflight detects missing Vulkan ICD, 32-bit prefix, 32-bit player, x86 OpenXR loader, and missing VKD3D-Proton on ARM64
+    var noVulkanEnv = x64Env with { VulkanIcdSearchDirectories = [Path.Join(lpRoot, "empty-icd")] };
+    var (failRepObj, failExit) = LinuxProton.Inspect(
+        new Options(["--steam-root", steamRoot, "--compat-data", compatWin32, "--exe", player32Path,
+                     "--vr-runtime", "openxr", "--openxr-runtime-json", monadoJson, "--openxr-loader", loaderX86,
+                     "--host-arch", "x64"]),
+        noVulkanEnv);
+    var failRep = SerializeReport(failRepObj);
+    Require(failExit == 2 &&
+        !failRep.GetProperty("ready").GetBoolean() &&
+        HasIssue(failRep, "missing_vulkan_icd") &&
+        HasIssue(failRep, "incompatible_32bit_prefix") &&
+        HasIssue(failRep, "unsupported_32bit_player") &&
+        HasIssue(failRep, "openxr_loader_not_x64"),
+        "inspect reports missing Vulkan ICD, 32-bit prefix, 32-bit player, and 32-bit OpenXR loader");
+
+    var (armVkd3dObj, armVkd3dExit) = LinuxProton.Inspect(
+        new Options(["--steam-root", steamRoot, "--compat-data", compatWin64, "--openvr-paths", vrPathsFile,
+                     "--graphics-api", "d3d12", "--host-arch", "arm64"]),
+        arm64Env);
+    var armVkd3dRep = SerializeReport(armVkd3dObj);
+    Require(armVkd3dExit == 2 && HasIssue(armVkd3dRep, "missing_vkd3d_proton_libraries"),
+        "inspect detects missing VKD3D-Proton libraries on selected Proton build");
+
+    // 5g. Inspect detects ambiguous Proton installations when Proton - Experimental is added beside Proton 9.0
+    string protonExp = Directory.CreateDirectory(Path.Join(common, "Proton - Experimental")).FullName;
+    File.WriteAllText(Path.Join(protonExp, "proton"), "#!/bin/sh\n");
+    Directory.CreateDirectory(Path.Join(protonExp, "files/bin"));
+    File.WriteAllText(Path.Join(protonExp, "files/bin/wine64"), "");
+    var (ambigObj, ambigExit) = LinuxProton.Inspect(
+        new Options(["--steam-root", steamRoot, "--openvr-paths", vrPathsFile, "--host-arch", "x64"]),
+        x64Env);
+    var ambigRep = SerializeReport(ambigObj);
+    Require(ambigExit == 2 && HasIssue(ambigRep, "proton_ambiguous") &&
+        ambigRep.GetProperty("proton").GetProperty("status").GetString() == "ambiguous",
+        "inspect refuses ambiguous x64 Proton installations");
+
+    // Explicit --proton selects Proton - Experimental cleanly and classifies its family
+    var expInfo = LinuxProton.InspectProtonDirectory(protonExp);
+    Require(expInfo.Family == "experimental", "classify Proton - Experimental family");
+
+    // 5h. Refuse missing ARM64 runtime/Proton on ARM64 without silent x64 fallback
+    string x64OnlySteam = Directory.CreateDirectory(Path.Join(lpRoot, "steam-x64-only")).FullName;
+    string x64OnlyCommon = Directory.CreateDirectory(Path.Join(x64OnlySteam, "steamapps/common")).FullName;
+    string x64OnlyProton = Directory.CreateDirectory(Path.Join(x64OnlyCommon, "Proton 9.0")).FullName;
+    File.WriteAllText(Path.Join(x64OnlyProton, "proton"), "#!/bin/sh\n");
+    Directory.CreateDirectory(Path.Join(x64OnlyProton, "files/bin"));
+    File.WriteAllText(Path.Join(x64OnlyProton, "files/bin/wine64"), "");
+    string x64OnlyRuntime = Directory.CreateDirectory(Path.Join(x64OnlyCommon, "SteamLinuxRuntime_sniper")).FullName;
+    File.WriteAllText(Path.Join(x64OnlyRuntime, "_v2-entry-point"), "#!/bin/sh\n");
+    Refuses(() => LinuxProton.SelectProton(new Options([]), x64OnlySteam, Architecture.Arm64),
+        "refuse x64 Proton on ARM64 without silent fallback");
+    Refuses(() => LinuxProton.SelectSteamRuntime(new Options([]), x64OnlySteam, Architecture.Arm64),
+        "refuse x64 SteamLinuxRuntime on ARM64 without silent fallback");
+
+    // 5i. CLI parity check (linux-proton help / frame help / inspect JSON & YAML exit codes)
+    Require(await Host.Main(["linux-proton", "help"]) == 0, "linux-proton help CLI exits 0");
+    Require(await Host.Main(["frame", "help"]) == 0, "frame help CLI exits 0");
+    Require(await Host.Main(["linux-proton", "inspect", "--steam-root", x64OnlySteam, "--host-arch", "arm64", "--format", "json"]) == 2,
+        "linux-proton inspect JSON CLI exits 2 on missing ARM64 prerequisites");
+    Require(await Host.Main(["frame", "inspect", "--steam-root", x64OnlySteam, "--host-arch", "arm64", "--format", "yaml"]) == 2,
+        "frame inspect YAML CLI exits 2 with CLI parity");
+}
+finally { Directory.Delete(lpRoot, true); }
 return 0;

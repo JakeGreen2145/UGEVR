@@ -1,5 +1,8 @@
 #pragma once
-#include "OpenXRSessionInput.h"
+#include "OpenXREyeGaze.h"
+#include <memory>
+#include <chrono>
+#include <mutex>
 
 namespace ugevr::openxr {
 enum class HandProfile : uint32_t { None, Touch, Index };
@@ -9,6 +12,21 @@ enum class InputState : uint32_t { Idle, Active, Inactive, Profile, Tracking, In
 // primary click for left/right, bits 2/3 exchange those hands' two scalars.
 struct ActionBindings {
     uint32_t touch{}, index{};
+};
+
+// Unity may queue a bounded offer while the render thread is busy. Only
+// the owning render thread touches the action, session and runtime dispatch.
+struct ActionFeedback {
+    struct Offer {
+        bool pending{};
+        float amplitude{}, frequency{};
+        XrDuration duration{};
+        XrTime displayTime{};
+        std::chrono::steady_clock::time_point expires{};
+    };
+    std::mutex mutex;
+    Offer hands[2]{};
+    bool Queue(unsigned hand, float amplitude, XrDuration duration, float frequency, XrTime time) noexcept;
 };
 
 struct ActionHand {
@@ -34,14 +52,16 @@ public:
     Actions(PFN_xrGetInstanceProcAddr resolve, Publish publish, ActionBindings plan = {}) noexcept
         : bindings(plan), get(resolve), send(publish) {}
     Actions(PFN_xrGetInstanceProcAddr resolve, Deliver callback, void* owner, ActionBindings plan = {},
-            ActionScope scope = ActionScope::FullPair) noexcept
-        : bindings(plan), scope(scope), get(resolve), deliver(callback), context(owner) {}
+            ActionScope scope = ActionScope::FullPair, ActionFeedback* output = nullptr) noexcept
+        : bindings(plan), scope(scope), get(resolve), deliver(callback), context(owner), feedback(output) {}
+    std::unique_ptr<EyeGaze> gaze;
     Actions(const Actions&) = delete;
     Actions& operator=(const Actions&) = delete;
     ~Actions() override { Close(); }
     XrResult Attach(XrInstance, XrSession, XrSpace) noexcept override;
     XrResult Sample(const Frame&) noexcept override;
     void Cancel() noexcept override {
+        if (gaze) gaze->Cancel();
         if (state == InputState::Active) Reset(InputState::Idle);
     }
     XrResult Close() noexcept override;
@@ -61,6 +81,12 @@ private:
     Publish send{};
     Deliver deliver{};
     void* context{};
+    ActionFeedback* feedback{};
+    XrAction vibration{};
+    PFN_xrApplyHapticFeedback applyHaptic{};
+    PFN_xrStopHapticFeedback stopHaptic{};
+    bool vibrating[2]{};
+    void DispatchFeedback(bool cancel, XrTime previous) noexcept;
     PFN_xrStringToPath path{};
     PFN_xrCreateActionSet createSet{};
     PFN_xrCreateAction create{};

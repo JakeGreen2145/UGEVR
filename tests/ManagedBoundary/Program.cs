@@ -69,6 +69,12 @@ class Program
             Console.WriteLine("SRP coordinator checks passed: " + checks);
             return;
         }
+        if (args.Length == 1 && args[0] == "--vrs-rendergraph")
+        {
+            D3D11VrsRenderGraphChecks.Run(Assert);
+            Console.WriteLine("VRS RenderGraph checks passed: " + checks);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--eye-target-recovery")
         {
             EyeTargetRecoveryChecks.Run(Assert);
@@ -157,6 +163,7 @@ class Program
         if (args.Length == 1 && args[0] == "--display-transitions")
         {
             FlatDisplayChecks.Run(Assert);
+            PortalModeChecks.Run(Assert);
             Console.WriteLine("Display transition checks passed: " + checks);
             return;
         }
@@ -262,21 +269,11 @@ class Program
     static void ProjectionChecks()
     {
         var clipCamera=new Camera {nearClipPlane=.3f,farClipPlane=3000};
-        var prior=Environment.GetEnvironmentVariable(EyeClipLimit.EnvironmentKey);
-        float cap;
-        try
-        {
-            Environment.SetEnvironmentVariable(EyeClipLimit.EnvironmentKey,"0.04");
-            string report;
-            cap=EyeClipLimit.Select(true,false,.2f,out report);
-            Assert(cap==.04f && report=="0.04","Selected profile limit overrides plugin");
-            Environment.SetEnvironmentVariable(EyeClipLimit.EnvironmentKey,"0");
-            Assert(EyeClipLimit.Select(true,false,.2f,out report)==0 && report=="0","Explicit zero overrides plugin");
-            Environment.SetEnvironmentVariable(EyeClipLimit.EnvironmentKey,null);
-            Assert(EyeClipLimit.Select(true,true,.2f,out report)==0 && report=="0","Game preset keeps original plane");
-            Assert(EyeClipLimit.Select(true,false,.01f,out report)==.01f && report=="0.01","Plugin fallback");
-        }
-        finally { Environment.SetEnvironmentVariable(EyeClipLimit.EnvironmentKey,prior); }
+        float cap = EyeClipLimit.Select("0.04", false, .2f, out var report);
+        Assert(cap==.04f && report=="0.04","Selected profile limit overrides plugin");
+        Assert(EyeClipLimit.Select("0",false,.2f,out report)==0 && report=="0","Explicit zero overrides plugin");
+        Assert(EyeClipLimit.Select(null,true,.2f,out report)==0 && report=="0","Game preset keeps original plane");
+        Assert(EyeClipLimit.Select(null,false,.01f,out report)==.01f && report=="0.01","Plugin fallback");
         using(var scope=new EyeNearClipScope(clipCamera,cap,3))
         {
             scope.Apply();
@@ -759,9 +756,38 @@ class Program
             Assert(consumer.Poll(now.AddSeconds(7))==null && consumer.LastError.Contains("4096"),"Oversized commands rejected");
             LiveTrackingChecks(id,directory,now);
             PanelPlacementChecks(id,directory,now);
+            ReloadCommandChecks(id,directory,now);
         }
         finally { Directory.Delete(directory,true); }
     }
+    static void ReloadCommandChecks(string id,string directory,DateTime now)
+    {
+        var session = new InjectorSession(id,directory,4321);
+        SessionCommand Poll(long revision, string body)
+        {
+            Produce(directory,Encoding.UTF8.GetBytes("run_id="+id+"\nrevision="+revision+"\n"+body+"\n"));
+            now=now.AddSeconds(1);
+            return session.Poll(now);
+        }
+        foreach (var invalid in new[] { "enabled=false\nrender_scale=1", "enabled=true\nrender_scale=NaN",
+            "enabled=true\nrender_scale=2.01", "enabled=true\nrender_scale=1\nrender_scale=1",
+            "enabled=true\nrender_scale=1\ncomponent_Motion_Turn=snap",
+            "enabled=true\ncomponent_Motion_Turn=snap\nextension=lua-disable",
+            "enabled=true\ncomponent_Rendering_OverlayPanelWidthMeters=6",
+            "enabled=true\ncomponent_Motion_Turn=snap\ncomponent_Motion_Turn=smooth",
+            "enabled=true\ncomponent_Motion_Roomscale=true", "enabled=true\ncomponent_Motion_SnapDegrees=91" })
+            Assert(Poll(1,invalid)==null && session.AcknowledgedRevision==0,"Reject invalid reload "+invalid);
+        var scale=Poll(1,"enabled=true\nrender_scale=0.750");
+        Assert(scale.RenderScale=="0.75" && !scale.NeedsPose,"Canonical, standalone scale");
+        session.AcknowledgeReload(scale,new Exception("fixture allocation failure"));
+        Assert(session.LastError.Contains("fixture allocation failure") && Poll(1,"enabled=true\nrender_scale=1")==null,
+            "Failed resize preserves the cause and consumes its revision");
+        var component=Poll(2,"enabled=true\ncomponent_Motion_Turn=snap\ncomponent_Rendering_OverlayFollow=fixed");
+        Assert(component.Components.Count==2 && component.Components["Motion_Turn"]=="snap","Allowlisted component group");
+        session.AcknowledgeReload(component,null);
+        Assert(session.LastError=="" && session.AcknowledgedRevision==2,"Component acknowledgment");
+    }
+
     static void PanelPlacementChecks(string id,string directory,DateTime now)
     {
         var session = new InjectorSession(id,directory,4321);
@@ -803,8 +829,8 @@ class Program
         Assert(session.AppliedPanelPlacement==ControlledPanelPlacement.HeadFollow &&
             Poll(1,"enabled=true\npanel_placement=fixed")==null,"stale revision cannot replace applied placement");
         // Startup HDR selection survives live placement changes between stereo pairs.
-        var hdr = EyeHdrOverride.Requested(new[]{"player","-ugevrDisableEyeHDR"})
-            ? new EyeHdrOverride(false,false,false,false) : null;
+        var hdr = new SessionRoute(new[]{"player","-ugevrDisableEyeHDR"}).DisableEyeHdr
+            ? new EyeHdrOverride(default) : null;
         var scene = new Camera {allowHDR=true};
         void DrawPair(ControlledPanelPlacement placement)
         {
@@ -977,6 +1003,28 @@ class Program
         Assert(scope.RestorationConflicts==0,"Restoration verifies saved values");
         Assert(scope.DiagnosticJson().Contains("\"excludedOverlayLayers\":256"),"Excluded layer selection recorded");
         Canvas.ForceAction=null;
+        var hudCamera = new Camera {enabled=true, rect=new Rect(0,.1f,1,.8f), clearFlags=CameraClearFlags.Color};
+        cameraUi.worldCamera = hudCamera;
+        var cameraHud = new OverlayStartup {CaptureScreenCameraCanvases=true, CaptureOverlayCanvases=true, OverlayAfterImageEffects=true};
+        cameraHud.Validate(canCopy:true);
+        using (var hud = new OverlayCanvasScope(camera,1,2,false,1.8,false,null,false,
+            NativeUiStateDiagnostics.DefaultRendererLimit,UiPanelClipping.None,null,screenCameraCanvases:true))
+        {
+            hud.SetCommonHead(new RigidPose(new Position(0,0,0),Orientation.Identity));
+            hud.ApplyEye();
+            Assert(hud.SelectedCount==3 && cameraUi.renderMode==RenderMode.WorldSpace,
+                "screen-camera HUD shares the stereo panel with overlays");
+            Assert(hudCamera.enabled && hudCamera.targetTexture==null && hudCamera.rect.y==.1f &&
+                hudCamera.clearFlags==CameraClearFlags.Color, "desktop HUD camera and its viewport are never borrowed");
+        }
+        Assert(cameraUi.renderMode==RenderMode.ScreenSpaceCamera && cameraUi.worldCamera==hudCamera &&
+            cameraUi.planeDistance==100, "screen-camera Canvas is restored to its original desktop camera");
+        var visible = new PanelCoverage();
+        Position[] quad = {new Position(2,3,2),new Position(2,7,2),new Position(8,7,2),new Position(8,3,2)};
+        Assert(visible.SetVisible(quad,10,10,.1f) && visible.Runs.Count==1 &&
+            visible.Runs[0].SameRegion(new PanelPixels(2,3,6,4)), "HUD crop excludes the pixels outside the panel");
+        for (int i=0;i<quad.Length;i++) quad[i] = quad[i] + new Position(10,0,0);
+        Assert(!visible.SetVisible(quad,10,10,.1f) && visible.Runs.Count==0, "looking away from a fixed HUD leaves the eye untouched");
         using (var include=PanelScope(camera,1,2,true)) { include.ApplyEye(); Assert(camera.cullingMask==-1,"Explicit layer remedy includes selected renderer layers"); }
         Assert(camera.cullingMask==~(1<<8),"Explicit layer remedy restores camera mask");
         using (var clipped=PanelScope(camera,1,.1,false)) {Assert(clipped.PlaneDistance>camera.nearClipPlane && clipped.PlaneDistance<camera.farClipPlane,"UI plane is strictly inside clipping");}

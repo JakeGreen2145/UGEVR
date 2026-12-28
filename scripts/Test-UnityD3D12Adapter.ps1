@@ -32,15 +32,8 @@ try {
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $um -Parent) 'winrt')
     $env:LIB = $tools.Lib
     $flags = '/nologo','/EHsc','/std:c++17','/W4','/WX','/O2','/MD','/I.'
-    $adapter = (Join-Path $repo 'src\UnityD3D12Adapter.cpp'), (Join-Path $repo 'src\D3D12Transfer.cpp')
-    $vrs = 'FoveatedShadingRateImage','D3D12ShadingRateImageUploader','D3D12FoveatedVrsBridge' |
-        ForEach-Object { Join-Path $repo "src\$_.cpp" }
-    $depthCapture = 'D3D12DepthMotionCapture','D3D12DepthMotionSubmitBridge' |
-        ForEach-Object { Join-Path $repo "src\$_.cpp" }
-    $xr = 'OpenXRFrame','OpenXRD3D12Frame','OpenXRD3D12Instance','OpenXRD3D12Session','OpenXRActions','UnityD3D12OpenXR' |
-        ForEach-Object { Join-Path $repo "src\$_.cpp" }
-    & $tools.Compiler @flags /LD /FeUgevrUnityD3D12.dll @xr @adapter @vrs @depthCapture (Join-Path $repo 'src\UnityD3D12Plugin.cpp') (Join-Path $repo 'src\OpenVRD3D12Submission.cpp') `
-        (Join-Path $repo 'src\UnityD3D12Producer.cpp')
+    $plugin = & "$PSScriptRoot\Get-UnityD3D12Sources.ps1"
+    & $tools.Compiler @flags /LD /FeUgevrUnityD3D12.dll @plugin
     if ($LASTEXITCODE -ne 0) { throw 'Unity plugin compilation failed.' }
     $tests = 'Adapter','Plugin'
     if ($IncludeScheduler) { $tests += 'Scheduler','SchedulerShutdown','SchedulerXR','SchedulerXRDestroy' }
@@ -53,12 +46,11 @@ try {
             & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /warnaserror /out:Scheduler.exe `
                 (Join-Path $repo 'src\UnityD3D12Scheduler.cs') (Join-Path $repo 'tests\UnityD3D12SchedulerContract.cs') `
                 (Join-Path $repo 'src\UnityD3D12OpenXR.cs') (Join-Path $repo 'tests\UnityD3D12OpenXRContract.cs') `
-                (Join-Path $repo 'src\UnityD3D12OpenVROwner.cs') (Join-Path $repo 'tests\UnityD3D12OpenVROwnerContract.cs') `
-                (Join-Path $repo 'src\UnityD3D12OpenVRFixtureHost.cs') (Join-Path $repo 'src\UnityD3D12FixtureTextures.cs')
+                (Join-Path $repo 'src\UnityD3D12OpenVROwner.cs')
         } elseif ($test -notlike 'Scheduler*') {
             # The plugin contract must resolve the DLL exports, with no implementation linked in.
             $sources = @()
-            if ($test -eq 'Adapter') { $sources = $adapter }
+            if ($test -eq 'Adapter') { $sources = & "$PSScriptRoot\Get-UnityD3D12Sources.ps1" -AdapterOnly }
             & $tools.Compiler @flags "/Fe$test.exe" d3d12.lib dxgi.lib @sources (Join-Path $repo "tests\native\UnityD3D12${test}Contract.cpp")
         }
         if ($LASTEXITCODE -ne 0) { throw "D3D12 $test compilation failed." }

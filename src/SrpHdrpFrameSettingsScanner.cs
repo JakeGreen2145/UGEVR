@@ -82,87 +82,21 @@ namespace Ugevr
             }
         }
 
-        struct CameraDataCacheEntry
-        {
-            public int CameraInstanceId;
-            public bool Occupied;
-            public UnityEngine.Object Data;
-        }
-
-        const int CameraDataCacheCapacity = 4;
-
-        readonly Type hdCameraDataType;
-        readonly Func<Camera, object> getCameraData;
-        readonly bool usingUnityGetComponent;
+        readonly SrpCameraComponentCache cache;
         readonly Func<object, bool> getCustomRenderingSettings;
         readonly FieldBinding[] fieldBindings;
-        readonly CameraDataCacheEntry[] cameraDataCache;
-        int nextCameraDataCacheSlot;
 
-        public bool IsBindingValid => getCameraData != null && getCustomRenderingSettings != null && fieldBindings.Length > 0;
+        public bool IsBindingValid => cache != null && getCustomRenderingSettings != null && fieldBindings.Length > 0;
         public int BoundHazardFieldCount => fieldBindings.Length;
 
-        public void ClearCameraDataCache()
-        {
-            if (cameraDataCache == null) return;
-            for (int i = 0; i < cameraDataCache.Length; ++i)
-                cameraDataCache[i] = default(CameraDataCacheEntry);
-            nextCameraDataCacheSlot = 0;
-        }
-
-        object ResolveCameraData(Camera camera)
-        {
-            if (camera == null || getCameraData == null) return null;
-            if (!usingUnityGetComponent)
-                return getCameraData(camera);
-
-            int id = camera.GetInstanceID();
-            for (int i = 0; i < cameraDataCache.Length; ++i)
-            {
-                if (cameraDataCache[i].Occupied && cameraDataCache[i].CameraInstanceId == id)
-                {
-                    var cached = cameraDataCache[i].Data;
-                    if (cached != null)
-                        return cached;
-                    cameraDataCache[i] = default(CameraDataCacheEntry);
-                    break;
-                }
-            }
-
-            object resolved = getCameraData(camera);
-            var unityObj = resolved as UnityEngine.Object;
-            if (unityObj != null)
-            {
-                int slot = -1;
-                for (int i = 0; i < cameraDataCache.Length; ++i)
-                {
-                    if (!cameraDataCache[i].Occupied || cameraDataCache[i].CameraInstanceId == id)
-                    {
-                        slot = i;
-                        break;
-                    }
-                }
-                if (slot < 0)
-                {
-                    slot = nextCameraDataCacheSlot;
-                    nextCameraDataCacheSlot = (nextCameraDataCacheSlot + 1) % cameraDataCache.Length;
-                }
-                cameraDataCache[slot] = new CameraDataCacheEntry
-                {
-                    CameraInstanceId = id,
-                    Occupied = true,
-                    Data = unityObj
-                };
-            }
-            return resolved;
-        }
+        public void ClearCameraDataCache() => cache?.Clear();
 
         public bool IsCustomRenderingSettingsEnabled(Camera camera)
         {
             if (camera == null || !IsBindingValid) return false;
             try
             {
-                object hdData = ResolveCameraData(camera);
+                object hdData = cache.Get(camera);
                 return hdData != null && getCustomRenderingSettings(hdData);
             }
             catch
@@ -181,16 +115,11 @@ namespace Ugevr
             Type hdCameraDataType,
             Func<Camera, object> cameraDataLookup = null)
         {
-            this.hdCameraDataType = hdCameraDataType;
             fieldBindings = new FieldBinding[0];
-            usingUnityGetComponent = cameraDataLookup == null;
-            if (usingUnityGetComponent)
-                cameraDataCache = new CameraDataCacheEntry[CameraDataCacheCapacity];
             if (hdCameraDataType == null) return;
-
-            getCameraData = cameraDataLookup ?? BindUnityGetComponent(hdCameraDataType);
-            getCustomRenderingSettings = BindBoolMember(hdCameraDataType, "customRenderingSettings");
-            if (getCameraData == null || getCustomRenderingSettings == null) return;
+            cache = new SrpCameraComponentCache(hdCameraDataType, cameraDataLookup);
+            getCustomRenderingSettings = SrpReflection.BindMemberGetter<bool>(hdCameraDataType, "customRenderingSettings");
+            if (getCustomRenderingSettings == null) return;
 
             var frameSettingsField = hdCameraDataType.GetField(
                 "renderingPathCustomFrameSettings",
@@ -235,8 +164,8 @@ namespace Ugevr
                 catch { continue; }
 
                 int enumInt = Convert.ToInt32(enumValue);
-                var getter = CompileFrameSettingsGetter(hdCameraDataType, frameSettingsField, isEnabledMethod, enumInt, name);
-                var setter = CompileFrameSettingsSetter(hdCameraDataType, frameSettingsField, setEnabledMethod, enumInt, name);
+                var getter = CompileAccess<Func<object, bool>>(frameSettingsField, isEnabledMethod, enumInt, name);
+                var setter = CompileAccess<Action<object, bool>>(frameSettingsField, setEnabledMethod, enumInt, name);
                 if (getter != null && setter != null)
                     list.Add(new FieldBinding(name, getter, setter));
             }
@@ -257,7 +186,7 @@ namespace Ugevr
 
             try
             {
-                object hdData = ResolveCameraData(camera);
+                object hdData = cache.Get(camera);
                 if (hdData == null)
                     return new SrpHdrpFrameSettingsScanSummary(0, 0, 0, true);
 
@@ -290,111 +219,17 @@ namespace Ugevr
             }
         }
 
-        static Func<object, bool> CompileFrameSettingsGetter(
-            Type hdCameraDataType,
-            FieldInfo frameSettingsField,
-            MethodInfo isEnabledMethod,
-            int enumInt,
-            string fieldName)
+        static T CompileAccess<T>(FieldInfo settings, MethodInfo method, int flag, string name) where T : Delegate
         {
-            try
+            return SrpReflection.TryCompile<T>(method.Name + "_" + name, il =>
             {
-                var dm = new DynamicMethod(
-                    "HdrpFSGet_" + fieldName,
-                    typeof(bool),
-                    new[] { typeof(object) },
-                    hdCameraDataType,
-                    true);
-                var il = dm.GetILGenerator();
                 il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, hdCameraDataType);
-                if (frameSettingsField.FieldType.IsValueType)
-                    il.Emit(OpCodes.Ldflda, frameSettingsField);
-                else
-                    il.Emit(OpCodes.Ldfld, frameSettingsField);
-                il.Emit(OpCodes.Ldc_I4, enumInt);
-                il.Emit(OpCodes.Call, isEnabledMethod);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, bool>)dm.CreateDelegate(typeof(Func<object, bool>));
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        static Action<object, bool> CompileFrameSettingsSetter(
-            Type hdCameraDataType,
-            FieldInfo frameSettingsField,
-            MethodInfo setEnabledMethod,
-            int enumInt,
-            string fieldName)
-        {
-            try
-            {
-                var dm = new DynamicMethod(
-                    "HdrpFSSet_" + fieldName,
-                    typeof(void),
-                    new[] { typeof(object), typeof(bool) },
-                    hdCameraDataType,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, hdCameraDataType);
-                if (frameSettingsField.FieldType.IsValueType)
-                    il.Emit(OpCodes.Ldflda, frameSettingsField);
-                else
-                    il.Emit(OpCodes.Ldfld, frameSettingsField);
-                il.Emit(OpCodes.Ldc_I4, enumInt);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Call, setEnabledMethod);
-                il.Emit(OpCodes.Ret);
-                return (Action<object, bool>)dm.CreateDelegate(typeof(Action<object, bool>));
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        static Func<object, bool> BindBoolMember(Type type, string name)
-        {
-            var prop = type.GetProperty(name, BindingFlags.Instance | BindingFlags.Public);
-            if (prop != null && prop.PropertyType == typeof(bool) && prop.CanRead)
-                return SrpReflection.BindGetter<bool>(prop.DeclaringType, prop);
-            var field = type.GetField(name, BindingFlags.Instance | BindingFlags.Public);
-            if (field != null && field.FieldType == typeof(bool))
-            {
-                try
-                {
-                    var dm = new DynamicMethod(
-                        "GetHdrpBool_" + type.Name + "_" + name,
-                        typeof(bool),
-                        new[] { typeof(object) },
-                        field.DeclaringType,
-                        true);
-                    var il = dm.GetILGenerator();
-                    il.Emit(OpCodes.Ldarg_0);
-                    il.Emit(OpCodes.Castclass, field.DeclaringType);
-                    il.Emit(OpCodes.Ldfld, field);
-                    il.Emit(OpCodes.Ret);
-                    return (Func<object, bool>)dm.CreateDelegate(typeof(Func<object, bool>));
-                }
-                catch
-                {
-                    return target => (bool)field.GetValue(target);
-                }
-            }
-            return null;
-        }
-
-        static Func<Camera, object> BindUnityGetComponent(Type componentType)
-        {
-            var method = typeof(Camera).GetMethod("GetComponent", new[] { typeof(Type) });
-            if (method == null || method.IsStatic) return null;
-            var typed = (Func<Camera, Type, Component>)Delegate.CreateDelegate(
-                typeof(Func<Camera, Type, Component>), method);
-            return cam => cam != null ? typed(cam, componentType) : null;
+                il.Emit(OpCodes.Castclass, settings.DeclaringType);
+                il.Emit(settings.FieldType.IsValueType ? OpCodes.Ldflda : OpCodes.Ldfld, settings);
+                il.Emit(OpCodes.Ldc_I4, flag);
+                if (method.ReturnType == typeof(void)) il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Call, method);
+            });
         }
     }
 }

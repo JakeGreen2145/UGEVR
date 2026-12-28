@@ -21,7 +21,7 @@ The default is nested YAML 1.2 with JSON-quoted strings. `--format json` seriali
 
 The inspector checks public types, calling convention, parameter types and return type using metadata. It does not invoke these methods. Missing declarations indicate a gap in this route. They do not prove stripping or rule out other adapters. `mono_wrappers` and `interop_wrappers` list their sources separately. An interop DLL cannot supply missing game-owned methods. Native export markers, AOT implementations and native callability remain distinct observations. The current distribution refuses IL2CPP players even if matching generated wrappers exist.
 
-For generated IL2CPP wrappers, see [offline capability inspection](il2cpp-admission.md). The same report can include matching generated C++ body and callback evidence from an original build.
+Read `engine_adapter.il2_cpp.native_runtime_readiness` for missing direct-call exports, shipped XR plugin conflicts and detected x64 runtime DLLs. The `unverified_live_retail` state means the offline checks found the stereo DLL and its prerequisites. Startup, stereo output and clean shutdown still need live confirmation.
 
 When GameAssembly, global metadata or a BepInEx IL2CPP host is present, `engine_adapter.il2_cpp` separates the native export pair, metadata file state and header version from diagnostic loader evidence. `launch_supported` stays false. Inspection compares eight binary SHA-256 values from BepInEx Unity.IL2CPP win-x64 6.0.0-be.794+54792c7. `missing_loader_files` lists absent files. `unverified_loader_files` includes changed, unreadable or uninspected files. Empty lists cannot confirm the full package, configuration, interop generation, opt-in or callback delivery.
 

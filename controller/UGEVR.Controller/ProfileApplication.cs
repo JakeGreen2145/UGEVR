@@ -28,9 +28,8 @@ internal static partial class Program
         public readonly string SourceKey;
         public readonly string ApplyKey;
         public readonly string PendingKey;
-        public readonly string ApplyValue;
+        public readonly HotReloadTier Tier;
         public readonly bool IsBaseOffset;
-        public readonly bool RequiresRestart;
 
         public SettingFieldMeta(string field, string profileKey)
         {
@@ -45,8 +44,7 @@ internal static partial class Program
             ApplyKey = field + "_apply";
             PendingKey = field + "_pending";
             IsBaseOffset = field.StartsWith("Tracking_Base", StringComparison.Ordinal);
-            RequiresRestart = ProfileModel.Settings[profileKey].Apply == ApplyRequirement.Restart;
-            ApplyValue = RequiresRestart ? "restart" : "live";
+            Tier = ProfileHotReload.ClassifyProfileSetting(profileKey);
         }
     }
 
@@ -59,7 +57,8 @@ internal static partial class Program
         var list = new List<SettingFieldMeta>();
         foreach (var key in ProfileModel.Settings.Keys)
         {
-            if (key.StartsWith("Tracking.", StringComparison.Ordinal))
+            if (key.StartsWith("Tracking.", StringComparison.Ordinal) || key.StartsWith("Motion.", StringComparison.Ordinal) ||
+                key.StartsWith("Rendering.Overlay", StringComparison.Ordinal))
                 list.Add(new SettingFieldMeta(key.Replace('.', '_'), key));
         }
         return list.ToArray();
@@ -82,6 +81,8 @@ internal static partial class Program
         map["pose_completion_wait_ms"] = new SettingFieldMeta("pose_completion_wait_ms", "Rendering.PoseCompletionWaitMs");
         map["spectator_mode"] = new SettingFieldMeta("spectator_mode", "Rendering.Spectator");
         map["suppress_redundant_desktop_render"] = new SettingFieldMeta("suppress_redundant_desktop_render", "Rendering.SuppressRedundantDesktopRender");
+        foreach (var key in ProfileModel.PortalKeys)
+            map["Rendering_" + key] = new SettingFieldMeta("Rendering_" + key, "Rendering." + key);
         return map;
     }
 
@@ -91,7 +92,7 @@ internal static partial class Program
         foreach (var meta in TrackingFieldMetas)
         {
             var value = profile.Values[meta.ProfileKey];
-            var baseline = meta.IsBaseOffset ? "" : session[meta.BaselineKey];
+            var baseline = meta.IsBaseOffset ? "" : session.GetValueOrDefault(meta.BaselineKey, "");
             settings[meta.Field] = baseline.Length > 0 && value.Source == "built_in"
                 ? new(baseline, session["requested_game_preset"]) : value;
         }
@@ -111,6 +112,11 @@ internal static partial class Program
         settings["spectator_mode"] = new(spectator.Value == ProfileModel.PluginDefault ? "" : spectator.Value, spectator.Source);
         var suppression = profile.Values["Rendering.SuppressRedundantDesktopRender"];
         settings["suppress_redundant_desktop_render"] = new(suppression.Value == ProfileModel.PluginDefault ? "" : suppression.Value, suppression.Source);
+        foreach (var key in ProfileModel.PortalKeys)
+        {
+            var setting = profile.Values["Rendering." + key];
+            settings["Rendering_" + key] = setting.Source == "built_in" ? new("", "plugin") : setting;
+        }
         return settings;
     }
 
@@ -126,9 +132,169 @@ internal static partial class Program
         }
         if (!ProfileStore.ValidHash(options.Required("expected-plan")))
             throw new ArgumentException("Use the plan_sha256 returned by profile preview.");
-        var command = new Options(["--session-dir", DirectoryPath(options), "--timeout-seconds",
-            options.Has("timeout-seconds") ? options.Required("timeout-seconds") : "30"]);
-        return await Command(command, true, null, apply: options);
+        return await ApplyProfile(options);
+    }
+
+    static IEnumerable<SettingFieldMeta> LiveFields(Dictionary<string,string> preview) =>
+        PreviewFieldMetas.Values.Where(meta => preview[meta.PendingKey] == "true" && preview[meta.ApplyKey] == "live");
+
+    static HotReloadPlan PlanProfile(Dictionary<string,string> preview) =>
+        ProfileHotReloadExecutor.LivePlan(PreviewFieldMetas.Values
+            .Where(meta => preview[meta.PendingKey] == "true")
+            .Select(meta => preview[meta.ApplyKey] == "live" ? meta.Tier : HotReloadTier.GameRestart));
+
+    static async Task<int> ApplyProfile(Options options, bool emit = true, TimeSpan? commandTimeout = null)
+    {
+        var directory = DirectoryPath(options);
+        var path = Path.Combine(directory, "command.txt");
+        var timeout = commandTimeout ?? Timeout(options);
+        var deadline = DateTime.UtcNow + timeout;
+        using var enableLease = await CommandLease(directory, "enable.lock", deadline);
+        using var writer = await CommandLease(directory, "command.lock", deadline);
+        var preview = Preview(options);
+        var digest = options.Required("expected-plan");
+        if (preview["plan_sha256"] != digest)
+            throw new InvalidOperationException("Profile preview is stale or belongs to another run.");
+        var plan = PlanProfile(preview);
+        if (plan.Execution.Count == 0)
+        {
+            if (emit) FlatYaml.Print(preview);
+            return preview["restart_fields"].Length != 0 ? 4 : 0;
+        }
+
+        var run = preview["run_id"];
+        var session = ReadSession(directory);
+        CheckRun(session, run);
+        var revision = LastCommand(path).Revision;
+        if (revision >= long.MaxValue - 2 * plan.Execution.Count)
+            throw new InvalidOperationException("Insufficient command revisions to apply and roll back.");
+        var published = new HashSet<HotReloadTier>();
+        var components = LiveFields(preview).Where(meta => meta.Tier == HotReloadTier.ComponentReload).ToArray();
+        var desiredCamera = preview["Tracking_CameraSlot_apply"] == "live"
+            ? Preset(session, preview["desired_Tracking_CameraSlot"]).ToString() : preview["camera_offset"];
+        Dictionary<string,string>? heartbeat = null;
+        long lastApply = revision;
+
+        void RecheckRemaining()
+        {
+            // Our earlier steps changed the command revision and their live values.
+            // All saved sources and unapplied settings must still match the review.
+            var next = Preview(options);
+            if (next["run_id"] != run || next["global_revision"] != preview["global_revision"] ||
+                next["personal_revision"] != preview["personal_revision"] ||
+                next["restart_fields"] != preview["restart_fields"] ||
+                PreviewFieldMetas.Values.Any(meta =>
+                    next[meta.DesiredKey] != preview[meta.DesiredKey] ||
+                    next[meta.SourceKey] != preview[meta.SourceKey] ||
+                    next[meta.ApplyKey] != preview[meta.ApplyKey] ||
+                    next[meta.CurrentKey] != preview[published.Contains(meta.Tier) && preview[meta.ApplyKey] == "live"
+                        ? meta.DesiredKey : meta.CurrentKey]))
+                throw new InvalidOperationException("Profile changed between live commands. Review the plan again.");
+        }
+
+        async Task Step(HotReloadTier tier, bool rollback)
+        {
+            if (rollback && !published.Contains(tier)) return;
+            var until = rollback ? DateTime.UtcNow + timeout : deadline;
+            var token = rollback ? CancellationToken.None : Cancellation.Token;
+            token.ThrowIfCancellationRequested();
+            var prefix = rollback ? "current_" : "desired_";
+            var camera = rollback ? preview["camera_offset"] : desiredCamera;
+            var payload = tier switch
+            {
+                HotReloadTier.Instant => $"camera={camera}\nunits_per_meter={preview[prefix + "Tracking_UnitsPerMeter"]}\n" +
+                    $"retain_game_tilt={preview[prefix + "Tracking_RetainGamePitchAndRoll"]}\n",
+                HotReloadTier.ComponentReload => string.Concat(components.Select(meta =>
+                    $"component_{meta.Field}={preview[prefix + meta.Field]}\n")),
+                HotReloadTier.VrReinit => $"render_scale={preview[prefix + "render_scale"]}\n",
+                _ => throw new InvalidOperationException("Unsupported live tier.")
+            };
+            var number = revision + 1;
+            // Release the writer between steps so disable always has priority.
+            using (published.Count == 0 ? writer : await CommandLease(directory, "command.lock", until, rollback))
+            {
+                var current = View(directory);
+                CheckRun(current, run);
+                if (current["process_alive"] != "true" || LastCommand(path) != (revision, false) ||
+                    File.Exists(Path.Combine(directory, "stop-request.yaml")) ||
+                    current["state"] is "failed" or "stopping" or "stopped" ||
+                    (long.TryParse(current.GetValueOrDefault("cancelled_revision"), out long cancelled) && cancelled >= revision) ||
+                    !rollback && (current["injector_status"] != "fresh" || current["rendering_active"] != "true" ||
+                        current["acknowledged_revision"] != Number(revision)))
+                    throw new InvalidOperationException("The session ended or a newer action interrupted profile application.");
+                if (!rollback && published.Count != 0) RecheckRemaining();
+                token.ThrowIfCancellationRequested();
+                FlatYaml.AtomicText(path, $"run_id={run}\nrevision={number}\nenabled=true\n" + payload);
+                published.Add(tier);
+                revision = number;
+                if (!rollback) lastApply = number;
+            }
+
+            while (DateTime.UtcNow < until)
+            {
+                var view = View(directory);
+                CheckRun(view, run);
+                if (view["process_alive"] != "true" || view["state"] is "failed" or "stopping" or "stopped")
+                    throw new InvalidOperationException("The session ended before acknowledging the profile command.");
+                if (view["injector_status"] == "fresh")
+                {
+                    if (long.TryParse(view.GetValueOrDefault("cancelled_revision"), out long cancelled) && cancelled >= number ||
+                        long.Parse(view["acknowledged_revision"], System.Globalization.CultureInfo.InvariantCulture) > number)
+                        throw new InvalidOperationException("The profile command was cancelled or superseded.");
+                    if (view["acknowledged_revision"] == Number(number))
+                    {
+                        if (view.TryGetValue("reload_error", out var error)) throw new InvalidOperationException(error);
+                        bool matches = tier switch
+                        {
+                            HotReloadTier.Instant => view.GetValueOrDefault("camera_offset") == camera &&
+                                view.GetValueOrDefault("tracking_revision") == Number(number) &&
+                                view.GetValueOrDefault("live_Tracking_UnitsPerMeter") == preview[prefix + "Tracking_UnitsPerMeter"] &&
+                                view.GetValueOrDefault("live_Tracking_RetainGamePitchAndRoll") == preview[prefix + "Tracking_RetainGamePitchAndRoll"],
+                            HotReloadTier.ComponentReload => view.GetValueOrDefault("component_revision") == Number(number) &&
+                                components.All(meta => view.GetValueOrDefault(meta.LiveKey) == preview[prefix + meta.Field]),
+                            HotReloadTier.VrReinit => view.GetValueOrDefault("render_scale_revision") == Number(number) &&
+                                view.GetValueOrDefault("live_Rendering_RenderScale") == preview[prefix + "render_scale"],
+                            _ => false
+                        };
+                        if (!matches) throw new InvalidOperationException("The heartbeat acknowledged different profile settings.");
+                        // A drained resize publishes the allocation before the next submitted pair.
+                        if (view["rendering_active"] == "true")
+                        {
+                            heartbeat = view;
+                            return;
+                        }
+                    }
+                }
+                await Task.Delay(100, token);
+            }
+            throw new TimeoutException("The injector did not acknowledge the profile command in time.");
+        }
+
+        var receipt = await ProfileHotReloadExecutor.ExecuteLiveAsync(plan, Step);
+        var result = heartbeat ?? preview;
+        result["requested_revision"] = Number(lastApply);
+        result["restart_fields"] = preview["restart_fields"];
+        result["live_tiers"] = preview["live_tiers"];
+        if (receipt.Outcome == HotReloadOutcome.Succeeded)
+        {
+            result["operation_result"] = "acknowledged";
+            result["applied_plan_sha256"] = digest;
+            if (emit) FlatYaml.Print(result);
+            return 0;
+        }
+        result["operation_result"] = "apply_failed";
+        result["apply_error"] = receipt.PrimaryFailure!.Message;
+        if (published.Count != 0)
+        {
+            var errors = receipt.Rollback.Where(step => step.Failure != null)
+                .Select(step => $"{step.Tier}: {step.Failure!.Message}").ToArray();
+            result["rollback_result"] = errors.Length == 0 ? "acknowledged" : "failed";
+            if (errors.Length != 0) result["rollback_error"] = string.Join(" | ", errors);
+            else result["rollback_revision"] = Number(revision);
+        }
+        if (emit) FlatYaml.Print(result);
+        return receipt.PrimaryFailure.ExceptionType == typeof(OperationCanceledException).FullName ||
+            receipt.PrimaryFailure.ExceptionType == typeof(TaskCanceledException).FullName ? 130 : 4;
     }
 
     // Apply recomputes this snapshot under both command leases before publishing.
@@ -142,12 +308,13 @@ internal static partial class Program
         if (view.GetValueOrDefault("profile_binding") != binding || !Directory.Exists(store.Root))
             throw new InvalidOperationException("Use the original explicit launch store, game and session overlay.");
         var prior = LastCommand(Path.Combine(directory, "command.txt"));
-        if (!LaunchReady(view) || view["injector_status"] != "fresh" || view["process_alive"] != "true" ||
-            view["rendering_active"] != "true" || view["acknowledged_revision"] != Number(prior.Revision) ||
+        if (!new SessionStatus(view).CanChange(Number(prior.Revision)) ||
             prior.Disabled || File.Exists(Path.Combine(directory, "stop-request.yaml")) ||
             !view.ContainsKey("camera_offset") || !view.ContainsKey("render_scale"))
             throw new InvalidOperationException("Expected a fresh active session with no pending commands.");
         var profile = store.Resolve(overlay, view["executable_sha256"]);
+        if (view.GetValueOrDefault("shared_alternate") != profile.Metadata.GetValueOrDefault("shared_alternate"))
+            throw new InvalidOperationException("The saved shared profile selection changed. Launch again to use it.");
         var plan = new Dictionary<string,string>
         {
             ["schema_version"] = "1", ["run_id"] = view["run_id"], ["profile_binding"] = binding,
@@ -155,10 +322,13 @@ internal static partial class Program
             ["global_revision"] = Number(profile.GlobalRevision), ["personal_revision"] = Number(profile.PersonalRevision),
             ["camera_offset"] = view["camera_offset"], ["render_scale"] = view["render_scale"]
         };
-        bool changed = false, restart = false;
+
         foreach (var (field, setting) in SelectedSettings(view, profile))
         {
             var meta = PreviewFieldMetas[field];
+            string liveField = field == "render_scale" ? "Rendering_RenderScale" : field;
+            var desired = setting.Value;
+            bool supported = view.TryGetValue("live_" + liveField, out var actual);
             string current = field switch
             {
                 "Tracking_CameraSlot" => Ugevr.CameraOffset.Parse(view["camera_offset"]).Slot,
@@ -167,19 +337,41 @@ internal static partial class Program
                 // Sessions predating this descriptor leave the plugin in control.
                 "eye_near_clip_limit_meters" or "pose_completion_wait_ms" or "spectator_mode" or
                     "suppress_redundant_desktop_render" => view.GetValueOrDefault(meta.RequestedKey, ""),
+                _ when supported && meta.Tier is HotReloadTier.ComponentReload or HotReloadTier.VrReinit => actual!,
+                _ when meta.Tier == HotReloadTier.ComponentReload => view.GetValueOrDefault(meta.RequestedKey, ProfileModel.PluginDefault),
+                _ when field.StartsWith("Motion_", StringComparison.Ordinal) => view.GetValueOrDefault(meta.RequestedKey, ProfileModel.PluginDefault),
+                _ when field.StartsWith("Rendering_Portal", StringComparison.Ordinal) => view.GetValueOrDefault(meta.RequestedKey, ""),
                 _ when meta.IsBaseOffset => view.GetValueOrDefault(meta.RequestedKey, "0"),
                 _ => view[meta.RequestedKey]
             };
-            var pending = setting.Value != current;
-            changed |= pending;
-            restart |= pending && meta.RequiresRestart;
+            // Only restore plugin defaults when the injector observed them at startup.
+            if (supported && meta.Tier is HotReloadTier.ComponentReload or HotReloadTier.VrReinit &&
+                (desired is "" or ProfileModel.PluginDefault) &&
+                view.GetValueOrDefault(meta.RequestedKey, "") is "" or ProfileModel.PluginDefault)
+                desired = view["startup_" + liveField];
+            bool live = meta.Tier == HotReloadTier.Instant ||
+                (supported && meta.Tier is HotReloadTier.ComponentReload or HotReloadTier.VrReinit &&
+                 desired is not ("" or ProfileModel.PluginDefault) && !(field == "Motion_Movement" && desired == "off"));
+            var pending = desired != current;
             plan[meta.CurrentKey] = current.Length == 0 ? ProfileModel.PluginDefault : current;
-            plan[meta.DesiredKey] = setting.Value.Length == 0 ? ProfileModel.PluginDefault : setting.Value;
+            plan[meta.DesiredKey] = desired.Length == 0 ? ProfileModel.PluginDefault : desired;
             plan[meta.SourceKey] = setting.Source;
-            plan[meta.ApplyKey] = meta.ApplyValue;
+            plan[meta.ApplyKey] = live ? "live" : "restart";
+            plan[field + "_tier"] = (live ? meta.Tier : HotReloadTier.GameRestart).ToString();
             plan[meta.PendingKey] = pending ? "true" : "false";
         }
-        plan["operation_result"] = restart ? "restart_required" : changed ? "live_pending" : "unchanged";
+        var slot = plan["desired_Tracking_CameraSlot"];
+        if (slot != "0" && plan["Tracking_CameraPreset" + slot + "_pending"] == "true")
+        {
+            plan["Tracking_CameraSlot_apply"] = "restart";
+            plan["Tracking_CameraSlot_tier"] = HotReloadTier.GameRestart.ToString();
+        }
+        var execution = PlanProfile(plan);
+        plan["live_tiers"] = string.Join(",", execution.Execution);
+        plan["restart_fields"] = string.Join(",", PreviewFieldMetas.Values
+            .Where(meta => plan[meta.PendingKey] == "true" && plan[meta.ApplyKey] == "restart").Select(meta => meta.ProfileKey));
+        plan["operation_result"] = execution.Execution.Count != 0 ? "live_pending" :
+            plan["restart_fields"].Length != 0 ? "restart_required" : "unchanged";
         plan["plan_sha256"] = Digest(plan);
         return plan;
     }

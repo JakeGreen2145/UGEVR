@@ -51,7 +51,7 @@ internal static partial class Program
         return (child.ExitCode, await output);
     }
 
-    static async Task<string?> Inspect(string path, List<string>? details = null, Action<string, string>? recordBuild = null)
+    static async Task<AdapterLaunch> Inspect(string path, List<string>? details = null, Action<string, string>? recordBuild = null)
     {
         void Line(string text)
         {
@@ -121,10 +121,7 @@ internal static partial class Program
             Line("Verify Mono player files before using this adapter.");
         if (loader != "no_known_artifacts_observed")
             Line("Review existing loader ownership before deployment. No files were replaced.");
-        if (!hasAdapter || adapter.GetProperty("route").GetString() != "mono_candidate" ||
-            !report.GetProperty("evidence_complete").GetBoolean()) return null;
-        var hash = adapter.GetProperty("inputs_sha256").GetString();
-        return hash is { Length: 64 } && hash.All(Uri.IsHexDigit) ? hash : null;
+        return AdapterLaunch.FromReport(report);
     }
 
     record Identity(string Run, string Path, string Pid, string Ticks);
@@ -171,10 +168,7 @@ internal static partial class Program
         }
         if (exit != 0) throw new IOException(view.GetValueOrDefault("error", "Session selection failed."));
         var target = Identify(view);
-        if (view["operation_result"] != "session_selected" || view["state"] != "active" ||
-            view["owned_process"] != "true" || !HasProviderOwnership(view) || view["process_identity"] != "matched" ||
-            view["injector_status"] != "fresh" || view["engine_ready"] != "true" || view["runtime_ready"] != "true" ||
-            (render && (view["rendering_active"] != "true" || !ulong.TryParse(view["submitted_pairs"], out var pairs) || pairs == 0)) ||
+        if (view["operation_result"] != "session_selected" || !new SessionStatus(view).Ready(render) ||
             !string.Equals(target.Path, Path.GetFullPath(executable), StringComparison.OrdinalIgnoreCase) ||
             (options.Has("expected-run-id") && options.Required("expected-run-id") != target.Run) ||
             (options.Has("process-id") && (options.Required("process-id") != target.Pid ||
@@ -246,7 +240,7 @@ internal static partial class Program
             _ => MatchProcess(identity, view["process_alive"])
         };
         if (provider) ShowProviderHandoff(view, process);
-        bool trusted = process == "matched" && view["injector_status"] == "fresh" && HasProviderOwnership(view);
+        bool trusted = process == "matched" && new SessionStatus(view).Observable;
         string Field(string key) => trusted ? Display(view.GetValueOrDefault(key, "unknown")) : "unknown";
         preferences.Field("Process", process, "Process identity");
         preferences.Field("Injector", Display(view["injector_status"]) + " (controller heartbeat)", "Injector status");
@@ -331,8 +325,7 @@ internal static partial class Program
         var target = Identify(view);
         var processMatch = MatchProcess(target, view["process_alive"]);
         if (!Guid.TryParse(target.Run, out var id) || id == Guid.Empty || target.Run != id.ToString("D") ||
-            view["owned_process"] != "true" || !HasProviderOwnership(view) ||
-            view["state"] != "active" || view["injector_status"] != "fresh" ||
+            !new SessionStatus(view).Active ||
             processMatch != "matched" ||
             !long.TryParse(view["acknowledged_revision"], out var revision) || revision < 0)
             throw new IOException($"{operation} requires an active owned process and a fresh matching injector. " +
@@ -344,7 +337,7 @@ internal static partial class Program
     {
         var target = Identify(view);
         if (!Guid.TryParseExact(target.Run, "D", out var id) || id == Guid.Empty || id.ToString("D") != target.Run ||
-            view["owned_process"] != "true" || !HasProviderOwnership(view) ||
+            !new SessionStatus(view).Owned ||
             view["state"] is not ("active" or "failed" or "waiting_for_injector") ||
             MatchProcess(target, view["process_alive"]) != "matched")
             throw new IOException("Stop requires a matching live process owned by this session.");
@@ -506,10 +499,11 @@ internal static partial class Program
             string previous = Absolute("retry-session-dir");
             var view = await ReadStatus(previous, null);
             target = ShowStatus(view);
+            fingerprint = AdapterLaunch.ReceiptPin(view);
             preferences.Field("First failure", Display(view.GetValueOrDefault("failure_kind", "unspecified")));
             if (!Guid.TryParseExact(target.Run, "D", out _) ||
                 !string.Equals(target.Path, exe, StringComparison.OrdinalIgnoreCase) ||
-                view["owned_process"] != "true" || !HasProviderOwnership(view) || view["state"] is not ("failed" or "stopped") ||
+                !new SessionStatus(view).Owned || view["state"] is not ("failed" or "stopped") ||
                 view["cleanup_complete"] != "true" ||
                 !(view.GetValueOrDefault("deployment_restored") == "true" ||
                   view.GetValueOrDefault("prepared_mode") == "true" && view.GetValueOrDefault("deployment_restored") == "not_applicable") ||
@@ -521,16 +515,9 @@ internal static partial class Program
             if (options.Has("retry-session-dir"))
                 throw new ArgumentException("Use retry-launch to select a previous session.");
             preferences.Field("Executable", exe);
-            fingerprint = await Inspect(exe, details, approveDesktop == null ? null :
+            var inspected = await Inspect(exe, details, approveDesktop == null ? null :
                 (hash, loader) => (build, loaderState) = (hash, loader));
-            if (fingerprint == null)
-            {
-                const string message = "Launch requires a complete Mono candidate inspection.";
-                if (details == null) throw new InvalidOperationException(message);
-                var reason = details.Find(line => line.StartsWith("Adapter route: ", StringComparison.Ordinal));
-                var remedy = details.Find(line => line.StartsWith("Next step: ", StringComparison.Ordinal));
-                throw new LaunchPreflightRefusal($"{reason ?? message} {remedy ?? "Check the selected x64 Unity player and its files."}");
-            }
+            fingerprint = inspected.Pin ?? throw new LaunchPreflightRefusal(Display(inspected.Refusal));
             if (options.Has("expected-adapter-sha256") &&
                 !fingerprint.Equals(options.Required("expected-adapter-sha256"), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Adapter inputs changed. Review the selected player.");
@@ -578,6 +565,8 @@ internal static partial class Program
         DesktopLaunchApproval? desktopApproval = null;
         if (approveDesktop == null)
         {
+            if (options.Boolean("quick-settings", false))
+                Console.WriteLine("Quick Settings opens with F10 or left stick click + right menu. Use arrows and Enter, or the right stick and trigger.");
             bool outerMenu = options.Boolean("outer-wilds-quick-settings", false);
             if (outerMenu || options.Boolean("firewatch-quick-settings", false))
             {
@@ -610,7 +599,8 @@ internal static partial class Program
             {
                 if (options.Has("session-config") || options.Has("provider-exe") || options.Has("game-preset") ||
                     options.Has("steam-app-id") || options.Has("firewatch-quick-settings") || options.Has("outer-wilds-quick-settings") ||
-                    menu != QuickSettingsTarget.Match(exe, build, options.Required("game-id")))
+                    options.Has("quick-settings") ||
+                    (!menu.IsGeneric && menu != QuickSettingsTarget.Match(exe, build, options.Required("game-id"))))
                     throw new InvalidOperationException("The selected launch is ineligible for Quick Settings.");
                 arguments = [.. arguments, .. menu.Arguments()];
             }
@@ -633,18 +623,18 @@ internal static partial class Program
             !string.Equals(result["executable"], exe, StringComparison.OrdinalIgnoreCase) ||
             result.GetValueOrDefault("retry_of_run_id") != target?.Run ||
             (target != null && result["run_id"] == target.Run) ||
-            (target == null && result.GetValueOrDefault("adapter_inputs_sha256") != fingerprint) ||
+            (fingerprint != null && AdapterLaunch.ReceiptPin(result) != fingerprint) ||
             (desktopApproval != null && (result.GetValueOrDefault("launch_profile_sha256") != desktopApproval.ProfileDigest ||
                 result.GetValueOrDefault("prepared_mode") != (prepared ? "true" : "false"))) ||
             (desktopApproval?.QuickSettings is { } approvedMenu &&
-                (result.GetValueOrDefault(approvedMenu.Receipt) != "true" || result.GetValueOrDefault("requested_game_preset") != approvedMenu.Preset)) ||
-            (provider != null && (!provider.Matches(result) || (exit == 0 && !HasProviderOwnership(result)))))
+                (result.GetValueOrDefault(approvedMenu.Receipt) != "true" || result.GetValueOrDefault("requested_game_preset") != (approvedMenu.IsGeneric ? null : approvedMenu.Preset))) ||
+            (provider != null && (!provider.Matches(result) || (exit == 0 && !new SessionStatus(result).Owned))))
             throw new IOException("Unconfirmed launch identity. Inspect the new session before another attempt.");
         Console.WriteLine("New launch result");
         if (approveDesktop == null) ShowStatus(result);
         if (exit == 4) Console.WriteLine("Readiness timed out. The new process may still be running. Check its session before retrying.");
         if (provider != null && exit == 4 &&
-            HasProviderOwnership(result) && result.GetValueOrDefault("engine_ready") == "true")
+            new SessionStatus(result).Owned && result.GetValueOrDefault("engine_ready") == "true")
             Console.WriteLine("The player handoff completed. Requested readiness remains pending.");
         return exit;
     }

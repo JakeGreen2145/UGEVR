@@ -9,10 +9,13 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="SteamFrame" />
+    <Compile Include="../../adapters/Il2Cpp/Il2CppModules.cs" Link="Il2CppModules.cs" />
     <Compile Include="../../src/AuthoringSelector.cs" Link="AuthoringSelector.cs" />
     <Compile Include="../../src/AuthoringReferenceRecord.cs" Link="AuthoringReferenceRecord.cs" />
     <Compile Include="../../src/AuthoringVisibilityRecord.cs" Link="AuthoringVisibilityRecord.cs" />
     <Compile Include="../../src/EyeTargetSize.cs" Link="EyeTargetSize.cs" />
+    <Compile Include="../../src/OpenXRStartup.cs" Link="OpenXRStartup.cs" />
+    <Compile Include="../../src/EyeProjection.cs" Link="EyeProjection.cs" />
     <Compile Include="../../src/EyeClipLimit.cs" Link="EyeClipLimit.cs" />
     <Compile Include="../../src/EyeShadowCap.cs" Link="EyeShadowCap.cs" />
     <Compile Include="../../src/PoseCompletionBudget.cs" Link="PoseCompletionBudget.cs" />
@@ -20,7 +23,10 @@
     <Compile Include="../../src/CameraMotionSettings.cs" Link="CameraMotionSettings.cs" />
     <Compile Include="../../src/RenderPreset.cs" Link="RenderPreset.cs" />
     <Compile Include="../../src/GamePreset.cs" Link="GamePreset.cs" />
+    <Compile Include="../../src/MotionSettings.cs" Link="MotionSettings.cs" />
+    <Compile Include="../../src/PortalModeSettings.cs" Link="PortalModeSettings.cs" />
     <Compile Include="../../src/CameraOffset.cs" Link="CameraOffset.cs" />
     <Compile Include="../../src/PanelPlacementSettings.cs" Link="PanelPlacementSettings.cs" />
+    <Compile Include="../../src/LiveComponents.cs" />
   </ItemGroup>
 </Project>

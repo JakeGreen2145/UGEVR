@@ -1,4 +1,6 @@
 using System.Diagnostics;
+using System.IO.Compression;
+using UGEVR.Controller;
 using System.Text.Json;
 
 // The packaged desktop launches a selected player without test-only game arguments.
@@ -22,7 +24,8 @@ if (args.FirstOrDefault() == "child")
         File.WriteAllText(Path.Combine(directory, "child-quick-profile.txt"),
             (Environment.GetEnvironmentVariable("UGEVR_QUICK_PROFILE") ?? "") + "|" +
             (Environment.GetEnvironmentVariable("UGEVR_FIREWATCH_QUICK_SETTINGS") ?? "") + "|" +
-            (Environment.GetEnvironmentVariable("UGEVR_OUTER_WILDS_QUICK_SETTINGS") ?? ""));
+            (Environment.GetEnvironmentVariable("UGEVR_OUTER_WILDS_QUICK_SETTINGS") ?? "") + "|" +
+            (Environment.GetEnvironmentVariable("UGEVR_QUICK_SETTINGS") ?? ""));
     var handoff = mode == "provider-fixture";
     if (handoff) ProviderChecks.RecordPlayer(directory, run);
     var limit = DateTime.UtcNow.AddSeconds(handoff ? 15 : mode == "natural" ? 3 : 90);
@@ -31,16 +34,23 @@ if (args.FirstOrDefault() == "child")
     var producerDirectory = stale ? Path.Combine(directory, "staged-heartbeat") : directory;
     bool wrongRun = mode is "wrong" or "initialization-failure-wrong" || handoff && args[2] == "wrong-heartbeat";
     var producer = new Ugevr.InjectorSession(wrongRun ? Guid.Empty.ToString() : run, producerDirectory, mode == "wrongpid" ? Environment.ProcessId + 1 : Environment.ProcessId);
+    string Motion(string key) => producer.StartupValue(Ugevr.MotionSettings.Prefix + key);
+    if (Motion("Aim") is string aim)
+        File.WriteAllText(Path.Combine(directory, "motion-profile.txt"), string.Join("/", aim,
+            Motion("Movement"), Motion("Turn"),
+            Motion("SnapDegrees"), Motion("Haptics"),
+            Motion("Roomscale")));
     var scale = Environment.GetEnvironmentVariable("UGEVR_RENDER_SCALE");
     if (mode != "legacy-clip")
     {
-        Ugevr.EyeClipLimit.Select(true, false, .08f, out producer.EyeNearClipLimitMeters);
+        Ugevr.EyeClipLimit.Select(producer.StartupValue(Ugevr.EyeClipLimit.EnvironmentKey), false, .08f, out producer.EyeNearClipLimitMeters);
         if (mode == "wrong-clip") producer.EyeNearClipLimitMeters = "0.5";
     }
     if (mode == "wrong-pose-wait") Environment.SetEnvironmentVariable(Ugevr.PoseCompletionBudget.EnvironmentKey, null);
     if (mode == "wrong-spectator") Environment.SetEnvironmentVariable(Ugevr.SpectatorSettings.EnvironmentKey, "off");
-    if (mode != "legacy-spectator") producer.ApplyStartupSpectator();
-    if (mode != "legacy-suppression") producer.ApplyStartupDesktopSuppression();
+    if (mode == "legacy-spectator") Environment.SetEnvironmentVariable(Ugevr.SpectatorSettings.EnvironmentKey, null);
+    if (mode == "legacy-suppression") producer.ApplyStartupSpectator();
+    else producer.ApplyStartupDesktopSuppression();
     if (mode != "legacy-pose-wait") producer.ApplyStartupPoseWait(0);
     double units = 1;
     bool tilt = true;
@@ -61,6 +71,12 @@ if (args.FirstOrDefault() == "child")
     if (mode == "desktop") scale ??= "1";
     if (scale != null && mode != "legacy-scale")
         producer.EyeTarget = new Ugevr.EyeTargetSize(2101, 1602, scale, 4096);
+    if (mode == "profile" && scale != null)
+    {
+        producer.StartupRenderScale = scale;
+        producer.LiveSettings["Rendering_OverlayPanelWidthMeters"] = "1.8";
+        producer.LiveSettings["Motion_Turn"] = Motion("Turn") ?? "snap";
+    }
     if (initializationFailed) producer.InitializationError = "OpenVR initialization failed: 216";
     if (mode == "legacy-error") producer.LastError = "OpenVR initialization failed: 216";
     if (mode == "camera-warning") producer.GameplayInputState = "expired";
@@ -69,7 +85,7 @@ if (args.FirstOrDefault() == "child")
     if (mode == "command-warning") producer.LastError = "command: recenter requires a valid head sample";
     bool enabled = true;
     // Profile scenarios need an ordinary idle heartbeat, not a replacement on every poll.
-    bool profileHeartbeat = mode is "frontend-profile" or "noack" or "desktop";
+    bool profileHeartbeat = mode is "frontend-profile" or "noack" or "desktop" or "profile-rollback";
     if (profileHeartbeat)
     {
         string statusPath = Path.Combine(directory, "injector-status.yaml");
@@ -109,13 +125,31 @@ if (args.FirstOrDefault() == "child")
             producer.CancelPendingEnable(ref command);
             enabled = false;
         }
+        else if (command?.Extension != null)
+        {
+            producer.AcknowledgeExtension(command, command.Extension == "inspect", new string('x', 3000));
+        }
         else if (command is not null && mode != "noack")
         {
+            if (mode == "profile-rollback" && command is { Revision: 2, Camera: not null })
+                command.Camera = null; // Apply tracking and acknowledge, leaving the camera at its previous value.
             enabled = command.Enabled;
             producer.ApplyTracking(command, ref units, ref tilt);
             if (command.Camera != null) producer.AppliedCamera = command.Camera;
             if (command.Recenter != null) File.WriteAllText(Path.Combine(directory, "last-recenter.txt"), command.Recenter);
-            producer.Acknowledge(command);
+            if (command.RenderScale != null || command.Components != null)
+            {
+                try
+                {
+                    if (command.RenderScale != null)
+                        producer.EyeTarget = new Ugevr.EyeTargetSize(2101, 1602, command.RenderScale, 4096);
+                    if (command.Components != null)
+                        foreach (var pair in command.Components) producer.LiveSettings[pair.Key] = pair.Value;
+                    producer.AcknowledgeReload(command, null);
+                }
+                catch (ArgumentException error) { producer.AcknowledgeReload(command, error); }
+            }
+            else producer.Acknowledge(command);
         }
         if (mode != "missing")
         {
@@ -173,6 +207,55 @@ async Task<(int Code, string Output)> Cli(params string[] arguments)
 }
 void Require(bool value, string label) { if (!value) throw new Exception(label); checks++; Console.WriteLine("PASS " + label); }
 bool Field(string output, string key, string value) => output.Split('\n').Contains(key + ": " + JsonSerializer.Serialize(value));
+async Task CheckSupportBundle()
+{
+    string directory = Path.Combine(root, "support-bundle");
+    Directory.CreateDirectory(directory);
+    string run = Guid.NewGuid().ToString("D");
+    const string privatePath = @"C:\Users\Example\private\save.fixture";
+    string identity = $"schema_version: 1\nrun_id: '{run}'\nprocess_id: 42\n";
+    File.WriteAllText(Path.Combine(directory, "session.yaml"), identity + $"executable: '{privatePath}'\n");
+    File.WriteAllText(Path.Combine(directory, "save.fixture"), "save-data");
+    var timeline = new Ugevr.SessionTimeline(directory, run, 42);
+    for (int n = 0; n < 140; n++) timeline.Record("camera", privatePath, 1, (ulong)n, 0, 0);
+    timeline.Flush();
+    string status = Path.Combine(directory, "injector-status.yaml");
+    File.WriteAllText(status, identity + "runtime: openvr\neye_width: 1024\neye_submit_generation: 1\n" +
+        "eye_submit_frame: 139\neye_submit_status: -2\nleft_submit_error: 0\nright_submit_error: 104\n" +
+        $"last_error: '{privatePath}'\n");
+    string archive = Path.Combine(root, "support.zip");
+    Task<(int Code, string Output)> Export(string expected, string path) =>
+        Cli("support-bundle", "--session-dir", directory, "--expected-run-id", expected, "--archive", path);
+    var export = await Export(run, archive);
+    Require(export.Code == 0 && Field(export.Output, "operation_result", "exported"), "selected stopped session exports locally");
+    using (var zip = ZipFile.OpenRead(archive))
+    {
+        string Read(string name)
+        {
+            using var reader = new StreamReader(zip.GetEntry(name)!.Open());
+            return reader.ReadToEnd();
+        }
+        string transitions = Read("timeline.yaml");
+        string eyes = Read("eye-diagnostics.yaml");
+        Require(zip.Entries.Select(entry => entry.FullName).SequenceEqual(["summary.yaml", "timeline.yaml", "eye-diagnostics.yaml"]) &&
+            !zip.Entries.Any(entry => Read(entry.FullName).Contains(privatePath, StringComparison.Ordinal)) &&
+            transitions.Contains("dropped: 12\n") && transitions.Contains("sequence: 13\n") &&
+            transitions.Contains("sequence: 140\n") && transitions.Contains("value: changed"), "bundle keeps bounded transitions and excludes paths and saves");
+        Require(Field(eyes, "eye_submit_status", "-2") && Field(eyes, "right_submit_error", "104") &&
+            Field(eyes, "left_submit_error", "0") && Field(eyes, "streaming_timing", "unavailable"),
+            "bundle reports per-eye results and separate timing availability");
+    }
+    byte[] before = File.ReadAllBytes(archive);
+    Require((await Export(run, archive)).Code == 2 && File.ReadAllBytes(archive).SequenceEqual(before),
+        "support export preserves an existing ZIP");
+    string other = Path.Combine(root, "other.zip");
+    Require((await Export(Guid.NewGuid().ToString("D"), other)).Code == 2 && !File.Exists(other),
+        "support export rejects a changed run");
+    File.WriteAllText(status, identity.Replace("process_id: 42", "process_id: 43"));
+    Require((await Export(run, other)).Code == 2 && !File.Exists(other), "support export rejects another process snapshot");
+    File.WriteAllText(status, new string('x', 65537));
+    Require((await Export(run, other)).Code == 2 && !File.Exists(other), "support export refuses an oversized snapshot");
+}
 async Task<(string Directory, int Code, string Output)> Launch(string mode, params string[] extra)
 {
     var directory = Path.Combine(root, mode + "-" + Guid.NewGuid().ToString("N")); owned.Add(directory);
@@ -260,7 +343,7 @@ async Task CheckQuickProfile()
     {
         Environment.SetEnvironmentVariable(firewatchFlag, "1");
         Environment.SetEnvironmentVariable(outerFlag, "1");
-        launched = await Launch("profile", [..profile, "--wait-for-render", "true", "--render-scale", "auto"]);
+        launched = await Launch("profile", [..profile, "--quick-settings", "true", "--wait-for-render", "true", "--render-scale", "auto"]);
     }
     finally
     {
@@ -268,8 +351,9 @@ async Task CheckQuickProfile()
         Environment.SetEnvironmentVariable(outerFlag, inheritedOuter);
     }
     Require(launched.Code == 0, "launch Quick Settings synthetic child: " + launched.Code);
-    Require(File.ReadAllText(Path.Combine(launched.Directory, "child-quick-profile.txt")) == "1||",
-        "stored Firewatch profile admits Quick Profile without overlay but scrubs both inherited menu opt-ins");
+    Require(File.ReadAllText(Path.Combine(launched.Directory, "child-quick-profile.txt")) == "1|||1" &&
+        launched.Output.Contains("requested_quick_settings: \"true\"", StringComparison.Ordinal),
+        "generic launch enables Quick Settings and profile access while scrubbing inherited specialized opt-ins");
     var run = JsonSerializer.Deserialize<string>(launched.Output.Split('\n')
         .Single(line => line.StartsWith("run_id: ", StringComparison.Ordinal))["run_id: ".Length..]);
     async Task<string[]> Request(string action, string digest)
@@ -456,14 +540,20 @@ async Task CheckMotion()
     Require((await Cli(["profile", "save", ..profile, "--scope", "personal", "--setting", "Tracking.BaseXHalfLifeMs",
         "--value", "50", "--expected-revision", "0"])).Code == 0, "save personal motion");
     var layer = Path.Combine(root, "motion.txt");
-    File.WriteAllText(layer, "[Tracking]\nBaseYHalfLifeMs=-1\nBaseYawHalfLifeMs=10000\n");
+    File.WriteAllText(layer, "[Tracking]\nBaseYHalfLifeMs=-1\nBaseYawHalfLifeMs=10000\n" +
+        "[Motion]\nAim=two-left\nMovement=head\nTurn=snap\nSnapDegrees=45\nHaptics=true\nRoomscale=true\n");
     string[] selection = [..profile, "--session-config", layer];
     var child = await Launch("profile", [..selection, "--render-scale", "auto"]);
     Require(child.Code == 0 && Field(child.Output, "base_motion_ms", "50,-1,0,10000")
         && Field(child.Output, "Tracking_BaseYHalfLifeMs_source", "session"), "startup camera motion acknowledgment");
+    Require(File.ReadAllText(Path.Combine(child.Directory, "motion-profile.txt")) == "two-left/head/snap/45/true/true",
+        "motion profile reaches the injector session with independent aim and movement");
     File.WriteAllText(layer, "[Tracking]\nBaseZHalfLifeMs=10\n");
     var preview = await Cli(["profile", "preview", ..selection, "--session-dir", child.Directory]);
     Require(preview.Code == 0 && Field(preview.Output, "operation_result", "restart_required")
+        && Field(preview.Output, "current_Motion_Aim", "two-left")
+        && Field(preview.Output, "desired_Motion_Aim", "plugin")
+        && Field(preview.Output, "Motion_Aim_apply", "restart")
         && Field(preview.Output, "current_Tracking_BaseYHalfLifeMs", "-1")
         && Field(preview.Output, "desired_Tracking_BaseZHalfLifeMs", "10"), "camera edits require restart" + (preview.Code == 0 ? "" : preview.Output));
     Require((await Cli("stop", "--session-dir", child.Directory, "--force", "true")).Code == 0, "stop motion child");
@@ -575,28 +665,9 @@ async Task CheckEyeHdrControls()
                 : !preview.Output.Contains("player_argument:") && !preview.Output.Contains(flag)),
             "preview HDR argument only on opt-in " + value);
     }
-    foreach (string[] route in new string[][]
-    {
-        ["--route","openvr"], ["--route","openvr","--pipeline","unknown"],
-        ["--route","openvr","--pipeline","urp"], ["--route","openvr","--pipeline","hdrp"],
-        // A Built-in scene in a local-action, V5 or hosted fixture is still not OpenVR.
-        ["--route","standalone-openxr-d3d11"], ["--route","standalone-openxr-d3d11","--pipeline","builtin"],
-        ["--route","openxr-v5"], ["--route","openxr-v5","--pipeline","builtin"],
-        ["--route","hosted-il2cpp"], ["--route","hosted-il2cpp","--pipeline","builtin"]
-    })
-    {
-        var unavailable = await Cli([command, ..route]);
-        Require(unavailable.Code == 0 && Field(unavailable.Output, "disable_eye_hdr_apply", "unavailable")
-            && unavailable.Output.Contains("reason:") && !unavailable.Output.Contains(flag),
-            "describe unavailable HDR " + string.Join(' ', route));
-        foreach (var value in new[] { "true", "false" })
-        {
-            var denied = await Cli([command, ..route, "--disable-eye-hdr", value]);
-            Require(denied.Code == 2 && denied.Output.Contains("error:") && !denied.Output.Contains(flag)
-                && !denied.Output.Contains("player_argument:"),
-                "reject unsupported HDR preview " + value + " " + string.Join(' ', route));
-        }
-    }
+    await CheckSceneRefusals(command, "disable_eye_hdr_apply", flag, [["--disable-eye-hdr","true"], ["--disable-eye-hdr","false"]],
+        ["--route","openvr","--pipeline","unknown"], ["--route","openxr-v5","--pipeline","builtin"],
+        ["--route","hosted-il2cpp","--pipeline","builtin"]);
     foreach (string[] bad in new string[][]
     {
         ["--disable-eye-hdr","true"], ["--pipeline","builtin"], ["--route","unknown"],
@@ -605,6 +676,29 @@ async Task CheckEyeHdrControls()
         [..supported,"--disable-eye-hdr","true","--session-dir",root]
     })
         Require((await Cli([command, ..bad])).Code == 2, "reject HDR input " + string.Join(' ', bad));
+}
+
+async Task CheckSceneRefusals(string command, string apply, string forbidden, string[][] previews, params string[][] conflicts)
+{
+    List<string[]> routes =
+    [
+        ["--route","openvr"], ["--route","openvr","--pipeline","urp"], ["--route","openvr","--pipeline","hdrp"],
+        ["--route","standalone-openxr-d3d11"], ["--route","openxr-v5"], ["--route","hosted-il2cpp"], ..conflicts
+    ];
+    if (command != "eye-hdr-controls") routes.Add(["--route","openvr","--pipeline","builtin","--game-preset","firewatch-v1"]);
+    if (command != "eye-clip-controls") routes.Add(["--route","standalone-openxr-d3d11","--pipeline","builtin"]);
+    foreach (var args in routes)
+    {
+        var info = await Cli([command, ..args]);
+        Require(info.Code == 0 && Field(info.Output, apply, "unavailable") && info.Output.Contains("reason:")
+            && !info.Output.Contains(forbidden), $"describe unavailable {command} {string.Join(' ', args)}");
+        foreach (var inputs in previews)
+        {
+            var denied = await Cli([command, ..args, ..inputs]);
+            Require(denied.Code == 2 && denied.Output.Contains("error:") && !denied.Output.Contains(forbidden)
+                && !denied.Output.Contains("player_argument:"), $"refuse {command} {string.Join(' ', args)}");
+        }
+    }
 }
 
 async Task CheckShadowControls()
@@ -634,19 +728,7 @@ async Task CheckShadowControls()
             && Field(result.Output, "before_units", before) && Field(result.Output, "during_draw_units", during)
             && Field(result.Output, "effect", effect), $"preview shadow cap {cap} at {scale} on {before}");
     }
-    foreach (string[] unavailable in new string[][]
-    {
-        ["--route","openvr"], ["--route","openvr","--pipeline","urp"], ["--route","openvr","--pipeline","hdrp"],
-        ["--route","standalone-openxr-d3d11","--pipeline","builtin"], ["--route","openxr-v5"],
-        ["--route","hosted-il2cpp"], [..route,"--game-preset","firewatch-v1"]
-    })
-    {
-        var details = await Cli([command, ..unavailable]);
-        var denied = await Cli([command, ..unavailable, ..sample]);
-        Require(details.Code == 0 && Field(details.Output, "shadow_cap_apply", "unavailable")
-            && details.Output.Contains("reason:") && denied.Code == 2 && !denied.Output.Contains("during_draw_units:"),
-            "refuse shadow preview " + string.Join(' ', unavailable));
-    }
+    await CheckSceneRefusals(command, "shadow_cap_apply", "during_draw_units:", [sample]);
     foreach (string[] bad in new string[][]
     {
         sample, [..route,"--cap-meters","20"], [..route, ..sample,"--cap-meters","10"],
@@ -698,20 +780,8 @@ async Task CheckCullingControls()
     var compatible = await Cli([command, ..taa, matrix, "false", occlusion, "true"]);
     Require(compatible.Code == 0 && Field(compatible.Output, "matrix_enable_available", "false")
         && Field(compatible.Output, "disable_occlusion_culling", "true"), "TAA only blocks enabling frustum replacement");
-    foreach (string[] unavailable in new string[][]
-    {
-        ["--route","openvr"], ["--route","openvr","--pipeline","urp"], ["--route","openvr","--pipeline","hdrp"],
-        ["--route","standalone-openxr-d3d11","--pipeline","builtin"], ["--route","openxr-v5"],
-        ["--route","hosted-il2cpp"], [..route,"--game-preset","firewatch-v1"],
-        [..route,"--render-preset","slice-copy-tilt-v1"]
-    })
-    {
-        var details = await Cli([command, ..unavailable]);
-        var denied = await Cli([command, ..unavailable, matrix, "true", occlusion, "true"]);
-        Require(details.Code == 0 && Field(details.Output, "culling_apply", "unavailable")
-            && details.Output.Contains("reason:") && denied.Code == 2 && !denied.Output.Contains("section:"),
-            "refuse unavailable culling " + string.Join(' ', unavailable));
-    }
+    await CheckSceneRefusals(command, "culling_apply", "section:", [[matrix,"true",occlusion,"true"]],
+        [..route,"--render-preset","slice-copy-tilt-v1"]);
     foreach (string[] bad in new string[][]
     {
         [matrix,"true"], [..taa,matrix,"true",occlusion,"true"], [..route,matrix,"1"],
@@ -752,21 +822,22 @@ async Task CheckClipControls()
                 : Field(preview.Output,"player_argument","-ugevrEyeFarClipMeters="+inputs[3])),
             "clip preview " + string.Join(' ',inputs));
     }
-    foreach (string[] unavailable in new string[][]
+    string[] xr = ["--route", "standalone-openxr-d3d11", "--pipeline", "builtin"];
+    foreach (var pipeline in new[] { "builtin", "urp", "hdrp" })
     {
-        ["--route","openvr"], ["--route","openvr","--pipeline","urp"], ["--route","openvr","--pipeline","hdrp"],
-        ["--route","standalone-openxr-d3d11","--pipeline","builtin"], ["--route","openxr-v5"], ["--route","hosted-il2cpp"],
-        [..route,"--game-preset","firewatch-v1"], [..route,"--render-preset","slice-copy-tilt-v1"],
-        [..route,"--camera-stack","true"], [..route,"--capture-overlay-canvases","true"],
-        [..route,"--desktop-jitter","true"], [..route,"--outer-wilds-taa","true"]
-    })
-    {
-        var details = await Cli([command,..unavailable]);
-        var denied = await Cli([command,..unavailable,..Inputs()]);
-        Require(details.Code == 0 && Field(details.Output,"clip_limits_apply","unavailable")
-            && details.Output.Contains("reason:") && denied.Code == 2 && !denied.Output.Contains("player_argument:"),
-            "unavailable clip combination " + string.Join(' ',unavailable));
+        var preview = await Cli([command, ..xr[..3], pipeline, ..Inputs()]);
+        Require(preview.Code == 0 && Field(preview.Output, "runtime_verified", "false") &&
+            Field(preview.Output, "supported_route", xr[1]) && Field(preview.Output, "pipeline", pipeline) &&
+            Field(preview.Output, "effective_near_units", "0.0875") && Field(preview.Output, "effective_far_units", "17.5") &&
+            Field(preview.Output, "player_argument", "-ugevrEyeFarClipMeters=20"), "OpenXR clips " + pipeline);
     }
+    var unbounded = await Cli([command, ..xr, ..Inputs("0", "off", start:"0.000000000001")]);
+    Require(unbounded.Code == 2 && !unbounded.Output.Contains("effective_far_units:"),
+        "OpenXR validates perspective depth even without a far cap");
+    await CheckSceneRefusals(command, "clip_limits_apply", "effective_far_units:", [Inputs()],
+        [..xr,"--camera-stack","true"], [..xr,"--game-preset","firewatch-v1"],
+        [..route,"--render-preset","slice-copy-tilt-v1"], [..route,"--camera-stack","true"],
+        [..route,"--capture-overlay-canvases","true"], [..route,"--desktop-jitter","true"], [..route,"--outer-wilds-taa","true"]);
     foreach (string[] invalid in new string[][]
     {
         Inputs("plugin"), Inputs("0.10"), Inputs("0.001"), Inputs(far:"0"), Inputs(far:"1e2"),
@@ -815,6 +886,13 @@ async Task CheckHistoryControls()
             $"private history reset {enabled} with delta {delta}");
         if (enabled == "true" && delta is "1" or "2") examples.Add(delta, result.Output);
     }
+    string[] xr = ["--route", "standalone-openxr-d3d11", ..Route()[2..]];
+    foreach (var example in examples)
+    {
+        var preview = await Cli([command, ..xr, ..Preview("true", example.Key)]);
+        Require(preview.Code == 0 && preview.Output == example.Value.Replace("\"openvr\"", "\"standalone-openxr-d3d11\""),
+            "Both HDRP transports use the same frame-gap decision " + example.Key);
+    }
     // The documented 120 -> 121 and 120 -> 122 cases differ only in the
     // interval and reset decision. Compare the full responses, including scope.
     static Dictionary<string,string> ExampleFields(string output) =>
@@ -841,7 +919,8 @@ async Task CheckHistoryControls()
     {
         ["--route","openvr"], ["--route","openvr","--pipeline","builtin"], ["--route","openvr","--pipeline","urp"],
         ["--route","standalone-openxr-d3d11"], ["--route","openxr-v5"], ["--route","hosted-il2cpp"],
-        Route(version:"2019.4.32f1"), Route(major:"8"), Route(aa:"none"), Route(aa:"smaa"), Route()[..^2]
+        [..xr, "--camera-stack", "true"], ["--route","openxr-v5", ..Route()[2..]],
+        ["--route","hosted-il2cpp", ..Route()[2..]], Route(version:"2019.4.32f1"), Route(major:"8"), Route(aa:"none"), Route(aa:"smaa"), Route()[..^2]
     }) await Unavailable(args);
     foreach (string flag in new[]{"dynamic-resolution","custom-render","fullscreen-passthrough","camera-stack",
         "capture-overlay-canvases","desktop-jitter","use-eye-culling-matrix","restore-borrowed-camera-current",
@@ -883,9 +962,9 @@ async Task CheckEyeControls()
     try
     {
         Environment.SetEnvironmentVariable(Ugevr.EyeClipLimit.EnvironmentKey, "0.3");
-        Require(Ugevr.EyeClipLimit.Select(false, false, .2f, out _) == .2f, "standalone ignores controller settings");
+        Require(Ugevr.EyeClipLimit.Select(null, false, .2f, out _) == .2f, "standalone ignores controller settings");
         bool rejected = false;
-        try { Ugevr.EyeClipLimit.Select(true, true, .2f, out _); }
+        try { Ugevr.EyeClipLimit.Select("0.3", true, .2f, out _); }
         catch (ArgumentException) { rejected = true; }
         Require(rejected, "game preset refuses a profile cap");
         var baseline = await Launch("profile");
@@ -977,8 +1056,74 @@ async Task CheckPoseWait()
     }
     finally { Environment.SetEnvironmentVariable(Ugevr.PoseCompletionBudget.EnvironmentKey, inherited); }
 }
+async Task CheckLiveProfileAndAuthoring()
+{
+    var rollbackStore = Path.Combine(root, "live-profile");
+    Directory.CreateDirectory(rollbackStore);
+    var rollbackSession = await Launch("profile-rollback", "--storage-root", rollbackStore, "--game-id", "steam:200", "--render-scale", "auto");
+    Require(rollbackSession.Code == 0, "launch rollback fixture");
+    var rollbackArgs = new[] { "--session-dir", rollbackSession.Directory };
+    string[] sessionArgs = ["--storage-root", rollbackStore, "--game-id", "steam:200", .. rollbackArgs];
+    var offset = await Cli(["configure", .. rollbackArgs, "--enabled", "true", "--camera-offset-mm", "-10,25,0",
+        "--units-per-meter", "1.5", "--retain-game-tilt", "false"]);
+    Require(offset.Code == 0, "establish prior custom camera and tracking");
+    var review = await Cli(["profile", "preview", .. sessionArgs]);
+    string PlanHash(string output) => JsonSerializer.Deserialize<string>(
+        output.Split('\n').Single(x => x.StartsWith("plan_sha256: "))[13..])!;
+    Require(review.Code == 0 && Field(review.Output, "operation_result", "live_pending"),
+        "preview live changes before a mismatched acknowledgment");
+    var reviewHash = PlanHash(review.Output);
+    var rolledBack = await Cli(["profile", "apply", .. sessionArgs, "--expected-plan", reviewHash, "--timeout-seconds", "3"]);
+    Require(rolledBack.Code == 4 && Field(rolledBack.Output, "rollback_result", "acknowledged") &&
+        Field(rolledBack.Output, "rollback_revision", "3") && Field(rolledBack.Output, "camera_offset", "custom:-10,25,0") &&
+        Field(rolledBack.Output, "live_Tracking_UnitsPerMeter", "1.5") &&
+        Field(rolledBack.Output, "live_Tracking_RetainGamePitchAndRoll", "false"),
+        "mismatched profile acknowledgment rolls back and verifies the previous live settings");
+    var newReview = await Cli(["profile", "preview", .. sessionArgs]);
+    var newHash = PlanHash(newReview.Output);
+    var applied = await Cli(["profile", "apply", .. sessionArgs, "--expected-plan", newHash, "--timeout-seconds", "3"]);
+    Require(applied.Code == 0 && Field(applied.Output, "applied_plan_sha256", newHash) &&
+        Field(applied.Output, "live_Tracking_UnitsPerMeter", "1") && Field(applied.Output, "camera_offset", "0:0,0,0"),
+        "reviewed profile retry applies and verifies live settings");
+    var committed = File.ReadAllText(Path.Combine(rollbackSession.Directory, "command.txt"));
+    Require((await Cli(["profile", "apply", .. sessionArgs, "--expected-plan", newHash])).Code == 2 &&
+        File.ReadAllText(Path.Combine(rollbackSession.Directory, "command.txt")) == committed,
+        "a completed profile plan cannot be replayed");
+    Require((await Cli("profile", "save", "--storage-root", rollbackStore, "--game-id", "steam:200", "--scope", "personal",
+        "--expected-revision", "0", "--setting", "Tracking.BaseYawHalfLifeMs", "--value", "15")).Code == 0,
+        "save restart-only setting");
+    var restartReview = await Cli(["profile", "preview", .. sessionArgs]);
+    var deferred = await Cli(["profile", "apply", .. sessionArgs, "--expected-plan", PlanHash(restartReview.Output)]);
+    Require(deferred.Code == 4 && Field(deferred.Output, "operation_result", "restart_required") &&
+        File.ReadAllText(Path.Combine(rollbackSession.Directory, "command.txt")) == committed,
+        "restart-only settings are refused before publishing a command");
+    var liveRun = JsonSerializer.Deserialize<string>(
+        rollbackSession.Output.Split('\n').Single(x => x.StartsWith("run_id: "))[8..])!;
+    string[] liveArgs = ["--expected-run-id", liveRun, .. rollbackArgs];
+    var inspected = await Cli(["live", "inspect", .. liveArgs]);
+    Require(inspected.Code == 0 && Field(inspected.Output, "extension_operation", "inspect") &&
+        Field(inspected.Output, "extension_detail", new string('x', 2048)), "live inspection receives a bounded matching receipt");
+    Require((await Cli(["live", "lua-load", .. liveArgs])).Code == 2, "live Lua requires explicit source approval");
+    var refusedLua = await Cli(["live", "lua-load", .. liveArgs, "--approved-sha256", new string('a', 64)]);
+    Require(refusedLua.Code == 4 && Field(refusedLua.Output, "operation_result", "extension_failed"),
+        "live Lua failure is surfaced by the acknowledged command");
+    Require((await Cli(["stop", .. rollbackArgs, "--force", "true", "--timeout-seconds", "3"])).Code == 0, "stop rollback fixture");
+}
+
+
 try
 {
+    if (args.ElementAtOrDefault(1) == "--support-bundle-only")
+    {
+        await CheckSupportBundle();
+        return 0;
+    }
+    if (args.ElementAtOrDefault(1) == "--live-profile-only")
+    {
+        await CheckLiveProfileAndAuthoring();
+        Console.WriteLine($"Completed {checks} public live profile and authoring checks.");
+        return 0;
+    }
     if (args.ElementAtOrDefault(1) == "--quick-profile-only")
     {
         await CheckQuickProfile();
@@ -998,7 +1143,8 @@ try
     }
     if (args.ElementAtOrDefault(1) == "--snapshot-only")
     {
-        await CheckSnapshot();
+        await CheckLiveProfileAndAuthoring();
+    await CheckSnapshot();
         return 0;
     }
     if (args.ElementAtOrDefault(1) == "--spectator-only")
@@ -1036,6 +1182,7 @@ try
     }
     if (args.ElementAtOrDefault(1) != "--recovery-only")
     {
+        await CheckSupportBundle();
         static string Value(string text, string key) =>
             JsonSerializer.Deserialize<string>(text.Split('\n').Single(line => line.StartsWith(key + ": "))[(key.Length+2)..]);
         var failed = await Launch("initialization-failure");
@@ -1063,6 +1210,18 @@ try
                 .Select(line => line.StartsWith(key + ": ") ? key + ": " + JsonSerializer.Serialize(replacement) : line));
             var held = await Launch("good", "--retry-session-dir", incompleteReceipt, "--retry-run-id", oldId);
             Require(held.Code == 2 && !Directory.Exists(held.Directory), "reject retry with invalid " + key);
+        }
+        var digest = new string('A', 64);
+        foreach (var (route, pin) in new[] { ("il2cpp_host_unavailable", digest), ("mono_candidate", digest[..63]),
+            ("mono_candidate", "z" + digest[1..]), ("mono_candidate", ""), ("", digest) })
+        {
+            var fields = UGEVR.Controller.FlatYaml.Parse(receipt);
+            if (route.Length > 0) fields["adapter_route"] = route;
+            if (pin.Length > 0) fields["adapter_inputs_sha256"] = pin;
+            UGEVR.Controller.FlatYaml.Write(Path.Combine(incompleteReceipt, "session.yaml"), fields);
+            var held = await Launch("good", "--retry-session-dir", incompleteReceipt, "--retry-run-id", oldId);
+            Require(held.Code == 2 && held.Output.Contains("Invalid session adapter identity") && !Directory.Exists(held.Directory),
+                "reject unsupported, malformed or partial adapter identity before retry");
         }
         var next = Path.Combine(root, "new session");
         owned.Add(next);
@@ -1176,11 +1335,6 @@ try
     await CheckMotion();
     await CheckPoseWait();
     await CheckEyeControls();
-    // Invoke the actual supplied controller's production predicate. This keeps the
-    // waiting/ready timing window deterministic without sleeps or a test-only gate.
-    var launchReadyMethod = System.Reflection.Assembly.LoadFrom(controller).GetType("UGEVR.Controller.Program")!.GetMethod("LaunchReady", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-    var heartbeat = launchReadyMethod.DeclaringType!.Assembly.GetType("UGEVR.Controller.FlatYaml")!.GetMethod("ReadHeartbeat");
-    if (heartbeat != null)
     {
         // The real producer uses File.Replace. Alternate the age as well as the
         // contents so that a timestamp read from a second snapshot is detectable.
@@ -1198,11 +1352,10 @@ try
         int samples = 0;
         void CheckSample()
         {
-            object[] parameters = { path, default(DateTime) };
-            var snapshot = (Dictionary<string,string>)heartbeat.Invoke(null, parameters);
+            var snapshot = FlatYaml.ReadHeartbeat(path, out var modified);
             var expected = int.Parse(snapshot["sequence"]) % 2 == 0 ? stale : fresh;
             samples++;
-            if ((DateTime)parameters[1] != expected) throw new Exception("Heartbeat timestamp belongs to another revision.");
+            if (modified != expected) throw new Exception("Heartbeat timestamp belongs to another revision.");
         }
         PublishSample(0);
         CheckSample();
@@ -1212,30 +1365,43 @@ try
         CheckSample();
         Require(samples >= 3, "heartbeat data and timestamp stay paired across atomic replacements");
     }
-    bool LaunchReady(Dictionary<string,string> view) => (bool)launchReadyMethod.Invoke(null,new object[]{view})!;
-    var observedRace = new Dictionary<string,string> { ["state"]="waiting_for_injector", ["engine_ready"]="true", ["runtime_ready"]="true", ["rendering_active"]="true", ["injector_status"]="fresh", ["process_alive"]="true", ["submitted_pairs"]="51", ["initialization_error"]="", ["injector_error"]="", ["last_error"]="", ["stream_ready"]="false" };
-    var awaitMethod = launchReadyMethod.DeclaringType!.GetMethod("AwaitSupervisor", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-    if (awaitMethod != null)
+    // The controller, console and desktop compile the same receipt checks.
+    var receiptView = new Dictionary<string,string> {
+        ["state"]="active", ["engine_ready"]="true", ["runtime_ready"]="true", ["rendering_active"]="true",
+        ["injector_status"]="fresh", ["owned_process"]="true", ["process_identity"]="matched",
+        ["submitted_pairs"]="51", ["acknowledged_revision"]="3", ["stream_ready"]="false"
+    };
+    var active = new SessionStatus(receiptView);
+    Require(active.Ready(true) && active.CanChange("3") && !active.CanChange("2") && !active.AwaitSupervisor &&
+        receiptView["stream_ready"]=="false", "active submissions allow current changes without claiming stream readiness");
+    foreach (string state in new[]{"waiting_for_injector","preparing","failed","stopping","stopped","unknown"})
     {
-        bool WaitForState(Dictionary<string,string> view) => (bool)awaitMethod.Invoke(null,new object[]{view})!;
-        var off = new Dictionary<string,string>(observedRace) { ["rendering_active"]="false" };
-        Require(WaitForState(off) && off["state"]=="waiting_for_injector", "disabled acknowledgement waits for supervisor without promoting state");
-        foreach (var (key,value) in new[]{("state","active"),("state","stopping"),("state","failed"),("runtime_ready","false"),("engine_ready","false"),("injector_status","stale"),("failure_kind","initialization")})
-            Require(!WaitForState(new Dictionary<string,string>(off) { [key]=value }), $"skip acknowledgement wait for {key}={value}");
+        var snapshot = new Dictionary<string,string>(receiptView) { ["state"]=state };
+        var observed = new SessionStatus(snapshot);
+        Require(!observed.Ready(false) && snapshot["state"]==state && observed.AwaitSupervisor==(state=="waiting_for_injector"),
+            "ready flags never promote durable " + state);
     }
-    Require(!LaunchReady(observedRace) && observedRace["state"]=="waiting_for_injector", "fresh native-ready v6 snapshot cannot complete launch before durable active acknowledgment");
-    foreach(string state in new[]{"preparing","failed","stopping","stopped","unknown"})
+    foreach (var (key,value) in new[]{("engine_ready","false"),("runtime_ready","false"),("injector_status","stale"),
+             ("owned_process","false"),("process_identity","exited"),("provider_executable","incomplete")})
     {
-        var snapshot=new Dictionary<string,string>(observedRace) { ["state"]=state };
-        Require(!LaunchReady(snapshot) && snapshot["state"]==state, "ready flags neither complete launch nor promote durable "+state+" state");
+        var snapshot = new Dictionary<string,string>(receiptView) { [key]=value };
+        var observed = new SessionStatus(snapshot);
+        Require(!observed.Ready(false) && !observed.CanChange("3"), "unavailable session for " + key);
+        snapshot["state"]="waiting_for_injector";
+        Require(!observed.AwaitSupervisor, "skip acknowledgment wait for " + key);
     }
-    var active=new Dictionary<string,string>(observedRace) { ["state"]="active" };
-    Require(LaunchReady(active) && active["stream_ready"]=="false", "durable active plus engine/runtime readiness admits launch without inventing stream readiness");
-    foreach(var flags in new[]{new[]{"false","true"},new[]{"true","false"},new[]{"false","false"}})
+    foreach (var count in new[]{"0","-1","+1","18446744073709551616"})
     {
-        var snapshot=new Dictionary<string,string>(active) { ["engine_ready"]=flags[0], ["runtime_ready"]=flags[1] };
-        Require(!LaunchReady(snapshot), "durable active cannot substitute for missing engine/runtime readiness "+flags[0]+"/"+flags[1]);
+        var waiting = new SessionStatus(new Dictionary<string,string>(receiptView) { ["submitted_pairs"]=count });
+        Require(waiting.Ready(false) && !waiting.Ready(true), "render wait requires a positive stereo pair count: " + count);
     }
+    var disabled = new Dictionary<string,string>(receiptView) { ["rendering_active"]="false" };
+    var disabledStatus = new SessionStatus(disabled);
+    Require(!disabledStatus.Ready(true) && disabledStatus.CanChange("3", resume:true) && !disabledStatus.CanChange("3"), "disabled session allows only resume");
+    disabled["state"]="waiting_for_injector";
+    Require(disabledStatus.AwaitSupervisor && disabled["state"]=="waiting_for_injector", "disable waits without promoting supervisor state");
+    disabled["failure_kind"]="initialization";
+    Require(!disabledStatus.AwaitSupervisor, "initialization failure ends the supervisor wait");
     Environment.SetEnvironmentVariable("UGEVR_GAME_PRESET", "inherited-invalid");
     Environment.SetEnvironmentVariable("UGEVR_RENDER_PRESET", "inherited-invalid");
     Environment.SetEnvironmentVariable("UGEVR_TRACKING_UNITS", "inherited-invalid");
@@ -1333,12 +1499,26 @@ try
         await Save("Rendering.RenderScale","1.5","8");
         if (number == "3")
         {
-            var restart = await Preview("restart_required");
-            var held = await Apply(restart);
-            Require(held.Code==4 && Field(held.Output,"render_scale_pending","true") &&
-                Field(held.Output,"current_Tracking_UnitsPerMeter","1.5") && Field(held.Output,"desired_Tracking_UnitsPerMeter","1.75")
-                && File.ReadAllText(editPath)==priorCommand,"restart blocks the whole update");
-            await Save("Rendering.RenderScale","1.25","9");
+            await Save("Rendering.OverlayPanelWidthMeters","2.5","9");
+            await Save("Motion.Turn","smooth","10");
+            await Save("Tracking.BaseYawHalfLifeMs","20","11");
+            await Save("Rendering.RenderScale","2","12");
+            var failed = await Apply(await Preview("live_pending"));
+            Require(failed.Code==4 && Field(failed.Output,"rollback_result","acknowledged") &&
+                Field(failed.Output,"live_Rendering_RenderScale","1.25") && Field(failed.Output,"live_Motion_Turn","snap") &&
+                Field(failed.Output,"live_Rendering_OverlayPanelWidthMeters","1.8") &&
+                Field(failed.Output,"live_Tracking_UnitsPerMeter","1.5") && failed.Output.Contains("device limits"),
+                "failed resize restores component and tracking tiers and retains the allocation error"+(failed.Code==4 ? "" : failed.Output));
+            await Save("Rendering.RenderScale","1.5","13");
+            var mixed = await Apply(await Preview("live_pending"));
+            Require(mixed.Code==0 && Field(mixed.Output,"restart_fields","Tracking.BaseYawHalfLifeMs") &&
+                Field(mixed.Output,"live_tiers","Instant,ComponentReload,VrReinit") &&
+                Field(mixed.Output,"live_Rendering_OverlayPanelWidthMeters","2.5") && Field(mixed.Output,"live_Motion_Turn","smooth") &&
+                Field(mixed.Output,"live_Rendering_RenderScale","1.5") && Field(mixed.Output,"eye_width","3152") &&
+                Field(mixed.Output,"eye_height","2403"), "mixed preview applies only the reviewed live tiers"+(mixed.Code==0 ? "" : mixed.Output));
+            await Preview("restart_required");
+            await Save("Tracking.BaseYawHalfLifeMs","0","14");
+            await Save("Rendering.RenderScale","1.25","15");
         }
         var currentPlan = await Preview("live_pending");
         var applied = await Apply(currentPlan);

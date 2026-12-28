@@ -22,7 +22,7 @@ enum class FoveationPreset : uint32_t {
 };
 
 enum class FoveationMode : uint32_t {
-    FixedFoveated = 0,       // Always use lens optical center (FFR)
+    FixedFoveated = 0,       // Use the texture midpoint (FFR)
     EyeTrackedWithFfrFallback = 1, // Use XR_EXT_eye_gaze_interaction when valid, else FFR
 };
 
@@ -39,6 +39,20 @@ struct FoveationConfig {
 struct GazeSample {
     XrPosef pose{{0.0f, 0.0f, 0.0f, 1.0f}, {0.0f, 0.0f, 0.0f}};
     bool valid = false;
+    // Version 2 eye packets carry the filtered D3D UV directly. During a
+    // tracking dropout it can still be easing back to the midpoint.
+    bool projected = false;
+    float centerX = 0.5f, centerY = 0.5f, dirtyThreshold = 0.005f;
+
+    static GazeSample FromCenter(float x, float y, float threshold, bool tracked) noexcept {
+        GazeSample gaze{};
+        gaze.projected = true;
+        gaze.valid = tracked;
+        gaze.centerX = x;
+        gaze.centerY = y;
+        gaze.dirtyThreshold = threshold;
+        return gaze;
+    }
 };
 
 struct EyeFoveationCenter {
@@ -46,6 +60,10 @@ struct EyeFoveationCenter {
     float v = 0.5f; // [0, 1], top -> bottom (D3D texture space)
     bool usedEyeTracking = false;
 };
+
+// Compare against the last upload, never the previous sample.
+bool ReuseCenter(const EyeFoveationCenter& uploaded, const EyeFoveationCenter& requested,
+                 float threshold) noexcept;
 
 struct ShadingRateImagePlan {
     uint32_t tilesWidth = 0;
@@ -57,8 +75,8 @@ struct ShadingRateImagePlan {
 };
 
 // Projects an OpenXR head-space eye gaze pose onto D3D eye texture UV [0,1]^2
-// for an asymmetric XrFovf projection frustum. Falls back to the exact optical
-// axis of the lens frustum (FFR) when gaze is unavailable, invalid, or in FFR mode.
+// for an asymmetric XrFovf projection frustum. Falls back to (0.5, 0.5)
+// in texture space (FFR) when gaze is unavailable, invalid, or in FFR mode.
 [[nodiscard]] EyeFoveationCenter ResolveEyeFoveationCenter(
     const GazeSample& gaze,
     const XrFovf& eyeFov,

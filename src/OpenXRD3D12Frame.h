@@ -1,27 +1,14 @@
 #pragma once
-#include "OpenXRFrame.h"
+#include "OpenXRStereoFrame.h"
 #include "D3D12Transfer.h"
-#include "NativeDepthMotionContract.h"
 #ifndef XR_USE_GRAPHICS_API_D3D12
 #define XR_USE_GRAPHICS_API_D3D12
 #endif
 #include "../vendor/openxr/openxr_platform.h"
-#include <array>
-#include <vector>
 
 namespace ugevr::openxr {
 
-// Populate from the owning instance's loader dispatch.
-struct D3D12Dispatch {
-    PFN_xrEnumerateSwapchainImages enumerate;
-    PFN_xrWaitFrame wait;
-    PFN_xrBeginFrame begin;
-    PFN_xrLocateViews locate;
-    PFN_xrAcquireSwapchainImage acquire;
-    PFN_xrWaitSwapchainImage waitImage;
-    PFN_xrReleaseSwapchainImage release;
-    PFN_xrEndFrame end;
-};
+using D3D12Dispatch = Dispatch;
 
 struct D3D12RunningStereo {
     XrSession session;
@@ -35,22 +22,22 @@ struct D3D12RunningStereo {
     unsigned flightSlots = 1;
 };
 
-struct D3D12ProjectionExtensions {
+struct D3D12ProjectionExtensions : OpenXrProjectionExtensions::AttachInput {
     // Explicit session ownership and current-frame swapchain image release
     // attestation; EndFrame refuses pNext attachment on any mismatch.
     XrSession ownerSession = XR_NULL_HANDLE;
     XrTime frameDisplayTime = 0;
     bool depthImageReleasedForFrame = false;
     bool motionImageReleasedForFrame = false;
-    bool enableDepthLayer = false;
-    bool enableSpaceWarp = false;
-    XrSwapchain depthSwapchain = XR_NULL_HANDLE;
-    XrSwapchain motionSwapchain = XR_NULL_HANDLE;
-    XrRect2Di depthRect{};
-    XrRect2Di motionRect{};
-    ugevr::depth::DepthCaptureDescriptor depth[2]{};
-    ugevr::depth::MotionVectorCaptureDescriptor motion[2]{};
-    ugevr::depth::SpaceWarpPoseDelta appSpaceDelta{};
+
+    // Only narrow the producer's claims. A missing motion image still permits depth.
+    bool Admit(XrSession session, XrTime displayTime, bool depthEnabled, bool warpEnabled) noexcept {
+        if (!session || ownerSession != session || frameDisplayTime != displayTime ||
+            !depthImageReleasedForFrame) return false;
+        enableDepthLayer &= depthEnabled;
+        enableSpaceWarp &= warpEnabled && motionImageReleasedForFrame;
+        return enableDepthLayer || enableSpaceWarp;
+    }
 };
 
 struct D3D12Eyes {
@@ -74,50 +61,27 @@ struct D3D12StagedSource : D3D12StereoSource {
     bool IsStaged() const noexcept override final { return true; }
 };
 
-struct D3D12StereoReport {
-    Report protocol;
-    std::optional<uint32_t> index;
-    std::optional<d3d12::Result> transfer;
-};
+using D3D12StereoReport = detail::StereoReport<d3d12::Result>;
 
 // Borrow all session resources. Initialize once on the serialized frame owner.
-class D3D12Frame final : private Adapter {
+class D3D12Frame final : public detail::StereoFrame<
+    D3D12RunningStereo, XrSwapchainImageD3D12KHR, D3D12StereoSource, d3d12::Result> {
 public:
     D3D12Frame(D3D12Dispatch api, D3D12RunningStereo binding, uint64_t generation) noexcept
-        : xr(api), owner(binding), loop(*this, generation),
+        : StereoFrame(api, binding, generation),
           copy(binding.graphics.device, binding.graphics.queue, generation, binding.flightSlots) {}
     [[nodiscard]] XrResult Initialize();
-    [[nodiscard]] D3D12StereoReport Run(uint64_t generation, uint64_t number, D3D12StereoSource&) noexcept;
-    [[nodiscard]] Report Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>&,
-                                 bool* positionTracked = nullptr) noexcept;
-    [[nodiscard]] D3D12StereoReport Finish(const Frame&, D3D12StereoSource*) noexcept;
     // Keep the swapchain alive while Pending or SignalFailed. Poll again on the owner.
     [[nodiscard]] d3d12::Result Stop() noexcept { loop.Stop(); return copy.Poll(); }
     void AbandonPrediction() noexcept { loop.Abandon(); }
     [[nodiscard]] d3d12::Result Poll() noexcept { return copy.Poll(); }
     [[nodiscard]] d3d12::Result SlotReady() noexcept { return copy.SlotReady(); }
 private:
-    int32_t WaitFrame(int64_t&, bool&) noexcept override;
-    int32_t BeginFrame() noexcept override;
-    int32_t LocateStereo(const Frame&, bool&) noexcept override;
-    int32_t Acquire(uint32_t&) noexcept override;
-    int32_t WaitImage(int64_t) noexcept override;
     bool WriteStereo(const Frame&, uint32_t) noexcept override;
-    int32_t Release() noexcept override;
-    int32_t EndFrame(const Frame&, bool) noexcept override;
-
-    const D3D12Dispatch xr;
-    const D3D12RunningStereo owner;
-    FrameLoop loop;
+    bool TransferFailed(const Report&) const noexcept override;
+    void ChainExtensions(const Frame&, detail::Projection&) noexcept override;
     d3d12::Transfer copy;
-    std::vector<XrSwapchainImageD3D12KHR> images;
     std::vector<XrExtent2Di> imageExtents;
-    std::array<XrView, 2> views{};
-    bool trackedPosition{};
-    XrExtent2Di extent{};
-    D3D12StereoSource* source = nullptr;
-    std::optional<uint32_t> acquired;
-    std::optional<d3d12::Result> transfer;
 };
 
 }

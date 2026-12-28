@@ -11,6 +11,41 @@ namespace Ugevr
     // supply successful stdout from the pinned controller resolve command.
     public sealed class StoredVisualAttachment
     {
+        // Explicitly approved by a controller grip release. This session value
+        // has no authority to overwrite a reviewed profile snapshot.
+        internal struct EditorOffset
+        {
+            internal readonly InWorldAnchor Anchor;
+            internal readonly RigidPose Pose;
+            internal readonly double Scale;
+
+            internal EditorOffset(InWorldAnchor anchor, RigidPose pose, double scale)
+            {
+                Anchor = anchor;
+                Pose = pose;
+                Scale = scale;
+            }
+        }
+
+        internal sealed class EditorMount
+        {
+            internal AuthoringHandle Target { get; private set; }
+            internal EditorOffset Offset { get; private set; }
+
+            internal void Commit(AuthoringHandle target, EditorOffset offset)
+            {
+                if (target == null) throw new ArgumentNullException("target");
+                Target = target;
+                Offset = offset;
+            }
+
+            internal void Clear()
+            {
+                Target = null;
+                Offset = default(EditorOffset);
+            }
+        }
+
         static readonly Regex Field = new Regex(
             @"\A([a-z0-9_]+): ""((?:[^""\\\x00-\x1f]|\\(?:[""\\/bfnrt]|u[0-9a-fA-F]{4}))*)""\z");
         static readonly Regex Escape = new Regex(@"\\(u[0-9a-fA-F]{4}|.)");
@@ -201,6 +236,70 @@ namespace Ugevr
                     !(Math.Abs(result[i]) <= float.MaxValue))
                     throw new FormatException("Invalid calibration number.");
             return result;
+        }
+    }
+
+    // The cooperative host owns reviewed storage, supplies current approved roots,
+    // and renders through Current. Reload never approves a substitute live object.
+    public sealed class SessionVisualAttachment
+    {
+        readonly Thread owner=Thread.CurrentThread;
+        readonly Func<RebindingVisualAttachment> load;
+        readonly Func<VisualAttachmentReset, AuthoringStatus> save;
+        bool busy;
+
+        public RebindingVisualAttachment Current { get; private set; }
+
+        public SessionVisualAttachment(Func<RebindingVisualAttachment> load,
+            Func<VisualAttachmentReset, AuthoringStatus> save)
+        {
+            if (load==null || save==null || load.GetInvocationList().Length!=1 || save.GetInvocationList().Length!=1)
+                throw new ArgumentException("Supply one reviewed attachment loader and writer.");
+            this.load=load;
+            this.save=save;
+        }
+
+        internal AuthoringStatus Execute(string operation, Func<GameObject[]> roots)
+        {
+            if (Thread.CurrentThread!=owner) return AuthoringStatus.WrongThread;
+            if (busy) return AuthoringStatus.Disabled;
+            busy=true;
+            try
+            {
+                switch (operation)
+                {
+                    case "attachment-save":
+                        return Current==null ? AuthoringStatus.Missing : Current.SaveSessionOffset(roots(),save);
+                    case "attachment-reload":
+                        var candidate=load();
+                        if (candidate==null) return AuthoringStatus.Missing;
+                        if (ReferenceEquals(Current,candidate)) return AuthoringStatus.Stale;
+                        var status=candidate.PrepareReload(roots,Current);
+                        if (status!=AuthoringStatus.Unique) return status;
+                        if (Current!=null) Current.Detach();
+                        Current=candidate;
+                        return AuthoringStatus.Unique;
+                    case "attachment-detach":
+                        DetachCurrent();
+                        return AuthoringStatus.Complete;
+                    default:
+                        return AuthoringStatus.Unavailable;
+                }
+            }
+            finally { busy=false; }
+        }
+
+        internal void Detach()
+        {
+            if (Thread.CurrentThread!=owner || busy)
+                throw new InvalidOperationException("Detach the session attachment on its Unity owner.");
+            DetachCurrent();
+        }
+
+        void DetachCurrent()
+        {
+            if (Current!=null) Current.Detach();
+            Current=null;
         }
     }
 }

@@ -39,52 +39,6 @@ namespace Ugevr.Il2Cpp
         Fallback = 4
     }
 
-    public enum Il2CppSymbolId : uint
-    {
-        ApplicationGetUnityVersion = 0,
-        ComponentGetTransform,
-        ComponentGetGameObject,
-        BehaviourGetEnabled,
-        BehaviourSetEnabled,
-        BehaviourGetIsActiveAndEnabled,
-        CameraGetMain,
-        CameraGetTargetTexture,
-        CameraSetTargetTexture,
-        CameraGetProjectionMatrix,
-        CameraSetProjectionMatrix,
-        CameraResetProjectionMatrix,
-        CameraGetWorldToCameraMatrix,
-        CameraSetWorldToCameraMatrix,
-        CameraResetWorldToCameraMatrix,
-        CameraGetCullingMatrix,
-        CameraSetCullingMatrix,
-        CameraResetCullingMatrix,
-        CameraGetRect,
-        CameraSetRect,
-        CameraGetFieldOfView,
-        CameraSetFieldOfView,
-        CameraGetNearClipPlane,
-        CameraGetFarClipPlane,
-        CameraGetCullingMask,
-        CameraSetCullingMask,
-        CameraRender,
-        TransformGetPosition,
-        TransformSetPosition,
-        TransformGetRotation,
-        TransformSetRotation,
-        TransformGetLocalPosition,
-        TransformSetLocalPosition,
-        TransformGetLocalRotation,
-        TransformSetLocalRotation,
-        RenderTextureCreate,
-        RenderTextureRelease,
-        RenderTextureIsCreated,
-        TextureGetNativeTexturePtr,
-        TextureGetWidth,
-        TextureGetHeight,
-        Count
-    }
-
     [Flags]
     public enum Il2CppCapabilities : ulong
     {
@@ -151,6 +105,33 @@ namespace Ugevr.Il2Cpp
     public unsafe struct Il2CppMat4
     {
         public fixed float M[16];
+    }
+
+    public enum Il2CppCameraMatrixRestoreMode
+    {
+        Unspecified = 0,
+        ResetToAutomatic = 1,
+        RestoreCapturedMatrix = 2
+    }
+
+    // The direct target driver and pooled session must reject invalid stereo
+    // requests before invoking a camera callback or touching either target.
+    internal static class Il2CppStereoPreflight
+    {
+        static bool Supported(Il2CppCameraMatrixRestoreMode mode) =>
+            mode == Il2CppCameraMatrixRestoreMode.ResetToAutomatic ||
+            mode == Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrix;
+
+        internal static Il2CppStatus Validate(
+            Il2CppCameraMatrixRestoreMode view, Il2CppCameraMatrixRestoreMode projection,
+            in Il2CppMat4 leftView, in Il2CppMat4 leftProjection,
+            in Il2CppMat4 rightView, in Il2CppMat4 rightProjection)
+        {
+            if (!Supported(view) || !Supported(projection)) return Il2CppStatus.InvalidArgument;
+            return Il2CppIcallClient.IsFinite(leftView) && Il2CppIcallClient.IsFinite(leftProjection) &&
+                   Il2CppIcallClient.IsFinite(rightView) && Il2CppIcallClient.IsFinite(rightProjection)
+                ? Il2CppStatus.Ok : Il2CppStatus.InvalidValue;
+        }
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -368,35 +349,8 @@ namespace Ugevr.Il2Cpp
         }
     }
 
-    public sealed class Il2CppManagedFallbacks
-    {
-        public Func<IntPtr> CameraGetMain { get; set; }
-        public Func<IntPtr, IntPtr> ComponentGetTransform { get; set; }
-        public Func<IntPtr, IntPtr> CameraGetTargetTexture { get; set; }
-        public Action<IntPtr, IntPtr> CameraSetTargetTexture { get; set; }
-        public Func<IntPtr, Il2CppMat4> CameraGetProjectionMatrix { get; set; }
-        public Action<IntPtr, Il2CppMat4> CameraSetProjectionMatrix { get; set; }
-        public Action<IntPtr> CameraResetProjectionMatrix { get; set; }
-        public Func<IntPtr, Il2CppMat4> CameraGetWorldToCameraMatrix { get; set; }
-        public Action<IntPtr, Il2CppMat4> CameraSetWorldToCameraMatrix { get; set; }
-        public Action<IntPtr> CameraResetWorldToCameraMatrix { get; set; }
-        public Func<IntPtr, float> CameraGetFieldOfView { get; set; }
-        public Action<IntPtr, float> CameraSetFieldOfView { get; set; }
-        public Func<IntPtr, float> CameraGetNearClipPlane { get; set; }
-        public Func<IntPtr, float> CameraGetFarClipPlane { get; set; }
-        public Action<IntPtr> CameraRender { get; set; }
-        public Func<IntPtr, Il2CppVec3> TransformGetPosition { get; set; }
-        public Action<IntPtr, Il2CppVec3> TransformSetPosition { get; set; }
-        public Func<IntPtr, Il2CppQuat> TransformGetRotation { get; set; }
-        public Action<IntPtr, Il2CppQuat> TransformSetRotation { get; set; }
-        public Func<IntPtr, bool> RenderTextureCreate { get; set; }
-        public Action<IntPtr> RenderTextureRelease { get; set; }
-        public Func<IntPtr, bool> RenderTextureIsCreated { get; set; }
-        public Func<IntPtr, IntPtr> TextureGetNativeTexturePtr { get; set; }
-        public Func<IntPtr, int> TextureGetWidth { get; set; }
-        public Func<IntPtr, int> TextureGetHeight { get; set; }
-    }
-
+    // This public subset of the native catalog defines both the transport
+    // and the typed Il2CppManagedFallbacks properties generated by Bindings.targets.
     public interface IIl2CppIcallTransport : IDisposable
     {
         Il2CppStatus BindModule(IntPtr gameAssemblyModule, string unityVersionOverride);
@@ -429,7 +383,9 @@ namespace Ugevr.Il2Cpp
         Il2CppStatus TextureGetHeight(IntPtr texture, out int height);
     }
 
-    public sealed class NativeIl2CppIcallTransport : IIl2CppIcallTransport
+    // Bindings.targets generates the guarded engine calls and Il2CppSymbolId
+    // from the same method list as the native bridge and its fallback table.
+    public sealed partial class NativeIl2CppIcallTransport : IIl2CppIcallTransport
     {
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         delegate Il2CppStatus BindModuleFn(
@@ -443,422 +399,68 @@ namespace Ugevr.Il2Cpp
         delegate Il2CppStatus DrainFn();
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         delegate Il2CppStatus ReadDiagFn(out Il2CppBridgeDiagnosticsNative diag, uint size);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus OutPtrFn(out IntPtr result);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjOutPtrFn(IntPtr obj, out IntPtr result);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjSetPtrFn(IntPtr obj, IntPtr value);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjVoidFn(IntPtr obj);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjOutMat4Fn(IntPtr obj, out Il2CppMat4 result);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjInMat4Fn(IntPtr obj, in Il2CppMat4 value);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjOutFloatFn(IntPtr obj, out float result);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjSetFloatFn(IntPtr obj, float value);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjOutVec3Fn(IntPtr obj, out Il2CppVec3 result);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjInVec3Fn(IntPtr obj, in Il2CppVec3 value);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjOutQuatFn(IntPtr obj, out Il2CppQuat result);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjInQuatFn(IntPtr obj, in Il2CppQuat value);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjOutByteFn(IntPtr obj, out byte result);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjOutIntFn(IntPtr obj, out int result);
 
-        const int DisposingBit = unchecked((int)0x80000000);
-        const int ActiveCountMask = 0x7FFFFFFF;
-        static readonly uint DiagnosticsNativeSize = (uint)Marshal.SizeOf<Il2CppBridgeDiagnosticsNative>();
+        readonly NativeClientLifetime<Il2CppStatus> lifetime;
+        readonly EngineCalls calls;
 
-        readonly object lifecycleGate = new object();
-        IntPtr library;
-        // Bit 31: disposing or unloaded. Bits 0..30: active native call count.
-        int callState;
-        readonly BindModuleFn bindModule;
-        readonly DrainFn drain;
-        readonly ReadDiagFn readDiag;
-        readonly ObjOutPtrFn componentGetTransform;
-        readonly OutPtrFn cameraGetMain;
-        readonly ObjOutPtrFn cameraGetTargetTexture;
-        readonly ObjSetPtrFn cameraSetTargetTexture;
-        readonly ObjOutMat4Fn cameraGetProjectionMatrix;
-        readonly ObjInMat4Fn cameraSetProjectionMatrix;
-        readonly ObjVoidFn cameraResetProjectionMatrix;
-        readonly ObjOutMat4Fn cameraGetWorldToCameraMatrix;
-        readonly ObjInMat4Fn cameraSetWorldToCameraMatrix;
-        readonly ObjVoidFn cameraResetWorldToCameraMatrix;
-        readonly ObjOutFloatFn cameraGetFov;
-        readonly ObjSetFloatFn cameraSetFov;
-        readonly ObjOutFloatFn cameraGetNear;
-        readonly ObjOutFloatFn cameraGetFar;
-        readonly ObjVoidFn cameraRender;
-        readonly ObjOutVec3Fn transformGetPosition;
-        readonly ObjInVec3Fn transformSetPosition;
-        readonly ObjOutQuatFn transformGetRotation;
-        readonly ObjInQuatFn transformSetRotation;
-        readonly ObjOutByteFn rtCreate;
-        readonly ObjVoidFn rtRelease;
-        readonly ObjOutByteFn rtIsCreated;
-        readonly ObjOutPtrFn texGetNativePtr;
-        readonly ObjOutIntFn texGetWidth;
-        readonly ObjOutIntFn texGetHeight;
+        readonly partial struct EngineCalls : INativeStartup<Il2CppStatus, (IntPtr Module, string Version)>, INativeModule<Il2CppStatus>
+        {
+            static T Load<T>(IntPtr library, string name) where T : Delegate =>
+                Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(library, name));
+
+            public Il2CppStatus Start(ref (IntPtr Module, string Version) request) =>
+                bind(request.Module, request.Version, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
+
+            public Il2CppStatus Stop() => drain();
+        }
 
         public NativeIl2CppIcallTransport(string bridgeDllPath)
         {
-            if (string.IsNullOrEmpty(bridgeDllPath))
-                throw new ArgumentException("Bridge DLL path is required.", nameof(bridgeDllPath));
-            library = NativeLibrary.Load(bridgeDllPath);
-            try
-            {
-                bindModule = Load<BindModuleFn>("UgevrIl2CppBindModule");
-                drain = Load<DrainFn>("UgevrIl2CppDrain");
-                readDiag = Load<ReadDiagFn>("UgevrIl2CppReadDiagnostics");
-                componentGetTransform = Load<ObjOutPtrFn>("UgevrIl2CppComponentGetTransform");
-                cameraGetMain = Load<OutPtrFn>("UgevrIl2CppCameraGetMain");
-                cameraGetTargetTexture = Load<ObjOutPtrFn>("UgevrIl2CppCameraGetTargetTexture");
-                cameraSetTargetTexture = Load<ObjSetPtrFn>("UgevrIl2CppCameraSetTargetTexture");
-                cameraGetProjectionMatrix = Load<ObjOutMat4Fn>("UgevrIl2CppCameraGetProjectionMatrix");
-                cameraSetProjectionMatrix = Load<ObjInMat4Fn>("UgevrIl2CppCameraSetProjectionMatrix");
-                cameraResetProjectionMatrix = Load<ObjVoidFn>("UgevrIl2CppCameraResetProjectionMatrix");
-                cameraGetWorldToCameraMatrix = Load<ObjOutMat4Fn>("UgevrIl2CppCameraGetWorldToCameraMatrix");
-                cameraSetWorldToCameraMatrix = Load<ObjInMat4Fn>("UgevrIl2CppCameraSetWorldToCameraMatrix");
-                cameraResetWorldToCameraMatrix = Load<ObjVoidFn>("UgevrIl2CppCameraResetWorldToCameraMatrix");
-                cameraGetFov = Load<ObjOutFloatFn>("UgevrIl2CppCameraGetFieldOfView");
-                cameraSetFov = Load<ObjSetFloatFn>("UgevrIl2CppCameraSetFieldOfView");
-                cameraGetNear = Load<ObjOutFloatFn>("UgevrIl2CppCameraGetNearClipPlane");
-                cameraGetFar = Load<ObjOutFloatFn>("UgevrIl2CppCameraGetFarClipPlane");
-                cameraRender = Load<ObjVoidFn>("UgevrIl2CppCameraRender");
-                transformGetPosition = Load<ObjOutVec3Fn>("UgevrIl2CppTransformGetPosition");
-                transformSetPosition = Load<ObjInVec3Fn>("UgevrIl2CppTransformSetPosition");
-                transformGetRotation = Load<ObjOutQuatFn>("UgevrIl2CppTransformGetRotation");
-                transformSetRotation = Load<ObjInQuatFn>("UgevrIl2CppTransformSetRotation");
-                rtCreate = Load<ObjOutByteFn>("UgevrIl2CppRenderTextureCreate");
-                rtRelease = Load<ObjVoidFn>("UgevrIl2CppRenderTextureRelease");
-                rtIsCreated = Load<ObjOutByteFn>("UgevrIl2CppRenderTextureIsCreated");
-                texGetNativePtr = Load<ObjOutPtrFn>("UgevrIl2CppTextureGetNativeTexturePtr");
-                texGetWidth = Load<ObjOutIntFn>("UgevrIl2CppTextureGetWidth");
-                texGetHeight = Load<ObjOutIntFn>("UgevrIl2CppTextureGetHeight");
-            }
-            catch
-            {
-                NativeLibrary.Free(library);
-                library = IntPtr.Zero;
-                throw;
-            }
-        }
-
-        T Load<T>(string name) where T : Delegate =>
-            Marshal.GetDelegateForFunctionPointer<T>(NativeLibrary.GetExport(library, name));
-
-        bool TryEnterNativeCall()
-        {
-            int state = Volatile.Read(ref callState);
-            while (true)
-            {
-                if ((state & DisposingBit) != 0)
-                    return false;
-                int next = state + 1;
-                if ((next & DisposingBit) != 0)
-                    return false;
-                int prev = Interlocked.CompareExchange(ref callState, next, state);
-                if (prev == state)
-                    return true;
-                state = prev;
-            }
-        }
-
-        void ExitNativeCall()
-        {
-            int remaining = Interlocked.Decrement(ref callState);
-            if (remaining == DisposingBit)
-            {
-                lock (lifecycleGate)
-                {
-                    Monitor.PulseAll(lifecycleGate);
-                }
-            }
+            lifetime = NativeClientLifetime<Il2CppStatus>.Load(bridgeDllPath, static handle => new EngineCalls(handle),
+                out calls, Il2CppStatus.Drained, Il2CppStatus.Drained, Il2CppStatus.Busy);
         }
 
         public Il2CppStatus BindModule(IntPtr gameAssemblyModule, string unityVersionOverride)
         {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try
-            {
-                return bindModule(gameAssemblyModule, unityVersionOverride, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero, IntPtr.Zero);
-            }
-            finally
-            {
-                ExitNativeCall();
-            }
+            var request = (gameAssemblyModule, unityVersionOverride);
+            return lifetime.Initialize(calls, ref request);
         }
 
-        public Il2CppStatus Drain()
+        NativeClientLifetime<Il2CppStatus>.Call EnterEngineCall()
         {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Ok;
-            try
-            {
-                return drain();
-            }
-            finally
-            {
-                ExitNativeCall();
-            }
+            if (!lifetime.OwnsSession && !lifetime.Drained && !lifetime.IsDisposePending)
+                return new NativeClientLifetime<Il2CppStatus>.Call(Il2CppStatus.NotBound);
+            return lifetime.Enter();
         }
 
-        public Il2CppStatus ReadDiagnostics(out Il2CppBridgeDiagnosticsNative diagnostics)
+        public Il2CppStatus Drain() => lifetime.IsDisposed ? Il2CppStatus.Ok : lifetime.Shutdown(calls, terminal: true);
+
+        public unsafe Il2CppStatus ReadDiagnostics(out Il2CppBridgeDiagnosticsNative diagnostics)
         {
             diagnostics = default;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try
-            {
-                return readDiag(out diagnostics, DiagnosticsNativeSize);
-            }
-            finally
-            {
-                ExitNativeCall();
-            }
+            using var call = lifetime.EnterLibrary();
+            if (!call.Admitted) return call.Rejection;
+            return calls.ReadDiagnostics(out diagnostics, (uint)sizeof(Il2CppBridgeDiagnosticsNative));
         }
 
-        public Il2CppStatus ComponentGetTransform(IntPtr component, out IntPtr transform)
+        internal void CheckDisposal()
         {
-            transform = IntPtr.Zero;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return componentGetTransform(component, out transform); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraGetMain(out IntPtr camera)
-        {
-            camera = IntPtr.Zero;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraGetMain(out camera); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraGetTargetTexture(IntPtr camera, out IntPtr texture)
-        {
-            texture = IntPtr.Zero;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraGetTargetTexture(camera, out texture); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraSetTargetTexture(IntPtr camera, IntPtr texture)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraSetTargetTexture(camera, texture); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraGetProjectionMatrix(IntPtr camera, out Il2CppMat4 matrix)
-        {
-            matrix = default;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraGetProjectionMatrix(camera, out matrix); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraSetProjectionMatrix(IntPtr camera, in Il2CppMat4 matrix)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraSetProjectionMatrix(camera, in matrix); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraResetProjectionMatrix(IntPtr camera)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraResetProjectionMatrix(camera); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraGetWorldToCameraMatrix(IntPtr camera, out Il2CppMat4 matrix)
-        {
-            matrix = default;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraGetWorldToCameraMatrix(camera, out matrix); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraSetWorldToCameraMatrix(IntPtr camera, in Il2CppMat4 matrix)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraSetWorldToCameraMatrix(camera, in matrix); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraResetWorldToCameraMatrix(IntPtr camera)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraResetWorldToCameraMatrix(camera); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraGetFieldOfView(IntPtr camera, out float fov)
-        {
-            fov = 0f;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraGetFov(camera, out fov); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraSetFieldOfView(IntPtr camera, float fov)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraSetFov(camera, fov); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraGetNearClipPlane(IntPtr camera, out float nearClip)
-        {
-            nearClip = 0f;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraGetNear(camera, out nearClip); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraGetFarClipPlane(IntPtr camera, out float farClip)
-        {
-            farClip = 0f;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraGetFar(camera, out farClip); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraRender(IntPtr camera)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraRender(camera); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus TransformGetPosition(IntPtr transform, out Il2CppVec3 position)
-        {
-            position = default;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return transformGetPosition(transform, out position); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus TransformSetPosition(IntPtr transform, in Il2CppVec3 position)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return transformSetPosition(transform, in position); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus TransformGetRotation(IntPtr transform, out Il2CppQuat rotation)
-        {
-            rotation = default;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return transformGetRotation(transform, out rotation); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus TransformSetRotation(IntPtr transform, in Il2CppQuat rotation)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return transformSetRotation(transform, in rotation); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus RenderTextureCreate(IntPtr renderTexture, out bool created)
-        {
-            created = false;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try
-            {
-                var status = rtCreate(renderTexture, out byte raw);
-                created = raw != 0;
-                return status;
-            }
-            finally
-            {
-                ExitNativeCall();
-            }
-        }
-
-        public Il2CppStatus RenderTextureRelease(IntPtr renderTexture)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return rtRelease(renderTexture); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus RenderTextureIsCreated(IntPtr renderTexture, out bool created)
-        {
-            created = false;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try
-            {
-                var status = rtIsCreated(renderTexture, out byte raw);
-                created = raw != 0;
-                return status;
-            }
-            finally
-            {
-                ExitNativeCall();
-            }
-        }
-
-        public Il2CppStatus TextureGetNativeTexturePtr(IntPtr texture, out IntPtr nativePtr)
-        {
-            nativePtr = IntPtr.Zero;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return texGetNativePtr(texture, out nativePtr); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus TextureGetWidth(IntPtr texture, out int width)
-        {
-            width = 0;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return texGetWidth(texture, out width); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus TextureGetHeight(IntPtr texture, out int height)
-        {
-            height = 0;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return texGetHeight(texture, out height); }
-            finally { ExitNativeCall(); }
+            // A render callback cannot wait for diagnostics or drain its own stack.
+            if (lifetime.OwnsSession && NativeClientLifetime<Il2CppStatus>.InNativeCall)
+                throw new InvalidOperationException("Retry disposal after the native callback returns.");
         }
 
         public void Dispose()
         {
-            IntPtr handleToFree;
-            lock (lifecycleGate)
-            {
-                if (library == IntPtr.Zero) return;
-                int prev = Interlocked.Or(ref callState, DisposingBit);
-                if ((prev & DisposingBit) != 0) return;
-
-                while ((Volatile.Read(ref callState) & ActiveCountMask) != 0)
-                    Monitor.Wait(lifecycleGate);
-
-                var status = drain();
-                if (status == Il2CppStatus.Busy || status == Il2CppStatus.WrongThread)
-                {
-                    Interlocked.And(ref callState, ~DisposingBit);
-                    Monitor.PulseAll(lifecycleGate);
-                    throw new InvalidOperationException("Cannot unload native bridge while active or off the owner thread: " + status);
-                }
-
-                handleToFree = library;
-                library = IntPtr.Zero;
-            }
-            NativeLibrary.Free(handleToFree);
+            CheckDisposal();
+            if (!lifetime.RequestDisposal()) return;
+            var status = Drain();
+            if (status != Il2CppStatus.Ok)
+                throw new InvalidOperationException("Cannot unload native bridge while active or off the owner thread: " + status);
         }
     }
 
-    public sealed class Il2CppIcallClient : IDisposable
+    public sealed partial class Il2CppIcallClient : IDisposable
     {
         readonly object lifecycleGate = new object();
         readonly IIl2CppIcallTransport transport;
@@ -922,377 +524,100 @@ namespace Ugevr.Il2Cpp
             }
         }
 
-        public Il2CppStatus TryGetMainCamera(out IntPtr camera)
+        Il2CppStatus CheckTarget(IntPtr target)
         {
-            camera = IntPtr.Zero;
             var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            var status = transport.CameraGetMain(out camera);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.CameraGetMain != null)
-            {
-                camera = fallbacks.CameraGetMain();
-                return Il2CppStatus.Ok;
-            }
-            return status;
+            return guard == Il2CppStatus.Ok && target == IntPtr.Zero ? Il2CppStatus.InvalidArgument : guard;
         }
 
-        public Il2CppStatus TryGetComponentTransform(IntPtr component, out IntPtr transform)
-        {
-            transform = IntPtr.Zero;
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (component == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            var status = transport.ComponentGetTransform(component, out transform);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.ComponentGetTransform != null)
-            {
-                transform = fallbacks.ComponentGetTransform(component);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        // Keep the public API and value checks here. The transport contract
+        // generates the guarded native call and its exact managed fallback.
+        public Il2CppStatus TryGetMainCamera(out IntPtr camera) =>
+            CameraGetMain(out camera);
 
-        public Il2CppStatus TryGetCameraTargetTexture(IntPtr camera, out IntPtr texture)
-        {
-            texture = IntPtr.Zero;
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (camera == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            var status = transport.CameraGetTargetTexture(camera, out texture);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.CameraGetTargetTexture != null)
-            {
-                texture = fallbacks.CameraGetTargetTexture(camera);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        public Il2CppStatus TryGetComponentTransform(IntPtr component, out IntPtr transform) =>
+            ComponentGetTransform(component, out transform);
 
-        public Il2CppStatus TrySetCameraTargetTexture(IntPtr camera, IntPtr texture)
-        {
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (camera == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            var status = transport.CameraSetTargetTexture(camera, texture);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.CameraSetTargetTexture != null)
-            {
-                fallbacks.CameraSetTargetTexture(camera, texture);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        public Il2CppStatus TryGetCameraTargetTexture(IntPtr camera, out IntPtr texture) =>
+            CameraGetTargetTexture(camera, out texture);
 
-        public Il2CppStatus TryGetCameraProjectionMatrix(IntPtr camera, out Il2CppMat4 matrix)
-        {
-            matrix = default;
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (camera == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            var status = transport.CameraGetProjectionMatrix(camera, out matrix);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.CameraGetProjectionMatrix != null)
-            {
-                matrix = fallbacks.CameraGetProjectionMatrix(camera);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        public Il2CppStatus TrySetCameraTargetTexture(IntPtr camera, IntPtr texture) =>
+            CameraSetTargetTexture(camera, texture, valid: true);
 
-        public Il2CppStatus TrySetCameraProjectionMatrix(IntPtr camera, in Il2CppMat4 matrix)
-        {
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (camera == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            if (!IsFinite(matrix)) return Il2CppStatus.InvalidValue;
-            var status = transport.CameraSetProjectionMatrix(camera, in matrix);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.CameraSetProjectionMatrix != null)
-            {
-                fallbacks.CameraSetProjectionMatrix(camera, matrix);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        public Il2CppStatus TryGetCameraProjectionMatrix(IntPtr camera, out Il2CppMat4 matrix) =>
+            CameraGetProjectionMatrix(camera, out matrix);
 
-        public Il2CppStatus TryResetCameraProjectionMatrix(IntPtr camera)
-        {
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (camera == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            var status = transport.CameraResetProjectionMatrix(camera);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.CameraResetProjectionMatrix != null)
-            {
-                fallbacks.CameraResetProjectionMatrix(camera);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        public Il2CppStatus TrySetCameraProjectionMatrix(IntPtr camera, in Il2CppMat4 matrix) =>
+            CameraSetProjectionMatrix(camera, in matrix, valid: IsFinite(in matrix));
 
-        public Il2CppStatus TryGetCameraWorldToCameraMatrix(IntPtr camera, out Il2CppMat4 matrix)
-        {
-            matrix = default;
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (camera == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            var status = transport.CameraGetWorldToCameraMatrix(camera, out matrix);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.CameraGetWorldToCameraMatrix != null)
-            {
-                matrix = fallbacks.CameraGetWorldToCameraMatrix(camera);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        public Il2CppStatus TryResetCameraProjectionMatrix(IntPtr camera) =>
+            CameraResetProjectionMatrix(camera);
 
-        public Il2CppStatus TrySetCameraWorldToCameraMatrix(IntPtr camera, in Il2CppMat4 matrix)
-        {
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (camera == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            if (!IsFinite(matrix)) return Il2CppStatus.InvalidValue;
-            var status = transport.CameraSetWorldToCameraMatrix(camera, in matrix);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.CameraSetWorldToCameraMatrix != null)
-            {
-                fallbacks.CameraSetWorldToCameraMatrix(camera, matrix);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        public Il2CppStatus TryGetCameraWorldToCameraMatrix(IntPtr camera, out Il2CppMat4 matrix) =>
+            CameraGetWorldToCameraMatrix(camera, out matrix);
 
-        public Il2CppStatus TryResetCameraWorldToCameraMatrix(IntPtr camera)
-        {
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (camera == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            var status = transport.CameraResetWorldToCameraMatrix(camera);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.CameraResetWorldToCameraMatrix != null)
-            {
-                fallbacks.CameraResetWorldToCameraMatrix(camera);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        public Il2CppStatus TrySetCameraWorldToCameraMatrix(IntPtr camera, in Il2CppMat4 matrix) =>
+            CameraSetWorldToCameraMatrix(camera, in matrix, valid: IsFinite(in matrix));
+
+        public Il2CppStatus TryResetCameraWorldToCameraMatrix(IntPtr camera) =>
+            CameraResetWorldToCameraMatrix(camera);
 
         public Il2CppStatus TryGetCameraClipPlanes(IntPtr camera, out float nearClip, out float farClip)
         {
-            nearClip = 0f;
             farClip = 0f;
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (camera == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-
-            var nearStatus = transport.CameraGetNearClipPlane(camera, out nearClip);
-            if (nearStatus == Il2CppStatus.SymbolUnavailable && fallbacks?.CameraGetNearClipPlane != null)
-            {
-                nearClip = fallbacks.CameraGetNearClipPlane(camera);
-                nearStatus = Il2CppStatus.Ok;
-            }
-            if (nearStatus != Il2CppStatus.Ok) return nearStatus;
-
-            var farStatus = transport.CameraGetFarClipPlane(camera, out farClip);
-            if (farStatus == Il2CppStatus.SymbolUnavailable && fallbacks?.CameraGetFarClipPlane != null)
-            {
-                farClip = fallbacks.CameraGetFarClipPlane(camera);
-                farStatus = Il2CppStatus.Ok;
-            }
-            if (farStatus != Il2CppStatus.Ok) return farStatus;
-
-            if (float.IsNaN(nearClip) || float.IsInfinity(nearClip) ||
-                float.IsNaN(farClip) || float.IsInfinity(farClip) ||
-                nearClip <= 0f || farClip <= nearClip)
-            {
-                return Il2CppStatus.InvalidValue;
-            }
-            return Il2CppStatus.Ok;
+            var status = CameraGetNearClipPlane(camera, out nearClip);
+            if (status != Il2CppStatus.Ok) return status;
+            status = CameraGetFarClipPlane(camera, out farClip);
+            if (status != Il2CppStatus.Ok) return status;
+            return nearClip > 0f && farClip > nearClip && float.IsFinite(farClip)
+                ? Il2CppStatus.Ok : Il2CppStatus.InvalidValue;
         }
 
-        public Il2CppStatus TryGetCameraFieldOfView(IntPtr camera, out float fov)
-        {
-            fov = 0f;
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (camera == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            var status = transport.CameraGetFieldOfView(camera, out fov);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.CameraGetFieldOfView != null)
-            {
-                fov = fallbacks.CameraGetFieldOfView(camera);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        public Il2CppStatus TryGetCameraFieldOfView(IntPtr camera, out float fov) =>
+            CameraGetFieldOfView(camera, out fov);
 
-        public Il2CppStatus TrySetCameraFieldOfView(IntPtr camera, float fov)
-        {
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (camera == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            if (float.IsNaN(fov) || float.IsInfinity(fov) || fov <= 0f || fov >= 180f)
-                return Il2CppStatus.InvalidValue;
-            var status = transport.CameraSetFieldOfView(camera, fov);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.CameraSetFieldOfView != null)
-            {
-                fallbacks.CameraSetFieldOfView(camera, fov);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        public Il2CppStatus TrySetCameraFieldOfView(IntPtr camera, float fov) =>
+            CameraSetFieldOfView(camera, fov, valid: fov > 0f && fov < 180f);
 
-        public Il2CppStatus TryRenderCamera(IntPtr camera)
-        {
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (camera == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            var status = transport.CameraRender(camera);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.CameraRender != null)
-            {
-                fallbacks.CameraRender(camera);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        public Il2CppStatus TryRenderCamera(IntPtr camera) =>
+            CameraRender(camera);
 
-        public Il2CppStatus TryGetTransformPosition(IntPtr transform, out Il2CppVec3 position)
-        {
-            position = default;
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (transform == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            var status = transport.TransformGetPosition(transform, out position);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.TransformGetPosition != null)
-            {
-                position = fallbacks.TransformGetPosition(transform);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        public Il2CppStatus TryGetTransformPosition(IntPtr transform, out Il2CppVec3 position) =>
+            TransformGetPosition(transform, out position);
 
-        public Il2CppStatus TrySetTransformPosition(IntPtr transform, in Il2CppVec3 position)
-        {
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (transform == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            if (!IsFinite(position)) return Il2CppStatus.InvalidValue;
-            var status = transport.TransformSetPosition(transform, in position);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.TransformSetPosition != null)
-            {
-                fallbacks.TransformSetPosition(transform, position);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        public Il2CppStatus TrySetTransformPosition(IntPtr transform, in Il2CppVec3 position) =>
+            TransformSetPosition(transform, in position, valid: IsFinite(position));
 
-        public Il2CppStatus TryGetTransformRotation(IntPtr transform, out Il2CppQuat rotation)
-        {
-            rotation = default;
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (transform == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            var status = transport.TransformGetRotation(transform, out rotation);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.TransformGetRotation != null)
-            {
-                rotation = fallbacks.TransformGetRotation(transform);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        public Il2CppStatus TryGetTransformRotation(IntPtr transform, out Il2CppQuat rotation) =>
+            TransformGetRotation(transform, out rotation);
 
-        public Il2CppStatus TrySetTransformRotation(IntPtr transform, in Il2CppQuat rotation)
-        {
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (transform == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            if (!IsValidUnitQuat(rotation)) return Il2CppStatus.InvalidValue;
-            var status = transport.TransformSetRotation(transform, in rotation);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.TransformSetRotation != null)
-            {
-                fallbacks.TransformSetRotation(transform, rotation);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        public Il2CppStatus TrySetTransformRotation(IntPtr transform, in Il2CppQuat rotation) =>
+            TransformSetRotation(transform, in rotation, valid: IsValidUnitQuat(rotation));
 
-        public Il2CppStatus TryIsRenderTextureCreated(IntPtr renderTexture, out bool created)
-        {
-            created = false;
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (renderTexture == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            var status = transport.RenderTextureIsCreated(renderTexture, out created);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.RenderTextureIsCreated != null)
-            {
-                created = fallbacks.RenderTextureIsCreated(renderTexture);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        public Il2CppStatus TryIsRenderTextureCreated(IntPtr renderTexture, out bool created) =>
+            RenderTextureIsCreated(renderTexture, out created);
 
-        public Il2CppStatus TryCreateRenderTexture(IntPtr renderTexture, out bool created)
-        {
-            created = false;
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (renderTexture == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            var status = transport.RenderTextureCreate(renderTexture, out created);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.RenderTextureCreate != null)
-            {
-                created = fallbacks.RenderTextureCreate(renderTexture);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        public Il2CppStatus TryCreateRenderTexture(IntPtr renderTexture, out bool created) =>
+            RenderTextureCreate(renderTexture, out created);
 
-        public Il2CppStatus TryReleaseRenderTexture(IntPtr renderTexture)
-        {
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (renderTexture == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            var status = transport.RenderTextureRelease(renderTexture);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.RenderTextureRelease != null)
-            {
-                fallbacks.RenderTextureRelease(renderTexture);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        public Il2CppStatus TryReleaseRenderTexture(IntPtr renderTexture) =>
+            RenderTextureRelease(renderTexture);
 
-        public Il2CppStatus TryGetNativeTexturePtr(IntPtr texture, out IntPtr nativePtr)
-        {
-            nativePtr = IntPtr.Zero;
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (texture == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            var status = transport.TextureGetNativeTexturePtr(texture, out nativePtr);
-            if (status == Il2CppStatus.SymbolUnavailable && fallbacks?.TextureGetNativeTexturePtr != null)
-            {
-                nativePtr = fallbacks.TextureGetNativeTexturePtr(texture);
-                return Il2CppStatus.Ok;
-            }
-            return status;
-        }
+        public Il2CppStatus TryGetNativeTexturePtr(IntPtr texture, out IntPtr nativePtr) =>
+            TextureGetNativeTexturePtr(texture, out nativePtr);
 
         public Il2CppStatus TryGetTextureSize(IntPtr texture, out int width, out int height)
         {
-            width = 0;
             height = 0;
-            var guard = CheckThread();
-            if (guard != Il2CppStatus.Ok) return guard;
-            if (texture == IntPtr.Zero) return Il2CppStatus.InvalidArgument;
-            var wStatus = transport.TextureGetWidth(texture, out width);
-            if (wStatus == Il2CppStatus.SymbolUnavailable && fallbacks?.TextureGetWidth != null)
-            {
-                width = fallbacks.TextureGetWidth(texture);
-                wStatus = Il2CppStatus.Ok;
-            }
-            if (wStatus != Il2CppStatus.Ok) return wStatus;
-
-            var hStatus = transport.TextureGetHeight(texture, out height);
-            if (hStatus == Il2CppStatus.SymbolUnavailable && fallbacks?.TextureGetHeight != null)
-            {
-                height = fallbacks.TextureGetHeight(texture);
-                hStatus = Il2CppStatus.Ok;
-            }
-            return hStatus;
+            var status = TextureGetWidth(texture, out width);
+            return status == Il2CppStatus.Ok ? TextureGetHeight(texture, out height) : status;
         }
 
         public void Dispose()
         {
             if (Thread.CurrentThread.ManagedThreadId != ownerThreadId)
                 throw new InvalidOperationException("Dispose must run on the Unity owner thread.");
+            (transport as NativeIl2CppIcallTransport)?.CheckDisposal();
             lock (lifecycleGate)
             {
                 if (disposed) return;
@@ -1300,7 +625,13 @@ namespace Ugevr.Il2Cpp
                 while (activeDiagCalls > 0)
                     Monitor.Wait(lifecycleGate);
             }
-            transport.Dispose();
+            try { transport.Dispose(); }
+            catch
+            {
+                // Failed native drain retains the DLL. Let the owner retry.
+                disposed = false;
+                throw;
+            }
         }
 
         static bool IsFinite(Il2CppVec3 v) =>

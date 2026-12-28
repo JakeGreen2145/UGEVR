@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cmath>
 
 #ifndef _M_X64
 #error Il2CppIcallBridge requires Windows x64
@@ -45,49 +46,12 @@ enum Il2CppResolutionSource : uint8_t {
 
 enum Il2CppSymbolId : uint32_t {
     Il2CppSymApplicationGetUnityVersion = 0,
-    Il2CppSymComponentGetTransform,
-    Il2CppSymComponentGetGameObject,
-    Il2CppSymBehaviourGetEnabled,
-    Il2CppSymBehaviourSetEnabled,
-    Il2CppSymBehaviourGetIsActiveAndEnabled,
-    Il2CppSymCameraGetMain,
-    Il2CppSymCameraGetTargetTexture,
-    Il2CppSymCameraSetTargetTexture,
-    Il2CppSymCameraGetProjectionMatrix,
-    Il2CppSymCameraSetProjectionMatrix,
-    Il2CppSymCameraResetProjectionMatrix,
-    Il2CppSymCameraGetWorldToCameraMatrix,
-    Il2CppSymCameraSetWorldToCameraMatrix,
-    Il2CppSymCameraResetWorldToCameraMatrix,
-    Il2CppSymCameraGetCullingMatrix,
-    Il2CppSymCameraSetCullingMatrix,
-    Il2CppSymCameraResetCullingMatrix,
-    Il2CppSymCameraGetRect,
-    Il2CppSymCameraSetRect,
-    Il2CppSymCameraGetFieldOfView,
-    Il2CppSymCameraSetFieldOfView,
-    Il2CppSymCameraGetNearClipPlane,
-    Il2CppSymCameraGetFarClipPlane,
-    Il2CppSymCameraGetCullingMask,
-    Il2CppSymCameraSetCullingMask,
-    Il2CppSymCameraRender,
-    Il2CppSymTransformGetPosition,
-    Il2CppSymTransformSetPosition,
-    Il2CppSymTransformGetRotation,
-    Il2CppSymTransformSetRotation,
-    Il2CppSymTransformGetLocalPosition,
-    Il2CppSymTransformSetLocalPosition,
-    Il2CppSymTransformGetLocalRotation,
-    Il2CppSymTransformSetLocalRotation,
-    Il2CppSymRenderTextureCreate,
-    Il2CppSymRenderTextureRelease,
-    Il2CppSymRenderTextureIsCreated,
-    Il2CppSymTextureGetNativeTexturePtr,
-    Il2CppSymTextureGetWidth,
-    Il2CppSymTextureGetHeight,
+#define UGEVR_ICALL(name, field, dispatch, rule, args, ...) Il2CppSym##name,
+#include "Il2CppIcallMethods.h"
+#undef UGEVR_ICALL
     Il2CppSymCount
 };
-static_assert(Il2CppSymCount == 41, "Update C# Il2CppSymbolId and Il2CppBridgeDiagnostics layout when adding symbols");
+static_assert(Il2CppSymCount == 41, "Check native and managed diagnostics layouts when adding symbols");
 
 constexpr uint64_t Il2CppCapCameraPose = 1ull << 0;
 constexpr uint64_t Il2CppCapCameraLocalPose = 1ull << 1;
@@ -123,6 +87,11 @@ static_assert(sizeof(Il2CppRect) == 16, "Il2CppRect must match UnityEngine.Rect"
 
 struct Il2CppMat4 {
     float m[16];
+
+    bool IsFinite() const noexcept {
+        for (float v : m) if (!std::isfinite(v)) return false;
+        return true;
+    }
 };
 static_assert(sizeof(Il2CppMat4) == 64, "Il2CppMat4 must match UnityEngine.Matrix4x4");
 
@@ -159,46 +128,9 @@ struct Il2CppFallbackTable {
     uint32_t size;
     uint32_t reserved;
     void* user;
-    Il2CppStatus(__cdecl* componentGetTransform)(void* user, void* component, void** outTransform);
-    Il2CppStatus(__cdecl* componentGetGameObject)(void* user, void* component, void** outGameObject);
-    Il2CppStatus(__cdecl* behaviourGetEnabled)(void* user, void* behaviour, uint8_t* outEnabled);
-    Il2CppStatus(__cdecl* behaviourSetEnabled)(void* user, void* behaviour, uint8_t enabled);
-    Il2CppStatus(__cdecl* behaviourGetIsActiveAndEnabled)(void* user, void* behaviour, uint8_t* outActive);
-    Il2CppStatus(__cdecl* cameraGetMain)(void* user, void** outCamera);
-    Il2CppStatus(__cdecl* cameraGetTargetTexture)(void* user, void* camera, void** outTexture);
-    Il2CppStatus(__cdecl* cameraSetTargetTexture)(void* user, void* camera, void* texture);
-    Il2CppStatus(__cdecl* cameraGetProjectionMatrix)(void* user, void* camera, Il2CppMat4* outMatrix);
-    Il2CppStatus(__cdecl* cameraSetProjectionMatrix)(void* user, void* camera, const Il2CppMat4* matrix);
-    Il2CppStatus(__cdecl* cameraResetProjectionMatrix)(void* user, void* camera);
-    Il2CppStatus(__cdecl* cameraGetWorldToCameraMatrix)(void* user, void* camera, Il2CppMat4* outMatrix);
-    Il2CppStatus(__cdecl* cameraSetWorldToCameraMatrix)(void* user, void* camera, const Il2CppMat4* matrix);
-    Il2CppStatus(__cdecl* cameraResetWorldToCameraMatrix)(void* user, void* camera);
-    Il2CppStatus(__cdecl* cameraGetCullingMatrix)(void* user, void* camera, Il2CppMat4* outMatrix);
-    Il2CppStatus(__cdecl* cameraSetCullingMatrix)(void* user, void* camera, const Il2CppMat4* matrix);
-    Il2CppStatus(__cdecl* cameraResetCullingMatrix)(void* user, void* camera);
-    Il2CppStatus(__cdecl* cameraGetRect)(void* user, void* camera, Il2CppRect* outRect);
-    Il2CppStatus(__cdecl* cameraSetRect)(void* user, void* camera, const Il2CppRect* rect);
-    Il2CppStatus(__cdecl* cameraGetFieldOfView)(void* user, void* camera, float* outFov);
-    Il2CppStatus(__cdecl* cameraSetFieldOfView)(void* user, void* camera, float fov);
-    Il2CppStatus(__cdecl* cameraGetNearClipPlane)(void* user, void* camera, float* outNear);
-    Il2CppStatus(__cdecl* cameraGetFarClipPlane)(void* user, void* camera, float* outFar);
-    Il2CppStatus(__cdecl* cameraGetCullingMask)(void* user, void* camera, int32_t* outMask);
-    Il2CppStatus(__cdecl* cameraSetCullingMask)(void* user, void* camera, int32_t mask);
-    Il2CppStatus(__cdecl* cameraRender)(void* user, void* camera);
-    Il2CppStatus(__cdecl* transformGetPosition)(void* user, void* transform, Il2CppVec3* outPosition);
-    Il2CppStatus(__cdecl* transformSetPosition)(void* user, void* transform, const Il2CppVec3* position);
-    Il2CppStatus(__cdecl* transformGetRotation)(void* user, void* transform, Il2CppQuat* outRotation);
-    Il2CppStatus(__cdecl* transformSetRotation)(void* user, void* transform, const Il2CppQuat* rotation);
-    Il2CppStatus(__cdecl* transformGetLocalPosition)(void* user, void* transform, Il2CppVec3* outPosition);
-    Il2CppStatus(__cdecl* transformSetLocalPosition)(void* user, void* transform, const Il2CppVec3* position);
-    Il2CppStatus(__cdecl* transformGetLocalRotation)(void* user, void* transform, Il2CppQuat* outRotation);
-    Il2CppStatus(__cdecl* transformSetLocalRotation)(void* user, void* transform, const Il2CppQuat* rotation);
-    Il2CppStatus(__cdecl* renderTextureCreate)(void* user, void* renderTexture, uint8_t* outCreated);
-    Il2CppStatus(__cdecl* renderTextureRelease)(void* user, void* renderTexture);
-    Il2CppStatus(__cdecl* renderTextureIsCreated)(void* user, void* renderTexture, uint8_t* outCreated);
-    Il2CppStatus(__cdecl* textureGetNativeTexturePtr)(void* user, void* texture, void** outPtr);
-    Il2CppStatus(__cdecl* textureGetWidth)(void* user, void* texture, int32_t* outWidth);
-    Il2CppStatus(__cdecl* textureGetHeight)(void* user, void* texture, int32_t* outHeight);
+#define UGEVR_ICALL(name, field, dispatch, rule, args, ...) Il2CppStatus(__cdecl* field)(void* user, __VA_ARGS__);
+#include "Il2CppIcallMethods.h"
+#undef UGEVR_ICALL
 };
 
 constexpr uint32_t Il2CppBridgeDiagnosticsVersion = 1;
@@ -255,66 +187,31 @@ public:
     Il2CppStatus Drain();
     Il2CppStatus ReadDiagnostics(Il2CppBridgeDiagnostics* outDiagnostics) const;
 
-    // Component / Behaviour
-    Il2CppStatus ComponentGetTransform(void* component, void** outTransform) const;
-    Il2CppStatus ComponentGetGameObject(void* component, void** outGameObject) const;
-    Il2CppStatus BehaviourGetEnabled(void* behaviour, uint8_t* outEnabled) const;
-    Il2CppStatus BehaviourSetEnabled(void* behaviour, uint8_t enabled) const;
-    Il2CppStatus BehaviourGetIsActiveAndEnabled(void* behaviour, uint8_t* outActive) const;
-
-    // Camera
-    Il2CppStatus CameraGetMain(void** outCamera) const;
-    Il2CppStatus CameraGetTargetTexture(void* camera, void** outTexture) const;
-    Il2CppStatus CameraSetTargetTexture(void* camera, void* texture) const;
-    Il2CppStatus CameraGetProjectionMatrix(void* camera, Il2CppMat4* outMatrix) const;
-    Il2CppStatus CameraSetProjectionMatrix(void* camera, const Il2CppMat4* matrix) const;
-    Il2CppStatus CameraResetProjectionMatrix(void* camera) const;
-    Il2CppStatus CameraGetWorldToCameraMatrix(void* camera, Il2CppMat4* outMatrix) const;
-    Il2CppStatus CameraSetWorldToCameraMatrix(void* camera, const Il2CppMat4* matrix) const;
-    Il2CppStatus CameraResetWorldToCameraMatrix(void* camera) const;
-    Il2CppStatus CameraGetCullingMatrix(void* camera, Il2CppMat4* outMatrix) const;
-    Il2CppStatus CameraSetCullingMatrix(void* camera, const Il2CppMat4* matrix) const;
-    Il2CppStatus CameraResetCullingMatrix(void* camera) const;
-    Il2CppStatus CameraGetRect(void* camera, Il2CppRect* outRect) const;
-    Il2CppStatus CameraSetRect(void* camera, const Il2CppRect* rect) const;
-    Il2CppStatus CameraGetFieldOfView(void* camera, float* outFov) const;
-    Il2CppStatus CameraSetFieldOfView(void* camera, float fov) const;
-    Il2CppStatus CameraGetNearClipPlane(void* camera, float* outNear) const;
-    Il2CppStatus CameraGetFarClipPlane(void* camera, float* outFar) const;
-    Il2CppStatus CameraGetCullingMask(void* camera, int32_t* outMask) const;
-    Il2CppStatus CameraSetCullingMask(void* camera, int32_t mask) const;
-    Il2CppStatus CameraRender(void* camera) const;
-
-    // Transform
-    Il2CppStatus TransformGetPosition(void* transform, Il2CppVec3* outPosition) const;
-    Il2CppStatus TransformSetPosition(void* transform, const Il2CppVec3* position) const;
-    Il2CppStatus TransformGetRotation(void* transform, Il2CppQuat* outRotation) const;
-    Il2CppStatus TransformSetRotation(void* transform, const Il2CppQuat* rotation) const;
-    Il2CppStatus TransformGetLocalPosition(void* transform, Il2CppVec3* outPosition) const;
-    Il2CppStatus TransformSetLocalPosition(void* transform, const Il2CppVec3* position) const;
-    Il2CppStatus TransformGetLocalRotation(void* transform, Il2CppQuat* outRotation) const;
-    Il2CppStatus TransformSetLocalRotation(void* transform, const Il2CppQuat* rotation) const;
-
-    // RenderTexture / Texture
-    Il2CppStatus RenderTextureCreate(void* renderTexture, uint8_t* outCreated) const;
-    Il2CppStatus RenderTextureRelease(void* renderTexture) const;
-    Il2CppStatus RenderTextureIsCreated(void* renderTexture, uint8_t* outCreated) const;
-    Il2CppStatus TextureGetNativeTexturePtr(void* texture, void** outPtr) const;
-    Il2CppStatus TextureGetWidth(void* texture, int32_t* outWidth) const;
-    Il2CppStatus TextureGetHeight(void* texture, int32_t* outHeight) const;
+#define UGEVR_ICALL(name, field, dispatch, rule, args, ...) Il2CppStatus name(__VA_ARGS__) const;
+#include "Il2CppIcallMethods.h"
+#undef UGEVR_ICALL
 
 private:
     Il2CppStatus CheckActiveMainThread() const;
     Il2CppStatus PrepareTargetSelf(void* managedObj, void** outNativeSelf) const;
     Il2CppStatus FinishReturnedObject(void* rawReturn, void** outManagedObj) const;
-    Il2CppStatus ReadManagedObject(Il2CppSymbolId id, void* target, void** result,
-        Il2CppStatus(__cdecl* fallback)(void*, void*, void**)) const;
     template<class T>
-    Il2CppStatus ReadScalar(Il2CppSymbolId id, void* target, T* result,
-        Il2CppStatus(__cdecl* fallback)(void*, void*, T*)) const;
+    Il2CppStatus ReadValue(Il2CppSymbolId id, Il2CppStatus(__cdecl* fallback)(void*, void*, T*),
+        void* target, T* result) const;
     template<class... Args>
-    Il2CppStatus InvokeCheckedVoid(Il2CppSymbolId id, void* target,
-        Il2CppStatus(__cdecl* fallback)(void*, void*, Args...), Args... args) const;
+    Il2CppStatus InvokeVoid(Il2CppSymbolId id, Il2CppStatus(__cdecl* fallback)(void*, void*, Args...),
+        void* target, Args... args) const;
+    template<class T>
+    Il2CppStatus InvokeStruct(Il2CppSymbolId id, Il2CppStatus(__cdecl* fallback)(void*, void*, T*),
+        void* target, T* value) const;
+    Il2CppStatus ReadStaticObject(Il2CppSymbolId id, decltype(Il2CppFallbackTable::cameraGetMain) fallback,
+        void** result) const;
+    Il2CppStatus SetTarget(Il2CppSymbolId id, decltype(Il2CppFallbackTable::cameraSetTargetTexture) fallback,
+        void* camera, void* texture) const;
+    Il2CppStatus SetFov(Il2CppSymbolId id, decltype(Il2CppFallbackTable::cameraSetFieldOfView) fallback,
+        void* camera, float fov) const;
+    Il2CppStatus SetEnabled(Il2CppSymbolId id, decltype(Il2CppFallbackTable::behaviourSetEnabled) fallback,
+        void* behaviour, uint8_t enabled) const;
     bool HasFallback(Il2CppSymbolId id) const;
     void ResolveSymbols();
     uint64_t ComputeCapabilities() const;
@@ -351,46 +248,6 @@ UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppBindExports(
 UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppDrain();
 UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppReadDiagnostics(Il2CppBridgeDiagnostics* outDiagnostics, uint32_t size);
 
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppComponentGetTransform(void* component, void** outTransform);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppComponentGetGameObject(void* component, void** outGameObject);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppBehaviourGetEnabled(void* behaviour, uint8_t* outEnabled);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppBehaviourSetEnabled(void* behaviour, uint8_t enabled);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppBehaviourGetIsActiveAndEnabled(void* behaviour, uint8_t* outActive);
-
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraGetMain(void** outCamera);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraGetTargetTexture(void* camera, void** outTexture);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraSetTargetTexture(void* camera, void* texture);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraGetProjectionMatrix(void* camera, Il2CppMat4* outMatrix);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraSetProjectionMatrix(void* camera, const Il2CppMat4* matrix);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraResetProjectionMatrix(void* camera);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraGetWorldToCameraMatrix(void* camera, Il2CppMat4* outMatrix);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraSetWorldToCameraMatrix(void* camera, const Il2CppMat4* matrix);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraResetWorldToCameraMatrix(void* camera);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraGetCullingMatrix(void* camera, Il2CppMat4* outMatrix);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraSetCullingMatrix(void* camera, const Il2CppMat4* matrix);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraResetCullingMatrix(void* camera);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraGetRect(void* camera, Il2CppRect* outRect);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraSetRect(void* camera, const Il2CppRect* rect);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraGetFieldOfView(void* camera, float* outFov);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraSetFieldOfView(void* camera, float fov);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraGetNearClipPlane(void* camera, float* outNear);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraGetFarClipPlane(void* camera, float* outFar);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraGetCullingMask(void* camera, int32_t* outMask);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraSetCullingMask(void* camera, int32_t mask);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppCameraRender(void* camera);
-
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppTransformGetPosition(void* transform, Il2CppVec3* outPosition);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppTransformSetPosition(void* transform, const Il2CppVec3* position);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppTransformGetRotation(void* transform, Il2CppQuat* outRotation);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppTransformSetRotation(void* transform, const Il2CppQuat* rotation);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppTransformGetLocalPosition(void* transform, Il2CppVec3* outPosition);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppTransformSetLocalPosition(void* transform, const Il2CppVec3* position);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppTransformGetLocalRotation(void* transform, Il2CppQuat* outRotation);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppTransformSetLocalRotation(void* transform, const Il2CppQuat* rotation);
-
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppRenderTextureCreate(void* renderTexture, uint8_t* outCreated);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppRenderTextureRelease(void* renderTexture);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppRenderTextureIsCreated(void* renderTexture, uint8_t* outCreated);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppTextureGetNativeTexturePtr(void* texture, void** outPtr);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppTextureGetWidth(void* texture, int32_t* outWidth);
-UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppTextureGetHeight(void* texture, int32_t* outHeight);
+#define UGEVR_ICALL(name, field, dispatch, rule, args, ...) UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2Cpp##name(__VA_ARGS__);
+#include "Il2CppIcallMethods.h"
+#undef UGEVR_ICALL

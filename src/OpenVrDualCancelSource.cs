@@ -16,8 +16,7 @@ namespace Ugevr
         public const ulong WestPressedMask=128,EastPressedMask=2;
         static bool Role(CVRSystem system,PairSourceHand hand)
         {
-            uint index=hand.Initial.RoleIndex.Value;
-            return system.GetTrackedDeviceIndexForControllerRole(hand.ExpectedRole)==index && system.GetTrackedDeviceClass(index)==ETrackedDeviceClass.Controller && system.GetControllerRoleForTrackedDeviceIndex(index)==hand.ExpectedRole;
+            return OpenVrController.RoleContext(system,hand.ExpectedRole,hand.Initial.RoleIndex.Value);
         }
         static bool FinalPins(CVRSystem system,PairSourceHand hand,string model)
         {
@@ -26,13 +25,7 @@ namespace Ugevr
             var serial=StringPropertyObservation.Read(system,index,ETrackedDeviceProperty.Prop_SerialNumber_String,"cancel_final_serial");
             var currentModel=StringPropertyObservation.Read(system,index,ETrackedDeviceProperty.Prop_ModelNumber_String,"cancel_final_model");
             if(!serial.Accepted || !currentModel.Accepted || serial.RawValue!=hand.PreSerial.RawValue || currentModel.RawValue!=model)return false;
-            for(int axis=0;axis<5;++axis)
-            {
-                var error=ETrackedPropertyError.TrackedProp_Success;
-                int kind=system.GetInt32TrackedDeviceProperty(index,(ETrackedDeviceProperty)((int)ETrackedDeviceProperty.Prop_Axis0Type_Int32+axis),ref error);
-                if(error!=ETrackedPropertyError.TrackedProp_Success || kind!=(axis==0?2:axis<3?3:0))return false;
-            }
-            return Role(system,hand);
+            return OpenVrController.Metadata(system,index,false) && Role(system,hand);
         }
         static bool Pinned(PairSourceHand hand,string model)
         {

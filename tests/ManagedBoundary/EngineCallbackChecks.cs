@@ -90,9 +90,43 @@ internal static class EngineCallbackChecks
         assert(gate.Stop() && gate.State == "stopped", "Stop while suspended");
         RejectInactive("stopped");
         Reject(() => gate.EndFrame(suspended), "queued callback after suspended teardown");
+        CheckRetirement(assert);
         CheckHeartbeat(assert);
         CheckStartup(assert);
         ExistingXrChecks.Run();
+    }
+
+    static void CheckRetirement(Action<bool,string> assert)
+    {
+        var gate = new EngineCallbacks();
+        int released = 0, attempts = 0;
+        bool terminal = false;
+        assert(gate.BeginSession(final => {
+            assert(!gate.Running && !gate.Resume() && !gate.EnterWork(), "Retiring callbacks cannot reenter");
+            ++released;
+            terminal = final;
+        }, () => {
+            ++attempts;
+            gate.RetryDrain();
+            return attempts == 2;
+        }), "Start session work");
+        var rival = new EngineCallbacks();
+        gate.RetryDrain();
+        assert(!rival.BeginSession(null, () => true) && !rival.StartInjector(), "Busy domain rejects both routes");
+        assert(!gate.EnterWork(), "Reject nested work during startup");
+        gate.LeaveWork();
+        assert(gate.EnterWork() && gate.Suspend() && !gate.Running && !gate.Resume() && released == 0,
+            "A stop inside an eye immediately closes admission and defers resource release");
+        gate.LeaveWork();
+        assert(released == 1 && !terminal && gate.Resume(), "Resume after full unwind");
+        assert(gate.EnterWork() && gate.Suspend() && gate.Stop() && released == 1,
+            "Destroy supersedes pending suspension");
+        gate.LeaveWork();
+        assert(released == 2 && terminal && !gate.Stop() && !gate.EnterWork(), "Only one terminal retirement");
+        assert(attempts == 1 && !rival.StartInjector(), "Terminal stop must await confirmed drain");
+        gate.RetryDrain();
+        gate.RetryDrain();
+        assert(attempts == 2 && released == 2, "Retry native release once without repeating service cleanup");
     }
 
     static void CheckStartup(Action<bool,string> assert)

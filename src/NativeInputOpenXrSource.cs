@@ -10,6 +10,23 @@ namespace Ugevr
         public float Trigger;
         public float Squeeze;
         public uint Buttons;
+
+        internal OpenXrHandSnapshot(bool connected, float x, float y, float trigger, float squeeze, uint buttons)
+        {
+            Connected = connected;
+            ThumbstickX = x;
+            ThumbstickY = y;
+            Trigger = trigger;
+            Squeeze = squeeze;
+            Buttons = buttons;
+        }
+
+        internal NativeInputHandState ToNative(bool valid)
+        {
+            return valid && Connected
+                ? NativeInputHandState.FromConnectedHand(ThumbstickX, ThumbstickY, Trigger, Squeeze, Buttons)
+                : default(NativeInputHandState);
+        }
     }
 
     public struct OpenXrControllerSnapshot
@@ -26,9 +43,7 @@ namespace Ugevr
     {
         private OpenXrControllerSnapshot latest;
 
-        // Shared startup gate used by Injector.OpenXR.cs: refuses activation with
-        // an explicit diagnostic if routing is opted-in without an active OpenXR
-        // action route (-ugevrPairedActions), preventing silent no-input "enabled" state.
+        // Live motion and scripted actions both require an active OpenXR route.
         public static NativeInputRuntimeHost TryStartHost(
             NativeInputRoutingConfig routing,
             bool hasOpenXrActionRoute,
@@ -37,15 +52,7 @@ namespace Ugevr
             Action<string> logInfo,
             Action<string> logWarning)
         {
-            return TryStartHost(
-                routing,
-                hasOpenXrActionRoute,
-                source,
-                customTransport,
-                null,
-                null,
-                logInfo,
-                logWarning);
+            return TryStartHost(routing, hasOpenXrActionRoute, source, customTransport, null, null, logInfo, logWarning);
         }
 
         public static NativeInputRuntimeHost TryStartHost(
@@ -57,15 +64,7 @@ namespace Ugevr
             Action<string> logInfo,
             Action<string> logWarning)
         {
-            return TryStartHost(
-                routing,
-                hasOpenXrActionRoute,
-                source,
-                customTransport,
-                optionalHapticsRouter,
-                null,
-                logInfo,
-                logWarning);
+            return TryStartHost(routing, hasOpenXrActionRoute, source, customTransport, optionalHapticsRouter, null, logInfo, logWarning);
         }
 
         public static NativeInputRuntimeHost TryStartHost(
@@ -88,20 +87,8 @@ namespace Ugevr
                 }
                 return null;
             }
-            var bridge = new NativeInputCoordinatorBridge(true, customTransport);
-            var host = new NativeInputRuntimeHost(
-                routing,
-                bridge,
-                source,
-                optionalHapticsRouter,
-                optionalSixDofProvider,
-                logInfo,
-                logWarning);
-            if (!host.Start())
-            {
-                return null;
-            }
-            return host;
+            return NativeInputRuntimeHost.TryStart(routing, source, customTransport ?? NativeInputCoordinatorBridge.OpenXr,
+                logInfo, logWarning, optionalHapticsRouter, optionalSixDofProvider);
         }
 
         public void Clear()
@@ -130,63 +117,17 @@ namespace Ugevr
             float rightSqueeze,
             uint rightPrimary)
         {
-            if (!valid || (!leftConnected && !rightConnected))
-            {
-                latest = default(OpenXrControllerSnapshot);
-                return;
-            }
-
-            latest.Valid = true;
+            latest.Valid = valid;
             latest.TimestampNs = displayTimeNs > 0L ? (ulong)displayTimeNs : 0UL;
-
-            latest.Left.Connected = leftConnected;
-            latest.Left.ThumbstickX = leftConnected ? SanitizeAxis(leftX, -1.0f, 1.0f) : 0.0f;
-            latest.Left.ThumbstickY = leftConnected ? SanitizeAxis(leftY, -1.0f, 1.0f) : 0.0f;
-            latest.Left.Trigger = leftConnected ? SanitizeAxis(leftTrigger, 0.0f, 1.0f) : 0.0f;
-            latest.Left.Squeeze = leftConnected ? SanitizeAxis(leftSqueeze, 0.0f, 1.0f) : 0.0f;
-            latest.Left.Buttons = (leftConnected && leftPrimary != 0u) ? (uint)NativeInputHandButtons.Primary : 0u;
-
-            latest.Right.Connected = rightConnected;
-            latest.Right.ThumbstickX = rightConnected ? SanitizeAxis(rightX, -1.0f, 1.0f) : 0.0f;
-            latest.Right.ThumbstickY = rightConnected ? SanitizeAxis(rightY, -1.0f, 1.0f) : 0.0f;
-            latest.Right.Trigger = rightConnected ? SanitizeAxis(rightTrigger, 0.0f, 1.0f) : 0.0f;
-            latest.Right.Squeeze = rightConnected ? SanitizeAxis(rightSqueeze, 0.0f, 1.0f) : 0.0f;
-            latest.Right.Buttons = (rightConnected && rightPrimary != 0u) ? (uint)NativeInputHandButtons.Primary : 0u;
+            latest.Left = new OpenXrHandSnapshot(leftConnected, leftX, leftY, leftTrigger, leftSqueeze,
+                leftPrimary != 0u ? (uint)NativeInputHandButtons.Primary : 0u);
+            latest.Right = new OpenXrHandSnapshot(rightConnected, rightX, rightY, rightTrigger, rightSqueeze,
+                rightPrimary != 0u ? (uint)NativeInputHandButtons.Primary : 0u);
         }
 
         public bool TrySampleControllers(ref NativeInputControllerPair pair)
         {
-            if (!latest.Valid || (!latest.Left.Connected && !latest.Right.Connected))
-            {
-                pair.Left = default(NativeInputHandState);
-                pair.Right = default(NativeInputHandState);
-                return false;
-            }
-
-            pair.TimestampNs = latest.TimestampNs;
-            CopyHand(ref latest.Left, out pair.Left);
-            CopyHand(ref latest.Right, out pair.Right);
-            return true;
-        }
-
-        private static void CopyHand(ref OpenXrHandSnapshot src, out NativeInputHandState dst)
-        {
-            dst = default(NativeInputHandState);
-            if (!src.Connected) return;
-            dst.Connected = 1u;
-            dst.ThumbstickX = SanitizeAxis(src.ThumbstickX, -1.0f, 1.0f);
-            dst.ThumbstickY = SanitizeAxis(src.ThumbstickY, -1.0f, 1.0f);
-            dst.Trigger = SanitizeAxis(src.Trigger, 0.0f, 1.0f);
-            dst.Grip = SanitizeAxis(src.Squeeze, 0.0f, 1.0f);
-            dst.Buttons = src.Buttons;
-        }
-
-        private static float SanitizeAxis(float value, float min, float max)
-        {
-            if (float.IsNaN(value) || float.IsInfinity(value)) return 0.0f;
-            if (value < min) return min;
-            if (value > max) return max;
-            return value;
+            return pair.Publish(latest.TimestampNs, latest.Left.ToNative(latest.Valid), latest.Right.ToNative(latest.Valid));
         }
     }
 }

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "StereoColor.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 
@@ -13,7 +14,7 @@ enum class EyeEncoding { Typed, LinearRGBA8 };
 enum class TransferResult {
     CopiesIssued, MissingInput, AliasedTexture, WrongDevice, UnsupportedLayout,
     UnsupportedSamples, UnsupportedFormat, FormatMismatch, SizeMismatch, DeviceLost, ConversionFailed,
-    DepthIndex, DepthLayout, DepthFormat, DepthConversion
+    DepthIndex, DepthLayout, DepthFormat, DepthConversion, DepthUnverified
 };
 
 // Per-generation resources only. No borrowed Unity or swapchain views survive Draw.
@@ -56,7 +57,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> deferred;
 };
 
-bool MatchesStorage(DXGI_FORMAT storage, DXGI_FORMAT negotiated) noexcept;
+using ugevr::MatchesStorage;
 
 // Device-verified immediate context handle (non-owning device pointer + ComPtr context).
 // Can only be populated via TryVerify(), which obtains the immediate context directly

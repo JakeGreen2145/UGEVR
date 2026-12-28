@@ -1,16 +1,7 @@
 #include "OpenXRD3D12Instance.h"
 
 namespace ugevr::openxr {
-namespace {
-struct D3D12Graphics {
-    using Dispatch = D3D12SessionDispatch;
-    static constexpr auto extension = XR_KHR_D3D12_ENABLE_EXTENSION_NAME;
-    static constexpr auto requirements = "xrGetD3D12GraphicsRequirementsKHR";
-    static constexpr auto limit = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
-};
-}
-
-struct D3D12Instance::State : detail::InstanceCore<D3D12Graphics> {
+struct D3D12Instance::State : detail::InstanceCore<detail::D3D12Graphics> {
     std::optional<D3D12Session> session;
     State* next = nullptr;
 
@@ -30,8 +21,9 @@ bool D3D12Instance::IsDepthHandoffEnvEnabled() noexcept {
     return len == 1 && value[0] == L'1';
 }
 
-D3D12Instance::D3D12Instance(uint64_t& lastGeneration, bool requestDepthHandoff)
+D3D12Instance::D3D12Instance(uint64_t& lastGeneration, bool requestDepthHandoff, bool requestEyeGaze)
     : counter(lastGeneration), state(std::make_unique<State>()) {
+    state->requestEyeGaze = requestEyeGaze;
     state->requestDepth = requestDepthHandoff;
     state->requestSpaceWarp = requestDepthHandoff;
 }
@@ -74,7 +66,11 @@ bool D3D12Instance::CreateSession(ID3D12Device* device, ID3D12CommandQueue* queu
     auto& session = state->session.emplace(state->api, counter);
     return session.Create(state->instance, state->system, device, queue,
                           state->status.width, state->status.height, format,
-                          state->depthEnabled, state->spaceWarpEnabled, flightSlots);
+                          state->status.depthEnabled, state->status.spaceWarpEnabled, flightSlots);
+}
+
+bool D3D12Instance::AttachProjection(std::shared_ptr<D3D12ProjectionProducer> producer) noexcept {
+    return state->session && state->session->AttachProjection(std::move(producer));
 }
 
 bool D3D12Instance::AttachInput(std::unique_ptr<SessionInput> input) noexcept {
@@ -85,14 +81,16 @@ XrResult D3D12Instance::SampleInput(const Frame& frame) noexcept {
     return state->session ? state->session->SampleInput(frame) : XR_ERROR_SESSION_NOT_RUNNING;
 }
 
-void D3D12Instance::FailInput(const Frame& frame, XrResult result) noexcept {
-    if (state->session) state->session->FailInput(frame, result);
+bool D3D12Instance::RequestExit() noexcept {
+    return state->session && state->session->RequestExit(state->ExitRequest());
 }
 
-bool D3D12Instance::RequestExit(PFN_xrGetInstanceProcAddr get) noexcept {
-    PFN_xrVoidFunction request{};
-    return state->session && get && get(state->instance, "xrRequestExitSession", &request) == XR_SUCCESS &&
-        request && state->session->RequestExit(detail::Function<PFN_xrRequestExitSession>(request));
+bool D3D12Instance::CheckExtent(bool& changed) const noexcept {
+    StereoExtent extent;
+    changed = false;
+    if (!state->QueryExtent(extent)) return false;
+    changed = extent.width != state->status.width || extent.height != state->status.height;
+    return true;
 }
 
 bool D3D12Instance::Poll() { return state->status.ready && state->session && state->session->Poll(); }

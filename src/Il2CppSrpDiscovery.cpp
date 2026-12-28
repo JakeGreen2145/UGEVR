@@ -12,22 +12,6 @@ enum class SehReadResult : uint8_t {
     ReadFault = 2,
 };
 
-template <typename FnPtr>
-FnPtr ResolveAny(
-    void* (*resolver)(const char*),
-    const char* const* names,
-    size_t count) noexcept {
-    if (!resolver || !names) return nullptr;
-    for (size_t i = 0u; i < count; ++i) {
-        if (names[i]) {
-            if (void* fn = resolver(names[i])) {
-                return reinterpret_cast<FnPtr>(fn);
-            }
-        }
-    }
-    return nullptr;
-}
-
 void SafeCopyCString(char* dst, size_t dstCap, const char* src) noexcept {
     if (!dst || dstCap == 0u) return;
     if (!src) {
@@ -256,16 +240,17 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::Initialize(
     marshalUser_ = marshalUser;
     diagnostics_.hasMarshalCallback = (marshalNativeObject_ != nullptr);
 
-    (void)api_->FindClass("UnityEngine.Rendering", "RenderPipelineAsset", &renderPipelineAssetClass_, "UnityEngine.CoreModule", false);
-    (void)api_->FindClass("UnityEngine.Rendering", "RenderPipeline", &renderPipelineClass_, "UnityEngine.CoreModule", false);
+    auto renderingClass = [&](const char* name) {
+        return api_->FindUnityClass(name, "UnityEngine.CoreModule", "UnityEngine.Rendering");
+    };
+    renderPipelineAssetClass_ = renderingClass("RenderPipelineAsset");
+    renderPipelineClass_ = renderingClass("RenderPipeline");
     diagnostics_.hasRenderPipelineAssetClass = (renderPipelineAssetClass_ != nullptr);
     diagnostics_.hasRenderPipelineClass = (renderPipelineClass_ != nullptr);
 
     // Optional managed static field fallback: RenderPipelineManager.s_CurrentPipeline
     if (HasCapability(api_->Capabilities(), Il2CppRuntimeCapabilities::StaticFields)) {
-        Il2CppClass* rpmClass = nullptr;
-        if (api_->FindClass("UnityEngine.Rendering", "RenderPipelineManager", &rpmClass, "UnityEngine.CoreModule", false) == Il2CppRuntimeStatus::Ok &&
-            rpmClass != nullptr) {
+        if (auto* rpmClass = renderingClass("RenderPipelineManager")) {
             if (api_->FindField(rpmClass, "s_CurrentPipeline", &currentPipelineStaticField_, false) != Il2CppRuntimeStatus::Ok) {
                 (void)api_->FindField(rpmClass, "<currentPipeline>k__BackingField", &currentPipelineStaticField_, false);
             }
@@ -273,78 +258,28 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::Initialize(
     }
     diagnostics_.hasRenderPipelineManagerStaticField = (currentPipelineStaticField_ != nullptr);
 
-    auto resolver = reinterpret_cast<ResolveIcallFn>(GetProcAddress(runtimeApi.Module(), "il2cpp_resolve_icall"));
+    auto resolver = runtimeApi.Exports().resolve_icall;
     diagnostics_.hasResolveIcallExport = (resolver != nullptr);
 
-    static constexpr const char* kDirectGraphicsCurrent[] = {
-        "UnityEngine.Rendering.GraphicsSettings::get_INTERNAL_currentRenderPipeline",
-        "UnityEngine.Rendering.GraphicsSettings::get_currentRenderPipeline",
-    };
-    static constexpr const char* kMarshalledGraphicsCurrent[] = {
-        "UnityEngine.Rendering.GraphicsSettings::get_INTERNAL_currentRenderPipeline_Injected",
-        "UnityEngine.Rendering.GraphicsSettings::get_currentRenderPipeline_Injected",
-    };
-    static constexpr const char* kDirectQualityPipeline[] = {
-        "UnityEngine.QualitySettings::get_INTERNAL_renderPipeline",
-        "UnityEngine.QualitySettings::get_renderPipeline",
-    };
-    static constexpr const char* kMarshalledQualityPipeline[] = {
-        "UnityEngine.QualitySettings::get_INTERNAL_renderPipeline_Injected",
-        "UnityEngine.QualitySettings::get_renderPipeline_Injected",
-    };
-    static constexpr const char* kDirectGraphicsDefault[] = {
-        "UnityEngine.Rendering.GraphicsSettings::get_INTERNAL_defaultRenderPipeline",
-        "UnityEngine.Rendering.GraphicsSettings::get_defaultRenderPipeline",
-        "UnityEngine.Rendering.GraphicsSettings::get_renderPipelineAsset",
-    };
-    static constexpr const char* kMarshalledGraphicsDefault[] = {
-        "UnityEngine.Rendering.GraphicsSettings::get_INTERNAL_defaultRenderPipeline_Injected",
-        "UnityEngine.Rendering.GraphicsSettings::get_defaultRenderPipeline_Injected",
-        "UnityEngine.Rendering.GraphicsSettings::get_renderPipelineAsset_Injected",
-    };
-    static constexpr const char* kManagerCurrentIcalls[] = {
-        "UnityEngine.Rendering.RenderPipelineManager::get_currentPipeline",
-    };
-
+    uint32_t sources = diagnostics_.hasRenderPipelineManagerStaticField ? 1u : 0u;
     if (resolver) {
-        GetPtrNoArgsFn directCurrent = ResolveAny<GetPtrNoArgsFn>(resolver, kDirectGraphicsCurrent, 2u);
-        GetPtrNoArgsFn directQuality = ResolveAny<GetPtrNoArgsFn>(resolver, kDirectQualityPipeline, 2u);
-        GetPtrNoArgsFn directDefault = ResolveAny<GetPtrNoArgsFn>(resolver, kDirectGraphicsDefault, 3u);
-        const uint32_t directHits =
-            (directCurrent ? 1u : 0u) + (directQuality ? 1u : 0u) + (directDefault ? 1u : 0u);
-
-        GetPtrNoArgsFn marshalledCurrent = ResolveAny<GetPtrNoArgsFn>(resolver, kMarshalledGraphicsCurrent, 2u);
-        GetPtrNoArgsFn marshalledQuality = ResolveAny<GetPtrNoArgsFn>(resolver, kMarshalledQualityPipeline, 2u);
-        GetPtrNoArgsFn marshalledDefault = ResolveAny<GetPtrNoArgsFn>(resolver, kMarshalledGraphicsDefault, 3u);
-        const uint32_t marshalledHits =
-            (marshalledCurrent ? 1u : 0u) + (marshalledQuality ? 1u : 0u) + (marshalledDefault ? 1u : 0u);
-
-        if (marshalledHits > 0u || directHits > 0u) {
-            const bool marshalled = marshalledHits > directHits;
-            diagnostics_.abiMode = marshalled
-                ? Il2CppSrpAbiMode::Marshalled6000
-                : Il2CppSrpAbiMode::Direct2018To2023;
-
-            getGraphicsCurrentPipeline_ = marshalled ? marshalledCurrent : directCurrent;
-            getQualityRenderPipeline_ = marshalled ? marshalledQuality : directQuality;
-            getGraphicsDefaultPipeline_ = marshalled ? marshalledDefault : directDefault;
-        }
-
-        // RenderPipelineManager.get_currentPipeline always returns managed RenderPipeline (System.Object).
-        getManagerCurrentPipeline_ = ResolveAny<GetPtrNoArgsFn>(resolver, kManagerCurrentIcalls, 1u);
+        IcallProbe probe(resolver);
+        const auto current = probe.Probe("UnityEngine.Rendering.GraphicsSettings::get_INTERNAL_currentRenderPipeline",
+            "UnityEngine.Rendering.GraphicsSettings::get_currentRenderPipeline");
+        const auto quality = probe.Probe("UnityEngine.QualitySettings::get_INTERNAL_renderPipeline",
+            "UnityEngine.QualitySettings::get_renderPipeline");
+        const auto defaults = probe.Probe("UnityEngine.Rendering.GraphicsSettings::get_INTERNAL_defaultRenderPipeline",
+            "UnityEngine.Rendering.GraphicsSettings::get_defaultRenderPipeline",
+            "UnityEngine.Rendering.GraphicsSettings::get_renderPipelineAsset");
+        diagnostics_.abiMode = probe.Select(Il2CppSrpAbiMode::Unknown);
+        UnityIcalls calls(resolver, diagnostics_.abiMode);
+        diagnostics_.hasGraphicsSettingsCurrentIcall = calls.Bind(getGraphicsCurrentPipeline_, current);
+        diagnostics_.hasQualitySettingsPipelineIcall = calls.Bind(getQualityRenderPipeline_, quality);
+        diagnostics_.hasGraphicsSettingsDefaultIcall = calls.Bind(getGraphicsDefaultPipeline_, defaults);
+        diagnostics_.hasRenderPipelineManagerIcall = calls.BindExact(getManagerCurrentPipeline_,
+            "UnityEngine.Rendering.RenderPipelineManager::get_currentPipeline");
+        sources += calls.count;
     }
-
-    diagnostics_.hasGraphicsSettingsCurrentIcall = (getGraphicsCurrentPipeline_ != nullptr);
-    diagnostics_.hasQualitySettingsPipelineIcall = (getQualityRenderPipeline_ != nullptr);
-    diagnostics_.hasGraphicsSettingsDefaultIcall = (getGraphicsDefaultPipeline_ != nullptr);
-    diagnostics_.hasRenderPipelineManagerIcall = (getManagerCurrentPipeline_ != nullptr);
-
-    uint32_t sources = 0u;
-    if (diagnostics_.hasGraphicsSettingsCurrentIcall) ++sources;
-    if (diagnostics_.hasQualitySettingsPipelineIcall) ++sources;
-    if (diagnostics_.hasGraphicsSettingsDefaultIcall) ++sources;
-    if (diagnostics_.hasRenderPipelineManagerIcall) ++sources;
-    if (diagnostics_.hasRenderPipelineManagerStaticField) ++sources;
     diagnostics_.resolvedSourceCount = sources;
 
     if (sources == 0u) {

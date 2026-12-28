@@ -4,20 +4,6 @@ using static NativeInputFixtures;
 
 static class NativeInputTwoHandedAimSolverChecks
 {
-    private static NativeInputHandPose MakePose(
-        float px, float py, float pz,
-        float qx, float qy, float qz, float qw,
-        ulong ts)
-    {
-        var p = new NativeInputHandPose();
-        p.IsTracked = true;
-        p.PoseValid = true;
-        p.Position = new NativeInputVec3(px, py, pz);
-        p.Rotation = new NativeInputQuat(qx, qy, qz, qw);
-        p.TimestampNs = ts;
-        return p;
-    }
-
     public static void Run(Action<bool, string> assert)
     {
         // 1. Env opt-in defaults OFF and disabled solver allocates 0 B.
@@ -26,8 +12,8 @@ static class NativeInputTwoHandedAimSolverChecks
         var snap = new NativeInputSixDofSnapshot
         {
             TimestampNs = 100UL,
-            RightHand = MakePose(0.2f, 1.0f, 0.2f, 0f, 0f, 0f, 1f, 100UL),
-            LeftHand = MakePose(0.2f, 1.0f, 0.7f, 0f, 0f, 0f, 1f, 100UL),
+            RightHand = MakePose(0.2f, 1.0f, 0.2f, 100UL),
+            LeftHand = MakePose(0.2f, 1.0f, 0.7f, 100UL),
             Valid = true,
         };
 
@@ -36,21 +22,19 @@ static class NativeInputTwoHandedAimSolverChecks
         NativeInputHandPose solved;
         bool isTwoHanded;
         NativeInputTwoHandedAimDiagnostics diag;
-        long disabledBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 200; i++)
+        NoAllocations.OnAnyThread(assert, 200, i =>
         {
             assert(!disabled.Solve(ref snap, out solved, out isTwoHanded) && !isTwoHanded,
                 "Disabled two-handed aim solver returns false");
-        }
-        long disabledAlloc = GC.GetTotalAllocatedBytes(true) - disabledBefore;
+        });
         disabled.ReadDiagnostics(out diag);
-        assert(disabledAlloc == 0L && diag.FramesSolved == 0UL,
-            "Disabled two-handed aim solver allocates 0 B and solves 0 frames (got " + disabledAlloc + ")");
+        assert(diag.FramesSolved == 0UL,
+            "Disabled two-handed aim solver solves 0 frames");
 
         // 2. Orthogonal +X aim (support hand +0.5m along +X from dominant hand).
         var solver = new NativeInputTwoHandedAimSolver(true, NativeInputTwoHandedAimConfig.DefaultRightHanded());
-        snap.RightHand = MakePose(0.0f, 1.2f, 0.0f, 0f, 0f, 0f, 1f, 200UL);
-        snap.LeftHand = MakePose(0.5f, 1.2f, 0.0f, 0f, 0f, 0f, 1f, 200UL);
+        snap.RightHand = MakePose(0.0f, 1.2f, 0.0f, 200UL);
+        snap.LeftHand = MakePose(0.5f, 1.2f, 0.0f, 200UL);
         assert(solver.Solve(ref snap, out solved, out isTwoHanded) && isTwoHanded && solved.PoseValid,
             "Two-handed aim solve succeeds for +X grip vector");
 
@@ -64,8 +48,8 @@ static class NativeInputTwoHandedAimSolverChecks
 
         // 3. Pitched + rolled aim (dominant hand rolled +90 deg around Z, aiming diagonally up-forward).
         float invSqrt2 = (float)(1.0 / Math.Sqrt(2.0));
-        snap.RightHand = MakePose(0.0f, 1.0f, 0.0f, 0f, 0f, invSqrt2, invSqrt2, 300UL); // rolled +90 deg Z -> domUp = (-1,0,0)
-        snap.LeftHand = MakePose(0.0f, 1.3f, 0.4f, 0f, 0f, 0f, 1f, 300UL); // delta = (0, 0.3, 0.4), len=0.5 -> fwd=(0, 0.6, 0.8)
+        snap.RightHand = MakePose(0.0f, 1.0f, 0.0f, 300UL, new NativeInputQuat(0f, 0f, invSqrt2, invSqrt2)); // rolled +90 deg Z -> domUp = (-1,0,0)
+        snap.LeftHand = MakePose(0.0f, 1.3f, 0.4f, 300UL); // delta = (0, 0.3, 0.4), len=0.5 -> fwd=(0, 0.6, 0.8)
         assert(solver.Solve(ref snap, out solved, out isTwoHanded) && isTwoHanded,
             "Pitched + rolled two-handed aim solve succeeds");
         aimFwd = NativeInputQuat.RotateVector(ref solved.Rotation, ref unitZ);
@@ -75,16 +59,15 @@ static class NativeInputTwoHandedAimSolverChecks
             "Pitched + rolled aim follows dominant hand roll stability");
 
         // 4. Collinear straight-up aim (forward parallel to domUp) still produces valid unit quaternion.
-        snap.RightHand = MakePose(0.0f, 1.0f, 0.0f, 0f, 0f, 0f, 1f, 400UL);
-        snap.LeftHand = MakePose(0.0f, 1.5f, 0.0f, 0f, 0f, 0f, 1f, 400UL);
+        snap.RightHand = MakePose(0.0f, 1.0f, 0.0f, 400UL);
+        snap.LeftHand = MakePose(0.0f, 1.5f, 0.0f, 400UL);
         assert(solver.Solve(ref snap, out solved, out isTwoHanded) && isTwoHanded,
             "Collinear straight-up aim succeeds via right-axis fallback");
         aimFwd = NativeInputQuat.RotateVector(ref solved.Rotation, ref unitZ);
         assert(Math.Abs(aimFwd.Y - 1.0f) < 1e-4f, "Collinear straight-up aim points +Z straight up");
 
         // 5. 1,200 steady-state frames allocate 0 B.
-        long steadyBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 1200; i++)
+        NoAllocations.OnAnyThread(assert, 1200, i =>
         {
             ulong ts = (ulong)(1000 + i);
             snap.TimestampNs = ts;
@@ -95,10 +78,7 @@ static class NativeInputTwoHandedAimSolverChecks
             snap.LeftHand.TimestampNs = ts;
             assert(solver.Solve(ref snap, out solved, out isTwoHanded) && isTwoHanded && solved.PoseValid,
                 "Steady-state two-handed aim solve succeeds");
-        }
-        long steadyAlloc = GC.GetTotalAllocatedBytes(true) - steadyBefore;
-        assert(steadyAlloc == 0L,
-            "1200 steady-state two-handed aim frames allocate 0 B (got " + steadyAlloc + ")");
+        });
 
         // 6. Coincident hands (< MinGripDistance) and out-of-range (> MaxGripDistance) fall back cleanly.
         snap.LeftHand.Position = snap.RightHand.Position;
@@ -126,11 +106,11 @@ static class NativeInputTwoHandedAimSolverChecks
 
         // 8. Moving only the support hand changes orientation and marks synthesized velocity invalid
         // (while single-hand fallback preserves valid dominant velocity).
-        var velDom = MakePose(0.0f, 1.0f, 0.0f, 0f, 0f, 0f, 1f, 8000UL);
+        var velDom = MakePose(0.0f, 1.0f, 0.0f, 8000UL);
         velDom.VelocityValid = true;
         velDom.LinearVelocity = NativeInputVec3.Zero;
         velDom.AngularVelocity = NativeInputVec3.Zero;
-        var velSup = MakePose(0.0f, 1.0f, 0.5f, 0f, 0f, 0f, 1f, 8000UL);
+        var velSup = MakePose(0.0f, 1.0f, 0.5f, 8000UL);
         NativeInputHandPose poseA, poseB;
         bool twoA, twoB;
         assert(solver.SolveHands(ref velDom, ref velSup, out poseA, out twoA) && twoA && !poseA.VelocityValid,

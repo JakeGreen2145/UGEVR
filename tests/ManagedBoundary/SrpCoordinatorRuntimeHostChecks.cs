@@ -5,6 +5,22 @@ using UnityEngine;
 
 static class SrpCoordinatorRuntimeHostChecks
 {
+    struct CameraEyes : IStereoEyePass
+    {
+        internal Camera camera;
+        internal int draws;
+        internal Action<int> afterDraw;
+        public bool Current => camera;
+        public bool Draw(int index, RenderTexture target, StereoFrameExecutor frame)
+        {
+            if (index != (draws++ & 1)) return false;
+            using (var eye = frame.BeginEye(index, camera))
+                if (!eye.Active) return false;
+            afterDraw?.Invoke(index);
+            return true;
+        }
+    }
+
     sealed class VignetteFixture : MonoBehaviour
     {
         public bool ThrowOnDisable;
@@ -73,18 +89,13 @@ static class SrpCoordinatorRuntimeHostChecks
         }
     }
 
-    static class MockPollingOnlySrpManager
-    {
-        public struct Context { }
-        public static event Action<Context, Camera> beginCameraRendering;
-        public static event Action<Context, Camera> endCameraRendering;
-        public static void FireCameraBegin(Camera cam) => beginCameraRendering?.Invoke(default(Context), cam);
-        public static void FireCameraEnd(Camera cam) => endCameraRendering?.Invoke(default(Context), cam);
-    }
-
     sealed class MockUrpAsset { }
-    sealed class MockUniversalRenderPipelineAsset { }
-    sealed class MockHDRenderPipelineAsset { }
+    class MockUniversalRenderPipelineAsset
+    {
+        public int msaaSampleCount => 1;
+        public bool supportsHDR => false;
+    }
+    sealed class MockHDRenderPipelineAsset : MockUniversalRenderPipelineAsset { }
 
     static SrpBindingTargets CreateTargets()
     {
@@ -109,8 +120,60 @@ static class SrpCoordinatorRuntimeHostChecks
         check(!disabled.Enabled && !enabled(disabled), key + " requires the coordinator");
     }
 
+    sealed class ProbeList { public List<int> Items = new List<int>(); }
+    sealed class PooledLists
+    {
+        public int cullingResults = 0;
+        public List<int> Direct;
+        public ProbeList Wrapped;
+    }
+
+    static void CheckPooledLists(Action<bool, string> check)
+    {
+        var copy = (Action<PooledLists, PooledLists>)HdrpCullResultsBridge.CompileReferenceCullResultsCopier(typeof(PooledLists));
+        var src = new PooledLists { Direct = new List<int> { 1 }, Wrapped = new ProbeList() };
+        src.Wrapped.Items.Add(2);
+        var dst = new PooledLists { Direct = src.Direct, Wrapped = src.Wrapped };
+        copy(src, dst);
+        src.Direct.Clear();
+        src.Wrapped.Items.Clear();
+        check(dst.Direct[0] == 1 && dst.Wrapped.Items[0] == 2, "Releasing one eye preserves the other eye's pooled lists");
+        var retained = dst.Wrapped;
+        copy(new PooledLists(), dst);
+        check(dst.Direct.Count == 0 && dst.Wrapped == retained && retained.Items.Count == 0,
+            "Absent cull lists clear stale results and retain independent pooled storage");
+    }
+
+    static void CheckCullHandleLifetime(Action<bool, string> check)
+    {
+        var first = new SrpCullContext<int>();
+        var second = new SrpCullContext<int>();
+        object handle = null;
+        first.BeginRender();
+        first.Record(41);
+        check(first.Capture(7, ref handle), "Live left eye produces a cull handle");
+        second.BeginRender();
+        second.Record(42);
+        check(!second.Bind(7, handle), "Matching token and generation cannot cross pipelines");
+        first.BeginRender();
+        check(first.Bind(7, handle) && first.TryReuse(out var value) && value == 41,
+            "Nested render shares the outer cull context");
+        first.EndRender();
+        check(first.RightEyeBound, "Nested exit preserves outer binding");
+        first.EndRender();
+        first.BeginRender();
+        first.Record(43);
+        check(!first.Bind(7, handle), "Reusing a token cannot revive an earlier render's handle");
+        first.Release(ref handle);
+        first.Close();
+        second.Close();
+    }
+
     public static void Run(Action<bool, string> check)
     {
+        CheckCullHandleLifetime(check);
+        CheckPooledLists(check);
+        CheckReusePolicy(check);
         // One flag must enable exactly its own service. Check the real host factory
         // as well as the configuration so a swapped constructor argument fails CI.
         var features = new (string Key, Func<SrpCoordinatorRuntimeHost, bool> Active)[]
@@ -180,6 +243,121 @@ static class SrpCoordinatorRuntimeHostChecks
             var rightPose = new RigidPose(new Position(+0.032, 1.6, 0), Orientation.Identity);
             var leftF = EyeProjection.FromOpenVrRaw(-1.05, 0.88, -0.95, 0.98, 0.05, 250.0);
             var rightF = EyeProjection.FromOpenVrRaw(-0.88, 1.05, -0.95, 0.98, 0.05, 250.0);
+
+            var scaleConfig = new SrpCoordinatorConfig(true, false, false, false, enableRenderScaleGuard: true,
+                enableProjectionParityGuard: true, enableMsaaAndHdrGuard: true);
+            var scaleGuard = new SrpRenderScaleAndViewportGuard(new SrpRenderScaleGuardConfig(true), () => null);
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(scaleConfig, CreateTargets(), renderScaleGuard: scaleGuard))
+            {
+                var reused = new Camera { enabled = true, rect = new Rect(0, 0, 1, 1), pixelWidth = 64, pixelHeight = 64 };
+                var view = new Matrix4x4();
+                for (int i = 0; i < 4; ++i) view[i, i] = 1;
+                reused.worldToCameraMatrix = view;
+                reused.projectionMatrix = Matrix4x4.Frustum(-1, 1, -1, 1, .1f, 100);
+                reused.nearClipPlane = .1f;
+                reused.farClipPlane = 100;
+                using (var frame = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                {
+                    using (frame.BeginEye(0, reused)) { }
+                    reused.pixelWidth = 32;
+                    reused.farClipPlane = 80;
+                    using (var eye = frame.BeginEye(1, reused))
+                        check(eye.Active, "Opt-in viewport diagnostics leave the right eye active");
+                }
+                check(host.LastProjectionParityStatus == SrpStereoProjectionParityStatus.ClipPlaneMismatch &&
+                    host.LastProjectionParityResult.LeftFarClip == 100 && host.LastProjectionParityResult.RightFarClip == 80,
+                    "Sequential views retain independent clip planes");
+                var result = host.LastRenderScaleResult;
+                check(host.RenderScaleChecks == 1 && result.Status == SrpRenderScaleStatus.EyeDimensionMismatch &&
+                    result.LeftWidth == 64 && result.RightWidth == 32, "Reused camera retains both eye dimensions");
+                using (var skipped = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                    using (skipped.BeginEye(0, reused)) { }
+                check(host.RenderScaleChecks == 1 && host.ProjectionParityChecks == 1,
+                    "An interrupted pair does not publish either comparison");
+
+                var pass = new CameraEyes { camera = reused };
+                var left = new RenderTexture { width = 32, height = 64 };
+                var right = new RenderTexture { width = 64, height = 64 };
+                using (var bad = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                    check(!bad.Execute(ref pass, left, right) && pass.draws == 0 &&
+                        host.LastMsaaHdrStatus == SrpMsaaHdrStatus.EyePairAsymmetry, "Reject mismatched targets before drawing");
+                right.width = left.width;
+                right.depth = 16;
+                using (var depth = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                    check(!depth.Execute(ref pass, left, right) && pass.draws == 0 &&
+                        host.LastEyeTargetParityStatus == SrpEyeTargetParityIssue.DepthMismatch &&
+                        host.LastMsaaHdrResult.IsOk, "Matching color targets must still agree on depth");
+                right.depth = left.depth;
+                using (var next = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                    check(next.Execute(ref pass, left, right) && pass.draws == 2 && host.LastMsaaHdrResult.IsOk,
+                        "A later pair can render with matching targets");
+                check(host.RenderScaleChecks == 2 && host.LastRenderScaleResult.IsOk &&
+                    host.ProjectionParityChecks == 2 && host.LastProjectionParityResult.IsOk,
+                    "Fresh pair replaces both measurements");
+                var second = new Camera { nearClipPlane = .1f, farClipPlane = 80, projectionMatrix = reused.projectionMatrix,
+                    worldToCameraMatrix = view };
+                second.transform.position = new Vector3(6, 0, 0);
+                var guard = host.ProjectionParityGuard;
+                var baseline = guard.ValidateCameras(reused, second, 100);
+                check(baseline.IsOk && baseline.BaselineChecked && Math.Abs(baseline.BaselineMeters - .06f) < 1e-6f &&
+                    guard.ValidateCameras(reused, second, 0).Status == SrpStereoProjectionParityStatus.BaselineInvalid,
+                    "Explicit camera pairs convert world units and reject invalid scales");
+                view[2, 1] = float.NaN;
+                var invalid = guard.ValidateMatrices(reused.projectionMatrix, second.projectionMatrix,
+                    view, second.worldToCameraMatrix, .1f, 80, .1f, 80);
+                check(invalid.Status == SrpStereoProjectionParityStatus.InvalidMatrix &&
+                    invalid.Flags == SrpStereoProjectionParityFlags.NonFiniteViewMatrix, "Matrix inputs use the same parity checks");
+
+                var stale = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF);
+                var copy = stale;
+                stale.Dispose();
+                using (var current = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                using (var nested = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                    check(!copy.Execute(ref pass, left, right) && !nested.Execute(ref pass, left, right) &&
+                        current.Execute(ref pass, left, right) && pass.draws == 4,
+                        "Neither a copied nor a nested frame can draw against the active pair");
+
+                // A Unity callback may end the current pair and open another on the same host.
+                for (int interrupt = 0; interrupt < 2; interrupt++)
+                {
+                    var original = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF);
+                    StereoFrameExecutor replacement = default;
+                    pass = new CameraEyes { camera = reused, afterDraw = index =>
+                    {
+                        if (index != interrupt) return;
+                        original.Dispose();
+                        replacement = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF);
+                    }};
+                    try
+                    {
+                        var borrowed = original;
+                        check(!borrowed.Execute(ref pass, left, right) && pass.draws == interrupt + 1,
+                            "Revoking a frame after either eye prevents further draws and submission");
+                        using (var revoked = borrowed.BeginEye(0, reused))
+                            check(!revoked.Active, "A stale executor cannot borrow its replacement's eye");
+                        pass = new CameraEyes { camera = reused };
+                        check(replacement.Execute(ref pass, left, right) && pass.draws == 2,
+                            "A replacement pair still owns both eyes");
+                    }
+                    finally { replacement.Dispose(); original.Dispose(); }
+                }
+            }
+
+            StereoFrameExecutor interrupted = default;
+            var reentrant = new SrpMsaaAndHdrTargetGuard(new SrpMsaaAndHdrTargetGuardConfig(true), () =>
+            {
+                interrupted.Dispose();
+                return UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+            });
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(scaleConfig, CreateTargets(), msaaAndHdrTargetGuard: reentrant))
+            {
+                var pass = new CameraEyes { camera = cam };
+                interrupted = new StereoFrameExecutor(host, cam, leftPose, leftF, rightPose, rightF);
+                check(!interrupted.Execute(ref pass, new RenderTexture { width = 16, height = 16 },
+                    new RenderTexture { width = 16, height = 16 }) && pass.draws == 0 &&
+                    host.LastMsaaHdrStatus == SrpMsaaHdrStatus.Disabled && !host.Coordinator.IsFrameActive,
+                    "Ending a pair inside the asset getter cancels both draws and does not publish a stale target result");
+            }
 
             var mockShadowSink = new MockShadowSink();
             var mockCullConsumer = new MockRightEyeCullConsumer();
@@ -270,17 +448,14 @@ static class SrpCoordinatorRuntimeHostChecks
                             using (var r = zeroAllocHost.BeginEye(1, cam, i, 80f, 4, 0xCAFEUL, true, false, mockShadowSink)) { }
                         }
                     }
-                    long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-                    for (int i = 30; i < 1030; ++i)
+                    NoAllocations.OnCurrentThread(check, 1000, i =>
                     {
                         using (var pair = zeroAllocHost.BeginPair(i, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
                         {
                             using (var l = zeroAllocHost.BeginEye(0, cam, i, 80f, 4, 0xCAFEUL, true, false, mockShadowSink)) { l.CommitLeftEyeIfAuthorized(); }
                             using (var r = zeroAllocHost.BeginEye(1, cam, i, 80f, 4, 0xCAFEUL, true, false, mockShadowSink)) { }
                         }
-                    }
-                    long allocAfter = GC.GetAllocatedBytesForCurrentThread();
-                    check(allocAfter == allocBefore, "Expected 0 B hot-path allocations across 1,000 live host stereo pairs, got " + (allocAfter - allocBefore));
+                    }, start: 30);
                 }
             }
 
@@ -352,8 +527,8 @@ static class SrpCoordinatorRuntimeHostChecks
             var swapOpts = new SrpStereoCoordinatorOptions
             {
                 EnablePostFxNeutralization = true,
-                EnableSharedStereoCulling = false,
-                EnableStereoShadowReuse = false
+                EnableSharedStereoCulling = true,
+                EnableStereoShadowReuse = true
             };
             vignette.OnDisableCallback = () =>
             {
@@ -370,9 +545,12 @@ static class SrpCoordinatorRuntimeHostChecks
                     var plan = coord.BeginStereoFrame(frame);
                     check(plan.PipelineKind == RenderPipelineKind.Universal,
                         "BeginStereoFrame observes initial Universal pipeline");
-                    var shadowState = new ShadowStateFingerprint(70, -1, 4, 80f, 0UL, false);
+                    var shadowState = new ShadowStateFingerprint(70, -1, 4, 80f, 3UL, true);
                     using (var scope = coord.BeginEye(0, cam, 70, -1, false, shadowState))
                     {
+                        check(scope.PipelineSwappedMidFrame && scope.CullDecision.Action == StereoCullAction.FallbackPerEyeCull &&
+                            scope.ShadowDecision.Action == ShadowEyeAction.FallbackRenderPerEye,
+                            "Callback-driven pipeline changes revoke cull and shadow decisions before they are bound");
                         check(scope.PipelineKind == RenderPipelineKind.HighDefinition,
                             "BeginEye observes callback-driven pipeline swap on polling-only Unity instead of stale pre-callback kind");
                     }
@@ -386,20 +564,17 @@ static class SrpCoordinatorRuntimeHostChecks
 
             // 9. Lifecycle hardening: 0 B disabled CreateForUnity, one-shot diagnostics on pipeline swap,
             //    one-shot diagnostics on fault teardown, idempotent Dispose(), and 0 B steady-state pairs.
-            long beforeDisabled = GC.GetAllocatedBytesForCurrentThread();
-            for (int i = 0; i < 1000; ++i)
+            NoAllocations.OnCurrentThread(check, 1000, i =>
             {
                 if (SrpCoordinatorRuntimeHost.CreateForUnity(SrpCoordinatorConfig.Disabled) != null)
                     throw new InvalidOperationException("Disabled CreateForUnity must return null");
-            }
-            long afterDisabled = GC.GetAllocatedBytesForCurrentThread();
-            check(afterDisabled == beforeDisabled,
-                "Expected 0 B across 1,000 disabled CreateForUnity calls, got " + (afterDisabled - beforeDisabled));
+            });
 
             UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUniversalRenderPipelineAsset();
             var swapInfos = new List<string>();
             var swapWarnings = new List<string>();
-            var swapOnlyCfg = new SrpCoordinatorConfig(true, true, false, false);
+            var swapOnlyCfg = new SrpCoordinatorConfig(true, true, false, false, enableMsaaAndHdrGuard: true,
+                enableProjectionParityGuard: true, enableRenderScaleGuard: true);
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(
                 swapOnlyCfg, CreateTargets(), msg => swapWarnings.Add(msg), logInfo: msg => swapInfos.Add(msg), checkpointIntervalPairs: 100000))
             {
@@ -420,15 +595,22 @@ static class SrpCoordinatorRuntimeHostChecks
 
                 // Steady-state pairs after swap allocate 0 B and emit 0 extra lines
                 int countBeforeSteady = swapInfos.Count;
+                var pass = new CameraEyes { camera = cam };
+                var leftTarget = new RenderTexture { width = 64, height = 64 };
+                var rightTarget = new RenderTexture { width = 64, height = 64 };
+                using (var warm = new StereoFrameExecutor(host, cam, leftPose, leftF, rightPose, rightF))
+                    check(warm.Execute(ref pass, leftTarget, rightTarget), "Warm both eye leases");
+                int completed = 0;
                 long beforeSteady = GC.GetAllocatedBytesForCurrentThread();
-                for (int f = 3; f < 1003; ++f)
-                {
-                    using (var p = host.BeginPair(f, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
-                    using (var e0 = host.BeginEye(0, cam, f, 80f, 4, 0UL, true, false)) { }
-                }
-                long afterSteady = GC.GetAllocatedBytesForCurrentThread();
-                check(afterSteady == beforeSteady && swapInfos.Count == countBeforeSteady,
-                    "Steady-state pairs after pipeline swap allocate 0 B (got " + (afterSteady - beforeSteady) + ") and emit 0 extra log lines");
+                for (int f = 0; f < 1000; ++f)
+                    using (var frame = new StereoFrameExecutor(host, cam, leftPose, leftF, rightPose, rightF))
+                        if (frame.Execute(ref pass, leftTarget, rightTarget)) ++completed;
+                long bytes = GC.GetAllocatedBytesForCurrentThread() - beforeSteady;
+                check(completed == 1000 && pass.draws == 2002 && bytes == 0 && swapInfos.Count == countBeforeSteady &&
+                    host.ProjectionParityChecks == 1001 && host.RenderScaleChecks == 1001 &&
+                    host.EyeTargetParityValidator.TotalChecks == 1001 &&
+                    host.MsaaAndHdrTargetGuard.ReadDiagnostics().TotalChecks == 1001,
+                    "Steady pairs draw both eyes with no extra logs or allocations, bytes=" + bytes);
 
                 // Fault teardown emits one-shot SRP_COORDINATOR_STATS line with faulted=true alongside SRP_COORDINATOR_FAIL_CLOSED warning
                 vignette.ThrowOnDisable = true;
@@ -449,6 +631,16 @@ static class SrpCoordinatorRuntimeHostChecks
                 SrpCoordinatorDiagnostics afterDisposeDiag;
                 check(!host.Active && !host.TryReadDiagnostics(out afterDisposeDiag) && swapInfos.Count == countBeforeDispose,
                     "Idempotent Dispose() leaves host inactive, TryReadDiagnostics=false, and emits no extra logs");
+            }
+
+            using (var closing = SrpCoordinatorRuntimeHost.CreateForTargets(envCfg, CreateTargets()))
+            using (var pair = closing.BeginPair(72, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+            {
+                vignette.OnDisableCallback = closing.Dispose;
+                var eye = closing.BeginEye(0, cam, 72, 80f, 4, 0, false, false);
+                vignette.OnDisableCallback = null;
+                check(!eye.Active && !closing.Active && !closing.PostFx.IsInScope && vignette.enabled,
+                    "Disposal inside a post-processing setter must restore the unpublished scope");
             }
 
             // 9b. Regression: re-entrant logInfo callback that disposes the host during BeginPair()
@@ -592,5 +784,45 @@ static class SrpCoordinatorRuntimeHostChecks
         public void SetGlobalMatrixArray(int propertyId, ShadowMatrix4x4[] matrices, int count) { }
         public ShadowVector4 GetGlobalVector(int propertyId) => default(ShadowVector4);
         public void SetGlobalVector(int propertyId, ShadowVector4 value) { }
+    }
+
+    static void CheckReusePolicy(Action<bool, string> check)
+    {
+        var disabledReuseCfg = new SrpCoordinatorConfig(true, true, false, false);
+        foreach (var (configured, value, expected) in new[]
+        {
+            (false, (string)null, false), (true, null, true),
+            (false, "1", true), (true, "0", false)
+        })
+        {
+            string Read(string key) => key == SrpCoordinatorConfig.EnvStereoReuse ? value : null;
+            string inputs = $"configured={configured}, env={value ?? "unset"}";
+            check(SrpStereoReuseInstaller.ResolveReuseEnabled(configured, Read) == expected,
+                "Reuse preset with " + inputs);
+            check(SrpStereoReuseInstaller.IsReuseRequested(disabledReuseCfg, configured, Read) == expected,
+                "Direct config inherits reuse preset with " + inputs);
+        }
+
+        var killedCfg = SrpCoordinatorConfig.Resolve(true, true, true, true,
+            k => k == SrpCoordinatorConfig.EnvStereoReuse ? "0" : null);
+        check(killedCfg.Enabled && !killedCfg.SharedStereoCulling && !killedCfg.StereoShadowReuse,
+            "UGEVR_SRP_STEREO_REUSE=0 globally disables individual shared culling and shadow reuse settings");
+
+        int masterReads = 0;
+        string BothOff(string key)
+        {
+            if (key == SrpCoordinatorConfig.EnvStereoReuse) { ++masterReads; return "yes"; }
+            return key == SrpCoordinatorConfig.EnvSharedStereoCulling || key == SrpCoordinatorConfig.EnvStereoShadowReuse
+                ? "0" : null;
+        }
+        var resolved = SrpCoordinatorConfig.Resolve(true, false, true, true, BothOff);
+        check(!SrpStereoReuseInstaller.IsReuseRequested(resolved, true, BothOff) && masterReads == 1,
+            "Explicit culling and shadow refusals survive the reuse preset without re-reading it");
+        bool inspected = false;
+        using (var hooks = SrpStereoReuseInstaller.TryInstall(resolved, true, false,
+                   getPipelineOverride: () => { inspected = true; return null; }))
+            check(hooks == null && !inspected, "Disabled reuse never inspects the renderer or installs patches");
+        check(!SrpStereoReuseInstaller.IsReuseRequested(killedCfg, true, _ => "1"),
+            "A resolved global refusal cannot be reversed by a later environment change");
     }
 }

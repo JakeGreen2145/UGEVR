@@ -18,14 +18,78 @@ static class Contract
         throw new Exception("Expected " + typeof(T).Name);
     }
 
+    struct InterruptedEyes : IStereoEyePass
+    {
+        public int draws;
+        public bool stopAfterLeft;
+        public bool Current { get { return !stopAfterLeft || draws == 0; } }
+        public bool Draw(int index, RenderTexture target, StereoFrameExecutor frame)
+        {
+            Check(index == draws++, "wrong eye order");
+            using (frame.BeginEye(index, null))
+            {
+                if (index == 1) throw new InvalidOperationException("right eye failed");
+                return true;
+            }
+        }
+    }
+
+    static void InterruptedPair(Camera source, RenderTexture left, RenderTexture right)
+    {
+        var host = new SrpCoordinatorRuntimeHost();
+        var pass = new InterruptedEyes { stopAfterLeft = true };
+        using (var frame = new StereoFrameExecutor(host, source, default(RigidPose), default(EyeFrustum),
+            default(RigidPose), default(EyeFrustum)))
+        {
+            Check(!frame.Execute(ref pass, left, left) && pass.draws == 0, "aliased pair drew");
+            Check(!frame.Execute(ref pass, left, right) && pass.draws == 1, "stale pair advanced");
+            Check(!frame.Execute(ref pass, left, right) && pass.draws == 1, "stale pair drew before admission");
+        }
+        Check(host.Trace == "[(0)]", "stale pair leaked");
+        Reject<InvalidOperationException>(delegate {
+            var failing = new InterruptedEyes();
+            using (var frame = new StereoFrameExecutor(host, source, default(RigidPose), default(EyeFrustum),
+                default(RigidPose), default(EyeFrustum)))
+                frame.Execute(ref failing, left, right);
+        });
+        Check(host.Trace == "[(0)][(0)(1)]", "interrupted pair leaked");
+    }
+
+    sealed class SrpEyes : IOpenXRSrpEyes
+    {
+        public bool Current { get; set; }
+        public int Draws;
+        public bool Swap;
+        public bool Released;
+        RenderTexture left, right;
+        public void BeginPair(RenderTexture l, RenderTexture r) { left = l; right = r; Draws = 0; }
+        public void Draw(Camera source, Camera view, int index, StereoDrawFeatures features, StereoFrameExecutor frame)
+        {
+            Check(index == Draws++ && source != view && view.targetTexture == (index == 0 ? left : right),
+                "SRP draws a single ordered pair");
+            if (Swap) Current = false;
+        }
+        public void Dispose() { Released = true; }
+    }
+
     static void OwnerChecks(Camera source)
     {
         const string loader = @"C:\trusted\openxr_loader.dll";
         const string option = "-ugevrOpenXR";
         Check(OpenXRStartup.Loader(new[] { "player", "-force-d3d11" }) == null, "default changed");
         Check(OpenXRStartup.Loader(new[] { "player", option, loader }) == loader, "explicit route refused");
+        var args = new[] { "player", "-ugevrDepthScale=2", "-ugevrPairedActions", option, loader,
+            "-ugevrDepth", "-ugevrDepthCheck=0.25,12,reversed" };
+        var launch = new SessionRoute(args);
+        args[2] = args[4] = "";
+        Check(launch.Name == SessionRoute.OpenXr && launch.PathToLoader == loader && launch.PairedActions &&
+            launch.Depth.Requested && launch.Depth.Reversed && launch.Depth.Near == .25f && launch.Depth.Far == 12 &&
+            launch.Depth.SubmittedNear == .5f && launch.Depth.SubmittedFar == 24, "session options changed after resolution");
         foreach (var invalid in new[] {
             new[] { "player", option }, new[] { "player", option + "=" + loader },
+            new[] { "player", option, loader, "-ugevrPairedActions", "-ugevrPairedActions" },
+            new[] { "player", option, loader, "-ugevrDepth=false" },
+            new[] { "player", option, loader, "-ugevrDepth", "-ugevrDepthScale=1" },
             new[] { "player", option, loader, option, loader },
             new[] { "player", option, "openxr_loader.dll" },
             new[] { "player", option, @"\\host\share\openxr_loader.dll" },
@@ -147,6 +211,19 @@ static class Contract
         Check(route.Read(out status) && status.State == Host.Phase.Failed && !route.TryDrain(), "host failure");
         Host.drained = true;
         Check(route.TryDrain(), "failed host shutdown");
+        textures.Clear();
+        Host.failed = Host.drained = false;
+        ViewmodelPass.BuiltIn = false;
+        var pipeline = new SrpEyes { Current = true };
+        route = new OpenXRBuiltInOwner(loader, () => true, 1, true, pipeline);
+        Camera.during = c => { throw new Exception("Built-in draw on SRP"); };
+        Check(route.Pump(source) == Pass.Submitted && pipeline.Draws == 2, "SRP eye dispatch");
+        pipeline.Swap = true;
+        Reject<InvalidOperationException>(() => route.Pump(source));
+        Check(pipeline.Draws == 1 && route.Submitted == 1 && !route.TryDrain(), "SRP swap aborts both-eye submission");
+        Host.drained = true;
+        Check(route.TryDrain() && pipeline.Released, "SRP release on drain");
+        ViewmodelPass.BuiltIn = true;
         Check(injector.StartInjector() && injector.Stop(), "domain reservation leaked after drain");
         textures.Clear();
         Reject<InvalidOperationException>(() => start());
@@ -236,6 +313,47 @@ static class Contract
             origin.Center = new Position(20,0,0);
         };
         pump(Pass.Submitted,"LR13");
+        InterruptedPair(source, left, right);
+        var preparedHost = new SrpCoordinatorRuntimeHost();
+        using (var frame = new StereoFrameExecutor(preparedHost, source, default(RigidPose), default(EyeFrustum),
+            default(RigidPose), default(EyeFrustum), true, true))
+        {
+            using (frame.BeginEye(0, source)) Check(preparedHost.DisableOcclusion, "source camera lost occlusion override");
+            using (frame.BeginEye(1, scratch, true)) Check(!preparedHost.DisableOcclusion, "prepared camera inherited source override");
+        }
+        Check(preparedHost.Trace == "[(0)(1)]", "prepared camera escaped the source pair");
+        var originalHost = producer.CoordinatorHost = new SrpCoordinatorRuntimeHost();
+        var replacement = new SrpCoordinatorRuntimeHost();
+        Camera.during = c => producer.CoordinatorHost = replacement;
+        pump(Pass.Submitted,"LR13");
+        Check(originalHost.Trace == "[(0+)(1+)]" && replacement.Trace == "", "pair changed coordinator mid-render");
+        Camera.during = c => Camera.onPreRender(c);
+        pump(Pass.Skipped,"L23");
+        Check(replacement.Trace == "[(0)]", "duplicate render callback committed or leaked a lease");
+        replacement.Trace = "";
+        Camera.during = delegate {};
+        Camera.afterPreRender = c => c.projectionMatrix.l = 0;
+        pump(Pass.Skipped,"L23");
+        Camera.afterPreRender = null;
+        Check(replacement.Trace == "[(0)]", "a changed projection committed left-eye reuse");
+        producer.CoordinatorHost = null;
+        source.nearClipPlane = 1e-12f;
+        pump(Pass.Skipped,"23");
+        source.nearClipPlane = .2f;
+        producer.ClipLimits = new EyeClipLimits(.05f, 25);
+        Camera.during = c => {
+            Near(c.projectionMatrix.n, .1);
+            Near(c.projectionMatrix.f, 50);
+            Near(c.nearClipPlane, .1);
+            Near(c.farClipPlane, 50);
+        };
+        pump(Pass.Submitted,"LR13");
+        Check(source.nearClipPlane == .2f && source.farClipPlane == 200, "eye caps leave desktop clips untouched");
+        Camera.during = c => c.farClipPlane++;
+        pump(Pass.Skipped,"L23");
+        producer.ClipLimits = new EyeClipLimits(0, float.MaxValue);
+        pump(Pass.Skipped,"23"); // Scaled limit cannot be represented by a Unity camera.
+        producer.ClipLimits = default(EyeClipLimits);
         // A callback rebinds the right target to the just-written left resource.
         // Never issue the second draw into the aliased texture.
         Camera.during = c => right.pointer = left.pointer;
@@ -244,8 +362,6 @@ static class Contract
         Camera.during = c => { if (c.targetTexture == right) left.pointer = new IntPtr(3); };
         pump(Pass.Skipped,"LR23");
         left.pointer = new IntPtr(1);
-        Camera.during = c => c.projectionMatrix.l = 0;
-        pump(Pass.Skipped,"L23");
         Camera.during = c => source.nearClipPlane++;
         pump(Pass.Skipped,"L23");
         Camera.during = c => selection.Select(new GameObject("replacement").AddComponent<Camera>());

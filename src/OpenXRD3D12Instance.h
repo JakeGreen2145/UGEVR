@@ -4,12 +4,22 @@
 
 namespace ugevr::openxr {
 
+namespace detail {
+struct D3D12Graphics {
+    using Dispatch = D3D12SessionDispatch;
+    static constexpr auto extension = XR_KHR_D3D12_ENABLE_EXTENSION_NAME;
+    static constexpr auto requirements = "xrGetD3D12GraphicsRequirementsKHR";
+    static constexpr auto limit = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+};
+}
+
 // Single-use, serialized on one thread, including deferred cleanup.
 class D3D12Instance final {
 public:
     // Opt-in via UGEVR_OPENXR_DEPTH_HANDOFF=1 (default OFF).
     [[nodiscard]] static bool IsDepthHandoffEnvEnabled() noexcept;
-    explicit D3D12Instance(uint64_t& lastGeneration, bool requestDepthHandoff = IsDepthHandoffEnvEnabled());
+    explicit D3D12Instance(uint64_t& lastGeneration, bool requestDepthHandoff = IsDepthHandoffEnvEnabled(),
+                           bool requestEyeGaze = false);
     ~D3D12Instance();
     D3D12Instance(const D3D12Instance&) = delete;
     D3D12Instance& operator=(const D3D12Instance&) = delete;
@@ -18,11 +28,12 @@ public:
     [[nodiscard]] bool Open(PFN_xrGetInstanceProcAddr, PFN_xrDestroyInstance destroyExport);
     [[nodiscard]] bool Load(const wchar_t* trustedAbsoluteLoaderPath);
     [[nodiscard]] bool CreateSession(ID3D12Device*, ID3D12CommandQueue*, DXGI_FORMAT, unsigned flightSlots = 1);
+    [[nodiscard]] bool AttachProjection(std::shared_ptr<D3D12ProjectionProducer>) noexcept;
     [[nodiscard]] bool AttachInput(std::unique_ptr<SessionInput>) noexcept;
     [[nodiscard]] XrResult SampleInput(const Frame&) noexcept;
-    void FailInput(const Frame&, XrResult) noexcept;
-    [[nodiscard]] bool RequestExit(PFN_xrGetInstanceProcAddr) noexcept;
+    [[nodiscard]] bool RequestExit() noexcept;
     [[nodiscard]] bool Poll();
+    [[nodiscard]] bool CheckExtent(bool& changed) const noexcept;
     [[nodiscard]] Report Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>&,
                                  bool* positionTracked = nullptr) noexcept;
     [[nodiscard]] D3D12StereoReport Finish(const Frame&, D3D12StereoSource*) noexcept;

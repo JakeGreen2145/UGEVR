@@ -114,7 +114,6 @@ public:
     static const char* StatusName(Il2CppSrpDiscoveryStatus status) noexcept;
 
 private:
-    using ResolveIcallFn = void* (*)(const char*);
     using GetPtrNoArgsFn = void* (*)();
 
     struct InspectedClassInfo {

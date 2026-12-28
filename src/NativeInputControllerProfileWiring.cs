@@ -84,7 +84,7 @@ namespace Ugevr
             string effectivePath = interactionProfilePath;
             if (string.IsNullOrEmpty(effectivePath))
             {
-                effectivePath = Environment.GetEnvironmentVariable(ProfilePathEnvironmentKey);
+                effectivePath = RuntimeSettings.Read(ProfilePathEnvironmentKey);
             }
 
             NativeInputControllerProfileSpec spec;

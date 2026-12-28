@@ -1,4 +1,4 @@
-﻿using UGEVR.Controller;
+using UGEVR.Controller;
 
 namespace UGEVR.Frontend;
 
@@ -20,8 +20,8 @@ internal static class DesktopLaunchReview
          "--game-id", game.GameId, "--storage-root", root, "--wait-for-render", "true"];
 
     internal static QuickSettingsTarget? OfferQuickSettings(LibraryGame game, string build, ProfileResolution profile) =>
-        QuickSettingsTarget.HasStoredProfile(profile.PersonalRevision, profile.Metadata.GetValueOrDefault("shared_profile"))
-            ? QuickSettingsTarget.Match(game.Executable, build, game.GameId) : null;
+        QuickSettingsTarget.Offer(game.Executable, build, game.GameId,
+            QuickSettingsTarget.HasStoredProfile(profile.PersonalRevision, profile.Metadata.GetValueOrDefault("shared_profile")));
 
     internal static ProfileResolution Resolve(string root, LibraryGame game, string build)
     {

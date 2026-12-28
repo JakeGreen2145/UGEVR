@@ -36,13 +36,13 @@ public partial class Injector
 
     bool SupportsFlatDisplay(Camera camera)
     {
-        if (universal != null || highDefinition != null || !ViewmodelPass.BuiltIn ||
+        if (srpCamera != null || !ViewmodelPass.BuiltIn ||
             SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11 ||
             !CameraLifetime.DesktopCandidate(camera) || (viewport != null && viewport.Stacked) ||
-            !DisplayTransitions.SupportsOverlayPresentation(overlayPlacement) ||
+            !DisplayTransitions.SupportsOverlayPresentation(quickHudPlacement ?? overlayPlacement) || overlaySettings.CaptureScreenCameraCanvases ||
             overlaySettings.OverlayAfterImageEffects || baseMotion != null || useDesktopJitter ||
             refineEyeView || refineEyePosition || rootEye != null || useEyeCullingMatrix ||
-            eyeFarClip != null || eyeNearClipLimitMeters > 0 || outerTaa != null ||
+            eyeClips.FarMeters > 0 || eyeClips.NearMeters > 0 || outerTaa != null ||
             cameraTransformRestoration != CameraTransformRestoration.World ||
             !FlatDisplayStereo.Supported) return false;
         var rect = camera.rect;
@@ -63,81 +63,107 @@ public partial class Injector
         if (owned != null) owned.Dispose();
     }
 
-    bool TryRenderFlatDisplay(Camera camera, long selection, RigidPose head, bool captureHud)
+    bool TryRenderDisplay(Camera camera, long selection, RigidPose head, bool captureHud)
     {
-        if (displayTransitions == null || !displayTransitions.Flat) return false;
-        if (!SupportsFlatDisplay(camera))
+        var portal = SelectPortal();
+        if (portal == null)
         {
-            displayTransitions.LeaveFlat();
-            ReleaseFlatDisplay();
-            Logger.LogWarning("DISPLAY_FLAT left: the selected camera is no longer compatible.");
-            return false;
+            if (displayTransitions == null || !displayTransitions.Flat) return false;
+            if (!SupportsFlatDisplay(camera))
+            {
+                displayTransitions.LeaveFlat();
+                ReleaseFlatDisplay();
+                Logger.LogWarning("DISPLAY_FLAT left: the selected camera is no longer compatible.");
+                return false;
+            }
         }
 
-        int width,height;
-        FlatDisplayCapture.Fit((double)camera.pixelWidth/camera.pixelHeight, eyes[0].width, eyes[0].height,
-            out width,out height);
-        var previous = RenderTexture.active;
-        bool write = GL.sRGBWrite;
+        var pair = new OpenVrFrame(this, selection);
         var optics = new StereoOptics(system);
-        ulong pairGeneration = generation, pairFrame = frameId;
-        var source = RenderTexture.GetTemporary(width,height,24,RenderTextureFormat.ARGB32);
+        var pass = new PortalEyes { pair = pair, camera = camera, portal = portal };
+        portal?.Track(head, poseCommands.RecenterRevision);
+        float near = camera.nearClipPlane, far = camera.farClipPlane;
+        if (portal != null && (!portal.TryEye(head, optics[0].EyeToHead, near, far, out pass.left) ||
+                               !portal.TryEye(head, optics[1].EyeToHead, near, far, out pass.right)))
+        {
+            if (!DisplayCurrent(pair)) return true;
+            ClearDisplay(eyes[0]);
+            ClearDisplay(eyes[1]);
+        }
+        else if (!CaptureDisplay(ref pass, optics, head, captureHud)) return true;
+
+        if (TryQueueStereoPair(pair, optics, head, false, false))
+            PresentDesktop(pair.Generation, pair.Number);
+        return true;
+    }
+
+    bool DisplayCurrent(OpenVrFrame pair) =>
+        pair.CheckCamera(true) && CheckTargets(false) && WaitedTargetsCurrent();
+
+    bool CaptureDisplay(ref PortalEyes pass, StereoOptics optics, RigidPose head, bool captureHud)
+    {
+        var camera = pass.camera;
+        var portal = pass.portal;
+        double aspect = portal == null ? (double)camera.pixelWidth / camera.pixelHeight : portal.Width / portal.Height;
+        FlatDisplayCapture.Fit(aspect, eyes[0].width, eyes[0].height, out int width, out int height);
+        RenderTexture left = null, right = null;
         try
         {
-            if (!source || !source.IsCreated()) throw new InvalidOperationException("Flat display capture target unavailable.");
-            RenderTexture.active = source;
-            GL.sRGBWrite = source.sRGB;
-            GL.Clear(true,true,Color.black);
-            RenderTexture.active = previous;
-            GL.sRGBWrite = write;
-            var current = new CameraCurrentScope(camera,restoreBorrowedCameraCurrent);
+            left = RenderTexture.GetTemporary(width, height, 24, RenderTextureFormat.ARGB32);
+            ClearDisplay(left);
+            if (portal != null)
+            {
+                right = RenderTexture.GetTemporary(width, height, 24, RenderTextureFormat.ARGB32);
+                ClearDisplay(right);
+            }
+            bool rendered = true;
+            using var restore = new RenderTargetScope(pushMatrix: false);
+            var current = pass.current = new CameraCurrentScope(camera, restoreBorrowedCameraCurrent);
             using (var rectBuffer = captureHud ? overlayRects.Begin() : null)
             using (current)
             {
-                if (current.Conflict) throw new InvalidOperationException("Flat display camera context conflict: " + current.Outcome);
-                var desktopPose = new RigidPose(Position(camera.transform.position),Rotation(camera.transform.rotation));
-                var hud = captureHud ? new OverlayCanvasScope(camera,unitsPerMeter,overlaySettings.OverlayPlaneMeters,
-                    overlaySettings.IncludeOverlayLayers,overlaySettings.OverlayWidthMeters,false,null,false,
-                    NativeUiStateDiagnostics.DefaultRendererLimit,UiPanelClipping.None,null,false,rectBuffer) : null;
-                FlatDisplayCapture.Render(camera,source,hud,desktopPose,current);
+                if (current.Conflict) throw new InvalidOperationException("Display camera context conflict: " + current.Outcome);
+                var desktop = new RigidPose(Position(camera.transform.position), Rotation(camera.transform.rotation));
+                pass.hud = captureHud ? new OverlayCanvasScope(camera, unitsPerMeter, overlaySettings.OverlayPlaneMeters,
+                    overlaySettings.IncludeOverlayLayers, overlaySettings.OverlayWidthMeters, false, null, false,
+                    NativeUiStateDiagnostics.DefaultRendererLimit, UiPanelClipping.None, null, false, rectBuffer) : null;
+                if (portal == null) FlatDisplayCapture.Render(camera, left, pass.hud, desktop, current);
+                else
+                {
+                    rendered = pass.Render(left, right, desktop);
+                    if (pass.hud != null && pass.hud.RestorationConflicts != 0)
+                        throw new InvalidOperationException("Portal HUD restoration conflict: " + pass.hud.RestorationError);
+                }
             }
-            if (current.Conflict) throw new InvalidOperationException("Flat display camera context conflict: " + current.Outcome);
-            if (viewport != null) viewport.Revalidate(cameras);
-            if (!cameras.Valid(selection))
+            if (current.Conflict) throw new InvalidOperationException("Display camera context conflict: " + current.Outcome);
+            if (!rendered && pass.pair.Running) phase = 0;
+            if (!rendered || !DisplayCurrent(pass.pair))
             {
-                ResetPanel();
-                phase=0;
-                Report("FLAT_CAMERA_CHANGED_DURING_CAPTURE");
-                return true;
+                if (portal == null && !cameras.Valid(pass.pair.Selection)) Report("FLAT_CAMERA_CHANGED_DURING_CAPTURE");
+                return false;
             }
-            if (!callbacks.Running || !active || draining || pairGeneration!=generation ||
-                pairFrame!=frameId || !CheckTargets(false)) return true;
-            if (eyes[0].GetNativeTexturePtr()!=waitedLeft || eyes[1].GetNativeTexturePtr()!=waitedRight)
-            {
-                RefreshTargets(false);
-                return true;
-            }
+            if (!left || !left.IsCreated() || (portal != null && (!right || !right.IsCreated())))
+                throw new InvalidOperationException("Display capture lost a temporary target.");
             if (flatDisplay == null) flatDisplay = new FlatDisplayStereo();
-            flatDisplay.Draw(source,eyes,optics);
+            if (portal == null) flatDisplay.Draw(left, eyes, optics);
+            else flatDisplay.Draw(left, right, eyes, optics, head, portal.Window, portal.Width * .5, portal.Height * .5);
+            return true;
         }
         finally
         {
-            try { RenderTexture.active = previous; }
-            finally
-            {
-                try { GL.sRGBWrite = write; }
-                finally { if (source) RenderTexture.ReleaseTemporary(source); }
-            }
+            try { if (right) RenderTexture.ReleaseTemporary(right); }
+            finally { if (left) RenderTexture.ReleaseTemporary(left); }
         }
+    }
 
-        pendingCamera=selection;
-        skippedSkewedPairs=0;
-        // Use the ordinary native pair handoff only after both virtual
-        // views and the original camera/canvas state are complete.
-        DrawPanel(optics,head);
-        SetEyeTextures(waitedLeft,waitedRight);
-        QueueStereoSubmit(false);
-        PresentDesktop(pairGeneration,pairFrame);
-        return true;
+    static void ClearDisplay(RenderTexture target)
+    {
+        if (!target || !target.IsCreated()) throw new InvalidOperationException("Display render target unavailable.");
+        using (new RenderTargetScope(pushMatrix: false))
+        {
+            RenderTexture.active = target;
+            GL.sRGBWrite = target.sRGB;
+            GL.Clear(true, true, Color.black);
+        }
     }
 }

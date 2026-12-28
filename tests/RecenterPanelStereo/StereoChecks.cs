@@ -14,7 +14,7 @@ public partial class Injector
     readonly CameraLifetime cameras = new(new RenderActivity());
     long pendingCamera;
     readonly RenderTexture[] eyes = { new(), new() };
-    readonly object universal = null, highDefinition = null;
+    readonly object srpCamera = null;
     ulong generation = 4, frameId;
     double now;
     bool eligible = true, rendering = true;
@@ -113,7 +113,7 @@ public partial class Injector
         var footerInk = new Color32(255, 164, 104, 255);
         var footerVisible = false;
         for (int i = 0; i < 16 * RecenterPanel.Width; i++)
-            footerVisible |= Material.last.mainTexture.visible[i] == footerInk;
+            footerVisible |= Material.last.Panel.visible[i] == footerInk;
         Check(footerVisible, "focus help is actually painted in the stereo surface footer");
         Step(true);
         Check(panel.Pressed == PanelAction.None, "restart rows cannot accept a press");
@@ -178,6 +178,32 @@ public partial class Injector
             Check(RenderTexture.active==prior && !GL.sRGBWrite && GL.invertCulling &&
                 !GL.drawing && GL.stack==0 && !RenderTexture.scratch,"render state leaked");
         }
+        // The head-locked display uses the same projection and GL cleanup,
+        // but clears both targets and borrows its source only for this draw.
+        GL.vertices.Clear();
+        using (var display = new FlatDisplayStereo())
+        {
+            display.Draw(prior, eyes, optics);
+            CheckRestored();
+            Check(GL.vertices.Count == 8 && GL.vertices[0].target == eyes[0] && GL.vertices[4].target == eyes[1] &&
+                Math.Abs(GL.vertices[0].y + .9 * prior.height / prior.width) < 1e-6 &&
+                Material.last.mainTexture == null, "head-locked display aspect and targets");
+            GL.vertices.Clear();
+            GL.failAt = 5;
+            try { display.Draw(prior, eyes, optics); throw new Exception("missing right-eye failure"); }
+            catch (InvalidOperationException ex) when (ex.Message == "second eye") {}
+            finally { GL.failAt = -1; }
+            CheckRestored();
+            Check(Material.last.mainTexture == null, "failed draw retained temporary source");
+            GL.vertices.Clear();
+            var rightSource = new RenderTexture();
+            display.Draw(prior, rightSource, eyes, optics, head, opening, .9, .5);
+            Check(GL.vertices.Count == 8 && GL.vertices[0].target == eyes[0] && GL.vertices[0].source == prior &&
+                GL.vertices[4].target == eyes[1] && GL.vertices[4].source == rightSource &&
+                Material.last.mainTexture == null, "portal presents each eye and releases its sources");
+            GL.vertices.Clear();
+            CheckRestored();
+        }
         void Open()
         {
             head=opening;
@@ -208,7 +234,7 @@ public partial class Injector
         head.Position.Z-=.08; // 8 cm to the right in the opening head's frame
         sample.Down=true;
         Step();
-        Check(Material.last.mainTexture.visible[159*600+35]==new Color32(255,203,93,255),"pressed texture");
+        Check(Material.last.Panel.visible[159*600+35]==new Color32(255,203,93,255),"pressed texture");
         for(int i=0;i<8;i++)
         {
             var p=GL.vertices[i];
@@ -664,7 +690,7 @@ public partial class Injector
                 Nav(neutral);
                 Nav(button);
             }
-            Color32 Border(int x,int y) => Material.last.mainTexture.visible[(199-y)*600+x];
+            Color32 Border(int x,int y) => Material.last.Panel.visible[(199-y)*600+x];
             Check(OpenControlledPanelSettings(read,navigation:true),"explicit navigation editor");
             Nav(submit);
             Nav(submit);

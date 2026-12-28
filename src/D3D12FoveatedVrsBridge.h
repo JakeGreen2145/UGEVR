@@ -57,7 +57,7 @@ public:
     [[nodiscard]] bool IsActive() const noexcept;
 
     // Generates and uploads the eye's Shading Rate Image (ETFR when eye gaze is
-    // active & valid, otherwise asymmetric optical-axis FFR).
+    // active & valid, otherwise centered FFR).
     // Reuses the already-uploaded eye SRI with zero CPU tile work or GPU barriers
     // when render dimensions, preset, capabilities, and resolved foveation center
     // are unchanged from the previous prepared frame.
@@ -103,20 +103,16 @@ private:
         uint32_t tileSize = 0;
         FoveationPreset preset = FoveationPreset::Off;
         bool allow4x4Outer = false;
-        bool usedEyeTracking = false;
-        float centerU = 0.0f;
-        float centerV = 0.0f;
+        EyeFoveationCenter center{};
 
-        bool Matches(const PreparedEyeKey& other) const noexcept {
+        bool Matches(const PreparedEyeKey& other, float threshold) const noexcept {
             return valid && other.valid &&
                    renderWidth == other.renderWidth &&
                    renderHeight == other.renderHeight &&
                    tileSize == other.tileSize &&
                    preset == other.preset &&
                    allow4x4Outer == other.allow4x4Outer &&
-                   usedEyeTracking == other.usedEyeTracking &&
-                   centerU == other.centerU &&
-                   centerV == other.centerV;
+                   ReuseCenter(center, other.center, threshold);
         }
     };
 

@@ -37,7 +37,7 @@ and emit no player arguments.
 ## Require a metric match
 
 For a camera with known clip distances, add a startup check to the
-standalone Built-in D3D11 Mono route. For example, these arguments require
+standalone D3D11 Mono route. For example, these arguments require
 a 5 cm near plane, a 10 m far plane and reversed Z.
 
 ```text
@@ -50,8 +50,13 @@ reversed Z. The last field is `forward` or `reversed`. Supply each flag
 once. Change the expectation by restarting the player. Omit the check
 to restore ordinary `-ugevrDepth` negotiation and color fallback.
 
+With `Rendering.EyeNearClipLimitMeters` or `-ugevrEyeFarClipMeters=N`,
+supply the effective capped eye distances. Both eyes use the same limits
+and the desktop camera keeps its own planes. The check rejects a collapsed
+range or a far plane that the projection cannot represent.
+
 Before drawing either eye of each prediction, the check compares the
-camera planes converted to metres with the supplied single-precision
+eye planes converted to metres with the supplied single-precision
 values and checks Unity's Z direction. For example, at two units per
 metre a camera with planes 0.5 and 24 needs `0.25,12`. Changing the
 expectation never changes tracking scale, IPD, camera properties or
@@ -107,6 +112,18 @@ requires drain. Restart without `-ugevrDepthScale` to restore identity and
 keep the check. Remove both check and multiplier to restore ordinary depth
 negotiation.
 
+## Verifying an SRP resolve
+
+For the supported URP and HDRP passes the injector clears the eye depth
+before each camera draw and checks the rendering camera against the predicted
+target, projection and clip planes. After the draw the native render thread
+reads back both actual depth textures. Each must contain varying device Z,
+including an interior sample. Clear-only buffers, uniform scenes, endpoint-only
+masks and invalid float samples fail closed with a depth write diagnostic.
+This conservative test can reject a legitimate empty view. It adds a synchronous
+GPU readback per eye and cannot establish correspondence for arbitrary custom
+postprocessing. Run `scripts/Test-OpenXRSrpDepth.ps1` for the scripted WARP test.
+
 ## Ownership and units
 
 Both color targets request their own single-sample 24-bit depth attachments.
@@ -121,7 +138,7 @@ The scheduler captures the attachment identities before either draw and
 checks both after each draw and at queue time. The handoff retains all four
 textures on a single ticket tagged with generation, frame and display time.
 The camera frusta and unadjusted depth calibration use the same clip planes.
-Divide game-space distances by units per meter. The standalone route uses
+Divide game-space distances by units per meter. The standalone route defaults to
 one unit per meter. The offline chart exercises two.
 
 Each swapchain has two array slices and an independent acquisition index.

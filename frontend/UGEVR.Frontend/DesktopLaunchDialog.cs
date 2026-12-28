@@ -21,9 +21,9 @@ internal sealed class DesktopLaunchDialog : Form
         ClientSize = new(700, 520);
         MinimumSize = new(600, 420);
         StartPosition = FormStartPosition.CenterParent;
-        BackColor = Color.FromArgb(22, 23, 25);
-        ForeColor = Color.WhiteSmoke;
+        DesktopTheme.Apply(this);
         var header = new Label { Dock = DockStyle.Top, AutoSize = true, Padding = new(12, 9, 12, 8),
+            BackColor = DesktopTheme.Surface,
             Text = Path.GetFileName(executable) + Environment.NewLine + executable + Environment.NewLine + "Launch profile · " +
                 (profile.Metadata.GetValueOrDefault("shared_profile") is { } shared && shared != "absent"
                     ? shared + " + personal settings" : "Personal settings and defaults") };
@@ -36,28 +36,31 @@ internal sealed class DesktopLaunchDialog : Form
         if (offer != null)
         {
             offeredMenu = offer;
-            quickSettings = new CheckBox { AutoSize = true, Text = $"Enable {offer.Title} Quick Settings for this launch" };
+            quickSettings = new CheckBox { AutoSize = true, Text = offer.IsGeneric ? "Enable in-headset Quick Settings for this launch" : $"Enable {offer.Title} Quick Settings for this launch" };
             list.Controls.Add(quickSettings);
             string controls = offer.SteamAppId == "383870"
                 ? "Uses paired Rewired controllers. Aim and pull the right trigger to select."
                 : "Adds a Unity Input System gamepad for the paired controllers. Move the right stick to navigate, pull the right trigger to select and click the left trigger to go back.";
             list.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(530, 0),
-                Text = $"Uses {offer.Preset} to fill unset tracking and render scale values. {controls} " +
+                Text = offer.IsGeneric
+                    ? "Press F10 or click the left stick while pressing the right menu button. Use the arrow keys and Enter, or the right stick and trigger. Save Profile stores live tracking changes for this game."
+                    : $"Uses {offer.Preset} to fill unset tracking and render scale values. {controls} " +
                     "Click the right stick to open or close. Paired gameplay input stays neutral until you close and release both hands. " +
                     "In-headset Save Profile writes acknowledged changes to this game's stored profile." });
         }
         foreach (var requirement in new[] { ApplyRequirement.Live, ApplyRequirement.Restart })
         {
-            list.Controls.Add(new Label { AutoSize = true, Text = requirement == ApplyRequirement.Live
-                ? "Live" : "Requires game restart" });
+            list.Controls.Add(requirement == ApplyRequirement.Live
+                ? DesktopTheme.Section("Live (applies immediately)", DesktopTheme.Live)
+                : DesktopTheme.Section("Requires game restart", DesktopTheme.Restart));
             foreach (var descriptor in ProfileModel.Settings.Values.Where(setting => setting.Apply == requirement))
             {
                 var value = profile.Values[descriptor.Name];
-                AddSettingRow(descriptor.Name, $"{value.Value}   ({value.Source})",
+                AddSettingRow(descriptor.Name, $"Next launch: {value.Value}   ({value.Source})",
                     $"{descriptor.Type}. Default {descriptor.DefaultValue}. Source: {value.Source}.");
             }
         }
-        list.Controls.Add(new Label { AutoSize = true, Text = "Pre-launch comfort" });
+        list.Controls.Add(DesktopTheme.Section("Pre-launch comfort", DesktopTheme.Surface));
         list.Controls.Add(new Label { AutoSize = true, Text = "This launch route has no gameplay input adapter for these settings." });
         foreach (var setting in DesktopLaunchReview.UnavailableComfort)
             AddSettingRow(setting.Name, "Unavailable (game controls input)", setting.Help);
@@ -65,8 +68,8 @@ internal sealed class DesktopLaunchDialog : Form
         void AddSettingRow(string name, string value, string description)
         {
             var row = new TextBox { Multiline = true, ReadOnly = true, Text = $"{name}   {value}",
-                AccessibleName = name, AccessibleDescription = description,
-                BackColor = Color.FromArgb(43, 44, 47), ForeColor = Color.WhiteSmoke };
+                AccessibleName = name, AccessibleDescription = description, Margin = new Padding(3, 2, 3, 2) };
+            DesktopTheme.Style(row);
             help.SetToolTip(row, description);
             row.Enter += (_, _) => help.Show(row.AccessibleDescription, row, 0, row.Height, 3500);
             row.Leave += (_, _) => help.Hide(row);
@@ -75,7 +78,8 @@ internal sealed class DesktopLaunchDialog : Form
         void FitRows()
         {
             header.MaximumSize = new Size(Math.Max(1, ClientSize.Width), 0);
-            int width = Math.Max(1, ClientSize.Width - 48);
+            int width = Math.Max(1, list.ClientSize.Width - list.Padding.Horizontal -
+                SystemInformation.VerticalScrollBarWidth - 8);
             foreach (var row in list.Controls.OfType<TextBox>())
             {
                 row.Width = width;
@@ -93,7 +97,7 @@ internal sealed class DesktopLaunchDialog : Form
                 {
                     if (row.AccessibleName is not { } name || !values.TryGetValue(name, out var value)) continue;
                     var descriptor = ProfileModel.Settings[name];
-                    row.Text = $"{name}   {value.Value}   ({value.Source})";
+                    row.Text = $"{name}   Next launch: {value.Value}   ({value.Source})";
                     row.AccessibleDescription = $"{descriptor.Type}. Default {descriptor.DefaultValue}. Source: {value.Source}.";
                     help.SetToolTip(row, row.AccessibleDescription);
                 }
@@ -103,13 +107,16 @@ internal sealed class DesktopLaunchDialog : Form
         ClientSizeChanged += (_, _) => FitRows();
 
         var footer = new FlowLayoutPanel { Dock = DockStyle.Bottom, FlowDirection = FlowDirection.RightToLeft,
-            AutoSize = true, Padding = new(8) };
+            AutoSize = true, Padding = new(8), BackColor = DesktopTheme.Surface };
         var cancel = new Button { Text = "Cancel", DialogResult = DialogResult.Cancel, AutoSize = true };
-        var launch = new Button { Text = deploy ? "Set up and launch in VR" : "Launch in VR", DialogResult = DialogResult.OK, AutoSize = true,
-            BackColor = Color.FromArgb(255, 164, 104), ForeColor = Color.Black };
+        var launch = new Button { Text = deploy ? "Set up and launch in VR" : "Launch in VR", DialogResult = DialogResult.OK, AutoSize = true };
         var expand = new Button { Text = "Show Details", AutoSize = true };
         var details = new TextBox { Dock = DockStyle.Bottom, Height = 145, Multiline = true, ReadOnly = true,
             ScrollBars = ScrollBars.Vertical, Visible = false, Lines = diagnostics.ToArray() };
+        DesktopTheme.Style(cancel);
+        DesktopTheme.Style(launch, primary: true);
+        DesktopTheme.Style(expand);
+        DesktopTheme.Style(details);
         expand.Click += (_, _) =>
         {
             details.Visible = !details.Visible;

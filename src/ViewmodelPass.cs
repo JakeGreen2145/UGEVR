@@ -3,32 +3,11 @@ using UnityEngine;
 
 namespace Ugevr
 {
-    // Built-in only. The child follows the tracked scene transform. Its
-    // separate clip range is encoded in the supplied per-eye projection.
+    // Aligned children follow the tracked parent. Never write their transforms.
     internal static class ViewmodelPass
     {
         static readonly Func<object> getPipeline=UnityPipelineAccess.GetPipeline;
-
-        static readonly Camera.CameraCallback ObservePreRender=OnPreRender;
-        static CameraState pooledViewmodelState;
-        static Camera activeChild;
-        static RenderTexture activeTarget;
-        static int activeMask;
-        static Rect activeRect;
-        static Matrix4x4 activeView,activeProjection;
-        static bool activeChanged;
-
-        static void OnPreRender(Camera c)
-        {
-            if(c!=activeChild) return;
-            try
-            {
-                activeChanged|=c.targetTexture!=activeTarget || c.clearFlags!=CameraClearFlags.Depth ||
-                               c.cullingMask!=activeMask || !UnityValue.Same(c.rect, activeRect) ||
-                               !Same(activeView,c.worldToCameraMatrix) || !Same(activeProjection,c.projectionMatrix);
-            }
-            catch(Exception) { activeChanged=true; }
-        }
+        static Eye pooled;
 
         public static bool BuiltIn
         {
@@ -49,72 +28,111 @@ namespace Ugevr
             return p.x==0 && p.y==0 && p.z==0 && q.x==0 && q.y==0 && q.z==0 && Math.Abs(q.w)==1;
         }
 
-        static bool Same(Matrix4x4 a,Matrix4x4 b)
+        // Built-in renders the child separately. URP renders it inside the base
+        // camera stack. Both borrow the same state and verify the actual draw.
+        internal sealed class Eye : IDisposable
         {
-            return UnityValue.ExactFiniteMatrixEqual(a, b);
-        }
-
-        public static void Render(Camera scene,Camera child,RenderTexture target,Matrix4x4 view,
-                                  Matrix4x4 projection,int uiMask)
-        {
+            readonly CameraState state = new CameraState();
+            readonly Camera.CameraCallback onRender;
+            Camera child;
+            RenderTexture target;
+            Rect desktop, viewport;
+            Matrix4x4 view, projection;
             int mask;
-            if(!BuiltIn || !Compatible(scene,child) || !CameraLifetime.DesktopCandidate(child) ||
-               target==null || scene.targetTexture!=target || ((mask=child.cullingMask) & uiMask)!=0)
-                throw new InvalidOperationException("Viewmodel camera changed or shares a UI layer.");
-            var desktop=child.rect;
-            var full=new Rect(0,0,1,1);
-            var rented=pooledViewmodelState;
-            pooledViewmodelState=null;
-            if(rented==null) rented=new CameraState();
-            try
+            float near, far;
+            bool changed;
+
+            internal Eye() { onRender = Observe; }
+
+            internal Eye Begin(Camera child, RenderTexture target, Rect viewport, Matrix4x4 view, Matrix4x4 projection)
             {
-            using(var restore=rented.BeginForViewmodel(child))
-            {
-                child.targetTexture=target;
-                child.rect=full;
-                child.worldToCameraMatrix=view;
-                child.projectionMatrix=projection;
-                restore.PrepareEyeCulling();
-                var prevChild=activeChild;
-                var prevTarget=activeTarget;
-                var prevMask=activeMask;
-                var prevRect=activeRect;
-                var prevView=activeView;
-                var prevProjection=activeProjection;
-                var prevChanged=activeChanged;
-                activeChild=child;
-                activeTarget=target;
-                activeMask=mask;
-                activeRect=full;
-                activeView=view;
-                activeProjection=projection;
-                activeChanged=false;
-                bool changed=false;
-                Camera.onPreRender+=ObservePreRender;
-                try { child.Render(); }
-                finally
+                if (!ReferenceEquals(this.child, null) || !CameraLifetime.DesktopCandidate(child) || target == null)
+                    throw new InvalidOperationException("Expected an idle desktop viewmodel and an eye target.");
+                desktop = child.rect;
+                mask = child.cullingMask;
+                near = child.nearClipPlane;
+                far = child.farClipPlane;
+                state.BeginForViewmodel(child);
+                this.child = child;
+                this.target = target;
+                this.viewport = viewport;
+                this.view = view;
+                this.projection = projection;
+                changed = false;
+                try
                 {
-                    Camera.onPreRender-=ObservePreRender;
-                    changed=activeChanged;
-                    activeChild=prevChild;
-                    activeTarget=prevTarget;
-                    activeMask=prevMask;
-                    activeRect=prevRect;
-                    activeView=prevView;
-                    activeProjection=prevProjection;
-                    activeChanged=prevChanged;
+                    child.targetTexture = target;
+                    child.rect = viewport;
+                    child.worldToCameraMatrix = view;
+                    child.projectionMatrix = projection;
+                    state.PrepareEyeCulling(false);
+                    return this;
                 }
-                restore.VerifyEyeCulling();
-                if(changed || !Compatible(scene,child))
+                catch { Dispose(); throw; }
+            }
+
+            bool Matches => child != null && child.isActiveAndEnabled && child.targetTexture == target &&
+                child.nearClipPlane == near && child.farClipPlane == far && child.cullingMask == mask &&
+                child.clearFlags == CameraClearFlags.Depth && UnityValue.Same(child.rect, viewport) &&
+                UnityValue.ExactFiniteMatrixEqual(child.worldToCameraMatrix, view) &&
+                UnityValue.ExactFiniteMatrixEqual(child.projectionMatrix, projection);
+
+            internal bool Aligned(RenderTexture expectedTarget, Matrix4x4 expectedView) =>
+                target == expectedTarget && UnityValue.ExactFiniteMatrixEqual(view, expectedView) && Matches;
+
+            internal void ObserveCulling(Camera camera) => state.ObserveCulling(camera);
+
+            void Observe(Camera camera)
+            {
+                if (camera != child) return;
+                state.ObserveCulling(camera);
+                try { changed |= !Matches; }
+                catch (Exception) { changed = true; }
+            }
+
+            internal void Draw()
+            {
+                Camera.onPreRender += onRender;
+                try { child.Render(); }
+                finally { Camera.onPreRender -= onRender; }
+            }
+
+            internal void Verify(Camera scene)
+            {
+                state.VerifyEyeCulling();
+                if (changed || !Matches || !Compatible(scene, child))
                     throw new InvalidOperationException("Viewmodel camera changed during eye rendering.");
             }
-            }
-            finally
+
+            public void Dispose()
             {
-                if(pooledViewmodelState==null) pooledViewmodelState=rented;
+                if (ReferenceEquals(child, null)) return;
+                try
+                {
+                    state.Dispose();
+                    if (!CameraLifetime.DesktopCandidate(child) || !UnityValue.Same(child.rect, desktop))
+                        throw new InvalidOperationException("Viewmodel camera did not return to the desktop.");
+                }
+                finally { child = null; target = null; }
             }
-            if(!CameraLifetime.DesktopCandidate(child) || !UnityValue.Same(child.rect, desktop))
-                throw new InvalidOperationException("Viewmodel camera did not return to the desktop.");
+        }
+
+        public static void Render(Camera scene, Camera child, RenderTexture target, Matrix4x4 view,
+                                  Matrix4x4 projection, int uiMask)
+        {
+            if (!BuiltIn || !Compatible(scene, child) || scene.targetTexture != target || (child.cullingMask & uiMask) != 0)
+                throw new InvalidOperationException("Viewmodel camera changed or shares a UI layer.");
+            var eye = pooled ?? new Eye();
+            pooled = null;
+            try
+            {
+                using (eye.Begin(child, target, new Rect(0, 0, 1, 1), view, projection))
+                {
+                    eye.Draw();
+                    eye.Verify(scene);
+                }
+            }
+            finally { pooled = eye; }
         }
     }
 }

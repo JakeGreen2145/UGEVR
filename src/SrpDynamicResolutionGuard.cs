@@ -1,7 +1,5 @@
 using System;
 using System.Globalization;
-using System.Reflection;
-using System.Reflection.Emit;
 using System.Text;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -58,35 +56,14 @@ namespace Ugevr
         }
     }
 
-    // Preserves both the primary suppression failure and the rollback restoration failure
-    // whenever allowDynamicResolution suppression faults and rollback also throws.
-    public sealed class SrpDynamicResolutionRollbackException : InvalidOperationException
-    {
-        public Exception PrimaryException { get; }
-        public Exception RollbackException { get; }
-
-        public SrpDynamicResolutionRollbackException(Exception primaryException, Exception rollbackException)
-            : base(
-                "allowDynamicResolution suppression failed (" +
-                (primaryException != null ? primaryException.Message : "unknown") +
-                ") and rollback restoration also failed (" +
-                (rollbackException != null ? rollbackException.Message : "unknown") + ").",
-                primaryException)
-        {
-            PrimaryException = primaryException;
-            RollbackException = rollbackException;
-        }
-    }
-
     // Zero-hard-reference, zero-alloc-steady-state guard that reversibly suppresses per-camera
     // `allowDynamicResolution` during stereo eye rendering (recording prior state BEFORE mutating
     // so mutate-then-throw setters roll back cleanly) and detects/reports URP
     // `UniversalRenderPipelineAsset.renderScale != 1.0` without mutating shared project assets.
-    public sealed class SrpDynamicResolutionGuard
+    public sealed class SrpDynamicResolutionGuard : ISrpEyeFeature
     {
         const string UrpAssetTypeName =
             "UnityEngine.Rendering.Universal.UniversalRenderPipelineAsset, Unity.RenderPipelines.Universal.Runtime";
-        const float RenderScaleEpsilon = 0.001f;
         static readonly Func<object> DefaultPipelineAssetProvider = UnityPipelineAccess.GetPipeline ?? (() => null);
 
         public struct Scope : IDisposable
@@ -119,7 +96,7 @@ namespace Ugevr
                 {
                     var current = owner;
                     owner = null;
-                    current.EndScope(generation);
+                    current.lifetime.End(current, EyeFeature.DynamicResolution, generation);
                 }
             }
         }
@@ -134,27 +111,23 @@ namespace Ugevr
         Type lastCheckedAssetType;
         bool lastCheckedAssetIsUrp;
 
-        bool inScope;
-        long scopeGeneration;
+        SrpFeatureLifetime lifetime;
         object activeCamera;
-        bool savedAllowDynamicResolution;
         bool suppressedInScope;
         bool lastRenderScaleMismatch;
         float lastObservedRenderScale = 1.0f;
 
         long totalScopes;
         long suppressionsApplied;
-        long rollbacksPerformed;
-        long rollbackFailures;
         long gameMutatedCount;
         long renderScaleMismatchCount;
 
         public bool IsCameraBindingValid => hasCameraBinding;
         public bool IsRenderScaleBindingValid => hasRenderScaleBinding;
-        public bool IsInScope => inScope;
-        public bool IsSuppressedInScope => inScope && suppressedInScope;
+        public bool IsInScope => lifetime.Busy;
+        public bool IsSuppressedInScope => lifetime.Busy && suppressedInScope;
         public long SuppressionsApplied => suppressionsApplied;
-        public long RollbackFailures => rollbackFailures;
+        public long RollbackFailures => lifetime.Failures;
 
         public static SrpDynamicResolutionGuard CreateForUnity()
         {
@@ -174,10 +147,10 @@ namespace Ugevr
             this.getActivePipelineAsset = getActivePipelineAsset;
 
             if (cameraType != null)
-                SrpGuardBindings.BindBoolMember(cameraType, "allowDynamicResolution", out getAllowDynamicResolution, out setAllowDynamicResolution);
+                SrpReflection.BindBoolMember(cameraType, "allowDynamicResolution", out getAllowDynamicResolution, out setAllowDynamicResolution, compiledOnly: true);
 
             if (urpAssetType != null && getActivePipelineAsset != null)
-                getUrpRenderScale = BindFloatGetter(urpAssetType, "renderScale");
+                getUrpRenderScale = SrpReflection.BindMemberGetter<float>(urpAssetType, "renderScale", false);
 
             hasCameraBinding = getAllowDynamicResolution != null && setAllowDynamicResolution != null;
             hasRenderScaleBinding = this.urpAssetType != null && getUrpRenderScale != null && this.getActivePipelineAsset != null;
@@ -203,8 +176,8 @@ namespace Ugevr
         {
             totalScopes = 0;
             suppressionsApplied = 0;
-            rollbacksPerformed = 0;
-            rollbackFailures = 0;
+            lifetime.Rollbacks = 0;
+            lifetime.Failures = 0;
             gameMutatedCount = 0;
             renderScaleMismatchCount = 0;
         }
@@ -212,67 +185,45 @@ namespace Ugevr
         public SrpDynamicResolutionDiagnostics ReadDiagnostics()
         {
             return new SrpDynamicResolutionDiagnostics(
-                inScope && suppressedInScope,
+                lifetime.Busy && suppressedInScope,
                 lastRenderScaleMismatch,
                 lastObservedRenderScale,
                 totalScopes,
                 suppressionsApplied,
-                rollbacksPerformed,
+                lifetime.Rollbacks,
                 gameMutatedCount,
                 renderScaleMismatchCount,
-                rollbackFailures);
+                lifetime.Failures);
+        }
+
+        // Observe the URP scale without mutating the shared asset. Cache the
+        // subtype test for custom assets that derive from the URP asset type.
+        float ReadScale()
+        {
+            if (!IsRenderScaleBindingValid) return 1f;
+            var asset = UnityPipelineAccess.Read(getActivePipelineAsset);
+            if (asset == null) return 1f;
+            try
+            {
+                var type = asset.GetType();
+                if (!ReferenceEquals(type, lastCheckedAssetType))
+                {
+                    lastCheckedAssetIsUrp = ReferenceEquals(type, urpAssetType) || urpAssetType.IsInstanceOfType(asset);
+                    lastCheckedAssetType = type;
+                }
+                return lastCheckedAssetIsUrp ? getUrpRenderScale(asset) : 1f;
+            }
+            catch { return 1f; }
         }
 
         public Scope BeginScope(object camera)
         {
-            if (inScope || !IsCameraBindingValid || SrpGuardBindings.IsNullOrDestroyed(camera))
+            if (lifetime.Busy || !IsCameraBindingValid || SrpGuardBindings.IsNullOrDestroyed(camera))
                 return default(Scope);
 
-            // Read-only URP renderScale inspection (never mutates shared RenderPipelineAsset).
-            float observedScale = 1.0f;
-            bool scaleMismatch = false;
-            if (IsRenderScaleBindingValid)
-            {
-                try
-                {
-                    object asset = getActivePipelineAsset();
-                    if (asset != null)
-                    {
-                        Type assetType = asset.GetType();
-                        bool isUrpAsset;
-                        if (ReferenceEquals(assetType, urpAssetType))
-                        {
-                            isUrpAsset = true;
-                        }
-                        else if (ReferenceEquals(assetType, lastCheckedAssetType))
-                        {
-                            isUrpAsset = lastCheckedAssetIsUrp;
-                        }
-                        else
-                        {
-                            isUrpAsset = urpAssetType.IsInstanceOfType(asset);
-                            lastCheckedAssetType = assetType;
-                            lastCheckedAssetIsUrp = isUrpAsset;
-                        }
-
-                        if (isUrpAsset)
-                        {
-                            observedScale = getUrpRenderScale(asset);
-                            if (float.IsNaN(observedScale) || float.IsInfinity(observedScale) ||
-                                Math.Abs(observedScale - 1.0f) > RenderScaleEpsilon)
-                            {
-                                scaleMismatch = true;
-                                ++renderScaleMismatchCount;
-                            }
-                        }
-                    }
-                }
-                catch
-                {
-                    observedScale = 1.0f;
-                    scaleMismatch = false;
-                }
-            }
+            float observedScale = ReadScale();
+            bool scaleMismatch = !SrpRenderScale.IsUnit(observedScale);
+            if (scaleMismatch) ++renderScaleMismatchCount;
             lastObservedRenderScale = observedScale;
             lastRenderScaleMismatch = scaleMismatch;
 
@@ -287,10 +238,8 @@ namespace Ugevr
             }
 
             // Record prior state BEFORE mutating so a mutate-then-throw setter still rolls back cleanly.
-            long gen = ++scopeGeneration;
-            inScope = true;
+            long gen = lifetime.Begin();
             activeCamera = camera;
-            savedAllowDynamicResolution = prior;
             suppressedInScope = false;
             ++totalScopes;
 
@@ -304,100 +253,34 @@ namespace Ugevr
                 }
                 catch (Exception primaryEx)
                 {
-                    ++rollbacksPerformed;
-                    Exception rollbackEx = null;
-                    try
-                    {
-                        if (!SrpGuardBindings.IsNullOrDestroyed(camera))
-                            setAllowDynamicResolution(camera, prior);
-                    }
-                    catch (Exception ex)
-                    {
-                        rollbackEx = ex;
-                        ++rollbackFailures;
-                    }
-                    finally
-                    {
-                        activeCamera = null;
-                        savedAllowDynamicResolution = false;
-                        suppressedInScope = false;
-                        inScope = false;
-                    }
-                    if (rollbackEx != null)
-                        throw new SrpDynamicResolutionRollbackException(primaryEx, rollbackEx);
+                    lifetime.End(this, EyeFeature.DynamicResolution, gen, primaryEx);
                     throw;
                 }
             }
-
             return new Scope(this, gen, suppressedInScope, scaleMismatch, observedScale);
         }
 
-        void EndScope(long generation)
+        Exception ISrpEyeFeature.Restore(bool rollback)
         {
-            // Ignore stale or copied Scope structs from earlier scopes.
-            if (!inScope || generation != scopeGeneration)
-                return;
-
-            try
+            var camera = activeCamera;
+            activeCamera = null;
+            bool suppressed = suppressedInScope;
+            suppressedInScope = false;
+            if (!suppressed || SrpGuardBindings.IsNullOrDestroyed(camera)) return null;
+            // Only an originally enabled camera can have been suppressed.
+            if (!rollback)
             {
-                if (suppressedInScope && !SrpGuardBindings.IsNullOrDestroyed(activeCamera))
+                try
                 {
-                    bool current = false;
-                    bool readOk = false;
-                    try
+                    if (getAllowDynamicResolution(camera))
                     {
-                        current = getAllowDynamicResolution(activeCamera);
-                        readOk = true;
-                    }
-                    catch { }
-
-                    if (readOk && current)
-                    {
-                        // Game explicitly re-enabled allowDynamicResolution mid-eye; relinquish ownership.
                         ++gameMutatedCount;
-                    }
-                    else
-                    {
-                        setAllowDynamicResolution(activeCamera, savedAllowDynamicResolution);
+                        return null;
                     }
                 }
+                catch { }
             }
-            finally
-            {
-                activeCamera = null;
-                savedAllowDynamicResolution = false;
-                suppressedInScope = false;
-                inScope = false;
-            }
-        }
-
-        static Func<object, float> BindFloatGetter(Type type, string memberName)
-        {
-            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
-            var prop = type.GetProperty(memberName, flags);
-            if (prop != null && prop.PropertyType == typeof(float) && prop.CanRead)
-            {
-                var gm = prop.GetGetMethod(false);
-                if (gm != null && !gm.IsStatic)
-                    return SrpReflection.BindGetter<float>(prop.DeclaringType, prop);
-            }
-
-            var field = type.GetField(memberName, flags);
-            if (field != null && field.FieldType == typeof(float))
-            {
-                var dm = new DynamicMethod(
-                    "Ugevr_DynRes_GetFloat_" + field.DeclaringType.Name,
-                    typeof(float),
-                    new[] { typeof(object) },
-                    field.DeclaringType,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, field.DeclaringType);
-                il.Emit(OpCodes.Ldfld, field);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, float>)dm.CreateDelegate(typeof(Func<object, float>));
-            }
+            setAllowDynamicResolution(camera, true);
             return null;
         }
     }

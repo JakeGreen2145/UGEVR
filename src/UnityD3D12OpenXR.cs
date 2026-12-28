@@ -6,7 +6,7 @@ namespace Ugevr
 {
     internal static partial class UnityD3D12Scheduler
     {
-        internal enum XRStep { Start, Predict, Finish, Fence, Stop, StartSteam, ProduceSteam, SubmitSteam, ExitSteam, PollSteamExit, StartSteamSrp, PrepareSteamSrp, AdoptSteamSrp, PredictSteamSrpAhead }
+        internal enum XRStep { Start, Predict, Finish, Fence, Stop, StartSteam, ProduceSteam, SubmitSteam, ExitSteam, PollSteamExit, StartSteamSrp, PrepareSteamSrp, AdoptSteamSrp, PredictSteamSrpAhead, Skip }
         internal enum XRPhase { Idle, Waiting, Ready, Predicted, Copying, Closing, Closed, Producing, Exiting, RenderingSrp }
         internal enum XROutcome
         {
@@ -29,6 +29,17 @@ namespace Ugevr
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        internal struct XRSpaceWarpFrame
+        {
+            internal XRFrame Frame;
+            internal IntPtr DepthLeft, DepthRight, MotionLeft, MotionRight;
+            internal float NearMeters, FarMeters;
+            internal uint Reversed, LeftDraws, RightDraws, Encoding, VerifiedHistory;
+            internal float Qx, Qy, Qz, Qw, X, Y, Z;
+            internal uint FrameSkip;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         internal struct XRStatus
         {
             internal XRFrame Frame;
@@ -46,9 +57,17 @@ namespace Ugevr
         static extern Request UgevrD3D12XR(ulong generation, XRStep step, ref XRFrame frame,
             ref Stereo eyes, IntPtr host);
 
+        [DllImport(Library, ExactSpelling = true)]
+        static extern Request UgevrD3D12StartXRWithGaze(ulong generation, XRStep step, IntPtr host);
+
+        [DllImport(Library, ExactSpelling = true)]
+        static extern Request UgevrD3D12XRFinishWarp(ulong generation, ref XRFrame frame,
+            ref Stereo eyes, ref XRSpaceWarpFrame snapshots);
+
         // One session lease covers dispatch, callback context and both eye textures
         // through final drain. Do not overwrite eyes until Ready after a fence event.
-        internal static bool StartXR(ulong generation, IntPtr host, IDisposable value, bool steamFixture = false, bool steamSrp = false)
+        internal static bool StartXR(ulong generation, IntPtr host, IDisposable value, bool steamFixture = false, bool steamSrp = false,
+            bool eyeTracked = false)
         {
             RequireIssuer();
             var resources = Resources.Claim(value);
@@ -67,7 +86,17 @@ namespace Ugevr
                 {
                     var frame = new XRFrame();
                     var eyes = new Stereo();
-                    var request = UgevrD3D12XR(generation, steamSrp ? XRStep.StartSteamSrp : steamFixture ? XRStep.StartSteam : XRStep.Start, ref frame, ref eyes, host);
+                    var start = steamSrp ? XRStep.StartSteamSrp : steamFixture ? XRStep.StartSteam : XRStep.Start;
+                    Request request;
+                    try
+                    {
+                        request = eyeTracked ? UgevrD3D12StartXRWithGaze(generation, start, host)
+                            : UgevrD3D12XR(generation, start, ref frame, ref eyes, host);
+                    }
+                    catch (EntryPointNotFoundException)
+                    {
+                        request = UgevrD3D12XR(generation, start, ref frame, ref eyes, host);
+                    }
                     if (request.Callback == IntPtr.Zero) return false;
                     lease = resources;
                     resources = null;
@@ -84,17 +113,24 @@ namespace Ugevr
         }
 
         internal static bool AdvanceXR(XRStep step, XRFrame frame = default(XRFrame),
-            Texture left = default(Texture), Texture right = default(Texture))
+            Texture left = default(Texture), Texture right = default(Texture), XRSpaceWarpFrame? warp = null)
         {
             Enter();
             try
             {
-                if (!xrActive || step == XRStep.Start || (stopping && step != XRStep.Stop)) return false;
+                if (!xrActive || step == XRStep.Start || step == XRStep.StartSteam || step == XRStep.StartSteamSrp ||
+                    (stopping && step != XRStep.Stop)) return false;
+                if ((step == XRStep.Finish || step == XRStep.AdoptSteamSrp) &&
+                    (!left.Present || !right.Present || left.Pointer == right.Pointer)) return false;
                 Bind();
                 using (var commands = new CommandBuffer())
                 {
                     var eyes = new Stereo { Left = left, Right = right };
-                    var request = UgevrD3D12XR(ownerGeneration, step, ref frame, ref eyes, IntPtr.Zero);
+                    if (warp.HasValue && step != XRStep.Finish) return false;
+                    var snapshots = warp.GetValueOrDefault();
+                    var request = warp.HasValue
+                        ? UgevrD3D12XRFinishWarp(ownerGeneration, ref frame, ref eyes, ref snapshots)
+                        : UgevrD3D12XR(ownerGeneration, step, ref frame, ref eyes, IntPtr.Zero);
                     return request.Callback != IntPtr.Zero && Schedule(commands, request);
                 }
             }

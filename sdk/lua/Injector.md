@@ -63,6 +63,37 @@ TriggerTrusted never opens settings files.
   There is no finalizer. Losing the reference leaks native state. Never unload
   the DLL while registered. Restart to replace native code.
 
+## Controller sessions
+
+A trusted Unity host can register `LuaSessionScript.Execute` with
+`injector.RegisterSessionLua` on the Unity thread. Call `Review` with the
+trusted profile label, script basename, exact bytes and separately reviewed
+SHA-256. The host can review a replacement while the current script is running.
+Use `live lua-load` for an empty slot and `live lua-reload` for a running slot.
+Pass `--session-dir`, `--expected-run-id` from session status and the lowercase
+`--approved-sha256` for the reviewed bytes. `live lua-status` reports the latest
+sample status or a bounded script error. `live lua-disable` releases the slot.
+The session adapter stops the previous ticket before binding a replacement.
+If loading fails, it restores the prior VM and reports the load error together
+with any restoration failure. A render-only eye resize invalidates the old
+sample and advances the registered session script to the new generation.
+Other generation changes still fail closed. Use matching managed and native
+adapters for this behavior.
+
+Profile import leaves executable component activation subject to explicit review.
+
+A cooperative authoring host can register its approved root and pointer providers
+with `RegisterSessionAuthoring`. `live inspect` returns a bounded summary of the
+exact pointed object. A `SessionVisualAttachment` can connect the existing
+reviewed attachment resolver and calibration writer. The writer receives the
+approved live target and edited offset and can persist it through
+`attachment save-calibration` with the reviewed rule and calibration revisions.
+Use `live attachment-reload` to stage a reviewed replacement, then confirm any
+new live target in the host. A reload can retain approval for the same live target.
+`live attachment-save` writes the edited offset and `live attachment-detach`
+releases the live target. All operations require the session directory and expected
+run ID.
+
 ## Controlled verification
 
 In a VS 2019 x64 Native Tools prompt with the .NET 10 SDK and .NET 3.5 runtime,

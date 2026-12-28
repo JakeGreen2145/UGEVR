@@ -31,12 +31,10 @@ namespace Ugevr
             if (target==null || target==ordinaryTarget || target==previous ||
                 !target.IsCreated() || target.width<=0 || target.height<=0 || Camera.current!=null)
                 throw new InvalidOperationException("Private HUD draw requires a live unshared target between camera renders.");
-            bool write=GL.sRGBWrite,invert=GL.invertCulling;
             capturing=true;
             try
             {
-                GL.PushMatrix();
-                try
+                using (new RenderTargetScope(pushMatrix: true))
                 {
                     RenderTexture.active=target;
                     if (RenderTexture.active!=target)
@@ -48,22 +46,9 @@ namespace Ugevr
                     if (target==null || !target.IsCreated() || RenderTexture.active!=target || Camera.current!=null)
                         throw new InvalidOperationException("Host changed the private HUD render context. Discard the sample.");
                 }
-                finally { GL.PopMatrix(); }
                 return true;
             }
-            finally
-            {
-                try { RenderTexture.active=previous; }
-                finally
-                {
-                    try { GL.sRGBWrite=write; }
-                    finally
-                    {
-                        try { GL.invertCulling=invert; }
-                        finally { capturing=false; }
-                    }
-                }
-            }
+            finally { capturing=false; }
         }
     }
 }

@@ -145,7 +145,7 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_PrepareEye(
     const UgevrVrsPrepareEyeAbi* input) noexcept {
     if (!d3d12CmdList || !input) return UGEVR_VRS_INVALID_ARGUMENT;
     if (input->structSize != sizeof(UgevrVrsPrepareEyeAbi)) return UGEVR_VRS_STRUCT_SIZE_MISMATCH;
-    if (input->abiVersion != UGEVR_VRS_ABI_VERSION) return UGEVR_VRS_UNSUPPORTED_VERSION;
+    if (input->abiVersion != UGEVR_VRS_ABI_VERSION && input->abiVersion != 2) return UGEVR_VRS_UNSUPPORTED_VERSION;
     if (input->eyeIndex >= 2u ||
         input->uploadCompletionFenceValue == 0u ||
         input->uploadCompletionFenceValue == UINT64_MAX) {
@@ -166,10 +166,9 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrVrs_PrepareEye(
 
         ugevr::vrs::GazeSample gaze{};
         gaze.valid = input->gazeValid != 0u;
-        gaze.pose.orientation.x = input->gazeOriX;
-        gaze.pose.orientation.y = input->gazeOriY;
-        gaze.pose.orientation.z = input->gazeOriZ;
-        gaze.pose.orientation.w = input->gazeOriW;
+        if (input->abiVersion == 2)
+            gaze = ugevr::vrs::GazeSample::FromCenter(input->gazeOriX, input->gazeOriY, input->gazeOriZ, gaze.valid);
+        else gaze.pose.orientation = {input->gazeOriX, input->gazeOriY, input->gazeOriZ, input->gazeOriW};
 
         return gVrsBridge->PrepareEye(
                    static_cast<ID3D12GraphicsCommandList*>(d3d12CmdList),

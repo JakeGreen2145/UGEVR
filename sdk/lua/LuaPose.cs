@@ -21,12 +21,15 @@ namespace UGEVR.Examples
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         static extern void LuaRelease(IntPtr script);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        static extern void LuaEyeResize(IntPtr script, ulong previous, ulong next);
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         static extern void LuaSettings(IntPtr script, int invert, int gain, int offset);
 
         readonly Thread owner = Thread.CurrentThread;
         readonly OpenVrPoseHost host;
         IntPtr script;
         ulong ticket;
+        OpenVrPoseHost.Client descriptor;
         LuaSettingsStore store;
         public LuaSettings Settings { get { return store == null ? null : store.Current; } }
 
@@ -39,7 +42,7 @@ namespace UGEVR.Examples
             Sha256 = digest;
         }
 
-        static bool Label(string s)
+        internal static bool Label(string s)
         {
             const string allowed = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789._-";
             if (String.IsNullOrEmpty(s) || s.Length > 64 || s == "." || s == "..") return false;
@@ -87,13 +90,12 @@ namespace UGEVR.Examples
             }
 
             var candidate = new LuaPose(host, name, digest);
-            OpenVrPoseHost.Client descriptor;
-            candidate.script = LuaCreate(out descriptor);
+            candidate.script = LuaCreate(out candidate.descriptor);
             if (candidate.script == IntPtr.Zero) return PoseStatus.Exhausted;
             try
             {
                 // Reserve the slot on the frame owner before running any Lua.
-                var status = (PoseStatus)host.Start(descriptor, out candidate.ticket);
+                var status = (PoseStatus)host.Start(candidate.descriptor, out candidate.ticket);
                 if (status != PoseStatus.Ok) return status;
                 if (root != null)
                 {
@@ -166,6 +168,29 @@ namespace UGEVR.Examples
             return frame == 0 ? PoseStatus.Stopped : PoseStatus.Ok;
         }
 
+        internal void EyeResize(OpenVrPoseHost expected, ulong previous, ulong next)
+        {
+            if (Thread.CurrentThread == owner && host == expected && ticket != 0 && script != IntPtr.Zero)
+                LuaEyeResize(script, previous, next);
+        }
+
+        // Retain the old VM and its exact state until the replacement owns the slot.
+        internal PoseStatus Pause(OpenVrPoseHost expected)
+        {
+            if (Thread.CurrentThread != owner) return PoseStatus.WrongThread;
+            if (host != expected || ticket == 0) return PoseStatus.Invalid;
+            var status = (PoseStatus)host.Stop(ticket);
+            if (status == PoseStatus.Ok) ticket = 0;
+            return status;
+        }
+
+        internal PoseStatus Resume()
+        {
+            if (Thread.CurrentThread != owner) return PoseStatus.WrongThread;
+            if (ticket != 0 || script == IntPtr.Zero) return PoseStatus.Invalid;
+            return (PoseStatus)host.Start(descriptor, out ticket);
+        }
+
         public PoseStatus Disable()
         {
             if (Thread.CurrentThread != owner) return PoseStatus.WrongThread;
@@ -198,6 +223,107 @@ namespace UGEVR.Examples
             int slash = Name.IndexOf('/');
             return Trigger(host, Name.Substring(0, slash), Name.Substring(slash + 1),
                 source, approvedSha256, root, out replacement, out error);
+        }
+    }
+
+    // Register Execute with Injector.RegisterSessionLua from a trusted Unity consumer.
+    // The controller can select the reviewed digest but cannot supply paths or bytes.
+    public sealed class LuaSessionScript : IEyeResizeListener
+    {
+        readonly Thread owner = Thread.CurrentThread;
+        string profile, file, digest;
+        byte[] source;
+        LuaPose active;
+
+        void IEyeResizeListener.OnEyeResize(OpenVrPoseHost host, ulong previousGeneration, ulong nextGeneration)
+        {
+            if (Thread.CurrentThread == owner && active != null)
+                active.EyeResize(host, previousGeneration, nextGeneration);
+        }
+
+        public void Review(string profile, string file, byte[] source, string approvedSha256)
+        {
+            if (Thread.CurrentThread != owner) throw new InvalidOperationException("Review Lua on its frame owner.");
+            if (!LuaPose.Label(profile) || !LuaPose.Label(file) || source == null || source.Length == 0 ||
+                source.Length > 16384 || approvedSha256 == null ||
+                approvedSha256.Length != 64) throw new ArgumentException("Expected a bounded reviewed Lua source and digest.");
+            var copy = (byte[])source.Clone();
+            using (var sha = SHA256.Create())
+                if (!String.Equals(BitConverter.ToString(sha.ComputeHash(copy)).Replace("-", ""), approvedSha256,
+                    StringComparison.OrdinalIgnoreCase))
+                    throw new ArgumentException("Lua bytes differ from the approved digest.");
+            this.profile = profile;
+            this.file = file;
+            this.source = copy;
+            digest = approvedSha256;
+        }
+
+        public bool Execute(OpenVrPoseHost host, string operation, string approval, out string detail)
+        {
+            detail = null;
+            if (Thread.CurrentThread != owner) { detail = "WrongThread"; return false; }
+            if (operation == "lua-status")
+            {
+                if (active == null) { detail = "Disabled"; return true; }
+                ulong generation, frame;
+                double value;
+                var observed = active.Read(out generation, out frame, out value, out detail);
+                detail = detail ?? (observed == PoseStatus.Stopped ? "Waiting for pose" : observed.ToString());
+                return observed == PoseStatus.Ok || observed == PoseStatus.Stopped;
+            }
+            if (operation == "lua-disable") return Stop(out detail);
+            if ((operation != "lua-load" && operation != "lua-reload") || source == null ||
+                !String.Equals(approval, digest, StringComparison.OrdinalIgnoreCase))
+            {
+                detail = "No matching reviewed Lua source.";
+                return false;
+            }
+            if (host == null || (operation == "lua-load") != (active == null))
+            {
+                detail = host == null ? "Pose host unavailable." : "Use load for a disabled slot and reload for an active slot.";
+                return false;
+            }
+            var prior = active;
+            if (prior != null)
+            {
+                var stopped = prior.Pause(host);
+                if (stopped != PoseStatus.Ok) { detail = stopped.ToString(); return false; }
+            }
+            LuaPose next = null;
+            try
+            {
+                var status = LuaPose.TriggerTrusted(host, profile, file, source, digest, out next, out detail);
+                detail = detail ?? status.ToString();
+            }
+            catch (Exception error) { detail = error.ToString(); }
+            if (next != null)
+            {
+                active = next;
+                if (prior != null) prior.Disable();
+                return true;
+            }
+            if (prior != null)
+            {
+                try
+                {
+                    var restored = prior.Resume();
+                    if (restored == PoseStatus.Ok) return false;
+                    detail += " | rollback: " + restored;
+                }
+                catch (Exception error) { detail += " | rollback: " + error; }
+                active = null;
+                prior.Disable();
+            }
+            return false;
+        }
+
+        bool Stop(out string detail)
+        {
+            var status = active == null ? PoseStatus.Stopped : active.Disable();
+            detail = status.ToString();
+            if (status != PoseStatus.Ok && status != PoseStatus.Stopped) return false;
+            active = null;
+            return true;
         }
     }
 }

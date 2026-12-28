@@ -62,9 +62,16 @@ namespace UnityEngine
     sealed class Material : Object
     {
         public static Material last;
-        public Texture2D mainTexture;
+        public static Object boundTexture;
+        public Object mainTexture;
+        public Texture2D Panel => (Texture2D)mainTexture;
         public Material(Shader shader) { last = this; }
-        public bool SetPass(int pass) => pass == 0 && mainTexture && !destroyed;
+        public bool SetPass(int pass)
+        {
+            if (pass != 0 || !mainTexture || destroyed) return false;
+            boundTexture = mainTexture;
+            return true;
+        }
     }
     sealed class RenderTexture : Object
     {
@@ -106,13 +113,13 @@ namespace UnityEngine
         public static bool sRGBWrite, invertCulling = true, drawing;
         public static int stack, failAt = -1;
         public static Matrix4x4 modelview, projection;
-        public static readonly List<(RenderTexture target,Matrix4x4 bounds,float x,float y,float z,float u,float v)> vertices = new();
+        public static readonly List<(RenderTexture target,Matrix4x4 bounds,float x,float y,float z,float u,float v,Object source)> vertices = new();
         static float u,v;
         public static void PushMatrix() => stack++;
         public static void PopMatrix() => stack--;
         public static void Clear(bool depth, bool color, Color value)
         {
-            if (!depth || color) throw new Exception("scene cleared");
+            if (!depth || color == (bool)RenderTexture.scratch) throw new Exception("wrong color clear");
         }
         public static void LoadProjectionMatrix(Matrix4x4 matrix) => projection = matrix;
         public static void Begin(int mode)
@@ -124,7 +131,7 @@ namespace UnityEngine
         public static void Vertex3(float x,float y,float z)
         {
             if (vertices.Count == failAt) throw new InvalidOperationException("second eye");
-            vertices.Add((RenderTexture.active,projection,x,y,z,u,v));
+            vertices.Add((RenderTexture.active,projection,x,y,z,u,v,Material.boundTexture));
         }
         public static void End() => drawing = false;
     }

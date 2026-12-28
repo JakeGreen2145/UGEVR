@@ -1,6 +1,8 @@
 #include "client.h"
 #include <ugevr/pose.hpp>
 #include "PosePublisher.h"
+#include "ActionPublisher.h"
+#include <ugevr/actions.hpp>
 #include <cassert>
 #include <cstdio>
 #include <thread>
@@ -24,6 +26,16 @@ extern "C" int32_t UGEVR_CALL failing(void* user, const ugevr_pose_api* api, uge
     });
     worker.join();
     throw 42; // Deliberately violate the contract to exercise the host guard.
+}
+
+// A mixed host must not accept a previous pose token as its first action
+// lease, even when the caller supplied exactly the same frame and generation.
+static int32_t UGEVR_CALL actions(void* user, const ugevr_action_api* api, ugevr_action_handle h) {
+    const auto old = static_cast<sample_state*>(user)->previous;
+    ugevr_actions copy{};
+    assert(read_actions(api, h, copy) == UGEVR_OK && copy.frame == 9);
+    const ugevr_action_handle stale{old.lease, old.generation, old.owner};
+    return read_actions(api, stale, copy) == UGEVR_EXPIRED && !copy.frame ? 0 : 1;
 }
 
 int main() {
@@ -59,6 +71,15 @@ int main() {
         assert(state.calls == 0);
         auto report = host.publish(ready, 7, 9, head);
         assert(report.status == UGEVR_OK && report.elapsed_ns >= 0);
+        const ugevr_action_source origin{42, UGEVR_SOURCE_OPENXR, UGEVR_PROFILE_TOUCH};
+        ActionPublisher input(origin);
+        assert(input.start(action_client(origin, actions, &state)) == UGEVR_OK);
+        const ugevr_actions first{sizeof(ugevr_actions), UGEVR_ACTION_ABI, origin, 7, 9, 0, 10, UGEVR_ACTION_ADMITTED};
+        if (input.publish(UGEVR_PHASE_ACTIONS_READY, first).status != UGEVR_OK) {
+            std::puts("Expired pose token matched current action lease");
+            return 1;
+        }
+        assert(input.stop() == UGEVR_OK);
         const auto& p = state.last;
         assert(p.generation == 7 && p.frame == 9 && p.x == 1.25 && p.y == -2 && p.z == 3.5);
         assert(p.qx == .5 && p.qy == -.5 && p.qz == .5 && p.qw == .5);

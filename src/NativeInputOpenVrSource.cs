@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using Valve.VR;
 
 namespace Ugevr
@@ -7,7 +6,6 @@ namespace Ugevr
     // Zero-allocation OpenVR controller sampler for NativeInputRuntimeHost.
     internal sealed class OpenVrNativeInputControllerSource : INativeInputControllerSource
     {
-        private static readonly uint ControllerStateSize = (uint)Marshal.SizeOf(typeof(VRControllerState_t));
         private static readonly double TicksToNanoseconds = 1000000000.0 / (double)Stopwatch.Frequency;
 
         private const ulong PrimaryButtonMask = 1UL << (int)EVRButtonId.k_EButton_A;
@@ -16,42 +14,63 @@ namespace Ugevr
         private const ulong MenuButtonMask = 1UL << (int)EVRButtonId.k_EButton_System;
         private const ulong GripButtonMask = 1UL << (int)EVRButtonId.k_EButton_Grip;
 
-        public bool TrySampleControllers(ref NativeInputControllerPair pair)
-        {
-            CVRSystem system = OpenVR.System;
-            if (system == null)
-            {
-                pair.Left = default(NativeInputHandState);
-                pair.Right = default(NativeInputHandState);
-                return false;
-            }
+        readonly CVRSystem system;
+        readonly TrackedDevicePose_t[] poses;
+        readonly OpenVrSixDofPoseAdapter adapter;
+        bool rolesPrepared;
+        internal uint LeftIndex { get; private set; } = OpenVR.k_unTrackedDeviceIndexInvalid;
+        internal uint RightIndex { get; private set; } = OpenVR.k_unTrackedDeviceIndexInvalid;
 
-            pair.TimestampNs = (ulong)(Stopwatch.GetTimestamp() * TicksToNanoseconds);
-            bool leftOk = SampleHand(system, ETrackedControllerRole.LeftHand, out pair.Left);
-            bool rightOk = SampleHand(system, ETrackedControllerRole.RightHand, out pair.Right);
-            return leftOk || rightOk;
+        internal OpenVrNativeInputControllerSource(CVRSystem system, TrackedDevicePose_t[] poses, OpenVrSixDofPoseAdapter adapter)
+        {
+            this.system = system;
+            this.poses = poses;
+            this.adapter = adapter;
         }
 
-        private static bool SampleHand(CVRSystem system, ETrackedControllerRole role, out NativeInputHandState hand)
+        // Resolve once before the tick so a role change can suspend motion and
+        // retire feedback before the host accepts input from the new devices.
+        internal bool ResolveRoles()
         {
-            hand = default(NativeInputHandState);
-            uint index = system.GetTrackedDeviceIndexForControllerRole(role);
-            if (index >= OpenVR.k_unMaxTrackedDeviceCount) return false;
-            if (system.GetTrackedDeviceClass(index) != ETrackedDeviceClass.Controller) return false;
+            uint left = system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.LeftHand);
+            uint right = system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.RightHand);
+            bool changed = left != LeftIndex || right != RightIndex;
+            LeftIndex = left;
+            RightIndex = right;
+            rolesPrepared = true;
+            return changed;
+        }
 
-            VRControllerState_t state = default(VRControllerState_t);
-            TrackedDevicePose_t pose = default(TrackedDevicePose_t);
-            if (!system.GetControllerStateWithPose(
-                    ETrackingUniverseOrigin.TrackingUniverseStanding,
-                    index,
-                    ref state,
-                    ControllerStateSize,
-                    ref pose))
+        public bool TrySampleControllers(ref NativeInputControllerPair pair)
+            => Sample((ulong)(Stopwatch.GetTimestamp() * TicksToNanoseconds), ref pair);
+
+        internal bool Sample(ulong time, ref NativeInputControllerPair pair)
+        {
+            // Only motion preflights the mapping. Normal input resolves it inside
+            // the host's fault boundary, and never reuses a previous tick.
+            if (!rolesPrepared) ResolveRoles();
+            rolesPrepared = false;
+            NativeInputHandState left = default, right = default;
+            if (LeftIndex != RightIndex)
             {
-                return false;
+                left = SampleHand(system, LeftIndex, ETrackedControllerRole.LeftHand);
+                right = SampleHand(system, RightIndex, ETrackedControllerRole.RightHand);
+                // Roles can change between sequential polls. Retire just the affected hand.
+                if (left.Connected != 0 && !OpenVrController.RoleContext(system, ETrackedControllerRole.LeftHand, LeftIndex)) left = default;
+                if (right.Connected != 0 && !OpenVrController.RoleContext(system, ETrackedControllerRole.RightHand, RightIndex)) right = default;
             }
-            if (!pose.bDeviceIsConnected || !pose.bPoseIsValid) return false;
-            return TryDecode(state, out hand);
+            adapter?.UpdateFromTrackedPoses(poses,
+                left.Connected != 0 ? LeftIndex : OpenVR.k_unTrackedDeviceIndexInvalid,
+                right.Connected != 0 ? RightIndex : OpenVR.k_unTrackedDeviceIndexInvalid, time);
+            return pair.Publish(time, left, right);
+        }
+
+        private static NativeInputHandState SampleHand(CVRSystem system, uint index, ETrackedControllerRole role)
+        {
+            if (index == OpenVR.k_unTrackedDeviceIndex_Hmd || !OpenVrController.IsController(system, index, role) ||
+                OpenVrController.ReadJoint(system, index, out var state, out _) != null) return default;
+            TryDecode(state, out var hand);
+            return hand;
         }
 
         internal static bool TryDecode(VRControllerState_t state, out NativeInputHandState hand)
@@ -60,29 +79,14 @@ namespace Ugevr
             // An invalid stick is not evidence that the user returned it to center.
             if (float.IsNaN(state.rAxis0.x) || float.IsInfinity(state.rAxis0.x) ||
                 float.IsNaN(state.rAxis0.y) || float.IsInfinity(state.rAxis0.y)) return false;
-            hand.Connected = 1u;
-            hand.ThumbstickX = SanitizeAxis(state.rAxis0.x, -1.0f, 1.0f);
-            hand.ThumbstickY = SanitizeAxis(state.rAxis0.y, -1.0f, 1.0f);
-            hand.Trigger = SanitizeAxis(state.rAxis1.x, 0.0f, 1.0f);
-            hand.Grip = (state.ulButtonPressed & GripButtonMask) != 0UL
-                ? 1.0f
-                : SanitizeAxis(state.rAxis2.x, 0.0f, 1.0f);
-
             uint buttons = 0u;
             if ((state.ulButtonPressed & PrimaryButtonMask) != 0UL) buttons |= (uint)NativeInputHandButtons.Primary;
             if ((state.ulButtonPressed & SecondaryButtonMask) != 0UL) buttons |= (uint)NativeInputHandButtons.Secondary;
             if ((state.ulButtonPressed & ThumbstickClickMask) != 0UL) buttons |= (uint)NativeInputHandButtons.ThumbstickClick;
             if ((state.ulButtonPressed & MenuButtonMask) != 0UL) buttons |= (uint)NativeInputHandButtons.Menu;
-            hand.Buttons = buttons;
+            float grip = (state.ulButtonPressed & GripButtonMask) != 0UL ? 1f : state.rAxis2.x;
+            hand = NativeInputHandState.FromConnectedHand(state.rAxis0.x, state.rAxis0.y, state.rAxis1.x, grip, buttons);
             return true;
-        }
-
-        private static float SanitizeAxis(float value, float min, float max)
-        {
-            if (float.IsNaN(value) || float.IsInfinity(value)) return 0.0f;
-            if (value < min) return min;
-            if (value > max) return max;
-            return value;
         }
     }
 }

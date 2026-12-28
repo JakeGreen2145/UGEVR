@@ -1,38 +1,13 @@
 #include "../../src/Il2CppAudioListenerBridge.h"
 
-#include <atomic>
+#include "AllocationProbe.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
-#include <new>
 #include <thread>
 
 using namespace ugevr::il2cpp;
-
-// Live operator new / delete heap-allocation counter for 1,000-frame 0-alloc proof.
-namespace {
-std::atomic<bool> g_countAllocs{false};
-std::atomic<size_t> g_allocCount{0u};
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (g_countAllocs.load(std::memory_order_relaxed)) {
-        g_allocCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-    void* p = std::malloc(size == 0 ? 1u : size);
-    if (!p) throw std::bad_alloc();
-    return p;
-}
-void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
-    if (g_countAllocs.load(std::memory_order_relaxed)) {
-        g_allocCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-    return std::malloc(size == 0 ? 1u : size);
-}
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
 
 namespace {
 
@@ -45,62 +20,27 @@ constexpr uint32_t kFaultOnGetPosition = 1u << 5;
 constexpr uint32_t kNoActiveListeners = 1u << 6;
 constexpr uint32_t kStripIsActiveAndEnabled = 1u << 7;
 
-void Require(bool cond, const char* msg) {
-    if (!cond) {
-        std::fprintf(stderr, "ASSERT FAILED: %s\n", msg);
-        std::exit(1);
-    }
-}
-
 bool Near(float a, float b) { return std::fabs(a - b) <= 1e-3f; }
 
 struct MockControls {
-    HMODULE mod = nullptr;
-    void (*ResetState)(uint32_t) = nullptr;
-    void (*SetFlags)(uint32_t) = nullptr;
-    void* (*GetActiveListener)() = nullptr;
-    void* (*GetWrongTypeObject)() = nullptr;
-    void (*ReplaceActiveTransformNativePtr)() = nullptr;
-    uint32_t (*GetReplacementSetterCalls)() = nullptr;
-    uint32_t (*GetDisabledSetterCalls)() = nullptr;
-    uint32_t (*GetActiveSetterCalls)() = nullptr;
-    float (*GetReplacementPosX)() = nullptr;
-    uint32_t (*ActiveGcHandles)() = nullptr;
-    uint32_t (*FreeGcHandleCalls)() = nullptr;
-    uint32_t (*FindObjectsCalls)() = nullptr;
-    Il2CppAudioMarshalObjectFn MarshalNativeToManaged = nullptr;
-
-    void Load(const wchar_t* path) {
-        mod = LoadLibraryW(path);
-        Require(mod != nullptr, "LoadLibraryW mock audio listener DLL failed");
-        ResetState = reinterpret_cast<decltype(ResetState)>(GetProcAddress(mod, "MockResetState"));
-        SetFlags = reinterpret_cast<decltype(SetFlags)>(GetProcAddress(mod, "MockSetFlags"));
-        GetActiveListener = reinterpret_cast<decltype(GetActiveListener)>(GetProcAddress(mod, "MockGetActiveListener"));
-        GetWrongTypeObject = reinterpret_cast<decltype(GetWrongTypeObject)>(GetProcAddress(mod, "MockGetWrongTypeObject"));
-        ReplaceActiveTransformNativePtr = reinterpret_cast<decltype(ReplaceActiveTransformNativePtr)>(GetProcAddress(mod, "MockReplaceActiveTransformNativePtr"));
-        GetReplacementSetterCalls = reinterpret_cast<decltype(GetReplacementSetterCalls)>(GetProcAddress(mod, "MockGetReplacementSetterCalls"));
-        GetDisabledSetterCalls = reinterpret_cast<decltype(GetDisabledSetterCalls)>(GetProcAddress(mod, "MockGetDisabledSetterCalls"));
-        GetActiveSetterCalls = reinterpret_cast<decltype(GetActiveSetterCalls)>(GetProcAddress(mod, "MockGetActiveSetterCalls"));
-        GetReplacementPosX = reinterpret_cast<decltype(GetReplacementPosX)>(GetProcAddress(mod, "MockGetReplacementPosX"));
-        ActiveGcHandles = reinterpret_cast<decltype(ActiveGcHandles)>(GetProcAddress(mod, "MockActiveGcHandles"));
-        FreeGcHandleCalls = reinterpret_cast<decltype(FreeGcHandleCalls)>(GetProcAddress(mod, "MockFreeGcHandleCalls"));
-        FindObjectsCalls = reinterpret_cast<decltype(FindObjectsCalls)>(GetProcAddress(mod, "MockFindObjectsCalls"));
-        MarshalNativeToManaged = reinterpret_cast<decltype(MarshalNativeToManaged)>(GetProcAddress(mod, "MockMarshalNativeToManaged"));
-        Require(ResetState && SetFlags && GetActiveListener && GetWrongTypeObject &&
-                ReplaceActiveTransformNativePtr && GetReplacementSetterCalls &&
-                GetDisabledSetterCalls && GetActiveSetterCalls && GetReplacementPosX &&
-                ActiveGcHandles && FreeGcHandleCalls && FindObjectsCalls && MarshalNativeToManaged,
-            "Missing mock audio listener export");
-    }
-
-    ~MockControls() {
-        if (mod) FreeLibrary(mod);
-    }
+    HMODULE mod;
+    void (*ResetState)(uint32_t) = Symbol<decltype(ResetState)>(mod, "MockResetState");
+    void (*SetFlags)(uint32_t) = Symbol<decltype(SetFlags)>(mod, "MockSetFlags");
+    void* (*GetActiveListener)() = Symbol<decltype(GetActiveListener)>(mod, "MockGetActiveListener");
+    void* (*GetWrongTypeObject)() = Symbol<decltype(GetWrongTypeObject)>(mod, "MockGetWrongTypeObject");
+    void (*ReplaceActiveTransformNativePtr)() = Symbol<decltype(ReplaceActiveTransformNativePtr)>(mod, "MockReplaceActiveTransformNativePtr");
+    uint32_t (*GetReplacementSetterCalls)() = Symbol<decltype(GetReplacementSetterCalls)>(mod, "MockGetReplacementSetterCalls");
+    uint32_t (*GetDisabledSetterCalls)() = Symbol<decltype(GetDisabledSetterCalls)>(mod, "MockGetDisabledSetterCalls");
+    uint32_t (*GetActiveSetterCalls)() = Symbol<decltype(GetActiveSetterCalls)>(mod, "MockGetActiveSetterCalls");
+    float (*GetReplacementPosX)() = Symbol<decltype(GetReplacementPosX)>(mod, "MockGetReplacementPosX");
+    uint32_t (*ActiveGcHandles)() = Symbol<decltype(ActiveGcHandles)>(mod, "MockActiveGcHandles");
+    uint32_t (*FreeGcHandleCalls)() = Symbol<decltype(FreeGcHandleCalls)>(mod, "MockFreeGcHandleCalls");
+    uint32_t (*FindObjectsCalls)() = Symbol<decltype(FindObjectsCalls)>(mod, "MockFindObjectsCalls");
+    Il2CppAudioMarshalObjectFn MarshalNativeToManaged = Symbol<decltype(MarshalNativeToManaged)>(mod, "MockMarshalNativeToManaged");
 };
 
-void RunSuite(const wchar_t* dllPath, bool isUnity6000) {
-    MockControls mock;
-    mock.Load(dllPath);
+int RunSuite(HMODULE mod, bool isUnity6000) {
+    MockControls mock{mod};
 
     Il2CppRuntimeApi api;
     Require(api.Initialize(mock.mod) == Il2CppRuntimeStatus::Ok, "Il2CppRuntimeApi::Initialize failed");
@@ -183,6 +123,7 @@ void RunSuite(const wchar_t* dllPath, bool isUnity6000) {
 
         // 1,000-frame live operator new 0-alloc probe + 0 redundant FindObjectsOfType calls!
         const uint32_t scansBefore = mock.FindObjectsCalls();
+        CheckAllocationProbe();
         g_allocCount.store(0u, std::memory_order_relaxed);
         g_countAllocs.store(true, std::memory_order_seq_cst);
         for (int i = 0; i < 1000; ++i) {
@@ -338,19 +279,11 @@ void RunSuite(const wchar_t* dllPath, bool isUnity6000) {
             "Off-thread destructor MUST NOT call il2cpp_gchandle_free!");
     }
 
-    std::printf("Il2CppAudioListenerBridge contract suite passed (%s, 1000-frame 0-alloc)\n",
-                isUnity6000 ? "Unity 6000 _Injected" : "Direct 2018-2023");
+    return 0;
 }
 
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc < 3) {
-        std::fprintf(stderr, "Usage: Il2CppAudioListenerBridgeContract.exe <mock2021.dll> <mock6000.dll>\n");
-        return 2;
-    }
-    RunSuite(argv[1], false);
-    RunSuite(argv[2], true);
-    std::printf("All Il2CppAudioListenerBridge contract tests passed (Direct 2018-2023 + Marshalled 6000)\n");
-    return 0;
+    return RunBridgeContract(argc, argv, RunSuite);
 }

@@ -3,12 +3,24 @@ using System;
 namespace Ugevr
 {
     // Device acquisition is deferred until Unity owns a live D3D11 eye texture.
-    public sealed class D3D11NvapiVrsRuntimeHost : ISrpVrsTierSink, IDisposable
+    public sealed class D3D11NvapiVrsRuntimeHost : IEyeTrackedVrsSink, IDisposable
     {
         readonly D3D11NvapiVrsBridge bridge;
         readonly Action<string> warn;
         uint preset;
-        bool stopped;
+        bool stopped, hasCenters, legacyPackets;
+        float dirtyThreshold;
+        EyeGazeFoveation left, right;
+
+        public bool EyeTrackingActive { get { return !stopped && !legacyPackets && preset != 0 && hasCenters && (left.Tracking || right.Tracking); } }
+
+        internal void SetEyeCenters(EyeGazeFoveation leftEye, EyeGazeFoveation rightEye, float threshold)
+        {
+            left = leftEye;
+            right = rightEye;
+            dirtyThreshold = threshold;
+            hasCenters = true;
+        }
 
         public bool IsAvailable { get { return !stopped; } }
         public bool NeedsTexture { get { return !stopped && !bridge.Initialized; } }
@@ -43,8 +55,21 @@ namespace Ugevr
             ticket = 0;
             if (stopped || preset == 0) return false;
             eye.Preset = preset;
+            if (hasCenters && !legacyPackets) (eye.Eye == 0 ? left : right).Apply(ref eye, dirtyThreshold);
             var status = NeedsTexture ? bridge.Initialize(texture) : NvVrsStatus.Ok;
-            if (status == NvVrsStatus.Ok) status = bridge.QueueEye(ref eye, out ticket);
+            if (status == NvVrsStatus.Ok)
+            {
+                if (legacyPackets) { eye.Version = 1; eye.GazeValid = 0; }
+                status = bridge.QueueEye(ref eye, out ticket);
+                if (status == NvVrsStatus.InvalidInput && eye.Version == 2)
+                {
+                    // Older VRS DLLs reject v2 before reserving a ticket.
+                    eye.Version = 1;
+                    eye.GazeValid = 0;
+                    status = bridge.QueueEye(ref eye, out ticket);
+                    legacyPackets = status == NvVrsStatus.Ok;
+                }
+            }
             if (status == NvVrsStatus.Ok && ticket > 0) return true;
             if (status != NvVrsStatus.Busy)
             {

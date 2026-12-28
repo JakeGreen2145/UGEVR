@@ -11,12 +11,7 @@
 
 namespace ugevr::d3d12 {
 
-struct DepthMotionSubmitConfig {
-    // Opt-in only; OFF by default so default behavior is 100% unchanged and color-only.
-    bool enabled = false;
-    bool enableSpaceWarp = false;
-    DepthMotionCaptureConfig capture{};
-};
+using depth::DepthMotionSubmitConfig;
 
 // Reads UGEVR_D3D12_DEPTH_CAPTURE_SUBMIT ("1" enables; unset/anything else is false).
 [[nodiscard]] bool ResolveDepthMotionSubmitEnabledFromEnv() noexcept;
@@ -83,6 +78,13 @@ public:
         float nearZ,
         float farZ) noexcept;
 
+    // Private, single-slice snapshots already produced on the session queue.
+    // Depth remains in COPY_DEST, motion in RENDER_TARGET. The producer owns
+    // encoding/history verification and gives up reuse through fence retirement.
+    [[nodiscard]] bool SetEyeSnapshots(uint32_t eyeIndex, uint64_t frameNumber,
+        ID3D12Resource* depth, ID3D12Resource* motion, float nearZ, float farZ,
+        bool reversed, uint32_t sceneDraws, uint32_t width, uint32_t height) noexcept;
+
     // Supplies an explicitly verified SpaceWarp RGBA16F motion resource for one eye.
     // Raw 2-channel ScreenUvDelta or unverified descriptors are strictly rejected.
     [[nodiscard]] bool SetVerifiedSpaceWarpMotion(
@@ -96,7 +98,8 @@ public:
     // GPU-copies both eyes on `sessionQueue`, signals the internal copy fence,
     // retains copied resources through fence completion, releases the swapchain
     // images, and stages `D3D12ProjectionExtensions` for `FillProjectionExtensions()`.
-    // Fails closed on any error (releasing any acquired swapchain image cleanly).
+    // Release only after a successful wait. An unbalanced acquisition or
+    // session loss prevents further submissions on that session.
     [[nodiscard]] bool PrepareFrameForSubmit(
         const openxr::Frame& frame,
         XrSession activeSession,
@@ -196,7 +199,8 @@ private:
     std::vector<InFlightResource> inFlight_;
 
     bool preparedValid_ = false;
-    uint64_t preparedFrameNumber_ = 0;
+    XrSession blockedSession_ = XR_NULL_HANDLE;
+    openxr::Frame preparedFrame_{};
     openxr::D3D12ProjectionExtensions preparedExt_{};
 
     uint64_t framesPrepared_ = 0;

@@ -3,8 +3,18 @@
 This experimental package targets a trusted Windows x64 Unity 2019.4.31f1
 Mono player using the Built-in pipeline, linear color and Direct3D 12. It
 provides automatic desktop camera selection and stereo head tracking at one
-world unit per metre. No controller, input actions, depth composition,
-external pose service or runtime loader ships with this package.
+world unit per metre. Controller input is disabled by default. The package
+omits depth composition, external pose services and the runtime loader.
+
+To opt into controller sampling, set `UGEVR_NATIVE_INPUT_ROUTING` to
+`gamepad`, `kbm` or `hybrid` before startup. V5 uses the shared OpenXR
+Touch and Index action set and forwards sticks, triggers, squeezes and
+primary buttons to the native input coordinator. Both hands must be tracked.
+Loss of focus or a stale prediction releases input. This requires a runtime
+that accepts the action set. An attachment failure stops the session.
+The shared input host can apply controller profiles and comfort settings.
+V5 supplies no haptic output or hand pose feed to that host. Game consumption
+of the sampled actions remains unverified.
 
 The normal build does not enable the V5 injector hooks. In this standalone
 build the injector stays idle without the explicit option. BepInEx still
@@ -88,8 +98,10 @@ queue pointer.
 A disabled hidden camera renders the two predicted views. Only one pair can
 be outstanding. A completed Unity frame fence gates consumption, then a
 separate private fence gates retirement. The desktop target and current
-camera are restored. Scene or camera replacement and runtime errors
-stop this binding. A 30-second startup or pair deadline is checked between
+camera are restored. Explicit session loss can use the existing resize
+drain and rebind once per activation. It consumes one of the replacement
+slots below. The lost pair does not count as submitted. Scene or camera
+replacement and other runtime failures stop this binding. A 30-second startup or pair deadline is checked between
 updates. Blocking runtime calls cannot be interrupted by that deadline.
 
 Once both fences clear, the same LateUpdate can predict and stage the next

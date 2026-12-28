@@ -31,6 +31,8 @@ struct Il2CppObject;
 struct Il2CppThread;
 struct Il2CppException;
 struct Il2CppString;
+struct Il2CppArray;
+struct Il2CppType;
 
 using Il2CppGcHandle = uint32_t;
 
@@ -114,6 +116,15 @@ struct Il2CppRuntimeExports {
     void (*format_exception)(const Il2CppException* ex, char* message, int message_size) = nullptr;
     const wchar_t* (*string_chars)(Il2CppString* str) = nullptr;
     int32_t (*string_length)(Il2CppString* str) = nullptr;
+
+    // Optional Unity bridge operations. A stripped export disables only its consumers.
+    void* (*resolve_icall)(const char*) = nullptr;
+    Il2CppString* (*string_new)(const char*) = nullptr;
+    Il2CppArray* (*array_new)(Il2CppClass*, uintptr_t) = nullptr;
+    uint32_t (*array_length)(const Il2CppArray*) = nullptr;
+    Il2CppObject* (*object_new)(Il2CppClass*) = nullptr;
+    const Il2CppType* (*class_get_type)(Il2CppClass*) = nullptr;
+    Il2CppObject* (*type_get_object)(const Il2CppType*) = nullptr;
 };
 
 class Il2CppRuntimeApi final {
@@ -147,6 +158,15 @@ public:
         const char* assemblyHint = nullptr,
         bool strictAssemblyHint = false) const noexcept;
 
+    // Engine modules can move between Unity versions. Prefer the known
+    // assembly, then search the remaining images for this exact type.
+    Il2CppClass* FindUnityClass(const char* name, const char* assembly = "UnityEngine.CoreModule",
+                               const char* ns = "UnityEngine") const noexcept {
+        Il2CppClass* result = nullptr;
+        FindClass(ns, name, &result, assembly);
+        return result;
+    }
+
     Il2CppRuntimeStatus FindField(
         Il2CppClass* klass,
         const char* fieldName,
@@ -172,6 +192,10 @@ public:
     Il2CppRuntimeStatus TryReadCachedNativePtr(
         Il2CppObject* object,
         void** outNativePtr) noexcept;
+
+    // A missing type must never silently turn a typed read into an untyped read.
+    Il2CppRuntimeStatus TryReadTypedNativePtr(
+        Il2CppObject* object, Il2CppClass* requiredClass, void** outNativePtr) noexcept;
 
     Il2CppRuntimeStatus IsUnityObjectAlive(
         Il2CppObject* object,
@@ -226,6 +250,8 @@ public:
     void DetachThread(Il2CppThread* thread) const noexcept;
 
 private:
+    Il2CppRuntimeStatus ReadNativePtr(
+        Il2CppObject* object, Il2CppClass* requiredClass, void** outNativePtr) noexcept;
     static bool AssemblyNameMatches(const char* imageName, const char* hint) noexcept;
     void RecomputeCapabilities() noexcept;
 

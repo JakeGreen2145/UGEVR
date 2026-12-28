@@ -1,21 +1,8 @@
 #include "Il2CppEyeTexturePool.h"
 
+#include "Il2CppBridgeSupport.h"
+
 namespace ugevr::il2cpp {
-namespace {
-
-template <typename FnPtr>
-FnPtr ResolveFirst(void* (*resolver)(const char*), const char* primary, const char* alternate = nullptr) noexcept {
-    if (!resolver) return nullptr;
-    if (primary) {
-        if (void* fn = resolver(primary)) return reinterpret_cast<FnPtr>(fn);
-    }
-    if (alternate) {
-        if (void* fn = resolver(alternate)) return reinterpret_cast<FnPtr>(fn);
-    }
-    return nullptr;
-}
-
-} // namespace
 
 const char* Il2CppEyeTexturePool::StatusName(Il2CppEyeTexturePoolStatus status) noexcept {
     switch (status) {
@@ -61,17 +48,23 @@ void Il2CppEyeTexturePool::DestroySlot(EyeSlot& slot) noexcept {
     if (slot.gcHandle != 0u) {
         Il2CppObject* managedObj = GetSlotManagedTarget(slot);
         if (managedObj && rtBridge_ && rtBridge_->IsInitialized()) {
-            const Il2CppRenderTextureHandle handle{managedObj, nullptr};
+            const Il2CppRenderTextureHandle handle{managedObj, slot.target.nativeObjectPtr};
             void* currentNativePtr = nullptr;
             if (rtBridge_->ValidateRenderTexture(handle, &currentNativePtr) == Il2CppRuntimeStatus::Ok &&
                 currentNativePtr != nullptr) {
+                void* target =
+                    (diagnostics_.abiMode == Il2CppRenderTextureAbiMode::Marshalled6000)
+                        ? currentNativePtr
+                        : static_cast<void*>(managedObj);
+                // Never Release() or DestroyImmediate() a RenderTexture while it is still
+                // bound as Unity's active render target; clear RenderTexture.active first.
+                if (calls_.getActive && calls_.setActive && calls_.getActive() == target) {
+                    calls_.setActive(nullptr);
+                    ++diagnostics_.clearedActiveTargets;
+                }
                 (void)rtBridge_->Release(handle);
-                if (destroyImmediate_) {
-                    void* destroyTarget =
-                        (diagnostics_.abiMode == Il2CppRenderTextureAbiMode::Marshalled6000)
-                            ? currentNativePtr
-                            : static_cast<void*>(managedObj);
-                    destroyImmediate_(destroyTarget, 0u);
+                if (calls_.destroyImmediate) {
+                    calls_.destroyImmediate(target, 0u);
                 }
                 ++diagnostics_.releasedTargets;
             }
@@ -79,215 +72,102 @@ void Il2CppEyeTexturePool::DestroySlot(EyeSlot& slot) noexcept {
         if (api_) {
             (void)api_->FreeGcHandle(slot.gcHandle);
         }
-        slot.gcHandle = 0u;
     }
-    slot.nativeObjectPtr = nullptr;
-    slot.nativeTexturePtr = nullptr;
-    slot.nativeDepthBufferPtr = nullptr;
-    slot.lastInfo = {};
-    slot.active = false;
+    slot = {};
 }
 
 Il2CppEyeTexturePool::~Il2CppEyeTexturePool() noexcept {
-    // Deterministically release all unleased active/quarantined pairs.
-    // For any pair that still has active unretired GPU leases at destruction time,
-    // intentionally detach (retain) its strong GC handles without calling Release(),
-    // DestroyImmediate(), or FreeGcHandle() so Unity GC cannot reclaim the wrappers
-    // while unproven GPU work still holds raw texture pointers.
+    // Reset frees unleased targets. Entries still in use intentionally retain
+    // their strong GC handles when the pool disappears without proof of drain.
     (void)Reset();
-    for (size_t i = 0u; i < kMaxQuarantinedPairs; ++i) {
-        if (quarantine_[i].occupied) {
-            if (quarantine_[i].leaseCount == 0u) {
-                DestroySlot(quarantine_[i].left);
-                DestroySlot(quarantine_[i].right);
-            } else {
-                // Detach strong GC handles so Unity retains custody while GPU work is unproven.
-                quarantine_[i].left.gcHandle = 0u;
-                quarantine_[i].right.gcHandle = 0u;
-            }
-            quarantine_[i].occupied = false;
-        }
-    }
-    if (hasActivePair_) {
-        if (activeLeaseCount_ == 0u) {
-            DestroySlot(left_);
-            DestroySlot(right_);
-        } else {
-            left_.gcHandle = 0u;
-            right_.gcHandle = 0u;
-        }
-        hasActivePair_ = false;
-    }
 }
 
 bool Il2CppEyeTexturePool::HasOutstandingLeases() const noexcept {
-    if (activeLeaseCount_ > 0u) return true;
-    if (diagnostics_.quarantinedPairCount == 0u) return false;
-    for (size_t i = 0u; i < kMaxQuarantinedPairs; ++i) {
-        if (quarantine_[i].occupied && quarantine_[i].leaseCount > 0u) return true;
-    }
-    return false;
-}
-
-bool Il2CppEyeTexturePool::MoveActivePairToQuarantine() noexcept {
-    for (size_t i = 0u; i < kMaxQuarantinedPairs; ++i) {
-        if (!quarantine_[i].occupied) {
-            quarantine_[i].left = left_;
-            quarantine_[i].right = right_;
-            quarantine_[i].generation = activeGeneration_;
-            quarantine_[i].leaseCount = activeLeaseCount_;
-            for (size_t t = 0u; t < kMaxLeasesPerPair; ++t) {
-                quarantine_[i].leaseTokens[t] = activeLeaseTokens_[t];
-                activeLeaseTokens_[t] = 0ull;
-            }
-            quarantine_[i].occupied = true;
-
-            left_ = {};
-            right_ = {};
-            hasActivePair_ = false;
-            activeGeneration_ = 0u;
-            activeLeaseCount_ = 0u;
-            activeDesc_ = {};
-            diagnostics_.hasActivePair = false;
-            diagnostics_.activeLeaseCount = 0u;
-            ++diagnostics_.quarantinedPairCount;
-            ++diagnostics_.quarantinedTransitions;
-            return true;
-        }
-    }
-    return false;
+    // A quarantined pair exists only until its last consumer retires.
+    return active_.leaseCount || diagnostics_.quarantinedPairCount;
 }
 
 Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquireLease(
-    uint32_t generation,
-    uint64_t* outLeaseToken) noexcept {
-    if (!outLeaseToken) return Il2CppEyeTexturePoolStatus::InvalidArgument;
-    *outLeaseToken = 0ull;
-    if (!initialized_) return Il2CppEyeTexturePoolStatus::NotInitialized;
-    if (generation == 0u || !hasActivePair_ || generation != activeGeneration_) {
-        return Il2CppEyeTexturePoolStatus::InvalidArgument;
+    uint32_t generation, uint64_t* outLeaseToken) noexcept {
+    using Status = Il2CppEyeTexturePoolStatus;
+    if (!outLeaseToken) return Status::InvalidArgument;
+    *outLeaseToken = 0;
+    if (!IsInitialized()) return Status::NotInitialized;
+    if (!generation || !HasActivePair() || generation != diagnostics_.generation) return Status::InvalidArgument;
+    for (auto& token : active_.leaseTokens) {
+        if (token) continue;
+        if (!nextLeaseToken_) ++nextLeaseToken_;
+        *outLeaseToken = token = nextLeaseToken_++;
+        diagnostics_.activeLeaseCount = ++active_.leaseCount;
+        return Status::Ok;
     }
+    return Status::LeaseCapacityReached;
+}
 
-    for (size_t i = 0u; i < kMaxLeasesPerPair; ++i) {
-        if (activeLeaseTokens_[i] == 0ull) {
-            uint64_t token = nextLeaseToken_++;
-            if (token == 0ull) token = nextLeaseToken_++;
-            activeLeaseTokens_[i] = token;
-            ++activeLeaseCount_;
-            diagnostics_.activeLeaseCount = activeLeaseCount_;
-            *outLeaseToken = token;
-            return Il2CppEyeTexturePoolStatus::Ok;
-        }
+bool Il2CppEyeTexturePool::Pair::Retire(uint64_t token) noexcept {
+    if (!leaseCount) return false;
+    for (auto& borrowed : leaseTokens) {
+        if (borrowed != token) continue;
+        borrowed = 0;
+        --leaseCount;
+        return true;
     }
-
-    return Il2CppEyeTexturePoolStatus::LeaseCapacityReached;
+    return false;
 }
 
 Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::ReleaseLease(uint64_t leaseToken) noexcept {
-    if (!initialized_) return Il2CppEyeTexturePoolStatus::NotInitialized;
-    if (leaseToken == 0ull) return Il2CppEyeTexturePoolStatus::InvalidArgument;
-
-    if (hasActivePair_ && activeLeaseCount_ > 0u) {
-        for (size_t i = 0u; i < kMaxLeasesPerPair; ++i) {
-            if (activeLeaseTokens_[i] == leaseToken) {
-                activeLeaseTokens_[i] = 0ull;
-                --activeLeaseCount_;
-                diagnostics_.activeLeaseCount = activeLeaseCount_;
-                return Il2CppEyeTexturePoolStatus::Ok;
-            }
+    using Status = Il2CppEyeTexturePoolStatus;
+    if (!IsInitialized()) return Status::NotInitialized;
+    if (!leaseToken) return Status::InvalidArgument;
+    if (active_.Retire(leaseToken)) {
+        diagnostics_.activeLeaseCount = active_.leaseCount;
+        return Status::Ok;
+    }
+    for (auto& pair : quarantine_) {
+        if (!pair.Retire(leaseToken)) continue;
+        if (!pair.leaseCount) {
+            DestroySlot(pair.left);
+            DestroySlot(pair.right);
+            --diagnostics_.quarantinedPairCount;
+            ++diagnostics_.quarantineRetirements;
         }
+        return Status::Ok;
     }
-
-    if (diagnostics_.quarantinedPairCount == 0u) {
-        return Il2CppEyeTexturePoolStatus::InvalidArgument;
-    }
-
-    for (size_t q = 0u; q < kMaxQuarantinedPairs; ++q) {
-        if (!quarantine_[q].occupied || quarantine_[q].leaseCount == 0u) continue;
-        for (size_t i = 0u; i < kMaxLeasesPerPair; ++i) {
-            if (quarantine_[q].leaseTokens[i] == leaseToken) {
-                quarantine_[q].leaseTokens[i] = 0ull;
-                --quarantine_[q].leaseCount;
-                if (quarantine_[q].leaseCount == 0u) {
-                    DestroySlot(quarantine_[q].left);
-                    DestroySlot(quarantine_[q].right);
-                    quarantine_[q].generation = 0u;
-                    quarantine_[q].occupied = false;
-                    if (diagnostics_.quarantinedPairCount > 0u) {
-                        --diagnostics_.quarantinedPairCount;
-                    }
-                    ++diagnostics_.quarantineRetirements;
-                }
-                return Il2CppEyeTexturePoolStatus::Ok;
-            }
-        }
-    }
-
-    return Il2CppEyeTexturePoolStatus::InvalidArgument;
+    return Status::InvalidArgument;
 }
 
 Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::ReleasePair() noexcept {
-    if (!hasActivePair_) {
-        return Il2CppEyeTexturePoolStatus::Ok;
-    }
-    if (activeLeaseCount_ > 0u) {
-        if (!MoveActivePairToQuarantine()) {
-            return Il2CppEyeTexturePoolStatus::QuarantineFull;
+    using Status = Il2CppEyeTexturePoolStatus;
+    if (!HasActivePair()) return Status::Ok;
+    const bool deferred = active_.leaseCount != 0;
+    if (deferred) {
+        Pair* freePair = nullptr;
+        for (auto& pair : quarantine_) {
+            if (!pair.leaseCount) { freePair = &pair; break; }
         }
-        return Il2CppEyeTexturePoolStatus::DeferredInFlight;
+        if (!freePair) return Status::QuarantineFull;
+        *freePair = active_;
+        ++diagnostics_.quarantinedPairCount;
+        ++diagnostics_.quarantinedTransitions;
+    } else {
+        DestroySlot(active_.left);
+        DestroySlot(active_.right);
     }
-    DestroySlot(left_);
-    DestroySlot(right_);
-    hasActivePair_ = false;
-    activeGeneration_ = 0u;
-    activeLeaseCount_ = 0u;
-    for (size_t i = 0u; i < kMaxLeasesPerPair; ++i) activeLeaseTokens_[i] = 0ull;
+    active_ = {};
     activeDesc_ = {};
     diagnostics_.hasActivePair = false;
-    diagnostics_.activeLeaseCount = 0u;
-    return Il2CppEyeTexturePoolStatus::Ok;
+    diagnostics_.activeLeaseCount = 0;
+    return deferred ? Status::DeferredInFlight : Status::Ok;
 }
 
 Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::Reset() noexcept {
-    // Refuse to tear down resolved bridge/runtime state or prematurely release targets while
-    // any active or quarantined pair still has an in-flight GPU consumer lease.
-    if (HasOutstandingLeases()) {
-        // Still release the active pair immediately if IT has 0 leases while only quarantine holds leases.
-        if (hasActivePair_ && activeLeaseCount_ == 0u) {
-            (void)ReleasePair();
-        }
-        return Il2CppEyeTexturePoolStatus::InFlightLeaseActive;
-    }
-
-    (void)ReleasePair();
-    for (size_t i = 0u; i < kMaxQuarantinedPairs; ++i) {
-        if (quarantine_[i].occupied) {
-            DestroySlot(quarantine_[i].left);
-            DestroySlot(quarantine_[i].right);
-            quarantine_[i].generation = 0u;
-            quarantine_[i].leaseCount = 0u;
-            quarantine_[i].occupied = false;
-        }
-    }
+    if (!active_.leaseCount) (void)ReleasePair();
+    if (HasOutstandingLeases()) return Il2CppEyeTexturePoolStatus::InFlightLeaseActive;
     api_ = nullptr;
     rtBridge_ = nullptr;
     renderTextureClass_ = nullptr;
-    initialized_ = false;
-    activeGeneration_ = 0u;
-    activeLeaseCount_ = 0u;
     diagnostics_ = {};
-    objectNew_ = nullptr;
-    internalCreate_ = nullptr;
-    setWidth_ = nullptr;
-    setHeight_ = nullptr;
-    setColorFormat_ = nullptr;
-    setGraphicsFormat_ = nullptr;
-    setLegacyFormat_ = nullptr;
-    setDepthStencilFormat_ = nullptr;
-    setDepthBits_ = nullptr;
-    setAntiAliasing_ = nullptr;
-    setSrgbReadWrite_ = nullptr;
-    destroyImmediate_ = nullptr;
+    calls_ = {};
     return Il2CppEyeTexturePoolStatus::Ok;
 }
 
@@ -308,129 +188,70 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::Initialize(
         abiMode != Il2CppRenderTextureAbiMode::Marshalled6000) {
         return Il2CppEyeTexturePoolStatus::NotInitialized;
     }
-    const bool marshalled = (abiMode == Il2CppRenderTextureAbiMode::Marshalled6000);
     diagnostics_.abiMode = abiMode;
 
-    objectNew_ = reinterpret_cast<ObjectNewFn>(GetProcAddress(runtimeApi.Module(), "il2cpp_object_new"));
-    diagnostics_.hasObjectNewExport = (objectNew_ != nullptr);
+    calls_.objectNew = runtimeApi.Exports().object_new;
+    diagnostics_.hasObjectNewExport = (calls_.objectNew != nullptr);
 
     diagnostics_.hasGcHandles = HasCapability(runtimeApi.Capabilities(), Il2CppRuntimeCapabilities::GcHandles);
 
-    (void)runtimeApi.FindClass("UnityEngine", "RenderTexture", &renderTextureClass_, "UnityEngine.CoreModule", false);
+    renderTextureClass_ = runtimeApi.FindUnityClass("RenderTexture");
     diagnostics_.hasRenderTextureClass = (renderTextureClass_ != nullptr);
 
-    auto resolver = reinterpret_cast<ResolveIcallFn>(GetProcAddress(runtimeApi.Module(), "il2cpp_resolve_icall"));
+    auto resolver = runtimeApi.Exports().resolve_icall;
     if (resolver) {
         // Internal_Create([Writable] RenderTexture mono) takes the managed Il2CppObject*
         // on both Unity 2018-2023 and Unity 6000 so Unity can populate m_CachedPtr.
-        internalCreate_ = ResolveFirst<InternalCreateFn>(
-            resolver,
-            "UnityEngine.RenderTexture::Internal_Create");
-
-        // Resolve setter icalls strictly matching renderTextureBridge.AbiMode() — never mix ABIs.
-        setWidth_ = ResolveFirst<SetInt32Fn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::set_width_Injected" : "UnityEngine.RenderTexture::set_width");
-        setHeight_ = ResolveFirst<SetInt32Fn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::set_height_Injected" : "UnityEngine.RenderTexture::set_height");
-        setColorFormat_ = ResolveFirst<SetInt32Fn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::SetColorFormat_Injected" : "UnityEngine.RenderTexture::SetColorFormat");
-        setGraphicsFormat_ = ResolveFirst<SetInt32Fn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::set_graphicsFormat_Injected" : "UnityEngine.RenderTexture::set_graphicsFormat");
-        setLegacyFormat_ = ResolveFirst<SetInt32Fn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::set_format_Injected" : "UnityEngine.RenderTexture::set_format");
-        setDepthStencilFormat_ = ResolveFirst<SetInt32Fn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::set_depthStencilFormat_Injected" : "UnityEngine.RenderTexture::set_depthStencilFormat");
-        setDepthBits_ = ResolveFirst<SetInt32Fn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::set_depth_Injected" : "UnityEngine.RenderTexture::set_depth");
-        setAntiAliasing_ = ResolveFirst<SetInt32Fn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::set_antiAliasing_Injected" : "UnityEngine.RenderTexture::set_antiAliasing");
-        setSrgbReadWrite_ = ResolveFirst<SetBoolByteFn>(
-            resolver,
-            marshalled ? "UnityEngine.RenderTexture::SetSRGBReadWrite_Injected" : "UnityEngine.RenderTexture::SetSRGBReadWrite");
-        destroyImmediate_ = ResolveFirst<DestroyImmediateFn>(
-            resolver,
-            marshalled ? "UnityEngine.Object::DestroyImmediate_Injected" : "UnityEngine.Object::DestroyImmediate");
+        calls_.internalCreate = ResolveSingle<InternalCreateFn>(resolver, "UnityEngine.RenderTexture::Internal_Create");
+        UnityIcalls icalls(resolver, abiMode);
+        icalls.Bind(calls_.setWidth, "UnityEngine.RenderTexture::set_width");
+        icalls.Bind(calls_.setHeight, "UnityEngine.RenderTexture::set_height");
+        if (!icalls.Bind(calls_.setGraphicsFormat, "UnityEngine.RenderTexture::SetColorFormat"))
+            icalls.Bind(calls_.setGraphicsFormat, "UnityEngine.RenderTexture::set_graphicsFormat");
+        icalls.Bind(calls_.setLegacyFormat, "UnityEngine.RenderTexture::set_format");
+        icalls.Bind(calls_.setDepthStencilFormat, "UnityEngine.RenderTexture::set_depthStencilFormat");
+        icalls.Bind(calls_.setDepthBits, "UnityEngine.RenderTexture::set_depth");
+        icalls.Bind(calls_.setAntiAliasing, "UnityEngine.RenderTexture::set_antiAliasing");
+        icalls.Bind(calls_.setSrgbReadWrite, "UnityEngine.RenderTexture::SetSRGBReadWrite");
+        icalls.Bind(calls_.getActive, "UnityEngine.RenderTexture::GetActive", "UnityEngine.RenderTexture::get_active");
+        icalls.Bind(calls_.setActive, "UnityEngine.RenderTexture::SetActive", "UnityEngine.RenderTexture::set_active");
+        icalls.Bind(calls_.destroyImmediate, "UnityEngine.Object::DestroyImmediate");
     }
 
-    diagnostics_.hasInternalCreate = (internalCreate_ != nullptr);
-    diagnostics_.hasSetWidth = (setWidth_ != nullptr);
-    diagnostics_.hasSetHeight = (setHeight_ != nullptr);
-    diagnostics_.hasSetGraphicsFormat = (setColorFormat_ != nullptr || setGraphicsFormat_ != nullptr);
-    diagnostics_.hasSetLegacyFormat = (setLegacyFormat_ != nullptr);
-    diagnostics_.hasSetDepthStencilFormat = (setDepthStencilFormat_ != nullptr);
-    diagnostics_.hasSetDepthBits = (setDepthBits_ != nullptr);
-    diagnostics_.hasSetAntiAliasing = (setAntiAliasing_ != nullptr);
-    diagnostics_.hasSetSrgb = (setSrgbReadWrite_ != nullptr);
-    diagnostics_.hasDestroyImmediate = (destroyImmediate_ != nullptr);
+    diagnostics_.hasInternalCreate = (calls_.internalCreate != nullptr);
+    diagnostics_.hasSetWidth = (calls_.setWidth != nullptr);
+    diagnostics_.hasSetHeight = (calls_.setHeight != nullptr);
+    diagnostics_.hasSetGraphicsFormat = (calls_.setGraphicsFormat != nullptr);
+    diagnostics_.hasSetLegacyFormat = (calls_.setLegacyFormat != nullptr);
+    diagnostics_.hasSetDepthStencilFormat = (calls_.setDepthStencilFormat != nullptr);
+    diagnostics_.hasSetDepthBits = (calls_.setDepthBits != nullptr);
+    diagnostics_.hasSetAntiAliasing = (calls_.setAntiAliasing != nullptr);
+    diagnostics_.hasSetSrgb = (calls_.setSrgbReadWrite != nullptr);
+    diagnostics_.hasDestroyImmediate = (calls_.destroyImmediate != nullptr);
 
-    const bool hasBridgeLifecycleAndPtr =
-        renderTextureBridge.SupportsLifecycle() &&
-        renderTextureBridge.SupportsNativeTextureExtraction();
-
-    const bool hasCoreExports =
-        objectNew_ != nullptr &&
-        diagnostics_.hasGcHandles &&
-        renderTextureClass_ != nullptr &&
-        internalCreate_ != nullptr &&
-        setWidth_ != nullptr &&
-        setHeight_ != nullptr &&
-        hasBridgeLifecycleAndPtr;
-
-    if (!hasCoreExports) {
+    if (!diagnostics_.hasObjectNewExport || !diagnostics_.hasGcHandles || !diagnostics_.hasRenderTextureClass ||
+        !diagnostics_.hasInternalCreate || !diagnostics_.hasSetWidth || !diagnostics_.hasSetHeight ||
+        !renderTextureBridge.SupportsLifecycle() || !renderTextureBridge.SupportsNativeTextureExtraction()) {
         // Clear callable pointers while preserving diagnostics_ for callers.
         renderTextureClass_ = nullptr;
-        objectNew_ = nullptr;
-        internalCreate_ = nullptr;
-        setWidth_ = nullptr;
-        setHeight_ = nullptr;
-        setColorFormat_ = nullptr;
-        setGraphicsFormat_ = nullptr;
-        setLegacyFormat_ = nullptr;
-        setDepthStencilFormat_ = nullptr;
-        setDepthBits_ = nullptr;
-        setAntiAliasing_ = nullptr;
-        setSrgbReadWrite_ = nullptr;
-        destroyImmediate_ = nullptr;
+        calls_ = {};
         return Il2CppEyeTexturePoolStatus::MissingExport;
     }
 
     api_ = &runtimeApi;
     rtBridge_ = &renderTextureBridge;
-    initialized_ = true;
     diagnostics_.initialized = true;
     return Il2CppEyeTexturePoolStatus::Ok;
 }
 
-Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::ValidateCapabilitiesForDesc(
-    const Il2CppEyeTextureDesc& desc) const noexcept {
-    if (desc.graphicsFormat != Il2CppEyeTextureDesc::kUnspecifiedFormat &&
-        !setColorFormat_ && !setGraphicsFormat_) {
-        return Il2CppEyeTexturePoolStatus::MissingExport;
-    }
-    if (desc.legacyFormat != Il2CppEyeTextureDesc::kUnspecifiedFormat && !setLegacyFormat_) {
-        return Il2CppEyeTexturePoolStatus::MissingExport;
-    }
-    if (desc.depthStencilFormat != Il2CppEyeTextureDesc::kUnspecifiedFormat && !setDepthStencilFormat_) {
-        return Il2CppEyeTexturePoolStatus::MissingExport;
-    }
-    if (desc.depthBits > 0 && !setDepthBits_) {
-        return Il2CppEyeTexturePoolStatus::MissingExport;
-    }
-    if (desc.antiAliasing > 1 && !setAntiAliasing_) {
-        return Il2CppEyeTexturePoolStatus::MissingExport;
-    }
-    if (desc.configureSrgb && !setSrgbReadWrite_) {
-        return Il2CppEyeTexturePoolStatus::MissingExport;
-    }
-    return Il2CppEyeTexturePoolStatus::Ok;
+bool Il2CppEyeTexturePool::Supports(const Il2CppEyeTextureDesc& desc) const noexcept {
+    constexpr auto unset = Il2CppEyeTextureDesc::kUnspecifiedFormat;
+    return (desc.graphicsFormat == unset || calls_.setGraphicsFormat) &&
+           (desc.legacyFormat == unset || calls_.setLegacyFormat) &&
+           (desc.depthStencilFormat == unset || calls_.setDepthStencilFormat) &&
+           (desc.depthBits == 0 || calls_.setDepthBits) &&
+           (desc.antiAliasing == 1 || calls_.setAntiAliasing) &&
+           (!desc.configureSrgb || calls_.setSrgbReadWrite);
 }
 
 Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::CreateSlot(
@@ -438,7 +259,7 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::CreateSlot(
     EyeSlot& outSlot) noexcept {
     DestroySlot(outSlot);
 
-    Il2CppObject* obj = objectNew_(renderTextureClass_);
+    Il2CppObject* obj = calls_.objectNew(renderTextureClass_);
     if (!obj) {
         return Il2CppEyeTexturePoolStatus::CreationFailed;
     }
@@ -451,47 +272,32 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::CreateSlot(
     }
     outSlot.gcHandle = gcHandle;
 
-    internalCreate_(obj);
+    calls_.internalCreate(obj);
 
-    const Il2CppRenderTextureHandle rtHandle{obj, nullptr};
+    Il2CppRenderTextureHandle rtHandle{obj, nullptr};
     void* nativeObjPtr = nullptr;
     if (rtBridge_->ValidateRenderTexture(rtHandle, &nativeObjPtr) != Il2CppRuntimeStatus::Ok ||
         !nativeObjPtr) {
         DestroySlot(outSlot);
         return Il2CppEyeTexturePoolStatus::CreationFailed;
     }
-    outSlot.nativeObjectPtr = nativeObjPtr;
+    rtHandle.nativePtr = outSlot.target.nativeObjectPtr = nativeObjPtr;
 
     void* callTarget =
         (diagnostics_.abiMode == Il2CppRenderTextureAbiMode::Marshalled6000)
             ? nativeObjPtr
             : static_cast<void*>(obj);
 
-    setWidth_(callTarget, desc.width);
-    setHeight_(callTarget, desc.height);
+    calls_.setWidth(callTarget, desc.width);
+    calls_.setHeight(callTarget, desc.height);
 
-    if (desc.graphicsFormat != Il2CppEyeTextureDesc::kUnspecifiedFormat) {
-        if (setColorFormat_) {
-            setColorFormat_(callTarget, desc.graphicsFormat);
-        } else if (setGraphicsFormat_) {
-            setGraphicsFormat_(callTarget, desc.graphicsFormat);
-        }
-    }
-    if (desc.legacyFormat != Il2CppEyeTextureDesc::kUnspecifiedFormat && setLegacyFormat_) {
-        setLegacyFormat_(callTarget, desc.legacyFormat);
-    }
-    if (desc.depthStencilFormat != Il2CppEyeTextureDesc::kUnspecifiedFormat && setDepthStencilFormat_) {
-        setDepthStencilFormat_(callTarget, desc.depthStencilFormat);
-    }
-    if (desc.depthBits > 0 && setDepthBits_) {
-        setDepthBits_(callTarget, desc.depthBits);
-    }
-    if (setAntiAliasing_) {
-        setAntiAliasing_(callTarget, desc.antiAliasing);
-    }
-    if (desc.configureSrgb && setSrgbReadWrite_) {
-        setSrgbReadWrite_(callTarget, desc.srgb ? 1u : 0u);
-    }
+    constexpr auto unset = Il2CppEyeTextureDesc::kUnspecifiedFormat;
+    if (desc.graphicsFormat != unset) calls_.setGraphicsFormat(callTarget, desc.graphicsFormat);
+    if (desc.legacyFormat != unset) calls_.setLegacyFormat(callTarget, desc.legacyFormat);
+    if (desc.depthStencilFormat != unset) calls_.setDepthStencilFormat(callTarget, desc.depthStencilFormat);
+    if (desc.depthBits > 0) calls_.setDepthBits(callTarget, desc.depthBits);
+    if (calls_.setAntiAliasing) calls_.setAntiAliasing(callTarget, desc.antiAliasing);
+    if (desc.configureSrgb) calls_.setSrgbReadWrite(callTarget, desc.srgb ? 1u : 0u);
 
     void* gpuTexPtr = nullptr;
     bool createdNow = false;
@@ -505,129 +311,59 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::CreateSlot(
     }
 
     Il2CppRenderTextureInfo info{};
-    if (rtBridge_->Inspect(rtHandle, &info) != Il2CppRuntimeStatus::Ok) {
+    bool destroyed = false;
+    outSlot.target.nativeTexturePtr = gpuTexPtr;
+    if (!InspectSlot(desc, outSlot, info, destroyed)) {
         DestroySlot(outSlot);
         return Il2CppEyeTexturePoolStatus::ValidationFailed;
     }
-    if (info.hasWidth && info.width != desc.width) {
-        DestroySlot(outSlot);
-        return Il2CppEyeTexturePoolStatus::ValidationFailed;
-    }
-    if (info.hasHeight && info.height != desc.height) {
-        DestroySlot(outSlot);
-        return Il2CppEyeTexturePoolStatus::ValidationFailed;
-    }
-    if (desc.graphicsFormat != Il2CppEyeTextureDesc::kUnspecifiedFormat &&
-        info.hasGraphicsFormat && info.graphicsFormat != desc.graphicsFormat) {
-        DestroySlot(outSlot);
-        return Il2CppEyeTexturePoolStatus::ValidationFailed;
-    }
-    if (desc.legacyFormat != Il2CppEyeTextureDesc::kUnspecifiedFormat &&
-        info.hasLegacyFormat && info.legacyFormat != desc.legacyFormat) {
-        DestroySlot(outSlot);
-        return Il2CppEyeTexturePoolStatus::ValidationFailed;
-    }
-    if (desc.depthStencilFormat != Il2CppEyeTextureDesc::kUnspecifiedFormat &&
-        info.hasDepthStencilFormat && info.depthStencilFormat != desc.depthStencilFormat) {
-        DestroySlot(outSlot);
-        return Il2CppEyeTexturePoolStatus::ValidationFailed;
-    }
-    if (info.hasAntiAliasing && info.antiAliasing != desc.antiAliasing) {
-        DestroySlot(outSlot);
-        return Il2CppEyeTexturePoolStatus::ValidationFailed;
-    }
-    if (desc.configureSrgb && info.hasSrgb && info.srgb != desc.srgb) {
-        DestroySlot(outSlot);
-        return Il2CppEyeTexturePoolStatus::ValidationFailed;
-    }
-
-    outSlot.nativeTexturePtr = gpuTexPtr;
-    outSlot.nativeDepthBufferPtr = info.hasNativeDepthBufferPtr ? info.nativeDepthBufferPtr : nullptr;
-    outSlot.lastInfo = info;
-    outSlot.active = true;
+    outSlot.target = {obj, nativeObjPtr, gpuTexPtr, info.nativeDepthBufferPtr,
+        info.width, info.height, info.graphicsFormat, info.legacyFormat, info.depthStencilFormat,
+        info.hasAntiAliasing ? info.antiAliasing : 1, info.srgb, true};
     return Il2CppEyeTexturePoolStatus::Ok;
 }
 
-bool Il2CppEyeTexturePool::RevalidateSteadyStateSlot(
-    const Il2CppEyeTextureDesc& desc,
-    EyeSlot& slot,
-    bool& outDestroyed,
-    Il2CppObject*& outManagedObj) noexcept {
-    outDestroyed = false;
-    outManagedObj = nullptr;
-    if (!slot.active || slot.gcHandle == 0u || !slot.nativeObjectPtr) {
-        outDestroyed = true;
+bool Il2CppEyeTexturePool::InspectSlot(
+    const Il2CppEyeTextureDesc& desc, const EyeSlot& slot, Il2CppRenderTextureInfo& info,
+    bool& destroyed) const noexcept {
+    const auto& expected = slot.target;
+    const auto managed = GetSlotManagedTarget(slot);
+    // InspectIfCreated validates the wrapper and its native object before reading
+    // any GPU pointers. A replacement behind a live wrapper is a new generation.
+    if (!managed || (expected.managedObject && managed != expected.managedObject) ||
+        rtBridge_->InspectIfCreated({managed, expected.nativeObjectPtr}, &info) != Il2CppRuntimeStatus::Ok ||
+        !info.isCreated || !info.nativeTexturePtr || info.nativeTexturePtr != expected.nativeTexturePtr ||
+        (expected.isCreated && info.nativeDepthBufferPtr != expected.nativeDepthBufferPtr)) {
+        destroyed = true;
         return false;
     }
-
-    Il2CppObject* managedObj = GetSlotManagedTarget(slot);
-    if (!managedObj) {
-        outDestroyed = true;
-        return false;
-    }
-
-    // Single-pass validation + inspection: passing slot.nativeObjectPtr verifies both
-    // m_CachedPtr liveness/equality and RenderTexture subclassing once, checks IsCreated()
-    // first (returning early without touching native buffer getters if uncreated), and
-    // reads dimensions/formats/native pointers only for live created textures.
-    const Il2CppRenderTextureHandle handle{managedObj, slot.nativeObjectPtr};
-    Il2CppRenderTextureInfo info{};
-    if (rtBridge_->InspectIfCreated(handle, &info) != Il2CppRuntimeStatus::Ok ||
-        info.nativeObjectPtr != slot.nativeObjectPtr ||
-        !info.hasIsCreated || !info.isCreated) {
-        outDestroyed = true;
-        return false;
-    }
-    if (!info.hasNativeTexturePtr || !info.nativeTexturePtr) {
-        outDestroyed = true;
-        return false;
-    }
-    if ((info.hasWidth && info.width != desc.width) ||
-        (info.hasHeight && info.height != desc.height)) {
-        return false;
-    }
-    if (desc.graphicsFormat != Il2CppEyeTextureDesc::kUnspecifiedFormat &&
-        info.hasGraphicsFormat && info.graphicsFormat != desc.graphicsFormat) {
-        return false;
-    }
-    if (desc.legacyFormat != Il2CppEyeTextureDesc::kUnspecifiedFormat &&
-        info.hasLegacyFormat && info.legacyFormat != desc.legacyFormat) {
-        return false;
-    }
-    if (desc.depthStencilFormat != Il2CppEyeTextureDesc::kUnspecifiedFormat &&
-        info.hasDepthStencilFormat && info.depthStencilFormat != desc.depthStencilFormat) {
-        return false;
-    }
-    if (info.hasAntiAliasing && info.antiAliasing != desc.antiAliasing) {
-        return false;
-    }
-    if (desc.configureSrgb && info.hasSrgb && info.srgb != desc.srgb) {
-        return false;
-    }
-
-    slot.nativeTexturePtr = info.nativeTexturePtr;
-    slot.nativeDepthBufferPtr = info.hasNativeDepthBufferPtr ? info.nativeDepthBufferPtr : nullptr;
-    slot.lastInfo = info;
-    outManagedObj = managedObj;
-    return true;
+    constexpr auto unset = Il2CppEyeTextureDesc::kUnspecifiedFormat;
+    return (!info.hasWidth || info.width == desc.width) &&
+           (!info.hasHeight || info.height == desc.height) &&
+           (desc.graphicsFormat == unset || !info.hasGraphicsFormat || info.graphicsFormat == desc.graphicsFormat) &&
+           (desc.legacyFormat == unset || !info.hasLegacyFormat || info.legacyFormat == desc.legacyFormat) &&
+           (desc.depthStencilFormat == unset || !info.hasDepthStencilFormat || info.depthStencilFormat == desc.depthStencilFormat) &&
+           (!info.hasAntiAliasing || info.antiAliasing == desc.antiAliasing) &&
+           (!desc.configureSrgb || !info.hasSrgb || info.srgb == desc.srgb);
 }
 
-void Il2CppEyeTexturePool::PopulateTarget(
-    const EyeSlot& slot,
-    Il2CppObject* managedObj,
-    Il2CppEyeTextureTarget& outTarget) noexcept {
-    outTarget.managedObject = managedObj;
-    outTarget.nativeObjectPtr = slot.nativeObjectPtr;
-    outTarget.nativeTexturePtr = slot.nativeTexturePtr;
-    outTarget.nativeDepthBufferPtr = slot.nativeDepthBufferPtr;
-    outTarget.width = slot.lastInfo.width;
-    outTarget.height = slot.lastInfo.height;
-    outTarget.graphicsFormat = slot.lastInfo.graphicsFormat;
-    outTarget.legacyFormat = slot.lastInfo.legacyFormat;
-    outTarget.depthStencilFormat = slot.lastInfo.depthStencilFormat;
-    outTarget.antiAliasing = slot.lastInfo.hasAntiAliasing ? slot.lastInfo.antiAliasing : 1;
-    outTarget.srgb = slot.lastInfo.srgb;
-    outTarget.isCreated = slot.lastInfo.hasIsCreated ? slot.lastInfo.isCreated : true;
+bool Il2CppEyeTexturePool::Current(bool& destroyed) const noexcept {
+    Il2CppRenderTextureInfo info{};
+    return InspectSlot(activeDesc_, active_.left, info, destroyed) &&
+           InspectSlot(activeDesc_, active_.right, info, destroyed);
+}
+
+bool Il2CppEyeTexturePool::IsCurrent(uint32_t generation) const noexcept {
+    if (!HasActivePair() || generation != diagnostics_.generation) return false;
+    // Full descriptor inspection runs on acquisition. At eye boundaries only
+    // check custody of the exact color/depth resources, without reallocating.
+    auto matches = [&](const EyeSlot& slot) {
+        const auto& target = slot.target;
+        return GetSlotManagedTarget(slot) == target.managedObject &&
+               rtBridge_->MatchesBuffers({target.managedObject, target.nativeObjectPtr},
+                                          target.nativeTexturePtr, target.nativeDepthBufferPtr);
+    };
+    return matches(active_.left) && matches(active_.right);
 }
 
 Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquirePair(
@@ -638,125 +374,65 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquirePair(
     }
     *outPair = {};
 
-    if (!initialized_ || !api_ || !rtBridge_ || !rtBridge_->IsInitialized()) {
+    if (!IsInitialized() || !api_ || !rtBridge_ || !rtBridge_->IsInitialized()) {
         return Il2CppEyeTexturePoolStatus::NotInitialized;
     }
     if (!IsValidDesc(desc)) {
         return Il2CppEyeTexturePoolStatus::InvalidArgument;
     }
 
-    const Il2CppEyeTexturePoolStatus capStatus = ValidateCapabilitiesForDesc(desc);
-    if (capStatus != Il2CppEyeTexturePoolStatus::Ok) {
-        return capStatus;
-    }
+    using Status = Il2CppEyeTexturePoolStatus;
+    if (!Supports(desc)) return Status::MissingExport;
+    const bool wasActive = HasActivePair();
+    bool destroyed = false;
+    if (wasActive && desc == activeDesc_ && Current(destroyed)) {
+        ++diagnostics_.steadyStateReuses;
+    } else {
+        const auto release = ReleasePair();
+        if (release != Status::Ok && release != Status::DeferredInFlight) return release;
 
-    bool recoveredFromDestruction = false;
-    bool recoveredFromConfigChange = false;
-
-    if (hasActivePair_) {
-        if (desc == activeDesc_) {
-            bool leftDestroyed = false;
-            bool rightDestroyed = false;
-            Il2CppObject* leftManaged = nullptr;
-            Il2CppObject* rightManaged = nullptr;
-            const bool leftOk = RevalidateSteadyStateSlot(desc, left_, leftDestroyed, leftManaged);
-            const bool rightOk = RevalidateSteadyStateSlot(desc, right_, rightDestroyed, rightManaged);
-            if (leftOk && rightOk) {
-                ++diagnostics_.steadyStateReuses;
-                PopulateTarget(left_, leftManaged, outPair->left);
-                PopulateTarget(right_, rightManaged, outPair->right);
-                outPair->reallocatedThisCall = false;
-                outPair->recoveredFromDestruction = false;
-                outPair->recoveredFromConfigChange = false;
-                outPair->generation = diagnostics_.generation;
-                return Il2CppEyeTexturePoolStatus::Ok;
-            }
-            recoveredFromDestruction = leftDestroyed || rightDestroyed;
-            recoveredFromConfigChange = !recoveredFromDestruction;
-        } else {
-            recoveredFromConfigChange = true;
+        auto& left = active_.left;
+        auto& right = active_.right;
+        auto status = CreateSlot(desc, left);
+        if (status != Status::Ok) {
+            ++diagnostics_.failedAllocations;
+            return status;
         }
-    }
-
-    const bool wasActive = hasActivePair_;
-    if (wasActive && activeLeaseCount_ > 0u && diagnostics_.quarantinedPairCount >= kMaxQuarantinedPairs) {
-        // Fail closed without mutating or releasing the in-flight active pair when quarantine is saturated.
-        return Il2CppEyeTexturePoolStatus::QuarantineFull;
-    }
-
-    const Il2CppEyeTexturePoolStatus releaseStatus = ReleasePair();
-    if (releaseStatus != Il2CppEyeTexturePoolStatus::Ok &&
-        releaseStatus != Il2CppEyeTexturePoolStatus::DeferredInFlight) {
-        return releaseStatus;
-    }
-
-    EyeSlot newLeft{};
-    const Il2CppEyeTexturePoolStatus leftStatus = CreateSlot(desc, newLeft);
-    if (leftStatus != Il2CppEyeTexturePoolStatus::Ok) {
-        ++diagnostics_.failedAllocations;
-        return leftStatus;
-    }
-
-    EyeSlot newRight{};
-    const Il2CppEyeTexturePoolStatus rightStatus = CreateSlot(desc, newRight);
-    if (rightStatus != Il2CppEyeTexturePoolStatus::Ok) {
-        // Atomic rollback: deterministically release and destroy newLeft so zero RT or GC handles leak.
-        DestroySlot(newLeft);
-        ++diagnostics_.failedAllocations;
-        ++diagnostics_.rollbacks;
-        return rightStatus;
-    }
-
-    // Fail closed if Left and Right ever alias the same managed, native, or GPU texture identity.
-    Il2CppObject* leftObj = GetSlotManagedTarget(newLeft);
-    Il2CppObject* rightObj = GetSlotManagedTarget(newRight);
-    if (!leftObj || !rightObj ||
-        leftObj == rightObj ||
-        newLeft.nativeObjectPtr == newRight.nativeObjectPtr ||
-        newLeft.nativeTexturePtr == newRight.nativeTexturePtr) {
-        const bool sameUnderlyingObject = (leftObj == rightObj || newLeft.nativeObjectPtr == newRight.nativeObjectPtr);
-        if (sameUnderlyingObject) {
-            if (api_ && newRight.gcHandle != 0u) {
-                (void)api_->FreeGcHandle(newRight.gcHandle);
+        status = CreateSlot(desc, right);
+        if (status == Status::Ok) {
+            const auto& a = left.target;
+            const auto& b = right.target;
+            // Never destroy a shared Unity object twice, even on failed creation.
+            if (a.managedObject == b.managedObject || a.nativeObjectPtr == b.nativeObjectPtr) {
+                (void)api_->FreeGcHandle(right.gcHandle);
+                right = {};
+                status = Status::ValidationFailed;
+            } else if (a.nativeTexturePtr == b.nativeTexturePtr) {
+                status = Status::ValidationFailed;
             }
-            newRight.gcHandle = 0u;
-            newRight.nativeObjectPtr = nullptr;
-            newRight.nativeTexturePtr = nullptr;
-            newRight.active = false;
-        } else {
-            DestroySlot(newRight);
         }
-        DestroySlot(newLeft);
-        ++diagnostics_.failedAllocations;
-        ++diagnostics_.rollbacks;
-        return Il2CppEyeTexturePoolStatus::ValidationFailed;
-    }
+        if (status != Status::Ok) {
+            DestroySlot(right);
+            DestroySlot(left);
+            ++diagnostics_.failedAllocations;
+            ++diagnostics_.rollbacks;
+            return status;
+        }
 
-    left_ = newLeft;
-    right_ = newRight;
-    activeDesc_ = desc;
-    hasActivePair_ = true;
-    diagnostics_.hasActivePair = true;
-    ++diagnostics_.generation;
-    activeGeneration_ = diagnostics_.generation;
-    activeLeaseCount_ = 0u;
-    for (size_t i = 0u; i < kMaxLeasesPerPair; ++i) activeLeaseTokens_[i] = 0ull;
-    diagnostics_.activeLeaseCount = 0u;
-    ++diagnostics_.allocations;
-    if (wasActive) {
-        ++diagnostics_.reallocations;
+        activeDesc_ = desc;
+        diagnostics_.hasActivePair = true;
+        if (++diagnostics_.generation == 0) ++diagnostics_.generation;
+        ++diagnostics_.allocations;
+        if (wasActive) ++diagnostics_.reallocations;
+        if (destroyed) ++diagnostics_.destructionRecoveries;
+        outPair->reallocatedThisCall = true;
+        outPair->recoveredFromDestruction = destroyed;
+        outPair->recoveredFromConfigChange = wasActive && !destroyed;
     }
-    if (recoveredFromDestruction) {
-        ++diagnostics_.destructionRecoveries;
-    }
-
-    PopulateTarget(left_, leftObj, outPair->left);
-    PopulateTarget(right_, rightObj, outPair->right);
-    outPair->reallocatedThisCall = true;
-    outPair->recoveredFromDestruction = recoveredFromDestruction;
-    outPair->recoveredFromConfigChange = recoveredFromConfigChange;
+    outPair->left = active_.left.target;
+    outPair->right = active_.right.target;
     outPair->generation = diagnostics_.generation;
-    return Il2CppEyeTexturePoolStatus::Ok;
+    return Status::Ok;
 }
 
 } // namespace ugevr::il2cpp

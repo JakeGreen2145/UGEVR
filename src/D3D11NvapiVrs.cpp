@@ -148,8 +148,13 @@ Status D3D11NvapiVrs::Begin(uint32_t index, uint32_t width, uint32_t height,
     config.preset = preset;
     config.tileSize = 16;
     const auto center = ResolveEyeFoveationCenter(gaze, fov, config.mode);
-    if (!eye.view || width != eye.width || height != eye.height || preset != eye.preset ||
-        center.u != eye.center.u || center.v != eye.center.v) {
+    if (eye.view && width == eye.width && height == eye.height && preset == eye.preset) {
+        if (!ReuseCenter(eye.center, center, gaze.dirtyThreshold)) {
+            if (!GenerateShadingRateImage(width, height, fov, gaze, config, plan)) return Status::InvalidInput;
+            context->UpdateSubresource(eye.texture.Get(), 0, nullptr, plan.tiles.data(), plan.tilesWidth, 0);
+            eye.center = center;
+        }
+    } else {
         if (!GenerateShadingRateImage(width, height, fov, gaze, config, plan)) return Status::InvalidInput;
         D3D11_TEXTURE2D_DESC desc{};
         desc.Width = plan.tilesWidth;

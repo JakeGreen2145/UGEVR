@@ -103,10 +103,11 @@ try {
     }
     Build-Managed sdk\managed\UGEVR.Pose.csproj '-p:TargetFrameworks=net35'
     Build-Managed tests\ContributorBuild\PoseRegistration.csproj
-    $env:INCLUDE = $tools.Include
+    $um = $tools.Include.Split(';') | Where-Object { (Split-Path $_ -Leaf) -eq 'um' }
+    $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $um -Parent) 'winrt')
     $env:LIB = $tools.Lib
     & $compiler.FullName /nologo /LD /EHs /std:c++17 /MD /O2 /Z7 /experimental:deterministic "/pathmap:$root=/_/ugevr" /Isdk\include /Isdk\host `
-        src\RenderBridge.cpp src\OpenVrPoseHost.cpp sdk\host\PosePublisher.cpp vendor\openvr_api.lib `
+        src\RenderBridge.cpp src\D3D11HiddenAreaDepth.cpp src\OpenVrPoseHost.cpp sdk\host\PosePublisher.cpp vendor\openvr_api.lib `
         /FeUnityVRRenderBridge.dll /link /MACHINE:X64 /Brepro /DEBUG:FULL /OPT:REF /OPT:ICF /PDBALTPATH:UnityVRRenderBridge.pdb
     if ($LASTEXITCODE) { throw 'Native bridge build failed.' }
     & $compiler.FullName /nologo /O2 /W4 /WX /experimental:deterministic "/pathmap:$root=/_/ugevr" /Isdk\include /TC /c tests\PoseSdk\client.c /Fopose-client.obj

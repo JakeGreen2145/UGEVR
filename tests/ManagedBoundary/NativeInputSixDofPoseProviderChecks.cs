@@ -10,15 +10,10 @@ static class NativeInputSixDofPoseProviderChecks
         float qx, float qy, float qz, float qw,
         ulong timestampNs)
     {
-        var pose = new NativeInputHandPose();
-        pose.IsTracked = true;
-        pose.PoseValid = true;
-        pose.Position = new NativeInputVec3(px, py, pz);
-        pose.Rotation = new NativeInputQuat(qx, qy, qz, qw);
+        var pose = MakePose(px, py, pz, timestampNs, new NativeInputQuat(qx, qy, qz, qw));
         pose.LinearVelocity = new NativeInputVec3(0.1f, 0.2f, 0.3f);
         pose.AngularVelocity = new NativeInputVec3(0.0f, 1.0f, 0.0f);
         pose.VelocityValid = true;
-        pose.TimestampNs = timestampNs;
         return pose;
     }
 
@@ -81,15 +76,10 @@ static class NativeInputSixDofPoseProviderChecks
 
         NativeInputSixDofSnapshot snap;
         NativeInputSixDofDiagnostics diag;
-        long disabledBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 200; i++)
-        {
-            assert(!disabledProvider.Sample(out snap), "Disabled 6DOF provider returns false");
-        }
-        long disabledAlloc = GC.GetTotalAllocatedBytes(true) - disabledBefore;
+        NoAllocations.OnAnyThread(assert, 200, i => assert(!disabledProvider.Sample(out snap), "Disabled 6DOF provider returns false"));
         disabledProvider.ReadDiagnostics(out diag);
-        assert(disabledAlloc == 0L && diag.FramesSampled == 0UL,
-            "Disabled 6DOF provider performs 0 samples and allocates 0 B (got " + disabledAlloc + ")");
+        assert(diag.FramesSampled == 0UL,
+            "Disabled 6DOF provider performs 0 samples");
 
         // 2. Active OpenXR provider: 1,200 steady-state frames allocate 0 B.
         var provider = new NativeInputSixDofPoseProvider(true, xrAdapter);
@@ -98,8 +88,7 @@ static class NativeInputSixDofPoseProviderChecks
             snap.LeftHand.PoseValid && snap.RightHand.PoseValid,
             "Warmup 6DOF sample succeeds for HMD + both hands");
 
-        long steadyBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 1200; i++)
+        NoAllocations.OnAnyThread(assert, 1200, i =>
         {
             ulong ts = (ulong)(2000 + i);
             left.Position.X = -0.3f + (i & 7) * 0.01f;
@@ -109,11 +98,10 @@ static class NativeInputSixDofPoseProviderChecks
             xrAdapter.UpdatePoses(ts, ref hmd, ref left, ref right);
             assert(provider.Sample(out snap) && snap.Valid && snap.LeftHand.IsTracked && snap.RightHand.IsTracked,
                 "Steady-state 6DOF sample succeeds");
-        }
-        long steadyAlloc = GC.GetTotalAllocatedBytes(true) - steadyBefore;
+        });
         provider.ReadDiagnostics(out diag);
-        assert(steadyAlloc == 0L && diag.FramesSampled == 1201UL && diag.InvalidPosesRejected == 0UL,
-            "1200 steady-state 6DOF frames allocate 0 B (got " + steadyAlloc + ")");
+        assert(diag.FramesSampled == 1201UL && diag.InvalidPosesRejected == 0UL,
+            "1200 steady-state 6DOF frames stay active");
 
         // 3. Tracking loss & recovery: zero stale pose carryover, exact loss counters.
         var untrackedLeft = left;
@@ -231,14 +219,11 @@ static class NativeInputSixDofPoseProviderChecks
         // 0 B steady-state OpenVR sampling.
         vrPoses[1] = MakeOpenVrPose(-0.25f, 1.0f, 0.35f, true, true, true, ETrackingResult.Running_OK);
         vrPoses[2] = MakeOpenVrPose(0.25f, 1.0f, 0.35f, false, true, true, ETrackingResult.Running_OK);
-        long vrBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 1000; i++)
+        NoAllocations.OnAnyThread(assert, 1000, i =>
         {
             vrAdapter.UpdateFromTrackedPoses(vrPoses, 1u, 2u, (ulong)(10000 + i));
             assert(vrProvider.Sample(out snap) && snap.Valid && snap.LeftHand.PoseValid && snap.RightHand.PoseValid,
                 "OpenVR steady-state sample succeeds");
-        }
-        long vrAlloc = GC.GetTotalAllocatedBytes(true) - vrBefore;
-        assert(vrAlloc == 0L, "1000 steady-state OpenVR 6DOF frames allocate 0 B (got " + vrAlloc + ")");
+        });
     }
 }

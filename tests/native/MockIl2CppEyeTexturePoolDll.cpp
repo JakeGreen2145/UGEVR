@@ -11,31 +11,12 @@
 #endif
 #include <Windows.h>
 
-#define MOCK_EXPORT extern "C" __declspec(dllexport)
+#include "MockIl2CppDomain.h"
+
+#include "MockIl2CppIcalls.h"
+#include "MockIl2CppHandles.h"
 
 namespace {
-
-struct MockClass {
-    const char* ns;
-    const char* name;
-    MockClass* parent;
-};
-
-struct MockField {
-    const char* name;
-    size_t offset;
-};
-
-struct MockImage { const char* name; };
-struct MockAssembly { MockImage* image; };
-struct MockDomain { int id; };
-
-struct MockManagedObject {
-    MockClass* klass;
-    void* monitor;
-    void* cachedPtr; // offset 16 == Il2CppRuntimeApi::kMinCachedPtrOffset
-};
-static_assert(offsetof(MockManagedObject, cachedPtr) == 16u, "m_CachedPtr must be at offset 16");
 
 struct MockNativeRenderTexture {
     MockManagedObject* managedSelf;
@@ -62,26 +43,11 @@ constexpr uint32_t kNullSecondGpuPtr = 1u << 5;      // Right eye Create() succe
 constexpr uint32_t kAliasSecondGpuPtr = 1u << 6;     // Right eye returns same GPU ptr as Left eye
 constexpr uint32_t kClampAaTo4 = 1u << 7;            // Simulates Unity clamping AA=8 down to 4
 
-MockDomain g_domain{1};
-MockImage g_coreImage{"UnityEngine.CoreModule.dll"};
-MockAssembly g_coreAssembly{&g_coreImage};
-const MockAssembly* g_assemblies[] = {&g_coreAssembly};
-
-MockClass g_systemObjectClass{"System", "Object", nullptr};
-MockClass g_unityObjectClass{"UnityEngine", "Object", &g_systemObjectClass};
-MockClass g_textureClass{"UnityEngine", "Texture", &g_unityObjectClass};
-MockClass g_renderTextureClass{"UnityEngine", "RenderTexture", &g_textureClass};
-
-MockField g_cachedPtrField{"m_CachedPtr", offsetof(MockManagedObject, cachedPtr)};
 
 constexpr uint32_t kPoolCap = 64u;
 MockManagedObject g_managedPool[kPoolCap]{};
 MockNativeRenderTexture g_nativePool[kPoolCap]{};
 uint32_t g_nextObjIndex = 0u;
-
-void* g_gcHandles[128]{};
-uint32_t g_nextGcSlot = 1u;
-uint32_t g_activeGcHandles = 0u;
 
 uint32_t g_flags = 0u;
 uint32_t g_createAttemptCount = 0u;
@@ -91,6 +57,8 @@ uint32_t g_liveGpuResourceCount = 0u;
 uint32_t g_liveNativeObjectCount = 0u;
 uint32_t g_deadIcallCount = 0u;
 uint32_t g_uncreatedNativePtrCalls = 0u;
+uint32_t g_releasedWhileActiveCount = 0u;
+void* g_activeRenderTexture = nullptr;
 uint64_t g_nextGpuId = 1u;
 void* g_lastCreatedGpuPtr = nullptr;
 
@@ -213,9 +181,20 @@ uint8_t Icall_Create(void* self) {
     return 1u;
 }
 
+void* Icall_GetActive() {
+    return g_activeRenderTexture;
+}
+
+void Icall_SetActive(void* target) {
+    g_activeRenderTexture = target;
+}
+
 void Icall_Release(void* self) {
     auto* rt = UnwrapRt(self);
     if (!rt) return;
+    if (g_activeRenderTexture == self) {
+        ++g_releasedWhileActiveCount;
+    }
     ++g_releaseCallCount;
     if (rt->created) {
         rt->created = 0u;
@@ -266,56 +245,9 @@ void Icall_DestroyImmediate(void* self, uint8_t) {
 } // namespace
 
 // --- IL2CPP Runtime C-API exports ---
-MOCK_EXPORT void* il2cpp_domain_get() { return &g_domain; }
-MOCK_EXPORT const void** il2cpp_domain_get_assemblies(const void* domain, size_t* size) {
-    if (!domain || !size) return nullptr;
-    *size = 1u;
-    return reinterpret_cast<const void**>(g_assemblies);
-}
-MOCK_EXPORT const void* il2cpp_assembly_get_image(const void* assembly) {
-    return assembly ? static_cast<const MockAssembly*>(assembly)->image : nullptr;
-}
-MOCK_EXPORT const char* il2cpp_image_get_name(const void* image) {
-    return image ? static_cast<const MockImage*>(image)->name : nullptr;
-}
 MOCK_EXPORT void* il2cpp_class_from_name(const void* image, const char* ns, const char* name) {
-    if (!image || !ns || !name) return nullptr;
-    if (std::strcmp(ns, "UnityEngine") == 0) {
-        if (std::strcmp(name, "Object") == 0) return &g_unityObjectClass;
-        if (std::strcmp(name, "Texture") == 0) return &g_textureClass;
-        if (std::strcmp(name, "RenderTexture") == 0) return &g_renderTextureClass;
-    }
-    return nullptr;
-}
-MOCK_EXPORT const char* il2cpp_class_get_name(void* klass) {
-    return klass ? static_cast<MockClass*>(klass)->name : nullptr;
-}
-MOCK_EXPORT const char* il2cpp_class_get_namespace(void* klass) {
-    return klass ? static_cast<MockClass*>(klass)->ns : nullptr;
-}
-MOCK_EXPORT void* il2cpp_class_get_parent(void* klass) {
-    return klass ? static_cast<MockClass*>(klass)->parent : nullptr;
-}
-MOCK_EXPORT bool il2cpp_class_is_subclass_of(void* klass, void* baseClass, bool) {
-    auto* cur = static_cast<MockClass*>(klass);
-    auto* target = static_cast<MockClass*>(baseClass);
-    while (cur) {
-        if (cur == target) return true;
-        cur = cur->parent;
-    }
-    return false;
-}
-MOCK_EXPORT void* il2cpp_class_get_field_from_name(void* klass, const char* name) {
-    if (klass == &g_unityObjectClass && name && std::strcmp(name, "m_CachedPtr") == 0) {
-        return &g_cachedPtrField;
-    }
-    return nullptr;
-}
-MOCK_EXPORT size_t il2cpp_field_get_offset(void* field) {
-    return field ? static_cast<MockField*>(field)->offset : 0u;
-}
-MOCK_EXPORT void* il2cpp_object_get_class(void* obj) {
-    return obj ? static_cast<MockManagedObject*>(obj)->klass : nullptr;
+    if (image != &g_coreImage) return nullptr;
+    return FindMockClass(ns, name, {&g_unityObjectClass, &g_textureClass, &g_renderTextureClass});
 }
 
 MOCK_EXPORT void* il2cpp_object_new(void* klass) {
@@ -325,47 +257,10 @@ MOCK_EXPORT void* il2cpp_object_new(void* klass) {
     return &obj;
 }
 
-MOCK_EXPORT uint32_t il2cpp_gchandle_new(void* obj, bool) {
-    if (!obj) return 0u;
-    for (uint32_t attempt = 0u; attempt < 127u; ++attempt) {
-        const uint32_t slot = ((g_nextGcSlot - 1u + attempt) % 127u) + 1u;
-        if (g_gcHandles[slot] == nullptr) {
-            g_gcHandles[slot] = obj;
-            g_nextGcSlot = (slot % 127u) + 1u;
-            ++g_activeGcHandles;
-            return slot;
-        }
-    }
-    return 0u;
-}
-
-MOCK_EXPORT void* il2cpp_gchandle_get_target(uint32_t h) {
-    return (h > 0u && h < 128u) ? g_gcHandles[h] : nullptr;
-}
-
-MOCK_EXPORT void il2cpp_gchandle_free(uint32_t h) {
-    if (h > 0u && h < 128u && g_gcHandles[h] != nullptr) {
-        g_gcHandles[h] = nullptr;
-        if (g_activeGcHandles > 0u) --g_activeGcHandles;
-    }
-}
-
 MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     if (!name) return nullptr;
 
-#ifdef MOCK_UNITY_6000
-    constexpr const char* kSuffix = "_Injected";
-#else
-    constexpr const char* kSuffix = "";
-#endif
-
-    auto matches = [name, kSuffix](const char* baseName) noexcept -> bool {
-        const size_t baseLen = std::strlen(baseName);
-        const size_t sufLen = std::strlen(kSuffix);
-        return std::strncmp(name, baseName, baseLen) == 0 &&
-               std::strcmp(name + baseLen, kSuffix) == 0 &&
-               std::strlen(name) == baseLen + sufLen;
-    };
+    auto matches = MockIcallMatcher(name);
 
     if (!(g_flags & kStripInternalCreate) &&
         std::strcmp(name, "UnityEngine.RenderTexture::Internal_Create") == 0) {
@@ -390,6 +285,8 @@ MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     }
 
     if (matches("UnityEngine.Object::DestroyImmediate")) return reinterpret_cast<void*>(&Icall_DestroyImmediate);
+    if (matches("UnityEngine.RenderTexture::GetActive")) return reinterpret_cast<void*>(&Icall_GetActive);
+    if (matches("UnityEngine.RenderTexture::SetActive")) return reinterpret_cast<void*>(&Icall_SetActive);
 
     // Bridge getters & lifecycle
     if (matches("UnityEngine.RenderTexture::get_width")) return reinterpret_cast<void*>(&Icall_GetWidth);
@@ -419,6 +316,8 @@ MOCK_EXPORT void MockResetPool(uint32_t flags) {
     g_liveNativeObjectCount = 0u;
     g_deadIcallCount = 0u;
     g_uncreatedNativePtrCalls = 0u;
+    g_releasedWhileActiveCount = 0u;
+    g_activeRenderTexture = nullptr;
     g_nextGpuId = 1u;
     g_lastCreatedGpuPtr = nullptr;
     std::memset(g_managedPool, 0, sizeof(g_managedPool));
@@ -442,6 +341,10 @@ MOCK_EXPORT void MockExternalDestroyRenderTexture(void* managedObj) {
     }
 }
 
+MOCK_EXPORT void MockReplaceColor(void* obj, void* color) {
+    static_cast<MockNativeRenderTexture*>(static_cast<MockManagedObject*>(obj)->cachedPtr)->gpuColorPtr = color;
+}
+
 MOCK_EXPORT void MockExternalReleaseGpuResource(void* managedObj) {
     if (!managedObj) return;
     auto* obj = static_cast<MockManagedObject*>(managedObj);
@@ -455,10 +358,11 @@ MOCK_EXPORT void MockExternalReleaseGpuResource(void* managedObj) {
     }
 }
 
-MOCK_EXPORT uint32_t MockActiveGcHandles() { return g_activeGcHandles; }
 MOCK_EXPORT uint32_t MockLiveGpuResources() { return g_liveGpuResourceCount; }
 MOCK_EXPORT uint32_t MockLiveNativeObjects() { return g_liveNativeObjectCount; }
 MOCK_EXPORT uint32_t MockReleaseCalls() { return g_releaseCallCount; }
 MOCK_EXPORT uint32_t MockDestroyImmediateCalls() { return g_destroyImmediateCount; }
 MOCK_EXPORT uint32_t MockDeadIcallCount() { return g_deadIcallCount; }
 MOCK_EXPORT uint32_t MockUncreatedNativePtrCalls() { return g_uncreatedNativePtrCalls; }
+MOCK_EXPORT void MockSetActiveRenderTexture(void* target) { g_activeRenderTexture = target; }
+MOCK_EXPORT uint32_t MockReleasedWhileActiveCount() { return g_releasedWhileActiveCount; }

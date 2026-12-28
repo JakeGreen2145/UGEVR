@@ -22,13 +22,6 @@ namespace Ugevr.Il2Cpp
         }
     }
 
-    public enum Il2CppCameraMatrixRestoreMode
-    {
-        Unspecified = 0,
-        ResetToAutomatic = 1,
-        RestoreCapturedMatrix = 2
-    }
-
     public readonly struct Il2CppStereoPassRequest
     {
         public IntPtr Camera { get; }
@@ -124,264 +117,207 @@ namespace Ugevr.Il2Cpp
             this.client = client ?? throw new ArgumentNullException(nameof(client));
         }
 
-        static bool IsValidRestoreMode(Il2CppCameraMatrixRestoreMode mode) =>
-            mode == Il2CppCameraMatrixRestoreMode.ResetToAutomatic ||
-            mode == Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrix;
-
         public Il2CppStereoPassOutcome RenderStereoPair(in Il2CppStereoPassRequest request)
         {
-            var emptyEye = new Il2CppEyeRenderOutcome(Il2CppStatus.NotBound, IntPtr.Zero, 0, 0, false, false);
-
-            // Fail closed before any camera mutation if caller did not explicitly specify both matrix restore modes.
-            if (!IsValidRestoreMode(request.ViewMatrixRestoreMode) ||
-                !IsValidRestoreMode(request.ProjectionMatrixRestoreMode))
+            var pass = new CameraPass(client, request.Camera);
+            var status = pass.Capture(request);
+            var restored = Il2CppStatus.Ok;
+            if (status == Il2CppStatus.Ok)
             {
-                return new Il2CppStereoPassOutcome(
-                    Il2CppStatus.InvalidArgument, Il2CppStatus.Ok, request.Camera, 0f, 0f, emptyEye, emptyEye, true);
-            }
-
-            // Validate both eye requests up front before mutating any Unity camera state.
-            if (request.LeftEye.TargetRenderTexture == IntPtr.Zero ||
-                request.RightEye.TargetRenderTexture == IntPtr.Zero)
-            {
-                return new Il2CppStereoPassOutcome(
-                    Il2CppStatus.InvalidArgument, Il2CppStatus.Ok, request.Camera, 0f, 0f, emptyEye, emptyEye, true);
-            }
-
-            if (!Il2CppIcallClient.IsFinite(request.LeftEye.WorldToCameraMatrix) ||
-                !Il2CppIcallClient.IsFinite(request.LeftEye.ProjectionMatrix) ||
-                !Il2CppIcallClient.IsFinite(request.RightEye.WorldToCameraMatrix) ||
-                !Il2CppIcallClient.IsFinite(request.RightEye.ProjectionMatrix))
-            {
-                return new Il2CppStereoPassOutcome(
-                    Il2CppStatus.InvalidValue, Il2CppStatus.Ok, request.Camera, 0f, 0f, emptyEye, emptyEye, true);
-            }
-
-            IntPtr camera = request.Camera;
-            if (camera == IntPtr.Zero)
-            {
-                var mainStatus = client.TryGetMainCamera(out camera);
-                if (mainStatus != Il2CppStatus.Ok)
+                var eyes = request;
+                bool completed = false;
+                try
                 {
-                    return new Il2CppStereoPassOutcome(
-                        mainStatus, Il2CppStatus.Ok, IntPtr.Zero, 0f, 0f, emptyEye, emptyEye, true);
+                    StereoPair.Execute(ref pass, ref eyes);
+                    status = pass.Status;
+                    completed = true;
                 }
-                if (camera == IntPtr.Zero)
-                {
-                    return new Il2CppStereoPassOutcome(
-                        Il2CppStatus.DestroyedObject, Il2CppStatus.Ok, IntPtr.Zero, 0f, 0f, emptyEye, emptyEye, true);
-                }
+                finally { restored = pass.Restore(request, completed); }
+                if (status == Il2CppStatus.Ok && restored == Il2CppStatus.Ok && !pass.Ready(ref eyes))
+                    status = pass.Status;
+            }
+            if (status == Il2CppStatus.Ok) status = restored;
+            return new Il2CppStereoPassOutcome(status, restored, pass.Camera, pass.Near, pass.Far,
+                pass.Left, pass.Right, restored == Il2CppStatus.Ok);
+        }
+
+        // Caller-owned targets and managed fallbacks, including setters that
+        // can throw after mutating Unity state. One snapshot spans both eyes.
+        struct CameraPass : IStereoPair<Il2CppStereoPassRequest>
+        {
+            readonly Il2CppIcallClient client;
+            internal Il2CppStatus Status;
+            internal Il2CppEyeRenderOutcome Left, Right;
+            internal IntPtr Camera;
+            internal float Near, Far;
+            IntPtr target;
+            Il2CppMat4 view, projection;
+            bool targetDirty, viewDirty, projectionDirty;
+
+            internal CameraPass(Il2CppIcallClient client, IntPtr camera)
+            {
+                this = default;
+                this.client = client;
+                Camera = camera;
+                Left = Right = new Il2CppEyeRenderOutcome(Il2CppStatus.NotBound, IntPtr.Zero, 0, 0, false, false);
             }
 
-            var clipStatus = client.TryGetCameraClipPlanes(camera, out float nearClip, out float farClip);
-            if (clipStatus != Il2CppStatus.Ok)
+            internal Il2CppStatus Capture(in Il2CppStereoPassRequest request)
             {
-                return new Il2CppStereoPassOutcome(
-                    clipStatus, Il2CppStatus.Ok, camera, 0f, 0f, emptyEye, emptyEye, true);
+                var left = request.LeftEye;
+                var right = request.RightEye;
+                if (!new StereoHandles(left.TargetRenderTexture, right.TargetRenderTexture).Valid)
+                    return Il2CppStatus.InvalidArgument;
+                var status = Il2CppStereoPreflight.Validate(request.ViewMatrixRestoreMode,
+                    request.ProjectionMatrixRestoreMode, left.WorldToCameraMatrix, left.ProjectionMatrix,
+                    right.WorldToCameraMatrix, right.ProjectionMatrix);
+                if (status != Il2CppStatus.Ok) return status;
+
+                if (Camera == IntPtr.Zero)
+                {
+                    status = client.TryGetMainCamera(out var camera);
+                    if (status != Il2CppStatus.Ok) return status;
+                    if (camera == IntPtr.Zero) return Il2CppStatus.DestroyedObject;
+                    Camera = camera;
+                }
+                status = client.TryGetCameraClipPlanes(Camera, out var near, out var far);
+                if (status != Il2CppStatus.Ok) return status;
+                Near = near;
+                Far = far;
+                status = client.TryGetCameraTargetTexture(Camera, out target);
+                if (status != Il2CppStatus.Ok) return status;
+                if (request.ViewMatrixRestoreMode == Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrix)
+                {
+                    status = client.TryGetCameraWorldToCameraMatrix(Camera, out view);
+                    if (status != Il2CppStatus.Ok) return status;
+                    if (!Il2CppIcallClient.IsFinite(view)) return Il2CppStatus.InvalidValue;
+                }
+                if (request.ProjectionMatrixRestoreMode == Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrix)
+                {
+                    status = client.TryGetCameraProjectionMatrix(Camera, out projection);
+                    if (status != Il2CppStatus.Ok) return status;
+                    if (!Il2CppIcallClient.IsFinite(projection)) return Il2CppStatus.InvalidValue;
+                }
+                return Il2CppStatus.Ok;
             }
 
-            var origTargetStatus = client.TryGetCameraTargetTexture(camera, out IntPtr originalTargetTexture);
-            if (origTargetStatus != Il2CppStatus.Ok)
+            public bool Ready(ref Il2CppStereoPassRequest request)
             {
-                return new Il2CppStereoPassOutcome(
-                    origTargetStatus, Il2CppStatus.Ok, camera, nearClip, farClip, emptyEye, emptyEye, true);
-            }
-
-            Il2CppMat4 originalView = default;
-            if (request.ViewMatrixRestoreMode == Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrix)
-            {
-                var origViewStatus = client.TryGetCameraWorldToCameraMatrix(camera, out originalView);
-                if (origViewStatus != Il2CppStatus.Ok)
+                if (!Left.Rendered)
                 {
-                    return new Il2CppStereoPassOutcome(
-                        origViewStatus, Il2CppStatus.Ok, camera, nearClip, farClip, emptyEye, emptyEye, true);
-                }
-                if (!Il2CppIcallClient.IsFinite(originalView))
-                {
-                    return new Il2CppStereoPassOutcome(
-                        Il2CppStatus.InvalidValue, Il2CppStatus.Ok, camera, nearClip, farClip, emptyEye, emptyEye, true);
-                }
-            }
-
-            Il2CppMat4 originalProj = default;
-            if (request.ProjectionMatrixRestoreMode == Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrix)
-            {
-                var origProjStatus = client.TryGetCameraProjectionMatrix(camera, out originalProj);
-                if (origProjStatus != Il2CppStatus.Ok)
-                {
-                    return new Il2CppStereoPassOutcome(
-                        origProjStatus, Il2CppStatus.Ok, camera, nearClip, farClip, emptyEye, emptyEye, true);
-                }
-                if (!Il2CppIcallClient.IsFinite(originalProj))
-                {
-                    return new Il2CppStereoPassOutcome(
-                        Il2CppStatus.InvalidValue, Il2CppStatus.Ok, camera, nearClip, farClip, emptyEye, emptyEye, true);
-                }
-            }
-
-            bool targetDirty = false;
-            bool viewDirty = false;
-            bool projDirty = false;
-            bool bodyCompleted = false;
-            Il2CppEyeRenderOutcome leftOutcome = emptyEye;
-            Il2CppEyeRenderOutcome rightOutcome = emptyEye;
-            Il2CppStatus overallStatus = Il2CppStatus.Ok;
-            Il2CppStatus restoreStatus = Il2CppStatus.Ok;
-
-            try
-            {
-                leftOutcome = RenderSingleEye(camera, request.LeftEye, ref targetDirty, ref viewDirty, ref projDirty);
-                if (leftOutcome.Status != Il2CppStatus.Ok)
-                {
-                    overallStatus = leftOutcome.Status;
+                    Left = Prepare(request.LeftEye);
+                    Status = Left.Status;
+                    if (Status == Il2CppStatus.Ok)
+                    {
+                        Right = Prepare(request.RightEye);
+                        Status = Right.Status;
+                    }
+                    if (Status == Il2CppStatus.Ok && !new StereoHandles(Left.NativeTexturePtr, Right.NativeTexturePtr).Valid)
+                        Status = Il2CppStatus.InvalidArgument;
+                    // Creating the second target can also invalidate the first one.
+                    if (Status == Il2CppStatus.Ok && Right.CreatedRenderTexture)
+                        Status = CheckTarget(request.LeftEye.TargetRenderTexture, Left.NativeTexturePtr);
                 }
                 else
                 {
-                    rightOutcome = RenderSingleEye(camera, request.RightEye, ref targetDirty, ref viewDirty, ref projDirty);
-                    if (rightOutcome.Status != Il2CppStatus.Ok)
-                    {
-                        overallStatus = rightOutcome.Status;
-                    }
+                    Status = CheckTarget(request.LeftEye.TargetRenderTexture, Left.NativeTexturePtr);
+                    if (Status == Il2CppStatus.Ok)
+                        Status = CheckTarget(request.RightEye.TargetRenderTexture, Right.NativeTexturePtr);
                 }
-                bodyCompleted = true;
+                return Status == Il2CppStatus.Ok;
             }
-            finally
+
+            Il2CppStatus CheckTarget(IntPtr texture, IntPtr expected)
             {
-                Exception restoreException = null;
-                if (targetDirty)
+                var status = client.TryIsRenderTextureCreated(texture, out bool ready);
+                if (status != Il2CppStatus.Ok) return status;
+                if (!ready) return Il2CppStatus.DestroyedObject;
+                status = client.TryGetNativeTexturePtr(texture, out var native);
+                return status == Il2CppStatus.Ok && native != expected ? Il2CppStatus.DestroyedObject : status;
+            }
+
+            Il2CppEyeRenderOutcome Prepare(in Il2CppEyeRenderRequest eye)
+            {
+                var texture = eye.TargetRenderTexture;
+                var status = client.TryIsRenderTextureCreated(texture, out bool ready);
+                bool created = false;
+                if (status == Il2CppStatus.Ok && !ready)
                 {
-                    try
-                    {
-                        var st = client.TrySetCameraTargetTexture(camera, originalTargetTexture);
-                        if (st != Il2CppStatus.Ok && restoreStatus == Il2CppStatus.Ok) restoreStatus = st;
-                    }
-                    catch (Exception ex) { if (restoreException == null) restoreException = ex; }
+                    if (eye.EnsureRenderTextureCreated) status = client.TryCreateRenderTexture(texture, out ready);
+                    if (status == Il2CppStatus.Ok && !ready) status = Il2CppStatus.InvalidValue;
+                    created = status == Il2CppStatus.Ok;
                 }
+                if (status != Il2CppStatus.Ok)
+                    return new Il2CppEyeRenderOutcome(status, IntPtr.Zero, 0, 0, false, false);
+
+                status = client.TryGetTextureSize(texture, out int width, out int height);
+                if (status != Il2CppStatus.Ok)
+                    return new Il2CppEyeRenderOutcome(status, IntPtr.Zero, 0, 0, false, created);
+                IntPtr native = IntPtr.Zero;
+                if (width <= 0 || height <= 0) status = Il2CppStatus.InvalidValue;
+                else status = client.TryGetNativeTexturePtr(texture, out native);
+                if (status == Il2CppStatus.Ok && native == IntPtr.Zero) status = Il2CppStatus.InvalidValue;
+                return new Il2CppEyeRenderOutcome(status, native, width, height, false, created);
+            }
+
+            public bool Draw(ref Il2CppStereoPassRequest request, int index)
+            {
+                var eye = index == 0 ? request.LeftEye : request.RightEye;
+                ref var result = ref (index == 0 ? ref Left : ref Right);
+                targetDirty = true;
+                var status = client.TrySetCameraTargetTexture(Camera, eye.TargetRenderTexture);
+                if (status == Il2CppStatus.Ok)
+                {
+                    viewDirty = true;
+                    status = client.TrySetCameraWorldToCameraMatrix(Camera, eye.WorldToCameraMatrix);
+                }
+                if (status == Il2CppStatus.Ok)
+                {
+                    projectionDirty = true;
+                    status = client.TrySetCameraProjectionMatrix(Camera, eye.ProjectionMatrix);
+                }
+                if (status == Il2CppStatus.Ok) status = client.TryRenderCamera(Camera);
+                Status = status;
+                var rendered = status == Il2CppStatus.Ok;
+                result = new Il2CppEyeRenderOutcome(status, rendered ? result.NativeTexturePtr : IntPtr.Zero,
+                    result.Width, result.Height, rendered, result.CreatedRenderTexture);
+                return rendered;
+            }
+
+            internal Il2CppStatus Restore(in Il2CppStereoPassRequest request, bool completed)
+            {
+                if (!targetDirty) return Il2CppStatus.Ok;
+                Exception failure = null;
+                Il2CppStatus status = Il2CppStatus.Ok;
+                try { status = client.TrySetCameraTargetTexture(Camera, target); }
+                catch (Exception ex) { failure = ex; }
                 if (viewDirty)
                 {
                     try
                     {
                         var st = request.ViewMatrixRestoreMode == Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrix
-                            ? client.TrySetCameraWorldToCameraMatrix(camera, in originalView)
-                            : client.TryResetCameraWorldToCameraMatrix(camera);
-                        if (st != Il2CppStatus.Ok && restoreStatus == Il2CppStatus.Ok) restoreStatus = st;
+                            ? client.TrySetCameraWorldToCameraMatrix(Camera, view)
+                            : client.TryResetCameraWorldToCameraMatrix(Camera);
+                        if (status == Il2CppStatus.Ok) status = st;
                     }
-                    catch (Exception ex) { if (restoreException == null) restoreException = ex; }
+                    catch (Exception ex) { failure ??= ex; }
                 }
-                if (projDirty)
+                if (projectionDirty)
                 {
                     try
                     {
                         var st = request.ProjectionMatrixRestoreMode == Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrix
-                            ? client.TrySetCameraProjectionMatrix(camera, in originalProj)
-                            : client.TryResetCameraProjectionMatrix(camera);
-                        if (st != Il2CppStatus.Ok && restoreStatus == Il2CppStatus.Ok) restoreStatus = st;
+                            ? client.TrySetCameraProjectionMatrix(Camera, projection)
+                            : client.TryResetCameraProjectionMatrix(Camera);
+                        if (status == Il2CppStatus.Ok) status = st;
                     }
-                    catch (Exception ex) { if (restoreException == null) restoreException = ex; }
+                    catch (Exception ex) { failure ??= ex; }
                 }
-                if (restoreException != null && bodyCompleted)
-                {
-                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(restoreException).Throw();
-                }
+                // Do not mask an exception already unwinding from Draw.
+                if (completed && failure != null)
+                    System.Runtime.ExceptionServices.ExceptionDispatchInfo.Capture(failure).Throw();
+                return status;
             }
-
-            bool restoredCleanly = restoreStatus == Il2CppStatus.Ok;
-            if (overallStatus == Il2CppStatus.Ok && !restoredCleanly)
-            {
-                overallStatus = restoreStatus;
-            }
-
-            return new Il2CppStereoPassOutcome(
-                overallStatus,
-                restoreStatus,
-                camera,
-                nearClip,
-                farClip,
-                leftOutcome,
-                rightOutcome,
-                restoredCleanly);
-        }
-
-        Il2CppEyeRenderOutcome RenderSingleEye(
-            IntPtr camera,
-            in Il2CppEyeRenderRequest eye,
-            ref bool targetDirty,
-            ref bool viewDirty,
-            ref bool projDirty)
-        {
-            bool createdNow = false;
-            var isCreatedStatus = client.TryIsRenderTextureCreated(eye.TargetRenderTexture, out bool isCreated);
-            if (isCreatedStatus != Il2CppStatus.Ok)
-            {
-                return new Il2CppEyeRenderOutcome(isCreatedStatus, IntPtr.Zero, 0, 0, false, false);
-            }
-
-            if (!isCreated)
-            {
-                if (!eye.EnsureRenderTextureCreated)
-                {
-                    return new Il2CppEyeRenderOutcome(Il2CppStatus.InvalidValue, IntPtr.Zero, 0, 0, false, false);
-                }
-                var createStatus = client.TryCreateRenderTexture(eye.TargetRenderTexture, out bool created);
-                if (createStatus != Il2CppStatus.Ok)
-                {
-                    return new Il2CppEyeRenderOutcome(createStatus, IntPtr.Zero, 0, 0, false, false);
-                }
-                if (!created)
-                {
-                    return new Il2CppEyeRenderOutcome(Il2CppStatus.InvalidValue, IntPtr.Zero, 0, 0, false, false);
-                }
-                createdNow = true;
-            }
-
-            var sizeStatus = client.TryGetTextureSize(eye.TargetRenderTexture, out int width, out int height);
-            if (sizeStatus != Il2CppStatus.Ok)
-            {
-                return new Il2CppEyeRenderOutcome(sizeStatus, IntPtr.Zero, 0, 0, false, createdNow);
-            }
-            if (width <= 0 || height <= 0)
-            {
-                return new Il2CppEyeRenderOutcome(Il2CppStatus.InvalidValue, IntPtr.Zero, width, height, false, createdNow);
-            }
-
-            targetDirty = true;
-            var targetStatus = client.TrySetCameraTargetTexture(camera, eye.TargetRenderTexture);
-            if (targetStatus != Il2CppStatus.Ok)
-            {
-                return new Il2CppEyeRenderOutcome(targetStatus, IntPtr.Zero, width, height, false, createdNow);
-            }
-
-            viewDirty = true;
-            var viewStatus = client.TrySetCameraWorldToCameraMatrix(camera, eye.WorldToCameraMatrix);
-            if (viewStatus != Il2CppStatus.Ok)
-            {
-                return new Il2CppEyeRenderOutcome(viewStatus, IntPtr.Zero, width, height, false, createdNow);
-            }
-
-            projDirty = true;
-            var projStatus = client.TrySetCameraProjectionMatrix(camera, eye.ProjectionMatrix);
-            if (projStatus != Il2CppStatus.Ok)
-            {
-                return new Il2CppEyeRenderOutcome(projStatus, IntPtr.Zero, width, height, false, createdNow);
-            }
-
-            var renderStatus = client.TryRenderCamera(camera);
-            if (renderStatus != Il2CppStatus.Ok)
-            {
-                return new Il2CppEyeRenderOutcome(renderStatus, IntPtr.Zero, width, height, false, createdNow);
-            }
-
-            var nativePtrStatus = client.TryGetNativeTexturePtr(eye.TargetRenderTexture, out IntPtr nativePtr);
-            if (nativePtrStatus != Il2CppStatus.Ok)
-            {
-                return new Il2CppEyeRenderOutcome(nativePtrStatus, IntPtr.Zero, width, height, true, createdNow);
-            }
-            if (nativePtr == IntPtr.Zero)
-            {
-                return new Il2CppEyeRenderOutcome(Il2CppStatus.InvalidValue, IntPtr.Zero, width, height, true, createdNow);
-            }
-
-            return new Il2CppEyeRenderOutcome(Il2CppStatus.Ok, nativePtr, width, height, true, createdNow);
         }
     }
 }

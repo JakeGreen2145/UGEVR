@@ -6,9 +6,11 @@ namespace UGEVR.Pose
 {
     public enum PoseStatus
     {
-        Ok = 0, Invalid = -1, Version = -2, Unsupported = -3, WrongPhase = -4,
-        WrongThread = -5, Expired = -6, Stopped = -7, Busy = -8,
-        CallbackFailed = -9, Exhausted = -10
+        Ok = FrameSubscription.Ok, Invalid = FrameSubscription.Invalid, Version = FrameSubscription.VersionMismatch,
+        Unsupported = FrameSubscription.Unsupported, WrongPhase = FrameSubscription.WrongPhase,
+        WrongThread = FrameSubscription.WrongThread, Expired = FrameSubscription.Expired,
+        Stopped = FrameSubscription.Stopped, Busy = FrameSubscription.Busy,
+        CallbackFailed = FrameSubscription.CallbackFailed, Exhausted = FrameSubscription.Exhausted
     }
 
     // Blittable prefix of ugevr_pose_client for the host's start binding.
@@ -31,38 +33,20 @@ namespace UGEVR.Pose
 
     internal static class Abi
     {
-        internal const uint Version = 1, Ready = 1, Owner = 1;
+        internal const uint Ready = 1;
         internal const ulong Head = 1;
 
-        [StructLayout(LayoutKind.Sequential)]
-        internal struct Handle
-        {
-            public ulong Lease, Generation, Owner;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        internal struct Api
-        {
-            public uint Size, Version;
-            public ulong Capabilities;
-            public uint Phase, Thread;
-            public IntPtr Read;
-        }
-
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        internal delegate int Callback(IntPtr user, IntPtr api, Handle handle);
-
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        internal delegate PoseStatus Read(Handle handle, ref HeadPose pose);
+        internal delegate PoseStatus Read(FrameSubscription.Handle handle, ref HeadPose pose);
     }
 
     public sealed class PoseBorrow
     {
         private readonly Thread owner = Thread.CurrentThread;
-        private readonly Abi.Handle handle;
+        private readonly FrameSubscription.Handle handle;
         private Abi.Read read;
 
-        internal PoseBorrow(IntPtr function, Abi.Handle handle)
+        internal PoseBorrow(IntPtr function, FrameSubscription.Handle handle)
         {
             this.handle = handle;
             read = (Abi.Read)Marshal.GetDelegateForFunctionPointer(function, typeof(Abi.Read));
@@ -75,8 +59,11 @@ namespace UGEVR.Pose
             pose = default(HeadPose);
             if (Thread.CurrentThread != owner) return PoseStatus.WrongThread;
             if (read == null) return PoseStatus.Expired;
-            var value = new HeadPose { Size = (uint)Marshal.SizeOf(typeof(HeadPose)), Version = Abi.Version };
+            uint size = (uint)Marshal.SizeOf(typeof(HeadPose));
+            var value = new HeadPose { Size = size, Version = FrameSubscription.Version };
             PoseStatus status = read(handle, ref value);
+            if (status == PoseStatus.Ok)
+                status = (PoseStatus)handle.Validate(value.Size, value.Version, size, value.Generation);
             if (status == PoseStatus.Ok) pose = value;
             return status;
         }
@@ -87,16 +74,12 @@ namespace UGEVR.Pose
         public delegate PoseStatus StartHost(ref PoseDescriptor descriptor);
         public delegate PoseStatus StopHost();
 
-        // The trampoline must remain callable through the native return even on failure.
-        private static readonly Abi.Callback Trampoline = Dispatch;
-        private readonly Thread owner = Thread.CurrentThread;
-        private readonly StopHost stop;
+        private readonly FrameSubscription subscription;
         private readonly Action<PoseBorrow> consume;
-        private GCHandle root;
 
         private PoseClient(StopHost stop, Action<PoseBorrow> consume)
         {
-            this.stop = stop;
+            subscription = new FrameSubscription(Abi.Head, Abi.Ready, () => (int)stop(), Deliver);
             this.consume = consume;
         }
 
@@ -107,71 +90,26 @@ namespace UGEVR.Pose
             if (start == null || stop == null || consume == null) return PoseStatus.Invalid;
             var pending = new PoseClient(stop, consume);
             var descriptor = new PoseDescriptor {
-                Size = (uint)Marshal.SizeOf(typeof(PoseDescriptor)), Version = Abi.Version,
-                RequiredCapabilities = Abi.Head, Phase = Abi.Ready, Thread = Abi.Owner,
-                OnPose = Marshal.GetFunctionPointerForDelegate(Trampoline)
+                Size = (uint)Marshal.SizeOf(typeof(PoseDescriptor)), Version = FrameSubscription.Version,
+                RequiredCapabilities = Abi.Head, Phase = Abi.Ready, Thread = FrameSubscription.Owner,
+                OnPose = FrameSubscription.Entry
             };
-            pending.root = GCHandle.Alloc(pending);
-            try
-            {
-                descriptor.User = GCHandle.ToIntPtr(pending.root);
-                PoseStatus status = start(ref descriptor);
-                if (status == PoseStatus.Ok) client = pending;
-                return status;
-            }
-            finally
-            {
-                if (client == null) pending.root.Free();
-            }
-        }
-
-        public PoseStatus Stop()
-        {
-            if (Thread.CurrentThread != owner) return PoseStatus.WrongThread;
-            if (!root.IsAllocated) return PoseStatus.Ok;
-            PoseStatus status = stop();
-            if (status == PoseStatus.Ok) root.Free();
+            var status = (PoseStatus)pending.subscription.Start(user => {
+                descriptor.User = user;
+                return (int)start(ref descriptor);
+            });
+            if (status == PoseStatus.Ok) client = pending;
             return status;
         }
 
-#if ENABLE_IL2CPP && !UNITY_EDITOR
-        // Unity must emit a reverse P/Invoke wrapper when compiling this client from source.
-        [AOT.MonoPInvokeCallback(typeof(Abi.Callback))]
-#endif
-        private static int Dispatch(IntPtr user, IntPtr api, Abi.Handle handle)
-        {
-            PoseClient client = null;
-            try
-            {
-                client = (PoseClient)GCHandle.FromIntPtr(user).Target;
-                PoseStatus status = client.Deliver(api, handle);
-                if (status == PoseStatus.Ok) return 0;
-                client.root.Free();
-                return (int)status;
-            }
-            catch
-            {
-                if (client != null && client.root.IsAllocated) client.root.Free();
-                return (int)PoseStatus.CallbackFailed;
-            }
-        }
+        public PoseStatus Stop() { return (PoseStatus)subscription.Stop(); }
 
-        private PoseStatus Deliver(IntPtr pointer, Abi.Handle handle)
+        private int Deliver(IntPtr function, FrameSubscription.Handle handle)
         {
-            if (Thread.CurrentThread != owner) return PoseStatus.WrongThread;
-            if (pointer == IntPtr.Zero || (uint)Marshal.ReadInt32(pointer) < Marshal.SizeOf(typeof(Abi.Api)))
-                return PoseStatus.Invalid;
-            var api = (Abi.Api)Marshal.PtrToStructure(pointer, typeof(Abi.Api));
-            if (api.Version != Abi.Version) return PoseStatus.Version;
-            if ((api.Capabilities & Abi.Head) == 0) return PoseStatus.Unsupported;
-            if (api.Phase != Abi.Ready) return PoseStatus.WrongPhase;
-            if (api.Thread != Abi.Owner) return PoseStatus.WrongThread;
-            if (api.Read == IntPtr.Zero) return PoseStatus.Invalid;
-
-            var borrow = new PoseBorrow(api.Read, handle);
+            var borrow = new PoseBorrow(function, handle);
             try { consume(borrow); }
             finally { borrow.Expire(); }
-            return PoseStatus.Ok;
+            return FrameSubscription.Ok;
         }
     }
 }

@@ -1,12 +1,10 @@
 using System;
+using System.Collections.Generic;
 using System.Reflection;
 using HarmonyLib;
 
 namespace Ugevr
 {
-    // Internal seam around HarmonyLib.Harmony so production Unity Mono players always patch via
-    // 0Harmony.dll while offline ManagedBoundary tests on .NET 10 can exercise the exact Prefix,
-    // Postfix, Finalizer, and IL Transpiler logic without MonoMod 21.x CoreCLR 10 JIT crashes.
     internal interface ISrpHookBackend
     {
         void Patch(MethodInfo target, MethodInfo prefix, MethodInfo postfix, MethodInfo transpiler, MethodInfo finalizer);
@@ -42,6 +40,56 @@ namespace Ugevr
         }
     }
 
+    internal sealed class SrpHookSet : IDisposable
+    {
+        readonly ISrpHookBackend backend;
+        readonly Stack<MethodInfo> patches = new Stack<MethodInfo>(3);
+
+        internal SrpHookSet(ISrpHookBackend backend, string name)
+        {
+            this.backend = backend ?? new HarmonySrpHookBackend("dev.ugevr.srp." + name + "." + Guid.NewGuid().ToString("N"));
+        }
+
+        internal static T TryInstall<T>(T active, string name, Action<string> warn, Func<T> create, Func<T, bool> ready)
+            where T : class, IDisposable
+        {
+            if (active != null)
+            {
+                warn?.Invoke(name + " already installed; refusing duplicate install.");
+                return null;
+            }
+
+            try
+            {
+                T instance = create();
+                if (instance == null || ready(instance)) return instance;
+                instance.Dispose();
+            }
+            catch (Exception ex)
+            {
+                warn?.Invoke(name + " failed closed during install: " + ex.Message);
+            }
+            return null;
+        }
+
+        internal void Patch(MethodInfo target, MethodInfo prefix = null, MethodInfo postfix = null,
+            MethodInfo transpiler = null, MethodInfo finalizer = null)
+        {
+            // A backend can throw after registering a patch. Roll that target back too.
+            patches.Push(target);
+            backend.Patch(target, prefix, postfix, transpiler, finalizer);
+        }
+
+        public void Dispose()
+        {
+            while (patches.Count != 0)
+            {
+                try { backend.Unpatch(patches.Pop()); }
+                catch { }
+            }
+        }
+    }
+
     // Automatic, fail-closed installer that detects the active URP or HDRP render pipeline asset,
     // installs the matching Harmony shadow-pass suppressor and single-context culling bridge into
     // Ugevr.SrpRendererHooks BEFORE SrpCoordinatorRuntimeHost.CreateForInjector(...), and cleanly
@@ -51,68 +99,39 @@ namespace Ugevr
         readonly RenderPipelineKind pipelineKind;
         readonly object pipelineAsset;
         readonly SrpRendererHooks hooks;
-        readonly IDisposable cullDisposable;
-        readonly IDisposable shadowDisposable;
-        readonly ISrpCullResultsBridge cullBridge;
-        readonly ISrpShadowPassSuppressor shadowSuppressor;
-        readonly ISrpShadowGlobalBridge shadowGlobalBridge;
         readonly Action<string> logInfo;
         bool disposed;
 
         public RenderPipelineKind PipelineKind => pipelineKind;
         public object PipelineAsset => pipelineAsset;
         public bool IsActive => !disposed && hooks != null && hooks.Current;
-        public bool CullInstalled => !disposed && cullBridge != null && cullBridge.IsValid;
-        public bool ShadowInstalled => !disposed && shadowSuppressor != null && shadowSuppressor.IsReady &&
-                                       shadowGlobalBridge != null && shadowGlobalBridge.IsValid;
-        public ISrpCullResultsBridge CullBridge => cullBridge;
-        public ISrpShadowPassSuppressor ShadowSuppressor => shadowSuppressor;
-        public ISrpShadowGlobalBridge ShadowGlobalBridge => shadowGlobalBridge;
+        public bool CullInstalled => !disposed && hooks.Cull != null && hooks.Cull.IsValid;
+        public bool ShadowInstalled => !disposed && hooks.Shadows != null && hooks.Shadows.IsReady &&
+                                       hooks.Globals != null && hooks.Globals.IsValid;
+        public ISrpCullResultsBridge CullBridge => hooks.Cull;
+        public ISrpShadowPassSuppressor ShadowSuppressor => hooks.Shadows;
+        public ISrpShadowGlobalBridge ShadowGlobalBridge => hooks.Globals;
 
         SrpStereoReuseInstaller(
             RenderPipelineKind pipelineKind,
             object pipelineAsset,
             SrpRendererHooks hooks,
-            ISrpCullResultsBridge cullBridge,
-            IDisposable cullDisposable,
-            ISrpShadowGlobalBridge shadowGlobalBridge,
-            ISrpShadowPassSuppressor shadowSuppressor,
-            IDisposable shadowDisposable,
             Action<string> logInfo)
         {
             this.pipelineKind = pipelineKind;
             this.pipelineAsset = pipelineAsset;
             this.hooks = hooks;
-            this.cullBridge = cullBridge;
-            this.cullDisposable = cullDisposable;
-            this.shadowGlobalBridge = shadowGlobalBridge;
-            this.shadowSuppressor = shadowSuppressor;
-            this.shadowDisposable = shadowDisposable;
             this.logInfo = logInfo;
         }
 
         // Resolves UGEVR_SRP_STEREO_REUSE precedence once: explicit env override wins over config.
         public static bool ResolveReuseEnabled(bool configEnableStereoReuse, Func<string, string> getEnv = null)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            string raw = env(SrpCoordinatorConfig.EnvStereoReuse);
-            if (!string.IsNullOrEmpty(raw))
-            {
-                string trimmed = raw.Trim();
-                if (trimmed == "1" ||
-                    string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase))
-                    return true;
-                if (trimmed == "0" ||
-                    string.Equals(trimmed, "false", StringComparison.OrdinalIgnoreCase) ||
-                    string.Equals(trimmed, "no", StringComparison.OrdinalIgnoreCase))
-                    return false;
-            }
-            return configEnableStereoReuse;
+            return RuntimeSettings.Flag(SrpCoordinatorConfig.EnvStereoReuse, configEnableStereoReuse, getEnv);
         }
 
         // Resolves whether automatic SRP stereo reuse hooks are requested via config or environment.
-        // UGEVR_SRP_STEREO_REUSE=0 overrides configEnableStereoReuse unless individual flags remain active.
+        // Only the legacy constructor leaves the install-time preset unresolved.
         public static bool IsReuseRequested(
             SrpCoordinatorConfig config,
             bool configEnableStereoReuse,
@@ -120,7 +139,7 @@ namespace Ugevr
         {
             if (!config.Enabled) return false;
             if (config.SharedStereoCulling || config.StereoShadowReuse) return true;
-            return ResolveReuseEnabled(configEnableStereoReuse, getEnv);
+            return !config.ReuseResolved && ResolveReuseEnabled(configEnableStereoReuse, getEnv);
         }
 
         public static SrpStereoReuseInstaller TryInstall(
@@ -242,119 +261,50 @@ namespace Ugevr
             if (kind != RenderPipelineKind.Universal && kind != RenderPipelineKind.HighDefinition)
                 return null;
 
-            ISrpCullResultsBridge cullBridge = null;
-            IDisposable cullDisposable = null;
-            ISrpShadowGlobalBridge shadowGlobals = null;
-            ISrpShadowPassSuppressor shadowSuppressor = null;
-            IDisposable shadowDisposable = null;
-
+            ISrpCullResultsBridge cull = null;
+            ISrpShadowPassSuppressor shadows = null;
+            ISrpShadowGlobalBridge globals = null;
+            SrpRendererHooks hooks = null;
             try
             {
-                if (kind == RenderPipelineKind.Universal)
+                bool urp = kind == RenderPipelineKind.Universal;
+                if (wantShadow)
                 {
-                    if (wantShadow)
+                    var bridge = shadowGlobalBridgeOverride ?? UnityShaderShadowGlobalBridge.CreateForUnity();
+                    if (bridge != null && bridge.IsValid)
                     {
-                        var globals = shadowGlobalBridgeOverride ?? UnityShaderShadowGlobalBridge.CreateForUnity();
-                        if (globals != null && globals.IsValid)
-                        {
-                            var suppressor = UrpShadowPassSuppressor.TryInstallInternal(
-                                asset,
-                                globals,
-                                logWarning,
-                                hookBackendOverride,
-                                urpMainLightPassTypeOverride,
-                                urpAdditionalLightsPassTypeOverride,
-                                renderPipelineManagerTypeOverride);
-                            if (suppressor != null && suppressor.IsReady)
-                            {
-                                shadowGlobals = globals;
-                                shadowSuppressor = suppressor;
-                                shadowDisposable = suppressor;
-                            }
-                        }
-                    }
-
-                    if (wantCull)
-                    {
-                        var cull = UrpCullResultsBridge.TryInstallInternal(
-                            asset,
-                            logWarning,
-                            hookBackendOverride,
-                            urpPipelineTypeOverride,
-                            scriptableRenderContextTypeOverride,
-                            cullingResultsTypeOverride,
-                            cullingParametersTypeOverride,
-                            cameraTypeOverride,
-                            modernXrSystemTypeOverride,
-                            modernXrPassTypeOverride);
-                        if (cull != null && cull.IsValid)
-                        {
-                            cullBridge = cull;
-                            cullDisposable = cull;
-                        }
-                    }
-                }
-                else if (kind == RenderPipelineKind.HighDefinition)
-                {
-                    if (wantShadow)
-                    {
-                        var globals = shadowGlobalBridgeOverride ?? UnityShaderShadowGlobalBridge.CreateForUnity();
-                        if (globals != null && globals.IsValid)
-                        {
-                            var suppressor = HdrpShadowPassSuppressor.TryInstallInternal(
-                                asset,
-                                logWarning,
-                                hookBackendOverride,
-                                hdrpPipelineTypeOverride,
-                                hdrpShadowManagerTypeOverride,
-                                hdrpCameraTypeOverride,
-                                hdrpShaderConfigTypeOverride);
-                            if (suppressor != null && suppressor.IsReady)
-                            {
-                                shadowGlobals = globals;
-                                shadowSuppressor = suppressor;
-                                shadowDisposable = suppressor;
-                            }
-                        }
-                    }
-
-                    if (wantCull)
-                    {
-                        var cull = HdrpCullResultsBridge.TryInstallInternal(
-                            asset,
-                            logWarning,
-                            hookBackendOverride,
-                            hdrpPipelineTypeOverride,
-                            hdrpCameraTypeOverride,
-                            hdrpXrSystemTypeOverride,
-                            hdrpXrPassTypeOverride);
-                        if (cull != null && cull.IsValid)
-                        {
-                            cullBridge = cull;
-                            cullDisposable = cull;
-                        }
+                        shadows = urp
+                            ? (ISrpShadowPassSuppressor)UrpShadowPassSuppressor.TryInstallInternal(
+                                asset, bridge, logWarning, hookBackendOverride, urpMainLightPassTypeOverride,
+                                urpAdditionalLightsPassTypeOverride, renderPipelineManagerTypeOverride)
+                            : HdrpShadowPassSuppressor.TryInstallInternal(
+                                asset, logWarning, hookBackendOverride, hdrpPipelineTypeOverride,
+                                hdrpShadowManagerTypeOverride, hdrpCameraTypeOverride, hdrpShaderConfigTypeOverride);
+                        if (shadows != null) globals = bridge;
                     }
                 }
 
-                if (cullBridge == null && shadowSuppressor == null)
+                if (wantCull)
+                {
+                    cull = urp
+                        ? (ISrpCullResultsBridge)UrpCullResultsBridge.TryInstallInternal(
+                            asset, logWarning, hookBackendOverride, urpPipelineTypeOverride,
+                            scriptableRenderContextTypeOverride, cullingResultsTypeOverride, cullingParametersTypeOverride,
+                            cameraTypeOverride, modernXrSystemTypeOverride, modernXrPassTypeOverride)
+                        : HdrpCullResultsBridge.TryInstallInternal(
+                            asset, logWarning, hookBackendOverride, hdrpPipelineTypeOverride, hdrpCameraTypeOverride,
+                            hdrpXrSystemTypeOverride, hdrpXrPassTypeOverride);
+                }
+
+                if (cull == null && shadows == null)
                 {
                     if (logInfo != null)
                         logInfo("SRP_STEREO_REUSE_UNAVAILABLE pipeline=" + kind + " cull=false shadow=false");
                     return null;
                 }
 
-                var hooks = new SrpRendererHooks(asset, cullBridge, shadowGlobals, shadowSuppressor);
-                var installer = new SrpStereoReuseInstaller(
-                    kind,
-                    asset,
-                    hooks,
-                    cullBridge,
-                    cullDisposable,
-                    shadowGlobals,
-                    shadowSuppressor,
-                    shadowDisposable,
-                    logInfo);
-
+                hooks = new SrpRendererHooks(asset, cull, globals, shadows);
+                var installer = new SrpStereoReuseInstaller(kind, asset, hooks, logInfo);
                 if (logInfo != null)
                     logInfo("SRP_STEREO_REUSE_INSTALLED pipeline=" + kind +
                             " cull=" + installer.CullInstalled +
@@ -363,12 +313,18 @@ namespace Ugevr
             }
             catch (Exception ex)
             {
+                Release(hooks, cull, shadows);
                 if (logWarning != null)
                     logWarning("SRP_STEREO_REUSE install failed closed: " + ex.Message);
-                try { if (cullDisposable != null) cullDisposable.Dispose(); } catch { }
-                try { if (shadowDisposable != null) shadowDisposable.Dispose(); } catch { }
                 return null;
             }
+        }
+
+        static void Release(SrpRendererHooks hooks, ISrpCullResultsBridge cull, ISrpShadowPassSuppressor shadows)
+        {
+            hooks?.Dispose();
+            try { (cull as IDisposable)?.Dispose(); } catch { }
+            try { (shadows as IDisposable)?.Dispose(); } catch { }
         }
 
         // Checks whether the installed hooks still match the active pipeline asset.
@@ -386,9 +342,7 @@ namespace Ugevr
         {
             if (disposed) return;
             disposed = true;
-            try { if (hooks != null) hooks.Dispose(); } catch { }
-            try { if (cullDisposable != null) cullDisposable.Dispose(); } catch { }
-            try { if (shadowDisposable != null) shadowDisposable.Dispose(); } catch { }
+            Release(hooks, hooks.Cull, hooks.Shadows);
             if (logInfo != null)
             {
                 try { logInfo("SRP_STEREO_REUSE_DISPOSED pipeline=" + pipelineKind); }

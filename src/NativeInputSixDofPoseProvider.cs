@@ -136,27 +136,33 @@ namespace Ugevr
         bool TrySampleRawSnapshot(out NativeInputSixDofSnapshot rawSnapshot);
     }
 
-    // Zero-allocation OpenXR 6DOF pose adapter fed from OpenXRActionRoute / xrLocateSpace.
+    // Both runtimes stage one snapshot. Clear drops the sample while
+    // keeping the feed available. Losing the feed also invalidates the sample.
+    internal struct NativeInputPoseBuffer
+    {
+        internal bool Available;
+        internal NativeInputSixDofSnapshot Snapshot;
+
+        internal void SetAvailable(bool available)
+        {
+            Available = available;
+            if (!available) Snapshot = default;
+        }
+
+        internal bool Read(out NativeInputSixDofSnapshot sample)
+        {
+            sample = Snapshot;
+            return Available && sample.Valid;
+        }
+    }
+
     public sealed class OpenXrSixDofPoseAdapter : ISixDofPoseSource
     {
-        private bool available;
-        private NativeInputSixDofSnapshot staged;
-
-        public bool IsAvailable { get { return available; } }
-
-        public void SetAvailable(bool isAvailable)
-        {
-            available = isAvailable;
-            if (!available)
-            {
-                staged = default(NativeInputSixDofSnapshot);
-            }
-        }
-
-        public void Clear()
-        {
-            staged = default(NativeInputSixDofSnapshot);
-        }
+        NativeInputPoseBuffer poses;
+        public bool IsAvailable => poses.Available;
+        public void SetAvailable(bool isAvailable) => poses.SetAvailable(isAvailable);
+        public void Clear() => poses.Snapshot = default;
+        public bool TrySampleRawSnapshot(out NativeInputSixDofSnapshot rawSnapshot) => poses.Read(out rawSnapshot);
 
         public void UpdatePoses(
             ulong timestampNs,
@@ -164,47 +170,20 @@ namespace Ugevr
             ref NativeInputHandPose leftHand,
             ref NativeInputHandPose rightHand)
         {
-            available = true;
-            staged.TimestampNs = timestampNs;
-            staged.Hmd = hmd;
-            staged.LeftHand = leftHand;
-            staged.RightHand = rightHand;
-            staged.Valid = true;
-        }
-
-        public bool TrySampleRawSnapshot(out NativeInputSixDofSnapshot rawSnapshot)
-        {
-            if (!available || !staged.Valid)
-            {
-                rawSnapshot = default(NativeInputSixDofSnapshot);
-                return false;
-            }
-            rawSnapshot = staged;
-            return true;
+            poses.Available = true;
+            poses.Snapshot = new NativeInputSixDofSnapshot {
+                Valid = true, TimestampNs = timestampNs, Hmd = hmd, LeftHand = leftHand, RightHand = rightHand
+            };
         }
     }
 
-    // Zero-allocation OpenVR tracked pose adapter (HmdMatrix34_t -> NativeInputHandPose).
     public sealed class OpenVrSixDofPoseAdapter : ISixDofPoseSource
     {
-        private bool available;
-        private NativeInputSixDofSnapshot staged;
-
-        public bool IsAvailable { get { return available; } }
-
-        public void SetAvailable(bool isAvailable)
-        {
-            available = isAvailable;
-            if (!available)
-            {
-                staged = default(NativeInputSixDofSnapshot);
-            }
-        }
-
-        public void Clear()
-        {
-            staged = default(NativeInputSixDofSnapshot);
-        }
+        NativeInputPoseBuffer buffer;
+        public bool IsAvailable => buffer.Available;
+        public void SetAvailable(bool isAvailable) => buffer.SetAvailable(isAvailable);
+        public void Clear() => buffer.Snapshot = default;
+        public bool TrySampleRawSnapshot(out NativeInputSixDofSnapshot rawSnapshot) => buffer.Read(out rawSnapshot);
 
         // Extracts HMD (index 0) and Left/Right controller poses from an OpenVR TrackedDevicePose_t array.
         // Zero heap allocations; invalid/untracked devices produce zeroed poses.
@@ -214,45 +193,23 @@ namespace Ugevr
             uint rightControllerIndex,
             ulong timestampNs)
         {
-            if (poses == null || poses.Length == 0)
-            {
-                available = false;
-                staged = default(NativeInputSixDofSnapshot);
-                return;
-            }
+            buffer.SetAvailable(poses != null && poses.Length != 0);
+            if (!buffer.Available) return;
 
-            available = true;
-            staged.TimestampNs = timestampNs;
-
-            ExtractOpenVrPose(ref poses[0], timestampNs, out staged.Hmd);
-            if (leftControllerIndex < (uint)poses.Length)
-            {
-                ExtractOpenVrPose(ref poses[leftControllerIndex], timestampNs, out staged.LeftHand);
-            }
-            else
-            {
-                staged.LeftHand = default(NativeInputHandPose);
-            }
-            if (rightControllerIndex < (uint)poses.Length)
-            {
-                ExtractOpenVrPose(ref poses[rightControllerIndex], timestampNs, out staged.RightHand);
-            }
-            else
-            {
-                staged.RightHand = default(NativeInputHandPose);
-            }
-            staged.Valid = true;
+            bool distinct = leftControllerIndex != rightControllerIndex;
+            buffer.Snapshot = new NativeInputSixDofSnapshot {
+                Valid = true, TimestampNs = timestampNs,
+                Hmd = ReadPose(poses, 0, timestampNs),
+                LeftHand = distinct && leftControllerIndex != 0 ? ReadPose(poses, leftControllerIndex, timestampNs) : default,
+                RightHand = distinct && rightControllerIndex != 0 ? ReadPose(poses, rightControllerIndex, timestampNs) : default
+            };
         }
 
-        public bool TrySampleRawSnapshot(out NativeInputSixDofSnapshot rawSnapshot)
+        static NativeInputHandPose ReadPose(TrackedDevicePose_t[] poses, uint index, ulong time)
         {
-            if (!available || !staged.Valid)
-            {
-                rawSnapshot = default(NativeInputSixDofSnapshot);
-                return false;
-            }
-            rawSnapshot = staged;
-            return true;
+            if (index >= poses.Length) return default;
+            ExtractOpenVrPose(ref poses[index], time, out var pose);
+            return pose;
         }
 
         // Converts a single OpenVR TrackedDevicePose_t into a NativeInputHandPose.
@@ -411,7 +368,7 @@ namespace Ugevr
             source = poseSource;
         }
 
-        public static bool IsEnvOptInEnabled() => Environment.GetEnvironmentVariable(OptInEnvironmentKey) == "1";
+        public static bool IsEnvOptInEnabled() => RuntimeSettings.OptIn(OptInEnvironmentKey);
 
         public bool Enabled { get { return enabled; } }
 

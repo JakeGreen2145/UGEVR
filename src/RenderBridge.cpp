@@ -14,6 +14,7 @@
 #include "../vendor/openvr.h"
 #include "NativeFrameContract.h"
 #include "OpenVRHiddenAreaMesh.h"
+#include "D3D11HiddenAreaDepth.h"
 #include "EyeGpuTiming.h"
 #include "D3D11PresentHook.h"
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
@@ -24,12 +25,27 @@
 #define EXPORT extern "C" __declspec(dllexport)
 
 namespace {
+std::atomic<bool> g_processTerminating{false};
+SRWLOCK g_openVrDetachLock = SRWLOCK_INIT;
 ugevr::OpenVrMask masks[2];
 std::mutex maskMutex;
 #ifdef UGEVR_NATIVE_CONTRACT_TEST
 uint32_t testToken = 1;
 vr::HmdVector2_t testVertices[] = {{{0, 0}}, {{1, 1}}, {{.25f, .75f}}};
 #endif
+}
+
+BOOL APIENTRY DllMain(HMODULE module, DWORD reason, LPVOID reserved) {
+    if (reason == DLL_PROCESS_ATTACH) {
+        DisableThreadLibraryCalls(module);
+    } else if (reason == DLL_PROCESS_DETACH && reserved != nullptr) {
+        // Process termination: mark terminating lock-free so static/RAII teardown
+        // never acquires abandoned mutexes or calls FreeLibrary/COM Release under
+        // the Windows loader lock.
+        g_processTerminating.store(true, std::memory_order_release);
+        ugevr::D3D11PresentHook::MarkProcessTerminating();
+    }
+    return TRUE;
 }
 
 #ifdef UGEVR_NATIVE_CONTRACT_TEST
@@ -105,6 +121,22 @@ static uint64_t hudOverlayHandle{};
 static ID3D11Texture2D* hudOverlayTexture{};
 static bool hudOverlayDirty{};
 static bool eyeTopDown{};
+
+EXPORT auto __cdecl UgevrGetHiddenAreaRenderEventFunc() noexcept {
+    return &ugevr::HiddenAreaDepthEvent;
+}
+
+EXPORT int __cdecl UgevrPrepareHiddenAreaD3D11(int eye, int reversedZ) noexcept {
+    if (static_cast<unsigned>(eye) >= 2 || static_cast<unsigned>(reversedZ) >= 2) return 0;
+    std::scoped_lock lock(stateMutex, maskMutex);
+    if (!textures[eye]) return 0;
+    ID3D11Device* device = nullptr;
+    textures[eye]->GetDevice(&device);
+    if (!device) return 0;
+    const bool ready = ugevr::PrepareHiddenAreaDepth(device, masks[eye].mesh, eye | (reversedZ << 1));
+    device->Release();
+    return ready ? 1 : 0;
+}
 static std::vector<ID3D11Texture2D*> retired;
 static std::string mirrorPath, rightMirrorPath;
 static std::atomic<int> renderStage{0}, mirrorStatus{-1};
@@ -183,6 +215,7 @@ EXPORT uint64_t ReadEyeGpuTiming(uint64_t generation,double* ms,unsigned length)
 static int testWaitError{}, testLeftError{}, testRightError{};
 static bool testRuntimeAvailable=true, testPoseValid=true;
 static std::atomic<uint64_t> testWaitCalls{0}, testSubmitCalls{0}, testPostPresentHandoffCalls{0};
+static std::atomic<uint64_t> testDrainFenceCalls{0}, testOpenVrDetachCalls{0};
 static std::atomic<void (__cdecl*)(void*)> testPostPresentHandoffCallback{nullptr};
 static std::atomic<void*> testPostPresentHandoffContext{nullptr};
 static HANDLE testWaitEntered=CreateEvent(nullptr,TRUE,FALSE,nullptr);
@@ -217,6 +250,13 @@ EXPORT void TestSetPostPresentHandoffCallback(void (__cdecl* callback)(void*), v
 }
 EXPORT uint64_t TestGetPostPresentHandoffCalls() { return testPostPresentHandoffCalls.load(std::memory_order_acquire); }
 EXPORT void TestResetPostPresentHandoffCalls() { testPostPresentHandoffCalls.store(0, std::memory_order_release); }
+EXPORT uint64_t TestGetDrainFenceCalls() { return testDrainFenceCalls.load(std::memory_order_acquire); }
+EXPORT void TestResetDrainFenceCalls() { testDrainFenceCalls.store(0, std::memory_order_release); }
+EXPORT uint64_t TestGetOpenVrDetachCalls() { return testOpenVrDetachCalls.load(std::memory_order_acquire); }
+EXPORT void TestResetOpenVrDetachCalls() { testOpenVrDetachCalls.store(0, std::memory_order_release); }
+EXPORT void TestSetProcessTerminating(int terminating) {
+    g_processTerminating.store(terminating != 0, std::memory_order_release);
+}
 #endif
 
 static void InvokeRuntimePostPresentHandoff() {
@@ -348,6 +388,83 @@ static int PoseStatus(int error,const vr::TrackedDevicePose_t& pose) {
 static void ReleaseRetired() {
     for(auto* texture:retired) texture->Release();
     retired.clear();
+}
+// Bounded D3D11 GPU completion fence executed on the Unity render thread during
+// drain so all queued eye renders and OpenVR submissions finish before COM
+// texture references are released or VR_Shutdown() disconnects the compositor.
+static bool WaitForD3D11GpuIdle(ID3D11Texture2D* sampleTexture, uint32_t timeoutMs) {
+    if(!sampleTexture || g_processTerminating.load(std::memory_order_acquire)) return false;
+    ID3D11Device* device=nullptr;
+    sampleTexture->GetDevice(&device);
+    if(!device) return false;
+    if(FAILED(device->GetDeviceRemovedReason())) { device->Release(); return false; }
+    ID3D11DeviceContext* context=nullptr;
+    device->GetImmediateContext(&context);
+    if(!context) { device->Release(); return false; }
+    D3D11_QUERY_DESC queryDesc{D3D11_QUERY_EVENT, 0};
+    ID3D11Query* fence=nullptr;
+    bool completed=false;
+    if(SUCCEEDED(device->CreateQuery(&queryDesc, &fence)) && fence) {
+        context->End(fence);
+        context->Flush();
+#ifdef UGEVR_NATIVE_CONTRACT_TEST
+        testDrainFenceCalls.fetch_add(1, std::memory_order_acq_rel);
+#endif
+        const auto deadline=std::chrono::steady_clock::now()+std::chrono::milliseconds(timeoutMs);
+        BOOL done=FALSE;
+        HRESULT hr=context->GetData(fence, &done, sizeof(done), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        while((hr==S_FALSE || (hr==S_OK && !done)) && std::chrono::steady_clock::now()<deadline) {
+            SwitchToThread();
+            hr=context->GetData(fence, &done, sizeof(done), D3D11_ASYNC_GETDATA_DONOTFLUSH);
+        }
+        completed=(hr==S_OK && done!=FALSE);
+        fence->Release();
+    } else {
+        context->Flush();
+    }
+    context->Release();
+    device->Release();
+    return completed;
+}
+
+// Idempotent, fail-closed OpenVR detach & shutdown for hosts that own the
+// OpenVR session. Requires all bridge eye textures to be drained (Event 3)
+// before calling ClearLastSubmittedFrame() and VR_Shutdown() so SteamVR's
+// compositor releases DXGI shared handles promptly without lingering processes.
+EXPORT int __cdecl UgevrDetachOpenVrRuntime() noexcept {
+    if(g_processTerminating.load(std::memory_order_acquire)) return BridgeProcessTerminating;
+    {
+        std::lock_guard<std::mutex> lock(stateMutex);
+        if(textures[0] || textures[1] || !retired.empty()) return BridgeNotReady;
+    }
+#ifndef UGEVR_IL2CPP_OPENVR_FIXTURE
+    PresentHook().ClearPendingHandoff();
+#endif
+    {
+        std::lock_guard<std::mutex> maskLock(maskMutex);
+        masks[0]={};
+        masks[1]={};
+    }
+    AcquireSRWLockExclusive(&g_openVrDetachLock);
+    int result=BridgeOk;
+#ifdef UGEVR_NATIVE_CONTRACT_TEST
+    {
+        std::lock_guard<std::mutex> lock(stateMutex);
+        if(testRuntimeAvailable) {
+            testRuntimeAvailable=false;
+            testOpenVrDetachCalls.fetch_add(1, std::memory_order_acq_rel);
+        }
+    }
+#else
+    if(vr::VR_GetInitToken()!=0u) {
+        if(auto* compositor=vr::VRCompositor()) {
+            compositor->ClearLastSubmittedFrame();
+        }
+        vr::VR_Shutdown();
+    }
+#endif
+    ReleaseSRWLockExclusive(&g_openVrDetachLock);
+    return result;
 }
 static bool ValidTextures(ID3D11Device** output) {
     if(!textures[0] || !textures[1] || textures[0]==textures[1]) return false;
@@ -482,6 +599,12 @@ GETTER(GetCompletedPoseGeneration,completedPoseGeneration,uint64_t)
 GETTER(GetCompletedSubmitFrame,completedSubmitFrame,uint64_t)
 GETTER(GetCompletedSubmitGeneration,completedSubmitGeneration,uint64_t)
 GETTER(GetCompletedDrainGeneration,completedDrainGeneration,uint64_t)
+// Drain completion alone does not prove the D3D11 queue reached the fence.
+static uint64_t fencedDrainGeneration{};
+EXPORT uint64_t GetFencedDrainGeneration() {
+    std::lock_guard<std::mutex> lock(stateMutex);
+    return fencedDrainGeneration;
+}
 GETTER(GetSubmittedFrames,submittedPairs,uint64_t)
 EXPORT int GetSubmitError(int eye) { std::lock_guard<std::mutex> lock(stateMutex); return eye==0 ? diag.leftSubmitError : diag.rightSubmitError; }
 EXPORT int GetRenderStage() { return renderStage.load(); }
@@ -648,6 +771,7 @@ struct FixtureStagedEye {
     bool rgba{};
 
     ~FixtureStagedEye() {
+        if(g_processTerminating.load(std::memory_order_acquire)) return;
         if(staging) staging->Release();
         if(source) source->Release();
         if(view) compositor.ReleaseMirrorTextureD3D11(view);
@@ -722,6 +846,7 @@ struct FixtureMirrorCopies {
     FixtureMirrorCopies(vr::IVRCompositor& compositor,uint64_t value):
         left{compositor},right{compositor},ticket(value) {}
     ~FixtureMirrorCopies() {
+        if(g_processTerminating.load(std::memory_order_acquire)) return;
         if(completion) completion->Release();
         if(context) context->Release();
     }
@@ -864,25 +989,54 @@ static void __stdcall RenderEvent(int eventId) {
     renderThread=thread;
 #if defined(UGEVR_IL2CPP_OPENVR_FIXTURE) && !defined(UGEVR_NATIVE_CONTRACT_TEST)
     if(eventId==5) { ReconcileFixtureCopies(); return; }
+    if(eventId==3) { ReconcileFixtureCopies(); }
     if(fixturePendingCopies) { Reject(BridgeNotReady); return; }
 #endif
-    ReleaseRetired();
     if(eventId==3) {
+        // Wait for queued GPU work referencing active or retired eye textures to
+        // complete BEFORE releasing COM references or publishing BridgeDrained.
+        ID3D11Texture2D* fenceSample=textures[0] ? textures[0] : (textures[1] ? textures[1] : (!retired.empty() ? retired.back() : nullptr));
+        const auto drainingGeneration=diag.generation;
+        bool fenced=false;
+        if(fenceSample) {
+            fenceSample->AddRef();
+            lock.unlock();
+            fenced=WaitForD3D11GpuIdle(fenceSample, 250u);
+            lock.lock();
+            fenceSample->Release();
+        }
+#ifndef UGEVR_IL2CPP_OPENVR_FIXTURE
         PresentHook().OnDrain();
+#endif
         handoff={};
         eyeTiming.Drain();
+        ugevr::ResetHiddenAreaDepth();
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
         fixtureHandoffAvailable=false;
 #endif
+        ReleaseRetired();
         for(auto*& texture:textures) { if(texture) texture->Release(); texture=nullptr; }
         if(hudOverlayTexture) { hudOverlayTexture->Release(); hudOverlayTexture=nullptr; }
         hudOverlayHandle=0; hudOverlayDirty=false; eyeTopDown=false;
+        validatedTextureRevision=0; validatedTextureOk=false;
         ++diag.textureRevision; poseReady=false; requestedValid=false;
+        fencedDrainGeneration=fenced && drainingGeneration==diag.generation ? drainingGeneration : 0;
         diag.completedDrainGeneration=diag.generation; diag.status=BridgeDrained;
         poseCompletion.notify_all();
-        { std::lock_guard<std::mutex> mirrorLock(mirrorMutex); mirrorPath.clear(); rightMirrorPath.clear(); }
+        {
+            std::lock_guard<std::mutex> mirrorLock(mirrorMutex);
+            mirrorPath.clear();
+            rightMirrorPath.clear();
+            if(pendingTicket && !staged) {
+                stagedImages.clear();
+                stagedResult=BridgeDrained;
+                staged=true;
+                mirrorReady.notify_all();
+            }
+        }
         renderStage=30; return;
     }
+    ReleaseRetired();
     struct Completion {
         int event; uint64_t generation, frame;
         void PublishSubmit() {

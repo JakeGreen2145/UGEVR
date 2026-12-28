@@ -22,7 +22,11 @@ namespace UnityEngine
         public int[] triangles;
     }
 
-    public static class SystemInfo { public static bool usesReversedZBuffer; }
+    public static class SystemInfo
+    {
+        public static bool usesReversedZBuffer;
+        public static GraphicsDeviceType graphicsDeviceType;
+    }
 
     public partial class Camera
     {
@@ -45,18 +49,21 @@ namespace UnityEngine.Rendering
 {
     public enum TextureDimension { Tex2D, Tex2DArray }
     public enum CameraEvent { BeforeDepthTexture, BeforeGBuffer, BeforeForwardOpaque }
-    public class CommandBuffer : IDisposable
+    public enum GraphicsDeviceType { Null, Direct3D11 }
+    public partial class CommandBuffer : IDisposable
     {
         public string name;
         public Mesh Mesh;
         public Material Material;
+        public IntPtr Callback;
+        public int EventId;
         public bool Disposed;
         public void DrawMesh(Mesh mesh, Matrix4x4 matrix, Material material, int submesh, int pass)
         {
             Mesh = mesh;
             Material = material;
         }
-        public void Clear() { Mesh = null; }
+        public void Clear() { Mesh = null; Callback = IntPtr.Zero; }
         public void Dispose() { Disposed = true; }
     }
 }
@@ -96,10 +103,12 @@ static class HiddenAreaMeshChecks
         using (pass.Begin(camera, target, 0)) check(camera.Clean && runtime.Queries == 0, "missing depth");
         target.depth = 24;
         SystemInfo.usesReversedZBuffer = true;
+        var vrs = new D3D11VrsCamera();
+        var features = new StereoDrawFeatures(pass, vrs);
         CommandBuffer initial = null;
         try
         {
-            using (pass.Begin(camera, target, 0))
+            using (features.Begin(camera, target, 0, default))
             {
                 initial = camera.Attached[0];
                 check(initial != null && initial == camera.Attached[1] && initial == camera.Attached[2], "all built-in stages");
@@ -122,11 +131,16 @@ static class HiddenAreaMeshChecks
         var desktop = new CommandBuffer();
         pass.Record(camera, desktop);
         check(desktop.Mesh == null, "no SRP draw outside eye");
-        for (int i = 0; i < 32; i++) using (pass.Begin(camera, target, i & 1)) {}
+        for (int i = 0; i < 32; i++) using (features.Begin(camera, target, i & 1, default)) {}
         long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 10000; i++) using (pass.Begin(camera, target, i & 1)) {}
+        for (int i = 0; i < 10000; i++) using (features.Begin(camera, target, i & 1, default)) {}
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         check(allocated == 0 && runtime.Copies == 2 && runtime.Queries == 10033, "zero allocation and one upload per eye");
+        vrs.FailBegin = true;
+        bool failed = false;
+        try { using (features.Begin(camera, target, 0, default)) {} }
+        catch (ApplicationException) { failed = true; }
+        check(failed && camera.Clean, "A failed shading setup detaches the hidden-area pass");
         SystemInfo.usesReversedZBuffer = false;
         ++runtime.Version;
         CommandBuffer replacement;
@@ -156,8 +170,45 @@ static class HiddenAreaMeshChecks
         pass.Dispose();
         camera.ThrowOnGBuffer = false;
         AssetBundle.Unsupported = true;
-        using (pass.Begin(camera, target, 0)) check(camera.Clean, "unsupported shader skips prefill");
-        pass.Dispose();
+        int failures = 0;
+        using (var unavailable = new HiddenAreaMeshPass(runtime.Read, true, message =>
+        {
+            ++failures;
+            check(message == "HIDDEN_AREA active=False reason=shader_unavailable", "shader failure diagnostic");
+        }))
+        {
+            using (unavailable.Begin(camera, target, 0)) check(camera.Clean, "unsupported shader skips prefill");
+            using (unavailable.Begin(camera, target, 1)) check(failures == 1, "shader failure logged once");
+        }
+
+        SystemInfo.graphicsDeviceType = GraphicsDeviceType.Direct3D11;
+        SystemInfo.usesReversedZBuffer = true;
+        var callback = new IntPtr(123);
+        int logs = 0, preparations = 0, copies = runtime.Copies;
+        string diagnostic = null;
+        using (var fallback = new HiddenAreaMeshPass(runtime.Read, true,
+            message => { ++logs; diagnostic = message; },
+            (eye, reversed) => { ++preparations; return reversed == 1 ? callback : IntPtr.Zero; }))
+        {
+            var commands = new CommandBuffer();
+            using (fallback.Begin(camera, target, 0))
+            {
+                var native = camera.Attached[0];
+                fallback.Record(camera, commands);
+                check(native != null && native.Mesh == null && native.Callback == callback && native.EventId == 2 &&
+                    commands.Callback == callback && commands.EventId == 2, "native fallback records reversed-Z plugin event");
+            }
+            using (fallback.Begin(camera, target, 1))
+                check(camera.Attached[0]?.EventId == 3, "native plugin event encodes right eye");
+            for (int i = 0; i < 32; i++) using (fallback.Begin(camera, target, i & 1)) {}
+            before = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 10000; i++) using (fallback.Begin(camera, target, i & 1)) {}
+            allocated = GC.GetAllocatedBytesForCurrentThread() - before;
+            check(allocated == 0 && preparations == 2 && runtime.Copies == copies && logs == 1 &&
+                diagnostic == "HIDDEN_AREA active=True mode=nativeD3D11 eye=0 tris=1",
+                "native fallback has one diagnostic and zero steady-state allocation");
+        }
+        SystemInfo.graphicsDeviceType = GraphicsDeviceType.Null;
         AssetBundle.Unsupported = false;
     }
 }

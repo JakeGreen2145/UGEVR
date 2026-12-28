@@ -52,5 +52,28 @@ namespace Ugevr
                 throw new ArgumentException("Scaled eye dimension outside device limits. Select a different render scale.");
             return (int)value;
         }
+
+        // Always derive from the configured base, including its auto cap and
+        // original rounding. The session's render_scale remains the launch value.
+        internal EyeTargetSize(EyeTargetSize basis, float factor, float minScale, float maxScale, int maximum)
+        {
+            RecommendedWidth = basis.RecommendedWidth;
+            RecommendedHeight = basis.RecommendedHeight;
+            Scale = basis.Scale;
+            factor = Math.Min(factor, (float)maximum / Math.Max(basis.Width, basis.Height));
+            Width = Even(basis.Width, factor, minScale, maxScale, maximum);
+            Height = Even(basis.Height, factor, minScale, maxScale, maximum);
+        }
+
+        static int Even(int pixels, float factor, float minScale, float maxScale, int maximum)
+        {
+            // Round endpoints inward when the interval contains an even size.
+            // A fixed fractional scale can only be approximated to the nearest pair.
+            int low = Math.Max(1, (int)Math.Ceiling(pixels * minScale * .5));
+            int high = Math.Min(maximum / 2, (int)Math.Floor(pixels * maxScale * .5));
+            int nearest = (int)Math.Round(pixels * factor * .5);
+            if (low <= high) return 2 * Math.Max(low, Math.Min(high, nearest));
+            return Math.Min(maximum, 2 * Math.Max(1, Math.Min(maximum / 2, nearest)));
+        }
     }
 }

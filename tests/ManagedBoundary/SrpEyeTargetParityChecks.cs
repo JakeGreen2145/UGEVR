@@ -8,7 +8,7 @@ static class SrpEyeTargetParityChecks
     {
         public int NativePtrCalls;
 
-        public IntPtr GetNativeTexturePtr()
+        public override IntPtr GetNativeTexturePtr()
         {
             ++NativePtrCalls;
             throw new InvalidOperationException("SrpEyeTargetParityValidator must never call GetNativeTexturePtr() per-frame");
@@ -153,17 +153,13 @@ static class SrpEyeTargetParityChecks
 
         // 9. Zero-alloc steady-state verification across 2,000 validations (both POD and RenderTexture overloads)
         validator.ResetStats();
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 1000; ++i)
+        NoAllocations.OnCurrentThread(check, 1000, i =>
         {
             var r1 = validator.Validate(leftHdr, rightHdr, hdrUrpCam);
             var r2 = validator.Validate(spyLeft, spyRight, cam, RenderPipelineKind.Universal, true, new IntPtr(0x1001), new IntPtr(0x2002));
             if (!r1.IsValid || !r2.IsValid)
                 throw new InvalidOperationException("Expected valid parity in 0-alloc steady-state loop");
-        }
-        long after = GC.GetAllocatedBytesForCurrentThread();
-        check(after == before,
-            "Expected 0 B allocated across 2,000 SrpEyeTargetParityValidator checks, got " + (after - before));
+        });
         check(spyLeft.NativePtrCalls == 0 && spyRight.NativePtrCalls == 0,
             "Steady-state validation never invoked GetNativeTexturePtr() across 1,000 RenderTexture checks");
         check(validator.TotalChecks == 2000 && validator.PassedChecks == 2000 && validator.FailedChecks == 0,
@@ -237,8 +233,7 @@ static class SrpEyeTargetParityChecks
                     "FormatLine includes eyeTargetParityFailures=2 and lastEyeTargetParity=DimensionMismatch");
 
                 // 0 B steady-state allocation across 1,000 host BeginPair parity-validated pairs
-                long beforeHost = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 4; i < 1004; ++i)
+                NoAllocations.OnCurrentThread(check, 1000, i =>
                 {
                     SrpEyeTargetParityResult loopRes;
                     using (var pair = host.BeginPair(
@@ -248,10 +243,7 @@ static class SrpEyeTargetParityChecks
                         if (!pair.Active || !loopRes.IsValid)
                             throw new InvalidOperationException("Expected valid host BeginPair parity in 0-alloc loop");
                     }
-                }
-                long afterHost = GC.GetAllocatedBytesForCurrentThread();
-                check(afterHost == beforeHost,
-                    "Expected 0 B allocated across 1,000 host BeginPair parity checks, got " + (afterHost - beforeHost));
+                }, start: 4);
                 check(spyLeft.NativePtrCalls == 0 && spyRight.NativePtrCalls == 0,
                     "1,000 host BeginPair parity checks never invoked GetNativeTexturePtr()");
             }

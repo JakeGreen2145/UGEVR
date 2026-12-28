@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -16,6 +17,9 @@ namespace Ugevr
         public float? Units;
         public bool? Tilt;
         public ControlledPanelPlacement? PanelPlacement;
+        public string Extension, ExtensionApproval;
+        internal string RenderScale;
+        internal Dictionary<string,string> Components;
         public bool ChangesTracking { get { return Units.HasValue || Tilt.HasValue; } }
         public bool NeedsPose { get { return Recenter!=null || Camera!=null || ChangesTracking; } }
     }
@@ -38,7 +42,14 @@ namespace Ugevr
         DateTime nextPoll = DateTime.MinValue, nextStatus = DateTime.MinValue;
         public long AcknowledgedRevision;
         long cancelledRevision;
+        internal bool OpenXrFrame { get; set; }
         public EyeTargetSize EyeTarget;
+        internal string StartupRenderScale { get; set; }
+        internal Action ReadLiveComponents { get; set; }
+        internal readonly Dictionary<string,string> LiveSettings = new Dictionary<string,string>();
+        internal readonly Dictionary<string,string> StartupSettings = new Dictionary<string,string>();
+        long scaleRevision, componentRevision;
+        string reloadError;
         public string SpectatorMode { get; private set; }
         public string DesktopSuppressionOverride { get; private set; }
         public ControlledPanelPlacement AppliedPanelPlacement { get; private set; }
@@ -48,14 +59,19 @@ namespace Ugevr
             PanelPlacementSettings.FormatDefault(placement);
             AppliedPanelPlacement = placement;
         }
+        internal string StartupValue(string key)
+        {
+            return Available ? Environment.GetEnvironmentVariable(key) : null;
+        }
         public void ApplyStartupSpectator()
         {
-            string selected = Available ? Environment.GetEnvironmentVariable(SpectatorSettings.EnvironmentKey) : null;
+            string selected = StartupValue(SpectatorSettings.EnvironmentKey);
             if (selected != null) SpectatorMode = SpectatorSettings.Validate(selected);
         }
         public bool? ApplyStartupDesktopSuppression()
         {
-            string value = Available ? Environment.GetEnvironmentVariable(SpectatorSettings.SuppressionEnvironmentKey) : null;
+            ApplyStartupSpectator();
+            string value = StartupValue(SpectatorSettings.SuppressionEnvironmentKey);
             if (value != null)
             {
                 DesktopSuppressionOverride = SpectatorSettings.ValidateSuppression(value);
@@ -67,7 +83,7 @@ namespace Ugevr
         public int? PoseCompletionWaitMs { get; private set; }
         public int ApplyStartupPoseWait(int fallback)
         {
-            var selected = Available ? Environment.GetEnvironmentVariable(PoseCompletionBudget.EnvironmentKey) : null;
+            var selected = StartupValue(PoseCompletionBudget.EnvironmentKey);
             var value = PoseCompletionBudget.Validate(selected ?? fallback.ToString(CultureInfo.InvariantCulture));
             int ms = int.Parse(value, CultureInfo.InvariantCulture);
             PoseCompletionWaitMs = ms;
@@ -83,6 +99,7 @@ namespace Ugevr
         string trackingStatus = "";
         public int[] BaseMotion { get; private set; }
         string liveTrackingStatus = "";
+        string extensionStatus;
         string calibrationStatus;
         long calibrationRevision;
         string calibrationOperation = "none";
@@ -106,21 +123,33 @@ namespace Ugevr
             if (!command.ChangesTracking) return;
             if (command.Units.HasValue) units=command.Units.Value;
             if (command.Tilt.HasValue) tilt=command.Tilt.Value;
-            liveTrackingStatus="tracking_revision: "+command.Revision.ToString(CultureInfo.InvariantCulture)+
+            RecordLiveTracking(command.Revision,units,tilt);
+        }
+
+        internal void ApplyQuickTracking(float? scale, bool? retainTilt, ref double units, ref bool tilt)
+        {
+            if (scale.HasValue) units=scale.Value;
+            if (retainTilt.HasValue) tilt=retainTilt.Value;
+            if (trackingStatus.Length!=0) RecordLiveTracking(AcknowledgedRevision,units,tilt);
+        }
+
+        void RecordLiveTracking(long revision, double units, bool tilt)
+        {
+            liveTrackingStatus="tracking_revision: "+revision.ToString(CultureInfo.InvariantCulture)+
                 "\nlive_Tracking_UnitsPerMeter: "+Scalar(((float)units).ToString("R",CultureInfo.InvariantCulture))+
                 "\nlive_Tracking_RetainGamePitchAndRoll: "+(tilt?"true":"false")+"\n";
         }
+
         public bool ApplyStartupTracking(ref double unitsPerMeter, ref bool retainTilt)
         {
-            if (!Available) return false;
-            string units = Environment.GetEnvironmentVariable("UGEVR_TRACKING_UNITS");
-            string tilt = Environment.GetEnvironmentVariable("UGEVR_TRACKING_TILT");
+            string units = StartupValue("UGEVR_TRACKING_UNITS");
+            string tilt = StartupValue("UGEVR_TRACKING_TILT");
             if (units == null && tilt == null) return false;
             float scale;
             if (!Single.TryParse(units, NumberStyles.Float, CultureInfo.InvariantCulture, out scale)
                 || Single.IsInfinity(scale) || !(scale > 0) || (tilt != "true" && tilt != "false"))
                 throw new ArgumentException("Invalid or incomplete startup tracking profile.");
-            string motion = Environment.GetEnvironmentVariable(CameraMotionSettings.EnvironmentKey);
+            string motion = StartupValue(CameraMotionSettings.EnvironmentKey);
             if (motion != null) BaseMotion = CameraMotionSettings.Parse(motion);
             unitsPerMeter = scale;
             retainTilt = tilt == "true";
@@ -146,10 +175,10 @@ namespace Ugevr
             this.statusPath = Path.Combine(this.directory, "injector-status.yaml");
             this.processId = processId;
             this.processIdText = processId.ToString(CultureInfo.InvariantCulture);
-            if (Environment.GetEnvironmentVariable("UGEVR_QUICK_PROFILE") == "1") QuickProfiles = new QuickProfileClient(this.directory, this.runId);
+            if (StartupValue("UGEVR_QUICK_PROFILE") == "1") QuickProfiles = new QuickProfileClient(this.directory, this.runId);
             Directory.CreateDirectory(this.directory);
             timeline=new SessionTimeline(this.directory,this.runId,processId);
-            string camera = Environment.GetEnvironmentVariable(CameraOffset.EnvironmentKey);
+            string camera = StartupValue(CameraOffset.EnvironmentKey);
             if (camera != null) startupCamera = AppliedCamera = CameraOffset.Parse(camera);
         }
 
@@ -201,7 +230,9 @@ namespace Ugevr
                     !IsPendingRevision(lastIgnoredRevision)) return null;
                 string[] lines=content.Split('\n');
                 string id = null, revision = null, enabled = null, recenter = null, camera = null;
-                string units=null, tilt=null, panelPlacement=null;
+                string units=null, tilt=null, panelPlacement=null, extension=null, approval=null;
+                string renderScale=null;
+                Dictionary<string,string> components=null;
                 foreach (string line in lines)
                 {
                     if (line.Trim().Length == 0) continue;
@@ -218,7 +249,19 @@ namespace Ugevr
                         case "units_per_meter": if (units!=null) throw new FormatException("Duplicate units_per_meter."); units=value; break;
                         case "retain_game_tilt": if (tilt!=null) throw new FormatException("Duplicate retain_game_tilt."); tilt=value; break;
                         case "panel_placement": if (panelPlacement!=null) throw new FormatException("Duplicate panel_placement."); panelPlacement=value; break;
-                        default: throw new FormatException("Unsupported command key: " + key);
+                        case "render_scale":
+                            if (renderScale!=null) throw new FormatException("Duplicate render_scale.");
+                            renderScale=EyeTargetSize.ValidateScale(value);
+                            break;
+                        case "extension": if (extension!=null) throw new FormatException("Duplicate extension."); extension=value; break;
+                        case "extension_approval": if (approval!=null) throw new FormatException("Duplicate extension_approval."); approval=value; break;
+                        default:
+                            if (!key.StartsWith("component_",StringComparison.Ordinal))
+                                throw new FormatException("Unsupported command key: " + key);
+                            if (components==null) components=new Dictionary<string,string>();
+                            string field=key.Substring(10);
+                            components.Add(field,LiveComponents.Validate(field,value));
+                            break;
                     }
                 }
                 Guid parsed;
@@ -237,6 +280,30 @@ namespace Ugevr
                 if (camera != null && !active) throw new FormatException("Camera adjustment requires enabled VR.");
                 var command=new SessionCommand { Revision=number, Enabled=active, Recenter=recenter == "false" ? null : recenter,
                     Camera=camera == null ? null : CameraOffset.Parse(camera) };
+                if (renderScale!=null || components!=null)
+                {
+                    if (!active || recenter!=null || camera!=null || units!=null || tilt!=null ||
+                        panelPlacement!=null || extension!=null || approval!=null || (renderScale!=null && components!=null))
+                        throw new FormatException("Live reload requires a standalone enabled command.");
+                    command.RenderScale=renderScale;
+                    command.Components=components;
+                }
+                if (extension!=null || approval!=null)
+                {
+                    bool pinned = extension=="lua-load" || extension=="lua-reload";
+                    if (extension!="inspect" && extension!="attachment-save" && extension!="attachment-reload" &&
+                        extension!="attachment-detach" && !pinned && extension!="lua-disable" && extension!="lua-status" &&
+                        extension!="editor-enable" && extension!="editor-disable" && extension!="editor-status" &&
+                        extension!="editor-cancel" && extension!="editor-world" && extension!="editor-left" &&
+                        extension!="editor-right" && extension!="editor-head" && extension!="editor-translate" &&
+                        extension!="editor-rotate" && extension!="editor-scale")
+                        throw new FormatException("Unsupported session extension operation.");
+                    if (!active || recenter!=null || camera!=null || units!=null || tilt!=null || panelPlacement!=null ||
+                        (pinned ? !ValidExtensionApproval(approval) : approval!=null))
+                        throw new FormatException("Invalid standalone extension command or approval.");
+                    command.Extension=extension;
+                    command.ExtensionApproval=approval;
+                }
                 if (panelPlacement!=null)
                 {
                     if (!active || command.NeedsPose || units!=null || tilt!=null)
@@ -264,6 +331,14 @@ namespace Ugevr
             catch (Exception ex) { LastError="command: " + ex.Message; return null; }
         }
 
+        static bool ValidExtensionApproval(string value)
+        {
+            if (value==null || value.Length!=64) return false;
+            foreach (char c in value)
+                if ((c<'0' || c>'9') && (c<'a' || c>'f')) return false;
+            return true;
+        }
+
         static bool TryGuid(string value, out Guid result)
         {
             try { result=new Guid(value); return true; }
@@ -288,7 +363,32 @@ namespace Ugevr
         {
             if (command.PanelPlacement.HasValue) ApplyPanelPlacement(command.PanelPlacement.Value);
             AcknowledgedRevision=command.Revision;
+            extensionStatus=null;
+            reloadError=null;
             LastError="";
+        }
+
+        internal void AcknowledgeReload(SessionCommand command, Exception failure)
+        {
+            Acknowledge(command);
+            if (failure!=null)
+            {
+                reloadError=failure.GetType().Name+": "+failure.Message;
+                LastError=reloadError;
+            }
+            else if (command.RenderScale!=null) scaleRevision=command.Revision;
+            else componentRevision=command.Revision;
+        }
+
+        internal void AcknowledgeExtension(SessionCommand command, bool success, string detail)
+        {
+            Acknowledge(command);
+            if (detail==null) detail="";
+            var clean = new StringBuilder(Math.Min(detail.Length, 2048));
+            for (int i=0; i<detail.Length && i<2048; ++i)
+                clean.Append(Char.IsControl(detail[i]) ? ' ' : detail[i]);
+            extensionStatus="\nextension_result: "+(success ? "ok" : "failed")+
+                "\nextension_operation: "+Scalar(command.Extension)+"\nextension_detail: "+Scalar(clean.ToString());
         }
         static string Scalar(string value)
         {
@@ -313,6 +413,17 @@ namespace Ugevr
         }
         readonly StringBuilder statusBuilder = new StringBuilder(1024);
         readonly SessionTimeline timeline;
+        ulong eyeSubmitGeneration, eyeSubmitFrame;
+        int eyeSubmitStatus, leftSubmitError, rightSubmitError;
+
+        internal void RecordEyeSubmission(ulong generation, ulong frame, int status, int left, int right)
+        {
+            eyeSubmitGeneration = generation;
+            eyeSubmitFrame = frame;
+            eyeSubmitStatus = status;
+            leftSubmitError = left;
+            rightSubmitError = right;
+        }
         internal string CaptureCorrelationJson()
         {
             return Available ? timeline.CaptureCorrelationJson(AcknowledgedRevision) : "null";
@@ -350,10 +461,11 @@ namespace Ugevr
             sb.Append("\nprocess_id: ").Append(processIdText)
               .Append("\nunity_version: "); AppendScalar(sb, unityVersion);
             sb.Append("\nengine_ready: ").Append(engineReady ? "true" : "false")
-              .Append("\nruntime: 'openvr'\nruntime_ready: ").Append(runtimeReady ? "true" : "false")
+              .Append(OpenXrFrame ? "\nruntime: 'openxr'\nruntime_ready: " : "\nruntime: 'openvr'\nruntime_ready: ").Append(runtimeReady ? "true" : "false")
               .Append("\nrendering_active: ").Append(renderingActive ? "true" : "false")
               .Append("\nsubmitted_pairs: ").Append(submittedPairs.ToString(CultureInfo.InvariantCulture))
               .Append("\nacknowledged_revision: ").Append(AcknowledgedRevision.ToString(CultureInfo.InvariantCulture));
+            if (extensionStatus!=null) sb.Append(extensionStatus);
             if (cancelledRevision>AcknowledgedRevision)
                 sb.Append("\ncancelled_revision: ").Append(cancelledRevision.ToString(CultureInfo.InvariantCulture));
             sb.Append("\nlast_error: "); AppendScalar(sb, LastError);
@@ -385,12 +497,37 @@ namespace Ugevr
                   .Append(calibrationCameraSelection.ToString(CultureInfo.InvariantCulture)).Append('\n');
             if (AppliedGamePreset.Length!=0) { sb.Append("game_preset: "); AppendScalar(sb, AppliedGamePreset); sb.Append('\n'); }
             if (AppliedRenderPreset.Length!=0) { sb.Append("render_preset: "); AppendScalar(sb, AppliedRenderPreset); sb.Append('\n'); }
+            if (reloadError!=null)
+            {
+                sb.Append("reload_error: "); AppendScalar(sb,reloadError); sb.Append('\n');
+            }
+            if (ReadLiveComponents!=null) ReadLiveComponents();
+            if (LiveSettings.Count!=0)
+            {
+                sb.Append("component_revision: ").Append(componentRevision.ToString(CultureInfo.InvariantCulture)).Append('\n');
+                foreach (var pair in LiveSettings)
+                {
+                    if (!StartupSettings.ContainsKey(pair.Key)) StartupSettings.Add(pair.Key,pair.Value);
+                    sb.Append("startup_").Append(pair.Key).Append(": ").Append(Scalar(StartupSettings[pair.Key])).Append('\n');
+                    sb.Append("live_").Append(pair.Key).Append(": ").Append(Scalar(pair.Value)).Append('\n');
+                }
+            }
+            if (EyeTarget!=null && StartupRenderScale!=null)
+                sb.Append("startup_Rendering_RenderScale: '").Append(StartupRenderScale)
+                  .Append("'\nlive_Rendering_RenderScale: '").Append(EyeTarget.Scale)
+                  .Append("'\nrender_scale_revision: ").Append(scaleRevision.ToString(CultureInfo.InvariantCulture)).Append('\n');
             if (EyeTarget!=null)
                 sb.Append("render_scale: '").Append(EyeTarget.Scale)
                   .Append("'\nrecommended_width: ").Append(EyeTarget.RecommendedWidth.ToString(CultureInfo.InvariantCulture))
                   .Append("\nrecommended_height: ").Append(EyeTarget.RecommendedHeight.ToString(CultureInfo.InvariantCulture))
                   .Append("\neye_width: ").Append(EyeTarget.Width.ToString(CultureInfo.InvariantCulture))
                   .Append("\neye_height: ").Append(EyeTarget.Height.ToString(CultureInfo.InvariantCulture)).Append('\n');
+            if (!OpenXrFrame && eyeSubmitGeneration != 0)
+                sb.Append("eye_submit_generation: ").Append(eyeSubmitGeneration.ToString(CultureInfo.InvariantCulture))
+                  .Append("\neye_submit_frame: ").Append(eyeSubmitFrame.ToString(CultureInfo.InvariantCulture))
+                  .Append("\neye_submit_status: ").Append(eyeSubmitStatus.ToString(CultureInfo.InvariantCulture))
+                  .Append("\nleft_submit_error: ").Append(leftSubmitError.ToString(CultureInfo.InvariantCulture))
+                  .Append("\nright_submit_error: ").Append(rightSubmitError.ToString(CultureInfo.InvariantCulture)).Append('\n');
             string body = sb.ToString();
             if (Files!=null)
             {
@@ -477,15 +614,43 @@ namespace Ugevr
         {
             string result=null;
             Exception failure=null;
-            long start=Stopwatch.GetTimestamp();
-            try { result=read(); }
-            catch(Exception ex) { failure=ex; }
-            long elapsed=Stopwatch.GetTimestamp()-start;
-            lock(gate)
+            long start=0;
+            bool completed=false;
+            try
             {
-                ++reads;
-                maxReadTicks=Math.Max(maxReadTicks,elapsed);
-                command=result; readError=failure; reading=false;
+                start=Stopwatch.GetTimestamp();
+                try { result=read(); }
+                catch(ThreadAbortException)
+                {
+#if !NETCOREAPP
+                    try { Thread.ResetAbort(); } catch {}
+#endif
+                    return;
+                }
+                catch(Exception ex) { failure=ex; }
+                completed=true;
+            }
+            catch(ThreadAbortException)
+            {
+#if !NETCOREAPP
+                try { Thread.ResetAbort(); } catch {}
+#endif
+            }
+            catch {}
+            finally
+            {
+                long elapsed=start!=0 ? Stopwatch.GetTimestamp()-start : 0;
+                lock(gate)
+                {
+                    if(completed)
+                    {
+                        ++reads;
+                        maxReadTicks=Math.Max(maxReadTicks,elapsed);
+                        command=result; readError=failure;
+                    }
+                    reading=false;
+                    Monitor.PulseAll(gate);
+                }
             }
         }
 
@@ -505,37 +670,85 @@ namespace Ugevr
 
         void Write(object state)
         {
-            while(true)
+            bool released=false;
+            string terminalError=null;
+            try
             {
-                string body;
-                lock(gate)
+                while(true)
                 {
-                    body=pending; pending=null;
-                    if(body==null)
+                    string body;
+                    lock(gate)
                     {
-                        writing=false;
-                        Monitor.PulseAll(gate);
+                        body=pending; pending=null;
+                        if(body==null)
+                        {
+                            try {}
+                            finally
+                            {
+                                writing=false;
+                                released=true;
+                                Monitor.PulseAll(gate);
+                            }
+                            return;
+                        }
+                    }
+                    long start=Stopwatch.GetTimestamp();
+                    try { write(body); }
+                    catch(ThreadAbortException)
+                    {
+                        terminalError="Status write aborted.";
+#if !NETCOREAPP
+                        try { Thread.ResetAbort(); } catch {}
+#endif
                         return;
                     }
+                    catch(Exception ex) { lock(gate) writeError=ex.Message; }
+                    long elapsed=Stopwatch.GetTimestamp()-start;
+                    lock(gate)
+                    {
+                        ++writes;
+                        maxWriteTicks=Math.Max(maxWriteTicks,elapsed);
+                    }
                 }
-                long start=Stopwatch.GetTimestamp();
-                try { write(body); }
-                catch(Exception ex) { lock(gate) writeError=ex.Message; }
-                long elapsed=Stopwatch.GetTimestamp()-start;
-                lock(gate)
+            }
+            catch(ThreadAbortException)
+            {
+                terminalError="Status write aborted.";
+#if !NETCOREAPP
+                try { Thread.ResetAbort(); } catch {}
+#endif
+            }
+            catch(Exception ex)
+            {
+                terminalError=ex.Message;
+            }
+            finally
+            {
+                if(!released)
                 {
-                    ++writes;
-                    maxWriteTicks=Math.Max(maxWriteTicks,elapsed);
+                    lock(gate)
+                    {
+                        if(terminalError!=null && writeError==null) writeError=terminalError;
+                        writing=false;
+                        Monitor.PulseAll(gate);
+                    }
                 }
             }
         }
 
         internal bool Flush(int timeoutMs)
         {
+            long deadline=Stopwatch.GetTimestamp()+(long)Math.Max(0,timeoutMs)*Stopwatch.Frequency/1000L;
             lock(gate)
             {
-                if(writing) Monitor.Wait(gate,timeoutMs);
-                return !writing && pending==null && writeError==null;
+                while(writing || reading)
+                {
+                    long remainingTicks=deadline-Stopwatch.GetTimestamp();
+                    if(remainingTicks<=0) break;
+                    int waitMs=(int)Math.Min(int.MaxValue,Math.Max(1L,remainingTicks*1000L/Stopwatch.Frequency));
+                    Monitor.Wait(gate,waitMs);
+                }
+                return !writing && !reading && pending==null && writeError==null;
             }
         }
     }

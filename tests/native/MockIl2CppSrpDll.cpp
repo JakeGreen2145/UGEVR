@@ -11,31 +11,11 @@
 #endif
 #include <Windows.h>
 
-#define MOCK_EXPORT extern "C" __declspec(dllexport)
+#define MOCK_IL2CPP_COUNT_METADATA
+#include "MockIl2CppDomain.h"
+#include "MockIl2CppIcalls.h"
 
 namespace {
-
-struct MockClass {
-    const char* ns;
-    const char* name;
-    MockClass* parent;
-};
-
-struct MockField {
-    const char* name;
-    size_t offset;
-};
-
-struct MockImage { const char* name; };
-struct MockAssembly { MockImage* image; };
-struct MockDomain { int id; };
-
-struct MockManagedObject {
-    MockClass* klass;
-    void* monitor;
-    void* cachedPtr; // offset 16 == Il2CppRuntimeApi::kMinCachedPtrOffset
-};
-static_assert(offsetof(MockManagedObject, cachedPtr) == 16u, "m_CachedPtr must be at offset 16");
 
 constexpr uint32_t kStripAll = 1u << 0;
 constexpr uint32_t kStripGraphicsCurrent = 1u << 1;
@@ -44,16 +24,6 @@ constexpr uint32_t kStripManagerIcall = 1u << 3;
 constexpr uint32_t kStripManagerStaticField = 1u << 4;
 constexpr uint32_t kStripGraphicsDefault = 1u << 5;
 
-MockDomain g_domain{1};
-MockImage g_coreImage{"UnityEngine.CoreModule.dll"};
-MockAssembly g_coreAssembly{&g_coreImage};
-const MockAssembly* g_assemblies[] = {&g_coreAssembly};
-
-MockClass g_systemObjectClass{"System", "Object", nullptr};
-MockClass g_unityObjectClass{"UnityEngine", "Object", &g_systemObjectClass};
-MockClass g_scriptableObjectClass{"UnityEngine", "ScriptableObject", &g_unityObjectClass};
-MockClass g_rpAssetBaseClass{"UnityEngine.Rendering", "RenderPipelineAsset", &g_scriptableObjectClass};
-MockClass g_rpBaseClass{"UnityEngine.Rendering", "RenderPipeline", &g_systemObjectClass};
 MockClass g_rpmClass{"UnityEngine.Rendering", "RenderPipelineManager", &g_systemObjectClass};
 
 MockClass g_urpAssetClass{"UnityEngine.Rendering.Universal", "UniversalRenderPipelineAsset", &g_rpAssetBaseClass};
@@ -67,7 +37,6 @@ MockClass g_urpInstanceClass{"UnityEngine.Rendering.Universal", "UniversalRender
 MockClass g_hdrpInstanceClass{"UnityEngine.Rendering.HighDefinition", "HDRenderPipeline", &g_rpBaseClass};
 MockClass g_customInstanceClass{"Studio.CustomRender", "MyCustomPipeline", &g_rpBaseClass};
 
-MockField g_cachedPtrField{"m_CachedPtr", offsetof(MockManagedObject, cachedPtr)};
 MockField g_currentPipelineField{"s_CurrentPipeline", 0u};
 
 int g_nativeUrpLow = 1;
@@ -97,7 +66,6 @@ void* g_qualityRaw = nullptr;
 void* g_graphicsDefaultRaw = nullptr;
 void* g_managerIcallRaw = nullptr;
 void* g_managerStaticFieldRaw = nullptr;
-uint32_t g_classMetadataWalkCalls = 0u;
 
 MockManagedObject* LookupManagedFromNative(void* nativePtr) noexcept {
     if (nativePtr == &g_nativeUrpLow) return &g_urpLowAsset;
@@ -118,91 +86,21 @@ void* Icall_ManagerCurrent() { return g_managerIcallRaw; }
 } // namespace
 
 // --- IL2CPP Runtime C-API exports ---
-MOCK_EXPORT void* il2cpp_domain_get() { return &g_domain; }
-MOCK_EXPORT const void** il2cpp_domain_get_assemblies(const void* domain, size_t* size) {
-    if (!domain || !size) return nullptr;
-    *size = 1u;
-    return reinterpret_cast<const void**>(g_assemblies);
-}
-MOCK_EXPORT const void* il2cpp_assembly_get_image(const void* assembly) {
-    return assembly ? static_cast<const MockAssembly*>(assembly)->image : nullptr;
-}
-MOCK_EXPORT const char* il2cpp_image_get_name(const void* image) {
-    return image ? static_cast<const MockImage*>(image)->name : nullptr;
-}
 MOCK_EXPORT void* il2cpp_class_from_name(const void* image, const char* ns, const char* name) {
-    if (!image || !ns || !name) return nullptr;
-    if (std::strcmp(ns, "UnityEngine") == 0) {
-        if (std::strcmp(name, "Object") == 0) return &g_unityObjectClass;
-        if (std::strcmp(name, "ScriptableObject") == 0) return &g_scriptableObjectClass;
-        if (std::strcmp(name, "Camera") == 0) return &g_wrongCameraClass;
-    }
-    if (std::strcmp(ns, "UnityEngine.Rendering") == 0) {
-        if (std::strcmp(name, "RenderPipelineAsset") == 0) return &g_rpAssetBaseClass;
-        if (std::strcmp(name, "RenderPipeline") == 0) return &g_rpBaseClass;
-        if (std::strcmp(name, "RenderPipelineManager") == 0) return &g_rpmClass;
-    }
-    return nullptr;
-}
-MOCK_EXPORT const char* il2cpp_class_get_name(void* klass) {
-    ++g_classMetadataWalkCalls;
-    return klass ? static_cast<MockClass*>(klass)->name : nullptr;
-}
-MOCK_EXPORT const char* il2cpp_class_get_namespace(void* klass) {
-    ++g_classMetadataWalkCalls;
-    return klass ? static_cast<MockClass*>(klass)->ns : nullptr;
-}
-MOCK_EXPORT void* il2cpp_class_get_parent(void* klass) {
-    ++g_classMetadataWalkCalls;
-    return klass ? static_cast<MockClass*>(klass)->parent : nullptr;
-}
-MOCK_EXPORT bool il2cpp_class_is_subclass_of(void* klass, void* baseClass, bool) {
-    auto* cur = static_cast<MockClass*>(klass);
-    auto* target = static_cast<MockClass*>(baseClass);
-    while (cur) {
-        if (cur == target) return true;
-        cur = cur->parent;
-    }
-    return false;
-}
-MOCK_EXPORT void* il2cpp_class_get_field_from_name(void* klass, const char* name) {
-    if (klass == &g_unityObjectClass && name && std::strcmp(name, "m_CachedPtr") == 0) {
-        return &g_cachedPtrField;
-    }
-    if (!(g_stripFlags & kStripAll) && !(g_stripFlags & kStripManagerStaticField) &&
-        klass == &g_rpmClass && name && std::strcmp(name, "s_CurrentPipeline") == 0) {
-        return &g_currentPipelineField;
-    }
-    return nullptr;
-}
-MOCK_EXPORT size_t il2cpp_field_get_offset(void* field) {
-    return field ? static_cast<MockField*>(field)->offset : 0u;
+    if (image != &g_coreImage) return nullptr;
+    return FindMockClass(ns, name, {&g_unityObjectClass, &g_scriptableObjectClass, &g_wrongCameraClass,
+        &g_rpAssetBaseClass, &g_rpBaseClass, &g_rpmClass});
 }
 MOCK_EXPORT void il2cpp_field_static_get_value(void* field, void* outVal) {
     if (field == &g_currentPipelineField && outVal) {
         *static_cast<void**>(outVal) = g_managerStaticFieldRaw;
     }
 }
-MOCK_EXPORT void* il2cpp_object_get_class(void* obj) {
-    return obj ? static_cast<MockManagedObject*>(obj)->klass : nullptr;
-}
 
 MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     if (!name || (g_stripFlags & kStripAll)) return nullptr;
 
-#ifdef MOCK_UNITY_6000
-    constexpr const char* kSuffix = "_Injected";
-#else
-    constexpr const char* kSuffix = "";
-#endif
-
-    auto matches = [name, kSuffix](const char* baseName) noexcept -> bool {
-        const size_t baseLen = std::strlen(baseName);
-        const size_t sufLen = std::strlen(kSuffix);
-        return std::strncmp(name, baseName, baseLen) == 0 &&
-               std::strcmp(name + baseLen, kSuffix) == 0 &&
-               std::strlen(name) == baseLen + sufLen;
-    };
+    auto matches = MockIcallMatcher(name);
 
     if (!(g_stripFlags & kStripGraphicsCurrent)) {
         if (matches("UnityEngine.Rendering.GraphicsSettings::get_INTERNAL_currentRenderPipeline")) {
@@ -229,6 +127,7 @@ MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
 // --- Test control exports ---
 MOCK_EXPORT void MockResetState(uint32_t stripFlags) {
     g_stripFlags = stripFlags;
+    g_rpmClass.field = (stripFlags & (kStripAll | kStripManagerStaticField)) ? nullptr : &g_currentPipelineField;
     g_graphicsCurrentRaw = nullptr;
     g_qualityRaw = nullptr;
     g_graphicsDefaultRaw = nullptr;

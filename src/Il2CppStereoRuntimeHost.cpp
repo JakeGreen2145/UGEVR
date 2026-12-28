@@ -1,7 +1,5 @@
 #include "Il2CppStereoRuntimeHost.h"
 
-#include <cmath>
-
 namespace ugevr::il2cpp {
 
 const char* Il2CppStereoRuntimeHost::StatusName(Il2CppStereoHostStatus status) noexcept {
@@ -23,18 +21,6 @@ const char* Il2CppStereoRuntimeHost::StatusName(Il2CppStereoHostStatus status) n
     case Il2CppStereoHostStatus::RollbackFailed: return "RollbackFailed";
     default: return "Unknown";
     }
-}
-
-bool Il2CppStereoRuntimeHost::IsFiniteMat4(const Il2CppMat4& mat) noexcept {
-    for (int i = 0; i < 16; ++i) {
-        if (!std::isfinite(mat.m[i])) return false;
-    }
-    return true;
-}
-
-bool Il2CppStereoRuntimeHost::IsValidRestoreMode(Il2CppMatrixRestoreMode mode) noexcept {
-    return mode == Il2CppMatrixRestoreMode::ResetToAutomatic ||
-           mode == Il2CppMatrixRestoreMode::RestoreCapturedMatrix;
 }
 
 Il2CppStereoHostStatus Il2CppStereoRuntimeHost::MapPoolStatus(Il2CppEyeTexturePoolStatus st) noexcept {
@@ -138,141 +124,82 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::Initialize(
 Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
     const Il2CppStereoHostFrameDesc& frameDesc,
     Il2CppStereoSubmission* outSubmission) noexcept {
-    if (!outSubmission) {
-        return Il2CppStereoHostStatus::InvalidArgument;
-    }
+    using Status = Il2CppStereoHostStatus;
+    if (!outSubmission) return Status::InvalidArgument;
     *outSubmission = {};
-
-    if (!initialized_) {
-        outSubmission->status = Il2CppStereoHostStatus::NotInitialized;
-        return outSubmission->status;
-    }
+    if (!initialized_) return outSubmission->status;
     if (shuttingDown_) {
         ++diagnostics_.rejectedWhileShuttingDown;
-        outSubmission->status = Il2CppStereoHostStatus::ShuttingDown;
-        return outSubmission->status;
+        return outSubmission->status = Status::ShuttingDown;
     }
 
     ++diagnostics_.framesAttempted;
+    auto finish = [&](Status status) noexcept {
+        if (status == Status::Ok) ++diagnostics_.framesSucceeded;
+        else ++diagnostics_.framesFailed;
+        RefreshPoolDiagnostics();
+        return outSubmission->status = status;
+    };
 
-    // 1. Pre-validate descriptor, restore modes, and eye matrices BEFORE touching eye pool.
-    if (!Il2CppEyeTexturePool::IsValidDesc(frameDesc.eyeTextureDesc) ||
-        !IsValidRestoreMode(frameDesc.viewMatrixRestoreMode) ||
-        !IsValidRestoreMode(frameDesc.projectionMatrixRestoreMode)) {
-        ++diagnostics_.framesFailed;
-        outSubmission->status = Il2CppStereoHostStatus::InvalidArgument;
-        return outSubmission->status;
-    }
-    if (!IsFiniteMat4(frameDesc.leftWorldToCameraMatrix) ||
-        !IsFiniteMat4(frameDesc.leftProjectionMatrix) ||
-        !IsFiniteMat4(frameDesc.rightWorldToCameraMatrix) ||
-        !IsFiniteMat4(frameDesc.rightProjectionMatrix)) {
-        ++diagnostics_.framesFailed;
-        outSubmission->status = Il2CppStereoHostStatus::InvalidValue;
-        return outSubmission->status;
-    }
+    // Preflight the same request the coordinator will consume before disturbing the pool.
+    Il2CppStereoFrameRequest request{};
+    request.leftEye = { nullptr, frameDesc.leftWorldToCameraMatrix, frameDesc.leftProjectionMatrix, false };
+    request.rightEye = { nullptr, frameDesc.rightWorldToCameraMatrix, frameDesc.rightProjectionMatrix, false };
+    request.viewMatrixRestoreMode = frameDesc.viewMatrixRestoreMode;
+    request.projectionMatrixRestoreMode = frameDesc.projectionMatrixRestoreMode;
+    request.overrideCamera = frameDesc.overrideCamera;
+    request.lookupRigRoot = frameDesc.lookupRigRoot;
+    request.rigRootName = frameDesc.rigRootName;
+    request.rigRootCaseInsensitive = frameDesc.rigRootCaseInsensitive;
+    request.maxRigRootAscent = frameDesc.maxRigRootAscent;
+    request.forceRediscover = frameDesc.forceRediscover;
 
-    // 2. Refuse same-size reuse while the current eye pair still has an active GPU lease so
-    // the next render can never overwrite textures a downstream GPU consumer is still reading.
-    // (A descriptor change to a different size/format is allowed and quarantines the old pair.)
-    if (eyePool_.HasActivePair() &&
-        eyePool_.ActiveLeaseCount() > 0u &&
-        eyePool_.ActiveDesc() == frameDesc.eyeTextureDesc) {
+    const auto& desc = frameDesc.eyeTextureDesc;
+    if (!Il2CppEyeTexturePool::IsValidDesc(desc) || !request.HasValidRestoreModes())
+        return finish(Status::InvalidArgument);
+    if (!request.HasFiniteMatrices()) return finish(Status::InvalidValue);
+
+    // A size/format change quarantines the old pair. Reusing it would overwrite a live GPU lease.
+    if (eyePool_.HasActivePair() && eyePool_.ActiveLeaseCount() && eyePool_.ActiveDesc() == desc) {
         ++diagnostics_.rejectedWhilePairLeased;
-        ++diagnostics_.framesFailed;
-        RefreshPoolDiagnostics();
-        outSubmission->status = Il2CppStereoHostStatus::InFlightLeaseActive;
-        return outSubmission->status;
+        return finish(Status::InFlightLeaseActive);
     }
 
-    // 3. Acquire or reuse Left/Right stereo RenderTexture pair.
     Il2CppEyeTexturePair pair{};
-    const Il2CppEyeTexturePoolStatus poolStatus = eyePool_.AcquirePair(frameDesc.eyeTextureDesc, &pair);
-    outSubmission->poolStatus = poolStatus;
-    if (poolStatus != Il2CppEyeTexturePoolStatus::Ok) {
-        RefreshPoolDiagnostics();
-        ++diagnostics_.framesFailed;
-        outSubmission->status = MapPoolStatus(poolStatus);
-        return outSubmission->status;
-    }
+    auto& poolStatus = outSubmission->poolStatus;
+    poolStatus = eyePool_.AcquirePair(desc, &pair);
+    if (poolStatus != Il2CppEyeTexturePoolStatus::Ok) return finish(MapPoolStatus(poolStatus));
 
-    // 3. Borrow a unique monotonic GPU lease token for this frame's eye textures.
-    uint64_t leaseToken = 0ull;
-    const Il2CppEyeTexturePoolStatus leaseStatus = eyePool_.AcquireLease(pair.generation, &leaseToken);
-    outSubmission->poolStatus = leaseStatus;
-    if (leaseStatus != Il2CppEyeTexturePoolStatus::Ok || leaseToken == 0ull) {
-        RefreshPoolDiagnostics();
-        ++diagnostics_.framesFailed;
-        outSubmission->status = MapPoolStatus(leaseStatus);
-        return outSubmission->status;
-    }
+    uint64_t leaseToken = 0;
+    poolStatus = eyePool_.AcquireLease(pair.generation, &leaseToken);
+    if (poolStatus != Il2CppEyeTexturePoolStatus::Ok) return finish(MapPoolStatus(poolStatus));
+    if (!leaseToken) return finish(Status::PoolError);
 
-    // 4. Execute transactional Left/Right eye stereo rendering via Il2CppStereoCoordinator.
-    Il2CppStereoFrameRequest coordReq{};
-    coordReq.leftEye.renderTexture = pair.left.managedObject;
-    coordReq.leftEye.worldToCameraMatrix = frameDesc.leftWorldToCameraMatrix;
-    coordReq.leftEye.projectionMatrix = frameDesc.leftProjectionMatrix;
-    coordReq.leftEye.ensureRenderTextureCreated = false; // Pool already created & validated GPU targets.
+    struct LeasedTargets final : Il2CppStereoTargets {
+        const Il2CppEyeTexturePool& pool;
+        uint32_t generation;
+        LeasedTargets(const Il2CppEyeTexturePool& pool, uint32_t generation) noexcept
+            : pool(pool), generation(generation) {}
+        bool Current() const noexcept override { return pool.IsCurrent(generation); }
+    } targets(eyePool_, pair.generation);
+    request.targets = &targets;
+    request.leftEye.renderTexture = pair.left.managedObject;
+    request.rightEye.renderTexture = pair.right.managedObject;
+    auto& report = outSubmission->coordinatorReport;
+    auto status = MapCoordinatorStatus(coordinator_.ExecuteFrame(request, &report));
+    if (status == Status::Ok && !report.BothEyesRendered()) status = Status::RenderFailed;
 
-    coordReq.rightEye.renderTexture = pair.right.managedObject;
-    coordReq.rightEye.worldToCameraMatrix = frameDesc.rightWorldToCameraMatrix;
-    coordReq.rightEye.projectionMatrix = frameDesc.rightProjectionMatrix;
-    coordReq.rightEye.ensureRenderTextureCreated = false;
-
-    coordReq.viewMatrixRestoreMode = frameDesc.viewMatrixRestoreMode;
-    coordReq.projectionMatrixRestoreMode = frameDesc.projectionMatrixRestoreMode;
-    coordReq.overrideCamera = frameDesc.overrideCamera;
-    coordReq.lookupRigRoot = frameDesc.lookupRigRoot;
-    coordReq.rigRootName = frameDesc.rigRootName;
-    coordReq.rigRootCaseInsensitive = frameDesc.rigRootCaseInsensitive;
-    coordReq.maxRigRootAscent = frameDesc.maxRigRootAscent;
-    coordReq.forceRediscover = frameDesc.forceRediscover;
-
-    Il2CppStereoFrameReport& coordReport = outSubmission->coordinatorReport;
-    const Il2CppStereoCoordinatorStatus coordStatus = coordinator_.ExecuteFrame(coordReq, &coordReport);
-
-    // 5. Lease custody on coordinator failure:
-    //    - If NEITHER eye attempted Camera::Render(), zero GPU work was queued against these textures -> auto-release lease.
-    //    - If EITHER eye attempted Camera::Render() (even if the first Camera::Render() returned an error after
-    //      queuing GPU work), RETAIN lease and return `leaseToken` with `leaseRetained = true` so caller must call RetireFrameLease().
-    if (coordStatus != Il2CppStereoCoordinatorStatus::Ok || !coordReport.BothEyesRendered()) {
-        ++diagnostics_.framesFailed;
-        const bool anyEyeRenderAttempted =
-            coordReport.leftEye.renderAttempted || coordReport.rightEye.renderAttempted ||
-            coordReport.leftEye.rendered || coordReport.rightEye.rendered;
-        if (!anyEyeRenderAttempted) {
+    // Even a failed first Camera.Render may queue GPU work. Publish exactly the
+    // same retirement information as success once either render was attempted.
+    if (status != Status::Ok) {
+        if (!report.leftEye.renderAttempted && !report.rightEye.renderAttempted) {
             (void)eyePool_.ReleaseLease(leaseToken);
             ++diagnostics_.autoReleasedFailedLeases;
-            outSubmission->leaseToken = 0ull;
-            outSubmission->hasValidLease = false;
-            outSubmission->leaseRetained = false;
-        } else {
-            ++diagnostics_.retainedPartialFailureLeases;
-            outSubmission->leaseToken = leaseToken;
-            outSubmission->textureGeneration = pair.generation;
-            outSubmission->hasValidLease = true;
-            outSubmission->leaseRetained = true;
-            outSubmission->reallocatedTextures = pair.reallocatedThisCall;
-            outSubmission->leftNativeTexturePtr = pair.left.nativeTexturePtr;
-            outSubmission->rightNativeTexturePtr = pair.right.nativeTexturePtr;
-            outSubmission->leftNativeDepthBufferPtr = pair.left.nativeDepthBufferPtr;
-            outSubmission->rightNativeDepthBufferPtr = pair.right.nativeDepthBufferPtr;
-            outSubmission->width = pair.left.width;
-            outSubmission->height = pair.left.height;
-            outSubmission->graphicsFormat = pair.left.graphicsFormat;
-            outSubmission->antiAliasing = pair.left.antiAliasing;
-            outSubmission->srgb = pair.left.srgb;
+            return finish(status);
         }
-        RefreshPoolDiagnostics();
-        outSubmission->status = (coordStatus != Il2CppStereoCoordinatorStatus::Ok)
-            ? MapCoordinatorStatus(coordStatus)
-            : Il2CppStereoHostStatus::RenderFailed;
-        return outSubmission->status;
+        ++diagnostics_.retainedPartialFailureLeases;
     }
 
-    // 6. Publish submission with GPU texture pointers + unique lease token for downstream retirement.
-    outSubmission->status = Il2CppStereoHostStatus::Ok;
-    outSubmission->poolStatus = Il2CppEyeTexturePoolStatus::Ok;
     outSubmission->leaseToken = leaseToken;
     outSubmission->textureGeneration = pair.generation;
     outSubmission->hasValidLease = true;
@@ -288,9 +215,7 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
     outSubmission->antiAliasing = pair.left.antiAliasing;
     outSubmission->srgb = pair.left.srgb;
 
-    ++diagnostics_.framesSucceeded;
-    RefreshPoolDiagnostics();
-    return Il2CppStereoHostStatus::Ok;
+    return finish(status);
 }
 
 Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RetireFrameLease(uint64_t leaseToken) noexcept {

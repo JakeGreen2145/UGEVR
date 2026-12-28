@@ -1,6 +1,6 @@
 #pragma once
 #include "OpenXRD3D12Frame.h"
-#include "OpenXRSessionInput.h"
+#include "OpenXRSession.h"
 #include <memory>
 
 namespace ugevr::openxr {
@@ -20,22 +20,38 @@ struct D3D12SessionDispatch {
     PFN_xrEnumerateSwapchainFormats formats;
 };
 
-enum class D3D12Restart { None, Session, Device, Instance, Exit };
-enum class D3D12Stage { None, Configuration, Requirements, Device, Session, Space, Color,
-                   Poll, EventsLost, State, Begin, Images, End, ReferenceChange, Frame, Formats };
+// Session-owned auxiliary swapchains must retire even when Poll or Finish
+// encounters loss and starts teardown before returning to the Unity owner.
+struct D3D12ProjectionProducer {
+    virtual ~D3D12ProjectionProducer() = default;
+    virtual bool Bind(XrSession, const D3D12SessionDispatch&) noexcept = 0;
+    virtual bool Drain(bool destroy, XrResult& cleanup) noexcept = 0;
+};
 
-struct D3D12SessionStatus {
-    XrSessionState state = XR_SESSION_STATE_UNKNOWN;
-    uint64_t generation = 0; // Zero disables frame dispatch.
+using D3D12Restart = Restart;
+using D3D12Stage = Stage;
+
+struct D3D12SessionStatus : detail::SessionState {
     bool draining = false;
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN;
     std::optional<d3d12::Result> fence;
-    bool stopped = false;
     bool depthExtensionEnabled = false;
     bool spaceWarpExtensionEnabled = false;
-    D3D12Restart restart = D3D12Restart::None;
-    D3D12Stage reason = D3D12Stage::None;
-    std::optional<XrResult> failure, destroyColor, destroySpace, destroySession, destroyInput, endSession;
+    std::optional<XrResult> endSession;
+    XrResult projectionCleanup = XR_SUCCESS;
+
+    bool SessionLost() const noexcept {
+        return stopped && !generation && restart == Restart::Session &&
+            ((reason == Stage::State && state == XR_SESSION_STATE_LOSS_PENDING && !failure) ||
+             (reason == Stage::Frame && (failure == XR_ERROR_SESSION_LOST || failure == XR_SESSION_LOSS_PENDING)));
+    }
+
+    bool CleanForReplacement() const noexcept {
+        return stopped && !generation && !draining && projectionCleanup == XR_SUCCESS &&
+            (!fence || fence == d3d12::Result::Ready || fence == d3d12::Result::Complete) &&
+            destroyColor == XR_SUCCESS && destroySpace == XR_SUCCESS && destroySession == XR_SUCCESS &&
+            (!destroyInput || destroyInput == XR_SUCCESS) && (!endSession || endSession == XR_SUCCESS);
+    }
 };
 
 // Serialized, non-reentrant owner of one session on a dedicated borrowed instance.
@@ -52,8 +68,10 @@ public:
                               bool depthExtensionEnabled = false,
                               bool spaceWarpExtensionEnabled = false,
                               unsigned flightSlots = 1);
+    [[nodiscard]] bool AttachProjection(std::shared_ptr<D3D12ProjectionProducer>) noexcept;
     [[nodiscard]] bool AttachInput(std::unique_ptr<SessionInput>) noexcept;
     [[nodiscard]] XrResult SampleInput(const Frame&) noexcept;
+    // Retire a prediction on external producer input failure.
     void FailInput(const Frame&, XrResult) noexcept;
     // Advance pending retirement, then consume at most one event. False also while draining.
     [[nodiscard]] bool Poll();
@@ -73,7 +91,11 @@ public:
 
 private:
     D3D12StereoReport Observe(D3D12StereoReport) noexcept;
-    void Transition(XrSessionState);
+    friend struct detail::SessionCore;
+    bool StartFrames();
+    bool EndFrames() noexcept;
+    bool ReferenceChange(XrTime) noexcept { return Retire(Stage::ReferenceChange); }
+    void MaskChanged(uint32_t) noexcept {}
     bool Drain() noexcept;
     bool Retire(D3D12Stage, std::optional<XrResult> = {}, D3D12Restart = D3D12Restart::Session) noexcept;
 

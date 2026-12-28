@@ -3,7 +3,8 @@
 #include <atomic>
 #include <new>
 #ifdef UGEVR_V5_MONO
-#include "OpenXRInstance.h"
+#include "OpenXRD3D12Instance.h"
+#include "OpenXRActionMailbox.h"
 #endif
 
 namespace {
@@ -52,7 +53,9 @@ int DrainRoute() {
     if (!route) return 1;
     if (!route->Stop()) return 0;
     const auto& status = route->Status();
-    if (status.destroySession.value_or(XR_SUCCESS) != XR_SUCCESS ||
+    if ((state == State::Recovering && status.restart != Restart::Device && !status.CleanForReplacement()) ||
+        status.destroySession.value_or(XR_SUCCESS) != XR_SUCCESS ||
+        status.destroyInput.value_or(XR_SUCCESS) != XR_SUCCESS ||
         status.destroyColor.value_or(XR_SUCCESS) != XR_SUCCESS ||
         status.destroySpace.value_or(XR_SUCCESS) != XR_SUCCESS) return -1;
     delete route;
@@ -198,8 +201,30 @@ int V5Bind(XrInstance instance, XrSystemId system, const D3D12SessionDispatch* d
         state = State::Failed;
         return 0;
     }
+#ifdef UGEVR_V5_MONO
+    if (actions.enabled && !route->AttachInput(std::unique_ptr<SessionInput>(
+            new (std::nothrow) Actions(runtime.resolve, ActionMailbox::Receive, &actions)))) {
+        state = State::Failed;
+        return 0;
+    }
+#endif
     state = State::Idle;
     return 1;
+}
+
+// The Mono issuer observes Pending and runs V5Refresh before its next
+// prediction or retirement poll. Never count a lost frame as submitted.
+static int SessionFailure() {
+#ifdef UGEVR_V5_MONO
+    static bool replaced = false;
+    if (!replaced && Valid() && route && route->Status().SessionLost()) {
+        replaced = true;
+        retiring = State::Idle; // Poll/Predict/Finish already retired the frame.
+        state = State::Recovering;
+        return 0;
+    }
+#endif
+    return Fail();
 }
 
 int V5Predict(ID3D12Resource* a, ID3D12Resource* b, UINT64 revision, Identity* id, Prediction* out) {
@@ -213,14 +238,14 @@ int V5Predict(ID3D12Resource* a, ID3D12Resource* b, UINT64 revision, Identity* i
     constexpr unsigned eventBudget = 16;
     for (unsigned count = 1; ; ++count) {
         const bool consumed = route->Poll();
-        if (status.stopped || status.draining || !Valid()) return Fail();
+        if (status.stopped || status.draining || !Valid()) return SessionFailure();
         if (!consumed) break;
         if (count == eventBudget) return 0;
     }
     if (!status.generation) return 0;
     std::array<XrView, 2> views{};
     const auto report = route->Predict(status.generation, ++sequence, revision, views);
-    if (report.teardownRequired || !Valid()) return Fail();
+    if (report.teardownRequired || !Valid()) return SessionFailure();
     if (report.outcome == Outcome::Skipped || report.outcome == Outcome::ViewsUnavailable) return 0;
     if (report.outcome != Outcome::Predicted || report.frame.displayTime <= current.frame.displayTime ||
         (current.frame.generation && current.frame.generation != report.frame.generation)) return Fail();
@@ -252,6 +277,8 @@ int V5Retired(const Identity* id) {
         auto progress = route->Finish(current.revision);
         if (!progress.finished) return 0;
         const auto& report = *progress.finished;
+        if (report.protocol.teardownRequired && progress.producer == v5copy::Result::Ready)
+            return SessionFailure();
         Identity actual{report.protocol.frame, current.revision, epoch};
         if (!Same(&actual) || progress.producer != v5copy::Result::Ready ||
             report.protocol.outcome != Outcome::Submitted || report.transfer != Transfer::Queued ||

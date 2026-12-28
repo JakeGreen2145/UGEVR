@@ -61,6 +61,156 @@ namespace Ugevr
                    Math.Abs(p.Z) <= float.MaxValue;
         }
 
+        internal static EditorPreview PreviewEditor(AuthoringBrowser browser, GameObject[] roots,
+            AuthoringHandle selected, RigidPose anchor, StoredVisualAttachment.EditorOffset offset,
+            float unitsPerMeter)
+        {
+            if (selected == null || browser.ValidateEditorHit(roots, selected) != AuthoringStatus.Unique)
+                return default(EditorPreview);
+            var obj = selected.Target as GameObject;
+            if (!CanPreviewEditor(obj)) return default(EditorPreview);
+            var position = anchor.Position + anchor.Rotation.Rotate(offset.Pose.Position);
+            if (!Fits(position)) return default(EditorPreview);
+            var rotation = anchor.Rotation * offset.Pose.Rotation;
+            var target = obj.transform;
+            var canvas = obj.GetComponent<Canvas>();
+            var preview = new EditorPreview(target, canvas);
+            try
+            {
+                float scale = (float)offset.Scale;
+                var localScale = target.localScale * scale;
+                if (canvas != null && canvas.renderMode != RenderMode.WorldSpace)
+                {
+                    var rect = (RectTransform)target;
+                    var size = rect.rect.size;
+                    var parent = target.parent == null ? new Vector3(1, 1, 1) : target.parent.lossyScale;
+                    float tolerance = Math.Max(.000001f, Math.Abs(parent.x) * .00001f);
+                    if (!(size.x > 0) || !(size.y > 0) || !(parent.x > 0) ||
+                        Math.Abs(parent.x - parent.y) > tolerance || Math.Abs(parent.x - parent.z) > tolerance)
+                        return default(EditorPreview);
+                    canvas.renderMode = RenderMode.WorldSpace;
+                    rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Horizontal, size.x);
+                    rect.SetSizeWithCurrentAnchors(RectTransform.Axis.Vertical, size.y);
+                    float pixelScale = unitsPerMeter * scale / (size.x * parent.x);
+                    localScale = new Vector3(pixelScale, pixelScale, pixelScale);
+                }
+                target.position = InWorldPicker.Vector(position);
+                target.rotation = new Quaternion((float)rotation.X, (float)rotation.Y,
+                    (float)rotation.Z, (float)rotation.W);
+                target.localScale = localScale;
+                return preview;
+            }
+            catch
+            {
+                preview.Dispose();
+                throw;
+            }
+        }
+
+        internal struct EditorPreview : IDisposable
+        {
+            readonly Transform target;
+            readonly Canvas canvas;
+            readonly Vector3 position, scale;
+            readonly Quaternion rotation;
+            readonly bool changed;
+            readonly RenderMode mode;
+            readonly RectTransform rect;
+            readonly Vector2 size, anchorMin, anchorMax, pivot;
+            readonly Camera worldCamera;
+            readonly float planeDistance, scaleFactor, referencePixels;
+
+            internal EditorPreview(Transform target, Canvas canvas)
+            {
+                this.target = target;
+                position = target.localPosition;
+                rotation = target.localRotation;
+                scale = target.localScale;
+                changed = target.hasChanged;
+                this.canvas = canvas;
+                mode = canvas == null ? RenderMode.WorldSpace : canvas.renderMode;
+                rect = mode == RenderMode.WorldSpace ? null : (RectTransform)target;
+                size = rect == null ? default(Vector2) : rect.sizeDelta;
+                anchorMin = rect == null ? default(Vector2) : rect.anchorMin;
+                anchorMax = rect == null ? default(Vector2) : rect.anchorMax;
+                pivot = rect == null ? default(Vector2) : rect.pivot;
+                worldCamera = rect == null ? null : canvas.worldCamera;
+                planeDistance = rect == null ? 0 : canvas.planeDistance;
+                scaleFactor = rect == null ? 0 : canvas.scaleFactor;
+                referencePixels = rect == null ? 0 : canvas.referencePixelsPerUnit;
+            }
+
+            internal bool Applied { get { return target != null; } }
+
+            public void Dispose()
+            {
+                if (target == null) return;
+                Exception modeError = null, scaleError = null;
+                if (canvas != null && rect != null)
+                {
+                    try
+                    {
+                        canvas.renderMode = mode;
+                        canvas.worldCamera = worldCamera;
+                        canvas.planeDistance = planeDistance;
+                        canvas.scaleFactor = scaleFactor;
+                        canvas.referencePixelsPerUnit = referencePixels;
+                        rect.anchorMin = anchorMin;
+                        rect.anchorMax = anchorMax;
+                        rect.pivot = pivot;
+                        rect.sizeDelta = size;
+                    }
+                    catch (Exception error) { modeError = error; }
+                }
+                try { target.localScale = scale; }
+                catch (Exception error) { scaleError = error; }
+                var cleanupError = modeError ?? scaleError;
+                Restore(target, position, rotation, changed || cleanupError != null, cleanupError);
+                if (cleanupError != null) throw new VisualRestorationException(cleanupError, null, null, null);
+            }
+        }
+
+        internal static bool CanPreviewEditor(GameObject obj)
+        {
+            if (obj == null || !obj.activeInHierarchy) return false;
+            var canvas = obj.GetComponent<Canvas>();
+            if (canvas != null && (!canvas.isRootCanvas || !(obj.transform is RectTransform))) return false;
+            if (canvas == null && obj.GetComponent<MeshRenderer>() == null) return false;
+            int remaining = AuthoringBrowser.MaxComponents;
+            return VisualTree(obj.transform, canvas != null, 0, ref remaining);
+        }
+
+        static bool VisualTree(Transform node, bool ui, int depth, ref int remaining)
+        {
+            if (depth >= AuthoringBrowser.MaxDepth) return false;
+            var components = node.gameObject.GetComponents<Component>();
+            if ((remaining -= components.Length) < 0) return false;
+            foreach (var component in components)
+            {
+                if (component == null) return false;
+                var type = component.GetType();
+                if (type == typeof(Transform) || type == typeof(MeshFilter) || type == typeof(MeshRenderer))
+                    continue;
+                if (!ui) return false;
+                if (type == typeof(RectTransform) || type == typeof(Canvas) || type == typeof(CanvasRenderer) ||
+                    type == typeof(CanvasGroup)) continue;
+                if (type.Assembly.GetName().Name != "UnityEngine.UI") return false;
+                switch (type.FullName)
+                {
+                    case "UnityEngine.UI.Image":
+                    case "UnityEngine.UI.RawImage":
+                    case "UnityEngine.UI.Text":
+                    case "UnityEngine.UI.CanvasScaler":
+                    case "UnityEngine.UI.GraphicRaycaster":
+                        break;
+                    default: return false;
+                }
+            }
+            for (int i = 0; i < node.childCount; ++i)
+                if (!VisualTree(node.GetChild(i), ui, depth + 1, ref remaining)) return false;
+            return true;
+        }
+
         // False means no draw was attempted. Exceptions after admission propagate.
         public bool TryRender(AuthoringBrowser browser, GameObject[] approvedRoots,
             AuthoringHandle approvedVisual, long currentFrame, VisualAttachmentSample sample, Action draw)

@@ -1,4 +1,5 @@
 using System.Buffers;
+using System.Globalization;
 using System.Text;
 using System.Text.Json;
 
@@ -179,4 +180,77 @@ internal static class FlatYaml
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
+}
+
+#nullable enable
+// The controller and frontend share this file. A digest identifies inspected
+// files even for unsupported routes, so it cannot authorize a launch by itself.
+internal readonly record struct AdapterLaunch(string? Route, string? InputsSha256, string? NextStep)
+{
+    internal const string MonoCandidate = "mono_candidate";
+    internal const string Il2CppCandidate = "il2cpp_candidate";
+    internal static bool ValidFingerprint(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
+    internal string? Pin => Route is MonoCandidate or Il2CppCandidate && ValidFingerprint(InputsSha256) ? InputsSha256 : null;
+    internal string Refusal => Route is null or MonoCandidate
+        ? "Launch requires a complete Mono candidate inspection."
+        : $"Adapter preflight refused ({Route}). {NextStep ?? "Review the inspection report."}";
+
+    internal static AdapterLaunch FromReport(JsonElement report)
+    {
+        if (!report.TryGetProperty("engine_adapter", out var adapter) || adapter.ValueKind != JsonValueKind.Object)
+            return default;
+        return new(adapter.GetProperty("route").GetString(),
+            report.GetProperty("evidence_complete").GetBoolean() ? adapter.GetProperty("inputs_sha256").GetString() : null,
+            adapter.GetProperty("next_step").GetString());
+    }
+
+    internal static string? ReceiptPin(IReadOnlyDictionary<string, string> receipt)
+    {
+        // Prepared helpers have no adapter. A partial identity is never valid.
+        if (!receipt.ContainsKey("adapter_route") && !receipt.ContainsKey("adapter_inputs_sha256")) return null;
+        var adapter = new AdapterLaunch(receipt.GetValueOrDefault("adapter_route"), receipt.GetValueOrDefault("adapter_inputs_sha256"), null);
+        return adapter.Pin ?? throw new FormatException("Invalid session adapter identity.");
+    }
+}
+
+// Read one controller receipt at a time. An injector can report ready before
+// the supervisor records active, and rendering can start before the first pair.
+internal readonly struct SessionStatus(IReadOnlyDictionary<string, string> view)
+{
+    string? Get(string key) => view.GetValueOrDefault(key);
+
+    internal static bool ValidHandoff(int provider, long started, int player, long created) =>
+        provider > 0 && player > 0 && player != provider && started > 0 && created >= started;
+
+    internal bool Owned => Get("owned_process") == "true" && (!view.ContainsKey("provider_executable") ||
+        int.TryParse(Get("provider_process_id"), NumberStyles.None, CultureInfo.InvariantCulture, out var provider) &&
+        int.TryParse(Get("process_id"), NumberStyles.None, CultureInfo.InvariantCulture, out var player) &&
+        long.TryParse(Get("provider_start_utc_ticks"), NumberStyles.None, CultureInfo.InvariantCulture, out var started) &&
+        long.TryParse(Get("process_start_utc_ticks"), NumberStyles.None, CultureInfo.InvariantCulture, out var created) &&
+        ValidHandoff(provider, started, player, created));
+
+    // A direct session can be observed without control. A provider receipt
+    // cannot identify its player until the ownership handoff is complete.
+    internal bool Observable => Get("process_identity") == "matched" && Get("injector_status") == "fresh" &&
+        (!view.ContainsKey("provider_executable") || Owned);
+    internal bool Current => Observable && Get("owned_process") == "true";
+    internal bool Active => Current && Get("state") == "active";
+    internal bool RuntimeReady => Get("engine_ready") == "true" && Get("runtime_ready") == "true";
+    internal bool Connected => Active && RuntimeReady;
+    internal bool AwaitSupervisor => Get("state") == "waiting_for_injector" && Current && RuntimeReady &&
+        Get("failure_kind") != "initialization";
+
+    internal bool Rendering => Get("rendering_active") == "true";
+    internal bool TryReadPairs(out ulong pairs) =>
+        ulong.TryParse(Get("submitted_pairs"), NumberStyles.None, CultureInfo.InvariantCulture, out pairs);
+    internal bool HasRendered(out ulong pairs)
+    {
+        pairs = 0;
+        return Connected && Rendering && TryReadPairs(out pairs) && pairs > 0;
+    }
+    internal bool Ready(bool waitForRender) => waitForRender ? HasRendered(out _) : Connected;
+
+    // Resume requires an explicit off acknowledgement. A missing flag cannot authorize either change.
+    internal bool CanChange(string revision, bool resume = false) => Connected &&
+        Get("rendering_active") == (resume ? "false" : "true") && Get("acknowledged_revision") == revision;
 }

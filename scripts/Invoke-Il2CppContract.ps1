@@ -3,81 +3,19 @@ param(
     [string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion,
     [Parameter(Mandatory)] [string]$Name,
     [ValidateSet('Bridge','Abi','Client','Session')] [string]$Mode = 'Bridge',
-    [string]$Mock, [string[]]$Sources, [switch]$PassMockPaths
+    [string]$Mock, [string[]]$Sources, [switch]$SkipManaged
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
 $tools = & "$PSScriptRoot\Resolve-BuildTools.ps1" -CompilerRoot $CompilerRoot -SdkRoot $SdkRoot -SdkVersion $SdkVersion
-$abi = [ordered]@{
-    StereoRuntime = @{
-        Runtime = 'StereoRuntime'; Mock = 'Stereo'; MockSource = 'Stereo'
-        Defines = '/DUGEVR_IL2CPP_STEREO_ABI_EXPORTS','/DUGEVR_IL2CPP_ICALL_NO_GLOBAL_EXPORTS'
-        Sources = 'RuntimeApi','RenderTextureBridge','EyeTexturePool','CameraDiscovery','TransformHierarchy','IcallBridge','SrpDiscovery','StereoCoordinator','StereoRuntimeHost','StereoRuntimeAbi'
-        Prefix = 'UgevrIl2Cpp_'
-        Exports = 'GetAbiVersion','Initialize','PollSrp','RenderStereoFrame','RetireFrameLease','Shutdown','ReadDiagnostics'
-    }
-    CanvasInput = @{
-        Runtime = 'CanvasInput'; Mock = 'CanvasInput'; MockSource = 'CanvasInput'
-        Defines = '/DUGEVR_IL2CPP_CANVAS_INPUT_ABI_EXPORTS'
-        Sources = 'RuntimeApi','CanvasDiscovery','InputBridge','CanvasInputAbi'
-        Prefix = 'UgevrIl2CppCI_'
-        Exports = 'GetAbiVersion','Initialize','Shutdown','ReadDiagnostics','InspectCanvas','ConvertOverlayToCamera','RestoreCanvas','RestoreAllCanvases','GetAxisRaw','GetKeyInt','GetMouseButton','GetMousePosition','ResetInputAxes','ProbeJoystickCount'
-    }
-    CameraRig = @{
-        Runtime = 'CameraRig'; Mock = 'Rig'; MockSource = 'Rig'
-        Defines = '/DUGEVR_IL2CPP_CAMERA_RIG_ABI_EXPORTS'
-        Sources = 'RuntimeApi','CameraRigBridge','CameraRigAbi'
-        Prefix = 'UgevrIl2CppRig_'
-        Exports = 'GetAbiVersion','Initialize','Shutdown','ReadDiagnostics','ReadWorldPose','ReadLocalPose','WriteWorldPose','WriteLocalPose','RestoreMount','RestoreAll'
-    }
-    SceneDiscovery = @{
-        Runtime = 'SceneDiscovery'; Mock = 'Scene'; MockSource = 'Scene'
-        Defines = '/DUGEVR_IL2CPP_SCENE_DISCOVERY_ABI_EXPORTS'
-        Sources = 'RuntimeApi','SceneObjectDiscovery','SceneDiscoveryAbi'
-        Prefix = 'UgevrIl2CppScene_'
-        Exports = 'GetAbiVersion','Initialize','PollScene','ReadDiagnostics','Shutdown'
-    }
-    DepthTexture = @{
-        Runtime = 'DepthTexture'; Mock = 'Depth'; MockSource = 'Depth'
-        Defines = '/DUGEVR_IL2CPP_DEPTH_TEXTURE_ABI_EXPORTS'
-        Sources = 'RuntimeApi','DepthTextureDiscovery','DepthTextureAbi'
-        Prefix = 'UgevrIl2CppDepth_'
-        Exports = 'GetAbiVersion','Initialize','Shutdown','ReadDiagnostics','ReadDepthTextureMode','ConfigureDepthTextureMode','RestoreCamera','RestoreAll','QueryGlobalTextures'
-    }
-    AudioListener = @{
-        Runtime = 'AudioListener'; Mock = 'Audio'; MockSource = 'AudioListener'
-        Defines = '/DUGEVR_IL2CPP_AUDIO_LISTENER_ABI_EXPORTS'
-        Sources = 'RuntimeApi','AudioListenerBridge','AudioListenerAbi'
-        Prefix = 'UgevrIl2CppAudio_'
-        Exports = 'GetAbiVersion','Initialize','Shutdown','ReadDiagnostics','DiscoverActiveListener','ReadListenerPose','SyncActiveListenerPose','SyncListenerPose','RestoreListener','RestoreAll'
-    }
-    TimeAndPhysics = @{
-        Runtime = 'TimePhysics'; Mock = 'Time'; MockSource = 'Time'
-        Defines = '/DUGEVR_IL2CPP_TIME_PHYSICS_ABI_EXPORTS'
-        Sources = 'RuntimeApi','TimeAndPhysicsBridge','TimeAndPhysicsAbi'
-        Prefix = 'UgevrIl2CppTime_'
-        Exports = 'GetAbiVersion','Initialize','Shutdown','ReadDiagnostics','ReadTelemetry','ApplyFixedDeltaTime','ApplyRefreshRateHz','RestoreFixedDeltaTime'
-    }
-}
+. "$PSScriptRoot\Il2CppModules.ps1"
+$abi = Get-Il2CppModules
 
 function Build-ContractBinary([string]$File, [string[]]$Inputs, [string[]]$Flags = @()) {
     $options = '/nologo','/EHsc','/std:c++17','/W4','/WX','/O2','/MD'
     if ($File.EndsWith('.dll')) { $options += '/LD' }
     & $tools.Compiler @options @Flags "/Fe$File" @Inputs
     if ($LASTEXITCODE) { throw "$File compilation failed." }
-}
-
-function Assert-ContractExports($File, $Definition) {
-    $dumpbin = Join-Path (Split-Path $tools.Compiler -Parent) 'dumpbin.exe'
-    $report = & $dumpbin /NOLOGO /EXPORTS $File | Out-String
-    if ($LASTEXITCODE) { throw "dumpbin failed for $File." }
-    foreach ($suffix in $Definition.Exports) {
-        $symbol = $Definition.Prefix + $suffix
-        if ($report -cnotmatch "(?m)\b$([regex]::Escape($symbol))\b") { throw "Missing $symbol in $File." }
-    }
-    if ($report -notmatch "(?m)^\s*$($Definition.Exports.Count) number of functions\b") {
-        throw "Unexpected export count in $File."
-    }
 }
 
 function Build-MockPair([string]$Stem, [string]$Source) {
@@ -108,16 +46,31 @@ try {
     $env:LIB = $tools.Lib
     $env:MSBUILDDISABLENODEREUSE = '1'
     if ($Mode -eq 'Bridge') {
-        Build-MockPair $Mock $Mock
+        if ($Name -eq 'IcallBridge') {
+            Build-ContractBinary 'UgevrIl2CppIcall.dll' "$repo\src\Il2CppIcallBridge.cpp" '/DUGEVR_IL2CPP_ICALL_EXPORTS'
+            Build-ContractBinary 'FakeGameAssembly.dll' "$repo\tests\native\FakeGameAssembly.cpp"
+        } else {
+            Build-MockPair $Mock $Mock
+        }
         $inputs = @($Sources | ForEach-Object { "$repo\src\Il2Cpp$_.cpp" })
         $inputs += "$repo\tests\native\Il2Cpp$($Name)Contract.cpp"
         Build-ContractBinary "Il2Cpp$($Name)Contract.exe" $inputs
         $mockPaths = @()
-        if ($PassMockPaths) {
+        if ($Mock) {
             $mockPaths = '2021','6000' | ForEach-Object { Join-Path $output.FullName "MockIl2Cpp$Mock$_.dll" }
+            if ($Mock -eq 'CameraStack') {
+                $mockPaths += Join-Path $output.FullName 'MockIl2CppCameraStackStripped.dll'
+            }
         }
         & ".\Il2Cpp$($Name)Contract.exe" @mockPaths
         if ($LASTEXITCODE) { throw "$Name contract failed." }
+        if ($Name -eq 'IcallBridge' -and !$SkipManaged) {
+            $oldNativeDir = $env:UGEVR_TEST_NATIVE_DIR
+            try {
+                $env:UGEVR_TEST_NATIVE_DIR = $output.FullName
+                Invoke-ManagedContract 'Il2CppIcall' @()
+            } finally { $env:UGEVR_TEST_NATIVE_DIR = $oldNativeDir }
+        }
         return
     }
 
@@ -128,10 +81,9 @@ try {
     foreach ($target in $targets) {
         $definition = $abi[$target]
         if (!$definition) { throw "Unknown IL2CPP contract $target." }
-        $inputs = @($definition.Sources | ForEach-Object { "$repo\src\Il2Cpp$_.cpp" })
-        $dll = "UgevrIl2Cpp$($definition.Runtime).dll"
-        Build-ContractBinary $dll $inputs $definition.Defines
-        Assert-ContractExports $dll $definition
+        $inputs = $definition.Sources
+        $dll = $definition.File
+        Build-Il2CppModule $definition $tools.Compiler $output.FullName -RequireDumpbin
         Build-MockPair $definition.Mock $definition.MockSource
         $runtimes += Join-Path $output.FullName $dll
         $direct += Join-Path $output.FullName "MockIl2Cpp$($definition.Mock)2021.dll"
@@ -143,22 +95,19 @@ try {
         Invoke-ManagedContract "Il2Cpp$($definition.Runtime)" ($runtimes + $direct + $injected)
     } else {
         $test = "$repo\tests\native\Il2Cpp$($Name)AbiContract.cpp"
-        $dynamicArgs = @()
-        $staticArgs = @()
-        $staticFlags = @('/DUGEVR_STATIC_ZERO_ALLOC_PROBE')
-        if ($Name -in 'AudioListener','DepthTexture','TimeAndPhysics') {
-            $dynamicArgs = $runtimes + $direct + $injected
-            $staticArgs = $direct + $injected
-            $staticFlags += $definition.Defines
-        }
-        Build-ContractBinary "Il2Cpp$($Name)AbiContract.exe" $test
+        # Use the declared function types for both DLL and statically linked probes.
+        $definition.Exports | ForEach-Object { "IL2CPP_ENTRY($($_.Split('_')[-1]), $_)" } |
+            Set-Content -Encoding Ascii -LiteralPath 'Il2CppExports.inc'
+        $testInclude = "/I$($output.FullName)"
+        $dynamicArgs = $runtimes + $direct + $injected
+        $staticArgs = $direct + $injected
+        $staticFlags = @($testInclude, '/DUGEVR_STATIC_ZERO_ALLOC_PROBE') + $definition.Defines
+        Build-ContractBinary "Il2Cpp$($Name)AbiContract.exe" $test $testInclude
         & ".\Il2Cpp$($Name)AbiContract.exe" @dynamicArgs
         if ($LASTEXITCODE) { throw "$Name dynamic contract failed." }
-        if ($Name -ne 'StereoRuntime') {
-            Build-ContractBinary "Il2Cpp$($Name)AbiZeroAlloc.exe" ($inputs + $test) $staticFlags
-            & ".\Il2Cpp$($Name)AbiZeroAlloc.exe" @staticArgs
-            if ($LASTEXITCODE) { throw "$Name zero allocation probe failed." }
-        }
+        Build-ContractBinary "Il2Cpp$($Name)AbiZeroAlloc.exe" ($inputs + $test) $staticFlags
+        & ".\Il2Cpp$($Name)AbiZeroAlloc.exe" @staticArgs
+        if ($LASTEXITCODE) { throw "$Name zero allocation probe failed." }
     }
 } finally {
     $env:INCLUDE = $oldInclude

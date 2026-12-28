@@ -101,6 +101,13 @@ UGEVR_INPUT_ABI_EXPORT int32_t __cdecl UgevrInput_BeginUnityFrame(
 UGEVR_INPUT_ABI_EXPORT int32_t __cdecl UgevrInput_ReadDiagnostics(
     UgevrInputDiagnostics* outDiagnostics) noexcept;
 
+// Cooperative adapter entry points. Device slots are XInput user indices,
+// never Unity device IDs, OpenVR device indices, or OpenXR subaction paths.
+UGEVR_INPUT_ABI_EXPORT int32_t __cdecl UgevrInput_ReadGamepad(
+    uint32_t abiVersion, uint32_t slot, void* state, uint32_t size) noexcept;
+UGEVR_INPUT_ABI_EXPORT int32_t __cdecl UgevrInput_SetVibration(
+    uint32_t abiVersion, uint32_t slot, uint16_t low, uint16_t high) noexcept;
+
 UGEVR_INPUT_ABI_EXPORT void __cdecl UgevrInput_Reset() noexcept;
 
 #undef UGEVR_INPUT_ABI_EXPORT

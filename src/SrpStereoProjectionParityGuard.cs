@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.Text;
 using UnityEngine;
+using Status = Ugevr.SrpStereoProjectionParityStatus;
 
 namespace Ugevr
 {
@@ -77,8 +78,7 @@ namespace Ugevr
             float minDeterminantAbs = DefaultMinDeterminantAbs,
             Func<string, string> getEnv = null)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnableProjectionParityGuard), configEnabled);
+            bool enabled = RuntimeSettings.Flag(EnvEnableProjectionParityGuard, configEnabled, getEnv);
             return new SrpStereoProjectionParityConfig(
                 enabled,
                 clipPlaneEpsilon,
@@ -199,19 +199,14 @@ namespace Ugevr
     {
         readonly SrpStereoProjectionParityConfig config;
 
-        SrpStereoProjectionParityStatus lastStatus;
-        SrpStereoProjectionParityFlags lastFlags;
+        readonly SrpGuardStats<Status, SrpStereoProjectionParityFlags> stats =
+            new SrpGuardStats<Status, SrpStereoProjectionParityFlags>(Status.InvalidCamera, s => (int)s);
         float lastBaselineMeters;
-        long totalChecks;
-        long okCount;
-        long invalidMatrixCount;
-        long clipPlaneMismatchCount;
-        long focalOrDeterminantInvalidCount;
-        long baselineInvalidCount;
-        long invalidCameraCount;
 
         public SrpStereoProjectionParityConfig Config => config;
         public bool Enabled => config.Enabled;
+        internal long FailedChecks => stats.Total - stats[Status.Ok];
+        internal long TotalChecks => stats.Total;
 
         public static SrpStereoProjectionParityGuard CreateForUnity(SrpStereoProjectionParityConfig config)
         {
@@ -222,152 +217,72 @@ namespace Ugevr
         public SrpStereoProjectionParityGuard(SrpStereoProjectionParityConfig config)
         {
             this.config = config;
-            lastStatus = config.Enabled
-                ? SrpStereoProjectionParityStatus.Ok
-                : SrpStereoProjectionParityStatus.Disabled;
+            ResetStats();
         }
 
         public void ResetStats()
         {
-            lastStatus = config.Enabled
-                ? SrpStereoProjectionParityStatus.Ok
-                : SrpStereoProjectionParityStatus.Disabled;
-            lastFlags = SrpStereoProjectionParityFlags.None;
+            stats.Reset(Enabled ? Status.Ok : Status.Disabled);
             lastBaselineMeters = 0f;
-            totalChecks = 0;
-            okCount = 0;
-            invalidMatrixCount = 0;
-            clipPlaneMismatchCount = 0;
-            focalOrDeterminantInvalidCount = 0;
-            baselineInvalidCount = 0;
-            invalidCameraCount = 0;
         }
 
         public SrpStereoProjectionParityDiagnostics ReadDiagnostics()
         {
-            return new SrpStereoProjectionParityDiagnostics(
-                config.Enabled,
-                lastStatus,
-                lastFlags,
-                lastBaselineMeters,
-                totalChecks,
-                okCount,
-                invalidMatrixCount,
-                clipPlaneMismatchCount,
-                focalOrDeterminantInvalidCount,
-                baselineInvalidCount,
-                invalidCameraCount);
+            return new SrpStereoProjectionParityDiagnostics(Enabled, stats.LastStatus, stats.LastFlags,
+                lastBaselineMeters, stats.Total,
+                stats[Status.Ok], stats[Status.InvalidMatrix],
+                stats[Status.ClipPlaneMismatch], stats[Status.FocalOrDeterminantInvalid],
+                stats[Status.BaselineInvalid], stats[Status.InvalidCamera]);
         }
 
-        // Validates two Unity Camera instances directly (reading projectionMatrix, worldToCameraMatrix,
-        // nearClipPlane, and farClipPlane) without checking transform baseline distance.
-        // Zero retained Unity references and 0 B allocations in steady state.
-        public SrpStereoProjectionParityResult ValidateCameras(
-            Camera leftEyeCamera,
-            Camera rightEyeCamera)
-        {
-            return ValidateCamerasCore(leftEyeCamera, rightEyeCamera, false, 1.0f);
-        }
+        public SrpStereoProjectionParityResult ValidateCameras(Camera leftEyeCamera, Camera rightEyeCamera) =>
+            ValidateCamerasCore(leftEyeCamera, rightEyeCamera, null);
 
-        // Validates two Unity Camera instances including inter-eye baseline distance derived from
-        // camera.transform.position, converted to physical meters using the required explicit
-        // worldUnitsPerMeter scale factor (e.g. 1.0f for 1 unit = 1 m, 100.0f for 1 unit = 1 cm).
-        // Fails closed with InvalidBaselineDistance if worldUnitsPerMeter is non-finite or <= 0.
+        // A baseline check requires an explicit physical scale.
         public SrpStereoProjectionParityResult ValidateCameras(
-            Camera leftEyeCamera,
-            Camera rightEyeCamera,
-            float worldUnitsPerMeter)
+            Camera leftEyeCamera, Camera rightEyeCamera, float worldUnitsPerMeter) =>
+            ValidateCamerasCore(leftEyeCamera, rightEyeCamera, worldUnitsPerMeter);
+
+        internal readonly struct Eye
         {
-            return ValidateCamerasCore(leftEyeCamera, rightEyeCamera, true, worldUnitsPerMeter);
+            internal readonly Matrix4x4 Projection, View;
+            internal readonly float Near, Far;
+
+            internal Eye(Camera camera)
+                : this(camera.projectionMatrix, camera.worldToCameraMatrix, camera.nearClipPlane, camera.farClipPlane) { }
+
+            internal Eye(Matrix4x4 projection, Matrix4x4 view, float near, float far)
+            {
+                Projection = projection;
+                View = view;
+                Near = near;
+                Far = far;
+            }
+
+            internal bool ValidClips => IsFinitePositive(Near) && IsFinitePositive(Far) && Near < Far;
         }
 
         SrpStereoProjectionParityResult ValidateCamerasCore(
-            Camera leftEyeCamera,
-            Camera rightEyeCamera,
-            bool checkBaselineFromTransforms,
-            float worldUnitsPerMeter)
+            Camera left, Camera right, float? units)
         {
-            if (!config.Enabled)
-                return DisabledResult();
+            if (!Enabled) return default;
+            if (left == null || right == null) return InvalidCamera(default, default);
 
-            if (ReferenceEquals(leftEyeCamera, null) || ReferenceEquals(rightEyeCamera, null) ||
-                leftEyeCamera == null || rightEyeCamera == null)
-            {
-                ++totalChecks;
-                ++invalidCameraCount;
-                lastStatus = SrpStereoProjectionParityStatus.InvalidCamera;
-                lastFlags = SrpStereoProjectionParityFlags.NullOrDestroyedCamera;
-                lastBaselineMeters = 0f;
-                return new SrpStereoProjectionParityResult(
-                    SrpStereoProjectionParityStatus.InvalidCamera,
-                    SrpStereoProjectionParityFlags.NullOrDestroyedCamera,
-                    0f, 0f, 0f, 0f,
-                    0f, 0f, 0f, 0f,
-                    0f,
-                    false);
-            }
+            var l = new Eye(left);
+            var r = new Eye(right);
+            if (!units.HasValue) return Validate(l, r);
+            var lt = left.transform;
+            var rt = right.transform;
+            if (lt == null || rt == null) return InvalidCamera(l, r);
+            return Validate(l, r, true, lt.position, rt.position, units.Value);
+        }
 
-            Matrix4x4 leftProj = leftEyeCamera.projectionMatrix;
-            Matrix4x4 rightProj = rightEyeCamera.projectionMatrix;
-            Matrix4x4 leftView = leftEyeCamera.worldToCameraMatrix;
-            Matrix4x4 rightView = rightEyeCamera.worldToCameraMatrix;
-            float leftNear = leftEyeCamera.nearClipPlane;
-            float leftFar = leftEyeCamera.farClipPlane;
-            float rightNear = rightEyeCamera.nearClipPlane;
-            float rightFar = rightEyeCamera.farClipPlane;
-
-            if (checkBaselineFromTransforms)
-            {
-                Transform leftTr = leftEyeCamera.transform;
-                Transform rightTr = rightEyeCamera.transform;
-                if (ReferenceEquals(leftTr, null) || ReferenceEquals(rightTr, null) ||
-                    leftTr == null || rightTr == null)
-                {
-                    ++totalChecks;
-                    ++invalidCameraCount;
-                    lastStatus = SrpStereoProjectionParityStatus.InvalidCamera;
-                    lastFlags = SrpStereoProjectionParityFlags.NullOrDestroyedCamera;
-                    lastBaselineMeters = 0f;
-                    return new SrpStereoProjectionParityResult(
-                        SrpStereoProjectionParityStatus.InvalidCamera,
-                        SrpStereoProjectionParityFlags.NullOrDestroyedCamera,
-                        leftNear, leftFar, rightNear, rightFar,
-                        0f, 0f, 0f, 0f,
-                        0f,
-                        false);
-                }
-
-                Vector3 leftPos = leftTr.position;
-                Vector3 rightPos = rightTr.position;
-                return ValidateMatricesCore(
-                    in leftProj,
-                    in rightProj,
-                    in leftView,
-                    in rightView,
-                    leftNear,
-                    leftFar,
-                    rightNear,
-                    rightFar,
-                    true,
-                    in leftPos,
-                    in rightPos,
-                    worldUnitsPerMeter);
-            }
-
-            Vector3 zeroPos = default(Vector3);
-            return ValidateMatricesCore(
-                in leftProj,
-                in rightProj,
-                in leftView,
-                in rightView,
-                leftNear,
-                leftFar,
-                rightNear,
-                rightFar,
-                false,
-                in zeroPos,
-                in zeroPos,
-                1.0f);
+        SrpStereoProjectionParityResult InvalidCamera(in Eye left, in Eye right)
+        {
+            stats.Record(Status.InvalidCamera, SrpStereoProjectionParityFlags.NullOrDestroyedCamera);
+            lastBaselineMeters = 0f;
+            return new SrpStereoProjectionParityResult(stats.LastStatus, stats.LastFlags,
+                left.Near, left.Far, right.Near, right.Far, 0, 0, 0, 0, 0, false);
         }
 
         // Validates explicit Left/Right projection and view matrices, clip planes, and optional
@@ -386,93 +301,46 @@ namespace Ugevr
             Vector3 rightEyeWorldPosition = default(Vector3),
             float worldUnitsPerMeter = 1.0f)
         {
-            return ValidateMatricesCore(
-                in leftProjection,
-                in rightProjection,
-                in leftView,
-                in rightView,
-                leftNearClip,
-                leftFarClip,
-                rightNearClip,
-                rightFarClip,
-                hasEyePositions,
-                in leftEyeWorldPosition,
-                in rightEyeWorldPosition,
-                worldUnitsPerMeter);
+            return Validate(new Eye(leftProjection, leftView, leftNearClip, leftFarClip),
+                new Eye(rightProjection, rightView, rightNearClip, rightFarClip),
+                hasEyePositions, leftEyeWorldPosition, rightEyeWorldPosition, worldUnitsPerMeter);
         }
 
-        SrpStereoProjectionParityResult ValidateMatricesCore(
-            in Matrix4x4 leftProjection,
-            in Matrix4x4 rightProjection,
-            in Matrix4x4 leftView,
-            in Matrix4x4 rightView,
-            float leftNearClip,
-            float leftFarClip,
-            float rightNearClip,
-            float rightFarClip,
-            bool hasEyePositions,
-            in Vector3 leftEyeWorldPosition,
-            in Vector3 rightEyeWorldPosition,
-            float worldUnitsPerMeter)
+        internal SrpStereoProjectionParityResult Validate(in Eye left, in Eye right,
+            bool hasEyePositions = false, Vector3 leftEyeWorldPosition = default,
+            Vector3 rightEyeWorldPosition = default, float worldUnitsPerMeter = 1f)
         {
-            if (!config.Enabled)
-                return DisabledResult();
-
-            ++totalChecks;
+            if (!Enabled) return default;
 
             SrpStereoProjectionParityFlags flags = SrpStereoProjectionParityFlags.None;
 
             bool leftProjFinite = TryComputeFiniteDeterminant4x4(
-                in leftProjection, out float leftFocalX, out float leftFocalY, out double leftProjDet);
+                in left.Projection, out float leftFocalX, out float leftFocalY, out double leftProjDet);
             bool rightProjFinite = TryComputeFiniteDeterminant4x4(
-                in rightProjection, out float rightFocalX, out float rightFocalY, out double rightProjDet);
+                in right.Projection, out float rightFocalX, out float rightFocalY, out double rightProjDet);
             if (!leftProjFinite || !rightProjFinite)
                 flags |= SrpStereoProjectionParityFlags.NonFiniteProjectionMatrix;
 
-            bool leftViewFinite = TryComputeFiniteDeterminant4x4(in leftView, out double leftViewDet);
-            bool rightViewFinite = TryComputeFiniteDeterminant4x4(in rightView, out double rightViewDet);
+            bool leftViewFinite = TryComputeFiniteDeterminant4x4(in left.View, out double leftViewDet);
+            bool rightViewFinite = TryComputeFiniteDeterminant4x4(in right.View, out double rightViewDet);
             if (!leftViewFinite || !rightViewFinite)
                 flags |= SrpStereoProjectionParityFlags.NonFiniteViewMatrix;
 
-            bool clipsFiniteAndOrdered =
-                IsFinitePositive(leftNearClip) && IsFinitePositive(leftFarClip) &&
-                IsFinitePositive(rightNearClip) && IsFinitePositive(rightFarClip) &&
-                leftNearClip < leftFarClip && rightNearClip < rightFarClip;
-
-            if (!clipsFiniteAndOrdered)
-            {
+            if (!left.ValidClips || !right.ValidClips)
                 flags |= SrpStereoProjectionParityFlags.InvalidClipPlanes;
-            }
-            else if (Math.Abs(leftNearClip - rightNearClip) > config.ClipPlaneEpsilon ||
-                     Math.Abs(leftFarClip - rightFarClip) > config.ClipPlaneEpsilon)
-            {
+            else if (Math.Abs(left.Near - right.Near) > config.ClipPlaneEpsilon ||
+                     Math.Abs(left.Far - right.Far) > config.ClipPlaneEpsilon)
                 flags |= SrpStereoProjectionParityFlags.ClipPlaneMismatch;
-            }
 
             if (leftProjFinite && rightProjFinite)
             {
                 if (leftFocalX <= 0f || leftFocalY <= 0f || rightFocalX <= 0f || rightFocalY <= 0f)
                     flags |= SrpStereoProjectionParityFlags.InvalidFocalScale;
-
-                if (double.IsNaN(leftProjDet) || double.IsInfinity(leftProjDet) ||
-                    double.IsNaN(rightProjDet) || double.IsInfinity(rightProjDet) ||
-                    Math.Abs(leftProjDet) < config.MinDeterminantAbs ||
-                    Math.Abs(rightProjDet) < config.MinDeterminantAbs)
-                {
+                if (Degenerate(leftProjDet) || Degenerate(rightProjDet))
                     flags |= SrpStereoProjectionParityFlags.DegenerateProjectionDeterminant;
-                }
             }
-
-            if (leftViewFinite && rightViewFinite)
-            {
-                if (double.IsNaN(leftViewDet) || double.IsInfinity(leftViewDet) ||
-                    double.IsNaN(rightViewDet) || double.IsInfinity(rightViewDet) ||
-                    Math.Abs(leftViewDet) < config.MinDeterminantAbs ||
-                    Math.Abs(rightViewDet) < config.MinDeterminantAbs)
-                {
-                    flags |= SrpStereoProjectionParityFlags.DegenerateViewDeterminant;
-                }
-            }
+            if (leftViewFinite && rightViewFinite && (Degenerate(leftViewDet) || Degenerate(rightViewDet)))
+                flags |= SrpStereoProjectionParityFlags.DegenerateViewDeterminant;
 
             float baselineMeters = 0f;
             if (hasEyePositions)
@@ -501,66 +369,32 @@ namespace Ugevr
                 }
             }
 
-            SrpStereoProjectionParityStatus status;
-            if ((flags & (SrpStereoProjectionParityFlags.NonFiniteProjectionMatrix |
-                          SrpStereoProjectionParityFlags.NonFiniteViewMatrix)) != 0)
-            {
-                status = SrpStereoProjectionParityStatus.InvalidMatrix;
-                ++invalidMatrixCount;
-            }
-            else if ((flags & (SrpStereoProjectionParityFlags.InvalidClipPlanes |
-                               SrpStereoProjectionParityFlags.ClipPlaneMismatch)) != 0)
-            {
-                status = SrpStereoProjectionParityStatus.ClipPlaneMismatch;
-                ++clipPlaneMismatchCount;
-            }
-            else if ((flags & (SrpStereoProjectionParityFlags.InvalidFocalScale |
-                               SrpStereoProjectionParityFlags.DegenerateProjectionDeterminant |
-                               SrpStereoProjectionParityFlags.DegenerateViewDeterminant)) != 0)
-            {
-                status = SrpStereoProjectionParityStatus.FocalOrDeterminantInvalid;
-                ++focalOrDeterminantInvalidCount;
-            }
-            else if ((flags & SrpStereoProjectionParityFlags.InvalidBaselineDistance) != 0)
-            {
-                status = SrpStereoProjectionParityStatus.BaselineInvalid;
-                ++baselineInvalidCount;
-            }
-            else
-            {
-                status = SrpStereoProjectionParityStatus.Ok;
-                ++okCount;
-            }
-
-            lastStatus = status;
-            lastFlags = flags;
+            var status = Classify(flags);
+            stats.Record(status, flags);
             lastBaselineMeters = baselineMeters;
-
-            return new SrpStereoProjectionParityResult(
-                status,
-                flags,
-                leftNearClip,
-                leftFarClip,
-                rightNearClip,
-                rightFarClip,
-                leftFocalX,
-                leftFocalY,
-                rightFocalX,
-                rightFocalY,
-                baselineMeters,
-                hasEyePositions);
+            return new SrpStereoProjectionParityResult(status, flags, left.Near, left.Far, right.Near, right.Far,
+                leftFocalX, leftFocalY, rightFocalX, rightFocalY, baselineMeters, hasEyePositions);
         }
 
-        static SrpStereoProjectionParityResult DisabledResult()
+        static Status Classify(SrpStereoProjectionParityFlags flags)
         {
-            return new SrpStereoProjectionParityResult(
-                SrpStereoProjectionParityStatus.Disabled,
-                SrpStereoProjectionParityFlags.None,
-                0f, 0f, 0f, 0f,
-                0f, 0f, 0f, 0f,
-                0f,
-                false);
+            const SrpStereoProjectionParityFlags nonFinite = SrpStereoProjectionParityFlags.NonFiniteProjectionMatrix |
+                SrpStereoProjectionParityFlags.NonFiniteViewMatrix;
+            const SrpStereoProjectionParityFlags clips = SrpStereoProjectionParityFlags.InvalidClipPlanes |
+                SrpStereoProjectionParityFlags.ClipPlaneMismatch;
+            const SrpStereoProjectionParityFlags degenerate = SrpStereoProjectionParityFlags.InvalidFocalScale |
+                SrpStereoProjectionParityFlags.DegenerateProjectionDeterminant |
+                SrpStereoProjectionParityFlags.DegenerateViewDeterminant;
+            if ((flags & nonFinite) != 0) return Status.InvalidMatrix;
+            if ((flags & clips) != 0) return Status.ClipPlaneMismatch;
+            if ((flags & degenerate) != 0) return Status.FocalOrDeterminantInvalid;
+            if ((flags & SrpStereoProjectionParityFlags.InvalidBaselineDistance) != 0) return Status.BaselineInvalid;
+            return Status.Ok;
         }
+
+        bool Degenerate(double determinant) =>
+            double.IsNaN(determinant) || double.IsInfinity(determinant) ||
+            Math.Abs(determinant) < config.MinDeterminantAbs;
 
         static bool IsFinitePositive(float v)
         {

@@ -8,7 +8,8 @@
   <ItemGroup>
     <ProjectReference Include="../../managed/UGEVR.Pose.csproj" />
     <Compile Include="../OpenVrPoseRegistration.cs;../../local/PoseFeedback.cs;../local-actions/Stubs.cs" />
-    <Compile Include="../../../src/OpenXRLocalDelivery.cs;../../../src/OpenXRLocalInput.cs;../../../src/OpenXRLocalFeedback.cs" />
     <Compile Include="../../../src/OpenVrPoseHost.cs;../../../src/TrackingMath.cs;../../../src/CameraOffset.cs" />
+    <Compile Include="../../../src/OpenXRActionPair.cs;../../../src/OwnedGamepad.cs" />
+    <Compile Include="../../../src/OpenXRLocalInput.cs;../../../src/OpenXRLocalDelivery.cs;../../../src/OpenXRLocalFeedback.cs" />
   </ItemGroup>
 </Project>

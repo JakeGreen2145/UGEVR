@@ -2,37 +2,8 @@
 #include "Il2CppBridgeSupport.h"
 
 namespace ugevr::il2cpp {
-namespace {
 
 static_assert(sizeof(void*) == 8u, "Il2CppRenderTextureBridge targets Windows x64 IL2CPP.");
-
-template <typename FnPtr>
-FnPtr SelectPair(
-    void* primaryFn,
-    void* alternateFn,
-    bool marshalled,
-    Il2CppRenderTextureIcallSource* outSource) noexcept {
-    if (outSource) *outSource = Il2CppRenderTextureIcallSource::Missing;
-    if (primaryFn) {
-        if (outSource) {
-            *outSource = marshalled
-                ? Il2CppRenderTextureIcallSource::MarshalledPrimary
-                : Il2CppRenderTextureIcallSource::DirectPrimary;
-        }
-        return reinterpret_cast<FnPtr>(primaryFn);
-    }
-    if (alternateFn) {
-        if (outSource) {
-            *outSource = marshalled
-                ? Il2CppRenderTextureIcallSource::MarshalledAlternate
-                : Il2CppRenderTextureIcallSource::DirectAlternate;
-        }
-        return reinterpret_cast<FnPtr>(alternateFn);
-    }
-    return nullptr;
-}
-
-} // namespace
 
 const char* Il2CppRenderTextureBridge::SlotName(Il2CppRenderTextureIcallSlot slot) noexcept {
     switch (slot) {
@@ -98,15 +69,15 @@ Il2CppRuntimeStatus Il2CppRenderTextureBridge::Initialize(Il2CppRuntimeApi& runt
         return Il2CppRuntimeStatus::NotInitialized;
     }
 
-    auto resolver = reinterpret_cast<ResolveIcallFn>(GetProcAddress(runtimeApi.Module(), "il2cpp_resolve_icall"));
+    auto resolver = runtimeApi.Exports().resolve_icall;
     if (!resolver) {
         return Il2CppRuntimeStatus::MissingExport;
     }
     diagnostics_.hasResolveIcallExport = true;
 
     api_ = &runtimeApi;
-    (void)api_->FindClass("UnityEngine", "RenderTexture", &renderTextureClass_, "UnityEngine.CoreModule", false);
-    (void)api_->FindClass("UnityEngine", "Texture", &textureClass_, "UnityEngine.CoreModule", false);
+    renderTextureClass_ = api_->FindUnityClass("RenderTexture");
+    textureClass_ = api_->FindUnityClass("Texture");
     diagnostics_.hasRenderTextureClass = (renderTextureClass_ != nullptr);
     diagnostics_.hasTextureClass = (textureClass_ != nullptr);
 
@@ -114,139 +85,56 @@ Il2CppRuntimeStatus Il2CppRenderTextureBridge::Initialize(Il2CppRuntimeApi& runt
     diagnostics_.hasCachedPtrOffset =
         (api_->ResolveUnityObjectCachedPtrOffset(&cachedPtrOffset) == Il2CppRuntimeStatus::Ok);
 
-    // Probe direct (Unity 2018-2023) vs marshalled (Unity 6000 _Injected) ABI across all 13 slots.
-    // Never mix direct and _Injected icalls in the same bridge instance because their
-    // `self` pointer semantics differ (Il2CppObject* vs native RenderTexture*/Texture*).
-    enum ProbeIndex : size_t {
-        kProbeGetWidth = 0,
-        kProbeGetDataWidth = 1,
-        kProbeGetHeight = 2,
-        kProbeGetDataHeight = 3,
-        kProbeGetColorFormat = 4,
-        kProbeGetGraphicsFormat = 5,
-        kProbeGetLegacyFormat = 6,
-        kProbeGetDepthStencilFormat = 7,
-        kProbeGetAntiAliasing = 8,
-        kProbeGetSrgb = 9,
-        kProbeCreate = 10,
-        kProbeRelease = 11,
-        kProbeIsCreated = 12,
-        kProbeTextureNativePtr = 13,
-        kProbeRtNativePtr = 14,
-        kProbeRtNativeDepthPtr = 15,
-        kProbeCount = 16,
+    // Score each exported name, including alternate routes, before selecting
+    // a receiver ABI. The chosen native pointer route determines the class check.
+    IcallProbe probe(resolver);
+    const auto width = probe.Probe("UnityEngine.RenderTexture::get_width");
+    const auto dataWidth = probe.Probe("UnityEngine.Texture::GetDataWidth");
+    const auto height = probe.Probe("UnityEngine.RenderTexture::get_height");
+    const auto dataHeight = probe.Probe("UnityEngine.Texture::GetDataHeight");
+    const auto color = probe.Probe("UnityEngine.RenderTexture::GetColorFormat");
+    const auto graphics = probe.Probe("UnityEngine.RenderTexture::get_graphicsFormat");
+    const auto legacy = probe.Probe("UnityEngine.RenderTexture::get_format");
+    const auto depth = probe.Probe("UnityEngine.RenderTexture::get_depthStencilFormat");
+    const auto aa = probe.Probe("UnityEngine.RenderTexture::get_antiAliasing");
+    const auto srgb = probe.Probe("UnityEngine.RenderTexture::get_sRGB");
+    const auto create = probe.Probe("UnityEngine.RenderTexture::Create");
+    const auto release = probe.Probe("UnityEngine.RenderTexture::Release");
+    const auto created = probe.Probe("UnityEngine.RenderTexture::IsCreated");
+    const auto texture = probe.Probe("UnityEngine.Texture::GetNativeTexturePtr");
+    const auto renderTexture = probe.Probe("UnityEngine.RenderTexture::GetNativeTexturePtr");
+    const auto nativeDepth = probe.Probe("UnityEngine.RenderTexture::GetNativeDepthBufferPtr");
+
+    using Slot = Il2CppRenderTextureIcallSlot;
+    using Source = Il2CppRenderTextureIcallSource;
+    using Cap = Il2CppRenderTextureCapabilities;
+    diagnostics_.abiMode = probe.Select(Il2CppRenderTextureAbiMode::Unknown);
+    const bool injected = diagnostics_.abiMode == Il2CppRenderTextureAbiMode::Marshalled6000;
+    UnityIcalls calls(resolver, diagnostics_.abiMode);
+    auto bind = [&](auto& fn, Slot slot, Cap capability, IcallCandidates primary, IcallCandidates alternate = {}) {
+        Source source = Source::Missing;
+        if (calls.Bind(fn, primary))
+            source = injected ? Source::MarshalledPrimary : Source::DirectPrimary;
+        else if (calls.Bind(fn, alternate))
+            source = injected ? Source::MarshalledAlternate : Source::DirectAlternate;
+        RecordSlot(slot, source, capability);
+        return source;
     };
-
-    static constexpr const char* kDirectProbeNames[kProbeCount] = {
-        "UnityEngine.RenderTexture::get_width",
-        "UnityEngine.Texture::GetDataWidth",
-        "UnityEngine.RenderTexture::get_height",
-        "UnityEngine.Texture::GetDataHeight",
-        "UnityEngine.RenderTexture::GetColorFormat",
-        "UnityEngine.RenderTexture::get_graphicsFormat",
-        "UnityEngine.RenderTexture::get_format",
-        "UnityEngine.RenderTexture::get_depthStencilFormat",
-        "UnityEngine.RenderTexture::get_antiAliasing",
-        "UnityEngine.RenderTexture::get_sRGB",
-        "UnityEngine.RenderTexture::Create",
-        "UnityEngine.RenderTexture::Release",
-        "UnityEngine.RenderTexture::IsCreated",
-        "UnityEngine.Texture::GetNativeTexturePtr",
-        "UnityEngine.RenderTexture::GetNativeTexturePtr",
-        "UnityEngine.RenderTexture::GetNativeDepthBufferPtr",
-    };
-    static constexpr const char* kMarshalledProbeNames[kProbeCount] = {
-        "UnityEngine.RenderTexture::get_width_Injected",
-        "UnityEngine.Texture::GetDataWidth_Injected",
-        "UnityEngine.RenderTexture::get_height_Injected",
-        "UnityEngine.Texture::GetDataHeight_Injected",
-        "UnityEngine.RenderTexture::GetColorFormat_Injected",
-        "UnityEngine.RenderTexture::get_graphicsFormat_Injected",
-        "UnityEngine.RenderTexture::get_format_Injected",
-        "UnityEngine.RenderTexture::get_depthStencilFormat_Injected",
-        "UnityEngine.RenderTexture::get_antiAliasing_Injected",
-        "UnityEngine.RenderTexture::get_sRGB_Injected",
-        "UnityEngine.RenderTexture::Create_Injected",
-        "UnityEngine.RenderTexture::Release_Injected",
-        "UnityEngine.RenderTexture::IsCreated_Injected",
-        "UnityEngine.Texture::GetNativeTexturePtr_Injected",
-        "UnityEngine.RenderTexture::GetNativeTexturePtr_Injected",
-        "UnityEngine.RenderTexture::GetNativeDepthBufferPtr_Injected",
-    };
-
-    void* directProbed[kProbeCount]{};
-    uint32_t directProbeHits = 0u;
-    for (size_t i = 0u; i < kProbeCount; ++i) {
-        directProbed[i] = resolver(kDirectProbeNames[i]);
-        if (directProbed[i] != nullptr) ++directProbeHits;
-    }
-    void* marshalledProbed[kProbeCount]{};
-    uint32_t marshalledProbeHits = 0u;
-    for (size_t i = 0u; i < kProbeCount; ++i) {
-        marshalledProbed[i] = resolver(kMarshalledProbeNames[i]);
-        if (marshalledProbed[i] != nullptr) ++marshalledProbeHits;
-    }
-
-    if (directProbeHits == 0u && marshalledProbeHits == 0u) {
-        diagnostics_.abiMode = Il2CppRenderTextureAbiMode::Unknown;
-        api_ = nullptr;
-        renderTextureClass_ = nullptr;
-        textureClass_ = nullptr;
-        return Il2CppRuntimeStatus::MissingExport;
-    }
-
-    const bool marshalled = marshalledProbeHits > directProbeHits;
-    diagnostics_.abiMode = marshalled
-        ? Il2CppRenderTextureAbiMode::Marshalled6000
-        : Il2CppRenderTextureAbiMode::Direct2018To2023;
-    void* const* probed = marshalled ? marshalledProbed : directProbed;
-
-    Il2CppRenderTextureIcallSource src = Il2CppRenderTextureIcallSource::Missing;
-
-    getWidth_ = SelectPair<GetInt32Fn>(probed[kProbeGetWidth], probed[kProbeGetDataWidth], marshalled, &src);
-    RecordSlot(Il2CppRenderTextureIcallSlot::GetWidth, src, Il2CppRenderTextureCapabilities::Width);
-
-    getHeight_ = SelectPair<GetInt32Fn>(probed[kProbeGetHeight], probed[kProbeGetDataHeight], marshalled, &src);
-    RecordSlot(Il2CppRenderTextureIcallSlot::GetHeight, src, Il2CppRenderTextureCapabilities::Height);
-
-    getColorFormat_ = SelectPair<GetColorFormatFn>(probed[kProbeGetColorFormat], nullptr, marshalled, &src);
-    RecordSlot(Il2CppRenderTextureIcallSlot::GetColorFormat, src, Il2CppRenderTextureCapabilities::GraphicsFormat);
-
-    getGraphicsFormat_ = SelectPair<GetInt32Fn>(probed[kProbeGetGraphicsFormat], nullptr, marshalled, &src);
-    RecordSlot(Il2CppRenderTextureIcallSlot::GetGraphicsFormat, src, Il2CppRenderTextureCapabilities::GraphicsFormat);
-
-    getLegacyFormat_ = SelectPair<GetInt32Fn>(probed[kProbeGetLegacyFormat], nullptr, marshalled, &src);
-    RecordSlot(Il2CppRenderTextureIcallSlot::GetLegacyFormat, src, Il2CppRenderTextureCapabilities::LegacyFormat);
-
-    getDepthStencilFormat_ = SelectPair<GetInt32Fn>(probed[kProbeGetDepthStencilFormat], nullptr, marshalled, &src);
-    RecordSlot(Il2CppRenderTextureIcallSlot::GetDepthStencilFormat, src, Il2CppRenderTextureCapabilities::DepthStencilFormat);
-
-    getAntiAliasing_ = SelectPair<GetInt32Fn>(probed[kProbeGetAntiAliasing], nullptr, marshalled, &src);
-    RecordSlot(Il2CppRenderTextureIcallSlot::GetAntiAliasing, src, Il2CppRenderTextureCapabilities::AntiAliasing);
-
-    getSrgb_ = SelectPair<GetBoolByteFn>(probed[kProbeGetSrgb], nullptr, marshalled, &src);
-    RecordSlot(Il2CppRenderTextureIcallSlot::GetSrgb, src, Il2CppRenderTextureCapabilities::Srgb);
-
-    create_ = SelectPair<GetBoolByteFn>(probed[kProbeCreate], nullptr, marshalled, &src);
-    RecordSlot(Il2CppRenderTextureIcallSlot::Create, src, Il2CppRenderTextureCapabilities::Create);
-
-    release_ = SelectPair<VoidCallFn>(probed[kProbeRelease], nullptr, marshalled, &src);
-    RecordSlot(Il2CppRenderTextureIcallSlot::Release, src, Il2CppRenderTextureCapabilities::Release);
-
-    isCreated_ = SelectPair<GetBoolByteFn>(probed[kProbeIsCreated], nullptr, marshalled, &src);
-    RecordSlot(Il2CppRenderTextureIcallSlot::IsCreated, src, Il2CppRenderTextureCapabilities::IsCreated);
-
-    getNativeTexturePtr_ = SelectPair<GetPtrFn>(probed[kProbeTextureNativePtr], probed[kProbeRtNativePtr], marshalled, &src);
-    RecordSlot(Il2CppRenderTextureIcallSlot::GetNativeTexturePtr, src, Il2CppRenderTextureCapabilities::NativeTexturePtr);
-    const bool isRenderTextureOnlyNativePtr =
-        src == Il2CppRenderTextureIcallSource::DirectAlternate ||
-        src == Il2CppRenderTextureIcallSource::MarshalledAlternate;
-    nativeTextureRequiredClass_ = isRenderTextureOnlyNativePtr
-        ? renderTextureClass_
-        : (textureClass_ ? textureClass_ : renderTextureClass_);
-
-    getNativeDepthBufferPtr_ = SelectPair<GetPtrFn>(probed[kProbeRtNativeDepthPtr], nullptr, marshalled, &src);
-    RecordSlot(Il2CppRenderTextureIcallSlot::GetNativeDepthBufferPtr, src, Il2CppRenderTextureCapabilities::NativeDepthBufferPtr);
+    bind(getWidth_, Slot::GetWidth, Cap::Width, width, dataWidth);
+    bind(getHeight_, Slot::GetHeight, Cap::Height, height, dataHeight);
+    bind(getColorFormat_, Slot::GetColorFormat, Cap::GraphicsFormat, color);
+    bind(getGraphicsFormat_, Slot::GetGraphicsFormat, Cap::GraphicsFormat, graphics);
+    bind(getLegacyFormat_, Slot::GetLegacyFormat, Cap::LegacyFormat, legacy);
+    bind(getDepthStencilFormat_, Slot::GetDepthStencilFormat, Cap::DepthStencilFormat, depth);
+    bind(getAntiAliasing_, Slot::GetAntiAliasing, Cap::AntiAliasing, aa);
+    bind(getSrgb_, Slot::GetSrgb, Cap::Srgb, srgb);
+    bind(create_, Slot::Create, Cap::Create, create);
+    bind(release_, Slot::Release, Cap::Release, release);
+    bind(isCreated_, Slot::IsCreated, Cap::IsCreated, created);
+    const auto src = bind(getNativeTexturePtr_, Slot::GetNativeTexturePtr, Cap::NativeTexturePtr, texture, renderTexture);
+    nativeTextureRequiredClass_ = src == Source::DirectAlternate || src == Source::MarshalledAlternate
+        ? renderTextureClass_ : (textureClass_ ? textureClass_ : renderTextureClass_);
+    bind(getNativeDepthBufferPtr_, Slot::GetNativeDepthBufferPtr, Cap::NativeDepthBufferPtr, nativeDepth);
 
     if (diagnostics_.resolvedIcallCount == 0u) {
         api_ = nullptr;
@@ -285,23 +173,12 @@ Il2CppRuntimeStatus Il2CppRenderTextureBridge::ValidateAndResolveTarget(
     if (handle.managedObject == nullptr) return Il2CppRuntimeStatus::InvalidArgument;
 
     void* nativePtr = nullptr;
-    const Il2CppRuntimeStatus ptrStatus = api_->TryReadCachedNativePtr(handle.managedObject, &nativePtr);
+    const Il2CppRuntimeStatus ptrStatus = api_->TryReadTypedNativePtr(handle.managedObject, requiredClass, &nativePtr);
     if (ptrStatus != Il2CppRuntimeStatus::Ok) {
         return ptrStatus;
     }
     if (handle.nativePtr != nullptr && handle.nativePtr != nativePtr) {
         return Il2CppRuntimeStatus::InvalidArgument;
-    }
-    // Fail closed when the required UnityEngine.RenderTexture / Texture class could not be resolved.
-    if (!requiredClass) {
-        return Il2CppRuntimeStatus::NotUnityObject;
-    }
-    const SubclassCheckResult sub = SafeCheckSubclass(api_->Exports(), handle.managedObject, requiredClass);
-    if (sub == SubclassCheckResult::ReadFault) {
-        return Il2CppRuntimeStatus::ReadFault;
-    }
-    if (sub != SubclassCheckResult::Match) {
-        return Il2CppRuntimeStatus::NotUnityObject;
     }
     *outCallTarget = (diagnostics_.abiMode == Il2CppRenderTextureAbiMode::Marshalled6000)
         ? nativePtr
@@ -325,36 +202,30 @@ Il2CppRuntimeStatus Il2CppRenderTextureBridge::ValidateTexture(
     return ValidateAndResolveTarget(handle, targetClass, &target, outNativeObjectPtr);
 }
 
+template<class Result, class Fn>
+Il2CppRuntimeStatus Il2CppRenderTextureBridge::ReadProperty(
+    const Il2CppRenderTextureHandle& handle, Il2CppClass* requiredClass, Fn getter, Result* output) const noexcept {
+    if (!output) return Il2CppRuntimeStatus::InvalidArgument;
+    *output = {};
+    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
+    if (!getter) return Il2CppRuntimeStatus::MissingExport;
+
+    void* target = nullptr;
+    const auto status = ValidateAndResolveTarget(handle, requiredClass, &target, nullptr);
+    if (status == Il2CppRuntimeStatus::Ok) *output = static_cast<Result>(getter(target));
+    return status;
+}
+
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetWidth(
     const Il2CppRenderTextureHandle& handle,
     int32_t* outWidth) const noexcept {
-    if (!outWidth) return Il2CppRuntimeStatus::InvalidArgument;
-    *outWidth = 0;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!getWidth_) return Il2CppRuntimeStatus::MissingExport;
-
-    void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outWidth = getWidth_(target);
-    return Il2CppRuntimeStatus::Ok;
+    return ReadProperty(handle, renderTextureClass_, getWidth_, outWidth);
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetHeight(
     const Il2CppRenderTextureHandle& handle,
     int32_t* outHeight) const noexcept {
-    if (!outHeight) return Il2CppRuntimeStatus::InvalidArgument;
-    *outHeight = 0;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!getHeight_) return Il2CppRuntimeStatus::MissingExport;
-
-    void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outHeight = getHeight_(target);
-    return Il2CppRuntimeStatus::Ok;
+    return ReadProperty(handle, renderTextureClass_, getHeight_, outHeight);
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetDimensions(
@@ -395,81 +266,31 @@ Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetGraphicsFormat(
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetLegacyFormat(
     const Il2CppRenderTextureHandle& handle,
     int32_t* outLegacyFormat) const noexcept {
-    if (!outLegacyFormat) return Il2CppRuntimeStatus::InvalidArgument;
-    *outLegacyFormat = 0;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!getLegacyFormat_) return Il2CppRuntimeStatus::MissingExport;
-
-    void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outLegacyFormat = getLegacyFormat_(target);
-    return Il2CppRuntimeStatus::Ok;
+    return ReadProperty(handle, renderTextureClass_, getLegacyFormat_, outLegacyFormat);
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetDepthStencilFormat(
     const Il2CppRenderTextureHandle& handle,
     int32_t* outDepthStencilFormat) const noexcept {
-    if (!outDepthStencilFormat) return Il2CppRuntimeStatus::InvalidArgument;
-    *outDepthStencilFormat = 0;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!getDepthStencilFormat_) return Il2CppRuntimeStatus::MissingExport;
-
-    void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outDepthStencilFormat = getDepthStencilFormat_(target);
-    return Il2CppRuntimeStatus::Ok;
+    return ReadProperty(handle, renderTextureClass_, getDepthStencilFormat_, outDepthStencilFormat);
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetAntiAliasing(
     const Il2CppRenderTextureHandle& handle,
     int32_t* outAntiAliasing) const noexcept {
-    if (!outAntiAliasing) return Il2CppRuntimeStatus::InvalidArgument;
-    *outAntiAliasing = 0;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!getAntiAliasing_) return Il2CppRuntimeStatus::MissingExport;
-
-    void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outAntiAliasing = getAntiAliasing_(target);
-    return Il2CppRuntimeStatus::Ok;
+    return ReadProperty(handle, renderTextureClass_, getAntiAliasing_, outAntiAliasing);
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetSrgb(
     const Il2CppRenderTextureHandle& handle,
     bool* outSrgb) const noexcept {
-    if (!outSrgb) return Il2CppRuntimeStatus::InvalidArgument;
-    *outSrgb = false;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!getSrgb_) return Il2CppRuntimeStatus::MissingExport;
-
-    void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outSrgb = (getSrgb_(target) != 0u);
-    return Il2CppRuntimeStatus::Ok;
+    return ReadProperty(handle, renderTextureClass_, getSrgb_, outSrgb);
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::Create(
     const Il2CppRenderTextureHandle& handle,
     bool* outCreated) const noexcept {
-    if (!outCreated) return Il2CppRuntimeStatus::InvalidArgument;
-    *outCreated = false;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!create_) return Il2CppRuntimeStatus::MissingExport;
-
-    void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outCreated = (create_(target) != 0u);
-    return Il2CppRuntimeStatus::Ok;
+    return ReadProperty(handle, renderTextureClass_, create_, outCreated);
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::Release(
@@ -488,49 +309,28 @@ Il2CppRuntimeStatus Il2CppRenderTextureBridge::Release(
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::IsCreated(
     const Il2CppRenderTextureHandle& handle,
     bool* outIsCreated) const noexcept {
-    if (!outIsCreated) return Il2CppRuntimeStatus::InvalidArgument;
-    *outIsCreated = false;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!isCreated_) return Il2CppRuntimeStatus::MissingExport;
-
-    void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outIsCreated = (isCreated_(target) != 0u);
-    return Il2CppRuntimeStatus::Ok;
+    return ReadProperty(handle, renderTextureClass_, isCreated_, outIsCreated);
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetNativeTexturePtr(
     const Il2CppRenderTextureHandle& handle,
     void** outNativeTexturePtr) const noexcept {
-    if (!outNativeTexturePtr) return Il2CppRuntimeStatus::InvalidArgument;
-    *outNativeTexturePtr = nullptr;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!getNativeTexturePtr_) return Il2CppRuntimeStatus::MissingExport;
-
-    void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, nativeTextureRequiredClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outNativeTexturePtr = getNativeTexturePtr_(target);
-    return Il2CppRuntimeStatus::Ok;
+    return ReadProperty(handle, nativeTextureRequiredClass_, getNativeTexturePtr_, outNativeTexturePtr);
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetNativeDepthBufferPtr(
     const Il2CppRenderTextureHandle& handle,
     void** outNativeDepthPtr) const noexcept {
-    if (!outNativeDepthPtr) return Il2CppRuntimeStatus::InvalidArgument;
-    *outNativeDepthPtr = nullptr;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!getNativeDepthBufferPtr_) return Il2CppRuntimeStatus::MissingExport;
+    return ReadProperty(handle, renderTextureClass_, getNativeDepthBufferPtr_, outNativeDepthPtr);
+}
 
+bool Il2CppRenderTextureBridge::MatchesBuffers(
+    const Il2CppRenderTextureHandle& handle, void* color, void* depth) const noexcept {
     void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outNativeDepthPtr = getNativeDepthBufferPtr_(target);
-    return Il2CppRuntimeStatus::Ok;
+    return handle.nativePtr && color && isCreated_ && getNativeTexturePtr_ &&
+           ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr) == Il2CppRuntimeStatus::Ok &&
+           isCreated_(target) && getNativeTexturePtr_(target) == color &&
+           (getNativeDepthBufferPtr_ ? getNativeDepthBufferPtr_(target) : nullptr) == depth;
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::EnsureCreatedAndGetNativeTexturePtr(
@@ -582,54 +382,28 @@ Il2CppRuntimeStatus Il2CppRenderTextureBridge::InspectImpl(
     outInfo->managedObject = handle.managedObject;
     outInfo->nativeObjectPtr = nativeObjPtr;
 
-    if (isCreated_) {
-        outInfo->isCreated = (isCreated_(target) != 0u);
-        outInfo->hasIsCreated = true;
-    }
-    if (stopIfUncreated && (!outInfo->hasIsCreated || !outInfo->isCreated)) {
-        return Il2CppRuntimeStatus::Ok;
-    }
+    auto capture = [target](auto getter, auto& output) {
+        if (!getter) return false;
+        output = getter(target);
+        return true;
+    };
+    outInfo->hasIsCreated = capture(isCreated_, outInfo->isCreated);
+    if (stopIfUncreated && !outInfo->isCreated) return Il2CppRuntimeStatus::Ok;
 
-    if (getWidth_) {
-        outInfo->width = getWidth_(target);
-        outInfo->hasWidth = true;
-    }
-    if (getHeight_) {
-        outInfo->height = getHeight_(target);
-        outInfo->hasHeight = true;
-    }
+    outInfo->hasWidth = capture(getWidth_, outInfo->width);
+    outInfo->hasHeight = capture(getHeight_, outInfo->height);
     if (getColorFormat_) {
         outInfo->graphicsFormat = getColorFormat_(target, 1u);
         outInfo->hasGraphicsFormat = true;
-    } else if (getGraphicsFormat_) {
-        outInfo->graphicsFormat = getGraphicsFormat_(target);
-        outInfo->hasGraphicsFormat = true;
+    } else {
+        outInfo->hasGraphicsFormat = capture(getGraphicsFormat_, outInfo->graphicsFormat);
     }
-    if (getLegacyFormat_) {
-        outInfo->legacyFormat = getLegacyFormat_(target);
-        outInfo->hasLegacyFormat = true;
-    }
-    if (getDepthStencilFormat_) {
-        outInfo->depthStencilFormat = getDepthStencilFormat_(target);
-        outInfo->hasDepthStencilFormat = true;
-    }
-    if (getAntiAliasing_) {
-        outInfo->antiAliasing = getAntiAliasing_(target);
-        outInfo->hasAntiAliasing = true;
-    }
-    if (getSrgb_) {
-        outInfo->srgb = (getSrgb_(target) != 0u);
-        outInfo->hasSrgb = true;
-    }
-    if (getNativeTexturePtr_) {
-        outInfo->nativeTexturePtr = getNativeTexturePtr_(target);
-        outInfo->hasNativeTexturePtr = true;
-    }
-    if (getNativeDepthBufferPtr_) {
-        outInfo->nativeDepthBufferPtr = getNativeDepthBufferPtr_(target);
-        outInfo->hasNativeDepthBufferPtr = true;
-    }
-
+    outInfo->hasLegacyFormat = capture(getLegacyFormat_, outInfo->legacyFormat);
+    outInfo->hasDepthStencilFormat = capture(getDepthStencilFormat_, outInfo->depthStencilFormat);
+    outInfo->hasAntiAliasing = capture(getAntiAliasing_, outInfo->antiAliasing);
+    outInfo->hasSrgb = capture(getSrgb_, outInfo->srgb);
+    outInfo->hasNativeTexturePtr = capture(getNativeTexturePtr_, outInfo->nativeTexturePtr);
+    outInfo->hasNativeDepthBufferPtr = capture(getNativeDepthBufferPtr_, outInfo->nativeDepthBufferPtr);
     return Il2CppRuntimeStatus::Ok;
 }
 

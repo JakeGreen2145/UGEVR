@@ -1,54 +1,38 @@
 // Built only into the standalone opt-in Mono DLL. The instance owns the
 // loader, while the staged transport owns the session and private queue.
 namespace {
-struct Graphics {
-    using Dispatch = D3D12SessionDispatch;
-    static constexpr auto extension = XR_KHR_D3D12_ENABLE_EXTENSION_NAME;
-    static constexpr auto requirements = "xrGetD3D12GraphicsRequirementsKHR";
-    static constexpr auto limit = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
-};
-ugevr::openxr::detail::InstanceCore<Graphics> runtime;
+detail::InstanceCore<detail::D3D12Graphics> runtime;
+ActionMailbox actions;
 LUID adapter{};
-PFN_xrEnumerateViewConfigurationViews enumerateViews{};
 State retiring{};
 UINT64 lostEpoch;
 // Chosen once per loader instance, including across session replacement.
 bool resolve4x;
-UINT scaleMilli = 1000;
-UINT recommendedWidth, recommendedHeight;
-
-bool Dimension(UINT recommendation, UINT maximum, UINT& value) {
-    // Do not narrow an untrusted runtime extent until both limits pass.
-    const UINT64 rounded = (UINT64(recommendation) * scaleMilli + 500) / 1000;
-    if (!rounded || rounded > maximum || rounded > Graphics::limit) return false;
-    value = static_cast<UINT>(rounded);
+bool Extent(UINT& w, UINT& h) {
+    StereoExtent extent;
+    if (!runtime.QueryExtent(extent)) return false;
+    runtime.status.recommendedWidth = extent.recommendedWidth;
+    runtime.status.recommendedHeight = extent.recommendedHeight;
+    w = extent.width;
+    h = extent.height;
     return true;
 }
-
-bool Extent(UINT& w, UINT& h) {
-    XrViewConfigurationView views[2]{{XR_TYPE_VIEW_CONFIGURATION_VIEW}, {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
-    UINT count{};
-    if (!enumerateViews || enumerateViews(runtime.instance, runtime.system,
-        XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 2, &count, views) != XR_SUCCESS || count != 2) return false;
-    // Unit scale preserves the common instance's original capped sizing.
-    // Other scales start from the actual recommendation on every rebind.
-    w = h = scaleMilli == 1000 ? Graphics::limit : UINT_MAX;
-    UINT maxWidth = Graphics::limit, maxHeight = Graphics::limit;
-    for (const auto& view : views) {
-        if (!view.recommendedImageRectWidth || !view.recommendedImageRectHeight ||
-            view.recommendedImageRectWidth > view.maxImageRectWidth ||
-            view.recommendedImageRectHeight > view.maxImageRectHeight ||
-            !view.recommendedSwapchainSampleCount ||
-            view.recommendedSwapchainSampleCount > view.maxSwapchainSampleCount) return false;
-        w = (std::min)(w, view.recommendedImageRectWidth);
-        h = (std::min)(h, view.recommendedImageRectHeight);
-        maxWidth = (std::min)(maxWidth, view.maxImageRectWidth);
-        maxHeight = (std::min)(maxHeight, view.maxImageRectHeight);
-    }
-    recommendedWidth = w;
-    recommendedHeight = h;
-    return Dimension(recommendedWidth, maxWidth, w) && Dimension(recommendedHeight, maxHeight, h);
 }
+
+// Claim input after Boot on the issuer, before the first session is created.
+// A rebind attaches fresh actions. A missing or stale pair always means release.
+extern "C" UNITY_INTERFACE_EXPORT int V5EnableActions() {
+    Call call;
+    if (!call.entered || stopping || state != State::Empty || runtime.status.ready || route) return 0;
+    actions.enabled = true;
+    return 1;
+}
+
+extern "C" UNITY_INTERFACE_EXPORT int V5ReadActions(const Identity* expected, ActionPair* pair) {
+    Call call;
+    if (!call.entered || !pair || !Valid() || !Same(expected) ||
+        (state != State::Scheduled && state != State::Submitted)) return 0;
+    return actions.Snapshot(current.frame, *pair);
 }
 
 static int OpenMono(const wchar_t* path, UINT* w, UINT* h, bool multisample, UINT scale = 1000) {
@@ -56,23 +40,11 @@ static int OpenMono(const wchar_t* path, UINT* w, UINT* h, bool multisample, UIN
     if (!call.entered || !w || !h || scale < 250 || scale > 2000 || !Valid() || state != State::Empty ||
         runtime.status.ready || runtime.status.stopped || GetModuleHandleW(L"openxr_loader.dll") ||
         GetModuleHandleW(L"openvr_api.dll")) return 0;
+    runtime.scaleMilli = scale;
     if (!runtime.Load(path) || !Valid()) { state = State::Failed; return 0; }
-    auto get = detail::Function<PFN_xrGetInstanceProcAddr>(GetProcAddress(runtime.loader, "xrGetInstanceProcAddr"));
-    PFN_xrVoidFunction raw{};
-    if (!get || get(runtime.instance, "xrEnumerateViewConfigurationViews", &raw) != XR_SUCCESS || !raw) {
-        state = State::Failed;
-        return 0;
-    }
-    enumerateViews = detail::Function<PFN_xrEnumerateViewConfigurationViews>(raw);
     resolve4x = multisample;
-    scaleMilli = scale;
-    *w = recommendedWidth = runtime.status.width;
-    *h = recommendedHeight = runtime.status.height;
-    // The common instance reports the recommended extent but not both
-    // view maxima. Preserve its original single query for the default.
-    if (scale != 1000 && !Extent(*w, *h)) { state = State::Failed; return 0; }
-    runtime.status.width = *w;
-    runtime.status.height = *h;
+    *w = runtime.status.width;
+    *h = runtime.status.height;
     return 1;
 }
 
@@ -93,8 +65,8 @@ extern "C" UNITY_INTERFACE_EXPORT int V5BoundExtent(UINT64 revision, UINT* rw, U
     Call call;
     if (!call.entered || state != State::Idle || !Valid() || !runtime.status.ready ||
         !revision || current.revision != revision || !rw || !rh || !w || !h) return 0;
-    *rw = recommendedWidth;
-    *rh = recommendedHeight;
+    *rw = runtime.status.recommendedWidth;
+    *rh = runtime.status.recommendedHeight;
     *w = width;
     *h = height;
     return 1;
@@ -111,10 +83,7 @@ extern "C" UNITY_INTERFACE_EXPORT int V5ExitAfter(const Identity* id) {
     if (!call.entered || !route || !Valid() || !Same(id) || !id->frame.number ||
         (state != State::Idle && state != State::Exiting)) return -1;
     if (state == State::Idle) {
-        auto get = detail::Function<PFN_xrGetInstanceProcAddr>(GetProcAddress(runtime.loader, "xrGetInstanceProcAddr"));
-        PFN_xrVoidFunction raw{};
-        if (!get || get(runtime.instance, "xrRequestExitSession", &raw) != XR_SUCCESS ||
-            !route->RequestExit(detail::Function<PFN_xrRequestExitSession>(raw))) return Fail();
+        if (!route->RequestExit(runtime.ExitRequest())) return Fail();
         state = State::Exiting;
         return 0;
     }

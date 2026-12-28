@@ -1,8 +1,5 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
-using System.Reflection;
-using System.Reflection.Emit;
 using UnityEngine;
 
 namespace Ugevr
@@ -55,36 +52,22 @@ namespace Ugevr
     {
         public const int MaxCachedCameras = 16;
 
-        const string UrpCameraDataTypeName =
+        internal const string UrpCameraDataTypeName =
             "UnityEngine.Rendering.Universal.UniversalAdditionalCameraData, Unity.RenderPipelines.Universal.Runtime";
 
-        struct CameraDataCacheEntry
-        {
-            public bool Occupied;
-            public int InstanceId;
-            public Camera Camera;
-            public object UrpData;
-        }
-
-        readonly Func<Camera, object> getUrpCameraData;
+        readonly SrpCameraComponentCache cache;
         readonly Func<object, int> getRenderTypeInt;
         readonly Func<object, IList> getCameraStack;
-        readonly int overlayRenderTypeValue;
+        readonly int baseRenderTypeValue, overlayRenderTypeValue;
+        internal bool HasNamedRoles { get; }
         readonly bool urpBound;
 
-        readonly CameraDataCacheEntry[] cache = new CameraDataCacheEntry[MaxCachedCameras];
-        int cacheCount;
-        int lastHitSlot = -1;
-        int nextEvictSlot;
-
         long totalClassifications;
-        long cacheHits;
-        long cacheMisses;
 
         public bool IsUrpBound => urpBound;
         public long TotalClassifications => totalClassifications;
-        public long CacheHits => cacheHits;
-        public long CacheMisses => cacheMisses;
+        public long CacheHits => cache?.Hits ?? 0;
+        public long CacheMisses => cache?.Misses ?? 0;
 
         public static SrpCameraStackClassifier CreateForUnity()
         {
@@ -102,19 +85,32 @@ namespace Ugevr
 
             try
             {
-                getUrpCameraData = urpDataLookup ?? BindCameraGetComponent(urpAdditionalCameraDataType);
-                if (getUrpCameraData == null) return;
+                cache = new SrpCameraComponentCache(urpAdditionalCameraDataType, urpDataLookup, MaxCachedCameras);
 
-                Type renderTypeEnumType;
-                getRenderTypeInt = BindEnumIntGetter(urpAdditionalCameraDataType, "renderType", out renderTypeEnumType);
-                if (renderTypeEnumType != null && renderTypeEnumType.IsEnum)
+                var role = SrpGuardBindings.ResolveIntOrEnumMember(urpAdditionalCameraDataType, "renderType", false);
+                if (!role.Found) return;
+                var renderTypeEnumType = role.MemberType;
+                var reader = new SrpSettingsReader<CameraRole>(urpAdditionalCameraDataType, default);
+                reader.Copy(role, nameof(CameraRole.Value));
+                var read = reader.Finish();
+                getRenderTypeInt = data =>
                 {
-                    if (Enum.IsDefined(renderTypeEnumType, "Overlay"))
-                        overlayRenderTypeValue = Convert.ToInt32(Enum.Parse(renderTypeEnumType, "Overlay"));
+                    var value = new CameraRole { Value = 0 };
+                    read(data, ref value);
+                    return value.Value;
+                };
+                if (renderTypeEnumType.IsEnum && Enum.IsDefined(renderTypeEnumType, "Overlay"))
+                {
+                    overlayRenderTypeValue = Convert.ToInt32(Enum.Parse(renderTypeEnumType, "Overlay"));
+                    if (Enum.IsDefined(renderTypeEnumType, "Base"))
+                    {
+                        baseRenderTypeValue = Convert.ToInt32(Enum.Parse(renderTypeEnumType, "Base"));
+                        HasNamedRoles = baseRenderTypeValue != overlayRenderTypeValue;
+                    }
                 }
 
-                getCameraStack = BindListGetter(urpAdditionalCameraDataType, "cameraStack");
-                urpBound = getRenderTypeInt != null && getCameraStack != null;
+                getCameraStack = SrpReflection.BindList(urpAdditionalCameraDataType, "cameraStack", false);
+                urpBound = getCameraStack != null;
             }
             catch
             {
@@ -122,20 +118,12 @@ namespace Ugevr
             }
         }
 
-        public void ClearCache()
-        {
-            if (cacheCount > 0)
-                Array.Clear(cache, 0, cacheCount);
-            cacheCount = 0;
-            lastHitSlot = -1;
-            nextEvictSlot = 0;
-        }
+        public void ClearCache() => cache?.Clear();
 
         public void ResetStats()
         {
             totalClassifications = 0;
-            cacheHits = 0;
-            cacheMisses = 0;
+            if (cache != null) cache.Hits = cache.Misses = 0;
         }
 
         public SrpCameraClassification Classify(
@@ -177,14 +165,14 @@ namespace Ugevr
                     int renderType = getRenderTypeInt(urpData);
                     if (renderType == overlayRenderTypeValue)
                     {
-                        int stackIndex = (!ReferenceEquals(stackBaseCamera, null) && stackBaseCamera != null)
-                            ? FindOverlayStackIndex(stackBaseCamera, camera)
-                            : -1;
+                        int stackIndex = -1;
+                        if (TryBaseStack(stackBaseCamera, out var stack))
+                            Scan(stack, null, camera, out stackIndex);
                         return new SrpCameraClassification(
                             SrpCameraRole.Overlay, pipelineKind, id, depth, stackIndex, 0, true);
                     }
 
-                    int overlayCount = CountActiveStackOverlays(urpData);
+                    int overlayCount = Scan(getCameraStack(urpData), null, null, out _);
                     return new SrpCameraClassification(
                         SrpCameraRole.WorldBase, pipelineKind, id, depth, -1, overlayCount, true);
                 }
@@ -201,12 +189,7 @@ namespace Ugevr
         // `count` reports the full required count of eligible overlays.
         public bool TryReadOverlayStack(Camera baseCamera, Camera[] destination, out int count)
         {
-            int written;
-            int required;
-            bool truncated;
-            bool ok = TryReadOverlayStack(baseCamera, destination, out written, out required, out truncated);
-            count = ok ? written : required;
-            return ok;
+            return TryReadOverlayStack(baseCamera, destination, out _, out count, out _);
         }
 
         // Zero-alloc copy with explicit overflow diagnostics (`writtenCount`, `requiredCount`, `truncated`).
@@ -222,298 +205,67 @@ namespace Ugevr
             writtenCount = 0;
             requiredCount = 0;
             truncated = false;
-            if (!urpBound || ReferenceEquals(baseCamera, null) || baseCamera == null || !baseCamera.enabled || destination == null)
-                return false;
+            if (destination == null || baseCamera == null || !baseCamera.enabled ||
+                !TryBaseStack(baseCamera, out var stack)) return false;
+            requiredCount = Scan(stack, destination, null, out _);
+            writtenCount = Math.Min(requiredCount, destination.Length);
+            truncated = requiredCount > writtenCount;
+            return !truncated;
+        }
 
-            object urpData = LookupUrpDataCached(baseCamera, baseCamera.GetInstanceID());
-            if (urpData == null || getRenderTypeInt(urpData) == overlayRenderTypeValue)
-                return false;
+        // Rendering requires exact raw membership, including disabled entries.
+        // A failed lookup must propagate instead of admitting a camera as data-free.
+        internal bool MatchesStack(Camera camera, Camera child, out object data, out object extra)
+        {
+            extra = null;
+            data = cache.Get(camera);
+            if (data == null) return ReferenceEquals(child, null);
+            if (getRenderTypeInt(data) != baseRenderTypeValue) return false;
+            var stack = getCameraStack(data);
+            if (stack == null) return false;
+            if (ReferenceEquals(child, null)) return stack.Count == 0;
+            if (child == null || stack.Count != 1 || !ReferenceEquals(stack[0], child)) return false;
+            extra = cache.Get(child);
+            return extra != null && getRenderTypeInt(extra) == overlayRenderTypeValue;
+        }
 
-            IList stack = getCameraStack(urpData);
-            if (stack == null)
-                return true;
-
-            int destLen = destination.Length;
-            var typedList = stack as List<Camera>;
-            if (typedList != null)
-            {
-                int stackCount = typedList.Count;
-                for (int i = 0; i < stackCount; ++i)
-                {
-                    var overlay = typedList[i];
-                    if (!ReferenceEquals(overlay, null) && overlay != null && overlay.enabled)
-                    {
-                        if (writtenCount < destLen)
-                            destination[writtenCount++] = overlay;
-                        ++requiredCount;
-                    }
-                }
-            }
-            else
-            {
-                int stackCount = stack.Count;
-                for (int i = 0; i < stackCount; ++i)
-                {
-                    var overlay = stack[i] as Camera;
-                    if (!ReferenceEquals(overlay, null) && overlay != null && overlay.enabled)
-                    {
-                        if (writtenCount < destLen)
-                            destination[writtenCount++] = overlay;
-                        ++requiredCount;
-                    }
-                }
-            }
-
-            if (requiredCount > destLen)
-            {
-                truncated = true;
-                return false;
-            }
+        bool TryBaseStack(Camera camera, out IList stack)
+        {
+            stack = null;
+            if (!urpBound || camera == null) return false;
+            var data = LookupUrpDataCached(camera, camera.GetInstanceID());
+            if (data == null || getRenderTypeInt(data) == overlayRenderTypeValue) return false;
+            stack = getCameraStack(data);
             return true;
         }
 
-        int FindOverlayStackIndex(Camera baseCamera, Camera targetOverlay)
+        // The index, count and bounded copy must agree on which cameras are active.
+        static int Scan(IList stack, Camera[] destination, Camera find, out int index)
         {
-            if (ReferenceEquals(baseCamera, null) || baseCamera == null ||
-                ReferenceEquals(targetOverlay, null) || targetOverlay == null || !urpBound)
-                return -1;
-            object baseData = LookupUrpDataCached(baseCamera, baseCamera.GetInstanceID());
-            if (baseData == null || getRenderTypeInt(baseData) == overlayRenderTypeValue)
-                return -1;
-            IList stack = getCameraStack(baseData);
-            if (stack == null) return -1;
-
-            int activeIdx = 0;
-            var typedList = stack as List<Camera>;
-            if (typedList != null)
+            index = -1;
+            int active = 0;
+            int count = stack?.Count ?? 0;
+            for (int i = 0; i < count; ++i)
             {
-                int stackCount = typedList.Count;
-                for (int i = 0; i < stackCount; ++i)
+                var camera = stack[i] as Camera;
+                if (camera == null || !camera.enabled) continue;
+                if (ReferenceEquals(camera, find))
                 {
-                    var entry = typedList[i];
-                    if (ReferenceEquals(entry, null) || entry == null || !entry.enabled) continue;
-                    if (ReferenceEquals(entry, targetOverlay))
-                        return activeIdx;
-                    ++activeIdx;
+                    index = active;
+                    break;
                 }
+                if (destination != null && active < destination.Length) destination[active] = camera;
+                ++active;
             }
-            else
-            {
-                int stackCount = stack.Count;
-                for (int i = 0; i < stackCount; ++i)
-                {
-                    var entry = stack[i] as Camera;
-                    if (ReferenceEquals(entry, null) || entry == null || !entry.enabled) continue;
-                    if (ReferenceEquals(entry, targetOverlay))
-                        return activeIdx;
-                    ++activeIdx;
-                }
-            }
-            return -1;
-        }
-
-        int CountActiveStackOverlays(object baseUrpData)
-        {
-            IList stack = getCameraStack(baseUrpData);
-            if (stack == null) return 0;
-            int activeCount = 0;
-            var typedList = stack as List<Camera>;
-            if (typedList != null)
-            {
-                int n = typedList.Count;
-                for (int i = 0; i < n; ++i)
-                {
-                    var overlay = typedList[i];
-                    if (!ReferenceEquals(overlay, null) && overlay != null && overlay.enabled)
-                        ++activeCount;
-                }
-            }
-            else
-            {
-                int n = stack.Count;
-                for (int i = 0; i < n; ++i)
-                {
-                    var overlay = stack[i] as Camera;
-                    if (!ReferenceEquals(overlay, null) && overlay != null && overlay.enabled)
-                        ++activeCount;
-                }
-            }
-            return activeCount;
+            return active;
         }
 
         object LookupUrpDataCached(Camera camera, int instanceId)
         {
-            int mru = lastHitSlot;
-            if (mru >= 0 && mru < cacheCount)
-            {
-                ref CameraDataCacheEntry mruEntry = ref cache[mru];
-                if (mruEntry.Occupied &&
-                    mruEntry.InstanceId == instanceId &&
-                    ReferenceEquals(mruEntry.Camera, camera))
-                {
-                    ++cacheHits;
-                    return mruEntry.UrpData;
-                }
-            }
-
-            int freeSlot = -1;
-            for (int i = 0; i < cacheCount; ++i)
-            {
-                ref CameraDataCacheEntry entry = ref cache[i];
-                if (entry.Occupied &&
-                    entry.InstanceId == instanceId &&
-                    ReferenceEquals(entry.Camera, camera))
-                {
-                    lastHitSlot = i;
-                    ++cacheHits;
-                    return entry.UrpData;
-                }
-                if (freeSlot < 0 && (!entry.Occupied || ReferenceEquals(entry.Camera, null) || entry.Camera == null))
-                    freeSlot = i;
-            }
-
-            ++cacheMisses;
-            object urpData = null;
-            try { urpData = getUrpCameraData(camera); }
-            catch { urpData = null; }
-
-            // Insert into first free/destroyed slot, grow up to MaxCachedCameras, or evict round-robin.
-            int slot = freeSlot;
-            if (slot < 0)
-            {
-                if (cacheCount < cache.Length)
-                {
-                    slot = cacheCount++;
-                }
-                else
-                {
-                    slot = nextEvictSlot;
-                    nextEvictSlot = (nextEvictSlot + 1) % cache.Length;
-                }
-            }
-
-            ref CameraDataCacheEntry dst = ref cache[slot];
-            dst.Occupied = true;
-            dst.InstanceId = instanceId;
-            dst.Camera = camera;
-            dst.UrpData = urpData;
-            lastHitSlot = slot;
-            return urpData;
+            try { return cache.Get(camera, instanceId); }
+            catch { return null; }
         }
 
-        static Func<Camera, object> BindCameraGetComponent(Type componentType)
-        {
-            var getCompMethod = typeof(Component).GetMethod(
-                "GetComponent",
-                BindingFlags.Instance | BindingFlags.Public,
-                null,
-                new[] { typeof(Type) },
-                null);
-            if (getCompMethod == null) return null;
-
-            try
-            {
-                var typed = (Func<Component, Type, Component>)Delegate.CreateDelegate(
-                    typeof(Func<Component, Type, Component>),
-                    getCompMethod);
-                return cam => cam != null ? (object)typed(cam, componentType) : null;
-            }
-            catch
-            {
-                var singleArg = new object[] { componentType };
-                return cam => cam != null ? getCompMethod.Invoke(cam, singleArg) : null;
-            }
-        }
-
-        static Func<object, int> BindEnumIntGetter(Type targetType, string memberName, out Type memberType)
-        {
-            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
-            var prop = targetType.GetProperty(memberName, flags);
-            if (prop != null && prop.CanRead && (prop.PropertyType.IsEnum || prop.PropertyType == typeof(int)))
-            {
-                var getter = prop.GetGetMethod(false);
-                if (getter != null && !getter.IsStatic)
-                {
-                    memberType = prop.PropertyType;
-                    var dm = new DynamicMethod(
-                        "Ugevr_CamStack_GetProp_" + memberName,
-                        typeof(int),
-                        new[] { typeof(object) },
-                        targetType,
-                        true);
-                    var il = dm.GetILGenerator();
-                    il.Emit(OpCodes.Ldarg_0);
-                    il.Emit(OpCodes.Castclass, prop.DeclaringType);
-                    il.Emit(getter.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, getter);
-                    il.Emit(OpCodes.Ret);
-                    return (Func<object, int>)dm.CreateDelegate(typeof(Func<object, int>));
-                }
-            }
-
-            var field = targetType.GetField(memberName, flags);
-            if (field != null && (field.FieldType.IsEnum || field.FieldType == typeof(int)))
-            {
-                memberType = field.FieldType;
-                var dm = new DynamicMethod(
-                    "Ugevr_CamStack_GetFld_" + memberName,
-                    typeof(int),
-                    new[] { typeof(object) },
-                    targetType,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, field.DeclaringType);
-                il.Emit(OpCodes.Ldfld, field);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, int>)dm.CreateDelegate(typeof(Func<object, int>));
-            }
-
-            memberType = null;
-            return null;
-        }
-
-        static Func<object, IList> BindListGetter(Type targetType, string memberName)
-        {
-            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
-            var prop = targetType.GetProperty(memberName, flags);
-            if (prop != null && prop.CanRead && typeof(IList).IsAssignableFrom(prop.PropertyType))
-            {
-                var getter = prop.GetGetMethod(false);
-                if (getter != null && !getter.IsStatic)
-                {
-                    var dm = new DynamicMethod(
-                        "Ugevr_CamStack_GetListProp_" + memberName,
-                        typeof(IList),
-                        new[] { typeof(object) },
-                        targetType,
-                        true);
-                    var il = dm.GetILGenerator();
-                    il.Emit(OpCodes.Ldarg_0);
-                    il.Emit(OpCodes.Castclass, prop.DeclaringType);
-                    il.Emit(getter.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, getter);
-                    il.Emit(OpCodes.Ret);
-                    return (Func<object, IList>)dm.CreateDelegate(typeof(Func<object, IList>));
-                }
-            }
-
-            var field = targetType.GetField(memberName, flags);
-            if (field != null && typeof(IList).IsAssignableFrom(field.FieldType))
-            {
-                var dm = new DynamicMethod(
-                    "Ugevr_CamStack_GetListFld_" + memberName,
-                    typeof(IList),
-                    new[] { typeof(object) },
-                    targetType,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, field.DeclaringType);
-                il.Emit(OpCodes.Ldfld, field);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, IList>)dm.CreateDelegate(typeof(Func<object, IList>));
-            }
-
-            return null;
-        }
+        struct CameraRole { public int Value; }
     }
 }

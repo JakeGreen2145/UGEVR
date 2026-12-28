@@ -6,7 +6,7 @@ using UGEVR.Controller;
 
 namespace UGEVR.Frontend;
 
-internal sealed class DesktopSavedPlan : Label
+internal sealed class DesktopSavedPlan : TextBox
 {
     string? reviewedRun, reviewedRevision;
     (long Global, long Personal) reviewedSaved;
@@ -14,10 +14,12 @@ internal sealed class DesktopSavedPlan : Label
     internal DesktopSavedPlan()
     {
         Dock = DockStyle.Top;
-        AutoSize = true;
-        MaximumSize = new Size(550, 0);
-        Padding = new Padding(4);
+        Height = 155;
+        Multiline = true;
+        ReadOnly = true;
+        ScrollBars = ScrollBars.Vertical;
         AccessibleName = "Saved profile plan";
+        DesktopTheme.Style(this);
     }
 
     internal static bool Confirm(Form owner, string executable, string changes)
@@ -28,13 +30,17 @@ internal sealed class DesktopSavedPlan : Label
             FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(12)
         };
+        DesktopTheme.Apply(prompt);
         var content = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
         content.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(520, 0), UseMnemonic = false,
             Text = $"Apply these saved changes to {executable} now?\n\n{changes}\n\nUnsaved edits are excluded." });
         var actions = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
         var cancel = new Button { AutoSize = true, Text = "Cancel", DialogResult = DialogResult.Cancel };
         actions.Controls.Add(cancel);
-        actions.Controls.Add(new Button { AutoSize = true, Text = "Apply live", DialogResult = DialogResult.OK });
+        var apply = new Button { AutoSize = true, Text = "Apply live", DialogResult = DialogResult.OK };
+        DesktopTheme.Style(cancel);
+        DesktopTheme.Style(apply, primary: true);
+        actions.Controls.Add(apply);
         content.Controls.Add(actions);
         prompt.Controls.Add(content);
         prompt.CancelButton = cancel;
@@ -74,7 +80,22 @@ internal sealed class DesktopSavedPlan : Label
         reviewedRun = run;
         reviewedRevision = revision;
         reviewedSaved = (saved.GlobalRevision, saved.PersonalRevision);
-        Text = summary;
+        var lines = new List<string> { summary };
+        foreach (var requirement in new[] { "live", "restart" })
+        {
+            var fields = plan.Keys.Where(key => key.StartsWith("desired_", StringComparison.Ordinal))
+                .Select(key => key["desired_".Length..])
+                .Where(field => Get(field + "_apply") == requirement && Get(field + "_pending") == "true")
+                .OrderBy(field => field, StringComparer.Ordinal).ToArray();
+            if (fields.Length == 0) continue;
+            lines.Add("");
+            lines.Add(requirement == "live" ? "Live (applies immediately)" : "Requires game restart");
+            string savedState = requirement == "restart" || Get("operation_result") == "restart_required"
+                ? "Saved for next launch" : "Saved for live apply";
+            foreach (string field in fields)
+                lines.Add($"{Program.ProfileFieldLabel(field)} | Current session {Get("current_" + field)} | {savedState} {Get("desired_" + field)}");
+        }
+        Lines = lines.ToArray();
         InvalidateIfChanged(view, now, () => saved);
         // A modal prompt still pumps refresh events, which may invalidate this review.
         return reviewedRun != null && Get("operation_result") == "live_pending" &&
@@ -119,9 +140,8 @@ internal sealed class DesktopSavedPlan : Label
     {
         if (reviewedRun == null) return;
         string? Get(string key) => current?.GetValueOrDefault(key);
-        if (Get("run_id") != reviewedRun || Get("state") != "active" ||
-            Get("acknowledged_revision") != reviewedRevision || Get("last_command_revision") != reviewedRevision ||
-            Get("injector_status") != "fresh" || Get("rendering_active") != "true" ||
+        if (current == null || Get("run_id") != reviewedRun || reviewedRevision == null ||
+            Get("last_command_revision") != reviewedRevision || !new SessionStatus(current).CanChange(reviewedRevision) ||
             !long.TryParse(Get("injector_sample_utc_ticks"), NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) ||
             ticks <= 0 || ticks > now.Ticks || now.Ticks - ticks > TimeSpan.FromSeconds(10).Ticks)
         {

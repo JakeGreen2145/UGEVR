@@ -7,9 +7,10 @@ using Scheduler = Ugevr.OpenXRD3D11Scheduler;
 
 namespace Ugevr
 {
+    internal enum RenderPipelineKind { BuiltIn, Universal, HighDefinition }
     internal sealed class HiddenAreaMeshPass : IDisposable
     {
-        internal HiddenAreaMeshPass(bool xr, bool enabled) {}
+        internal HiddenAreaMeshPass(bool xr, bool enabled, Action<string> log = null, RenderPipelineKind pipeline = RenderPipelineKind.BuiltIn) {}
         internal struct Scope : IDisposable { public void Dispose() {} }
         internal Scope Begin(Camera camera, RenderTexture target, int index) { return new Scope(); }
         public void Dispose() {}
@@ -63,7 +64,16 @@ namespace UnityEngine.Rendering
 namespace UnityEngine
 {
     enum ColorSpace { Gamma, Linear, Uninitialized }
-    public struct Color { public float r,g,b,a; }
+    public struct Color { public float r,g,b,a; public static Color clear { get { return default(Color); } } }
+#if UGEVR_OPENXR_DEPTH
+    static class GL
+    {
+        internal static void Clear(bool depth, bool color, Color value, float z)
+        {
+            throw new InvalidOperationException("Built-in eyes must never execute the SRP depth clear.");
+        }
+    }
+#endif
     enum ShadowQuality { Disable }
     static class Time { internal static int frameCount = 1; internal static float timeScale = 1; }
     static class QualitySettings
@@ -170,7 +180,7 @@ namespace UnityEngine
         public float m01,m02,m03,m10,m11,m12,m13,m20,m21,m22,m23,m30,m31,m32,m33;
         public float this[int i] { get { return l; } }
         public static Matrix4x4 Frustum(float l,float r,float b,float t,float n,float f)
-        { return new Matrix4x4 { l=l,r=r,b=b,t=t,n=n,f=f }; }
+        { return new Matrix4x4 { l=l,r=r,b=b,t=t,n=n,f=f,m22=-(f+n)/(f-n),m23=-2*f*n/(f-n) }; }
     }
     public class Transform
     {
@@ -218,13 +228,9 @@ namespace UnityEngine
 #endif
             during(this);
             if (onPreRender != null) onPreRender(this);
-#if UGEVR_OPENXR_DEPTH
             if (afterPreRender != null) afterPreRender(this);
-#endif
         }
-#if UGEVR_OPENXR_DEPTH
-        public static CameraCallback afterPreRender;
-#endif
+        public static CameraCallback afterPreRender = null;
     }
 }
 
@@ -238,20 +244,34 @@ namespace Ugevr
 
     sealed class SrpCoordinatorRuntimeHost
     {
-        public bool Active { get { return false; } }
+        public bool ShadowBridgeReady { get { return false; } }
+        public bool Active { get { return true; } }
+        public string Trace = "";
+        public bool DisableOcclusion;
         public struct PairLease : IDisposable
         {
-            public bool Active { get { return false; } }
-            public void Dispose() {}
+            internal SrpCoordinatorRuntimeHost Owner;
+            public bool Active { get { return Owner != null; } }
+            public void Dispose() { if (Active) Owner.Trace += "]"; }
         }
         public struct EyeLease : IDisposable
         {
-            public bool Active { get { return false; } }
-            public void CommitLeftEyeIfAuthorized() { throw new Exception(); }
-            public void Dispose() {}
+            internal SrpCoordinatorRuntimeHost Owner;
+            public bool Active { get { return Owner != null; } }
+            public void CommitLeftEyeIfAuthorized() { Owner.Trace += "+"; }
+            public void Dispose() { if (Active) Owner.Trace += ")"; }
         }
-        public PairLease BeginPair(params object[] args) { throw new Exception(); }
-        public EyeLease BeginEye(params object[] args) { throw new Exception(); }
+        public PairLease BeginPair(params object[] args)
+        {
+            Trace += "[";
+            return new PairLease { Owner = this };
+        }
+        public EyeLease BeginEye(int index, params object[] args)
+        {
+            DisableOcclusion = (bool)args[args.Length - 1];
+            Trace += "(" + index;
+            return new EyeLease { Owner = this };
+        }
     }
 
     static class ViewmodelPass { internal static bool BuiltIn = true; }
@@ -276,7 +296,7 @@ namespace Ugevr
         }
         internal static Status snapshot = new Status {
             RequiredRestart = Restart.None, LastOutcome = Outcome.Inactive, Generation = 0, Finished = 0,
-            LoaderError = 0, SessionState = 0,
+            LoaderError = 0, SessionState = 5,
             Stage = 0, Failure = int.MinValue, DestroyColor = 0, DestroySpace = 0, DestroySession = 0, DestroyInstance = 0
         };
         internal static Outcome submitOutcome = Outcome.Submitted;

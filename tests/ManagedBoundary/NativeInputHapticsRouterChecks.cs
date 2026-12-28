@@ -4,18 +4,6 @@ using static NativeInputFixtures;
 
 static class NativeInputHapticsRouterChecks
 {
-    private sealed class FakeControllerSource : INativeInputControllerSource
-    {
-        public bool Connected = true;
-        public bool TrySampleControllers(ref NativeInputControllerPair pair)
-        {
-            if (!Connected) return false;
-            pair.Left.Connected = 1u;
-            pair.Right.Connected = 1u;
-            return true;
-        }
-    }
-
     private sealed class FakeHapticsSink : INativeInputHapticsSink
     {
         public int LeftPulses;
@@ -56,49 +44,6 @@ static class NativeInputHapticsRouterChecks
         }
     }
 
-    private sealed class FakeNativeInputTransport : INativeInputAbiTransport
-    {
-        public uint Profile;
-        public uint SixDofFlags;
-        public uint HapticsActive;
-        public float LeftAmp;
-        public float RightAmp;
-        public ulong Sequence;
-        public int ReadCalls;
-        public int ProfileCalls;
-        public int SixDofCalls;
-
-        public int SetRoutingProfile(uint abiVersion, uint profile)
-        {
-            ProfileCalls++;
-            Profile = profile;
-            return 0;
-        }
-
-        public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership)
-        {
-            SixDofCalls++;
-            SixDofFlags = ownership.Flags;
-            return 0;
-        }
-
-        public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds) { return 0; }
-        public int BeginUnityFrame(uint abiVersion, float deltaSeconds) { return 0; }
-
-        public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics)
-        {
-            ReadCalls++;
-            diagnostics.Profile = Profile;
-            diagnostics.HapticsActive = HapticsActive;
-            diagnostics.HapticsLeftAmplitude = LeftAmp;
-            diagnostics.HapticsRightAmplitude = RightAmp;
-            diagnostics.HapticsSequence = Sequence;
-            return 0;
-        }
-
-        public void Reset() { Profile = 0u; SixDofFlags = 0u; HapticsActive = 0u; }
-    }
-
     public static void Run(Action<bool, string> assert)
     {
         // 1. Env opt-in defaults OFF.
@@ -121,18 +66,15 @@ static class NativeInputHapticsRouterChecks
             "DualWield preset resolves both hands");
 
         // 3. Disabled router performs zero P/Invokes, zero sink calls, and allocates 0 B.
-        var transport = new FakeNativeInputTransport { HapticsActive = 1u, LeftAmp = 0.8f, RightAmp = 0.5f, Sequence = 1UL };
+        var transport = RecordingTransport.WithHaptics(0.8f, 0.5f);
         var bridge = new NativeInputCoordinatorBridge(true, transport);
         var sink = new FakeHapticsSink();
         var disabled = new NativeInputHapticsRouter(false, sink);
 
-        long disabledBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 200; i++)
+        NoAllocations.OnAnyThread(assert, 200, i =>
         {
             if (disabled.PollAndDispatch(bridge, true)) throw new Exception("Disabled router must return false");
-        }
-        long disabledAlloc = GC.GetTotalAllocatedBytes(true) - disabledBefore;
-        assert(disabledAlloc == 0L, "Disabled NativeInputHapticsRouter allocates 0 B (got " + disabledAlloc + ")");
+        });
         assert(transport.ReadCalls == 0 && sink.LeftPulses == 0 && sink.RightPulses == 0 && sink.StopCalls == 0,
             "Disabled NativeInputHapticsRouter performs zero P/Invokes and zero sink calls");
 
@@ -149,15 +91,11 @@ static class NativeInputHapticsRouterChecks
             "Unchanged haptics sequence does not emit duplicate pulses");
 
         // 0 B steady-state allocation across 500 polls with incrementing sequences.
-        long steadyBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 500; i++)
+        NoAllocations.OnAnyThread(assert, 500, i =>
         {
             transport.Sequence = (ulong)(i + 2);
             if (!router.PollAndDispatch(bridge, true)) throw new Exception("Steady-state PollAndDispatch failed");
-        }
-        long steadyAlloc = GC.GetTotalAllocatedBytes(true) - steadyBefore;
-        assert(steadyAlloc == 0L,
-            "NativeInputHapticsRouter.PollAndDispatch allocates 0 B in steady state (got " + steadyAlloc + ")");
+        });
 
         // Focus loss stops active rumble exactly once (never stuck).
         assert(!router.PollAndDispatch(bridge, false) && sink.StopCalls == 1,
@@ -230,7 +168,7 @@ static class NativeInputHapticsRouterChecks
 
     private static void RunRuntimeHostHapticsIntegrationChecks(Action<bool, string> assert)
     {
-        var transport = new FakeNativeInputTransport { HapticsActive = 1u, LeftAmp = 0.6f, RightAmp = 0.4f, Sequence = 1UL };
+        var transport = RecordingTransport.WithHaptics(0.6f, 0.4f);
         var bridge = new NativeInputCoordinatorBridge(true, transport);
         var source = new FakeControllerSource();
         var sink = new FakeHapticsSink();
@@ -243,15 +181,13 @@ static class NativeInputHapticsRouterChecks
             "Host starts cleanly with disabled haptics router");
         assert(hostDisabledHaptics.Tick(0.011f, true, NativeInputSixDofFlags.None), "Warm tick succeeds");
 
-        long disabledSteadyBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 300; i++)
+        NoAllocations.OnAnyThread(assert, 300, i =>
         {
             if (!hostDisabledHaptics.Tick(0.011f, true, NativeInputSixDofFlags.None))
                 throw new Exception("Disabled-haptics host Tick failed");
-        }
-        long disabledSteadyAlloc = GC.GetTotalAllocatedBytes(true) - disabledSteadyBefore;
-        assert(disabledSteadyAlloc == 0L && transport.ReadCalls == 0 && sink.LeftPulses == 0 && sink.StopCalls == 0,
-            "Disabled haptics in NativeInputRuntimeHost allocates 0 B and makes zero haptics calls (got " + disabledSteadyAlloc + ")");
+        });
+        assert(transport.ReadCalls == 0 && sink.LeftPulses == 0 && sink.StopCalls == 0,
+            "Disabled haptics in NativeInputRuntimeHost makes zero haptics calls");
         hostDisabledHaptics.Shutdown("done");
 
         // 2. Enabled haptics router wired into active host: 0 B steady-state dispatch, focus-loss stop + throwing-stop retry,
@@ -268,16 +204,12 @@ static class NativeInputHapticsRouterChecks
             transport.SixDofFlags == (uint)enabledRouter.EffectiveSixDofFlags,
             "Host Tick dispatches haptics and synchronizes 6DOF preset flags");
 
-        long steadyBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 300; i++)
+        NoAllocations.OnAnyThread(assert, 300, i =>
         {
             transport.Sequence = (ulong)(20 + i);
             if (!host.Tick(0.011f, true, NativeInputSixDofFlags.None))
                 throw new Exception("Active-haptics host Tick failed");
-        }
-        long steadyAlloc = GC.GetTotalAllocatedBytes(true) - steadyBefore;
-        assert(steadyAlloc == 0L,
-            "NativeInputRuntimeHost.Tick with enabled haptics allocates 0 B in steady state (got " + steadyAlloc + ")");
+        });
 
         // Focus loss with throwing StopAll -> Tick catches safely, quiesces haptics, and retries on next Tick.
         sink.ThrowOnNextStop = true;

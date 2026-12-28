@@ -56,9 +56,80 @@ namespace Ugevr
         }
     }
 
+    // A Unity instance ID may be reused. Only a live component on the same
+    // camera wrapper can satisfy a lookup. Never cache absent components.
+    internal sealed class SrpCameraComponentCache
+    {
+        struct Entry
+        {
+            internal Camera Camera;
+            internal int Id;
+            internal object Data;
+        }
+
+        readonly Entry[] entries;
+        readonly Func<Camera, object> lookup;
+        int count, next, last;
+        internal long Hits, Misses;
+
+        internal SrpCameraComponentCache(Type type, Func<Camera, object> lookup, int capacity = 0)
+        {
+            this.lookup = lookup ?? SrpGuardBindings.CameraComponent(type);
+            // Injected scanner lookups may change between calls. Only the
+            // classifier explicitly requests caching its injected camera data.
+            if (lookup == null || capacity > 0) entries = new Entry[capacity > 0 ? capacity : 4];
+        }
+
+        internal void Clear()
+        {
+            if (count != 0) Array.Clear(entries, 0, count);
+            count = next = last = 0;
+        }
+
+        internal object Get(Camera camera) =>
+            entries == null ? lookup(camera) : Get(camera, camera.GetInstanceID());
+
+        internal object Get(Camera camera, int id)
+        {
+            int free = -1;
+            for (int i = 0; i < count; ++i)
+            {
+                int slot = (last + i) % count;
+                ref var entry = ref entries[slot];
+                if (entry.Id == id && ReferenceEquals(entry.Camera, camera))
+                {
+                    if (SrpGuardBindings.IsNullOrDestroyed(entry.Data))
+                    {
+                        free = slot;
+                        break;
+                    }
+                    ++Hits;
+                    last = slot;
+                    return entry.Data;
+                }
+                if (free < 0 && entry.Camera == null) free = slot;
+            }
+            ++Misses;
+            var data = lookup(camera);
+            if (SrpGuardBindings.IsNullOrDestroyed(data)) return null;
+            if (free < 0 && count < entries.Length) free = count++;
+            if (free < 0)
+            {
+                free = next;
+                next = (next + 1) % entries.Length;
+            }
+            last = free;
+            entries[free] = new Entry { Camera = camera, Id = id, Data = data };
+            return data;
+        }
+    }
+
     // Bind on discovery so each eye can read and restore state without boxing.
     internal static class SrpGuardBindings
     {
+        internal static Func<Camera, object> CameraComponent(Type type) =>
+            camera => camera != null ? camera.GetComponent(type) : null;
+
         internal struct ResolvedMember
         {
             public MethodInfo GetMethod;
@@ -142,87 +213,6 @@ namespace Ugevr
             if (obj == null) return true;
             var uo = obj as UnityEngine.Object;
             return !ReferenceEquals(uo, null) && uo == null;
-        }
-
-        internal static void BindBoolMember(
-            Type type,
-            string memberName,
-            out Func<object, bool> getter,
-            out Action<object, bool> setter)
-        {
-            getter = null;
-            setter = null;
-            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
-
-            var prop = type.GetProperty(memberName, flags);
-            if (prop != null && prop.PropertyType == typeof(bool) && prop.CanRead && prop.CanWrite)
-            {
-                var gm = prop.GetGetMethod(false);
-                var sm = prop.GetSetMethod(false);
-                if (gm != null && !gm.IsStatic && sm != null && !sm.IsStatic)
-                {
-                    getter = SrpReflection.BindGetter<bool>(prop.DeclaringType, prop);
-                    setter = CompileBoolPropertySetter(prop.DeclaringType, sm);
-                    return;
-                }
-            }
-
-            var field = type.GetField(memberName, flags);
-            if (field != null && field.FieldType == typeof(bool))
-            {
-                getter = CompileBoolFieldGetter(field);
-                setter = CompileBoolFieldSetter(field);
-            }
-        }
-
-        static Action<object, bool> CompileBoolPropertySetter(Type declaringType, MethodInfo setMethod)
-        {
-            var dm = new DynamicMethod(
-                "Ugevr_Srp_SetProp_" + declaringType.Name,
-                typeof(void),
-                new[] { typeof(object), typeof(bool) },
-                declaringType,
-                true);
-            var il = dm.GetILGenerator();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Castclass, declaringType);
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(setMethod.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, setMethod);
-            il.Emit(OpCodes.Ret);
-            return (Action<object, bool>)dm.CreateDelegate(typeof(Action<object, bool>));
-        }
-
-        static Func<object, bool> CompileBoolFieldGetter(FieldInfo field)
-        {
-            var dm = new DynamicMethod(
-                "Ugevr_Srp_GetFld_" + field.DeclaringType.Name,
-                typeof(bool),
-                new[] { typeof(object) },
-                field.DeclaringType,
-                true);
-            var il = dm.GetILGenerator();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Castclass, field.DeclaringType);
-            il.Emit(OpCodes.Ldfld, field);
-            il.Emit(OpCodes.Ret);
-            return (Func<object, bool>)dm.CreateDelegate(typeof(Func<object, bool>));
-        }
-
-        static Action<object, bool> CompileBoolFieldSetter(FieldInfo field)
-        {
-            var dm = new DynamicMethod(
-                "Ugevr_Srp_SetFld_" + field.DeclaringType.Name,
-                typeof(void),
-                new[] { typeof(object), typeof(bool) },
-                field.DeclaringType,
-                true);
-            var il = dm.GetILGenerator();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Castclass, field.DeclaringType);
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Stfld, field);
-            il.Emit(OpCodes.Ret);
-            return (Action<object, bool>)dm.CreateDelegate(typeof(Action<object, bool>));
         }
     }
 
@@ -316,7 +306,7 @@ namespace Ugevr
                 var field = typeof(RenderTexture).GetField(memberName, flags);
                 if (field != null && field.FieldType == typeof(int))
                 {
-                    var dm = new DynamicMethod("Ugevr_Rt_" + memberName, typeof(int), new[] { typeof(RenderTexture) }, typeof(SrpEyeTargetFormat), true);
+                    var dm = SrpReflection.NewMethod(typeof(Func<RenderTexture, int>), "Ugevr_Rt_" + memberName);
                     var il = dm.GetILGenerator();
                     il.Emit(OpCodes.Ldarg_0);
                     il.Emit(OpCodes.Ldfld, field);

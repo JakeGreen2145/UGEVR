@@ -19,6 +19,29 @@ namespace Ugevr
         OverBudget = 3
     }
 
+    // One window per policy. A change of direction or a pressured sample
+    // breaks the streak. Each step consumes a full window, even at a limit.
+    internal struct HeadroomWindow
+    {
+        SrpStereoHeadroomState previous;
+        int count;
+
+        internal bool Ready(SrpStereoHeadroomState state, int overBudgetFrames, int optimalFrames)
+        {
+            if (state != previous)
+            {
+                previous = state;
+                count = 0;
+            }
+            if (state != SrpStereoHeadroomState.OverBudget && state != SrpStereoHeadroomState.Optimal)
+                return false;
+            if (++count < (state == SrpStereoHeadroomState.OverBudget ? overBudgetFrames : optimalFrames))
+                return false;
+            count = 0;
+            return true;
+        }
+    }
+
     public readonly struct SrpStereoQualityPresetConfig
     {
         public const string EnvEnableQualityPreset = "UGEVR_SRP_QUALITY_PRESET";
@@ -99,8 +122,7 @@ namespace Ugevr
             float optimalThresholdRatio = DefaultOptimalThresholdRatio,
             Func<string, string> getEnv = null)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnableQualityPreset), configEnabled);
+            bool enabled = RuntimeSettings.Flag(EnvEnableQualityPreset, configEnabled, getEnv);
             return new SrpStereoQualityPresetConfig(
                 enabled,
                 initialPreset,
@@ -239,8 +261,7 @@ namespace Ugevr
         SrpPostFxSafetyMask presetPostFxMask;
         float emaFrameTimeMs;
         bool msaaReduced;
-        int overBudgetStreak;
-        int optimalStreak;
+        HeadroomWindow window;
         long validSamples;
         long rejectedSamples;
         long stepDownCount;
@@ -264,10 +285,7 @@ namespace Ugevr
             targetFrameBudgetMs = 1000f / config.TargetRefreshHz;
             overBudgetThresholdMs = targetFrameBudgetMs * config.OverBudgetThresholdRatio;
             optimalThresholdMs = targetFrameBudgetMs * config.OptimalThresholdRatio;
-            activePreset = config.InitialPreset;
-            headroom = config.Enabled ? SrpStereoHeadroomState.Optimal : SrpStereoHeadroomState.Disabled;
-            CachePresetDerivedFields(activePreset);
-            currentRenderScale = ClampToCachedBounds(GetPresetBaseScale(activePreset));
+            Reset();
         }
 
         public bool SetPreset(SrpStereoQualityPreset preset)
@@ -278,26 +296,16 @@ namespace Ugevr
             if (activePreset == preset)
                 return true;
 
-            activePreset = preset;
-            CachePresetDerivedFields(preset);
-            currentRenderScale = ClampToCachedBounds(GetPresetBaseScale(preset));
-            msaaReduced = false;
-            overBudgetStreak = 0;
-            optimalStreak = 0;
+            ApplyPreset(preset);
             ++presetChanges;
             return true;
         }
 
         public void Reset()
         {
-            activePreset = config.InitialPreset;
+            ApplyPreset(config.InitialPreset);
             headroom = config.Enabled ? SrpStereoHeadroomState.Optimal : SrpStereoHeadroomState.Disabled;
-            CachePresetDerivedFields(activePreset);
-            currentRenderScale = ClampToCachedBounds(GetPresetBaseScale(activePreset));
             emaFrameTimeMs = 0f;
-            msaaReduced = false;
-            overBudgetStreak = 0;
-            optimalStreak = 0;
             validSamples = 0;
             rejectedSamples = 0;
             stepDownCount = 0;
@@ -325,63 +333,36 @@ namespace Ugevr
                 emaFrameTimeMs = emaFrameTimeMs + config.EmaAlpha * (frameTimeMs - emaFrameTimeMs);
             ++validSamples;
 
-            if (emaFrameTimeMs >= overBudgetThresholdMs)
+            headroom = emaFrameTimeMs >= overBudgetThresholdMs ? SrpStereoHeadroomState.OverBudget :
+                emaFrameTimeMs <= optimalThresholdMs ? SrpStereoHeadroomState.Optimal : SrpStereoHeadroomState.Pressured;
+            if (window.Ready(headroom, config.StepDownHysteresisFrames, config.StepUpHysteresisFrames))
             {
-                headroom = SrpStereoHeadroomState.OverBudget;
-                ++overBudgetStreak;
-                optimalStreak = 0;
-
-                if (overBudgetStreak >= config.StepDownHysteresisFrames)
-                {
-                    overBudgetStreak = 0;
-                    float nextScale = currentRenderScale - config.ScaleStep;
-                    if (nextScale < effectiveMinScale) nextScale = effectiveMinScale;
-                    if (nextScale < currentRenderScale - ScaleEpsilon)
-                    {
-                        currentRenderScale = nextScale;
-                        ++stepDownCount;
-                    }
-                    else if (!msaaReduced && presetMaxMsaa > 2)
-                    {
-                        msaaReduced = true;
-                        ++stepDownCount;
-                    }
-                }
+                if (headroom == SrpStereoHeadroomState.OverBudget) StepDown();
+                else StepUp();
             }
-            else if (emaFrameTimeMs <= optimalThresholdMs)
-            {
-                headroom = SrpStereoHeadroomState.Optimal;
-                ++optimalStreak;
-                overBudgetStreak = 0;
+            return true;
+        }
 
-                if (optimalStreak >= config.StepUpHysteresisFrames)
-                {
-                    optimalStreak = 0;
-                    if (msaaReduced)
-                    {
-                        msaaReduced = false;
-                        ++stepUpCount;
-                    }
-                    else
-                    {
-                        float nextScale = currentRenderScale + config.ScaleStep;
-                        if (nextScale > effectiveMaxScale) nextScale = effectiveMaxScale;
-                        if (nextScale > currentRenderScale + ScaleEpsilon)
-                        {
-                            currentRenderScale = nextScale;
-                            ++stepUpCount;
-                        }
-                    }
-                }
-            }
+        // Reduce scale before sacrificing MSAA. Recover in reverse order.
+        void StepDown()
+        {
+            float next = Math.Max(effectiveMinScale, currentRenderScale - config.ScaleStep);
+            if (next < currentRenderScale - ScaleEpsilon) currentRenderScale = next;
+            else if (!msaaReduced && presetMaxMsaa > 2) msaaReduced = true;
+            else return;
+            ++stepDownCount;
+        }
+
+        void StepUp()
+        {
+            if (msaaReduced) msaaReduced = false;
             else
             {
-                headroom = SrpStereoHeadroomState.Pressured;
-                overBudgetStreak = 0;
-                optimalStreak = 0;
+                float next = Math.Min(effectiveMaxScale, currentRenderScale + config.ScaleStep);
+                if (next <= currentRenderScale + ScaleEpsilon) return;
+                currentRenderScale = next;
             }
-
-            return true;
+            ++stepUpCount;
         }
 
         public SrpStereoQualityRecommendation GetRecommendation()
@@ -428,88 +409,21 @@ namespace Ugevr
                 presetChanges);
         }
 
-        float GetEffectiveMinScale(SrpStereoQualityPreset preset)
-        {
-            float presetMin = GetPresetMinScale(preset);
-            float effective = presetMin > config.MinRenderScale ? presetMin : config.MinRenderScale;
-            if (effective > config.MaxRenderScale) effective = config.MaxRenderScale;
-            return effective;
-        }
+        float ClampScale(float value) => Math.Max(config.MinRenderScale, Math.Min(config.MaxRenderScale, value));
 
-        float GetEffectiveMaxScale(SrpStereoQualityPreset preset)
+        void ApplyPreset(SrpStereoQualityPreset preset)
         {
-            float presetMax = GetPresetMaxScale(preset);
-            float effective = presetMax < config.MaxRenderScale ? presetMax : config.MaxRenderScale;
-            if (effective < config.MinRenderScale) effective = config.MinRenderScale;
-            return effective;
-        }
-
-        void CachePresetDerivedFields(SrpStereoQualityPreset preset)
-        {
-            effectiveMinScale = GetEffectiveMinScale(preset);
-            effectiveMaxScale = GetEffectiveMaxScale(preset);
-            presetMaxMsaa = GetPresetMaxMsaa(preset);
-            presetPostFxMask = GetPresetPostFxMask(preset);
-        }
-
-        float ClampToCachedBounds(float scale)
-        {
-            float minScale = effectiveMinScale;
-            float maxScale = effectiveMaxScale;
-            if (minScale > maxScale) minScale = maxScale;
-            if (scale < minScale) return minScale;
-            if (scale > maxScale) return maxScale;
-            return scale;
-        }
-
-        static float GetPresetBaseScale(SrpStereoQualityPreset preset)
-        {
-            switch (preset)
-            {
-                case SrpStereoQualityPreset.Conservative: return 1.0f;
-                case SrpStereoQualityPreset.Performance: return 0.85f;
-                default: return 1.0f;
-            }
-        }
-
-        static float GetPresetMinScale(SrpStereoQualityPreset preset)
-        {
-            switch (preset)
-            {
-                case SrpStereoQualityPreset.Conservative: return 0.75f;
-                case SrpStereoQualityPreset.Performance: return 0.50f;
-                default: return 0.65f;
-            }
-        }
-
-        static float GetPresetMaxScale(SrpStereoQualityPreset preset)
-        {
-            switch (preset)
-            {
-                case SrpStereoQualityPreset.Conservative: return 1.25f;
-                case SrpStereoQualityPreset.Performance: return 1.00f;
-                default: return 1.15f;
-            }
-        }
-
-        static int GetPresetMaxMsaa(SrpStereoQualityPreset preset)
-        {
-            switch (preset)
-            {
-                case SrpStereoQualityPreset.Performance: return 2;
-                default: return 4;
-            }
-        }
-
-        static SrpPostFxSafetyMask GetPresetPostFxMask(SrpStereoQualityPreset preset)
-        {
-            switch (preset)
-            {
-                case SrpStereoQualityPreset.Performance:
-                    return SrpPostFxSafetyMask.DefaultVrComfort | SrpPostFxSafetyMask.FilmGrain | SrpPostFxSafetyMask.Bloom;
-                default:
-                    return SrpPostFxSafetyMask.DefaultVrComfort;
-            }
+            activePreset = preset;
+            window = default;
+            msaaReduced = false;
+            bool performance = preset == SrpStereoQualityPreset.Performance;
+            bool conservative = preset == SrpStereoQualityPreset.Conservative;
+            effectiveMinScale = ClampScale(performance ? .50f : conservative ? .75f : .65f);
+            effectiveMaxScale = ClampScale(performance ? 1f : conservative ? 1.25f : 1.15f);
+            currentRenderScale = ClampScale(performance ? .85f : 1f);
+            presetMaxMsaa = performance ? 2 : 4;
+            presetPostFxMask = SrpPostFxSafetyMask.DefaultVrComfort;
+            if (performance) presetPostFxMask |= SrpPostFxSafetyMask.FilmGrain | SrpPostFxSafetyMask.Bloom;
         }
     }
 }

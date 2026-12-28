@@ -5,23 +5,6 @@ using Valve.VR;
 
 static class NativeInputControllerProfileWiringChecks
 {
-    private sealed class FakeControllerSource : INativeInputControllerSource
-    {
-        public float LeftY = 0.0f;
-        public float RightX = 0.0f;
-        public float RightTrigger = 0.0f;
-
-        public bool TrySampleControllers(ref NativeInputControllerPair pair)
-        {
-            pair.Left.Connected = 1u;
-            pair.Left.ThumbstickY = LeftY;
-            pair.Right.Connected = 1u;
-            pair.Right.ThumbstickX = RightX;
-            pair.Right.Trigger = RightTrigger;
-            return true;
-        }
-    }
-
     public static void Run(Action<bool, string> assert)
     {
         // 1. Disabled opt-in allocates 0 B and returns default configs without mutating state.
@@ -180,7 +163,7 @@ static class NativeInputControllerProfileWiringChecks
 
         // 4. OpenVR & OpenXR end-to-end 1,000 steady-state 0 B ticks with profile-calibrated configs + teardown reset.
         var routing = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
-        var transport = new RoutingTransport();
+        var transport = new RecordingTransport();
         var bridge = new NativeInputCoordinatorBridge(true, transport);
         var ctrlSource = new FakeControllerSource();
 
@@ -214,17 +197,15 @@ static class NativeInputControllerProfileWiringChecks
             "OpenVR pointer ray attaches with calibrated Index config");
 
         vrHost.Tick(0.011f, true, NativeInputSixDofFlags.None);
-        long vrBefore = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 1000; i++)
+        NoAllocations.OnCurrentThread(assert, 1000, i =>
         {
             ctrlSource.LeftY = 0.75f;
             ctrlSource.RightX = (i % 40 == 0) ? 0.90f : 0.0f;
             ctrlSource.RightTrigger = (i % 40) < 20 ? 0.85f : 0.15f;
             vrHost.Tick(0.011f, true, NativeInputSixDofFlags.None);
-        }
-        long vrAlloc = GC.GetAllocatedBytesForCurrentThread() - vrBefore;
-        assert(vrAlloc == 0L && vrHost.LastPointerRayState.Valid && vrHost.LastComfortOutput.Valid,
-            "OpenVR profile-calibrated 1,000 steady-state ticks allocate 0 B (got " + vrAlloc + ")");
+        });
+        assert(vrHost.LastPointerRayState.Valid && vrHost.LastComfortOutput.Valid,
+            "OpenVR keeps calibrated pointer and comfort outputs valid");
 
         NativeInputRuntimeHost vrRef = vrHost;
         var vrTerm = default(NativeInputPointerRayState);
@@ -262,17 +243,15 @@ static class NativeInputControllerProfileWiringChecks
 
         xrCtrl.UpdateFromActionValues(true, 1000L, true, 0.0f, 0.75f, 0.0f, 0.0f, 0u, true, 0.90f, 0.0f, 0.85f, 0.0f, 0u);
         xrHost.Tick(0.011f, true, NativeInputSixDofFlags.None);
-        long xrBefore = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 1000; i++)
+        NoAllocations.OnCurrentThread(assert, 1000, i =>
         {
             float rx = (i % 40 == 0) ? 0.90f : 0.0f;
             float trig = (i % 40) < 20 ? 0.85f : 0.15f;
             xrCtrl.UpdateFromActionValues(true, 2000L + i, true, 0.0f, 0.75f, 0.0f, 0.0f, 0u, true, rx, 0.0f, trig, 0.0f, 0u);
             xrHost.Tick(0.011f, true, NativeInputSixDofFlags.None);
-        }
-        long xrAlloc = GC.GetAllocatedBytesForCurrentThread() - xrBefore;
-        assert(xrAlloc == 0L && xrHost.LastPointerRayState.Valid && xrHost.LastComfortOutput.Valid,
-            "OpenXR profile-calibrated 1,000 steady-state ticks allocate 0 B (got " + xrAlloc + ")");
+        });
+        assert(xrHost.LastPointerRayState.Valid && xrHost.LastComfortOutput.Valid,
+            "OpenXR keeps calibrated pointer and comfort outputs valid");
 
         NativeInputRuntimeHost xrRef = xrHost;
         var xrTerm = default(NativeInputPointerRayState);

@@ -39,31 +39,10 @@ namespace Ugevr
             Func<string, string> getEnv = null,
             int maxOverlays = DefaultMaxOverlays)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnableOverlayStereo), configEnabled);
+            bool enabled = RuntimeSettings.Flag(EnvEnableOverlayStereo, configEnabled, getEnv);
             return enabled
                 ? new SrpOverlayStackStereoConfig(true, maxOverlays)
                 : new SrpOverlayStackStereoConfig(false, maxOverlays);
-        }
-    }
-
-    // Preserves both the primary setup failure and the rollback restoration failure
-    // whenever configuring an Overlay camera faults and reverse rollback also throws.
-    public sealed class SrpOverlayStereoRollbackException : InvalidOperationException
-    {
-        public Exception PrimaryException { get; }
-        public Exception RollbackException { get; }
-
-        public SrpOverlayStereoRollbackException(Exception primaryException, Exception rollbackException)
-            : base(
-                "Overlay stack stereo setup failed (" +
-                (primaryException != null ? primaryException.Message : "unknown") +
-                ") and rollback restoration also failed (" +
-                (rollbackException != null ? rollbackException.Message : "unknown") + ").",
-                primaryException)
-        {
-            PrimaryException = primaryException;
-            RollbackException = rollbackException;
         }
     }
 
@@ -135,7 +114,7 @@ namespace Ugevr
     // overlay camera's prior transform/view/projection state BEFORE mutating, fails closed
     // on stack overflow without partial mutation, skips disabled/destroyed overlays safely,
     // and restores in reverse acquisition order while preserving double-throw exceptions.
-    public sealed class SrpOverlayStackStereoCoordinator
+    public sealed class SrpOverlayStackStereoCoordinator : ISrpEyeFeature
     {
         struct SavedOverlayState
         {
@@ -147,9 +126,6 @@ namespace Ugevr
             public Matrix4x4 View;
             public SrpOverlayMatrixRestoreMode ProjectionRestoreMode;
             public SrpOverlayMatrixRestoreMode ViewRestoreMode;
-            public bool MutatedTransform;
-            public bool MutatedProjection;
-            public bool MutatedView;
         }
 
         public struct EyeScope : IDisposable
@@ -183,7 +159,7 @@ namespace Ugevr
                 {
                     var current = owner;
                     owner = null;
-                    current.EndEye(generation);
+                    current.lifetime.End(current, EyeFeature.OverlayStereo, generation);
                 }
             }
         }
@@ -193,8 +169,8 @@ namespace Ugevr
         readonly Camera[] scratchStack;
         readonly SavedOverlayState[] savedStates;
 
-        bool inScope;
-        long scopeGeneration;
+        SrpFeatureLifetime lifetime;
+        ViewmodelPass.Eye alignedChild;
         int activeCount;
         int lastRequiredOverlayCount;
         bool lastOverflowed;
@@ -204,13 +180,13 @@ namespace Ugevr
         long disabledOverlaysSkipped;
         long destroyedOverlaysSkipped;
         long stackOverflows;
-        long rollbacksPerformed;
-        long rollbackFailures;
 
         public SrpOverlayStackStereoConfig Config => config;
         public SrpCameraStackClassifier Classifier => classifier;
         public bool Enabled => config.Enabled;
-        public bool IsInScope => inScope;
+        public bool IsInScope => lifetime.Busy;
+        internal long ScopesStarted => scopesStarted;
+        internal long RollbackFailures => lifetime.Failures;
         public int ActiveOverlayCount => activeCount;
 
         public static SrpOverlayStackStereoCoordinator CreateForUnity(
@@ -243,15 +219,15 @@ namespace Ugevr
             disabledOverlaysSkipped = 0;
             destroyedOverlaysSkipped = 0;
             stackOverflows = 0;
-            rollbacksPerformed = 0;
-            rollbackFailures = 0;
+            lifetime.Rollbacks = 0;
+            lifetime.Failures = 0;
         }
 
         public SrpOverlayStackStereoDiagnostics ReadDiagnostics()
         {
             return new SrpOverlayStackStereoDiagnostics(
                 config.Enabled,
-                inScope,
+                lifetime.Busy,
                 activeCount,
                 lastRequiredOverlayCount,
                 lastOverflowed,
@@ -260,8 +236,39 @@ namespace Ugevr
                 disabledOverlaysSkipped,
                 destroyedOverlaysSkipped,
                 stackOverflows,
-                rollbacksPerformed,
-                rollbackFailures);
+                lifetime.Rollbacks,
+                lifetime.Failures);
+        }
+
+        bool TryReadStack(Camera camera, out int count, out EyeScope refused)
+        {
+            count = 0;
+            refused = default;
+            if (!config.Enabled || lifetime.Busy || classifier == null || camera == null) return false;
+            if (classifier.TryReadOverlayStack(camera, scratchStack, out count,
+                out lastRequiredOverlayCount, out lastOverflowed)) return count != 0;
+            Array.Clear(scratchStack, 0, count);
+            if (lastOverflowed)
+            {
+                ++stackOverflows;
+                refused = new EyeScope(null, 0, false, 0, lastRequiredOverlayCount, true);
+            }
+            return false;
+        }
+
+        // Aligned children already follow the base transform. Adopt the existing
+        // camera borrow so early eye teardown can unwind it without a second pose write.
+        internal EyeScope TrackAligned(Camera camera, Camera child, ViewmodelPass.Eye eye)
+        {
+            if (!TryReadStack(camera, out int count, out var refused)) return refused;
+            bool exact = count == 1 && ReferenceEquals(scratchStack[0], child);
+            Array.Clear(scratchStack, 0, count);
+            if (!exact) return default;
+            alignedChild = eye;
+            activeCount = 1;
+            ++scopesStarted;
+            ++overlaysConfigured;
+            return new EyeScope(this, lifetime.Begin(), true, 1, 1, false);
         }
 
         // Begins a reversible per-eye stereo pose/projection scope across all active, non-destroyed
@@ -280,42 +287,11 @@ namespace Ugevr
             Matrix4x4 eyeWorldToCamera = default(Matrix4x4),
             SrpOverlayMatrixRestoreMode viewRestoreMode = SrpOverlayMatrixRestoreMode.Unspecified)
         {
-            if (!config.Enabled || inScope || classifier == null || IsNullOrDestroyed(baseCamera))
-                return default(EyeScope);
-            if (!IsValidRestoreMode(projectionRestoreMode))
-                return default(EyeScope);
-            if (applyWorldToCameraMatrix && !IsValidRestoreMode(viewRestoreMode))
-                return default(EyeScope);
+            if (!IsValidRestoreMode(projectionRestoreMode) ||
+                (applyWorldToCameraMatrix && !IsValidRestoreMode(viewRestoreMode))) return default;
+            if (!TryReadStack(baseCamera, out int writtenCount, out var refused)) return refused;
 
-            int writtenCount;
-            int requiredCount;
-            bool truncated;
-            bool stackOk = classifier.TryReadOverlayStack(
-                baseCamera,
-                scratchStack,
-                out writtenCount,
-                out requiredCount,
-                out truncated);
-
-            lastRequiredOverlayCount = requiredCount;
-            lastOverflowed = truncated;
-
-            if (!stackOk)
-            {
-                ClearScratchStack(writtenCount);
-                if (truncated)
-                {
-                    ++stackOverflows;
-                    return new EyeScope(null, 0L, false, 0, requiredCount, true);
-                }
-                return default(EyeScope);
-            }
-
-            if (writtenCount <= 0)
-                return default(EyeScope);
-
-            long gen = ++scopeGeneration;
-            inScope = true;
+            long gen = lifetime.Begin();
             activeCount = 0;
             ++scopesStarted;
 
@@ -326,7 +302,7 @@ namespace Ugevr
                     Camera overlay = scratchStack[i];
                     scratchStack[i] = null;
 
-                    if (IsNullOrDestroyed(overlay))
+                    if (overlay == null)
                     {
                         ++destroyedOverlaysSkipped;
                         continue;
@@ -339,99 +315,58 @@ namespace Ugevr
                     if (IsAlreadyRecorded(overlay, activeCount))
                         continue;
 
-                    // Record prior state BEFORE any mutating write so a mutate-then-throw
-                    // setter still rolls back only the properties actually mutated.
-                    int slot = activeCount;
+                    // Publish only after snapshotting. Mark each matrix immediately
+                    // before its setter so a setter that mutates then throws is undone.
                     var tr = overlay.transform;
-                    Vector3 savedPos = tr.position;
-                    Quaternion savedRot = tr.rotation;
-
-                    ref SavedOverlayState state = ref savedStates[slot];
-                    if (projectionRestoreMode == SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix)
-                        state.Projection = overlay.projectionMatrix;
-                    if (applyWorldToCameraMatrix && viewRestoreMode == SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix)
-                        state.View = overlay.worldToCameraMatrix;
-
-                    state.Camera = overlay;
-                    state.Transform = tr;
-                    state.Position = savedPos;
-                    state.Rotation = savedRot;
-                    state.ProjectionRestoreMode = projectionRestoreMode;
-                    state.ViewRestoreMode = viewRestoreMode;
-                    state.MutatedTransform = false;
-                    state.MutatedProjection = false;
-                    state.MutatedView = false;
-                    activeCount = slot + 1;
-
-                    // Apply per-eye stereo pose, projection, and optional view matrix,
-                    // marking each mutation flag immediately BEFORE calling its setter.
-                    state.MutatedTransform = true;
+                    ref var state = ref savedStates[activeCount];
+                    state = new SavedOverlayState
+                    {
+                        Camera = overlay, Transform = tr, Position = tr.position, Rotation = tr.rotation,
+                        Projection = projectionRestoreMode == SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix
+                            ? overlay.projectionMatrix : default,
+                        View = applyWorldToCameraMatrix && viewRestoreMode == SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix
+                            ? overlay.worldToCameraMatrix : default
+                    };
+                    ++activeCount;
                     tr.position = eyePosition;
                     tr.rotation = eyeRotation;
-
-                    state.MutatedProjection = true;
+                    state.ProjectionRestoreMode = projectionRestoreMode;
                     overlay.projectionMatrix = eyeProjection;
-
                     if (applyWorldToCameraMatrix)
                     {
-                        state.MutatedView = true;
+                        state.ViewRestoreMode = viewRestoreMode;
                         overlay.worldToCameraMatrix = eyeWorldToCamera;
                     }
-
                     ++overlaysConfigured;
                 }
 
                 if (activeCount == 0)
                 {
-                    inScope = false;
+                    lifetime.End(this, EyeFeature.OverlayStereo, gen);
                     return default(EyeScope);
                 }
 
-                return new EyeScope(this, gen, true, activeCount, requiredCount, false);
+                return new EyeScope(this, gen, true, activeCount, writtenCount, false);
             }
             catch (Exception primaryEx)
             {
-                ClearScratchStack(writtenCount);
-                ++rollbacksPerformed;
-                Exception firstRollbackEx = RestoreRecordedOverlaysReverse(activeCount);
-                activeCount = 0;
-                inScope = false;
-                if (firstRollbackEx != null)
-                {
-                    ++rollbackFailures;
-                    throw new SrpOverlayStereoRollbackException(primaryEx, firstRollbackEx);
-                }
+                Array.Clear(scratchStack, 0, writtenCount);
+                lifetime.End(this, EyeFeature.OverlayStereo, gen, primaryEx);
                 throw;
             }
         }
 
-        void EndEye(long generation)
+        Exception ISrpEyeFeature.Restore(bool rollback)
         {
-            if (!inScope || generation != scopeGeneration)
-                return;
-
-            Exception firstRollbackEx;
-            try
+            int count = activeCount;
+            activeCount = 0;
+            if (alignedChild != null)
             {
-                firstRollbackEx = RestoreRecordedOverlaysReverse(activeCount);
+                var eye = alignedChild;
+                alignedChild = null;
+                eye.Dispose();
+                return null;
             }
-            finally
-            {
-                activeCount = 0;
-                inScope = false;
-            }
-
-            if (firstRollbackEx != null)
-            {
-                ++rollbackFailures;
-                throw firstRollbackEx;
-            }
-        }
-
-        // Restores recorded overlays in reverse acquisition order, isolating per-property and
-        // per-overlay failures so one throwing camera never skips restoring earlier overlays.
-        Exception RestoreRecordedOverlaysReverse(int count)
-        {
             Exception firstError = null;
             for (int i = count - 1; i >= 0; --i)
             {
@@ -441,57 +376,33 @@ namespace Ugevr
                 state.Camera = null;
                 state.Transform = null;
 
-                if (IsNullOrDestroyed(cam))
+                if (cam == null)
                 {
                     ++destroyedOverlaysSkipped;
                     continue;
                 }
 
-                if (state.MutatedView)
+                try
                 {
-                    try
-                    {
-                        if (state.ViewRestoreMode == SrpOverlayMatrixRestoreMode.ResetToAutomatic)
-                            cam.ResetWorldToCameraMatrix();
-                        else if (state.ViewRestoreMode == SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix)
-                            cam.worldToCameraMatrix = state.View;
-                    }
-                    catch (Exception ex)
-                    {
-                        if (firstError == null) firstError = ex;
-                    }
+                    if (state.ViewRestoreMode == SrpOverlayMatrixRestoreMode.ResetToAutomatic)
+                        cam.ResetWorldToCameraMatrix();
+                    else if (state.ViewRestoreMode == SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix)
+                        cam.worldToCameraMatrix = state.View;
                 }
-
-                if (state.MutatedProjection)
+                catch (Exception ex) { firstError = firstError ?? ex; }
+                try
                 {
-                    try
-                    {
-                        if (state.ProjectionRestoreMode == SrpOverlayMatrixRestoreMode.ResetToAutomatic)
-                            cam.ResetProjectionMatrix();
-                        else if (state.ProjectionRestoreMode == SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix)
-                            cam.projectionMatrix = state.Projection;
-                    }
-                    catch (Exception ex)
-                    {
-                        if (firstError == null) firstError = ex;
-                    }
+                    if (state.ProjectionRestoreMode == SrpOverlayMatrixRestoreMode.ResetToAutomatic)
+                        cam.ResetProjectionMatrix();
+                    else if (state.ProjectionRestoreMode == SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix)
+                        cam.projectionMatrix = state.Projection;
                 }
-
-                if (state.MutatedTransform)
-                {
-                    try
-                    {
-                        if (!ReferenceEquals(tr, null) && tr != null)
-                        {
-                            tr.rotation = state.Rotation;
-                            tr.position = state.Position;
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        if (firstError == null) firstError = ex;
-                    }
-                }
+                catch (Exception ex) { firstError = firstError ?? ex; }
+                if (tr == null) continue;
+                try { tr.rotation = state.Rotation; }
+                catch (Exception ex) { firstError = firstError ?? ex; }
+                try { tr.position = state.Position; }
+                catch (Exception ex) { firstError = firstError ?? ex; }
             }
             return firstError;
         }
@@ -506,22 +417,10 @@ namespace Ugevr
             return false;
         }
 
-        void ClearScratchStack(int count)
-        {
-            if (scratchStack == null || count <= 0) return;
-            int limit = count > scratchStack.Length ? scratchStack.Length : count;
-            Array.Clear(scratchStack, 0, limit);
-        }
-
         static bool IsValidRestoreMode(SrpOverlayMatrixRestoreMode mode)
         {
             return mode == SrpOverlayMatrixRestoreMode.ResetToAutomatic ||
                    mode == SrpOverlayMatrixRestoreMode.RestoreCapturedMatrix;
-        }
-
-        static bool IsNullOrDestroyed(Camera camera)
-        {
-            return ReferenceEquals(camera, null) || camera == null;
         }
     }
 }

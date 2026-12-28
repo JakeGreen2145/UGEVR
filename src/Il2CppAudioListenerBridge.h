@@ -1,14 +1,12 @@
 #pragma once
 
-#include "Il2CppRuntimeApi.h"
+#include "Il2CppTransformPose.h"
+#include "Il2CppTrackedChanges.h"
 
 #include <cstddef>
 #include <cstdint>
 
 namespace ugevr::il2cpp {
-
-struct Il2CppArray;
-struct Il2CppType;
 
 enum class Il2CppAudioAbiMode : uint8_t {
     Unknown = 0,
@@ -35,25 +33,9 @@ enum class Il2CppAudioStatus : int32_t {
 
 using Il2CppAudioMarshalObjectFn = Il2CppObject* (*)(void* nativeObject, void* user);
 
-struct Il2CppAudioVec3 {
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-};
-static_assert(sizeof(Il2CppAudioVec3) == 12u, "Il2CppAudioVec3 must match UnityEngine.Vector3");
-
-struct Il2CppAudioQuat {
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-    float w = 1.0f;
-};
-static_assert(sizeof(Il2CppAudioQuat) == 16u, "Il2CppAudioQuat must match UnityEngine.Quaternion");
-
-struct Il2CppAudioPose {
-    Il2CppAudioVec3 position{};
-    Il2CppAudioQuat rotation{};
-};
+using Il2CppAudioVec3 = Il2CppVec3f;
+using Il2CppAudioQuat = Il2CppQuatf;
+using Il2CppAudioPose = UnityPose;
 
 struct Il2CppAudioListenerInfo {
     bool found = false;
@@ -167,34 +149,17 @@ public:
     // skipping destroyed/replaced listeners or transforms with ZERO setter icalls.
     Il2CppAudioStatus RestoreAll(Il2CppAudioRestoreSummary* outSummary = nullptr) noexcept;
 
-    static bool IsFiniteVec3(const Il2CppAudioVec3& v) noexcept;
-    static bool IsValidUnitQuat(const Il2CppAudioQuat& q) noexcept;
+    static bool IsFiniteVec3(const Il2CppVec3f& v) noexcept { return UnityPose::Finite(v); }
+    static bool IsValidUnitQuat(const Il2CppQuatf& q) noexcept { return UnityPose::Unit(q); }
     static const char* StatusName(Il2CppAudioStatus status) noexcept;
 
 private:
-    struct TrackedListenerEntry {
-        bool occupied = false;
-        Il2CppObject* listenerObject = nullptr;
-        void* listenerNativePtr = nullptr;
-        Il2CppGcHandle listenerGcHandle = 0u;
-        Il2CppObject* transformObject = nullptr;
-        void* transformNativePtr = nullptr;
-        Il2CppGcHandle transformGcHandle = 0u;
-        Il2CppAudioPose savedPose{};
-    };
+    using Changes = TrackedChanges<Il2CppAudioStatus, Il2CppAudioPose, kMaxTrackedListeners>;
 
-    using ResolveIcallFn = void* (*)(const char*);
-    using ClassGetTypeFn = const Il2CppType* (*)(Il2CppClass*);
-    using TypeGetObjectFn = Il2CppObject* (*)(const Il2CppType*);
-    using ArrayLengthFn = uint32_t (*)(const Il2CppArray*);
     using FindObjects2Fn = Il2CppArray* (*)(Il2CppObject*, uint8_t);
     using FindObjects1Fn = Il2CppArray* (*)(Il2CppObject*);
     using GetBoolByteFn = uint8_t (*)(void*);
     using GetPtrFn = void* (*)(void*);
-    using GetVec3Fn = void (*)(void*, Il2CppAudioVec3*);
-    using SetVec3Fn = void (*)(void*, const Il2CppAudioVec3*);
-    using GetQuatFn = void (*)(void*, Il2CppAudioQuat*);
-    using SetQuatFn = void (*)(void*, const Il2CppAudioQuat*);
 
     bool IsOwnerThread() const noexcept;
     void* CallTarget(Il2CppObject* managedObj, void* nativePtr) const noexcept;
@@ -211,23 +176,14 @@ private:
         Il2CppAudioListenerInfo* outInfo,
         bool forceRediscover,
         bool readWorldPose) noexcept;
-    Il2CppAudioStatus ResolveListenerTransform(
-        Il2CppObject* listenerObject,
-        void* listenerNativePtr,
-        void* expectedTransformNativePtr,
-        Il2CppObject** outTransformObject,
-        void** outTransformNativePtr,
-        Il2CppObject* alreadyValidatedTransformObj = nullptr) noexcept;
+    Il2CppAudioStatus SyncPose(Il2CppAudioListenerInfo& info, const UnityPose& pose) noexcept;
+    Il2CppAudioStatus ResolvePoseTarget(Il2CppAudioListenerInfo& info, void*& target) noexcept;
     Il2CppAudioStatus CheckListenerActive(
         Il2CppObject* listenerObject,
         void* listenerNativePtr,
         bool* outActive) noexcept;
-    int32_t FindTrackedByListenerNativePtr(void* listenerNativePtr, int32_t* outFreeIdx = nullptr) const noexcept;
-    void FreeEntryGcHandles(TrackedListenerEntry& entry) noexcept;
-    void ClearCachedActiveListener(bool freeHandle) noexcept;
-    Il2CppAudioStatus RestoreEntry(
-        TrackedListenerEntry& entry,
-        bool& outSkippedDestroyedOrReplaced) noexcept;
+    void ClearCachedActiveListener() noexcept;
+    Il2CppAudioStatus RestoreEntry(Il2CppObject* object, const Changes::Entry& entry) noexcept;
 
     Il2CppRuntimeApi* api_ = nullptr;
     Il2CppAudioMarshalObjectFn marshalNativeObject_ = nullptr;
@@ -244,20 +200,16 @@ private:
 
     bool initialized_ = false;
     uint32_t ownerThreadId_ = 0u;
-    size_t trackedHighWater_ = 0u;
     Il2CppAudioDiagnostics diagnostics_{};
 
-    ArrayLengthFn arrayLength_ = nullptr;
+    decltype(Il2CppRuntimeExports::array_length) arrayLength_ = nullptr;
     FindObjects2Fn findObjects2_ = nullptr;
     FindObjects1Fn findObjects1_ = nullptr;
     GetBoolByteFn getIsActiveAndEnabled_ = nullptr;
     GetPtrFn getTransform_ = nullptr;
-    GetVec3Fn getPosition_ = nullptr;
-    SetVec3Fn setPosition_ = nullptr;
-    GetQuatFn getRotation_ = nullptr;
-    SetQuatFn setRotation_ = nullptr;
+    TransformPoseCalls world_{};
 
-    TrackedListenerEntry tracked_[kMaxTrackedListeners]{};
+    Changes tracked_{api_, diagnostics_.trackedListenerCount, diagnostics_.destroyedOrReplacedSkips, diagnostics_.totalRestorations};
 };
 
 } // namespace ugevr::il2cpp

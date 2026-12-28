@@ -1,6 +1,7 @@
 """First-launch confirmation with a temporary player whose only command is controller help."""
 import os
 import shutil
+import struct
 import subprocess
 import tempfile
 import threading
@@ -37,6 +38,16 @@ class Launch(unittest.TestCase):
 
             confirm = 'LAUNCH Player.exe'
             self.assertNotIn('Type LAUNCH', run(confirm, 2))
+            module = game/'GameAssembly.dll'
+            metadata = game/'Player_Data/il2cpp_data/Metadata/global-metadata.dat'
+            write(module, native(exports=['il2cpp_domain_get', 'il2cpp_runtime_invoke'], dll=True))
+            write(metadata, struct.pack('<II', 0xfab11baf, 24))
+            refusal = run(confirm, 2)
+            self.assertIn('Adapter preflight refused (il2cpp_host_unavailable)', refusal)
+            self.assertIn('IL2CPP launch is unsupported', refusal)
+            self.assertNotIn('Type LAUNCH', refusal)
+            module.unlink()
+            metadata.unlink()
             core = build_managed(scope/'core', 'UnityEngine.CoreModule', '2021.3.12.0', '2021.3.12f1', WRAPPERS)
             write(game/'Player_Data/Managed'/core.name, core.read_bytes())
             mono = game/'MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll'

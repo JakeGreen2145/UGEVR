@@ -7,84 +7,28 @@ namespace Ugevr
     {
         readonly Material material;
 
-        internal static bool Supported
-        {
-            get
-            {
-                var shader = Shader.Find("Unlit/Texture");
-                return shader && shader.isSupported;
-            }
-        }
+        internal static bool Supported { get { return StereoQuad.Supported; } }
 
         internal FlatDisplayStereo()
         {
-            var shader = Shader.Find("Unlit/Texture");
-            if (!shader || !shader.isSupported) throw new InvalidOperationException("Flat display shader unavailable.");
-            material = new Material(shader) { name = "UGEVR Flat Display" };
+            material = StereoQuad.CreateMaterial();
+            material.name = "UGEVR Flat Display";
         }
 
         internal void Draw(RenderTexture source, RenderTexture[] eyes, StereoOptics optics)
         {
-            var previous = RenderTexture.active;
-            bool write = GL.sRGBWrite, invert = GL.invertCulling;
-            // FlatDisplayCapture preserves the desktop aspect within pixel rounding.
-            double halfWidth = .9, halfHeight = halfWidth * source.height / source.width;
-            material.mainTexture = source;
-            try
-            {
-                GL.PushMatrix();
-                try
-                {
-                    GL.invertCulling = false;
-                    for (int i = 0; i < 2; ++i)
-                    {
-                        RenderTexture.active = eyes[i];
-                        GL.sRGBWrite = eyes[i].sRGB;
-                        GL.Clear(true, true, Color.black);
-                        DrawEye(optics[i], halfWidth, halfHeight);
-                    }
-                }
-                finally { GL.PopMatrix(); }
-            }
-            finally
-            {
-                try { RenderTexture.active = previous; }
-                finally
-                {
-                    try { GL.sRGBWrite = write; }
-                    finally
-                    {
-                        try { GL.invertCulling = invert; }
-                        finally { material.mainTexture = null; }
-                    }
-                }
-            }
+            // A head-locked screen two meters away preserves desktop aspect.
+            const double halfWidth = .9;
+            Draw(source, null, eyes, optics, new RigidPose(default(Position), Orientation.Identity),
+                new RigidPose(new Position(0, 0, 2), Orientation.Identity), halfWidth, halfWidth * source.height / source.width);
         }
 
-        void DrawEye(StereoOptics.Eye eye, double halfWidth, double halfHeight)
+        internal void Draw(RenderTexture left, RenderTexture right, RenderTexture[] eyes, StereoOptics optics,
+            RigidPose head, RigidPose anchor, double halfWidth, double halfHeight)
         {
-            var inverse = eye.EyeToHead.Rotation.Inverse();
-            var center = inverse.Rotate(new Position(0, 0, 2) - eye.EyeToHead.Position);
-            var x = inverse.Rotate(new Position(halfWidth, 0, 0));
-            var y = inverse.Rotate(new Position(0, halfHeight, 0));
-            GL.modelview = Matrix4x4.identity;
-            GL.LoadProjectionMatrix(EyeCameraProjection.Projection(eye, .01f, 100f));
-            if (!material.SetPass(0)) throw new InvalidOperationException("Flat display material pass unavailable.");
-            GL.Begin(GL.QUADS);
-            try
-            {
-                Vertex(center - x - y, 0, 0);
-                Vertex(center - x + y, 0, 1);
-                Vertex(center + x + y, 1, 1);
-                Vertex(center + x - y, 1, 0);
-            }
-            finally { GL.End(); }
-        }
-
-        static void Vertex(Position p, float u, float v)
-        {
-            GL.TexCoord2(u, v);
-            GL.Vertex3((float)p.X, (float)p.Y, (float)-p.Z);
+            material.mainTexture = left;
+            try { StereoQuad.Draw(material, eyes, optics, head, anchor, halfWidth, halfHeight, null, right); }
+            finally { if (material) material.mainTexture = null; }
         }
 
         public void Dispose()

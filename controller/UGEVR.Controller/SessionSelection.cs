@@ -27,18 +27,7 @@ internal static partial class Program
         launch["previous_process_id"] = old["process_id"];
         launch["previous_process_start_utc_ticks"] = old["process_start_utc_ticks"];
         launch["previous_failure_kind"] = old.GetValueOrDefault("failure_kind", "");
-        return AdapterPin(old);
-    }
-
-    private static bool ValidFingerprint(string value) => value.Length == 64 && value.All(Uri.IsHexDigit);
-
-    private static string? AdapterPin(Dictionary<string,string> receipt)
-    {
-        if (!receipt.ContainsKey("adapter_route") && !receipt.ContainsKey("adapter_inputs_sha256")) return null;
-        if (receipt.GetValueOrDefault("adapter_route") != "mono_candidate" ||
-            !receipt.TryGetValue("adapter_inputs_sha256", out var hash) || !ValidFingerprint(hash))
-            throw new FormatException("Invalid session adapter identity.");
-        return hash;
+        return AdapterLaunch.ReceiptPin(old);
     }
 
     // Observe a controller-owned startup. Never launch, attach, enable or stop a process.
@@ -54,7 +43,7 @@ internal static partial class Program
         var timeout = Timeout(options);
         var waitForRender = options.Boolean("wait-for-render", false);
         string? expected = options.Has("expected-adapter-sha256") ? options.Required("expected-adapter-sha256") : null;
-        if (expected != null && !ValidFingerprint(expected)) throw new ArgumentException("Expected a SHA-256 adapter fingerprint.");
+        if (expected != null && !AdapterLaunch.ValidFingerprint(expected)) throw new ArgumentException("Expected a SHA-256 adapter fingerprint.");
         bool observedReceipt = false;
         string? run = options.Has("expected-run-id") ? options.Required("expected-run-id") : null;
         static bool ValidRun(string value) => Guid.TryParseExact(value, "D", out var id)
@@ -97,7 +86,7 @@ internal static partial class Program
                 if (!ValidRun(run) || view["run_id"] != run) return Refuse("run_mismatch");
                 if (!string.Equals(view["executable"], executable, StringComparison.OrdinalIgnoreCase))
                     return Refuse("executable_mismatch");
-                var pin = AdapterPin(view);
+                var pin = AdapterLaunch.ReceiptPin(view);
                 if ((observedReceipt || expected != null) && !string.Equals(expected, pin, StringComparison.OrdinalIgnoreCase))
                     return Refuse("adapter_mismatch");
                 expected = pin;
@@ -123,18 +112,19 @@ internal static partial class Program
                     observedProcess = true;
                     if (view["process_identity"] != "matched") return Refuse(view["process_identity"]);
                     if (view["injector_status"] is "invalid" or "identity_mismatch") return Refuse("injector_" + view["injector_status"]);
+                    var status = new SessionStatus(view);
+                    if (!status.Owned) return Refuse("unowned_process");
                     reason = view["injector_status"] != "fresh" ? "injector_" + view["injector_status"]
                         : view["engine_ready"] != "true" ? "waiting_for_engine"
                         : view["runtime_ready"] != "true" ? "waiting_for_runtime"
-                        : !LaunchReady(view) ? "waiting_for_supervisor" : "waiting_for_render";
-                    if (view["injector_status"] == "fresh" && LaunchReady(view) && (!waitForRender ||
-                        view["rendering_active"] == "true" && ulong.Parse(view["submitted_pairs"], CultureInfo.InvariantCulture) > 0))
+                        : !status.Connected ? "waiting_for_supervisor" : "waiting_for_render";
+                    if (status.Ready(waitForRender))
                     {
                         // The supervisor can replace the receipt while the heartbeat is being read.
                         var current = ReadSession(directory);
                         if (current["run_id"] != run || current["process_id"] != wantedPid ||
                             current["process_start_utc_ticks"] != wantedTicks || current["executable"] != view["executable"] ||
-                            current["owned_process"] != "true" || ProcessIdentity(current) != "matched")
+                            !new SessionStatus(current).Owned || ProcessIdentity(current) != "matched")
                             return Refuse("session_changed");
                         if (current["state"] == "active" && current["cleanup_complete"] == "false" &&
                             !File.Exists(Path.Combine(directory, "stop-request.yaml")))

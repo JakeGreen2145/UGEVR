@@ -200,17 +200,6 @@ bool SrgbTransfer::Draw(ID3D11Device* device, ID3D11DeviceContext* context,
     return true;
 }
 
-static bool SupportedColor(DXGI_FORMAT format) noexcept {
-    return format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
-           format == DXGI_FORMAT_B8G8R8A8_UNORM || format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
-}
-
-bool MatchesStorage(DXGI_FORMAT storage, DXGI_FORMAT negotiated) noexcept {
-    if (!SupportedColor(negotiated)) return false;
-    const bool rgba = negotiated == DXGI_FORMAT_R8G8B8A8_UNORM || negotiated == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-    return storage == negotiated || storage == (rgba ? DXGI_FORMAT_R8G8B8A8_TYPELESS : DXGI_FORMAT_B8G8R8A8_TYPELESS);
-}
-
 namespace {
 constexpr bool CopyLayout(const D3D11_TEXTURE2D_DESC& desc, bool target, bool runtimeSharedColorCopy) noexcept {
     if (desc.ArraySize != (target ? 2u : 1u) || desc.MipLevels != 1 ||
@@ -286,13 +275,9 @@ TransferResult CopyStereoD3D11Impl(ID3D11Device* sessionDevice, ID3D11Texture2D*
     if (prevalidatedTargetDesc) {
         target = *prevalidatedTargetDesc;
     } else {
-        ID3D11Device* owner = nullptr;
-        waitedImage->GetDevice(&owner);
-        const bool sameDevice = owner == sessionDevice;
-        owner->Release();
-        if (!sameDevice)
-            return TransferResult::WrongDevice;
-        waitedImage->GetDesc(&target);
+        VerifiedD3D11Target verified;
+        if (!verified.TryVerify(sessionDevice, waitedImage)) return TransferResult::WrongDevice;
+        target = verified.Desc();
     }
     if (!CopyLayout(target, true, allowRuntimeShared))
         return TransferResult::UnsupportedLayout;
@@ -313,16 +298,9 @@ TransferResult CopyStereoD3D11Impl(ID3D11Device* sessionDevice, ID3D11Texture2D*
     if (linearSource && !conversion && target.Format != DXGI_FORMAT_R8G8B8A8_UNORM)
         return TransferResult::FormatMismatch;
     for (unsigned i = 0; i < 2; ++i) {
-        auto* texture = eyes[i];
-        ID3D11Device* owner = nullptr;
-        texture->GetDevice(&owner);
-        const bool sameDevice = owner == sessionDevice;
-        owner->Release();
-        if (!sameDevice)
-            return TransferResult::WrongDevice;
-
-        D3D11_TEXTURE2D_DESC desc{};
-        texture->GetDesc(&desc);
+        VerifiedD3D11Target verified;
+        if (!verified.TryVerify(sessionDevice, eyes[i])) return TransferResult::WrongDevice;
+        auto desc = verified.Desc();
         if (!CopyLayout(desc, false, allowRuntimeShared))
             return TransferResult::UnsupportedLayout;
         if (desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality != 0)

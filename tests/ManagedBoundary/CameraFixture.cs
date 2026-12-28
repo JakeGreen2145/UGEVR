@@ -224,6 +224,7 @@ namespace UnityEngine
         public int antiAliasing=1;
         public RenderTextureFormat format;
         public bool IsCreated() { return created; }
+        public virtual System.IntPtr GetNativeTexturePtr() => throw new System.InvalidOperationException("Unexpected native texture read");
         static RenderTexture savedActive;
         public static int ActiveQueries;
         public static bool ThrowActive;
@@ -459,7 +460,8 @@ namespace UnityEngine
             set { ++DynResWrites; BeforeDynResWrite?.Invoke(value); dynRes=value; AfterDynResWrite?.Invoke(value); }
         }
         public System.Action RenderAction;
-        public void Render() {if(RenderAction!=null) RenderAction();}
+        public static CameraCallback PipelineRender;
+        public void Render() {if(RenderAction!=null) RenderAction(); else PipelineRender?.Invoke(this);}
         public void CopyFrom(Camera source) {depthTextureMode=source.depthTextureMode;allowHDR=source.allowHDR;allowMSAA=source.allowMSAA;targetTexture=source.targetTexture;projectionMatrix=source.projectionMatrix;worldToCameraMatrix=source.worldToCameraMatrix;rect=source.rect;cullingMask=source.cullingMask;clearFlags=source.clearFlags;nearClipPlane=source.nearClipPlane;farClipPlane=source.farClipPlane;AutomaticCulling=source.AutomaticCulling;culling=source.culling;}
     }
     public enum DepthTextureMode {None,Depth,DepthNormals,MotionVectors=4}

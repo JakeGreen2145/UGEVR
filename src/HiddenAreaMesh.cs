@@ -9,35 +9,48 @@ namespace Ugevr
 {
     internal sealed class HiddenAreaMeshPass : IDisposable
     {
-        internal enum Pipeline { BuiltIn, Universal, HighDefinition }
         internal delegate int Reader(int eye, IntPtr pairs, int capacity, out int count, out ulong generation);
         [DllImport("UnityVRRenderBridge.dll", EntryPoint="UgevrReadHiddenAreaMesh", CallingConvention=CallingConvention.Cdecl)]
         static extern int OpenVr(int eye, IntPtr pairs, int capacity, out int count, out ulong generation);
         [DllImport("UGEVR.OpenXR.dll", EntryPoint="UgevrReadHiddenAreaMesh", CallingConvention=CallingConvention.Cdecl)]
         static extern int OpenXr(int eye, IntPtr pairs, int capacity, out int count, out ulong generation);
+        [DllImport("UnityVRRenderBridge.dll", CallingConvention=CallingConvention.Cdecl)]
+        static extern IntPtr UgevrGetHiddenAreaRenderEventFunc();
+        [DllImport("UnityVRRenderBridge.dll", CallingConvention=CallingConvention.Cdecl)]
+        static extern int UgevrPrepareHiddenAreaD3D11(int eye, int reversedZ);
 
         sealed class Eye
         {
             internal ulong Generation;
+            internal int TriangleCount;
             internal Mesh Mesh;
             internal CommandBuffer Commands;
+            internal IntPtr Callback;
+            internal int EventId;
+            internal RenderTexture NativeTarget;
 
             internal void Clear()
             {
                 Generation = 0;
+                TriangleCount = 0;
                 if (Commands != null) Commands.Dispose();
                 Commands = null;
                 if (Mesh) Object.Destroy(Mesh);
                 Mesh = null;
+                Callback = IntPtr.Zero;
+                NativeTarget = null;
             }
         }
 
         readonly Eye[] eyes = { new Eye(), new Eye() };
         readonly Reader read;
+        readonly RenderPipelineKind pipeline;
         readonly bool enabled;
+        readonly Action<string> logInfo;
+        readonly Func<int, int, IntPtr> prepareNative;
         Material material;
         Shader shader;
-        bool failed;
+        bool failed, reported, triedMaterial, managedReady;
         HiddenAreaSrp srp;
         Eye active;
         Camera camera;
@@ -47,13 +60,29 @@ namespace Ugevr
             CameraEvent.BeforeDepthTexture, CameraEvent.BeforeGBuffer, CameraEvent.BeforeForwardOpaque
         };
 
-        internal HiddenAreaMeshPass(bool openXr, bool enabled)
-            : this(openXr ? new Reader(OpenXr) : new Reader(OpenVr), enabled) {}
+        internal HiddenAreaMeshPass(bool openXr, bool enabled, Action<string> logInfo = null, RenderPipelineKind pipeline = RenderPipelineKind.BuiltIn)
+            : this(openXr ? new Reader(OpenXr) : new Reader(OpenVr), enabled, logInfo,
+                openXr ? null : new Func<int, int, IntPtr>(PrepareNative)) { this.pipeline = pipeline; }
 
-        internal HiddenAreaMeshPass(Reader read, bool enabled)
+        internal HiddenAreaMeshPass(Reader read, bool enabled, Action<string> logInfo = null,
+            Func<int, int, IntPtr> prepareNative = null)
         {
             this.read = read;
             this.enabled = enabled;
+            this.logInfo = logInfo;
+            this.prepareNative = prepareNative;
+        }
+
+        static IntPtr PrepareNative(int eye, int reversedZ)
+        {
+            try
+            {
+                var callback = UgevrGetHiddenAreaRenderEventFunc();
+                return callback != IntPtr.Zero && UgevrPrepareHiddenAreaD3D11(eye, reversedZ) == 1
+                    ? callback : IntPtr.Zero;
+            }
+            catch (DllNotFoundException) { return IntPtr.Zero; }
+            catch (EntryPointNotFoundException) { return IntPtr.Zero; }
         }
 
         // Players cannot compile ShaderLab at runtime. Only load our embedded
@@ -74,18 +103,75 @@ namespace Ugevr
             return material && material.FindPass("HiddenAreaDepth") == 0;
         }
 
-        unsafe bool Prepare(Eye eye, int index)
+        bool Stop(string reason)
+        {
+            Dispose();
+            failed = true;
+            ReportFailure(reason);
+            return false;
+        }
+
+        void ReportFailure(string reason)
+        {
+            if (!reported && logInfo != null)
+            {
+                reported = true;
+                logInfo("HIDDEN_AREA active=False reason=" + reason);
+            }
+        }
+
+        bool Prepare(Eye eye, int index, RenderTexture expected)
         {
             int count;
             ulong version;
             if (read(index, IntPtr.Zero, 0, out count, out version) != 1 || version == 0) return false;
-            if (version == eye.Generation) return eye.Mesh && material;
+            if (version == eye.Generation && (eye.Callback == IntPtr.Zero || ReferenceEquals(eye.NativeTarget, expected)))
+                return eye.Commands != null;
             eye.Clear();
             if (count <= 0 || count > 65532 || count % 3 != 0)
             {
                 eye.Generation = version;
+                // A spectator can suppress the other eye's pass. Check its
+                // mask before reporting that the runtime supplied no mesh.
+                if (!reported && logInfo != null &&
+                    read(index ^ 1, IntPtr.Zero, 0, out count, out version) == 1 && version != 0 &&
+                    (count <= 0 || count > 65532 || count % 3 != 0))
+                    ReportFailure("no_mesh");
                 return false;
             }
+
+            if (!triedMaterial)
+            {
+                triedMaterial = true;
+                try { managedReady = CreateMaterial(); }
+                catch (Exception) when (prepareNative != null && SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11)
+                {
+                    // Some Unity versions reject the bundle by throwing.
+                }
+            }
+            int reversedZ = SystemInfo.usesReversedZBuffer ? 1 : 0;
+            if (managedReady)
+            {
+                if (!BuildMesh(eye, index, count, version, reversedZ)) return false;
+            }
+            else
+            {
+                if (prepareNative == null || SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11)
+                    return Stop("shader_unavailable");
+                eye.Callback = prepareNative(index, reversedZ);
+                if (eye.Callback == IntPtr.Zero) return Stop("shader_unavailable");
+                eye.EventId = index | (reversedZ << 1);
+                eye.NativeTarget = expected;
+            }
+            eye.Commands = new CommandBuffer { name = "UGEVR hidden area depth" };
+            Record(eye, eye.Commands);
+            eye.Generation = version;
+            eye.TriangleCount = count / 3;
+            return true;
+        }
+
+        unsafe bool BuildMesh(Eye eye, int index, int count, ulong version, int reversedZ)
+        {
             var xy = new float[count * 2];
             fixed (float* p = xy)
             {
@@ -94,25 +180,19 @@ namespace Ugevr
                 if (read(index, (IntPtr)p, count, out written, out current) != 1 ||
                     current != version || written != count) return false;
             }
-            eye.Generation = version;
             var vertices = new Vector3[count];
             var indices = new int[count];
-            float z = SystemInfo.usesReversedZBuffer ? 1f : 0f;
             for (int i = 0; i < count; ++i)
             {
                 float x = xy[i * 2], y = xy[i * 2 + 1];
                 if (!(Math.Abs(x) < float.PositiveInfinity && Math.Abs(y) < float.PositiveInfinity)) return false;
-                vertices[i] = new Vector3(x, y, z);
+                vertices[i] = new Vector3(x, y, reversedZ);
                 indices[i] = i;
             }
-            if (!material && !CreateMaterial()) { Dispose(); failed = true; return false; }
             eye.Mesh = new Mesh();
             eye.Mesh.hideFlags = HideFlags.HideAndDontSave;
             eye.Mesh.vertices = vertices;
             eye.Mesh.triangles = indices;
-            eye.Commands = new CommandBuffer();
-            eye.Commands.name = "UGEVR hidden area depth";
-            eye.Commands.DrawMesh(eye.Mesh, Matrix4x4.identity, material, 0, 0);
             return true;
         }
 
@@ -123,19 +203,19 @@ namespace Ugevr
             public void Dispose() { if (owner != null) owner.End(); }
         }
 
-        internal Scope Begin(Camera rendering, RenderTexture expected, int index, Pipeline pipeline = Pipeline.BuiltIn)
+        internal Scope Begin(Camera rendering, RenderTexture expected, int index)
         {
             if (!enabled || failed || active != null || (uint)index > 1) return default(Scope);
             try
             {
                 if (!rendering || !expected || rendering.targetTexture != expected || !expected.IsCreated() ||
                     expected.depth <= 0 || expected.dimension != TextureDimension.Tex2D ||
-                    (pipeline == Pipeline.BuiltIn && !ViewmodelPass.BuiltIn) ||
-                    !Prepare(eyes[index], index)) return default(Scope);
+                    (pipeline == RenderPipelineKind.BuiltIn && !ViewmodelPass.BuiltIn) ||
+                    !Prepare(eyes[index], index, expected)) return default(Scope);
                 active = eyes[index];
                 camera = rendering;
                 target = expected;
-                if (pipeline == Pipeline.BuiltIn)
+                if (pipeline == RenderPipelineKind.BuiltIn)
                 {
                     for (int i = 0; i < Events.Length; ++i)
                     {
@@ -148,12 +228,17 @@ namespace Ugevr
                     if (srp == null) srp = new HiddenAreaSrp(pipeline);
                     srp.Begin(this, pipeline);
                 }
+                if (!reported && logInfo != null)
+                {
+                    reported = true;
+                    logInfo("HIDDEN_AREA active=True mode=" + (managedReady ? "managed" : "nativeD3D11") +
+                        " eye=" + index + " tris=" + active.TriangleCount);
+                }
                 return new Scope(this);
             }
             catch (Exception)
             {
-                Dispose();
-                failed = true;
+                Stop("exception");
                 return default(Scope);
             }
         }
@@ -161,8 +246,14 @@ namespace Ugevr
         internal void Record(Camera rendering, CommandBuffer commands)
         {
             if (active != null && rendering && rendering == camera && target && rendering.targetTexture == target &&
-                target.IsCreated() && target.depth > 0 && active.Mesh && material)
-                commands.DrawMesh(active.Mesh, Matrix4x4.identity, material, 0, 0);
+                target.IsCreated() && target.depth > 0)
+                Record(active, commands);
+        }
+
+        void Record(Eye eye, CommandBuffer commands)
+        {
+            if (eye.Callback != IntPtr.Zero) commands.IssuePluginEvent(eye.Callback, eye.EventId);
+            else if (eye.Mesh && material) commands.DrawMesh(eye.Mesh, Matrix4x4.identity, material, 0, 0);
         }
 
         void End()
@@ -194,6 +285,7 @@ namespace Ugevr
             if (shader) Object.Destroy(shader);
             material = null;
             shader = null;
+            triedMaterial = managedReady = false;
             failed = false;
         }
     }

@@ -59,7 +59,21 @@ static class Program
         public static event Action<FakeScriptableRenderContext, List<FakeCamera>> beginContextRendering;
         public static event Action<FakeScriptableRenderContext, List<FakeCamera>> endContextRendering;
         public static event Action<FakeScriptableRenderContext, FakeCamera> beginCameraRendering;
-        public static event Action<FakeScriptableRenderContext, FakeCamera> endCameraRendering;
+        static Action<FakeScriptableRenderContext, FakeCamera> endCamera;
+        public static bool FailAdd, FailRemove;
+        public static event Action<FakeScriptableRenderContext, FakeCamera> endCameraRendering
+        {
+            add
+            {
+                endCamera += value;
+                if (FailAdd) throw new InvalidOperationException("end add");
+            }
+            remove
+            {
+                endCamera -= value;
+                if (FailRemove) throw new InvalidOperationException("end remove");
+            }
+        }
         public static event Action activeRenderPipelineTypeChanged;
 
         public static void FireContextBegin(FakeScriptableRenderContext ctx, List<FakeCamera> cams)
@@ -69,13 +83,13 @@ static class Program
         public static void FireCameraBegin(FakeScriptableRenderContext ctx, FakeCamera cam)
             => beginCameraRendering?.Invoke(ctx, cam);
         public static void FireCameraEnd(FakeScriptableRenderContext ctx, FakeCamera cam)
-            => endCameraRendering?.Invoke(ctx, cam);
+            => endCamera?.Invoke(ctx, cam);
         public static void FirePipelineTypeChanged()
             => activeRenderPipelineTypeChanged?.Invoke();
 
         public static bool HasRenderCallbacks =>
             beginContextRendering != null || endContextRendering != null ||
-            beginCameraRendering != null || endCameraRendering != null;
+            beginCameraRendering != null || endCamera != null;
 
         public static bool HasAnySubscribers =>
             HasRenderCallbacks || activeRenderPipelineTypeChanged != null;
@@ -422,6 +436,37 @@ static class Program
         Assert(!FakeUnity2019RenderPipelineManager.HasAnySubscribers, "2019 hooks detached");
     }
 
+    static void TestFailedSubscriptionCleanup()
+    {
+        FakeGraphicsSettings.currentRenderPipeline = null;
+        using var choke = new SrpDispatchChokepoint(new SrpBindingTargets
+        {
+            GraphicsSettingsType = typeof(FakeGraphicsSettings),
+            RenderPipelineManagerType = typeof(FakeUnity6RenderPipelineManager),
+            CameraType = typeof(FakeCamera)
+        });
+        choke.Attach();
+        FakeGraphicsSettings.currentRenderPipeline = new PineDraw.PineRenderPipelineAsset();
+        FakeUnity6RenderPipelineManager.FailAdd = true;
+        try { FakeUnity6RenderPipelineManager.FirePipelineTypeChanged(); }
+        finally { FakeUnity6RenderPipelineManager.FailAdd = false; }
+        Assert(choke.FaultCount == 1 && choke.LastException.Message == "end add", "Switch reports registration failure");
+        Assert(!choke.IsAttached && !FakeUnity6RenderPipelineManager.HasAnySubscribers &&
+            FakeCamera.onPreRender == null && FakeCamera.onPostRender == null, "Switch rolled back all hooks");
+
+        choke.Attach();
+        Assert(choke.IsAttached && FakeUnity6RenderPipelineManager.HasRenderCallbacks, "Retry after failed switch");
+        FakeUnity6RenderPipelineManager.FailRemove = true;
+        try
+        {
+            choke.Detach();
+            throw new Exception("Expected a removal failure");
+        }
+        catch (InvalidOperationException ex) when (ex.Message == "end remove") { }
+        finally { FakeUnity6RenderPipelineManager.FailRemove = false; }
+        Assert(!choke.IsAttached && !FakeUnity6RenderPipelineManager.HasAnySubscribers, "Cleanup ran after a removal failure");
+    }
+
     static int Main()
     {
         TestClassifier();
@@ -431,6 +476,7 @@ static class Program
         TestUnity2019FrameArrayAndLegacyProperty();
         TestPollPipelineChangeFallbackWhenEventAbsent();
         TestExceptionIsolation();
+        TestFailedSubscriptionCleanup();
         TestZeroAllocationHotPath();
         Console.WriteLine("SrpDispatchChokepoint tests passed (all 4 pipelines + automatic Built-in<->SRP recovery + 0 B hot-path allocations).");
         return 0;

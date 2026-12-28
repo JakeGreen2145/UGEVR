@@ -22,6 +22,12 @@ public:
     uint64_t frame() const { return frame_; }
     // Host maintenance only, between protected calls.
     bool step_gc() noexcept;
+    void eye_resize(uint64_t previous, uint64_t next) noexcept {
+        if (api_ || error_[0] || !previous || generation_ != previous || next <= previous) return;
+        generation_ = next;
+        frame_ = 0;
+        result_ = 0;
+    }
     // Called only inside the protected Lua invocation.
     bool push_settings(lua_State*) const;
     void settings(bool invert, int gain, int offset) noexcept {

@@ -34,31 +34,56 @@ namespace UnityEngine
 
 public partial class Injector : UnityEngine.Object
 {
+    sealed class CameraPass { internal RenderPipelineKind Pipeline { get; set; } }
+    readonly CameraPass srpCamera = null;
+    readonly EngineCallbacks callbacks = new EngineCallbacks();
+    string launchId = null, launchDirectory = null;
+
+    int openVrStarts, openVrStops;
+    void StartOpenVr() { ++openVrStarts; }
+    void RetireOpenVr(bool final) { ++openVrStops; }
+    void Fail(Exception error, bool startup) { throw error; }
+
+    bool TryOpenXR(bool requestPacing = false)
+    {
+        var args = Environment.GetCommandLineArgs();
+        if (requestPacing) { Array.Resize(ref args, args.Length + 1); args[args.Length - 1] = "-ugevrRuntimePacing"; }
+        StartRuntime(args);
+        return openXRRequested;
+    }
+
     // The recovery fixture runs without optional input, depth, VRS or metrics services.
-    sealed class Service
+    sealed class Service : IStereoWorkTiming
     {
         public void Clear() {}
         public int Ticks, Begins, Completes, Cancels;
         public void Tick() { ++Ticks; }
         public void BeginStereoFrameWork() { ++Begins; }
-        public void CompleteStereoFrameWork() { ++Completes; }
+        public bool CompleteStereoFrameWork() { ++Completes; return true; }
         public void CancelStereoFrameWork() { ++Cancels; }
         public void ResetVrPairClock() {}
     }
-    Service openXrInputSource = null, openXrVrsPolicyWiring = null, openXrDepthHost = null;
+    Service vrsPolicy = null, openXrDepthHost = null;
     readonly Service frameTimeTracker = new Service();
     SrpCoordinatorRuntimeHost srpCoordinator = null;
-    void InitializeSrpCoordinator() {}
-    void DisposeSrpCoordinator() {}
+    bool servicesStarted;
+    void InitializeSrpCoordinator() { servicesStarted = true; }
+    bool coordinatorReleased;
+    bool reservedAtCleanup;
+    void DisposeSrpCoordinator()
+    {
+        reservedAtCleanup = AppDomain.CurrentDomain.GetData("UGEVR.Mono.Injector.Started") != null;
+        coordinatorReleased = true;
+    }
     void InitializeOpenXrNativeInputHost() {}
     void InitializeOpenXrDepthMotionHost() {}
-    void InitializeOpenXrVrsHost() {}
-    void InitializeOpenXrVrsPolicyWiring() {}
+    void StartD3D11Vrs() {}
     int inputTicks;
     void TickOpenXrNativeInputHost() { ++inputTicks; }
     void ShutdownOpenXrDepthMotionHost(string reason) {}
-    void ShutdownOpenXrVrsHost(string reason) {}
-    void ShutdownNativeInputHost(string reason) {}
+    void StopD3D11Vrs() {}
+    int serviceStops;
+    void StopOpenXrNativeInputHost(bool replacing) { if (!replacing) ++serviceStops; }
     void FlushFrameTimeBaseline(long now, bool force) {}
     DesktopRenderSuppression desktopSuppression;
     RuntimePacing runtimePacing;
@@ -120,6 +145,35 @@ public partial class Injector : UnityEngine.Object
 
     void Run(string scenario)
     {
+        if (scenario == "select")
+        {
+            var invalid = new Injector();
+            invalid.StartRuntime(new[] { "player", "-ugevrOpenXR" });
+            Check(invalid.openVrStarts == 0 && invalid.stopXR && !invalid.callbacks.Running, "invalid loader fell back");
+            var loader = Environment.GetCommandLineArgs()[3];
+            foreach (var rejected in new[] {
+                new[] { "player", "-ugevrOpenXR", loader, "-ugevrDisableEyeHDR" },
+                new[] { "player", "-ugevrDepth" },
+                new[] { "player", "-ugevrPairedActions" },
+                new[] { "player", "-ugevrOpenXR", loader, "-ugevrDepth", "-ugevrDepthCheck=0.1,2,auto" },
+                new[] { "player", "-ugevrV5EyeScale=1" },
+                new[] { "player", "-ugevrDisableEyeHDR=true" } })
+            {
+                var refused = new Injector();
+                refused.StartRuntime(rejected);
+                Check(refused.openVrStarts == 0 && Host.created == 0 && !refused.callbacks.Running &&
+                    refused.callbacks.ThreadId == 0, "unsupported options claimed a session: " + rejected[1]);
+            }
+            var failed = new Injector { isActiveAndEnabled = false };
+            failed.TryOpenXR();
+            Check(!failed.callbacks.Running && Host.created == 0 && failed.coordinatorReleased &&
+                AppDomain.CurrentDomain.GetData("UGEVR.Mono.Injector.Started") == null, "failed setup leaked the route");
+            StartRuntime(new[] { "player" });
+            StartRuntime(Environment.GetCommandLineArgs());
+            Check(!openXRRequested && openVrStarts == 1 && Host.created == 0 && callbacks.Running, "route selected twice");
+            Check(callbacks.Suspend() && callbacks.Resume() && callbacks.Stop() && openVrStops == 2, "OpenVR callback lifetime");
+            return;
+        }
         var textures = RenderTexture.allocated;
         var rival = new EngineCallbacks();
         Host.creating = delegate {
@@ -140,6 +194,39 @@ public partial class Injector : UnityEngine.Object
             Right = new Xr.Eye { X=1.03f, Qw=1, AngleLeft=-.3f, AngleRight=.8f, AngleDown=-.5f, AngleUp=.9f }
         };
         Camera scratch = null;
+        if (scenario == "retry-stop")
+        {
+            var duplicate = new Injector();
+            duplicate.TryOpenXR();
+            Check(!duplicate.servicesStarted && duplicate.callbacks.ThreadId == 0 && duplicate.serviceStops == 0 &&
+                !duplicate.coordinatorReleased && Host.created == 1 && callbacks.Running,
+                "duplicate startup touched services before route admission");
+            Texture2D.flush = delegate {};
+            StopOpenXR();
+            Check(retainedXR == first && !first.Drained && serviceStops == 1, "unconfirmed stop lost ownership");
+            Texture2D.flush = () => Host.drained = true;
+            StopOpenXR();
+            Check(first.Drained && retainedXR == null && serviceStops == 1 && reservedAtCleanup &&
+                rival.StartInjector(), "retry must release the route after native and managed cleanup");
+            return;
+        }
+        if (scenario == "nested-stop")
+        {
+            Texture2D.flush = () => Host.drained = true;
+            int eyes = 0;
+            Camera.during = delegate {
+                ++eyes;
+                StopOpenXR();
+                PumpOpenXR();
+                Check(!callbacks.Running && !first.Drained && !coordinatorReleased && serviceStops == 0,
+                    "disabled eye retains services until camera restoration");
+            };
+            PumpOpenXR();
+            StopOpenXR();
+            Check(eyes == 1 && first.Submitted == 0 && first.Drained && coordinatorReleased && serviceStops == 1,
+                "nested stop drains once, never renders or submits the remaining eye");
+            return;
+        }
         Camera.during = c => scratch = c;
         PumpOpenXR();
         Check(first.Submitted == 1 && observedPairs == 1 && scratch && Host.live == 1, "first pair");
@@ -155,6 +242,19 @@ public partial class Injector : UnityEngine.Object
         }
         Check(Application.targetFrameRate == -1 && QualitySettings.vSyncCount == 0 &&
             source.cullingMask == 0 && source.clearFlags == CameraClearFlags.Nothing, "desktop overrides");
+        if (scenario == "resize")
+        {
+            Texture2D.flush = () => Host.drained = true;
+            ++Host.sample.Width;
+            PumpOpenXR();
+            Check(first.Drained && !stopXR && openXR != first && Host.created == 2 &&
+                source.cullingMask == 15 && Application.targetFrameRate == 60, "resize drains before replacement");
+            ++Host.sample.Id.Generation;
+            PumpOpenXR();
+            Check(openXR.EyeWidth == 101 && observedPairs == 2, "resize submits new extent");
+            StopOpenXR();
+            return;
+        }
         if (scenario == "desktop")
         {
             Texture2D.flush = () => Host.drained = true;
@@ -233,6 +333,14 @@ public partial class Injector : UnityEngine.Object
             Check(first.Submitted == 12 && source.cullingMask == 15,
                 "current EndFailed following delayed prior success must not suppress desktop");
             Host.submitOutcome = Host.Outcome.Submitted;
+            Host.snapshot.SessionState = 4;
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(source.cullingMask == 15 && Application.targetFrameRate == 75, "visible without focus restores desktop");
+            Host.snapshot.SessionState = 5;
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(source.cullingMask == 0, "focused submission reacquires desktop suppression");
             StopOpenXR();
             Check(Application.targetFrameRate == 75 && QualitySettings.vSyncCount == 2, "foreign cap lost");
             return;
@@ -308,7 +416,7 @@ public partial class Injector : UnityEngine.Object
             Host.sample.Right.X += 5;
             Camera.during = c => Check(c != scratch && Math.Abs(c.transform.position.x - 10) < .04 &&
                 (c.targetTexture == textures[4] || c.targetTexture == textures[5]), "stale stereo state");
-            var policy = openXrVrsPolicyWiring = new Service();
+            var policy = vrsPolicy = new Service();
             PumpOpenXR();
             Check(openXR.Submitted == 1 && openXR.Calibrated && textures.Count == 6, "fresh pair");
             Check(policy.Begins == 1 && policy.Completes == 1 && policy.Cancels == 0 && policy.Ticks == 1,
@@ -317,6 +425,8 @@ public partial class Injector : UnityEngine.Object
             Host.lagTick = true;
             PumpOpenXR();
             Host.lagTick = false;
+            Check(Application.targetFrameRate == 60 && QualitySettings.vSyncCount == 2 && source.cullingMask == 15,
+                "tick timeout restores desktop and pacing");
             Check(inputTicks == beforeLagInputTicks + 1 && openXR.Submitted == 1, "wait timeout still ticks OpenXR native input host");
             Check(policy.Begins == 1 && policy.Completes == 1 && policy.Cancels == 0 && policy.Ticks == 2,
                 "wait timeout ticks services without starting or ending a frame");
@@ -337,5 +447,6 @@ public partial class Injector : UnityEngine.Object
         isActiveAndEnabled = true;
         PumpOpenXR();
         Check(stopXR && openXRRequested && Host.takes == takes, "terminal stop");
+        Check(coordinatorReleased, "managed coordinator leaked after terminal stop");
     }
 }

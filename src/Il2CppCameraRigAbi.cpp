@@ -6,31 +6,19 @@
 #include "Il2CppCameraRigBridge.h"
 #include "Il2CppAbiSupport.h"
 
-#include <new>
-
 namespace {
 
 using namespace ugevr::il2cpp;
 
-struct AbiRigState {
-    // Declared in dependency order so destruction tears down rig -> runtimeApi.
-    Il2CppRuntimeApi runtimeApi{};
+struct AbiRigState : ReversibleAbiOwner<UgevrIl2CppRig_AlreadyInitialized, UgevrIl2CppRig_ShuttingDown> {
     Il2CppCameraRigBridge rig{};
-    uint32_t ownerThreadId = 0u;
-    bool shuttingDown = false;
 };
 
-// Pure aggregate zero-static-constructor synchronization and raw state pointer.
-// No DllMain, no global C++ constructors/destructors, no global hooks.
-// If the DLL is unloaded off-thread without Shutdown(), g_state is intentionally not
-// deleted so il2cpp_gchandle_free is never called on a non-owner thread.
-AbiStateLock g_stateLock{};
-AbiRigState* g_state = nullptr;
-
-constexpr AbiChecks<UgevrIl2CppRigStatus> abi{
+AbiModule<AbiRigState, UgevrIl2CppRigStatus> abi{
     UGEVR_IL2CPP_CAMERA_RIG_ABI_VERSION, UgevrIl2CppRig_Ok,
     UgevrIl2CppRig_InvalidArgument, UgevrIl2CppRig_AbiVersionMismatch, UgevrIl2CppRig_StructSizeMismatch,
-    UgevrIl2CppRig_Busy, UgevrIl2CppRig_NotInitialized, UgevrIl2CppRig_WrongThread
+    UgevrIl2CppRig_Busy, UgevrIl2CppRig_NotInitialized, UgevrIl2CppRig_WrongThread,
+    UgevrIl2CppRig_OutOfMemory, UgevrIl2CppRig_MissingCapabilities, UgevrIl2CppRig_InternalError
 };
 
 UgevrIl2CppRigStatus MapRigStatus(Il2CppRigStatus st) noexcept {
@@ -52,23 +40,6 @@ UgevrIl2CppRigStatus MapRigStatus(Il2CppRigStatus st) noexcept {
     }
 }
 
-Il2CppRigPose FromCPose(const UgevrIl2CppRigPoseC& p) noexcept {
-    Il2CppRigPose out{};
-    out.position = {p.posX, p.posY, p.posZ};
-    out.rotation = {p.rotX, p.rotY, p.rotZ, p.rotW};
-    return out;
-}
-
-void ToCPose(const Il2CppRigPose& p, UgevrIl2CppRigPoseC* out) noexcept {
-    out->posX = p.position.x;
-    out->posY = p.position.y;
-    out->posZ = p.position.z;
-    out->rotX = p.rotation.x;
-    out->rotY = p.rotation.y;
-    out->rotZ = p.rotation.z;
-    out->rotW = p.rotation.w;
-}
-
 } // namespace
 
 UGEVR_IL2CPP_RIG_API uint32_t __cdecl UgevrIl2CppRig_GetAbiVersion() noexcept {
@@ -77,94 +48,33 @@ UGEVR_IL2CPP_RIG_API uint32_t __cdecl UgevrIl2CppRig_GetAbiVersion() noexcept {
 
 UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_Initialize(
     const UgevrIl2CppRigInitParams* params) noexcept {
-    try {
-        const UgevrIl2CppRigStatus hdrSt = abi.ValidateHeader(params);
-        if (hdrSt != UgevrIl2CppRig_Ok) return hdrSt;
-        if (!params->gameAssemblyModule) return UgevrIl2CppRig_InvalidArgument;
-        if (params->abiOverride > static_cast<uint32_t>(Il2CppRigAbiMode::Marshalled6000)) {
-            return UgevrIl2CppRig_InvalidValue;
-        }
-
-        SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppRig_Busy;
-        if (g_state != nullptr) {
-            return g_state->shuttingDown ? UgevrIl2CppRig_ShuttingDown : UgevrIl2CppRig_AlreadyInitialized;
-        }
-
-        auto* state = new (std::nothrow) AbiRigState();
-        if (!state) return UgevrIl2CppRig_OutOfMemory;
-
-        state->ownerThreadId = guard.CallerThreadId();
-
-        const Il2CppRuntimeStatus rtSt =
-            state->runtimeApi.Initialize(static_cast<HMODULE>(params->gameAssemblyModule));
-        if (rtSt != Il2CppRuntimeStatus::Ok) {
-            delete state;
-            return (rtSt == Il2CppRuntimeStatus::MissingExport)
-                ? UgevrIl2CppRig_MissingCapabilities
-                : UgevrIl2CppRig_InvalidArgument;
-        }
-
+    if (const auto status = abi.ValidateInit(params); status != UgevrIl2CppRig_Ok) return status;
+    if (params->abiOverride > static_cast<uint32_t>(Il2CppRigAbiMode::Marshalled6000)) {
+        return UgevrIl2CppRig_InvalidValue;
+    }
+    return abi.Initialize(params->gameAssemblyModule, [&](AbiRigState* state) {
         const Il2CppRigStatus rigSt = state->rig.Initialize(
             state->runtimeApi,
             static_cast<Il2CppRigAbiMode>(params->abiOverride));
-        if (rigSt != Il2CppRigStatus::Ok) {
-            state->runtimeApi.Reset();
-            delete state;
-            return MapRigStatus(rigSt);
-        }
-
-        g_state = state;
-        return UgevrIl2CppRig_Ok;
-    } catch (...) {
-        return UgevrIl2CppRig_InternalError;
-    }
+        return MapRigStatus(rigSt);
+    });
 }
 
 UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_Shutdown() noexcept {
-    try {
-        SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppRig_Busy;
-        if (!g_state) return UgevrIl2CppRig_Ok;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppRig_WrongThread;
-
-        g_state->shuttingDown = true;
-
-        const Il2CppRigStatus resetSt = g_state->rig.Reset();
-        if (resetSt != Il2CppRigStatus::Ok) {
-            // Fail closed: keep state, icalls, and tracked GC handles intact for retry.
-            return MapRigStatus(resetSt);
-        }
-
-        g_state->runtimeApi.Reset();
-        delete g_state;
-        g_state = nullptr;
-        return UgevrIl2CppRig_Ok;
-    } catch (...) {
-        return UgevrIl2CppRig_InternalError;
-    }
+    return abi.RestoreAndShutdown([](AbiRigState* state) {
+        return MapRigStatus(state->rig.Reset());
+    });
 }
 
 UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_ReadDiagnostics(
     UgevrIl2CppRigDiagnosticsC* outDiagnostics) noexcept {
-    try {
-        const UgevrIl2CppRigStatus hdrSt = abi.ValidateHeader(outDiagnostics);
-        if (hdrSt != UgevrIl2CppRig_Ok) return hdrSt;
-        ClearOutputKeepingHeader(outDiagnostics);
-
-        SrwSharedGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppRig_Busy;
-        if (!g_state) {
-            return UgevrIl2CppRig_Ok;
-        }
-
-        const auto& rd = g_state->rig.Diagnostics();
-        outDiagnostics->ownerThreadId = g_state->ownerThreadId;
+    return abi.ReadDiagnostics(outDiagnostics, [&](AbiRigState* state) {
+        const auto& rd = state->rig.Diagnostics();
         outDiagnostics->abiMode = static_cast<uint32_t>(rd.abiMode);
         outDiagnostics->resolvedIcallCount = rd.resolvedIcallCount;
         outDiagnostics->trackedMountCount = rd.trackedMountCount;
         outDiagnostics->initialized = rd.initialized ? 1u : 0u;
-        outDiagnostics->shuttingDown = g_state->shuttingDown ? 1u : 0u;
+        outDiagnostics->shuttingDown = state->shuttingDown ? 1u : 0u;
         outDiagnostics->hasWorldRead = rd.hasWorldRead ? 1u : 0u;
         outDiagnostics->hasWorldWrite = rd.hasWorldWrite ? 1u : 0u;
         outDiagnostics->hasLocalRead = rd.hasLocalRead ? 1u : 0u;
@@ -177,117 +87,76 @@ UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_ReadDiagnostics(
         outDiagnostics->destroyedSkips = rd.destroyedSkips;
         outDiagnostics->readFaults = rd.readFaults;
         outDiagnostics->verificationFailures = rd.verificationFailures;
-        return UgevrIl2CppRig_Ok;
-    } catch (...) {
-        return UgevrIl2CppRig_InternalError;
-    }
+    });
 }
 
 UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_ReadWorldPose(
     void* transformObject,
     UgevrIl2CppRigPoseC* outPose) noexcept {
-    try {
-        if (!outPose) return UgevrIl2CppRig_InvalidArgument;
-        *outPose = {};
-        if (!transformObject) return UgevrIl2CppRig_InvalidArgument;
-
-        SrwExclusiveGuard guard(g_stateLock);
-        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppRig_Ok) return status;
-
+    if (!outPose) return UgevrIl2CppRig_InvalidArgument;
+    *outPose = {};
+    if (!transformObject) return UgevrIl2CppRig_InvalidArgument;
+    return abi.Invoke([&](AbiRigState* state) {
         Il2CppRigPose pose{};
-        const Il2CppRigStatus st = g_state->rig.ReadWorldPose(
+        const Il2CppRigStatus st = state->rig.ReadWorldPose(
             static_cast<Il2CppObject*>(transformObject), &pose);
-        if (st == Il2CppRigStatus::Ok) ToCPose(pose, outPose);
+        if (st == Il2CppRigStatus::Ok) pose.CopyTo(*outPose);
         return MapRigStatus(st);
-    } catch (...) {
-        return UgevrIl2CppRig_InternalError;
-    }
+    });
 }
 
 UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_ReadLocalPose(
     void* transformObject,
     UgevrIl2CppRigPoseC* outPose) noexcept {
-    try {
-        if (!outPose) return UgevrIl2CppRig_InvalidArgument;
-        *outPose = {};
-        if (!transformObject) return UgevrIl2CppRig_InvalidArgument;
-
-        SrwExclusiveGuard guard(g_stateLock);
-        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppRig_Ok) return status;
-
+    if (!outPose) return UgevrIl2CppRig_InvalidArgument;
+    *outPose = {};
+    if (!transformObject) return UgevrIl2CppRig_InvalidArgument;
+    return abi.Invoke([&](AbiRigState* state) {
         Il2CppRigPose pose{};
-        const Il2CppRigStatus st = g_state->rig.ReadLocalPose(
+        const Il2CppRigStatus st = state->rig.ReadLocalPose(
             static_cast<Il2CppObject*>(transformObject), &pose);
-        if (st == Il2CppRigStatus::Ok) ToCPose(pose, outPose);
+        if (st == Il2CppRigStatus::Ok) pose.CopyTo(*outPose);
         return MapRigStatus(st);
-    } catch (...) {
-        return UgevrIl2CppRig_InternalError;
-    }
+    });
 }
 
 UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_WriteWorldPose(
     void* transformObject,
     const UgevrIl2CppRigPoseC* pose) noexcept {
-    try {
-        if (!transformObject || !pose) return UgevrIl2CppRig_InvalidArgument;
-
-        SrwExclusiveGuard guard(g_stateLock);
-        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppRig_Ok) return status;
-        if (g_state->shuttingDown) return UgevrIl2CppRig_ShuttingDown;
-
-        return MapRigStatus(g_state->rig.WriteWorldPose(
-            static_cast<Il2CppObject*>(transformObject), FromCPose(*pose)));
-    } catch (...) {
-        return UgevrIl2CppRig_InternalError;
-    }
+    if (!transformObject || !pose) return UgevrIl2CppRig_InvalidArgument;
+    return abi.Submit([&](AbiRigState* state) {
+        return MapRigStatus(state->rig.WriteWorldPose(
+            static_cast<Il2CppObject*>(transformObject), UnityPose::FromC(*pose)));
+    });
 }
 
 UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_WriteLocalPose(
     void* transformObject,
     const UgevrIl2CppRigPoseC* pose) noexcept {
-    try {
-        if (!transformObject || !pose) return UgevrIl2CppRig_InvalidArgument;
-
-        SrwExclusiveGuard guard(g_stateLock);
-        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppRig_Ok) return status;
-        if (g_state->shuttingDown) return UgevrIl2CppRig_ShuttingDown;
-
-        return MapRigStatus(g_state->rig.WriteLocalPose(
-            static_cast<Il2CppObject*>(transformObject), FromCPose(*pose)));
-    } catch (...) {
-        return UgevrIl2CppRig_InternalError;
-    }
+    if (!transformObject || !pose) return UgevrIl2CppRig_InvalidArgument;
+    return abi.Submit([&](AbiRigState* state) {
+        return MapRigStatus(state->rig.WriteLocalPose(
+            static_cast<Il2CppObject*>(transformObject), UnityPose::FromC(*pose)));
+    });
 }
 
 UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_RestoreMount(
     void* transformObject) noexcept {
-    try {
-        if (!transformObject) return UgevrIl2CppRig_InvalidArgument;
-
-        SrwExclusiveGuard guard(g_stateLock);
-        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppRig_Ok) return status;
-
-        return MapRigStatus(g_state->rig.RestoreMount(
+    if (!transformObject) return UgevrIl2CppRig_InvalidArgument;
+    return abi.Invoke([&](AbiRigState* state) {
+        return MapRigStatus(state->rig.RestoreMount(
             static_cast<Il2CppObject*>(transformObject)));
-    } catch (...) {
-        return UgevrIl2CppRig_InternalError;
-    }
+    });
 }
 
 UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_RestoreAll(
     UgevrIl2CppRigRestoreSummaryC* outSummary) noexcept {
-    try {
-        if (outSummary) {
-            const UgevrIl2CppRigStatus hdrSt = abi.ValidateHeader(outSummary);
-            if (hdrSt != UgevrIl2CppRig_Ok) return hdrSt;
-            ClearOutputKeepingHeader(outSummary);
-        }
-
-        SrwExclusiveGuard guard(g_stateLock);
-        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppRig_Ok) return status;
-
+    if (outSummary) {
+        if (const auto status = abi.PrepareOutput(outSummary); status != UgevrIl2CppRig_Ok) return status;
+    }
+    return abi.Invoke([&](AbiRigState* state) {
         Il2CppRigRestoreSummary summary{};
-        const Il2CppRigStatus st = g_state->rig.RestoreAll(&summary);
+        const Il2CppRigStatus st = state->rig.RestoreAll(&summary);
         if (outSummary) {
             outSummary->attemptedCount = summary.attemptedCount;
             outSummary->restoredCount = summary.restoredCount;
@@ -295,7 +164,5 @@ UGEVR_IL2CPP_RIG_API int32_t __cdecl UgevrIl2CppRig_RestoreAll(
             outSummary->faultCount = summary.faultCount;
         }
         return MapRigStatus(st);
-    } catch (...) {
-        return UgevrIl2CppRig_InternalError;
-    }
+    });
 }

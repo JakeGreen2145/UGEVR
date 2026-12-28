@@ -20,12 +20,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
         static bool s_callbackSawBusyPollSrp;
         static bool s_callbackInvoked;
         static bool s_callbackTriggerReentrantDispose;
-        static ManualResetEventSlim s_diagAdmitted;
-        static ManualResetEventSlim s_releaseDiagAfterDispose;
-        static Thread s_concurrentDiagThread;
-        static UgevrIl2CppAbiStatus s_concurrentDiagStatus;
-        static UgevrIl2CppDiagnosticsNative s_concurrentDiagOutput;
-        static Exception s_concurrentDiagException;
+        static Il2CppDisposalProbe<UgevrIl2CppAbiStatus, UgevrIl2CppDiagnosticsNative> s_disposal;
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         static int FallbackCameraRenderCallback(IntPtr user, IntPtr camera)
@@ -44,34 +39,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 {
                     // Arm the admission hook ONLY for the concurrent ReadDiagnostics() thread
                     // (after the owner thread's own reentrant Busy checks above have completed).
-                    int hookArmed = 1;
-                    client.OnDiagnosticsAdmittedForTest = () =>
-                    {
-                        if (Interlocked.Exchange(ref hookArmed, 0) == 1)
-                        {
-                            s_diagAdmitted.Set();
-                            s_releaseDiagAfterDispose.Wait(TimeSpan.FromSeconds(5));
-                        }
-                    };
-
-                    s_concurrentDiagThread = new Thread(() =>
-                    {
-                        try
-                        {
-                            s_concurrentDiagStatus = client.ReadDiagnostics(out s_concurrentDiagOutput);
-                        }
-                        catch (Exception ex)
-                        {
-                            s_concurrentDiagException = ex;
-                        }
-                    });
-                    s_concurrentDiagThread.Start();
-                    if (!s_diagAdmitted.Wait(TimeSpan.FromSeconds(5)))
-                    {
-                        s_concurrentDiagException = new TimeoutException("Timed out waiting for concurrent ReadDiagnostics admission.");
-                    }
-                    client.Dispose();
-                    s_releaseDiagAfterDispose.Set();
+                    s_disposal.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics);
                 }
             }
             // Fail the render after attempting GPU submission to verify partial-render lease retention.
@@ -194,6 +162,14 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                         sub1.HasRigRoot == 1 && sub1.ReadCameraName() == "MainCamera" && sub1.ReadRigRootName() == "VRRig",
                     $"{label}: Frame 1 submission fields mismatch");
 
+                using (var other = new Il2CppStereoRuntimeClient(runtimeDllPath))
+                {
+                    Require(other.RetireFrameLease(sub1.LeaseToken) == UgevrIl2CppAbiStatus.NotInitialized &&
+                            other.PollSrp(out _) == UgevrIl2CppAbiStatus.NotInitialized &&
+                            other.Shutdown() == UgevrIl2CppAbiStatus.Ok,
+                        $"{label}: a second DLL reference must not control the live session");
+                }
+
                 // Same-size Frame 2 while Frame 1 lease is still active -> InFlightLeaseActive
                 Require(client.RenderStereoFrame(ref desc1, out UgevrIl2CppSubmissionNative subBusy, "VRRig") == UgevrIl2CppAbiStatus.InFlightLeaseActive,
                     $"{label}: expected InFlightLeaseActive on same-size reuse");
@@ -260,8 +236,23 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                     $"{label}: clean Dispose should free native library");
             }
 
+            // A raw client closed off-thread can only be recovered by its original owner.
+            var abandoned = new Il2CppStereoRuntimeClient(runtimeDllPath);
+            Require(abandoned.Initialize(mock.Handle, marshalObject: marshalFn) == UgevrIl2CppAbiStatus.Ok,
+                $"{label}: recovery setup failed");
+            var worker = new Thread(abandoned.Dispose);
+            worker.Start();
+            worker.Join();
+            using (var recovery = new Il2CppStereoRuntimeClient(runtimeDllPath))
+            {
+                Require(abandoned.RetainedNativeLibraryOnDispose && recovery.Shutdown() == UgevrIl2CppAbiStatus.Ok &&
+                        !abandoned.RetainedNativeLibraryOnDispose && recovery.ReadDiagnostics(out var stopped) == UgevrIl2CppAbiStatus.Ok &&
+                        stopped.Initialized == 0, $"{label}: owner failed to recover closed session without leases");
+            }
+
             // 2. Partial-render lease retention + callback Busy reentrancy + Dispose() retaining native DLL while leased.
             mock.ResetAll(kStripCameraRenderOnly);
+            Il2CppStereoRuntimeClient retained;
             ulong retainedPartialToken = 0;
             {
                 var client = new Il2CppStereoRuntimeClient(runtimeDllPath);
@@ -293,6 +284,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 Require(sub.LeftEyeRenderAttempted == 1 && sub.LeftEyeRendered == 0 &&
                         sub.LeaseRetained == 1 && sub.LeaseToken != 0,
                     $"{label}: expected retained lease on partial-render failure");
+                retained = client;
                 retainedPartialToken = sub.LeaseToken;
 
                 // Dispose() while partial-render lease is STILL unretired must NOT unload native DLL or free GPU resources!
@@ -313,12 +305,12 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 Require(mock.LiveGpuResources() == 0 && mock.LiveNativeRts() == 0 && mock.RtGcHandles() == 0,
                     $"{label}: expected 0 live GPU resources after cleanup shutdown");
                 cleanupClient.Dispose();
-                Require(!cleanupClient.RetainedNativeLibraryOnDispose,
+                Require(!retained.RetainedNativeLibraryOnDispose && !cleanupClient.RetainedNativeLibraryOnDispose,
                     $"{label}: cleanup client Dispose should not retain");
             }
 
             // 3. Reentrant Dispose() from inside native callback while a concurrent ReadDiagnostics()
-            //    call is paused AFTER TryEnterCall() admission and BEFORE invoking the native export.
+            //    call is paused AFTER admission and BEFORE invoking the native export.
             //    Must not deadlock, must not clear export pointers underneath the admitted call,
             //    must reject subsequent new calls, and must retain the native DLL.
             mock.ResetAll(kStripCameraRenderOnly);
@@ -329,12 +321,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 fb.Size = (uint)sizeof(StereoFallbackTableNative);
                 fb.CameraRender = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)&FallbackCameraRenderCallback;
 
-                s_diagAdmitted = new ManualResetEventSlim(false);
-                s_releaseDiagAfterDispose = new ManualResetEventSlim(false);
-                s_concurrentDiagThread = null;
-                s_concurrentDiagStatus = UgevrIl2CppAbiStatus.InternalError;
-                s_concurrentDiagOutput = default;
-                s_concurrentDiagException = null;
+                s_disposal = new();
 
                 s_activeCallbackClient = client;
                 s_callbackInvoked = false;
@@ -350,13 +337,10 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 s_activeCallbackClient = null;
                 s_callbackTriggerReentrantDispose = false;
 
-                Require(s_concurrentDiagThread != null && s_concurrentDiagThread.Join(TimeSpan.FromSeconds(5)),
-                    $"{label}: concurrent ReadDiagnostics thread failed to finish");
-                Require(s_concurrentDiagException == null,
-                    $"{label}: concurrent ReadDiagnostics threw {s_concurrentDiagException}");
-                Require(s_concurrentDiagStatus == UgevrIl2CppAbiStatus.Ok && s_concurrentDiagOutput.Initialized == 1 &&
-                        s_concurrentDiagOutput.HasOutstandingLeases == 1,
-                    $"{label}: admitted concurrent ReadDiagnostics failed after reentrant Dispose (status={s_concurrentDiagStatus})");
+                s_disposal.Join(label);
+                Require(s_disposal.Status == UgevrIl2CppAbiStatus.Ok && s_disposal.Output.Initialized == 1 &&
+                        s_disposal.Output.HasOutstandingLeases == 1,
+                    $"{label}: admitted concurrent ReadDiagnostics failed after reentrant Dispose (status={s_disposal.Status})");
                 Require(client.ReadDiagnostics(out _) == UgevrIl2CppAbiStatus.NotInitialized,
                     $"{label}: new calls after reentrant Dispose must be rejected");
                 Require(renderSt == UgevrIl2CppAbiStatus.RenderFailed && s_callbackInvoked,
@@ -367,8 +351,6 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                     $"{label}: reentrant Dispose test expected retained lease");
                 reentrantDisposeToken = sub.LeaseToken;
 
-                s_diagAdmitted.Dispose();
-                s_releaseDiagAfterDispose.Dispose();
             }
             using (var cleanupClient2 = new Il2CppStereoRuntimeClient(runtimeDllPath))
             {
@@ -520,10 +502,10 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                     $"{label}: clean session Dispose should free native library");
             }
 
-            // 2. Partial-render lease custody + callback Busy reentrancy + Dispose() while lease is active
-            //    MUST keep RetireFrameLease() and Shutdown() usable until custody is resolved cleanly!
-            mock.ResetAll(kStripCameraRenderOnly);
+            // Dispose before the partial-render token is published, or once the owner holds it.
+            foreach (bool disposeInCallback in new[] { false, true })
             {
+                mock.ResetAll(kStripCameraRenderOnly);
                 var session = new Il2CppStereoSessionAdapter(runtimeDllPath);
                 StereoFallbackTableNative fb = default;
                 fb.Size = (uint)sizeof(StereoFallbackTableNative);
@@ -532,7 +514,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 s_activeCallbackSession = session;
                 s_callbackInvoked = false;
                 s_sessionCallbackSawBusy = false;
-                s_sessionCallbackTriggerDispose = false;
+                s_sessionCallbackTriggerDispose = disposeInCallback;
 
                 Require(session.Initialize(mock.Handle, fallbacks: (IntPtr)(&fb), marshalObject: marshalFn) == UgevrIl2CppAbiStatus.Ok,
                     $"{label}: partial-render init failed");
@@ -540,20 +522,22 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 Il2CppStereoSessionFrameRequest req = StereoMockDll.MakeFrameRequest(1280, 720);
                 UgevrIl2CppAbiStatus st = session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult res);
                 s_activeCallbackSession = null;
+                s_sessionCallbackTriggerDispose = false;
 
                 Require(st == UgevrIl2CppAbiStatus.RenderFailed && s_callbackInvoked && s_sessionCallbackSawBusy,
                     $"{label}: expected RenderFailed + Busy reentrancy checks in session callback");
                 Require(res.RequiresLeaseRetirement && res.LeaseToken != 0 && session.ActiveLeaseToken == res.LeaseToken,
                     $"{label}: partial-render failure must retain lease token in session");
-                Require(session.RenderStereoFrame(in req, out _) == UgevrIl2CppAbiStatus.InFlightLeaseActive,
-                    $"{label}: session must block new frames until partial-render lease is retired");
                 Require(session.ReadDiagnostics(out Il2CppStereoSessionDiagnostics pDiag) == UgevrIl2CppAbiStatus.Ok &&
                         pDiag.PartialRenderLeasesRetained == 1 && pDiag.ActiveLeaseToken == res.LeaseToken,
                     $"{label}: expected PartialRenderLeasesRetained == 1");
 
-                // Regression (1): Dispose() with an existing live lease defers final disposal,
-                // quiesces new frames (ShuttingDown), and keeps RetireFrameLease() + Shutdown() working!
-                session.Dispose();
+                if (!disposeInCallback)
+                {
+                    Require(session.RenderStereoFrame(in req, out _) == UgevrIl2CppAbiStatus.InFlightLeaseActive,
+                        $"{label}: session must block new frames until partial-render lease is retired");
+                    session.Dispose();
+                }
                 Require(!session.IsDisposed && session.IsDisposePending && session.IsDraining,
                     $"{label}: Dispose while leased must defer final disposal and set Draining/DisposePending");
                 Require(session.RenderStereoFrame(in req, out _) == UgevrIl2CppAbiStatus.ShuttingDown,
@@ -569,50 +553,6 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                     $"{label}: Shutdown following deferred Dispose must finalize disposal and free native DLL");
                 Require(mock.LiveGpuResources() == 0 && mock.RtGcHandles() == 0,
                     $"{label}: expected 0 live GPU resources/GC handles after deferred disposal completes");
-            }
-
-            // 3. Regression (2): Dispose() invoked reentrantly from a render callback BEFORE the lease
-            //    token is published must defer disposal without deadlock, publish the retained lease token,
-            //    and let RetireFrameLease() + Shutdown() complete cleanly on the same owning adapter!
-            mock.ResetAll(kStripCameraRenderOnly);
-            {
-                var session = new Il2CppStereoSessionAdapter(runtimeDllPath);
-                StereoFallbackTableNative fb = default;
-                fb.Size = (uint)sizeof(StereoFallbackTableNative);
-                fb.CameraRender = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)&FallbackSessionCameraRenderCallback;
-
-                s_activeCallbackSession = session;
-                s_callbackInvoked = false;
-                s_sessionCallbackSawBusy = false;
-                s_sessionCallbackTriggerDispose = true;
-
-                Require(session.Initialize(mock.Handle, fallbacks: (IntPtr)(&fb), marshalObject: marshalFn) == UgevrIl2CppAbiStatus.Ok,
-                    $"{label}: callback-dispose init failed");
-
-                Il2CppStereoSessionFrameRequest req = StereoMockDll.MakeFrameRequest(1280, 720);
-                UgevrIl2CppAbiStatus st = session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult res);
-                s_activeCallbackSession = null;
-                s_sessionCallbackTriggerDispose = false;
-
-                Require(st == UgevrIl2CppAbiStatus.RenderFailed && s_callbackInvoked && s_sessionCallbackSawBusy,
-                    $"{label}: callback-dispose render failed unexpectedly");
-                Require(!session.IsDisposed && session.IsDisposePending && session.IsDraining,
-                    $"{label}: callback Dispose must defer disposal while lease is unpublished/active");
-                Require(res.RequiresLeaseRetirement && res.LeaseToken != 0 && session.ActiveLeaseToken == res.LeaseToken,
-                    $"{label}: callback Dispose must still publish retained lease token");
-                Require(session.RenderStereoFrame(in req, out _) == UgevrIl2CppAbiStatus.ShuttingDown,
-                    $"{label}: new frames after callback Dispose must return ShuttingDown");
-                Require(mock.LiveGpuResources() == 2u && mock.RtGcHandles() == 2u,
-                    $"{label}: GPU resources freed prematurely during callback Dispose");
-
-                Require(session.RetireFrameLease(res.LeaseToken) == UgevrIl2CppAbiStatus.Ok,
-                    $"{label}: RetireFrameLease after callback Dispose must succeed");
-                Require(session.Shutdown() == UgevrIl2CppAbiStatus.Ok,
-                    $"{label}: Shutdown after callback Dispose + retire must succeed");
-                Require(session.IsDisposed && !session.RetainedNativeLibraryOnDispose,
-                    $"{label}: Shutdown after callback Dispose must finalize disposal and free native DLL");
-                Require(mock.LiveGpuResources() == 0 && mock.RtGcHandles() == 0,
-                    $"{label}: expected 0 live GPU resources/GC handles after callback Dispose completes");
             }
         }
 

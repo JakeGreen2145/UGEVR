@@ -61,8 +61,7 @@ namespace Ugevr
             int cooldownFrames = DefaultCooldownFrames,
             Func<string, string> getEnv = null)
         {
-            Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnableDynamicResolution), configEnabled);
+            bool enabled = RuntimeSettings.Flag(EnvEnableDynamicResolution, configEnabled, getEnv);
             return new SrpStereoDynamicResolutionConfig(
                 enabled,
                 minScale,
@@ -172,9 +171,6 @@ namespace Ugevr
             public bool Supported;
         }
 
-        static readonly Func<object> DefaultPipelineAssetProvider =
-            UnityPipelineAccess.GetPipeline ?? (() => null);
-
         readonly Func<object> getActivePipelineAsset;
         readonly SrpBindingCache<AssetTypeBinding> typeCache =
             new SrpBindingCache<AssetTypeBinding>(TypeCacheCapacity, BuildBinding);
@@ -183,15 +179,15 @@ namespace Ugevr
 
         public SrpRenderScaleSink(Func<object> getActivePipelineAsset = null)
         {
-            this.getActivePipelineAsset = getActivePipelineAsset ?? DefaultPipelineAssetProvider;
+            this.getActivePipelineAsset = getActivePipelineAsset ?? UnityPipelineAccess.GetPipeline;
         }
 
         public bool IsAvailable
         {
             get
             {
-                object asset = ReadActiveAsset();
-                if (IsNullOrDestroyedUnityObject(asset))
+                object asset = UnityPipelineAccess.Read(getActivePipelineAsset);
+                if (SrpGuardBindings.IsNullOrDestroyed(asset))
                     return false;
                 return typeCache.Get(asset.GetType()).Supported;
             }
@@ -204,15 +200,15 @@ namespace Ugevr
                 if (!hasTrackedTarget)
                     return false;
                 object tracked = trackedAssetRef.Target;
-                object current = ReadActiveAsset();
+                object current = UnityPipelineAccess.Read(getActivePipelineAsset);
                 return !object.ReferenceEquals(tracked, current);
             }
         }
 
         public bool TryReadScale(out float scale)
         {
-            object asset = ReadActiveAsset();
-            if (IsNullOrDestroyedUnityObject(asset))
+            object asset = UnityPipelineAccess.Read(getActivePipelineAsset);
+            if (SrpGuardBindings.IsNullOrDestroyed(asset))
             {
                 scale = 0f;
                 return false;
@@ -226,7 +222,7 @@ namespace Ugevr
             }
 
             float value = binding.Getter(asset);
-            if (!SrpStereoDynamicResolutionConfig.IsFinite(value) || value <= 0f)
+            if (!SrpRenderScale.Valid(value))
             {
                 scale = 0f;
                 return false;
@@ -240,17 +236,17 @@ namespace Ugevr
 
         public bool TryWriteScale(float scale)
         {
-            if (!SrpStereoDynamicResolutionConfig.IsFinite(scale) || scale <= 0f)
+            if (!SrpRenderScale.Valid(scale))
                 return false;
 
-            object asset = ReadActiveAsset();
-            if (IsNullOrDestroyedUnityObject(asset))
+            object asset = UnityPipelineAccess.Read(getActivePipelineAsset);
+            if (SrpGuardBindings.IsNullOrDestroyed(asset))
                 return false;
 
             if (hasTrackedTarget)
             {
                 object tracked = trackedAssetRef.Target;
-                if (IsNullOrDestroyedUnityObject(tracked) || !object.ReferenceEquals(tracked, asset))
+                if (SrpGuardBindings.IsNullOrDestroyed(tracked) || !object.ReferenceEquals(tracked, asset))
                     return false;
             }
 
@@ -271,14 +267,14 @@ namespace Ugevr
         {
             relinquished = false;
             observedScaleAfterFailedWrite = float.NaN;
-            if (!SrpStereoDynamicResolutionConfig.IsFinite(baselineScale) || baselineScale <= 0f)
+            if (!SrpRenderScale.Valid(baselineScale))
                 return false;
 
             if (!hasTrackedTarget)
                 return true;
 
             object tracked = trackedAssetRef.Target;
-            if (IsNullOrDestroyedUnityObject(tracked))
+            if (SrpGuardBindings.IsNullOrDestroyed(tracked))
             {
                 // Tracked asset was destroyed or collected; drop custody without touching any new asset.
                 trackedAssetRef.Target = null;
@@ -290,8 +286,8 @@ namespace Ugevr
             if (!binding.Supported || binding.Setter == null || binding.Getter == null)
                 return false;
 
-            bool checkApplied = SrpStereoDynamicResolutionConfig.IsFinite(expectedAppliedScale) && expectedAppliedScale > 0f;
-            bool checkPending = SrpStereoDynamicResolutionConfig.IsFinite(expectedPendingScale) && expectedPendingScale > 0f;
+            bool checkApplied = SrpRenderScale.Valid(expectedAppliedScale);
+            bool checkPending = SrpRenderScale.Valid(expectedPendingScale);
             if (checkApplied || checkPending)
             {
                 float live = binding.Getter(tracked);
@@ -331,18 +327,6 @@ namespace Ugevr
             hasTrackedTarget = false;
         }
 
-        object ReadActiveAsset()
-        {
-            try
-            {
-                return getActivePipelineAsset();
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
         static AssetTypeBinding BuildBinding(Type assetType)
         {
             var binding = new AssetTypeBinding
@@ -359,7 +343,7 @@ namespace Ugevr
                 if (getMethod != null && setMethod != null)
                 {
                     binding.Getter = BuildPropertyGetter(assetType, getMethod);
-                    binding.Setter = BuildPropertySetter(assetType, setMethod);
+                    binding.Setter = SrpReflection.BindSetter<float>(prop);
                     binding.Supported = binding.Getter != null && binding.Setter != null;
                     return binding;
                 }
@@ -368,8 +352,8 @@ namespace Ugevr
             FieldInfo field = assetType.GetField("m_RenderScale", flags) ?? assetType.GetField("renderScale", flags);
             if (field != null && field.FieldType == typeof(float) && !field.IsInitOnly)
             {
-                binding.Getter = BuildFieldGetter(assetType, field);
-                binding.Setter = BuildFieldSetter(assetType, field);
+                binding.Getter = SrpReflection.BindFieldGetter<float>(field, false);
+                binding.Setter = SrpReflection.BindSetter<float>(field);
                 binding.Supported = binding.Getter != null && binding.Setter != null;
             }
 
@@ -378,12 +362,7 @@ namespace Ugevr
 
         static Func<object, float> BuildPropertyGetter(Type ownerType, MethodInfo getMethod)
         {
-            var dm = new DynamicMethod(
-                "Ugevr_GetRenderScale_" + ownerType.Name,
-                typeof(float),
-                new[] { typeof(object) },
-                typeof(SrpRenderScaleSink).Module,
-                true);
+            var dm = SrpReflection.NewMethod(typeof(Func<object, float>), "Ugevr_GetRenderScale_" + ownerType.Name);
             ILGenerator il = dm.GetILGenerator();
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(ownerType.IsValueType ? OpCodes.Unbox : OpCodes.Castclass, ownerType);
@@ -392,62 +371,6 @@ namespace Ugevr
             return (Func<object, float>)dm.CreateDelegate(typeof(Func<object, float>));
         }
 
-        static Action<object, float> BuildPropertySetter(Type ownerType, MethodInfo setMethod)
-        {
-            var dm = new DynamicMethod(
-                "Ugevr_SetRenderScale_" + ownerType.Name,
-                typeof(void),
-                new[] { typeof(object), typeof(float) },
-                typeof(SrpRenderScaleSink).Module,
-                true);
-            ILGenerator il = dm.GetILGenerator();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(ownerType.IsValueType ? OpCodes.Unbox : OpCodes.Castclass, ownerType);
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(setMethod.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, setMethod);
-            il.Emit(OpCodes.Ret);
-            return (Action<object, float>)dm.CreateDelegate(typeof(Action<object, float>));
-        }
-
-        static Func<object, float> BuildFieldGetter(Type ownerType, FieldInfo field)
-        {
-            var dm = new DynamicMethod(
-                "Ugevr_GetRenderScaleField_" + ownerType.Name,
-                typeof(float),
-                new[] { typeof(object) },
-                typeof(SrpRenderScaleSink).Module,
-                true);
-            ILGenerator il = dm.GetILGenerator();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(ownerType.IsValueType ? OpCodes.Unbox : OpCodes.Castclass, ownerType);
-            il.Emit(OpCodes.Ldfld, field);
-            il.Emit(OpCodes.Ret);
-            return (Func<object, float>)dm.CreateDelegate(typeof(Func<object, float>));
-        }
-
-        static Action<object, float> BuildFieldSetter(Type ownerType, FieldInfo field)
-        {
-            var dm = new DynamicMethod(
-                "Ugevr_SetRenderScaleField_" + ownerType.Name,
-                typeof(void),
-                new[] { typeof(object), typeof(float) },
-                typeof(SrpRenderScaleSink).Module,
-                true);
-            ILGenerator il = dm.GetILGenerator();
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(ownerType.IsValueType ? OpCodes.Unbox : OpCodes.Castclass, ownerType);
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Stfld, field);
-            il.Emit(OpCodes.Ret);
-            return (Action<object, float>)dm.CreateDelegate(typeof(Action<object, float>));
-        }
-
-        static bool IsNullOrDestroyedUnityObject(object obj)
-        {
-            if (obj == null) return true;
-            var unityObj = obj as UnityEngine.Object;
-            return !object.ReferenceEquals(unityObj, null) && unityObj == null;
-        }
     }
 
     // Opt-in, zero-alloc Pillar #2 adapter bridging SrpStereoQualityRecommendation.RenderScale
@@ -522,9 +445,7 @@ namespace Ugevr
             if (!config.Enabled || disposed)
                 return false;
 
-            if (!recommendation.Enabled ||
-                !SrpStereoDynamicResolutionConfig.IsFinite(recommendation.RenderScale) ||
-                recommendation.RenderScale <= 0f)
+            if (!recommendation.Enabled)
             {
                 ++failureCount;
                 return false;
@@ -538,13 +459,7 @@ namespace Ugevr
             if (!config.Enabled || disposed)
                 return false;
 
-            if (!SrpStereoDynamicResolutionConfig.IsFinite(targetScale) || targetScale <= 0f)
-            {
-                ++failureCount;
-                return false;
-            }
-
-            if (sink == null)
+            if (!SrpRenderScale.Valid(targetScale) || sink == null)
             {
                 ++failureCount;
                 return false;
@@ -577,7 +492,7 @@ namespace Ugevr
                     initial = 0f;
                 }
 
-                if (!readOk || !SrpStereoDynamicResolutionConfig.IsFinite(initial) || initial <= 0f)
+                if (!readOk || !SrpRenderScale.Valid(initial))
                 {
                     ++failureCount;
                     return false;
@@ -693,7 +608,7 @@ namespace Ugevr
                         hasPendingWriteScale ? pendingWriteScale : float.NaN,
                         out relinquished,
                         out observedAfterFailedWrite);
-                    if (!writeOk && SrpStereoDynamicResolutionConfig.IsFinite(observedAfterFailedWrite) && observedAfterFailedWrite > 0f)
+                    if (!writeOk && SrpRenderScale.Valid(observedAfterFailedWrite))
                     {
                         pendingWriteScale = observedAfterFailedWrite;
                         hasPendingWriteScale = true;

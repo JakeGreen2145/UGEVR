@@ -1,6 +1,7 @@
 """Desktop checks through the release controller, with disposable stores only."""
 import hashlib
 import io
+import json
 import os
 import subprocess
 import time
@@ -34,6 +35,79 @@ class Packages(unittest.TestCase):
     def package(self, action="import", **kwargs):
         return self.cli(action, "--archive", self.archive, "--build-sha256", self.build, **kwargs)
 
+    def test_reviewed_same_game_alternate_selection_persists_and_is_build_bound(self):
+        other_game = "steam:999"
+        other = self.root / "games" / hashlib.sha256(other_game.encode()).hexdigest() / "shared"
+        other.mkdir(parents=True)
+        (other / "profile.yaml").write_text((self.shared / "profile.yaml").read_text().replace(self.game, other_game))
+        (other / "config.txt").write_text("[Tracking]\nCameraSlot=3\n")
+        def other_state():
+            return self.cli("resolve", "--build-sha256", self.build, game=other_game)
+
+        original_other = other_state()
+        alternate_id = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa"
+        default = self.shared.rename(self.root / "original-shared")
+        self.archive = self.root / "alternate.zip"
+        self.shared_fixture(profile_id=alternate_id)
+        self.config.write_text("[Tracking]\nCameraSlot=2\nUnitsPerMeter=6\n")
+        self.package("export")
+        self.shared.rename(self.root / "authored-alternate")
+        default.rename(self.shared)
+        original_config = self.config.read_bytes()
+        original_personal = self.personal.read_bytes()
+        original_global = (self.root / "global/config.txt").read_bytes()
+
+        def resolve():
+            return self.cli("resolve", "--build-sha256", self.build)
+
+        def selection(action, profile_id, *extra, **kwargs):
+            return self.cli(action, "--build-sha256", self.build, "--profile-id", profile_id, *extra, **kwargs)
+
+        before = resolve()
+        self.package("import", success=False)
+        reviewed = self.package("inspect-alternate")
+        self.assertEqual(reviewed["current_target"], "default")
+        self.cli("store-alternate", "--archive", self.archive, "--build-sha256", self.build,
+                 "--expected-plan", "0" * 64, success=False)
+        self.cli("store-alternate", "--archive", self.archive, "--build-sha256", self.build,
+                 "--expected-plan", reviewed["plan_sha256"])
+        self.assertEqual(resolve(), before)
+        self.package("inspect-alternate", success=False)
+        for bad in ("../shared", "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"):
+            selection("inspect-shared-selection", bad, success=False)
+
+        old_default_review = selection("inspect-shared-selection", "default")
+        change = selection("inspect-shared-selection", alternate_id)
+        selection("select-shared", alternate_id, "--expected-plan", change["plan_sha256"])
+        selected = resolve()
+        self.assertEqual((selected["shared_profile"], selected["Tracking_CameraSlot"]), (alternate_id, "2"))
+        self.assertNotEqual(selected["launch_profile_sha256"], before["launch_profile_sha256"])
+        self.assertEqual(selected["Tracking_UnitsPerMeter_source"], "personal")
+        self.assertEqual(selected["Rendering_RenderScale_source"], "global")
+        self.assertEqual(other_state(), original_other)
+        self.cli("resolve", "--build-sha256", "b" * 64, success=False)
+        selection("select-shared", "default", "--expected-plan", old_default_review["plan_sha256"], success=False)
+        self.assertEqual(resolve(), selected)
+        back = selection("inspect-shared-selection", "default")
+        selection("select-shared", "default", "--expected-plan", back["plan_sha256"])
+        self.assertEqual(resolve(), before)
+        selection("select-shared", alternate_id, "--expected-plan", change["plan_sha256"], success=False)
+        self.assertEqual(other_state(), original_other)
+
+        reviewed_again = selection("inspect-shared-selection", alternate_id)
+        self.config.write_bytes(original_config + b"# changed since review\n")
+        selection("select-shared", alternate_id, "--expected-plan", reviewed_again["plan_sha256"], success=False)
+        self.config.write_bytes(original_config)
+        selection("select-shared", alternate_id, "--expected-plan", reviewed_again["plan_sha256"])
+        (self.game_dir / "shared-alternates" / (alternate_id + ".zip")).write_bytes(b"invalid ZIP")
+        self.cli("resolve", "--build-sha256", self.build, success=False)
+        recovery = selection("inspect-shared-selection", "default")
+        selection("select-shared", "default", "--expected-plan", recovery["plan_sha256"])
+        self.assertEqual(resolve(), before)
+        self.assertEqual(self.config.read_bytes(), original_config)
+        self.assertEqual(self.personal.read_bytes(), original_personal)
+        self.assertEqual((self.root / "global/config.txt").read_bytes(), original_global)
+
     def repack(self, root="", *, folder=False, extra=(), config_name="config.txt"):
         result = io.BytesIO()
         with zipfile.ZipFile(io.BytesIO(self.original)) as source, zipfile.ZipFile(
@@ -46,6 +120,50 @@ class Packages(unittest.TestCase):
             for name, data in extra:
                 target.writestr(name, data)
         return result.getvalue()
+
+    def test_conversion_preserves_reviewed_authoring_and_lua_without_activation(self):
+        selector = self.root / "selector.yaml"
+        selector.write_text("".join(f"{key}: {json.dumps(value)}\n" for key, value in dict(
+            schema_version="1", game_id=self.game, build_sha256=self.build, revision="4",
+            scene_name="Room", path_count="1", path_0="Visual", component_type="",
+            selector_role="attachment").items()), encoding="utf-8")
+        script = self.root / "selected.lua"
+        script.write_bytes(b"return function() return 0 end\n")
+        source = self.root / "uevr.txt"
+        source.write_text("OpenXR_ResolutionScale=1.25\n")
+        output = self.root / "converted.zip"
+        args = ("--uevr-config", source, "--profile-id", self.receipt["shared_profile"],
+                "--build-sha256", self.build, "--archive", output, "--authoring-selector", selector,
+                "--lua-component", script)
+        def convert(action, *extra, success=True):
+            child = subprocess.run(["dotnet", str(profiles.CONTROLLER), "profile", action, "--game-id", self.game,
+                                    *map(str, (*args, *extra))], capture_output=True, text=True, timeout=8)
+            self.assertEqual(child.returncode, 0 if success else 2, child.stdout + child.stderr)
+            return {key: json.loads(value) for key, value in (line.split(":", 1) for line in child.stdout.splitlines())}
+
+        review = convert("inspect-uevr")
+        self.assertEqual(review["execution_authorized"], "false")
+        self.assertFalse(output.exists())
+        approved = script.read_bytes()
+        script.write_bytes(approved + b"-- changed\n")
+        convert("convert-uevr", "--expected-plan", review["plan_sha256"], success=False)
+        self.assertFalse(output.exists())
+        script.write_bytes(approved)
+        convert("convert-uevr", "--expected-plan", review["plan_sha256"])
+        self.archive = output
+        plan = self.package("inspect-package")
+        self.assertEqual(plan["authoring_selector_sha256"], review["authoring_selector_sha256"])
+        self.assertEqual(plan["lua_sha256"], hashlib.sha256(approved).hexdigest())
+        installed = self.cli(
+            "import", "--archive", output, "--build-sha256", self.build, "--expected-plan", plan["plan_sha256"])
+        self.assertEqual(installed["execution_authorized"], "false")
+        self.assertFalse((self.game_dir / "component-selections").exists())
+        copy = self.root / "copied.zip"
+        exported = self.cli("export", "--archive", copy, "--build-sha256", self.build, "--lua-component", script)
+        self.assertEqual(exported["authoring_selector_sha256"], installed["authoring_selector_sha256"])
+        self.assertEqual(copy.read_bytes(), output.read_bytes())
+        self.cli("rollback", "--build-sha256", self.build, "--rollback-id", installed["rollback_id"])
+        self.assertNotIn("authoring selector", self.config.read_text())
 
     def test_flat_and_rooted_repack_review_install_and_rollback(self):
         self.shared.rename(self.root / "author")
@@ -528,10 +646,18 @@ class AdaptationRoundTrip(unittest.TestCase):
         settings = {
             "Rendering": {
                 "RenderScale": "0.75",
+                "OverlayPlaneDistanceMeters": "2",
+                "OverlayPanelWidthMeters": "1.8",
+                "OverlayFollow": "head",
                 "EyeNearClipLimitMeters": "0.05",
                 "Spectator": "right-flipped",
                 "SuppressRedundantDesktopRender": "false",
                 "PoseCompletionWaitMs": "8",
+                "PortalMode": "true",
+                "PortalWidthMeters": "2.4",
+                "PortalHeightMeters": "1.35",
+                "PortalDistanceMeters": "3",
+                "PortalLockMode": "recenter-on-command",
             },
             "Tracking": {
                 "BaseXHalfLifeMs": "15",
@@ -544,6 +670,18 @@ class AdaptationRoundTrip(unittest.TestCase):
                 "CameraSlot": "2",
                 "UnitsPerMeter": "1.25",
                 "RetainGamePitchAndRoll": "true",
+            },
+            "Motion": {
+                "Aim": "right",
+                "AimTarget": "WeaponRoot/Rifle",
+                "Movement": "left",
+                "MoveSpeed": "3.5",
+                "Turn": "snap",
+                "SnapDegrees": "45",
+                "SmoothDegreesPerSecond": "150",
+                "Haptics": "true",
+                "Roomscale": "true",
+                "BlockingLayers": "3",
             },
         }
         expected = {f"{section}_{key}": value for section, rows in settings.items() for key, value in rows.items()}

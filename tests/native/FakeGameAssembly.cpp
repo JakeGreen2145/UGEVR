@@ -51,6 +51,8 @@ FakeRenderTexture g_rt{1, 1920, 1080, reinterpret_cast<void*>(0x12345678ULL)};
 FakeRenderTexture g_rtRight{0, 1920, 1080, reinterpret_cast<void*>(0x87654321ULL)};
 int g_gameObjectMarker = 0xCAFE;
 FakeCamera g_camera{};
+using RenderCallback = void (__cdecl*)();
+RenderCallback g_onRender = nullptr;
 bool g_useAlternateTextureNames = false;
 bool g_stripCameraRender = false;
 bool g_unity6000Mode = false;
@@ -113,7 +115,10 @@ float __cdecl IcallCameraGetNear(void* self) { return static_cast<FakeCamera*>(s
 float __cdecl IcallCameraGetFar(void* self) { return static_cast<FakeCamera*>(self)->farClip; }
 int32_t __cdecl IcallCameraGetMask(void* self) { return static_cast<FakeCamera*>(self)->cullingMask; }
 void __cdecl IcallCameraSetMask(void* self, int32_t value) { static_cast<FakeCamera*>(self)->cullingMask = value; }
-void __cdecl IcallCameraRender(void* self) { ++static_cast<FakeCamera*>(self)->renderCount; }
+void __cdecl IcallCameraRender(void* self) {
+    ++static_cast<FakeCamera*>(self)->renderCount;
+    if (g_onRender) g_onRender();
+}
 
 void __cdecl IcallTransformGetPos(void* self, Il2CppVec3* out) { *out = static_cast<FakeTransform*>(self)->position; }
 void __cdecl IcallTransformSetPos(void* self, const Il2CppVec3* val) { static_cast<FakeTransform*>(self)->position = *val; }
@@ -136,6 +141,10 @@ int32_t __cdecl IcallTexGetWidth(void* self) { return static_cast<FakeRenderText
 int32_t __cdecl IcallTexGetHeight(void* self) { return static_cast<FakeRenderTexture*>(self)->height; }
 
 } // namespace
+
+extern "C" __declspec(dllexport) void __cdecl FakeGameAssemblySetRenderCallback(RenderCallback callback) {
+    g_onRender = callback;
+}
 
 extern "C" __declspec(dllexport) void __cdecl FakeGameAssemblyConfigure(
     const char* version,

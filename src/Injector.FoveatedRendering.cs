@@ -5,6 +5,38 @@ using UnityEngine.Rendering;
 public partial class Injector
 {
     FoveatedRenderingPreset foveatedRendering;
+    bool eyeTracked;
+    float gazeDirtyThreshold;
+
+    // The injector admits a single runtime route. Its D3D11 camera and
+    // adaptive policy are acquired together and released before a handoff.
+    D3D11VrsCamera vrsCamera;
+    SrpVrsPolicyWiring vrsPolicy;
+
+    void StartD3D11Vrs()
+    {
+        if (openXRRequested && openXR == null) return;
+        if (vrsCamera == null)
+            vrsCamera = CreateD3D11VrsCamera(!openXRRequested && srpCamera != null);
+        if (openXR != null)
+        {
+            openXR.VrsCamera = vrsCamera;
+            if (vrsCamera != null) openXR.ConfigureEyeGaze(eyeTracked, gazeDirtyThreshold, msg => Logger.LogInfo(msg));
+        }
+        if (vrsPolicy == null)
+            vrsPolicy = CreateVrsPolicy(vrsCamera, openXRRequested ? "openxr" : "openvr");
+    }
+
+    void StopD3D11Vrs()
+    {
+        var policy = vrsPolicy;
+        var camera = vrsCamera;
+        vrsPolicy = null;
+        vrsCamera = null;
+        if (openXR != null) openXR.VrsCamera = null;
+        try { if (policy != null) policy.Dispose(); }
+        finally { if (camera != null) camera.Dispose(); }
+    }
 
     D3D11VrsCamera CreateD3D11VrsCamera(bool srp)
     {

@@ -4,106 +4,6 @@ using Ugevr;
 
 static class D3D12FoveatedVrsBridgeChecks
 {
-    private sealed class FakeVrsTransport : ID3D12FoveatedVrsAbiTransport
-    {
-        public bool ThrowMissingDll;
-        public bool ThrowMissingDiagnosticsExport;
-        public uint ReportedAbiVersion = D3D12FoveatedVrsBridge.AbiVersion;
-        public int ShutdownReturnStatus = D3D12FoveatedVrsBridge.StatusOk;
-        public int VersionCalls;
-        public int InitCalls;
-        public int PrepareCalls;
-        public int BindCalls;
-        public int NotifyCalls;
-        public int DiscardCalls;
-        public int InvalidateCalls;
-        public int ShutdownCalls;
-        public int DiagCalls;
-        public bool Active;
-        public ulong InFlight;
-        public Action OnShutdownHook;
-
-        public uint GetAbiVersion()
-        {
-            VersionCalls++;
-            if (ThrowMissingDll) throw new DllNotFoundException("missing");
-            return ReportedAbiVersion;
-        }
-
-        public int Initialize(IntPtr d3d12Device, ref D3D12VrsInitConfig config)
-        {
-            InitCalls++;
-            if (ThrowMissingDll) throw new DllNotFoundException("missing");
-            if (config.StructSize != 40u) return D3D12FoveatedVrsBridge.StatusStructSizeMismatch;
-            if (config.AbiVersion != D3D12FoveatedVrsBridge.AbiVersion) return D3D12FoveatedVrsBridge.StatusUnsupportedVersion;
-            Active = config.Preset != 0u;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int PrepareEye(IntPtr d3d12CmdList, ref D3D12VrsPrepareEyeInput input)
-        {
-            PrepareCalls++;
-            if (ThrowMissingDll) throw new DllNotFoundException("missing");
-            if (input.StructSize != 64u) return D3D12FoveatedVrsBridge.StatusStructSizeMismatch;
-            if (input.AbiVersion != D3D12FoveatedVrsBridge.AbiVersion) return D3D12FoveatedVrsBridge.StatusUnsupportedVersion;
-            InFlight = 1UL;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int BindEye(IntPtr d3d12CmdList5, uint eyeIndex, uint passKind, ulong drawCompletionFenceValue)
-        {
-            BindCalls++;
-            if (ThrowMissingDll) throw new DllNotFoundException("missing");
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int NotifyCompletedFence(ulong completedFenceValue, out ulong remainingInFlight)
-        {
-            NotifyCalls++;
-            if (ThrowMissingDll) throw new DllNotFoundException("missing");
-            if (completedFenceValue >= 10UL) InFlight = 0UL;
-            remainingInFlight = InFlight;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int DiscardPendingEyeUpload(uint eyeIndex)
-        {
-            DiscardCalls++;
-            if (ThrowMissingDll) throw new DllNotFoundException("missing");
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int InvalidateEye(uint eyeIndex)
-        {
-            InvalidateCalls++;
-            if (ThrowMissingDll) throw new DllNotFoundException("missing");
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int Shutdown(ulong completedFenceValue)
-        {
-            ShutdownCalls++;
-            if (OnShutdownHook != null) OnShutdownHook();
-            if (ThrowMissingDll) throw new DllNotFoundException("missing");
-            if (ShutdownReturnStatus != D3D12FoveatedVrsBridge.StatusOk) return ShutdownReturnStatus;
-            Active = false;
-            InFlight = 0UL;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-
-        public int ReadDiagnostics(ref D3D12VrsDiagnostics diag)
-        {
-            DiagCalls++;
-            if (ThrowMissingDll) throw new DllNotFoundException("missing");
-            if (ThrowMissingDiagnosticsExport) throw new EntryPointNotFoundException("UgevrVrs_ReadDiagnostics");
-            if (diag.StructSize != 64u) return D3D12FoveatedVrsBridge.StatusStructSizeMismatch;
-            if (diag.AbiVersion != D3D12FoveatedVrsBridge.AbiVersion) return D3D12FoveatedVrsBridge.StatusUnsupportedVersion;
-            diag.Active = Active ? 1u : 0u;
-            diag.InFlightResources = InFlight;
-            return D3D12FoveatedVrsBridge.StatusOk;
-        }
-    }
-
     public static void Run(Action<bool, string> assert)
     {
         // 1. Exact C-ABI struct-size parity with src/D3D12FoveatedVrsAbi.h.
@@ -128,15 +28,14 @@ static class D3D12FoveatedVrsBridgeChecks
         }
 
         // 3. Disabled bridge performs zero P/Invokes and allocates 0 B.
-        var fake = new FakeVrsTransport();
+        var fake = new VrsTransport { UploadFence = 10 };
         var disabled = new D3D12FoveatedVrsBridge(false, fake);
         var cfg = new D3D12VrsInitConfig { Preset = 2u };
         var prep = new D3D12VrsPrepareEyeInput { EyeIndex = 0u, RenderWidth = 256u, RenderHeight = 256u, UploadCompletionFenceValue = 10UL };
         D3D12VrsDiagnostics diag;
         ulong remaining;
 
-        long disabledBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 200; i++)
+        NoAllocations.OnAnyThread(assert, 200, i =>
         {
             if (disabled.Initialize(new IntPtr(0x1), ref cfg)) throw new Exception("Disabled Init must fail closed");
             if (disabled.PrepareEye(new IntPtr(0x2), ref prep)) throw new Exception("Disabled PrepareEye must fail closed");
@@ -144,9 +43,7 @@ static class D3D12FoveatedVrsBridgeChecks
             if (disabled.TryNotifyCompletedFence(10UL, out remaining)) throw new Exception("Disabled Notify must fail closed");
             if (disabled.TryReadDiagnostics(out diag)) throw new Exception("Disabled ReadDiagnostics must fail closed");
             if (!disabled.TryShutdown(10UL)) throw new Exception("Disabled TryShutdown must be clean no-op");
-        }
-        long disabledAlloc = GC.GetTotalAllocatedBytes(true) - disabledBefore;
-        assert(disabledAlloc == 0L, "Disabled D3D12FoveatedVrsBridge allocates 0 B (got " + disabledAlloc + ")");
+        });
         assert(fake.VersionCalls == 0 && fake.InitCalls == 0 && fake.PrepareCalls == 0 &&
             fake.BindCalls == 0 && fake.NotifyCalls == 0 && fake.ShutdownCalls == 0 && fake.DiagCalls == 0,
             "Disabled D3D12FoveatedVrsBridge performs zero P/Invokes");
@@ -164,17 +61,13 @@ static class D3D12FoveatedVrsBridgeChecks
         assert(bridge.PrepareEye(new IntPtr(0x2222), ref prep), "PrepareEye succeeds");
         assert(bridge.BindEye(new IntPtr(0x3333), 0u, 2u, 15UL), "BindEye succeeds");
 
-        long steadyBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 500; i++)
+        NoAllocations.OnAnyThread(assert, 500, i =>
         {
             if (!bridge.PrepareEye(new IntPtr(0x2222), ref prep)) throw new Exception("Steady PrepareEye failed");
             if (!bridge.BindEye(new IntPtr(0x3333), 0u, 2u, 15UL)) throw new Exception("Steady BindEye failed");
             if (!bridge.TryNotifyCompletedFence(15UL, out remaining)) throw new Exception("Steady Notify failed");
             if (!bridge.TryReadDiagnostics(out diag)) throw new Exception("Steady ReadDiagnostics failed");
-        }
-        long steadyAlloc = GC.GetTotalAllocatedBytes(true) - steadyBefore;
-        assert(steadyAlloc == 0L,
-            "D3D12FoveatedVrsBridge steady-state Prepare/Bind/Notify/Diag allocates 0 B (got " + steadyAlloc + ")");
+        });
 
         // 5b. Two-wrapper single-owner custody regression: an uninitialized / non-owning
         //     second wrapper MUST NOT retire resources, mutate eyes, or shut down the active owner's bridge!
@@ -306,7 +199,7 @@ static class D3D12FoveatedVrsBridgeChecks
 
     private static void RunRuntimeHostChecks(Action<bool, string> assert)
     {
-        var fake = new FakeVrsTransport();
+        var fake = new VrsTransport { UploadFence = 10 };
         var infos = new System.Collections.Generic.List<string>();
         var warnings = new System.Collections.Generic.List<string>();
         Action<string> logInfo = msg => infos.Add(msg);
@@ -322,22 +215,25 @@ static class D3D12FoveatedVrsBridgeChecks
         };
 
         var configured = D3D12FoveatedVrsRuntimeHost.TryStartConfigured(FoveatedRenderingPreset.Performance,
-            validPrereqs, new FakeVrsTransport(), null, null, _ => null);
+            validPrereqs, new VrsTransport(), null, null, _ => null);
+        var legacyEye = new D3D12VrsPrepareEyeInput {
+            RenderWidth = 1024, RenderHeight = 1024, UploadCompletionFenceValue = 10,
+            FovAngleLeft = -0.8f, FovAngleRight = 0.7f, FovAngleUp = 0.8f, FovAngleDown = -0.8f
+        };
+        assert(configured.PrepareOpenXrEye(new IntPtr(1), ref legacyEye, 1, 1, 20000000, false) &&
+            legacyEye.AbiVersion == 1 && legacyEye.GazeValid == 0 && !configured.EyeTrackingActive,
+            "A legacy D3D12 host falls back to a fixed v1 packet");
         assert(configured != null && configured.ActivePolicyPreset == 3 && configured.TryShutdown("configured"),
             "D3D12 host starts from config without environment opt-in");
         assert(D3D12FoveatedVrsRuntimeHost.TryStartConfigured(FoveatedRenderingPreset.Performance,
             validPrereqs, fake, null, null, _ => "0") == null && fake.InitCalls == 0, "Environment disables D3D12 config");
 
         // 1. Disabled TryStart allocates 0 B and makes zero native calls.
-        long disabledBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 200; i++)
+        NoAllocations.OnAnyThread(assert, 200, i =>
         {
             if (D3D12FoveatedVrsRuntimeHost.TryStart(false, validPrereqs, fake, logInfo, logWarning) != null)
                 throw new Exception("Disabled VRS RuntimeHost must return null");
-        }
-        long disabledAlloc = GC.GetTotalAllocatedBytes(true) - disabledBefore;
-        assert(disabledAlloc == 0L,
-            "Disabled D3D12FoveatedVrsRuntimeHost.TryStart allocates 0 B (got " + disabledAlloc + ")");
+        });
         assert(fake.VersionCalls == 0 && fake.InitCalls == 0 && infos.Count == 0 && warnings.Count == 0,
             "Disabled VRS RuntimeHost performs zero P/Invokes and emits no logs");
 
@@ -361,6 +257,25 @@ static class D3D12FoveatedVrsBridgeChecks
             "Missing DLL fails closed with bridge_unavailable diagnostic");
         fake.ThrowMissingDll = false;
 
+        var pending = new VrsTransport { UploadFence = 10, Active = true, InFlight = 1,
+            ShutdownReturnStatus = D3D12FoveatedVrsBridge.StatusInFlightWork };
+        var owner = D3D12FoveatedVrsRuntimeHost.TryStart(true, validPrereqs, pending, null,
+            _ => throw new InvalidOperationException("logger offline"));
+        assert(owner != null && owner.Draining && !owner.Active && !owner.Tick() &&
+            D3D12FoveatedVrsRuntimeHost.TryStart(true, validPrereqs, pending, null, null) == null,
+            "Only the owner of work pending at initialization can retry shutdown");
+        pending.OnShutdownHook = () =>
+        {
+            pending.OnShutdownHook = null;
+            assert(owner.Draining && !owner.TryShutdown("nested"), "Shutdown callbacks cannot enter native cleanup twice");
+        };
+        assert(!owner.TryShutdown("pending") && pending.ShutdownCalls == 1 &&
+            owner.LastStatus == D3D12FoveatedVrsBridge.StatusInFlightWork,
+            "Polling busy diagnostics preserves the failed shutdown status");
+        pending.ShutdownReturnStatus = 0;
+        assert(owner.TryNotifyCompletedFence(10, out var pendingResources) && pendingResources == 0 &&
+            owner.TryShutdown("retired") && owner.Stopped, "The startup owner can retire work and release the gate");
+
         // 3. Active host: 0 B steady-state PrepareEye/BindEye/TryNotifyCompletedFence/Tick.
         var host = D3D12FoveatedVrsRuntimeHost.TryStart(true, validPrereqs, fake, logInfo, logWarning);
         assert(host != null && host.Active && !host.Draining && !host.Stopped,
@@ -382,17 +297,13 @@ static class D3D12FoveatedVrsBridgeChecks
             "Host TryNotifyCompletedFence tracks monotonic completed fence");
         assert(host.Tick(), "Host Tick succeeds");
 
-        long steadyBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 500; i++)
+        NoAllocations.OnAnyThread(assert, 500, i =>
         {
             if (!host.PrepareEye(new IntPtr(0x2222), ref prep)) throw new Exception("Steady host PrepareEye failed");
             if (!host.BindEye(new IntPtr(0x3333), 0u, 2u, 15UL)) throw new Exception("Steady host BindEye failed");
             if (!host.TryNotifyCompletedFence(15UL, out remaining)) throw new Exception("Steady host Notify failed");
             if (!host.Tick()) throw new Exception("Steady host Tick failed");
-        }
-        long steadyAlloc = GC.GetTotalAllocatedBytes(true) - steadyBefore;
-        assert(steadyAlloc == 0L,
-            "D3D12FoveatedVrsRuntimeHost steady-state Prepare/Bind/Notify/Tick allocates 0 B (got " + steadyAlloc + ")");
+        });
 
         // 4. UINT64_MAX refusal + failed-drain retry + clean teardown.
         int shutdownCallsBeforeMax = fake.ShutdownCalls;
@@ -442,15 +353,13 @@ static class D3D12FoveatedVrsBridgeChecks
         // 6. OpenVR route gate (TryStartForOpenVrRoute): 0 B disabled, D3D11 refusal,
         //    D3D12 missing-device refusal, and D3D12 active + retryable shutdown.
         int initBeforeOpenVr = fake.InitCalls;
-        long openVrDisabledBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 200; i++)
+        NoAllocations.OnAnyThread(assert, 200, i =>
         {
             if (D3D12FoveatedVrsRuntimeHost.TryStartForOpenVrRoute(false, true, new IntPtr(0x1111), 2u, fake, logInfo, logWarning) != null)
                 throw new Exception("Disabled OpenVR VRS route must return null");
-        }
-        long openVrDisabledAlloc = GC.GetTotalAllocatedBytes(true) - openVrDisabledBefore;
-        assert(openVrDisabledAlloc == 0L && fake.InitCalls == initBeforeOpenVr,
-            "Disabled TryStartForOpenVrRoute allocates 0 B and makes zero native calls (got " + openVrDisabledAlloc + ")");
+        });
+        assert(fake.InitCalls == initBeforeOpenVr,
+            "Disabled OpenVR startup makes zero native calls");
 
         assert(D3D12FoveatedVrsRuntimeHost.TryStartForOpenVrRoute(true, false, new IntPtr(0x1111), 2u, fake, logInfo, logWarning) == null &&
             warnings[warnings.Count - 1].Contains("reason=non_d3d12_graphics_api") &&
@@ -470,6 +379,7 @@ static class D3D12FoveatedVrsBridgeChecks
         assert(!openVrHost.TryShutdown("component_disabled") && openVrHost.Draining && !openVrHost.Stopped,
             "OpenVR VRS host preserves Draining across failed OnDisable shutdown");
         fake.ShutdownReturnStatus = D3D12FoveatedVrsBridge.StatusOk;
+        fake.InFlight = 0;
         assert(openVrHost.TryShutdown("game_lifecycle_end") && !openVrHost.Draining && openVrHost.Stopped,
             "OpenVR VRS host retry succeeds on OnDestroy/StopOwnedWork");
     }

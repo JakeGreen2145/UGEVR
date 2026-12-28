@@ -18,7 +18,7 @@ namespace Ugevr
         }
         partial void CheckActionCleanup(OpenXRD3D11Host.Status final)
         {
-            if (ActionRoute != null && final.FailedCall != IntPtr.Zero &&
+            if (final.FailedCall != IntPtr.Zero &&
                 System.Runtime.InteropServices.Marshal.PtrToStringAnsi(final.FailedCall) == "action cleanup")
                 throw new InvalidOperationException("OpenXR action cleanup unconfirmed. Restart the player. " + final);
         }
@@ -39,16 +39,10 @@ public partial class Injector
     int localMenus;
     internal ulong LocalMenuGeneration { get; private set; }
     internal int? LocalMenuReleasedFrame { get; private set; }
-    partial void SelectPairedActions(string loader)
+    partial void SelectPairedActions(string[] args)
     {
-        const string flag = "-ugevrPairedActions";
-        var args = Environment.GetCommandLineArgs();
-        foreach (var arg in args) {
-            if (!arg.StartsWith(flag, StringComparison.OrdinalIgnoreCase)) continue;
-            if (pairedActions || arg != flag || loader == null)
-                throw new InvalidOperationException("Expected one scripted paired action flag with the explicit OpenXR loader");
-            pairedActions = true;
-        }
+        if (launch.Name == SessionRoute.OpenXr) BindMotionSettings();
+        pairedActions = launch.PairedActions;
         actionSelection = OpenXRActionSelection.Parse(args, pairedActions, () => {
             var entry = Config.Bind("Input", "OpenXRBindingGameId", "",
                 "Independent game ID for explicit paired action bindings. Changing it requires a player restart.");
@@ -57,8 +51,11 @@ public partial class Injector
             unsubscribeBinding = () => entry.SettingChanged -= changed;
             return entry.Value;
         });
-        if (!pairedActions) return;
-        localActions = Config.Bind("Input","EnableOpenXRLocalPlayer",false,
+        if (launch.Name != SessionRoute.OpenXr) return;
+        if (pairedActions && motion.Controls)
+            throw new InvalidOperationException("Scripted actions and live Motion controls require separate sessions.");
+        if (!pairedActions && !motion.Controls) return;
+        localActions = pairedActions && Config.Bind("Input","EnableOpenXRLocalPlayer",false,
             "Deliver scripted paired actions only to an explicitly bound local component.").Value;
         if (Config.Bind("Input","GameplayInputProfile","none","Gameplay route").Value != "none" ||
             Config.Bind("Input","AllowOpenVrGamepadDiagnostic",false,"Gamepad diagnostic").Value ||
@@ -86,6 +83,7 @@ public partial class Injector
         try {
             // Seal new bindings before cancelling the old one. Leave any captured
             // stereo frame intact so that its eventual commit can drain normally.
+            SuspendMotion();
             openXR.ActionRoute.CancelLocalForMenu();
             return hold;
         } catch {
@@ -128,6 +126,7 @@ public partial class Injector
     }
     partial void DeliverPairedActions(OpenXRD3D11Scheduler.Pass pass)
     {
+        if (motion.Enabled && pass != OpenXRD3D11Scheduler.Pass.Submitted) SuspendMotion();
         if (!pairedActions) return;
         RequireCurrentBindings();
         if (pass == OpenXRD3D11Scheduler.Pass.Submitted) openXR.ActionRoute.Commit(openXR.LastScheduled);

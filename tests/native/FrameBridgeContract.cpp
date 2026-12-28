@@ -1032,6 +1032,51 @@ int main(int argc,char** argv) {
               calls(0)==waits && claim(17,7,0)<0,"ordinary submit retains mirror identity without prefetch");
         event(3);
         CheckD3D11PresentHook(dll, device);
+
+        // Drain GPU completion fence, deferred-mirror drain wakeup, and OpenVR detach contract.
+        {
+            auto getDrainFences = Load<uint64_t (*)()>(dll, "TestGetDrainFenceCalls");
+            auto resetDrainFences = Load<void (*)()>(dll, "TestResetDrainFenceCalls");
+            auto getDetachCalls = Load<uint64_t (*)()>(dll, "TestGetOpenVrDetachCalls");
+            auto resetDetachCalls = Load<void (*)()>(dll, "TestResetOpenVrDetachCalls");
+            auto setTerminating = Load<void (*)(int)>(dll, "TestSetProcessTerminating");
+            auto detachOpenVr = Load<int (__cdecl*)()>(dll, "UgevrDetachOpenVrRuntime");
+            auto beginDeferred = Load<uint64_t (*)(const char*, const char*, uint64_t, uint64_t)>(dll, "BeginDeferredMirrorCapture");
+            auto writeDeferred = Load<int (*)(uint64_t)>(dll, "WriteDeferredMirrorCapture");
+
+            configure(1, 0, 1, 0, 0);
+            resetDrainFences();
+            resetDetachCalls();
+            frame(25, 1); set(left, right); event(0); event(1);
+            Check(detachOpenVr() == BridgeNotReady, "OpenVR detach refuses while eye textures are still bound");
+            Check(getDetachCalls() == 0, "refused OpenVR detach does not call VR_Shutdown");
+
+            // Drain (event 3) must wake a waiting deferred mirror worker promptly and execute a GPU fence.
+            const uint64_t ticket = beginDeferred("drain-left.bmp", nullptr, 25, 99);
+            Check(ticket != 0, "queue deferred mirror capture before drain");
+            int deferredResult = 0;
+            std::thread mirrorWaiter([&] { deferredResult = writeDeferred(ticket); });
+            Sleep(25);
+            event(3);
+            mirrorWaiter.join();
+            Check(deferredResult == BridgeDrained, "drain wakes waiting deferred mirror capture with BridgeDrained");
+            auto fencedGeneration = Load<uint64_t (*)()>(dll, "GetFencedDrainGeneration");
+            Check(fencedGeneration() == 25, "drain reports the exact GPU-fenced generation");
+            Check(getDrainFences() == 1, "drain executes D3D11 GPU completion fence before releasing eye textures");
+
+            // Process-termination guard refuses OpenVR detach under DLL_PROCESS_DETACH.
+            setTerminating(1);
+            Check(detachOpenVr() == BridgeProcessTerminating, "OpenVR detach refuses during process termination");
+            Check(getDetachCalls() == 0, "process-terminating detach does not call VR_Shutdown");
+            setTerminating(0);
+
+            // Clean post-drain OpenVR detach succeeds once and is idempotent on repeat calls.
+            Check(detachOpenVr() == BridgeOk, "post-drain OpenVR detach succeeds");
+            Check(getDetachCalls() == 1, "post-drain OpenVR detach invokes shutdown once");
+            Check(detachOpenVr() == BridgeOk && getDetachCalls() == 1, "repeated OpenVR detach is idempotent");
+            configure(1, 0, 1, 0, 0);
+        }
+
         largerLeft->Release(); largerRight->Release(); left->Release(); right->Release();
         std::thread wrongThread([&] { event(0); }); wrongThread.join(); Check(status()==BridgeWrongRenderThread,"wrong render thread rejected");
         context->ClearState(); context->Flush(); context->Release(); device->Release();

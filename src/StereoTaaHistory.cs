@@ -58,87 +58,37 @@ namespace Ugevr
             if(disable==null || disable.IsStatic || disable.ReturnType!=typeof(void) ||
                ctor==null || slot.IsInitOnly || project.IsInitOnly)
                 throw new InvalidOperationException("Unsupported temporal component lifetime.");
-            getSlot=TryBindFieldGetter<object>(behaviourType,slot);
-            setSlot=TryBindFieldSetter<object>(behaviourType,slot);
-            getProject=TryBindFieldGetter<Func<Vector2,Matrix4x4>>(behaviourType,project);
-            setProject=TryBindFieldSetter<Func<Vector2,Matrix4x4>>(behaviourType,project);
-            getTexture=TryBindFieldGetter<RenderTexture>(type,texture);
-            setTexture=TryBindFieldSetter<RenderTexture>(type,texture);
-            getIndex=TryBindFieldGetter<int>(type,index);
-            getReset=TryBindFieldGetter<bool>(type,reset);
+            getSlot=SrpReflection.TryBindFieldGetter<object>(slot);
+            setSlot=SrpReflection.TryBindFieldSetter<object>(slot);
+            getProject=SrpReflection.TryBindFieldGetter<Func<Vector2,Matrix4x4>>(project);
+            setProject=SrpReflection.TryBindFieldSetter<Func<Vector2,Matrix4x4>>(project);
+            getTexture=SrpReflection.TryBindFieldGetter<RenderTexture>(texture);
+            setTexture=SrpReflection.TryBindFieldSetter<RenderTexture>(texture);
+            getIndex=SrpReflection.TryBindFieldGetter<int>(index);
+            getReset=SrpReflection.TryBindFieldGetter<bool>(reset);
             invokeDisable=TryBindVoidAction(type,disable);
             createEye=TryBindCreate(ctor);
             jitter=Project;
             observeCallback=Observe;
         }
 
-        internal static Func<object,T> TryBindFieldGetter<T>(Type ownerType,FieldInfo field)
-        {
-            if(field==null || field.IsStatic || !typeof(T).IsAssignableFrom(field.FieldType) ||
-               (field.FieldType.IsValueType && field.FieldType!=typeof(T))) return null;
-            try
-            {
-                var method=new DynamicMethod("UgevrTaaGet_"+field.Name,typeof(T),new[]{typeof(object)},
-                    typeof(StereoTaaHistory).Module,true);
-                var il=method.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass,ownerType);
-                il.Emit(OpCodes.Ldfld,field);
-                il.Emit(OpCodes.Ret);
-                return (Func<object,T>)method.CreateDelegate(typeof(Func<object,T>));
-            }
-            catch { return null; }
-        }
-
-        static Action<object,T> TryBindFieldSetter<T>(Type ownerType,FieldInfo field)
-        {
-            if(field==null || field.IsStatic || field.IsInitOnly ||
-               (field.FieldType.IsValueType && field.FieldType!=typeof(T))) return null;
-            try
-            {
-                var method=new DynamicMethod("UgevrTaaSet_"+field.Name,typeof(void),new[]{typeof(object),typeof(T)},
-                    typeof(StereoTaaHistory).Module,true);
-                var il=method.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass,ownerType);
-                il.Emit(OpCodes.Ldarg_1);
-                if(field.FieldType!=typeof(T)) il.Emit(OpCodes.Castclass,field.FieldType);
-                il.Emit(OpCodes.Stfld,field);
-                il.Emit(OpCodes.Ret);
-                return (Action<object,T>)method.CreateDelegate(typeof(Action<object,T>));
-            }
-            catch { return null; }
-        }
-
         static Action<object> TryBindVoidAction(Type ownerType,MethodInfo target)
         {
             if(target==null || target.IsStatic) return null;
-            try
+            return SrpReflection.TryCompile<Action<object>>("UgevrTaaCall_"+target.Name, il =>
             {
-                var method=new DynamicMethod("UgevrTaaCall_"+target.Name,typeof(void),new[]{typeof(object)},
-                    typeof(StereoTaaHistory).Module,true);
-                var il=method.GetILGenerator();
                 il.Emit(OpCodes.Ldarg_0);
                 il.Emit(OpCodes.Castclass,ownerType);
                 il.Emit(OpCodes.Callvirt,target);
-                il.Emit(OpCodes.Ret);
-                return (Action<object>)method.CreateDelegate(typeof(Action<object>));
-            }
-            catch { return null; }
+            });
         }
 
         static Func<object> TryBindCreate(ConstructorInfo ctor)
         {
-            try
+            return SrpReflection.TryCompile<Func<object>>("UgevrTaaNew", il =>
             {
-                var method=new DynamicMethod("UgevrTaaNew",typeof(object),Type.EmptyTypes,
-                    typeof(StereoTaaHistory).Module,true);
-                var il=method.GetILGenerator();
                 il.Emit(OpCodes.Newobj,ctor);
-                il.Emit(OpCodes.Ret);
-                return (Func<object>)method.CreateDelegate(typeof(Func<object>));
-            }
-            catch { return null; }
+            });
         }
 
         object ReadSlot(object target) { return getSlot!=null?getSlot(target):slot.GetValue(target); }

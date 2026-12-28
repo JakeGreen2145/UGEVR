@@ -22,8 +22,9 @@ namespace UnityEngine
     public class Object
     {
         public static int Reads;
+        static int nextId = 1000;
         public bool Dead;
-        public int Id;
+        public int Id = ++nextId;
         public static bool operator ==(Object a, Object b)
         {
             ++Reads;
@@ -34,6 +35,7 @@ namespace UnityEngine
         public static bool operator !=(Object a, Object b) => !(a == b);
         public override bool Equals(object other) => other is Object value && this == value;
         public override int GetHashCode() => Id;
+        public int GetInstanceID() => Id;
     }
 
     public class Component : Object
@@ -41,7 +43,47 @@ namespace UnityEngine
         public GameObject gameObject;
     }
 
-    public readonly record struct Vector3(float x, float y, float z);
+    public readonly record struct Vector2(float x, float y);
+    public readonly record struct Vector3(float x, float y, float z)
+    {
+        public static Vector3 operator +(Vector3 a, Vector3 b) => new(a.x + b.x, a.y + b.y, a.z + b.z);
+        public static Vector3 operator -(Vector3 a, Vector3 b) => new(a.x - b.x, a.y - b.y, a.z - b.z);
+        public static Vector3 operator *(Vector3 a, float b) => new(a.x * b, a.y * b, a.z * b);
+        public static float Dot(Vector3 a, Vector3 b) => a.x * b.x + a.y * b.y + a.z * b.z;
+    }
+    public readonly record struct Ray(Vector3 origin, Vector3 direction)
+    {
+        public Vector3 GetPoint(float distance) => origin + direction * distance;
+    }
+    public readonly record struct Bounds(Vector3 min, Vector3 max);
+    public readonly record struct Rect(float x, float y, float width, float height)
+    {
+        public Vector2 size => new(width, height);
+        public bool Contains(Vector2 point) => point.x >= x && point.x < x + width && point.y >= y && point.y < y + height;
+    }
+    [Flags]
+    public enum HideFlags { None = 0, HideInHierarchy = 1 }
+    public enum RenderMode { ScreenSpaceOverlay, ScreenSpaceCamera, WorldSpace }
+    public sealed class Camera : Component
+    {
+        public Transform transform => gameObject.transform;
+        public int targetDisplay, cullingMask = -1;
+        public float farClipPlane = 100;
+        public Rect pixelRect = new(0, 0, 100, 100);
+        public Vector3 WorldToScreenPoint(Vector3 world) => new(world.x + 50, world.y + 50, world.z);
+        public Ray ScreenPointToRay(Vector3 pixel) => new(new Vector3(pixel.x - 50, pixel.y - 50, 0), new Vector3(0, 0, 1));
+    }
+    public sealed class Canvas : Component
+    {
+        public Canvas rootCanvas => this;
+        public bool isActiveAndEnabled = true, isRootCanvas = true;
+        public RenderMode renderMode;
+        public Camera worldCamera;
+        public int targetDisplay;
+        public float planeDistance, scaleFactor, referencePixelsPerUnit;
+    }
+    public sealed class CanvasRenderer : Component { }
+    public sealed class CanvasGroup : Component { }
     public readonly record struct Quaternion(float x, float y, float z, float w)
     {
         public static float Dot(Quaternion a, Quaternion b) => a.x*b.x + a.y*b.y + a.z*b.z + a.w*b.w;
@@ -56,22 +98,45 @@ namespace UnityEngine
     public sealed class SphereCollider : Collider { }
     public sealed class CapsuleCollider : Collider { }
 
-    public sealed class Transform : Component
+    public class Transform : Component
     {
-        public Vector3 position;
+        public string name => gameObject.name;
         public Vector3 localPosition;
         public Vector3 localScale;
-        public Quaternion rotation, localRotation;
+        public Vector3 position { get => localPosition; set => localPosition = value; }
+        public Quaternion rotation { get => localRotation; set => localRotation = value; }
+        public Quaternion localRotation;
+        public Vector3 lossyScale => localScale;
+        public Vector3 forward => new(0, 0, 1);
+        public Vector3 right => new(1, 0, 0);
+        public Vector3 up => new(0, 1, 0);
         public Transform parent;
         public bool hasChanged;
         public readonly List<GameObject> Children = new();
         public int childCount => Children.Count;
+        public bool IsChildOf(Transform other)
+        {
+            for (var node = parent; node is not null; node = node.parent)
+                if (ReferenceEquals(node, other)) return true;
+            return false;
+        }
         public static int ChildReads;
         public Transform GetChild(int index)
         {
             ++ChildReads;
             return Children[index].transform;
         }
+    }
+
+    public sealed class RectTransform : Transform
+    {
+        public enum Axis { Horizontal, Vertical }
+        public Rect rect;
+        public Vector2 sizeDelta;
+        public Vector2 anchorMin, anchorMax, pivot;
+        public Vector3 InverseTransformPoint(Vector3 point) => point - position;
+        public void SetSizeWithCurrentAnchors(Axis axis, float size) =>
+            sizeDelta = axis == Axis.Horizontal ? sizeDelta with { x = size } : sizeDelta with { y = size };
     }
 
     public sealed class Material : Object
@@ -82,6 +147,7 @@ namespace UnityEngine
     public class Renderer : Component
     {
         public bool enabled = true;
+        public Bounds bounds;
         public bool Hidden;
         public ShadowCastingMode Shadow = ShadowCastingMode.On;
         public int VisibilityWrites, ShadowWrites;
@@ -109,6 +175,8 @@ namespace UnityEngine
 
     public sealed class SkinnedMeshRenderer : Renderer { }
 
+    public sealed class MeshFilter : Component { }
+
     public sealed class MeshRenderer : Renderer
     {
         public Transform Anchor;
@@ -125,14 +193,23 @@ namespace UnityEngine
         public bool activeInHierarchy = true;
         public Scene scene = new("Map", 1);
         public string name;
+        public HideFlags hideFlags;
+        public int layer;
         public readonly Transform transform;
         public readonly List<Component> Attached = new();
         public bool Fail;
-        public GameObject(string label)
+        public GameObject(string label, Transform supplied = null)
         {
             name = label;
-            transform = new Transform { gameObject = this };
+            transform = supplied ?? new Transform();
+            transform.gameObject = this;
             Attached.Add(transform);
+        }
+        public T GetComponent<T>() where T : Component
+        {
+            foreach (var component in Attached)
+                if (component is T typed) return typed;
+            return null;
         }
         public T[] GetComponents<T>()
         {

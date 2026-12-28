@@ -53,6 +53,57 @@ Check(browser.SnapshotPointedObject(roots, child, out var secondDetails) == Uniq
 Console.WriteLine("PASS scoped exact selection, immutable details, and snapshot revisions");
 Check(browser.Browse(roots, out var rows) == Complete && rows.Length == 5);
 string build = new string('a', 64);
+var mesh = new GameObject("Mesh");
+mesh.Attached.Add(new MeshRenderer { gameObject = mesh });
+var meshRoots = new[] { mesh };
+var meshSelector = new AuthoringSelector("Map", new[] { "Mesh" });
+string snapshot = $$"""
+    schema_version: "1"
+    kind: "visual_attachment_snapshot"
+    game_id: "steam:383870"
+    build_sha256: "{{build}}"
+    scene_name: "Map"
+    component_type: ""
+    path_count: "1"
+    path_0: "Mesh"
+    selector_revision: "1"
+    rule_revision: "1"
+    calibration_revision: "1"
+    selector_sha256: "{{build}}"
+    source: "Hmd"
+    offset_world: "0,0,0"
+    rotation_xyzw: "0,0,0,1"
+    """;
+string currentSnapshot = snapshot;
+string reviewedSnapshot = snapshot;
+RebindingVisualAttachment Load() => new(main, reviewedSnapshot, "steam:383870", build, meshSelector,
+    1, 1, 1, VisualSource.Hmd, () => currentSnapshot);
+VisualAttachmentReset saved = null;
+var slot = new SessionVisualAttachment(Load, offset => { saved = offset; return Complete; });
+Check(slot.Execute("attachment-reload", () => meshRoots) == Unique);
+Check(slot.Execute("attachment-save", () => meshRoots) == Disabled && saved == null);
+Check(slot.Current.InspectTarget(meshRoots, out var picked) == Unique &&
+      slot.Current.ConfirmTarget(meshRoots, picked) == Unique);
+var edit = new RigidPose(new Position(1, 2, 3), Orientation.Identity);
+Check(slot.Current.SetSessionOffset(meshRoots, picked, edit) == Complete);
+Check(slot.Execute("attachment-save", () => meshRoots) == Complete && saved.SessionOffset.Position.Y == 2);
+var previousAttachment = slot.Current;
+currentSnapshot = snapshot.Replace("0,0,0\"", "1,2,3\"");
+Check(slot.Execute("attachment-reload", () => meshRoots) == Disabled && ReferenceEquals(slot.Current, previousAttachment));
+reviewedSnapshot = currentSnapshot;
+Check(slot.Execute("attachment-reload", () => meshRoots) == Unique && !ReferenceEquals(slot.Current, previousAttachment));
+var sample = new VisualAttachmentSample(VisualSource.Hmd, 1, new RigidPose(new Position(), Orientation.Identity), true);
+Check(slot.Current.TryRender(meshRoots, 1, sample, () => Check(mesh.transform.position.y == 2), out _));
+var respawnedMesh = new GameObject("Mesh") { Id = mesh.Id };
+respawnedMesh.Attached.Add(new MeshRenderer { gameObject = respawnedMesh });
+var retained = slot.Current;
+Check(slot.Execute("attachment-reload", () => new[] { respawnedMesh }) == Stale && ReferenceEquals(retained, slot.Current));
+int rootReads = 0;
+Check(slot.Execute("attachment-reload", () => ++rootReads == 1 ? meshRoots : new[] { respawnedMesh }) == Stale &&
+      ReferenceEquals(retained, slot.Current));
+Check(slot.Execute("attachment-detach", () => meshRoots) == Complete && slot.Current == null);
+Console.WriteLine("PASS live attachment reload, offset save, stale refusal, and detach");
+
 Check(browser.Snapshot(roots, "steam:383870", build, out var yaml) == Complete);
 if (args.Length == 1) System.IO.File.WriteAllText(args[0], yaml);
 child.name = "quote\"/\\line\n\u2603";
@@ -121,4 +172,5 @@ Check(browser.Browse(new[] { deep }, out _) == LimitExceeded);
 while (child.Attached.Count < AuthoringBrowser.MaxComponents) child.Attached.Add(new Player());
 Check(browser.Browse(roots, out _) == LimitExceeded);
 Check(Player.SideEffects == 0 && root.transform.Children.Count == 1 && child.name == "A/B");
+InWorldChecks.Run();
 Console.WriteLine("Authoring boundary checks passed");

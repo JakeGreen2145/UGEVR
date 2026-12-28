@@ -11,42 +11,19 @@
 #endif
 #include <Windows.h>
 
-#define MOCK_EXPORT extern "C" __declspec(dllexport)
+#include "MockIl2CppDomain.h"
+
+#include "MockIl2CppIcalls.h"
+#define MOCK_HANDLE_CAPACITY 63u
+#include "MockIl2CppHandles.h"
+
+#include "MockIl2CppStrings.h"
 
 namespace {
 
 struct MockVec3 { float x, y, z; };
 struct MockQuat { float x, y, z, w; };
 struct MockMat4 { float m[16]; };
-
-struct MockClass {
-    const char* ns;
-    const char* name;
-    MockClass* parent;
-};
-
-struct MockField {
-    const char* name;
-    size_t offset;
-};
-
-struct MockImage { const char* name; };
-struct MockAssembly { MockImage* image; };
-struct MockDomain { int id; };
-
-struct MockIl2CppString {
-    void* klass;
-    void* monitor;
-    int32_t length;
-    wchar_t chars[64];
-};
-
-struct MockManagedObject {
-    MockClass* klass;
-    void* monitor;
-    void* cachedPtr; // offset 16 == Il2CppRuntimeApi::kMinCachedPtrOffset
-};
-static_assert(offsetof(MockManagedObject, cachedPtr) == 16u, "m_CachedPtr must be at offset 16");
 
 struct MockCameraArray {
     void* klass;
@@ -114,23 +91,8 @@ constexpr uint32_t kDestroyRightRtOnFirstRender = 1u << 4;
 constexpr uint32_t kDestroyOriginalTargetOnFirstRender = 1u << 5;
 constexpr uint32_t kDestroyCameraOnSecondRender = 1u << 6;
 
-MockDomain g_domain{1};
-MockImage g_coreImage{"UnityEngine.CoreModule.dll"};
-MockAssembly g_coreAssembly{&g_coreImage};
-const MockAssembly* g_assemblies[] = {&g_coreAssembly};
-
-MockClass g_systemObjectClass{"System", "Object", nullptr};
-MockClass g_unityObjectClass{"UnityEngine", "Object", &g_systemObjectClass};
-MockClass g_componentClass{"UnityEngine", "Component", &g_unityObjectClass};
-MockClass g_behaviourClass{"UnityEngine", "Behaviour", &g_componentClass};
-MockClass g_cameraClass{"UnityEngine", "Camera", &g_behaviourClass};
-MockClass g_transformClass{"UnityEngine", "Transform", &g_componentClass};
-MockClass g_textureClass{"UnityEngine", "Texture", &g_unityObjectClass};
-MockClass g_renderTextureClass{"UnityEngine", "RenderTexture", &g_textureClass};
 MockClass g_texture2dClass{"UnityEngine", "Texture2D", &g_textureClass};
 MockClass g_plainClass{"Game", "PlainObject", &g_systemObjectClass};
-
-MockField g_cachedPtrField{"m_CachedPtr", offsetof(MockManagedObject, cachedPtr)};
 
 MockIl2CppString g_unityVersionStr{};
 
@@ -172,24 +134,10 @@ MockManagedObject g_offscreenCamObj{&g_cameraClass, nullptr, &g_offscreenCamNati
 MockManagedObject g_inactiveCamObj{&g_cameraClass, nullptr, &g_inactiveCamNative};
 
 MockCameraArray g_scratchArray{};
-void* g_gcHandleTargets[64]{};
-uint32_t g_nextGcHandle = 1u;
 
 uint32_t g_flags = 0u;
 uint32_t g_destroyedIcallCount = 0u;
 uint32_t g_totalIcallCount = 0u;
-
-void InitString(MockIl2CppString& dst, const wchar_t* text) {
-    dst.klass = nullptr;
-    dst.monitor = nullptr;
-    int32_t len = 0;
-    while (text[len] != L'\0' && len < 63) {
-        dst.chars[len] = text[len];
-        ++len;
-    }
-    dst.chars[len] = L'\0';
-    dst.length = len;
-}
 
 MockMat4 MakeDiagMat(float d0, float d1, float d2, float d3, float tx = 0.0f) {
     MockMat4 m{};
@@ -568,72 +516,11 @@ int32_t Icall_RenderTextureGetHeight(void* self) {
 } // namespace
 
 // --- IL2CPP Runtime C-API exports ---
-MOCK_EXPORT void* il2cpp_domain_get() { return &g_domain; }
-
-MOCK_EXPORT const void** il2cpp_domain_get_assemblies(const void* domain, size_t* size) {
-    if (!domain || !size) return nullptr;
-    *size = 1u;
-    return reinterpret_cast<const void**>(g_assemblies);
-}
-
-MOCK_EXPORT const void* il2cpp_assembly_get_image(const void* assembly) {
-    return assembly ? static_cast<const MockAssembly*>(assembly)->image : nullptr;
-}
-
-MOCK_EXPORT const char* il2cpp_image_get_name(const void* image) {
-    return image ? static_cast<const MockImage*>(image)->name : nullptr;
-}
 
 MOCK_EXPORT void* il2cpp_class_from_name(const void* image, const char* ns, const char* name) {
-    if (!image || !ns || !name) return nullptr;
-    if (std::strcmp(ns, "UnityEngine") == 0) {
-        if (std::strcmp(name, "Object") == 0) return &g_unityObjectClass;
-        if (std::strcmp(name, "Component") == 0) return &g_componentClass;
-        if (std::strcmp(name, "Behaviour") == 0) return &g_behaviourClass;
-        if (std::strcmp(name, "Camera") == 0) return &g_cameraClass;
-        if (std::strcmp(name, "Transform") == 0) return &g_transformClass;
-        if (std::strcmp(name, "Texture") == 0) return &g_textureClass;
-        if (std::strcmp(name, "RenderTexture") == 0) return &g_renderTextureClass;
-        if (std::strcmp(name, "Texture2D") == 0) return &g_texture2dClass;
-    }
-    return nullptr;
-}
-
-MOCK_EXPORT const char* il2cpp_class_get_name(void* klass) {
-    return klass ? static_cast<MockClass*>(klass)->name : nullptr;
-}
-MOCK_EXPORT const char* il2cpp_class_get_namespace(void* klass) {
-    return klass ? static_cast<MockClass*>(klass)->ns : nullptr;
-}
-MOCK_EXPORT void* il2cpp_class_get_parent(void* klass) {
-    return klass ? static_cast<MockClass*>(klass)->parent : nullptr;
-}
-MOCK_EXPORT bool il2cpp_class_is_subclass_of(void* klass, void* baseClass, bool) {
-    auto* cur = static_cast<MockClass*>(klass);
-    auto* target = static_cast<MockClass*>(baseClass);
-    while (cur) {
-        if (cur == target) return true;
-        cur = cur->parent;
-    }
-    return false;
-}
-MOCK_EXPORT void* il2cpp_class_get_field_from_name(void* klass, const char* name) {
-    if (klass == &g_unityObjectClass && name && std::strcmp(name, "m_CachedPtr") == 0) {
-        return &g_cachedPtrField;
-    }
-    return nullptr;
-}
-MOCK_EXPORT size_t il2cpp_field_get_offset(void* field) {
-    return field ? static_cast<MockField*>(field)->offset : 0u;
-}
-MOCK_EXPORT void* il2cpp_object_get_class(void* obj) {
-    return obj ? static_cast<MockManagedObject*>(obj)->klass : nullptr;
-}
-MOCK_EXPORT const wchar_t* il2cpp_string_chars(void* str) {
-    return str ? static_cast<MockIl2CppString*>(str)->chars : nullptr;
-}
-MOCK_EXPORT int32_t il2cpp_string_length(void* str) {
-    return str ? static_cast<MockIl2CppString*>(str)->length : 0;
+    if (image != &g_coreImage) return nullptr;
+    return FindMockClass(ns, name, {&g_unityObjectClass, &g_componentClass, &g_behaviourClass, &g_cameraClass,
+        &g_transformClass, &g_textureClass, &g_renderTextureClass, &g_texture2dClass});
 }
 
 MOCK_EXPORT void* il2cpp_array_new(void*, uintptr_t length) {
@@ -646,43 +533,10 @@ MOCK_EXPORT uint32_t il2cpp_array_length(void* arr) {
     return arr ? static_cast<uint32_t>(static_cast<MockCameraArray*>(arr)->maxLength) : 0u;
 }
 
-MOCK_EXPORT uint32_t il2cpp_gchandle_new(void* obj, bool) {
-    if (!obj) return 0u;
-    for (uint32_t attempt = 0u; attempt < 63u; ++attempt) {
-        const uint32_t slot = ((g_nextGcHandle - 1u + attempt) % 63u) + 1u;
-        if (g_gcHandleTargets[slot] == nullptr) {
-            g_gcHandleTargets[slot] = obj;
-            g_nextGcHandle = (slot % 63u) + 1u;
-            return slot;
-        }
-    }
-    return 0u;
-}
-
-MOCK_EXPORT void* il2cpp_gchandle_get_target(uint32_t h) {
-    return (h > 0u && h < 64u) ? g_gcHandleTargets[h] : nullptr;
-}
-
-MOCK_EXPORT void il2cpp_gchandle_free(uint32_t h) {
-    if (h > 0u && h < 64u) g_gcHandleTargets[h] = nullptr;
-}
-
 MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     if (!name) return nullptr;
 
-#ifdef MOCK_UNITY_6000
-    constexpr const char* kSuffix = "_Injected";
-#else
-    constexpr const char* kSuffix = "";
-#endif
-
-    auto matches = [name, kSuffix](const char* baseName) noexcept -> bool {
-        const size_t baseLen = std::strlen(baseName);
-        const size_t sufLen = std::strlen(kSuffix);
-        return std::strncmp(name, baseName, baseLen) == 0 &&
-               std::strcmp(name + baseLen, kSuffix) == 0 &&
-               std::strlen(name) == baseLen + sufLen;
-    };
+    auto matches = MockIcallMatcher(name);
 
     // Always-available version + discovery + hierarchy icalls
     if (std::strcmp(name, "UnityEngine.Application::get_unityVersion") == 0) {

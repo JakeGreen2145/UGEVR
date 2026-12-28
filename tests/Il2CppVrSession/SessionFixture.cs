@@ -112,12 +112,7 @@ namespace Ugevr.Il2CppVrSessionTests
         const uint kTimeStripAll = 1u << 0;
         const uint kTimeRoundRestoreNearby = 1u << 7;
 
-        static Il2CppVrSessionOrchestrator s_activeCallbackOrch;
         static Il2CppVrRuntimeBootstrap s_activeCallbackBootstrap;
-        static IntPtr s_callbackRigMount;
-        static bool s_callbackInvoked;
-        static bool s_callbackSawAllBusy;
-        static bool s_callbackTriggerDispose;
         static bool s_bootstrapCallbackInvoked;
         static bool s_bootstrapCallbackSawBusyShutdown;
         static bool s_bootstrapCallbackSawPendingDispose;
@@ -126,55 +121,6 @@ namespace Ugevr.Il2CppVrSessionTests
         static bool s_bootstrapStartupCallbackSawPendingDispose;
         static Il2CppVrBootstrapOptions s_bootstrapStartupCallbackOptions;
         static Il2CppVrSessionInitRequest s_bootstrapStartupCallbackInitReq;
-
-        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        static int FallbackCameraRenderCallback(IntPtr user, IntPtr camera)
-        {
-            s_callbackInvoked = true;
-            Il2CppVrSessionOrchestrator orch = s_activeCallbackOrch;
-            if (orch != null)
-            {
-                bool b1 = orch.ReadDiagnostics(out _) == Il2CppVrSessionStatus.Busy;
-                bool b2 = orch.Shutdown(out _) == Il2CppVrSessionStatus.Busy;
-                bool b3 = orch.RetireFrameLease(1ul, out _) == Il2CppVrSessionStatus.Busy;
-                bool b4 = orch.OnSceneTransition(out _) == Il2CppVrSessionStatus.Busy;
-                bool b5 = orch.GetKeyInt(32, out _, out _) == Il2CppVrSessionStatus.Busy;
-                bool b6 = orch.ReadLocalPose(s_callbackRigMount, out _, out _) == Il2CppVrSessionStatus.Busy;
-                bool b7 = orch.PollSceneAndTransition(out _) == Il2CppVrSessionStatus.Busy;
-                bool b8 = orch.QueryGlobalDepthTextures(out _, out _) == Il2CppVrSessionStatus.Busy;
-                bool b9 = orch.DiscoverActiveAudioListener(out _, out _) == Il2CppVrSessionStatus.Busy;
-                bool b10 = orch.RestoreAllAudioListeners(out _, out _) == Il2CppVrSessionStatus.Busy;
-                bool b11 = orch.ReadTimeTelemetry(out _, out _) == Il2CppVrSessionStatus.Busy;
-                bool b12 = orch.RestoreFixedDeltaTime(out _) == Il2CppVrSessionStatus.Busy;
-                s_callbackSawAllBusy = b1 && b2 && b3 && b4 && b5 && b6 && b7 && b8 && b9 && b10 && b11 && b12;
-
-                if (s_callbackTriggerDispose)
-                {
-                    orch.Dispose();
-                }
-            }
-            return (int)Il2CppStatus.AbiMismatch;
-        }
-
-        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        static void DepthReentrancyCallback()
-        {
-            s_callbackInvoked = true;
-            Il2CppVrSessionOrchestrator orch = s_activeCallbackOrch;
-            if (orch != null)
-            {
-                bool b1 = orch.ReadDiagnostics(out _) == Il2CppVrSessionStatus.Busy;
-                bool b2 = orch.Shutdown(out _) == Il2CppVrSessionStatus.Busy;
-                bool b3 = orch.QueryGlobalDepthTextures(out _, out _) == Il2CppVrSessionStatus.Busy;
-                bool b4 = orch.RestoreAllDepthCameras(out _, out _) == Il2CppVrSessionStatus.Busy;
-                s_callbackSawAllBusy = b1 && b2 && b3 && b4;
-
-                if (s_callbackTriggerDispose)
-                {
-                    orch.Dispose();
-                }
-            }
-        }
 
         [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
         static void BootstrapShutdownRestoreReentrantDisposeCallback()
@@ -205,47 +151,6 @@ namespace Ugevr.Il2CppVrSessionTests
                 // AND cause TryStart() to tear down cleanly and return Disposed (never Ok!).
                 boot.Dispose();
                 s_bootstrapStartupCallbackSawPendingDispose = boot.IsDisposePending && !boot.IsDisposed;
-            }
-        }
-
-        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        static void AudioReentrancyCallback()
-        {
-            s_callbackInvoked = true;
-            Il2CppVrSessionOrchestrator orch = s_activeCallbackOrch;
-            if (orch != null)
-            {
-                bool b1 = orch.ReadDiagnostics(out _) == Il2CppVrSessionStatus.Busy;
-                bool b2 = orch.Shutdown(out _) == Il2CppVrSessionStatus.Busy;
-                bool b3 = orch.DiscoverActiveAudioListener(out _, out _) == Il2CppVrSessionStatus.Busy;
-                bool b4 = orch.RestoreAllAudioListeners(out _, out _) == Il2CppVrSessionStatus.Busy;
-                s_callbackSawAllBusy = b1 && b2 && b3 && b4;
-
-                if (s_callbackTriggerDispose)
-                {
-                    orch.Dispose();
-                }
-            }
-        }
-
-        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        static void TimeReentrancyCallback()
-        {
-            s_callbackInvoked = true;
-            Il2CppVrSessionOrchestrator orch = s_activeCallbackOrch;
-            if (orch != null)
-            {
-                bool b1 = orch.ReadDiagnostics(out _) == Il2CppVrSessionStatus.Busy;
-                bool b2 = orch.Shutdown(out _) == Il2CppVrSessionStatus.Busy;
-                bool b3 = orch.ReadTimeTelemetry(out _, out _) == Il2CppVrSessionStatus.Busy;
-                bool b4 = orch.ApplyRefreshRateHz(90.0f, out _) == Il2CppVrSessionStatus.Busy;
-                bool b5 = orch.RestoreFixedDeltaTime(out _) == Il2CppVrSessionStatus.Busy;
-                s_callbackSawAllBusy = b1 && b2 && b3 && b4 && b5;
-
-                if (s_callbackTriggerDispose)
-                {
-                    orch.Dispose();
-                }
             }
         }
 

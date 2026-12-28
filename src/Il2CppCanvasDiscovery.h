@@ -170,7 +170,6 @@ private:
         float originalPlaneDistance = 0.0f;
     };
 
-    using ResolveIcallFn = void* (*)(const char*);
     using GetInt32Fn = int32_t (*)(void*);
     using SetInt32Fn = void (*)(void*, int32_t);
     using GetPtrFn = void* (*)(void*);

@@ -35,6 +35,43 @@ static Dictionary<string, string> Snapshot(string root) => Directory.EnumerateFi
 var temp = Directory.CreateTempSubdirectory("ugevr-steam-library-");
 try
 {
+    var epic = Path.Combine(temp.FullName, "Epic");
+    Directory.CreateDirectory(epic);
+    var epicExe = Player(temp.FullName, "Epic game", "Player", nested: "Win64");
+    _ = Player(temp.FullName, "Epic game", "Legacy", nested: "Win64");
+    var epicInstall = Path.GetDirectoryName(Path.GetDirectoryName(epicExe)!)!;
+    void EpicItem(string app, string executable, bool incomplete) =>
+        File.WriteAllText(Path.Combine(epic, app + ".item"), System.Text.Json.JsonSerializer.Serialize(new
+        {
+            AppName = app, DisplayName = "Epic player", InstallLocation = epicInstall,
+            LaunchExecutable = executable, bIsIncompleteInstall = incomplete
+        }));
+    EpicItem("player", "Win64/Player.exe", false);
+    EpicItem("incomplete", "Win64/Player.exe", true);
+    EpicItem("outside", "../Player.exe", false);
+    File.WriteAllText(Path.Combine(epic, "corrupt.item"), "{");
+    var gogExe = Player(temp.FullName, "GOG game", "GogPlayer");
+    var gog = Path.GetDirectoryName(gogExe)!;
+    File.WriteAllText(Path.Combine(gog, "goggame-12345678901.info"),
+        """{"gameId":"12345678901","name":"GOG player"}""");
+    var nonUnity = Path.GetDirectoryName(Player(temp.FullName, "GOG native", "Native", unity: false))!;
+    File.WriteAllText(Path.Combine(nonUnity, "goggame-123.info"), """{"gameId":"123","name":"Native"}""");
+    var legacyGog = Path.GetDirectoryName(Player(temp.FullName, "GOG offline", "Offline"))!;
+    var beforeDiscovery = Snapshot(temp.FullName);
+    var epicGame = StoreGameDiscovery.DiscoverEpic(epic).Single();
+    var gogGame = StoreGameDiscovery.DiscoverGog([new(gog), new(nonUnity), new(gog)]).Single();
+    Check(StoreGameDiscovery.DiscoverGog([new(legacyGog, "123", "GOG offline")]).Single().Name == "GOG offline",
+        "GOG registry metadata can identify an offline install without a Galaxy manifest");
+    Check(epicGame.Executable == epicExe && epicGame.Store == "Epic Games Store" && gogGame.Executable == gogExe &&
+        gogGame.Store == "GOG Galaxy" && epicGame.GameId != gogGame.GameId &&
+        beforeDiscovery.OrderBy(x => x.Key).SequenceEqual(Snapshot(temp.FullName).OrderBy(x => x.Key)),
+        "Epic and GOG discover only installed Unity players without writing store files");
+    var storeLibrary = new DesktopLibraryStore(Path.Combine(temp.FullName, "other-library.json"));
+    foreach (var entry in new[] { epicGame, gogGame })
+        storeLibrary.Select(entry.Executable, true, entry.GameId, entry.Store);
+    Check(storeLibrary.Read().Games.Select(g => g.Store).SequenceEqual(new[] { epicGame.Store, gogGame.Store }),
+        "store labels survive saving and reopening the library");
+
     var steam = Path.Combine(temp.FullName, "Steam");
     var secondary = Path.Combine(temp.FullName, "Library with spaces");
     var legacy = Path.Combine(temp.FullName, "Legacy");

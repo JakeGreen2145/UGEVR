@@ -27,6 +27,14 @@ namespace Ugevr
             this.layer=layer;
         }
 
+        internal static bool DesktopCanvas(Canvas canvas, int display)
+        {
+            if (canvas.renderMode != RenderMode.ScreenSpaceCamera) return false;
+            var source = canvas.worldCamera;
+            return source != null && source.isActiveAndEnabled && source.targetTexture == null &&
+                source.targetDisplay == display;
+        }
+
         /// <summary>The host can use the target only if this call completes successfully.</summary>
         public void Capture()
         {
@@ -42,9 +50,7 @@ namespace Ugevr
                 var projection=camera.projectionMatrix;
                 float plane=canvas.planeDistance;
                 int display=camera.targetDisplay;
-                var active=RenderTexture.active;
-                bool write=GL.sRGBWrite,invert=GL.invertCulling;
-                try
+                using (new RenderTargetScope(pushMatrix: false))
                 {
                     camera.Render();
                     Validate(afterTree);
@@ -52,12 +58,6 @@ namespace Ugevr
                         !UnityValue.Same(camera.worldToCameraMatrix, view) || !UnityValue.Same(camera.projectionMatrix, projection) ||
                         canvas.planeDistance!=plane || camera.targetDisplay!=display)
                         throw new InvalidOperationException("HUD camera context or hierarchy changed during capture.");
-                }
-                finally
-                {
-                    RenderTexture.active=active;
-                    GL.sRGBWrite=write;
-                    GL.invertCulling=invert;
                 }
             }
             finally

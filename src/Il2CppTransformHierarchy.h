@@ -1,5 +1,6 @@
 #pragma once
 
+#include "Il2CppTransformPose.h"
 #include "Il2CppRuntimeApi.h"
 
 #include <cstdint>
@@ -17,19 +18,6 @@ struct Il2CppTransformHandle {
     void* nativePtr = nullptr;
 
     bool IsEmpty() const noexcept { return managedObject == nullptr && nativePtr == nullptr; }
-};
-
-struct Il2CppVec3f {
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-};
-
-struct Il2CppQuatf {
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-    float w = 1.0f;
 };
 
 struct Il2CppTransformPose {
@@ -63,8 +51,8 @@ public:
     bool IsInitialized() const noexcept { return initialized_; }
     Il2CppHierarchyAbiMode AbiMode() const noexcept { return abiMode_; }
     bool SupportsHierarchyWalk() const noexcept { return getParent_ != nullptr || (getChildCount_ != nullptr && getChild_ != nullptr); }
-    bool SupportsWorldPoseWrite() const noexcept { return setPosition_ != nullptr && setRotation_ != nullptr; }
-    bool SupportsLocalPoseWrite() const noexcept { return setLocalPosition_ != nullptr && setLocalRotation_ != nullptr; }
+    bool SupportsWorldPoseWrite() const noexcept { return world_.CanWrite(); }
+    bool SupportsLocalPoseWrite() const noexcept { return local_.CanWrite(); }
 
     Il2CppRuntimeStatus GetParent(
         const Il2CppTransformHandle& transform,
@@ -116,21 +104,21 @@ public:
         const Il2CppQuatf& localRotation) const noexcept;
 
 private:
-    using ResolveIcallFn = void* (*)(const char*);
     using GetPtrFn = void* (*)(void*);
     using GetIntFn = int32_t (*)(void*);
     using GetChildFn = void* (*)(void*, int32_t);
     using GetBoolByteFn = uint8_t (*)(void*);
     using GetStringFn = Il2CppString* (*)(void*);
     using GetVec3Fn = void (*)(void*, Il2CppVec3f*);
-    using SetVec3Fn = void (*)(void*, const Il2CppVec3f*);
-    using GetQuatFn = void (*)(void*, Il2CppQuatf*);
-    using SetQuatFn = void (*)(void*, const Il2CppQuatf*);
+
+    Il2CppRuntimeStatus ResolvePoseTarget(const Il2CppTransformHandle& transform, void*& native, void*& target) const noexcept;
+    Il2CppRuntimeStatus WritePose(const Il2CppTransformHandle& transform, const TransformPoseCalls& calls,
+        const UnityPose& pose) const noexcept;
 
     Il2CppRuntimeStatus ValidateAndResolveTarget(
         const Il2CppTransformHandle& handle,
         void** outCallTarget,
-        void** outIdentityKey = nullptr) const noexcept;
+        void** outIdentityKey = nullptr, bool typeChecked = false) const noexcept;
 
     Il2CppRuntimeStatus WrapReturnedTransform(
         void* rawReturn,
@@ -144,13 +132,6 @@ private:
         const char* target,
         size_t targetLen,
         bool caseInsensitive) const noexcept;
-    Il2CppRuntimeStatus ValidateLiveTarget(
-        const Il2CppTransformHandle& handle,
-        void** outCallTarget,
-        void** outIdentityKey = nullptr) const noexcept;
-
-    static bool IsFiniteVec3(const Il2CppVec3f& v) noexcept;
-    static bool IsValidUnitQuat(const Il2CppQuatf& q) noexcept;
 
     Il2CppRuntimeApi* api_ = nullptr;
     Il2CppClass* transformClass_ = nullptr;
@@ -166,14 +147,7 @@ private:
     GetBoolByteFn getActiveInHierarchy_ = nullptr;
     GetStringFn getObjectName_ = nullptr;
 
-    GetVec3Fn getPosition_ = nullptr;
-    SetVec3Fn setPosition_ = nullptr;
-    GetQuatFn getRotation_ = nullptr;
-    SetQuatFn setRotation_ = nullptr;
-    GetVec3Fn getLocalPosition_ = nullptr;
-    SetVec3Fn setLocalPosition_ = nullptr;
-    GetQuatFn getLocalRotation_ = nullptr;
-    SetQuatFn setLocalRotation_ = nullptr;
+    TransformPoseCalls world_{}, local_{};
     GetVec3Fn getLossyScale_ = nullptr;
 };
 

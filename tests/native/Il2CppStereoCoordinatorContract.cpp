@@ -3,37 +3,12 @@
 // Unity 2018-2023 direct and Unity 6000 _Injected marshalled ABIs.
 #include "../../src/Il2CppStereoCoordinator.h"
 
-#include <atomic>
+#include "AllocationProbe.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
-#include <new>
-
-namespace {
-
-std::atomic<bool> g_trackAllocations{false};
-std::atomic<uint64_t> g_allocationCount{0u};
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (g_trackAllocations.load(std::memory_order_relaxed)) {
-        g_allocationCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-    void* p = std::malloc(size ? size : 1u);
-    if (!p) throw std::bad_alloc();
-    return p;
-}
-
-void operator delete(void* p) noexcept {
-    std::free(p);
-}
-
-void operator delete(void* p, std::size_t) noexcept {
-    std::free(p);
-}
 
 namespace {
 
@@ -49,72 +24,34 @@ constexpr uint32_t kDestroyCameraOnSecondRender = 1u << 6;
 constexpr uint32_t kDestroyMainDuringLaterDiscovery = 1u << 7;
 
 struct MockApi {
-    void (*resetScene)(uint32_t) = nullptr;
-    void* (*marshalNativeToManaged)(void*, void*) = nullptr;
-    void* (*getMainCamera)() = nullptr;
-    void* (*getLeftRt)() = nullptr;
-    void* (*getLeftRtAlias)() = nullptr;
-    void* (*getRightRt)() = nullptr;
-    void* (*getOrigRt)() = nullptr;
-    void* (*getFailCreateRt)() = nullptr;
-    void* (*getTexture2D)() = nullptr;
-    void* (*getPlainObject)() = nullptr;
-    void* (*getRigTransform)() = nullptr;
-    void (*setMainCameraOriginalTarget)(void*) = nullptr;
-    void (*setMainCameraExplicitMatrices)(const Il2CppMat4*, const Il2CppMat4*) = nullptr;
-    void (*moveMainCameraAndChangeFov)(float, float) = nullptr;
-    void (*moveRigRoot)(float, float, float) = nullptr;
-    uint8_t (*mainCameraIsExplicitView)() = nullptr;
-    uint8_t (*mainCameraIsExplicitProj)() = nullptr;
-    void* (*mainCameraCurrentTarget)() = nullptr;
-    uint32_t (*mainCameraRenderCalls)() = nullptr;
-    uint32_t (*mainCameraResetViewCalls)() = nullptr;
-    uint32_t (*mainCameraResetProjCalls)() = nullptr;
-    uint32_t (*rightRtCreateCalls)() = nullptr;
-    uint32_t (*destroyedIcallCount)() = nullptr;
-    uint32_t (*totalIcallCount)() = nullptr;
-    void (*getMainCameraMatrices)(Il2CppMat4*, Il2CppMat4*) = nullptr;
-    void (*getRenderedEyeTarget)(uint32_t, void**, Il2CppMat4*, Il2CppMat4*) = nullptr;
+    HMODULE mod;
+    void (*resetScene)(uint32_t) = Symbol<decltype(resetScene)>(mod, "MockResetScene");
+    void* (*marshalNativeToManaged)(void*, void*) = Symbol<decltype(marshalNativeToManaged)>(mod, "MockMarshalNativeToManaged");
+    void* (*getMainCamera)() = Symbol<decltype(getMainCamera)>(mod, "MockGetMainCamera");
+    void* (*getLeftRt)() = Symbol<decltype(getLeftRt)>(mod, "MockGetLeftRt");
+    void* (*getLeftRtAlias)() = Symbol<decltype(getLeftRtAlias)>(mod, "MockGetLeftRtAlias");
+    void* (*getRightRt)() = Symbol<decltype(getRightRt)>(mod, "MockGetRightRt");
+    void* (*getOrigRt)() = Symbol<decltype(getOrigRt)>(mod, "MockGetOrigRt");
+    void* (*getFailCreateRt)() = Symbol<decltype(getFailCreateRt)>(mod, "MockGetFailCreateRt");
+    void* (*getTexture2D)() = Symbol<decltype(getTexture2D)>(mod, "MockGetTexture2D");
+    void* (*getPlainObject)() = Symbol<decltype(getPlainObject)>(mod, "MockGetPlainObject");
+    void* (*getRigTransform)() = Symbol<decltype(getRigTransform)>(mod, "MockGetRigTransform");
+    void (*setMainCameraOriginalTarget)(void*) = Symbol<decltype(setMainCameraOriginalTarget)>(mod, "MockSetMainCameraOriginalTarget");
+    void (*setMainCameraExplicitMatrices)(const Il2CppMat4*, const Il2CppMat4*) = Symbol<decltype(setMainCameraExplicitMatrices)>(mod, "MockSetMainCameraExplicitMatrices");
+    void (*moveMainCameraAndChangeFov)(float, float) = Symbol<decltype(moveMainCameraAndChangeFov)>(mod, "MockMoveMainCameraAndChangeFov");
+    void (*moveRigRoot)(float, float, float) = Symbol<decltype(moveRigRoot)>(mod, "MockMoveRigRoot");
+    uint8_t (*mainCameraIsExplicitView)() = Symbol<decltype(mainCameraIsExplicitView)>(mod, "MockMainCameraIsExplicitView");
+    uint8_t (*mainCameraIsExplicitProj)() = Symbol<decltype(mainCameraIsExplicitProj)>(mod, "MockMainCameraIsExplicitProj");
+    void* (*mainCameraCurrentTarget)() = Symbol<decltype(mainCameraCurrentTarget)>(mod, "MockMainCameraCurrentTarget");
+    uint32_t (*mainCameraRenderCalls)() = Symbol<decltype(mainCameraRenderCalls)>(mod, "MockMainCameraRenderCalls");
+    uint32_t (*mainCameraResetViewCalls)() = Symbol<decltype(mainCameraResetViewCalls)>(mod, "MockMainCameraResetViewCalls");
+    uint32_t (*mainCameraResetProjCalls)() = Symbol<decltype(mainCameraResetProjCalls)>(mod, "MockMainCameraResetProjCalls");
+    uint32_t (*rightRtCreateCalls)() = Symbol<decltype(rightRtCreateCalls)>(mod, "MockRightRtCreateCalls");
+    uint32_t (*destroyedIcallCount)() = Symbol<decltype(destroyedIcallCount)>(mod, "MockDestroyedIcallCount");
+    uint32_t (*totalIcallCount)() = Symbol<decltype(totalIcallCount)>(mod, "MockTotalIcallCount");
+    void (*getMainCameraMatrices)(Il2CppMat4*, Il2CppMat4*) = Symbol<decltype(getMainCameraMatrices)>(mod, "MockGetMainCameraMatrices");
+    void (*getRenderedEyeTarget)(uint32_t, void**, Il2CppMat4*, Il2CppMat4*) = Symbol<decltype(getRenderedEyeTarget)>(mod, "MockGetRenderedEyeTarget");
 };
-
-bool LoadMockApi(HMODULE mod, MockApi& m) {
-    auto load = [mod](const char* name) -> void* {
-        return reinterpret_cast<void*>(GetProcAddress(mod, name));
-    };
-    m.resetScene = reinterpret_cast<decltype(m.resetScene)>(load("MockResetScene"));
-    m.marshalNativeToManaged = reinterpret_cast<decltype(m.marshalNativeToManaged)>(load("MockMarshalNativeToManaged"));
-    m.getMainCamera = reinterpret_cast<decltype(m.getMainCamera)>(load("MockGetMainCamera"));
-    m.getLeftRt = reinterpret_cast<decltype(m.getLeftRt)>(load("MockGetLeftRt"));
-    m.getLeftRtAlias = reinterpret_cast<decltype(m.getLeftRtAlias)>(load("MockGetLeftRtAlias"));
-    m.getRightRt = reinterpret_cast<decltype(m.getRightRt)>(load("MockGetRightRt"));
-    m.getOrigRt = reinterpret_cast<decltype(m.getOrigRt)>(load("MockGetOrigRt"));
-    m.getFailCreateRt = reinterpret_cast<decltype(m.getFailCreateRt)>(load("MockGetFailCreateRt"));
-    m.getTexture2D = reinterpret_cast<decltype(m.getTexture2D)>(load("MockGetTexture2D"));
-    m.getPlainObject = reinterpret_cast<decltype(m.getPlainObject)>(load("MockGetPlainObject"));
-    m.getRigTransform = reinterpret_cast<decltype(m.getRigTransform)>(load("MockGetRigTransform"));
-    m.setMainCameraOriginalTarget = reinterpret_cast<decltype(m.setMainCameraOriginalTarget)>(load("MockSetMainCameraOriginalTarget"));
-    m.setMainCameraExplicitMatrices = reinterpret_cast<decltype(m.setMainCameraExplicitMatrices)>(load("MockSetMainCameraExplicitMatrices"));
-    m.moveMainCameraAndChangeFov = reinterpret_cast<decltype(m.moveMainCameraAndChangeFov)>(load("MockMoveMainCameraAndChangeFov"));
-    m.moveRigRoot = reinterpret_cast<decltype(m.moveRigRoot)>(load("MockMoveRigRoot"));
-    m.mainCameraIsExplicitView = reinterpret_cast<decltype(m.mainCameraIsExplicitView)>(load("MockMainCameraIsExplicitView"));
-    m.mainCameraIsExplicitProj = reinterpret_cast<decltype(m.mainCameraIsExplicitProj)>(load("MockMainCameraIsExplicitProj"));
-    m.mainCameraCurrentTarget = reinterpret_cast<decltype(m.mainCameraCurrentTarget)>(load("MockMainCameraCurrentTarget"));
-    m.mainCameraRenderCalls = reinterpret_cast<decltype(m.mainCameraRenderCalls)>(load("MockMainCameraRenderCalls"));
-    m.mainCameraResetViewCalls = reinterpret_cast<decltype(m.mainCameraResetViewCalls)>(load("MockMainCameraResetViewCalls"));
-    m.mainCameraResetProjCalls = reinterpret_cast<decltype(m.mainCameraResetProjCalls)>(load("MockMainCameraResetProjCalls"));
-    m.rightRtCreateCalls = reinterpret_cast<decltype(m.rightRtCreateCalls)>(load("MockRightRtCreateCalls"));
-    m.destroyedIcallCount = reinterpret_cast<decltype(m.destroyedIcallCount)>(load("MockDestroyedIcallCount"));
-    m.totalIcallCount = reinterpret_cast<decltype(m.totalIcallCount)>(load("MockTotalIcallCount"));
-    m.getMainCameraMatrices = reinterpret_cast<decltype(m.getMainCameraMatrices)>(load("MockGetMainCameraMatrices"));
-    m.getRenderedEyeTarget = reinterpret_cast<decltype(m.getRenderedEyeTarget)>(load("MockGetRenderedEyeTarget"));
-    return m.resetScene && m.marshalNativeToManaged && m.getMainCamera && m.getLeftRt && m.getLeftRtAlias &&
-           m.getRightRt && m.getOrigRt && m.getFailCreateRt && m.getTexture2D && m.getPlainObject &&
-           m.getRigTransform && m.setMainCameraOriginalTarget && m.setMainCameraExplicitMatrices &&
-           m.moveMainCameraAndChangeFov && m.moveRigRoot && m.mainCameraIsExplicitView &&
-           m.mainCameraIsExplicitProj && m.mainCameraCurrentTarget && m.mainCameraRenderCalls &&
-           m.mainCameraResetViewCalls && m.mainCameraResetProjCalls && m.rightRtCreateCalls &&
-           m.destroyedIcallCount && m.totalIcallCount && m.getMainCameraMatrices && m.getRenderedEyeTarget;
-}
 
 void* UnmarshallViaRuntimeApi(void* managedObj, void* user) {
     auto* api = static_cast<Il2CppRuntimeApi*>(user);
@@ -179,28 +116,17 @@ bool BindBridge(
     return st == Il2CppOk;
 }
 
-int RunAbiSuite(const char* dllName, bool isUnity6000) {
-    HMODULE mod = LoadLibraryA(dllName);
-    if (!mod) {
-        std::fprintf(stderr, "Failed to load %s (err=%lu)\n", dllName, GetLastError());
-        return 1;
-    }
+int RunAbiSuite(HMODULE mod, bool isUnity6000) {
+    const char* dllName = isUnity6000 ? "Unity 6000" : "Direct";
+    MockApi mock{mod};
 
-    MockApi mock{};
-    if (!LoadMockApi(mod, mock)) {
-        FreeLibrary(mod);
-        return 2;
-    }
-
-    int suiteRc = 0;
-    {
     // --- 1. Full stereo pair execution, camera discovery, rig root lookup, and ResetToAutomatic ---
     mock.resetScene(0u);
     Il2CppRuntimeApi api;
-    if (api.Initialize(mod) != Il2CppRuntimeStatus::Ok) { suiteRc = 3; goto cleanup; }
+    if (api.Initialize(mod) != Il2CppRuntimeStatus::Ok) { return 3; }
 
     ugevr::Il2CppIcallBridge bridge;
-    if (!BindBridge(mod, isUnity6000, api, mock, bridge)) { suiteRc = 4; goto cleanup; }
+    if (!BindBridge(mod, isUnity6000, api, mock, bridge)) { return 4; }
 
     Il2CppStereoCoordinator coord;
     if (coord.Initialize(api, bridge) != Il2CppStereoCoordinatorStatus::Ok) return 5;
@@ -445,32 +371,24 @@ int RunAbiSuite(const char* dllName, bool isUnity6000) {
         if (!rep.BothEyesRendered() || !rep.hasRigRoot) return 77;
 
         // Prove our global operator new hook is active under /MD /O2.
-        g_allocationCount.store(0u, std::memory_order_relaxed);
-        g_trackAllocations.store(true, std::memory_order_release);
-        int* probe = new int(123);
-        delete probe;
-        g_trackAllocations.store(false, std::memory_order_release);
-        if (g_allocationCount.load(std::memory_order_acquire) == 0u) {
-            std::fprintf(stderr, "%s operator new probe did not fire\n", dllName);
-            return 78;
-        }
+        CheckAllocationProbe();
 
         const uint64_t hitsBefore = steadyCoord.Diagnostics().rigCacheHits;
-        g_allocationCount.store(0u, std::memory_order_relaxed);
-        g_trackAllocations.store(true, std::memory_order_release);
+        g_allocCount.store(0u, std::memory_order_relaxed);
+        g_countAllocs.store(true, std::memory_order_release);
         for (int frame = 0; frame < 1000; ++frame) {
             mock.moveRigRoot(10.0f + static_cast<float>(frame) * 0.001f, 1.6f, 5.0f);
             if (steadyCoord.ExecuteFrame(req, &rep) != Il2CppStereoCoordinatorStatus::Ok ||
                 !rep.BothEyesRendered() || !rep.restoredCleanly || !rep.hasRigRootPose) {
-                g_trackAllocations.store(false, std::memory_order_release);
+                g_countAllocs.store(false, std::memory_order_release);
                 return 79;
             }
         }
-        g_trackAllocations.store(false, std::memory_order_release);
+        g_countAllocs.store(false, std::memory_order_release);
 
-        if (g_allocationCount.load(std::memory_order_acquire) != 0u) {
+        if (g_allocCount.load(std::memory_order_acquire) != 0u) {
             std::fprintf(stderr, "%s steady-state 1000-frame loop allocated %llu times\n",
-                         dllName, static_cast<unsigned long long>(g_allocationCount.load()));
+                         dllName, static_cast<unsigned long long>(g_allocCount.load()));
             return 80;
         }
         if (steadyCoord.Diagnostics().totalFramesSucceeded != 1001u) return 81;
@@ -493,10 +411,7 @@ int RunAbiSuite(const char* dllName, bool isUnity6000) {
     }
 
     coord.Reset();
-    } // destroy api/bridge/coord BEFORE FreeLibrary(mod) so ScopedIl2CppGcHandle releases while DLL is loaded
-cleanup:
-    FreeLibrary(mod);
-    return suiteRc;
+    return 0;
 }
 
 int TestUninitializedCoordinator() {
@@ -515,19 +430,6 @@ int TestUninitializedCoordinator() {
 
 } // namespace
 
-int main() {
-    if (const int rc = TestUninitializedCoordinator()) {
-        std::fprintf(stderr, "TestUninitializedCoordinator failed: %d\n", rc);
-        return rc;
-    }
-    if (const int rc = RunAbiSuite("MockIl2CppStereoCoordinator2021.dll", false)) {
-        std::fprintf(stderr, "Direct2018To2023 suite failed: %d\n", rc);
-        return rc;
-    }
-    if (const int rc = RunAbiSuite("MockIl2CppStereoCoordinator6000.dll", true)) {
-        std::fprintf(stderr, "Marshalled6000 suite failed: %d\n", rc);
-        return rc;
-    }
-    std::printf("Il2CppStereoCoordinator contract tests passed (Direct 2018-2023 + Marshalled 6000, 1000-frame 0-alloc)\n");
-    return 0;
+int wmain(int argc, wchar_t** argv) {
+    return RunBridgeContract(argc, argv, RunAbiSuite, TestUninitializedCoordinator);
 }

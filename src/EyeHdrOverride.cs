@@ -3,32 +3,31 @@ using UnityEngine;
 
 namespace Ugevr
 {
+    // All three OpenVR camera overrides require an isolated scene pass.
+    // HDR suppression can coexist with a separate overlay draw.
+    internal struct SceneEyeSetup
+    {
+        internal bool Preset, Stack, Overlay, PipelineAdapter, TemporalAdapter;
+
+        internal void Require(string option, bool allowOverlay = false)
+        {
+            if (Preset || Stack || PipelineAdapter || TemporalAdapter || !ViewmodelPass.BuiltIn)
+                throw new NotSupportedException(option + " requires Built-in OpenVR without game/render presets, stacks, pipeline or temporal adapters.");
+            if (Overlay && !allowOverlay)
+                throw new NotSupportedException(option + " requires a scene camera without overlay capture.");
+        }
+    }
+
     // One owner per startup. A game callback taking control ends the opt-in.
     internal sealed class EyeHdrOverride
     {
-        const string Option = "-ugevrDisableEyeHDR";
+        const string Option = SessionRoute.DisableHdr;
         int leaseId;
         bool active, refused;
 
-        internal static bool Requested(string[] args)
+        internal EyeHdrOverride(SceneEyeSetup setup)
         {
-            bool requested = false, openXR = false;
-            for (int i = 1; i < args.Length; ++i)
-            {
-                if (args[i].StartsWith("-ugevrOpenXR", StringComparison.OrdinalIgnoreCase)) openXR = true;
-                if (!args[i].StartsWith(Option, StringComparison.OrdinalIgnoreCase)) continue;
-                if (requested || !String.Equals(args[i], Option, StringComparison.OrdinalIgnoreCase))
-                    throw new ArgumentException("Use " + Option + " once without a value.");
-                requested = true;
-            }
-            if (requested && openXR) throw new NotSupportedException(Option + " is unavailable with OpenXR.");
-            return requested;
-        }
-
-        internal EyeHdrOverride(bool preset, bool stack, bool pipelineAdapter, bool temporalAdapter)
-        {
-            if (preset || stack || pipelineAdapter || temporalAdapter || !ViewmodelPass.BuiltIn)
-                throw new NotSupportedException(Option + " requires Built-in OpenVR without game/render presets, stacks, pipeline or temporal adapters.");
+            setup.Require(Option, allowOverlay: true);
         }
 
         internal Draw Begin(Camera camera)

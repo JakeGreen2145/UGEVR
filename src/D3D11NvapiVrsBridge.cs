@@ -80,7 +80,7 @@ namespace Ugevr
             if (eye.Eye > 1 || eye.Width == 0 || eye.Height == 0 || eye.Preset == 0 || eye.Preset > 3)
                 return NvVrsStatus.InvalidInput;
             eye.Size = 60;
-            eye.Version = 1;
+            if (eye.Version != 2) eye.Version = 1;
             try { return transport.QueueEye(owner, ref eye, out ticket); }
             catch (Exception) { return NvVrsStatus.BridgeMissing; }
         }
