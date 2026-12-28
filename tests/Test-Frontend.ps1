@@ -5,30 +5,9 @@ $ErrorActionPreference = 'Stop'
 $frontend = (Resolve-Path -LiteralPath $FrontendPath).Path
 $folder = Join-Path ([IO.Path]::GetTempPath()) ("UGEVR frontend " + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $folder
-$current = Get-Process -Id $PID
-$session = [ordered]@{
-    schema_version='1'; run_id=[guid]::NewGuid().ToString(); state='active'; executable=$current.Path
-    process_id="$PID"; process_start_utc_ticks="$($current.StartTime.ToUniversalTime().Ticks)"
-    owned_process='false'; last_error=''; cleanup_complete='false'
-}
-$heartbeat = [ordered]@{
-    schema_version='1'; run_id=$session.run_id; process_id="$PID"; engine_ready='true'
-    runtime='openvr'; runtime_ready='false'; rendering_active='false'; acknowledged_revision='0'; submitted_pairs='0'
-}
-function Write-Receipt($Name, $Fields, [scriptblock]$WaitForReader = { Start-Sleep -Milliseconds 20 }) {
-    $lines = foreach ($field in $Fields.GetEnumerator()) {
-        "$($field.Key): " + (ConvertTo-Json -Compress -InputObject $field.Value)
-    }
-    Set-Content -LiteralPath "$folder/fixture.tmp" -Value $lines -Encoding utf8NoBOM
-    # Windows can report access denied when an open reader disallows replacement.
-    for ($attempt = 0; ; $attempt++) {
-        try { [IO.File]::Move("$folder/fixture.tmp", "$folder/$Name.yaml", $true); break }
-        catch [IO.IOException], [UnauthorizedAccessException] {
-            if ($attempt -ge 9) { throw }
-            & $WaitForReader
-        }
-    }
-}
+. "$PSScriptRoot/SessionFixture.ps1"
+$session.owned_process = 'false'
+$heartbeat.runtime_ready = 'false'
 function Test-ReceiptReplacement {
     # Hold the same destination across exactly one retry, then across the entire budget.
     $path = "$folder/session.yaml"
@@ -56,33 +35,10 @@ function Test-ReceiptReplacement {
     Remove-Item -LiteralPath $path,"$folder/fixture.tmp"
     'PASS transient receipt replacement and bounded persistent refusal'
 }
-function Assert-Contains($Output, $Expected) {
-    foreach ($item in $Expected) {
-        if (!$Output.Contains($item)) { throw "Expected '$item' in $Output" }
-    }
-}
 function Read-SessionView {
     $out = '' | & $frontend session $folder | Out-String
     if ($LASTEXITCODE) { throw $out }
     return $out
-}
-function Start-FrontendPrompt($Mode) {
-    $start = [Diagnostics.ProcessStartInfo]::new($frontend)
-    $start.ArgumentList.Add($Mode)
-    $start.ArgumentList.Add($folder)
-    $start.UseShellExecute=$false
-    $start.RedirectStandardInput=$true
-    $start.RedirectStandardOutput=$true
-    return [Diagnostics.Process]::Start($start)
-}
-function Read-Prompt($Child, $Prefix) {
-    $lines = @()
-    do {
-        $line=$Child.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
-        if ($null -eq $line) { throw "Missing prompt '$Prefix' in $lines" }
-        $lines += $line
-    } until ($line.StartsWith($Prefix))
-    return $lines -join "`n"
 }
 function Wait-Disable($Child, $Revision) {
     $deadline=[datetime]::UtcNow.AddSeconds(8)
@@ -97,7 +53,7 @@ function Test-Disable($Case, $Revision, $Expected, $ExitCode, $Retry='') {
     $heartbeat.rendering_active='true'
     Write-Receipt session $session
     Write-Receipt injector-status $heartbeat
-    $child=Start-FrontendPrompt disable
+    $child=Start-FrontendPrompt @('disable', $folder)
     try {
         $null=Read-Prompt $child 'Type DISABLE'
         $answer="DISABLE $($session.run_id)"
@@ -200,7 +156,7 @@ try {
     $sample.rendering_active='false'
     $sample.submitted_pairs='0'
     Write-Receipt injector-status $sample
-    $child=Start-FrontendPrompt session
+    $child=Start-FrontendPrompt @('session', $folder)
     try {
         function Read-CallbackRefresh {
             Write-Receipt injector-status $sample
@@ -303,12 +259,9 @@ try {
     $heartbeat.run_id=[guid]::NewGuid().ToString()
     Write-Receipt injector-status $heartbeat
     Assert-Contains (Read-SessionView) @('Injector      identity_mismatch', 'Runtime ready unknown')
-    $child=Start-FrontendPrompt session
+    $child=Start-FrontendPrompt @('session', $folder)
     try {
-        do {
-            $line=$child.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
-            if ($null -eq $line) { throw 'No refresh prompt' }
-        } until ($line.StartsWith('R refreshes'))
+        $null=Read-Prompt $child 'R refreshes'
         $session.run_id=$heartbeat.run_id
         Write-Receipt session $session
         $child.StandardInput.WriteLine('r')
@@ -346,7 +299,7 @@ try {
     if (Test-Path -LiteralPath "$folder/stop-request.yaml") { throw 'Stop sent without confirmation' }
 
     # A disposable process exits on stdin close. No game or VR runtime is started.
-    $fixture=Start-FrontendPrompt session
+    $fixture=Start-FrontendPrompt @('session', $folder)
     try {
         $session.executable=$frontend
         $session.process_id="$($fixture.Id)"
@@ -354,7 +307,7 @@ try {
         $session.state='failed'
         $session.deployment_restored='false'
         Write-Receipt session $session
-        $child=Start-FrontendPrompt stop
+        $child=Start-FrontendPrompt @('stop', $folder)
         try {
             $child.StandardInput.WriteLine("STOP $($session.run_id)")
             $child.StandardInput.Close()

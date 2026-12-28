@@ -1,5 +1,6 @@
 using System.Diagnostics;
 using System.IO.Compression;
+using UGEVR.Controller;
 using System.Text.Json;
 
 // The packaged desktop launches a selected player without test-only game arguments.
@@ -1334,11 +1335,6 @@ try
     await CheckMotion();
     await CheckPoseWait();
     await CheckEyeControls();
-    // Invoke the actual supplied controller's production predicate. This keeps the
-    // waiting/ready timing window deterministic without sleeps or a test-only gate.
-    var launchReadyMethod = System.Reflection.Assembly.LoadFrom(controller).GetType("UGEVR.Controller.Program")!.GetMethod("LaunchReady", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static)!;
-    var heartbeat = launchReadyMethod.DeclaringType!.Assembly.GetType("UGEVR.Controller.FlatYaml")!.GetMethod("ReadHeartbeat");
-    if (heartbeat != null)
     {
         // The real producer uses File.Replace. Alternate the age as well as the
         // contents so that a timestamp read from a second snapshot is detectable.
@@ -1356,11 +1352,10 @@ try
         int samples = 0;
         void CheckSample()
         {
-            object[] parameters = { path, default(DateTime) };
-            var snapshot = (Dictionary<string,string>)heartbeat.Invoke(null, parameters);
+            var snapshot = FlatYaml.ReadHeartbeat(path, out var modified);
             var expected = int.Parse(snapshot["sequence"]) % 2 == 0 ? stale : fresh;
             samples++;
-            if ((DateTime)parameters[1] != expected) throw new Exception("Heartbeat timestamp belongs to another revision.");
+            if (modified != expected) throw new Exception("Heartbeat timestamp belongs to another revision.");
         }
         PublishSample(0);
         CheckSample();
@@ -1370,30 +1365,43 @@ try
         CheckSample();
         Require(samples >= 3, "heartbeat data and timestamp stay paired across atomic replacements");
     }
-    bool LaunchReady(Dictionary<string,string> view) => (bool)launchReadyMethod.Invoke(null,new object[]{view})!;
-    var observedRace = new Dictionary<string,string> { ["state"]="waiting_for_injector", ["engine_ready"]="true", ["runtime_ready"]="true", ["rendering_active"]="true", ["injector_status"]="fresh", ["process_alive"]="true", ["submitted_pairs"]="51", ["initialization_error"]="", ["injector_error"]="", ["last_error"]="", ["stream_ready"]="false" };
-    var awaitMethod = launchReadyMethod.DeclaringType!.GetMethod("AwaitSupervisor", System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Static);
-    if (awaitMethod != null)
+    // The controller, console and desktop compile the same receipt checks.
+    var receiptView = new Dictionary<string,string> {
+        ["state"]="active", ["engine_ready"]="true", ["runtime_ready"]="true", ["rendering_active"]="true",
+        ["injector_status"]="fresh", ["owned_process"]="true", ["process_identity"]="matched",
+        ["submitted_pairs"]="51", ["acknowledged_revision"]="3", ["stream_ready"]="false"
+    };
+    var active = new SessionStatus(receiptView);
+    Require(active.Ready(true) && active.CanChange("3") && !active.CanChange("2") && !active.AwaitSupervisor &&
+        receiptView["stream_ready"]=="false", "active submissions allow current changes without claiming stream readiness");
+    foreach (string state in new[]{"waiting_for_injector","preparing","failed","stopping","stopped","unknown"})
     {
-        bool WaitForState(Dictionary<string,string> view) => (bool)awaitMethod.Invoke(null,new object[]{view})!;
-        var off = new Dictionary<string,string>(observedRace) { ["rendering_active"]="false" };
-        Require(WaitForState(off) && off["state"]=="waiting_for_injector", "disabled acknowledgement waits for supervisor without promoting state");
-        foreach (var (key,value) in new[]{("state","active"),("state","stopping"),("state","failed"),("runtime_ready","false"),("engine_ready","false"),("injector_status","stale"),("failure_kind","initialization")})
-            Require(!WaitForState(new Dictionary<string,string>(off) { [key]=value }), $"skip acknowledgement wait for {key}={value}");
+        var snapshot = new Dictionary<string,string>(receiptView) { ["state"]=state };
+        var observed = new SessionStatus(snapshot);
+        Require(!observed.Ready(false) && snapshot["state"]==state && observed.AwaitSupervisor==(state=="waiting_for_injector"),
+            "ready flags never promote durable " + state);
     }
-    Require(!LaunchReady(observedRace) && observedRace["state"]=="waiting_for_injector", "fresh native-ready v6 snapshot cannot complete launch before durable active acknowledgment");
-    foreach(string state in new[]{"preparing","failed","stopping","stopped","unknown"})
+    foreach (var (key,value) in new[]{("engine_ready","false"),("runtime_ready","false"),("injector_status","stale"),
+             ("owned_process","false"),("process_identity","exited"),("provider_executable","incomplete")})
     {
-        var snapshot=new Dictionary<string,string>(observedRace) { ["state"]=state };
-        Require(!LaunchReady(snapshot) && snapshot["state"]==state, "ready flags neither complete launch nor promote durable "+state+" state");
+        var snapshot = new Dictionary<string,string>(receiptView) { [key]=value };
+        var observed = new SessionStatus(snapshot);
+        Require(!observed.Ready(false) && !observed.CanChange("3"), "unavailable session for " + key);
+        snapshot["state"]="waiting_for_injector";
+        Require(!observed.AwaitSupervisor, "skip acknowledgment wait for " + key);
     }
-    var active=new Dictionary<string,string>(observedRace) { ["state"]="active" };
-    Require(LaunchReady(active) && active["stream_ready"]=="false", "durable active plus engine/runtime readiness admits launch without inventing stream readiness");
-    foreach(var flags in new[]{new[]{"false","true"},new[]{"true","false"},new[]{"false","false"}})
+    foreach (var count in new[]{"0","-1","+1","18446744073709551616"})
     {
-        var snapshot=new Dictionary<string,string>(active) { ["engine_ready"]=flags[0], ["runtime_ready"]=flags[1] };
-        Require(!LaunchReady(snapshot), "durable active cannot substitute for missing engine/runtime readiness "+flags[0]+"/"+flags[1]);
+        var waiting = new SessionStatus(new Dictionary<string,string>(receiptView) { ["submitted_pairs"]=count });
+        Require(waiting.Ready(false) && !waiting.Ready(true), "render wait requires a positive stereo pair count: " + count);
     }
+    var disabled = new Dictionary<string,string>(receiptView) { ["rendering_active"]="false" };
+    var disabledStatus = new SessionStatus(disabled);
+    Require(!disabledStatus.Ready(true) && disabledStatus.CanChange("3", resume:true) && !disabledStatus.CanChange("3"), "disabled session allows only resume");
+    disabled["state"]="waiting_for_injector";
+    Require(disabledStatus.AwaitSupervisor && disabled["state"]=="waiting_for_injector", "disable waits without promoting supervisor state");
+    disabled["failure_kind"]="initialization";
+    Require(!disabledStatus.AwaitSupervisor, "initialization failure ends the supervisor wait");
     Environment.SetEnvironmentVariable("UGEVR_GAME_PRESET", "inherited-invalid");
     Environment.SetEnvironmentVariable("UGEVR_RENDER_PRESET", "inherited-invalid");
     Environment.SetEnvironmentVariable("UGEVR_TRACKING_UNITS", "inherited-invalid");

@@ -140,9 +140,8 @@ internal sealed class DesktopSavedPlan : TextBox
     {
         if (reviewedRun == null) return;
         string? Get(string key) => current?.GetValueOrDefault(key);
-        if (Get("run_id") != reviewedRun || Get("state") != "active" ||
-            Get("acknowledged_revision") != reviewedRevision || Get("last_command_revision") != reviewedRevision ||
-            Get("injector_status") != "fresh" || Get("rendering_active") != "true" ||
+        if (current == null || Get("run_id") != reviewedRun || reviewedRevision == null ||
+            Get("last_command_revision") != reviewedRevision || !new SessionStatus(current).CanChange(reviewedRevision) ||
             !long.TryParse(Get("injector_sample_utc_ticks"), NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) ||
             ticks <= 0 || ticks > now.Ticks || now.Ticks - ticks > TimeSpan.FromSeconds(10).Ticks)
         {

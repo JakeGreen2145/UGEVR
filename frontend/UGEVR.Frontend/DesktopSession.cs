@@ -200,38 +200,32 @@ internal static partial class Program
                     ShowConnection("Game exited. Waiting for cleanup…");
                     return;
                 }
-                bool trusted = Get("injector_status") == "fresh" && Get("process_identity") == "matched" &&
-                    Get("owned_process") == "true" && HasProviderOwnership(current);
-                bool rendering = Get("rendering_active") == "true";
-                bool connected = trusted && Get("state") == "active" && Get("engine_ready") == "true" && Get("runtime_ready") == "true";
-                bool submitted = ulong.TryParse(Get("submitted_pairs"), out var pairs) && pairs > 0;
-                if (connected && rendering && submitted && unconfirmedDirectory == session)
+                var status = new SessionStatus(current);
+                bool connected = status.Connected;
+                bool submitted = status.HasRendered(out var pairs);
+                if (submitted && unconfirmedDirectory == session)
                 {
                     unconfirmedDirectory = null;
                     ShowSelection("VR rendering started after the initial launch check. Exit the game normally when finished.");
                 }
-                string state = connected && rendering && submitted ? "VR rendering" :
+                string state = submitted ? "VR rendering" :
                     connected ? "VR connected · Waiting for stereo rendering…" :
                     Get("state") == "failed" ? "Session failed · " + Display(Get("last_error")) :
-                    trusted && Get("runtime_ready") == "false"
+                    status.Current && Get("runtime_ready") == "false"
                         ? "VR disconnected · Check the headset connection, then wait for the session to reconnect."
                         : Get("state") == "active"
                             ? "VR status unavailable · Check the injector connection and session log."
                             : "Session " + Display(Get("state"));
-                if (connected &&
-                    long.TryParse(Get("acknowledged_revision"), out var revision) && revision >= 0 &&
-                    Get("acknowledged_revision") == Get("last_command_revision"))
+                string requested = Get("rendering_requested");
+                bool resume = requested == "false";
+                if (requested is "true" or "false" && status.CanChange(Get("last_command_revision"), resume) &&
+                    long.TryParse(Get("last_command_revision"), NumberStyles.None, CultureInfo.InvariantCulture, out var revision))
                 {
-                    if (rendering && Get("rendering_requested") == "true")
-                        action = (session, target, revision, false, false);
-                    else if (!rendering && Get("rendering_requested") == "false")
-                    {
-                        action = (session, target, revision, true, false);
-                        state = "VR off · Game running";
-                    }
+                    action = (session, target, revision, resume, false);
+                    if (resume) state = "VR off · Game running";
                 }
                 string? cadence = null;
-                if (connected && rendering && submitted && long.TryParse(Get("injector_sample_utc_ticks"), out var ticks))
+                if (submitted && long.TryParse(Get("injector_sample_utc_ticks"), out var ticks))
                 {
                     if (previousCadence is { } prior && prior.Target == target && ticks > prior.Ticks &&
                         ticks - prior.Ticks <= TimeSpan.FromSeconds(10).Ticks && pairs > prior.Pairs)
@@ -292,7 +286,7 @@ internal static partial class Program
 
         internal void PresentCancelledVrRecovery(string directory, Dictionary<string, string> view)
         {
-            if (!HasProviderOwnership(view) || !DesktopVrRecovery.TryGetCancelledRevision(view, out long cancelled))
+            if (!DesktopVrRecovery.TryGetCancelledRevision(view, out long cancelled))
                 return;
             action = (directory, Identify(view), cancelled, false, true);
             connection.Text = "VR command cancelled. Turn VR off to recover before resuming.";

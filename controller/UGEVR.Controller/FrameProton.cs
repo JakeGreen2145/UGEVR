@@ -168,10 +168,11 @@ internal static partial class Program
         session["process_id"] = status["process_id"];
         if (status.GetValueOrDefault("initialization_error") is { Length: > 0 } error)
             throw new InvalidOperationException(error);
-        if (status.GetValueOrDefault("engine_ready") != "true" || status.GetValueOrDefault("runtime_ready") != "true" ||
-            status.GetValueOrDefault("rendering_active") != "true") return 0;
+        // Proton owns the process. Only the injector fields are shared with desktop sessions.
+        var heartbeat = new SessionStatus(status);
+        if (!heartbeat.RuntimeReady || !heartbeat.Rendering) return 0;
         CheckEyeTarget(status, session);
-        if (!ulong.TryParse(status.GetValueOrDefault("submitted_pairs"), NumberStyles.None, CultureInfo.InvariantCulture, out var pairs))
+        if (!heartbeat.TryReadPairs(out var pairs))
             throw new FormatException("Invalid stereo pair count.");
         return pairs;
     }

@@ -76,9 +76,9 @@ internal static partial class Program
         var receipt = FlatYaml.Read(path);
         if (receipt.GetValueOrDefault("schema_version") != "1" || receipt.GetValueOrDefault("run_id") != session["run_id"] ||
             !int.TryParse(receipt.GetValueOrDefault("process_id"), NumberStyles.None, CultureInfo.InvariantCulture, out var pid) ||
-            pid <= 0 || pid == provider.Id || Number(pid) != receipt["process_id"] ||
+            Number(pid) != receipt["process_id"] ||
             !long.TryParse(receipt.GetValueOrDefault("process_start_utc_ticks"), NumberStyles.None, CultureInfo.InvariantCulture, out var ticks) ||
-            ticks < launched || Number(ticks) != receipt["process_start_utc_ticks"])
+            !SessionStatus.ValidHandoff(provider.Id, launched, pid, ticks) || Number(ticks) != receipt["process_start_utc_ticks"])
             throw new InvalidOperationException("Invalid provider handoff identity.");
 
         // Validate privately so commands cannot act on a candidate before the run handshake.

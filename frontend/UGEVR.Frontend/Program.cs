@@ -168,10 +168,7 @@ internal static partial class Program
         }
         if (exit != 0) throw new IOException(view.GetValueOrDefault("error", "Session selection failed."));
         var target = Identify(view);
-        if (view["operation_result"] != "session_selected" || view["state"] != "active" ||
-            view["owned_process"] != "true" || !HasProviderOwnership(view) || view["process_identity"] != "matched" ||
-            view["injector_status"] != "fresh" || view["engine_ready"] != "true" || view["runtime_ready"] != "true" ||
-            (render && (view["rendering_active"] != "true" || !ulong.TryParse(view["submitted_pairs"], out var pairs) || pairs == 0)) ||
+        if (view["operation_result"] != "session_selected" || !new SessionStatus(view).Ready(render) ||
             !string.Equals(target.Path, Path.GetFullPath(executable), StringComparison.OrdinalIgnoreCase) ||
             (options.Has("expected-run-id") && options.Required("expected-run-id") != target.Run) ||
             (options.Has("process-id") && (options.Required("process-id") != target.Pid ||
@@ -243,7 +240,7 @@ internal static partial class Program
             _ => MatchProcess(identity, view["process_alive"])
         };
         if (provider) ShowProviderHandoff(view, process);
-        bool trusted = process == "matched" && view["injector_status"] == "fresh" && HasProviderOwnership(view);
+        bool trusted = process == "matched" && new SessionStatus(view).Observable;
         string Field(string key) => trusted ? Display(view.GetValueOrDefault(key, "unknown")) : "unknown";
         preferences.Field("Process", process, "Process identity");
         preferences.Field("Injector", Display(view["injector_status"]) + " (controller heartbeat)", "Injector status");
@@ -328,8 +325,7 @@ internal static partial class Program
         var target = Identify(view);
         var processMatch = MatchProcess(target, view["process_alive"]);
         if (!Guid.TryParse(target.Run, out var id) || id == Guid.Empty || target.Run != id.ToString("D") ||
-            view["owned_process"] != "true" || !HasProviderOwnership(view) ||
-            view["state"] != "active" || view["injector_status"] != "fresh" ||
+            !new SessionStatus(view).Active ||
             processMatch != "matched" ||
             !long.TryParse(view["acknowledged_revision"], out var revision) || revision < 0)
             throw new IOException($"{operation} requires an active owned process and a fresh matching injector. " +
@@ -341,7 +337,7 @@ internal static partial class Program
     {
         var target = Identify(view);
         if (!Guid.TryParseExact(target.Run, "D", out var id) || id == Guid.Empty || id.ToString("D") != target.Run ||
-            view["owned_process"] != "true" || !HasProviderOwnership(view) ||
+            !new SessionStatus(view).Owned ||
             view["state"] is not ("active" or "failed" or "waiting_for_injector") ||
             MatchProcess(target, view["process_alive"]) != "matched")
             throw new IOException("Stop requires a matching live process owned by this session.");
@@ -507,7 +503,7 @@ internal static partial class Program
             preferences.Field("First failure", Display(view.GetValueOrDefault("failure_kind", "unspecified")));
             if (!Guid.TryParseExact(target.Run, "D", out _) ||
                 !string.Equals(target.Path, exe, StringComparison.OrdinalIgnoreCase) ||
-                view["owned_process"] != "true" || !HasProviderOwnership(view) || view["state"] is not ("failed" or "stopped") ||
+                !new SessionStatus(view).Owned || view["state"] is not ("failed" or "stopped") ||
                 view["cleanup_complete"] != "true" ||
                 !(view.GetValueOrDefault("deployment_restored") == "true" ||
                   view.GetValueOrDefault("prepared_mode") == "true" && view.GetValueOrDefault("deployment_restored") == "not_applicable") ||
@@ -632,13 +628,13 @@ internal static partial class Program
                 result.GetValueOrDefault("prepared_mode") != (prepared ? "true" : "false"))) ||
             (desktopApproval?.QuickSettings is { } approvedMenu &&
                 (result.GetValueOrDefault(approvedMenu.Receipt) != "true" || result.GetValueOrDefault("requested_game_preset") != (approvedMenu.IsGeneric ? null : approvedMenu.Preset))) ||
-            (provider != null && (!provider.Matches(result) || (exit == 0 && !HasProviderOwnership(result)))))
+            (provider != null && (!provider.Matches(result) || (exit == 0 && !new SessionStatus(result).Owned))))
             throw new IOException("Unconfirmed launch identity. Inspect the new session before another attempt.");
         Console.WriteLine("New launch result");
         if (approveDesktop == null) ShowStatus(result);
         if (exit == 4) Console.WriteLine("Readiness timed out. The new process may still be running. Check its session before retrying.");
         if (provider != null && exit == 4 &&
-            HasProviderOwnership(result) && result.GetValueOrDefault("engine_ready") == "true")
+            new SessionStatus(result).Owned && result.GetValueOrDefault("engine_ready") == "true")
             Console.WriteLine("The player handoff completed. Requested readiness remains pending.");
         return exit;
     }

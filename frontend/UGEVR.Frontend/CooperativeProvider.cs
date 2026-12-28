@@ -1,4 +1,3 @@
-using System.Globalization;
 using System.Security.Cryptography;
 using UGEVR.Controller;
 
@@ -39,18 +38,6 @@ internal static partial class Program
         finally { Console.CancelKeyPress -= keepFrontend; }
     }
 
-    static bool HasProviderOwnership(Dictionary<string, string> view)
-    {
-        if (!view.ContainsKey("provider_executable")) return true;
-        return view.GetValueOrDefault("owned_process") == "true" &&
-            int.TryParse(view.GetValueOrDefault("provider_process_id"), NumberStyles.None, CultureInfo.InvariantCulture, out var providerPid) &&
-            int.TryParse(view.GetValueOrDefault("process_id"), NumberStyles.None, CultureInfo.InvariantCulture, out var playerPid) &&
-            providerPid > 0 && playerPid > 0 && playerPid != providerPid &&
-            long.TryParse(view.GetValueOrDefault("provider_start_utc_ticks"), NumberStyles.None, CultureInfo.InvariantCulture, out var providerTicks) &&
-            long.TryParse(view.GetValueOrDefault("process_start_utc_ticks"), NumberStyles.None, CultureInfo.InvariantCulture, out var playerTicks) &&
-            providerTicks > 0 && playerTicks >= providerTicks;
-    }
-
     static void ShowProviderHandoff(Dictionary<string, string> view, string process)
     {
         preferences.Field("Provider executable", Display(view["provider_executable"]), "Cooperative launcher executable");
@@ -58,7 +45,7 @@ internal static partial class Program
                           "Recorded cooperative launcher process identifier");
         preferences.Field("Provider UTC ticks", Display(view.GetValueOrDefault("provider_start_utc_ticks", "unavailable")),
                           "Cooperative launcher creation time in UTC ticks");
-        bool owned = HasProviderOwnership(view);
+        bool owned = new SessionStatus(view).Owned;
         string handoff;
         if (owned)
             handoff = process == "matched" ? "verified player owned" : "owned player recorded; current identity unverified";
