@@ -31,9 +31,13 @@ namespace Ugevr
         static readonly UTF8Encoding Utf8NoBom = new UTF8Encoding(false);
         internal EngineCallbacks Callbacks { get; set; }
         readonly string directory;
-        readonly string commandPath;
+        readonly string commandPath, quickActionPath;
+        string quickAction;
+        internal string TakeQuickAction() { return Interlocked.Exchange(ref quickAction, null); }
         readonly string statusPath;
         readonly string runId;
+        internal string RunId { get { return runId; } }
+        internal string AgentDirectory { get; private set; }
         readonly string processIdText;
         readonly int processId;
         byte[] commandBuffer;
@@ -181,6 +185,8 @@ namespace Ugevr
                 throw new ArgumentException("A session needs a GUID and an absolute directory.");
             this.runId = parsed.ToString("D");
             this.directory = Path.GetFullPath(directory);
+            AgentDirectory = Path.Combine(this.directory, "agent-context");
+            quickActionPath = Path.Combine(AgentDirectory, "quick-action.json");
             this.commandPath = Path.Combine(this.directory, "command.txt");
             this.statusPath = Path.Combine(this.directory, "injector-status.yaml");
             this.processId = processId;
@@ -202,6 +208,22 @@ namespace Ugevr
 
         string ReadCommand()
         {
+            // Use the existing background command poll. Claim before reading so
+            // a replacement published concurrently cannot be deleted by us.
+            if (quickAction == null && File.Exists(quickActionPath))
+            {
+                string claim = quickActionPath + "." + Guid.NewGuid().ToString("N");
+                try
+                {
+                    File.Move(quickActionPath, claim);
+                    byte[] data;
+                    using (var reader = new BinaryReader(File.OpenRead(claim)))
+                        data = reader.ReadBytes(4097);
+                    if (data.Length <= 4096) Interlocked.Exchange(ref quickAction, StrictUtf8.GetString(data));
+                }
+                catch (Exception) { } // A bad local action must not block controller commands.
+                finally { try { File.Delete(claim); } catch (Exception) { } }
+            }
             if (!File.Exists(commandPath)) return null;
             byte[] bytes = commandBuffer ?? (commandBuffer = new byte[4097]);
             int count=0;
@@ -306,7 +328,10 @@ namespace Ugevr
                         extension!="editor-enable" && extension!="editor-disable" && extension!="editor-status" &&
                         extension!="editor-cancel" && extension!="editor-world" && extension!="editor-left" &&
                         extension!="editor-right" && extension!="editor-head" && extension!="editor-translate" &&
-                        extension!="editor-rotate" && extension!="editor-scale")
+                        extension!="editor-rotate" && extension!="editor-scale" &&
+                        extension!="editor-pin" && extension!="editor-unpin" && extension!="editor-clear-pins" &&
+                        extension!="context-snapshot" && extension!="scene-query" && extension!="capture-eyes" &&
+                        extension!="record-start" && extension!="record-stop")
                         throw new FormatException("Unsupported session extension operation.");
                     if (!active || recenter!=null || camera!=null || units!=null || tilt!=null || panelPlacement!=null ||
                         (pinned ? !ValidExtensionApproval(approval) : approval!=null))

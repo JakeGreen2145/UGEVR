@@ -233,6 +233,7 @@ namespace UnityEngine
         public void SendMessage(string methodName, SendMessageOptions options) => throw null;
         public bool activeInHierarchy { get => throw null; }
         public bool activeSelf { get => throw null; }
+        public string tag { get => throw null; set => throw null; }
         public int layer { get => throw null; set => throw null; }
         public Scene scene { get => throw null; }
         public Transform transform { get => throw null; }

@@ -35,8 +35,14 @@ namespace Ugevr
 
         static void Encode(string path, EyeSnapshot image)
         {
-            int result = WriteEyePng(path, image.Pixels, image.Pixels.Length, image.Width, image.Height);
-            if (result < 0) throw new IOException("PNG encoder failed: " + result.ToString("X8"));
+            try
+            {
+                if (WriteEyePng(path, image.Pixels, image.Pixels.Length, image.Width, image.Height) >= 0) return;
+            }
+            catch (DllNotFoundException) { }
+            catch (EntryPointNotFoundException) { }
+            catch (BadImageFormatException) { }
+            StoredPng.Write(path, image);
         }
 
         readonly Action<string, EyeSnapshot> encode;
@@ -57,6 +63,17 @@ namespace Ugevr
             return true;
         }
 
+        internal void WriteImage(string path, EyeSnapshot image)
+        {
+            string temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                encode(temporary, image);
+                File.Move(temporary, path);
+            }
+            finally { if (File.Exists(temporary)) File.Delete(temporary); }
+        }
+
         internal void Start(string directory, string frame, EyeSnapshot[] images, string receipt, ulong mirrorTicket = 0)
         {
             if (worker != null) throw new InvalidOperationException("Capture still pending.");
@@ -73,10 +90,7 @@ namespace Ugevr
                     foreach (var image in images)
                     {
                         var path = Path.Combine(directory, image.Prefix + "-" + frame + ".png");
-                        temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                        encode(temporary, image);
-                        File.Move(temporary, path);
-                        temporary = null;
+                        WriteImage(path, image);
                     }
                     var marker = Path.Combine(directory, "capture-" + frame + ".json");
                     temporary = marker + "." + Guid.NewGuid().ToString("N") + ".tmp";

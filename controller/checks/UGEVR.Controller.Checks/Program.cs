@@ -18,6 +18,7 @@ if (args.FirstOrDefault() == "child")
     var directory = Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY")!;
     var run = Environment.GetEnvironmentVariable("UGEVR_SESSION_ID")!;
     var mode = args.ElementAtOrDefault(1) ?? "good";
+    if (mode == "agent-openxr") run = Environment.GetEnvironmentVariable("UGEVR_FRAME_OPENXR_ID");
     if (mode == "callbacks") return CallbackFixture.Produce(directory, run);
     File.WriteAllText(Path.Combine(directory, "child-environment.txt"), (Environment.GetEnvironmentVariable("SteamAppId") ?? "") + "\n" + (Environment.GetEnvironmentVariable("SteamGameId") ?? ""));
     if (mode == "snapshot")
@@ -36,6 +37,11 @@ if (args.FirstOrDefault() == "child")
     var producerDirectory = stale ? Path.Combine(directory, "staged-heartbeat") : directory;
     bool wrongRun = mode is "wrong" or "initialization-failure-wrong" || handoff && args[2] == "wrong-heartbeat";
     var producer = new Ugevr.InjectorSession(wrongRun ? Guid.Empty.ToString() : run, producerDirectory, mode == "wrongpid" ? Environment.ProcessId + 1 : Environment.ProcessId);
+    if (mode == "agent-openxr")
+    {
+        producer.OpenXrFrame = true;
+        producer.EyeTarget = new Ugevr.EyeTargetSize(512, 512, "1", 4096);
+    }
     if (mode == "profile-rollback")
     {
         producer.AttachmentHost = producer.AttachmentLoaded = producer.LuaHost = true;
@@ -46,8 +52,8 @@ if (args.FirstOrDefault() == "child")
             Environment.GetEnvironmentVariable("UGEVR_FOVEATED_EYE_TRACKED"),
             Environment.GetEnvironmentVariable("UGEVR_VR_QUALITY_PRESET"),
             Environment.GetEnvironmentVariable("UGEVR_SRP_DYNAMIC_RESOLUTION")));
-    if (Motion("Aim") is string aim)
-        File.WriteAllText(Path.Combine(directory, "motion-profile.txt"), string.Join("/", aim,
+    if (Motion("Aim") != null || Motion("Movement") != null)
+        File.WriteAllText(Path.Combine(directory, "motion-profile.txt"), string.Join("/", Motion("Aim"),
             Motion("Movement"), Motion("Turn"),
             Motion("SnapDegrees"), Motion("Haptics"),
             Motion("Roomscale")));
@@ -99,7 +105,7 @@ if (args.FirstOrDefault() == "child")
     if (mode == "command-warning") producer.LastError = "command: recenter requires a valid head sample";
     bool enabled = true;
     // Profile scenarios need an ordinary idle heartbeat, not a replacement on every poll.
-    bool profileHeartbeat = mode is "frontend-profile" or "noack" or "desktop" or "profile-rollback";
+    bool profileHeartbeat = mode is "frontend-profile" or "noack" or "desktop" or "profile-rollback" or "agent-openxr";
     if (profileHeartbeat)
     {
         string statusPath = Path.Combine(directory, "injector-status.yaml");
@@ -141,7 +147,9 @@ if (args.FirstOrDefault() == "child")
         }
         else if (command?.Extension != null)
         {
-            producer.AcknowledgeExtension(command, command.Extension == "inspect", new string('x', 3000));
+            producer.AcknowledgeExtension(command, command.Extension is "inspect" or "context-snapshot" or "scene-query"
+                or "capture-eyes" or "record-start" or "record-stop" or "editor-pin" or "editor-unpin" or "editor-clear-pins",
+                new string('x', 3000));
         }
         else if (command is not null && mode != "noack")
         {
@@ -595,7 +603,7 @@ async Task CheckMotion()
     File.WriteAllText(layer, "[Motion]\nAim=auto\nMovement=auto\nTurn=auto\nHaptics=auto\n");
     var automatic = await Launch("profile", selection);
     Require(automatic.Code == 0 && File.ReadAllText(Path.Combine(automatic.Directory, "motion-profile.txt")) ==
-        "auto/auto/auto//auto/", "Automatic controls reach the injector without forcing a motor or roomscale");
+        "/auto/auto//auto/", "Automatic aim stays with the adapter while other automatic controls reach the injector");
     Require((await Cli("stop", "--session-dir", automatic.Directory, "--force", "true")).Code == 0, "stop auto motion child");
     File.WriteAllText(layer, "[Tracking]\nBaseZHalfLifeMs=10\n");
     var wrong = await Launch("wrong-motion", selection);
@@ -993,9 +1001,15 @@ async Task CheckEyeControls()
     foreach (var flag in new[] { "-ugevrDepth", "-UGEVROPENXR", "-ugevrOpenXRV5", "-ugevrDepthCheck=0.25,12,reversed",
         "-ugevrDepthScale=1.25" })
     {
-        var refused = await Launch("profile", "--game-arg", flag);
+        var refused = await Launch("profile", "--runtime", "openvr", "--game-arg", flag);
+        var reason = flag switch
+        {
+            "-UGEVROPENXR" => "conflicts with --runtime openvr",
+            "-ugevrOpenXRV5" => "absolute local openxr_loader.dll path",
+            _ => "Matched depth requires OpenXR"
+        };
         Require(refused.Code == 2 && !Directory.Exists(refused.Directory) &&
-            refused.Output.Contains("Controller sessions use OpenVR"), "reject standalone option " + flag);
+            refused.Output.Contains(reason), "reject standalone option " + flag);
     }
     foreach (var invalid in new[] { "NaN", "-1", "1.01", "0.009", "0.10", "1e-1", "0,2", "0.0100000001" })
         Require((await Save(invalid, "0")).Code == 2, "reject invalid cap " + invalid);
@@ -1155,6 +1169,17 @@ async Task CheckLiveProfileAndAuthoring()
     Require(refusedLua.Code == 4 && Field(refusedLua.Output, "operation_result", "extension_failed"),
         "live Lua failure is surfaced by the acknowledged command");
     revision = Revision(refusedLua.Output);
+    foreach (string action in new[] { "context-snapshot", "scene-query", "capture-eyes", "record-start", "record-stop",
+        "editor-pin", "editor-unpin", "editor-clear-pins" })
+    {
+        var response = await Cli(["live", action, .. liveArgs, "--expected-command-revision", revision]);
+        Require(response.Code == 0 && Field(response.Output, "extension_operation", action) &&
+            Field(response.Output, "extension_result", "ok"), "live agent receipt " + action);
+        revision = Revision(response.Output);
+    }
+    Require((await Cli(["live", "record-forever", .. liveArgs])).Code == 2 &&
+        (await Cli(["live", "capture-eyes", .. liveArgs, "--approved-sha256", new string('a', 64)])).Code == 2,
+        "agent command allowlist and Lua approval isolation");
     foreach (var (option, value) in new[] { ("--recenter", "yaw"), ("--camera-preset", "1"),
         ("--units-per-meter", "1.25"), ("--retain-game-tilt", "true") })
     {
@@ -1165,6 +1190,31 @@ async Task CheckLiveProfileAndAuthoring()
         revision = Revision(adjusted.Output);
     }
     Require((await Cli(["stop", .. rollbackArgs, "--force", "true", "--timeout-seconds", "3"])).Code == 0, "stop rollback fixture");
+
+    // The disposable child reports via the standalone OpenXR identity. It
+    // never loads these discovery markers or starts a graphics runtime.
+    string player = Directory.CreateDirectory(Path.Combine(root, "openxr-player")).FullName;
+    foreach (var ext in new[] { ".exe", ".dll", ".runtimeconfig.json", ".deps.json" })
+    {
+        string file = Path.ChangeExtension(ProviderChecks.AppHost, ext);
+        File.Copy(file, Path.Combine(player, Path.GetFileName(file)));
+    }
+    File.WriteAllBytes(Path.Combine(player, "UGEVR.OpenXR.dll"), []);
+    File.WriteAllBytes(Path.Combine(player, "openxr_loader.dll"), []);
+    string directory = Path.Combine(root, "agent-openxr");
+    owned.Add(directory);
+    var xr = await Cli("launch", "--exe", Path.Combine(player, Path.GetFileName(ProviderChecks.AppHost)),
+        "--session-dir", directory, "--prepared", "true", "--runtime", "openxr",
+        "--game-arg", "child", "--game-arg", "agent-openxr", "--timeout-seconds", "4");
+    Require(xr.Code == 0 && Field(xr.Output, "runtime", "openxr"), "standalone OpenXR agent fixture " +
+        (xr.Code == 0 ? "" : xr.Output));
+    string xrRun = JsonSerializer.Deserialize<string>(xr.Output.Split('\n').Single(x => x.StartsWith("run_id: "))[8..]);
+    string[] identity = ["--session-dir", directory, "--expected-run-id", xrRun];
+    Require((await Cli(["live", "inspect", .. identity])).Code == 2, "OpenXR keeps cooperative operations closed");
+    var snapshot = await Cli(["live", "context-snapshot", .. identity, "--expected-command-revision", "0"]);
+    Require(snapshot.Code == 0 && Field(snapshot.Output, "extension_operation", "context-snapshot"),
+        "OpenXR accepts guarded agent operations");
+    Require((await Cli(["stop", .. identity, "--force", "true", "--timeout-seconds", "4"])).Code == 0, "stop OpenXR fixture");
 }
 
 

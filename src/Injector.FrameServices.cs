@@ -70,6 +70,7 @@ public partial class Injector
         long displayTime;
         if (!submission.TryCommit(owner, frame, out displayTime)) return false;
         ObserveVrPair(displayTime);
+        if (agentRecorder != null) CaptureAgentPair(owner, frame);
         return true;
     }
 
