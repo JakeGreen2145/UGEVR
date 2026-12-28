@@ -54,7 +54,7 @@ struct Swapchain final : ImageAdapter {
     }
 };
 
-// All next pointers must remain valid until xrEndFrame returns.
+// All next pointers must remain alive until xrEndFrame returns.
 struct Projection {
     XrCompositionLayerProjectionView pair[2];
     XrCompositionLayerDepthInfoKHR depth[2];
@@ -149,7 +149,7 @@ private:
         return xr.begin(owner.session, &info);
     }
 
-    int32_t LocateStereo(const Frame& frame, bool& valid) noexcept override {
+    int32_t LocateStereo(const Frame& frame, bool& viewsValid) noexcept override {
         XrViewLocateInfo info{XR_TYPE_VIEW_LOCATE_INFO, nullptr,
             XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, frame.displayTime, owner.space};
         XrViewState state{XR_TYPE_VIEW_STATE};
@@ -157,8 +157,8 @@ private:
         uint32_t count = 0;
         auto result = xr.locate(owner.session, &info, &state, 2, &count, views.data());
         constexpr auto required = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
-        valid = result == XR_SUCCESS && count == 2 && (state.viewStateFlags & required) == required;
-        trackedPosition = valid && (state.viewStateFlags & XR_VIEW_STATE_POSITION_TRACKED_BIT) != 0;
+        viewsValid = result == XR_SUCCESS && count == 2 && (state.viewStateFlags & required) == required;
+        trackedPosition = viewsValid && (state.viewStateFlags & XR_VIEW_STATE_POSITION_TRACKED_BIT) != 0;
         return result;
     }
 
