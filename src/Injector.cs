@@ -60,6 +60,7 @@ public partial class Injector : BaseUnityPlugin
     EyeTargetRecovery<TargetSet> targets;
     HiddenAreaMeshPass hiddenArea;
     IntPtr waitedLeft,waitedRight;
+    int waitedTargetsVerified;
     float nextSizeCheck;
     RenderTexture[] eyes { get { return targets.Current.Eyes; } }
     RenderTexture[] beforeUiEyes { get { return targets.Current.BeforeUi; } }
@@ -177,7 +178,7 @@ public partial class Injector : BaseUnityPlugin
     // A submit acknowledgement can be observed later than the native return.
     struct PairTiming
     {
-        public long Start,PoseQueued,PoseObserved,Prepared,Rendered,Restored,Submitted;
+        public long Start,PoseQueued,UpdateAt,LateUpdateAt,PoseObserved,Prepared,Rendered,Restored,Submitted;
         public long InventoryTicks,PanelTicks;
         public OverlayWallTiming Overlay;
         public int PoseUnityFrame,RenderUnityFrame;
@@ -189,6 +190,8 @@ public partial class Injector : BaseUnityPlugin
                 " unityFrames="+(RenderUnityFrame-PoseUnityFrame)+
                 " poseTexturesMs="+Number((PoseQueued-Start)*ms)+
                 " poseToTickMs="+Number((PoseObserved-PoseQueued)*ms)+
+                (UpdateAt!=0 && LateUpdateAt>=UpdateAt?" u2lMs="+Number((LateUpdateAt-UpdateAt)*ms)+
+                    " l2eMs="+Number((PoseObserved-LateUpdateAt)*ms):"")+
                 " prepareMs="+Number((Prepared-PoseObserved)*ms)+
                 " eyesMs="+Number((Rendered-Prepared)*ms)+
                 " restoreMs="+Number((Restored-Rendered)*ms)+
@@ -764,12 +767,13 @@ public partial class Injector : BaseUnityPlugin
             targets=new EyeTargetRecovery<TargetSet>(size,AllocateTargets(size));
             nextSizeCheck=Time.realtimeSinceStartup+1;
             session.EyeTarget=size;
-            if(session.Available && Environment.GetEnvironmentVariable("UGEVR_FRAME_STANDALONE")=="1" &&
-                Config.Bind("UI","FrameCompositorHud",false,"Unity 6 HDRP on Steam Frame. Draw the screen UI once at desktop resolution in a head-relative OpenVR overlay. Restart required.").Value)
+            if(IsFrameStandaloneSession() &&
+                Config.Bind("UI","FrameCompositorHud",FrameHud.IsSupported(),"Unity 6 HDRP on Steam Frame. Draw the screen UI once at desktop resolution in a head-relative OpenVR overlay. Restart required.").Value)
             {
-                frameHud=new FrameHud(this);
+                frameHud=new FrameHud(this, frameHudInterval);
                 if(desktopSuppression!=null) desktopSuppression.Override=frameHud;
             }
+            InitializeFrameStereoRoutes();
             runtimeReady=true;
             AttachOpenVrHapticsRouter(system);
             AttachOpenVrSixDofProvider(system);
@@ -1192,7 +1196,10 @@ public partial class Injector : BaseUnityPlugin
 
     void BeginDrain()
     {
+        waitedTargetsVerified=0;
+        if(eyeTextureTopDownState) { SetEyeTextureTopDown(0); eyeTextureTopDownState=false; }
         frameHud?.Hide();
+        hdrpVrProfile?.RestoreSessionQuality();
         if(hiddenArea!=null) hiddenArea.Dispose();
         RestoreDesktopSuppressionSafely();
         frameTimeTracker.ResetVrPairClock();
@@ -1202,6 +1209,7 @@ public partial class Injector : BaseUnityPlugin
         if(highDefinition!=null) { highDefinition.CoordinatorHost=null; highDefinition.Dispose(); }
         if(!active || quitting)
         {
+            DisposeFrameStereoRoutes();
             DisposeSrpCoordinator();
             ShutdownOpenVrVrsHost(quitting ? "quitting" : "vr_disabled");
         }
@@ -1312,6 +1320,8 @@ public partial class Injector : BaseUnityPlugin
         {
             ObserveFrameTime();
             TryEarlyPose();
+            if(pairTiming.Start!=0 && pairTiming.LateUpdateAt==0)
+                pairTiming.LateUpdateAt=Stopwatch.GetTimestamp();
             if(desktopSuppression!=null && desktopSuppression.Pending)
             {
                 try
@@ -1388,12 +1398,14 @@ public partial class Injector : BaseUnityPlugin
             {
                 poseRequestFrame=handoffUnityFrame;
                 pairTiming.PoseQueued=pairTiming.Start;
+                if(pairTiming.Start!=0) pairTiming.UpdateAt=Stopwatch.GetTimestamp();
                 phase=1;
                 return;
             }
             SetFrameState(generation,frameId);
             waitedLeft=eyes[0].GetNativeTexturePtr();
             waitedRight=eyes[1].GetNativeTexturePtr();
+            waitedTargetsVerified=0;
             if(waitedLeft==IntPtr.Zero || waitedRight==IntPtr.Zero || waitedLeft==waitedRight)
             {
                 RefreshTargets(false);
@@ -1438,6 +1450,7 @@ public partial class Injector : BaseUnityPlugin
         if (selection==0)
         {
             frameHud?.Hide();
+            hdrpVrProfile?.RestoreSessionQuality();
             ResetPanel();
             if(runtimePacing!=null) runtimePacing.Suspend();
             if(highDefinition!=null) highDefinition.Dispose();
@@ -1540,11 +1553,25 @@ public partial class Injector : BaseUnityPlugin
     }
 
     // Unity can recreate the native textures during Camera.Render. A new resource
-    // must never inherit a pose requested for the previous pair.
+    // must never inherit a pose requested for the previous pair. After steady-state
+    // verification on active targets, checking IsCreated() avoids forcing main-thread
+    // GetNativeTexturePtr() render-thread sync barriers on every eye pair.
     bool WaitedTargetsCurrent()
     {
-        if (eyes[0].GetNativeTexturePtr() == waitedLeft && eyes[1].GetNativeTexturePtr() == waitedRight)
+        if (eyes[0] == null || eyes[1] == null || !eyes[0].IsCreated() || !eyes[1].IsCreated())
+        {
+            waitedTargetsVerified = 0;
+            RefreshTargets(false);
+            return false;
+        }
+        if (waitedTargetsVerified >= 6 && waitedLeft != IntPtr.Zero && waitedRight != IntPtr.Zero)
             return true;
+        if (eyes[0].GetNativeTexturePtr() == waitedLeft && eyes[1].GetNativeTexturePtr() == waitedRight)
+        {
+            ++waitedTargetsVerified;
+            return true;
+        }
+        waitedTargetsVerified = 0;
         RefreshTargets(false);
         return false;
     }
@@ -1684,7 +1711,34 @@ public partial class Injector : BaseUnityPlugin
                 pairTiming.Prepared=Stopwatch.GetTimestamp();
                 pairTiming.PanelTicks=pairTiming.Prepared-panelStart;
             }
-            for (int i=0;i<2;++i)
+            bool spiDone=false;
+            if(hdrpVrProfile!=null) hdrpVrProfile.EnsureSessionQuality();
+            using(hdrpVrProfile==null?default(HdrpVrFrameProfile.Scope):hdrpVrProfile.Begin(camera))
+            {
+            if(hdrpSinglePass!=null && hdrpSinglePass.Ready && highDefinition==null && universal==null &&
+                overlays==null && (viewport==null || !viewport.Stacked) && !captureAdmission.CaptureBeforeUi &&
+                taa==null && rootEye==null && singleViewScript==null && eyeShadows==null && eyeHdr==null &&
+                jitter==null && !refineEyeView && !refineEyePosition && !srpPair.Active &&
+                cameras.Valid(selection))
+            {
+                currentContext.MarkRender(camera);
+                spiDone=TryRenderHdrpSinglePass(camera,optics,actualEyes,beforeRenderProjection,eyeClip,farClip,eyeFov,measurePair,restore.RecordOwnedEyePose);
+            }
+            if(!spiDone && hdrpSharedCull!=null && hdrpSharedCull.Ready && highDefinition==null && universal==null &&
+                overlays==null && (viewport==null || !viewport.Stacked) && !captureAdmission.CaptureBeforeUi &&
+                taa==null && rootEye==null && singleViewScript==null && eyeShadows==null && eyeHdr==null &&
+                jitter==null && !refineEyeView && !refineEyePosition && !srpPair.Active &&
+                cameras.Valid(selection))
+            {
+                currentContext.MarkRender(camera);
+                spiDone=TryRenderHdrpSharedCull(camera,optics,actualEyes,beforeRenderProjection,eyeClip,farClip,eyeFov,measurePair,restore.RecordOwnedEyePose);
+            }
+            if(spiDone != eyeTextureTopDownState)
+            {
+                SetEyeTextureTopDown(spiDone ? 1 : 0);
+                eyeTextureTopDownState = spiDone;
+            }
+            for (int i=spiDone?2:0;i<2;++i)
             {
                 if(!cameras.Valid(selection)) break;
                 var eye=optics[i];
@@ -1860,6 +1914,7 @@ public partial class Injector : BaseUnityPlugin
                 }
                 if(rootScope!=null && pairCaptureEnabled) Logger.LogInfo("ROOT_EYE_RESTORED eye="+i);
                 if(cameraPoseDetails!=null)cameraPoseDetails.Observe(i==0?"after_left_render":"after_right_render");
+            }
             }
             }
             if(measurePair) pairTiming.Rendered=Stopwatch.GetTimestamp();
@@ -2042,6 +2097,7 @@ public partial class Injector : BaseUnityPlugin
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)
     {
         frameHud?.Hide();
+        hdrpVrProfile?.RestoreSessionQuality();
         RestoreDesktopSuppressionSafely();
         frameTimeTracker.ResetVrPairClock();
         if(runtimePacing!=null) runtimePacing.Suspend();
@@ -2414,6 +2470,7 @@ public partial class Injector : BaseUnityPlugin
         RestoreDesktopSuppressionSafely();
         frameTimeTracker.ResetVrPairClock();
         if(openXRRequested) { StopOpenXR(); return; }
+        DisposeFrameStereoRoutes();
         DisposeSrpCoordinator();
         ShutdownOpenVrVrsHost("game_lifecycle_end");
         FlushFrameTimeBaseline(Stopwatch.GetTimestamp(), true);

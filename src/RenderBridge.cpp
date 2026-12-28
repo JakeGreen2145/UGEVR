@@ -101,6 +101,10 @@ EXPORT HRESULT __cdecl WriteEyePng(const wchar_t* path, const BYTE* rgb, UINT le
 }
 static std::mutex stateMutex, mirrorMutex;
 static ID3D11Texture2D* textures[2]{};
+static uint64_t hudOverlayHandle{};
+static ID3D11Texture2D* hudOverlayTexture{};
+static bool hudOverlayDirty{};
+static bool eyeTopDown{};
 static std::vector<ID3D11Texture2D*> retired;
 static std::string mirrorPath, rightMirrorPath;
 static std::atomic<int> renderStage{0}, mirrorStatus{-1};
@@ -320,12 +324,13 @@ struct Runtime {
         return compositor->WaitGetPoses(hmdPose,1,nullptr,0);
 #endif
     }
-    int Submit(vr::EVREye eye, void* texture) {
+    int Submit(vr::EVREye eye, void* texture, bool topDown) {
 #ifdef UGEVR_NATIVE_CONTRACT_TEST
+        (void)topDown;
         ++testSubmitCalls; return eye==vr::Eye_Left ? testLeftError : testRightError;
 #else
-        // Unity render targets use bottom-up UVs relative to OpenVR.
-        vr::VRTextureBounds_t bounds{0.f,1.f,1.f,0.f};
+        // Unity render targets use bottom-up UVs relative to OpenVR; XRPass renders top-down.
+        vr::VRTextureBounds_t bounds = topDown ? vr::VRTextureBounds_t{0.f,0.f,1.f,1.f} : vr::VRTextureBounds_t{0.f,1.f,1.f,0.f};
         vr::Texture_t value{texture,vr::TextureType_DirectX,vr::ColorSpace_Auto};
         return compositor->Submit(eye,&value,&bounds);
 #endif
@@ -385,6 +390,21 @@ EXPORT void SetEyeTextures(void* left, void* right) {
     for(auto* texture:textures) if(texture) retired.push_back(texture);
     handoff={}; poseCompletion.notify_all();
     textures[0]=a; textures[1]=b; ++diag.textureRevision; poseReady=false;
+}
+EXPORT void SetHudOverlayTexture(uint64_t handle, void* texture) {
+    std::lock_guard<std::mutex> lock(stateMutex);
+    auto* next=static_cast<ID3D11Texture2D*>(texture);
+    if(next!=hudOverlayTexture) {
+        if(next) next->AddRef();
+        if(hudOverlayTexture) retired.push_back(hudOverlayTexture);
+        hudOverlayTexture=next;
+    }
+    hudOverlayHandle=handle;
+    hudOverlayDirty=handle!=0 && next!=nullptr;
+}
+EXPORT void SetEyeTextureTopDown(int topDown) {
+    std::lock_guard<std::mutex> lock(stateMutex);
+    eyeTopDown=topDown!=0;
 }
 EXPORT void SetFrameState(uint64_t generation, uint64_t frame) {
     std::lock_guard<std::mutex> lock(stateMutex);
@@ -855,6 +875,8 @@ static void __stdcall RenderEvent(int eventId) {
         fixtureHandoffAvailable=false;
 #endif
         for(auto*& texture:textures) { if(texture) texture->Release(); texture=nullptr; }
+        if(hudOverlayTexture) { hudOverlayTexture->Release(); hudOverlayTexture=nullptr; }
+        hudOverlayHandle=0; hudOverlayDirty=false; eyeTopDown=false;
         ++diag.textureRevision; poseReady=false; requestedValid=false;
         diag.completedDrainGeneration=diag.generation; diag.status=BridgeDrained;
         poseCompletion.notify_all();
@@ -1003,6 +1025,14 @@ static void __stdcall RenderEvent(int eventId) {
     // Unity issued both Camera.Render command streams before this callback.
     const uint64_t generation=diag.generation, frame=diag.frame, revision=diag.textureRevision;
     auto* left=textures[0]; auto* right=textures[1];
+    bool submitTopDown=eyeTopDown;
+    uint64_t hudHandle=0;
+    ID3D11Texture2D* hudTex=nullptr;
+    if(hudOverlayDirty && hudOverlayHandle && hudOverlayTexture) {
+        hudHandle=hudOverlayHandle;
+        hudTex=hudOverlayTexture;
+        hudOverlayDirty=false;
+    }
     // Setters retain replaced references in retired until this render callback
     // returns. Releasing the mutex keeps status/stop polling responsive even if
     // a foreign runtime Submit blocks. There is no safe forced DLL unload.
@@ -1012,8 +1042,16 @@ static void __stdcall RenderEvent(int eventId) {
     PresentHook().EnsureInstalledAndActive(device, thread, PresentHookAutoDiscover);
 #endif
     context->Flush(); renderStage=2;
-    int leftResult=runtime.Submit(vr::Eye_Left,left); renderStage=3;
-    int rightResult=runtime.Submit(vr::Eye_Right,right); renderStage=4;
+    int leftResult=runtime.Submit(vr::Eye_Left,left,submitTopDown); renderStage=3;
+    int rightResult=runtime.Submit(vr::Eye_Right,right,submitTopDown); renderStage=4;
+#if !defined(UGEVR_NATIVE_CONTRACT_TEST) && !defined(UGEVR_IL2CPP_OPENVR_FIXTURE)
+    if(hudHandle && hudTex) {
+        if(auto* ov=vr::VROverlay()) {
+            vr::Texture_t hudValue{hudTex,vr::TextureType_DirectX,vr::ColorSpace_Gamma};
+            ov->SetOverlayTexture(hudHandle,&hudValue);
+        }
+    }
+#endif
 #if defined(UGEVR_IL2CPP_OPENVR_FIXTURE) && !defined(UGEVR_NATIVE_CONTRACT_TEST)
     const uint32_t submitPresent=!leftResult && !rightResult ? FixturePresent(*runtime.compositor,false) : 0;
 #endif

@@ -30,6 +30,7 @@ public partial class Injector
         BindGameCompatibility(game);
         BindSpectatorAndPacing(requestPacing);
         BindCameraPasses();
+        BindFrameRenderingSettings();
         InitializeSrpCoordinator();
         InitializeNativeInputHost();
         InitializeOpenVrVrsHost();

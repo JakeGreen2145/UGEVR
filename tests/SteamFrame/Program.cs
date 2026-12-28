@@ -51,6 +51,54 @@ Require(Host.ProtonOverrides("a,b=b;WINHTTP,c=n;*winhttp.dll=;d=") == "a,b=b;c=n
     "preserve unrelated overrides and replace conflicting groups");
 Refuses(() => Host.ProtonOverrides("malformed"), "refuse broken Wine options");
 
+string snapdragonCpuInfo = """
+    processor	: 0
+    CPU part	: 0xd80
+
+    processor	: 1
+    CPU part	: 0xd80
+
+    processor	: 2
+    CPU part	: 0xd81
+
+    processor	: 3
+    CPU part	: 0xd81
+
+    processor	: 4
+    CPU part	: 0xd81
+
+    processor	: 5
+    CPU part	: 0xd81
+
+    processor	: 6
+    CPU part	: 0xd81
+
+    processor	: 7
+    CPU part	: 0xd82
+    """;
+var (sdMain, sdWorker) = Host.DetectFrameAffinityMasks(snapdragonCpuInfo, id => id switch { <= 1 => 2265600, <= 4 => 3148800, <= 6 => 2956800, _ => 3052800 });
+Require(sdMain == (1UL << 7) && sdWorker == 0x7CUL, "detect Snapdragon prime core and big worker cores");
+
+string homogeneousCpuInfo = """
+    processor	: 0
+    CPU part	: 0xd0b
+
+    processor	: 1
+    CPU part	: 0xd0b
+
+    processor	: 2
+    CPU part	: 0xd0b
+
+    processor	: 3
+    CPU part	: 0xd0b
+    """;
+var (homMain, homWorker) = Host.DetectFrameAffinityMasks(homogeneousCpuInfo, _ => 2400000);
+Require(homMain == 0 && homWorker == 0, "skip affinity override on homogeneous CPUs");
+Require(Host.IsWineGameArgv0("Z:\\home\\steamos\\game\\Escape Simulator 2.exe\0-force-d3d11\0", "Escape Simulator 2.exe"),
+    "match Wine game argv0");
+Require(!Host.IsWineGameArgv0("/usr/bin/srt-bwrap\0--verb=waitforexitandrun\0Escape Simulator 2.exe\0", "Escape Simulator 2.exe"),
+    "ignore wrapper argv0");
+
 string id = Guid.NewGuid().ToString("D");
 Dictionary<string, string> session = new()
 {

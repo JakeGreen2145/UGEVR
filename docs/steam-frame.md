@@ -24,15 +24,19 @@ If discovery is ambiguous, pass `--steam-root`, `--proton` and `--runtime` direc
 
 The default per-axis scale is 0.5. Adjust with `--render-scale`. Game input is opt-in. For the recognized Firewatch build, add `--game-preset firewatch-v1` to enable its paired input settings. Exit through the game. The controller waits for Proton and reports whether it observed active stereo. Each run records player.log and injector-status.yaml in a fresh sessions directory. Exit 3 means it could not verify rendering or the heartbeat failed validation. Stereo submission alone does not verify lens output or comfort.
 
-## Screen UI on Unity 6 HDRP
+## Unity 6 HDRP and 72 FPS tuning on Frame
 
-For a D3D11 game such as Escape Simulator 2, try the experimental compositor HUD. After the first run, exit the game and edit `game/BepInEx/config/dev.codex.unityvrinjector.cfg` in the prepared workspace. Set `FrameCompositorHud = true` under the existing `[UI]` section and restart. This option defaults to false and requires a standalone Frame session with Unity 6 HDRP.
+On standalone Steam Frame sessions (`frame run`), the ARM64 controller automatically detects heterogeneous big.LITTLE CPU topologies (such as Snapdragon 8 Gen 3) to dedicate the prime core to the Unity main thread while placing render, DXVK, and job-worker threads on the performance cores. It also applies safe FEX JIT and DXVK low-latency environment defaults when not already overridden by the caller.
 
-The injector draws the screen overlay once at the game's desktop resolution and shows it on a head-relative SteamVR panel. The two eyes still render the 3D world separately. The panel replaces canvas borrowing and has no separate pointer input. Use the game's usual controls. OpenVR compositor captures include the panel, while raw eye textures omit it.
+For Unity 6 HDRP D3D11 games such as Escape Simulator 2, standalone Frame sessions automatically enable:
 
-With `SuppressRedundantDesktopRender = true` under `[Rendering]`, the injector can also skip the selected HDRP camera's next automatic desktop draw after a successful stereo pair. The desktop image may freeze. Set this option to false if the game depends on that draw. To restore the original UI path, turn off `FrameCompositorHud` and restart.
+- `FrameCompositorHud = true` (under `[UI]`, default redraw interval `FrameCompositorHudInterval = 6`): draws the screen UI once at desktop resolution on a head-relative SteamVR compositor overlay while bypassing redundant desktop HDRP scene renders (`SuppressRedundantDesktopRender = true`). OpenVR compositor captures include the panel, while raw eye textures omit it.
+- `HdrpSinglePassStereo = true` (under `[Rendering]`): renders both stereo views in one `XRPass` `Texture2DArray` pass with the headset's lens occlusion mesh (`HiddenAreaMesh = true`).
+- `HdrpVrPerformanceMode = PerformanceLite` (under `[Rendering]`): applies a reversible HDRP `FrameSettings` and session `QualitySettings` VR profile (disabling heavy deferred passes, shadows, and probes while keeping exposure and tonemapping active) that restores original settings on tracking pause, drain, or exit.
 
-For Escape Simulator 2, start with 1280×720, fixed 100% internal resolution, automatic quality reduction off and `--render-scale 0.45`. Turn off temporal anti-aliasing, motion blur, screen space reflections, ambient occlusion, shadows, bloom and volumetric effects. Increase the eye scale for sharper world detail. Check `FRAME_HUD` and `FRAME_TIME_BASELINE` in the session log after the scene has settled. Compare `vr_pairs_fps` over at least 512 pairs in the same scene, excluding loading screens.
+All options can be overridden or turned off in `game/BepInEx/config/dev.codex.unityvrinjector.cfg` (non-HDRP and desktop PC builds retain their original defaults).
+
+For Escape Simulator 2 at 72 Hz, start with 1280×720, fixed 100% internal resolution, automatic quality reduction off, and `--render-scale 0.35` (605×605 per eye, or `0.30` / 518×518 for extra GPU headroom). Check `FRAME_HUD`, `HDRP_SPI_ACTIVE`, and `FRAME_TIME_BASELINE` in the session log after the scene has settled. Compare `vr_pairs_fps` over at least 512 pairs in the same scene, excluding loading screens.
 
 ## Package on the coding machine
 
