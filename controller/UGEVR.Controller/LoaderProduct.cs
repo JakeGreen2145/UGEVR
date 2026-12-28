@@ -1,3 +1,5 @@
+using Ugevr.Il2Cpp;
+
 namespace UGEVR.Controller;
 
 // Loader identity is separate from backend evidence. No target assembly is loaded.
@@ -41,18 +43,10 @@ internal sealed partial class PlayerInspection
     const string MonoProduct = "BepInEx_win_x64_5.4.23.5";
     internal const string Il2CppProduct = "BepInEx_UnityIL2CPP_win_x64_6.0.0-be.794+54792c7";
     internal const string Il2CppPluginDirectoryPrefix = "BepInEx/plugins/UnityVRInjector/";
-    internal const string Il2CppStereoRuntimeDllName = "UgevrIl2CppStereoRuntime.dll";
-    internal const string RenderBridgeDllName = "UnityVRRenderBridge.dll";
+    internal const string Il2CppStereoRuntimeDllName = Il2CppModules.StereoDllFileName;
+    internal const string RenderBridgeDllName = Il2CppModules.RenderBridgeDllFileName;
     internal static readonly string[] Il2CppNativeRuntimeFileNames =
-    [
-        Il2CppStereoRuntimeDllName,
-        "UgevrIl2CppCanvasInput.dll",
-        "UgevrIl2CppCameraRig.dll",
-        "UgevrIl2CppSceneDiscovery.dll",
-        "UgevrIl2CppDepthTexture.dll",
-        "UgevrIl2CppAudioListener.dll",
-        "UgevrIl2CppTimePhysics.dll",
-    ];
+        Array.ConvertAll(Il2CppModules.Modules, module => module.File);
     internal static readonly string[] ShippedXrPluginRelativePaths =
     [
         "Plugins/x86_64/UnityOpenXR.dll",

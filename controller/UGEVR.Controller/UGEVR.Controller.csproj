@@ -9,6 +9,7 @@
 
   <ItemGroup>
     <InternalsVisibleTo Include="SteamFrame" />
+    <Compile Include="../../adapters/Il2Cpp/Il2CppModules.cs" Link="Il2CppModules.cs" />
     <Compile Include="../../src/AuthoringSelector.cs" Link="AuthoringSelector.cs" />
     <Compile Include="../../src/AuthoringReferenceRecord.cs" Link="AuthoringReferenceRecord.cs" />
     <Compile Include="../../src/AuthoringVisibilityRecord.cs" Link="AuthoringVisibilityRecord.cs" />

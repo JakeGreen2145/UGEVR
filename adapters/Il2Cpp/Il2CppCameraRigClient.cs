@@ -50,7 +50,7 @@ namespace Ugevr.Il2Cpp
         public Il2CppCameraRigClient(string dllPath)
         {
             lifetime = NativeClientLifetime<UgevrIl2CppRigStatus>.Load(
-                dllPath, "UgevrIl2CppCameraRig.dll", ExpectedAbiVersion,
+                dllPath, Il2CppModules.CameraRigDllFileName, ExpectedAbiVersion,
                 static handle => new Il2CppCameraRigApi(handle), out api,
                 UgevrIl2CppRigStatus.NotInitialized, UgevrIl2CppRigStatus.ShuttingDown, UgevrIl2CppRigStatus.Busy);
         }

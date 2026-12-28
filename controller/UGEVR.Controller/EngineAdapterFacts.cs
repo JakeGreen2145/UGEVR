@@ -73,14 +73,7 @@ internal sealed record Il2CppNativeRuntimeReadiness(
     bool LiveRetailConfirmationRequired,
     string NextStep)
 {
-    static readonly string[] DirectIcallCoreExports =
-    [
-        "il2cpp_domain_get",
-        "il2cpp_resolve_icall",
-        "il2cpp_object_new",
-        "il2cpp_gchandle_new",
-        "il2cpp_gchandle_free",
-    ];
+    static readonly string[] DirectIcallCoreExports = Ugevr.Il2Cpp.Il2CppModules.DirectIcallExports;
 
     internal static Il2CppNativeRuntimeReadiness Describe(
         bool exportPairObserved,

@@ -41,7 +41,7 @@ namespace Ugevr.Il2Cpp
         public Il2CppCanvasInputClient(string dllPath)
         {
             lifetime = NativeClientLifetime<UgevrIl2CppCIStatus>.Load(
-                dllPath, "UgevrIl2CppCanvasInput.dll", ExpectedAbiVersion,
+                dllPath, Il2CppModules.CanvasInputDllFileName, ExpectedAbiVersion,
                 static handle => new Il2CppCanvasInputApi(handle), out api,
                 UgevrIl2CppCIStatus.NotInitialized, UgevrIl2CppCIStatus.ShuttingDown, UgevrIl2CppCIStatus.Busy);
         }

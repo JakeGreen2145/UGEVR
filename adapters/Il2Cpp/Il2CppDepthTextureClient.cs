@@ -54,7 +54,7 @@ namespace Ugevr.Il2Cpp
             }
 
             lifetime = NativeClientLifetime<UgevrIl2CppDepthStatus>.Load(
-                dllPath, "UgevrIl2CppDepthTexture.dll", ExpectedAbiVersion,
+                dllPath, Il2CppModules.DepthTextureDllFileName, ExpectedAbiVersion,
                 static handle => new Il2CppDepthTextureApi(handle), out api,
                 UgevrIl2CppDepthStatus.NotInitialized, UgevrIl2CppDepthStatus.ShuttingDown, UgevrIl2CppDepthStatus.Busy);
         }

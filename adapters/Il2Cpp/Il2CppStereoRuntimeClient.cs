@@ -90,7 +90,7 @@ namespace Ugevr.Il2Cpp
         public Il2CppStereoRuntimeClient(string dllPath)
         {
             lifetime = NativeClientLifetime<UgevrIl2CppAbiStatus>.Load(
-                dllPath, "UgevrIl2CppStereoRuntime.dll", ExpectedAbiVersion,
+                dllPath, Il2CppModules.StereoDllFileName, ExpectedAbiVersion,
                 static handle => new Il2CppStereoRuntimeApi(handle), out api,
                 UgevrIl2CppAbiStatus.NotInitialized, UgevrIl2CppAbiStatus.ShuttingDown, UgevrIl2CppAbiStatus.Busy);
         }
