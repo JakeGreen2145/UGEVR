@@ -167,7 +167,6 @@ namespace Ugevr
 
         struct AssetTypeBinding
         {
-            public Type AssetType;
             public Func<object, float> Getter;
             public Action<object, float> Setter;
             public bool Supported;
@@ -177,12 +176,10 @@ namespace Ugevr
             UnityPipelineAccess.GetPipeline ?? (() => null);
 
         readonly Func<object> getActivePipelineAsset;
-        readonly AssetTypeBinding[] typeCache = new AssetTypeBinding[TypeCacheCapacity];
+        readonly SrpBindingCache<AssetTypeBinding> typeCache =
+            new SrpBindingCache<AssetTypeBinding>(TypeCacheCapacity, BuildBinding);
         readonly WeakReference trackedAssetRef = new WeakReference(null);
         bool hasTrackedTarget;
-        int typeCacheCount;
-        int lastHitSlot = -1;
-        int nextEvictSlot;
 
         public SrpRenderScaleSink(Func<object> getActivePipelineAsset = null)
         {
@@ -196,7 +193,7 @@ namespace Ugevr
                 object asset = ReadActiveAsset();
                 if (IsNullOrDestroyedUnityObject(asset))
                     return false;
-                return ResolveBinding(asset.GetType()).Supported;
+                return typeCache.Get(asset.GetType()).Supported;
             }
         }
 
@@ -221,7 +218,7 @@ namespace Ugevr
                 return false;
             }
 
-            AssetTypeBinding binding = ResolveBinding(asset.GetType());
+            AssetTypeBinding binding = typeCache.Get(asset.GetType());
             if (!binding.Supported || binding.Getter == null)
             {
                 scale = 0f;
@@ -257,7 +254,7 @@ namespace Ugevr
                     return false;
             }
 
-            AssetTypeBinding binding = ResolveBinding(asset.GetType());
+            AssetTypeBinding binding = typeCache.Get(asset.GetType());
             if (!binding.Supported || binding.Setter == null)
                 return false;
 
@@ -265,8 +262,15 @@ namespace Ugevr
             return true;
         }
 
-        public bool TryRestoreTrackedScale(float baselineScale)
+        public bool TryRestoreTrackedScale(
+            float baselineScale,
+            float expectedAppliedScale,
+            float expectedPendingScale,
+            out bool relinquished,
+            out float observedScaleAfterFailedWrite)
         {
+            relinquished = false;
+            observedScaleAfterFailedWrite = float.NaN;
             if (!SrpStereoDynamicResolutionConfig.IsFinite(baselineScale) || baselineScale <= 0f)
                 return false;
 
@@ -282,16 +286,43 @@ namespace Ugevr
                 return true;
             }
 
-            AssetTypeBinding binding = ResolveBinding(tracked.GetType());
+            AssetTypeBinding binding = typeCache.Get(tracked.GetType());
             if (!binding.Supported || binding.Setter == null || binding.Getter == null)
                 return false;
 
+            bool checkApplied = SrpStereoDynamicResolutionConfig.IsFinite(expectedAppliedScale) && expectedAppliedScale > 0f;
+            bool checkPending = SrpStereoDynamicResolutionConfig.IsFinite(expectedPendingScale) && expectedPendingScale > 0f;
+            if (checkApplied || checkPending)
+            {
+                float live = binding.Getter(tracked);
+                bool matchesOwned = (checkApplied && live == expectedAppliedScale) ||
+                                    (checkPending && live == expectedPendingScale);
+                if (!matchesOwned)
+                {
+                    // Preserve foreign game edits instead of overwriting them with the old baseline.
+                    ReleaseTrackedTarget();
+                    relinquished = true;
+                    return true;
+                }
+            }
+
             binding.Setter(tracked, baselineScale);
-            if (binding.Getter(tracked) != baselineScale)
+            float readback = binding.Getter(tracked);
+            if (readback != baselineScale)
+            {
+                observedScaleAfterFailedWrite = readback;
                 return false;
+            }
 
             ReleaseTrackedTarget();
             return true;
+        }
+
+        public bool TryRestoreTrackedScale(float baselineScale)
+        {
+            bool unusedRelinquished;
+            float unusedObserved;
+            return TryRestoreTrackedScale(baselineScale, float.NaN, float.NaN, out unusedRelinquished, out unusedObserved);
         }
 
         public void ReleaseTrackedTarget()
@@ -312,44 +343,10 @@ namespace Ugevr
             }
         }
 
-        AssetTypeBinding ResolveBinding(Type assetType)
-        {
-            if (lastHitSlot >= 0 && lastHitSlot < typeCacheCount &&
-                object.ReferenceEquals(typeCache[lastHitSlot].AssetType, assetType))
-            {
-                return typeCache[lastHitSlot];
-            }
-
-            for (int i = 0; i < typeCacheCount; ++i)
-            {
-                if (object.ReferenceEquals(typeCache[i].AssetType, assetType))
-                {
-                    lastHitSlot = i;
-                    return typeCache[i];
-                }
-            }
-
-            AssetTypeBinding built = BuildBinding(assetType);
-            int slot;
-            if (typeCacheCount < TypeCacheCapacity)
-            {
-                slot = typeCacheCount++;
-            }
-            else
-            {
-                slot = nextEvictSlot;
-                nextEvictSlot = (nextEvictSlot + 1) % TypeCacheCapacity;
-            }
-            typeCache[slot] = built;
-            lastHitSlot = slot;
-            return built;
-        }
-
         static AssetTypeBinding BuildBinding(Type assetType)
         {
             var binding = new AssetTypeBinding
             {
-                AssetType = assetType,
                 Supported = false
             };
 
@@ -466,6 +463,8 @@ namespace Ugevr
         float baselineScale;
         bool hasAppliedScale;
         float appliedScale;
+        bool hasPendingWriteScale;
+        float pendingWriteScale;
         bool dirty;
         bool restored;
         bool disposed;
@@ -595,7 +594,8 @@ namespace Ugevr
                 ++framesSinceLastApply;
 
             float delta = Math.Abs(clamped - appliedScale);
-            if (delta < config.ChangeDeadband || delta == 0f)
+            if ((delta < config.ChangeDeadband || delta == 0f) &&
+                appliedScale >= config.MinScale && appliedScale <= config.MaxScale)
             {
                 ++skippedDeadbandCount;
                 return true;
@@ -611,6 +611,8 @@ namespace Ugevr
             // retains baseline and remains restorable on Restore() / Dispose().
             dirty = true;
             restored = false;
+            pendingWriteScale = clamped;
+            hasPendingWriteScale = true;
 
             bool writeOk;
             try
@@ -630,13 +632,26 @@ namespace Ugevr
 
             appliedScale = clamped;
             hasAppliedScale = true;
+            hasPendingWriteScale = false;
             hasCommittedApply = true;
             framesSinceLastApply = 0;
             ++applyCount;
             return true;
         }
 
-        // Restores the exact captured baseline render scale.
+        // Drops ownership without writing back the old baseline (used when the game
+        // edits renderScale externally so the foreign edit is preserved).
+        public void RelinquishOwnership()
+        {
+            if (trackedSink != null)
+                trackedSink.ReleaseTrackedTarget();
+            dirty = false;
+            restored = false;
+            ForgetTrackedBaseline();
+        }
+
+        // Restores the exact captured baseline render scale unless the live asset value
+        // was externally modified by the game, in which case ownership is relinquished.
         // Retryable on sink failure/throw: retains baseline and dirty state until restore succeeds.
         public bool Restore()
         {
@@ -665,7 +680,31 @@ namespace Ugevr
             }
 
             bool writeOk;
-            if (trackedSink != null)
+            bool relinquished = false;
+            var srpSink = trackedSink as SrpRenderScaleSink;
+            if (srpSink != null)
+            {
+                try
+                {
+                    float observedAfterFailedWrite;
+                    writeOk = srpSink.TryRestoreTrackedScale(
+                        baselineScale,
+                        hasAppliedScale ? appliedScale : float.NaN,
+                        hasPendingWriteScale ? pendingWriteScale : float.NaN,
+                        out relinquished,
+                        out observedAfterFailedWrite);
+                    if (!writeOk && SrpStereoDynamicResolutionConfig.IsFinite(observedAfterFailedWrite) && observedAfterFailedWrite > 0f)
+                    {
+                        pendingWriteScale = observedAfterFailedWrite;
+                        hasPendingWriteScale = true;
+                    }
+                }
+                catch
+                {
+                    writeOk = false;
+                }
+            }
+            else if (trackedSink != null)
             {
                 try
                 {
@@ -686,7 +725,24 @@ namespace Ugevr
 
                 try
                 {
-                    writeOk = sink.TryWriteScale(baselineScale);
+                    if ((hasAppliedScale || hasPendingWriteScale) && sink.TryReadScale(out float live))
+                    {
+                        bool matchesOwned = (hasAppliedScale && live == appliedScale) ||
+                                            (hasPendingWriteScale && live == pendingWriteScale);
+                        if (!matchesOwned)
+                        {
+                            relinquished = true;
+                            writeOk = true;
+                        }
+                        else
+                        {
+                            writeOk = sink.TryWriteScale(baselineScale);
+                        }
+                    }
+                    else
+                    {
+                        writeOk = sink.TryWriteScale(baselineScale);
+                    }
                 }
                 catch
                 {
@@ -701,12 +757,21 @@ namespace Ugevr
                 return false;
             }
 
+            if (relinquished)
+            {
+                ForgetTrackedBaseline();
+                dirty = false;
+                restored = false;
+                return true;
+            }
+
             if (trackedSink != null)
                 ForgetTrackedBaseline();
             else
             {
                 appliedScale = baselineScale;
                 hasAppliedScale = true;
+                hasPendingWriteScale = false;
             }
             dirty = false;
             restored = true;
@@ -719,6 +784,7 @@ namespace Ugevr
         {
             hasBaseline = false;
             hasAppliedScale = false;
+            hasPendingWriteScale = false;
             hasCommittedApply = false;
             framesSinceLastApply = 0;
         }

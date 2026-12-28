@@ -5,6 +5,17 @@ using UnityEngine.SceneManagement;
 using Xr = Ugevr.OpenXRD3D11Handoff;
 using Scheduler = Ugevr.OpenXRD3D11Scheduler;
 
+namespace Ugevr
+{
+    internal sealed class HiddenAreaMeshPass : IDisposable
+    {
+        internal HiddenAreaMeshPass(bool xr, bool enabled) {}
+        internal struct Scope : IDisposable { public void Dispose() {} }
+        internal Scope Begin(Camera camera, RenderTexture target, int index) { return new Scope(); }
+        public void Dispose() {}
+    }
+}
+
 namespace UnityEngine.SceneManagement
 {
     public class Scene
@@ -54,7 +65,7 @@ namespace UnityEngine
     enum ColorSpace { Gamma, Linear, Uninitialized }
     public struct Color { public float r,g,b,a; }
     enum ShadowQuality { Disable }
-    static class Time { internal static int frameCount = 1; }
+    static class Time { internal static int frameCount = 1; internal static float timeScale = 1; }
     static class QualitySettings
     {
         internal static ColorSpace activeColorSpace = ColorSpace.Linear;
@@ -219,6 +230,12 @@ namespace UnityEngine
 
 namespace Ugevr
 {
+    sealed class D3D11VrsCamera
+    {
+        public struct Lease : IDisposable { public void Dispose() {} }
+        public Lease Begin(UnityEngine.Camera camera, int eye, UnityEngine.Matrix4x4 projection) { throw new Exception(); }
+    }
+
     sealed class SrpCoordinatorRuntimeHost
     {
         public bool Active { get { return false; } }
@@ -245,18 +262,29 @@ namespace Ugevr
         internal delegate void Issue(IntPtr callback, int ticket, IntPtr data);
         internal enum Phase { Running, Failed, Drained }
         internal enum Restart { None, Session, Device, Instance, Exit }
+        internal enum Outcome { Inactive, Stale, WaitFailed, BeginFailed, Skipped, ViewsUnavailable,
+            AcquireFailed, ImageWaitFailed, Timeout, WriteFailed, ReleaseFailed,
+            EndFailed, LossPending, Submitted, Predicted }
         internal struct Status
         {
             internal Phase State;
             internal Restart RequiredRestart;
-            internal ulong Generation;
+            internal Outcome LastOutcome;
+            internal ulong Generation, Finished;
             internal uint LoaderError;
             internal int Tick, SessionState, Stage, Failure, DestroyColor, DestroySpace, DestroySession, DestroyInstance;
         }
         internal static Status snapshot = new Status {
-            RequiredRestart = Restart.None, Generation = 0, LoaderError = 0, SessionState = 0,
-            Stage = 0, Failure = int.MinValue, DestroyColor = 0, DestroySpace = 0, DestroySession = 0
+            RequiredRestart = Restart.None, LastOutcome = Outcome.Inactive, Generation = 0, Finished = 0,
+            LoaderError = 0, SessionState = 0,
+            Stage = 0, Failure = int.MinValue, DestroyColor = 0, DestroySpace = 0, DestroySession = 0, DestroyInstance = 0
         };
+        internal static Outcome submitOutcome = Outcome.Submitted;
+        internal static bool deferSubmitComplete = false;
+        static ulong pendingGeneration, pendingFinished;
+        static Outcome pendingOutcome;
+        static bool hasPendingSubmit;
+        static bool suppressPendingPublishOnce;
         internal static Action creating = delegate {};
         internal static Action reading = delegate {};
         internal static int live, created;
@@ -288,16 +316,45 @@ namespace Ugevr
                 id.DisplayTime != sample.Id.DisplayTime || l.ToInt32()!=offset+1 || r.ToInt32()!=offset+2)
                 throw new Exception("wrong prediction or pointers");
             issue(IntPtr.Zero, 1, IntPtr.Zero);
+            if (deferSubmitComplete)
+            {
+                pendingGeneration = id.Generation;
+                pendingFinished = submitOutcome == Outcome.Submitted ? id.Number : 0;
+                pendingOutcome = submitOutcome;
+                hasPendingSubmit = true;
+                suppressPendingPublishOnce = true;
+            }
+            else
+            {
+                snapshot.Generation = id.Generation;
+                snapshot.Finished = submitOutcome == Outcome.Submitted ? id.Number : 0;
+                snapshot.LastOutcome = submitOutcome;
+            }
             return true;
         }
         internal void WaitTick(int expected) {}
         internal bool Read(out Status status)
         {
             reading();
+            if (hasPendingSubmit)
+            {
+                if (suppressPendingPublishOnce)
+                {
+                    suppressPendingPublishOnce = false;
+                }
+                else
+                {
+                    snapshot.Generation = pendingGeneration;
+                    snapshot.Finished = pendingFinished;
+                    snapshot.LastOutcome = pendingOutcome;
+                    hasPendingSubmit = false;
+                }
+            }
             status = snapshot;
             status.Tick = lagTick && tick > 0 ? tick - 1 : tick;
             status.DestroyInstance = destroyInstance;
             status.State = drained ? Phase.Drained : failed ? Phase.Failed : Phase.Running;
+            if (drained || failed) status.Generation = 0;
             return true;
         }
         internal bool Stop(Issue issue) { issue(IntPtr.Zero, 0, IntPtr.Zero); return true; }

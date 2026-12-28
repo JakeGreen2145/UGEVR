@@ -96,6 +96,19 @@ static class SrpCoordinatorRuntimeHostChecks
         };
     }
 
+    internal static void CheckOptIn(Action<bool, string> check, string key,
+        Func<SrpCoordinatorConfig, bool> enabled,
+        out SrpCoordinatorConfig defaults, out SrpCoordinatorConfig optedIn)
+    {
+        string Read(string name) => name == key ? "1" : null;
+        defaults = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
+        optedIn = SrpCoordinatorConfig.Resolve(true, false, false, false, Read);
+        var disabled = SrpCoordinatorConfig.Resolve(false, false, false, false, Read);
+        check(defaults.Enabled && !enabled(defaults), key + " defaults off");
+        check(optedIn.Enabled && enabled(optedIn), key + "=1 enables the feature");
+        check(!disabled.Enabled && !enabled(disabled), key + " requires the coordinator");
+    }
+
     public static void Run(Action<bool, string> check)
     {
         // 1. Strictly opt-in by default (disabled config returns null host)

@@ -38,6 +38,8 @@ public static class ProfileModel
                 ApplyRequirement.Restart, PluginDefault, value => value == PluginDefault ? value : Ugevr.EyeClipLimit.Validate(value)),
             ["Rendering.Spectator"] = new("Rendering.Spectator", ProfileValueType.Spectator, ApplyRequirement.Restart, PluginDefault,
                 value => value == PluginDefault ? value : Ugevr.SpectatorSettings.Validate(value)),
+            ["Rendering.SuppressRedundantDesktopRender"] = new("Rendering.SuppressRedundantDesktopRender", ProfileValueType.Boolean,
+                ApplyRequirement.Restart, PluginDefault, value => value == PluginDefault ? value : Ugevr.SpectatorSettings.ValidateSuppression(value)),
             ["Rendering.PoseCompletionWaitMs"] = new("Rendering.PoseCompletionWaitMs", ProfileValueType.Milliseconds, ApplyRequirement.Restart, PluginDefault,
                 value => value == PluginDefault ? value : Ugevr.PoseCompletionBudget.Validate(value)),
             ["Tracking.BaseXHalfLifeMs"] = new("Tracking.BaseXHalfLifeMs", ProfileValueType.Milliseconds, ApplyRequirement.Restart, "0", Ugevr.CameraMotionSettings.Validate),

@@ -23,6 +23,7 @@ namespace Ugevr
         readonly double scale;
         readonly bool retainTilt;
         OpenXRBuiltInEyes eyes;
+        internal HiddenAreaMeshPass HiddenArea { get; set; }
         RenderTexture bootstrap, left, right;
         IntPtr leftPtr, rightPtr;
         bool active, requireFullCleanup;
@@ -35,11 +36,13 @@ namespace Ugevr
         internal bool Calibrated { get { return origin.Initialized; } }
         internal Scheduler.Pass? LastPass { get; private set; }
         internal long SubmittedSelection { get; private set; }
+        internal Camera SubmittedCamera { get; private set; }
         internal ulong Submitted { get; private set; }
         internal OpenXRD3D11Handoff.Frame LastScheduled { get; private set; }
         internal ulong Skipped { get; private set; }
         internal string Failure { get; private set; }
         internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
+        internal D3D11VrsCamera VrsCamera { get; set; }
 
         internal OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
             double unitsPerMeter, bool retainGameTilt)
@@ -152,6 +155,7 @@ namespace Ugevr
                 if (pass == Scheduler.Pass.Submitted)
                 {
                     SubmittedSelection = pumpToken;
+                    SubmittedCamera = candidate;
                     LastScheduled = pumpScheduled;
                     ++Submitted;
                 }
@@ -192,6 +196,7 @@ namespace Ugevr
                 CheckLease(p);
                 eyes = new OpenXRBuiltInEyes(scheduler, selection, origin, scale, retainTilt, left, right)
                 {
+                    HiddenArea = HiddenArea,
                     CoordinatorHost = CoordinatorHost
                 };
             }
@@ -199,6 +204,7 @@ namespace Ugevr
             {
                 eyes.CoordinatorHost = CoordinatorHost;
             }
+            eyes.VrsCamera = VrsCamera;
             bool rendered = eyes.Render(pumpToken, p, pair);
             RequireRoute();
             CheckLease(p);
@@ -243,6 +249,7 @@ namespace Ugevr
                 verify(final);
                 return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, reservation)
                 {
+                    HiddenArea = HiddenArea,
                     CoordinatorHost = CoordinatorHost
                 };
             }
@@ -260,6 +267,7 @@ namespace Ugevr
             Stopping = active = true;
             try
             {
+                if (HiddenArea != null) HiddenArea.Dispose();
                 bool released = eyes == null ? scheduler.TryDrain() : eyes.TryDrain();
                 if (!released) return false;
                 selection.Dispose();
@@ -290,9 +298,11 @@ namespace Ugevr
     // One main-thread producer per scheduler. The owner leases the pair through drain.
     internal sealed class OpenXRBuiltInEyes
     {
+        internal HiddenAreaMeshPass HiddenArea { get; set; }
         readonly Scheduler scheduler;
         readonly Scheduler.RecordEyes recordEyes;
         internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
+        internal D3D11VrsCamera VrsCamera { get; set; }
 
         readonly Camera.CameraCallback onPreRenderCheck;
         readonly CameraLifetime selection;
@@ -539,7 +549,12 @@ namespace Ugevr
                     : default(SrpCoordinatorRuntimeHost.EyeLease))
                 {
                     Camera.onPreRender += onPreRenderCheck;
-                    try { eye.Render(); }
+                    try
+                    {
+                        using (HiddenArea == null ? default(HiddenAreaMeshPass.Scope) : HiddenArea.Begin(eye, target, eyeIndex))
+                        using (VrsCamera == null ? default(D3D11VrsCamera.Lease) : VrsCamera.Begin(eye, eyeIndex, drawProjection))
+                            eye.Render();
+                    }
                     finally { Camera.onPreRender -= onPreRenderCheck; }
                     if (srpEye.Active) srpEye.CommitLeftEyeIfAuthorized();
                 }

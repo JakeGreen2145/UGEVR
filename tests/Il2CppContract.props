@@ -7,4 +7,8 @@
     <Nullable>disable</Nullable>
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
   </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="$(MSBuildThisFileDirectory)../adapters/Il2Cpp/NativeClientLifetime.cs" />
+    <Compile Include="$(MSBuildThisFileDirectory)fixtures/Il2Cpp/NativeMock.cs" />
+  </ItemGroup>
 </Project>

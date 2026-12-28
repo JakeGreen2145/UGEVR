@@ -10,6 +10,8 @@
     <DefineConstants Condition="!Exists('$(PhysicsModule)')">$(DefineConstants);UGEVR_NO_PHYSICS</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="hiddenarea.bundle" LogicalName="UGEVR.HiddenArea" />
+    <Reference Include="UnityEngine.AssetBundleModule"><HintPath>$(GameManaged)\UnityEngine.AssetBundleModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="BepInEx"><HintPath>..\vendor\BepInEx\BepInEx\core\BepInEx.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="0Harmony"><HintPath>..\vendor\BepInEx\BepInEx\core\0Harmony.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(GameManaged)\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>

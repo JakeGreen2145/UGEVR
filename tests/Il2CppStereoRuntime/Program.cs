@@ -3,57 +3,10 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Ugevr.Il2Cpp;
+using Ugevr.Il2CppTests;
 
 namespace Ugevr.Il2CppStereoRuntimeTests
 {
-    [StructLayout(LayoutKind.Sequential)]
-    unsafe struct FallbackTableNative
-    {
-        public uint Size;
-        public uint Reserved;
-        public IntPtr User;
-        public IntPtr ComponentGetTransform;
-        public IntPtr ComponentGetGameObject;
-        public IntPtr BehaviourGetEnabled;
-        public IntPtr BehaviourSetEnabled;
-        public IntPtr BehaviourGetIsActiveAndEnabled;
-        public IntPtr CameraGetMain;
-        public IntPtr CameraGetTargetTexture;
-        public IntPtr CameraSetTargetTexture;
-        public IntPtr CameraGetProjectionMatrix;
-        public IntPtr CameraSetProjectionMatrix;
-        public IntPtr CameraResetProjectionMatrix;
-        public IntPtr CameraGetWorldToCameraMatrix;
-        public IntPtr CameraSetWorldToCameraMatrix;
-        public IntPtr CameraResetWorldToCameraMatrix;
-        public IntPtr CameraGetCullingMatrix;
-        public IntPtr CameraSetCullingMatrix;
-        public IntPtr CameraResetCullingMatrix;
-        public IntPtr CameraGetRect;
-        public IntPtr CameraSetRect;
-        public IntPtr CameraGetFieldOfView;
-        public IntPtr CameraSetFieldOfView;
-        public IntPtr CameraGetNearClipPlane;
-        public IntPtr CameraGetFarClipPlane;
-        public IntPtr CameraGetCullingMask;
-        public IntPtr CameraSetCullingMask;
-        public IntPtr CameraRender;
-        public IntPtr TransformGetPosition;
-        public IntPtr TransformSetPosition;
-        public IntPtr TransformGetRotation;
-        public IntPtr TransformSetRotation;
-        public IntPtr TransformGetLocalPosition;
-        public IntPtr TransformSetLocalPosition;
-        public IntPtr TransformGetLocalRotation;
-        public IntPtr TransformSetLocalRotation;
-        public IntPtr RenderTextureCreate;
-        public IntPtr RenderTextureRelease;
-        public IntPtr RenderTextureIsCreated;
-        public IntPtr TextureGetNativeTexturePtr;
-        public IntPtr TextureGetWidth;
-        public IntPtr TextureGetHeight;
-    }
-
     static unsafe class Program
     {
         const uint kStripCameraRenderOnly = 1u << 0;
@@ -132,7 +85,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
             Il2CppStereoSessionAdapter session = s_activeCallbackSession;
             if (session != null)
             {
-                Il2CppStereoSessionFrameRequest dummyReq = MakeSessionRequest(1280, 720);
+                Il2CppStereoSessionFrameRequest dummyReq = StereoMockDll.MakeFrameRequest(1280, 720);
                 bool b1 = session.ReadDiagnostics(out _) == UgevrIl2CppAbiStatus.Busy;
                 bool b2 = session.Shutdown() == UgevrIl2CppAbiStatus.Busy;
                 bool b3 = session.PollSrp(out _, out _) == UgevrIl2CppAbiStatus.Busy;
@@ -145,43 +98,6 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 }
             }
             return (int)Il2CppStatus.AbiMismatch;
-        }
-
-        static Il2CppStereoSessionFrameRequest MakeSessionRequest(int width, int height)
-        {
-            Il2CppStereoSessionFrameRequest req = default;
-            req.Width = width;
-            req.Height = height;
-            req.GraphicsFormat = 8;
-            req.LegacyFormat = 0;
-            req.DepthStencilFormat = 92;
-            req.DepthBits = 24;
-            req.AntiAliasing = 1;
-            req.ConfigureSrgb = true;
-            req.Srgb = true;
-            req.ViewMatrixRestoreMode = UgevrIl2CppMatrixRestoreMode.ResetToAutomatic;
-            req.ProjectionMatrixRestoreMode = UgevrIl2CppMatrixRestoreMode.ResetToAutomatic;
-            req.LookupRigRoot = true;
-            req.RigRootCaseInsensitive = true;
-            req.MaxRigRootAscent = 8;
-            req.RigRootName = "VRRig";
-            req.LeftWorldToCameraMatrix = MakeMat4(1.0f, -0.032f);
-            req.LeftProjectionMatrix = MakeMat4(1.5f, 0.0f);
-            req.RightWorldToCameraMatrix = MakeMat4(1.0f, 0.032f);
-            req.RightProjectionMatrix = MakeMat4(1.5f, 0.0f);
-            req.PollSrpThisFrame = true;
-            return req;
-        }
-
-        static Il2CppMat4 MakeMat4(float diag, float tx)
-        {
-            Il2CppMat4 m = default;
-            m.M[0] = diag;
-            m.M[5] = diag;
-            m.M[10] = diag;
-            m.M[15] = 1.0f;
-            m.M[12] = tx;
-            return m;
         }
 
         static UgevrIl2CppFrameDescNative MakeFrameDesc(int width, int height)
@@ -201,10 +117,10 @@ namespace Ugevr.Il2CppStereoRuntimeTests
             desc.LookupRigRoot = 1;
             desc.RigRootCaseInsensitive = 1;
             desc.MaxRigRootAscent = 8;
-            desc.LeftWorldToCameraMatrix = MakeMat4(1.0f, -0.032f);
-            desc.LeftProjectionMatrix = MakeMat4(1.5f, 0.0f);
-            desc.RightWorldToCameraMatrix = MakeMat4(1.0f, 0.032f);
-            desc.RightProjectionMatrix = MakeMat4(1.5f, 0.0f);
+            desc.LeftWorldToCameraMatrix = StereoMockDll.MakeMat4(1.0f, -0.032f);
+            desc.LeftProjectionMatrix = StereoMockDll.MakeMat4(1.5f, 0.0f);
+            desc.RightWorldToCameraMatrix = StereoMockDll.MakeMat4(1.0f, 0.032f);
+            desc.RightProjectionMatrix = StereoMockDll.MakeMat4(1.5f, 0.0f);
             return desc;
         }
 
@@ -213,53 +129,10 @@ namespace Ugevr.Il2CppStereoRuntimeTests
             if (!condition) throw new InvalidOperationException("ASSERT FAILED: " + message);
         }
 
-        sealed unsafe class MockDll : IDisposable
-        {
-            public IntPtr Handle { get; private set; }
-            public IntPtr MarshalNativeToManaged { get; }
-            readonly delegate* unmanaged[Cdecl]<uint, void> fnResetAll;
-            readonly delegate* unmanaged[Cdecl]<int, void> fnSetSrpMode;
-            readonly delegate* unmanaged[Cdecl]<uint> fnReleaseCalls;
-            readonly delegate* unmanaged[Cdecl]<uint> fnDestroyImmediateCalls;
-            readonly delegate* unmanaged[Cdecl]<uint> fnLiveGpuResources;
-            readonly delegate* unmanaged[Cdecl]<uint> fnLiveNativeRts;
-            readonly delegate* unmanaged[Cdecl]<uint> fnRtGcHandles;
-
-            public MockDll(string path)
-            {
-                Handle = NativeLibrary.Load(path);
-                MarshalNativeToManaged = NativeLibrary.GetExport(Handle, "MockMarshalNativeToManaged");
-                fnResetAll = (delegate* unmanaged[Cdecl]<uint, void>)NativeLibrary.GetExport(Handle, "MockResetAll");
-                fnSetSrpMode = (delegate* unmanaged[Cdecl]<int, void>)NativeLibrary.GetExport(Handle, "MockSetSrpMode");
-                fnReleaseCalls = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockReleaseCalls");
-                fnDestroyImmediateCalls = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockDestroyImmediateCalls");
-                fnLiveGpuResources = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockLiveGpuResources");
-                fnLiveNativeRts = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockLiveNativeRts");
-                fnRtGcHandles = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockRtGcHandles");
-            }
-
-            public void ResetAll(uint flags) => fnResetAll(flags);
-            public void SetSrpMode(int mode) => fnSetSrpMode(mode);
-            public uint ReleaseCalls() => fnReleaseCalls();
-            public uint DestroyImmediateCalls() => fnDestroyImmediateCalls();
-            public uint LiveGpuResources() => fnLiveGpuResources();
-            public uint LiveNativeRts() => fnLiveNativeRts();
-            public uint RtGcHandles() => fnRtGcHandles();
-
-            public void Dispose()
-            {
-                if (Handle != IntPtr.Zero)
-                {
-                    NativeLibrary.Free(Handle);
-                    Handle = IntPtr.Zero;
-                }
-            }
-        }
-
         static void RunAbiSuite(string runtimeDllPath, string mockDllPath, bool isUnity6000)
         {
             string label = isUnity6000 ? "Unity6000_Injected" : "Direct2018To2023";
-            using var mock = new MockDll(mockDllPath);
+            using var mock = new StereoMockDll(mockDllPath);
             IntPtr marshalFn = isUnity6000 ? mock.MarshalNativeToManaged : IntPtr.Zero;
 
             // 1. ABI version & struct-size mismatch checks + SRP discovery + full stereo lifecycle + 1,000-frame 0-alloc.
@@ -392,8 +265,8 @@ namespace Ugevr.Il2CppStereoRuntimeTests
             ulong retainedPartialToken = 0;
             {
                 var client = new Il2CppStereoRuntimeClient(runtimeDllPath);
-                FallbackTableNative fb = default;
-                fb.Size = (uint)sizeof(FallbackTableNative);
+                StereoFallbackTableNative fb = default;
+                fb.Size = (uint)sizeof(StereoFallbackTableNative);
                 fb.CameraRender = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)&FallbackCameraRenderCallback;
 
                 s_activeCallbackClient = client;
@@ -452,8 +325,8 @@ namespace Ugevr.Il2CppStereoRuntimeTests
             ulong reentrantDisposeToken = 0;
             {
                 var client = new Il2CppStereoRuntimeClient(runtimeDllPath);
-                FallbackTableNative fb = default;
-                fb.Size = (uint)sizeof(FallbackTableNative);
+                StereoFallbackTableNative fb = default;
+                fb.Size = (uint)sizeof(StereoFallbackTableNative);
                 fb.CameraRender = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)&FallbackCameraRenderCallback;
 
                 s_diagAdmitted = new ManualResetEventSlim(false);
@@ -511,7 +384,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
         static void RunSessionAdapterSuite(string runtimeDllPath, string mockDllPath, bool isUnity6000)
         {
             string label = isUnity6000 ? "Session_Unity6000" : "Session_Direct2018To2023";
-            using var mock = new MockDll(mockDllPath);
+            using var mock = new StereoMockDll(mockDllPath);
             IntPtr marshalFn = isUnity6000 ? mock.MarshalNativeToManaged : IntPtr.Zero;
 
             // 1. Fail-closed restore-mode validation, SRP swap tracking, overlapping-frame refusal,
@@ -523,7 +396,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                     $"{label}: Initialize failed");
 
                 // Unspecified & out-of-range restore modes + NaN matrix must fail closed before native call
-                Il2CppStereoSessionFrameRequest badReq = MakeSessionRequest(1280, 720);
+                Il2CppStereoSessionFrameRequest badReq = StereoMockDll.MakeFrameRequest(1280, 720);
                 badReq.ViewMatrixRestoreMode = UgevrIl2CppMatrixRestoreMode.Unspecified;
                 Require(session.RenderStereoFrame(in badReq, out Il2CppStereoSessionFrameResult badRes) == UgevrIl2CppAbiStatus.InvalidValue &&
                         !badRes.RequiresLeaseRetirement && badRes.LeaseToken == 0,
@@ -533,12 +406,12 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 Require(session.RenderStereoFrame(in badReq, out _) == UgevrIl2CppAbiStatus.InvalidValue,
                     $"{label}: Out-of-range ViewMatrixRestoreMode must fail closed");
 
-                badReq = MakeSessionRequest(1280, 720);
+                badReq = StereoMockDll.MakeFrameRequest(1280, 720);
                 badReq.ProjectionMatrixRestoreMode = (UgevrIl2CppMatrixRestoreMode)7;
                 Require(session.RenderStereoFrame(in badReq, out _) == UgevrIl2CppAbiStatus.InvalidValue,
                     $"{label}: Out-of-range ProjectionMatrixRestoreMode must fail closed");
 
-                badReq = MakeSessionRequest(1280, 720);
+                badReq = StereoMockDll.MakeFrameRequest(1280, 720);
                 badReq.LeftProjectionMatrix.M[0] = float.NaN;
                 Require(session.RenderStereoFrame(in badReq, out _) == UgevrIl2CppAbiStatus.InvalidValue,
                     $"{label}: NaN matrix must fail closed");
@@ -549,7 +422,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
 
                 // Frame 1 with Built-In SRP (baseline, SrpSwapped=false)
                 mock.SetSrpMode(0);
-                Il2CppStereoSessionFrameRequest req = MakeSessionRequest(1280, 720);
+                Il2CppStereoSessionFrameRequest req = StereoMockDll.MakeFrameRequest(1280, 720);
                 Require(session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult res1) == UgevrIl2CppAbiStatus.Ok,
                     $"{label}: Frame 1 failed");
                 Require(res1.RequiresLeaseRetirement && res1.LeaseToken != 0 &&
@@ -589,7 +462,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 int wrongThreadRc = 0;
                 var worker = new Thread(() =>
                 {
-                    Il2CppStereoSessionFrameRequest wReq = MakeSessionRequest(1280, 720);
+                    Il2CppStereoSessionFrameRequest wReq = StereoMockDll.MakeFrameRequest(1280, 720);
                     if (session.RenderStereoFrame(in wReq, out _) != UgevrIl2CppAbiStatus.WrongThread) { wrongThreadRc = 1; return; }
                     if (session.PollSrp(out _, out _) != UgevrIl2CppAbiStatus.WrongThread) { wrongThreadRc = 2; return; }
                     if (session.RetireFrameLease(1ul) != UgevrIl2CppAbiStatus.WrongThread) { wrongThreadRc = 3; return; }
@@ -652,8 +525,8 @@ namespace Ugevr.Il2CppStereoRuntimeTests
             mock.ResetAll(kStripCameraRenderOnly);
             {
                 var session = new Il2CppStereoSessionAdapter(runtimeDllPath);
-                FallbackTableNative fb = default;
-                fb.Size = (uint)sizeof(FallbackTableNative);
+                StereoFallbackTableNative fb = default;
+                fb.Size = (uint)sizeof(StereoFallbackTableNative);
                 fb.CameraRender = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)&FallbackSessionCameraRenderCallback;
 
                 s_activeCallbackSession = session;
@@ -664,7 +537,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 Require(session.Initialize(mock.Handle, fallbacks: (IntPtr)(&fb), marshalObject: marshalFn) == UgevrIl2CppAbiStatus.Ok,
                     $"{label}: partial-render init failed");
 
-                Il2CppStereoSessionFrameRequest req = MakeSessionRequest(1280, 720);
+                Il2CppStereoSessionFrameRequest req = StereoMockDll.MakeFrameRequest(1280, 720);
                 UgevrIl2CppAbiStatus st = session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult res);
                 s_activeCallbackSession = null;
 
@@ -704,8 +577,8 @@ namespace Ugevr.Il2CppStereoRuntimeTests
             mock.ResetAll(kStripCameraRenderOnly);
             {
                 var session = new Il2CppStereoSessionAdapter(runtimeDllPath);
-                FallbackTableNative fb = default;
-                fb.Size = (uint)sizeof(FallbackTableNative);
+                StereoFallbackTableNative fb = default;
+                fb.Size = (uint)sizeof(StereoFallbackTableNative);
                 fb.CameraRender = (IntPtr)(delegate* unmanaged[Cdecl]<IntPtr, IntPtr, int>)&FallbackSessionCameraRenderCallback;
 
                 s_activeCallbackSession = session;
@@ -716,7 +589,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 Require(session.Initialize(mock.Handle, fallbacks: (IntPtr)(&fb), marshalObject: marshalFn) == UgevrIl2CppAbiStatus.Ok,
                     $"{label}: callback-dispose init failed");
 
-                Il2CppStereoSessionFrameRequest req = MakeSessionRequest(1280, 720);
+                Il2CppStereoSessionFrameRequest req = StereoMockDll.MakeFrameRequest(1280, 720);
                 UgevrIl2CppAbiStatus st = session.RenderStereoFrame(in req, out Il2CppStereoSessionFrameResult res);
                 s_activeCallbackSession = null;
                 s_sessionCallbackTriggerDispose = false;
@@ -751,7 +624,7 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 return 2;
             }
 
-            Require(sizeof(FallbackTableNative) == 336, $"FallbackTableNative size {sizeof(FallbackTableNative)} != 336");
+            Require(sizeof(StereoFallbackTableNative) == 336, $"StereoFallbackTableNative size {sizeof(StereoFallbackTableNative)} != 336");
             Require(sizeof(UgevrIl2CppInitParamsNative) == 64, $"UgevrIl2CppInitParamsNative size {sizeof(UgevrIl2CppInitParamsNative)} != 64");
 
             RunAbiSuite(args[0], args[1], isUnity6000: false);

@@ -1,22 +1,13 @@
 using System;
 using Ugevr;
+using static NativeInputFixtures;
 
 static class NativeInputLocomotionComfortControllerChecks
 {
     public static void Run(Action<bool, string> assert)
     {
         // 1. Env opt-in defaults OFF and disabled controller allocates 0 B.
-        string priorEnv = Environment.GetEnvironmentVariable(NativeInputLocomotionComfortController.OptInEnvironmentKey);
-        try
-        {
-            Environment.SetEnvironmentVariable(NativeInputLocomotionComfortController.OptInEnvironmentKey, null);
-            assert(!NativeInputLocomotionComfortController.IsEnvOptInEnabled(),
-                "NativeInputLocomotionComfortController env opt-in defaults OFF");
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(NativeInputLocomotionComfortController.OptInEnvironmentKey, priorEnv);
-        }
+        CheckOptIn(assert, NativeInputLocomotionComfortController.OptInEnvironmentKey, NativeInputLocomotionComfortController.IsEnvOptInEnabled);
 
         var disabled = new NativeInputLocomotionComfortController(false, NativeInputLocomotionComfortConfig.DefaultSnapTurn());
         assert(!disabled.Enabled, "Disabled comfort controller reports Enabled=false");

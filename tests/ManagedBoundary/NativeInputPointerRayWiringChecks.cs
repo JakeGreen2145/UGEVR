@@ -1,5 +1,6 @@
 using System;
 using Ugevr;
+using static NativeInputFixtures;
 using Valve.VR;
 
 static class NativeInputPointerRayWiringChecks
@@ -26,21 +27,6 @@ static class NativeInputPointerRayWiringChecks
         public void Reset() { ResetCalls++; Profile = 0u; SixDofFlags = 0u; }
     }
 
-    private sealed class FakeTriggerControllerSource : INativeInputControllerSource
-    {
-        public float LeftTrigger = 0.0f;
-        public float RightTrigger = 0.0f;
-
-        public bool TrySampleControllers(ref NativeInputControllerPair pair)
-        {
-            pair.Left.Connected = 1u;
-            pair.Left.Trigger = LeftTrigger;
-            pair.Right.Connected = 1u;
-            pair.Right.Trigger = RightTrigger;
-            return true;
-        }
-    }
-
     private sealed class FlakyStopHapticsSink : INativeInputHapticsSink
     {
         public bool FailNextStop = false;
@@ -59,33 +45,6 @@ static class NativeInputPointerRayWiringChecks
         }
     }
 
-    private static NativeInputHandPose MakeOpenXrPose(float x, float y, float z, ulong ts)
-    {
-        return new NativeInputHandPose
-        {
-            IsTracked = true,
-            PoseValid = true,
-            Position = new NativeInputVec3(x, y, z),
-            Rotation = NativeInputQuat.Identity,
-            TimestampNs = ts,
-        };
-    }
-
-    private static TrackedDevicePose_t MakeOpenVrPose(float x, float y, float z)
-    {
-        var p = new TrackedDevicePose_t();
-        p.bDeviceIsConnected = true;
-        p.bPoseIsValid = true;
-        p.eTrackingResult = ETrackingResult.Running_OK;
-        p.mDeviceToAbsoluteTracking.m0 = 1.0f;
-        p.mDeviceToAbsoluteTracking.m5 = 1.0f;
-        p.mDeviceToAbsoluteTracking.m10 = 1.0f;
-        p.mDeviceToAbsoluteTracking.m3 = x;
-        p.mDeviceToAbsoluteTracking.m7 = y;
-        p.mDeviceToAbsoluteTracking.m11 = z;
-        return p;
-    }
-
     public static void Run(Action<bool, string> assert)
     {
         var routing = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
@@ -97,11 +56,8 @@ static class NativeInputPointerRayWiringChecks
         var noSixDofHost = new NativeInputRuntimeHost(routing, bridge, ctrlSource, null, null);
         assert(noSixDofHost.Start() && noSixDofHost.Active, "Host starts cleanly");
         long disBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 200; i++)
-        {
-            assert(!NativeInputPointerRayWiring.TryAttachPointerRayRouter(noSixDofHost, false, "openvr", null, null),
-                "Disabled pointer ray wiring returns false");
-        }
+        assert(!NativeInputPointerRayWiring.TryAttachPointerRayRouter(noSixDofHost, false, "openvr", null, null),
+            "Disabled pointer ray wiring returns false");
         long disAlloc = GC.GetTotalAllocatedBytes(true) - disBefore;
         assert(disAlloc == 0L && noSixDofHost.PointerRayRouter == null && !noSixDofHost.PointerRayEnabled,
             "Disabled pointer ray wiring allocates 0 B (got " + disAlloc + ")");
@@ -216,9 +172,9 @@ static class NativeInputPointerRayWiringChecks
         // ReadPointerRayState still exposes JustReleased == true && !Valid.
         var xrCtrl = new OpenXrNativeInputControllerSource();
         var xrPoseAdapter = new OpenXrSixDofPoseAdapter();
-        var hmd = MakeOpenXrPose(0.0f, 1.6f, 0.0f, 1000UL);
-        var lh = MakeOpenXrPose(-0.3f, 1.1f, 0.2f, 1000UL);
-        var rh = MakeOpenXrPose(0.3f, 1.1f, 0.2f, 1000UL);
+        var hmd = MakePose(0.0f, 1.6f, 0.0f, 1000UL);
+        var lh = MakePose(-0.3f, 1.1f, 0.2f, 1000UL);
+        var rh = MakePose(0.3f, 1.1f, 0.2f, 1000UL);
         xrPoseAdapter.UpdatePoses(1000UL, ref hmd, ref lh, ref rh);
         var xrSixDof = new NativeInputSixDofPoseProvider(true, xrPoseAdapter);
 

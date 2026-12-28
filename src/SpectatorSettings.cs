@@ -8,6 +8,16 @@ namespace Ugevr
     public static class SpectatorSettings
     {
         public const string EnvironmentKey = "UGEVR_SPECTATOR";
+        public const string SuppressionEnvironmentKey = "UGEVR_SUPPRESS_REDUNDANT_DESKTOP_RENDER";
+
+        public static string ValidateSuppression(string value)
+        {
+            bool enabled;
+            if (!bool.TryParse(value, out enabled))
+                throw new FormatException("Rendering.SuppressRedundantDesktopRender must be true or false.");
+            return enabled ? "true" : "false";
+        }
+
         public static string Validate(string mode)
         {
             SpectatorEye eye;

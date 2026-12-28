@@ -72,7 +72,7 @@ namespace Ugevr
     }
 
     // Opt-in, fail-closed, net35-compatible managed P/Invoke wrapper for
-    // UgevrD3D12FoveatedVrs.dll (UGEVR_D3D12_VRS=1, default OFF).
+    // UgevrD3D12FoveatedVrs.dll (Rendering.FoveatedRendering or UGEVR_D3D12_VRS=1).
     // Performs zero P/Invokes and zero allocations when disabled, refuses
     // D3D12 device-removed fence sentinel (ulong.MaxValue), and preserves
     // draining retry state across incomplete or failed shutdowns.
@@ -112,6 +112,11 @@ namespace Ugevr
         private bool draining;
         private bool ownsNativeState;
         private int lastStatus;
+
+        public D3D12FoveatedVrsBridge(FoveatedRenderingPreset configured)
+            : this(FoveatedRenderingConfig.Resolve(configured, true) != FoveatedRenderingPreset.Off, null)
+        {
+        }
 
         public D3D12FoveatedVrsBridge()
             : this(IsEnvOptInEnabled(), PInvokeTransport.Instance)

@@ -264,21 +264,9 @@ static class SrpMsaaAndHdrTargetGuardChecks
         // 12. SrpCoordinatorRuntimeHost integration: strictly opt-in UGEVR_SRP_MSAA_GUARD=1,
         //     BeginPair URP MSAA match/mismatch, HDRP format mismatch, diagnostics & FormatLine,
         //     disposal/fault cleanup, and 0 B steady-state allocations across 1,000 stereo pairs.
-        var hostDefaultCfg = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
-        check(hostDefaultCfg.Enabled && !hostDefaultCfg.EnableMsaaAndHdrGuard,
-            "EnableMsaaAndHdrGuard defaults to false when UGEVR_SRP_MSAA_GUARD is unset");
-
-        var hostEnvOnCfg = SrpCoordinatorConfig.Resolve(
-            true, false, false, false,
-            k => k == SrpCoordinatorConfig.EnvEnableMsaaGuard ? "1" : null);
-        check(hostEnvOnCfg.Enabled && hostEnvOnCfg.EnableMsaaAndHdrGuard,
-            "UGEVR_SRP_MSAA_GUARD=1 enables EnableMsaaAndHdrGuard on SrpCoordinatorConfig");
-
-        var hostDisabledCoordCfg = SrpCoordinatorConfig.Resolve(
-            false, false, false, false,
-            k => k == SrpCoordinatorConfig.EnvEnableMsaaGuard ? "1" : null);
-        check(!hostDisabledCoordCfg.Enabled && !hostDisabledCoordCfg.EnableMsaaAndHdrGuard,
-            "EnableMsaaAndHdrGuard stays false when coordinator is disabled");
+        SrpCoordinatorRuntimeHostChecks.CheckOptIn(check,
+            SrpCoordinatorConfig.EnvEnableMsaaGuard, cfg => cfg.EnableMsaaAndHdrGuard,
+            out var hostDefaultCfg, out var hostEnvOnCfg);
 
         using (var unityHostOff = SrpCoordinatorRuntimeHost.CreateForUnity(hostDefaultCfg))
         {

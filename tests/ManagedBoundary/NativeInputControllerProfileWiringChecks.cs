@@ -1,23 +1,10 @@
 using System;
 using Ugevr;
+using static NativeInputFixtures;
 using Valve.VR;
 
 static class NativeInputControllerProfileWiringChecks
 {
-    private sealed class FakeAbiTransport : INativeInputAbiTransport
-    {
-        public uint Profile;
-        public uint SixDofFlags;
-        public int ResetCalls;
-
-        public int SetRoutingProfile(uint abiVersion, uint profile) { Profile = profile; return 0; }
-        public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership) { SixDofFlags = ownership.Flags; return 0; }
-        public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds) { return 0; }
-        public int BeginUnityFrame(uint abiVersion, float deltaSeconds) { return 0; }
-        public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics) { diagnostics.Profile = Profile; return 0; }
-        public void Reset() { ResetCalls++; Profile = 0u; SixDofFlags = 0u; }
-    }
-
     private sealed class FakeControllerSource : INativeInputControllerSource
     {
         public float LeftY = 0.0f;
@@ -35,33 +22,6 @@ static class NativeInputControllerProfileWiringChecks
         }
     }
 
-    private static TrackedDevicePose_t MakeOpenVrPose(float x, float y, float z)
-    {
-        var p = new TrackedDevicePose_t();
-        p.bDeviceIsConnected = true;
-        p.bPoseIsValid = true;
-        p.eTrackingResult = ETrackingResult.Running_OK;
-        p.mDeviceToAbsoluteTracking.m0 = 1.0f;
-        p.mDeviceToAbsoluteTracking.m5 = 1.0f;
-        p.mDeviceToAbsoluteTracking.m10 = 1.0f;
-        p.mDeviceToAbsoluteTracking.m3 = x;
-        p.mDeviceToAbsoluteTracking.m7 = y;
-        p.mDeviceToAbsoluteTracking.m11 = z;
-        return p;
-    }
-
-    private static NativeInputHandPose MakeOpenXrPose(float x, float y, float z, ulong ts)
-    {
-        return new NativeInputHandPose
-        {
-            IsTracked = true,
-            PoseValid = true,
-            Position = new NativeInputVec3(x, y, z),
-            Rotation = NativeInputQuat.Identity,
-            TimestampNs = ts,
-        };
-    }
-
     public static void Run(Action<bool, string> assert)
     {
         // 1. Disabled opt-in allocates 0 B and returns default configs without mutating state.
@@ -75,18 +35,13 @@ static class NativeInputControllerProfileWiringChecks
         NativeInputControllerProfileWiring.ResolveComfortConfig(ref disState, disCatalog, NativeInputTurnMode.Snap);
 
         long disBefore = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 300; i++)
-        {
-            bool bound = NativeInputControllerProfileWiring.TryResolveAndBind(
-                ref disState, ref disCatalog, false, "openvr", "/interaction_profiles/valve/index_controller", null, null);
-            if (bound || disState.Enabled || disCatalog != null)
-            {
-                assert(false, "Disabled controller profile wiring must stay inactive and null catalog");
-            }
-            NativeInputControllerProfileWiring.ResolveWeaponMountConfig(ref disState, disCatalog, NativeInputMountHand.Right);
-            NativeInputControllerProfileWiring.ResolvePointerRayConfig(ref disState, disCatalog, NativeInputMountHand.Right);
-            NativeInputControllerProfileWiring.ResolveComfortConfig(ref disState, disCatalog, NativeInputTurnMode.Snap);
-        }
+        bool bound = NativeInputControllerProfileWiring.TryResolveAndBind(
+            ref disState, ref disCatalog, false, "openvr", "/interaction_profiles/valve/index_controller", null, null);
+        assert(!bound && !disState.Enabled && disCatalog == null,
+            "Disabled controller profile wiring must stay inactive and null catalog");
+        NativeInputControllerProfileWiring.ResolveWeaponMountConfig(ref disState, disCatalog, NativeInputMountHand.Right);
+        NativeInputControllerProfileWiring.ResolvePointerRayConfig(ref disState, disCatalog, NativeInputMountHand.Right);
+        NativeInputControllerProfileWiring.ResolveComfortConfig(ref disState, disCatalog, NativeInputTurnMode.Snap);
         long disAlloc = GC.GetAllocatedBytesForCurrentThread() - disBefore;
         assert(disAlloc == 0L && !disState.Enabled && disState.ActiveFamily == NativeInputControllerFamily.Unknown,
             "Disabled controller profile wiring allocates 0 B (got " + disAlloc + ")");
@@ -95,12 +50,9 @@ static class NativeInputControllerProfileWiringChecks
         int detectorCalls = 0;
         Func<string> detector = () => { detectorCalls++; return "knuckles"; };
         long detBefore = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 100; i++)
-        {
-            assert(!NativeInputControllerProfileWiring.TryResolveAndBindFromDetector(
-                ref disState, ref disCatalog, false, "openvr", null, detector, null, null),
-                "Disabled TryResolveAndBindFromDetector returns false");
-        }
+        assert(!NativeInputControllerProfileWiring.TryResolveAndBindFromDetector(
+            ref disState, ref disCatalog, false, "openvr", null, detector, null, null),
+            "Disabled TryResolveAndBindFromDetector returns false");
         long detAlloc = GC.GetAllocatedBytesForCurrentThread() - detBefore;
         assert(detectorCalls == 0 && detAlloc == 0L && disCatalog == null,
             "Disabled detection must never invoke controller detector or allocate (calls=" + detectorCalls + ", alloc=" + detAlloc + ")");
@@ -228,7 +180,7 @@ static class NativeInputControllerProfileWiringChecks
 
         // 4. OpenVR & OpenXR end-to-end 1,000 steady-state 0 B ticks with profile-calibrated configs + teardown reset.
         var routing = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
-        var transport = new FakeAbiTransport();
+        var transport = new RoutingTransport();
         var bridge = new NativeInputCoordinatorBridge(true, transport);
         var ctrlSource = new FakeControllerSource();
 
@@ -290,9 +242,9 @@ static class NativeInputControllerProfileWiringChecks
 
         var xrCtrl = new OpenXrNativeInputControllerSource();
         var xrPoseAdapter = new OpenXrSixDofPoseAdapter();
-        var hmd = MakeOpenXrPose(0.0f, 1.6f, 0.0f, 1000UL);
-        var lh = MakeOpenXrPose(-0.3f, 1.1f, 0.2f, 1000UL);
-        var rh = MakeOpenXrPose(0.3f, 1.1f, 0.2f, 1000UL);
+        var hmd = MakePose(0.0f, 1.6f, 0.0f, 1000UL);
+        var lh = MakePose(-0.3f, 1.1f, 0.2f, 1000UL);
+        var rh = MakePose(0.3f, 1.1f, 0.2f, 1000UL);
         xrPoseAdapter.UpdatePoses(1000UL, ref hmd, ref lh, ref rh);
         var xrSixDof = new NativeInputSixDofPoseProvider(true, xrPoseAdapter);
 

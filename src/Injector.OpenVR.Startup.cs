@@ -45,12 +45,12 @@ public partial class Injector
             tracking=new TrackingReacquisition(5,true);
         session.EnableCalibrationReporting();
         cameras=new CameraLifetime(renderActivity);
-        if(Config.Bind("Rendering","SuppressRedundantDesktopRender",false,
-            "Skip primary Built-in, URP 7 or HDRP 7 scene draws after stereo pairs. Set Spectator.Eye to Left or Right for a live desktop image. Restart required.").Value)
-        {
-            desktopSuppression=new DesktopRenderSuppression();
+        hiddenArea=new HiddenAreaMeshPass(false, Config.Bind("Rendering","HiddenAreaMesh",true,
+            "Pre-fill depth in lens-hidden regions when the headset supplies an occlusion mesh. Restart required.").Value);
+        desktopSuppression=DesktopRenderSuppression.Bind((section,key,fallback,description)=>
+            Config.Bind(section,key,fallback,description).Value,session.ApplyStartupDesktopSuppression());
+        if(desktopSuppression!=null)
             cameras.Releasing+=desktopSuppression.Restore;
-        }
         viewport=CameraViewport.Parse(Config.Bind("Rendering","CameraViewport","",
             "Optional exact display,x,y,width,height in normalized desktop coordinates. Empty uses automatic selection. Restart required.").Value,
             Config.Bind("Rendering","CameraStack","",
@@ -83,7 +83,7 @@ public partial class Injector
         overlaySettings.CaptureUncroppedUi=Config.Bind("Diagnostics","CaptureUncroppedUi",false,"Save both full UI scratch targets and panel coverage for comparison. Requires CaptureBeforeUi and CopyPanelOnly.").Value && overlaySettings.CaptureBeforeUi;
         captureOpaqueLeft=Config.Bind("Diagnostics","CaptureOpaqueLeft",false,"Also sample the left camera at BeforeImageEffectsOpaque. Requires CaptureBeforeUi. The camera event can change rendering behavior.").Value && overlaySettings.CaptureBeforeUi;
         desktopEye = Config.Bind("Spectator", "Eye", SpectatorEye.Off,
-            "Primary desktop eye. Off preserves the original game output.");
+            "Primary desktop eye. Off skips the copy. Disable SuppressRedundantDesktopRender for normal desktop draws.");
         desktopOrientation = Config.Bind("Spectator", "SourceOrientation", SpectatorSource.Unspecified,
             "Specify Upright or UpsideDown for the eye texture. Unspecified skips the desktop copy.");
         captureGuardedFailures=Config.Bind("Diagnostics","CaptureGuardedCameraFailures",false,"Save up to eight private cached transform failure records with guarded-local restoration, CaptureImages and a controller session. Does not limit ordinary image requests.").Value;

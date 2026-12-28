@@ -1,6 +1,7 @@
-// Combined Mock IL2CPP GameAssembly DLL for dynamic C-ABI DLL contract tests.
+// Combined Mock IL2CPP GameAssembly DLL for offline stereo host, ABI and managed session tests.
 // Supports Unity 2018-2023 direct and Unity 6000 _Injected marshalled ABIs across
-// StereoRuntimeHost + SrpDiscovery (Built-In / URP / HDRP).
+// RuntimeApi + RenderTextureBridge + EyeTexturePool + CameraDiscovery + TransformHierarchy + IcallBridge.
+#include "MockIl2CppStereoFlags.h"
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -19,8 +20,17 @@ struct MockVec3 { float x, y, z; };
 struct MockQuat { float x, y, z, w; };
 struct MockMat4 { float m[16]; };
 
-struct MockClass { const char* ns; const char* name; MockClass* parent; };
-struct MockField { const char* name; size_t offset; };
+struct MockClass {
+    const char* ns;
+    const char* name;
+    MockClass* parent;
+};
+
+struct MockField {
+    const char* name;
+    size_t offset;
+};
+
 struct MockImage { const char* name; };
 struct MockAssembly { MockImage* image; };
 struct MockDomain { int id; };
@@ -35,7 +45,7 @@ struct MockIl2CppString {
 struct MockManagedObject {
     MockClass* klass;
     void* monitor;
-    void* cachedPtr;
+    void* cachedPtr; // offset 16 == Il2CppRuntimeApi::kMinCachedPtrOffset
 };
 static_assert(offsetof(MockManagedObject, cachedPtr) == 16u, "m_CachedPtr must be at offset 16");
 
@@ -80,7 +90,7 @@ struct MockNativeRenderTexture {
 struct MockNativeCamera {
     MockManagedObject* managedSelf;
     MockNativeTransform* transform;
-    void* targetTexture;
+    void* targetTexture; // managed wrapper
     float depth;
     float fov;
     float nearClip;
@@ -95,9 +105,11 @@ struct MockNativeCamera {
     MockMat4 projMatrix;
     MockIl2CppString nameStr;
     uint32_t renderCalls;
+    void* lastLeftTarget;
+    void* lastRightTarget;
 };
 
-constexpr uint32_t kStripCameraRenderOnly = 1u << 0;
+using namespace stereo_mock;
 
 MockDomain g_domain{1};
 MockImage g_coreImage{"UnityEngine.CoreModule.dll"};
@@ -128,13 +140,13 @@ MockManagedObject g_urpAssetObj{&g_urpAssetClass, nullptr, &g_nativeUrpAsset};
 MockManagedObject g_hdrpAssetObj{&g_hdrpAssetClass, nullptr, &g_nativeHdrpAsset};
 void* g_activeSrpRaw = nullptr;
 
-// Transforms
+// Transforms: MainCamera -> VRRig
 MockNativeTransform g_rigTransformNative{};
 MockNativeTransform g_camTransformNative{};
 MockManagedObject g_rigTransformObj{&g_transformClass, nullptr, &g_rigTransformNative};
 MockManagedObject g_camTransformObj{&g_transformClass, nullptr, &g_camTransformNative};
 
-// Dynamic RT pool
+// Dynamic RenderTexture pool
 constexpr uint32_t kRtPoolCap = 64u;
 MockManagedObject g_rtManagedPool[kRtPoolCap]{};
 MockNativeRenderTexture g_rtNativePool[kRtPoolCap]{};
@@ -145,34 +157,39 @@ MockNativeCamera g_mainCamNative{};
 MockManagedObject g_mainCamObj{&g_cameraClass, nullptr, &g_mainCamNative};
 MockCameraArray g_scratchArray{};
 
-// GC handles
+// GC handle table
 void* g_gcHandles[128]{};
 uint32_t g_nextGcSlot = 1u;
-uint32_t g_rtGcHandles = 0u;
+uint32_t g_activeGcHandles = 0u;
+uint32_t g_rtGcHandles = 0u; // tracks RenderTexture GC handles separately from discovery scratch array
 
 uint32_t g_flags = 0u;
 uint32_t g_releaseCalls = 0u;
 uint32_t g_destroyImmediateCalls = 0u;
 uint32_t g_liveGpuResources = 0u;
 uint32_t g_liveNativeRts = 0u;
+uint32_t g_deadIcallCount = 0u;
 uint64_t g_nextGpuId = 1u;
 
 void InitString(MockIl2CppString& dst, const wchar_t* text) {
     dst.klass = nullptr;
     dst.monitor = nullptr;
     int32_t len = 0;
-    while (text[len] != L'\0' && len < 63) { dst.chars[len] = text[len]; ++len; }
+    while (text[len] != L'\0' && len < 63) {
+        dst.chars[len] = text[len];
+        ++len;
+    }
     dst.chars[len] = L'\0';
     dst.length = len;
 }
 
 MockManagedObject* LookupManagedFromNative(void* nativePtr) noexcept {
     if (!nativePtr) return nullptr;
+    if (nativePtr == &g_nativeUrpAsset) return &g_urpAssetObj;
+    if (nativePtr == &g_nativeHdrpAsset) return &g_hdrpAssetObj;
     if (nativePtr == &g_mainCamNative) return &g_mainCamObj;
     if (nativePtr == &g_camTransformNative) return &g_camTransformObj;
     if (nativePtr == &g_rigTransformNative) return &g_rigTransformObj;
-    if (nativePtr == &g_nativeUrpAsset) return &g_urpAssetObj;
-    if (nativePtr == &g_nativeHdrpAsset) return &g_hdrpAssetObj;
     for (uint32_t i = 0u; i < g_nextRtIndex; ++i) {
         if (nativePtr == &g_rtNativePool[i]) return &g_rtManagedPool[i];
     }
@@ -186,11 +203,25 @@ NativeT* Unwrap(void* self) noexcept {
     return static_cast<NativeT*>(self);
 #else
     auto* obj = static_cast<MockManagedObject*>(self);
-    return obj->cachedPtr ? static_cast<NativeT*>(obj->cachedPtr) : nullptr;
+    if (!obj->cachedPtr) {
+        ++g_deadIcallCount;
+        return nullptr;
+    }
+    return static_cast<NativeT*>(obj->cachedPtr);
 #endif
 }
 
-void* WrapReturn(MockManagedObject* obj) noexcept {
+MockNativeRenderTexture* UnwrapRt(void* self) noexcept {
+    auto* rt = Unwrap<MockNativeRenderTexture>(self);
+    if (!rt) return nullptr;
+    if (!rt->alive) {
+        ++g_deadIcallCount;
+        return nullptr;
+    }
+    return rt;
+}
+
+void* WrapObjectReturn(MockManagedObject* obj) noexcept {
     if (!obj) return nullptr;
 #ifdef MOCK_UNITY_6000
     return obj->cachedPtr;
@@ -199,15 +230,19 @@ void* WrapReturn(MockManagedObject* obj) noexcept {
 #endif
 }
 
+// --- Icalls ---
 MockIl2CppString* Icall_ApplicationGetUnityVersion() { return &g_unityVersionStr; }
 void* Icall_GraphicsCurrentPipeline() { return g_activeSrpRaw; }
-int32_t Icall_GetAllCamerasCount() { return 1; }
+int32_t Icall_GetAllCamerasCount() { return (g_flags & kNoPrimaryCamera) ? 0 : 1; }
 int32_t Icall_GetAllCamerasImpl(MockCameraArray* arr) {
-    if (!arr || arr->maxLength < 1u) return 0;
+    if ((g_flags & kNoPrimaryCamera) || !arr || arr->maxLength < 1u) return 0;
     arr->items[0] = &g_mainCamObj;
     return 1;
 }
-void* Icall_CameraGetMain() { return WrapReturn(&g_mainCamObj); }
+void* Icall_CameraGetMain() {
+    if (g_flags & kNoPrimaryCamera) return nullptr;
+    return g_mainCamObj.cachedPtr ? WrapObjectReturn(&g_mainCamObj) : nullptr;
+}
 uint8_t Icall_BehaviourGetIsActiveAndEnabled(void* s) { auto* c = Unwrap<MockNativeCamera>(s); return c ? c->activeAndEnabled : 0u; }
 float Icall_CameraGetDepth(void* s) { auto* c = Unwrap<MockNativeCamera>(s); return c ? c->depth : 0.0f; }
 uint8_t Icall_CameraGetOrthographic(void* s) { auto* c = Unwrap<MockNativeCamera>(s); return c ? c->orthographic : 0u; }
@@ -216,27 +251,45 @@ int32_t Icall_CameraGetCullingMask(void* s) { auto* c = Unwrap<MockNativeCamera>
 float Icall_CameraGetFieldOfView(void* s) { auto* c = Unwrap<MockNativeCamera>(s); return c ? c->fov : 0.0f; }
 float Icall_CameraGetNearClip(void* s) { auto* c = Unwrap<MockNativeCamera>(s); return c ? c->nearClip : 0.0f; }
 float Icall_CameraGetFarClip(void* s) { auto* c = Unwrap<MockNativeCamera>(s); return c ? c->farClip : 0.0f; }
+
 void* Icall_CameraGetTargetTexture(void* s) {
     auto* c = Unwrap<MockNativeCamera>(s);
-    return (c && c->targetTexture) ? WrapReturn(static_cast<MockManagedObject*>(c->targetTexture)) : nullptr;
+    if (!c || !c->targetTexture) return nullptr;
+    return WrapObjectReturn(static_cast<MockManagedObject*>(c->targetTexture));
 }
 void Icall_CameraSetTargetTexture(void* s, void* tex) {
     auto* c = Unwrap<MockNativeCamera>(s);
     if (!c) return;
+    if (!tex) { c->targetTexture = nullptr; return; }
 #ifdef MOCK_UNITY_6000
-    c->targetTexture = tex ? LookupManagedFromNative(tex) : nullptr;
+    c->targetTexture = LookupManagedFromNative(tex);
 #else
     c->targetTexture = tex;
 #endif
 }
-void Icall_CameraGetView(void* s, MockMat4* o) { auto* c = Unwrap<MockNativeCamera>(s); if (c && o) *o = c->viewMatrix; }
+void Icall_CameraGetView(void* s, MockMat4* out) { auto* c = Unwrap<MockNativeCamera>(s); if (c && out) *out = c->viewMatrix; }
 void Icall_CameraSetView(void* s, const MockMat4* m) { auto* c = Unwrap<MockNativeCamera>(s); if (c && m) { c->viewMatrix = *m; c->explicitView = 1u; } }
 void Icall_CameraResetView(void* s) { auto* c = Unwrap<MockNativeCamera>(s); if (c) c->explicitView = 0u; }
-void Icall_CameraGetProj(void* s, MockMat4* o) { auto* c = Unwrap<MockNativeCamera>(s); if (c && o) *o = c->projMatrix; }
+void Icall_CameraGetProj(void* s, MockMat4* out) { auto* c = Unwrap<MockNativeCamera>(s); if (c && out) *out = c->projMatrix; }
 void Icall_CameraSetProj(void* s, const MockMat4* m) { auto* c = Unwrap<MockNativeCamera>(s); if (c && m) { c->projMatrix = *m; c->explicitProj = 1u; } }
 void Icall_CameraResetProj(void* s) { auto* c = Unwrap<MockNativeCamera>(s); if (c) c->explicitProj = 0u; }
-void Icall_CameraRender(void* s) { if (auto* c = Unwrap<MockNativeCamera>(s)) ++c->renderCalls; }
-void* Icall_ComponentGetTransform(void* s) { auto* c = Unwrap<MockNativeCamera>(s); return (c && c->transform) ? WrapReturn(c->transform->managedSelf) : nullptr; }
+
+void Icall_CameraRender(void* s) {
+    auto* c = Unwrap<MockNativeCamera>(s);
+    if (!c) return;
+    if ((c->renderCalls & 1u) == 0u) c->lastLeftTarget = c->targetTexture;
+    else c->lastRightTarget = c->targetTexture;
+    ++c->renderCalls;
+    if (c->renderCalls == 1u && (g_flags & kDestroyCameraOnFirstRender)) {
+        g_mainCamObj.cachedPtr = nullptr;
+    }
+}
+
+void* Icall_ComponentGetTransform(void* s) {
+    auto* c = Unwrap<MockNativeCamera>(s);
+    return (c && c->transform) ? WrapObjectReturn(c->transform->managedSelf) : nullptr;
+}
+
 MockIl2CppString* Icall_ObjectGetName(void* s) {
     if (!s) return nullptr;
 #ifdef MOCK_UNITY_6000
@@ -249,7 +302,11 @@ MockIl2CppString* Icall_ObjectGetName(void* s) {
     if (obj->klass == &g_transformClass) return &static_cast<MockNativeTransform*>(obj->cachedPtr)->nameStr;
     return nullptr;
 }
-void* Icall_TransformGetParent(void* s) { auto* t = Unwrap<MockNativeTransform>(s); return (t && t->parent) ? WrapReturn(t->parent->managedSelf) : nullptr; }
+
+void* Icall_TransformGetParent(void* s) {
+    auto* t = Unwrap<MockNativeTransform>(s);
+    return (t && t->parent) ? WrapObjectReturn(t->parent->managedSelf) : nullptr;
+}
 int32_t Icall_TransformGetChildCount(void* s) { auto* t = Unwrap<MockNativeTransform>(s); return t ? t->childCount : 0; }
 void Icall_TransformGetPos(void* s, MockVec3* o) { auto* t = Unwrap<MockNativeTransform>(s); if (t && o) *o = t->pos; }
 void Icall_TransformGetRot(void* s, MockQuat* o) { auto* t = Unwrap<MockNativeTransform>(s); if (t && o) *o = t->rot; }
@@ -257,7 +314,9 @@ void Icall_TransformGetLocalPos(void* s, MockVec3* o) { auto* t = Unwrap<MockNat
 void Icall_TransformGetLocalRot(void* s, MockQuat* o) { auto* t = Unwrap<MockNativeTransform>(s); if (t && o) *o = t->localRot; }
 void Icall_TransformGetLossyScale(void* s, MockVec3* o) { auto* t = Unwrap<MockNativeTransform>(s); if (t && o) *o = t->scale; }
 
+// RenderTexture icalls
 void Icall_RtInternalCreate(void* managedObj) {
+    if (!managedObj) return;
     auto* obj = static_cast<MockManagedObject*>(managedObj);
     const ptrdiff_t idx = obj - g_rtManagedPool;
     if (idx < 0 || idx >= static_cast<ptrdiff_t>(kRtPoolCap)) return;
@@ -269,34 +328,37 @@ void Icall_RtInternalCreate(void* managedObj) {
     obj->cachedPtr = &rt;
     ++g_liveNativeRts;
 }
-void Icall_RtSetWidth(void* s, int32_t v) { if (auto* rt = Unwrap<MockNativeRenderTexture>(s)) rt->width = v; }
-void Icall_RtSetHeight(void* s, int32_t v) { if (auto* rt = Unwrap<MockNativeRenderTexture>(s)) rt->height = v; }
-void Icall_RtSetColorFormat(void* s, int32_t v) { if (auto* rt = Unwrap<MockNativeRenderTexture>(s)) rt->graphicsFormat = v; }
-void Icall_RtSetLegacyFormat(void* s, int32_t v) { if (auto* rt = Unwrap<MockNativeRenderTexture>(s)) rt->legacyFormat = v; }
-void Icall_RtSetDepthStencilFormat(void* s, int32_t v) { if (auto* rt = Unwrap<MockNativeRenderTexture>(s)) rt->depthStencilFormat = v; }
-void Icall_RtSetDepthBits(void* s, int32_t v) { if (auto* rt = Unwrap<MockNativeRenderTexture>(s)) rt->depthBits = v; }
-void Icall_RtSetAA(void* s, int32_t v) { if (auto* rt = Unwrap<MockNativeRenderTexture>(s)) rt->antiAliasing = v; }
-void Icall_RtSetSrgb(void* s, uint8_t v) { if (auto* rt = Unwrap<MockNativeRenderTexture>(s)) rt->srgb = v ? 1u : 0u; }
-int32_t Icall_RtGetWidth(void* s) { auto* rt = Unwrap<MockNativeRenderTexture>(s); return rt ? rt->width : 0; }
-int32_t Icall_RtGetHeight(void* s) { auto* rt = Unwrap<MockNativeRenderTexture>(s); return rt ? rt->height : 0; }
-int32_t Icall_RtGetColorFormat(void* s, uint8_t) { auto* rt = Unwrap<MockNativeRenderTexture>(s); return rt ? rt->graphicsFormat : 0; }
-int32_t Icall_RtGetLegacyFormat(void* s) { auto* rt = Unwrap<MockNativeRenderTexture>(s); return rt ? rt->legacyFormat : 0; }
-int32_t Icall_RtGetDepthStencilFormat(void* s) { auto* rt = Unwrap<MockNativeRenderTexture>(s); return rt ? rt->depthStencilFormat : 0; }
-int32_t Icall_RtGetAA(void* s) { auto* rt = Unwrap<MockNativeRenderTexture>(s); return rt ? rt->antiAliasing : 0; }
-uint8_t Icall_RtGetSrgb(void* s) { auto* rt = Unwrap<MockNativeRenderTexture>(s); return rt ? rt->srgb : 0u; }
+
+void Icall_RtSetWidth(void* s, int32_t v) { if (auto* rt = UnwrapRt(s)) rt->width = v; }
+void Icall_RtSetHeight(void* s, int32_t v) { if (auto* rt = UnwrapRt(s)) rt->height = v; }
+void Icall_RtSetColorFormat(void* s, int32_t v) { if (auto* rt = UnwrapRt(s)) rt->graphicsFormat = v; }
+void Icall_RtSetLegacyFormat(void* s, int32_t v) { if (auto* rt = UnwrapRt(s)) rt->legacyFormat = v; }
+void Icall_RtSetDepthStencilFormat(void* s, int32_t v) { if (auto* rt = UnwrapRt(s)) rt->depthStencilFormat = v; }
+void Icall_RtSetDepthBits(void* s, int32_t v) { if (auto* rt = UnwrapRt(s)) rt->depthBits = v; }
+void Icall_RtSetAA(void* s, int32_t v) { if (auto* rt = UnwrapRt(s)) rt->antiAliasing = v; }
+void Icall_RtSetSrgb(void* s, uint8_t v) { if (auto* rt = UnwrapRt(s)) rt->srgb = v ? 1u : 0u; }
+
+int32_t Icall_RtGetWidth(void* s) { auto* rt = UnwrapRt(s); return rt ? rt->width : 0; }
+int32_t Icall_RtGetHeight(void* s) { auto* rt = UnwrapRt(s); return rt ? rt->height : 0; }
+int32_t Icall_RtGetColorFormat(void* s, uint8_t) { auto* rt = UnwrapRt(s); return rt ? rt->graphicsFormat : 0; }
+int32_t Icall_RtGetLegacyFormat(void* s) { auto* rt = UnwrapRt(s); return rt ? rt->legacyFormat : 0; }
+int32_t Icall_RtGetDepthStencilFormat(void* s) { auto* rt = UnwrapRt(s); return rt ? rt->depthStencilFormat : 0; }
+int32_t Icall_RtGetAA(void* s) { auto* rt = UnwrapRt(s); return rt ? rt->antiAliasing : 0; }
+uint8_t Icall_RtGetSrgb(void* s) { auto* rt = UnwrapRt(s); return rt ? rt->srgb : 0u; }
+
 uint8_t Icall_RtCreate(void* s) {
-    auto* rt = Unwrap<MockNativeRenderTexture>(s);
+    auto* rt = UnwrapRt(s);
     if (!rt) return 0u;
     if (!rt->created) {
         rt->created = 1u;
         ++g_liveGpuResources;
-        rt->gpuColorPtr = reinterpret_cast<void*>(0x0000D000D3D12000ull + g_nextGpuId++);
-        rt->gpuDepthPtr = reinterpret_cast<void*>(0x0000D000D3D12D00ull + g_nextGpuId);
+        rt->gpuColorPtr = reinterpret_cast<void*>(0x0000C000D3D12000ull + g_nextGpuId++);
+        rt->gpuDepthPtr = reinterpret_cast<void*>(0x0000C000D3D12D00ull + g_nextGpuId);
     }
     return 1u;
 }
 void Icall_RtRelease(void* s) {
-    auto* rt = Unwrap<MockNativeRenderTexture>(s);
+    auto* rt = UnwrapRt(s);
     if (!rt) return;
     ++g_releaseCalls;
     if (rt->created) {
@@ -306,24 +368,31 @@ void Icall_RtRelease(void* s) {
         if (g_liveGpuResources > 0u) --g_liveGpuResources;
     }
 }
-uint8_t Icall_RtIsCreated(void* s) { auto* rt = Unwrap<MockNativeRenderTexture>(s); return rt ? rt->created : 0u; }
-void* Icall_TexGetNativePtr(void* s) { auto* rt = Unwrap<MockNativeRenderTexture>(s); return (rt && rt->created) ? rt->gpuColorPtr : nullptr; }
-void* Icall_RtGetNativeDepthPtr(void* s) { auto* rt = Unwrap<MockNativeRenderTexture>(s); return (rt && rt->created) ? rt->gpuDepthPtr : nullptr; }
+uint8_t Icall_RtIsCreated(void* s) { auto* rt = UnwrapRt(s); return rt ? rt->created : 0u; }
+void* Icall_TexGetNativePtr(void* s) { auto* rt = UnwrapRt(s); return (rt && rt->created) ? rt->gpuColorPtr : nullptr; }
+void* Icall_RtGetNativeDepthPtr(void* s) { auto* rt = UnwrapRt(s); return (rt && rt->created) ? rt->gpuDepthPtr : nullptr; }
 void Icall_DestroyImmediate(void* s, uint8_t) {
-    auto* rt = Unwrap<MockNativeRenderTexture>(s);
+    auto* rt = UnwrapRt(s);
     if (!rt) return;
     ++g_destroyImmediateCalls;
-    if (rt->created) { rt->created = 0u; if (g_liveGpuResources > 0u) --g_liveGpuResources; }
-    if (rt->alive) { rt->alive = 0u; if (g_liveNativeRts > 0u) --g_liveNativeRts; }
+    if (rt->created) {
+        rt->created = 0u;
+        if (g_liveGpuResources > 0u) --g_liveGpuResources;
+    }
+    if (rt->alive) {
+        rt->alive = 0u;
+        if (g_liveNativeRts > 0u) --g_liveNativeRts;
+    }
     if (rt->managedSelf) rt->managedSelf->cachedPtr = nullptr;
 }
 
 } // namespace
 
+// --- IL2CPP Runtime C-API exports ---
 MOCK_EXPORT void* il2cpp_domain_get() { return &g_domain; }
-MOCK_EXPORT const void** il2cpp_domain_get_assemblies(const void* d, size_t* sz) {
-    if (!d || !sz) return nullptr;
-    *sz = 1u;
+MOCK_EXPORT const void** il2cpp_domain_get_assemblies(const void* domain, size_t* size) {
+    if (!domain || !size) return nullptr;
+    *size = 1u;
     return reinterpret_cast<const void**>(g_assemblies);
 }
 MOCK_EXPORT const void* il2cpp_assembly_get_image(const void* a) { return a ? static_cast<const MockAssembly*>(a)->image : nullptr; }
@@ -381,6 +450,7 @@ MOCK_EXPORT uint32_t il2cpp_gchandle_new(void* obj, bool) {
         if (g_gcHandles[slot] == nullptr) {
             g_gcHandles[slot] = obj;
             g_nextGcSlot = (slot % 127u) + 1u;
+            ++g_activeGcHandles;
             if (obj >= &g_rtManagedPool[0] && obj < &g_rtManagedPool[kRtPoolCap]) ++g_rtGcHandles;
             return slot;
         }
@@ -392,6 +462,7 @@ MOCK_EXPORT void il2cpp_gchandle_free(uint32_t h) {
     if (h > 0u && h < 128u && g_gcHandles[h] != nullptr) {
         void* obj = g_gcHandles[h];
         g_gcHandles[h] = nullptr;
+        if (g_activeGcHandles > 0u) --g_activeGcHandles;
         if (obj >= &g_rtManagedPool[0] && obj < &g_rtManagedPool[kRtPoolCap] && g_rtGcHandles > 0u) --g_rtGcHandles;
     }
 }
@@ -422,17 +493,6 @@ MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     if (matches("UnityEngine.Camera::get_clearFlags")) return reinterpret_cast<void*>(&Icall_CameraGetClearFlags);
     if (matches("UnityEngine.Camera::get_cullingMask")) return reinterpret_cast<void*>(&Icall_CameraGetCullingMask);
     if (matches("UnityEngine.Camera::get_fieldOfView")) return reinterpret_cast<void*>(&Icall_CameraGetFieldOfView);
-    if (matches("UnityEngine.Camera::get_nearClipPlane")) return reinterpret_cast<void*>(&Icall_CameraGetNearClip);
-    if (matches("UnityEngine.Camera::get_farClipPlane")) return reinterpret_cast<void*>(&Icall_CameraGetFarClip);
-    if (matches("UnityEngine.Camera::get_targetTexture")) return reinterpret_cast<void*>(&Icall_CameraGetTargetTexture);
-    if (matches("UnityEngine.Camera::set_targetTexture")) return reinterpret_cast<void*>(&Icall_CameraSetTargetTexture);
-    if (std::strcmp(name, "UnityEngine.Camera::get_worldToCameraMatrix_Injected") == 0) return reinterpret_cast<void*>(&Icall_CameraGetView);
-    if (std::strcmp(name, "UnityEngine.Camera::set_worldToCameraMatrix_Injected") == 0) return reinterpret_cast<void*>(&Icall_CameraSetView);
-    if (matches("UnityEngine.Camera::ResetWorldToCameraMatrix")) return reinterpret_cast<void*>(&Icall_CameraResetView);
-    if (std::strcmp(name, "UnityEngine.Camera::get_projectionMatrix_Injected") == 0) return reinterpret_cast<void*>(&Icall_CameraGetProj);
-    if (std::strcmp(name, "UnityEngine.Camera::set_projectionMatrix_Injected") == 0) return reinterpret_cast<void*>(&Icall_CameraSetProj);
-    if (matches("UnityEngine.Camera::ResetProjectionMatrix")) return reinterpret_cast<void*>(&Icall_CameraResetProj);
-    if (!(g_flags & kStripCameraRenderOnly) && matches("UnityEngine.Camera::Render")) return reinterpret_cast<void*>(&Icall_CameraRender);
     if (matches("UnityEngine.Component::get_transform")) return reinterpret_cast<void*>(&Icall_ComponentGetTransform);
     if (matches("UnityEngine.Object::GetName")) return reinterpret_cast<void*>(&Icall_ObjectGetName);
     if (matches("UnityEngine.Transform::GetParent")) return reinterpret_cast<void*>(&Icall_TransformGetParent);
@@ -443,7 +503,9 @@ MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     if (std::strcmp(name, "UnityEngine.Transform::get_localRotation_Injected") == 0) return reinterpret_cast<void*>(&Icall_TransformGetLocalRot);
     if (std::strcmp(name, "UnityEngine.Transform::get_lossyScale_Injected") == 0) return reinterpret_cast<void*>(&Icall_TransformGetLossyScale);
 
-    if (std::strcmp(name, "UnityEngine.RenderTexture::Internal_Create") == 0) return reinterpret_cast<void*>(&Icall_RtInternalCreate);
+    if (!(g_flags & kStripRtInternalCreate) && std::strcmp(name, "UnityEngine.RenderTexture::Internal_Create") == 0) {
+        return reinterpret_cast<void*>(&Icall_RtInternalCreate);
+    }
     if (matches("UnityEngine.RenderTexture::set_width")) return reinterpret_cast<void*>(&Icall_RtSetWidth);
     if (matches("UnityEngine.RenderTexture::set_height")) return reinterpret_cast<void*>(&Icall_RtSetHeight);
     if (matches("UnityEngine.RenderTexture::SetColorFormat")) return reinterpret_cast<void*>(&Icall_RtSetColorFormat);
@@ -465,10 +527,27 @@ MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     if (matches("UnityEngine.Texture::GetNativeTexturePtr")) return reinterpret_cast<void*>(&Icall_TexGetNativePtr);
     if (matches("UnityEngine.RenderTexture::GetNativeDepthBufferPtr")) return reinterpret_cast<void*>(&Icall_RtGetNativeDepthPtr);
     if (matches("UnityEngine.Object::DestroyImmediate")) return reinterpret_cast<void*>(&Icall_DestroyImmediate);
+
+    if (!(g_flags & kStripCoreStereo)) {
+        if (matches("UnityEngine.Camera::get_nearClipPlane")) return reinterpret_cast<void*>(&Icall_CameraGetNearClip);
+        if (matches("UnityEngine.Camera::get_farClipPlane")) return reinterpret_cast<void*>(&Icall_CameraGetFarClip);
+        if (matches("UnityEngine.Camera::get_targetTexture")) return reinterpret_cast<void*>(&Icall_CameraGetTargetTexture);
+        if (matches("UnityEngine.Camera::set_targetTexture")) return reinterpret_cast<void*>(&Icall_CameraSetTargetTexture);
+        if (std::strcmp(name, "UnityEngine.Camera::get_worldToCameraMatrix_Injected") == 0) return reinterpret_cast<void*>(&Icall_CameraGetView);
+        if (std::strcmp(name, "UnityEngine.Camera::set_worldToCameraMatrix_Injected") == 0) return reinterpret_cast<void*>(&Icall_CameraSetView);
+        if (matches("UnityEngine.Camera::ResetWorldToCameraMatrix")) return reinterpret_cast<void*>(&Icall_CameraResetView);
+        if (std::strcmp(name, "UnityEngine.Camera::get_projectionMatrix_Injected") == 0) return reinterpret_cast<void*>(&Icall_CameraGetProj);
+        if (std::strcmp(name, "UnityEngine.Camera::set_projectionMatrix_Injected") == 0) return reinterpret_cast<void*>(&Icall_CameraSetProj);
+        if (matches("UnityEngine.Camera::ResetProjectionMatrix")) return reinterpret_cast<void*>(&Icall_CameraResetProj);
+        if (!(g_flags & kStripCameraRenderOnly) && matches("UnityEngine.Camera::Render")) {
+            return reinterpret_cast<void*>(&Icall_CameraRender);
+        }
+    }
     return nullptr;
 }
 
-MOCK_EXPORT void* __cdecl MockMarshalNativeToManaged(void* nativeObj, void*) {
+// --- Test controls ---
+MOCK_EXPORT void* MockMarshalNativeToManaged(void* nativeObj, void*) {
     return LookupManagedFromNative(nativeObj);
 }
 
@@ -480,6 +559,7 @@ MOCK_EXPORT void MockResetAll(uint32_t flags) {
     g_destroyImmediateCalls = 0u;
     g_liveGpuResources = 0u;
     g_liveNativeRts = 0u;
+    g_deadIcallCount = 0u;
     g_nextGpuId = 1u;
     std::memset(g_rtManagedPool, 0, sizeof(g_rtManagedPool));
     std::memset(g_rtNativePool, 0, sizeof(g_rtNativePool));
@@ -490,9 +570,9 @@ MOCK_EXPORT void MockResetAll(uint32_t flags) {
     InitString(g_unityVersionStr, L"2022.3.18f1");
 #endif
 
-    g_rigTransformNative = {&g_rigTransformObj, nullptr, {1.0f, 1.7f, 2.0f}, {0, 0, 0, 1}, {1, 1.7f, 2}, {0, 0, 0, 1}, {1, 1, 1}, 1, 1u, {}};
+    g_rigTransformNative = {&g_rigTransformObj, nullptr, {2.0f, 1.7f, -3.0f}, {0, 0, 0, 1}, {2, 1.7f, -3}, {0, 0, 0, 1}, {1, 1, 1}, 1, 1u, {}};
     InitString(g_rigTransformNative.nameStr, L"VRRig");
-    g_camTransformNative = {&g_camTransformObj, &g_rigTransformNative, {1.0f, 1.75f, 2.1f}, {0, 0, 0, 1}, {0, 0.05f, 0.1f}, {0, 0, 0, 1}, {1, 1, 1}, 0, 1u, {}};
+    g_camTransformNative = {&g_camTransformObj, &g_rigTransformNative, {2.0f, 1.75f, -2.9f}, {0, 0, 0, 1}, {0, 0.05f, 0.1f}, {0, 0, 0, 1}, {1, 1, 1}, 0, 1u, {}};
     InitString(g_camTransformNative.nameStr, L"MainCamera");
     g_rigTransformObj.cachedPtr = &g_rigTransformNative;
     g_camTransformObj.cachedPtr = &g_camTransformNative;
@@ -512,8 +592,8 @@ MOCK_EXPORT void MockResetAll(uint32_t flags) {
 
 MOCK_EXPORT void MockSetSrpMode(int32_t mode) {
     // 0 = BuiltIn, 1 = URP, 2 = HDRP
-    if (mode == 1) g_activeSrpRaw = WrapReturn(&g_urpAssetObj);
-    else if (mode == 2) g_activeSrpRaw = WrapReturn(&g_hdrpAssetObj);
+    if (mode == 1) g_activeSrpRaw = WrapObjectReturn(&g_urpAssetObj);
+    else if (mode == 2) g_activeSrpRaw = WrapObjectReturn(&g_hdrpAssetObj);
     else g_activeSrpRaw = nullptr;
 }
 
@@ -522,3 +602,5 @@ MOCK_EXPORT uint32_t MockDestroyImmediateCalls() { return g_destroyImmediateCall
 MOCK_EXPORT uint32_t MockLiveGpuResources() { return g_liveGpuResources; }
 MOCK_EXPORT uint32_t MockLiveNativeRts() { return g_liveNativeRts; }
 MOCK_EXPORT uint32_t MockRtGcHandles() { return g_rtGcHandles; }
+MOCK_EXPORT uint32_t MockRenderCalls() { return g_mainCamNative.renderCalls; }
+MOCK_EXPORT uint32_t MockDeadIcallCount() { return g_deadIcallCount; }

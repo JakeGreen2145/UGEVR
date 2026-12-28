@@ -1,3 +1,4 @@
+using System;
 using UnityEngine;
 
 namespace Ugevr
@@ -20,7 +21,20 @@ namespace Ugevr
         CameraClearFlags clear;
         long selection;
         ulong generation;
-        bool yielded;
+        bool yielded, paused;
+
+        internal static DesktopRenderSuppression Bind(Func<string,string,bool,string,bool> read, bool? profile=null)
+        {
+            bool configured=read("Rendering","SuppressRedundantDesktopRender",true,
+                "Skip redundant desktop scene draws after stereo pairs. The desktop may freeze without an OpenVR spectator eye. Set false to keep normal draws. Restart required.");
+            return (profile ?? configured) ? new DesktopRenderSuppression() : null;
+        }
+
+        public void SetPaused(bool value)
+        {
+            paused=value;
+            if(value) Restore();
+        }
 
         public bool Pending { get { return !ReferenceEquals(pending,null); } }
 
@@ -37,7 +51,10 @@ namespace Ugevr
             if(token!=selection || generation!=session) yielded=false;
             selection=token;
             generation=session;
-            if(yielded) return;
+            // A scene-sized offscreen main can feed a later compositor or HUD.
+            // It remains a valid eye source, but its automatic draw is essential.
+            Cancel();
+            if(paused || yielded || token<=0 || session==0 || camera==null || camera.targetTexture!=null) return;
             pending=camera;
             pendingPass=pass;
             pendingPipeline=pipeline;
@@ -58,17 +75,17 @@ namespace Ugevr
             var pipeline=pendingPipeline;
             var overlay=pendingOverlay;
             Cancel();
-            if(flat || !ReferenceEquals(camera,selected) || camera==null) return;
+            if(flat || paused || Time.timeScale==0 || !ReferenceEquals(camera,selected) ||
+                !CameraLifetime.DesktopCandidate(camera)) return;
             if(pass==null)
             {
-                if(!ViewmodelPass.BuiltIn || pipeline!=null ||
-                    (!CameraLifetime.DesktopCandidate(camera) && !CameraLifetime.OffscreenSceneMain(camera))) return;
+                if(!ViewmodelPass.BuiltIn || pipeline!=null) return;
             }
             else
             {
                 // Only borrow the desktop scene. URP overlays can belong to other
                 // stacks, and HDRP owns separate, disabled history cameras.
-                if(pipeline==null || !CameraLifetime.DesktopCandidate(camera) ||
+                if(pipeline==null ||
                     UnityPipelineAccess.GetPipeline==null || !ReferenceEquals(UnityPipelineAccess.GetPipeline(),pipeline) ||
                     (!ReferenceEquals(overlay,null) && !CameraLifetime.DesktopCandidate(overlay)) ||
                     !pass.CanSuppressDesktop(camera,overlay,pipeline)) return;
@@ -95,6 +112,19 @@ namespace Ugevr
             var camera=owned;
             owned=null;
             if(ReferenceEquals(camera,null) || camera==null) return;
+            try { RestoreFields(camera); }
+            catch
+            {
+                // One bounded retry for a transient Unity setter failure. Never
+                // keep ownership across failure cleanup or borrow again on this selection.
+                yielded=true;
+                if(camera!=null) RestoreFields(camera);
+                throw;
+            }
+        }
+
+        void RestoreFields(Camera camera)
+        {
             try
             {
                 if(camera.cullingMask==0) camera.cullingMask=mask;

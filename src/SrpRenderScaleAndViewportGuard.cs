@@ -5,6 +5,7 @@ using System.Reflection.Emit;
 using System.Text;
 using UnityEngine;
 using UnityEngine.Rendering;
+using static Ugevr.SrpGuardBindings;
 
 namespace Ugevr
 {
@@ -214,17 +215,8 @@ namespace Ugevr
             out float secondaryScale,
             out int dynResEnabled);
 
-        struct ResolvedMember
-        {
-            public bool Found;
-            public MethodInfo GetMethod;
-            public FieldInfo Field;
-            public Type MemberType;
-        }
-
         struct PipelineTypeBinding
         {
-            public Type AssetType;
             public RenderPipelineKind Kind;
             public PipelineScaleMode Mode;
             public PipelineScaleReader ReadScale;
@@ -235,10 +227,8 @@ namespace Ugevr
 
         readonly SrpRenderScaleGuardConfig config;
         readonly Func<object> getActivePipelineAsset;
-        readonly PipelineTypeBinding[] typeCache = new PipelineTypeBinding[TypeCacheCapacity];
-        int typeCacheCount;
-        int lastHitSlot = -1;
-        int nextEvictSlot;
+        readonly SrpBindingCache<PipelineTypeBinding> typeCache =
+            new SrpBindingCache<PipelineTypeBinding>(TypeCacheCapacity, BuildBinding);
 
         SrpRenderScaleStatus lastStatus;
         SrpRenderScaleFlags lastFlags;
@@ -251,7 +241,6 @@ namespace Ugevr
         long viewportMismatchCount;
         long invalidCameraCount;
         long unavailableCount;
-        long typeCacheMisses;
 
         public SrpRenderScaleGuardConfig Config => config;
         public bool Enabled => config.Enabled;
@@ -285,7 +274,7 @@ namespace Ugevr
             viewportMismatchCount = 0;
             invalidCameraCount = 0;
             unavailableCount = 0;
-            typeCacheMisses = 0;
+            typeCache.Misses = 0;
         }
 
         public SrpRenderScaleDiagnostics ReadDiagnostics()
@@ -303,7 +292,7 @@ namespace Ugevr
                 viewportMismatchCount,
                 invalidCameraCount,
                 unavailableCount,
-                typeCacheMisses);
+                typeCache.Misses);
         }
 
         public SrpRenderScaleCheckResult Validate(Camera leftEyeCamera, Camera rightEyeCamera)
@@ -385,8 +374,7 @@ namespace Ugevr
 
             if ((flags & SrpRenderScaleFlags.PipelinePropertiesMissing) == 0 && asset != null)
             {
-                int slot = GetOrBindPipelineType(asset.GetType());
-                ref PipelineTypeBinding binding = ref typeCache[slot];
+                ref PipelineTypeBinding binding = ref typeCache.Get(asset.GetType());
                 kind = binding.Kind;
 
                 if (binding.Mode == PipelineScaleMode.Unsupported || binding.ReadScale == null)
@@ -553,40 +541,6 @@ namespace Ugevr
                    Math.Abs(a.height - b.height) <= ViewportEpsilon;
         }
 
-        int GetOrBindPipelineType(Type assetType)
-        {
-            if (lastHitSlot >= 0 && lastHitSlot < typeCacheCount &&
-                ReferenceEquals(typeCache[lastHitSlot].AssetType, assetType))
-                return lastHitSlot;
-
-            for (int i = 0; i < typeCacheCount; ++i)
-            {
-                if (ReferenceEquals(typeCache[i].AssetType, assetType))
-                {
-                    lastHitSlot = i;
-                    return i;
-                }
-            }
-
-            ++typeCacheMisses;
-            PipelineTypeBinding binding = BuildBinding(assetType);
-
-            int slot;
-            if (typeCacheCount < TypeCacheCapacity)
-            {
-                slot = typeCacheCount++;
-            }
-            else
-            {
-                slot = nextEvictSlot;
-                nextEvictSlot = (nextEvictSlot + 1) % TypeCacheCapacity;
-            }
-
-            typeCache[slot] = binding;
-            lastHitSlot = slot;
-            return slot;
-        }
-
         static PipelineTypeBinding BuildBinding(Type assetType)
         {
             RenderPipelineKind kind = ClassifyPipelineKind(assetType);
@@ -600,7 +554,6 @@ namespace Ugevr
                 {
                     return new PipelineTypeBinding
                     {
-                        AssetType = assetType,
                         Kind = kind,
                         Mode = PipelineScaleMode.DirectRenderScale,
                         ReadScale = reader
@@ -624,7 +577,6 @@ namespace Ugevr
                     {
                         return new PipelineTypeBinding
                         {
-                            AssetType = assetType,
                             Kind = kind,
                             Mode = PipelineScaleMode.DirectRenderScale,
                             ReadScale = reader
@@ -651,7 +603,6 @@ namespace Ugevr
                         {
                             return new PipelineTypeBinding
                             {
-                                AssetType = assetType,
                                 Kind = kind,
                                 Mode = PipelineScaleMode.HdrpDynamicResolution,
                                 ReadScale = reader
@@ -682,7 +633,6 @@ namespace Ugevr
                     {
                         return new PipelineTypeBinding
                         {
-                            AssetType = assetType,
                             Kind = kind,
                             Mode = PipelineScaleMode.HdrpDynamicResolution,
                             ReadScale = reader
@@ -693,7 +643,6 @@ namespace Ugevr
 
             return new PipelineTypeBinding
             {
-                AssetType = assetType,
                 Kind = kind,
                 Mode = PipelineScaleMode.Unsupported,
                 ReadScale = null
@@ -1034,26 +983,6 @@ namespace Ugevr
             il.Emit(OpCodes.Stind_I4);
             il.Emit(OpCodes.Ldc_I4_0);
             il.Emit(OpCodes.Ret);
-        }
-
-        static ResolvedMember ResolveMember(Type type, string name)
-        {
-            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
-            try
-            {
-                var prop = type.GetProperty(name, flags);
-                if (prop != null && prop.CanRead)
-                {
-                    var gm = prop.GetGetMethod(false);
-                    if (gm != null && !gm.IsStatic && gm.GetParameters().Length == 0)
-                        return new ResolvedMember { Found = true, GetMethod = gm, MemberType = prop.PropertyType };
-                }
-                var field = type.GetField(name, flags);
-                if (field != null && !field.IsStatic)
-                    return new ResolvedMember { Found = true, Field = field, MemberType = field.FieldType };
-            }
-            catch { }
-            return default(ResolvedMember);
         }
 
         static ResolvedMember ResolveFloatMember(Type type, string name)

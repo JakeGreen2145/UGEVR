@@ -107,10 +107,12 @@ namespace Ugevr
             string cullRaw = env(EnvSharedStereoCulling);
             if (string.IsNullOrEmpty(cullRaw))
                 cullRaw = env(EnvCullReuseAlias);
-            bool reuse = ParseEnvOverride(env(EnvStereoReuse), false);
+            string reuseRaw = env(EnvStereoReuse);
+            bool reuseExplicitlyOff = !string.IsNullOrEmpty(reuseRaw) && !ParseEnvOverride(reuseRaw, true);
+            bool reuse = ParseEnvOverride(reuseRaw, false);
             return new SrpCoordinatorConfig(true, postFx,
-                sharedStereoCulling: ParseEnvOverride(cullRaw, reuse || configSharedCulling),
-                stereoShadowReuse: ParseEnvOverride(env(EnvStereoShadowReuse), reuse || configShadowReuse),
+                sharedStereoCulling: reuseExplicitlyOff ? false : ParseEnvOverride(cullRaw, reuse || configSharedCulling),
+                stereoShadowReuse: reuseExplicitlyOff ? false : ParseEnvOverride(env(EnvStereoShadowReuse), reuse || configShadowReuse),
                 enableDynamicResolutionGuard: ParseEnvOverride(env(EnvLockDynamicRes), configLockDynamicRes),
                 enableOverlayStackStereo: ParseEnvOverride(env(EnvEnableOverlayStereo), configEnableOverlayStackStereo),
                 enableMsaaAndHdrGuard: ParseEnvOverride(env(EnvEnableMsaaGuard), configEnableMsaaAndHdrGuard),
@@ -347,7 +349,8 @@ namespace Ugevr
                         if (unityShadowSink != null)
                             shadowCaptureOk = unityShadowSink.CommitLeftEyeCapture();
                         else if (directShadowHandoff != null)
-                            shadowCaptureOk = directShadowHandoff.CaptureLeftEyeShadows(shadowCascadeCount);
+                            shadowCaptureOk = owner.EndLeftEyeShadowCaptureGateIfActive() &&
+                                              directShadowHandoff.CaptureLeftEyeShadows(shadowCascadeCount);
                         else
                             shadowCaptureOk = true;
                     }
@@ -461,6 +464,13 @@ namespace Ugevr
         ulong lastCommittedCullToken;
         UnitySrpShadowMapHandoff activeShadowHandoff;
         bool rightEyeShadowsSuppressed;
+        bool directShadowUnionCullingApplied;
+        bool leftEyeShadowCaptureGateActive;
+        SrpStereoFramePlan currentFramePlan;
+        readonly float[] shadowUnionViewScratch = new float[16];
+        readonly float[] shadowUnionProjScratch = new float[16];
+        readonly float[] shadowUnionCullScratch = new float[16];
+        readonly StereoShadowCascade[] plannedCascadeScratch = new StereoShadowCascade[StereoShadowCascadePlanner.MaxCascades];
 
         public SrpCoordinatorConfig Config => config;
         public SrpStereoPipelineCoordinator Coordinator => coordinator;
@@ -571,6 +581,9 @@ namespace Ugevr
         public long ShaderStateRollbackFailures =>
             shaderGlobalStateGuard != null ? shaderGlobalStateGuard.ReadDiagnostics().RollbackFailures : 0L;
         public SrpStereoQualityPresetController QualityPresetController => qualityPresetController;
+        // Pair cadence includes runtime waits. Keep it separate from the VRS
+        // controller's active-work samples so neither EMA sees two ticks per pair.
+        internal VrPerformancePresetHost PerformancePresets { get; set; }
         public SrpStereoQualityPreset LastQualityPreset =>
             qualityPresetController != null && Active ? qualityPresetController.ActivePreset : SrpStereoQualityPreset.Balanced;
         public SrpStereoHeadroomState LastHeadroomState =>
@@ -754,7 +767,13 @@ namespace Ugevr
                     }
                     if (bridgeValid)
                     {
-                        var profile = chokepoint.Descriptor.Kind == RenderPipelineKind.HighDefinition
+                        var resolvedKind = chokepoint.Descriptor.Kind;
+                        if (resolvedKind == RenderPipelineKind.BuiltIn && UnityPipelineAccess.GetPipeline != null)
+                        {
+                            try { resolvedKind = SrpPipelineClassifier.ClassifyAsset(UnityPipelineAccess.GetPipeline()); }
+                            catch { }
+                        }
+                        var profile = resolvedKind == RenderPipelineKind.HighDefinition
                             ? SrpShadowPropertyProfile.Hdrp
                             : SrpShadowPropertyProfile.Urp;
                         try
@@ -796,39 +815,9 @@ namespace Ugevr
                     }
                 }
             }
-            var stackClassifier = SrpCameraStackClassifier.CreateForUnity();
-            var dynResGuard = config.EnableDynamicResolutionGuard ? SrpDynamicResolutionGuard.CreateForUnity() : null;
-            var overlayStereo = config.EnableOverlayStackStereo
-                ? new SrpOverlayStackStereoCoordinator(new SrpOverlayStackStereoConfig(true), stackClassifier)
-                : null;
-            var msaaHdrGuard = config.EnableMsaaAndHdrGuard
-                ? SrpMsaaAndHdrTargetGuard.CreateForUnity(new SrpMsaaAndHdrTargetGuardConfig(true))
-                : null;
-            var spiDetector = config.EnableSinglePassStereoProbe
-                ? SrpSinglePassStereoCapabilityDetector.CreateForUnity(new SrpSinglePassStereoProbeConfig(true))
-                : null;
-            var telemetry = config.EnableDiagnosticTelemetry
-                ? SrpStereoDiagnosticTelemetryExporter.CreateForUnity(new SrpTelemetryExporterConfig(true), logInfo)
-                : null;
-            var postFxSafety = config.EnablePostFxSafetyGuard
-                ? SrpPostFxStereoSafetyGuard.CreateForUnity(new SrpPostFxSafetyGuardConfig(true))
-                : null;
-            var renderScaleGuard = config.EnableRenderScaleGuard
-                ? SrpRenderScaleAndViewportGuard.CreateForUnity(new SrpRenderScaleGuardConfig(true))
-                : null;
-            var projectionParityGuard = config.EnableProjectionParityGuard
-                ? SrpStereoProjectionParityGuard.CreateForUnity(new SrpStereoProjectionParityConfig(true))
-                : null;
-            var shaderStateGuard = config.EnableShaderGlobalStateGuard
-                ? SrpShaderKeywordAndGlobalStateGuard.CreateForUnity(new SrpShaderStateGuardConfig(true))
-                : null;
-            var qualityPreset = config.EnableQualityPresetController
-                ? SrpStereoQualityPresetController.CreateForUnity(new SrpStereoQualityPresetConfig(true))
-                : null;
-            var foveationPolicy = config.EnableFoveationPolicyAdapter
-                ? SrpStereoFoveationPolicyAdapter.CreateForUnity(new SrpStereoFoveationPolicyConfig(true))
-                : null;
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner, hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor, ownsHandoff, cullConsumer, ownsCullConsumer, stackClassifier, dynResGuard, overlayStereo, msaaHdrGuard, spiDetector, telemetry, telemetry != null, postFxSafety, renderScaleGuard, projectionParityGuard, shaderStateGuard, qualityPreset, foveationPolicy, logWarning, logInfo, checkpointIntervalPairs);
+            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner,
+                hdrpScanner, legacyScanner, lightProvider, shadowHandoff, resolvedSuppressor,
+                ownsHandoff, cullConsumer, ownsCullConsumer, logWarning, logInfo, checkpointIntervalPairs);
         }
 
         public static SrpCoordinatorRuntimeHost CreateForTargets(
@@ -859,43 +848,14 @@ namespace Ugevr
             SrpStereoFoveationPolicyAdapter foveationPolicyAdapter = null)
         {
             if (!config.Enabled) return null;
-            var chokepoint = new SrpDispatchChokepoint(targets);
-            var resolvedClassifier = cameraStackClassifier ?? SrpCameraStackClassifier.CreateForUnity();
-            var resolvedDynResGuard = config.EnableDynamicResolutionGuard
-                ? (dynamicResolutionGuard ?? SrpDynamicResolutionGuard.CreateForUnity())
-                : null;
-            var resolvedOverlayStereo = config.EnableOverlayStackStereo
-                ? (overlayStackStereoCoordinator ?? new SrpOverlayStackStereoCoordinator(new SrpOverlayStackStereoConfig(true), resolvedClassifier))
-                : null;
-            var resolvedMsaaHdrGuard = config.EnableMsaaAndHdrGuard
-                ? (msaaAndHdrTargetGuard ?? SrpMsaaAndHdrTargetGuard.CreateForUnity(new SrpMsaaAndHdrTargetGuardConfig(true)))
-                : null;
-            var resolvedSpiDetector = config.EnableSinglePassStereoProbe
-                ? (singlePassStereoDetector ?? SrpSinglePassStereoCapabilityDetector.CreateForUnity(new SrpSinglePassStereoProbeConfig(true)))
-                : null;
-            var resolvedTelemetry = config.EnableDiagnosticTelemetry
-                ? (telemetryExporter ?? SrpStereoDiagnosticTelemetryExporter.CreateForUnity(new SrpTelemetryExporterConfig(true), logInfo))
-                : null;
-            bool ownsTelemetry = config.EnableDiagnosticTelemetry && telemetryExporter == null && resolvedTelemetry != null;
-            var resolvedPostFxSafety = config.EnablePostFxSafetyGuard
-                ? (postFxSafetyGuard ?? SrpPostFxStereoSafetyGuard.CreateForUnity(new SrpPostFxSafetyGuardConfig(true)))
-                : null;
-            var resolvedRenderScaleGuard = config.EnableRenderScaleGuard
-                ? (renderScaleGuard ?? SrpRenderScaleAndViewportGuard.CreateForUnity(new SrpRenderScaleGuardConfig(true)))
-                : null;
-            var resolvedProjectionParityGuard = config.EnableProjectionParityGuard
-                ? (projectionParityGuard ?? SrpStereoProjectionParityGuard.CreateForUnity(new SrpStereoProjectionParityConfig(true)))
-                : null;
-            var resolvedShaderStateGuard = config.EnableShaderGlobalStateGuard
-                ? (shaderGlobalStateGuard ?? SrpShaderKeywordAndGlobalStateGuard.CreateForUnity(new SrpShaderStateGuardConfig(true)))
-                : null;
-            var resolvedQualityPreset = config.EnableQualityPresetController
-                ? (qualityPresetController ?? SrpStereoQualityPresetController.CreateForUnity(new SrpStereoQualityPresetConfig(true)))
-                : null;
-            var resolvedFoveationPolicy = config.EnableFoveationPolicyAdapter
-                ? (foveationPolicyAdapter ?? SrpStereoFoveationPolicyAdapter.CreateForUnity(new SrpStereoFoveationPolicyConfig(true)))
-                : null;
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner, lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false, rightEyeCullConsumer, false, resolvedClassifier, resolvedDynResGuard, resolvedOverlayStereo, resolvedMsaaHdrGuard, resolvedSpiDetector, resolvedTelemetry, ownsTelemetry, resolvedPostFxSafety, resolvedRenderScaleGuard, resolvedProjectionParityGuard, resolvedShaderStateGuard, resolvedQualityPreset, resolvedFoveationPolicy, logWarning, logInfo, checkpointIntervalPairs);
+            return new SrpCoordinatorRuntimeHost(config, new SrpDispatchChokepoint(targets),
+                volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner,
+                lightFingerprintProvider, shadowMapHandoff, shadowPassSuppressor, false,
+                rightEyeCullConsumer, false, logWarning, logInfo, checkpointIntervalPairs,
+                cameraStackClassifier, dynamicResolutionGuard, overlayStackStereoCoordinator,
+                msaaAndHdrTargetGuard, singlePassStereoDetector, telemetryExporter, postFxSafetyGuard,
+                renderScaleGuard, projectionParityGuard, shaderGlobalStateGuard, qualityPresetController,
+                foveationPolicyAdapter);
         }
 
         SrpCoordinatorRuntimeHost(
@@ -911,22 +871,21 @@ namespace Ugevr
             bool ownsShadowMapHandoff,
             UnitySrpRightEyeCullConsumer rightEyeCullConsumer,
             bool ownsRightEyeCullConsumer,
-            SrpCameraStackClassifier cameraStackClassifier,
-            SrpDynamicResolutionGuard dynamicResolutionGuard,
-            SrpOverlayStackStereoCoordinator overlayStackStereoCoordinator,
-            SrpMsaaAndHdrTargetGuard msaaAndHdrTargetGuard,
-            SrpSinglePassStereoCapabilityDetector singlePassStereoDetector,
-            SrpStereoDiagnosticTelemetryExporter telemetryExporter,
-            bool ownsTelemetryExporter,
-            SrpPostFxStereoSafetyGuard postFxSafetyGuard,
-            SrpRenderScaleAndViewportGuard renderScaleGuard,
-            SrpStereoProjectionParityGuard projectionParityGuard,
-            SrpShaderKeywordAndGlobalStateGuard shaderGlobalStateGuard,
-            SrpStereoQualityPresetController qualityPresetController,
-            SrpStereoFoveationPolicyAdapter foveationPolicyAdapter,
             Action<string> logWarning,
             Action<string> logInfo,
-            int checkpointIntervalPairs)
+            int checkpointIntervalPairs,
+            SrpCameraStackClassifier cameraStackClassifier = null,
+            SrpDynamicResolutionGuard dynamicResolutionGuard = null,
+            SrpOverlayStackStereoCoordinator overlayStackStereoCoordinator = null,
+            SrpMsaaAndHdrTargetGuard msaaAndHdrTargetGuard = null,
+            SrpSinglePassStereoCapabilityDetector singlePassStereoDetector = null,
+            SrpStereoDiagnosticTelemetryExporter telemetryExporter = null,
+            SrpPostFxStereoSafetyGuard postFxSafetyGuard = null,
+            SrpRenderScaleAndViewportGuard renderScaleGuard = null,
+            SrpStereoProjectionParityGuard projectionParityGuard = null,
+            SrpShaderKeywordAndGlobalStateGuard shaderGlobalStateGuard = null,
+            SrpStereoQualityPresetController qualityPresetController = null,
+            SrpStereoFoveationPolicyAdapter foveationPolicyAdapter = null)
         {
             this.config = config;
             this.volumeScanner = volumeScanner;
@@ -934,7 +893,43 @@ namespace Ugevr
             this.hdrpFrameSettingsScanner = hdrpFrameSettingsScanner;
             this.legacyPostProcessScanner = legacyPostProcessScanner;
             this.lightFingerprintProvider = lightFingerprintProvider;
-            this.cameraStackClassifier = cameraStackClassifier;
+            // Resolve each opt-in once for both factories. Injected components remain caller-owned.
+            this.cameraStackClassifier = cameraStackClassifier ?? SrpCameraStackClassifier.CreateForUnity();
+            if (config.EnableDynamicResolutionGuard)
+                this.dynamicResolutionGuard = dynamicResolutionGuard ??
+                    SrpDynamicResolutionGuard.CreateForUnity();
+            if (config.EnableOverlayStackStereo)
+                this.overlayStackStereoCoordinator = overlayStackStereoCoordinator ??
+                    new SrpOverlayStackStereoCoordinator(new SrpOverlayStackStereoConfig(true), this.cameraStackClassifier);
+            if (config.EnableMsaaAndHdrGuard)
+                this.msaaAndHdrTargetGuard = msaaAndHdrTargetGuard ??
+                    SrpMsaaAndHdrTargetGuard.CreateForUnity(new SrpMsaaAndHdrTargetGuardConfig(true));
+            if (config.EnableSinglePassStereoProbe)
+                this.singlePassStereoDetector = singlePassStereoDetector ??
+                    SrpSinglePassStereoCapabilityDetector.CreateForUnity(new SrpSinglePassStereoProbeConfig(true));
+            if (config.EnableDiagnosticTelemetry)
+                this.telemetryExporter = telemetryExporter ??
+                    SrpStereoDiagnosticTelemetryExporter.CreateForUnity(new SrpTelemetryExporterConfig(true), logInfo);
+            ownsTelemetryExporter = this.telemetryExporter != null && telemetryExporter == null;
+            if (config.EnablePostFxSafetyGuard)
+                this.postFxSafetyGuard = postFxSafetyGuard ??
+                    SrpPostFxStereoSafetyGuard.CreateForUnity(new SrpPostFxSafetyGuardConfig(true));
+            if (config.EnableRenderScaleGuard)
+                this.renderScaleGuard = renderScaleGuard ??
+                    SrpRenderScaleAndViewportGuard.CreateForUnity(new SrpRenderScaleGuardConfig(true));
+            if (config.EnableProjectionParityGuard)
+                this.projectionParityGuard = projectionParityGuard ??
+                    SrpStereoProjectionParityGuard.CreateForUnity(new SrpStereoProjectionParityConfig(true));
+            if (config.EnableShaderGlobalStateGuard)
+                this.shaderGlobalStateGuard = shaderGlobalStateGuard ??
+                    SrpShaderKeywordAndGlobalStateGuard.CreateForUnity(new SrpShaderStateGuardConfig(true));
+            if (config.EnableQualityPresetController)
+                this.qualityPresetController = qualityPresetController ??
+                    SrpStereoQualityPresetController.CreateForUnity(new SrpStereoQualityPresetConfig(true));
+            if (config.EnableFoveationPolicyAdapter)
+                this.foveationPolicyAdapter = foveationPolicyAdapter ??
+                    SrpStereoFoveationPolicyAdapter.CreateForUnity(new SrpStereoFoveationPolicyConfig(true));
+
             // Strictly opt-in: ignore shadow handoff & suppressor unless StereoShadowReuse is enabled.
             this.hostShadowPassSuppressor = config.StereoShadowReuse && SafeReady(shadowPassSuppressor)
                 ? shadowPassSuppressor
@@ -946,29 +941,6 @@ namespace Ugevr
                 ? rightEyeCullConsumer
                 : null;
             this.ownsRightEyeCullConsumer = this.hostRightEyeCullConsumer != null && ownsRightEyeCullConsumer;
-            // Strictly opt-in: ignore dynamic-resolution guard unless EnableDynamicResolutionGuard is enabled.
-            this.dynamicResolutionGuard = config.EnableDynamicResolutionGuard ? dynamicResolutionGuard : null;
-            // Strictly opt-in: ignore overlay-stack stereo coordinator unless EnableOverlayStackStereo is enabled.
-            this.overlayStackStereoCoordinator = config.EnableOverlayStackStereo ? overlayStackStereoCoordinator : null;
-            // Strictly opt-in: ignore MSAA/HDR target guard unless EnableMsaaAndHdrGuard is enabled.
-            this.msaaAndHdrTargetGuard = config.EnableMsaaAndHdrGuard ? msaaAndHdrTargetGuard : null;
-            // Strictly opt-in: ignore SPI capability detector unless EnableSinglePassStereoProbe is enabled.
-            this.singlePassStereoDetector = config.EnableSinglePassStereoProbe ? singlePassStereoDetector : null;
-            // Strictly opt-in: ignore diagnostic telemetry exporter unless EnableDiagnosticTelemetry is enabled.
-            this.telemetryExporter = config.EnableDiagnosticTelemetry ? telemetryExporter : null;
-            this.ownsTelemetryExporter = this.telemetryExporter != null && ownsTelemetryExporter;
-            // Strictly opt-in: ignore Post-FX stereo safety guard unless EnablePostFxSafetyGuard is enabled.
-            this.postFxSafetyGuard = config.EnablePostFxSafetyGuard ? postFxSafetyGuard : null;
-            // Strictly opt-in: ignore render-scale/viewport guard unless EnableRenderScaleGuard is enabled.
-            this.renderScaleGuard = config.EnableRenderScaleGuard ? renderScaleGuard : null;
-            // Strictly opt-in: ignore stereo projection parity guard unless EnableProjectionParityGuard is enabled.
-            this.projectionParityGuard = config.EnableProjectionParityGuard ? projectionParityGuard : null;
-            // Strictly opt-in: ignore shader global state guard unless EnableShaderGlobalStateGuard is enabled.
-            this.shaderGlobalStateGuard = config.EnableShaderGlobalStateGuard ? shaderGlobalStateGuard : null;
-            // Strictly opt-in: ignore quality preset controller unless EnableQualityPresetController is enabled.
-            this.qualityPresetController = config.EnableQualityPresetController ? qualityPresetController : null;
-            // Strictly opt-in: ignore foveation policy adapter unless EnableFoveationPolicyAdapter is enabled.
-            this.foveationPolicyAdapter = config.EnableFoveationPolicyAdapter ? foveationPolicyAdapter : null;
             this.logWarning = logWarning;
             this.logInfo = logInfo;
             this.checkpointIntervalPairs = checkpointIntervalPairs > 0 ? checkpointIntervalPairs : 120;
@@ -1096,7 +1068,10 @@ namespace Ugevr
                     rightFrustum,
                     shadowDistance,
                     clampedCascades);
-                coordinator.BeginStereoFrame(frame, activeRightEyeCullConsumer != null);
+                currentFramePlan = coordinator.BeginStereoFrame(
+                    frame,
+                    activeRightEyeCullConsumer != null,
+                    config.StereoShadowReuse && ShadowBridgeReady);
                 if (activeRightEyeCullConsumer == null)
                     coordinator.CullSession.Invalidate();
                 pairActive = true;
@@ -1165,8 +1140,12 @@ namespace Ugevr
                 // Compute deterministic light-state fingerprint from provider only when shadow reuse
                 // is enabled and wired (avoids per-eye RenderSettings/Light native queries when unused).
                 ulong effectiveLightHash = lightStateHash;
+                int expectedLightInstanceId = 0;
                 if (config.StereoShadowReuse && sinkReady && effectiveLightHash == 0UL && lightFingerprintProvider != null)
+                {
                     effectiveLightHash = lightFingerprintProvider.ComputeFingerprint(shadowDistance, clampedCascades);
+                    expectedLightInstanceId = lightFingerprintProvider.LastFingerprintedLightInstanceId;
+                }
 
                 bool shadowPathWired = config.StereoShadowReuse && sinkReady && effectiveLightHash != 0UL;
                 if (shadowPathWired && unityShadowSink != null)
@@ -1193,6 +1172,28 @@ namespace Ugevr
                     sink = cullingSink;
                 }
 
+                // Direct shadow handoff (without a pipeline cascade sink) requires verified stereo
+                // union frustum coverage on Eye 0 so URP/HDRP shadow cascades enclose both eyes.
+                // Fail closed to per-eye shadow rendering if stereo coverage cannot be applied.
+                bool directShadowNeedsUnion = eyeIndex == 0 && shadowPathWired && directHandoff != null;
+                bool occlusionBlocksDirectShadowUnion = !disableOcclusionCulling && camera.useOcclusionCulling;
+                if (directShadowNeedsUnion &&
+                    (currentFramePlan.PlannedCascadeCount <= 0 ||
+                     currentFramePlan.UnionFrustum.UnionVolume <= 0 ||
+                     occlusionBlocksDirectShadowUnion))
+                {
+                    shadowPathWired = false;
+                    directHandoff = null;
+                    activeShadowHandoff = null;
+                    shadowState = new ShadowStateFingerprint(
+                        frameCount,
+                        cullingMask,
+                        clampedCascades,
+                        shadowDistance,
+                        effectiveLightHash,
+                        false);
+                }
+
                 var scope = coordinator.BeginEye(
                     eyeIndex,
                     camera,
@@ -1202,6 +1203,56 @@ namespace Ugevr
                     shadowState,
                     sink,
                     shadowPathWired ? shadowSink : null);
+
+                if (eyeIndex == 0 && shadowPathWired && directHandoff != null &&
+                    scope.ShadowDecision.Action == ShadowEyeAction.RenderAndCapture)
+                {
+                    currentFramePlan.UnionFrustum.WriteCullingMatrix(
+                        shadowUnionCullScratch, shadowUnionViewScratch, shadowUnionProjScratch);
+                    bool stereoCoverageApplied = cullPathWired &&
+                                                 scope.CullDecision.Action == StereoCullAction.ExecuteUnionCull &&
+                                                 cullingSink.HasActiveSnapshot;
+                    if (!stereoCoverageApplied && !cullPathWired && !cullingSink.HasActiveSnapshot)
+                    {
+                        try
+                        {
+                            cullingSink.Bind(camera);
+                            cullingSink.BeginUpdate();
+                            cullingSink.SetCullingMatrix(shadowUnionCullScratch);
+                            directShadowUnionCullingApplied = true;
+                            stereoCoverageApplied = true;
+                        }
+                        catch
+                        {
+                            if (cullingSink.HasActiveSnapshot)
+                                try { cullingSink.Restore(); } catch { }
+                            directShadowUnionCullingApplied = false;
+                            stereoCoverageApplied = false;
+                        }
+                    }
+
+                    int plannedCount = coordinator.PlannedCascadeCount;
+                    if (!stereoCoverageApplied || plannedCount <= 0 || plannedCount > plannedCascadeScratch.Length)
+                    {
+                        shadowPathWired = false;
+                        directHandoff = null;
+                        activeShadowHandoff = null;
+                    }
+                    else if (hostShadowPassSuppressor is ISrpLeftEyeShadowCaptureGate captureGate)
+                    {
+                        for (int c = 0; c < plannedCount; ++c)
+                            plannedCascadeScratch[c] = coordinator.GetPlannedCascade(c);
+                        captureGate.BeginLeftEyeShadowCapture(
+                            camera,
+                            frameCount,
+                            pairGeneration,
+                            shadowUnionCullScratch,
+                            plannedCascadeScratch,
+                            plannedCount,
+                            expectedLightInstanceId);
+                        leftEyeShadowCaptureGateActive = true;
+                    }
+                }
 
                 if (eyeIndex == 1 && cullPathWired &&
                     scope.CullDecision.Action == StereoCullAction.ReuseLeftEyeCull)
@@ -1409,6 +1460,9 @@ namespace Ugevr
             var qualityRec = qualityActive
                 ? qualityPresetController.GetRecommendation()
                 : new SrpStereoQualityRecommendation(false, SrpStereoQualityPreset.Balanced, SrpStereoHeadroomState.Disabled, 1.0f, SrpPostFxSafetyMask.None, 1, 0f, 0f);
+            var performance = PerformancePresets;
+            if (Active && performance != null && performance.Recommendation.Enabled)
+                qualityRec = performance.Recommendation;
             bool foveationActive = foveationPolicyAdapter != null && Active;
             var foveationTier = foveationActive ? foveationPolicyAdapter.ActiveTier : SrpFoveationTier.Disabled;
             var foveationMode = foveationActive ? foveationPolicyAdapter.Aggressiveness : SrpFoveationAggressiveness.Off;
@@ -1475,7 +1529,9 @@ namespace Ugevr
                 qualityRec.RenderScale,
                 qualityRec.MaxMsaaSamples,
                 foveationTier,
-                foveationMode);
+                foveationMode,
+                performance != null ? performance.PairSamples : 0,
+                performance != null ? performance.Scale.ApplyCount : 0);
         }
 
         // Records a live stereo frame time (ms) into the opt-in quality preset controller and
@@ -1855,6 +1911,21 @@ namespace Ugevr
             {
                 try
                 {
+                    if (eyeIndex == 0)
+                    {
+                        if (leftEyeShadowCaptureGateActive)
+                        {
+                            leftEyeShadowCaptureGateActive = false;
+                            if (hostShadowPassSuppressor is ISrpLeftEyeShadowCaptureGate gate)
+                                gate.InvalidateShadowCapture();
+                        }
+                        if (directShadowUnionCullingApplied)
+                        {
+                            directShadowUnionCullingApplied = false;
+                            if (cullingSink.HasActiveSnapshot)
+                                cullingSink.Restore();
+                        }
+                    }
                     if (eyeIndex == 1)
                     {
                         if (unityShadowSink != null)
@@ -1904,6 +1975,7 @@ namespace Ugevr
             disposed = true;
             ResetSessionState();
             try { if (qualityPresetController != null) qualityPresetController.Reset(); } catch { }
+            PerformancePresets?.Dispose();
             try { if (foveationPolicyAdapter != null) foveationPolicyAdapter.Reset(); } catch { }
             // Dispose callbacks can re-enter and inspect failures of earlier scopes.
             RecordDisposedRestores("Dispose", new RestoreFailures { Shader = TryReleaseActiveShaderStateScope() });
@@ -1930,6 +2002,16 @@ namespace Ugevr
             {
                 try { coordinator.Dispose(); } catch { }
             }
+        }
+
+        bool EndLeftEyeShadowCaptureGateIfActive()
+        {
+            if (!(hostShadowPassSuppressor is ISrpLeftEyeShadowCaptureGate gate))
+                return true;
+            if (!leftEyeShadowCaptureGateActive)
+                return false;
+            leftEyeShadowCaptureGateActive = false;
+            return gate.EndLeftEyeShadowCapture(pairGeneration);
         }
 
         void CommitLeftEyeIfAuthorized(StereoCullAction cullAction, ShadowEyeAction shadowAction, bool recordHandoffCapture, int cameraCullingMask)
@@ -2125,6 +2207,18 @@ namespace Ugevr
             }
             bool shouldRestoreShadows = rightEyeShadowsSuppressed;
             rightEyeShadowsSuppressed = false;
+            leftEyeShadowCaptureGateActive = false;
+            if (directShadowUnionCullingApplied)
+            {
+                directShadowUnionCullingApplied = false;
+                try { if (cullingSink.HasActiveSnapshot) cullingSink.Restore(); }
+                catch { }
+            }
+            if (hostShadowPassSuppressor is ISrpLeftEyeShadowCaptureGate captureGate)
+            {
+                try { captureGate.InvalidateShadowCapture(); }
+                catch { }
+            }
             if (hostShadowPassSuppressor != null)
             {
                 if (!shouldRestoreShadows)
@@ -2372,6 +2466,7 @@ namespace Ugevr
             ResetSessionState();
             if (qualityPresetController != null)
                 qualityPresetController.Reset();
+            PerformancePresets?.Dispose();
             if (foveationPolicyAdapter != null)
                 foveationPolicyAdapter.Reset();
             Exception effectiveEx = RestoreScopes().Combine(ex);

@@ -34,9 +34,11 @@ namespace Ugevr
         object cachedLight;
         bool hasCachedLight;
         bool cachedFromSun;
+        int lastFingerprintedLightInstanceId;
 
         public bool IsBindingValid => bindingValid;
         public object CachedDirectionalLight => cachedLight;
+        public int LastFingerprintedLightInstanceId => lastFingerprintedLightInstanceId;
 
         public static SrpLightFingerprintProvider CreateForUnity()
         {
@@ -162,6 +164,7 @@ namespace Ugevr
         // Zero heap allocations on the hot path. Returns 0UL (fail-closed) if unreadable or inactive.
         public ulong ComputeFingerprint(float shadowDistance, int cascadeCount, double[] cascadeSplits = null)
         {
+            lastFingerprintedLightInstanceId = 0;
             if (!bindingValid || shadowDistance <= 0f || cascadeCount <= 0)
                 return 0UL;
 
@@ -207,6 +210,7 @@ namespace Ugevr
             int lightIdentity = unityObj != null
                 ? unityObj.GetInstanceID()
                 : System.Runtime.CompilerServices.RuntimeHelpers.GetHashCode(light);
+            lastFingerprintedLightInstanceId = unityObj != null ? lightIdentity : 0;
 
             ulong hash = FnvOffsetBasis;
             hash = MixUInt(hash, (uint)lightIdentity);

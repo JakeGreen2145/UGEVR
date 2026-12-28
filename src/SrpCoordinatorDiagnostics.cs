@@ -61,6 +61,8 @@ namespace Ugevr
         public readonly SrpStereoHeadroomState LastHeadroomState;
         public readonly float LastRecommendedRenderScale;
         public readonly int LastRecommendedMaxMsaaSamples;
+        public readonly long PerformancePairSamples;
+        public readonly long RenderScaleChanges;
         public readonly SrpFoveationTier LastFoveationTier;
         public readonly SrpFoveationAggressiveness LastFoveationAggressiveness;
         public readonly long RollbackCount;
@@ -127,7 +129,9 @@ namespace Ugevr
             float lastRecommendedRenderScale = 1.0f,
             int lastRecommendedMaxMsaaSamples = 1,
             SrpFoveationTier lastFoveationTier = SrpFoveationTier.Disabled,
-            SrpFoveationAggressiveness lastFoveationAggressiveness = SrpFoveationAggressiveness.Off)
+            SrpFoveationAggressiveness lastFoveationAggressiveness = SrpFoveationAggressiveness.Off,
+            long performancePairSamples = 0,
+            long renderScaleChanges = 0)
         {
             PipelineKind = pipelineKind;
             Active = active;
@@ -182,6 +186,8 @@ namespace Ugevr
             LastHeadroomState = lastHeadroomState;
             LastRecommendedRenderScale = lastRecommendedRenderScale;
             LastRecommendedMaxMsaaSamples = lastRecommendedMaxMsaaSamples;
+            PerformancePairSamples = performancePairSamples;
+            RenderScaleChanges = renderScaleChanges;
             LastFoveationTier = lastFoveationTier;
             LastFoveationAggressiveness = lastFoveationAggressiveness;
             RollbackCount = rollbackCount;
@@ -253,6 +259,11 @@ namespace Ugevr
             sb.Append(" lastHeadroomState=").Append(d.LastHeadroomState);
             sb.Append(" lastRecRenderScale=").Append(d.LastRecommendedRenderScale.ToString("0.###", CultureInfo.InvariantCulture));
             sb.Append(" lastRecMaxMsaa=").Append(d.LastRecommendedMaxMsaaSamples.ToString(CultureInfo.InvariantCulture));
+            if (d.PerformancePairSamples != 0)
+            {
+                sb.Append(" performancePairs=").Append(d.PerformancePairSamples.ToString(CultureInfo.InvariantCulture));
+                sb.Append(" scaleChanges=").Append(d.RenderScaleChanges.ToString(CultureInfo.InvariantCulture));
+            }
             sb.Append(" lastFoveationTier=").Append(d.LastFoveationTier);
             sb.Append(" lastFoveationAggressiveness=").Append(d.LastFoveationAggressiveness);
             sb.Append(" rollbacks=").Append(d.RollbackCount.ToString(CultureInfo.InvariantCulture));

@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Ugevr.Il2Cpp;
+using Ugevr.Il2CppTests;
 
 namespace Ugevr.Il2CppSceneDiscoveryTests
 {
@@ -73,67 +74,10 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
             if (!condition) throw new InvalidOperationException("ASSERT FAILED: " + message);
         }
 
-        sealed unsafe class MockDll : IDisposable
-        {
-            public IntPtr Handle { get; private set; }
-            readonly delegate* unmanaged[Cdecl]<uint, void> fnResetState;
-            readonly delegate* unmanaged[Cdecl]<uint, void> fnSetFlags;
-            readonly delegate* unmanaged[Cdecl]<IntPtr, void> fnSetReentrancyHook;
-            readonly delegate* unmanaged[Cdecl]<int, char*, char*, int, void> fnLoadSingleScene;
-            readonly delegate* unmanaged[Cdecl]<int, int, char*, char*, int, void> fnSetAdditiveScene;
-            readonly delegate* unmanaged[Cdecl]<int, void> fnSetSceneCount;
-            readonly delegate* unmanaged[Cdecl]<uint> fnNameQueryCalls;
-
-            public MockDll(string path)
-            {
-                Handle = NativeLibrary.Load(path);
-                fnResetState = (delegate* unmanaged[Cdecl]<uint, void>)NativeLibrary.GetExport(Handle, "MockResetState");
-                fnSetFlags = (delegate* unmanaged[Cdecl]<uint, void>)NativeLibrary.GetExport(Handle, "MockSetFlags");
-                fnSetReentrancyHook = (delegate* unmanaged[Cdecl]<IntPtr, void>)NativeLibrary.GetExport(Handle, "MockSetReentrancyHook");
-                fnLoadSingleScene = (delegate* unmanaged[Cdecl]<int, char*, char*, int, void>)NativeLibrary.GetExport(Handle, "MockLoadSingleScene");
-                fnSetAdditiveScene = (delegate* unmanaged[Cdecl]<int, int, char*, char*, int, void>)NativeLibrary.GetExport(Handle, "MockSetAdditiveScene");
-                fnSetSceneCount = (delegate* unmanaged[Cdecl]<int, void>)NativeLibrary.GetExport(Handle, "MockSetSceneCount");
-                fnNameQueryCalls = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockNameQueryCalls");
-            }
-
-            public void ResetState(uint flags) => fnResetState(flags);
-            public void SetFlags(uint flags) => fnSetFlags(flags);
-            public void SetReentrancyHook(IntPtr hook) => fnSetReentrancyHook(hook);
-            public void SetSceneCount(int count) => fnSetSceneCount(count);
-            public uint NameQueryCalls() => fnNameQueryCalls();
-
-            public void LoadSingleScene(int handle, string name, string path, int roots)
-            {
-                fixed (char* pName = name)
-                fixed (char* pPath = path)
-                {
-                    fnLoadSingleScene(handle, pName, pPath, roots);
-                }
-            }
-
-            public void SetAdditiveScene(int slot, int handle, string name, string path, int roots)
-            {
-                fixed (char* pName = name)
-                fixed (char* pPath = path)
-                {
-                    fnSetAdditiveScene(slot, handle, pName, pPath, roots);
-                }
-            }
-
-            public void Dispose()
-            {
-                if (Handle != IntPtr.Zero)
-                {
-                    NativeLibrary.Free(Handle);
-                    Handle = IntPtr.Zero;
-                }
-            }
-        }
-
         static void RunSuite(string runtimeDllPath, string mockDllPath, bool isUnity6000)
         {
             string label = isUnity6000 ? "Unity6000_Injected" : "Direct2018To2023";
-            using var mock = new MockDll(mockDllPath);
+            using var mock = new SceneMockDll(mockDllPath);
 
             // 1. ABI/size mismatch + baseline/single/additive/unload transitions + 1,000-frame 0 B allocs.
             mock.ResetState(0u);

@@ -281,6 +281,8 @@ internal static partial class Program
             preferences.Field("Render scale", Field("render_scale"), "Rendering scale");
             if (view.ContainsKey("spectator_mode"))
                 preferences.Field("Spectator selection", Field("spectator_mode"), "Startup selection only. Desktop output is unverified.");
+            if (view.ContainsKey("suppress_redundant_desktop_render"))
+                preferences.Field("Desktop scene suppression", Field("suppress_redundant_desktop_render"), "Profile override for redundant desktop scene draws.");
             if (view.ContainsKey("pose_completion_wait_ms"))
                 preferences.Field("Pose wait (ms)", Field("pose_completion_wait_ms"), "Pose completion wait budget in milliseconds");
             if (view.ContainsKey("base_motion_ms"))

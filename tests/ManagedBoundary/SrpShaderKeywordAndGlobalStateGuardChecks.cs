@@ -409,18 +409,9 @@ static class SrpShaderKeywordAndGlobalStateGuardChecks
         // 11. SrpCoordinatorRuntimeHost opt-in wiring, 0 B disabled & steady-state,
         //     automatic BeginEye/EndEye save/restore, diagnostics + FormatLine,
         //     reentrant Dispose() during bridge callback, and TripFault()/Dispose() teardown.
-        var hostDefaultCfg = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
-        check(!hostDefaultCfg.EnableShaderGlobalStateGuard,
-            "SrpCoordinatorConfig defaults EnableShaderGlobalStateGuard to false");
-
-        var hostEnvOnCfg = SrpCoordinatorConfig.Resolve(
-            true,
-            false,
-            false,
-            false,
-            k => k == SrpCoordinatorConfig.EnvEnableShaderStateGuard ? "1" : null);
-        check(hostEnvOnCfg.EnableShaderGlobalStateGuard,
-            "UGEVR_SRP_SHADER_STATE_GUARD=1 enables SrpCoordinatorConfig.EnableShaderGlobalStateGuard");
+        SrpCoordinatorRuntimeHostChecks.CheckOptIn(check,
+            SrpCoordinatorConfig.EnvEnableShaderStateGuard, cfg => cfg.EnableShaderGlobalStateGuard,
+            out var hostDefaultCfg, out var hostEnvOnCfg);
 
         using (var unityOff = SrpCoordinatorRuntimeHost.CreateForUnity(hostDefaultCfg))
         {

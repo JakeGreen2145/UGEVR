@@ -1,5 +1,6 @@
 using System;
 using Ugevr;
+using static NativeInputFixtures;
 
 static class NativeInputTwoHandedAimSolverChecks
 {
@@ -20,17 +21,7 @@ static class NativeInputTwoHandedAimSolverChecks
     public static void Run(Action<bool, string> assert)
     {
         // 1. Env opt-in defaults OFF and disabled solver allocates 0 B.
-        string priorEnv = Environment.GetEnvironmentVariable(NativeInputTwoHandedAimSolver.OptInEnvironmentKey);
-        try
-        {
-            Environment.SetEnvironmentVariable(NativeInputTwoHandedAimSolver.OptInEnvironmentKey, null);
-            assert(!NativeInputTwoHandedAimSolver.IsEnvOptInEnabled(),
-                "NativeInputTwoHandedAimSolver env opt-in defaults OFF");
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(NativeInputTwoHandedAimSolver.OptInEnvironmentKey, priorEnv);
-        }
+        CheckOptIn(assert, NativeInputTwoHandedAimSolver.OptInEnvironmentKey, NativeInputTwoHandedAimSolver.IsEnvOptInEnabled);
 
         var snap = new NativeInputSixDofSnapshot
         {

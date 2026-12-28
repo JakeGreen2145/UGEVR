@@ -1,5 +1,6 @@
 using System;
 using Ugevr;
+using static NativeInputFixtures;
 using UnityEngine;
 
 static class NativeInputWeaponMountControllerChecks
@@ -21,17 +22,7 @@ static class NativeInputWeaponMountControllerChecks
     public static void Run(Action<bool, string> assert)
     {
         // 1. Env opt-in defaults OFF and disabled controller allocates 0 B with zero mutations.
-        string priorEnv = Environment.GetEnvironmentVariable(NativeInputWeaponMountController.OptInEnvironmentKey);
-        try
-        {
-            Environment.SetEnvironmentVariable(NativeInputWeaponMountController.OptInEnvironmentKey, null);
-            assert(!NativeInputWeaponMountController.IsEnvOptInEnabled(),
-                "NativeInputWeaponMountController env opt-in defaults OFF");
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(NativeInputWeaponMountController.OptInEnvironmentKey, priorEnv);
-        }
+        CheckOptIn(assert, NativeInputWeaponMountController.OptInEnvironmentKey, NativeInputWeaponMountController.IsEnvOptInEnabled);
 
         var target = new Transform();
         target.position = new Vector3(10f, 20f, 30f);

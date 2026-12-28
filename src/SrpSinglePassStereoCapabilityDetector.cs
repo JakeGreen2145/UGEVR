@@ -5,6 +5,7 @@ using System.Reflection.Emit;
 using System.Text;
 using UnityEngine;
 using UnityEngine.Rendering;
+using static Ugevr.SrpGuardBindings;
 
 namespace Ugevr
 {
@@ -156,22 +157,11 @@ namespace Ugevr
             out int shadowCascadeCount,
             out int xrSupportRaw);
 
-        struct ResolvedMember
-        {
-            public bool Found;
-            public bool Nested;
-            public MethodInfo GetMethod;
-            public FieldInfo Field;
-            public Type MemberType;
-        }
-
         struct PipelineTypeBinding
         {
-            public Type AssetType;
             public RenderPipelineKind Kind;
             public PipelineCapabilityReader ReadCapabilities;
-            public ulong RecognizedHdrColorBufferMask;
-            public int[] RecognizedHdrColorBufferValues;
+            public HdrFormats HdrColorBuffers;
             public bool UsesColorBufferFormat;
         }
 
@@ -181,10 +171,8 @@ namespace Ugevr
         readonly SrpSinglePassStereoProbeConfig config;
         readonly Func<object> getActivePipelineAsset;
         readonly Func<bool> getEnvironmentSinglePassSupport;
-        readonly PipelineTypeBinding[] typeCache = new PipelineTypeBinding[TypeCacheCapacity];
-        int typeCacheCount;
-        int lastHitSlot = -1;
-        int nextEvictSlot;
+        readonly SrpBindingCache<PipelineTypeBinding> typeCache =
+            new SrpBindingCache<PipelineTypeBinding>(TypeCacheCapacity, BuildTypeBinding);
 
         SrpStereoRenderCapability lastCapability;
         SrpStereoCapabilityFlags lastFlags;
@@ -193,7 +181,6 @@ namespace Ugevr
         long singlePassCandidateCount;
         long multiPassRequiredCount;
         long unavailableCount;
-        long typeCacheMisses;
 
         public SrpSinglePassStereoProbeConfig Config => config;
         public bool Enabled => config.Enabled;
@@ -228,7 +215,7 @@ namespace Ugevr
             singlePassCandidateCount = 0;
             multiPassRequiredCount = 0;
             unavailableCount = 0;
-            typeCacheMisses = 0;
+            typeCache.Misses = 0;
         }
 
         public SrpSinglePassProbeDiagnostics ReadDiagnostics()
@@ -242,7 +229,7 @@ namespace Ugevr
                 singlePassCandidateCount,
                 multiPassRequiredCount,
                 unavailableCount,
-                typeCacheMisses);
+                typeCache.Misses);
         }
 
         public SrpSinglePassCapabilitySnapshot Probe()
@@ -292,8 +279,7 @@ namespace Ugevr
                     1, false, 1.0f, 0, envSpi);
             }
 
-            int slot = ResolveTypeBindingSlot(pipelineAsset.GetType());
-            ref PipelineTypeBinding binding = ref typeCache[slot];
+            ref PipelineTypeBinding binding = ref typeCache.Get(pipelineAsset.GetType());
 
             SrpStereoCapabilityFlags kindFlag = MapKindFlag(binding.Kind);
 
@@ -342,7 +328,7 @@ namespace Ugevr
             bool supportsHdr;
             if (binding.UsesColorBufferFormat)
             {
-                if (!IsRecognizedHdrColorBuffer(ref binding, hdrRaw))
+                if (!binding.HdrColorBuffers.Contains(hdrRaw))
                 {
                     return Record(
                         SrpStereoRenderCapability.UnsupportedOrUnavailable,
@@ -421,38 +407,6 @@ namespace Ugevr
                 capability, flags, kind, msaa, hdr, renderScale, shadowCascades, supportsXrSpi);
         }
 
-        int ResolveTypeBindingSlot(Type assetType)
-        {
-            if (lastHitSlot >= 0 && lastHitSlot < typeCacheCount &&
-                ReferenceEquals(typeCache[lastHitSlot].AssetType, assetType))
-                return lastHitSlot;
-
-            for (int i = 0; i < typeCacheCount; ++i)
-            {
-                if (ReferenceEquals(typeCache[i].AssetType, assetType))
-                {
-                    lastHitSlot = i;
-                    return i;
-                }
-            }
-
-            ++typeCacheMisses;
-            int slot;
-            if (typeCacheCount < TypeCacheCapacity)
-            {
-                slot = typeCacheCount++;
-            }
-            else
-            {
-                slot = nextEvictSlot;
-                nextEvictSlot = (nextEvictSlot + 1) % TypeCacheCapacity;
-            }
-
-            typeCache[slot] = BuildTypeBinding(assetType);
-            lastHitSlot = slot;
-            return slot;
-        }
-
         static PipelineTypeBinding BuildTypeBinding(Type assetType)
         {
             var asmName = assetType.Assembly != null ? assetType.Assembly.GetName().Name : null;
@@ -467,8 +421,7 @@ namespace Ugevr
                 xrMember = ResolveBoolMember(assetType, "supportXR", false);
 
             bool usesColorBufferFormat = false;
-            ulong recognizedColorBufMask = 0UL;
-            int[] recognizedColorBufValues = null;
+            HdrFormats hdrColorBuffers = default(HdrFormats);
 
             MethodInfo outerGet = null;
             FieldInfo outerField = null;
@@ -505,7 +458,7 @@ namespace Ugevr
                         ResolvedMember colorBufMember = ResolveIntOrEnumMember(settingsType, "colorBufferFormat", true);
                         if (colorBufMember.Found && colorBufMember.MemberType != null && colorBufMember.MemberType.IsEnum)
                         {
-                            if (TryBuildRecognizedHdrColorBufferSet(colorBufMember.MemberType, out recognizedColorBufMask, out recognizedColorBufValues))
+                            if (HdrFormats.TryBind(colorBufMember.MemberType, out hdrColorBuffers))
                             {
                                 hdrMember = colorBufMember;
                                 usesColorBufferFormat = true;
@@ -538,11 +491,9 @@ namespace Ugevr
 
             return new PipelineTypeBinding
             {
-                AssetType = assetType,
                 Kind = kind,
                 ReadCapabilities = reader,
-                RecognizedHdrColorBufferMask = recognizedColorBufMask,
-                RecognizedHdrColorBufferValues = recognizedColorBufValues,
+                HdrColorBuffers = hdrColorBuffers,
                 UsesColorBufferFormat = usesColorBufferFormat
             };
         }
@@ -585,16 +536,16 @@ namespace Ugevr
                 il.Emit(OpCodes.Castclass, assetType);
                 il.Emit(OpCodes.Stloc, assetLocal);
 
-                bool anyNested = msaaMember.Nested || hdrMember.Nested ||
-                                 (scaleMember.Found && scaleMember.Nested) ||
-                                 (cascadeMember.Found && cascadeMember.Nested) ||
-                                 (xrMember.Found && xrMember.Nested);
+                bool anyNested = msaaMember.IsNested || hdrMember.IsNested ||
+                                 (scaleMember.Found && scaleMember.IsNested) ||
+                                 (cascadeMember.Found && cascadeMember.IsNested) ||
+                                 (xrMember.Found && xrMember.IsNested);
 
-                bool anyNestedProperty = (msaaMember.Nested && msaaMember.GetMethod != null) ||
-                                         (hdrMember.Nested && hdrMember.GetMethod != null) ||
-                                         (scaleMember.Found && scaleMember.Nested && scaleMember.GetMethod != null) ||
-                                         (cascadeMember.Found && cascadeMember.Nested && cascadeMember.GetMethod != null) ||
-                                         (xrMember.Found && xrMember.Nested && xrMember.GetMethod != null);
+                bool anyNestedProperty = (msaaMember.IsNested && msaaMember.GetMethod != null) ||
+                                         (hdrMember.IsNested && hdrMember.GetMethod != null) ||
+                                         (scaleMember.Found && scaleMember.IsNested && scaleMember.GetMethod != null) ||
+                                         (cascadeMember.Found && cascadeMember.IsNested && cascadeMember.GetMethod != null) ||
+                                         (xrMember.Found && xrMember.IsNested && xrMember.GetMethod != null);
 
                 LocalBuilder settingsLocal = null;
                 bool useDirectFieldAddress = false;
@@ -679,7 +630,7 @@ namespace Ugevr
             ref ResolvedMember member,
             bool convertToInt32)
         {
-            if (member.Nested)
+            if (member.IsNested)
             {
                 if (useDirectFieldAddress)
                 {
@@ -711,126 +662,6 @@ namespace Ugevr
 
             if (convertToInt32 && member.MemberType != null && member.MemberType.IsEnum)
                 il.Emit(OpCodes.Conv_I4);
-        }
-
-        static ResolvedMember ResolveIntOrEnumMember(Type type, string name, bool nested)
-        {
-            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
-            try
-            {
-                var prop = type.GetProperty(name, flags);
-                if (prop != null && prop.CanRead && (prop.PropertyType == typeof(int) || prop.PropertyType.IsEnum))
-                {
-                    var gm = prop.GetGetMethod(false);
-                    if (gm != null && !gm.IsStatic)
-                        return new ResolvedMember { Found = true, Nested = nested, GetMethod = gm, MemberType = prop.PropertyType };
-                }
-                var field = type.GetField(name, flags);
-                if (field != null && (field.FieldType == typeof(int) || field.FieldType.IsEnum))
-                    return new ResolvedMember { Found = true, Nested = nested, Field = field, MemberType = field.FieldType };
-            }
-            catch { }
-            return default(ResolvedMember);
-        }
-
-        static ResolvedMember ResolveBoolMember(Type type, string name, bool nested)
-        {
-            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
-            try
-            {
-                var prop = type.GetProperty(name, flags);
-                if (prop != null && prop.CanRead && prop.PropertyType == typeof(bool))
-                {
-                    var gm = prop.GetGetMethod(false);
-                    if (gm != null && !gm.IsStatic)
-                        return new ResolvedMember { Found = true, Nested = nested, GetMethod = gm, MemberType = prop.PropertyType };
-                }
-                var field = type.GetField(name, flags);
-                if (field != null && field.FieldType == typeof(bool))
-                    return new ResolvedMember { Found = true, Nested = nested, Field = field, MemberType = field.FieldType };
-            }
-            catch { }
-            return default(ResolvedMember);
-        }
-
-        static ResolvedMember ResolveFloatMember(Type type, string name, bool nested)
-        {
-            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
-            try
-            {
-                var prop = type.GetProperty(name, flags);
-                if (prop != null && prop.CanRead && prop.PropertyType == typeof(float))
-                {
-                    var gm = prop.GetGetMethod(false);
-                    if (gm != null && !gm.IsStatic)
-                        return new ResolvedMember { Found = true, Nested = nested, GetMethod = gm, MemberType = prop.PropertyType };
-                }
-                var field = type.GetField(name, flags);
-                if (field != null && field.FieldType == typeof(float))
-                    return new ResolvedMember { Found = true, Nested = nested, Field = field, MemberType = field.FieldType };
-            }
-            catch { }
-            return default(ResolvedMember);
-        }
-
-        static bool IsRecognizedHdrColorBuffer(ref PipelineTypeBinding binding, int value)
-        {
-            if ((uint)value < 64u)
-                return (binding.RecognizedHdrColorBufferMask & (1UL << value)) != 0UL;
-            var arr = binding.RecognizedHdrColorBufferValues;
-            if (arr == null) return false;
-            for (int i = 0; i < arr.Length; ++i)
-            {
-                if (arr[i] == value)
-                    return true;
-            }
-            return false;
-        }
-
-        static bool TryBuildRecognizedHdrColorBufferSet(
-            Type enumType,
-            out ulong mask,
-            out int[] highValues)
-        {
-            mask = 0UL;
-            highValues = null;
-            var names = new[]
-            {
-                "R11G11B10",
-                "R16G16B16A16",
-                "R11G11B10Float",
-                "R16G16B16A16Float"
-            };
-            int foundCount = 0;
-            int highCount = 0;
-            int[] scratchHigh = null;
-            for (int i = 0; i < names.Length; ++i)
-            {
-                try
-                {
-                    if (!Enum.IsDefined(enumType, names[i]))
-                        continue;
-                    int val = Convert.ToInt32(Enum.Parse(enumType, names[i]));
-                    ++foundCount;
-                    if ((uint)val < 64u)
-                    {
-                        mask |= (1UL << val);
-                    }
-                    else
-                    {
-                        if (scratchHigh == null) scratchHigh = new int[names.Length];
-                        scratchHigh[highCount++] = val;
-                    }
-                }
-                catch { }
-            }
-            if (highCount > 0)
-            {
-                highValues = new int[highCount];
-                for (int i = 0; i < highCount; ++i)
-                    highValues[i] = scratchHigh[i];
-            }
-            return foundCount > 0;
         }
 
         static SrpStereoCapabilityFlags MapKindFlag(RenderPipelineKind kind)

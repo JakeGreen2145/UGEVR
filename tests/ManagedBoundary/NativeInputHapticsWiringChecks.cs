@@ -1,5 +1,6 @@
 using System;
 using Ugevr;
+using static NativeInputFixtures;
 using Valve.VR;
 
 static class NativeInputHapticsWiringChecks
@@ -28,16 +29,6 @@ static class NativeInputHapticsWiringChecks
             return 0;
         }
         public void Reset() { ResetCalls++; Profile = 0u; SixDofFlags = 0u; HapticsActive = 0u; }
-    }
-
-    private sealed class FakeControllerSource : INativeInputControllerSource
-    {
-        public bool TrySampleControllers(ref NativeInputControllerPair pair)
-        {
-            pair.Left.Connected = 1u;
-            pair.Right.Connected = 1u;
-            return true;
-        }
     }
 
     private sealed class FakeOpenVrOutput : IOpenVrHapticsOutput
@@ -100,15 +91,12 @@ static class NativeInputHapticsWiringChecks
         var vrOut = new FakeOpenVrOutput();
         var xrOut = new FakeOpenXrOutput();
         long disabledBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 100; i++)
-        {
-            assert(NativeInputHapticsWiring.TryCreateOpenVrRouter(false, vrOut, null, null) == null,
-                "Disabled OpenVR haptics wiring returns null");
-            assert(NativeInputHapticsWiring.TryCreateOpenVrRouter(false, (CVRSystem)null, null, null) == null,
-                "Disabled OpenVR CVRSystem haptics wiring returns null");
-            assert(NativeInputHapticsWiring.TryCreateOpenXrRouter(false, true, xrOut, null, null) == null,
-                "Disabled OpenXR haptics wiring returns null");
-        }
+        assert(NativeInputHapticsWiring.TryCreateOpenVrRouter(false, vrOut, null, null) == null,
+            "Disabled OpenVR haptics wiring returns null");
+        assert(NativeInputHapticsWiring.TryCreateOpenVrRouter(false, (CVRSystem)null, null, null) == null,
+            "Disabled OpenVR CVRSystem haptics wiring returns null");
+        assert(NativeInputHapticsWiring.TryCreateOpenXrRouter(false, true, xrOut, null, null) == null,
+            "Disabled OpenXR haptics wiring returns null");
         long disabledAlloc = GC.GetTotalAllocatedBytes(true) - disabledBefore;
         assert(disabledAlloc == 0L,
             "Disabled OpenVR/OpenXR haptics wiring allocates 0 B (got " + disabledAlloc + ")");

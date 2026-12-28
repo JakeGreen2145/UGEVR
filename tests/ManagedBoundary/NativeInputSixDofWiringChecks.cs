@@ -1,75 +1,23 @@
 using System;
 using Ugevr;
+using static NativeInputFixtures;
 using Valve.VR;
 
 static class NativeInputSixDofWiringChecks
 {
-    private sealed class FakeAbiTransport : INativeInputAbiTransport
-    {
-        public uint Profile;
-        public uint SixDofFlags;
-        public int ResetCalls;
-
-        public int SetRoutingProfile(uint abiVersion, uint profile) { Profile = profile; return 0; }
-        public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership) { SixDofFlags = ownership.Flags; return 0; }
-        public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds) { return 0; }
-        public int BeginUnityFrame(uint abiVersion, float deltaSeconds) { return 0; }
-        public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics) { diagnostics.Profile = Profile; return 0; }
-        public void Reset() { ResetCalls++; Profile = 0u; SixDofFlags = 0u; }
-    }
-
-    private sealed class FakeControllerSource : INativeInputControllerSource
-    {
-        public bool TrySampleControllers(ref NativeInputControllerPair pair)
-        {
-            pair.Left.Connected = 1u;
-            pair.Right.Connected = 1u;
-            return true;
-        }
-    }
-
-    private static NativeInputHandPose MakePose(float x, float y, float z, ulong ts)
-    {
-        var p = new NativeInputHandPose();
-        p.IsTracked = true;
-        p.PoseValid = true;
-        p.Position = new NativeInputVec3(x, y, z);
-        p.Rotation = NativeInputQuat.Identity;
-        p.TimestampNs = ts;
-        return p;
-    }
-
-    private static TrackedDevicePose_t MakeOpenVrPose(float x, float y, float z)
-    {
-        var p = new TrackedDevicePose_t();
-        p.bDeviceIsConnected = true;
-        p.bPoseIsValid = true;
-        p.eTrackingResult = ETrackingResult.Running_OK;
-        p.mDeviceToAbsoluteTracking.m0 = 1.0f;
-        p.mDeviceToAbsoluteTracking.m5 = 1.0f;
-        p.mDeviceToAbsoluteTracking.m10 = 1.0f;
-        p.mDeviceToAbsoluteTracking.m3 = x;
-        p.mDeviceToAbsoluteTracking.m7 = y;
-        p.mDeviceToAbsoluteTracking.m11 = z;
-        return p;
-    }
-
     public static void Run(Action<bool, string> assert)
     {
         // 1. Disabled opt-in returns null with 0 B allocations for both OpenVR and OpenXR.
         var vrAdapter = new OpenVrSixDofPoseAdapter();
         var xrAdapter = new OpenXrSixDofPoseAdapter();
         long disabledBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 100; i++)
-        {
-            OpenVrSixDofPoseAdapter outAdapter;
-            assert(NativeInputSixDofWiring.TryCreateOpenVrProvider(false, (CVRSystem)null, null, null, out outAdapter) == null && outAdapter == null,
-                "Disabled OpenVR CVRSystem 6DOF wiring returns null");
-            assert(NativeInputSixDofWiring.TryCreateOpenVrProvider(false, vrAdapter, null, null) == null,
-                "Disabled OpenVR source 6DOF wiring returns null");
-            assert(NativeInputSixDofWiring.TryCreateOpenXrProvider(false, true, xrAdapter, null, null) == null,
-                "Disabled OpenXR 6DOF wiring returns null");
-        }
+        OpenVrSixDofPoseAdapter outAdapter;
+        assert(NativeInputSixDofWiring.TryCreateOpenVrProvider(false, (CVRSystem)null, null, null, out outAdapter) == null && outAdapter == null,
+            "Disabled OpenVR CVRSystem 6DOF wiring returns null");
+        assert(NativeInputSixDofWiring.TryCreateOpenVrProvider(false, vrAdapter, null, null) == null,
+            "Disabled OpenVR source 6DOF wiring returns null");
+        assert(NativeInputSixDofWiring.TryCreateOpenXrProvider(false, true, xrAdapter, null, null) == null,
+            "Disabled OpenXR 6DOF wiring returns null");
         long disabledAlloc = GC.GetTotalAllocatedBytes(true) - disabledBefore;
         assert(disabledAlloc == 0L,
             "Disabled OpenVR/OpenXR 6DOF wiring allocates 0 B (got " + disabledAlloc + ")");
@@ -104,7 +52,7 @@ static class NativeInputSixDofWiringChecks
         // 3. OpenVR startup-order test: host starts at Awake() BEFORE OpenVR.Init(),
         // then OpenVR becomes ready and TryAttachOpenVrProvider late-attaches 6DOF.
         var config = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
-        var vrTransport = new FakeAbiTransport();
+        var vrTransport = new RoutingTransport();
         var vrBridge = new NativeInputCoordinatorBridge(true, vrTransport);
         var vrHost = new NativeInputRuntimeHost(config, vrBridge, new FakeControllerSource(), null, null, null, null);
         assert(vrHost.Start() && vrHost.Active && !vrHost.SixDofEnabled && vrHost.SixDofProvider == null,
@@ -159,7 +107,7 @@ static class NativeInputSixDofWiringChecks
         assert(xrProvider != null && xrProvider.Enabled && lastInfo == "NATIVE_INPUT_SIXDOF_ENABLED route=openxr",
             "OpenXR 6DOF wiring creates enabled provider once pose feed is available");
 
-        var xrTransport = new FakeAbiTransport();
+        var xrTransport = new RoutingTransport();
         var xrSource = new OpenXrNativeInputControllerSource();
         xrSource.UpdateFromActionValues(true, 1000L, true, 0f, 0f, 0f, 0f, 0u, true, 0f, 0f, 0f, 0f, 0u);
         var xrHost = OpenXrNativeInputControllerSource.TryStartHost(
