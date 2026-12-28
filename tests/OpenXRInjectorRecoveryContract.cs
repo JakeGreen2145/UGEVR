@@ -135,6 +135,14 @@ public partial class Injector : UnityEngine.Object
         new Injector().Run(args[0]);
     }
 
+    void RunLateFrame()
+    {
+        PumpOpenXR();
+        Check(source.enabled, "LateUpdate leaves the game camera enabled");
+        if (desktopSuppression != null && desktopSuppression.Pending)
+            desktopSuppression.BeforeDesktop(SelectCamera(), false);
+    }
+
     void Run(string scenario)
     {
         if (scenario == "select")
@@ -199,40 +207,40 @@ public partial class Injector : UnityEngine.Object
             Camera.during = delegate {
                 ++eyes;
                 StopOpenXR();
-                PumpOpenXR();
+                RunLateFrame();
                 Check(!callbacks.Running && !first.Drained && !coordinatorReleased && serviceStops == 0,
                     "disabled eye retains services until camera restoration");
             };
-            PumpOpenXR();
+            RunLateFrame();
             StopOpenXR();
             Check(eyes == 1 && first.Submitted == 0 && first.Drained && coordinatorReleased && serviceStops == 1,
                 "nested stop drains once, never renders or submits the remaining eye");
             return;
         }
         Camera.during = c => scratch = c;
-        PumpOpenXR();
+        RunLateFrame();
         Check(first.Submitted == 1 && observedPairs == 1 && scratch && Host.live == 1, "first pair");
         if (!Config.desktop)
         {
             bool force = scenario == "explicit";
             Check(Application.targetFrameRate == (force ? -1 : 60) &&
-                QualitySettings.vSyncCount == (force ? 0 : 2) && source.cullingMask == 15, "opt-out or explicit");
+                QualitySettings.vSyncCount == (force ? 0 : 2) && source.enabled && source.cullingMask == 15, "opt-out or explicit");
             Texture2D.flush = () => Host.drained = true;
             StopOpenXR();
             Check(Application.targetFrameRate == 60 && QualitySettings.vSyncCount == 2, "disable pacing");
             return;
         }
         Check(Application.targetFrameRate == -1 && QualitySettings.vSyncCount == 0 &&
-            source.cullingMask == 0 && source.clearFlags == CameraClearFlags.Nothing, "desktop overrides");
+            !source.enabled && source.cullingMask == 15 && source.clearFlags == CameraClearFlags.SolidColor, "desktop overrides");
         if (scenario == "resize")
         {
             Texture2D.flush = () => Host.drained = true;
             ++Host.sample.Width;
-            PumpOpenXR();
+            RunLateFrame();
             Check(first.Drained && !stopXR && openXR != first && Host.created == 2 &&
-                source.cullingMask == 15 && Application.targetFrameRate == 60, "resize drains before replacement");
+                source.enabled && source.cullingMask == 15 && Application.targetFrameRate == 60, "resize drains before replacement");
             ++Host.sample.Id.Generation;
-            PumpOpenXR();
+            RunLateFrame();
             Check(openXR.EyeWidth == 101 && observedPairs == 2, "resize submits new extent");
             StopOpenXR();
             return;
@@ -243,39 +251,40 @@ public partial class Injector : UnityEngine.Object
             Camera.during = eye => Check(eye.cullingMask == 15 && eye.clearFlags == CameraClearFlags.SolidColor,
                 "suppressed desktop leaked into eye");
             ++Host.sample.Id.Number;
-            PumpOpenXR();
-            Check(first.Submitted == 2 && source.cullingMask == 0, "consecutive stereo pairs");
+            RunLateFrame();
+            Check(first.Submitted == 2 && !source.enabled && source.cullingMask == 15, "consecutive stereo pairs");
             Application.targetFrameRate = 75;
+            source.enabled = true;
             source.clearFlags = CameraClearFlags.Skybox;
             ++Host.sample.Id.Number;
             Camera.during = eye => Check(eye.cullingMask == 15 && eye.clearFlags == CameraClearFlags.Skybox,
                 "foreign clear mode lost");
-            PumpOpenXR();
-            Check(first.Submitted == 3 && source.cullingMask == 15 && QualitySettings.vSyncCount == 2 &&
+            RunLateFrame();
+            Check(first.Submitted == 3 && source.enabled && source.cullingMask == 15 && QualitySettings.vSyncCount == 2 &&
                 Application.targetFrameRate == 75, "yield both overrides after game edits");
             var old = source;
             source = new GameObject("replacement").AddComponent<Camera>();
             Camera.during = delegate {};
             ++Host.sample.Id.Number;
-            PumpOpenXR();
-            Check(first.Submitted == 4 && source.cullingMask == 0 && old.cullingMask == 15 &&
+            RunLateFrame();
+            Check(first.Submitted == 4 && !source.enabled && source.cullingMask == 15 && old.enabled && old.cullingMask == 15 &&
                 old.clearFlags == CameraClearFlags.Skybox, "new selection");
             Host.available = false;
-            PumpOpenXR();
-            Check(first.Submitted == 4 && source.cullingMask == 15, "no desktop suppression without pair");
+            RunLateFrame();
+            Check(first.Submitted == 4 && source.enabled && source.cullingMask == 15, "no desktop suppression without pair");
             // Regression: native xrEndFrame failure (EndFailed) after Pass.Submitted must NOT
             // suppress desktop rendering or increment observedPairs.
             int pairsBeforeFailedEnd = observedPairs;
             Host.available = true;
             Host.submitOutcome = Host.Outcome.EndFailed;
             ++Host.sample.Id.Number;
-            PumpOpenXR();
-            Check(first.Submitted == 5 && observedPairs == pairsBeforeFailedEnd && source.cullingMask == 15,
+            RunLateFrame();
+            Check(first.Submitted == 5 && observedPairs == pairsBeforeFailedEnd && source.enabled && source.cullingMask == 15,
                 "unconfirmed/failed xrEndFrame must not suppress desktop or record VR pair");
             Host.submitOutcome = Host.Outcome.Submitted;
             ++Host.sample.Id.Number;
-            PumpOpenXR();
-            Check(first.Submitted == 6 && observedPairs == pairsBeforeFailedEnd + 1 && source.cullingMask == 0,
+            RunLateFrame();
+            Check(first.Submitted == 6 && observedPairs == pairsBeforeFailedEnd + 1 && !source.enabled && source.cullingMask == 15,
                 "confirmed xrEndFrame restores desktop suppression and pair observation");
             // Regression: delayed/asynchronous native completion becomes visible only on the next
             // pump. Confirmation must NOT suppress source before openXR.Pump(source) runs (which
@@ -283,48 +292,49 @@ public partial class Injector : UnityEngine.Object
             Host.deferSubmitComplete = true;
             int pairsBeforeAsync = observedPairs;
             ++Host.sample.Id.Number;
-            PumpOpenXR();
-            Check(first.Submitted == 7 && observedPairs == pairsBeforeAsync && source.cullingMask == 15,
+            RunLateFrame();
+            Check(first.Submitted == 7 && observedPairs == pairsBeforeAsync && source.enabled && source.cullingMask == 15,
                 "async submission must not suppress desktop or record pair before native completion");
             ++Host.sample.Id.Number;
-            PumpOpenXR();
-            Check(first.Submitted == 8 && observedPairs == pairsBeforeAsync + 1 && source.cullingMask == 0,
+            RunLateFrame();
+            Check(first.Submitted == 8 && observedPairs == pairsBeforeAsync + 1 && !source.enabled && source.cullingMask == 15,
                 "delayed confirmation must not suppress next Pump and must suppress desktop afterward");
             ++Host.sample.Id.Number;
-            PumpOpenXR();
-            Check(first.Submitted == 9 && observedPairs == pairsBeforeAsync + 2 && source.cullingMask == 0,
+            RunLateFrame();
+            Check(first.Submitted == 9 && observedPairs == pairsBeforeAsync + 2 && !source.enabled && source.cullingMask == 15,
                 "consecutive async pumps sustain continuous stereo without alternating skips");
             // Regression (R3 #1a): switching cameras while a prior async frame completes must NOT
             // suppress the newly selected camera until a submission on the new camera is confirmed.
             var switchedSource = new GameObject("switched").AddComponent<Camera>();
             source = switchedSource;
             ++Host.sample.Id.Number;
-            PumpOpenXR();
-            Check(first.Submitted == 10 && observedPairs == pairsBeforeAsync + 3 && source.cullingMask == 15,
+            RunLateFrame();
+            Check(first.Submitted == 10 && observedPairs == pairsBeforeAsync + 3 && source.enabled && source.cullingMask == 15,
                 "delayed confirmation for prior camera must not suppress newly selected camera");
             ++Host.sample.Id.Number;
-            PumpOpenXR();
-            Check(first.Submitted == 11 && observedPairs == pairsBeforeAsync + 4 && source.cullingMask == 0,
+            RunLateFrame();
+            Check(first.Submitted == 11 && observedPairs == pairsBeforeAsync + 4 && !source.enabled && source.cullingMask == 15,
                 "new camera suppresses only after its own submission is confirmed");
             // Regression (R3 #1b): an explicit EndFailed on the current pump following a delayed
             // prior success must NOT suppress desktop rendering.
             Host.deferSubmitComplete = false;
             Host.submitOutcome = Host.Outcome.EndFailed;
             ++Host.sample.Id.Number;
-            PumpOpenXR();
-            Check(first.Submitted == 12 && source.cullingMask == 15,
+            RunLateFrame();
+            Check(first.Submitted == 12 && source.enabled && source.cullingMask == 15,
                 "current EndFailed following delayed prior success must not suppress desktop");
             Host.submitOutcome = Host.Outcome.Submitted;
             Host.snapshot.SessionState = 4;
             ++Host.sample.Id.Number;
-            PumpOpenXR();
-            Check(source.cullingMask == 15 && Application.targetFrameRate == 75, "visible without focus restores desktop");
+            RunLateFrame();
+            Check(source.enabled && source.cullingMask == 15 && Application.targetFrameRate == 75, "visible without focus restores desktop");
             Host.snapshot.SessionState = 5;
             ++Host.sample.Id.Number;
-            PumpOpenXR();
-            Check(source.cullingMask == 0, "focused submission reacquires desktop suppression");
+            RunLateFrame();
+            Check(!source.enabled && source.cullingMask == 15, "focused submission reacquires desktop suppression");
             StopOpenXR();
-            Check(Application.targetFrameRate == 75 && QualitySettings.vSyncCount == 2, "foreign cap lost");
+            Check(source.enabled && Application.targetFrameRate == 75 && QualitySettings.vSyncCount == 2,
+                "stop restores the camera and preserves the foreign cap");
             return;
         }
         Host.failed = true;
@@ -380,10 +390,10 @@ public partial class Injector : UnityEngine.Object
                 case "missing": Host.destroyInstance = int.MinValue; break;
             }
         };
-        PumpOpenXR();
+        RunLateFrame();
         Check(reserved, "early release");
         Check(Application.targetFrameRate == 60 && QualitySettings.vSyncCount == 2 &&
-            source.cullingMask == 15 && source.clearFlags == CameraClearFlags.SolidColor, "restore on loss or stop");
+            source.enabled && source.cullingMask == 15 && source.clearFlags == CameraClearFlags.SolidColor, "restore on loss or stop");
         if (scenario == "loss" || scenario == "frame" || scenario == "pending" ||
             scenario == "owner" || scenario == "scheduler")
         {
@@ -399,22 +409,22 @@ public partial class Injector : UnityEngine.Object
             Camera.during = c => Check(c != scratch && Math.Abs(c.transform.position.x - 10) < .04 &&
                 (c.targetTexture == textures[4] || c.targetTexture == textures[5]), "stale stereo state");
             var policy = vrsPolicy = new Service();
-            PumpOpenXR();
+            RunLateFrame();
             Check(openXR.Submitted == 1 && openXR.Calibrated && textures.Count == 6, "fresh pair");
             Check(policy.Begins == 1 && policy.Completes == 1 && policy.Cancels == 0 && policy.Ticks == 1,
                 "replacement pair completes VRS work");
             int beforeLagInputTicks = inputTicks;
             Host.lagTick = true;
-            PumpOpenXR();
+            RunLateFrame();
             Host.lagTick = false;
-            Check(Application.targetFrameRate == 60 && QualitySettings.vSyncCount == 2 && source.cullingMask == 15,
+            Check(Application.targetFrameRate == 60 && QualitySettings.vSyncCount == 2 && source.enabled && source.cullingMask == 15,
                 "tick timeout restores desktop and pacing");
             Check(inputTicks == beforeLagInputTicks + 1 && openXR.Submitted == 1, "wait timeout still ticks OpenXR native input host");
             Check(policy.Begins == 1 && policy.Completes == 1 && policy.Cancels == 0 && policy.Ticks == 2,
                 "wait timeout ticks services without starting or ending a frame");
             Texture2D.flush = () => Host.drained = true;
             Host.failed = true;
-            PumpOpenXR();
+            RunLateFrame();
             Check(Host.created == 2 && Host.live == 0 && textures.TrueForAll(t => !t) &&
                 rival.StartInjector(), "repeated loss or leaked reservation");
         }
@@ -427,7 +437,7 @@ public partial class Injector : UnityEngine.Object
         }
         int takes = Host.takes;
         isActiveAndEnabled = true;
-        PumpOpenXR();
+        RunLateFrame();
         Check(stopXR && openXRRequested && Host.takes == takes, "terminal stop");
         Check(coordinatorReleased, "managed coordinator leaked after terminal stop");
     }

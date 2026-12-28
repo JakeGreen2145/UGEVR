@@ -338,11 +338,9 @@ public partial class Injector
     {
         if (stopXR || openXR == null || desktopSuppression == null || !ViewmodelPass.BuiltIn || generation == 0)
             return;
-        if (currentCamera == null || !ReferenceEquals(currentCamera, openXR.SubmittedCamera) ||
-            !CameraLifetime.DesktopCandidate(currentCamera) || !ReferenceEquals(currentCamera, SelectCamera()))
+        if (currentCamera == null || !ReferenceEquals(currentCamera, openXR.SubmittedCamera))
             return;
         desktopSuppression.AfterPair(currentCamera, openXR.SubmittedSelection, generation);
-        desktopSuppression.BeforeDesktop(currentCamera, false);
     }
 
     // Separate method so the lambda capturing `status` does not hoist a closure

@@ -157,24 +157,7 @@ public partial class Injector
         v5 = retainedV5 = new V5Lease(path, launch.Resolve4x, launch.ScaleMilli, srpCoordinator);
         v5.Start(desktopSuppression);
         InitializeV5NativeInputHost();
-        if (desktopSuppression != null) StartCoroutine(RestoreV5DesktopAtEndOfFrame());
         Logger.LogInfo(launch.Resolve4x ? "UGEVR_V5_MONO starting 4x MSAA" : "UGEVR_V5_MONO starting");
-    }
-
-    // Restore before game Update scripts run. Update and PumpV5Mono also
-    // cover frames where Unity skips WaitForEndOfFrame.
-    System.Collections.IEnumerator RestoreV5DesktopAtEndOfFrame()
-    {
-        var end = new WaitForEndOfFrame();
-        while (!stopXR)
-        {
-            yield return end;
-            if (!stopXR)
-            {
-                try { desktopSuppression.BeforeUpdate(); }
-                catch (Exception error) { FailStandalone(error); }
-            }
-        }
     }
 
     Func<bool> CreateV5OwnershipCheck(Camera boundCamera)
@@ -196,8 +179,7 @@ public partial class Injector
         bool retired = v5.Tick(selected, previous != 0 ? null : CreateV5OwnershipCheck(selected));
         if (retired) ObserveVrPair(v5.LastRetired.Frame.DisplayTime);
         V5Presentation.AfterTick(runtimePacing, desktopSuppression, retired, v5.Submitting && !stopXR,
-            selected, v5.SelectionToken, v5.LastRetired.Frame.Generation,
-            retired && desktopSuppression != null ? SelectCamera() : null);
+            selected, v5.SelectionToken, v5.LastRetired.Frame.Generation);
         TickV5NativeInputHost();
         if (previous == 0 && v5.Revision != 0) ProbeV5Vrs();
         if (previous != 0 && v5.Revision != previous)

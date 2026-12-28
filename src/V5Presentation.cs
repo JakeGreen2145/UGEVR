@@ -7,7 +7,7 @@ namespace Ugevr
         // A pending fence keeps pacing but never buys a second desktop skip.
         // A reset, detached binding or no-render prediction leaves no pair in flight.
         internal static void AfterTick(RuntimePacing pacing, DesktopRenderSuppression desktop,
-            bool retired, bool submitting, Camera source, long selection, ulong generation, Camera selected)
+            bool retired, bool submitting, Camera source, long selection, ulong generation)
         {
             if (!submitting)
             {
@@ -16,9 +16,7 @@ namespace Ugevr
             }
             if (!retired) return;
             pacing?.OnValidPose();
-            if (desktop == null || !CameraLifetime.DesktopCandidate(source)) return;
-            desktop.AfterPair(source, selection, generation);
-            desktop.BeforeDesktop(selected, false);
+            desktop?.AfterPair(source, selection, generation);
         }
     }
 }
