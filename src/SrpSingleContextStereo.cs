@@ -397,6 +397,44 @@ namespace Ugevr
         RenderTexture leftTarget, rightTarget;
         EyeView sample;
 
+        // General SRP and the URP camera pass borrow the left camera. The
+        // dedicated HDRP pass supplies both cameras to preserve per-eye history.
+        SrpSecondaryEyeCamera secondaryEye;
+
+        internal static SrpSingleContextOutcome ExecuteBorrowed(ref SrpSingleContextEyeSession session,
+            StereoFrameExecutor frame, ISrpSingleContextStereoBridge bridge, Camera source,
+            ref SrpEyeView left, ref SrpEyeView right, D3D11VrsCamera vrs, Type urpData = null,
+            Type manager = null, EyeView sample = null, Camera predictedLeft = null, Camera predictedRight = null)
+        {
+            var kind = bridge.PipelineKind;
+            if (kind != RenderPipelineKind.Universal && kind != RenderPipelineKind.HighDefinition)
+                return SrpSingleContextOutcome.NotAttempted;
+            if (session == null) session = TryCreate(manager);
+            if (session == null || !session.IsValid || session.activeBridge != null)
+                return SrpSingleContextOutcome.NotAttempted;
+
+            var eye = session.secondaryEye;
+            if (eye == null || eye.Kind != kind)
+            {
+                eye?.Dispose();
+                eye = new SrpSecondaryEyeCamera(kind, urpData);
+                session.secondaryEye = eye;
+            }
+            try
+            {
+                if (!eye.Prepare(source, ref right, urpData != null, frame.DisableOcclusion, out var camera))
+                    return SrpSingleContextOutcome.NotAttempted;
+                var pipeline = UnityPipelineAccess.GetPipeline?.Invoke();
+                var outcome = session.ExecuteCameras(frame, bridge, source, camera, ref left, ref right,
+                    vrs, sample, predictedLeft: predictedLeft, predictedRight: predictedRight);
+                if ((outcome == SrpSingleContextOutcome.CompletedBothEyes || outcome == SrpSingleContextOutcome.LeftEyeOnlyFallback) &&
+                    pipeline != null && !UnityPipelineAccess.IsCurrent(pipeline))
+                    return SrpSingleContextOutcome.FailedMidPair;
+                return outcome;
+            }
+            finally { eye.ReleaseTarget(); }
+        }
+
         internal SrpSingleContextOutcome ExecuteCameras(StereoFrameExecutor frame, ISrpSingleContextStereoBridge bridge,
             Camera left, Camera right, ref SrpEyeView leftView, ref SrpEyeView rightView,
             D3D11VrsCamera vrs, EyeView evidence = null, bool privateLeft = false,
@@ -878,6 +916,8 @@ namespace Ugevr
             if (disposed) return;
             disposed = true;
             try { cameraEvents?.Dispose(); } catch { }
+            secondaryEye?.Dispose();
+            secondaryEye = null;
         }
     }
 
@@ -909,7 +949,7 @@ namespace Ugevr
         bool disposed;
 
         public bool IsValid => !disposed && valid;
-        public Camera Camera => eye1;
+        internal RenderPipelineKind Kind => kind;
 
         public SrpSecondaryEyeCamera(RenderPipelineKind kind, Type additionalDataTypeOverride = null)
         {
@@ -952,19 +992,13 @@ namespace Ugevr
             }
         }
 
-        public bool Prepare(
-            Camera source,
-            RenderTexture rightTarget,
-            Vector3 rightPosition,
-            Quaternion rightRotation,
-            Matrix4x4 rightView,
-            Matrix4x4 rightProjection,
+        public bool Prepare(Camera source, ref SrpEyeView right,
             bool requireNoPostProcessing,
             bool disableOcclusionCulling,
             out Camera preparedEye1)
         {
             preparedEye1 = null;
-            if (!IsValid || source == null || rightTarget == null)
+            if (!IsValid || source == null || right.Target == null)
                 return false;
 
             if (float.IsNaN(source.depth) || float.IsInfinity(source.depth) ||
@@ -1017,17 +1051,7 @@ namespace Ugevr
                 catch { return false; }
             }
 
-            eye1.CopyFrom(source);
-            eye1.enabled = false;
-            if (disableOcclusionCulling) eye1.useOcclusionCulling = false;
-            eye1.rect = source.rect.width > 0f && source.rect.height > 0f
-                ? source.rect : new Rect(0, 0, 1, 1);
-            eye1.targetTexture = rightTarget;
-            eye1.transform.position = rightPosition;
-            eye1.transform.rotation = rightRotation;
-            eye1.worldToCameraMatrix = rightView;
-            eye1.projectionMatrix = rightProjection;
-            eye1.ResetCullingMatrix();
+            right.PreparePrivate(source, eye1, disableOcclusionCulling);
             // URP's SortCameras compares (int)cam1.depth - (int)cam2.depth.
             // Guarantee Eye 0 always sorts strictly before Eye 1.
             if (kind == RenderPipelineKind.Universal)
@@ -1050,14 +1074,7 @@ namespace Ugevr
             return true;
         }
 
-        public void ReleaseTarget()
-        {
-            if (eye1 != null)
-            {
-                eye1.targetTexture = null;
-                eye1.rect = new Rect(0, 0, 1, 1);
-            }
-        }
+        public void ReleaseTarget() => SrpEyeView.ReleasePrivate(eye1);
 
         public void Dispose()
         {

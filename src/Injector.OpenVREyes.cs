@@ -90,8 +90,8 @@ public partial class Injector
 
         StereoPairProgress TryExecuteSingleContext(StereoFrameExecutor frameExecutor, RenderTexture left, RenderTexture right)
         {
-            if (!frameExecutor.SingleContextReady) return StereoPairProgress.None;
-            if (!OwnsTargets(left, right))
+            var bridge = frameExecutor.Host?.SingleContextBridge;
+            if (bridge == null || !OwnsTargets(left, right))
                 return StereoPairProgress.None;
 
             bool stacked = owner.viewport != null && owner.viewport.Stacked;
@@ -101,8 +101,6 @@ public partial class Injector
                 pairCaptureEnabled)
                 return StereoPairProgress.None;
 
-            var bridge = frameExecutor.Host.SingleContextBridge;
-            if (bridge == null || !bridge.IsValid) return StereoPairProgress.None;
             var pipeline = owner.srpCamera;
             if (pipeline != null && bridge.PipelineKind != pipeline.Pipeline) return StereoPairProgress.None;
 
@@ -113,7 +111,8 @@ public partial class Injector
             if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 9);
             var outcome = pipeline != null
                 ? pipeline.TryRenderPair(camera, eyeView, pairPipeline, ref leftView, ref rightView, frameExecutor, owner.vrsCamera)
-                : owner.TryRenderGeneralSrpSingleContextPair(camera, ref leftView, ref rightView, frameExecutor);
+                : SrpSingleContextEyeSession.ExecuteBorrowed(ref owner.srpSingleContextSession,
+                    frameExecutor, bridge, camera, ref leftView, ref rightView, owner.vrsCamera);
 
             if (outcome == SrpSingleContextOutcome.NotAttempted || outcome == SrpSingleContextOutcome.NotArmed)
             {
@@ -457,50 +456,5 @@ public partial class Injector
             if (owner.outerTaa != null && captureAdmission.CaptureBeforeUi) owner.outerTaa.Observe(i);
             return true;
         }
-    }
-
-    SrpSingleContextOutcome TryRenderGeneralSrpSingleContextPair(Camera eye0,
-        ref SrpEyeView left, ref SrpEyeView right, StereoFrameExecutor frameExecutor)
-    {
-        var bridge = frameExecutor.Host.SingleContextBridge;
-        if (bridge == null || !bridge.IsValid) return SrpSingleContextOutcome.NotAttempted;
-        var kind = bridge.PipelineKind;
-        if (kind != RenderPipelineKind.Universal && kind != RenderPipelineKind.HighDefinition)
-            return SrpSingleContextOutcome.NotAttempted;
-
-        if (srpSingleContextSession == null)
-        {
-            srpSingleContextSession = SrpSingleContextEyeSession.TryCreate();
-            if (srpSingleContextSession == null) return SrpSingleContextOutcome.NotAttempted;
-        }
-        if (srpSecondaryEye == null || srpSecondaryEyeKind != kind)
-        {
-            srpSecondaryEye?.Dispose();
-            srpSecondaryEye = new SrpSecondaryEyeCamera(kind);
-            srpSecondaryEyeKind = kind;
-            if (!srpSecondaryEye.IsValid)
-            {
-                srpSecondaryEye.Dispose();
-                srpSecondaryEye = null;
-                srpSecondaryEyeKind = RenderPipelineKind.BuiltIn;
-                return SrpSingleContextOutcome.NotAttempted;
-            }
-        }
-        Camera eye1;
-        if (!srpSecondaryEye.Prepare(eye0, right.Target, right.Position, right.Rotation, right.View, right.Projection,
-            requireNoPostProcessing: false, disableOcclusionCulling: frameExecutor.DisableOcclusion, out eye1))
-            return SrpSingleContextOutcome.NotAttempted;
-
-        try
-        {
-            var pipeline = UnityPipelineAccess.GetPipeline?.Invoke();
-            var outcome = srpSingleContextSession.ExecuteCameras(frameExecutor, bridge, eye0, eye1,
-                ref left, ref right, vrsCamera);
-            if ((outcome == SrpSingleContextOutcome.CompletedBothEyes || outcome == SrpSingleContextOutcome.LeftEyeOnlyFallback) &&
-                pipeline != null && !UnityPipelineAccess.IsCurrent(pipeline))
-                return SrpSingleContextOutcome.FailedMidPair;
-            return outcome;
-        }
-        finally { srpSecondaryEye?.ReleaseTarget(); }
     }
 }
