@@ -665,22 +665,15 @@ namespace Ugevr
     {
         static UrpCullResultsBridge activeInstance;
 
-        readonly SrpHookSet hooks;
-        readonly object pipelineAsset;
+        readonly SrpXrLayout layout;
         readonly SrpCullHook hook;
         SrpCullContext capture => hook.Context;
 
-        // Optional SRP Core 14+/17+ XRSystem.SetLayoutOverride reflection surface.
-        readonly SrpXrLayout layout;
-
-        bool valid;
-        bool disposed;
-
-        public bool IsValid => !disposed && valid && ReferenceEquals(activeInstance, this);
+        public bool IsValid => ReferenceEquals(activeInstance, this) && hook != null && hook.Valid;
         public bool IsInRenderContext => IsValid && capture.InRender;
         public bool IsRightEyeBound => IsValid && capture.RightEyeBound;
         public bool HasModernXrLayoutOverride => layout != null;
-        public bool HasActiveModernXrLayoutOverride => !disposed && layout != null && layout.Active;
+        public bool HasActiveModernXrLayoutOverride => IsValid && layout != null && layout.Active;
         public long CullCallsSkipped => capture.CullCallsSkipped;
         public long CrossContextRefusals => capture.CrossContextRefusals;
 
@@ -792,7 +785,6 @@ namespace Ugevr
             Type modernXrSystemType,
             Type modernXrPassType)
         {
-            this.pipelineAsset = pipelineAsset;
             if (!contextType.IsValueType || !resultsType.IsValueType || !paramsType.IsValueType)
                 return;
 
@@ -825,21 +817,12 @@ namespace Ugevr
             if (originalCullDelegate == null)
                 return;
 
-            hooks = new SrpHookSet(hookBackendOverride, "urp.cull");
+            var hooks = new SrpHookSet(hookBackendOverride, "urp.cull");
+            hook = new SrpCullHook(pipelineAsset, layout, hooks, interceptorType, cullMethod, originalCullDelegate);
             activeInstance = this;
             try
             {
-                hook = new SrpCullHook(interceptorType, cullMethod, originalCullDelegate);
-                var renderPrefix = typeof(UrpCullResultsBridge).GetMethod("BeforeUrpRender", BindingFlags.Static | BindingFlags.NonPublic);
-                var renderFinalizer = typeof(UrpCullResultsBridge).GetMethod("AfterUrpRender", BindingFlags.Static | BindingFlags.NonPublic);
-                hooks.Patch(renderMethod, renderPrefix, finalizer: renderFinalizer);
-
-                var cullTranspiler = typeof(UrpCullResultsBridge).GetMethod("TranspileRenderSingleCameraCull", BindingFlags.Static | BindingFlags.NonPublic);
-                hooks.Patch(renderSingleCameraMethod, transpiler: cullTranspiler);
-
-                if (!hook.Matched) return;
-
-                valid = true;
+                hook.Install(typeof(UrpCullResultsBridge), renderMethod, renderSingleCameraMethod);
             }
             catch
             {
@@ -849,10 +832,10 @@ namespace Ugevr
         }
 
         public bool TryCaptureLeftEyeCull(ulong cullToken, int cullingMask, ref object capturedHandle)
-            => IsValid && UnityPipelineAccess.IsCurrent(pipelineAsset) && capture.Capture(cullToken, ref capturedHandle);
+            => IsValid && hook.Capture(cullToken, ref capturedHandle);
 
         public bool TryBindRightEyeCull(ulong cullToken, object capturedHandle)
-            => IsValid && UnityPipelineAccess.IsCurrent(pipelineAsset) && capture.Bind(cullToken, capturedHandle);
+            => IsValid && hook.Bind(cullToken, capturedHandle);
 
         public void RestoreRightEyeCull() => capture.Restore();
 
@@ -865,30 +848,20 @@ namespace Ugevr
 
         public void Dispose()
         {
-            if (disposed) return;
-            disposed = true;
-            valid = false;
-            try { hook?.Dispose(); } catch { }
-            ClearModernXrLayoutOverride();
-            hooks?.Dispose();
-            if (ReferenceEquals(activeInstance, this))
-                activeInstance = null;
+            if (!ReferenceEquals(activeInstance, this)) return;
+            activeInstance = null;
+            hook.Dispose();
         }
 
-        static void BeforeUrpRender()
-        {
-            var inst = activeInstance;
-            if (inst != null && inst.IsValid) inst.capture.BeginRender();
-        }
+        static void BeforeRender() => activeInstance?.hook.BeginRender();
 
-        static Exception AfterUrpRender(Exception __exception)
+        static Exception AfterRender(Exception __exception)
         {
-            var inst = activeInstance;
-            if (inst != null) inst.capture.EndRender();
+            activeInstance?.capture.EndRender();
             return __exception;
         }
 
-        static IEnumerable<CodeInstruction> TranspileRenderSingleCameraCull(IEnumerable<CodeInstruction> instructions)
+        static IEnumerable<CodeInstruction> TranspileCull(IEnumerable<CodeInstruction> instructions)
             => activeInstance?.hook.Rewrite(instructions) ?? instructions;
 
         static MethodInfo FindUrpRenderSingleCameraMethod(Type urpType, Type contextType, BindingFlags flags)
