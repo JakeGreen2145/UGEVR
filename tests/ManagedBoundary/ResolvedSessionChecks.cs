@@ -96,7 +96,7 @@ static class ResolvedSessionChecks
         values.Clear();
         assert(!xr.Performance(false, .7f, 1, VrQualityPreset.Off, 0).Dynamic.Enabled,
             "A performance replacement refreshes the dynamic override");
-        var options = vr.InputOptions(new MotionSettings((key, fallback) => key == "Haptics" ? "true" : fallback));
+        var options = vr.InputOptions(new MotionSettings((key, fallback) => key == "Haptics" ? "true" : key == "Aim" ? "off" : fallback));
         assert(options.Haptics && options.Poses && options.Profiles && !options.WeaponMount,
             "Motion dependencies and explicit input opt-ins resolve together");
         values["UGEVR_FRAME_STANDALONE"] = "1";

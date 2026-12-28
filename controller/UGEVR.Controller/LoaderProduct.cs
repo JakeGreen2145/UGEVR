@@ -45,6 +45,8 @@ internal sealed partial class PlayerInspection
     internal const string NativeDirectory = "UGEVR";
     internal static readonly Dictionary<string, string> NativePayload = new(StringComparer.OrdinalIgnoreCase)
     {
+        [NativeDirectory + "/UGEVR.OpenXR.dll"] = "UgevrXr11Create",
+        ["UgevrUnityD3D12.dll"] = "UgevrD3D12Status",
         ["version.dll"] = "UgevrIl2CppProxy",
         [NativeDirectory + "/UgevrIl2CppPlayer.dll"] = "UgevrIl2CppTick",
         [NativeDirectory + "/" + Il2CppStereoRuntimeDllName] = "UgevrIl2Cpp_RenderStereoFrame",
@@ -268,6 +270,7 @@ internal sealed partial class PlayerInspection
             foreach (string path in NativePayload.Keys)
             {
                 var artifact = probe.Inspect(path, "il2cpp_native_runtime_candidate");
+                if (artifact.State == "absent" && path is "UGEVR/UGEVR.OpenXR.dll" or "UgevrUnityD3D12.dll") continue;
                 if (artifact.State == "absent")
                     throw new InvalidOperationException($"IL2CPP loader preflight refused (missing_native_runtime): {path} is required.");
                 if (!IsNativeComponent(artifact))

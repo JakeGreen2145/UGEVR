@@ -97,6 +97,7 @@ OpenVRFrame expected{};
 void* joinedToken;
 bool released, stale;
 unsigned calls;
+bool live;
 ULONG targetBaseline;
 
 struct Script final : IVRCompositor {
@@ -107,7 +108,7 @@ struct Script final : IVRCompositor {
         CHECK(bounds->uMin == 0 && bounds->uMax == 1 && bounds->vMin == 1 && bounds->vMax == 0);
         CHECK(flags == Submit_Default);
         auto* data = static_cast<D3D12TextureData_t*>(texture->handle);
-        CHECK(data->m_pResource == (calls ? second.Get() : first.Get()));
+        if (!live) CHECK(data->m_pResource == (calls ? second.Get() : first.Get()));
         CHECK(data->m_pCommandQueue == queue.Get() && data->m_nNodeMask == 0);
         Verify(device.Get(), queue.Get(), data->m_pResource, 0, calls ? 2 : 0, source);
         ++calls;
@@ -118,13 +119,18 @@ struct Script final : IVRCompositor {
 #pragma warning(disable:4100)
     void SetTrackingSpace( ETrackingUniverseOrigin eOrigin ) override { std::abort(); }
     ETrackingUniverseOrigin GetTrackingSpace() override { std::abort(); }
-    EVRCompositorError WaitGetPoses( VR_ARRAY_COUNT( unRenderPoseArrayCount ) TrackedDevicePose_t* pRenderPoseArray, uint32_t unRenderPoseArrayCount, VR_ARRAY_COUNT( unGamePoseArrayCount ) TrackedDevicePose_t* pGamePoseArray, uint32_t unGamePoseArrayCount ) override { std::abort(); }
+    EVRCompositorError WaitGetPoses( VR_ARRAY_COUNT( unRenderPoseArrayCount ) TrackedDevicePose_t* pRenderPoseArray, uint32_t unRenderPoseArrayCount, VR_ARRAY_COUNT( unGamePoseArrayCount ) TrackedDevicePose_t* pGamePoseArray, uint32_t unGamePoseArrayCount ) override {
+        CHECK(live && unRenderPoseArrayCount == 1 && unGamePoseArrayCount == 0);
+        pRenderPoseArray->bPoseIsValid = pRenderPoseArray->bDeviceIsConnected = true;
+        pRenderPoseArray->mDeviceToAbsoluteTracking.m[0][3] = 0.75f;
+        return VRCompositorError_None;
+    }
     EVRCompositorError GetLastPoses( VR_ARRAY_COUNT( unRenderPoseArrayCount ) TrackedDevicePose_t* pRenderPoseArray, uint32_t unRenderPoseArrayCount, VR_ARRAY_COUNT( unGamePoseArrayCount ) TrackedDevicePose_t* pGamePoseArray, uint32_t unGamePoseArrayCount ) override { std::abort(); }
     EVRCompositorError GetLastPoseForTrackedDeviceIndex( TrackedDeviceIndex_t unDeviceIndex, TrackedDevicePose_t *pOutputPose, TrackedDevicePose_t *pOutputGamePose ) override { std::abort(); }
     EVRCompositorError GetSubmitTexture( Texture_t *pOutTexture, bool *pNeedsFlush, EVRCompositorTextureUsage eUsage, const Texture_t *pTexture, const VRTextureBounds_t *pBounds = 0, EVRSubmitFlags nSubmitFlags = Submit_Default ) override { std::abort(); }
     EVRCompositorError SubmitWithArrayIndex( EVREye eEye, const Texture_t *pTexture, uint32_t unTextureArrayIndex, const VRTextureBounds_t *pBounds = 0, EVRSubmitFlags nSubmitFlags = Submit_Default ) override { std::abort(); }
     void ClearLastSubmittedFrame() override { std::abort(); }
-    void PostPresentHandoff() override { std::abort(); }
+    void PostPresentHandoff() override { CHECK(live && calls == 2); }
     bool GetFrameTiming( Compositor_FrameTiming *pTiming, uint32_t unFramesAgo = 0 ) override { std::abort(); }
     uint32_t GetFrameTimings( VR_ARRAY_COUNT( nFrames ) Compositor_FrameTiming *pTiming, uint32_t nFrames ) override { std::abort(); }
     float GetFrameTimeRemaining() override { std::abort(); }
@@ -224,4 +230,50 @@ void GetXRBinding(ID3D12Device*& gpu, ID3D12CommandQueue*& direct, ID3D12Resourc
 
 FIXTURE void HideQueue(int hidden) {
     api.GetCommandQueue = hidden ? +[]() -> ID3D12CommandQueue* { return nullptr; } : +[] { return queue.Get(); };
+}
+
+namespace {
+ComPtr<ID3D12Fence> unityFence;
+UINT64 nextFence = 1;
+Resource aux[4], resized[2];
+}
+
+FIXTURE vr::IVRCompositor* LiveSetup(ID3D12Resource** output) {
+    live = true;
+    OK(device->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&unityFence)));
+    api.GetFrameFence = [] { return unityFence.Get(); };
+    api.GetNextFrameFenceValue = [] { return nextFence; };
+    api.ExecuteCommandList = [](ID3D12GraphicsCommandList* list, int n, UnityGraphicsD3D12ResourceState* states) {
+        CHECK(n == 2 || n == 6);
+        for (int i = 0; i < n; ++i) {
+            CHECK(states[i].expected == states[i].current);
+            CHECK(states[i].expected == (i < 2 ? source : D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE));
+        }
+        ID3D12CommandList* lists[]{list};
+        queue->ExecuteCommandLists(1, lists);
+        OK(queue->Signal(unityFence.Get(), nextFence));
+        return nextFence++;
+    };
+    Commands setup(device.Get());
+    for (unsigned i = 0; i < 6; ++i) {
+        auto& resource = i < 4 ? aux[i] : resized[i-4];
+        resource = Texture2D(device.Get(), 1, i < 4 ? width : width+1, i < 2 ? DXGI_FORMAT_R32_TYPELESS :
+            i < 4 ? DXGI_FORMAT_R16G16_FLOAT : DXGI_FORMAT_R8G8B8A8_UNORM);
+        output[i] = resource.Get();
+        D3D12_RESOURCE_BARRIER b{};
+        b.Transition = {output[i], 0, rt, i < 4 ? D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE : source};
+        setup.list->ResourceBarrier(1, &b);
+    }
+    setup.Run(queue.Get());
+    return &script;
+}
+
+FIXTURE void LiveTransition(int restore) {
+    Commands setup(device.Get());
+    for (auto* resource : {left.Get(), right.Get()}) {
+        D3D12_RESOURCE_BARRIER b{};
+        b.Transition = {resource, 0, restore ? source : rt, restore ? rt : source};
+        setup.list->ResourceBarrier(1, &b);
+    }
+    setup.Run(queue.Get());
 }

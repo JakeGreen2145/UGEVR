@@ -58,7 +58,7 @@ struct VrControllerPairState {
 
 struct XInputFallbackConfig {
     DWORD targetUserIndex = 0;
-    XInputFallbackMode mode = XInputFallbackMode::FallbackWhenUnplugged;
+    XInputFallbackMode mode = XInputFallbackMode::MergeWithPhysical;
     uint32_t sixDofSuppressionMask = SuppressNone;
     float stickDeadzone = 0.08f;
     float gripDigitalThreshold = 0.55f;
@@ -100,6 +100,9 @@ public:
     // Called from VR pose/action polling thread.
     void UpdateVrState(const VrControllerPairState& state) noexcept;
 
+    // Cooperative readers have access only to an enabled target slot.
+    [[nodiscard]] DWORD ReadTarget(DWORD slot, XINPUT_STATE* state) noexcept;
+
     // Called from hooked XInput entry points on Unity's main or input threads.
     [[nodiscard]] DWORD GetState(DWORD dwUserIndex, XINPUT_STATE* pState) noexcept;
     [[nodiscard]] DWORD GetStateEx(DWORD dwUserIndex, XINPUT_STATE* pState) noexcept;
@@ -116,7 +119,7 @@ public:
         bool includeGuideButton) noexcept;
 
 private:
-    DWORD GetStateInternal(DWORD dwUserIndex, XINPUT_STATE* pState, bool includeGuide) noexcept;
+    DWORD GetStateInternal(DWORD dwUserIndex, XINPUT_STATE* pState, bool includeGuide, bool targetOnly = false) noexcept;
     void ClearHapticsLocked() noexcept;
     void RefreshCachedVrPadLocked() noexcept;
     static SHORT FloatAxisToShort(float value, float deadzone) noexcept;

@@ -10,11 +10,14 @@ Push-Location $work.FullName
 try {
     $env:INCLUDE = $tools.Include
     $env:LIB = $tools.Lib
-    Copy-Item -LiteralPath "$runtime\UniversalNativeInput.dll" -Destination UniversalNativeInputAbiTest.dll
+    Copy-Item -LiteralPath "$repo\vendor\openvr_api.dll" -Destination .
     & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /FeInput.exe "$repo\tests\native\UniversalNativeInputAbiContract.cpp"
     if ($LASTEXITCODE) { throw 'Input ABI consumer build failed.' }
-    & .\Input.exe
-    if ($LASTEXITCODE) { throw 'Production input ABI failed.' }
+    foreach ($bridge in 'UnityVRRenderBridge.dll', 'UGEVR.OpenXR.dll') {
+        Copy-Item -LiteralPath "$runtime\$bridge" -Destination UniversalNativeInputAbiTest.dll -Force
+        & .\Input.exe
+        if ($LASTEXITCODE) { throw "Production input ABI failed for $bridge." }
+    }
 
     & dotnet build "$repo\tests\LuaBridge" -c Release -p:Platform=x64
     if ($LASTEXITCODE) { throw 'Lua consumer build failed.' }

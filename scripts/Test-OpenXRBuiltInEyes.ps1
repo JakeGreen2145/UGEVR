@@ -23,7 +23,9 @@ try {
     if ($LASTEXITCODE) { throw 'V5 eye producer checks failed.' }
 
     & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror /optimize+ `
-        /define:NET35,UGEVR_OPENXR_DEPTH,UGEVR_SRP_WARP_CONTRACT /out:$exe @baseSources `
+        /unsafe /define:NET35,UGEVR_OPENXR_DEPTH,UGEVR_SRP_WARP_CONTRACT,UGEVR_MONO_D3D12 /out:$exe @baseSources `
+        src\UnityD3D12Eyes.cs src\UnityD3D12Mono.cs src\UnityD3D12Scheduler.cs src\UnityD3D12OpenXR.cs `
+        src\UnityD3D12OpenVROwner.cs tests\UnityD3D12EyesContract.cs `
         src\OpenXRD3D11Depth.cs src\OpenXRSpaceWarp.cs
     if ($LASTEXITCODE) { throw 'SRP SpaceWarp compilation failed.' }
     & $exe srp-warp

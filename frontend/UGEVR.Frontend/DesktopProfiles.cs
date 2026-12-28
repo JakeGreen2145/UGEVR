@@ -144,7 +144,7 @@ internal static partial class Program
         string? sharedProfile;
         bool pending;
 
-        internal static readonly string[] Operations = ["Review", "Import ZIP", "Add alternate", "Export shared", "Convert UEVR", "Rollback"];
+        internal static readonly string[] Operations = ["Review", "Import ZIP", "Add alternate", "Export shared", "Convert UEVR", "Rollback", "Modding && Lua"];
 
         internal DesktopProfiles(LibraryGame game, string build, string root, System.Drawing.Font? font = null,
             string operation = "Review")
@@ -169,7 +169,7 @@ internal static partial class Program
             Func<Task> Command(string name) => name switch
             {
                 "Import ZIP" => Import, "Add alternate" => StoreAlternate, "Export shared" => Export,
-                "Convert UEVR" => Convert, "Rollback" => Rollback, _ => Review
+                "Modding && Lua" => Components, "Convert UEVR" => Convert, "Rollback" => Rollback, _ => Review
             };
             foreach (var name in Operations) Add(name, Command(name));
             commands.Controls.Add(rollbackId);
@@ -313,6 +313,92 @@ internal static partial class Program
             if (picker.ShowDialog(this) != DialogResult.OK) return;
             if (await ReviewShared(this, game, root, build, null, picker.FileName))
                 notice.Text = "Alternate stored. Select it under Launch profile to use it.";
+        }
+
+        async Task Components()
+        {
+            using var picker = new OpenFileDialog { Filter = "Component packages (*.zip)|*.zip", CheckFileExists = false,
+                Title = "Review package or choose a missing ZIP path to revoke" };
+            if (picker.ShowDialog(this) != DialogResult.OK) return;
+            string archive = picker.FileName;
+            string[] scope = ["--archive", archive, "--storage-root", root, "--game-id", game.GameId];
+            async Task<Dictionary<string, string>> Request(string operation, params string[] options)
+            {
+                var (exit, text) = await Query(["profile", operation, .. scope, .. options]);
+                var receipt = FlatYaml.Parse(text);
+                if (exit != 0) throw new IOException(receipt.GetValueOrDefault("error", "Component request refused."));
+                if (receipt["schema_version"] != "1" || receipt["game_id"] != game.GameId ||
+                    receipt["archive_path"] != archive || receipt["execution_authorized"] != "false")
+                    throw new IOException("Unexpected component receipt.");
+                return receipt;
+            }
+
+            using var dialog = new Form { Text = "Package components", Font = Font, ClientSize = new(700, 460),
+                MinimumSize = new(460, 320), StartPosition = FormStartPosition.CenterParent };
+            DesktopTheme.Apply(dialog);
+            var report = new TextBox { Dock = DockStyle.Fill, ReadOnly = true, Multiline = true,
+                ScrollBars = ScrollBars.Vertical, AccessibleName = "Component review" };
+            DesktopTheme.Style(report);
+            var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true };
+            var kind = new ComboBox { DropDownStyle = ComboBoxStyle.DropDownList, AccessibleName = "Component type" };
+            DesktopTheme.Style(kind);
+            kind.Items.AddRange(["native", "managed", "lua"]);
+            kind.SelectedIndex = 0;
+            var approve = new Button { Text = "Approve selection", AutoSize = true, Enabled = false };
+            var revoke = new Button { Text = "Revoke", AutoSize = true };
+            DesktopTheme.Style(approve);
+            DesktopTheme.Style(revoke);
+            actions.Controls.AddRange([kind, approve, revoke]);
+            dialog.Controls.AddRange([report, actions]);
+            string summary = $"Game {game.GameId}   ·   {game.Executable}\r\nBuild {build}\r\n{archive}\r\n" +
+                "Publisher unverified. Offline selection does not authorize execution.\r\n";
+            Dictionary<string, string>? review = null;
+            try
+            {
+                review = await Request("inspect-components", "--build-sha256", build);
+                if (review["build_sha256"] != build || review["executable_components"] == "none")
+                    throw new IOException("No compatible executable components.");
+                if (review["publisher_trust"] != "unverified" || !ProfileStore.ValidHash(review["package_sha256"]))
+                    throw new IOException("Invalid package identity.");
+                summary += $"Package SHA-256 {review["package_sha256"]}\r\n";
+                foreach (var name in review["executable_components"].Split(','))
+                {
+                    if (!kind.Items.Contains(name) || !ProfileStore.ValidHash(review[name + "_sha256"]) ||
+                        !ProfileStore.ValidHash(review[name + "_plan_sha256"])) throw new IOException("Invalid component.");
+                    summary += $"\r\n{name}  ·  {review[name + "_selection"]}  ·  {Display(review[name + "_path"])}" +
+                        $"\r\nSHA-256 {review[name + "_sha256"]}\r\n";
+                }
+                kind.SelectedItem = review["executable_components"].Split(',')[0];
+                void UpdateApproval() => approve.Enabled = review["executable_components"].Split(',').Contains(kind.Text);
+                kind.SelectedIndexChanged += (_, _) => UpdateApproval();
+                UpdateApproval();
+            }
+            catch (Exception error) when (DesktopLibrary.IsLibraryError(error))
+            {
+                summary += Display(error.Message) + " Only path-based revocation is available.";
+            }
+            report.Text = summary;
+            approve.Click += (_, _) => dialog.DialogResult = DialogResult.Yes;
+            revoke.Click += (_, _) => dialog.DialogResult = DialogResult.No;
+            var result = dialog.ShowDialog(this);
+            if (result is not (DialogResult.Yes or DialogResult.No)) return;
+            bool select = result == DialogResult.Yes;
+            string component = kind.Text;
+            if (!Confirm(select ? "Approve offline selection" : "Revoke selection", summary +
+                $"\r\n{(select ? "Approve these exact bytes for" : "Revoke all prior reviews at this path for")} {component}?")) return;
+            string[] change = ["--component", component];
+            if (select)
+            {
+                await VerifyBuild();
+                change = [.. change, "--build-sha256", build, "--expected-plan", review![component + "_plan_sha256"]];
+            }
+            var saved = await Request(select ? "select-component" : "revoke-component", change);
+            if (saved["component"] != component || saved["selection"] != (select ? "selected" : "unselected") ||
+                select && (saved["plan_sha256"] != review![component + "_plan_sha256"] ||
+                    saved["package_sha256"] != review["package_sha256"] || saved[component + "_sha256"] != review[component + "_sha256"]))
+                throw new IOException("Component selection is unconfirmed. Review the package again.");
+            details.Text = summary;
+            notice.Text = $"{component} selection {(select ? "recorded" : "revoked")}. No code was executed.";
         }
 
         async Task Import()

@@ -36,16 +36,17 @@ try {
     & $tools.Compiler @flags /LD /FeUgevrUnityD3D12.dll @plugin
     if ($LASTEXITCODE -ne 0) { throw 'Unity plugin compilation failed.' }
     $tests = 'Adapter','Plugin'
-    if ($IncludeScheduler) { $tests += 'Scheduler','SchedulerShutdown','SchedulerXR','SchedulerXRDestroy' }
+    if ($IncludeScheduler) { $tests += 'Scheduler','SchedulerShutdown','SchedulerXR','SchedulerXRDestroy','SchedulerMonoVR','SchedulerMonoXR','SchedulerMonoFault','SchedulerMonoStop' }
     foreach ($test in $tests) {
         if ($test -eq 'Scheduler') {
             & $tools.Compiler @flags /LD /FeSchedulerFixture.dll d3d12.lib dxgi.lib `
                 (Join-Path $repo 'tests\native\UnityD3D12SchedulerFixture.cpp') `
                 (Join-Path $repo 'tests\native\UnityD3D12OpenXRFixture.cpp')
             if ($LASTEXITCODE -ne 0) { throw 'D3D12 scheduler fixture compilation failed.' }
-            & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /warnaserror /out:Scheduler.exe `
+            & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /platform:x64 /warnaserror /unsafe /define:UGEVR_MONO_D3D12 /out:Scheduler.exe `
                 (Join-Path $repo 'src\UnityD3D12Scheduler.cs') (Join-Path $repo 'tests\UnityD3D12SchedulerContract.cs') `
                 (Join-Path $repo 'src\UnityD3D12OpenXR.cs') (Join-Path $repo 'tests\UnityD3D12OpenXRContract.cs') `
+                (Join-Path $repo 'src\UnityD3D12Mono.cs') (Join-Path $repo 'tests\UnityD3D12MonoContract.cs') `
                 (Join-Path $repo 'src\UnityD3D12OpenVROwner.cs')
         } elseif ($test -notlike 'Scheduler*') {
             # The plugin contract must resolve the DLL exports, with no implementation linked in.
@@ -59,6 +60,7 @@ try {
         if ($test -eq 'SchedulerShutdown') { $start.Arguments = 'shutdown' }
         if ($test -eq 'SchedulerXR') { $start.Arguments = 'xr' }
         if ($test -eq 'SchedulerXRDestroy') { $start.Arguments = 'xr destroy' }
+        if ($test -like 'SchedulerMono*') { $start.Arguments = 'mono ' + $test.Substring(13) }
         $start.WorkingDirectory = $output.FullName
         $start.UseShellExecute = $false
         $start.CreateNoWindow = $true

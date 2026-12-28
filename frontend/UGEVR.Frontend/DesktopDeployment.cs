@@ -5,14 +5,13 @@ using UGEVR.Controller;
 namespace UGEVR.Frontend;
 
 // Resolve only the distribution containing the running frontend. The game and
-// the current working directory are never sources for the deployment scripts.
+// the current working directory are never sources for deployment files.
 internal sealed class DesktopDeployment
 {
     readonly string root;
     readonly byte[] manifest;
     readonly string payloadName;
     internal string Payload => Path.Combine(root, payloadName);
-    internal string Script => Path.Combine(root, "scripts", "Deploy-Session.ps1");
     const string Incomplete = "Open UGEVR.Frontend.exe from the controller folder of a complete, extracted UGEVR package to set up this game.";
 
     DesktopDeployment(string root, string payloadName)
@@ -37,18 +36,19 @@ internal sealed class DesktopDeployment
 
     internal string[] Arguments(string executable)
     {
-        string[] deployment = ["--game-root", Path.GetDirectoryName(executable)!, "--distribution-root", Payload,
-                               "--deployment-script", Script];
+        string[] deployment = ["--game-root", Path.GetDirectoryName(executable)!, "--distribution-root", Payload];
         return payloadName == "payload-il2cpp" ? [.. deployment, "--game-arg", "-force-d3d11"] : deployment;
     }
 
     // The trusted package's manifest records the exact shipped files. Check the
-    // entire payload because Deploy-Session copies every file in that directory.
+    // entire payload because the controller copies files from that directory.
     internal void Verify()
     {
         var expected = new Dictionary<string, string>(StringComparer.Ordinal);
         using var reader = new StringReader(System.Text.Encoding.UTF8.GetString(manifest));
-        while (reader.ReadLine() is { } line && line != "files:") { }
+        string? line;
+        do { line = reader.ReadLine(); } while (line != null && line != "files:");
+        if (line == null) throw new IOException(Incomplete);
         const string filePrefix = "  - path: ", hashPrefix = "    sha256: ";
         while (reader.ReadLine() is { } entry)
         {
@@ -57,7 +57,8 @@ internal sealed class DesktopDeployment
                 JsonSerializer.Deserialize<string>(entry[filePrefix.Length..]) is not { } name ||
                 JsonSerializer.Deserialize<string>(digest[hashPrefix.Length..]) is not { } hash)
                 throw new IOException(Incomplete);
-            if (name.StartsWith(payloadName + "/", StringComparison.Ordinal) ||
+            if (name.StartsWith("payload/", StringComparison.Ordinal) ||
+                name.StartsWith("payload-il2cpp/", StringComparison.Ordinal) ||
                 name is "scripts/Deploy-Session.ps1" or "scripts/Deployment-Receipt.ps1")
             {
                 if (!expected.TryAdd(name, hash)) throw new IOException(Incomplete);
@@ -67,19 +68,25 @@ internal sealed class DesktopDeployment
             ? ["version.dll", "UGEVR/UgevrIl2CppPlayer.dll", "UGEVR/UgevrIl2CppStereoRuntime.dll", "UGEVR/openvr_api.dll"]
             : ["BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll", "UnityVRRenderBridge.dll", "openvr_api.dll"];
         if (required.Any(file => !expected.ContainsKey(payloadName + "/" + file))) throw new IOException(Incomplete);
-        CheckFile(Script);
-        CheckFile(Path.Combine(root, "scripts", "Deployment-Receipt.ps1"));
-        ProfileStore.CheckPath(Payload);
-        var directories = new Stack<string>();
-        directories.Push(Payload);
-        while (directories.TryPop(out var directory))
+        foreach (var script in new[] { "scripts/Deploy-Session.ps1", "scripts/Deployment-Receipt.ps1" })
+            if (expected.ContainsKey(script)) CheckFile(Path.Combine(root, script));
+
+        foreach (var folder in new[] { "payload", "payload-il2cpp" })
         {
-            foreach (var path in Directory.EnumerateFileSystemEntries(directory))
+            var payload = Path.Combine(root, folder);
+            ProfileStore.CheckPath(payload);
+            if (!Directory.Exists(payload)) continue;
+            var directories = new Stack<string>();
+            directories.Push(payload);
+            while (directories.TryPop(out var directory))
             {
-                var attributes = File.GetAttributes(path);
-                if ((attributes & FileAttributes.ReparsePoint) != 0) throw new IOException(Incomplete);
-                if ((attributes & FileAttributes.Directory) != 0) directories.Push(path);
-                else CheckFile(path);
+                foreach (var path in Directory.EnumerateFileSystemEntries(directory))
+                {
+                    var attributes = File.GetAttributes(path);
+                    if ((attributes & FileAttributes.ReparsePoint) != 0) throw new IOException(Incomplete);
+                    if ((attributes & FileAttributes.Directory) != 0) directories.Push(path);
+                    else CheckFile(path);
+                }
             }
         }
         if (expected.Count != 0) throw new IOException(Incomplete);

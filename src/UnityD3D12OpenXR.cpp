@@ -229,13 +229,14 @@ void XRState::RenderStep(UnityAdapter* adapter, int id, const Stereo& pair, uint
     if (step == XRStep::Start || step == XRStep::StartSteam || step == XRStep::StartSteamSrp) {
         try {
             sessionQueue = queue;
-            instance.emplace(counter, openxr::D3D12Instance::IsDepthHandoffEnvEnabled(), requestEyeGaze);
+            instance.emplace(counter, monoWarp.value_or(openxr::D3D12Instance::IsDepthHandoffEnvEnabled()),
+                             requestEyeGaze, monoWarp.value_or(false));
             if (!instance->Open(host.get, host.destroy) ||
                 !instance->CreateSession(adapter->Device(), queue, steam ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R8G8B8A8_UNORM,
                                          steam ? 2u : 1u))
                 return Stop();
             if (!steam && instance->Status().depthEnabled && instance->Status().spaceWarpEnabled &&
-                ResolveDepthMotionSubmitEnabledFromEnv()) {
+                monoWarp.value_or(ResolveDepthMotionSubmitEnabledFromEnv())) {
                 warp = std::make_shared<LiveSpaceWarp>(adapter->Device(), queue,
                     instance->Status().width, instance->Status().height);
                 if (!instance->AttachProjection(warp)) return Stop();
@@ -245,6 +246,11 @@ void XRState::RenderStep(UnityAdapter* adapter, int id, const Stereo& pair, uint
             if (steam) {
                 auto hands = std::make_unique<openxr::Actions>(host.get, openxr::ActionMailbox::Receive,
                     &steam->actions, openxr::ActionBindings{}, openxr::ActionScope::RightTrigger);
+                hands->gaze = std::move(gaze);
+                if (!instance->AttachInput(std::move(hands))) return Stop();
+            } else if (motion.enabled) {
+                auto hands = std::make_unique<openxr::Actions>(host.get, openxr::ActionMailbox::Receive,
+                    &motion, motion.bindings, openxr::ActionScope::FullPair, &motion.feedback);
                 hands->gaze = std::move(gaze);
                 if (!instance->AttachInput(std::move(hands))) return Stop();
             } else if (gaze && !instance->AttachInput(std::move(gaze))) return Stop();
@@ -408,7 +414,7 @@ void XRState::RenderStep(UnityAdapter* adapter, int id, const Stereo& pair, uint
                 if (steam->srp) report.phase = XRPhase::RenderingSrp;
                 else startSteamProducer(false);
             } else {
-                if (instance->Status().eyeGazeSupported) (void)instance->SampleInput(report.frame);
+                if (motion.enabled || instance->Status().eyeGazeSupported) (void)instance->SampleInput(report.frame);
                 report.phase = XRPhase::Predicted;
             }
         }

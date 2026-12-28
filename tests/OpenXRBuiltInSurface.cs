@@ -54,7 +54,7 @@ namespace UnityEngine.Rendering
         public static object renderPipelineAsset { get; set; }
     }
     public enum TextureDimension { Tex2D }
-    public enum GraphicsDeviceType { Direct3D11 }
+    public enum GraphicsDeviceType { Direct3D11, Direct3D12 }
     public class CommandBuffer : IDisposable
     {
 #if UGEVR_SRP_WARP_CONTRACT
@@ -63,6 +63,7 @@ namespace UnityEngine.Rendering
         internal RenderTexture motion, target;
         public void IssuePluginEventAndData(IntPtr callback, int value, IntPtr data) { ticket = value; }
         public void SetRenderTarget(RenderTexture vectors, RenderTexture depth) { motion = vectors; target = depth; }
+        public void Blit(BuiltinRenderTextureType type, RenderTexture dest) {}
         public void SetRenderTarget(BuiltinRenderTextureType type) {}
         public void Clear() { ticket = 0; motion = target = null; }
 #elif UGEVR_OPENXR_DEPTH
@@ -97,6 +98,7 @@ namespace UnityEngine
     }
     static class GL
     {
+        public static void Flush() {}
         public static bool sRGBWrite;
         public static bool invertCulling;
         public static void PushMatrix() {}
@@ -134,6 +136,7 @@ namespace UnityEngine
     }
     static class Graphics
     {
+        public static void Blit(RenderTexture src, RenderTexture dst) { ++Blits; }
         internal static int Blits;
         internal static Action<RenderTexture, RenderTexture> OnBlit = delegate {};
         public static void Blit(RenderTexture source, RenderTexture destination, Vector2 scale, Vector2 offset)

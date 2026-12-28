@@ -143,7 +143,7 @@ public partial class Injector
             configuredSrpNeutralizePostFx: configuredSrpNeutralizePostFx,
             rawDynamicResolution: configuredDynamicResolutionRaw,
             rawDynamicResolutionMinScale: configuredDynamicMinScaleRaw,
-            rawVrQualityPreset: configuredVrQualityPresetRaw,
+            rawVrQualityPreset: RuntimeSettings.Read("UGEVR_VR_QUALITY_PRESET") ?? configuredVrQualityPresetRaw,
             rawHdrpVrPerformanceMode: frameHdrpModeBound ? configuredHdrpVrModeRaw : UnifiedPerformancePreset.AutoSettingToken,
             defaultHdrpMode: hdrpDefault,
             rawBuiltInShadowReuse: configuredBuiltInShadowReuseRaw);

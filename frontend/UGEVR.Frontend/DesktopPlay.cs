@@ -25,6 +25,7 @@ internal static partial class Program
         string? inspectionBuild;
         string inspection = "", profileError = "", sessionError = "";
         ProfileResolution? profile;
+        string? adapterRoute;
         bool motionSupported;
         int inspectionVersion;
         string ProfilesRoot => Path.Combine(DataRoot, "profiles");
@@ -150,6 +151,7 @@ internal static partial class Program
         internal void PresentInspection(JsonElement report)
         {
             var adapter = AdapterLaunch.FromReport(report);
+            adapterRoute = adapter.Route;
             inspection = $"Adapter route: {adapter.Route}\r\n{adapter.NextStep}\r\nInputs: {adapter.InputsSha256}";
             inspectionBuild = null;
             if (report.GetProperty("evidence_complete").GetBoolean() &&

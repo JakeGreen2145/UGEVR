@@ -189,6 +189,8 @@ struct UgevrIl2CppEyeEventsC {
 // detach the hooks and enqueue retirement followed by cleanup after all eye
 // work, even on failure. A zero VRS event ID means no event.
 // All supplied events must execute via the graphics command stream.
+// When d3d11 is zero a supplied callback receives empty events around
+// Camera.Render for CPU scheduling only, including on D3D12.
 using UgevrIl2CppScheduleEyeFn = void (__cdecl *)(void* user, void* camera, uint32_t eye,
     uint32_t afterRender, const UgevrIl2CppEyeEventsC* events);
 

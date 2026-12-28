@@ -18,6 +18,16 @@ SHORT ClampAxisSum(int32_t sum) noexcept {
     return static_cast<SHORT>(sum);
 }
 
+// Ignore physical center noise only while the other stick contributes.
+// An idle VR stick must preserve even small deliberate physical movements.
+void MergeStick(SHORT px, SHORT py, SHORT vx, SHORT vy, int deadzone, SHORT& x, SHORT& y) noexcept {
+    if ((vx || vy) && int64_t{px} * px + int64_t{py} * py <= deadzone * deadzone) {
+        px = py = 0;
+    }
+    x = ClampAxisSum(px + vx);
+    y = ClampAxisSum(py + vy);
+}
+
 bool GamepadEqual(const XINPUT_GAMEPAD& a, const XINPUT_GAMEPAD& b) noexcept {
     return a.wButtons == b.wButtons &&
            a.bLeftTrigger == b.bLeftTrigger &&
@@ -196,10 +206,10 @@ XINPUT_GAMEPAD NativeXInputFallback::MergeGamepads(
     out.wButtons = static_cast<WORD>(physical.wButtons | vr.wButtons);
     out.bLeftTrigger = (std::max)(physical.bLeftTrigger, vr.bLeftTrigger);
     out.bRightTrigger = (std::max)(physical.bRightTrigger, vr.bRightTrigger);
-    out.sThumbLX = ClampAxisSum(static_cast<int32_t>(physical.sThumbLX) + static_cast<int32_t>(vr.sThumbLX));
-    out.sThumbLY = ClampAxisSum(static_cast<int32_t>(physical.sThumbLY) + static_cast<int32_t>(vr.sThumbLY));
-    out.sThumbRX = ClampAxisSum(static_cast<int32_t>(physical.sThumbRX) + static_cast<int32_t>(vr.sThumbRX));
-    out.sThumbRY = ClampAxisSum(static_cast<int32_t>(physical.sThumbRY) + static_cast<int32_t>(vr.sThumbRY));
+    MergeStick(physical.sThumbLX, physical.sThumbLY, vr.sThumbLX, vr.sThumbLY,
+               XINPUT_GAMEPAD_LEFT_THUMB_DEADZONE, out.sThumbLX, out.sThumbLY);
+    MergeStick(physical.sThumbRX, physical.sThumbRY, vr.sThumbRX, vr.sThumbRY,
+               XINPUT_GAMEPAD_RIGHT_THUMB_DEADZONE, out.sThumbRX, out.sThumbRY);
     return out;
 }
 
@@ -211,7 +221,12 @@ DWORD NativeXInputFallback::GetStateEx(DWORD dwUserIndex, XINPUT_STATE* pState) 
     return GetStateInternal(dwUserIndex, pState, true);
 }
 
-DWORD NativeXInputFallback::GetStateInternal(DWORD dwUserIndex, XINPUT_STATE* pState, bool includeGuide) noexcept {
+DWORD NativeXInputFallback::ReadTarget(DWORD slot, XINPUT_STATE* state) noexcept {
+    return GetStateInternal(slot, state, false, true);
+}
+
+DWORD NativeXInputFallback::GetStateInternal(
+    DWORD dwUserIndex, XINPUT_STATE* pState, bool includeGuide, bool targetOnly) noexcept {
     if (!pState) return ERROR_BAD_ARGUMENTS;
     if (dwUserIndex >= XUSER_MAX_COUNT) return ERROR_DEVICE_NOT_CONNECTED;
 
@@ -223,6 +238,8 @@ DWORD NativeXInputFallback::GetStateInternal(DWORD dwUserIndex, XINPUT_STATE* pS
     {
         std::lock_guard<std::mutex> lock(mutex_);
         cfg = config_;
+        if (targetOnly && (cfg.mode == XInputFallbackMode::Disabled || dwUserIndex != cfg.targetUserIndex))
+            return ERROR_DEVICE_NOT_CONNECTED;
         real = real_;
         vrActive = vrState_.left.connected || vrState_.right.connected;
         if (cfg.mode == XInputFallbackMode::Disabled || dwUserIndex != cfg.targetUserIndex || !vrActive) {

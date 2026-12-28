@@ -9,6 +9,7 @@ $player = Join-Path $fixture 'Synthetic Game'
 $checks = Join-Path $fixture 'checks'
 $data = Join-Path $fixture 'data'
 $previousHome = $env:UGEVR_FRONTEND_HOME
+$previousPath = $env:PATH
 try {
     & python -B (Join-Path $PSScriptRoot 'create_install_player.py') $player
     if ($LASTEXITCODE) { throw 'Could not stage the synthetic Mono markers.' }
@@ -23,6 +24,12 @@ try {
     $null = New-Item -ItemType Directory -Path $env:UGEVR_FRONTEND_HOME
     $game = @{ Executable = (Join-Path $player 'Example.exe'); GameId = 'steam:100' }
     @{ Games = @($game); Selected = $null } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $env:UGEVR_FRONTEND_HOME 'library.json')
+    $env:PATH = ($previousPath -split ';' | Where-Object {
+        $_ -and !(Test-Path -LiteralPath (Join-Path $_.Trim('"') 'pwsh.exe') -PathType Leaf)
+    }) -join ';'
+    if (Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue) {
+        throw 'Desktop lifecycle must run without pwsh.exe on PATH.'
+    }
     'SAVE personal 0' | & (Join-Path $controller 'UGEVR.Frontend.exe') edit-profile --storage-root (Join-Path $data 'profiles') --game-id $game.GameId --scope personal --setting Tracking.UnitsPerMeter --value 2
     if ($LASTEXITCODE) { throw 'Could not save the synthetic player profile.' }
     & dotnet run --project (Join-Path $PSScriptRoot 'DesktopLaunchLifecycle') -c Release -- $controller $data $player
@@ -32,5 +39,6 @@ try {
     throw
 } finally {
     $env:UGEVR_FRONTEND_HOME = $previousHome
+    $env:PATH = $previousPath
 }
 Remove-Item -LiteralPath $fixture -Recurse -Force

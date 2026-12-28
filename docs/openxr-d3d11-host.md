@@ -29,7 +29,7 @@ into the output directory. Use an empty directory or a previous build.
 | `UGEVR.OpenXR.dll` | D3D11 host with pose publishing, actions, gaze and native input |
 | `UgevrUnityD3D12.dll` | Unity v7 graphics plugin with OpenVR and OpenXR scheduler exports |
 | `UgevrLuaBridge.dll` | Restricted Lua pose and action adapters. The older SDK sample imports the pose adapter as `UGEVRLuaPose.dll`. |
-| `UniversalNativeInput.dll` | Standalone controller, gamepad and keyboard/mouse fallback ABI |
+
 
 These are native build outputs. Supply the managed injector and loader separately.
 The presence of the Lua DLL grants no script approval. Retain the applicable
@@ -76,7 +76,8 @@ Inspection reports `runtime_selection` separately from compatibility. Unity 5.x
 Mono uses the camera and equality signatures in the monolithic UnityEngine
 assembly. Supply a compatible `UnityVRInjector.V5.dll` alongside
 `UnityVRInjector.dll` in the distribution's `BepInEx/plugins/UnityVRInjector`
-directory. Transient deployment stages only the selected assembly under the
+directory. The Windows release uses public modular Unity stubs and does not
+include this legacy assembly. Transient deployment stages only the selected assembly under the
 canonical filename. Prepared installations should already contain only the
 selected assembly. The [V5 transport](v5-mono.md) targets Unity 2019.4.31f1's
 graphics interface and cannot supply the Unity 5.x managed build.

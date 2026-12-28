@@ -12,6 +12,9 @@ struct XRState {
     XROwner host;
     XRStatus report{};
     bool requestEyeGaze = false;
+    std::optional<bool> monoWarp;
+    bool WarpAvailable() const noexcept { return warp != nullptr; }
+    openxr::ActionMailbox motion;
     std::optional<SteamXRFixture> steam;
     XRState(uint64_t binding, XROwner owner) : generation(binding), host(owner) {}
     bool Prepare(XRStep, const openxr::Frame*, const Texture*) noexcept;

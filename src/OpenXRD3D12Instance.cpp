@@ -21,14 +21,14 @@ bool D3D12Instance::IsDepthHandoffEnvEnabled() noexcept {
     return len == 1 && value[0] == L'1';
 }
 
-D3D12Instance::D3D12Instance(uint64_t& lastGeneration, bool requestDepthHandoff, bool requestEyeGaze)
+D3D12Instance::D3D12Instance(uint64_t& lastGeneration, bool requestDepthHandoff, bool requestEyeGaze, bool forceWarp)
     : counter(lastGeneration), state(std::make_unique<State>()) {
     state->requestEyeGaze = requestEyeGaze;
     state->requestDepth = requestDepthHandoff;
     wchar_t value[8]{};
     const DWORD len = GetEnvironmentVariableW(L"UGEVR_OPENXR_SPACE_WARP", value, 8);
     state->requestSpaceWarp = requestDepthHandoff &&
-        ((len == 1 && value[0] == L'1') || (len == 4 && !_wcsicmp(value, L"true")));
+        (forceWarp || (len == 1 && value[0] == L'1') || (len == 4 && !_wcsicmp(value, L"true")));
 }
 
 D3D12Instance::~D3D12Instance() {

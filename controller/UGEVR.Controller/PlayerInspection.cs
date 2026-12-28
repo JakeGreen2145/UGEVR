@@ -62,8 +62,10 @@ internal sealed class PlayerFileReader(FileStream file, InspectionBudget budget,
             : Ascii.Equals(name, Il2CppModules.GcHandleFree) ? Il2CppModules.GcHandleFree : null,
         21 => name.SequenceEqual("mono_jit_init_version"u8) ? "mono_jit_init_version"
             : Ascii.Equals(name, Il2CppModules.RuntimeInvoke) ? Il2CppModules.RuntimeInvoke : null,
-        16 => name.SequenceEqual("UgevrIl2CppProxy"u8) ? "UgevrIl2CppProxy" : null,
-        15 => name.SequenceEqual("UgevrIl2CppTick"u8) ? "UgevrIl2CppTick"
+        16 => name.SequenceEqual("UgevrD3D12Status"u8) ? "UgevrD3D12Status"
+            : name.SequenceEqual("UgevrIl2CppProxy"u8) ? "UgevrIl2CppProxy" : null,
+        15 => name.SequenceEqual("UgevrXr11Create"u8) ? "UgevrXr11Create"
+            : name.SequenceEqual("UgevrIl2CppTick"u8) ? "UgevrIl2CppTick"
             : name.SequenceEqual("VR_InitInternal"u8) ? "VR_InitInternal" : null,
         29 => name.SequenceEqual("UgevrIl2Cpp_RenderStereoFrame"u8) ? "UgevrIl2Cpp_RenderStereoFrame" : null,
         _ => null

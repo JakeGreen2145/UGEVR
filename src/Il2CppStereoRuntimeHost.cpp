@@ -442,18 +442,20 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
         const Il2CppStereoHostFrameDesc& frame;
         UgevrIl2CppEyeEventsC events{};
     } scope{*this, performance, pair, frameDesc};
-    if (useEvents) {
+    // A CPU-only callback can composite the HUD while the eye is still
+    // bound. Keep D3D11 preparation strictly behind the explicit opt-in.
+    if (performance && performance->scheduleEye) {
         request.eyeHookUser = &scope;
         request.eyeHook = [](void* user, Il2CppObject* camera, uint32_t eye, bool after) noexcept {
             auto& scope = *static_cast<EyeScope*>(user);
             const auto& options = *scope.options;
-            if (!after) {
+            if (!after && options.d3d11) {
                 scope.events = {};
                 scope.host.PrepareEyeEvents(options, eye ? scope.pair.right : scope.pair.left,
                     scope.pair.generation,
                     eye ? scope.frame.rightProjectionMatrix : scope.frame.leftProjectionMatrix, eye, scope.events);
             }
-            if (scope.events.hiddenAreaCallback || scope.events.vrsCallback) {
+            if (!options.d3d11 || scope.events.hiddenAreaCallback || scope.events.vrsCallback) {
                 reinterpret_cast<UgevrIl2CppScheduleEyeFn>(options.scheduleEye)(
                     options.scheduleUser, camera, eye, after ? 1u : 0u, &scope.events);
             }

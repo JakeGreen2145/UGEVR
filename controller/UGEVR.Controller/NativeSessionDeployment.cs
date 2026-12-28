@@ -381,7 +381,7 @@ internal static class NativeSessionDeployment
                 stream.Write(Encoding.UTF8.GetBytes(text.ToString()));
                 stream.Flush(flushToDisk: true);
             }
-            File.Move(temporary, path, overwrite);
+            FlatYaml.MoveIntoPlace(temporary, path, overwrite);
             created = false;
         }
         finally { if (created) File.Delete(temporary); }

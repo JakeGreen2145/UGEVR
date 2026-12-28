@@ -1,6 +1,12 @@
 #pragma once
 #include "OpenVRD3D12Submission.h"
+#ifdef UGEVR_IL2CPP_PLUGIN_CLIENT
+// The x64 consumer only needs Unity's event calling convention.
+#define UNITY_INTERFACE_API __stdcall
+using UnityRenderingEventAndData = void (__stdcall *)(int, void*);
+#else
 #include <IUnityGraphics.h>
+#endif
 
 namespace ugevr::d3d12 {
 

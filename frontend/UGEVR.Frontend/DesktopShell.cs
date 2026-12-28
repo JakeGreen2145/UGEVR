@@ -119,7 +119,8 @@ internal static partial class Program
             profileRow.Controls.AddRange([profileCaption, launchProfile, viewSettings]);
             viewSettings.Click += (_, _) => { viewingSettings = !viewingSettings; ShowSettings(); };
             BuildSettings();
-            gamePage.Controls.AddRange([settings, comfort, profileActions, profileRow, details, banner]);
+            BuildSessionControls();
+            gamePage.Controls.AddRange([settings, comfort, profileActions, profileRow, sessionControls, details, banner]);
             banner.TabIndex = tools.TabIndex = 0;
             details.TabIndex = filters.TabIndex = 1;
             profileRow.TabIndex = games.TabIndex = 2;
@@ -145,6 +146,7 @@ internal static partial class Program
         {
             if (tab != browse && selected == null) return;
             currentTab = tab;
+            ShowSessionControls();
             foreach (var item in new[] { play, browse, profiles })
             {
                 if (!SystemInformation.HighContrast)
@@ -266,6 +268,13 @@ internal static partial class Program
             string state = observedSession?.Game == selected ? "Session detected" : blocked ? "Launch blocked" : tile.State;
             badge.Text = tile.Store + "   ·   " + state +
                 (tile.State == "Needs attention" && observedSession?.Game != selected ? "   ·   " + tile.AccessibleDescription : "");
+            if (profile != null && currentTab == play)
+            {
+                var runtime = trackingView?.GetValueOrDefault("requested_runtime") ?? profile.Values["Rendering.Runtime"].Value;
+                if (adapterRoute != null) badge.Text += "   ·   " + Display(adapterRoute.Replace('_', ' '));
+                var aim = motionSupported ? Friendly(profile.Values["Motion.Aim"].Value) : "unverified";
+                badge.Text += $"   ·   VR {Display(runtime)}   ·   6DOF aim {aim}   ·   {launchProfile.Text}";
+            }
             FitBanner();
             badge.BackColor = blocked || tile.State == "Needs attention" ? DesktopTheme.Restart : DesktopTheme.Live;
             UpdateDetails();

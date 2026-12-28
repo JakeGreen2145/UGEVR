@@ -1,6 +1,14 @@
 # Motion controls and roomscale
 
-Motion is opt-in and read at startup. Use the same section in a controller
+Motion settings are read at startup. On an unclaimed input route, tracked
+controllers enable right-hand aim, 30 degree snap turning and hand haptics
+after a neutral sample. Tracking loss releases synthesized input and held
+models. Reconnecting requires neutral sticks, buttons, triggers and grips.
+Automatic movement passes the stick through to the game without moving a
+CharacterController. Roomscale and contact clicks remain off. Existing
+explicit settings take precedence, including `off` and `Haptics=false`.
+
+Use the same section in a controller
 profile or in the Mono injector configuration. Controller launches use OpenVR.
 Standalone OpenXR uses the injector configuration and an explicit loader. An
 OpenXR build needs the actions-enabled D3D11 host for hand input. Build the
@@ -32,19 +40,19 @@ BlockingLayers=0
 
 | Key | Accepted values | Plugin default |
 | --- | --- | --- |
-| Aim | `off`, `left`, `right`, `two-left`, `two-right` | `off` |
+| Aim | `auto`, `off`, `left`, `right`, `two-left`, `two-right` | `auto` |
 | AimTarget | `adapter` or a relative child path such as `Rig/Weapon` | `adapter` |
 | AutoHeldAttachment | Automatically follow the aiming hand with a camera-child model | `true` |
 | VisibleSurfaceSnapping | Draw a laser and reticle at a visible physics hit | `true` |
 | HandBumpInteraction | Probe both tracked hands and mark contact in orange | `true` |
 | HandBumpHaptics | Pulse on contact when `Haptics` is also enabled | `true` |
 | HandBumpAction | `off`, `trigger`, `grip` or `bump` | `off` |
-| Movement | `off`, `body`, `head`, `left`, `right` | `off` |
+| Movement | `auto`, `off`, `body`, `head`, `left`, `right` | `auto` |
 | MoveSpeed | 0 for game input, or up to 6 metres per second through CharacterController | 0 |
-| Turn | `off`, `snap`, `smooth` | `off` |
+| Turn | `auto`, `off`, `snap`, `smooth` | `auto` |
 | SnapDegrees | 5 to 90 | 30 |
 | SmoothDegreesPerSecond | 15 to 360 | 120 |
-| Haptics | `true` or `false` | `false` |
+| Haptics | `auto`, `true` or `false` | `auto` |
 | Roomscale | `true` or `false` | `false` |
 | BlockingLayers | Signed 32-bit Unity layer mask, 0 disables contact queries | 0 |
 
@@ -113,6 +121,10 @@ adapter. For the latter, the active runtime DLL exports
 `UgevrInput_ReadGamepad` and `UgevrInput_SetVibration` from
 `UniversalNativeInputAbi.h`. Use ABI version 1, XInput slot 0 and an
 `XINPUT_STATE` buffer for reads. The default motion route is gamepad-first.
+Reads merge physical and VR buttons, use the stronger trigger on each side
+and add stick axes with clamping. An idle VR stick leaves physical values
+untouched. An active VR stick ignores physical center noise within the XInput
+deadzone. Hand and pointer ownership suppress only VR channels.
 The keyboard-only route has no XInput slot. The injector installs no system
 XInput hook. A game must consume a supported route or supply an adapter.
 

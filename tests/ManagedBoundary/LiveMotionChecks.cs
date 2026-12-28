@@ -27,7 +27,17 @@ static class LiveMotionChecks
 
     public static void Run(Action<bool, string> check)
     {
-        check(!new MotionSettings((_, value) => value).Enabled, "Motion remains opt-in");
+        var preferences = new MotionSettings((_, value) => value);
+        var modes = new RuntimeAutoDetect.Motion(preferences);
+        var active = modes.Resolve(true);
+        check(preferences.Aim == "auto" && preferences.Turn == "auto" && preferences.HapticsMode == "auto" &&
+            preferences.Movement == "auto" && modes.Automatic && !modes.Resolve(false).Enabled &&
+            active.Aim == "right" && active.Turn == "snap" && active.SnapDegrees == 30 && active.Haptics &&
+            active.Movement == "off" && !active.Roomscale && active.HandBumpAction == "off",
+            "Automatic motion is dormant until tracked and never takes over the character motor");
+        var disabled = new RuntimeAutoDetect.Motion(new MotionSettings((key, value) => key switch {
+            "Aim" or "Turn" or "Movement" => "off", "Haptics" => "false", _ => value }));
+        check(!disabled.Automatic && !disabled.Resolve(true).Enabled, "Explicit off survives connection");
         foreach (var bad in new[] { ("AimTarget", "../remote"), ("AimTarget", "/global"), ("Turn", "45"),
             ("SnapDegrees", "NaN"), ("SmoothDegreesPerSecond", "361"), ("MoveSpeed", "-1"), ("BlockingLayers", "1.5") })
         {
@@ -122,9 +132,40 @@ static class LiveMotionChecks
         Tick(false);
         Tick();
         check(host.LastComfortOutput.YawDeltaDegrees == 0, "Smooth turn stays disarmed through focus loss");
+        host.Motion = new MotionInput(active);
+        host.ComfortController.UpdateConfig(NativeInputLocomotionComfortConfig.DefaultSnapTurn());
+        source.RightX = source.LeftY = 0;
+        source.Connected = false;
+        Tick();
+        check(!host.Motion.Admitted && bridge.LastPair.Right.Connected == 0, "Disconnect releases synthesized input");
+        source.Connected = true;
+        Tick();
+        source.RightX = source.LeftY = source.RightTrigger = 1;
+        Tick(true, NativeInputSixDofFlags.RightHandAttached | NativeInputSixDofFlags.ManagedRightTrigger);
+        check(host.Motion.Admitted && host.Motion.Aim(host.LastSixDofSnapshot, anchor, origin, 1, false, out aim) &&
+            bridge.Profile == (uint)NativeInputRoutingProfile.GamepadFirst && bridge.LastPair.Left.ThumbstickY == 1 &&
+            bridge.LastPair.Right.ThumbstickX == 0 && bridge.LastPair.Right.Trigger == 1 &&
+            bridge.SixDofFlags == (uint)(NativeInputSixDofFlags.RightHandAttached | NativeInputSixDofFlags.ManagedRightTrigger),
+            "Auto aim and gamepad movement coexist, with VR channel ownership sent separately");
+        source.RightX = source.LeftY = source.RightTrigger = 0;
+        Tick();
+        long allocated = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 10000; ++i)
+        {
+            source.Connected = (i & 1) != 0;
+            if (modes.Resolve(source.Connected).Enabled != source.Connected) throw new Exception("Auto state");
+            Tick();
+        }
+        check(GC.GetAllocatedBytesForCurrentThread() == allocated && host.Motion.Admitted,
+            "Automatic disconnect and neutral reconnect allocate zero bytes");
         host.Shutdown("test");
 
         var snapshot = new NativeInputSixDofSnapshot { Hmd = head, LeftHand = MakeYawPose(0, 0, 0, 90, 2), RightHand = right };
+        var leftAim = new RuntimeAutoDetect.Motion(new MotionSettings((key, value) =>
+            key == "Aim" ? "left" : value));
+        var leftOnly = new NativeInputControllerPair { Left = new NativeInputHandState { Connected = 1 } };
+        check(new MotionInput(leftAim.Resolve(true)).Route(ref leftOnly, snapshot),
+            "Automatic turning does not require a second hand for explicit left aim");
         var aimOnly = new MotionInput(Settings("off", "off"));
         var single = new NativeInputControllerPair();
         single.Left.Connected = 1;

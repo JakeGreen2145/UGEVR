@@ -181,12 +181,12 @@ public partial class Injector
                 case "Rendering_OverlayPlaneDistanceMeters": plane=float.Parse(value,CultureInfo.InvariantCulture); break;
                 case "Rendering_OverlayPanelWidthMeters": width=float.Parse(value,CultureInfo.InvariantCulture); break;
                 case "Motion_Movement":
-                    if (value=="off") throw new InvalidOperationException("Changing movement ownership requires restart.");
+                    if (value=="off" || value=="auto") throw new InvalidOperationException("Changing movement ownership requires restart.");
                     movement=value;
                     input=true;
                     break;
                 case "Motion_Turn":
-                    config.TurnMode=value=="snap" ? NativeInputTurnMode.Snap :
+                    config.TurnMode=value=="snap" || value=="auto" ? NativeInputTurnMode.Snap :
                         value=="smooth" ? NativeInputTurnMode.Smooth : NativeInputTurnMode.Off;
                     input=true;
                     break;

@@ -244,6 +244,19 @@ namespace Ugevr
             }
         }
 
+        internal readonly struct Motion
+        {
+            readonly MotionSettings idle, active;
+            internal Motion(MotionSettings preferences)
+            {
+                idle = new MotionSettings(preferences, false);
+                active = new MotionSettings(preferences, true);
+            }
+
+            internal bool Automatic => idle != null && !idle.Controls && active.Controls;
+            internal MotionSettings Resolve(bool tracked) => tracked ? active : idle;
+        }
+
         internal static string InputPreference(string configured, string environment) =>
             string.IsNullOrEmpty(environment) ? configured : environment.Trim();
 

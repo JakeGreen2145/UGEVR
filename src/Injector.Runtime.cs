@@ -35,9 +35,12 @@ public partial class Injector
     ResolvedSession ResolveSession(SessionRoute route)
     {
         bool gamePreset = route.Name == SessionRoute.OpenVr && !String.IsNullOrEmpty(RuntimeSettings.Read(GamePreset.EnvironmentKey));
-        bool d3d11 = route.Name != SessionRoute.V5 &&
+        bool stereoApi = route.Name != SessionRoute.V5 &&
             SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11;
-        string modeRaw = Preference("FoveatedRendering", "Mode",
+#if UGEVR_MONO_D3D12
+        stereoApi |= SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D12;
+#endif
+        string modeRaw = RuntimeSettings.Read("UGEVR_FOVEATED_MODE") ?? Preference("FoveatedRendering", "Mode",
             "auto, Off, Conservative, Balanced or Performance. " + FoveatedRenderingConfig.Description);
         configuredFoveatedRenderingRaw = modeRaw;
         configuredFoveatedAlphaAndPostFxRaw = Config.Bind("Rendering", "FoveatedAlphaAndPostFx",
@@ -47,13 +50,14 @@ public partial class Injector
         BindPerformancePresetSettings();
         BindSrpCoordinatorSettings();
         string Setting(string key, string help) => Preference("Rendering", key, "auto, true or false. " + help);
-        bool eyeTracked = RuntimeAutoDetect.Enabled(Preference("FoveatedRendering", "EyeTracked",
+        bool eyeTracked = RuntimeAutoDetect.Enabled(RuntimeSettings.Read("UGEVR_FOVEATED_EYE_TRACKED") ??
+            Preference("FoveatedRendering", "EyeTracked",
             "auto, true or false. Use OpenXR gaze with active foveation, otherwise use centered fixed shading."), true);
         float gazeDirtyThreshold = Config.Bind("FoveatedRendering", "DirtyThreshold", FoveatedRenderingConfig.DefaultDirtyThreshold,
             "Minimum UV distance from the last shading-rate image center before updating it (0 to 0.1).").Value;
         bool? extendedOverride;
         suppressAutoSrp = gamePreset;
-        srpSelection = new RuntimeAutoDetect.Srp(RuntimeAutoDetect.Detect(UnityPipelineAccess.GetPipeline), gamePreset || !d3d11,
+        srpSelection = new RuntimeAutoDetect.Srp(RuntimeAutoDetect.Detect(UnityPipelineAccess.GetPipeline), gamePreset || !stereoApi,
             Setting("UseUniversalCameraPass", "Select the URP stereo route."),
             Setting("UseHighDefinitionCameraPass", "Select the HDRP stereo route."),
             configuredEnableSrpCoordinatorRaw, configuredEnableSrpStereoReuseRaw);
@@ -176,6 +180,9 @@ public partial class Injector
 
     void Update()
     {
+#if UGEVR_MONO_D3D12
+        if (mono12 != null) { callbacks.Update(); return; }
+#endif
         if (!callbacks.Update() || !callbacks.EnterWork()) return;
         try
         {
@@ -213,6 +220,9 @@ public partial class Injector
 
     void LateUpdate()
     {
+#if UGEVR_MONO_D3D12
+        if (mono12 != null) { PumpD3D12(); return; }
+#endif
         D3D11VrsCamera.PumpPendingCleanup();
         if (callbacks.Running)
         {
@@ -377,6 +387,10 @@ public partial class Injector
     {
         RestoreDesktopSuppressionSafely();
         SetDesktopLoop(false);
+#if UGEVR_MONO_D3D12
+        if (mono12 != null) { if (!callbacks.Stop()) callbacks.RetryDrain(); }
+        else
+#endif
         if (openXRRequested) StopOpenXR();
         else StopOpenVr(false);
     }
@@ -396,6 +410,10 @@ public partial class Injector
     {
         RestoreDesktopSuppressionSafely();
         SetDesktopLoop(false);
+#if UGEVR_MONO_D3D12
+        if (mono12 != null) { if (!callbacks.Stop()) callbacks.RetryDrain(); }
+        else
+#endif
         if (openXRRequested) StopOpenXR();
         else StopOpenVr(true);
         if (!FrameTimeTracker.DrainAsyncWrites(2000))

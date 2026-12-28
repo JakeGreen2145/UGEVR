@@ -59,8 +59,10 @@ $loader = CheckedPath $root 'winhttp.dll'
 # The native payload owns only the version proxy and private UGEVR binaries.
 # A mixed tree must never bypass the existing Mono loader checks.
 $nativePaths = @('version.dll','UGEVR/UgevrIl2CppPlayer.dll','UGEVR/UgevrIl2CppStereoRuntime.dll','UGEVR/openvr_api.dll')
-$native = $receipt.files.Count -eq $nativePaths.Count -and
-    !($receipt.files | Where-Object { $_.relative_path.Replace('\','/') -notin $nativePaths })
+$entries = @($receipt.files | ForEach-Object { $_.relative_path.Replace('\','/') })
+$native = !($nativePaths | Where-Object { $_ -notin $entries }) -and
+    !($entries | Where-Object { $_ -notin $nativePaths -and $_ -ne 'UGEVR/UGEVR.OpenXR.dll' -and
+        $_ -notmatch '^[^/]+_Data/Plugins/x86_64/UgevrUnityD3D12\.dll$' })
 if ($native -and ($receipt.files | Where-Object { $_.owned -and $null -ne $_.original_sha256 })) {
     throw 'Native IL2CPP deployment will not replace existing files.'
 }

@@ -6,7 +6,7 @@ using Ugevr;
 namespace UGEVR.Controller;
 
 // Pure declarative values. No engine, process, extension or runtime activation.
-public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale, Milliseconds, Spectator, Meters, Motion, Overlay, PortalLock, Runtime }
+public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale, Milliseconds, Spectator, Meters, Motion, Overlay, PortalLock, Runtime, Preset }
 public enum ApplyRequirement { Live, Restart }
 public sealed record ProfileSetting(string Name, ProfileValueType Type, ApplyRequirement Apply, string DefaultValue, Func<string, string> Validate);
 public sealed record ProfileValue(string Value, string Source);
@@ -32,8 +32,22 @@ public static class ProfileModel
         ProfileValueType.Millimeters, ApplyRequirement.Restart, "0,0,0", value => Ugevr.CameraOffset.Parse("custom:" + value).Millimeters);
     static ProfileSetting Overlay(string key) => new("Rendering." + key, ProfileValueType.Overlay,
         ApplyRequirement.Restart, PluginDefault, value => value == PluginDefault ? value : Ugevr.LiveComponents.Validate("Rendering_" + key, value));
+    internal static readonly Dictionary<string, string> PerformanceEnvironment = new()
+    {
+        ["Rendering.DynamicResolution"] = "UGEVR_SRP_DYNAMIC_RESOLUTION",
+        ["Rendering.VrQualityPreset"] = "UGEVR_VR_QUALITY_PRESET",
+        ["FoveatedRendering.Mode"] = "UGEVR_FOVEATED_MODE",
+        ["FoveatedRendering.EyeTracked"] = "UGEVR_FOVEATED_EYE_TRACKED"
+    };
+
+    static ProfileSetting Choice(string key, ProfileValueType type, params string[] choices) =>
+        new(key, type, ApplyRequirement.Restart, choices[0], value =>
+            choices.FirstOrDefault(choice => choice.Equals(value, StringComparison.OrdinalIgnoreCase))
+                ?? throw new FormatException($"{key} requires one of {string.Join(", ", choices)}."));
+
     static ProfileSetting Motion(string key) => new("Motion." + key, ProfileValueType.Motion,
-        ApplyRequirement.Restart, PluginDefault, value => value == PluginDefault ? value : Ugevr.MotionSettings.Validate(key, value));
+        ApplyRequirement.Restart, PluginDefault, value => value == PluginDefault || (key == "Aim" && value == "auto")
+            ? value : Ugevr.MotionSettings.Validate(key, value));
     internal static readonly string[] PortalKeys = [PortalModeSettings.Mode, PortalModeSettings.Width,
         PortalModeSettings.Height, PortalModeSettings.Distance, PortalModeSettings.Lock];
     static ProfileSetting PortalMeters(string key, float fallback) => new("Rendering." + key, ProfileValueType.Meters,
@@ -43,6 +57,10 @@ public static class ProfileModel
         {
             [RuntimeSelection.Setting] = new(RuntimeSelection.Setting, ProfileValueType.Runtime, ApplyRequirement.Restart,
                 "auto", RuntimeDiscovery.Validate),
+            ["Rendering.DynamicResolution"] = Choice("Rendering.DynamicResolution", ProfileValueType.Boolean, "auto", "true", "false"),
+            ["Rendering.VrQualityPreset"] = Choice("Rendering.VrQualityPreset", ProfileValueType.Preset, "auto", "off", "quality", "balanced", "performance"),
+            ["FoveatedRendering.Mode"] = Choice("FoveatedRendering.Mode", ProfileValueType.Preset, "auto", "off", "conservative", "balanced", "performance"),
+            ["FoveatedRendering.EyeTracked"] = Choice("FoveatedRendering.EyeTracked", ProfileValueType.Boolean, PluginDefault, "true", "false"),
             ["Motion.Aim"] = Motion("Aim"),
             ["Motion.AimTarget"] = Motion("AimTarget"),
             ["Motion.AutoHeldAttachment"] = Motion("AutoHeldAttachment"),
@@ -141,12 +159,12 @@ public static class ProfileModel
                 if (line[0] == '[' && line[^1] == ']')
                 {
                     section = line[1..^1].ToString();
-                    if (section is not ("Tracking" or "Rendering" or "Motion") || !sections.Add(section)) throw new FormatException("Unsupported or duplicate profile section.");
+                    if (section is not ("Tracking" or "Rendering" or "Motion" or "FoveatedRendering") || !sections.Add(section)) throw new FormatException("Unsupported or duplicate profile section.");
                 }
                 else
                 {
                     var equal = line.IndexOf('=');
-                    if (section == null || equal <= 0) throw new FormatException("Expected [Tracking], [Motion] or [Rendering] and key=value settings.");
+                    if (section == null || equal <= 0) throw new FormatException("Expected [Tracking], [Motion], [FoveatedRendering] or [Rendering] and key=value settings.");
                     var key = section + "." + line[..equal].Trim().ToString();
                     if (!values.TryAdd(key, Validate(key, line[(equal + 1)..].Trim().ToString()))) throw new FormatException("Duplicate profile setting: " + key);
                 }

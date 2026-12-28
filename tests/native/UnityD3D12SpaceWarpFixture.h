@@ -127,6 +127,7 @@ XrResult XRAPI_CALL WarpDestroy(XrSwapchain c) {
 }
 
 XrResult XRAPI_CALL WarpEnd(XrSession s, const XrFrameEndInfo* info) {
+    if (!depthStage && !motionStage && !warpFrames) return End(s, info); // Color-only history seed.
     CHECK(s == session && info->layerCount == 1 && depthStage == 3 && motionStage == 3);
     auto* layer = reinterpret_cast<const XrCompositionLayerProjection*>(info->layers[0]);
     CHECK(layer->viewCount == 2);

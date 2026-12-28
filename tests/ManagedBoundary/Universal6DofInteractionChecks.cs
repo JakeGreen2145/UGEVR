@@ -191,16 +191,18 @@ static class Universal6DofInteractionChecks
 
     public static void Run(Action<bool, string> check)
     {
-        var defaults = new MotionSettings((_, fallback) => fallback);
+        var modes = new RuntimeAutoDetect.Motion(new MotionSettings((_, fallback) => fallback));
+        var defaults = modes.Resolve(false);
         check(!defaults.Enabled && defaults.AutoHeldAttachment && defaults.HandBumpInteraction &&
             defaults.VisibleSurfaceSnapping && defaults.HandBumpHaptics && defaults.HandBumpAction == "off",
-            "Opt-in aim, automatic discovery, no unsolicited clicks");
+            "Dormant aim, automatic discovery, no unsolicited clicks");
         var settings = new MotionSettings((key, fallback) => key switch {
             "Aim" => "right", "Haptics" => "true", "HandBumpAction" => "bump", _ => fallback });
         var explicitPath = new MotionSettings((key, fallback) => key switch {
             "Aim" => "right", "AimTarget" => "Arms/Rifle", _ => fallback });
         check(AutoHeldObjectDiscovery.Allowed(settings, false, false) &&
             !AutoHeldObjectDiscovery.Allowed(defaults, false, false) &&
+            AutoHeldObjectDiscovery.Allowed(modes.Resolve(true), false, false) &&
             !AutoHeldObjectDiscovery.Allowed(settings, true, false) &&
             !AutoHeldObjectDiscovery.Allowed(settings, false, true) &&
             !AutoHeldObjectDiscovery.Allowed(explicitPath, false, false), "Explicit path, adapter and authoring win");

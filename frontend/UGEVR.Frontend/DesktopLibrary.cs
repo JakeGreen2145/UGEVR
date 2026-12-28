@@ -393,6 +393,7 @@ internal static partial class Program
                 inspectionVersion++;
                 inspectedGame = null;
                 inspection = "";
+                adapterRoute = null;
                 inspectionBuild = null;
                 profileError = sessionError = "";
                 motionSupported = false;
@@ -433,6 +434,7 @@ internal static partial class Program
             launch.Visible = !canRetry && observedSession?.Game != selected;
             launch.Enabled = canAct && !canRetry;
             recenter.Visible = action is { Resume: false, RecoverCancelled: false };
+            ShowSessionControls();
             stop.Visible = stopTarget != null;
             recenter.Enabled = stop.Enabled = !readingSession && !changingVr && !busy;
             BindTitle();
@@ -455,9 +457,8 @@ internal static partial class Program
             try
             {
                 var store = new ProfileStore(Path.Combine(DataRoot, "profiles"), game.GameId);
-                using var dialog = new Form { Text = "Edit game profile", ClientSize = new Size(560, 425), Padding = new Padding(12),
-                    StartPosition = FormStartPosition.CenterParent, FormBorderStyle = FormBorderStyle.FixedDialog,
-                    MinimizeBox = false, MaximizeBox = false };
+                using var dialog = new Form { Text = "Edit game profile", ClientSize = new Size(780, 570), MinimumSize = new Size(480, 360), Padding = new Padding(12),
+                    StartPosition = FormStartPosition.CenterParent, AutoScaleMode = AutoScaleMode.Dpi };
                 if (ReferenceEquals(Font, largerFont)) dialog.Font = Font;
                 DesktopTheme.Apply(dialog);
                 var target = new TextBox { Dock = DockStyle.Top, ReadOnly = true,
@@ -465,9 +466,15 @@ internal static partial class Program
                 var setting = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList,
                     BackColor = DesktopTheme.Card, ForeColor = DesktopTheme.Ink };
                 DesktopTheme.Style(setting);
-                var descriptors = ProfileModel.Settings.Values.OrderBy(entry => entry.Apply).ThenBy(entry => entry.Name).ToArray();
-                foreach (var descriptor in descriptors)
-                    setting.Items.Add(DesktopProfileEdit.Label(descriptor));
+                ProfileSetting[] descriptors = [];
+                setting.AccessibleName = "Profile setting";
+                var categories = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true };
+                var choices = Choice("Setting options");
+                choices.Dock = DockStyle.Top;
+                DesktopTheme.Style(choices);
+                var hint = DesktopTheme.Section("", DesktopTheme.Card);
+                hint.Dock = DockStyle.Top;
+                hint.UseMnemonic = false;
                 var value = new TextBox { Dock = DockStyle.Top, AccessibleName = "Profile value" };
                 DesktopTheme.Style(target);
                 DesktopTheme.Style(value);
@@ -483,6 +490,11 @@ internal static partial class Program
                 DesktopTheme.Style(reviewPlan);
                 actions.Controls.Add(save);
                 actions.Controls.Add(reviewPlan);
+                var done = ActionButton("Done");
+                DesktopTheme.Style(done);
+                done.DialogResult = DialogResult.Cancel;
+                dialog.CancelButton = done;
+                actions.Controls.Add(done);
                 var resolved = store.Resolve(null, null);
                 void RefreshEvidence()
                 {
@@ -496,22 +508,58 @@ internal static partial class Program
                         (acknowledged == null ? "" : Environment.NewLine + acknowledged);
                 }
                 value.TextChanged += (_, _) => RefreshEvidence();
+                choices.SelectedIndexChanged += (_, _) =>
+                {
+                    if (choices.SelectedItem is string option) value.Text = option;
+                };
                 setting.SelectedIndexChanged += (_, _) =>
                 {
+                    if (setting.SelectedIndex < 0) return;
                     var descriptor = descriptors[setting.SelectedIndex];
+                    var options = DesktopProfileEdit.Choices(descriptor);
+                    choices.Items.Clear();
+                    choices.Items.AddRange(options);
+                    choices.Visible = options.Length > 0;
+                    value.Visible = options.Length == 0;
+                    hint.Text = DesktopProfileEdit.Hint(descriptor) +
+                        (descriptor.DefaultValue == "plugin" ? "  ·  plugin = game default" : "");
                     value.Text = resolved.Values[descriptor.Name].Value;
+                    choices.SelectedItem = value.Text;
                     effect.Text = DesktopProfileEdit.SaveEffect(descriptor);
                     effect.BackColor = descriptor.Apply == ApplyRequirement.Live ? DesktopTheme.Live : DesktopTheme.Restart;
                     RefreshEvidence();
                 };
-                dialog.Controls.Add(plan);
-                dialog.Controls.Add(evidence);
-                dialog.Controls.Add(effect);
-                dialog.Controls.Add(value);
-                dialog.Controls.Add(setting);
-                dialog.Controls.Add(target);
+                var body = new Panel { Dock = DockStyle.Fill, AutoScroll = true };
+                body.Controls.AddRange([plan, evidence, effect, choices, value, hint, setting, categories, target]);
+                dialog.Controls.Add(body);
                 dialog.Controls.Add(actions);
-                setting.SelectedIndex = 0;
+                body.ClientSizeChanged += (_, _) =>
+                    hint.MaximumSize = effect.MaximumSize = evidence.MaximumSize =
+                        new Size(Math.Max(1, body.ClientSize.Width - SystemInformation.VerticalScrollBarWidth), 0);
+                void SelectCategory(string category)
+                {
+                    setting.Items.Clear();
+                    descriptors = ProfileModel.Settings.Values
+                        .Where(entry => category == "All" || DesktopProfileEdit.Category(entry.Name) == category)
+                        .OrderBy(entry => entry.Apply).ThenBy(entry => entry.Name).ToArray();
+                    foreach (var descriptor in descriptors)
+                        setting.Items.Add(DesktopProfileEdit.Label(descriptor));
+                    setting.SelectedIndex = 0;
+                    foreach (Button button in categories.Controls)
+                    {
+                        button.AccessibleDescription = button.Text == category ? "Selected category" : "Show settings";
+                        if (!SystemInformation.HighContrast)
+                            button.FlatAppearance.BorderColor = button.Text == category ? DesktopTheme.Accent : DesktopTheme.Edge;
+                    }
+                }
+                foreach (var category in new[] { "All", "Runtime && Graphics", "Motion && Interaction", "HUD && Tracking" })
+                {
+                    var button = ActionButton(category);
+                    DesktopTheme.Style(button);
+                    button.Click += (_, _) => SelectCategory(category);
+                    categories.Controls.Add(button);
+                }
+                SelectCategory("All");
                 ProfileResolution ReadSaved()
                 {
                     if (!Directory.Exists(store.Root)) throw new IOException("The selected profile store is unavailable.");
@@ -570,7 +618,10 @@ internal static partial class Program
                             throw new IOException("The profile changed during review. Review the change again.");
                         store.Edit(scope, preview.Revision, key, next, false);
                         savedSummary = DesktopProfileEdit.Saved(descriptor, preview.After.Value);
-                        dialog.DialogResult = DialogResult.OK;
+                        resolved = ReadSaved();
+                        value.Text = next;
+                        plan.ShowMessage(savedSummary);
+                        RefreshEvidence();
                     }
                     catch (Exception error) when (IsLibraryError(error))
                     {
@@ -582,11 +633,9 @@ internal static partial class Program
                     plan.InvalidateIfChanged(trackingView, DateTime.UtcNow, ReadSaved);
                     RefreshEvidence();
                 };
-                DialogResult result;
-                try { result = dialog.ShowDialog(this); }
+                try { dialog.ShowDialog(this); }
                 finally { refreshTrackingEvidence = null; }
-                if (result == DialogResult.OK)
-                    ShowSelection(savedSummary);
+                if (savedSummary != null) ShowSelection(savedSummary);
             }
             catch (Exception error) when (IsLibraryError(error)) { ShowError(error); }
         }
