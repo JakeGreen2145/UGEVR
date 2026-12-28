@@ -77,6 +77,8 @@ if (args.FirstOrDefault() == "child")
         producer.LiveSettings["Rendering_OverlayPanelWidthMeters"] = "1.8";
         producer.LiveSettings["Motion_Turn"] = Motion("Turn") ?? "snap";
     }
+    if (mode == "good") producer.FeatureSummary = () => "openvr Pacing=enabled Input=off";
+    if (mode == "camera-warning") producer.FeatureSummary = () => "openvr Pacing=enabled\nstate: active";
     if (initializationFailed) producer.InitializationError = "OpenVR initialization failed: 216";
     if (mode == "legacy-error") producer.LastError = "OpenVR initialization failed: 216";
     if (mode == "camera-warning") producer.GameplayInputState = "expired";
@@ -1618,6 +1620,7 @@ try
         Field(good.Output,"recommended_height","1602") && Field(good.Output,"eye_width","1576") && Field(good.Output,"eye_height","1202"),
         "launch reports uncapped runtime-relative dimensions rounded independently at a half pixel");
     Require(good.Code == 0 && Field(good.Output, "state", "active") && Field(good.Output, "engine_ready", "true") && Field(good.Output, "runtime_ready", "true"), "launch requires correct live handshake and durable active state in its returned receipt");
+    Require(Field(good.Output, "feature_admission", "openvr Pacing=enabled Input=off"), "controller reports the injector's feature decisions");
     Require(Field(good.Output, "stream_ready", "false"), "runtime readiness does not imply stream readiness");
     Require(File.ReadAllText(Path.Combine(good.Directory, "child-environment.txt")) == "753640\n753640", "Steam application identity is scoped to the child environment");
     Require(Environment.GetEnvironmentVariable("SteamAppId") == "65535" && Environment.GetEnvironmentVariable("SteamGameId") == "65536", "child Steam override preserves inherited caller environment");
@@ -1672,6 +1675,7 @@ try
         if (!accepted) Console.Error.WriteLine($"Unexpected {warning} launch exit {warned.Code}: {warned.Output}");
         if (warning == "camera-warning")
             Require(Field(warned.Output, "gameplay_input_state", "expired"), "expired input is visible independently of rendering");
+        Require(!warned.Output.Contains("feature_admission"), "missing or malformed feature summaries are omitted");
         Require(accepted, warning + " never implies terminal initialization failure");
         await Cli("stop", "--session-dir", warned.Directory, "--force", "true", "--timeout-seconds", "3");
     }

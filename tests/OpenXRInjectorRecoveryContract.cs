@@ -145,6 +145,38 @@ public partial class Injector : UnityEngine.Object
 
     void Run(string scenario)
     {
+        if (scenario == "submission")
+        {
+            // OpenVR polls before the desktop pass, OpenXR observes native
+            // completion asynchronously and V5 can reuse a retired binding.
+            // None may publish a pair twice, after a discard or across owners.
+            var pair = new StereoSubmission();
+            long time;
+            Check(!pair.TryCommit(0, 0, out time), "no submission before scheduling");
+            pair.Schedule(1, 2, 30);
+            Check(!pair.TryCommit(2, 2, out time) && !pair.TryCommit(1, 1, out time) &&
+                pair.Matches(1, 2) && pair.Pending, "foreign acknowledgement consumed pending pair");
+            Check(pair.TryCommit(1, 2, out time) && time == 30 && !pair.Pending &&
+                !pair.TryCommit(1, 2, out time), "commit once with scheduled prediction time");
+            pair.Schedule(1, 3, 40);
+            pair.Discard();
+            Check(!pair.TryCommit(1, 3, out time) && pair.ConfirmedGeneration == 1 && pair.ConfirmedFrame == 2,
+                "discard preserves prior successful identity");
+            pair.Schedule(1, 4);
+            pair.Schedule(2, 4);
+            Check(!pair.TryCommit(1, 4, out time) && pair.TryCommit(2, 4, out time) && time == 0,
+                "replacement rejects late completion and supports untimed pairs");
+
+            pair.Schedule(2, 4);
+            Check(!pair.TryCommit(2, 4, out time), "replayed identity counted twice");
+            pair.Schedule(2, 3);
+            Check(!pair.TryCommit(2, 3, out time), "older completion moved publication backwards");
+            submission.Schedule(3, 5, 60);
+            Check(!CommitStereoPair(2, 5) && observedPairs == 0, "obsolete owner advanced frame clock");
+            Check(CommitStereoPair(3, 5) && !CommitStereoPair(3, 5) && observedPairs == 1,
+                "matching native success advances clock exactly once");
+            return;
+        }
         if (scenario == "select")
         {
             var invalid = new Injector();
@@ -247,6 +279,8 @@ public partial class Injector : UnityEngine.Object
             Texture2D.flush = () => Host.drained = true;
             ++Host.sample.Width;
             PumpOpenXR();
+            Check(!submission.Pending && submission.ConfirmedGeneration == 0 && submission.ConfirmedFrame == 0,
+                "replacement dropped old presentation identity");
             Check(first.Drained && !stopXR && openXR != first && Host.created == 2 &&
                 source.cullingMask == 15 && Application.targetFrameRate == 60, "resize drains before replacement");
             ++Host.sample.Id.Generation;
@@ -288,12 +322,18 @@ public partial class Injector : UnityEngine.Object
             Host.submitOutcome = Host.Outcome.EndFailed;
             ++Host.sample.Id.Number;
             PumpOpenXR();
-            Check(first.Submitted == 5 && observedPairs == pairsBeforeFailedEnd && source.cullingMask == 15,
+            Check(first.Submitted == 5 && !submission.Pending && observedPairs == pairsBeforeFailedEnd && source.cullingMask == 15,
                 "unconfirmed/failed xrEndFrame must not suppress desktop or record VR pair");
             Host.submitOutcome = Host.Outcome.Submitted;
+            Host.deferSubmitComplete = true;
             ++Host.sample.Id.Number;
             PumpOpenXR();
-            Check(first.Submitted == 6 && observedPairs == pairsBeforeFailedEnd + 1 && source.cullingMask == 0,
+            Check(submission.Pending && observedPairs == pairsBeforeFailedEnd,
+                "prior EndFailed cannot discard an in-flight successor");
+            Host.deferSubmitComplete = false;
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(first.Submitted == 7 && observedPairs == pairsBeforeFailedEnd + 2 && source.cullingMask == 0,
                 "confirmed xrEndFrame restores desktop suppression and pair observation");
             // Regression: delayed/asynchronous native completion becomes visible only on the next
             // pump. Confirmation must NOT suppress source before openXR.Pump(source) runs (which
@@ -302,15 +342,15 @@ public partial class Injector : UnityEngine.Object
             int pairsBeforeAsync = observedPairs;
             ++Host.sample.Id.Number;
             PumpOpenXR();
-            Check(first.Submitted == 7 && observedPairs == pairsBeforeAsync && source.cullingMask == 15,
+            Check(first.Submitted == 8 && observedPairs == pairsBeforeAsync && source.cullingMask == 15,
                 "async submission must not suppress desktop or record pair before native completion");
             ++Host.sample.Id.Number;
             PumpOpenXR();
-            Check(first.Submitted == 8 && observedPairs == pairsBeforeAsync + 1 && source.cullingMask == 0,
+            Check(first.Submitted == 9 && observedPairs == pairsBeforeAsync + 1 && source.cullingMask == 0,
                 "delayed confirmation must not suppress next Pump and must suppress desktop afterward");
             ++Host.sample.Id.Number;
             PumpOpenXR();
-            Check(first.Submitted == 9 && observedPairs == pairsBeforeAsync + 2 && source.cullingMask == 0,
+            Check(first.Submitted == 10 && observedPairs == pairsBeforeAsync + 2 && source.cullingMask == 0,
                 "consecutive async pumps sustain continuous stereo without alternating skips");
             // Regression (R3 #1a): switching cameras while a prior async frame completes must NOT
             // suppress the newly selected camera until a submission on the new camera is confirmed.
@@ -318,11 +358,11 @@ public partial class Injector : UnityEngine.Object
             source = switchedSource;
             ++Host.sample.Id.Number;
             PumpOpenXR();
-            Check(first.Submitted == 10 && observedPairs == pairsBeforeAsync + 3 && source.cullingMask == 15,
+            Check(first.Submitted == 11 && observedPairs == pairsBeforeAsync + 3 && source.cullingMask == 15,
                 "delayed confirmation for prior camera must not suppress newly selected camera");
             ++Host.sample.Id.Number;
             PumpOpenXR();
-            Check(first.Submitted == 11 && observedPairs == pairsBeforeAsync + 4 && source.cullingMask == 0,
+            Check(first.Submitted == 12 && observedPairs == pairsBeforeAsync + 4 && source.cullingMask == 0,
                 "new camera suppresses only after its own submission is confirmed");
             // Regression (R3 #1b): an explicit EndFailed on the current pump following a delayed
             // prior success must NOT suppress desktop rendering.
@@ -330,7 +370,7 @@ public partial class Injector : UnityEngine.Object
             Host.submitOutcome = Host.Outcome.EndFailed;
             ++Host.sample.Id.Number;
             PumpOpenXR();
-            Check(first.Submitted == 12 && source.cullingMask == 15,
+            Check(first.Submitted == 13 && source.cullingMask == 15,
                 "current EndFailed following delayed prior success must not suppress desktop");
             Host.submitOutcome = Host.Outcome.Submitted;
             Host.snapshot.SessionState = 4;

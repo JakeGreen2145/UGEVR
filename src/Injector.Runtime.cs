@@ -15,12 +15,6 @@ public partial class Injector
     {
         try
         {
-            foveatedRendering = Config.Bind("Rendering", "FoveatedRendering", FoveatedRenderingPreset.Off,
-                FoveatedRenderingConfig.Description).Value;
-            eyeTracked = Config.Bind("FoveatedRendering", "EyeTracked", true,
-                "Use OpenXR eye gaze when foveated rendering is enabled. Falls back to centered fixed shading. Restart required.").Value;
-            gazeDirtyThreshold = Config.Bind("FoveatedRendering", "DirtyThreshold", FoveatedRenderingConfig.DefaultDirtyThreshold,
-                "Minimum UV distance from the last shading-rate image center before updating it (0 to 0.1).").Value;
             launchId = RuntimeSettings.Read("UGEVR_SESSION_ID");
             launchDirectory = RuntimeSettings.Read("UGEVR_SESSION_DIRECTORY");
             frameTimeMetricsPath = RuntimeSettings.Read(FrameTimeTracker.MetricsPathEnvironmentKey);
@@ -30,6 +24,34 @@ public partial class Injector
             StartRuntime(args);
         }
         catch (Exception error) { Logger.LogError(error); }
+    }
+
+    ResolvedSession resolved;
+
+    partial void ResolveFeatures()
+    {
+        var foveatedRendering = Config.Bind("Rendering", "FoveatedRendering", FoveatedRenderingPreset.Off,
+            FoveatedRenderingConfig.Description).Value;
+        bool eyeTracked = Config.Bind("FoveatedRendering", "EyeTracked", true,
+            "Use OpenXR eye gaze when foveated rendering is enabled. Falls back to centered fixed shading. Restart required.").Value;
+        float gazeDirtyThreshold = Config.Bind("FoveatedRendering", "DirtyThreshold", FoveatedRenderingConfig.DefaultDirtyThreshold,
+            "Minimum UV distance from the last shading-rate image center before updating it (0 to 0.1).").Value;
+        resolved = new ResolvedSession(launch, BindSrpSettings(), foveatedRendering, eyeTracked, gazeDirtyThreshold);
+    }
+
+    SrpCoordinatorConfig BindSrpSettings()
+    {
+        bool reuse = Config.Bind("Rendering", "EnableSrpStereoReuse", false,
+            "Opt into URP/HDRP culling and shadow reuse. UGEVR_SRP_STEREO_REUSE=0 disables both.").Value;
+        return SrpCoordinatorConfig.Resolve(
+            Config.Bind("Rendering", "EnableSrpCoordinator", false,
+                "Opt-in unified SRP stereo coordinator (dispatch chokepoint, Post-FX neutralization, shared culling, shadow reuse). Off by default.").Value,
+            Config.Bind("Rendering", "SrpNeutralizePostFx", true,
+                "Neutralize VR-breaking full-screen post-FX while EnableSrpCoordinator is active.").Value,
+            reuse || Config.Bind("Rendering", "SrpSharedStereoCulling", false,
+                "Requires a cull bridge. UGEVR_SRP_STEREO_REUSE=1 requests both reuse paths with the coordinator enabled.").Value,
+            reuse || Config.Bind("Rendering", "SrpStereoShadowReuse", false,
+                "Requires a shadow handoff and generation-only suppressor.").Value);
     }
 
     bool QuickSettingsEnabled()

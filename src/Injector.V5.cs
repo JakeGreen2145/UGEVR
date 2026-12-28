@@ -16,13 +16,13 @@ public partial class Injector
 
     void ProbeV5Vrs()
     {
-        if (v5.VrsProbe != null || FoveatedRenderingConfig.Resolve(foveatedRendering, true) == FoveatedRenderingPreset.Off) return;
+        if (v5.VrsProbe != null || resolved.Preset == FoveatedRenderingPreset.Off) return;
         IntPtr device = IntPtr.Zero;
         try
         {
             device = V5AcquireVrsDevice();
-            var host = D3D12FoveatedVrsRuntimeHost.TryStartConfigured(foveatedRendering,
-                new D3D12FoveatedVrsPrerequisites { D3D12Device = device }, null, null, msg => Logger.LogWarning(msg));
+            var host = D3D12FoveatedVrsRuntimeHost.TryStart(true,
+                new D3D12FoveatedVrsPrerequisites { D3D12Device = device, Preset = (uint)resolved.Preset }, null, null, msg => Logger.LogWarning(msg));
             if (host == null) return;
             // Unity 2019's IUnityGraphicsD3D12v5 exposes ExecuteCommandList for
             // copies. Shading state on a separate list cannot affect scene draws.
@@ -149,6 +149,8 @@ public partial class Injector
         RequireStandalone(path, plugin);
         RequireV5Ownership();
         BindStandalonePresentation(false);
+        decisions.Record(SessionFeature.Vrs, resolved.Preset != FoveatedRenderingPreset.Off,
+            false, "unity_v5_scene_command_list_unavailable");
         v5 = retainedV5 = new V5Lease(path, launch.Resolve4x, launch.ScaleMilli, srpCoordinator);
         v5.Start(desktopSuppression);
         InitializeV5NativeInputHost();
@@ -189,7 +191,16 @@ public partial class Injector
         // Keep closure creation in a separate method so C# does not hoist a
         // display class into PumpV5Mono on steady-state frames.
         bool retired = v5.Tick(selected, previous != 0 ? null : CreateV5OwnershipCheck(selected));
-        if (retired) ObserveVrPair(v5.LastRetired.Frame.DisplayTime);
+        // A single tick can retire the prior fence and schedule the next
+        // copy. Consume the old identity before inspecting the new binding.
+        if (retired && !CommitStereoPair(v5.LastRetired.Frame.Generation, v5.LastRetired.Frame.Number))
+            throw new InvalidOperationException("Unexpected V5 stereo retirement.");
+        if (v5.Revision != previous) submission = default(StereoSubmission);
+        if (v5.Submitting && !submission.Pending)
+        {
+            var frame = v5.Transport.Current.Frame;
+            submission.Schedule(frame.Generation, frame.Number, frame.DisplayTime);
+        }
         V5Presentation.AfterTick(runtimePacing, desktopSuppression, retired, v5.Submitting && !stopXR,
             selected, v5.SelectionToken, v5.LastRetired.Frame.Generation,
             retired && desktopSuppression != null ? SelectCamera() : null);
@@ -245,12 +256,21 @@ public partial class Injector
     [System.Runtime.InteropServices.DllImport("UgevrV5Transport")]
     static extern int V5ReadActions(ref V5RenderTransport.Identity expected, out ActionPair sample);
 
+    void ReportV5Input(InputAdmission admission)
+    {
+        decisions.Input(admission, inputOptions.Poses ? (bool?)false : null, inputOptions.Haptics ? (bool?)false : null);
+    }
+
     void InitializeV5NativeInputHost()
     {
         if (!TryBeginNativeInput("v5_resume_retry", out var routing)) return;
         var source = new OpenXrNativeInputControllerSource();
         nativeInputHost = NativeInputRuntimeHost.TryStart(routing, source, null, Logger.LogInfo, Logger.LogWarning);
-        if (nativeInputHost == null) return;
+        if (nativeInputHost == null)
+        {
+            ReportV5Input(InputAdmission.NoBridge);
+            return;
+        }
         bool enabled;
         try { enabled = V5EnableActions() == 1; }
         catch (EntryPointNotFoundException) { enabled = false; }
@@ -258,8 +278,10 @@ public partial class Injector
         {
             Logger.LogWarning("NATIVE_INPUT_DISABLED reason=missing_v5_controller_source");
             ShutdownNativeInputHost("v5_actions_unavailable");
+            ReportV5Input(InputAdmission.NoActions);
             return;
         }
+        ReportV5Input(InputAdmission.Enabled);
         openXrInputSource = source;
         // V5 forwards controller actions only. Use the same profile and comfort
         // policy and explicitly refuse features that require other capabilities.

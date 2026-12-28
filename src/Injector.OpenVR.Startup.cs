@@ -17,7 +17,7 @@ public partial class Injector
             " graphics=" + SystemInfo.graphicsDeviceType);
         int processId;
         using (var process = Process.GetCurrentProcess()) processId = process.Id;
-        session = new InjectorSession(launchId, launchDirectory, processId);
+        session = new InjectorSession(launchId, launchDirectory, processId) { FeatureSummary = decisions.Summary };
         BindMotionSettings();
         string launchScale = BindOpenVrSession();
         BindCaptureSettings();

@@ -258,6 +258,8 @@ internal static partial class Program
         else history?.Clear();
         preferences.Field("Runtime ready", Field("runtime_ready"), "Virtual reality runtime ready");
         preferences.Field("Rendering", Field("rendering_active"), "Stereo rendering active");
+        if (trusted && view.ContainsKey("feature_admission"))
+            preferences.Field("Feature admission", Field("feature_admission"), "Most recent feature startup decisions");
         preferences.Field("Pairs so far", Field("submitted_pairs"), "Stereo pairs submitted");
         if (trusted && view.ContainsKey("eye_projection"))
         {

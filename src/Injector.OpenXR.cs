@@ -8,10 +8,12 @@ public partial class Injector
 {
     OpenXRBuiltInOwner openXR;
     SessionRoute launch;
+    SessionDecisions decisions;
+    partial void ResolveFeatures();
     bool openXRRequested { get { return launch != null && launch.Name != SessionRoute.OpenVr; } }
     bool stopXR, restartedXR;
     bool pumpingXR { get { return callbacks.Busy; } }
-    ulong confirmedOpenXrGeneration, confirmedOpenXrFrame;
+    StereoSubmission submission;
 #if !UGEVR_V5_MONO
     static OpenXRBuiltInOwner retainedXR;
 #endif
@@ -37,6 +39,8 @@ public partial class Injector
             Action<bool> retire = openXRRequested ? new Action<bool>(RetireOpenXR) : RetireOpenVr;
             Func<bool> drain = openXRRequested ? new Func<bool>(DrainOpenXR) : null;
             if (!callbacks.BeginSession(retire, drain, delegate {
+                decisions = new SessionDecisions(launch.Name, message => Logger.LogInfo(message));
+                ResolveFeatures();
 #if !UGEVR_V5_MONO
                 SelectFrameRuntime(launch.PathToLoader, launchDirectory);
                 SelectPairedActions(args);
@@ -94,6 +98,7 @@ public partial class Injector
     void FailStandalone(Exception error, bool startup = false)
     {
         stopXR = true;
+        if (decisions != null) decisions.Failure(startup, error);
 #if UGEVR_V5_MONO
         Logger.LogError((startup ? "UGEVR_V5_MONO refused " : "UGEVR_V5_MONO failed ") + error);
 #else
@@ -143,14 +148,23 @@ public partial class Injector
     {
         bool automatic = Config.Bind("Rendering", "RuntimePacing", true,
             "Release desktop VSync and frame cap during stereo submission. OpenVR requires steady-state tracking unless explicitly requested.").Value;
-        if (RuntimePacing.Enabled(requested, steadyState, automatic))
+        if (decisions.Pacing(requested, steadyState, automatic))
             runtimePacing = new RuntimePacing(waitMs,
                 () => Application.targetFrameRate, value => Application.targetFrameRate = value,
                 () => QualitySettings.vSyncCount, value => QualitySettings.vSyncCount = value, ownership);
     }
 
+    bool CommitStereoPair(ulong owner, ulong frame)
+    {
+        long displayTime;
+        if (!submission.TryCommit(owner, frame, out displayTime)) return false;
+        ObserveVrPair(displayTime);
+        return true;
+    }
+
     void ReleasePresentation()
     {
+        submission = default(StereoSubmission);
         RestoreDesktopSuppressionSafely();
         frameTimeTracker.ResetVrPairClock();
         ReleasePacing();
@@ -205,7 +219,13 @@ public partial class Injector
         try
         {
             var pass = openXR.Pump(camera);
-            if (pass == OpenXRD3D11Scheduler.Pass.Submitted && !stopXR) work.Submitted();
+            if (pass == OpenXRD3D11Scheduler.Pass.Submitted && !stopXR)
+            {
+                var frame = openXR.LastScheduled;
+                submission.Schedule(frame.Generation, frame.Number, frame.DisplayTime);
+                work.Submitted();
+            }
+            else if (pass == OpenXRD3D11Scheduler.Pass.Skipped) submission.Discard();
             return pass;
         }
         finally { work.Dispose(); }
@@ -324,17 +344,15 @@ public partial class Injector
 
     bool ConfirmOpenXrSubmission(Host.Status status)
     {
-        if (openXR == null || status.State == Host.Phase.Failed || status.LastOutcome != Host.Outcome.Submitted)
+        if (stopXR || openXR == null || status.State == Host.Phase.Failed) return false;
+        // A post-pump read can still describe the previous command buffer.
+        if (status.LastOutcome != Host.Outcome.Submitted)
+        {
+            if (status.LastOutcome != Host.Outcome.Predicted &&
+                submission.Matches(status.Generation, status.Finished)) submission.Discard();
             return false;
-        var scheduled = openXR.LastScheduled;
-        if (scheduled.Generation == 0 || scheduled.Number == 0 ||
-            status.Generation != scheduled.Generation || status.Finished != scheduled.Number)
-            return false;
-        if (confirmedOpenXrGeneration == status.Generation && confirmedOpenXrFrame == status.Finished)
-            return false;
-        confirmedOpenXrGeneration = status.Generation;
-        confirmedOpenXrFrame = status.Finished;
-        ObserveVrPair(scheduled.DisplayTime);
+        }
+        if (!CommitStereoPair(status.Generation, status.Finished)) return false;
         RecordFrameSubmission();
         return true;
     }
@@ -388,7 +406,6 @@ public partial class Injector
 
     void StopOpenXRServices(bool replacing)
     {
-        confirmedOpenXrGeneration = confirmedOpenXrFrame = 0;
         DisposePerformancePresets();
         if (!replacing) FlushFrameTimeBaseline(System.Diagnostics.Stopwatch.GetTimestamp(), true);
         ReleasePresentation();

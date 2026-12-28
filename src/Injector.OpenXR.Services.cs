@@ -54,7 +54,7 @@ public partial class Injector
         if (String.IsNullOrEmpty(id) || String.IsNullOrEmpty(directory))
             throw new InvalidOperationException("Missing Frame OpenXR reporting identity.");
         using (var process = System.Diagnostics.Process.GetCurrentProcess())
-            frameOpenXr = new InjectorSession(id, directory, process.Id) { OpenXrFrame = true, Callbacks = callbacks };
+            frameOpenXr = new InjectorSession(id, directory, process.Id) { OpenXrFrame = true, Callbacks = callbacks, FeatureSummary = decisions.Summary };
         frameOpenXr.UseBackgroundFiles();
     }
 
@@ -74,7 +74,7 @@ public partial class Injector
         bool force = closing || error != null || frameRendering != activePair;
         frameRendering = activePair;
         frameOpenXr.Publish(DateTime.UtcNow, Application.unityVersion, !closing, !closing && error == null && framePairs > 0,
-            activePair, framePairs, force, confirmedOpenXrGeneration, confirmedOpenXrFrame);
+            activePair, framePairs, force, submission.ConfirmedGeneration, submission.ConfirmedFrame);
         if (closing)
         {
             if (!frameOpenXr.Files.Flush(2000)) Logger.LogWarning("Frame OpenXR status write unconfirmed.");
@@ -181,6 +181,7 @@ public partial class Injector
             hapticsRouter,
             sixDofProvider,
             Logger.LogInfo, Logger.LogWarning);
+        ReportInputAdmission(liveXr != null || inputOptions.Poses, sixDofProvider != null, hapticsRouter != null, hasActionRoute);
         openXrInputSource = nativeInputHost != null ? candidateSource : null;
         if (nativeInputHost != null) AttachInputControllers("openxr", null);
     }
@@ -263,7 +264,11 @@ public partial class Injector
     void InitializeOpenXrDepthMotionHost()
     {
         if (openXrDepthHost != null) return;
-        if (!OpenXrDepthMotionBridge.IsEnvOptInEnabled()) return;
+        if (!resolved.DepthMotion)
+        {
+            decisions.Record(SessionFeature.DepthMotion, false, false, null);
+            return;
+        }
         // Built-in D3D11 OpenXR does not yet expose a raw ID3D11Device* or
         // SpaceWarp extension negotiation to managed code; pass honest
         // prerequisites so TryStart fails closed with an explicit diagnostic.
@@ -282,6 +287,7 @@ public partial class Injector
             prerequisites,
             null,
             Logger.LogInfo, Logger.LogWarning);
+        decisions.Record(SessionFeature.DepthMotion, true, openXrDepthHost != null, "device_or_extension_unavailable");
     }
 
     void ShutdownOpenXrDepthMotionHost(string reason)

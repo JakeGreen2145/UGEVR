@@ -161,6 +161,7 @@ namespace Ugevr
         public string LastError = "";
         // Terminal setup failure survives warning replacement and command acknowledgments.
         public string InitializationError = "";
+        internal Func<string> FeatureSummary { get; set; }
         internal QuickProfileClient QuickProfiles { get; private set; }
         public bool Available { get { return directory != null; } }
         public InjectorSession(string runId, string directory, int processId)
@@ -470,6 +471,11 @@ namespace Ugevr
                 sb.Append("\ncancelled_revision: ").Append(cancelledRevision.ToString(CultureInfo.InvariantCulture));
             sb.Append("\nlast_error: "); AppendScalar(sb, LastError);
             sb.Append("\ninitialization_error: "); AppendScalar(sb, InitializationError);
+            if (FeatureSummary != null)
+            {
+                sb.Append("\nfeature_admission: ");
+                AppendScalar(sb, FeatureSummary());
+            }
             sb.Append("\ntimeline_total: ").Append(timeline.Total.ToString(CultureInfo.InvariantCulture))
               .Append("\ntimeline_written: ").Append(timeline.Written.ToString(CultureInfo.InvariantCulture))
               .Append("\ntimeline_dropped: ").Append(timeline.Dropped.ToString(CultureInfo.InvariantCulture))

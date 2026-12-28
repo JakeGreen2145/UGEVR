@@ -271,17 +271,7 @@ public partial class Injector : BaseUnityPlugin
     void InitializeSrpCoordinator()
     {
         if (srpCoordinator != null) return;
-        bool reuse = Config.Bind("Rendering", "EnableSrpStereoReuse", false,
-            "Opt into URP/HDRP culling and shadow reuse. UGEVR_SRP_STEREO_REUSE=0 disables both.").Value;
-        var srpConfig = SrpCoordinatorConfig.Resolve(
-            Config.Bind("Rendering", "EnableSrpCoordinator", false,
-                "Opt-in unified SRP stereo coordinator (dispatch chokepoint, Post-FX neutralization, shared culling, shadow reuse). Off by default.").Value,
-            Config.Bind("Rendering", "SrpNeutralizePostFx", true,
-                "Neutralize VR-breaking full-screen post-FX while EnableSrpCoordinator is active.").Value,
-            reuse || Config.Bind("Rendering", "SrpSharedStereoCulling", false,
-                "Requires a cull bridge. UGEVR_SRP_STEREO_REUSE=1 requests both reuse paths with the coordinator enabled.").Value,
-            reuse || Config.Bind("Rendering", "SrpStereoShadowReuse", false,
-                "Requires a shadow handoff and generation-only suppressor.").Value);
+        var srpConfig = resolved.Srp;
         if (srpConfig.Enabled)
         {
             bool isStacked = viewport!=null && viewport.Stacked;
@@ -311,6 +301,12 @@ public partial class Injector : BaseUnityPlugin
                 Logger.LogWarning("SRP coordinator unavailable. Continuing per eye. " + error.Message);
             }
         }
+        bool active = srpCoordinator != null && srpCoordinator.Active;
+        decisions.Record(SessionFeature.Coordinator, srpConfig.Enabled, active, "startup_failed");
+        decisions.Record(SessionFeature.Culling, srpConfig.SharedStereoCulling,
+            active && srpCoordinator.CullBridgeReady, "cull_bridge_unavailable");
+        decisions.Record(SessionFeature.Shadows, srpConfig.StereoShadowReuse,
+            active && srpCoordinator.ShadowBridgeReady, "shadow_bridge_unavailable");
         InitializePerformancePresets();
     }
 
@@ -346,10 +342,7 @@ public partial class Injector : BaseUnityPlugin
     {
         string configured = Config.Bind("Input", "NativeInputRouting", "disabled",
             "Opt-in universal native VR input fallback routing (disabled|gamepad|kbm|hybrid). Overridden by UGEVR_NATIVE_INPUT_ROUTING. Off by default.").Value;
-        var routing = NativeInputRoutingConfig.Resolve(configured);
-        if (!routing.Enabled && motion.Controls)
-            routing.Profile = NativeInputRoutingProfile.GamepadFirst;
-        return routing;
+        return resolved.Routing(configured, motion.Controls);
     }
 
     NativeInputSessionOptions inputOptions;
@@ -360,8 +353,12 @@ public partial class Injector : BaseUnityPlugin
         if (nativeInputHost != null && !nativeInputHost.Active) ShutdownNativeInputHost(retryReason);
         if (nativeInputHost != null) return false;
         routing = ReadNativeInputRouting();
-        if (!routing.Enabled) return false;
-        inputOptions = new NativeInputSessionOptions(read: null);
+        if (!routing.Enabled)
+        {
+            decisions.Input(InputAdmission.Off);
+            return false;
+        }
+        inputOptions = resolved.InputOptions();
         return true;
     }
 
@@ -378,8 +375,16 @@ public partial class Injector : BaseUnityPlugin
         openVrInputSource = new OpenVrNativeInputControllerSource(system, this.poses, adapter);
         nativeInputHost = NativeInputRuntimeHost.TryStart(routing, openVrInputSource,
             null, Logger.LogInfo, Logger.LogWarning, haptics, poses);
+        ReportInputAdmission(motion.Controls || inputOptions.Poses, poses != null, haptics != null, true);
         if (nativeInputHost != null) AttachInputControllers("openvr", system);
         else openVrInputSource = null;
+    }
+
+    void ReportInputAdmission(bool posesRequested, bool poses, bool haptics, bool actions)
+    {
+        bool active = nativeInputHost != null && nativeInputHost.Active;
+        decisions.Input(active ? InputAdmission.Enabled : actions ? InputAdmission.NoBridge : InputAdmission.NoActions,
+            posesRequested ? (bool?)poses : null, motion.Haptics || inputOptions.Haptics ? (bool?)haptics : null);
     }
 
     void AttachInputControllers(string route, CVRSystem vrSystem)
@@ -977,6 +982,7 @@ public partial class Injector : BaseUnityPlugin
 
     void BeginDrain()
     {
+        submission.Discard();
         if(hiddenArea!=null) hiddenArea.Dispose();
         ResetPanel();
         ResetDisplayTransitions();
@@ -1043,7 +1049,7 @@ public partial class Injector : BaseUnityPlugin
         }
     }
 
-    void ObserveVrPair(long displayTime = 0)
+    void ObserveVrPair(long displayTime)
     {
         float elapsedMs = frameTimeTracker.RecordCompletedPairMs(Stopwatch.GetTimestamp());
         if (performancePresets != null) RecordPerformancePair(elapsedMs, displayTime);
@@ -1142,6 +1148,7 @@ public partial class Injector : BaseUnityPlugin
         handoffUnityFrame=Time.frameCount;
         if(handoffQueued && timingEvent!=IntPtr.Zero) handoffQueuedAt=Stopwatch.GetTimestamp();
         GL.IssuePluginEvent(renderEvent,handoffQueued ? SubmitAndWaitForNextPose : 1);
+        submission.Schedule(frame.Generation, frame.Number);
         phase=2; mirrorQueued=false; phaseStarted=Time.realtimeSinceStartup; ++rendered;
         return true;
     }
@@ -1149,7 +1156,7 @@ public partial class Injector : BaseUnityPlugin
     bool TryReadCompletedSubmit(out NativeFrameDiagnostics diag)
     {
         if (GetNativeFrameDiagnostics(out diag, NativeFrameDiagnosticsSize)==0 ||
-            diag.CompletedSubmitGeneration!=generation || diag.CompletedSubmitFrame!=frameId) return false;
+            !submission.Matches(diag.CompletedSubmitGeneration,diag.CompletedSubmitFrame)) return false;
         if (diag.Generation!=generation || diag.Frame!=frameId) throw new InvalidOperationException("Stale OpenVR submission.");
         session?.RecordEyeSubmission(generation, frameId, diag.Status, diag.LeftSubmitError, diag.RightSubmitError);
         if (diag.Status!=0) throw new InvalidOperationException("Native bridge rejected submit: "+diag.Status);
@@ -1167,7 +1174,8 @@ public partial class Injector : BaseUnityPlugin
             if (!TryReadCompletedSubmit(out diag)) { CheckPhaseTimeout(); return; }
             submittedPairs=diag.SubmittedPairs;
             // Both eyes succeeded even if the camera token expired in flight.
-            ObserveVrPair();
+            if (!CommitStereoPair(diag.CompletedSubmitGeneration,diag.CompletedSubmitFrame))
+                throw new InvalidOperationException("OpenVR submission already retired.");
             if(cameras.Submitted(pendingCamera,InputClock()))
             {
                 lastSubmittedAt=Time.realtimeSinceStartup;
@@ -1958,6 +1966,7 @@ public partial class Injector : BaseUnityPlugin
     void Fail(Exception error, bool initialization = false)
     {
         if (openXRRequested) { FailStandalone(error, initialization); return; }
+        decisions?.Failure(initialization, error);
         Logger.LogError(error);
         if (session!=null)
         {
