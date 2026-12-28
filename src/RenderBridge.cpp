@@ -14,6 +14,7 @@
 #include "../vendor/openvr.h"
 #include "NativeFrameContract.h"
 #include "OpenVRHiddenAreaMesh.h"
+#include "D3D11HiddenAreaDepth.h"
 #include "EyeGpuTiming.h"
 #include "D3D11PresentHook.h"
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
@@ -101,6 +102,23 @@ EXPORT HRESULT __cdecl WriteEyePng(const wchar_t* path, const BYTE* rgb, UINT le
 }
 static std::mutex stateMutex, mirrorMutex;
 static ID3D11Texture2D* textures[2]{};
+
+EXPORT auto __cdecl UgevrGetHiddenAreaRenderEventFunc() noexcept {
+    return &ugevr::HiddenAreaDepthEvent;
+}
+
+EXPORT int __cdecl UgevrPrepareHiddenAreaD3D11(int eye, int reversedZ) noexcept {
+    if (static_cast<unsigned>(eye) >= 2 || static_cast<unsigned>(reversedZ) >= 2) return 0;
+    std::scoped_lock lock(stateMutex, maskMutex);
+    if (!textures[eye]) return 0;
+    ID3D11Device* device = nullptr;
+    textures[eye]->GetDevice(&device);
+    if (!device) return 0;
+    const bool ready = ugevr::PrepareHiddenAreaDepth(device, masks[eye].mesh, eye | (reversedZ << 1));
+    device->Release();
+    return ready ? 1 : 0;
+}
+
 static std::vector<ID3D11Texture2D*> retired;
 static std::string mirrorPath, rightMirrorPath;
 static std::atomic<int> renderStage{0}, mirrorStatus{-1};
@@ -851,6 +869,7 @@ static void __stdcall RenderEvent(int eventId) {
         PresentHook().OnDrain();
         handoff={};
         eyeTiming.Drain();
+        ugevr::ResetHiddenAreaDepth();
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
         fixtureHandoffAvailable=false;
 #endif

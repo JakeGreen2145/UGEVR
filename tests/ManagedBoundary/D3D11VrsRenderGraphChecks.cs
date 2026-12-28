@@ -105,6 +105,8 @@ namespace UnityEngine.Rendering
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void IssuePluginEvent(IntPtr callback, int eventID)
         {
+            Callback = callback;
+            EventId = eventID;
             var observer = IssueObserver;
             if (observer != null) observer(this, callback, eventID);
             if (RecordedEvents != null && RecordedCount < RecordedEvents.Length)

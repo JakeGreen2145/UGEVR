@@ -44,7 +44,8 @@ public partial class Injector
         session.EnableCalibrationReporting();
         cameras=new CameraLifetime(renderActivity);
         hiddenArea=new HiddenAreaMeshPass(false, Config.Bind("Rendering","HiddenAreaMesh",true,
-            "Pre-fill depth in lens-hidden regions when the headset supplies an occlusion mesh. Restart required.").Value);
+            "Pre-fill depth in lens-hidden regions when the headset supplies an occlusion mesh. Restart required.").Value,
+            message => Logger.LogInfo(message));
         desktopSuppression=DesktopRenderSuppression.Bind((section,key,fallback,description)=>
             Config.Bind(section,key,fallback,description).Value,session.ApplyStartupDesktopSuppression());
         if(desktopSuppression!=null)

@@ -43,7 +43,8 @@ public partial class Injector
             InitializeSrpCoordinator();
             openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true) { CoordinatorHost = srpCoordinator };
             openXR.HiddenArea = new HiddenAreaMeshPass(true, Config.Bind("Rendering", "HiddenAreaMesh", true,
-                "Pre-fill depth in lens-hidden regions when the runtime supplies an occlusion mesh. Restart required.").Value);
+                "Pre-fill depth in lens-hidden regions when the runtime supplies an occlusion mesh. Restart required.").Value,
+                message => Logger.LogInfo(message));
             bool automatic = Config.Bind("Rendering", "RuntimePacing", true,
                 "Release desktop VSync and frame cap during OpenXR D3D11 stereo submission. The runtime pacing switch overrides this setting.").Value;
             if (requestPacing || automatic)
