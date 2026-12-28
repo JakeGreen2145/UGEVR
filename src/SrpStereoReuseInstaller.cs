@@ -112,7 +112,7 @@ namespace Ugevr
         }
 
         // Resolves whether automatic SRP stereo reuse hooks are requested via config or environment.
-        // UGEVR_SRP_STEREO_REUSE=0 overrides configEnableStereoReuse unless individual flags remain active.
+        // Only the legacy constructor leaves the install-time preset unresolved.
         public static bool IsReuseRequested(
             SrpCoordinatorConfig config,
             bool configEnableStereoReuse,
@@ -120,7 +120,7 @@ namespace Ugevr
         {
             if (!config.Enabled) return false;
             if (config.SharedStereoCulling || config.StereoShadowReuse) return true;
-            return ResolveReuseEnabled(configEnableStereoReuse, getEnv);
+            return !config.ReuseResolved && ResolveReuseEnabled(configEnableStereoReuse, getEnv);
         }
 
         public static SrpStereoReuseInstaller TryInstall(

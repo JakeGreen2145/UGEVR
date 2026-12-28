@@ -116,8 +116,60 @@ static class SrpCoordinatorRuntimeHostChecks
         check(!disabled.Enabled && !enabled(disabled), key + " requires the coordinator");
     }
 
+    sealed class ProbeList { public List<int> Items = new List<int>(); }
+    sealed class PooledLists
+    {
+        public int cullingResults = 0;
+        public List<int> Direct;
+        public ProbeList Wrapped;
+    }
+
+    static void CheckPooledLists(Action<bool, string> check)
+    {
+        var copy = (Action<PooledLists, PooledLists>)HdrpCullResultsBridge.CompileReferenceCullResultsCopier(typeof(PooledLists));
+        var src = new PooledLists { Direct = new List<int> { 1 }, Wrapped = new ProbeList() };
+        src.Wrapped.Items.Add(2);
+        var dst = new PooledLists { Direct = src.Direct, Wrapped = src.Wrapped };
+        copy(src, dst);
+        src.Direct.Clear();
+        src.Wrapped.Items.Clear();
+        check(dst.Direct[0] == 1 && dst.Wrapped.Items[0] == 2, "Releasing one eye preserves the other eye's pooled lists");
+        var retained = dst.Wrapped;
+        copy(new PooledLists(), dst);
+        check(dst.Direct.Count == 0 && dst.Wrapped == retained && retained.Items.Count == 0,
+            "Absent cull lists clear stale results and retain independent pooled storage");
+    }
+
+    static void CheckCullHandleLifetime(Action<bool, string> check)
+    {
+        var first = new SrpCullContext<int>();
+        var second = new SrpCullContext<int>();
+        object handle = null;
+        first.BeginRender();
+        first.Record(41);
+        check(first.Capture(7, ref handle), "Live left eye produces a cull handle");
+        second.BeginRender();
+        second.Record(42);
+        check(!second.Bind(7, handle), "Matching token and generation cannot cross pipelines");
+        first.BeginRender();
+        check(first.Bind(7, handle) && first.TryReuse(out var value) && value == 41,
+            "Nested render shares the outer cull context");
+        first.EndRender();
+        check(first.RightEyeBound, "Nested exit preserves outer binding");
+        first.EndRender();
+        first.BeginRender();
+        first.Record(43);
+        check(!first.Bind(7, handle), "Reusing a token cannot revive an earlier render's handle");
+        first.Release(ref handle);
+        first.Close();
+        second.Close();
+    }
+
     public static void Run(Action<bool, string> check)
     {
+        CheckCullHandleLifetime(check);
+        CheckPooledLists(check);
+        CheckReusePolicy(check);
         // One flag must enable exactly its own service. Check the real host factory
         // as well as the configuration so a swapped constructor argument fails CI.
         var features = new (string Key, Func<SrpCoordinatorRuntimeHost, bool> Active)[]
@@ -708,5 +760,47 @@ static class SrpCoordinatorRuntimeHostChecks
         public void SetGlobalMatrixArray(int propertyId, ShadowMatrix4x4[] matrices, int count) { }
         public ShadowVector4 GetGlobalVector(int propertyId) => default(ShadowVector4);
         public void SetGlobalVector(int propertyId, ShadowVector4 value) { }
+    }
+
+    static void CheckReusePolicy(Action<bool, string> check)
+    {
+        var disabledReuseCfg = new SrpCoordinatorConfig(true, true, false, false);
+        check(!SrpStereoReuseInstaller.ResolveReuseEnabled(false, _ => null),
+            "ResolveReuseEnabled stays false when config and env are off");
+        check(SrpStereoReuseInstaller.ResolveReuseEnabled(true, _ => null),
+            "ResolveReuseEnabled honors config=true when env is unset");
+        check(SrpStereoReuseInstaller.ResolveReuseEnabled(false, k => k == SrpCoordinatorConfig.EnvStereoReuse ? "1" : null),
+            "ResolveReuseEnabled honors UGEVR_SRP_STEREO_REUSE=1 over config=false");
+        check(!SrpStereoReuseInstaller.ResolveReuseEnabled(true, k => k == SrpCoordinatorConfig.EnvStereoReuse ? "0" : null),
+            "ResolveReuseEnabled honors UGEVR_SRP_STEREO_REUSE=0 over config=true");
+        check(!SrpStereoReuseInstaller.IsReuseRequested(disabledReuseCfg, false, _ => null),
+            "Reuse stays off by default when config and env are off");
+        check(SrpStereoReuseInstaller.IsReuseRequested(disabledReuseCfg, true, _ => null),
+            "EnableSrpStereoReuse config requests reuse when coordinator is enabled");
+        check(SrpStereoReuseInstaller.IsReuseRequested(disabledReuseCfg, false, k => k == SrpCoordinatorConfig.EnvStereoReuse ? "1" : null),
+            "UGEVR_SRP_STEREO_REUSE=1 env override requests reuse");
+        check(!SrpStereoReuseInstaller.IsReuseRequested(disabledReuseCfg, true, k => k == SrpCoordinatorConfig.EnvStereoReuse ? "0" : null),
+            "UGEVR_SRP_STEREO_REUSE=0 env override disables reuse");
+        var killedCfg = SrpCoordinatorConfig.Resolve(true, true, true, true,
+            k => k == SrpCoordinatorConfig.EnvStereoReuse ? "0" : null);
+        check(killedCfg.Enabled && !killedCfg.SharedStereoCulling && !killedCfg.StereoShadowReuse,
+            "UGEVR_SRP_STEREO_REUSE=0 globally disables individual shared culling and shadow reuse settings");
+
+        int masterReads = 0;
+        string BothOff(string key)
+        {
+            if (key == SrpCoordinatorConfig.EnvStereoReuse) { ++masterReads; return "yes"; }
+            return key == SrpCoordinatorConfig.EnvSharedStereoCulling || key == SrpCoordinatorConfig.EnvStereoShadowReuse
+                ? "0" : null;
+        }
+        var resolved = SrpCoordinatorConfig.Resolve(true, false, true, true, BothOff);
+        check(!SrpStereoReuseInstaller.IsReuseRequested(resolved, true, BothOff) && masterReads == 1,
+            "Explicit culling and shadow refusals survive the reuse preset without re-reading it");
+        bool inspected = false;
+        using (var hooks = SrpStereoReuseInstaller.TryInstall(resolved, true, false,
+                   getPipelineOverride: () => { inspected = true; return null; }))
+            check(hooks == null && !inspected, "Disabled reuse never inspects the renderer or installs patches");
+        check(!SrpStereoReuseInstaller.IsReuseRequested(killedCfg, true, _ => "1"),
+            "A resolved global refusal cannot be reversed by a later environment change");
     }
 }

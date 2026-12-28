@@ -272,17 +272,16 @@ public partial class Injector : BaseUnityPlugin
     void InitializeSrpCoordinator()
     {
         if (srpCoordinator != null) return;
-        bool enableSrpStereoReuse = SrpStereoReuseInstaller.ResolveReuseEnabled(
-            Config.Bind("Rendering", "EnableSrpStereoReuse", false,
-                "Opt-in automatic URP/HDRP Harmony stereo reuse hooks (shadow pass suppression & single-context shared culling). Overridden by UGEVR_SRP_STEREO_REUSE=1/0.").Value);
+        bool reuse = Config.Bind("Rendering", "EnableSrpStereoReuse", false,
+            "Opt into URP/HDRP culling and shadow reuse. UGEVR_SRP_STEREO_REUSE=0 disables both.").Value;
         var srpConfig = SrpCoordinatorConfig.Resolve(
             Config.Bind("Rendering", "EnableSrpCoordinator", false,
                 "Opt-in unified SRP stereo coordinator (dispatch chokepoint, Post-FX neutralization, shared culling, shadow reuse). Off by default.").Value,
             Config.Bind("Rendering", "SrpNeutralizePostFx", true,
                 "Neutralize VR-breaking full-screen post-FX while EnableSrpCoordinator is active.").Value,
-            enableSrpStereoReuse || Config.Bind("Rendering", "SrpSharedStereoCulling", false,
+            reuse || Config.Bind("Rendering", "SrpSharedStereoCulling", false,
                 "Requires a cull bridge. UGEVR_SRP_STEREO_REUSE=1 requests both reuse paths with the coordinator enabled.").Value,
-            enableSrpStereoReuse || Config.Bind("Rendering", "SrpStereoShadowReuse", false,
+            reuse || Config.Bind("Rendering", "SrpStereoShadowReuse", false,
                 "Requires a shadow handoff and generation-only suppressor.").Value);
         if (srpConfig.Enabled)
         {
@@ -291,10 +290,10 @@ public partial class Injector : BaseUnityPlugin
             {
                 srpStereoReuse = SrpStereoReuseInstaller.TryInstall(
                     srpConfig,
-                    enableSrpStereoReuse,
-                    isStacked,
-                    msg => Logger.LogInfo(msg),
-                    msg => Logger.LogWarning(msg));
+                    configEnableStereoReuse: false,
+                    stacked: isStacked,
+                    logInfo: Logger.LogInfo,
+                    logWarning: Logger.LogWarning);
                 srpCoordinator = SrpCoordinatorRuntimeHost.CreateForInjector(
                     srpConfig,
                     Logger.LogWarning, Logger.LogInfo, isStacked, universal?.Stack);
