@@ -214,18 +214,17 @@ public partial class Injector
         {
             // SpectatorOutput blits this very texture, including lens-hidden pixels.
             var mask = owner.DesktopSource == (i == 0 ? SpectatorEye.Left : SpectatorEye.Right) ? null : owner.hiddenArea;
+            var features = new StereoDrawFeatures(mask, owner.vrsCamera);
             var shadows = owner.eyeShadows == null ? null : owner.eyeShadows.Begin(owner.unitsPerMeter, i);
             using (shadows)
             using (taa == null ? default(StereoTaaHistory.Pass) : taa.BeginEye(i, owner.pairBeforeRenderProjection[i]))
             using (owner.eyeHdr == null ? default(EyeHdrOverride.Draw) : owner.eyeHdr.Begin(camera))
             using (var script = owner.singleViewScript == null ? default(SingleViewScript.Draw) : owner.singleViewScript.Begin(camera))
-            using (owner.highDefinition != null || mask == null ? default(HiddenAreaMeshPass.Scope) : mask.Begin(camera, target, i,
-                owner.universal != null ? HiddenAreaMeshPass.Pipeline.Universal : HiddenAreaMeshPass.Pipeline.BuiltIn))
             using (var srpEye = owner.highDefinition == null ? frameExecutor.BeginEye(i, camera) : default(SrpCoordinatorRuntimeHost.EyeLease))
             {
-                using (owner.highDefinition != null || owner.vrsCamera == null ? default(D3D11VrsCamera.Lease) : owner.vrsCamera.Begin(camera, i, stableProjection))
+                using (owner.highDefinition == null ? features.Begin(camera, target, i, stableProjection) : default)
                 {
-                    if (owner.highDefinition != null) owner.highDefinition.Render(camera, eyeView, pairPipeline, i, frameExecutor, mask, owner.vrsCamera, stableProjection);
+                    if (owner.highDefinition != null) owner.highDefinition.Render(camera, eyeView, pairPipeline, i, frameExecutor, features, stableProjection);
                     else if (owner.universal != null && stacked)
                     {
                         var child = owner.viewport.Viewmodel;

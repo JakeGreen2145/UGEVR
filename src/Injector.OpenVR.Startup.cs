@@ -28,6 +28,7 @@ public partial class Injector
         BindGameCompatibility(compatibility?.Preset);
         BindOpenVrPresentation(launch.RequestPacing);
         BindCameraPasses();
+        hiddenArea = BindHiddenArea(false);
         BindEyeOverrides(hasPreset, launch.DisableEyeHdr);
         BindPortalMode();
         Publish(true);
@@ -513,7 +514,6 @@ public partial class Injector
 
     void BindOpenVrPresentation(bool requestPacing)
     {
-        hiddenArea=BindHiddenArea(false);
         BindDesktopSuppression(session.ApplyStartupDesktopSuppression());
         if(desktopSuppression!=null)
             cameras.Releasing+=desktopSuppression.Restore;

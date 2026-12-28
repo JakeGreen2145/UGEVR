@@ -35,7 +35,13 @@ static class Program
 
     static class FakeGraphicsSettings
     {
-        public static object currentRenderPipeline { get; set; }
+        static object pipeline;
+        public static bool ThrowOnRead;
+        public static object currentRenderPipeline
+        {
+            get => ThrowOnRead ? throw new InvalidOperationException("pipeline getter") : pipeline;
+            set => pipeline = value;
+        }
     }
 
     static class FakeRenderPipelineManager
@@ -368,6 +374,18 @@ static class Program
                 Assert(coord.IsEyeActive && !vignette.enabled && coord.ShadowController.IsEyeScopeActive,
                     "Stale copied EyeScope.Dispose() ignored during later eye");
             }
+            coord.EndStereoFrame();
+
+            coord.BeginStereoFrame(frameDesc);
+            var interrupted = coord.BeginEye(0, cam, 30, -1, false, shadowState, cullSink, healthyShadowSink);
+            FakeGraphicsSettings.ThrowOnRead = true;
+            bool reported = false;
+            try { interrupted.Dispose(); }
+            catch (InvalidOperationException error) { reported = error.Message == "pipeline getter"; }
+            finally { FakeGraphicsSettings.ThrowOnRead = false; }
+            Assert(reported && vignette.enabled && !postFx.IsInScope && !coord.ShadowController.IsEyeScopeActive &&
+                healthyShadowSink.RestoreCount == 2 && cullSink.RestoreCount == 3,
+                "A failed pipeline poll reports the fault after every eye mutation has been restored");
             coord.EndStereoFrame();
         }
     }

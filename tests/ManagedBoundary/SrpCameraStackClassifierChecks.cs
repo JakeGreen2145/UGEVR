@@ -263,7 +263,7 @@ static class SrpCameraStackClassifierChecks
                         overlayHud.ProjectionSetter = value =>
                         {
                             if (value.Marker != 101)
-                                restored = !baseCam.allowDynamicResolution && blur.active == overlayFirst;
+                                restored = host.Coordinator.IsEyeActive && !baseCam.allowDynamicResolution && blur.active == overlayFirst;
                         };
                         using (var eye = host.BeginEye(i, baseCam, 1, 80f, 4, 0, false, false))
                         {
@@ -289,6 +289,23 @@ static class SrpCameraStackClassifierChecks
                 check(!rejected.Active && host.Active && baseCam.allowDynamicResolution,
                     "Pair ending during resolution setup restores the camera and leaves the host reusable");
                 baseCam.AfterDynResWrite = null;
+
+                var early = host.BeginPair(4, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+                var stale = host.BeginEye(0, baseCam, 4, 80f, 4, 0, false, false);
+                check(stale.Active && Overlay() && host.TryBeginEyePostFxSafetyScope(baseCam, components, 1),
+                    "Early pair exit begins with all eye features active");
+                early.Dispose();
+                check(host.Active && !host.Coordinator.IsFrameActive && !host.Coordinator.IsEyeActive &&
+                    baseCam.allowDynamicResolution && blur.active && overlayHud.projectionMatrix.Marker != 101,
+                    "Ending a pair first unwinds the eye, its pipeline and camera state");
+                using (var next = host.BeginPair(5, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var eye = host.BeginEye(0, baseCam, 5, 80f, 4, 0, false, false))
+                {
+                    stale.CommitLeftEyeIfAuthorized();
+                    stale.Dispose();
+                    check(next.Active && eye.Active && host.Coordinator.IsEyeActive && !baseCam.allowDynamicResolution,
+                        "A revoked eye cannot commit or release the next pair");
+                }
             }
 
             // Disposed host fails closed with zero cost

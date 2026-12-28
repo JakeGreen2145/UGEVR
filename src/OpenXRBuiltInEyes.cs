@@ -14,8 +14,7 @@ namespace Ugevr
     {
         bool Current { get; }
         void BeginPair(RenderTexture left, RenderTexture right);
-        void Draw(Camera source, Camera view, int index, HiddenAreaMeshPass mask,
-            D3D11VrsCamera vrs, StereoFrameExecutor frame);
+        void Draw(Camera source, Camera view, int index, StereoDrawFeatures features, StereoFrameExecutor frame);
     }
 
     // The controlled player owns the route reservation and drives this on the Unity thread.
@@ -484,21 +483,22 @@ namespace Ugevr
         protected override bool ViewCurrent() { return scheduler.DepthClipsMatch(eye); }
 #endif
 
+        StereoDrawFeatures DrawFeatures { get { return new StereoDrawFeatures(HiddenArea, VrsCamera); } }
+
         protected override bool TryRenderCustomEye(int index, RenderTexture target, StereoFrameExecutor frame)
         {
             if (Pipeline == null) return false;
 #if UGEVR_OPENXR_DEPTH
             scheduler.PrepareSrpDepth(target);
 #endif
-            Pipeline.Draw(selection.Current, eye, index, HiddenArea, VrsCamera, frame);
+            Pipeline.Draw(selection.Current, eye, index, DrawFeatures, frame);
             return true;
         }
 
         protected override void RenderEye(int index, RenderTexture target, Matrix4x4 projection)
         {
             BeforeHudEye(index);
-            using (HiddenArea == null ? default(HiddenAreaMeshPass.Scope) : HiddenArea.Begin(eye, target, index))
-            using (VrsCamera == null ? default(D3D11VrsCamera.Lease) : VrsCamera.Begin(eye, index, projection))
+            using (DrawFeatures.Begin(eye, target, index, projection))
                 eye.Render();
             DrawHudEye(index, target);
         }
