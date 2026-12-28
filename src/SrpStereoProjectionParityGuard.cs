@@ -2,6 +2,7 @@ using System;
 using System.Globalization;
 using System.Text;
 using UnityEngine;
+using Status = Ugevr.SrpStereoProjectionParityStatus;
 
 namespace Ugevr
 {
@@ -198,21 +199,14 @@ namespace Ugevr
     {
         readonly SrpStereoProjectionParityConfig config;
 
-        SrpStereoProjectionParityStatus lastStatus;
-        SrpStereoProjectionParityFlags lastFlags;
+        readonly SrpGuardStats<Status, SrpStereoProjectionParityFlags> stats =
+            new SrpGuardStats<Status, SrpStereoProjectionParityFlags>(Status.InvalidCamera, s => (int)s);
         float lastBaselineMeters;
-        long totalChecks;
-        long okCount;
-        long invalidMatrixCount;
-        long clipPlaneMismatchCount;
-        long focalOrDeterminantInvalidCount;
-        long baselineInvalidCount;
-        long invalidCameraCount;
 
         public SrpStereoProjectionParityConfig Config => config;
         public bool Enabled => config.Enabled;
-        internal long FailedChecks => totalChecks - okCount;
-        internal long TotalChecks => totalChecks;
+        internal long FailedChecks => stats.Total - stats[Status.Ok];
+        internal long TotalChecks => stats.Total;
 
         public static SrpStereoProjectionParityGuard CreateForUnity(SrpStereoProjectionParityConfig config)
         {
@@ -228,34 +222,17 @@ namespace Ugevr
 
         public void ResetStats()
         {
-            lastStatus = config.Enabled
-                ? SrpStereoProjectionParityStatus.Ok
-                : SrpStereoProjectionParityStatus.Disabled;
-            lastFlags = SrpStereoProjectionParityFlags.None;
+            stats.Reset(Enabled ? Status.Ok : Status.Disabled);
             lastBaselineMeters = 0f;
-            totalChecks = 0;
-            okCount = 0;
-            invalidMatrixCount = 0;
-            clipPlaneMismatchCount = 0;
-            focalOrDeterminantInvalidCount = 0;
-            baselineInvalidCount = 0;
-            invalidCameraCount = 0;
         }
 
         public SrpStereoProjectionParityDiagnostics ReadDiagnostics()
         {
-            return new SrpStereoProjectionParityDiagnostics(
-                config.Enabled,
-                lastStatus,
-                lastFlags,
-                lastBaselineMeters,
-                totalChecks,
-                okCount,
-                invalidMatrixCount,
-                clipPlaneMismatchCount,
-                focalOrDeterminantInvalidCount,
-                baselineInvalidCount,
-                invalidCameraCount);
+            return new SrpStereoProjectionParityDiagnostics(Enabled, stats.LastStatus, stats.LastFlags,
+                lastBaselineMeters, stats.Total,
+                stats[Status.Ok], stats[Status.InvalidMatrix],
+                stats[Status.ClipPlaneMismatch], stats[Status.FocalOrDeterminantInvalid],
+                stats[Status.BaselineInvalid], stats[Status.InvalidCamera]);
         }
 
         public SrpStereoProjectionParityResult ValidateCameras(Camera leftEyeCamera, Camera rightEyeCamera) =>
@@ -302,12 +279,9 @@ namespace Ugevr
 
         SrpStereoProjectionParityResult InvalidCamera(in Eye left, in Eye right)
         {
-            ++totalChecks;
-            ++invalidCameraCount;
-            lastStatus = SrpStereoProjectionParityStatus.InvalidCamera;
-            lastFlags = SrpStereoProjectionParityFlags.NullOrDestroyedCamera;
+            stats.Record(Status.InvalidCamera, SrpStereoProjectionParityFlags.NullOrDestroyedCamera);
             lastBaselineMeters = 0f;
-            return new SrpStereoProjectionParityResult(lastStatus, lastFlags,
+            return new SrpStereoProjectionParityResult(stats.LastStatus, stats.LastFlags,
                 left.Near, left.Far, right.Near, right.Far, 0, 0, 0, 0, 0, false);
         }
 
@@ -337,7 +311,6 @@ namespace Ugevr
             Vector3 rightEyeWorldPosition = default, float worldUnitsPerMeter = 1f)
         {
             if (!Enabled) return default;
-            ++totalChecks;
 
             SrpStereoProjectionParityFlags flags = SrpStereoProjectionParityFlags.None;
 
@@ -396,54 +369,27 @@ namespace Ugevr
                 }
             }
 
-            SrpStereoProjectionParityStatus status;
-            if ((flags & (SrpStereoProjectionParityFlags.NonFiniteProjectionMatrix |
-                          SrpStereoProjectionParityFlags.NonFiniteViewMatrix)) != 0)
-            {
-                status = SrpStereoProjectionParityStatus.InvalidMatrix;
-                ++invalidMatrixCount;
-            }
-            else if ((flags & (SrpStereoProjectionParityFlags.InvalidClipPlanes |
-                               SrpStereoProjectionParityFlags.ClipPlaneMismatch)) != 0)
-            {
-                status = SrpStereoProjectionParityStatus.ClipPlaneMismatch;
-                ++clipPlaneMismatchCount;
-            }
-            else if ((flags & (SrpStereoProjectionParityFlags.InvalidFocalScale |
-                               SrpStereoProjectionParityFlags.DegenerateProjectionDeterminant |
-                               SrpStereoProjectionParityFlags.DegenerateViewDeterminant)) != 0)
-            {
-                status = SrpStereoProjectionParityStatus.FocalOrDeterminantInvalid;
-                ++focalOrDeterminantInvalidCount;
-            }
-            else if ((flags & SrpStereoProjectionParityFlags.InvalidBaselineDistance) != 0)
-            {
-                status = SrpStereoProjectionParityStatus.BaselineInvalid;
-                ++baselineInvalidCount;
-            }
-            else
-            {
-                status = SrpStereoProjectionParityStatus.Ok;
-                ++okCount;
-            }
-
-            lastStatus = status;
-            lastFlags = flags;
+            var status = Classify(flags);
+            stats.Record(status, flags);
             lastBaselineMeters = baselineMeters;
+            return new SrpStereoProjectionParityResult(status, flags, left.Near, left.Far, right.Near, right.Far,
+                leftFocalX, leftFocalY, rightFocalX, rightFocalY, baselineMeters, hasEyePositions);
+        }
 
-            return new SrpStereoProjectionParityResult(
-                status,
-                flags,
-                left.Near,
-                left.Far,
-                right.Near,
-                right.Far,
-                leftFocalX,
-                leftFocalY,
-                rightFocalX,
-                rightFocalY,
-                baselineMeters,
-                hasEyePositions);
+        static Status Classify(SrpStereoProjectionParityFlags flags)
+        {
+            const SrpStereoProjectionParityFlags nonFinite = SrpStereoProjectionParityFlags.NonFiniteProjectionMatrix |
+                SrpStereoProjectionParityFlags.NonFiniteViewMatrix;
+            const SrpStereoProjectionParityFlags clips = SrpStereoProjectionParityFlags.InvalidClipPlanes |
+                SrpStereoProjectionParityFlags.ClipPlaneMismatch;
+            const SrpStereoProjectionParityFlags degenerate = SrpStereoProjectionParityFlags.InvalidFocalScale |
+                SrpStereoProjectionParityFlags.DegenerateProjectionDeterminant |
+                SrpStereoProjectionParityFlags.DegenerateViewDeterminant;
+            if ((flags & nonFinite) != 0) return Status.InvalidMatrix;
+            if ((flags & clips) != 0) return Status.ClipPlaneMismatch;
+            if ((flags & degenerate) != 0) return Status.FocalOrDeterminantInvalid;
+            if ((flags & SrpStereoProjectionParityFlags.InvalidBaselineDistance) != 0) return Status.BaselineInvalid;
+            return Status.Ok;
         }
 
         bool Degenerate(double determinant) =>

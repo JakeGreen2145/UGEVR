@@ -1,8 +1,7 @@
 using System;
 using System.Globalization;
 using System.Text;
-using UnityEngine;
-using UnityEngine.Rendering;
+using Status = Ugevr.SrpStereoRenderCapability;
 
 namespace Ugevr
 {
@@ -143,10 +142,6 @@ namespace Ugevr
     public sealed class SrpSinglePassStereoCapabilityDetector
     {
         const int TypeCacheCapacity = 8;
-        const float RenderScaleEpsilon = 0.001f;
-
-        static readonly Func<object> DefaultPipelineAssetProvider =
-            UnityPipelineAccess.GetPipeline ?? (() => null);
 
         readonly SrpSinglePassStereoProbeConfig config;
         readonly Func<object> getActivePipelineAsset;
@@ -154,13 +149,9 @@ namespace Ugevr
         readonly SrpBindingCache<SrpTargetBinding> typeCache =
             new SrpBindingCache<SrpTargetBinding>(TypeCacheCapacity, SrpTargetBinding.Capabilities);
 
-        SrpStereoRenderCapability lastCapability;
-        SrpStereoCapabilityFlags lastFlags;
+        readonly SrpGuardStats<Status, SrpStereoCapabilityFlags> stats =
+            new SrpGuardStats<Status, SrpStereoCapabilityFlags>(Status.UnsupportedOrUnavailable, s => (int)s);
         RenderPipelineKind lastPipelineKind;
-        long totalProbes;
-        long singlePassCandidateCount;
-        long multiPassRequiredCount;
-        long unavailableCount;
 
         public SrpSinglePassStereoProbeConfig Config => config;
         public bool Enabled => config.Enabled;
@@ -170,10 +161,8 @@ namespace Ugevr
             Func<bool> getEnvironmentSinglePassSupport = null)
         {
             if (!config.Enabled) return null;
-            return new SrpSinglePassStereoCapabilityDetector(
-                config,
-                DefaultPipelineAssetProvider,
-                getEnvironmentSinglePassSupport ?? DefaultEnvironmentSinglePassSupport);
+            return new SrpSinglePassStereoCapabilityDetector(config,
+                getEnvironmentSinglePassSupport: getEnvironmentSinglePassSupport);
         }
 
         public SrpSinglePassStereoCapabilityDetector(
@@ -182,66 +171,32 @@ namespace Ugevr
             Func<bool> getEnvironmentSinglePassSupport = null)
         {
             this.config = config;
-            this.getActivePipelineAsset = getActivePipelineAsset ?? DefaultPipelineAssetProvider;
+            this.getActivePipelineAsset = getActivePipelineAsset ?? UnityPipelineAccess.GetPipeline;
             this.getEnvironmentSinglePassSupport = getEnvironmentSinglePassSupport ?? DefaultEnvironmentSinglePassSupport;
         }
 
         public void ResetStats()
         {
-            lastCapability = config.Enabled ? SrpStereoRenderCapability.MultiPassRequired : SrpStereoRenderCapability.Disabled;
-            lastFlags = SrpStereoCapabilityFlags.None;
-            lastPipelineKind = RenderPipelineKind.BuiltIn;
-            totalProbes = 0;
-            singlePassCandidateCount = 0;
-            multiPassRequiredCount = 0;
-            unavailableCount = 0;
+            stats.Reset(Enabled ? Status.MultiPassRequired : Status.Disabled);
+            lastPipelineKind = default;
             typeCache.Misses = 0;
         }
 
         public SrpSinglePassProbeDiagnostics ReadDiagnostics()
         {
-            return new SrpSinglePassProbeDiagnostics(
-                config.Enabled,
-                config.Enabled ? lastCapability : SrpStereoRenderCapability.Disabled,
-                lastFlags,
-                lastPipelineKind,
-                totalProbes,
-                singlePassCandidateCount,
-                multiPassRequiredCount,
-                unavailableCount,
-                typeCache.Misses);
+            return new SrpSinglePassProbeDiagnostics(Enabled, stats.LastStatus, stats.LastFlags,
+                lastPipelineKind, stats.Total,
+                stats[Status.SinglePassInstancedCandidate], stats[Status.MultiPassRequired],
+                stats[Status.UnsupportedOrUnavailable], typeCache.Misses);
         }
 
-        public SrpSinglePassCapabilitySnapshot Probe()
-        {
-            if (!config.Enabled)
-            {
-                return new SrpSinglePassCapabilitySnapshot(
-                    SrpStereoRenderCapability.Disabled,
-                    SrpStereoCapabilityFlags.None,
-                    RenderPipelineKind.BuiltIn,
-                    0, false, 1.0f, 0, false);
-            }
-
-            object asset = null;
-            try { asset = getActivePipelineAsset(); }
-            catch { asset = null; }
-
-            return Probe(asset);
-        }
+        public SrpSinglePassCapabilitySnapshot Probe() =>
+            Probe(Enabled ? UnityPipelineAccess.Read(getActivePipelineAsset) : null);
 
         public SrpSinglePassCapabilitySnapshot Probe(object pipelineAsset)
         {
-            if (!config.Enabled)
-            {
-                return new SrpSinglePassCapabilitySnapshot(
-                    SrpStereoRenderCapability.Disabled,
-                    SrpStereoCapabilityFlags.None,
-                    RenderPipelineKind.BuiltIn,
-                    0, false, 1.0f, 0, false);
-            }
-
-            ++totalProbes;
+            if (!Enabled)
+                return new SrpSinglePassCapabilitySnapshot(Status.Disabled, default, default, 0, false, 1f, 0, false);
 
             bool envSpi = false;
             try { envSpi = getEnvironmentSinglePassSupport(); }
@@ -253,7 +208,7 @@ namespace Ugevr
                 var builtInFlags = SrpStereoCapabilityFlags.BuiltInPipeline;
                 if (envSpi) builtInFlags |= SrpStereoCapabilityFlags.HasXrSinglePassSupport;
                 return Record(
-                    SrpStereoRenderCapability.MultiPassRequired,
+                    Status.MultiPassRequired,
                     builtInFlags,
                     RenderPipelineKind.BuiltIn,
                     1, false, 1.0f, 0, envSpi);
@@ -265,17 +220,17 @@ namespace Ugevr
 
             if (!binding.TryRead(pipelineAsset, out var settings))
                 return Record(
-                    SrpStereoRenderCapability.UnsupportedOrUnavailable,
+                    Status.UnsupportedOrUnavailable,
                     kindFlag | SrpStereoCapabilityFlags.PipelinePropertiesMissing,
                     binding.Kind,
                     0, false, 1.0f, 0, false);
 
             int msaa = settings.Msaa, shadowCascades = settings.Cascades;
             float renderScale = settings.Scale;
-            if (msaa < 1 || float.IsNaN(renderScale) || float.IsInfinity(renderScale) || renderScale <= 0.0f ||
+            if (msaa < 1 || !SrpRenderScale.Valid(renderScale) ||
                 !binding.TryGetHdr(settings.Hdr, out bool supportsHdr))
                 return Record(
-                    SrpStereoRenderCapability.UnsupportedOrUnavailable,
+                    Status.UnsupportedOrUnavailable,
                     kindFlag | SrpStereoCapabilityFlags.UnrecognizedPipelineValue,
                     binding.Kind,
                     msaa, false, renderScale, shadowCascades, false);
@@ -283,7 +238,7 @@ namespace Ugevr
             SrpStereoCapabilityFlags flags = kindFlag;
             if (supportsHdr) flags |= SrpStereoCapabilityFlags.HasHdrEnabled;
             if (msaa > 1) flags |= SrpStereoCapabilityFlags.HasMsaaEnabled;
-            bool nonUnitScale = Math.Abs(renderScale - 1.0f) > RenderScaleEpsilon;
+            bool nonUnitScale = !SrpRenderScale.IsUnit(renderScale);
             if (nonUnitScale) flags |= SrpStereoCapabilityFlags.HasNonUnitRenderScale;
             if (shadowCascades > 1) flags |= SrpStereoCapabilityFlags.HasShadowCascades;
 
@@ -292,26 +247,10 @@ namespace Ugevr
             bool spiSupported = envSpi && assetAllowsXrSpi;
             if (spiSupported) flags |= SrpStereoCapabilityFlags.HasXrSinglePassSupport;
 
-            SrpStereoRenderCapability capability;
-            if ((binding.Kind == RenderPipelineKind.Universal || binding.Kind == RenderPipelineKind.HighDefinition) &&
-                spiSupported && !nonUnitScale)
-            {
-                capability = SrpStereoRenderCapability.SinglePassInstancedCandidate;
-            }
-            else
-            {
-                capability = SrpStereoRenderCapability.MultiPassRequired;
-            }
-
-            return Record(
-                capability,
-                flags,
-                binding.Kind,
-                msaa,
-                supportsHdr,
-                renderScale,
-                shadowCascades,
-                spiSupported);
+            bool supported = binding.Kind == RenderPipelineKind.Universal || binding.Kind == RenderPipelineKind.HighDefinition;
+            var capability = supported && spiSupported && !nonUnitScale
+                ? Status.SinglePassInstancedCandidate : Status.MultiPassRequired;
+            return Record(capability, flags, binding.Kind, msaa, supportsHdr, renderScale, shadowCascades, spiSupported);
         }
 
         SrpSinglePassCapabilitySnapshot Record(
@@ -324,22 +263,8 @@ namespace Ugevr
             int shadowCascades,
             bool supportsXrSpi)
         {
-            lastCapability = capability;
-            lastFlags = flags;
+            stats.Record(capability, flags);
             lastPipelineKind = kind;
-            switch (capability)
-            {
-                case SrpStereoRenderCapability.SinglePassInstancedCandidate:
-                    ++singlePassCandidateCount;
-                    break;
-                case SrpStereoRenderCapability.MultiPassRequired:
-                    ++multiPassRequiredCount;
-                    break;
-                case SrpStereoRenderCapability.UnsupportedOrUnavailable:
-                    ++unavailableCount;
-                    break;
-            }
-
             return new SrpSinglePassCapabilitySnapshot(
                 capability, flags, kind, msaa, hdr, renderScale, shadowCascades, supportsXrSpi);
         }
