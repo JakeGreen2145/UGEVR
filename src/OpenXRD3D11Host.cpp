@@ -1,4 +1,5 @@
 #include "OpenXRD3D11Handoff.h"
+#include "OpenXREyeGaze.h"
 #include <memory>
 #include <condition_variable>
 #include <chrono>
@@ -33,7 +34,7 @@ struct Host {
     ComPtr<ID3D11Texture2D> source;
     DXGI_FORMAT format{};
     SceneColor scene = SceneColor::Exact;
-    bool requestDepth = false;
+    bool requestDepth = false, requestGaze = false;
     bool depthEnabled = false;
     int destroyDepth = absent;
     DXGI_FORMAT depthFormats[2]{};
@@ -105,12 +106,12 @@ struct Host {
 
         status.tick = -event;
         if (!bridge) {
-            bridge.emplace(counter, requestDepth);
+            bridge.emplace(counter, requestDepth, requestGaze);
             ComPtr<ID3D11Device> device;
             source->GetDevice(&device);
             source.Reset();
-#ifdef UGEVR_OPENXR_ACTIONS
             PFN_xrGetInstanceProcAddr resolve{};
+#ifdef UGEVR_OPENXR_ACTIONS
             if (actions.enabled && !actions.motion) {
                 // This controlled recipient requires the already-bound private
                 // probe. Reject other loaders before any instance or session call.
@@ -131,20 +132,29 @@ struct Host {
                 Observe();
                 return;
             }
-#ifdef UGEVR_OPENXR_ACTIONS
-            if (actions.motion) {
+            const bool gazeSupported = bridge->Instance().Status().eyeGazeSupported;
+            if (!resolve) {
                 // The instance owns this exact loader until input cleanup completes.
                 auto module = GetModuleHandleW(path.c_str());
                 if (module) resolve = detail::Function<PFN_xrGetInstanceProcAddr>(GetProcAddress(module, "xrGetInstanceProcAddr"));
             }
-            if (actions.enabled && !bridge->AttachInput(std::make_unique<Actions>(
-                    resolve, ActionMailbox::Receive, &actions, actions.bindings, ActionScope::FullPair,
-                    actions.haptics ? &actions.feedback : nullptr))) {
+            std::unique_ptr<EyeGaze> gaze;
+            if (gazeSupported) gaze.reset(new (std::nothrow) EyeGaze(resolve));
+            std::unique_ptr<SessionInput> input;
+#ifdef UGEVR_OPENXR_ACTIONS
+            if (actions.enabled) {
+                auto hands = std::make_unique<Actions>(resolve, ActionMailbox::Receive, &actions, actions.bindings,
+                    ActionScope::FullPair, actions.haptics ? &actions.feedback : nullptr);
+                hands->gaze = std::move(gaze);
+                input = std::move(hands);
+            }
+#endif
+            if (gaze) input = std::move(gaze);
+            if (input && !bridge->AttachInput(std::move(input))) {
                 status.phase = Phase::Failed;
                 Observe();
                 return;
             }
-#endif
         }
 #ifdef UGEVR_OPENXR_ACTIONS
         actions.taken = {};
@@ -206,6 +216,13 @@ void __stdcall Render(int event, void* token) noexcept {
 #ifdef UGEVR_OPENXR_ACTIONS
 #include "OpenXRActionExports.h"
 #endif
+HOST_API int UgevrXr11EnableEyeGaze(void* token) noexcept {
+    std::lock_guard lock(gate);
+    auto h = Find(token);
+    if (!h || h->busy || h->issued || h->stopping || h->status.phase != Phase::Created) return 0;
+    h->requestGaze = true;
+    return 1;
+}
 HOST_API Event UgevrXr11Event() noexcept { return Render; }
 
 // The DLL has one exclusive slot. Render releases gate while busy, so never

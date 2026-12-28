@@ -37,7 +37,7 @@ try {
         ForEach-Object { Join-Path $repo "src\$_.cpp" }
     $depthCapture = 'D3D12DepthMotionCapture','D3D12DepthMotionSubmitBridge' |
         ForEach-Object { Join-Path $repo "src\$_.cpp" }
-    $xr = 'OpenXRFrame','OpenXRD3D12Frame','OpenXRD3D12Instance','OpenXRD3D12Session','OpenXRActions','UnityD3D12OpenXR' |
+    $xr = 'OpenXRFrame','OpenXRD3D12Frame','OpenXRD3D12Instance','OpenXRD3D12Session','OpenXREyeGaze','OpenXRActions','UnityD3D12OpenXR' |
         ForEach-Object { Join-Path $repo "src\$_.cpp" }
     & $tools.Compiler @flags /LD /FeUgevrUnityD3D12.dll @xr @adapter @vrs @depthCapture (Join-Path $repo 'src\UnityD3D12Plugin.cpp') (Join-Path $repo 'src\OpenVRD3D12Submission.cpp') `
         (Join-Path $repo 'src\UnityD3D12Producer.cpp')

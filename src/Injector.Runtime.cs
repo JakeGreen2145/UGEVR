@@ -16,6 +16,10 @@ public partial class Injector
         {
             foveatedRendering = Config.Bind("Rendering", "FoveatedRendering", FoveatedRenderingPreset.Off,
                 FoveatedRenderingConfig.Description).Value;
+            eyeTracked = Config.Bind("FoveatedRendering", "EyeTracked", true,
+                "Use OpenXR eye gaze when foveated rendering is enabled. Falls back to centered fixed shading. Restart required.").Value;
+            gazeDirtyThreshold = Config.Bind("FoveatedRendering", "DirtyThreshold", FoveatedRenderingConfig.DefaultDirtyThreshold,
+                "Minimum UV distance from the last shading-rate image center before updating it (0 to 0.1).").Value;
             launchId = RuntimeSettings.Read("UGEVR_SESSION_ID");
             launchDirectory = RuntimeSettings.Read("UGEVR_SESSION_DIRECTORY");
             frameTimeMetricsPath = RuntimeSettings.Read(FrameTimeTracker.MetricsPathEnvironmentKey);

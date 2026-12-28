@@ -77,7 +77,8 @@ void __stdcall Render(int event) noexcept {
         if (!owner || fault != Status::Ok || current) return;
         GazeSample gaze{};
         gaze.valid = e.gazeValid != 0;
-        gaze.pose.orientation = {e.x, e.y, e.z, e.w};
+        if (e.version == 2) gaze = GazeSample::FromCenter(e.x, e.y, e.z, gaze.valid);
+        else gaze.pose.orientation = {e.x, e.y, e.z, e.w};
         fault = renderer->Begin(e.eye, e.width, e.height, static_cast<FoveationPreset>(e.preset),
             {e.left, e.right, e.up, e.down}, gaze);
         if (fault == Status::Ok) {
@@ -151,7 +152,7 @@ int32_t InitializeForContract(void* texture, uint32_t* token, UgevrNvEvent* call
 #endif
 
 int32_t __cdecl UgevrNv_QueueEye(uint32_t token, const UgevrNvEye* e, int* ticket) noexcept {
-    if (!token || !ticket || !e || e->size != sizeof(*e) || e->version != 1 ||
+    if (!token || !ticket || !e || e->size != sizeof(*e) || (e->version != 1 && e->version != 2) ||
         e->eye > 1 || !e->width || !e->height || !e->preset || e->preset > 3)
         return int(Status::InvalidInput);
     std::lock_guard lock(guard);

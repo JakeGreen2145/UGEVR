@@ -161,9 +161,7 @@ bool D3D12FoveatedVrsBridge::PrepareEye(
     nextKey.tileSize = caps.tileSize;
     nextKey.preset = preset_;
     nextKey.allow4x4Outer = caps.additionalShadingRatesSupported;
-    nextKey.usedEyeTracking = center.usedEyeTracking;
-    nextKey.centerU = center.u;
-    nextKey.centerV = center.v;
+    nextKey.center = center;
 
     // Steady-state fast path: only reuse a previously uploaded eye SRI once its
     // upload fence has actually completed (RetireCompleted >= eyeUploadFence_[eye]),
@@ -171,7 +169,8 @@ bool D3D12FoveatedVrsBridge::PrepareEye(
     if (eyeSri_[eye] &&
         eyeUploadFence_[eye] != 0 &&
         lastCompletedFence_ >= eyeUploadFence_[eye] &&
-        eyeKey_[eye].Matches(nextKey)) {
+        eyeKey_[eye].Matches(nextKey, gaze.dirtyThreshold)) {
+        eyeUsedEtfr_[eye] = center.usedEyeTracking;
         return true;
     }
 

@@ -28,6 +28,16 @@ int Create(ID3D11Device* device, ID3D11Resource* resource, ViewDescV1* desc, ID3
     assert(desc->version == 0x10018 && desc->format == DXGI_FORMAT_R8_UINT &&
         desc->dimension == 4 && !desc->mipSlice && !desc->firstArraySlice && !desc->arraySize);
     if (failView) return -1;
+    ID3D11ShaderResourceView* mock{};
+    assert(SUCCEEDED(device->CreateShaderResourceView(resource, nullptr, &mock)));
+    *out = mock;
+    return 0;
+}
+void ReadPixels(ID3D11View* view) {
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11Resource> resource;
+    view->GetDevice(&device);
+    view->GetResource(&resource);
     ComPtr<ID3D11Texture2D> texture, readback;
     assert(SUCCEEDED(resource->QueryInterface(IID_PPV_ARGS(&texture))));
     D3D11_TEXTURE2D_DESC d{};
@@ -39,21 +49,18 @@ int Create(ID3D11Device* device, ID3D11Resource* resource, ViewDescV1* desc, ID3
     assert(SUCCEEDED(device->CreateTexture2D(&d, nullptr, &readback)));
     ComPtr<ID3D11DeviceContext> context;
     device->GetImmediateContext(&context);
-    context->CopyResource(readback.Get(), resource);
+    context->CopyResource(readback.Get(), resource.Get());
     D3D11_MAPPED_SUBRESOURCE mapped{};
     assert(SUCCEEDED(context->Map(readback.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
     pixels.resize(d.Width * d.Height);
     for (UINT y = 0; y < d.Height; ++y)
         memcpy(pixels.data() + y * d.Width, static_cast<uint8_t*>(mapped.pData) + y * mapped.RowPitch, d.Width);
     context->Unmap(readback.Get(), 0);
-    ID3D11ShaderResourceView* mock{};
-    assert(SUCCEEDED(device->CreateShaderResourceView(resource, nullptr, &mock)));
-    *out = mock;
-    return 0;
 }
 int View(IUnknown*, ID3D11View* view) {
     ++changes;
     bound = view != nullptr;
+    if (view) ReadPixels(view);
     return 0;
 }
 int Rates(IUnknown*, ViewportsV1* rates) {
@@ -89,6 +96,11 @@ void CheckEvents(ID3D11Device* device, const Dispatch& api) {
     assert(UgevrNv_QueueEye(token, &input, &first) == 0);
     input.eye = 1;
     input.width = 512;
+    input.version = 2;
+    input.gazeValid = 1;
+    input.x = 0.75f;
+    input.y = 0.25f;
+    input.z = 0.01f;
     assert(UgevrNv_QueueEye(token, &input, &second) == 0 && second != first);
     render(first);
     assert(enabled && bound && pixels.size() == 256);
@@ -99,6 +111,7 @@ void CheckEvents(ID3D11Device* device, const Dispatch& api) {
     assert(!enabled && !bound);
     render(second);
     assert(enabled && pixels.size() == 512);
+    assert(pixels[4 * 32 + 24] == kShadingRate1x1 && pixels[8 * 32 + 16] != kShadingRate1x1);
     render(second + 2); // skipped AfterForwardOpaque
     assert(!enabled && !bound);
     assert(UgevrNv_QueueEye(token, &input, &first) == 0);
@@ -275,13 +288,23 @@ int main(int argc, char** argv) {
     assert(begin(0) == Status::Ok && renderer.End() == Status::Ok && creates == 2);
     gaze.valid = true;
     gaze.pose.orientation = {0, 0.2f, 0, 0.98f};
-    assert(begin(0) == Status::Ok && creates == 3);
+    assert(begin(0) == Status::Ok && creates == 2);
     assert(GenerateShadingRateImage(1001, 897, fov, gaze, cfg, expected) && pixels == expected.tiles &&
         expected.center.usedEyeTracking && pixels != fixed);
     assert(renderer.End() == Status::Ok);
+    gaze = GazeSample::FromCenter(0.65f, 0.3f, 0.04f, true);
+    assert(begin(0) == Status::Ok && renderer.End() == Status::Ok);
+    const auto shifted = pixels;
+    assert(GenerateShadingRateImage(1001, 897, fov, gaze, cfg, expected) && pixels == expected.tiles);
+    gaze.centerX += 0.03f;
+    assert(begin(0) == Status::Ok && pixels == shifted && renderer.End() == Status::Ok);
+    gaze.centerX += 0.03f;
+    assert(begin(0) == Status::Ok && pixels != shifted && renderer.End() == Status::Ok && creates == 2);
+    gaze = {};
+    assert(begin(1) == Status::Ok && pixels == fixed && renderer.End() == Status::Ok);
     cfg.preset = FoveationPreset::Performance;
-    assert(begin(0) == Status::Ok && creates == 4 && renderer.End() == Status::Ok);
-    assert(begin(0, 800) == Status::Ok && creates == 5 && renderer.End() == Status::Ok);
+    assert(begin(0) == Status::Ok && creates == 3 && renderer.End() == Status::Ok);
+    assert(begin(0, 800) == Status::Ok && creates == 4 && renderer.End() == Status::Ok);
     failView = true;
     assert(begin(0) == Status::ViewFailed && !enabled && !bound);
     failView = false;

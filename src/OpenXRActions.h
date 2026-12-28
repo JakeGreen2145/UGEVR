@@ -1,5 +1,6 @@
 #pragma once
-#include "OpenXRSessionInput.h"
+#include "OpenXREyeGaze.h"
+#include <memory>
 #include <chrono>
 #include <mutex>
 
@@ -53,12 +54,14 @@ public:
     Actions(PFN_xrGetInstanceProcAddr resolve, Deliver callback, void* owner, ActionBindings plan = {},
             ActionScope scope = ActionScope::FullPair, ActionFeedback* output = nullptr) noexcept
         : bindings(plan), scope(scope), get(resolve), deliver(callback), context(owner), feedback(output) {}
+    std::unique_ptr<EyeGaze> gaze;
     Actions(const Actions&) = delete;
     Actions& operator=(const Actions&) = delete;
     ~Actions() override { Close(); }
     XrResult Attach(XrInstance, XrSession, XrSpace) noexcept override;
     XrResult Sample(const Frame&) noexcept override;
     void Cancel() noexcept override {
+        if (gaze) gaze->Cancel();
         if (state == InputState::Active) Reset(InputState::Idle);
     }
     XrResult Close() noexcept override;

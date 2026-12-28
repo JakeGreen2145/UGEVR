@@ -26,7 +26,7 @@ static partial class Contract
     static Lease BeginXR()
     {
         var lease = new Lease();
-        Check(Scheduler.StartXR(Scheduler.Read().Generation, PrepareXR(), lease));
+        Check(Scheduler.StartXR(Scheduler.Read().Generation, PrepareXR(), lease, eyeTracked: true));
         Check(!Scheduler.Poll() && !Scheduler.AdvanceXR(Step.Stop));
         Deliver();
         TraceXR("QSHKVGCI", IntPtr.Zero);

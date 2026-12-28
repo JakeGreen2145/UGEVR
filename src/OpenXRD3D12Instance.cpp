@@ -30,8 +30,9 @@ bool D3D12Instance::IsDepthHandoffEnvEnabled() noexcept {
     return len == 1 && value[0] == L'1';
 }
 
-D3D12Instance::D3D12Instance(uint64_t& lastGeneration, bool requestDepthHandoff)
+D3D12Instance::D3D12Instance(uint64_t& lastGeneration, bool requestDepthHandoff, bool requestEyeGaze)
     : counter(lastGeneration), state(std::make_unique<State>()) {
+    state->requestEyeGaze = requestEyeGaze;
     state->requestDepth = requestDepthHandoff;
     state->requestSpaceWarp = requestDepthHandoff;
 }

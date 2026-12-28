@@ -9,6 +9,7 @@ struct XRState {
     uint64_t generation;
     XROwner host;
     XRStatus report{};
+    bool requestEyeGaze = false;
     std::optional<SteamXRFixture> steam;
     XRState(uint64_t binding, XROwner owner) : generation(binding), host(owner) {}
     bool Prepare(XRStep, const openxr::Frame*, const Texture*) noexcept;

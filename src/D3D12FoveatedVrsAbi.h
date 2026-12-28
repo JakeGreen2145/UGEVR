@@ -34,6 +34,8 @@ struct UgevrVrsInitConfigAbi {
     uint32_t overrideTileSize;
 };
 
+// Eye packet v1 uses a quaternion. v2 uses the same four floats for
+// centerX, centerY, dirtyThreshold and reserved. gazeValid reports active tracking.
 struct UgevrVrsPrepareEyeAbi {
     uint32_t structSize;
     uint32_t abiVersion;

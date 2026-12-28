@@ -51,6 +51,7 @@ namespace Ugevr
             sb.Append(" srpUnavailable=").Append(SrpUnavailableTicks.ToString(CultureInfo.InvariantCulture));
             sb.Append(" samples=").Append(RecordedFrameSamples.ToString(CultureInfo.InvariantCulture));
             sb.Append(" applyMode=").Append(Bridge.ApplyMode);
+            sb.Append(" eyeTrackingActive=").Append(Bridge.EyeTrackingActive ? "true" : "false");
             sb.Append(" hasApplied=").Append(Bridge.HasAppliedTier ? "true" : "false");
             sb.Append(" tier=").Append(Bridge.AppliedTier);
             sb.Append(" transitions=").Append(Bridge.AppliedTransitions.ToString(CultureInfo.InvariantCulture));

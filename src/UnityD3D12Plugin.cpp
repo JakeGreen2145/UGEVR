@@ -254,8 +254,8 @@ XRStatus UNITY_INTERFACE_API UgevrD3D12XRStatus() {
     return xr ? xr->report : XRStatus{};
 }
 
-RenderRequest UNITY_INTERFACE_API UgevrD3D12XR(uint64_t generation, XRStep step,
-    const ugevr::openxr::Frame* frame, const Texture* eyes, const XROwner* host) {
+static RenderRequest RequestXR(uint64_t generation, XRStep step,
+    const ugevr::openxr::Frame* frame, const Texture* eyes, const XROwner* host, bool gaze) {
     std::lock_guard lock(mutex);
     if (probeFrame || status.eventId < 0 || status.callbackOutstanding || status.inFlight ||
         status.retirementRequired || lastToken == UINTPTR_MAX) return {};
@@ -263,6 +263,7 @@ RenderRequest UNITY_INTERFACE_API UgevrD3D12XR(uint64_t generation, XRStep step,
         if (stopped || !generation || generation != status.generation || status.ownerPending ||
             !host || !host->get || !host->destroy || !host->access || !host->joined) return {};
         xr.emplace(generation, *host);
+        xr->requestEyeGaze = gaze;
         status.ownerPending = true;
     }
     if (!xr || xr->generation != generation || !xr->Prepare(step, frame, eyes)) return {};
@@ -276,6 +277,17 @@ RenderRequest UNITY_INTERFACE_API UgevrD3D12XR(uint64_t generation, XRStep step,
     }
     status.callbackOutstanding = true;
     return {Render, status.eventId, reinterpret_cast<void*>(++lastToken)};
+}
+
+RenderRequest UNITY_INTERFACE_API UgevrD3D12XR(uint64_t generation, XRStep step,
+    const ugevr::openxr::Frame* frame, const Texture* eyes, const XROwner* host) {
+    return RequestXR(generation, step, frame, eyes, host, false);
+}
+
+extern "C" UNITY_INTERFACE_EXPORT RenderRequest UNITY_INTERFACE_API UgevrD3D12StartXRWithGaze(
+    uint64_t generation, XRStep step, const XROwner* host) {
+    if (step != XRStep::Start && step != XRStep::StartSteam && step != XRStep::StartSteamSrp) return {};
+    return RequestXR(generation, step, nullptr, nullptr, host, true);
 }
 
 RenderRequest UNITY_INTERFACE_API UgevrD3D12OpenVR(const OpenVRFrame* frame, const Stereo* pair,

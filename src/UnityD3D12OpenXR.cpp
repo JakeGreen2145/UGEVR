@@ -149,14 +149,19 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
     if (step == XRStep::Start || step == XRStep::StartSteam || step == XRStep::StartSteamSrp) {
         try {
             sessionQueue = queue;
-            instance.emplace(counter);
+            instance.emplace(counter, openxr::D3D12Instance::IsDepthHandoffEnvEnabled(), requestEyeGaze);
             if (!instance->Open(host.get, host.destroy) ||
                 !instance->CreateSession(adapter->Device(), queue, steam ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R8G8B8A8_UNORM,
                                          steam ? 2u : 1u))
                 return Stop();
-            if (steam && !instance->AttachInput(std::make_unique<openxr::Actions>(host.get,
-                openxr::ActionMailbox::Receive, &steam->actions, openxr::ActionBindings{}, openxr::ActionScope::RightTrigger)))
-                return Stop();
+            std::unique_ptr<openxr::EyeGaze> gaze;
+            if (instance->Status().eyeGazeSupported) gaze.reset(new (std::nothrow) openxr::EyeGaze(host.get));
+            if (steam) {
+                auto hands = std::make_unique<openxr::Actions>(host.get, openxr::ActionMailbox::Receive,
+                    &steam->actions, openxr::ActionBindings{}, openxr::ActionScope::RightTrigger);
+                hands->gaze = std::move(gaze);
+                if (!instance->AttachInput(std::move(hands))) return Stop();
+            } else if (gaze && !instance->AttachInput(std::move(gaze))) return Stop();
         } catch (const std::bad_alloc&) { return Stop(); }
         report.width = instance->Status().width;
         report.height = instance->Status().height;
@@ -303,7 +308,10 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
                 if (!prepareSteam()) return Stop();
                 if (steam->srp) report.phase = XRPhase::RenderingSrp;
                 else startSteamProducer(false);
-            } else report.phase = XRPhase::Predicted;
+            } else {
+                if (instance->Status().eyeGazeSupported) (void)instance->SampleInput(report.frame);
+                report.phase = XRPhase::Predicted;
+            }
         }
     };
     if (step == XRStep::Start || step == XRStep::StartSteam || step == XRStep::StartSteamSrp) {

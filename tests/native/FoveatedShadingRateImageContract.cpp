@@ -20,14 +20,18 @@ void TestGazeProjectionAndAsymmetricFfrFallback() {
     // Realistic asymmetric VR left-eye frustum (wider temporal left, narrower nasal right).
     const XrFovf asymFov{-0.9f, 0.7f, 0.8f, -0.8f};
 
-    // 1. Untracked gaze -> falls back to exact optical axis (not naive 0.5).
+    // 1. Untracked gaze -> falls back to a centered texture even with asymmetric optics.
     GazeSample untracked{};
     untracked.valid = false;
     const auto ffr = ResolveEyeFoveationCenter(untracked, asymFov, FoveationMode::EyeTrackedWithFfrFallback);
     Check(!ffr.usedEyeTracking, "Untracked gaze falls back to FFR");
+    Check(ffr.u == 0.5f && ffr.v == 0.5f, "Asymmetric FFR returns to texture center");
+    GazeSample straight{};
+    straight.valid = true;
+    const auto optical = ResolveEyeFoveationCenter(straight, asymFov, FoveationMode::EyeTrackedWithFfrFallback);
     const float expectedFfrU = (0.0f - std::tan(-0.9f)) / (std::tan(0.7f) - std::tan(-0.9f));
-    Check(std::fabs(ffr.u - expectedFfrU) < 1e-4f && std::fabs(ffr.v - 0.5f) < 1e-4f,
-          "Asymmetric FFR center matches exact optical axis");
+    Check(std::fabs(optical.u - expectedFfrU) < 1e-4f && std::fabs(optical.v - 0.5f) < 1e-4f,
+          "Straight gaze matches exact optical axis");
 
     // 2. Valid gaze pitched/yawed right (+Y rotation by -0.3 rad turns -Z ray toward +X right).
     GazeSample lookRight{};
@@ -42,7 +46,7 @@ void TestGazeProjectionAndAsymmetricFfrFallback() {
     // 3. Forced FFR mode ignores valid gaze.
     const auto forcedFfr = ResolveEyeFoveationCenter(lookRight, asymFov, FoveationMode::FixedFoveated);
     Check(!forcedFfr.usedEyeTracking && std::fabs(forcedFfr.u - ffr.u) < 1e-4f,
-          "FixedFoveated mode ignores gaze and uses FFR optical center");
+          "FixedFoveated mode ignores gaze and uses FFR texture center");
 
     // 4. Degenerate / backward gaze falls back safely to FFR.
     GazeSample backward{};

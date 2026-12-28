@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 
 namespace Ugevr
 {
@@ -103,9 +104,21 @@ namespace Ugevr
         public static D3D12FoveatedVrsRuntimeHost TryStartConfigured(
             FoveatedRenderingPreset configured, D3D12FoveatedVrsPrerequisites prerequisites,
             ID3D12FoveatedVrsAbiTransport customTransport, Action<string> logInfo, Action<string> logWarning,
-            Func<string, string> getEnv = null)
+            Func<string, string> getEnv = null, bool openXrEyeTracked = false)
         {
             prerequisites.Preset = (uint)FoveatedRenderingConfig.Resolve(configured, true, getEnv);
+            if (openXrEyeTracked && prerequisites.Preset != 0)
+            {
+                // Call after the OpenXR start event. A successfully created action
+                // implies both the negotiated extension and system support.
+                bool available = false;
+                try { available = UgevrOpenXrGazeAvailable() != 0; }
+                catch (DllNotFoundException) { }
+                catch (EntryPointNotFoundException) { }
+                catch (BadImageFormatException) { }
+                prerequisites.EyeGazeActive = prerequisites.EyeGazeExtensionAdvertised =
+                    prerequisites.EyeGazeSystemSupported = available;
+            }
             return TryStart(prerequisites.Preset != 0, prerequisites, customTransport, logInfo, logWarning);
         }
 
@@ -299,6 +312,47 @@ namespace Ugevr
                 if (deviceRefHeld)
                     releaseDevice(d3d12Device);
             }
+        }
+
+        [DllImport("UgevrUnityD3D12.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int UgevrOpenXrGazeAvailable();
+        [DllImport("UgevrUnityD3D12.dll", CallingConvention = CallingConvention.Cdecl)]
+        static extern int UgevrReadOpenXrGaze(out OpenXrGazeSample sample);
+
+        private EyeGazeFoveation leftGaze, rightGaze;
+        private bool gazeUnavailable, legacyPackets;
+        public bool EyeTrackingActive => Active && !legacyPackets && !policySuspended && (leftGaze.Tracking || rightGaze.Tracking);
+
+        // A scene-command-list owner supplies the identity of the prediction
+        // being drawn. The V5 copy-only probe never calls this path.
+        public bool PrepareOpenXrEye(IntPtr list, ref D3D12VrsPrepareEyeInput input,
+            ulong generation, ulong number, long displayTime, bool eyeTracked = true,
+            float dirtyThreshold = FoveatedRenderingConfig.DefaultDirtyThreshold, Orientation? eyeToHead = null)
+        {
+            if (!active || draining || policySuspended || input.EyeIndex > 1) return false;
+            OpenXrGazeSample sample = default(OpenXrGazeSample);
+            if (eyeTracked && !legacyPackets && !gazeUnavailable && initConfig.EyeGazeActive != 0 &&
+                initConfig.EyeGazeSystemSupported != 0 && initConfig.EyeGazeExtensionAdvertised != 0)
+            {
+                try { UgevrReadOpenXrGaze(out sample); }
+                catch (DllNotFoundException) { gazeUnavailable = true; }
+                catch (EntryPointNotFoundException) { gazeUnavailable = true; }
+                catch (BadImageFormatException) { gazeUnavailable = true; }
+            }
+            var eye = new EyeFrustum(Math.Tan(input.FovAngleLeft), Math.Tan(input.FovAngleRight),
+                Math.Tan(input.FovAngleDown), Math.Tan(input.FovAngleUp), 1, 2);
+            ref EyeGazeFoveation filter = ref (input.EyeIndex == 0 ? ref leftGaze : ref rightGaze);
+            filter.Update(eyeTracked, sample, generation, number, displayTime, eye, eyeToHead ?? Orientation.Identity);
+            if (!legacyPackets)
+            {
+                filter.Apply(ref input, FoveatedRenderingConfig.Threshold(dirtyThreshold));
+                if (PrepareEye(list, ref input)) return true;
+                if (bridge.LastStatus != D3D12FoveatedVrsBridge.StatusUnsupportedVersion) return false;
+                legacyPackets = true;
+            }
+            input.AbiVersion = 1;
+            input.GazeValid = 0;
+            return PrepareEye(list, ref input);
         }
 
         // Zero-allocation steady-state per-eye SRI preparation.

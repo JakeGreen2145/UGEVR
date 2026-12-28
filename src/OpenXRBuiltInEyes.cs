@@ -244,6 +244,7 @@ namespace Ugevr
             eyes.NearLimitMeters = NearLimitMeters;
             eyes.FarLimitMeters = FarLimitMeters;
             eyes.VrsCamera = VrsCamera;
+            PrepareEyeGaze(pair);
             PrepareMotion(pair);
             CheckLease(p);
             bool rendered = eyes.Render(pumpToken, p, pair);
@@ -265,6 +266,7 @@ namespace Ugevr
         }
 
         // Erased in standalone and hosted copies without the Mono injector.
+        partial void PrepareEyeGaze(OpenXRStereo pair);
         partial void PrepareMotion(OpenXRStereo pair);
         partial void FinishMotion();
         partial void CapturePose(OpenXRStereo pair);

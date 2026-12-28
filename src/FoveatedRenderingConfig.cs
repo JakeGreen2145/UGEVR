@@ -6,6 +6,12 @@ namespace Ugevr
 
     public static class FoveatedRenderingConfig
     {
+        public const float DefaultDirtyThreshold = 0.005f;
+        public static float Threshold(float value)
+        {
+            return value >= 0f && value <= 0.1f ? value : DefaultDirtyThreshold;
+        }
+
         public const string Description =
             "Hardware foveated shading for D3D11 NVIDIA VRS or D3D12 Tier 2 where the renderer exposes scene commands. " +
             "Conservative keeps the widest sharp region. Performance reduces more peripheral detail. Unity 2019 V5 can only probe D3D12 support. " +

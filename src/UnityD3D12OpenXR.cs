@@ -46,9 +46,13 @@ namespace Ugevr
         static extern Request UgevrD3D12XR(ulong generation, XRStep step, ref XRFrame frame,
             ref Stereo eyes, IntPtr host);
 
+        [DllImport(Library, ExactSpelling = true)]
+        static extern Request UgevrD3D12StartXRWithGaze(ulong generation, XRStep step, IntPtr host);
+
         // One session lease covers dispatch, callback context and both eye textures
         // through final drain. Do not overwrite eyes until Ready after a fence event.
-        internal static bool StartXR(ulong generation, IntPtr host, IDisposable value, bool steamFixture = false, bool steamSrp = false)
+        internal static bool StartXR(ulong generation, IntPtr host, IDisposable value, bool steamFixture = false, bool steamSrp = false,
+            bool eyeTracked = false)
         {
             RequireIssuer();
             var resources = Resources.Claim(value);
@@ -67,7 +71,17 @@ namespace Ugevr
                 {
                     var frame = new XRFrame();
                     var eyes = new Stereo();
-                    var request = UgevrD3D12XR(generation, steamSrp ? XRStep.StartSteamSrp : steamFixture ? XRStep.StartSteam : XRStep.Start, ref frame, ref eyes, host);
+                    var start = steamSrp ? XRStep.StartSteamSrp : steamFixture ? XRStep.StartSteam : XRStep.Start;
+                    Request request;
+                    try
+                    {
+                        request = eyeTracked ? UgevrD3D12StartXRWithGaze(generation, start, host)
+                            : UgevrD3D12XR(generation, start, ref frame, ref eyes, host);
+                    }
+                    catch (EntryPointNotFoundException)
+                    {
+                        request = UgevrD3D12XR(generation, start, ref frame, ref eyes, host);
+                    }
                     if (request.Callback == IntPtr.Zero) return false;
                     lease = resources;
                     resources = null;
