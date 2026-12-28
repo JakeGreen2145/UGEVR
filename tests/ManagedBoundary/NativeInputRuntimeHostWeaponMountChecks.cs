@@ -24,10 +24,9 @@ static class NativeInputRuntimeHostWeaponMountChecks
 
         // 1. Disabled weapon mount controller: 0 B alloc and zero Transform mutations.
         var disabledMount = new NativeInputWeaponMountController(false, NativeInputWeaponMountConfig.DefaultRightHand());
-        var hostDisabled = new NativeInputRuntimeHost(
-            config, bridge, controllerSource, null,
-            new NativeInputSixDofPoseProvider(true, xrAdapter),
-            disabledMount, null, null);
+        var hostDisabled = new NativeInputRuntimeHost(config, bridge, controllerSource,
+            optionalSixDofProvider: new NativeInputSixDofPoseProvider(true, xrAdapter),
+            optionalWeaponMountController: disabledMount);
         assert(hostDisabled.Start() && !hostDisabled.WeaponMountEnabled,
             "Host with disabled weapon mount reports WeaponMountEnabled=false");
         assert(hostDisabled.SetWeaponMountTarget(target), "SetWeaponMountTarget succeeds on disabled mount host");
@@ -43,10 +42,9 @@ static class NativeInputRuntimeHostWeaponMountChecks
 
         // 2. Active weapon mount host: 1,000 steady-state ticks allocate 0 B.
         var activeMount = new NativeInputWeaponMountController(true, NativeInputWeaponMountConfig.DefaultRightHand());
-        var host = new NativeInputRuntimeHost(
-            config, bridge, controllerSource, null,
-            new NativeInputSixDofPoseProvider(true, xrAdapter),
-            activeMount, null, null);
+        var host = new NativeInputRuntimeHost(config, bridge, controllerSource,
+            optionalSixDofProvider: new NativeInputSixDofPoseProvider(true, xrAdapter),
+            optionalWeaponMountController: activeMount);
         assert(host.Start() && host.Active && host.WeaponMountEnabled && host.SetWeaponMountTarget(target),
             "Active weapon mount host starts with WeaponMountEnabled=true");
         assert(host.Tick(0.011f, true, NativeInputSixDofFlags.None) &&
@@ -103,10 +101,9 @@ static class NativeInputRuntimeHostWeaponMountChecks
 
         // Clean Dispose() restores baseline and clears controller binding.
         var disposeMount = new NativeInputWeaponMountController(true, NativeInputWeaponMountConfig.DefaultRightHand());
-        var host2 = new NativeInputRuntimeHost(
-            config, bridge, controllerSource, null,
-            new NativeInputSixDofPoseProvider(true, xrAdapter),
-            disposeMount, null, null);
+        var host2 = new NativeInputRuntimeHost(config, bridge, controllerSource,
+            optionalSixDofProvider: new NativeInputSixDofPoseProvider(true, xrAdapter),
+            optionalWeaponMountController: disposeMount);
         assert(host2.Start() && host2.SetWeaponMountTarget(target) &&
             host2.Tick(0.011f, true, NativeInputSixDofFlags.None) && host2.WeaponMountRestorePending,
             "Second host mutates target before Dispose");

@@ -215,9 +215,13 @@ static class Universal6DofInteractionChecks
         var output = new Sink();
         var mount = NativeInputWeaponMountConfig.DefaultRightHand();
         mount.RestoreLocalBaseline = true;
-        var host = new NativeInputRuntimeHost(new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst },
-            new NativeInputCoordinatorBridge(true, new RecordingTransport()), source, new NativeInputHapticsRouter(true, output),
-            new NativeInputSixDofPoseProvider(true, poses), new NativeInputWeaponMountController(true, mount), null, null);
+        var host = new NativeInputRuntimeHost(
+            new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst },
+            new NativeInputCoordinatorBridge(true, new RecordingTransport()),
+            source,
+            optionalHapticsRouter: new NativeInputHapticsRouter(true, output),
+            optionalSixDofProvider: new NativeInputSixDofPoseProvider(true, poses),
+            optionalWeaponMountController: new NativeInputWeaponMountController(true, mount));
         host.Motion = new MotionInput(settings);
         check(host.Start() && host.Tick(.01f, true, 0) && host.Motion.Admitted, "Admitted tracked hands");
         Discovery(check, host);

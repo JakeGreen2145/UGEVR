@@ -30,12 +30,8 @@ static class NativeInputOpenXrSourceChecks
 
         // 2. Enabled host forwards OpenXR action snapshots, sanitizes non-finite/out-of-range axes, and releases on Clear().
         var activeConfig = NativeInputRoutingConfig.Resolve("gamepad", null);
-        var activeHost = new NativeInputRuntimeHost(
-            activeConfig,
-            new NativeInputCoordinatorBridge(true, transport),
-            xrSource,
-            infos.Add,
-            warns.Add);
+        var activeHost = new NativeInputRuntimeHost(activeConfig, new NativeInputCoordinatorBridge(true, transport), xrSource,
+            infoLogger: infos.Add, warningLogger: warns.Add);
         assert(activeHost.Start() && activeHost.Active, "Enabled OpenXR input host starts cleanly");
 
         xrSource.UpdateFromActionValues(

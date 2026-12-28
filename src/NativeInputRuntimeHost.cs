@@ -108,58 +108,12 @@ namespace Ugevr
             NativeInputRoutingConfig routingConfig,
             NativeInputCoordinatorBridge coordinatorBridge,
             INativeInputControllerSource controllerSource,
-            Action<string> infoLogger,
-            Action<string> warningLogger)
-            : this(routingConfig, coordinatorBridge, controllerSource, null, null, null, infoLogger, warningLogger)
-        {
-        }
-
-        public NativeInputRuntimeHost(
-            NativeInputRoutingConfig routingConfig,
-            NativeInputCoordinatorBridge coordinatorBridge,
-            INativeInputControllerSource controllerSource,
-            NativeInputHapticsRouter optionalHapticsRouter,
-            Action<string> infoLogger,
-            Action<string> warningLogger)
-            : this(routingConfig, coordinatorBridge, controllerSource, optionalHapticsRouter, null, null, infoLogger, warningLogger)
-        {
-        }
-
-        public NativeInputRuntimeHost(
-            NativeInputRoutingConfig routingConfig,
-            NativeInputCoordinatorBridge coordinatorBridge,
-            INativeInputControllerSource controllerSource,
-            NativeInputHapticsRouter optionalHapticsRouter,
-            NativeInputSixDofPoseProvider optionalSixDofProvider,
-            Action<string> infoLogger,
-            Action<string> warningLogger)
-            : this(routingConfig, coordinatorBridge, controllerSource, optionalHapticsRouter, optionalSixDofProvider, null, infoLogger, warningLogger)
-        {
-        }
-
-        public NativeInputRuntimeHost(
-            NativeInputRoutingConfig routingConfig,
-            NativeInputCoordinatorBridge coordinatorBridge,
-            INativeInputControllerSource controllerSource,
-            NativeInputHapticsRouter optionalHapticsRouter,
-            NativeInputSixDofPoseProvider optionalSixDofProvider,
-            NativeInputWeaponMountController optionalWeaponMountController,
-            Action<string> infoLogger,
-            Action<string> warningLogger)
-            : this(routingConfig, coordinatorBridge, controllerSource, optionalHapticsRouter, optionalSixDofProvider, optionalWeaponMountController, null, infoLogger, warningLogger)
-        {
-        }
-
-        public NativeInputRuntimeHost(
-            NativeInputRoutingConfig routingConfig,
-            NativeInputCoordinatorBridge coordinatorBridge,
-            INativeInputControllerSource controllerSource,
-            NativeInputHapticsRouter optionalHapticsRouter,
-            NativeInputSixDofPoseProvider optionalSixDofProvider,
-            NativeInputWeaponMountController optionalWeaponMountController,
-            NativeInputSeatedStandingHeightCalibrator optionalHeightCalibrator,
-            Action<string> infoLogger,
-            Action<string> warningLogger)
+            NativeInputHapticsRouter optionalHapticsRouter = null,
+            NativeInputSixDofPoseProvider optionalSixDofProvider = null,
+            NativeInputWeaponMountController optionalWeaponMountController = null,
+            NativeInputSeatedStandingHeightCalibrator optionalHeightCalibrator = null,
+            Action<string> infoLogger = null,
+            Action<string> warningLogger = null)
         {
             config = routingConfig;
             bridge = coordinatorBridge;
@@ -396,7 +350,7 @@ namespace Ugevr
                 return null;
 
             var bridge = new NativeInputCoordinatorBridge(true, transport);
-            var host = new NativeInputRuntimeHost(routing, bridge, source, haptics, poses, logInfo, logWarning);
+            var host = new NativeInputRuntimeHost(routing, bridge, source, haptics, poses, infoLogger: logInfo, warningLogger: logWarning);
             return host.Start() ? host : null;
         }
 

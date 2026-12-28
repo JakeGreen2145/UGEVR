@@ -176,7 +176,8 @@ static class NativeInputHapticsRouterChecks
 
         // 1. Disabled haptics router wired into active host: 0 B steady-state alloc and zero haptics/ReadDiagnostics calls.
         var disabledRouter = new NativeInputHapticsRouter(false, sink);
-        var hostDisabledHaptics = new NativeInputRuntimeHost(cfg, bridge, source, disabledRouter, null, null);
+        var hostDisabledHaptics = new NativeInputRuntimeHost(cfg, bridge, source,
+            optionalHapticsRouter: disabledRouter);
         assert(hostDisabledHaptics.Start() && !hostDisabledHaptics.HapticsEnabled,
             "Host starts cleanly with disabled haptics router");
         assert(hostDisabledHaptics.Tick(0.011f, true, NativeInputSixDofFlags.None), "Warm tick succeeds");
@@ -194,7 +195,8 @@ static class NativeInputHapticsRouterChecks
         //    6DOF preset synchronization, and native-reset-before-stop on Dispose().
         var enabledRouter = new NativeInputHapticsRouter(true, sink);
         enabledRouter.SetSixDofPreset(NativeInputSixDofPreset.RightHandWeapon);
-        var host = new NativeInputRuntimeHost(cfg, bridge, source, enabledRouter, null, null);
+        var host = new NativeInputRuntimeHost(cfg, bridge, source,
+            optionalHapticsRouter: enabledRouter);
         assert(host.Start() && host.HapticsEnabled, "Host starts with opt-in haptics router");
 
         transport.HapticsActive = 1u;
@@ -225,7 +227,8 @@ static class NativeInputHapticsRouterChecks
         // and retry StopAll on the next Tick() until it succeeds without emitting any further pulses.
         var sink2 = new FakeHapticsSink();
         var router2 = new NativeInputHapticsRouter(true, sink2);
-        var host2 = new NativeInputRuntimeHost(cfg, bridge, source, router2, null, null);
+        var host2 = new NativeInputRuntimeHost(cfg, bridge, source,
+            optionalHapticsRouter: router2);
         assert(host2.Start() && host2.HapticsEnabled && !host2.HapticsQuiesced,
             "Second host starts cleanly for partial-pulse throw regression");
 
@@ -252,7 +255,8 @@ static class NativeInputHapticsRouterChecks
         // and a second Dispose() retries StopAll() cleanly!
         var sink3 = new FakeHapticsSink();
         var router3 = new NativeInputHapticsRouter(true, sink3);
-        var host3 = new NativeInputRuntimeHost(cfg, bridge, source, router3, null, null);
+        var host3 = new NativeInputRuntimeHost(cfg, bridge, source,
+            optionalHapticsRouter: router3);
         assert(host3.Start(), "Third host starts for Dispose throw-retry test");
         transport.HapticsActive = 1u;
         transport.Sequence = 999UL;

@@ -97,7 +97,7 @@ static class NativeInputWiringChecks
             host.PointerRayRouter == null, "Refused features leave no controller installed");
         assert(NativeInputComfortWiring.TryAttachComfortController(host, true, route, null, warn) && host.ComfortEnabled,
             $"{route} comfort needs only a controller source");
-        using var stopped = new NativeInputRuntimeHost(Routing, null, null, null, null);
+        using var stopped = new NativeInputRuntimeHost(Routing, null, null);
         stopped.Shutdown("inactive");
         foreach (var inactive in new[] { null, stopped })
         {
