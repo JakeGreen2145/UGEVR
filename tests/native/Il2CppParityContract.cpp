@@ -3,8 +3,12 @@
 #include "../../src/Il2CppTransport.cpp"
 #include "../../src/Il2CppMotionInput.h"
 #include "../../src/Il2CppScreenUi.h"
+#include "../../src/D3D11SpatialUpscaler.h"
+#include "AllocationProbe.h"
+#include <dxgi1_4.h>
 #include <cassert>
 #include <cstdio>
+#include <limits>
 
 using namespace ugevr::il2cpp;
 using namespace ugevr::input;
@@ -347,9 +351,324 @@ void PluginLoadChecks() {
     assert(GetModuleHandleW(name) && transport.Stop(false) && !GetModuleHandleW(name));
 }
 
-int main() {
+namespace {
+using Status = Il2CppStereoHostStatus;
+
+void ExtensionChecks(HMODULE mock) {
+    ::Symbol<void (*)(uint32_t)>(mock, "MockResetAll")(0);
+    UgevrIl2CppInitParams init{sizeof(init), 1, mock};
+    assert(UgevrIl2Cpp_Initialize(&init) == UgevrIl2CppAbi_Ok);
+    UgevrIl2CppFrameDescC frame{sizeof(frame), 1, 40, 40, 8, 0, 94, 24, 1};
+    frame.viewMatrixRestoreMode = frame.projectionMatrixRestoreMode = 1;
+    UgevrIl2CppSubmissionC out{sizeof(out), 1};
+    // A v1 user pointer is opaque, even if it does not point to readable data.
+    UgevrIl2CppPerformanceOptionsC options{64, 1, .85f};
+    options.scheduleUser = reinterpret_cast<void*>(1);
+    auto render = [&] { return UgevrIl2Cpp_RenderStereoFrameWithPerformance(&frame, &options, &out); };
+    assert(render() == UgevrIl2CppAbi_Ok && out.width == 34);
+    assert(UgevrIl2Cpp_RetireFrameLease(out.leaseToken) == UgevrIl2CppAbi_Ok);
+    UgevrIl2CppPerformanceExtensionC ext{};
+    options.scheduleUser = &ext;
+    options.foveatedRendering = UGEVR_IL2CPP_PERFORMANCE_EXTENDED;
+    assert(render() == UgevrIl2CppAbi_InvalidArgument && !out.hasValidLease);
+    ext.structSize = sizeof(ext);
+    assert(render() == UgevrIl2CppAbi_InvalidArgument && !out.hasValidLease);
+    ext.abiVersion = 1;
+    UgevrIl2CppPerformanceResultC result{};
+    ext.result = &result;
+    options.d3d11 = 1;
+    ext.upscalerMode = UgevrIl2CppUpscaler_Cas;
+    // A missing graphics-thread dispatcher must not touch Unity's COM pointers.
+    assert(render() == UgevrIl2CppAbi_Ok && out.width == 34);
+    assert(result.currentScale == .85f && !result.casActive && result.casBypassed);
+    assert(UgevrIl2Cpp_RetireFrameLease(out.leaseToken) == UgevrIl2CppAbi_Ok);
+    assert(UgevrIl2Cpp_Shutdown() == UgevrIl2CppAbi_Ok);
+}
+
+struct StereoFixture {
+    Il2CppRuntimeApi api;
+    ugevr::Il2CppIcallBridge bridge;
+    Il2CppStereoRuntimeHost host;
+    Il2CppStereoHostFrameDesc frame{};
+    UgevrIl2CppPerformanceResultC result{};
+    UgevrIl2CppPerformanceExtensionC ext{sizeof(ext), 1};
+    UgevrIl2CppPerformanceOptionsC options{sizeof(options), 1, 1, UGEVR_IL2CPP_PERFORMANCE_EXTENDED};
+
+    explicit StereoFixture(HMODULE mock) {
+        ::Symbol<void (*)(uint32_t)>(mock, "MockResetAll")(0);
+        assert(api.Initialize(mock) == Il2CppRuntimeStatus::Ok);
+        assert(bridge.BindFromModule(mock, nullptr, nullptr) == Il2CppOk);
+        assert(host.Initialize(api, bridge) == Status::Ok);
+        frame.eyeTextureDesc = {40, 40, 8, 0, 94, 24, 1, true, false};
+        frame.viewMatrixRestoreMode = frame.projectionMatrixRestoreMode = Il2CppMatrixRestoreMode::ResetToAutomatic;
+        options.scheduleUser = &ext;
+        ext.result = &result;
+    }
+    Il2CppStereoSubmission Render() {
+        Il2CppStereoSubmission sub{};
+        assert(host.RenderStereoFrame(frame, &sub, &options) == Status::Ok && sub.hasValidLease);
+        return sub;
+    }
+    void Retire(const Il2CppStereoSubmission& sub) {
+        assert(host.RetireFrameLease(sub.leaseToken) == Status::Ok);
+    }
+    void Advance(int count, float ms) {
+        ext.lastFrameTimeMs = ms;
+        for (int i = 0; i < count; ++i) Retire(Render());
+    }
+};
+
+void AdaptiveChecks(HMODULE mock) {
+    StereoFixture f(mock);
+    f.ext.dynamicResolutionEnabled = 1;
+    f.Advance(59, 10);
+    assert(f.result.currentScale == 1 && !f.result.stepDowns);
+    f.Advance(1, 8); // neutral timing interrupts the pressure window
+    CheckAllocationProbe();
+    g_allocCount = 0;
+    g_countAllocs = true;
+    for (int i = 0; i < 3; ++i) {
+        f.Advance(59, 10);
+        assert(f.result.currentScale == (20 - i) / 20.f);
+        f.Advance(1, 10);
+        assert(f.host.EyeTexturePool().ActiveDesc().width == 38 - 2*i);
+    }
+    f.Advance(90, 14);
+    assert(f.result.currentScale == .85f && f.result.stepDowns == 3);
+    f.Advance(59, 6);
+    assert(f.result.currentScale == .85f && !f.result.stepUps);
+    f.Advance(121, 6);
+    g_countAllocs = false;
+    assert(!g_allocCount && f.result.stepUps == 3 && f.result.currentScale == 1);
+    f.Advance(1, std::numeric_limits<float>::quiet_NaN());
+    assert(f.result.currentScale == .85f);
+    f.Advance(60, 5);
+    assert(f.result.currentScale == .9f);
+    f.Advance(1, std::numeric_limits<float>::infinity());
+    assert(f.result.currentScale == .85f);
+    f.ext.minScale = .5f;
+    f.Advance(1, -1);
+    assert(f.result.currentScale == .5f);
+}
+
+void VrsChecks(HMODULE mock, bool withLibrary) {
+    using Microsoft::WRL::ComPtr;
+    StereoFixture f(mock);
+    f.ext.d3d12VrsEnabled = 1;
+    f.options.foveatedRendering |= 2;
+    f.Advance(1, 10);
+    assert(!f.result.d3d12VrsTier2 && f.result.d3d12VrsStatus == UGEVR_VRS_NOT_ACTIVE);
+    assert(!GetModuleHandleW(L"UgevrD3D12FoveatedVrs.dll"));
+    ComPtr<IDXGIFactory4> factory;
+    ComPtr<IDXGIAdapter> warp;
+    ComPtr<ID3D12Device> device;
+    assert(SUCCEEDED(CreateDXGIFactory1(IID_PPV_ARGS(&factory))));
+    assert(SUCCEEDED(factory->EnumWarpAdapter(IID_PPV_ARGS(&warp))));
+    assert(SUCCEEDED(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device))));
+    f.ext.d3d12Device = device.Get();
+    f.Advance(1, 10);
+    // Without a Unity fence and event scheduler we must never arm the scene hook.
+    assert(f.result.d3d12VrsStatus == UGEVR_VRS_NOT_ACTIVE);
+    const auto module = GetModuleHandleW(L"UgevrD3D12FoveatedVrs.dll");
+    assert((module != nullptr) == withLibrary);
+    if (!withLibrary) {
+        assert(!f.result.d3d12VrsTier2);
+        return;
+    }
+    auto read = ::Symbol<decltype(&UgevrVrs_ReadDiagnostics)>(module, "UgevrVrs_ReadDiagnostics");
+    UgevrVrsDiagnosticsAbi probe{sizeof(probe), UGEVR_VRS_ABI_VERSION};
+    assert(read(&probe) == UGEVR_VRS_OK && probe.preset == 2 && !probe.inFlightResources);
+    assert(f.result.d3d12VrsTier2 == probe.tier2Supported);
+    assert(f.host.Shutdown() == Status::Ok);
+    assert(read(&probe) == UGEVR_VRS_OK && !probe.preset && !probe.active);
+}
+
+void WarpChecks(HMODULE mock) {
+    StereoFixture f(mock);
+    f.ext.spaceWarpEnabled = 1;
+    Il2CppGlobalDepthMotionSnapshot l{}, r{};
+    l.motionVectorsTexture = {true, nullptr, nullptr, &a, 40, 40};
+    r.motionVectorsTexture = {true, nullptr, nullptr, &b, 40, 40};
+    SetMotionSnapshots(f.ext, l, r);
+    f.Advance(30, 5);
+    f.Advance(19, 12);
+    assert(!f.result.spaceWarpActive);
+    auto sub = f.Render();
+    assert(sub.spaceWarpEnabled && sub.spaceWarpActive && f.result.spaceWarpActive);
+    assert(sub.leftMotionTexturePtr == &a && sub.rightMotionTexturePtr == &b);
+    void* depth = sub.leftNativeDepthBufferPtr;
+    sub.leftNativeDepthBufferPtr = nullptr;
+    assert(!sub.HasWarpInputs());
+    sub.leftNativeDepthBufferPtr = depth;
+    assert(sub.HasWarpInputs());
+
+    Transport transport;
+    Setup(transport, false);
+    auto& s = *session;
+    s.requestWarp = true;
+    s.host.createWarp = [](const wchar_t*, ID3D11Texture2D* source, int linear, int gamma, int depth) -> void* {
+        assert(source && linear && !gamma && depth);
+        return &a;
+    };
+    s.host.warpState = [](void*) { return 1; };
+    s.host.capture = []() -> UnityRenderingEventAndData { return Event; };
+    s.host.queueWarp = [](void*, const Frame* frame, ID3D11Texture2D*, ID3D11Texture2D*,
+        IUnknown* left, IUnknown* right, float nearZ, float farZ, uint32_t reversed, const WarpSample* warp) {
+        assert(frame->number == static_cast<uint64_t>(ticks) && left && right && left != right);
+        assert(nearZ == .1f && farZ == 1000);
+        assert(!reversed && warp->continuity == 1);
+        return 1;
+    };
+    transport.Schedule(sub.leftNativeTexturePtr, sub.rightNativeTexturePtr);
+    assert(transport.Join() && transport.tracking.valid);
+    assert(transport.CaptureForEye(0).tick == ticks && transport.CaptureForEye(1).tick == -ticks);
+    WarpSample sample{};
+    sample.continuity = 1;
+    sample.delta.orientation.w = 1;
+    transport.Schedule(sub, &sample);
+    assert(transport.Join() && transport.tracking.accepted);
+    // Missing depth on either eye must route to plain color submission.
+    s.host.queue = [](void*, const Frame*, ID3D11Texture2D* left, ID3D11Texture2D* right) {
+        assert(left && right);
+        return 1;
+    };
+    sub.rightNativeDepthBufferPtr = nullptr;
+    transport.Schedule(sub, &sample);
+    assert(!s.useWarp && transport.Join() && transport.tracking.accepted && transport.Stop());
+    f.Retire(sub);
+    r.motionVectorsTexture.available = false;
+    SetMotionSnapshots(f.ext, l, r);
+    f.Advance(1, 12);
+    assert(!f.result.spaceWarpActive);
+    r.motionVectorsTexture = l.motionVectorsTexture;
+    SetMotionSnapshots(f.ext, l, r);
+    f.Advance(1, 12);
+    assert(!f.result.spaceWarpActive);
+    r.motionVectorsTexture.nativeGpuTexturePtr = &b;
+    SetMotionSnapshots(f.ext, l, r);
+    f.Advance(1, 4);
+    assert(!f.result.spaceWarpActive);
+    f.Advance(20, 12);
+    f.Advance(119, 4);
+    assert(f.result.spaceWarpActive);
+    f.Advance(1, 4);
+    assert(!f.result.spaceWarpActive);
+    f.ext.spaceWarpEnabled = 2;
+    f.Advance(1, 4);
+    assert(f.result.spaceWarpActive);
+    f.ext.spaceWarpEnabled = 1;
+    f.Advance(1, 4);
+    assert(!f.result.spaceWarpActive);
+    f.ext.spaceWarpEnabled = 2;
+    f.options.eyeScale = .85f;
+    f.Advance(1, 12);
+    assert(!f.result.spaceWarpActive);
+}
+
+void CasChecks(HMODULE mock, bool srgb) {
+    using Microsoft::WRL::ComPtr;
+    StereoFixture f(mock);
+    ComPtr<ID3D11Device> device;
+    ComPtr<ID3D11DeviceContext> context;
+    assert(SUCCEEDED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+        D3D11_SDK_VERSION, &device, nullptr, &context)));
+    uint32_t pixels[34 * 34]{};
+    for (unsigned i = 0; i < std::size(pixels); ++i)
+        pixels[i] = (i % 34 < 17) ? 0xff333333u : 0xffccccccu;
+    CD3D11_TEXTURE2D_DESC desc(DXGI_FORMAT_R8G8B8A8_TYPELESS, 34, 34, 1, 1,
+        D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET);
+    D3D11_SUBRESOURCE_DATA data{pixels, 34 * 4};
+    ComPtr<ID3D11Texture2D> left, right, staging;
+    assert(SUCCEEDED(device->CreateTexture2D(&desc, &data, &left)));
+    assert(SUCCEEDED(device->CreateTexture2D(&desc, &data, &right)));
+    ::Symbol<void (*)(void*, void*)>(mock, "MockSetD3D11EyeTextures")(left.Get(), right.Get());
+    CD3D11_TEXTURE2D_DESC readback(desc.Format, 40, 40, 1, 1, 0, D3D11_USAGE_STAGING, D3D11_CPU_ACCESS_READ);
+    assert(SUCCEEDED(device->CreateTexture2D(&readback, nullptr, &staging)));
+    auto contrast = [&](void* ptr) {
+        auto* texture = static_cast<ID3D11Texture2D*>(ptr);
+        D3D11_TEXTURE2D_DESC output{};
+        texture->GetDesc(&output);
+        assert(output.Width == 40 && output.Height == 40 && output.Format == desc.Format);
+        context->CopyResource(staging.Get(), texture);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        assert(SUCCEEDED(context->Map(staging.Get(), 0, D3D11_MAP_READ, 0, &mapped)));
+        auto* row = static_cast<const BYTE*>(mapped.pData) + 20 * mapped.RowPitch;
+        assert(std::abs(row[4*3] - 51) <= 1 && std::abs(row[4*36] - 204) <= 1);
+        if (f.ext.overrideSharpness) assert(std::abs(row[4*19] - (srgb ? 78 : 62)) <= 1);
+        int edge = row[4*20] - row[4*19];
+        context->Unmap(staging.Get(), 0);
+        return edge;
+    };
+    int calls = 0;
+    f.frame.eyeTextureDesc.srgb = srgb;
+    f.options.eyeScale = .85f;
+    f.options.d3d11 = 1;
+    f.ext.scheduleUser = &calls;
+    f.ext.runGraphics = reinterpret_cast<void*>(+[](void* user, void (*work)(void*), void* job) {
+        ++*static_cast<int*>(user);
+        work(job);
+    });
+    f.ext.upscalerMode = UgevrIl2CppUpscaler_Bilinear;
+    auto direct = f.Render();
+    assert(!calls && direct.width == 34 && direct.leftNativeTexturePtr == left.Get());
+    f.Retire(direct);
+    f.ext.upscalerMode = UgevrIl2CppUpscaler_Cas;
+    f.ext.overrideSharpness = 1;
+    auto baseline = f.Render();
+    assert(baseline.width == 40 && baseline.height == 40 && f.result.casActive && !f.result.casBypassed);
+    assert(f.host.EyeTexturePool().ActiveDesc().width == 34 && baseline.leftNativeTexturePtr != left.Get());
+    const int smooth = contrast(baseline.leftNativeTexturePtr);
+    f.Retire(baseline);
+    f.ext.overrideSharpness = 0;
+    f.ext.upscalerMode = UgevrIl2CppUpscaler_Auto;
+    g_allocCount = 0;
+    g_countAllocs = true;
+    auto sharp = f.Render();
+    g_countAllocs = false;
+    assert(!g_allocCount && !sharp.reallocatedTextures && calls == 2);
+    assert(sharp.leftNativeTexturePtr == baseline.leftNativeTexturePtr &&
+           sharp.rightNativeTexturePtr == baseline.rightNativeTexturePtr);
+    assert(contrast(sharp.leftNativeTexturePtr) > smooth && contrast(sharp.rightNativeTexturePtr) > smooth);
+    // Resize with the CAS pair still in flight. No graphics dispatch or copy at native size.
+    f.options.eyeScale = 1;
+    auto native = f.Render();
+    assert(calls == 2 && !f.result.casActive && f.result.casBypassed && native.width == 40);
+    assert(native.leftNativeTexturePtr == native.coordinatorReport.leftEye.nativeTexturePtr &&
+           native.rightNativeTexturePtr == native.coordinatorReport.rightEye.nativeTexturePtr);
+    assert(native.leftNativeTexturePtr != sharp.leftNativeTexturePtr && contrast(sharp.leftNativeTexturePtr) > smooth);
+    assert(f.host.Shutdown() == Status::InFlightLeaseActive);
+    f.Retire(native);
+    f.Retire(sharp);
+    assert(f.host.Shutdown() == Status::Ok && ugevr::GetSpatialUpscalerStatus() == ugevr::SpatialUpscalerIdle);
+    context->ClearState();
+    context->Flush();
+    context.Reset();
+    staging.Reset();
+    left.Reset();
+    right.Reset();
+    assert(device.Detach()->Release() == 0);
+}
+}
+
+
+int main(int argc, char** argv) {
+    const auto mock = LoadContractDll(L".\\MockStereo.dll");
+    if (argc == 2 && std::strcmp(argv[1], "--vrs") == 0) {
+        VrsChecks(mock, true);
+        assert(FreeLibrary(mock));
+        puts("IL2CPP D3D12 WARP VRS capability probe and shutdown passed.");
+        return 0;
+    }
     PluginLoadChecks();
     RuntimeChecks();
+    ExtensionChecks(mock);
+    AdaptiveChecks(mock);
+    VrsChecks(mock, false);
+    WarpChecks(mock);
+    CasChecks(mock, false);
+    CasChecks(mock, true);
+    assert(FreeLibrary(mock));
+    puts("IL2CPP WARP CAS, adaptive resolution, SpaceWarp handoff and VRS fallback passed.");
     Il2CppRuntimeApi api;
     assert(api.Initialize(GetModuleHandleW(nullptr)) == Il2CppRuntimeStatus::Ok);
     UiChecks(api);
