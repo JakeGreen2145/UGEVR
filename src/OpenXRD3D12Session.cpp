@@ -142,6 +142,7 @@ bool D3D12Session::Create(XrInstance owner, XrSystemId system, ID3D12Device* gra
     if (allowSrgbFallback && format == DXGI_FORMAT_R8G8B8A8_UNORM) {
         targets.allowConversion = true;
         targets.gammaRgbaBytes = true;
+        targets.rgbaOnlyFallback = true;
     }
     if (!detail::SessionCore::Create(*this, binding, system, &binding.graphics, targets, status.format)) return false;
     if (format == DXGI_FORMAT_UNKNOWN || status.format != format) binding.runtimeFormat = status.format;

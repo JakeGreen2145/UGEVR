@@ -11,9 +11,11 @@ namespace Ugevr
         internal long UiSelection { get; set; }
         OverlayCanvasScope hud;
         OverlayCanvasScope.RectBuffer hudLease;
+        bool hudAutomaticRefused;
 
         partial void BeginHud(OpenXRStereo pair)
         {
+            hudAutomaticRefused = false;
             if (UiOwner == null) return;
             hudLease = UiOwner.BeginScreenUiSnapshot();
             if (hudLease == null) return;
@@ -34,32 +36,68 @@ namespace Ugevr
         partial void BeforeHudEye(int index)
         {
             if (hud == null || !hud.HasUi) return;
-            hud.ApplyMaskTo(eye);
-            hud.ApplyEye(index);
-            hud.ValidateLayerExclusive("before OpenXR scene");
+            try
+            {
+                hud.ApplyMaskTo(eye);
+                hud.ApplyEye(index);
+                hud.ValidateLayerExclusive("before OpenXR scene");
+            }
+            catch (InvalidOperationException error) when (!(error is ScreenUiChangedException) &&
+                UiOwner != null && UiOwner.TryRefuseAutomaticOpenXrHud(error))
+            {
+                hudAutomaticRefused = true;
+                throw new ScreenUiChangedException();
+            }
         }
 
         partial void DrawHudEye(int index, RenderTexture target)
         {
-            if (hud != null && hud.HasUi)
+            if (hud == null || !hud.HasUi) return;
+            try
+            {
                 UiOwner.RenderOpenXrHud(hud, eye, index, target);
+            }
+            catch (InvalidOperationException error) when (!(error is ScreenUiChangedException) &&
+                UiOwner != null && UiOwner.TryRefuseAutomaticOpenXrHud(error))
+            {
+                hudAutomaticRefused = true;
+                throw new ScreenUiChangedException();
+            }
         }
 
-        partial void RestoreHud()
+        partial void RestoreHud(ref bool rejected)
         {
             var scope = hud;
             hud = null;
+            bool refused = hudAutomaticRefused;
+            hudAutomaticRefused = false;
             try
             {
                 if (scope == null) return;
                 try { scope.Dispose(); }
                 finally { scope.RebuildRestoredGeometry(); }
-                scope.ValidateInactiveCanvases("after OpenXR desktop restoration");
+                try
+                {
+                    scope.ValidateInactiveCanvases("after OpenXR desktop restoration");
+                }
+                catch (InvalidOperationException error)
+                {
+                    if (refused || (UiOwner != null && UiOwner.TryRefuseAutomaticOpenXrHud(error)))
+                    {
+                        rejected = true;
+                        return;
+                    }
+                    throw;
+                }
                 if (scope.RestorationConflicts != 0)
                 {
                     var error = new InvalidOperationException("OpenXR HUD restoration failed. " + scope.RestorationError);
-                    if (UiOwner == null || !UiOwner.TryRefuseAutomaticOpenXrHud(error))
-                        throw error;
+                    if (refused || (UiOwner != null && UiOwner.TryRefuseAutomaticOpenXrHud(error)))
+                    {
+                        rejected = true;
+                        return;
+                    }
+                    throw error;
                 }
             }
             finally

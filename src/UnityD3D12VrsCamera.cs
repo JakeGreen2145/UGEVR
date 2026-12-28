@@ -47,6 +47,7 @@ namespace Ugevr
         readonly ID3D11VrsSrpDraws draws;
         bool rendering, disposed;
         bool openXrConfigured, eyeTrackedRequested, gazeProbed, gazeAvailable, gazeReadFailed, legacyQueueOnly, reportedEtfr;
+        ulong probedGeneration;
         float dirtyThreshold = FoveatedRenderingConfig.DefaultDirtyThreshold;
         Action<string> logInfo;
         EyeGazeFoveation leftGaze, rightGaze;
@@ -112,9 +113,12 @@ namespace Ugevr
             dirtyThreshold = FoveatedRenderingConfig.Threshold(threshold);
             logInfo = log;
             gazeProbed = false;
+            probedGeneration = 0;
             gazeAvailable = false;
             gazeReadFailed = false;
             reportedEtfr = false;
+            leftGaze = default(EyeGazeFoveation);
+            rightGaze = default(EyeGazeFoveation);
         }
 
         internal bool TryReadStatus(out uint tileSize, out bool etfrActive)
@@ -138,8 +142,18 @@ namespace Ugevr
         internal void PrepareOpenXrPair(OpenXRStereo pair)
         {
             if (disposed || !openXrConfigured) return;
+            if (gazeProbed && pair.Id.Generation != probedGeneration)
+            {
+                gazeProbed = false;
+                gazeAvailable = false;
+                gazeReadFailed = false;
+                reportedEtfr = false;
+                leftGaze = default(EyeGazeFoveation);
+                rightGaze = default(EyeGazeFoveation);
+            }
             if (!gazeProbed)
             {
+                probedGeneration = pair.Id.Generation;
                 gazeProbed = true;
                 if (eyeTrackedRequested)
                 {

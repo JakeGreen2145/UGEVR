@@ -1,5 +1,7 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
+using System.Runtime.CompilerServices;
 using Ugevr;
 
 static class FrameOpenXrEtfrChecks
@@ -18,6 +20,7 @@ static class FrameOpenXrEtfrChecks
         CheckResolvedSessionFrameOpenXrD3d12(check);
         CheckD3d12ReportVrsDiagnostics(check);
         CheckEyeGazeFoveationZeroAlloc(check);
+        CheckFrameOpenXrReviewRegressions(check);
     }
 
     static void CheckAutoPresetMatrix(Action<bool, string> check)
@@ -247,5 +250,34 @@ static class FrameOpenXrEtfrChecks
         }
         check(!filter.Tracking && filter.X == 0.5f && filter.Y == 0.5f,
             "EyeGazeFoveation eases cleanly back to exact centered FFR on tracking loss");
+    }
+
+    static void CheckFrameOpenXrReviewRegressions(Action<bool, string> check, [CallerFilePath] string fixture = "")
+    {
+        string srcRoot = Path.Combine(Path.GetDirectoryName(fixture), "../../src");
+
+        // 1. D3D11VrsSrpDraws latches dynamic scene camera ownership through End() instead of resetting in CameraEnd.
+        string srpDraws = File.ReadAllText(Path.Combine(srcRoot, "D3D11VrsSrpDraws.cs"));
+        int cameraEndStart = srpDraws.IndexOf("void CameraEnd(", StringComparison.Ordinal);
+        int beforeStart = srpDraws.IndexOf("static void Before(", StringComparison.Ordinal);
+        check(cameraEndStart > 0 && beforeStart > cameraEndStart,
+            "D3D11VrsSrpDraws locates CameraEnd body");
+        string cameraEndBody = srpDraws.Substring(cameraEndStart, beforeStart - cameraEndStart);
+        check(!cameraEndBody.Contains("matchedCamera = null"),
+            "D3D11VrsSrpDraws keeps dynamically matched scene camera latched until End()");
+
+        // 2. UnityD3D12VrsCamera re-probes OpenXR gaze availability when session generation changes.
+        string d3d12Vrs = File.ReadAllText(Path.Combine(srcRoot, "UnityD3D12VrsCamera.cs"));
+        check(d3d12Vrs.Contains("ulong probedGeneration;") &&
+              d3d12Vrs.Contains("pair.Id.Generation != probedGeneration") &&
+              d3d12Vrs.Contains("probedGeneration = pair.Id.Generation;"),
+            "UnityD3D12VrsCamera resets and re-probes gaze state on OpenXR session generation change");
+
+        // 3. OpenXR Built-in automatic HUD refuses validation/restoration failures and rejects the affected pair.
+        string openXrUi = File.ReadAllText(Path.Combine(srcRoot, "Injector.OpenXR.Ui.cs"));
+        check(openXrUi.Contains("bool hudAutomaticRefused;") &&
+              openXrUi.Contains("partial void RestoreHud(ref bool rejected)") &&
+              openXrUi.Contains("UiOwner.TryRefuseAutomaticOpenXrHud(error)"),
+            "Injector.OpenXR.Ui handles automatic HUD validation/restoration failures with pair rejection");
     }
 }

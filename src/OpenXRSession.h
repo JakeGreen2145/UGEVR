@@ -42,6 +42,7 @@ struct Targets {
     XrSwapchain* depth = nullptr;
     DXGI_FORMAT* warpDepth = nullptr;
     bool gammaRgbaBytes = false;
+    bool rgbaOnlyFallback = false;
 };
 
 // Exact requests stay exact unless the D3D11 caller explicitly permits conversion.
@@ -82,6 +83,7 @@ inline XrResult SelectFormat(PFN_xrEnumerateSwapchainFormats enumerate, XrSessio
             format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
             return XR_SUCCESS;
         }
+        if (targets.rgbaOnlyFallback) return XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED;
         for (auto candidate : formats) {
             if (candidate == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || candidate == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) {
                 format = static_cast<DXGI_FORMAT>(candidate);

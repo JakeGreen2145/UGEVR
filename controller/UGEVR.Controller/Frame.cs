@@ -79,6 +79,7 @@ internal static partial class Program
             throw new IOException("Select a clean game without a loader.");
         string hash = HashFileSha256Lower(exe);
         var before = PlayerInspection.CheckLaunch(exe, hash, null, payload, source);
+        bool payloadHasD3D12 = File.Exists(Path.Join(payload, "UgevrUnityD3D12.dll"));
         string staging = workspace + ".preparing-" + Guid.NewGuid().ToString("N");
         string game = Path.Join(staging, "game");
         Directory.CreateDirectory(game);
@@ -98,25 +99,8 @@ internal static partial class Program
             };
             if (File.Exists(Path.Join(payload, "UGEVR.OpenXR.dll")))
                 receipt["openxr_sha256"] = HashFileSha256Lower(Path.Join(game, "UGEVR.OpenXR.dll"));
-            string d3d12CopiedRoot = Path.Join(game, "UgevrUnityD3D12.dll");
-            string dataDir = Path.Join(game, Path.GetFileNameWithoutExtension(name) + "_Data");
-            if (File.Exists(d3d12CopiedRoot))
-            {
-                if (Directory.Exists(dataDir))
-                {
-                    string pluginsDir = Path.Join(dataDir, "Plugins", "x86_64");
-                    string d3d12Target = Path.Join(pluginsDir, "UgevrUnityD3D12.dll");
-                    if (Path.Exists(d3d12Target))
-                        throw new IOException($"Conflicting D3D12 plugin filename: {d3d12Target}");
-                    Directory.CreateDirectory(pluginsDir);
-                    File.Move(d3d12CopiedRoot, d3d12Target);
-                    receipt["d3d12_plugin_sha256"] = HashFileSha256Lower(d3d12Target);
-                }
-                else
-                {
-                    File.Delete(d3d12CopiedRoot);
-                }
-            }
+            if (payloadHasD3D12 && StageFrameD3D12Plugin(game, name) is { } d3d12Hash)
+                receipt["d3d12_plugin_sha256"] = d3d12Hash;
             FlatYaml.Write(Path.Join(staging, "frame.yaml"), receipt);
             Directory.Move(staging, workspace);
         }
@@ -125,6 +109,38 @@ internal static partial class Program
             Console.Error.WriteLine($"Incomplete copy retained at {staging}");
             throw;
         }
+    }
+
+    // Unity loads native rendering plugins from <Game>_Data/Plugins/x86_64/.
+    // Move the payload's UgevrUnityD3D12.dll there so only one instance exists
+    // on disk; a duplicate copy in the game root breaks P/Invoke device state.
+    internal static string? StageFrameD3D12Plugin(string game, string exeName)
+    {
+        string d3d12CopiedRoot = Path.Join(game, "UgevrUnityD3D12.dll");
+        if (!File.Exists(d3d12CopiedRoot)) return null;
+        string dataDir = Path.Join(game, Path.GetFileNameWithoutExtension(exeName) + "_Data");
+        if (!Directory.Exists(dataDir))
+        {
+            File.Delete(d3d12CopiedRoot);
+            return null;
+        }
+        RejectReparsePoints(dataDir);
+        string pluginsParent = Path.Join(dataDir, "Plugins");
+        string pluginsDir = Path.Join(pluginsParent, "x86_64");
+        if (Path.Exists(pluginsParent)) RejectReparsePoints(pluginsParent);
+        if (Path.Exists(pluginsDir))
+        {
+            RejectReparsePoints(pluginsDir);
+            if (!Directory.Exists(pluginsDir))
+                throw new IOException($"Conflicting file at Unity plugin directory: {pluginsDir}");
+            if (Directory.EnumerateFileSystemEntries(pluginsDir).Any(entry =>
+                string.Equals(Path.GetFileName(entry), "UgevrUnityD3D12.dll", StringComparison.OrdinalIgnoreCase)))
+                throw new IOException($"Conflicting Windows filename: {Path.Join(pluginsDir, "UgevrUnityD3D12.dll")}");
+        }
+        Directory.CreateDirectory(pluginsDir);
+        string d3d12PluginDest = Path.Join(pluginsDir, "UgevrUnityD3D12.dll");
+        File.Move(d3d12CopiedRoot, d3d12PluginDest);
+        return HashFileSha256Lower(d3d12PluginDest);
     }
 
     static void CopyFrameTree(string source, string destination)

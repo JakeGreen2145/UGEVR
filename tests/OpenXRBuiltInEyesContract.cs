@@ -5,6 +5,35 @@ using Host = Ugevr.OpenXRD3D11Host;
 using Xr = Ugevr.OpenXRD3D11Handoff;
 using Pass = Ugevr.OpenXRD3D11Scheduler.Pass;
 
+namespace Ugevr
+{
+    internal sealed partial class OpenXRBuiltInEyes
+    {
+        internal bool RejectNextRestoreHud;
+        internal bool ThrowOnBeforeHudEye;
+        internal int RestoreHudCalls;
+
+        partial void BeforeHudEye(int index)
+        {
+            if (ThrowOnBeforeHudEye)
+            {
+                ThrowOnBeforeHudEye = false;
+                throw new ScreenUiChangedException();
+            }
+        }
+
+        partial void RestoreHud(ref bool rejected)
+        {
+            ++RestoreHudCalls;
+            if (RejectNextRestoreHud)
+            {
+                RejectNextRestoreHud = false;
+                rejected = true;
+            }
+        }
+    }
+}
+
 static partial class Contract
 {
     static void Check(bool ok, string message) { if (!ok) throw new Exception(message); }
@@ -604,6 +633,14 @@ static partial class Contract
         pump(Pass.Skipped,"L23");
         pump(Pass.Skipped,"23");
         token = selection.Select(source);
+        Camera.during = delegate {};
+        int restoresBefore = producer.RestoreHudCalls;
+        producer.RejectNextRestoreHud = true;
+        pump(Pass.Skipped, "LR23");
+        Check(producer.RestoreHudCalls == restoresBefore + 1, "RestoreHud rejection skips pair submission");
+        producer.ThrowOnBeforeHudEye = true;
+        pump(Pass.Skipped, "23");
+        Check(producer.RestoreHudCalls == restoresBefore + 2, "BeforeHudEye refusal runs RestoreHud and skips pair");
         Camera.during = c => { if (c.targetTexture == right) throw new ApplicationException("right"); };
         Graphics.trace = "";
         try { producer.Pump(token); throw new Exception("failure swallowed"); }

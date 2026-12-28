@@ -126,11 +126,6 @@ namespace Ugevr
             {
                 --matchDepth;
                 matching = active == this && matchDepth > 0 && nestedOtherDepth == 0;
-                if (matchDepth == 0 && expectedCamera == null)
-                {
-                    matchedCamera = null;
-                    if (renderGraph != null) renderGraph.SetExpectedCamera(null);
-                }
             }
             else
             {

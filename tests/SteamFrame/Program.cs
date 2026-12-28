@@ -715,6 +715,29 @@ try
         "linux-proton inspect JSON CLI exits 2 on missing ARM64 prerequisites");
     Require(await Host.Main(["frame", "inspect", "--steam-root", x64OnlySteam, "--host-arch", "arm64", "--format", "yaml"]) == 2,
         "frame inspect YAML CLI exits 2 with CLI parity");
+
+    // 5j. D3D12 Unity plugin staging moves payload DLL into Plugins/x86_64 and rejects case-insensitive conflicts
+    string stageOk = Directory.CreateDirectory(Path.Join(lpRoot, "stage-ok")).FullName;
+    Directory.CreateDirectory(Path.Join(stageOk, "Sample_Data"));
+    string stagedRootDll = Path.Join(stageOk, "UgevrUnityD3D12.dll");
+    File.WriteAllBytes(stagedRootDll, MinimalPeImage(x64: true, isDll: true));
+    string? stagedHash = Host.StageFrameD3D12Plugin(stageOk, "Sample.exe");
+    string stagedDest = Path.Join(stageOk, "Sample_Data", "Plugins", "x86_64", "UgevrUnityD3D12.dll");
+    Require(!string.IsNullOrEmpty(stagedHash) && !File.Exists(stagedRootDll) && File.Exists(stagedDest),
+        "StageFrameD3D12Plugin moves UgevrUnityD3D12.dll into <Game>_Data/Plugins/x86_64");
+
+    string stageConflict = Directory.CreateDirectory(Path.Join(lpRoot, "stage-conflict")).FullName;
+    string conflictPlugins = Directory.CreateDirectory(Path.Join(stageConflict, "Sample_Data", "Plugins", "x86_64")).FullName;
+    File.WriteAllBytes(Path.Join(stageConflict, "UgevrUnityD3D12.dll"), MinimalPeImage(x64: true, isDll: true));
+    File.WriteAllText(Path.Join(conflictPlugins, "ugevrunityd3d12.dll"), "existing-game-plugin");
+    Refuses(() => Host.StageFrameD3D12Plugin(stageConflict, "Sample.exe"),
+        "StageFrameD3D12Plugin refuses case-insensitive destination collision");
+
+    string stageNoData = Directory.CreateDirectory(Path.Join(lpRoot, "stage-nodata")).FullName;
+    string strayRootDll = Path.Join(stageNoData, "UgevrUnityD3D12.dll");
+    File.WriteAllBytes(strayRootDll, MinimalPeImage(x64: true, isDll: true));
+    Require(Host.StageFrameD3D12Plugin(stageNoData, "Sample.exe") == null && !File.Exists(strayRootDll),
+        "StageFrameD3D12Plugin removes root copy when <Game>_Data is absent");
 }
 finally { Directory.Delete(lpRoot, true); }
 return 0;
