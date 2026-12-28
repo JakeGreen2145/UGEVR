@@ -57,43 +57,10 @@ namespace Ugevr.Il2Cpp
         }
     }
 
-    // Zero-allocation managed P/Invoke client for UgevrIl2CppSceneDiscovery.dll.
-    // Binds all 5 UgevrIl2CppScene_* exports via readonly delegate* unmanaged[Cdecl] pointers
-    // with lock-free packed callState admission, strict ABI-version & struct-size checks,
-    // retryable quiescing Shutdown(), and deferred Dispose() custody that never clears export
-    // pointers or unloads the native DLL while admitted calls are active or owner shutdown is pending.
-    public sealed unsafe class Il2CppSceneDiscoveryClient : IDisposable
+    public sealed unsafe partial class Il2CppSceneDiscoveryClient : IDisposable
     {
-        public const uint ExpectedAbiVersion = 1u;
-
-        readonly NativeClientLifetime<UgevrIl2CppSceneStatus> lifetime;
-
-        readonly Il2CppSceneDiscoveryApi api;
-
-        // Deterministic concurrency test seam invoked after ReadDiagnostics() admission
-        // and before invoking the native export. Always null in production.
-        internal Action OnDiagnosticsAdmittedForTest;
-
-        public uint LoadedAbiVersion => ExpectedAbiVersion;
         public bool IsDisposePending => lifetime.IsDisposePending;
         public bool IsDisposed => lifetime.IsDisposed;
-        public bool RetainedNativeLibraryOnDispose => lifetime.RetainedOnDispose;
-
-        public Il2CppSceneDiscoveryClient(string dllPath)
-        {
-            if (sizeof(UgevrIl2CppSceneInitParamsNative) != 16 ||
-                sizeof(UgevrIl2CppSceneEntryNative) != 76 ||
-                sizeof(UgevrIl2CppSceneSnapshotNative) != 2664 ||
-                sizeof(UgevrIl2CppSceneDiagnosticsNative) != 56)
-            {
-                throw new InvalidOperationException("Native scene discovery struct layout mismatch.");
-            }
-
-            lifetime = NativeClientLifetime<UgevrIl2CppSceneStatus>.Load(
-                dllPath, Il2CppModules.SceneDiscoveryDllFileName, ExpectedAbiVersion,
-                static handle => new Il2CppSceneDiscoveryApi(handle), out api,
-                UgevrIl2CppSceneStatus.NotInitialized, UgevrIl2CppSceneStatus.ShuttingDown, UgevrIl2CppSceneStatus.Busy);
-        }
 
         public UgevrIl2CppSceneStatus Initialize(IntPtr gameAssemblyModule)
         {
@@ -104,9 +71,6 @@ namespace Ugevr.Il2Cpp
             p.GameAssemblyModule = gameAssemblyModule;
             return InitializeRaw(ref p);
         }
-
-        public UgevrIl2CppSceneStatus InitializeRaw(ref UgevrIl2CppSceneInitParamsNative rawParams) =>
-            lifetime.Initialize(api, ref rawParams);
 
         public UgevrIl2CppSceneStatus PollScene(out UgevrIl2CppSceneSnapshotNative snapshot)
         {
@@ -136,9 +100,6 @@ namespace Ugevr.Il2Cpp
             }
             return st;
         }
-
-        public UgevrIl2CppSceneStatus ReadDiagnostics(out UgevrIl2CppSceneDiagnosticsNative diagnostics) =>
-            lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);
 
         public UgevrIl2CppSceneStatus Shutdown() => lifetime.Shutdown(api);
 

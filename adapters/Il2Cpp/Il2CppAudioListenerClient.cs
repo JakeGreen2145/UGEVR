@@ -10,46 +10,11 @@ namespace Ugevr.Il2Cpp
         Marshalled6000 = 2u
     }
 
-    // Zero-allocation managed P/Invoke client for UgevrIl2CppAudioListener.dll.
-    // Binds all 10 UgevrIl2CppAudio_* exports via readonly delegate* unmanaged[Cdecl] pointers
-    // with lock-free call admission, strict ABI-version & struct-size checks,
-    // Unsafe.SkipInit on admitted struct-out hot paths, retryable quiescing Shutdown(), and
-    // deferred Dispose() custody that keeps ReadListenerPose, RestoreListener, RestoreAllListeners,
-    // Shutdown, and ReadDiagnostics callable on the same client until cleanup succeeds cleanly.
-    public sealed unsafe class Il2CppAudioListenerClient : IDisposable
+    public sealed unsafe partial class Il2CppAudioListenerClient : IDisposable
     {
-        public const uint ExpectedAbiVersion = 1u;
-
-        readonly NativeClientLifetime<UgevrIl2CppAudioStatus> lifetime;
-
-        readonly Il2CppAudioListenerApi api;
-
-        // Deterministic concurrency test seam invoked after ReadDiagnostics() admission
-        // and before invoking the native export. Always null in production.
-        internal Action OnDiagnosticsAdmittedForTest;
-
-        public uint LoadedAbiVersion => ExpectedAbiVersion;
         public bool OwnsNativeSession => lifetime.OwnsSession;
         public bool IsDisposePending => lifetime.IsDisposePending;
         public bool IsDisposed => lifetime.IsDisposed;
-        public bool RetainedNativeLibraryOnDispose => lifetime.RetainedOnDispose;
-
-        public Il2CppAudioListenerClient(string dllPath)
-        {
-            if (sizeof(UgevrIl2CppAudioInitParamsNative) != 40 ||
-                sizeof(UgevrIl2CppAudioPoseNative) != 28 ||
-                sizeof(UgevrIl2CppAudioListenerInfoNative) != 72 ||
-                sizeof(UgevrIl2CppAudioRestoreSummaryNative) != 24 ||
-                sizeof(UgevrIl2CppAudioDiagnosticsNative) != 96)
-            {
-                throw new InvalidOperationException("Native audio listener struct layout mismatch.");
-            }
-
-            lifetime = NativeClientLifetime<UgevrIl2CppAudioStatus>.Load(
-                dllPath, Il2CppModules.AudioListenerDllFileName, ExpectedAbiVersion,
-                static handle => new Il2CppAudioListenerApi(handle), out api,
-                UgevrIl2CppAudioStatus.NotInitialized, UgevrIl2CppAudioStatus.ShuttingDown, UgevrIl2CppAudioStatus.Busy);
-        }
 
         public UgevrIl2CppAudioStatus Initialize(
             IntPtr gameAssemblyModule,
@@ -70,13 +35,7 @@ namespace Ugevr.Il2Cpp
             return InitializeRaw(ref p);
         }
 
-        public UgevrIl2CppAudioStatus InitializeRaw(ref UgevrIl2CppAudioInitParamsNative rawParams) =>
-            lifetime.Initialize(api, ref rawParams);
-
         public UgevrIl2CppAudioStatus Shutdown() => lifetime.Shutdown(api);
-
-        public UgevrIl2CppAudioStatus ReadDiagnostics(out UgevrIl2CppAudioDiagnosticsNative diagnostics) =>
-            lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);
 
         public UgevrIl2CppAudioStatus DiscoverActiveListener(
             out UgevrIl2CppAudioListenerInfoNative info,

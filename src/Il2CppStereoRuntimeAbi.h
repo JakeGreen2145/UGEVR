@@ -55,6 +55,7 @@ struct UgevrIl2CppInitParams {
     // 0 selects Il2CppCameraDiscovery::kDefaultArrayDataOffset (0x20).
     uint64_t cameraArrayDataOffset;
 };
+static_assert(sizeof(UgevrIl2CppInitParams) == 64u, "UgevrIl2CppInitParams layout mismatch");
 
 struct UgevrIl2CppSrpInfoC {
     uint32_t structSize;
@@ -74,6 +75,7 @@ struct UgevrIl2CppSrpInfoC {
     char classNamespace[128];
     char className[128];
 };
+static_assert(sizeof(UgevrIl2CppSrpInfoC) == 312u, "UgevrIl2CppSrpInfoC layout mismatch");
 
 struct UgevrIl2CppFrameDescC {
     uint32_t structSize;
@@ -102,6 +104,7 @@ struct UgevrIl2CppFrameDescC {
     Il2CppMat4 rightWorldToCameraMatrix;
     Il2CppMat4 rightProjectionMatrix;
 };
+static_assert(sizeof(UgevrIl2CppFrameDescC) == 328u, "UgevrIl2CppFrameDescC layout mismatch");
 
 struct UgevrIl2CppSubmissionC {
     uint32_t structSize;
@@ -139,6 +142,7 @@ struct UgevrIl2CppSubmissionC {
     char cameraName[64];
     char rigRootName[64];
 };
+static_assert(sizeof(UgevrIl2CppSubmissionC) == 272u, "UgevrIl2CppSubmissionC layout mismatch");
 
 struct UgevrIl2CppDiagnosticsC {
     uint32_t structSize;
@@ -165,6 +169,7 @@ struct UgevrIl2CppDiagnosticsC {
     uint64_t srpTotalPolls;
     uint64_t srpSwapCount;
 };
+static_assert(sizeof(UgevrIl2CppDiagnosticsC) == 120u, "UgevrIl2CppDiagnosticsC layout mismatch");
 
 // Version-gated, noexcept C-ABI surface for stripped-IL2CPP native stereo runtime.
 // Zero DllMain, zero static constructors, zero global hooks.

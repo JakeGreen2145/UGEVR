@@ -67,33 +67,9 @@ namespace Ugevr.Il2Cpp
         }
     }
 
-    // Zero-allocation managed P/Invoke client for UgevrIl2CppStereoRuntime.dll.
-    // Enforces strict ABI-version & struct-size checks, explicit RenderStereoFrame ->
-    // RetireFrameLease GPU lease custody, quiescing retryable Shutdown(), and Dispose()
-    // safety that never unloads the native DLL while GPU leases remain unretired or
-    // another thread is inside ReadDiagnostics().
-    public sealed unsafe class Il2CppStereoRuntimeClient : IDisposable
+    public sealed unsafe partial class Il2CppStereoRuntimeClient : IDisposable
     {
-        public const uint ExpectedAbiVersion = 1u;
-
-        readonly NativeClientLifetime<UgevrIl2CppAbiStatus> lifetime;
-        readonly Il2CppStereoRuntimeApi api;
-
-        // Deterministic concurrency test seam invoked after ReadDiagnostics() admission
-        // and before invoking the native export. Always null in production.
-        internal Action OnDiagnosticsAdmittedForTest;
-
-        public uint LoadedAbiVersion => ExpectedAbiVersion;
         public bool IsDisposed => lifetime.IsDisposePending;
-        public bool RetainedNativeLibraryOnDispose => lifetime.RetainedOnDispose;
-
-        public Il2CppStereoRuntimeClient(string dllPath)
-        {
-            lifetime = NativeClientLifetime<UgevrIl2CppAbiStatus>.Load(
-                dllPath, Il2CppModules.StereoDllFileName, ExpectedAbiVersion,
-                static handle => new Il2CppStereoRuntimeApi(handle), out api,
-                UgevrIl2CppAbiStatus.NotInitialized, UgevrIl2CppAbiStatus.ShuttingDown, UgevrIl2CppAbiStatus.Busy);
-        }
 
         public UgevrIl2CppAbiStatus Initialize(
             IntPtr gameAssemblyModule,
@@ -134,9 +110,6 @@ namespace Ugevr.Il2Cpp
         }
 
         // Raw InitParams overload for explicit ABI/struct-size contract testing.
-        public UgevrIl2CppAbiStatus InitializeRaw(ref UgevrIl2CppInitParamsNative rawParams) =>
-            lifetime.Initialize(api, ref rawParams);
-
         public UgevrIl2CppAbiStatus PollSrp(out UgevrIl2CppSrpInfoNative info)
         {
             info = default;
@@ -205,9 +178,6 @@ namespace Ugevr.Il2Cpp
         }
 
         public UgevrIl2CppAbiStatus Shutdown() => lifetime.Shutdown(api, allowRecovery: true);
-
-        public UgevrIl2CppAbiStatus ReadDiagnostics(out UgevrIl2CppDiagnosticsNative diagnostics) =>
-            lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);
 
         public void Dispose() => lifetime.ClosePermanently(api);
     }
