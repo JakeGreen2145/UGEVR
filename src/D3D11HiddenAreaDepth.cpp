@@ -9,7 +9,12 @@ namespace {
 using Microsoft::WRL::ComPtr;
 
 struct Vertex { float x, y, z; };
-struct Mask {
+struct StagedMask {
+    ComPtr<ID3D11Device> device;
+    std::vector<Vertex> vertices;
+    uint64_t generation{};
+};
+struct GpuMask {
     ComPtr<ID3D11Buffer> vertices;
     uint64_t generation{};
     UINT count{};
@@ -17,13 +22,14 @@ struct Mask {
 struct Pipeline {
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11VertexShader> vs;
-    ComPtr<ID3D11PixelShader> ps;
     ComPtr<ID3D11InputLayout> layout;
     ComPtr<ID3D11RasterizerState> rasterizer;
     ComPtr<ID3D11DepthStencilState> depth;
     ComPtr<ID3D11BlendState> blend;
-    Mask masks[4];
+    GpuMask masks[4];
 
+    // Must run strictly on the graphics/render thread (Unity 2017 D3D11 devices
+    // may be created with D3D11_CREATE_DEVICE_SINGLETHREADED).
     bool Initialize(ID3D11Device* owner) noexcept {
         struct Compiler {
             HMODULE module = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -33,13 +39,10 @@ struct Pipeline {
             GetProcAddress(compiler.module, "D3DCompile")) : nullptr;
         if (!compile) return false;
         constexpr char source[] =
-            "float4 Vert(float3 p : POSITION) : SV_Position { return float4(p, 1); }\n"
-            "float4 Frag() : SV_Target { return 0; }\n";
-        ComPtr<ID3DBlob> vertexCode, pixelCode;
+            "float4 Vert(float3 p : POSITION) : SV_Position { return float4(p, 1); }\n";
+        ComPtr<ID3DBlob> vertexCode;
         if (FAILED(compile(source, sizeof(source) - 1, nullptr, nullptr, nullptr, "Vert", "vs_4_0",
-                           0, 0, &vertexCode, nullptr)) ||
-            FAILED(compile(source, sizeof(source) - 1, nullptr, nullptr, nullptr, "Frag", "ps_4_0",
-                           0, 0, &pixelCode, nullptr))) return false;
+                           0, 0, &vertexCode, nullptr))) return false;
 
         const D3D11_INPUT_ELEMENT_DESC position{
             "POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, 0, D3D11_INPUT_PER_VERTEX_DATA, 0
@@ -55,7 +58,6 @@ struct Pipeline {
         ds.DepthFunc = D3D11_COMPARISON_ALWAYS;
         D3D11_BLEND_DESC bs{}; // Zero color write mask on every target.
         if (FAILED(owner->CreateVertexShader(vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(), nullptr, &vs)) ||
-            FAILED(owner->CreatePixelShader(pixelCode->GetBufferPointer(), pixelCode->GetBufferSize(), nullptr, &ps)) ||
             FAILED(owner->CreateInputLayout(&position, 1, vertexCode->GetBufferPointer(), vertexCode->GetBufferSize(), &layout)) ||
             FAILED(owner->CreateRasterizerState(&rs, &rasterizer)) ||
             FAILED(owner->CreateDepthStencilState(&ds, &depth)) ||
@@ -66,6 +68,7 @@ struct Pipeline {
 };
 
 std::mutex mutex;
+StagedMask staged[4];
 Pipeline pipeline;
 
 // Unity can leave class instances bound alongside a shader.
@@ -87,48 +90,67 @@ struct SavedShader {
 };
 }
 
+// CPU-only staging callable safely from Unity's main thread; all ID3D11Device
+// resource creation is deferred to HiddenAreaDepthEvent on the render thread.
 bool PrepareHiddenAreaDepth(ID3D11Device* device, const HiddenAreaMesh& mesh, int eventId) noexcept {
     if (!device || static_cast<unsigned>(eventId) >= 4) return false;
-    std::lock_guard lock(mutex);
-    if (pipeline.device.Get() != device) {
-        pipeline = {};
-        if (!pipeline.Initialize(device)) return false;
-    }
-    auto& mask = pipeline.masks[eventId];
-    if (mesh.generation && mask.generation == mesh.generation) return true;
-    mask = {};
     if (!mesh.generation || mesh.xy.empty() || mesh.xy.size() % 6 || mesh.xy.size() > HiddenAreaMesh::Limit * 2)
         return false;
+    std::lock_guard lock(mutex);
+    auto& slot = staged[eventId];
+    if (slot.device.Get() == device && slot.generation == mesh.generation && !slot.vertices.empty())
+        return true;
     try {
         std::vector<Vertex> vertices(mesh.xy.size() / 2);
         const float z = (eventId & 2) ? 1.0f : 0.0f;
         for (size_t i = 0; i < vertices.size(); ++i)
             vertices[i] = {mesh.xy[i * 2], mesh.xy[i * 2 + 1], z};
-        D3D11_BUFFER_DESC desc{};
-        desc.ByteWidth = static_cast<UINT>(vertices.size() * sizeof(Vertex));
-        desc.Usage = D3D11_USAGE_IMMUTABLE;
-        desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
-        const D3D11_SUBRESOURCE_DATA data{vertices.data(), 0, 0};
-        if (FAILED(device->CreateBuffer(&desc, &data, &mask.vertices))) return false;
-        mask.generation = mesh.generation;
-        mask.count = static_cast<UINT>(vertices.size());
+        slot.device = device;
+        slot.vertices = std::move(vertices);
+        slot.generation = mesh.generation;
         return true;
-    } catch (...) { return false; }
+    } catch (...) {
+        slot = {};
+        return false;
+    }
 }
 
 void __stdcall HiddenAreaDepthEvent(int eventId) noexcept {
     if (static_cast<unsigned>(eventId) >= 4) return;
     std::lock_guard lock(mutex);
-    const auto& mask = pipeline.masks[eventId];
-    if (!mask.vertices) return;
+    const auto& src = staged[eventId];
+    if (!src.device || !src.generation || src.vertices.empty()) return;
+
+    if (pipeline.device.Get() != src.device.Get()) {
+        pipeline = {};
+        if (!pipeline.Initialize(src.device.Get())) return;
+    }
+    auto& mask = pipeline.masks[eventId];
+    if (mask.generation != src.generation || !mask.vertices) {
+        mask = {};
+        D3D11_BUFFER_DESC desc{};
+        desc.ByteWidth = static_cast<UINT>(src.vertices.size() * sizeof(Vertex));
+        desc.Usage = D3D11_USAGE_IMMUTABLE;
+        desc.BindFlags = D3D11_BIND_VERTEX_BUFFER;
+        const D3D11_SUBRESOURCE_DATA data{src.vertices.data(), 0, 0};
+        if (FAILED(pipeline.device->CreateBuffer(&desc, &data, &mask.vertices))) return;
+        mask.generation = src.generation;
+        mask.count = static_cast<UINT>(src.vertices.size());
+    }
+
     ComPtr<ID3D11DeviceContext> context;
     pipeline.device->GetImmediateContext(&context);
+    if (!context) return;
     ComPtr<ID3D11DepthStencilView> view;
     context->OMGetRenderTargets(0, nullptr, &view);
     if (!view) return;
     D3D11_DEPTH_STENCIL_VIEW_DESC viewDesc{};
     view->GetDesc(&viewDesc);
     if (viewDesc.Flags & D3D11_DSV_READ_ONLY_DEPTH) return;
+    UINT numViewports = 1;
+    D3D11_VIEWPORT vp{};
+    context->RSGetViewports(&numViewports, &vp);
+    if (numViewports == 0 || vp.Width <= 0.0f || vp.Height <= 0.0f) return;
 
     ComPtr<ID3D11InputLayout> layout;
     D3D11_PRIMITIVE_TOPOLOGY topology{};
@@ -148,8 +170,9 @@ void __stdcall HiddenAreaDepthEvent(int eventId) noexcept {
     context->OMGetBlendState(&blend, factor, &sampleMask);
     SavedShader<ID3D11VertexShader, &ID3D11DeviceContext::VSGetShader, &ID3D11DeviceContext::VSSetShader>
         vs(*context.Get(), pipeline.vs.Get());
+    // NULL pixel shader disables color output natively for depth-only draws across any RTV layout.
     SavedShader<ID3D11PixelShader, &ID3D11DeviceContext::PSGetShader, &ID3D11DeviceContext::PSSetShader>
-        ps(*context.Get(), pipeline.ps.Get());
+        ps(*context.Get(), nullptr);
     SavedShader<ID3D11GeometryShader, &ID3D11DeviceContext::GSGetShader, &ID3D11DeviceContext::GSSetShader>
         gs(*context.Get(), nullptr);
     SavedShader<ID3D11HullShader, &ID3D11DeviceContext::HSGetShader, &ID3D11DeviceContext::HSSetShader>
@@ -176,6 +199,7 @@ void __stdcall HiddenAreaDepthEvent(int eventId) noexcept {
 
 void ResetHiddenAreaDepth() noexcept {
     std::lock_guard lock(mutex);
+    for (auto& slot : staged) slot = {};
     pipeline = {};
 }
 }
