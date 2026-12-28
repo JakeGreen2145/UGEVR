@@ -107,8 +107,17 @@ namespace Ugevr
                 disableOcclusion);
         }
 
-        // Built-in-only adapters omit the optional SRP target policy.
+        // Built-in-only adapters omit the optional SRP policies. Check the
+        // generation without repeating pipeline getters or target diagnostics.
         partial void CheckTargets(RenderTexture left, RenderTexture right, ref bool accepted);
+        partial void CheckGeneration(ref bool current);
+
+        bool PairCurrent()
+        {
+            bool current = true;
+            CheckGeneration(ref current);
+            return current;
+        }
 
         // The caller owns the pair lease around any route-specific preparation.
         // Constrained calls keep mutable eye state on the stack without boxing.
@@ -118,23 +127,24 @@ namespace Ugevr
             if (left == right) return false;
             bool accepted = true;
             CheckTargets(left, right, ref accepted);
-            if (!accepted || !Ready(left, right)) return false;
+            // Both target validation and route preparation can run game code.
+            if (!accepted || !Ready(ref pass, left, right)) return false;
             for (int index = 0; index < 2; ++index)
             {
                 if (!pass.Draw(index, index == 0 ? left : right, this)) return false;
-                if (!pass.Current || !Ready(left, right)) return false;
+                if (!Ready(ref pass, left, right)) return false;
             }
             return true;
         }
 
-        static bool Ready(RenderTexture left, RenderTexture right)
+        bool Ready<T>(ref T pass, RenderTexture left, RenderTexture right) where T : struct, IStereoEyePass
         {
-            return left && right && left.IsCreated() && right.IsCreated();
+            return pass.Current && left && right && left.IsCreated() && right.IsCreated() && PairCurrent();
         }
 
         internal SrpCoordinatorRuntimeHost.EyeLease BeginEye(int index, Camera camera, bool preparedCamera = false)
         {
-            if (!pair.Active || !host.Active) return default(SrpCoordinatorRuntimeHost.EyeLease);
+            if (!pair.Active || !host.Active || !PairCurrent()) return default(SrpCoordinatorRuntimeHost.EyeLease);
             bool shadows = !requireShadowBridge || host.ShadowBridgeReady;
             return host.BeginEye(index, camera, Time.frameCount,
                 shadows ? QualitySettings.shadowDistance : 0, shadows ? QualitySettings.shadowCascades : 0,

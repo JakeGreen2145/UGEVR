@@ -73,7 +73,7 @@ public partial class Injector
 
         public bool Draw(int i, RenderTexture target, StereoFrameExecutor frameExecutor)
         {
-            if (!Current || owner.eyes[i] != target) return false;
+            if (owner.eyes[i] != target) return false;
             var actualEyes = owner.pairActualEyes;
             var beforeRenderProjection = owner.pairBeforeRenderProjection;
             var eye = optics[i];

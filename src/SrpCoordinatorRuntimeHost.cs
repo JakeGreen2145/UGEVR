@@ -262,7 +262,14 @@ namespace Ugevr
     {
         partial void CheckTargets(RenderTexture left, RenderTexture right, ref bool accepted)
         {
-            accepted = pair.AcceptTargets(left, right);
+            // An enabled host that refused a nested pair must not be
+            // mistaken for a route with no coordinator.
+            accepted = pair.Active ? pair.AcceptTargets(left, right) : host == null || !host.Active;
+        }
+
+        partial void CheckGeneration(ref bool current)
+        {
+            current = !pair.Active || pair.Current;
         }
     }
 
@@ -285,8 +292,10 @@ namespace Ugevr
                 Active = true;
             }
 
+            internal bool Current => owner != null && owner.IsCurrentPair(generation);
+
             internal bool AcceptTargets(RenderTexture left, RenderTexture right) =>
-                !Active || (owner != null && owner.IsCurrentPair(generation) && owner.CheckFrameTargets(left, right));
+                Current && owner.CheckFrameTargets(left, right);
 
             public void Dispose()
             {
