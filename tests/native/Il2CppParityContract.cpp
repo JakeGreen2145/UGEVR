@@ -333,7 +333,22 @@ void MotionChecks(Il2CppRuntimeApi& api) {
     motion.Stop();
 }
 
+void PluginLoadChecks() {
+    constexpr auto name = L"UgevrUnityD3D12.dll";
+    assert(!GetModuleHandleW(name));
+    auto staged = UnityPluginModule();
+    assert(staged && staged == GetModuleHandleW(name));
+    auto retained = UnityPluginModule();
+    assert(retained == staged && FreeLibrary(staged) && GetModuleHandleW(name) == retained);
+    assert(FreeLibrary(retained) && !GetModuleHandleW(name));
+
+    Transport transport;
+    assert(!transport.Start(18, Deliver, false));
+    assert(GetModuleHandleW(name) && transport.Stop(false) && !GetModuleHandleW(name));
+}
+
 int main() {
+    PluginLoadChecks();
     RuntimeChecks();
     Il2CppRuntimeApi api;
     assert(api.Initialize(GetModuleHandleW(nullptr)) == Il2CppRuntimeStatus::Ok);

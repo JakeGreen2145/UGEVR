@@ -139,7 +139,7 @@ The report exposes these fixed bounds:
 | File length | 128 MiB |
 | Total charged hash and parser reads | 512 MiB |
 | Encoded report | 512 KiB |
-| Elapsed work checked between I/O calls | 10 seconds |
+| Elapsed work checked between I/O calls | 45 seconds |
 | PE sections / export names / version blobs | 96 / 16,384 / 4 |
 | Managed metadata / string heap | 16 MiB / 1 MiB |
 | CoreModule type definitions / methods on matching types | 65,536 / 4,096 |

@@ -20,6 +20,19 @@ public partial class Injector : BaseUnityPlugin
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong BeginDeferredMirrorCapture(string left,string right,ulong generation,ulong frame);
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int SetPresentHookPacingEnabled(int enabled);
 
+    // BepInEx can share its manager with other plugins. Preserve their flags.
+    void PreserveManager()
+    {
+        try
+        {
+            var manager = gameObject;
+            if (manager == null) return;
+            manager.hideFlags |= HideFlags.HideAndDontSave;
+            DontDestroyOnLoad(manager);
+        }
+        catch (NullReferenceException) { } // Reference stubs have no Unity object.
+    }
+
     CVRSystem system;
     CVRCompositor compositor;
     EyeTargetRecovery<EyeTargetSet> targets;

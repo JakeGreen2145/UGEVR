@@ -21,6 +21,19 @@ struct UnityRecording {
     bool Current(Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList5>& list, uint64_t& next) const noexcept;
 };
 
+// v7 inserts swap-chain methods before the fence methods. Read the shared
+// operations through each SDK type, never by casting between table layouts.
+struct UnityCommands {
+    IUnityInterface* table{};
+    IUnityGraphicsD3D12v7* v7{};
+    decltype(IUnityGraphicsD3D12v5::GetDevice) GetDevice{};
+    decltype(IUnityGraphicsD3D12v5::GetCommandQueue) GetCommandQueue{};
+    decltype(IUnityGraphicsD3D12v5::GetFrameFence) GetFrameFence{};
+    decltype(IUnityGraphicsD3D12v5::GetNextFrameFenceValue) GetNextFrameFenceValue{};
+    decltype(IUnityGraphicsD3D12v5::ExecuteCommandList) ExecuteCommandList{};
+    decltype(IUnityGraphicsD3D12v6::ConfigureEvent) ConfigureEvent{};
+};
+
 // Serialized by the host. Forward device events before Unity invalidates its tables.
 // Copy and Poll belong inside the configured render event with exclusive queue access.
 class UnityAdapter final {
@@ -37,7 +50,8 @@ public:
     // Borrow only after Check, inside the serialized render event.
     ID3D12Device* Device() const noexcept { return device; }
     ID3D12CommandQueue* Queue() const noexcept { return queue; }
-    IUnityGraphicsD3D12v7* V7() const noexcept { return static_cast<IUnityGraphicsD3D12v7*>(table); }
+    IUnityGraphicsD3D12v7* V7() const noexcept { return commands.v7; }
+    const UnityCommands& Commands() const noexcept { return commands; }
     Result Check(int event, uint64_t generation) noexcept;
 private:
     Result Invalidate(Result reason) noexcept;
@@ -45,7 +59,7 @@ private:
     const int eventId;
     uint64_t lastGeneration = 0;
     IUnityInterfaces* registry = nullptr; // borrowed until reset/shutdown
-    IUnityInterface* table = nullptr;
+    UnityCommands commands{};
     ID3D12Device* device = nullptr;       // retained by transfer
     ID3D12CommandQueue* queue = nullptr;
     std::optional<Transfer> transfer;

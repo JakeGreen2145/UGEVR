@@ -36,7 +36,7 @@ try {
     & $tools.Compiler @flags /LD /FeUgevrUnityD3D12.dll @plugin
     if ($LASTEXITCODE -ne 0) { throw 'Unity plugin compilation failed.' }
     $tests = 'Adapter','Plugin'
-    if ($IncludeScheduler) { $tests += 'Scheduler','SchedulerShutdown','SchedulerXR','SchedulerXRDestroy','SchedulerMonoVR','SchedulerMonoXR','SchedulerMonoFault','SchedulerMonoStop' }
+    if ($IncludeScheduler) { $tests += 'Scheduler','SchedulerShutdown','SchedulerXR','SchedulerXRDestroy','SchedulerMonoVR','SchedulerMonoV5','SchedulerMonoV6','SchedulerMonoXR','SchedulerMonoFault','SchedulerMonoStop' }
     foreach ($test in $tests) {
         if ($test -eq 'Scheduler') {
             & $tools.Compiler @flags /LD /FeSchedulerFixture.dll d3d12.lib dxgi.lib `

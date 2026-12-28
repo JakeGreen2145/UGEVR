@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Reflection.Metadata;
 using System.Reflection.Metadata.Ecma335;
@@ -11,18 +10,22 @@ using Ugevr.Il2Cpp;
 
 namespace UGEVR.Controller;
 
-internal sealed class InspectionBudget
+internal sealed class InspectionBudget(TimeProvider clock)
 {
+    public InspectionBudget() : this(TimeProvider.System) { }
+
     // Keep room for 336 managed DLLs alongside the 48 fixed artifact probes.
     public const int MaximumFiles = 384, MaximumDirectoryEntries = 1024, MaximumOutput = 524288;
     public const long MaximumFileBytes = 134217728, MaximumTotalBytes = 536870912;
-    readonly Stopwatch clock = Stopwatch.StartNew();
+    // Allow for network round trips while hashing managed assemblies on SMB libraries.
+    public const int MaximumSeconds = 45;
+    readonly long started = clock.GetTimestamp();
     public int Files;
     public long Bytes;
     public long Remaining => MaximumTotalBytes - Bytes;
     public void Check(long bytes = 0)
     {
-        if (clock.Elapsed.TotalSeconds > 10) throw new InspectionRefusal("time_budget_exceeded");
+        if (clock.GetElapsedTime(started).TotalSeconds > MaximumSeconds) throw new InspectionRefusal("time_budget_exceeded");
         if (bytes < 0 || bytes > MaximumTotalBytes - Bytes) throw new InspectionRefusal("total_read_budget_exceeded");
         Bytes += bytes;
     }
@@ -497,7 +500,7 @@ internal sealed partial class PlayerInspection
             EngineAdapter = Adapter,
             RuntimeSelection = runtime == null ? null : RuntimeSelection.Select(root, runtime, d3d12, injectorPayload, executable: executable),
             SelectedExecutable = selected, DiscoveryComplete = discoveryComplete, EvidenceComplete = complete,
-            Scope = new { DataDirectory = data, AdjacentDataCandidates = dataCandidates, RecursiveSearch = false, MaximumArtifacts = InspectionBudget.MaximumFiles, MaximumDirectoryEntries = InspectionBudget.MaximumDirectoryEntries, MaximumArtifactBytes = InspectionBudget.MaximumFileBytes, MaximumTotalReadBytes = InspectionBudget.MaximumTotalBytes, MaximumOutputBytes = InspectionBudget.MaximumOutput, ElapsedBudgetSeconds = 10, FilesAttempted = budget.Files, BytesCharged = budget.Bytes },
+            Scope = new { DataDirectory = data, AdjacentDataCandidates = dataCandidates, RecursiveSearch = false, MaximumArtifacts = InspectionBudget.MaximumFiles, MaximumDirectoryEntries = InspectionBudget.MaximumDirectoryEntries, MaximumArtifactBytes = InspectionBudget.MaximumFileBytes, MaximumTotalReadBytes = InspectionBudget.MaximumTotalBytes, MaximumOutputBytes = InspectionBudget.MaximumOutput, ElapsedBudgetSeconds = InspectionBudget.MaximumSeconds, FilesAttempted = budget.Files, BytesCharged = budget.Bytes },
             Unity = new { Interpretation = !discoveryComplete ? "unknown_incomplete_inventory" : engine ? "unity_content_candidate" : "unconfirmed", RuntimeUnityVersion="unobserved", VersionState = versionConflict ? "conflicting_version_evidence" : families.Length == 1 ? "version_family_evidence" : "unknown", VersionFamily = !versionConflict&&families.Length == 1 ? families[0] : null, VersionEvidence = versions },
             Backend = new { Interpretation = !discoveryComplete ? "unknown_incomplete_inventory" : architectureConflict ? "ambiguous_architecture_evidence" : mono && il2cpp ? "ambiguous_mono_and_il2cpp_content" : mono ? "mono_content_candidate" : il2cpp ? "il2cpp_content_candidate" : "unknown", ArchitectureConflict=architectureConflict, MonoExportEvidence = mono, Il2CppExportAndHeaderEvidence = il2cpp, CallableImplementations = "unobserved" },
             Pipeline = new { ActivePipeline = "unknown", RetainedArtifacts = pipeline, AbsenceProvesBuiltIn = false },
