@@ -39,6 +39,7 @@ static class SrpHarmonyReuseHooksChecks
             public Action<object, object> PostfixInstanceArg;
             public Action<object, bool> PostfixArg0RunOriginal;
             public Action<object, FakeCullingResults, object> PostfixInstanceCullArg;
+            public Action<object, FakeCullingResults, object, bool> PostfixInstanceCullArgRunOriginal;
             public Func<Exception, Exception> FinalizerEx;
             public Func<object, Exception, Exception> FinalizerInstanceEx;
             public Func<bool> SkipPredicate;
@@ -101,6 +102,8 @@ static class SrpHarmonyReuseHooksChecks
                     rec.PostfixInstanceArg = (Action<object, object>)Delegate.CreateDelegate(typeof(Action<object, object>), postfix);
                 else if (postfix.ReturnType == typeof(void) && ps.Length == 3 && ps[1].ParameterType == typeof(FakeCullingResults))
                     rec.PostfixInstanceCullArg = (Action<object, FakeCullingResults, object>)Delegate.CreateDelegate(typeof(Action<object, FakeCullingResults, object>), postfix);
+                else if (postfix.ReturnType == typeof(void) && ps.Length == 4 && ps[1].ParameterType == typeof(FakeCullingResults) && ps[3].ParameterType == typeof(bool))
+                    rec.PostfixInstanceCullArgRunOriginal = (Action<object, FakeCullingResults, object, bool>)Delegate.CreateDelegate(typeof(Action<object, FakeCullingResults, object, bool>), postfix);
             }
 
             if (finalizer != null)
@@ -785,7 +788,9 @@ static class SrpHarmonyReuseHooksChecks
                 ++m_CascadeAtlas.DrawCount;
                 ++m_Atlas.DrawCount;
             }
-            if (hook != null && hook.PostfixInstanceCullArg != null)
+            if (hook != null && hook.PostfixInstanceCullArgRunOriginal != null)
+                hook.PostfixInstanceCullArgRunOriginal(this, cull, hdCamera, runOriginal);
+            else if (hook != null && hook.PostfixInstanceCullArg != null)
                 hook.PostfixInstanceCullArg(this, cull, hdCamera);
             else if (hook != null && hook.PostfixInstanceArg != null)
                 hook.PostfixInstanceArg(this, hdCamera);
@@ -1057,6 +1062,7 @@ static class SrpHarmonyReuseHooksChecks
         public int SyncDataCalls;
         public int BindResourcesCalls;
         public bool ThrowInSyncData;
+        public bool ExternalPrefixSkipsRenderShadows;
 
         public unsafe void SetCascadeSphere(int cascadeIndex, float cx, float cy, float cz, float radius)
         {
@@ -1074,8 +1080,8 @@ static class SrpHarmonyReuseHooksChecks
         public void RenderShadows(FakeScriptableRenderContext ctx, FakeCommandBuffer cmd, FakeCullingResults cull, FakeCamRelHDCamera hdCamera)
         {
             var hook = activeBackend != null ? activeBackend.Get(RenderShadowsMethod) : null;
-            bool runOriginal = true;
-            if (hook != null && hook.PrefixBoolInstanceCullArg != null)
+            bool runOriginal = !ExternalPrefixSkipsRenderShadows;
+            if (runOriginal && hook != null && hook.PrefixBoolInstanceCullArg != null)
                 runOriginal = hook.PrefixBoolInstanceCullArg(this, cull, hdCamera);
             if (runOriginal)
             {
@@ -1083,7 +1089,9 @@ static class SrpHarmonyReuseHooksChecks
                 ++m_CascadeAtlas.DrawCount;
                 ++m_Atlas.DrawCount;
             }
-            if (hook != null && hook.PostfixInstanceCullArg != null)
+            if (hook != null && hook.PostfixInstanceCullArgRunOriginal != null)
+                hook.PostfixInstanceCullArgRunOriginal(this, cull, hdCamera, runOriginal);
+            else if (hook != null && hook.PostfixInstanceCullArg != null)
                 hook.PostfixInstanceCullArg(this, cull, hdCamera);
         }
 
@@ -3251,6 +3259,26 @@ static class SrpHarmonyReuseHooksChecks
                     {
                         check(!suppressor.IsSuppressed && !host.HasActiveShadowHandoff,
                             "Camera-relative HDRP 7 fails closed when Eye 0 camera-relative spheres are under-sized");
+                    }
+                }
+
+                // 3b. Another Harmony prefix skipping Eye 0 RenderShadows (__runOriginal == false) MUST NOT authorize Eye 1 reuse!
+                using (var pair = host.BeginPair(301, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    using (var eye0 = host.BeginEye(0, leftCam, 301, 80f, 4, lightHash, true, true))
+                    {
+                        PopulateCamRelSpheres(host, hdrp.m_ShadowManager.SetCascadeSphere, leftCamPos);
+                        for (int c = 0; c < 4; ++c)
+                            hdrp.m_ShadowManager.m_ShadowDatas[c] = BuildRealisticHdrpCameraRelativeShadowData(c, leftCamPos, 0f);
+                        hdrp.m_ShadowManager.ExternalPrefixSkipsRenderShadows = true;
+                        try { hdrp.RenderShadowMaps(ctx, cmd, dummyCull, leftHdCam); }
+                        finally { hdrp.m_ShadowManager.ExternalPrefixSkipsRenderShadows = false; }
+                        eye0.CommitLeftEyeIfAuthorized();
+                    }
+                    using (var eye1 = host.BeginEye(1, rightCam, 301, 80f, 4, lightHash, true, true))
+                    {
+                        check(!suppressor.IsSuppressed && !host.HasActiveShadowHandoff,
+                            "Camera-relative HDRP 7 refuses reuse when another Harmony prefix skipped Eye 0 RenderShadows (__runOriginal == false)");
                     }
                 }
 

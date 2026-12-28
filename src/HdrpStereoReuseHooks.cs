@@ -1547,7 +1547,8 @@ namespace Ugevr
             object __instance,
             SrpVisibleLightIdentity.RefIndexedIntReader<TCullingResults> readVisibleLightId,
             ref TCullingResults cullResults,
-            object __3)
+            object __3,
+            bool __runOriginal)
         {
             var inst = activeInstance;
             if (inst == null || !inst.IsReady || inst.isRenderGraphMode || __instance == null) return;
@@ -1567,6 +1568,17 @@ namespace Ugevr
                 // and buffers have been overwritten. Disarm suppression immediately.
                 if (skipNextSyncDataForManager == null)
                     inst.InvalidateSuppressionAfterNativeRender(!ReferenceEquals(renderingCam, inst.suppressedCamera));
+                return;
+            }
+
+            if (!__runOriginal)
+            {
+                // Another Harmony prefix skipped Eye 0's RenderShadows draw without throwing:
+                // never authorize reuse of an unrendered/stale shadow atlas.
+                bool wasCapturing = inst.leftEyeCaptureActive;
+                inst.ClearCapturedStateOnly();
+                if (wasCapturing)
+                    ++inst.fallbackCount;
                 return;
             }
 
@@ -2962,14 +2974,14 @@ namespace Ugevr
             return HdrpShadowPassSuppressor.BeforeRenderShadowsCore(__instance, ReadVisibleLightId, ref __2, __3);
         }
 
-        public static void AfterRenderShadowsByVal(object __instance, TCullingResults __2, object __3)
+        public static void AfterRenderShadowsByVal(object __instance, TCullingResults __2, object __3, bool __runOriginal)
         {
-            HdrpShadowPassSuppressor.AfterRenderShadowsCore(__instance, ReadVisibleLightId, ref __2, __3);
+            HdrpShadowPassSuppressor.AfterRenderShadowsCore(__instance, ReadVisibleLightId, ref __2, __3, __runOriginal);
         }
 
-        public static void AfterRenderShadowsByRef(object __instance, ref TCullingResults __2, object __3)
+        public static void AfterRenderShadowsByRef(object __instance, ref TCullingResults __2, object __3, bool __runOriginal)
         {
-            HdrpShadowPassSuppressor.AfterRenderShadowsCore(__instance, ReadVisibleLightId, ref __2, __3);
+            HdrpShadowPassSuppressor.AfterRenderShadowsCore(__instance, ReadVisibleLightId, ref __2, __3, __runOriginal);
         }
 
         public static void AfterPrepareGpuShadowDatasByVal(object __instance, TCullingResults __0, object __1)
