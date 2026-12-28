@@ -236,6 +236,14 @@ static class Contract
             origin.Center = new Position(20,0,0);
         };
         pump(Pass.Submitted,"LR13");
+        var preparedHost = new SrpCoordinatorRuntimeHost();
+        using (var frame = new StereoFrameExecutor(preparedHost, source, default(RigidPose), default(EyeFrustum),
+            default(RigidPose), default(EyeFrustum), true, true))
+        {
+            using (frame.BeginEye(0, source)) Check(preparedHost.DisableOcclusion, "source camera lost occlusion override");
+            using (frame.BeginEye(1, scratch, true)) Check(!preparedHost.DisableOcclusion, "prepared camera inherited source override");
+        }
+        Check(preparedHost.Trace == "[(0)(1)]", "prepared camera escaped the source pair");
         var originalHost = producer.CoordinatorHost = new SrpCoordinatorRuntimeHost();
         var replacement = new SrpCoordinatorRuntimeHost();
         Camera.during = c => producer.CoordinatorHost = replacement;

@@ -75,8 +75,6 @@ namespace Ugevr
                 UnityValue.ExactFiniteMatrixEqual(overlay.projectionMatrix, overlayProjection);
         }
 
-        public object Select() => SelectPipeline();
-
         public void Render(Camera selected,EyeView sample,object pipeline)
         {
             RenderPairMember(selected,sample,pipeline,null,default(Matrix4x4));

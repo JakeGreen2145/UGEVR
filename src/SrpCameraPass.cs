@@ -50,7 +50,7 @@ namespace Ugevr
             });
         }
 
-        protected object SelectPipeline()
+        public object Select()
         {
             var pipeline = getCurrentPipeline();
             var type = pipeline?.GetType();

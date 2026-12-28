@@ -303,7 +303,6 @@ public partial class Injector : BaseUnityPlugin
             srpCoordinator = SrpCoordinatorRuntimeHost.CreateForInjector(
                 srpConfig,
                 Logger.LogWarning, Logger.LogInfo, isStacked);
-            if (highDefinition != null) highDefinition.CoordinatorHost = srpCoordinator;
             Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx=" + srpConfig.NeutralizePostFx +
                 " sharedCulling=" + srpConfig.SharedStereoCulling +
                 " shadowReuse=" + srpConfig.StereoShadowReuse +
@@ -320,7 +319,6 @@ public partial class Injector : BaseUnityPlugin
         DisposePerformancePresets();
         try { StopD3D11Vrs(); }
         catch (Exception error) { Logger.LogError("VRS shutdown failed: " + error); }
-        if (highDefinition != null) highDefinition.CoordinatorHost = null;
         var coordinatorToDispose = srpCoordinator;
         srpCoordinator = null;
         if (coordinatorToDispose != null)
@@ -1067,7 +1065,6 @@ public partial class Injector : BaseUnityPlugin
                 frameTimeTracker.ResetVrPairClock();
                 InitializeSrpCoordinator();
                 StartD3D11Vrs();
-                if (highDefinition != null) highDefinition.CoordinatorHost = srpCoordinator;
                 if(allowDualResume && gamepadBinding!=null) gamepadBinding.RequestDualResume();
                 if(allowRewiredResume && rewiredFiveDiagnostic!=null)
                 {
@@ -1145,7 +1142,7 @@ public partial class Injector : BaseUnityPlugin
         ResetPanel();
         ResetDisplayTransitions();
         if (!active || quitting) ClosePoseHost();
-        if(highDefinition!=null) { highDefinition.CoordinatorHost=null; highDefinition.Dispose(); }
+        if(highDefinition!=null) highDefinition.Dispose();
         if(!active || quitting)
         {
             DisposeSrpCoordinator();
@@ -1179,7 +1176,6 @@ public partial class Injector : BaseUnityPlugin
                     {
                         if(!targets.Complete(acknowledged,AllocateTargets))
                             throw new InvalidOperationException("Eye target drain generation mismatch.");
-                        if (highDefinition != null) highDefinition.CoordinatorHost = srpCoordinator;
                         session.EyeTarget=targets.Size;
                         ++generation; frameId=0; skippedSkewedPairs=0; mirrorQueued=false;
                         Logger.LogInfo("VR_TARGET_REPLACED generation="+generation+" resolution="+targets.Size.Width+"x"+targets.Size.Height);
@@ -1755,7 +1751,7 @@ public partial class Injector : BaseUnityPlugin
                 {
                     using (highDefinition != null || vrsCamera == null ? default(D3D11VrsCamera.Lease) : vrsCamera.Begin(camera, i, stableProjection))
                     {
-                        if(highDefinition!=null) highDefinition.Render(camera,eyeView,pairPipeline,i,mask,vrsCamera,stableProjection);
+                        if(highDefinition!=null) highDefinition.Render(camera,eyeView,pairPipeline,i,frameExecutor,mask,vrsCamera,stableProjection);
                         else if(universal!=null && stacked)
                         {
                             var child=viewport.Viewmodel;
@@ -2313,7 +2309,6 @@ public partial class Injector : BaseUnityPlugin
         InitializeNativeInputHost();
         InitializeSrpCoordinator();
         StartD3D11Vrs();
-        if(highDefinition!=null) highDefinition.CoordinatorHost=srpCoordinator;
         if(runtimeReady) StartCoroutine(EndFrames(callbacks.Epoch));
         Publish(true);
     }

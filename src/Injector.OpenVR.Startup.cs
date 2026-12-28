@@ -33,7 +33,6 @@ public partial class Injector
         InitializeSrpCoordinator();
         InitializeNativeInputHost();
         StartD3D11Vrs();
-        if (highDefinition != null) highDefinition.CoordinatorHost = srpCoordinator;
         BindEyeOverrides(game != null || preset != null, disableEyeHdr);
     }
 

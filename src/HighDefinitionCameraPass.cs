@@ -25,7 +25,6 @@ namespace Ugevr
         TemporalHistory temporal;
         bool usingTaa;
         public bool ResetHistoryOnFrameGap { get; set; }
-        public SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
 
         public HighDefinitionCameraPass() : base("HDRP",
             "UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData, Unity.RenderPipelines.HighDefinition.Runtime",
@@ -141,7 +140,7 @@ namespace Ugevr
 
         public object SelectPair(RenderTexture left,RenderTexture right)
         {
-            var pipeline=SelectPipeline();
+            var pipeline=Select();
             // A replacement of only the right target between pairs must
             // retire both histories before the left eye starts rendering.
             if((!ReferenceEquals(targets[0],null) && targets[0]!=left) ||
@@ -296,12 +295,18 @@ namespace Ugevr
             catch { UnityEngine.Object.Destroy(go); throw; }
         }
 
-        public void Render(Camera source,EyeView sample,object pipeline,int eye,HiddenAreaMeshPass hiddenArea=null,D3D11VrsCamera vrs=null,Matrix4x4 vrsProjection=default(Matrix4x4))
+        public void Render(Camera source, EyeView sample, object pipeline, int eye)
+        {
+            Render(source, sample, pipeline, eye, default(StereoFrameExecutor), null, null, default(Matrix4x4));
+        }
+
+        internal void Render(Camera source, EyeView sample, object pipeline, int eye, StereoFrameExecutor frame,
+            HiddenAreaMeshPass hiddenArea, D3D11VrsCamera vrs, Matrix4x4 vrsProjection)
         {
             RequireIdle();
             try
             {
-                if(source==null || source.targetTexture==null || !ReferenceEquals(SelectPipeline(),pipeline))
+                if(source==null || source.targetTexture==null || !ReferenceEquals(Select(),pipeline))
                     throw new InvalidOperationException("HDRP source, target or pipeline changed.");
                 var data=(owner==source && ownerAdditional!=null)?ownerAdditional:source.GetComponent(additional);
                 if(data==null || getCustom(data))
@@ -362,12 +367,9 @@ namespace Ugevr
                     persistent.SetValue(hd,BoxedTrue);
                 }
                 if(taa && ResetHistoryOnFrameGap) temporal.Prepare(camera,eye);
-                var host=CoordinatorHost;
-                bool coordinated=host!=null && host.Active && host.Coordinator.IsFrameActive;
-                bool shadows=coordinated && host.ShadowBridgeReady;
-                using(var srpEye=coordinated
-                    ? StereoFrameExecutor.BeginEye(host,eye,camera,shadows,false)
-                    : default(SrpCoordinatorRuntimeHost.EyeLease))
+                // Enter the original pair after copying HD camera data, so the
+                // per-eye overrides apply to the prepared camera.
+                using (var srpEye = frame.BeginEye(eye, camera, preparedCamera: true))
                 {
                     using(ObserveRender(sample, targets[eye]))
                     {
