@@ -696,6 +696,24 @@ async Task CheckEyeHdrControls()
         Require((await Cli([command, ..bad])).Code == 2, "reject HDR input " + string.Join(' ', bad));
 }
 
+async Task CheckSceneRefusals(string command, string apply, string forbidden, string[] inputs, params string[][] conflicts)
+{
+    string[][] routes =
+    [
+        ["--route","openvr"], ["--route","openvr","--pipeline","urp"], ["--route","openvr","--pipeline","hdrp"],
+        ["--route","standalone-openxr-d3d11","--pipeline","builtin"], ["--route","openxr-v5"], ["--route","hosted-il2cpp"],
+        ["--route","openvr","--pipeline","builtin","--game-preset","firewatch-v1"], ..conflicts
+    ];
+    foreach (var args in routes)
+    {
+        var info = await Cli([command, ..args]);
+        var denied = await Cli([command, ..args, ..inputs]);
+        Require(info.Code == 0 && Field(info.Output, apply, "unavailable") && info.Output.Contains("reason:")
+            && denied.Code == 2 && !denied.Output.Contains(forbidden) && !denied.Output.Contains("player_argument:"),
+            $"refuse {command} {string.Join(' ', args)}");
+    }
+}
+
 async Task CheckShadowControls()
 {
     const string command = "eye-shadow-controls";
@@ -723,19 +741,7 @@ async Task CheckShadowControls()
             && Field(result.Output, "before_units", before) && Field(result.Output, "during_draw_units", during)
             && Field(result.Output, "effect", effect), $"preview shadow cap {cap} at {scale} on {before}");
     }
-    foreach (string[] unavailable in new string[][]
-    {
-        ["--route","openvr"], ["--route","openvr","--pipeline","urp"], ["--route","openvr","--pipeline","hdrp"],
-        ["--route","standalone-openxr-d3d11","--pipeline","builtin"], ["--route","openxr-v5"],
-        ["--route","hosted-il2cpp"], [..route,"--game-preset","firewatch-v1"]
-    })
-    {
-        var details = await Cli([command, ..unavailable]);
-        var denied = await Cli([command, ..unavailable, ..sample]);
-        Require(details.Code == 0 && Field(details.Output, "shadow_cap_apply", "unavailable")
-            && details.Output.Contains("reason:") && denied.Code == 2 && !denied.Output.Contains("during_draw_units:"),
-            "refuse shadow preview " + string.Join(' ', unavailable));
-    }
+    await CheckSceneRefusals(command, "shadow_cap_apply", "during_draw_units:", sample);
     foreach (string[] bad in new string[][]
     {
         sample, [..route,"--cap-meters","20"], [..route, ..sample,"--cap-meters","10"],
@@ -787,20 +793,8 @@ async Task CheckCullingControls()
     var compatible = await Cli([command, ..taa, matrix, "false", occlusion, "true"]);
     Require(compatible.Code == 0 && Field(compatible.Output, "matrix_enable_available", "false")
         && Field(compatible.Output, "disable_occlusion_culling", "true"), "TAA only blocks enabling frustum replacement");
-    foreach (string[] unavailable in new string[][]
-    {
-        ["--route","openvr"], ["--route","openvr","--pipeline","urp"], ["--route","openvr","--pipeline","hdrp"],
-        ["--route","standalone-openxr-d3d11","--pipeline","builtin"], ["--route","openxr-v5"],
-        ["--route","hosted-il2cpp"], [..route,"--game-preset","firewatch-v1"],
-        [..route,"--render-preset","slice-copy-tilt-v1"]
-    })
-    {
-        var details = await Cli([command, ..unavailable]);
-        var denied = await Cli([command, ..unavailable, matrix, "true", occlusion, "true"]);
-        Require(details.Code == 0 && Field(details.Output, "culling_apply", "unavailable")
-            && details.Output.Contains("reason:") && denied.Code == 2 && !denied.Output.Contains("section:"),
-            "refuse unavailable culling " + string.Join(' ', unavailable));
-    }
+    await CheckSceneRefusals(command, "culling_apply", "section:", [matrix,"true",occlusion,"true"],
+        [..route,"--render-preset","slice-copy-tilt-v1"]);
     foreach (string[] bad in new string[][]
     {
         [matrix,"true"], [..taa,matrix,"true",occlusion,"true"], [..route,matrix,"1"],
@@ -841,21 +835,9 @@ async Task CheckClipControls()
                 : Field(preview.Output,"player_argument","-ugevrEyeFarClipMeters="+inputs[3])),
             "clip preview " + string.Join(' ',inputs));
     }
-    foreach (string[] unavailable in new string[][]
-    {
-        ["--route","openvr"], ["--route","openvr","--pipeline","urp"], ["--route","openvr","--pipeline","hdrp"],
-        ["--route","standalone-openxr-d3d11","--pipeline","builtin"], ["--route","openxr-v5"], ["--route","hosted-il2cpp"],
-        [..route,"--game-preset","firewatch-v1"], [..route,"--render-preset","slice-copy-tilt-v1"],
-        [..route,"--camera-stack","true"], [..route,"--capture-overlay-canvases","true"],
-        [..route,"--desktop-jitter","true"], [..route,"--outer-wilds-taa","true"]
-    })
-    {
-        var details = await Cli([command,..unavailable]);
-        var denied = await Cli([command,..unavailable,..Inputs()]);
-        Require(details.Code == 0 && Field(details.Output,"clip_limits_apply","unavailable")
-            && details.Output.Contains("reason:") && denied.Code == 2 && !denied.Output.Contains("player_argument:"),
-            "unavailable clip combination " + string.Join(' ',unavailable));
-    }
+    await CheckSceneRefusals(command, "clip_limits_apply", "effective_far_units:", Inputs(),
+        [..route,"--render-preset","slice-copy-tilt-v1"], [..route,"--camera-stack","true"],
+        [..route,"--capture-overlay-canvases","true"], [..route,"--desktop-jitter","true"], [..route,"--outer-wilds-taa","true"]);
     foreach (string[] invalid in new string[][]
     {
         Inputs("plugin"), Inputs("0.10"), Inputs("0.001"), Inputs(far:"0"), Inputs(far:"1e2"),

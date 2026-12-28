@@ -13,7 +13,7 @@ public partial class Injector
     ulong confirmedOpenXrGeneration, confirmedOpenXrFrame;
     static OpenXRBuiltInOwner retainedXR;
     partial void SelectFrameRuntime(string loader, string directory);
-    partial void BindOpenXrPipeline(ref IOpenXRSrpEyes pipeline, ref float near, ref float far);
+    partial void BindOpenXrPipeline(ref IOpenXRSrpEyes pipeline, ref EyeClipLimits clips);
     partial void ValidateOpenXrHooks();
     partial void RecordFrameSubmission();
     partial void PublishFrameStatus(bool activePair, string error, bool closing);
@@ -73,12 +73,12 @@ public partial class Injector
         ExistingXr.RequireInactive();
         BindPoseHost();
         IOpenXRSrpEyes pipeline = null;
-        float near = 0, far = 0;
-        BindOpenXrPipeline(ref pipeline, ref near, ref far);
+        var clips = default(EyeClipLimits);
+        BindOpenXrPipeline(ref pipeline, ref clips);
         BindStandalonePresentation(launch.RequestPacing);
         openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, launch.Depth)
         {
-            CoordinatorHost = srpCoordinator, NearLimitMeters = near, FarLimitMeters = far
+            CoordinatorHost = srpCoordinator, ClipLimits = clips
         };
         openXR.HiddenArea = BindHiddenArea(true);
         StartOpenXRServices();

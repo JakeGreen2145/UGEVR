@@ -32,8 +32,7 @@ namespace Ugevr
         double scale;
         bool retainTilt;
         readonly IOpenXRSrpEyes srp;
-        internal float NearLimitMeters { get; set; }
-        internal float FarLimitMeters { get; set; }
+        internal EyeClipLimits ClipLimits { get; set; }
         internal uint EyeWidth { get; private set; }
         internal uint EyeHeight { get; private set; }
         internal bool ResizePending { get; private set; }
@@ -246,8 +245,7 @@ namespace Ugevr
             {
                 eyes.CoordinatorHost = CoordinatorHost;
             }
-            eyes.NearLimitMeters = NearLimitMeters;
-            eyes.FarLimitMeters = FarLimitMeters;
+            eyes.ClipLimits = ClipLimits;
             eyes.VrsCamera = VrsCamera;
             PrepareEyeGaze(pair);
             PrepareMotion(pair);
@@ -310,8 +308,7 @@ namespace Ugevr
                 return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, srp, depth, reservation)
                 {
                     HiddenArea = HiddenArea,
-                    NearLimitMeters = NearLimitMeters,
-                    FarLimitMeters = FarLimitMeters,
+                    ClipLimits = ClipLimits,
                     CoordinatorHost = CoordinatorHost
                 };
             }

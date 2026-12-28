@@ -304,7 +304,7 @@ public partial class Injector
             "Experimental Built-in right-eye shadow cap (1 to 10000 meters, 0 off). May cause stereo mismatch. Includes nested cameras.").Value;
         if(compatibility!=null) shadowMeters=rightShadowMeters=0;
         if(shadowMeters!=0 || rightShadowMeters!=0) eyeShadows=new EyeShadowDistance(shadowMeters,rightShadowMeters);
-        eyeNearClipLimitMeters=BindNearClip(session.StartupValue(EyeClipLimit.EnvironmentKey),
+        eyeClips = BindEyeClips(session.StartupValue(EyeClipLimit.EnvironmentKey),
             compatibility!=null, out session.EyeNearClipLimitMeters);
         string preset=session.StartupValue(RenderPreset.EnvironmentKey);
         lightweightUi=Config.Bind("UI","LightweightOverlayCamera",false,"Experimental: omit scene depth textures, HDR and MSAA on the private after-effects UI camera. Custom shaders may depend on these settings.").Value;
@@ -353,11 +353,7 @@ public partial class Injector
         poseCompletionWaitMs=Config.Bind("Rendering","PoseCompletionWaitMs",0,
             "Experimental end-of-frame pose callback wait in milliseconds (0-15). Can delay the game thread. Zero keeps asynchronous polling.").Value;
         earlyPose=Config.Bind("Rendering","EarlyPose",false,"Request the next render-thread pose during Update or LateUpdate after an acknowledged submission. Experimental.").Value;
-        if(!profileTracking)
-        {
-            unitsPerMeter=Config.Bind("Tracking","UnitsPerMeter",1f,"Game world units per physical meter.").Value;
-            retainGameTilt=Config.Bind("Tracking","RetainGamePitchAndRoll",false,"Keep game camera pitch and roll in the tracking anchor.").Value;
-        }
+        if (!profileTracking) BindTracking();
         disableOcclusionCulling=Config.Bind("Rendering","DisableOcclusionCulling",false,"Explicit fidelity remedy: disable the selected camera's occlusion culling only during eye rendering.").Value;
         useEyeCullingMatrix=Config.Bind("Rendering","UseEyeCullingMatrix",false,"Explicit fidelity remedy: replace a fixed desktop culling matrix with Unity's automatic per-eye frustum during stereo rendering.").Value;
         useDesktopJitter=Config.Bind("Rendering","UseDesktopJitter",false,"Experimental Built-in perspective projection correction. Preserve one measured desktop jitter sample across both eyes. Does not separate effect histories.").Value;
@@ -565,17 +561,21 @@ public partial class Injector
 
     void BindEyeOverrides(bool hasPreset, bool disableEyeHdr)
     {
-        bool stacked = viewport != null && viewport.Stacked;
-        bool scriptable = universal != null || highDefinition != null;
-        bool jitter = useDesktopJitter || outerTaa != null;
+        var setup = new SceneEyeSetup
+        {
+            Preset = hasPreset, Stack = viewport != null && viewport.Stacked,
+            Overlay = overlaySettings.CaptureOverlayCanvases,
+            PipelineAdapter = universal != null || highDefinition != null,
+            TemporalAdapter = useDesktopJitter || outerTaa != null
+        };
         if(singleViewScript!=null)
         {
-            singleViewScript.RequireRoute(hasPreset, stacked, overlaySettings.CaptureOverlayCanvases,scriptable, jitter);
+            singleViewScript.RequireRoute(setup);
             Logger.LogWarning("Single-view remedy requested. Selected camera scripts will be disabled only during scene eye draws.");
         }
         if(eyeFarClip!=null)
         {
-            eyeFarClip.RequireRoute(hasPreset, stacked, overlaySettings.CaptureOverlayCanvases,scriptable, jitter);
+            eyeFarClip.RequireRoute(setup);
             Logger.LogWarning("EXPLICIT_FIDELITY_REMEDY EyeFarClipMeters="+eyeFarClip.Meters.ToString("R",CultureInfo.InvariantCulture)+
                 " Built-in OpenVR scene eyes only. Distant geometry and effects may disappear.");
         }
@@ -583,7 +583,7 @@ public partial class Injector
         BindProfileOverlay();
         if(disableEyeHdr)
         {
-            eyeHdr=new EyeHdrOverride(hasPreset, stacked, scriptable, jitter);
+            eyeHdr=new EyeHdrOverride(setup);
             Logger.LogWarning("EXPLICIT_FIDELITY_REMEDY DisableEyeHDR: Built-in OpenVR scene draws only. Temporarily clear Camera.allowHDR per eye. Highlights and HDR-dependent effects may change.");
         }
     }

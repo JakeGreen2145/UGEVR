@@ -235,7 +235,7 @@ public partial class Injector : BaseUnityPlugin
     Camera overlayCamera;
     EyeBodyFilter eyeBodyFilter;
     bool refineEyePosition, refineEyeView;
-    float eyeNearClipLimitMeters;
+    EyeClipLimits eyeClips;
     EyeFarClipLimit eyeFarClip;
     SingleViewScript singleViewScript;
     bool farClipReported;
@@ -1449,8 +1449,8 @@ public partial class Injector : BaseUnityPlugin
                 overlays = overlays, currentContext = currentContext, restore = restore,
                 cameraPoseDetails = cameraPoseDetails, hierarchy = hierarchy, eyeView = eyeView,
                 jitter = jitter, eyeFov = eyeFov, taa = taa,
-                eyeClip = eyeNearClipLimitMeters > 0
-                    ? new EyeNearClipScope(camera, eyeNearClipLimitMeters, unitsPerMeter) : default
+                eyeClip = eyeClips.NearMeters > 0
+                    ? new EyeNearClipScope(camera, eyeClips.NearMeters, unitsPerMeter) : default
             };
             try
             {

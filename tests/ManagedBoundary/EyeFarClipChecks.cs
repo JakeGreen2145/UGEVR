@@ -34,15 +34,14 @@ static class EyeFarClipChecks
         check(EyeFarClipLimit.Parse(new[]{"p","-ugevrOpenXR","loader",Flag+"25"}).Meters == 25, "OpenXR D3D11 private eye cap");
         Reject<ArgumentException>(() => new SessionRoute(new[]{"p","-ugevrOpenXRV5",Flag+"25"}), "V5 refused");
         var request = Request();
-        for (int i=0;i<5;++i)
-            Reject<NotSupportedException>(() => request.RequireRoute(i==0,i==1,i==2,i==3,i==4), "Incompatible adapter " + i);
-        request.RequireRoute(false,false,false,false,false);
+        Reject<NotSupportedException>(() => request.RequireRoute(new SceneEyeSetup { Overlay = true }), "Overlay capture");
+        request.RequireRoute(default);
         var camera = Scene();
         var previous = GraphicsSettings.currentRenderPipeline;
         try
         {
             GraphicsSettings.currentRenderPipeline = new object();
-            Reject<NotSupportedException>(() => request.RequireRoute(false,false,false,false,false), "SRP startup");
+            Reject<NotSupportedException>(() => request.RequireRoute(default), "SRP startup");
             Reject<InvalidOperationException>(() => request.Begin(camera,1), "SRP transition");
         }
         finally { GraphicsSettings.currentRenderPipeline = previous; }

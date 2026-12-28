@@ -3,6 +3,21 @@ using UnityEngine;
 
 namespace Ugevr
 {
+    // All three OpenVR camera overrides require an isolated scene pass.
+    // HDR suppression can coexist with a separate overlay draw.
+    internal struct SceneEyeSetup
+    {
+        internal bool Preset, Stack, Overlay, PipelineAdapter, TemporalAdapter;
+
+        internal void Require(string option, bool allowOverlay = false)
+        {
+            if (Preset || Stack || PipelineAdapter || TemporalAdapter || !ViewmodelPass.BuiltIn)
+                throw new NotSupportedException(option + " requires Built-in OpenVR without game/render presets, stacks, pipeline or temporal adapters.");
+            if (Overlay && !allowOverlay)
+                throw new NotSupportedException(option + " requires a scene camera without overlay capture.");
+        }
+    }
+
     // One owner per startup. A game callback taking control ends the opt-in.
     internal sealed class EyeHdrOverride
     {
@@ -10,10 +25,9 @@ namespace Ugevr
         int leaseId;
         bool active, refused;
 
-        internal EyeHdrOverride(bool preset, bool stack, bool pipelineAdapter, bool temporalAdapter)
+        internal EyeHdrOverride(SceneEyeSetup setup)
         {
-            if (preset || stack || pipelineAdapter || temporalAdapter || !ViewmodelPass.BuiltIn)
-                throw new NotSupportedException(Option + " requires Built-in OpenVR without game/render presets, stacks, pipeline or temporal adapters.");
+            setup.Require(Option, allowOverlay: true);
         }
 
         internal Draw Begin(Camera camera)

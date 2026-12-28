@@ -1,5 +1,6 @@
 using System;
 using System.Collections;
+using BepInEx.Configuration;
 using Ugevr;
 using UnityEngine;
 
@@ -38,11 +39,26 @@ public partial class Injector
                 "Open Quick Settings with F10, both OpenXR primary buttons or OpenVR left stick click + right menu.").Value;
     }
 
-    float BindNearClip(string requested, bool gamePreset, out string report)
+    EyeClipLimits BindEyeClips(string requested, bool gamePreset, out string report)
     {
         float configured = Config.Bind("Rendering", "EyeNearClipLimitMeters", 0f,
             "Optional upper limit for the eye near clip in meters. Zero keeps the game's plane. Smaller distances can reduce depth precision.").Value;
-        return EyeClipLimit.Select(requested, gamePreset, configured, out report);
+        return new EyeClipLimits(EyeClipLimit.Select(requested, gamePreset, configured, out report),
+            eyeFarClip == null ? 0 : eyeFarClip.Meters);
+    }
+
+    ConfigEntry<float> trackingScale;
+    ConfigEntry<bool> trackingTilt;
+
+    void BindTracking()
+    {
+        trackingScale = Config.Bind("Tracking", "UnitsPerMeter", 1f, "Game world units per physical meter.");
+        trackingTilt = Config.Bind("Tracking", "RetainGamePitchAndRoll", openXRRequested,
+            "Keep game camera pitch and roll in the tracking anchor.");
+        unitsPerMeter = trackingScale.Value;
+        retainGameTilt = trackingTilt.Value;
+        if (!(unitsPerMeter > 0 && unitsPerMeter <= float.MaxValue))
+            throw new ArgumentException("UnitsPerMeter must be finite and greater than zero.");
     }
 
     void BindStereoHud()

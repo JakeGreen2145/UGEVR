@@ -28,3 +28,42 @@ internal static partial class Program
         view["depth_check_supported_route"] = SessionRoute.OpenXr;
     }
 }
+
+// File inspection cannot prove Built-in. Only discovery may default to it.
+// A refused description explains availability. A refused preview emits no settings.
+internal static class SceneEyeControls
+{
+    internal static bool Describe(Options options, bool preview, string effect, string apply,
+        out Dictionary<string, string> result, string? presetConflict = null, string? adapterConflict = null)
+    {
+        bool discover = !preview && !options.Has("route") && !options.Has("pipeline");
+        string route = discover ? SessionRoute.OpenVr : options.Required("route");
+        string pipeline = discover ? "builtin" : options.Has("pipeline") ? options.Required("pipeline") : "unknown";
+        if (pipeline is not ("builtin" or "urp" or "hdrp" or "unknown"))
+            throw new ArgumentException("Expected --pipeline builtin, urp, hdrp or unknown.");
+
+        string? reason = SessionRoute.SceneEyeRefusal(route, pipeline, effect);
+        if (reason.Length == 0) reason = null;
+        if (options.Has("game-preset") && options.Has("render-preset"))
+            throw new ArgumentException("Declare one game or render preset.");
+        if (options.Has("game-preset")) GamePreset.Parse(options.Required("game-preset"));
+        if (options.Has("render-preset")) RenderPreset.Validate(options.Required("render-preset"));
+        if (options.Has("game-preset") || options.Has("render-preset")) reason ??= presetConflict;
+        reason ??= adapterConflict;
+        if (preview && reason != null) throw new ArgumentException(reason);
+
+        result = new()
+        {
+            ["schema_version"] = "1",
+            ["operation"] = preview ? "preview" : "describe",
+            ["route"] = route,
+            ["pipeline"] = pipeline,
+            ["supported_route"] = SessionRoute.OpenVr,
+            ["supported_pipeline"] = "builtin",
+            ["runtime_verified"] = "false",
+            [apply] = reason == null ? "startup" : "unavailable"
+        };
+        if (reason != null) result["reason"] = reason;
+        return reason == null;
+    }
+}

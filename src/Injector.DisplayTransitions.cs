@@ -42,7 +42,7 @@ public partial class Injector
             !DisplayTransitions.SupportsOverlayPresentation(quickHudPlacement ?? overlayPlacement) || overlaySettings.CaptureScreenCameraCanvases ||
             overlaySettings.OverlayAfterImageEffects || baseMotion != null || useDesktopJitter ||
             refineEyeView || refineEyePosition || rootEye != null || useEyeCullingMatrix ||
-            eyeFarClip != null || eyeNearClipLimitMeters > 0 || outerTaa != null ||
+            eyeClips.FarMeters > 0 || eyeClips.NearMeters > 0 || outerTaa != null ||
             cameraTransformRestoration != CameraTransformRestoration.World ||
             !FlatDisplayStereo.Supported) return false;
         var rect = camera.rect;

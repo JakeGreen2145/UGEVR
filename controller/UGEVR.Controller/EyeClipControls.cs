@@ -15,45 +15,18 @@ internal static class EyeClipControls
         return plane;
     }
 
-    static float Capped(float original, float meters, double unitsPerMeter)
-    {
-        // Match the Mono scopes' double multiplication and final single-precision write.
-        float limit = (float)(meters * unitsPerMeter);
-        if (!float.IsFinite(limit) || limit <= 0)
-            throw new ArgumentException("The tracking scale cannot represent this clip limit in camera units.");
-        return Math.Min(original, limit);
-    }
-
     internal static int Describe(Options options)
     {
         string[] inputs = ["camera-near-units", "camera-far-units", "units-per-meter", "near-limit-meters", "far-limit-meters"];
         string[] adapters = ["camera-stack", "capture-overlay-canvases", "desktop-jitter", "outer-wilds-taa"];
         options.Allow(["route", "pipeline", "game-preset", "render-preset", ..adapters, ..inputs]);
         bool preview = inputs.Any(options.Has);
-        var (route, pipeline, reason) = SceneEyeRoute.Read(options, preview, "The combined eye clip preview");
-        if (options.Has("game-preset") && options.Has("render-preset"))
-            throw new ArgumentException("Declare one game or render preset.");
-        if (options.Has("game-preset")) GamePreset.Parse(options.Required("game-preset"));
-        if (options.Has("render-preset")) RenderPreset.Validate(options.Required("render-preset"));
-        if (options.Has("game-preset") || options.Has("render-preset"))
-            reason ??= "The combined clip preview requires a launch without game or render presets.";
+        string? conflict = null;
         foreach (string adapter in adapters)
-            if (options.Boolean(adapter, false)) reason ??= $"The far limit is unavailable with --{adapter} true.";
-        if (preview && reason != null) throw new ArgumentException(reason);
-
-        var result = new Dictionary<string, string>
-        {
-            ["schema_version"] = "1",
-            ["operation"] = preview ? "preview" : "describe",
-            ["route"] = route,
-            ["pipeline"] = pipeline,
-            ["supported_route"] = "openvr",
-            ["supported_pipeline"] = "builtin",
-            ["runtime_verified"] = "false",
-            ["clip_limits_apply"] = reason == null ? "startup" : "unavailable"
-        };
-        if (reason != null) result["reason"] = reason;
-        else
+            if (options.Boolean(adapter, false)) conflict ??= $"The far limit is unavailable with --{adapter} true.";
+        bool available = SceneEyeControls.Describe(options, preview, "The combined eye clip preview", "clip_limits_apply", out var result,
+            "The combined clip preview requires a launch without game or render presets.", conflict);
+        if (available)
         {
             result["near_setting"] = "Rendering.EyeNearClipLimitMeters";
             result["near_default"] = ProfileModel.PluginDefault;
@@ -78,9 +51,9 @@ internal static class EyeClipControls
         float units = float.Parse(scale, Invariant);
         string nearText = EyeClipLimit.Validate(options.Required("near-limit-meters"));
         string farText = options.Required("far-limit-meters");
-        float near = nearText == "0" ? originalNear : Capped(originalNear, float.Parse(nearText, Invariant), units);
-        float far = farText == "off" ? originalFar : Capped(originalFar, EyeClipLimit.ParseFar(farText), units);
-        if (near >= far) throw new ArgumentException("Effective near must be smaller than far after scaling and rounding.");
+        var clips = new EyeClipLimits(float.Parse(nearText, Invariant), farText == "off" ? 0 : EyeClipLimit.ParseFar(farText));
+        if (!clips.TryResolve(originalNear, originalFar, units, out float near, out float far))
+            throw new ArgumentException("Effective clip planes must be representable and ordered after scaling and rounding.");
         if (farText != "off")
         {
             // Estimate the same finite perspective depth rows checked on the actual Unity matrix.
