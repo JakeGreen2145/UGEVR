@@ -42,10 +42,8 @@ namespace Ugevr
 
         public static SrpLightFingerprintProvider CreateForUnity()
         {
-            var type = Type.GetType("UnityEngine.Light, UnityEngine.CoreModule", false)
-                    ?? Type.GetType("UnityEngine.Light, UnityEngine", false);
-            var renderSettings = Type.GetType("UnityEngine.RenderSettings, UnityEngine.CoreModule", false)
-                              ?? Type.GetType("UnityEngine.RenderSettings, UnityEngine", false);
+            var type = SrpReflection.UnityType("UnityEngine.Light");
+            var renderSettings = SrpReflection.UnityType("UnityEngine.RenderSettings");
             Func<object> sunGetter = null;
             if (renderSettings != null)
             {

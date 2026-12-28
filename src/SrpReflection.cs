@@ -131,6 +131,19 @@ namespace Ugevr
         static readonly MethodInfo CopyMethod =
             typeof(SrpReflection).GetMethod("BindCopyGeneric", BindingFlags.Static | BindingFlags.NonPublic);
 
+        internal static Type UnityType(string name, Assembly core = null) =>
+            core?.GetType(name, false) ?? Type.GetType(name + ", UnityEngine.CoreModule", false) ??
+            Type.GetType(name + ", UnityEngine", false);
+
+        internal static T BindStatic<T>(Type type, string name) where T : Delegate
+        {
+            var signature = typeof(T).GetMethod("Invoke").GetParameters();
+            var parameters = new Type[signature.Length];
+            for (int i = 0; i < signature.Length; ++i) parameters[i] = signature[i].ParameterType;
+            var method = type.GetMethod(name, BindingFlags.Public | BindingFlags.Static, null, parameters, null);
+            return (T)Delegate.CreateDelegate(typeof(T), method);
+        }
+
         internal static MethodInfo FindSingleMethodByName(Type type, string name, BindingFlags flags)
         {
             MethodInfo found = null;
