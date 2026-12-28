@@ -593,7 +593,11 @@ namespace Ugevr
         readonly PropertyInfo cpStereoViewProp;
         readonly PropertyInfo cpStereoProjProp;
         readonly PropertyInfo cpStereoSepProp;
+        readonly PropertyInfo cpCullingOptionsProp;
+        readonly PropertyInfo cpShadowDistanceProp;
+        readonly Type cullingOptionsEnumType;
 
+        int occlusionPollCountdown;
         readonly object[] cullArgsBuf = new object[1];
         readonly object[] createPassArgBuf = new object[1];
         readonly object[] addViewArgBuf = new object[1];
@@ -710,6 +714,9 @@ namespace Ugevr
                     cpStereoViewProp = cpType.GetProperty("stereoViewMatrix", anyInst);
                     cpStereoProjProp = cpType.GetProperty("stereoProjectionMatrix", anyInst);
                     cpStereoSepProp = cpType.GetProperty("stereoSeparationDistance", anyInst);
+                    cpCullingOptionsProp = cpType.GetProperty("cullingOptions", anyInst);
+                    cpShadowDistanceProp = cpType.GetProperty("shadowDistance", anyInst);
+                    cullingOptionsEnumType = cpCullingOptionsProp?.PropertyType;
                 }
             }
 
@@ -860,6 +867,8 @@ namespace Ugevr
             Vector3 leftPos, Quaternion leftRot, Matrix4x4 leftProj,
             Vector3 rightPos, Quaternion rightRot, Matrix4x4 rightProj,
             bool disableOcclusionCulling,
+            bool stripShadowCulling,
+            bool stripProbeCulling,
             IntPtr timingEvent,
             bool measurePair,
             Action recordOwnedPose)
@@ -891,9 +900,29 @@ namespace Ugevr
                 cpStereoViewProp?.SetValue(cullParams, camera.worldToCameraMatrix, null);
                 cpStereoProjProp?.SetValue(cullParams, unionProj, null);
                 cpStereoSepProp?.SetValue(cullParams, ipd, null);
+                if (stripShadowCulling && cpShadowDistanceProp != null)
+                    cpShadowDistanceProp.SetValue(cullParams, 0f, null);
+                if ((stripShadowCulling || stripProbeCulling) && cpCullingOptionsProp != null && cullingOptionsEnumType != null)
+                {
+                    int opts = Convert.ToInt32(cpCullingOptionsProp.GetValue(cullParams, null));
+                    if (stripShadowCulling) opts &= ~64; // CullingOptions.ShadowCasters
+                    if (stripProbeCulling) opts &= ~8;   // CullingOptions.NeedsReflectionProbes
+                    cpCullingOptionsProp.SetValue(cullParams, Enum.ToObject(cullingOptionsEnumType, opts), null);
+                }
 
-                var occ0 = PrepareOcclusionMesh(0);
-                var occ1 = PrepareOcclusionMesh(1);
+                Mesh occ0, occ1;
+                if (useOcclusionMesh && (occlusionPollCountdown <= 0 || occlusionVersions[0] == 0))
+                {
+                    occ0 = PrepareOcclusionMesh(0);
+                    occ1 = PrepareOcclusionMesh(1);
+                    occlusionPollCountdown = 120;
+                }
+                else
+                {
+                    --occlusionPollCountdown;
+                    occ0 = useOcclusionMesh ? occlusionMeshes[0] : null;
+                    occ1 = useOcclusionMesh ? occlusionMeshes[1] : null;
+                }
                 object pass0 = CreateEyePass(leftEye, cullParams, 0, leftProj, leftView, occ0);
                 object pass1 = null;
                 try
@@ -1038,24 +1067,122 @@ namespace Ugevr
 
         internal bool Ready => patched && !faulted;
 
-        internal static HdrpSinglePassStereo TryCreate(bool useOcclusionMesh, Action<string> log)
+        internal static HdrpStereoProbeInput ProbeCapability(bool spiRequested, bool multiPassRequested)
         {
-            if (!Application.unityVersion.StartsWith("6000.", StringComparison.Ordinal) ||
-                !SystemInfo.supports2DArrayTextures ||
-                SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11)
-                return null;
             var pipeline = UnityPipelineAccess.GetPipeline?.Invoke();
-            if (pipeline == null || pipeline.GetType().FullName != "UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset")
-                return null;
-
-            var shaderConfig = Type.GetType("UnityEngine.Rendering.HighDefinition.ShaderConfig, Unity.RenderPipelines.HighDefinition.Config.Runtime", false);
-            var maxViewsField = shaderConfig?.GetField("s_XrMaxViews", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
-            if (maxViewsField == null || Convert.ToInt32(maxViewsField.GetValue(null)) < 2)
+            var input = new HdrpStereoProbeInput
             {
-                log?.Invoke("HDRP_SPI_SKIPPED reason=shader_config_xr_max_views_lt_2");
+                IsUnity6 = Application.unityVersion.StartsWith("6000.", StringComparison.Ordinal),
+                IsHdrp = pipeline != null &&
+                    pipeline.GetType().FullName == "UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset",
+                IsD3D11 = SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11,
+                Supports2DArray = SystemInfo.supports2DArrayTextures,
+                SpiRequested = spiRequested,
+                MultiPassRequested = multiPassRequested
+            };
+            if (!input.IsUnity6 || !input.IsHdrp || !input.IsD3D11)
+                return input;
+
+            try
+            {
+                var shaderConfig = Type.GetType("UnityEngine.Rendering.HighDefinition.ShaderConfig, Unity.RenderPipelines.HighDefinition.Config.Runtime", false);
+                var maxViewsField = shaderConfig?.GetField("s_XrMaxViews", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static);
+                if (maxViewsField != null)
+                    input.XrMaxViews = Convert.ToInt32(maxViewsField.GetValue(null));
+
+                const BindingFlags pubStat = BindingFlags.Public | BindingFlags.Static;
+                const BindingFlags pubInst = BindingFlags.Public | BindingFlags.Instance;
+                var globalKeywordsProp = typeof(Shader).GetProperty("globalKeywords", pubStat);
+                var keywordSpaceProp = typeof(Shader).GetProperty("keywordSpace", pubInst);
+                if (globalKeywordsProp == null || keywordSpaceProp == null)
+                    return input;
+
+                var localSpaceType = keywordSpaceProp.PropertyType;
+                var findKeywordMethod = localSpaceType.GetMethod("FindKeyword", pubInst, null, new[] { typeof(string) }, null);
+                var localKeywordNamesProp = localSpaceType.GetProperty("keywordNames", pubInst);
+                var localKeywordIsValidProp = findKeywordMethod?.ReturnType.GetProperty("isValid", pubInst);
+                var globalElemType = globalKeywordsProp.PropertyType.GetElementType();
+                var globalNameProp = globalElemType?.GetProperty("name", pubInst);
+                if (globalNameProp == null || (findKeywordMethod == null && localKeywordNamesProp == null))
+                    return input;
+
+                input.KeywordApiAvailable = true;
+
+                if (globalKeywordsProp.GetValue(null, null) is Array globals)
+                {
+                    for (int i = 0; i < globals.Length; ++i)
+                    {
+                        var gk = globals.GetValue(i);
+                        if (gk != null && string.Equals(globalNameProp.GetValue(gk, null) as string,
+                                HdrpStereoCapability.StereoInstancingKeyword, StringComparison.Ordinal))
+                        {
+                            input.HasGlobalStereoInstancingKeyword = true;
+                            break;
+                        }
+                    }
+                }
+
+                bool ShaderHasStereoInstancing(Shader s)
+                {
+                    if (s == null) return false;
+                    object space = keywordSpaceProp.GetValue(s, null);
+                    if (space == null) return false;
+                    if (findKeywordMethod != null && localKeywordIsValidProp != null)
+                    {
+                        object kw = findKeywordMethod.Invoke(space, new object[] { HdrpStereoCapability.StereoInstancingKeyword });
+                        if (kw != null && (bool)localKeywordIsValidProp.GetValue(kw, null))
+                            return true;
+                    }
+                    if (localKeywordNamesProp != null && localKeywordNamesProp.GetValue(space, null) is string[] names)
+                    {
+                        for (int i = 0; i < names.Length; ++i)
+                            if (string.Equals(names[i], HdrpStereoCapability.StereoInstancingKeyword, StringComparison.Ordinal))
+                                return true;
+                    }
+                    return false;
+                }
+
+                Shader defaultShader = null;
+                var defaultShaderProp = pipeline.GetType().GetProperty("defaultShader", BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance);
+                if (defaultShaderProp != null)
+                    defaultShader = defaultShaderProp.GetValue(pipeline, null) as Shader;
+                if (defaultShader == null)
+                    defaultShader = Shader.Find("HDRP/Lit");
+                if (defaultShader != null)
+                {
+                    input.HasDefaultShader = true;
+                    input.DefaultShaderSupportsStereoInstancing = ShaderHasStereoInstancing(defaultShader);
+                }
+
+                var loaded = Resources.FindObjectsOfTypeAll<Shader>();
+                if (loaded != null)
+                {
+                    int limit = Math.Min(loaded.Length, 512);
+                    for (int i = 0; i < limit; ++i)
+                    {
+                        var s = loaded[i];
+                        if (s == null || !HdrpStereoCapability.IsSceneShaderName(s.name)) continue;
+                        ++input.InspectedSceneShaders;
+                        if (ShaderHasStereoInstancing(s))
+                            ++input.StereoInstancingSceneShaders;
+                    }
+                }
+            }
+            catch
+            {
+                // Fail closed: leave KeywordApiAvailable/shader evidence false so SPI is not assumed.
+                input.KeywordApiAvailable = false;
+            }
+            return input;
+        }
+
+        internal static HdrpSinglePassStereo TryCreate(bool useOcclusionMesh, HdrpStereoDecision decision, Action<string> log)
+        {
+            if (!decision.SpiAdmitted)
+            {
+                log?.Invoke("HDRP_SPI_SKIPPED reason=" + decision.Reason);
                 return null;
             }
-
             try
             {
                 var spi = new HdrpSinglePassStereo(useOcclusionMesh, log);

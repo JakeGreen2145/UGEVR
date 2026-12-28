@@ -44,7 +44,8 @@ On standalone Steam Frame sessions (`frame run`), the ARM64 controller automatic
 For Unity 6 HDRP D3D11 games such as Escape Simulator 2, standalone Frame sessions automatically enable:
 
 - `FrameCompositorHud = true` (under `[UI]`, default redraw interval `FrameCompositorHudInterval = 6`): draws the screen UI once at desktop resolution on a head-relative SteamVR compositor overlay while bypassing redundant desktop HDRP scene renders (`SuppressRedundantDesktopRender = true`). OpenVR compositor captures include the panel, while raw eye textures omit it.
-- `HdrpSinglePassStereo = true` (under `[Rendering]`): renders both stereo views in one `XRPass` `Texture2DArray` pass with the headset's lens occlusion mesh (`HiddenAreaMesh = true`).
+- `HdrpSharedStereoCull = true` (under `[Rendering]`): general Multi-Pass `XRLayout` default for Unity 6 HDRP with shared stereo culling and the lens occlusion mesh (`HiddenAreaMesh = true`), compatible with standard flat-screen shaders.
+- `HdrpSinglePassStereo = true` (under `[Rendering]`): opportunistic Single-Pass Instanced (`XRPass` `Texture2DArray`) fast path that activates only when `STEREO_INSTANCING_ON` shader variants are positively verified on the player's HDRP shaders; flat-screen builds without stereo-instanced variants fail closed automatically to Multi-Pass `XRLayout`.
 - `HdrpVrPerformanceMode = PerformanceLite` (under `[Rendering]`): applies a reversible HDRP `FrameSettings` and session `QualitySettings` VR profile (disabling heavy deferred passes, shadows, and probes while keeping exposure and tonemapping active) that restores original settings on tracking pause, drain, or exit.
 
 All options can be overridden or turned off in `game/BepInEx/config/dev.codex.unityvrinjector.cfg` (non-HDRP and desktop PC builds retain their original defaults).

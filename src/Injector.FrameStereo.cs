@@ -14,6 +14,8 @@ public partial class Injector
     int frameHudInterval = 1;
     bool hdrpSinglePassRequested;
     bool hdrpSharedCullRequested;
+    bool hdrpMultiPassFallbackAllowed;
+    bool hdrpUseOcclusionMesh = true;
     HdrpVrPerformanceMode hdrpVrPerformanceMode = HdrpVrPerformanceMode.Off;
     float hdrpVrLodBias;
 
@@ -28,16 +30,14 @@ public partial class Injector
         bool frameStandalone = IsFrameStandaloneSession();
         bool frameHdrp = frameStandalone && FrameHud.IsSupported();
 
-        frameHudInterval = Config.Bind("UI", "FrameCompositorHudInterval", frameHdrp ? 6 : 1,
-            "Unity 6 HDRP Steam Frame HUD redraw interval in frames (1 to 12). Higher values reduce overlay CPU cost while keeping 72 Hz head-tracked reprojection. Restart required.").Value;
-        if (frameHudInterval < 1) frameHudInterval = 1;
-        else if (frameHudInterval > 12) frameHudInterval = 12;
+        frameHudInterval = HdrpStereoCapability.ClampHudInterval(Config.Bind("UI", "FrameCompositorHudInterval", frameHdrp ? 6 : 1,
+            "Unity 6 HDRP Steam Frame HUD redraw interval in frames (1 to 12). Higher values reduce overlay CPU cost while keeping 72 Hz head-tracked reprojection. Restart required.").Value);
 
         hdrpSinglePassRequested = Config.Bind("Rendering", "HdrpSinglePassStereo", frameHdrp,
-            "Unity 6 HDRP Single-Pass Instanced stereo via XRPass Texture2DArray. Enabled by default on Steam Frame standalone for Unity 6 HDRP. Restart required.").Value;
+            "Unity 6 HDRP Single-Pass Instanced stereo via XRPass Texture2DArray. Enabled opportunistically on Steam Frame standalone only when STEREO_INSTANCING_ON shader variants are verified; otherwise falls back to Multi-Pass XRLayout. Restart required.").Value;
 
-        hdrpSharedCullRequested = Config.Bind("Rendering", "HdrpSharedStereoCull", false,
-            "Unity 6 HDRP Two-Eye shared stereo culling. Runs HDRenderPipeline.TryCull once with a stereo union frustum and reuses results for the right eye while preserving fast Texture2D per-eye rendering. Restart required.").Value;
+        hdrpSharedCullRequested = Config.Bind("Rendering", "HdrpSharedStereoCull", frameHdrp,
+            "Unity 6 HDRP Multi-Pass XRLayout with shared stereo culling (works with standard flat-screen shaders). Default fallback on Steam Frame standalone for Unity 6 HDRP. Restart required.").Value;
 
         hdrpVrPerformanceMode = Config.Bind("Rendering", "HdrpVrPerformanceMode",
             frameHdrp ? HdrpVrPerformanceMode.PerformanceLite : HdrpVrPerformanceMode.Off,
@@ -58,22 +58,48 @@ public partial class Injector
             hdrpVrProfile = new HdrpVrFrameProfile(hdrpVrPerformanceMode, hdrpVrLodBias, m => Logger.LogInfo(m));
             if (!hdrpVrProfile.Valid) hdrpVrProfile = null;
         }
-        if (hdrpSharedCullRequested)
+        if (!hdrpSinglePassRequested && !hdrpSharedCullRequested)
+            return;
+
+        hdrpUseOcclusionMesh = Config.Bind("Rendering", "HiddenAreaMesh", true,
+            "Pre-fill depth in lens-hidden regions when the headset supplies an occlusion mesh. Restart required.").Value;
+
+        var probe = HdrpSinglePassStereo.ProbeCapability(hdrpSinglePassRequested, hdrpSharedCullRequested);
+        var decision = HdrpStereoCapability.Evaluate(probe);
+        hdrpMultiPassFallbackAllowed = decision.MultiPassAdmitted;
+        Logger.LogInfo("HDRP_STEREO_CAPABILITY route=" + decision.Route + " fallback=" + decision.FallbackRoute +
+            " reason=" + decision.Reason + " xrMaxViews=" + probe.XrMaxViews +
+            " globalStereoKw=" + probe.HasGlobalStereoInstancingKeyword +
+            " defaultShaderStereo=" + (probe.HasDefaultShader ? probe.DefaultShaderSupportsStereoInstancing.ToString() : "none") +
+            " sceneStereoShaders=" + probe.StereoInstancingSceneShaders + "/" + probe.InspectedSceneShaders);
+
+        if (decision.Route == HdrpStereoRoute.SinglePassInstanced)
+            hdrpSinglePass = HdrpSinglePassStereo.TryCreate(hdrpUseOcclusionMesh, decision, m => Logger.LogInfo(m));
+
+        // Install Multi-Pass XRLayout only when SPI is inactive (avoid double Harmony hooks).
+        if (hdrpSinglePass == null && decision.MultiPassAdmitted)
+            hdrpSharedCull = HdrpSharedStereoCull.TryCreate(hdrpUseOcclusionMesh, m => Logger.LogInfo(m));
+    }
+
+    void PromoteMultiPassFallbackAfterSpiFault()
+    {
+        if (hdrpSinglePass != null)
         {
-            bool useOcclusion = Config.Bind("Rendering", "HiddenAreaMesh", true,
-                "Pre-fill depth in lens-hidden regions when the headset supplies an occlusion mesh. Restart required.").Value;
-            hdrpSharedCull = HdrpSharedStereoCull.TryCreate(useOcclusion, m => Logger.LogInfo(m));
+            try { hdrpSinglePass.Dispose(); }
+            catch (Exception error) { Logger.LogError(error); }
+            hdrpSinglePass = null;
         }
-        if (hdrpSinglePassRequested)
+        if (hdrpSharedCull == null && hdrpMultiPassFallbackAllowed)
         {
-            bool useOcclusion = Config.Bind("Rendering", "HiddenAreaMesh", true,
-                "Pre-fill depth in lens-hidden regions when the headset supplies an occlusion mesh. Restart required.").Value;
-            hdrpSinglePass = HdrpSinglePassStereo.TryCreate(useOcclusion, m => Logger.LogInfo(m));
+            hdrpMultiPassFallbackAllowed = false;
+            hdrpSharedCull = HdrpSharedStereoCull.TryCreate(hdrpUseOcclusionMesh, m => Logger.LogInfo(m));
+            Logger.LogInfo("HDRP_SPI_FALLBACK_ROUTE multipassReady=" + (hdrpSharedCull != null && hdrpSharedCull.Ready));
         }
     }
 
     void DisposeFrameStereoRoutes()
     {
+        hdrpMultiPassFallbackAllowed = false;
         if (hdrpSinglePass != null)
         {
             try { hdrpSinglePass.Dispose(); }
@@ -136,7 +162,10 @@ public partial class Injector
                 camera, eyes[0], eyes[1],
                 leftPos, leftRot, leftProj,
                 rightPos, rightRot, rightProj,
-                disableOcclusionCulling, timingEvent, measurePair, recordOwnedPose);
+                disableOcclusionCulling,
+                hdrpVrProfile != null && hdrpVrProfile.DisablesShadows,
+                hdrpVrProfile != null && hdrpVrProfile.DisablesProbes,
+                timingEvent, measurePair, recordOwnedPose);
         }
         finally
         {
@@ -185,7 +214,7 @@ public partial class Injector
         suppressingHudCapture = true;
         try
         {
-            return hdrpSinglePass.RenderStereoPair(
+            bool ok = hdrpSinglePass.RenderStereoPair(
                 camera, eyes[0], eyes[1],
                 leftPos, leftRot, leftProj,
                 rightPos, rightRot, rightProj,
@@ -193,6 +222,9 @@ public partial class Injector
                 hdrpVrProfile != null && hdrpVrProfile.DisablesShadows,
                 hdrpVrProfile != null && hdrpVrProfile.DisablesProbes,
                 timingEvent, measurePair, recordOwnedPose);
+            if (!ok && hdrpSinglePass != null && !hdrpSinglePass.Ready)
+                PromoteMultiPassFallbackAfterSpiFault();
+            return ok;
         }
         finally
         {
