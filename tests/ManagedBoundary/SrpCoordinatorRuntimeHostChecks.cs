@@ -5,17 +5,18 @@ using UnityEngine;
 
 static class SrpCoordinatorRuntimeHostChecks
 {
-    struct CameraEyes : IStereoEyePass
+    struct CameraEyes : IStereoEyePass, IStereoCameraDraw<RenderTexture>
     {
         internal Camera camera;
         internal int draws;
         internal Action<int> afterDraw;
+        public bool Render(int index, RenderTexture target, SrpCoordinatorRuntimeHost.EyeLease lease) =>
+            lease.Active && target.IsCreated();
         public bool Current => camera;
         public bool Draw(int index, RenderTexture target, StereoFrameExecutor frame)
         {
             if (index != (draws++ & 1)) return false;
-            using (var eye = frame.BeginEye(index, camera))
-                if (!eye.Active) return false;
+            if (!frame.RenderCamera(ref this, target, index, camera)) return false;
             afterDraw?.Invoke(index);
             return true;
         }
@@ -318,6 +319,21 @@ static class SrpCoordinatorRuntimeHostChecks
                     check(!copy.Execute(ref pass, left, right) && !nested.Execute(ref pass, left, right) &&
                         current.Execute(ref pass, left, right) && pass.draws == 4,
                         "Neither a copied nor a nested frame can draw against the active pair");
+
+                var fallback = new CameraEyes { camera = reused, draws = 1 };
+                using (var frame = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                {
+                    using (frame.BeginEye(0, reused)) { }
+                    check(frame.Execute(ref fallback, left, right, StereoPairProgress.Left) && fallback.draws == 2,
+                        "A left-only single-context fallback renders only the missing eye");
+                    check(frame.Execute(ref fallback, left, right, StereoPairProgress.Both) && fallback.draws == 2,
+                        "A paired camera draw never replays either eye");
+                    check(!frame.Execute(ref fallback, left, right, StereoPairProgress.Failed) && fallback.draws == 2,
+                        "A failed pair cannot be replayed");
+                }
+                check(!copy.Execute(ref fallback, left, right, StereoPairProgress.Both) &&
+                    !copy.Execute(ref fallback, left, right, StereoPairProgress.Left) && fallback.draws == 2,
+                    "Expired paired cameras cannot continue or submit");
 
                 // A Unity callback may end the current pair and open another on the same host.
                 for (int interrupt = 0; interrupt < 2; interrupt++)

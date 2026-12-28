@@ -4,9 +4,29 @@ using UnityEngine;
 
 namespace Ugevr
 {
+    internal readonly struct SrpEyeView
+    {
+        internal readonly RenderTexture Target;
+        internal readonly Vector3 Position;
+        internal readonly Quaternion Rotation;
+        internal readonly Matrix4x4 View, Projection;
+        internal readonly HiddenAreaMeshPass Mask;
+
+        internal SrpEyeView(Camera camera, RenderTexture target, Matrix4x4 projection, HiddenAreaMeshPass mask)
+        {
+            var transform = camera.transform;
+            Position = transform.position;
+            Rotation = transform.rotation;
+            View = camera.worldToCameraMatrix;
+            Projection = projection;
+            Target = target;
+            Mask = mask;
+        }
+    }
+
     // Unity 2017 must load the plugin without linking ScriptableRenderContext.
     // Bind the concrete context type once when the user selects an SRP route.
-    internal abstract class SrpCameraPass : ISrpDesktopPass, IDisposable
+    internal abstract class SrpCameraPass : ISrpDesktopPass, IDisposable, IStereoCameraDraw<SrpCameraPass.PreparedDraw>
     {
         readonly string name, assetType;
         readonly SrpEventPair events;
@@ -72,6 +92,20 @@ namespace Ugevr
         public abstract bool CanSuppressDesktop(Camera source, Camera child, object pipeline);
         public virtual void Dispose() { }
 
+        internal SrpSingleContextOutcome TryRenderPair(Camera source, EyeView sample, object pipeline,
+            ref SrpEyeView left, ref SrpEyeView right, StereoFrameExecutor frame, D3D11VrsCamera vrs)
+        {
+            var bridge = frame.SingleContextReady ? frame.Host.SingleContextBridge : null;
+            if (bridge == null || !bridge.IsValid || bridge.PipelineKind != Pipeline ||
+                !ReferenceEquals(rendering, null) || !source || !left.Target || !right.Target ||
+                left.Target == right.Target || source.targetTexture != left.Target || !ReferenceEquals(Select(), pipeline))
+                return SrpSingleContextOutcome.NotAttempted;
+            return TryRenderSingleContextPair(source, sample, pipeline, ref left, ref right, frame, bridge, vrs);
+        }
+
+        protected abstract SrpSingleContextOutcome TryRenderSingleContextPair(Camera source, EyeView sample, object pipeline,
+            ref SrpEyeView left, ref SrpEyeView right, StereoFrameExecutor frame, ISrpSingleContextStereoBridge bridge, D3D11VrsCamera vrs);
+
         // URP borrows the source while HDRP prepares a private history camera.
         // Enter the coordinator only after copying any per-camera pipeline data.
         internal void RenderEye(Camera source, EyeView sample, object pipeline, int eye, StereoFrameExecutor frame,
@@ -96,12 +130,11 @@ namespace Ugevr
                 Prepare(source, pipeline, eye);
                 asset = pipeline;
                 if (!(stableProjection[0, 0] > 0 && stableProjection[1, 1] > 0)) stableProjection = projection;
-                using (var lease = frame.BeginEye(eye, rendering, preparedCamera: !ReferenceEquals(rendering, source)))
+                var pass = this;
+                frame.RenderCamera(ref pass, new PreparedDraw
                 {
-                    using (features.Begin(rendering, target, eye, stableProjection))
-                        DrawPrepared(sample, eye, lease, childProjection);
-                    lease.CommitLeftEyeIfAuthorized();
-                }
+                    Sample = sample, Features = features, Stable = stableProjection, Child = childProjection
+                }, eye, rendering, preparedCamera: !ReferenceEquals(rendering, source));
             }
             catch { Dispose(); throw; }
             finally
@@ -118,6 +151,20 @@ namespace Ugevr
                     evidence = null;
                 }
             }
+        }
+
+        internal struct PreparedDraw
+        {
+            internal EyeView Sample;
+            internal StereoDrawFeatures Features;
+            internal Matrix4x4 Stable, Child;
+        }
+
+        bool IStereoCameraDraw<PreparedDraw>.Render(int eye, PreparedDraw draw, SrpCoordinatorRuntimeHost.EyeLease lease)
+        {
+            using (draw.Features.Begin(rendering, target, eye, draw.Stable))
+                DrawPrepared(draw.Sample, eye, lease, draw.Child);
+            return true;
         }
 
         protected abstract void Prepare(Camera source, object pipeline, int eye);
