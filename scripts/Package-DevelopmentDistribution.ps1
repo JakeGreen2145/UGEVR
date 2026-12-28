@@ -34,7 +34,8 @@ if(-not $Version) { $Version='0.1.0-dev.'+$revision.Substring(0,12) }
 if($Version -notmatch '^[A-Za-z0-9][A-Za-z0-9._+-]{0,79}$') { throw 'Version must be a simple package version.' }
 $dirty=[bool](& git -C $repo status --porcelain --untracked-files=normal)
 $sourceFiles=@('sdk/roomscale/HorizontalRoomscale.cs','sdk/roomscale/CharacterControllerRoomscale.cs','sdk/roomscale/HeadContact.cs','sdk/host/PosePublisher.cpp','sdk/host/PosePublisher.h','sdk/host/FrameSubscription.h','sdk/include/ugevr/pose.h','src/*.cs','src/*.cpp','src/*.h','src/*.csproj','controller/UGEVR.Controller/*.cs','controller/UGEVR.Controller/*.csproj','frontend/UGEVR.Frontend/*.cs','frontend/UGEVR.Frontend/*.csproj','scripts/templates/BepInEx-5.4.23.5.cfg','scripts/Build-Prototype.ps1','scripts/Il2CppModules.ps1','scripts/Restore-VrSdk.ps1','vendor/vr-sdk.json','scripts/Resolve-BuildTools.ps1','scripts/Deploy-Session.ps1','scripts/Deployment-Receipt.ps1','scripts/Manage-Installation.ps1','scripts/UGEVR.ps1','scripts/Package-DevelopmentDistribution.ps1','vendor/openvr.h','vendor/openvr_api.cs','vendor/openvr_api.lib','vendor/openvr_api.dll')
-if ($IncludeOpenXRHost) { $sourceFiles += @('scripts/Build-OpenXRD3D11Host.ps1','vendor/openxr/*.h','vendor/openxr/LICENSE') }
+$sourceFiles += @('vendor/openxr/*.h','vendor/openxr/LICENSE')
+if ($IncludeOpenXRHost) { $sourceFiles += @('scripts/Build-OpenXRD3D11Host.ps1','scripts/Get-OpenXRInputSources.ps1') }
 $sourceFiles += @('NuGet.Config','src/hiddenarea.bundle','adapters/Il2Cpp/Il2CppModules.cs')
 function OrderedPaths([string]$root, $files) {
     $ordered = [Collections.Generic.SortedSet[string]]::new([StringComparer]::Ordinal)
@@ -98,6 +99,13 @@ $null = New-Item -ItemType Directory -Path $nativePlayer -Force
 Copy-Item -LiteralPath (Join-Path $repo 'build/UgevrIl2CppProxy.dll') -Destination (Join-Path $nativePayload 'version.dll')
 Copy-Item -LiteralPath (Join-Path $repo 'build/UgevrIl2CppPlayer.dll'),
     (Join-Path $repo 'build/UgevrIl2CppStereoRuntime.dll'),(Join-Path $repo 'vendor/openvr_api.dll') -Destination $nativePlayer
+if ($IncludeOpenXRHost) {
+    Copy-Item -LiteralPath (Join-Path $hostBuild 'UGEVR.OpenXR.dll') -Destination $nativePlayer
+}
+$unityPlugin = Join-Path $repo 'build/UgevrUnityD3D12.dll'
+if (Test-Path -LiteralPath $unityPlugin -PathType Leaf) {
+    Copy-Item -LiteralPath $unityPlugin -Destination $nativePayload
+}
 $payload=Join-Path $package 'payload'
 $null=New-Item -ItemType Directory -Path $payload,(Join-Path $package 'controller'),(Join-Path $package 'scripts'),(Join-Path $package 'docs'),(Join-Path $package 'vendor')
 # Copy the official release, never arbitrary local loader plugins/configuration.

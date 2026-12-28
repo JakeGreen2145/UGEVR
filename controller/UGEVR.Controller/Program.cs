@@ -664,8 +664,12 @@ internal static partial class Program
                 view["cancelled_revision"] = Number(revision);
             }
             var expectedRuntime = session.GetValueOrDefault("requested_runtime", "openvr");
+            if (session.GetValueOrDefault("il2cpp_bootstrap_enabled") == "true" &&
+                session.GetValueOrDefault("requested_runtime_preference") == "auto")
+                expectedRuntime = producer.GetValueOrDefault("runtime", "");
             if (expectedRuntime is not ("openvr" or "openxr") || producer.GetValueOrDefault("runtime") != expectedRuntime)
                 throw new FormatException("Injector runtime differs from the launch selection.");
+            if (session.GetValueOrDefault("il2cpp_bootstrap_enabled") == "true") view["runtime"] = expectedRuntime;
             if (producer["runtime_ready"] == "true")
             {
                 CheckEyeTarget(producer, view);
@@ -858,7 +862,9 @@ internal static partial class Program
                 ? value : throw new FormatException("Invalid injector dimension: " + key);
         try
         {
-            var target = new Ugevr.EyeTargetSize(Dimension("recommended_width"), Dimension("recommended_height"), scale, 16384);
+            bool nativeXr = view.GetValueOrDefault("il2cpp_bootstrap_enabled") == "true" && producer["runtime"] == "openxr";
+            var target = new Ugevr.EyeTargetSize(Dimension("recommended_width"), Dimension("recommended_height"),
+                nativeXr ? "1" : scale, 16384);
             if (Dimension("eye_width") != target.Width || Dimension("eye_height") != target.Height)
                 throw new FormatException("Injector eye dimensions disagree with the runtime recommendation and render scale.");
         }

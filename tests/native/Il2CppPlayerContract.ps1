@@ -32,6 +32,8 @@ try {
         $null = New-Item -ItemType Directory -Force "$payload/UGEVR"
         Copy-Item "$repo/build/UgevrIl2CppProxy.dll" "$payload/version.dll"
         Copy-Item -LiteralPath "$repo/build/UgevrIl2CppPlayer.dll","$repo/build/UgevrIl2CppStereoRuntime.dll","$repo/vendor/openvr_api.dll" -Destination "$payload/UGEVR"
+        if (Test-Path "$repo/build/xr/UGEVR.OpenXR.dll") { Copy-Item "$repo/build/xr/UGEVR.OpenXR.dll" "$payload/UGEVR" }
+        if (Test-Path "$repo/build/UgevrUnityD3D12.dll") { Copy-Item "$repo/build/UgevrUnityD3D12.dll" $payload }
     }
     $launch = & dotnet $cli launch --exe "$game/Player.exe" --session-dir "$output/session" --game-root "$game" --distribution-root $payload --deployment-script $deploy --timeout-seconds 20
     $deadline = [DateTime]::UtcNow.AddSeconds(15)
@@ -43,8 +45,10 @@ try {
     } while ([DateTime]::UtcNow -lt $deadline)
     if ($session -notmatch 'deployment_restored: "true"' -or $session -notmatch 'exit_code: "0"' -or
         $session -notmatch 'loader_product: "UGEVR_IL2CPP_native_x64"' -or
-        ($launch -join ' ') -notmatch 'Unity XR became active' -or (Test-Path version.dll) -or (Test-Path UGEVR)) {
-        throw "Native player contract failed. Launch $launch. Session $session"
+        ($launch -join ' ') -notmatch 'Unity XR became active' -or (Test-Path version.dll) -or (Test-Path UGEVR) -or
+        (Test-Path Player_Data/Plugins/x86_64/UgevrUnityD3D12.dll)) {
+        $diagnostic = Get-Content -Raw -LiteralPath "$output/session/process-stderr.log" -ErrorAction SilentlyContinue
+        throw "Native player contract failed. Player $diagnostic. Launch $launch. Session $session"
     }
     'Native IL2CPP deployment, camera wait, active XR refusal and cleanup passed.'
 } finally {

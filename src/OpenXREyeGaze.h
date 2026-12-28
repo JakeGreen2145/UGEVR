@@ -10,8 +10,11 @@ struct UgevrOpenXrGazeSample {
     uint32_t valid;
 };
 static_assert(sizeof(UgevrOpenXrGazeSample) == 48);
+#ifndef UGEVR_IL2CPP_PLUGIN_CLIENT
 extern "C" __declspec(dllexport) int __cdecl UgevrOpenXrGazeAvailable() noexcept;
 extern "C" __declspec(dllexport) int __cdecl UgevrReadOpenXrGaze(UgevrOpenXrGazeSample*) noexcept;
+
+#endif
 
 namespace ugevr::openxr {
 // A standalone SessionInput, or one extra action on the controller set.

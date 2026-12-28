@@ -58,6 +58,13 @@ function Build-Il2CppPlayer($Compiler, $Directory, [string[]]$LinkFlags) {
     & $Compiler @flags /MT "$il2cppRoot\src\Il2CppProxy.cpp" "/Fe$Directory\UgevrIl2CppProxy.dll" /link @LinkFlags
     if ($LASTEXITCODE) { throw 'Native IL2CPP loader compilation failed.' }
     $sources = "$il2cppRoot\src\Il2CppPlayer.cpp","$il2cppRoot\src\Il2CppRuntimeApi.cpp","$il2cppRoot\src\Il2CppCameraDiscovery.cpp"
-    & $Compiler @flags /MD @sources "$Directory\UgevrIl2CppStereoRuntime.lib" "$il2cppRoot\vendor\openvr_api.lib" version.lib "/Fe$Directory\UgevrIl2CppPlayer.dll" /link @LinkFlags
+    $sources += Get-Il2CppParitySources
+    & $Compiler @flags /MD @sources advapi32.lib "$Directory\UgevrIl2CppStereoRuntime.lib" "$il2cppRoot\vendor\openvr_api.lib" version.lib "/Fe$Directory\UgevrIl2CppPlayer.dll" /link @LinkFlags
     if ($LASTEXITCODE) { throw 'Native IL2CPP player compilation failed.' }
+}
+
+function Get-Il2CppParitySources {
+    'Il2CppTransport','Il2CppMotionInput','Il2CppScreenUi','UniversalNativeInputCoordinator',
+        'NativeXInputFallback','NativeRawInputFallback','NativeUnityInputFallback' |
+        ForEach-Object { "$il2cppRoot\src\$_.cpp" }
 }

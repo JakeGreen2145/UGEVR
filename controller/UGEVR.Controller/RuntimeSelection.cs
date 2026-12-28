@@ -69,13 +69,34 @@ internal sealed record RuntimeSelection(string Runtime, string NativePlugin, str
             requested = "openxr";
         }
 
+        if (launch.ContainsKey("il2cpp_bootstrap_enabled"))
+        {
+            bool dx12 = RequestsD3D12(args);
+            var privateRoot = Path.Combine(payload, PlayerInspection.NativeDirectory);
+            var data = Path.Combine(payload, Path.GetFileNameWithoutExtension(launch["executable"]) + "_Data");
+            if (!options.Has("runtime") && explicitLoader == null && requested == "auto" &&
+                Environment.GetEnvironmentVariable("UGEVR_VR_RUNTIME") is { Length: > 0 } preference)
+                requested = RuntimeDiscovery.Validate(preference);
+            bool plugin = File.Exists(Path.Combine(payload, RuntimeDiscovery.D3D12)) ||
+                File.Exists(Path.Combine(data, "Plugins/x86_64", RuntimeDiscovery.D3D12));
+            if (dx12 && !plugin) throw new FileNotFoundException("Missing Unity D3D12 plugin.");
+            bool usePlugin = dx12 || (plugin && !File.Exists(Path.Combine(privateRoot, RuntimeDiscovery.Host)) &&
+                !args.Contains("-force-d3d11", StringComparer.OrdinalIgnoreCase));
+            string? loader = RuntimeDiscovery.Resolve(requested, usePlugin ? payload : privateRoot, usePlugin, explicitLoader, data);
+            if (loader != null) launch["il2cpp_openxr_loader"] = loader;
+            launch["requested_runtime"] = loader == null ? "openvr" : "openxr";
+            launch["requested_runtime_preference"] = requested;
+            launch["native_plugin"] = dx12 ? RuntimeDiscovery.D3D12 : loader == null ? "openvr_api.dll" : RuntimeDiscovery.Host;
+            return;
+        }
+
         // The standalone reporter has no OpenVR command channel or preset acknowledgement.
         bool openVrOnly = options.Has("provider-exe") || options.Has("game-preset") || options.Has("render-preset") ||
-            options.Has("render-scale") || options.Boolean("snapshot-camera", false) || launch.ContainsKey("il2cpp_bootstrap_enabled") ||
+            options.Has("render-scale") || options.Boolean("snapshot-camera", false) ||
             profile?.Values.Any(p => p.Key != Setting && p.Value.Source != "built_in" &&
                 p.Value.Value != ProfileModel.Settings[p.Key].DefaultValue) == true;
         if (openVrOnly && requested == "openxr")
-            throw new ArgumentException("Standalone OpenXR cannot apply OpenVR launch settings, presets, providers or IL2CPP.");
+            throw new ArgumentException("Standalone OpenXR cannot apply OpenVR launch settings, presets or providers.");
         var selected = Select(payload, openVrOnly ? "openvr" : requested, RequestsD3D12(args), injector, explicitLoader, launch["executable"]);
         if (selected.Runtime == "openvr" && args.Any(a => a.StartsWith("-ugevrDepth", StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException("Matched depth requires OpenXR.");
@@ -93,6 +114,14 @@ internal sealed record RuntimeSelection(string Runtime, string NativePlugin, str
         env.Remove("UGEVR_FRAME_STANDALONE");
         env.Remove("UGEVR_FRAME_RUNTIME");
         env.Remove("UGEVR_FRAME_OPENXR_ID");
+        if (session.GetValueOrDefault("il2cpp_bootstrap_enabled") == "true")
+        {
+            env["UGEVR_SESSION_ID"] = session["run_id"];
+            env["UGEVR_VR_RUNTIME"] = session.GetValueOrDefault("requested_runtime_preference", runtime);
+            env.Remove("UGEVR_OPENXR_LOADER");
+            if (session.TryGetValue("il2cpp_openxr_loader", out var loader)) env["UGEVR_OPENXR_LOADER"] = loader;
+            return;
+        }
         if (runtime == "openvr")
         {
             env["UGEVR_SESSION_ID"] = session["run_id"];
@@ -117,7 +146,8 @@ internal sealed class RuntimePayload : IDisposable
 
     internal static RuntimePayload? Prepare(string source, string? injector, string executable)
     {
-        if (injector == null) return null;
+        bool native = injector == null && File.Exists(Path.Combine(source, "UGEVR", "UgevrIl2CppPlayer.dll"));
+        if (injector == null && !native) return null;
         bool legacy = injector == RuntimeSelection.LegacyInjector;
         bool variants = File.Exists(Path.Combine(source, RuntimeSelection.LegacyPath));
         if (legacy && !variants) throw new FileNotFoundException("Missing Unity 5 Mono injector payload.");
