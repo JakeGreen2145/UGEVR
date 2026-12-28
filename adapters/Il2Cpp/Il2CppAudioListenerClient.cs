@@ -126,16 +126,7 @@ namespace Ugevr.Il2Cpp
 
         readonly NativeClientLifetime<UgevrIl2CppAudioStatus> lifetime;
 
-        readonly delegate* unmanaged[Cdecl]<uint> fnGetAbiVersion;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppAudioInitParamsNative*, int> fnInitialize;
-        readonly delegate* unmanaged[Cdecl]<int> fnShutdown;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppAudioDiagnosticsNative*, int> fnReadDiagnostics;
-        readonly delegate* unmanaged[Cdecl]<byte, UgevrIl2CppAudioListenerInfoNative*, int> fnDiscoverActiveListener;
-        readonly delegate* unmanaged[Cdecl]<IntPtr, UgevrIl2CppAudioPoseNative*, int> fnReadListenerPose;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppAudioPoseNative*, byte, UgevrIl2CppAudioListenerInfoNative*, int> fnSyncActiveListenerPose;
-        readonly delegate* unmanaged[Cdecl]<IntPtr, UgevrIl2CppAudioPoseNative*, int> fnSyncListenerPose;
-        readonly delegate* unmanaged[Cdecl]<IntPtr, int> fnRestoreListener;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppAudioRestoreSummaryNative*, int> fnRestoreAll;
+        readonly Il2CppAudioListenerApi api;
 
         // Deterministic concurrency test seam invoked after ReadDiagnostics() admission
         // and before invoking the native export. Always null in production.
@@ -164,18 +155,8 @@ namespace Ugevr.Il2Cpp
             IntPtr handle = NativeLibrary.Load(dllPath);
             try
             {
-                fnGetAbiVersion = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(handle, "UgevrIl2CppAudio_GetAbiVersion");
-                fnInitialize = (delegate* unmanaged[Cdecl]<UgevrIl2CppAudioInitParamsNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppAudio_Initialize");
-                fnShutdown = (delegate* unmanaged[Cdecl]<int>)NativeLibrary.GetExport(handle, "UgevrIl2CppAudio_Shutdown");
-                fnReadDiagnostics = (delegate* unmanaged[Cdecl]<UgevrIl2CppAudioDiagnosticsNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppAudio_ReadDiagnostics");
-                fnDiscoverActiveListener = (delegate* unmanaged[Cdecl]<byte, UgevrIl2CppAudioListenerInfoNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppAudio_DiscoverActiveListener");
-                fnReadListenerPose = (delegate* unmanaged[Cdecl]<IntPtr, UgevrIl2CppAudioPoseNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppAudio_ReadListenerPose");
-                fnSyncActiveListenerPose = (delegate* unmanaged[Cdecl]<UgevrIl2CppAudioPoseNative*, byte, UgevrIl2CppAudioListenerInfoNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppAudio_SyncActiveListenerPose");
-                fnSyncListenerPose = (delegate* unmanaged[Cdecl]<IntPtr, UgevrIl2CppAudioPoseNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppAudio_SyncListenerPose");
-                fnRestoreListener = (delegate* unmanaged[Cdecl]<IntPtr, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppAudio_RestoreListener");
-                fnRestoreAll = (delegate* unmanaged[Cdecl]<UgevrIl2CppAudioRestoreSummaryNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppAudio_RestoreAll");
-
-                uint ver = fnGetAbiVersion();
+                api = new Il2CppAudioListenerApi(handle);
+                uint ver = api.GetAbiVersion();
                 if (ver != ExpectedAbiVersion)
                 {
                     throw new InvalidOperationException(
@@ -218,7 +199,7 @@ namespace Ugevr.Il2Cpp
             if (!call.Admitted) return call.Rejection;
             fixed (UgevrIl2CppAudioInitParamsNative* p = &rawParams)
             {
-                var status = (UgevrIl2CppAudioStatus)fnInitialize(p);
+                var status = (UgevrIl2CppAudioStatus)api.Initialize(p);
                 if (status == UgevrIl2CppAudioStatus.Ok) lifetime.SetOwnership(true);
                 return status;
             }
@@ -231,7 +212,7 @@ namespace Ugevr.Il2Cpp
                 if (!call.Admitted) return call.Rejection;
                 if (OwnsNativeSession)
                 {
-                    var status = (UgevrIl2CppAudioStatus)fnShutdown();
+                    var status = (UgevrIl2CppAudioStatus)api.Shutdown();
                     if (status != UgevrIl2CppAudioStatus.Ok) return status;
                     lifetime.SetOwnership(false);
                     if (!IsDisposePending) return status;
@@ -239,7 +220,7 @@ namespace Ugevr.Il2Cpp
                     UgevrIl2CppAudioDiagnosticsNative diag = default;
                     diag.StructSize = (uint)sizeof(UgevrIl2CppAudioDiagnosticsNative);
                     diag.AbiVersion = ExpectedAbiVersion;
-                    var diagnosticsStatus = (UgevrIl2CppAudioStatus)fnReadDiagnostics(&diag);
+                    var diagnosticsStatus = (UgevrIl2CppAudioStatus)api.ReadDiagnostics(&diag);
                     if (diagnosticsStatus != UgevrIl2CppAudioStatus.Ok ||
                         diag.Initialized != 0 || diag.TrackedListenerCount != 0u) return status;
                 }
@@ -266,7 +247,7 @@ namespace Ugevr.Il2Cpp
             UgevrIl2CppAudioStatus st;
             fixed (UgevrIl2CppAudioDiagnosticsNative* p = &diagnostics)
             {
-                st = (UgevrIl2CppAudioStatus)fnReadDiagnostics(p);
+                st = (UgevrIl2CppAudioStatus)api.ReadDiagnostics(p);
             }
             if (st != UgevrIl2CppAudioStatus.Ok)
             {
@@ -302,7 +283,7 @@ namespace Ugevr.Il2Cpp
             UgevrIl2CppAudioStatus st;
             fixed (UgevrIl2CppAudioListenerInfoNative* p = &info)
             {
-                st = (UgevrIl2CppAudioStatus)fnDiscoverActiveListener(forceRediscover ? (byte)1 : (byte)0, p);
+                st = (UgevrIl2CppAudioStatus)api.DiscoverActiveListener(forceRediscover ? (byte)1 : (byte)0, p);
             }
             if (st != UgevrIl2CppAudioStatus.Ok)
             {
@@ -335,7 +316,7 @@ namespace Ugevr.Il2Cpp
             UgevrIl2CppAudioStatus st;
             fixed (UgevrIl2CppAudioPoseNative* p = &pose)
             {
-                st = (UgevrIl2CppAudioStatus)fnReadListenerPose(listenerObject, p);
+                st = (UgevrIl2CppAudioStatus)api.ReadListenerPose(listenerObject, p);
             }
             if (st != UgevrIl2CppAudioStatus.Ok) pose = default;
             return st;
@@ -368,7 +349,7 @@ namespace Ugevr.Il2Cpp
             fixed (UgevrIl2CppAudioPoseNative* pPose = &hmdWorldPose)
             fixed (UgevrIl2CppAudioListenerInfoNative* pInfo = &syncedInfo)
             {
-                st = (UgevrIl2CppAudioStatus)fnSyncActiveListenerPose(pPose, forceRediscover ? (byte)1 : (byte)0, pInfo);
+                st = (UgevrIl2CppAudioStatus)api.SyncActiveListenerPose(pPose, forceRediscover ? (byte)1 : (byte)0, pInfo);
             }
             if (st != UgevrIl2CppAudioStatus.Ok)
             {
@@ -388,7 +369,7 @@ namespace Ugevr.Il2Cpp
             if (!OwnsNativeSession) return UgevrIl2CppAudioStatus.NotInitialized;
             fixed (UgevrIl2CppAudioPoseNative* pPose = &hmdWorldPose)
             {
-                return (UgevrIl2CppAudioStatus)fnSyncActiveListenerPose(pPose, forceRediscover ? (byte)1 : (byte)0, null);
+                return (UgevrIl2CppAudioStatus)api.SyncActiveListenerPose(pPose, forceRediscover ? (byte)1 : (byte)0, null);
             }
         }
 
@@ -400,7 +381,7 @@ namespace Ugevr.Il2Cpp
             if (!OwnsNativeSession) return UgevrIl2CppAudioStatus.NotInitialized;
             fixed (UgevrIl2CppAudioPoseNative* pPose = &hmdWorldPose)
             {
-                return (UgevrIl2CppAudioStatus)fnSyncListenerPose(listenerObject, pPose);
+                return (UgevrIl2CppAudioStatus)api.SyncListenerPose(listenerObject, pPose);
             }
         }
 
@@ -410,7 +391,7 @@ namespace Ugevr.Il2Cpp
             using var call = lifetime.Enter(allowDuringShutdown: true);
             if (!call.Admitted) return call.Rejection;
             if (!OwnsNativeSession) return UgevrIl2CppAudioStatus.NotInitialized;
-            return (UgevrIl2CppAudioStatus)fnRestoreListener(listenerObject);
+            return (UgevrIl2CppAudioStatus)api.RestoreListener(listenerObject);
         }
 
         public UgevrIl2CppAudioStatus RestoreAllListeners(out UgevrIl2CppAudioRestoreSummaryNative summary)
@@ -435,7 +416,7 @@ namespace Ugevr.Il2Cpp
             }
             fixed (UgevrIl2CppAudioRestoreSummaryNative* p = &summary)
             {
-                return (UgevrIl2CppAudioStatus)fnRestoreAll(p);
+                return (UgevrIl2CppAudioStatus)api.RestoreAll(p);
             }
         }
 

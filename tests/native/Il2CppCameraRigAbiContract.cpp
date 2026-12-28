@@ -9,49 +9,17 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <Windows.h>
+#include "Il2CppAbiContract.h"
 
-#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <new>
 #include <thread>
-
-#ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-namespace {
-std::atomic<bool> g_trackAllocations{false};
-std::atomic<uint64_t> g_allocationCount{0u};
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (g_trackAllocations.load(std::memory_order_relaxed)) {
-        g_allocationCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-    void* p = std::malloc(size ? size : 1u);
-    if (!p) throw std::bad_alloc();
-    return p;
-}
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-#endif
 
 namespace {
 
 constexpr uint32_t kStripAll = 1u << 0;
 constexpr uint32_t kRejectRestoreWrite = 1u << 2;
-
-struct AbiExports {
-    uint32_t (__cdecl* getAbiVersion)() = nullptr;
-    int32_t (__cdecl* initialize)(const UgevrIl2CppRigInitParams*) = nullptr;
-    int32_t (__cdecl* shutdown)() = nullptr;
-    int32_t (__cdecl* readDiagnostics)(UgevrIl2CppRigDiagnosticsC*) = nullptr;
-    int32_t (__cdecl* readWorldPose)(void*, UgevrIl2CppRigPoseC*) = nullptr;
-    int32_t (__cdecl* readLocalPose)(void*, UgevrIl2CppRigPoseC*) = nullptr;
-    int32_t (__cdecl* writeWorldPose)(void*, const UgevrIl2CppRigPoseC*) = nullptr;
-    int32_t (__cdecl* writeLocalPose)(void*, const UgevrIl2CppRigPoseC*) = nullptr;
-    int32_t (__cdecl* restoreMount)(void*) = nullptr;
-    int32_t (__cdecl* restoreAll)(UgevrIl2CppRigRestoreSummaryC*) = nullptr;
-};
 
 using ReentrancyHookFn = void(__cdecl*)();
 
@@ -65,40 +33,6 @@ struct MockExports {
     uint32_t (*gcHandleFreeCalls)() = nullptr;
     uint32_t (*totalIcallCalls)() = nullptr;
 };
-
-bool LoadAbiExports(HMODULE dll, AbiExports& out) {
-#ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-    (void)dll;
-    out.getAbiVersion = &UgevrIl2CppRig_GetAbiVersion;
-    out.initialize = &UgevrIl2CppRig_Initialize;
-    out.shutdown = &UgevrIl2CppRig_Shutdown;
-    out.readDiagnostics = &UgevrIl2CppRig_ReadDiagnostics;
-    out.readWorldPose = &UgevrIl2CppRig_ReadWorldPose;
-    out.readLocalPose = &UgevrIl2CppRig_ReadLocalPose;
-    out.writeWorldPose = &UgevrIl2CppRig_WriteWorldPose;
-    out.writeLocalPose = &UgevrIl2CppRig_WriteLocalPose;
-    out.restoreMount = &UgevrIl2CppRig_RestoreMount;
-    out.restoreAll = &UgevrIl2CppRig_RestoreAll;
-    return true;
-#else
-    auto load = [dll](const char* name) -> void* {
-        return reinterpret_cast<void*>(GetProcAddress(dll, name));
-    };
-    out.getAbiVersion = reinterpret_cast<decltype(out.getAbiVersion)>(load("UgevrIl2CppRig_GetAbiVersion"));
-    out.initialize = reinterpret_cast<decltype(out.initialize)>(load("UgevrIl2CppRig_Initialize"));
-    out.shutdown = reinterpret_cast<decltype(out.shutdown)>(load("UgevrIl2CppRig_Shutdown"));
-    out.readDiagnostics = reinterpret_cast<decltype(out.readDiagnostics)>(load("UgevrIl2CppRig_ReadDiagnostics"));
-    out.readWorldPose = reinterpret_cast<decltype(out.readWorldPose)>(load("UgevrIl2CppRig_ReadWorldPose"));
-    out.readLocalPose = reinterpret_cast<decltype(out.readLocalPose)>(load("UgevrIl2CppRig_ReadLocalPose"));
-    out.writeWorldPose = reinterpret_cast<decltype(out.writeWorldPose)>(load("UgevrIl2CppRig_WriteWorldPose"));
-    out.writeLocalPose = reinterpret_cast<decltype(out.writeLocalPose)>(load("UgevrIl2CppRig_WriteLocalPose"));
-    out.restoreMount = reinterpret_cast<decltype(out.restoreMount)>(load("UgevrIl2CppRig_RestoreMount"));
-    out.restoreAll = reinterpret_cast<decltype(out.restoreAll)>(load("UgevrIl2CppRig_RestoreAll"));
-    return out.getAbiVersion && out.initialize && out.shutdown && out.readDiagnostics &&
-           out.readWorldPose && out.readLocalPose && out.writeWorldPose && out.writeLocalPose &&
-           out.restoreMount && out.restoreAll;
-#endif
-}
 
 bool LoadMockExports(HMODULE mod, MockExports& out) {
     auto load = [mod](const char* name) -> void* {
@@ -130,10 +64,10 @@ void __cdecl ReentrancyCallback() {
     g_reenterRan = true;
     UgevrIl2CppRigDiagnosticsC diag{sizeof(diag), UGEVR_IL2CPP_CAMERA_RIG_ABI_VERSION};
     UgevrIl2CppRigPoseC p{};
-    g_reenterDiagBusy = (g_reenterAbi->readDiagnostics(&diag) == UgevrIl2CppRig_Busy);
-    g_reenterShutdownBusy = (g_reenterAbi->shutdown() == UgevrIl2CppRig_Busy);
-    g_reenterReadLocalBusy = (g_reenterAbi->readLocalPose(g_reenterMount, &p) == UgevrIl2CppRig_Busy);
-    g_reenterRestoreAllBusy = (g_reenterAbi->restoreAll(nullptr) == UgevrIl2CppRig_Busy);
+    g_reenterDiagBusy = (g_reenterAbi->ReadDiagnostics(&diag) == UgevrIl2CppRig_Busy);
+    g_reenterShutdownBusy = (g_reenterAbi->Shutdown() == UgevrIl2CppRig_Busy);
+    g_reenterReadLocalBusy = (g_reenterAbi->ReadLocalPose(g_reenterMount, &p) == UgevrIl2CppRig_Busy);
+    g_reenterRestoreAllBusy = (g_reenterAbi->RestoreAll(nullptr) == UgevrIl2CppRig_Busy);
 }
 
 bool Near(float a, float b) noexcept { return std::fabs(a - b) <= 1e-3f; }
@@ -155,26 +89,26 @@ int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, uint32_t expe
     UgevrIl2CppRigPoseC vrLeft{-0.25f, -0.2f, 0.45f, 0.0f, 0.0f, invSqrt2, invSqrt2};
 
     // 1. ABI version, struct-size, and invalid override checks
-    if (abi.getAbiVersion() != UGEVR_IL2CPP_CAMERA_RIG_ABI_VERSION) { rc = 12; goto cleanup; }
+    if (abi.GetAbiVersion() != UGEVR_IL2CPP_CAMERA_RIG_ABI_VERSION) { rc = 12; goto cleanup; }
     {
         UgevrIl2CppRigInitParams badVer{sizeof(UgevrIl2CppRigInitParams), 99u, mockMod, 0u, 0u};
-        if (abi.initialize(&badVer) != UgevrIl2CppRig_AbiVersionMismatch) { rc = 13; goto cleanup; }
+        if (abi.Initialize(&badVer) != UgevrIl2CppRig_AbiVersionMismatch) { rc = 13; goto cleanup; }
 
         UgevrIl2CppRigInitParams badSz{12u, UGEVR_IL2CPP_CAMERA_RIG_ABI_VERSION, mockMod, 0u, 0u};
-        if (abi.initialize(&badSz) != UgevrIl2CppRig_StructSizeMismatch) { rc = 14; goto cleanup; }
+        if (abi.Initialize(&badSz) != UgevrIl2CppRig_StructSizeMismatch) { rc = 14; goto cleanup; }
 
         UgevrIl2CppRigInitParams badMode{sizeof(UgevrIl2CppRigInitParams), UGEVR_IL2CPP_CAMERA_RIG_ABI_VERSION, mockMod, 9u, 0u};
-        if (abi.initialize(&badMode) != UgevrIl2CppRig_InvalidValue) { rc = 15; goto cleanup; }
+        if (abi.Initialize(&badMode) != UgevrIl2CppRig_InvalidValue) { rc = 15; goto cleanup; }
     }
 
     // 2. Clean Initialize + Diagnostics
     {
         UgevrIl2CppRigInitParams p{sizeof(p), UGEVR_IL2CPP_CAMERA_RIG_ABI_VERSION, mockMod, 0u, 0u};
-        if (abi.initialize(&p) != UgevrIl2CppRig_Ok) { rc = 16; goto cleanup; }
-        if (abi.initialize(&p) != UgevrIl2CppRig_AlreadyInitialized) { rc = 17; goto cleanup; }
+        if (abi.Initialize(&p) != UgevrIl2CppRig_Ok) { rc = 16; goto cleanup; }
+        if (abi.Initialize(&p) != UgevrIl2CppRig_AlreadyInitialized) { rc = 17; goto cleanup; }
 
         UgevrIl2CppRigDiagnosticsC diag{sizeof(diag), UGEVR_IL2CPP_CAMERA_RIG_ABI_VERSION};
-        if (abi.readDiagnostics(&diag) != UgevrIl2CppRig_Ok ||
+        if (abi.ReadDiagnostics(&diag) != UgevrIl2CppRig_Ok ||
             diag.initialized != 1u || diag.abiMode != expectedAbiMode ||
             diag.supportsReversibleWorldWrite != 1u || diag.supportsReversibleLocalWrite != 1u) {
             rc = 18; goto cleanup;
@@ -184,14 +118,14 @@ int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, uint32_t expe
     // 3. World + Local pose read/write + single-mount RestoreMount
     {
         UgevrIl2CppRigPoseC cur{};
-        if (abi.readWorldPose(mock.getRigRoot(), &cur) != UgevrIl2CppRig_Ok || !Near(cur.posX, 1.0f)) { rc = 20; goto cleanup; }
-        if (abi.writeWorldPose(mock.getRigRoot(), &vrRoot) != UgevrIl2CppRig_Ok ||
-            abi.writeLocalPose(mock.getLeftHand(), &vrLeft) != UgevrIl2CppRig_Ok) {
+        if (abi.ReadWorldPose(mock.getRigRoot(), &cur) != UgevrIl2CppRig_Ok || !Near(cur.posX, 1.0f)) { rc = 20; goto cleanup; }
+        if (abi.WriteWorldPose(mock.getRigRoot(), &vrRoot) != UgevrIl2CppRig_Ok ||
+            abi.WriteLocalPose(mock.getLeftHand(), &vrLeft) != UgevrIl2CppRig_Ok) {
             rc = 21; goto cleanup;
         }
-        if (abi.readWorldPose(mock.getRigRoot(), &cur) != UgevrIl2CppRig_Ok || !Near(cur.posX, 2.0f)) { rc = 22; goto cleanup; }
-        if (abi.restoreMount(mock.getLeftHand()) != UgevrIl2CppRig_Ok) { rc = 23; goto cleanup; }
-        if (abi.readLocalPose(mock.getLeftHand(), &cur) != UgevrIl2CppRig_Ok || !Near(cur.posX, -0.3f)) { rc = 24; goto cleanup; }
+        if (abi.ReadWorldPose(mock.getRigRoot(), &cur) != UgevrIl2CppRig_Ok || !Near(cur.posX, 2.0f)) { rc = 22; goto cleanup; }
+        if (abi.RestoreMount(mock.getLeftHand()) != UgevrIl2CppRig_Ok) { rc = 23; goto cleanup; }
+        if (abi.ReadLocalPose(mock.getLeftHand(), &cur) != UgevrIl2CppRig_Ok || !Near(cur.posX, -0.3f)) { rc = 24; goto cleanup; }
     }
 
     // 4. Same-thread reentrancy Busy guard (exclusive + shared ReadDiagnostics)
@@ -206,7 +140,7 @@ int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, uint32_t expe
         mock.setReentrancyHook(&ReentrancyCallback);
 
         UgevrIl2CppRigPoseC p{};
-        const int32_t st = abi.readWorldPose(mock.getRigRoot(), &p);
+        const int32_t st = abi.ReadWorldPose(mock.getRigRoot(), &p);
         mock.setReentrancyHook(nullptr);
         g_reenterAbi = nullptr;
 
@@ -224,14 +158,14 @@ int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, uint32_t expe
             UgevrIl2CppRigPoseC p{};
             UgevrIl2CppRigRestoreSummaryC sum{sizeof(sum), UGEVR_IL2CPP_CAMERA_RIG_ABI_VERSION};
             UgevrIl2CppRigDiagnosticsC diag{sizeof(diag), UGEVR_IL2CPP_CAMERA_RIG_ABI_VERSION};
-            if (abi.readWorldPose(mock.getRigRoot(), &p) != UgevrIl2CppRig_WrongThread) { wtRc = 1; return; }
-            if (abi.readLocalPose(mock.getLeftHand(), &p) != UgevrIl2CppRig_WrongThread) { wtRc = 2; return; }
-            if (abi.writeWorldPose(mock.getRigRoot(), &vrRoot) != UgevrIl2CppRig_WrongThread) { wtRc = 3; return; }
-            if (abi.writeLocalPose(mock.getLeftHand(), &vrLeft) != UgevrIl2CppRig_WrongThread) { wtRc = 4; return; }
-            if (abi.restoreMount(mock.getRigRoot()) != UgevrIl2CppRig_WrongThread) { wtRc = 5; return; }
-            if (abi.restoreAll(&sum) != UgevrIl2CppRig_WrongThread) { wtRc = 6; return; }
-            if (abi.shutdown() != UgevrIl2CppRig_WrongThread) { wtRc = 7; return; }
-            if (abi.readDiagnostics(&diag) != UgevrIl2CppRig_Ok || diag.initialized != 1u) { wtRc = 8; return; }
+            if (abi.ReadWorldPose(mock.getRigRoot(), &p) != UgevrIl2CppRig_WrongThread) { wtRc = 1; return; }
+            if (abi.ReadLocalPose(mock.getLeftHand(), &p) != UgevrIl2CppRig_WrongThread) { wtRc = 2; return; }
+            if (abi.WriteWorldPose(mock.getRigRoot(), &vrRoot) != UgevrIl2CppRig_WrongThread) { wtRc = 3; return; }
+            if (abi.WriteLocalPose(mock.getLeftHand(), &vrLeft) != UgevrIl2CppRig_WrongThread) { wtRc = 4; return; }
+            if (abi.RestoreMount(mock.getRigRoot()) != UgevrIl2CppRig_WrongThread) { wtRc = 5; return; }
+            if (abi.RestoreAll(&sum) != UgevrIl2CppRig_WrongThread) { wtRc = 6; return; }
+            if (abi.Shutdown() != UgevrIl2CppRig_WrongThread) { wtRc = 7; return; }
+            if (abi.ReadDiagnostics(&diag) != UgevrIl2CppRig_Ok || diag.initialized != 1u) { wtRc = 8; return; }
         });
         worker.join();
         if (wtRc.load() != 0) { rc = 35; goto cleanup; }
@@ -240,33 +174,33 @@ int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, uint32_t expe
     // 6. 1,000-frame steady-state 0-alloc probe through C-ABI surface
     {
 #ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-        g_allocationCount.store(0u, std::memory_order_relaxed);
-        g_trackAllocations.store(true, std::memory_order_release);
+        g_allocCount.store(0u, std::memory_order_relaxed);
+        g_countAllocs.store(true, std::memory_order_release);
         int* probe = new int(23);
         delete probe;
-        g_trackAllocations.store(false, std::memory_order_release);
-        if (g_allocationCount.load(std::memory_order_acquire) == 0u) { rc = 40; goto cleanup; }
-        g_allocationCount.store(0u, std::memory_order_relaxed);
-        g_trackAllocations.store(true, std::memory_order_release);
+        g_countAllocs.store(false, std::memory_order_release);
+        if (g_allocCount.load(std::memory_order_acquire) == 0u) { rc = 40; goto cleanup; }
+        g_allocCount.store(0u, std::memory_order_relaxed);
+        g_countAllocs.store(true, std::memory_order_release);
 #endif
         for (int f = 0; f < 1000; ++f) {
             UgevrIl2CppRigPoseC cur{};
             UgevrIl2CppRigDiagnosticsC diag{sizeof(diag), UGEVR_IL2CPP_CAMERA_RIG_ABI_VERSION};
             UgevrIl2CppRigPoseC nextRoot{2.0f + static_cast<float>(f % 5) * 0.01f, 1.85f, 3.0f, 0.0f, invSqrt2, 0.0f, invSqrt2};
-            if (abi.readWorldPose(mock.getRigRoot(), &cur) != UgevrIl2CppRig_Ok ||
-                abi.writeWorldPose(mock.getRigRoot(), &nextRoot) != UgevrIl2CppRig_Ok ||
-                abi.readDiagnostics(&diag) != UgevrIl2CppRig_Ok) {
+            if (abi.ReadWorldPose(mock.getRigRoot(), &cur) != UgevrIl2CppRig_Ok ||
+                abi.WriteWorldPose(mock.getRigRoot(), &nextRoot) != UgevrIl2CppRig_Ok ||
+                abi.ReadDiagnostics(&diag) != UgevrIl2CppRig_Ok) {
 #ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-                g_trackAllocations.store(false, std::memory_order_release);
+                g_countAllocs.store(false, std::memory_order_release);
 #endif
                 rc = 41; goto cleanup;
             }
         }
 #ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-        g_trackAllocations.store(false, std::memory_order_release);
-        if (g_allocationCount.load(std::memory_order_acquire) != 0u) {
+        g_countAllocs.store(false, std::memory_order_release);
+        if (g_allocCount.load(std::memory_order_acquire) != 0u) {
             std::fprintf(stderr, "1000-frame C-ABI steady-state allocated %llu times\n",
-                         static_cast<unsigned long long>(g_allocationCount.load()));
+                         static_cast<unsigned long long>(g_allocCount.load()));
             rc = 42; goto cleanup;
         }
 #endif
@@ -275,33 +209,33 @@ int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, uint32_t expe
     // 7. Failed-restore quiescing Shutdown() retry
     {
         mock.setFlags(kRejectRestoreWrite);
-        if (abi.shutdown() != UgevrIl2CppRig_WriteVerificationFailed) { rc = 50; goto cleanup; }
+        if (abi.Shutdown() != UgevrIl2CppRig_WriteVerificationFailed) { rc = 50; goto cleanup; }
 
         UgevrIl2CppRigDiagnosticsC diag{sizeof(diag), UGEVR_IL2CPP_CAMERA_RIG_ABI_VERSION};
-        if (abi.readDiagnostics(&diag) != UgevrIl2CppRig_Ok ||
+        if (abi.ReadDiagnostics(&diag) != UgevrIl2CppRig_Ok ||
             diag.initialized != 1u || diag.shuttingDown != 1u || diag.trackedMountCount != 1u) {
             rc = 51; goto cleanup;
         }
-        if (abi.writeWorldPose(mock.getRigRoot(), &vrRoot) != UgevrIl2CppRig_ShuttingDown ||
-            abi.writeLocalPose(mock.getLeftHand(), &vrLeft) != UgevrIl2CppRig_ShuttingDown) {
+        if (abi.WriteWorldPose(mock.getRigRoot(), &vrRoot) != UgevrIl2CppRig_ShuttingDown ||
+            abi.WriteLocalPose(mock.getLeftHand(), &vrLeft) != UgevrIl2CppRig_ShuttingDown) {
             rc = 52; goto cleanup;
         }
 
         mock.setFlags(0u);
-        if (abi.shutdown() != UgevrIl2CppRig_Ok) { rc = 53; goto cleanup; }
+        if (abi.Shutdown() != UgevrIl2CppRig_Ok) { rc = 53; goto cleanup; }
         if (mock.activeGcHandles() != 0u) { rc = 54; goto cleanup; }
-        if (abi.readDiagnostics(&diag) != UgevrIl2CppRig_Ok || diag.initialized != 0u) { rc = 55; goto cleanup; }
+        if (abi.ReadDiagnostics(&diag) != UgevrIl2CppRig_Ok || diag.initialized != 0u) { rc = 55; goto cleanup; }
     }
 
     // 8. Stripped icalls fail-closed
     {
         mock.resetState(kStripAll);
         UgevrIl2CppRigInitParams p{sizeof(p), UGEVR_IL2CPP_CAMERA_RIG_ABI_VERSION, mockMod, 0u, 0u};
-        if (abi.initialize(&p) != UgevrIl2CppRig_MissingCapabilities) { rc = 60; goto cleanup; }
+        if (abi.Initialize(&p) != UgevrIl2CppRig_MissingCapabilities) { rc = 60; goto cleanup; }
     }
 
 cleanup:
-    (void)abi.shutdown();
+    (void)abi.Shutdown();
     FreeLibrary(mockMod);
     return rc;
 }
@@ -322,10 +256,10 @@ int TestOffThreadUnloadCustody() {
 
     mock.resetState(0u);
     UgevrIl2CppRigInitParams p{sizeof(p), UGEVR_IL2CPP_CAMERA_RIG_ABI_VERSION, mockMod, 0u, 0u};
-    if (abi.initialize(&p) != UgevrIl2CppRig_Ok) return 72;
+    if (abi.Initialize(&p) != UgevrIl2CppRig_Ok) return 72;
 
     UgevrIl2CppRigPoseC vrRoot{2.0f, 1.85f, 3.0f, 0.0f, 0.0f, 0.0f, 1.0f};
-    if (abi.writeWorldPose(mock.getRigRoot(), &vrRoot) != UgevrIl2CppRig_Ok) return 73;
+    if (abi.WriteWorldPose(mock.getRigRoot(), &vrRoot) != UgevrIl2CppRig_Ok) return 73;
 
     const uint32_t activeBefore = mock.activeGcHandles();
     const uint32_t freesBefore = mock.gcHandleFreeCalls();

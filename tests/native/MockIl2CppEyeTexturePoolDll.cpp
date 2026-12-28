@@ -11,31 +11,9 @@
 #endif
 #include <Windows.h>
 
-#define MOCK_EXPORT extern "C" __declspec(dllexport)
+#include "MockIl2CppDomain.h"
 
 namespace {
-
-struct MockClass {
-    const char* ns;
-    const char* name;
-    MockClass* parent;
-};
-
-struct MockField {
-    const char* name;
-    size_t offset;
-};
-
-struct MockImage { const char* name; };
-struct MockAssembly { MockImage* image; };
-struct MockDomain { int id; };
-
-struct MockManagedObject {
-    MockClass* klass;
-    void* monitor;
-    void* cachedPtr; // offset 16 == Il2CppRuntimeApi::kMinCachedPtrOffset
-};
-static_assert(offsetof(MockManagedObject, cachedPtr) == 16u, "m_CachedPtr must be at offset 16");
 
 struct MockNativeRenderTexture {
     MockManagedObject* managedSelf;
@@ -62,17 +40,8 @@ constexpr uint32_t kNullSecondGpuPtr = 1u << 5;      // Right eye Create() succe
 constexpr uint32_t kAliasSecondGpuPtr = 1u << 6;     // Right eye returns same GPU ptr as Left eye
 constexpr uint32_t kClampAaTo4 = 1u << 7;            // Simulates Unity clamping AA=8 down to 4
 
-MockDomain g_domain{1};
-MockImage g_coreImage{"UnityEngine.CoreModule.dll"};
-MockAssembly g_coreAssembly{&g_coreImage};
-const MockAssembly* g_assemblies[] = {&g_coreAssembly};
-
-MockClass g_systemObjectClass{"System", "Object", nullptr};
-MockClass g_unityObjectClass{"UnityEngine", "Object", &g_systemObjectClass};
 MockClass g_textureClass{"UnityEngine", "Texture", &g_unityObjectClass};
 MockClass g_renderTextureClass{"UnityEngine", "RenderTexture", &g_textureClass};
-
-MockField g_cachedPtrField{"m_CachedPtr", offsetof(MockManagedObject, cachedPtr)};
 
 constexpr uint32_t kPoolCap = 64u;
 MockManagedObject g_managedPool[kPoolCap]{};
@@ -266,18 +235,6 @@ void Icall_DestroyImmediate(void* self, uint8_t) {
 } // namespace
 
 // --- IL2CPP Runtime C-API exports ---
-MOCK_EXPORT void* il2cpp_domain_get() { return &g_domain; }
-MOCK_EXPORT const void** il2cpp_domain_get_assemblies(const void* domain, size_t* size) {
-    if (!domain || !size) return nullptr;
-    *size = 1u;
-    return reinterpret_cast<const void**>(g_assemblies);
-}
-MOCK_EXPORT const void* il2cpp_assembly_get_image(const void* assembly) {
-    return assembly ? static_cast<const MockAssembly*>(assembly)->image : nullptr;
-}
-MOCK_EXPORT const char* il2cpp_image_get_name(const void* image) {
-    return image ? static_cast<const MockImage*>(image)->name : nullptr;
-}
 MOCK_EXPORT void* il2cpp_class_from_name(const void* image, const char* ns, const char* name) {
     if (!image || !ns || !name) return nullptr;
     if (std::strcmp(ns, "UnityEngine") == 0) {
@@ -286,36 +243,6 @@ MOCK_EXPORT void* il2cpp_class_from_name(const void* image, const char* ns, cons
         if (std::strcmp(name, "RenderTexture") == 0) return &g_renderTextureClass;
     }
     return nullptr;
-}
-MOCK_EXPORT const char* il2cpp_class_get_name(void* klass) {
-    return klass ? static_cast<MockClass*>(klass)->name : nullptr;
-}
-MOCK_EXPORT const char* il2cpp_class_get_namespace(void* klass) {
-    return klass ? static_cast<MockClass*>(klass)->ns : nullptr;
-}
-MOCK_EXPORT void* il2cpp_class_get_parent(void* klass) {
-    return klass ? static_cast<MockClass*>(klass)->parent : nullptr;
-}
-MOCK_EXPORT bool il2cpp_class_is_subclass_of(void* klass, void* baseClass, bool) {
-    auto* cur = static_cast<MockClass*>(klass);
-    auto* target = static_cast<MockClass*>(baseClass);
-    while (cur) {
-        if (cur == target) return true;
-        cur = cur->parent;
-    }
-    return false;
-}
-MOCK_EXPORT void* il2cpp_class_get_field_from_name(void* klass, const char* name) {
-    if (klass == &g_unityObjectClass && name && std::strcmp(name, "m_CachedPtr") == 0) {
-        return &g_cachedPtrField;
-    }
-    return nullptr;
-}
-MOCK_EXPORT size_t il2cpp_field_get_offset(void* field) {
-    return field ? static_cast<MockField*>(field)->offset : 0u;
-}
-MOCK_EXPORT void* il2cpp_object_get_class(void* obj) {
-    return obj ? static_cast<MockManagedObject*>(obj)->klass : nullptr;
 }
 
 MOCK_EXPORT void* il2cpp_object_new(void* klass) {

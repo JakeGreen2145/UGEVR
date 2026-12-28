@@ -12,7 +12,7 @@
 #endif
 #include <Windows.h>
 
-#define MOCK_EXPORT extern "C" __declspec(dllexport)
+#include "MockIl2CppDomain.h"
 
 namespace {
 
@@ -20,34 +20,12 @@ struct MockVec3 { float x, y, z; };
 struct MockQuat { float x, y, z, w; };
 struct MockMat4 { float m[16]; };
 
-struct MockClass {
-    const char* ns;
-    const char* name;
-    MockClass* parent;
-};
-
-struct MockField {
-    const char* name;
-    size_t offset;
-};
-
-struct MockImage { const char* name; };
-struct MockAssembly { MockImage* image; };
-struct MockDomain { int id; };
-
 struct MockIl2CppString {
     void* klass;
     void* monitor;
     int32_t length;
     wchar_t chars[64];
 };
-
-struct MockManagedObject {
-    MockClass* klass;
-    void* monitor;
-    void* cachedPtr; // offset 16 == Il2CppRuntimeApi::kMinCachedPtrOffset
-};
-static_assert(offsetof(MockManagedObject, cachedPtr) == 16u, "m_CachedPtr must be at offset 16");
 
 struct MockCameraArray {
     void* klass;
@@ -111,13 +89,6 @@ struct MockNativeCamera {
 
 using namespace stereo_mock;
 
-MockDomain g_domain{1};
-MockImage g_coreImage{"UnityEngine.CoreModule.dll"};
-MockAssembly g_coreAssembly{&g_coreImage};
-const MockAssembly* g_assemblies[] = {&g_coreAssembly};
-
-MockClass g_systemObjectClass{"System", "Object", nullptr};
-MockClass g_unityObjectClass{"UnityEngine", "Object", &g_systemObjectClass};
 MockClass g_scriptableObjectClass{"UnityEngine", "ScriptableObject", &g_unityObjectClass};
 MockClass g_componentClass{"UnityEngine", "Component", &g_unityObjectClass};
 MockClass g_behaviourClass{"UnityEngine", "Behaviour", &g_componentClass};
@@ -130,7 +101,6 @@ MockClass g_rpBaseClass{"UnityEngine.Rendering", "RenderPipeline", &g_systemObje
 MockClass g_urpAssetClass{"UnityEngine.Rendering.Universal", "UniversalRenderPipelineAsset", &g_rpAssetBaseClass};
 MockClass g_hdrpAssetClass{"UnityEngine.Rendering.HighDefinition", "HDRenderPipelineAsset", &g_rpAssetBaseClass};
 
-MockField g_cachedPtrField{"m_CachedPtr", offsetof(MockManagedObject, cachedPtr)};
 MockIl2CppString g_unityVersionStr{};
 
 // SRP assets
@@ -389,14 +359,6 @@ void Icall_DestroyImmediate(void* s, uint8_t) {
 } // namespace
 
 // --- IL2CPP Runtime C-API exports ---
-MOCK_EXPORT void* il2cpp_domain_get() { return &g_domain; }
-MOCK_EXPORT const void** il2cpp_domain_get_assemblies(const void* domain, size_t* size) {
-    if (!domain || !size) return nullptr;
-    *size = 1u;
-    return reinterpret_cast<const void**>(g_assemblies);
-}
-MOCK_EXPORT const void* il2cpp_assembly_get_image(const void* a) { return a ? static_cast<const MockAssembly*>(a)->image : nullptr; }
-MOCK_EXPORT const char* il2cpp_image_get_name(const void* i) { return i ? static_cast<const MockImage*>(i)->name : nullptr; }
 MOCK_EXPORT void* il2cpp_class_from_name(const void* img, const char* ns, const char* name) {
     if (!img || !ns || !name) return nullptr;
     if (std::strcmp(ns, "UnityEngine") == 0) {
@@ -415,20 +377,6 @@ MOCK_EXPORT void* il2cpp_class_from_name(const void* img, const char* ns, const 
     }
     return nullptr;
 }
-MOCK_EXPORT const char* il2cpp_class_get_name(void* k) { return k ? static_cast<MockClass*>(k)->name : nullptr; }
-MOCK_EXPORT const char* il2cpp_class_get_namespace(void* k) { return k ? static_cast<MockClass*>(k)->ns : nullptr; }
-MOCK_EXPORT void* il2cpp_class_get_parent(void* k) { return k ? static_cast<MockClass*>(k)->parent : nullptr; }
-MOCK_EXPORT bool il2cpp_class_is_subclass_of(void* k, void* b, bool) {
-    for (auto* c = static_cast<MockClass*>(k); c; c = c->parent) {
-        if (c == static_cast<MockClass*>(b)) return true;
-    }
-    return false;
-}
-MOCK_EXPORT void* il2cpp_class_get_field_from_name(void* k, const char* n) {
-    return (k == &g_unityObjectClass && n && std::strcmp(n, "m_CachedPtr") == 0) ? &g_cachedPtrField : nullptr;
-}
-MOCK_EXPORT size_t il2cpp_field_get_offset(void* f) { return f ? static_cast<MockField*>(f)->offset : 0u; }
-MOCK_EXPORT void* il2cpp_object_get_class(void* o) { return o ? static_cast<MockManagedObject*>(o)->klass : nullptr; }
 MOCK_EXPORT const wchar_t* il2cpp_string_chars(void* s) { return s ? static_cast<MockIl2CppString*>(s)->chars : nullptr; }
 MOCK_EXPORT int32_t il2cpp_string_length(void* s) { return s ? static_cast<MockIl2CppString*>(s)->length : 0; }
 MOCK_EXPORT void* il2cpp_array_new(void*, uintptr_t len) {

@@ -116,16 +116,7 @@ namespace Ugevr.Il2Cpp
 
         readonly NativeClientLifetime<UgevrIl2CppRigStatus> lifetime;
 
-        readonly delegate* unmanaged[Cdecl]<uint> fnGetAbiVersion;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppRigInitParamsNative*, int> fnInitialize;
-        readonly delegate* unmanaged[Cdecl]<int> fnShutdown;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppRigDiagnosticsNative*, int> fnReadDiagnostics;
-        readonly delegate* unmanaged[Cdecl]<IntPtr, UgevrIl2CppRigPoseNative*, int> fnReadWorldPose;
-        readonly delegate* unmanaged[Cdecl]<IntPtr, UgevrIl2CppRigPoseNative*, int> fnReadLocalPose;
-        readonly delegate* unmanaged[Cdecl]<IntPtr, UgevrIl2CppRigPoseNative*, int> fnWriteWorldPose;
-        readonly delegate* unmanaged[Cdecl]<IntPtr, UgevrIl2CppRigPoseNative*, int> fnWriteLocalPose;
-        readonly delegate* unmanaged[Cdecl]<IntPtr, int> fnRestoreMount;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppRigRestoreSummaryNative*, int> fnRestoreAll;
+        readonly Il2CppCameraRigApi api;
 
         // Deterministic concurrency test seam invoked after ReadDiagnostics() admission
         // and before invoking the native export. Always null in production.
@@ -144,18 +135,8 @@ namespace Ugevr.Il2Cpp
             IntPtr handle = NativeLibrary.Load(dllPath);
             try
             {
-                fnGetAbiVersion = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(handle, "UgevrIl2CppRig_GetAbiVersion");
-                fnInitialize = (delegate* unmanaged[Cdecl]<UgevrIl2CppRigInitParamsNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppRig_Initialize");
-                fnShutdown = (delegate* unmanaged[Cdecl]<int>)NativeLibrary.GetExport(handle, "UgevrIl2CppRig_Shutdown");
-                fnReadDiagnostics = (delegate* unmanaged[Cdecl]<UgevrIl2CppRigDiagnosticsNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppRig_ReadDiagnostics");
-                fnReadWorldPose = (delegate* unmanaged[Cdecl]<IntPtr, UgevrIl2CppRigPoseNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppRig_ReadWorldPose");
-                fnReadLocalPose = (delegate* unmanaged[Cdecl]<IntPtr, UgevrIl2CppRigPoseNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppRig_ReadLocalPose");
-                fnWriteWorldPose = (delegate* unmanaged[Cdecl]<IntPtr, UgevrIl2CppRigPoseNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppRig_WriteWorldPose");
-                fnWriteLocalPose = (delegate* unmanaged[Cdecl]<IntPtr, UgevrIl2CppRigPoseNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppRig_WriteLocalPose");
-                fnRestoreMount = (delegate* unmanaged[Cdecl]<IntPtr, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppRig_RestoreMount");
-                fnRestoreAll = (delegate* unmanaged[Cdecl]<UgevrIl2CppRigRestoreSummaryNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppRig_RestoreAll");
-
-                uint ver = fnGetAbiVersion();
+                api = new Il2CppCameraRigApi(handle);
+                uint ver = api.GetAbiVersion();
                 if (ver != ExpectedAbiVersion)
                 {
                     throw new InvalidOperationException(
@@ -185,7 +166,7 @@ namespace Ugevr.Il2Cpp
             p.AbiVersion = ExpectedAbiVersion;
             p.GameAssemblyModule = gameAssemblyModule;
             p.AbiOverride = (uint)abiOverride;
-            return (UgevrIl2CppRigStatus)fnInitialize(&p);
+            return (UgevrIl2CppRigStatus)api.Initialize(&p);
         }
 
         public UgevrIl2CppRigStatus InitializeRaw(ref UgevrIl2CppRigInitParamsNative rawParams)
@@ -194,7 +175,7 @@ namespace Ugevr.Il2Cpp
             if (!call.Admitted) return call.Rejection;
             fixed (UgevrIl2CppRigInitParamsNative* p = &rawParams)
             {
-                return (UgevrIl2CppRigStatus)fnInitialize(p);
+                return (UgevrIl2CppRigStatus)api.Initialize(p);
             }
         }
 
@@ -203,12 +184,12 @@ namespace Ugevr.Il2Cpp
             using (var call = lifetime.Enter(allowDuringShutdown: true))
             {
                 if (!call.Admitted) return call.Rejection;
-                var status = (UgevrIl2CppRigStatus)fnShutdown();
+                var status = (UgevrIl2CppRigStatus)api.Shutdown();
                 if (status != UgevrIl2CppRigStatus.Ok || !IsDisposePending) return status;
                 UgevrIl2CppRigDiagnosticsNative diag = default;
                 diag.StructSize = (uint)sizeof(UgevrIl2CppRigDiagnosticsNative);
                 diag.AbiVersion = ExpectedAbiVersion;
-                var diagnosticsStatus = (UgevrIl2CppRigStatus)fnReadDiagnostics(&diag);
+                var diagnosticsStatus = (UgevrIl2CppRigStatus)api.ReadDiagnostics(&diag);
                 if (diagnosticsStatus != UgevrIl2CppRigStatus.Ok ||
                     diag.Initialized != 0 ||
                     diag.TrackedMountCount != 0u) return status;
@@ -228,7 +209,7 @@ namespace Ugevr.Il2Cpp
             if (admittedHook != null) admittedHook();
             fixed (UgevrIl2CppRigDiagnosticsNative* p = &diagnostics)
             {
-                return (UgevrIl2CppRigStatus)fnReadDiagnostics(p);
+                return (UgevrIl2CppRigStatus)api.ReadDiagnostics(p);
             }
         }
 
@@ -240,7 +221,7 @@ namespace Ugevr.Il2Cpp
             if (!call.Admitted) return call.Rejection;
             fixed (UgevrIl2CppRigPoseNative* p = &pose)
             {
-                return (UgevrIl2CppRigStatus)fnReadWorldPose(transformObject, p);
+                return (UgevrIl2CppRigStatus)api.ReadWorldPose(transformObject, p);
             }
         }
 
@@ -252,7 +233,7 @@ namespace Ugevr.Il2Cpp
             if (!call.Admitted) return call.Rejection;
             fixed (UgevrIl2CppRigPoseNative* p = &pose)
             {
-                return (UgevrIl2CppRigStatus)fnReadLocalPose(transformObject, p);
+                return (UgevrIl2CppRigStatus)api.ReadLocalPose(transformObject, p);
             }
         }
 
@@ -263,7 +244,7 @@ namespace Ugevr.Il2Cpp
             if (!call.Admitted) return call.Rejection;
             fixed (UgevrIl2CppRigPoseNative* p = &pose)
             {
-                return (UgevrIl2CppRigStatus)fnWriteWorldPose(transformObject, p);
+                return (UgevrIl2CppRigStatus)api.WriteWorldPose(transformObject, p);
             }
         }
 
@@ -274,7 +255,7 @@ namespace Ugevr.Il2Cpp
             if (!call.Admitted) return call.Rejection;
             fixed (UgevrIl2CppRigPoseNative* p = &pose)
             {
-                return (UgevrIl2CppRigStatus)fnWriteLocalPose(transformObject, p);
+                return (UgevrIl2CppRigStatus)api.WriteLocalPose(transformObject, p);
             }
         }
 
@@ -283,7 +264,7 @@ namespace Ugevr.Il2Cpp
             if (transformObject == IntPtr.Zero) return UgevrIl2CppRigStatus.InvalidArgument;
             using var call = lifetime.Enter(allowDuringShutdown: true);
             if (!call.Admitted) return call.Rejection;
-            return (UgevrIl2CppRigStatus)fnRestoreMount(transformObject);
+            return (UgevrIl2CppRigStatus)api.RestoreMount(transformObject);
         }
 
         public UgevrIl2CppRigStatus RestoreAll(out UgevrIl2CppRigRestoreSummaryNative summary)
@@ -295,7 +276,7 @@ namespace Ugevr.Il2Cpp
             if (!call.Admitted) return call.Rejection;
             fixed (UgevrIl2CppRigRestoreSummaryNative* p = &summary)
             {
-                return (UgevrIl2CppRigStatus)fnRestoreAll(p);
+                return (UgevrIl2CppRigStatus)api.RestoreAll(p);
             }
         }
 

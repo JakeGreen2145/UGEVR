@@ -1,41 +1,15 @@
 #include "../../src/Il2CppDepthTextureAbi.h"
 
-#include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <new>
 #include <thread>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <Windows.h>
-
-#ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-namespace {
-std::atomic<bool> g_countAllocs{false};
-std::atomic<size_t> g_allocCount{0u};
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (g_countAllocs.load(std::memory_order_relaxed)) {
-        g_allocCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-    void* p = std::malloc(size == 0 ? 1u : size);
-    if (!p) throw std::bad_alloc();
-    return p;
-}
-void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
-    if (g_countAllocs.load(std::memory_order_relaxed)) {
-        g_allocCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-    return std::malloc(size == 0 ? 1u : size);
-}
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
-#endif
+#include "Il2CppAbiContract.h"
 
 namespace {
 
@@ -49,48 +23,6 @@ void Require(bool cond, const char* msg) {
         std::exit(1);
     }
 }
-
-struct AbiFunctions {
-    uint32_t (__cdecl* GetAbiVersion)() = nullptr;
-    int32_t (__cdecl* Initialize)(const UgevrIl2CppDepthInitParams*) = nullptr;
-    int32_t (__cdecl* Shutdown)() = nullptr;
-    int32_t (__cdecl* ReadDiagnostics)(UgevrIl2CppDepthDiagnosticsC*) = nullptr;
-    int32_t (__cdecl* ReadDepthTextureMode)(void*, uint32_t*) = nullptr;
-    int32_t (__cdecl* ConfigureDepthTextureMode)(void*, uint32_t, uint8_t) = nullptr;
-    int32_t (__cdecl* RestoreCamera)(void*) = nullptr;
-    int32_t (__cdecl* RestoreAll)(UgevrIl2CppDepthRestoreSummaryC*) = nullptr;
-    int32_t (__cdecl* QueryGlobalTextures)(UgevrIl2CppDepthGlobalSnapshotC*) = nullptr;
-};
-
-#ifndef UGEVR_STATIC_ZERO_ALLOC_PROBE
-void LoadAbi(HMODULE dll, AbiFunctions& fn) {
-    fn.GetAbiVersion = reinterpret_cast<decltype(fn.GetAbiVersion)>(GetProcAddress(dll, "UgevrIl2CppDepth_GetAbiVersion"));
-    fn.Initialize = reinterpret_cast<decltype(fn.Initialize)>(GetProcAddress(dll, "UgevrIl2CppDepth_Initialize"));
-    fn.Shutdown = reinterpret_cast<decltype(fn.Shutdown)>(GetProcAddress(dll, "UgevrIl2CppDepth_Shutdown"));
-    fn.ReadDiagnostics = reinterpret_cast<decltype(fn.ReadDiagnostics)>(GetProcAddress(dll, "UgevrIl2CppDepth_ReadDiagnostics"));
-    fn.ReadDepthTextureMode = reinterpret_cast<decltype(fn.ReadDepthTextureMode)>(GetProcAddress(dll, "UgevrIl2CppDepth_ReadDepthTextureMode"));
-    fn.ConfigureDepthTextureMode = reinterpret_cast<decltype(fn.ConfigureDepthTextureMode)>(GetProcAddress(dll, "UgevrIl2CppDepth_ConfigureDepthTextureMode"));
-    fn.RestoreCamera = reinterpret_cast<decltype(fn.RestoreCamera)>(GetProcAddress(dll, "UgevrIl2CppDepth_RestoreCamera"));
-    fn.RestoreAll = reinterpret_cast<decltype(fn.RestoreAll)>(GetProcAddress(dll, "UgevrIl2CppDepth_RestoreAll"));
-    fn.QueryGlobalTextures = reinterpret_cast<decltype(fn.QueryGlobalTextures)>(GetProcAddress(dll, "UgevrIl2CppDepth_QueryGlobalTextures"));
-    Require(fn.GetAbiVersion && fn.Initialize && fn.Shutdown && fn.ReadDiagnostics &&
-            fn.ReadDepthTextureMode && fn.ConfigureDepthTextureMode && fn.RestoreCamera &&
-            fn.RestoreAll && fn.QueryGlobalTextures,
-        "Missing expected UgevrIl2CppDepth_* export");
-}
-#else
-void BindStaticAbi(AbiFunctions& fn) {
-    fn.GetAbiVersion = &UgevrIl2CppDepth_GetAbiVersion;
-    fn.Initialize = &UgevrIl2CppDepth_Initialize;
-    fn.Shutdown = &UgevrIl2CppDepth_Shutdown;
-    fn.ReadDiagnostics = &UgevrIl2CppDepth_ReadDiagnostics;
-    fn.ReadDepthTextureMode = &UgevrIl2CppDepth_ReadDepthTextureMode;
-    fn.ConfigureDepthTextureMode = &UgevrIl2CppDepth_ConfigureDepthTextureMode;
-    fn.RestoreCamera = &UgevrIl2CppDepth_RestoreCamera;
-    fn.RestoreAll = &UgevrIl2CppDepth_RestoreAll;
-    fn.QueryGlobalTextures = &UgevrIl2CppDepth_QueryGlobalTextures;
-}
-#endif
 
 struct MockControls {
     HMODULE mod = nullptr;
@@ -129,7 +61,7 @@ struct MockControls {
     }
 };
 
-AbiFunctions g_reenterAbi{};
+AbiExports g_reenterAbi{};
 bool g_reenterFired = false;
 bool g_reenterSawBusyDiag = false;
 bool g_reenterSawBusyShutdown = false;
@@ -155,7 +87,7 @@ void __cdecl ReentrancyHook() {
     g_reenterSawBusyRestore = (g_reenterAbi.RestoreAll(&sum) == UgevrIl2CppDepth_Busy);
 }
 
-void RunSuite(const AbiFunctions& abi, const wchar_t* mockDllPath, bool isUnity6000) {
+void RunSuite(const AbiExports& abi, const wchar_t* mockDllPath, bool isUnity6000) {
     MockControls mock;
     mock.Load(mockDllPath);
 
@@ -352,8 +284,8 @@ void TestOffThreadDllUnloadCustody(const wchar_t* abiDllPath, const wchar_t* moc
 
     HMODULE dll = LoadLibraryW(abiDllPath);
     Require(dll != nullptr, "LoadLibraryW UgevrIl2CppDepthTexture.dll failed");
-    AbiFunctions abi{};
-    LoadAbi(dll, abi);
+    AbiExports abi{};
+    Require(LoadAbiExports(dll, abi), "Missing ABI export");
 
     UgevrIl2CppDepthInitParams p{};
     p.structSize = sizeof(p);
@@ -382,8 +314,8 @@ int wmain(int argc, wchar_t** argv) {
         std::fprintf(stderr, "Usage: Il2CppDepthTextureAbiZeroAlloc.exe <mock2021.dll> <mock6000.dll>\n");
         return 2;
     }
-    AbiFunctions abi{};
-    BindStaticAbi(abi);
+    AbiExports abi{};
+    Require(LoadAbiExports(nullptr, abi), "Missing static ABI export");
     RunSuite(abi, argv[1], false);
     RunSuite(abi, argv[2], true);
     std::printf("Il2CppDepthTextureAbi 1000-frame 0-alloc probe passed (Direct 2018-2023 + Unity 6000 _Injected)\n");
@@ -395,8 +327,8 @@ int wmain(int argc, wchar_t** argv) {
     {
         HMODULE dll = LoadLibraryW(argv[1]);
         Require(dll != nullptr, "LoadLibraryW UgevrIl2CppDepthTexture.dll failed");
-        AbiFunctions abi{};
-        LoadAbi(dll, abi);
+        AbiExports abi{};
+        Require(LoadAbiExports(dll, abi), "Missing ABI export");
         RunSuite(abi, argv[2], false);
         RunSuite(abi, argv[3], true);
         FreeLibrary(dll);
