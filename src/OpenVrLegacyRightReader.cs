@@ -1,6 +1,4 @@
 using System;
-using System.Runtime.InteropServices;
-using System.Text;
 using Valve.VR;
 
 namespace Ugevr
@@ -9,27 +7,11 @@ namespace Ugevr
     {
         const ulong AButton=1UL<<(int)EVRButtonId.k_EButton_A;
         const ulong Axis0Button=1UL<<(int)EVRButtonId.k_EButton_Axis0;
-        static readonly uint ControllerStateSize=(uint)Marshal.SizeOf(typeof(VRControllerState_t));
-        [ThreadStatic] static StringBuilder serialBuffer;
-        [ThreadStatic] static StringBuilder postSerialBuffer;
-        static bool Finite(float v) {return !Single.IsNaN(v) && !Single.IsInfinity(v);}
-        static bool FiniteMatrix(HmdMatrix34_t m)
-        {
-            return Finite(m.m0) && Finite(m.m1) && Finite(m.m2) && Finite(m.m3) &&
-                   Finite(m.m4) && Finite(m.m5) && Finite(m.m6) && Finite(m.m7) &&
-                   Finite(m.m8) && Finite(m.m9) && Finite(m.m10) && Finite(m.m11);
-        }
         static string PropertyErrorName(ETrackedPropertyError error)
         {
             if(error==ETrackedPropertyError.TrackedProp_Success) return "TrackedProp_Success";
             if(error==ETrackedPropertyError.TrackedProp_UnknownProperty) return "TrackedProp_UnknownProperty";
             return error.ToString();
-        }
-        static bool SameText(StringBuilder a,StringBuilder b)
-        {
-            if(a.Length!=b.Length) return false;
-            for(int i=0;i<a.Length;++i) if(a[i]!=b[i]) return false;
-            return true;
         }
         // Restricted observed Windows transport. Unknown axes are never queried or mapped.
         public static LegacyRightSample ReadButtonOnly(CVRSystem system,string expectedSerial,string expectedModel)
@@ -81,12 +63,9 @@ namespace Ugevr
                 {sample.UnavailableReason="observed_transport_axis0_metadata_fault";return sample;}
             }
             snapshot.Stage="state_pose";
-            var state=new VRControllerState_t();var pose=new TrackedDevicePose_t();
-            sample.UnavailableReason="controller_pose_state_unavailable";
-            if(!system.GetControllerStateWithPose(ETrackingUniverseOrigin.TrackingUniverseStanding,index,ref state,ControllerStateSize,ref pose)) {sample.UnavailableReason="controller_state_read_failed";return sample;}
-            if(!pose.bDeviceIsConnected) {sample.UnavailableReason="controller_disconnected";return sample;}
-            if(!pose.bPoseIsValid) {sample.UnavailableReason="controller_pose_invalid";return sample;}
-            if(!FiniteMatrix(pose.mDeviceToAbsoluteTracking)) {sample.UnavailableReason="controller_pose_nonfinite";return sample;}
+            VRControllerState_t state;TrackedDevicePose_t pose;
+            sample.UnavailableReason=OpenVrController.ReadJoint(system,index,out state,out pose);
+            if(sample.UnavailableReason!=null) return sample;
             snapshot.Stage="post_index";snapshot.PostIndex=system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.RightHand);
             snapshot.Stage="post_class";snapshot.PostClass=system.GetTrackedDeviceClass(index);
             snapshot.Stage="post_role";snapshot.PostRole=system.GetControllerRoleForTrackedDeviceIndex(index);
@@ -105,7 +84,7 @@ namespace Ugevr
             {
                 snapshot.Stage="axis0_state_validation";
                 sample.UnavailableReason="observed_transport_axis0_invalid";
-                if(!BoundedAxis(state.rAxis0.x) || !BoundedAxis(state.rAxis0.y)) return sample;
+                if(!OpenVrController.StickValid(state)) return sample;
                 sample.AxesAvailable=true;sample.AxesSource="observed_transport_axis0";sample.X=state.rAxis0.x;sample.Y=state.rAxis0.y;
             }
             snapshot.Stage="complete";snapshot.Verdict="accepted";
@@ -114,7 +93,6 @@ namespace Ugevr
             // Button-only keeps axes unavailable and X/Y zero, even for nonfinite native samples.
             return sample;
         }
-        static bool BoundedAxis(float value) {return !Single.IsNaN(value) && !Single.IsInfinity(value) && Math.Abs(value)<=1;}
         // Explicit test profile. A is the SDK k_EButton_A bit; controller families can map differently.
         public static LegacyRightSample Read(CVRSystem system)
         {return Read(system,false);}
@@ -131,14 +109,11 @@ namespace Ugevr
             var sample=new LegacyRightSample {UnavailableReason="runtime_unavailable"};if(system==null) return sample;
             uint index=system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.RightHand);
             sample.UnavailableReason="right_role_unavailable";
-            if(index>=OpenVR.k_unMaxTrackedDeviceCount || system.GetTrackedDeviceClass(index)!=ETrackedDeviceClass.Controller ||
-                system.GetControllerRoleForTrackedDeviceIndex(index)!=ETrackedControllerRole.RightHand) return sample;
+            if(!OpenVrController.IsController(system,index,ETrackedControllerRole.RightHand)) return sample;
             // Poll first, but publish nothing until every state, metadata and identity guard passes.
-            var state=new VRControllerState_t();var pose=new TrackedDevicePose_t();
-            if(!system.GetControllerStateWithPose(ETrackingUniverseOrigin.TrackingUniverseStanding,index,ref state,ControllerStateSize,ref pose)) {sample.UnavailableReason="controller_state_read_failed";return sample;}
-            if(!pose.bDeviceIsConnected) {sample.UnavailableReason="controller_disconnected";return sample;}
-            if(!pose.bPoseIsValid) {sample.UnavailableReason="controller_pose_invalid";return sample;}
-            if(!FiniteMatrix(pose.mDeviceToAbsoluteTracking)) {sample.UnavailableReason="controller_pose_nonfinite";return sample;}
+            VRControllerState_t state;TrackedDevicePose_t pose;
+            sample.UnavailableReason=OpenVrController.ReadJoint(system,index,out state,out pose);
+            if(sample.UnavailableReason!=null) return sample;
             var error=ETrackedPropertyError.TrackedProp_Success;
             int kind=system.GetInt32TrackedDeviceProperty(index,ETrackedDeviceProperty.Prop_Axis0Type_Int32,ref error);
             sample.Axis0Metadata=PropertyErrorName(error);if(error==ETrackedPropertyError.TrackedProp_Success) sample.Axis0Type=kind;
@@ -147,17 +122,13 @@ namespace Ugevr
             if(error!=ETrackedPropertyError.TrackedProp_Success || kind!=expectedKind) return sample;
             if(trackpad && !SupportsTrackpadControls(system,index))
             {sample.UnavailableReason="trackpad_controls_unavailable";return sample;}
-            var serial=serialBuffer??(serialBuffer=new StringBuilder(257));serial.Length=0;error=ETrackedPropertyError.TrackedProp_Success;
-            uint needed=system.GetStringTrackedDeviceProperty(index,ETrackedDeviceProperty.Prop_SerialNumber_String,serial,257,ref error);
+            string serial,postSerial;
             sample.UnavailableReason="controller_identity_unavailable";
-            if(error!=ETrackedPropertyError.TrackedProp_Success || needed==0 || needed>257 || serial.Length==0 || serial.Length>256) return sample;
-            // Recheck the original selected device, including bounded serial, after the metadata reads.
-            if(system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.RightHand)!=index || system.GetTrackedDeviceClass(index)!=ETrackedDeviceClass.Controller || system.GetControllerRoleForTrackedDeviceIndex(index)!=ETrackedControllerRole.RightHand)
+            if(!OpenVrController.Text(system,index,ETrackedDeviceProperty.Prop_SerialNumber_String,out serial)) return sample;
+            if(!OpenVrController.RoleContext(system,ETrackedControllerRole.RightHand,index))
             {sample.UnavailableReason="right_role_changed";return sample;}
-            var postSerial=postSerialBuffer??(postSerialBuffer=new StringBuilder(257));postSerial.Length=0;error=ETrackedPropertyError.TrackedProp_Success;
-            needed=system.GetStringTrackedDeviceProperty(index,ETrackedDeviceProperty.Prop_SerialNumber_String,postSerial,257,ref error);
             sample.UnavailableReason="controller_identity_changed";
-            if(error!=ETrackedPropertyError.TrackedProp_Success || needed==0 || needed>257 || postSerial.Length==0 || postSerial.Length>256 || !SameText(postSerial,serial)) return sample;
+            if(!OpenVrController.Text(system,index,ETrackedDeviceProperty.Prop_SerialNumber_String,out postSerial,serial)) return sample;
             if(trackpad)
             {
                 error=ETrackedPropertyError.TrackedProp_Success;
@@ -166,8 +137,8 @@ namespace Ugevr
                 {sample.UnavailableReason="trackpad_context_changed";return sample;}
             }
             sample.UnavailableReason="controller_axis_invalid";
-            if(!BoundedAxis(state.rAxis0.x) || !BoundedAxis(state.rAxis0.y)) return sample;
-            sample.Available=true;sample.UnavailableReason="";sample.Index=index;sample.Identity=serial.ToString();sample.Packet=state.unPacketNum;
+            if(!OpenVrController.StickValid(state)) return sample;
+            sample.Available=true;sample.UnavailableReason="";sample.Index=index;sample.Identity=serial;sample.Packet=state.unPacketNum;
             sample.A=(state.ulButtonPressed & AButton)!=0;
             sample.AxesAvailable=true;sample.AxesSource=trackpad?"axis0_touched_trackpad":"axis0_joystick";
             bool touched=(state.ulButtonTouched & Axis0Button)!=0;

@@ -76,8 +76,10 @@ namespace Ugevr
         {return p.Available && p.Profile==profile && Hand(p.Left,ETrackedControllerRole.LeftHand) && Hand(p.Right,ETrackedControllerRole.RightHand) && p.Left.Index!=p.Right.Index && p.Left.Identity!=p.Right.Identity && Finite(p.Right.Trigger) && p.Right.Trigger>=0 && p.Right.Trigger<=1 && Finite(p.StartedAt) && Finite(p.CompletedAt) && p.CompletedAt>=p.StartedAt && p.CompletedAt-p.StartedAt<=OpenVrRewiredPairReader.MaximumQuerySeconds && now>=p.CompletedAt && now-p.CompletedAt<=OpenVrRewiredPairReader.MaximumQuerySeconds;}
         static bool Same(RewiredHandSample a,RewiredHandSample b) {return a.Index==b.Index && a.Role==b.Role && a.Identity==b.Identity && a.Model==b.Model && a.Signature==b.Signature;}
         static bool Same(RewiredPairSample a,RewiredPairSample b) {return Same(a.Left,b.Left) && Same(a.Right,b.Right) && a.Profile==b.Profile;}
-        static bool Packets(RewiredPairSample old,RewiredPairSample current) {return unchecked(current.Left.Packet-old.Left.Packet)<=0x7fffffffu && unchecked(current.Right.Packet-old.Right.Packet)<=0x7fffffffu;}
-        bool Neutral(RewiredPairSample p) {return p.Left.Pressed==0 && p.Right.Pressed==0 && p.Right.Trigger==0 && Math.Sqrt(p.Left.X*p.Left.X+p.Left.Y*p.Left.Y)<=deadzone && Math.Sqrt(p.Right.X*p.Right.X+p.Right.Y*p.Right.Y)<=deadzone;}
+        static bool Packets(RewiredPairSample old,RewiredPairSample current)
+        {return !ControllerInput.Regressed(old.Left.Packet,current.Left.Packet) && !ControllerInput.Regressed(old.Right.Packet,current.Right.Packet);}
+        bool Neutral(RewiredPairSample p)
+        {return p.Left.Pressed==0 && p.Right.Pressed==0 && p.Right.Trigger==0 && ControllerInput.Centered(p.Left.X,p.Left.Y,deadzone) && ControllerInput.Centered(p.Right.X,p.Right.Y,deadzone);}
         void Reset(string reason) {NeutralReads=0;candidate=new RewiredPairSample();candidateGeneration=0;Reason=reason;}
         internal RewiredFiveInputDiagnostic PauseForLoading(double now,ulong runtimeGeneration,bool afterConfirm=false)
         {
@@ -160,8 +162,6 @@ namespace Ugevr
                 Movement=this.Movement,Motion=Motion?.Fresh(),Shortcuts=Shortcuts==null?null:Shortcuts.Fresh()
             };
         }
-        void Map(double x,double y,out double ox,out double oy)
-        {double length=Math.Sqrt(x*x+y*y);ox=oy=0;if(length<=deadzone) return;double scale=Math.Min(1,(length-deadzone)/(1-deadzone))/length;ox=x*scale;oy=y*scale;}
         public void Tick(bool enabled,bool focused,ulong runtimeGeneration,RewiredPairSample input,double now,
             Func<RewiredPairSample,bool,bool> reserveForPanel=null)
         {
@@ -232,7 +232,7 @@ namespace Ugevr
                       (input.Left.Pressed & (1UL<<(int)EVRButtonId.k_EButton_A))!=0,
                 Confirm=PublicOwnedRewiredInput.HasConfirm(profile) &&
                         (input.Right.Pressed & (1UL<<(int)EVRButtonId.k_EButton_A))!=0};
-            Map(input.Left.X,input.Left.Y,out values.MoveX,out values.MoveY);Map(input.Right.X,input.Right.Y,out values.LookX,out values.LookY);
+            ControllerInput.Map(input.Left.X,input.Left.Y,deadzone,out values.MoveX,out values.MoveY);ControllerInput.Map(input.Right.X,input.Right.Y,deadzone,out values.LookX,out values.LookY);
             if(!reserved && sessionInput && Shortcuts!=null && Shortcuts.Consume(input.Right.Pressed,input.Left.X,input.Left.Y,
                 input.Right.X,input.Right.Y,Neutral(input),input.Left.Pressed==0 && input.Right.Trigger==0,now)) reserved=true;
             if(sessionInput && (Motion!=null || Movement!=null))

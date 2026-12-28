@@ -5,23 +5,6 @@ using Valve.VR;
 
 static class NativeInputControllerProfileWiringChecks
 {
-    private sealed class FakeControllerSource : INativeInputControllerSource
-    {
-        public float LeftY = 0.0f;
-        public float RightX = 0.0f;
-        public float RightTrigger = 0.0f;
-
-        public bool TrySampleControllers(ref NativeInputControllerPair pair)
-        {
-            pair.Left.Connected = 1u;
-            pair.Left.ThumbstickY = LeftY;
-            pair.Right.Connected = 1u;
-            pair.Right.ThumbstickX = RightX;
-            pair.Right.Trigger = RightTrigger;
-            return true;
-        }
-    }
-
     public static void Run(Action<bool, string> assert)
     {
         // 1. Disabled opt-in allocates 0 B and returns default configs without mutating state.
@@ -180,7 +163,7 @@ static class NativeInputControllerProfileWiringChecks
 
         // 4. OpenVR & OpenXR end-to-end 1,000 steady-state 0 B ticks with profile-calibrated configs + teardown reset.
         var routing = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
-        var transport = new RoutingTransport();
+        var transport = new RecordingTransport();
         var bridge = new NativeInputCoordinatorBridge(true, transport);
         var ctrlSource = new FakeControllerSource();
 

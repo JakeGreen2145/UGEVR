@@ -97,7 +97,7 @@ namespace Ugevr
             {
                 if(!Valid(input)) {Reason=RecordUnavailable(input);ResetAdmission();return;}
                 // Activation must be zero under the same radial mapping used below.
-                if(input.A || input.SurfaceEngaged || Math.Sqrt(input.X*input.X+input.Y*input.Y)>deadzone) {Reason="right_controller_not_neutral";ResetAdmission();return;}
+                if(input.A || input.SurfaceEngaged || !ControllerInput.Centered(input.X,input.Y,deadzone)) {Reason="right_controller_not_neutral";ResetAdmission();return;}
                 if(NeutralReads==0 || candidateGeneration!=runtimeGeneration || !SameAdmission(candidate,input))
                 {candidate=input;candidateGeneration=runtimeGeneration;NeutralReads=1;}
                 else ++NeutralReads;
@@ -122,7 +122,7 @@ namespace Ugevr
             if(input.Index!=source.Index || input.Identity!=source.Identity) {End("controller_identity_changed",now,false);return;}
             if(source.Axis0Type==(int)Valve.VR.EVRControllerAxisType.k_eControllerAxis_TrackPad && !SameAdmission(source,input))
             {End("controller_input_context_changed",now,false);return;}
-            if(unchecked(input.Packet-source.Packet)>0x7fffffffu) {End("controller_packet_regressed",now,false);return;}
+            if(ControllerInput.Regressed(source.Packet,input.Packet)) {End("controller_packet_regressed",now,false);return;}
             source.Packet=input.Packet;
             try
             {
@@ -130,9 +130,7 @@ namespace Ugevr
                 if(!current.Added || !current.Enabled) {End("owned_device_removed_or_disabled",now,true);return;}
                 if(!current.Current) {End("current_device_conflict",now,true);return;}
                 if(Queues>0 && current.ButtonDown==lastButton && Math.Abs(current.X-lastX)<0.001 && Math.Abs(current.Y-lastY)<0.001) ++AppliedSamples;
-                double x=input.X,y=input.Y,mag=Math.Sqrt(x*x+y*y);
-                if(mag<=deadzone) x=y=0;
-                else {double scale=Math.Min(1,(mag-deadzone)/(1-deadzone))/mag;x*=scale;y*=scale;}
+                double x,y;ControllerInput.Map(input.X,input.Y,deadzone,out x,out y);
                 if(input.A==lastButton && x==lastX && y==lastY) return;
                 // Record the desired state before the call: a throwing queue may have enqueued it.
                 lastButton=input.A;lastX=x;lastY=y;

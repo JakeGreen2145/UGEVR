@@ -5,32 +5,6 @@ using Valve.VR;
 
 static class NativeInputHapticsWiringChecks
 {
-    private sealed class FakeAbiTransport : INativeInputAbiTransport
-    {
-        public uint Profile;
-        public uint SixDofFlags;
-        public uint HapticsActive = 1u;
-        public float LeftAmp = 0.6f;
-        public float RightAmp = 0.4f;
-        public ulong Sequence = 1UL;
-        public int ResetCalls;
-
-        public int SetRoutingProfile(uint abiVersion, uint profile) { Profile = profile; return 0; }
-        public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership) { SixDofFlags = ownership.Flags; return 0; }
-        public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds) { return 0; }
-        public int BeginUnityFrame(uint abiVersion, float deltaSeconds) { return 0; }
-        public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics)
-        {
-            diagnostics.Profile = Profile;
-            diagnostics.HapticsActive = HapticsActive;
-            diagnostics.HapticsLeftAmplitude = LeftAmp;
-            diagnostics.HapticsRightAmplitude = RightAmp;
-            diagnostics.HapticsSequence = Sequence;
-            return 0;
-        }
-        public void Reset() { ResetCalls++; Profile = 0u; SixDofFlags = 0u; HapticsActive = 0u; }
-    }
-
     private sealed class FakeOpenVrOutput : IOpenVrHapticsOutput
     {
         public bool Available = true;
@@ -130,7 +104,7 @@ static class NativeInputHapticsWiringChecks
         assert(vrRouter != null && vrRouter.Enabled && lastInfo == "NATIVE_INPUT_HAPTICS_ENABLED route=openvr",
             "OpenVR haptics wiring creates enabled router");
 
-        var vrTransport = new FakeAbiTransport();
+        var vrTransport = RecordingTransport.WithHaptics(.6f, .4f);
         var vrBridge = new NativeInputCoordinatorBridge(true, vrTransport);
         var vrConfig = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
         var vrHost = new NativeInputRuntimeHost(vrConfig, vrBridge, new FakeControllerSource(), vrRouter, null, null);
@@ -168,7 +142,7 @@ static class NativeInputHapticsWiringChecks
         assert(xrRouter != null && xrRouter.Enabled && lastInfo == "NATIVE_INPUT_HAPTICS_ENABLED route=openxr",
             "OpenXR haptics wiring creates enabled router");
 
-        var xrTransport = new FakeAbiTransport();
+        var xrTransport = RecordingTransport.WithHaptics(.6f, .4f);
         var xrSource = new OpenXrNativeInputControllerSource();
         xrSource.UpdateFromActionValues(true, 1000L, true, 0f, 0f, 0f, 0f, 0u, true, 0f, 0f, 0f, 0f, 0u);
         var xrHost = OpenXrNativeInputControllerSource.TryStartHost(
@@ -197,7 +171,7 @@ static class NativeInputHapticsWiringChecks
         // 5. Startup-order regression: host starts at Awake() BEFORE OpenVR.Init(), then
         // OpenVR becomes ready and TryAttachOpenVrRouter binds haptics onto the active host.
         var lateVrOut = new FakeOpenVrOutput();
-        var lateTransport = new FakeAbiTransport();
+        var lateTransport = RecordingTransport.WithHaptics(.6f, .4f);
         var lateBridge = new NativeInputCoordinatorBridge(true, lateTransport);
         var lateHost = new NativeInputRuntimeHost(vrConfig, lateBridge, new FakeControllerSource(), null, null, null);
         assert(lateHost.Start() && lateHost.Active && !lateHost.HapticsEnabled && lateHost.HapticsRouter == null,

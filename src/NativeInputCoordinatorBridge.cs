@@ -74,6 +74,16 @@ namespace Ugevr
         public ulong TimestampNs;
         public NativeInputHandState Left;
         public NativeInputHandState Right;
+
+        // Never advance sample time on loss. The transport owns the ABI header.
+        internal bool Publish(ulong timestampNs, NativeInputHandState left, NativeInputHandState right)
+        {
+            Left = left.Connected == 0 ? default : left;
+            Right = right.Connected == 0 ? default : right;
+            if (Left.Connected == 0 && Right.Connected == 0) return false;
+            TimestampNs = timestampNs;
+            return true;
+        }
     }
 
     [StructLayout(LayoutKind.Sequential)]
