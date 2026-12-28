@@ -18,10 +18,6 @@ If the adapter must go away first, retain the parent handles and heaps and call 
 
 ## Offline evidence
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-OpenXRD3D12Frame.ps1
-```
-
 Windows build 26300, CPU WARP 10.0.26100.10248, x64 MSVC 14.29.30133, SDK 10.0.16299.0, C++17 /O2 /MD /W4 /WX. Scripted official ABI callbacks check structure headers, prediction, call order, projection and cleanup. The release callback reads both 13 by 7 RGBA8 eye patterns on the binding queue. Checks cover untouched sentinel pixels, stale generation, wrong queue, alias and state refusals, timeout, invalid index, session loss and independent release/end errors. A gated queue exercises pending refusal, owner destruction, retained references and eventual stereo readback and collection.
 
 No loader, live runtime, Unity, game, hardware GPU or headset was exercised. Session creation, real producer state and queue handoff, debug-layer validation, signal failure, device removal, resize, other formats and physical compatibility remain unverified. No compatibility cell changes status.

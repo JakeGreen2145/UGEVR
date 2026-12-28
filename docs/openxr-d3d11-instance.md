@@ -1,11 +1,5 @@
 # OpenXR D3D11 instance owner (#43)
 
-Run the offline contract with x64 MSVC and a Windows SDK.
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-OpenXRD3D11Instance.ps1
-```
-
 ## Ownership
 
 Use one D3D11Instance per dedicated instance and session on the serialized immediate-context thread. Keep the generation counter alive across replacements. Do not reenter from callbacks or load or unload from DllMain.

@@ -2,10 +2,6 @@
 
 Run from the repository root with Visual Studio x64 C++ tools and a Windows SDK.
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-OpenXRD3D11Transfer.ps1
-```
-
 ## Adapter contract
 
 Inside `Adapter::WriteStereo`, pass the session's D3D11 device, the current frame's left and right textures and the array texture selected by the successfully waited image index to `ugevr::openxr::CopyStereoD3D11`. Return true only for `TransferResult::CopiesIssued`. The acquired image index selects the texture. Its slices 0 and 1 always receive left and right respectively.

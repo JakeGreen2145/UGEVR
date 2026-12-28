@@ -81,9 +81,7 @@ Both operations leave other camera properties alone.
 
 ## Offline checks
 
-Run `dotnet run --project tests/AuthoringOperations -c Release` and
-`dotnet run --project tests/Authoring -c Release`. The controlled camera
-records reads, writes and calls, including failures after effects. Rebuild
+Run `dotnet run --project tests/Authoring -c Release` to check selectors and camera inspection. Rebuild
 `src/UnityVRInjector.csproj` with `-c Release -t:Rebuild -p:GameManaged=<directory>`
 for the target game's Managed directory. Compilation checks the signatures.
 Check callback scheduling, rendering and device behavior in the player.

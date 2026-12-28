@@ -18,6 +18,6 @@ If the owner goes out of scope early, the entire chain moves to a thread-local l
 
 ## Evidence boundary
 
-Run `scripts/Test-OpenXRD3D12Session.ps1` with x64 MSVC and a Windows SDK. The contract uses scripted OpenXR ABI calls and CPU WARP. It exercises dispatch rollback, stereo and blend refusal, format enumeration, queue binding, stereo copy and readback, gated shutdown and deferred collection. The D3D11 instance and handoff scripts cover the shared negotiation regression.
+The session contract uses scripted OpenXR ABI calls and CPU WARP. It exercises dispatch rollback, stereo and blend refusal, format enumeration, queue binding, stereo copy and readback, gated shutdown and deferred collection. The D3D11 instance and handoff scripts cover the shared negotiation regression.
 
 No installed loader or runtime, Unity queue, game, hardware GPU, headset, packaging or compatibility cell was validated. Host activation remains separate.
