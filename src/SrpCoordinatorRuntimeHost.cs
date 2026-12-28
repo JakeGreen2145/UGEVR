@@ -241,6 +241,14 @@ namespace Ugevr
         }
     }
 
+    internal partial struct StereoFrameExecutor
+    {
+        partial void CheckTargets(RenderTexture left, RenderTexture right, ref bool accepted)
+        {
+            accepted = pair.AcceptTargets(left, right);
+        }
+    }
+
     // Opt-in, fail-closed Unity runtime host around SrpStereoPipelineCoordinator.
     // Default behavior when disabled is 0 overhead (caller holds null host).
     // When enabled, any unexpected coordinator fault rolls back cleanly, detaches SRP hooks,
@@ -253,12 +261,15 @@ namespace Ugevr
             readonly long generation;
             public readonly bool Active;
 
-            internal PairLease(SrpCoordinatorRuntimeHost owner, long generation, bool active)
+            internal PairLease(SrpCoordinatorRuntimeHost owner, long generation)
             {
                 this.owner = owner;
                 this.generation = generation;
-                Active = active;
+                Active = true;
             }
+
+            internal bool AcceptTargets(RenderTexture left, RenderTexture right) =>
+                !Active || (owner != null && owner.IsCurrentPair(generation) && owner.CheckFrameTargets(left, right));
 
             public void Dispose()
             {
@@ -354,11 +365,14 @@ namespace Ugevr
         SrpDynamicResolutionGuard.Scope activeDynamicResolutionScope;
         SrpOverlayStackStereoCoordinator.EyeScope activeOverlayStereoScope;
         Camera activeEyeCamera;
+        SrpEyeTargetCameraExpectation targetExpectation;
         SrpMsaaAndHdrCheckResult lastMsaaHdrResult;
         SrpSinglePassCapabilitySnapshot lastStereoCapabilitySnapshot;
         SrpPostFxStereoSafetyGuard.StereoPostFxScope activePostFxSafetyScope;
         SrpRenderScaleCheckResult lastRenderScaleResult;
+        bool leftObserved;
         SrpRenderScaleAndViewportGuard.Viewport leftViewport;
+        SrpStereoProjectionParityGuard.Eye leftProjection;
         SrpStereoProjectionParityResult lastProjectionParityResult;
         SrpShaderKeywordAndGlobalStateGuard.StereoShaderStateScope activeShaderStateScope;
 
@@ -671,12 +685,8 @@ namespace Ugevr
                 leftNativeTexturePtr,
                 rightNativeTexturePtr);
 
-            if (msaaAndHdrTargetGuard != null)
-            {
-                lastMsaaHdrResult = msaaAndHdrTargetGuard.CheckTargets(leftEyeTarget, rightEyeTarget);
-                if (!lastMsaaHdrResult.IsOk) return default;
-            }
-            if (!parityResult.IsValid) return default;
+            if (!AcceptTargets(parityResult))
+                return default;
             return BeginPair(frameCount, camera, leftPose, leftFrustum, rightPose, rightFrustum,
                 shadowDistance, cascadeCount, disableOcclusionCulling, rightEyeCullConsumer);
         }
@@ -713,10 +723,13 @@ namespace Ugevr
                 {
                     lastCameraClassification = default(SrpCameraClassification);
                 }
+                if (msaaAndHdrTargetGuard != null)
+                    targetExpectation = new SrpEyeTargetCameraExpectation(camera.allowHDR, camera.allowMSAA,
+                        coordinator.Chokepoint.CachedDescriptor.Kind);
                 reuse.BeginPair(coordinator, rightEyeCullConsumer, frameCount, camera, leftPose, leftFrustum,
                     rightPose, rightFrustum, shadowDistance, cascadeCount, disableOcclusionCulling);
                 pairActive = true;
-                leftViewport = default;
+                leftObserved = false;
                 ++pairsStarted;
                 long gen = ++pairGeneration;
                 if (singlePassStereoDetector != null)
@@ -729,7 +742,7 @@ namespace Ugevr
                 MaybeLogPipelineSwapDiagnostics();
                 if (!IsCurrentPair(gen))
                     return default(PairLease);
-                return new PairLease(this, gen, true);
+                return new PairLease(this, gen);
             }
             catch (Exception ex)
             {
@@ -739,8 +752,55 @@ namespace Ugevr
             finally { changingPair = false; }
         }
 
+        bool CheckFrameTargets(RenderTexture left, RenderTexture right)
+        {
+            if (msaaAndHdrTargetGuard == null) return true;
+            var parity = eyeTargetParityValidator.Validate(SrpEyeTargetParityValidator.Describe(left),
+                SrpEyeTargetParityValidator.Describe(right), targetExpectation);
+            return AcceptTargets(parity);
+        }
+
+        bool AcceptTargets(in SrpEyeTargetParityResult parity)
+        {
+            if (msaaAndHdrTargetGuard == null) return parity.IsValid;
+            long generation = pairGeneration;
+            bool started = pairActive;
+            var result = msaaAndHdrTargetGuard.CheckTargets(parity);
+            // An injected pipeline getter may have ended or replaced this pair.
+            if (!Active || pairGeneration != generation || started != pairActive) return false;
+            lastMsaaHdrResult = result;
+            return parity.IsValid && result.IsOk;
+        }
+
         bool CanBeginPair(Camera camera) =>
             Active && !changingPair && !changingEye && !pairActive && camera != null;
+
+        // The same camera may be repurposed for the second eye. Read only enabled
+        // diagnostics and compare each left snapshot at most once within its pair.
+        bool ObserveEye(long pair, int index, Camera camera)
+        {
+            if (index != 0 && (index != 1 || !leftObserved)) return true;
+            var viewport = renderScaleGuard == null ? default : new SrpRenderScaleAndViewportGuard.Viewport(camera);
+            var projection = projectionParityGuard == null ? default : new SrpStereoProjectionParityGuard.Eye(camera);
+            if (!IsCurrentPair(pair)) return false;
+            leftObserved = index == 0;
+            if (leftObserved)
+            {
+                leftViewport = viewport;
+                leftProjection = projection;
+                return true;
+            }
+
+            if (renderScaleGuard != null)
+            {
+                var result = renderScaleGuard.Validate(leftViewport, viewport);
+                if (!IsCurrentPair(pair)) return false;
+                lastRenderScaleResult = result;
+            }
+            if (projectionParityGuard != null)
+                lastProjectionParityResult = projectionParityGuard.Validate(leftProjection, projection);
+            return true;
+        }
 
         public EyeLease BeginEye(
             int eyeIndex,
@@ -763,12 +823,8 @@ namespace Ugevr
                 reuse.CheckRenderer(coordinator);
                 targets?.ScanEye(eyeIndex, camera);
                 if (!IsCurrentPair(pair)) return default;
-                if (renderScaleGuard != null && renderScaleGuard.ObserveEye(eyeIndex, camera, ref leftViewport, out var viewport))
-                {
-                    // A mismatch is diagnostic. Never publish a result from a revoked pair.
-                    if (!IsCurrentPair(pair)) return default;
-                    lastRenderScaleResult = viewport;
-                }
+                if ((renderScaleGuard != null || projectionParityGuard != null) &&
+                    !ObserveEye(pair, eyeIndex, camera)) return default;
                 if (dynamicResolutionGuard != null)
                 {
                     var resolution = dynamicResolutionGuard.BeginScope(camera);
@@ -1256,7 +1312,7 @@ namespace Ugevr
             pairActive = false;
             CloseEyeLease();
             reuse.LastCullToken = 0;
-            leftViewport = default;
+            leftObserved = false;
             var failures = RestoreScopes();
             reuse.ReleasePair();
             return failures;
