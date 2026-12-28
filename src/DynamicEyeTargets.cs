@@ -124,8 +124,6 @@ namespace Ugevr
         readonly StatusFn getStatus;
         readonly Action<IntPtr, int> issueEvent;
         readonly Action<string> log;
-        bool prewarmRequested;
-        bool prewarmed;
         bool faulted;
 
         public bool IsAvailable { get { return !faulted && callback != IntPtr.Zero && stage != null && issueEvent != null; } }
@@ -212,19 +210,14 @@ namespace Ugevr
 
                 // Prewarm shader compilation on the render thread before admitting CAS,
                 // keeping this pair on guaranteed managed Bilinear until native status >= 1.
-                // Also re-prewarm cleanly if a native drain reset status back to Idle (0).
+                // Re-issuing on any Idle (0) status is idempotent and ensures a native drain
+                // (even before managed code observes Ready) can never strand CAS on Bilinear.
                 if (status == 0)
                 {
-                    if (!prewarmRequested || prewarmed)
-                    {
-                        prewarmed = false;
-                        prewarmRequested = true;
-                        if (stage(PrewarmSlot, ld, ld, sharpness, 0) == 1)
-                            issueEvent(callback, PrewarmSlot);
-                    }
+                    if (stage(PrewarmSlot, ld, ld, sharpness, 0) == 1)
+                        issueEvent(callback, PrewarmSlot);
                     return false;
                 }
-                prewarmed = true;
 
                 int leftFlags = (leftSource.sRGB ? 1 : 0) | (leftDestination.sRGB ? 2 : 0);
                 int rightFlags = (rightSource.sRGB ? 1 : 0) | (rightDestination.sRGB ? 2 : 0);

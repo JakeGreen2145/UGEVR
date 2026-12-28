@@ -102,5 +102,12 @@ static class ResolvedSessionChecks
         decisions.Failure(true, new InvalidOperationException("sensitive path"));
         assert(logs[logs.Count - 1].EndsWith("operation=startup error=InvalidOperationException action=refuse"),
             "Failure diagnostics report the operation and response without error payloads");
+
+        var srpRequested = new ResolvedSession(vr.Route, new SrpCoordinatorConfig(true, true, true, true, true),
+            FoveatedRenderingPreset.Off, false, .01f, false);
+        srpRequested.ReportPipeline(null, frameHdrpOwned: true);
+        assert(srpRequested.Summary().Contains("Coordinator=frame_hdrp_owned") &&
+               !srpRequested.Summary().Contains("startup_failed"),
+            "Intentional SRP suppression under Steam Frame HDRP ownership reports frame_hdrp_owned rather than startup_failed");
     }
 }

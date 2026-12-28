@@ -85,16 +85,17 @@ namespace Ugevr
             Adaptive = !v5 && Preset != FoveatedRenderingPreset.Off && SrpVrsPolicyWiring.IsEnabled(configured, read);
         }
 
-        internal void ReportPipeline(SrpCoordinatorRuntimeHost host, bool changed = false)
+        internal void ReportPipeline(SrpCoordinatorRuntimeHost host, bool changed = false, bool frameHdrpOwned = false)
         {
-            bool active = host != null && host.Active;
-            Record(SessionFeature.Coordinator, Srp.Enabled, active, host == null ? "startup_failed" : "inactive");
+            bool active = !frameHdrpOwned && host != null && host.Active;
+            Record(SessionFeature.Coordinator, Srp.Enabled, active,
+                frameHdrpOwned ? "frame_hdrp_owned" : host == null ? "startup_failed" : "inactive");
             Record(SessionFeature.Culling, Srp.SharedStereoCulling, active && !changed && host.CullBridgeReady,
-                changed ? "pipeline_changed" : "cull_bridge_unavailable");
+                frameHdrpOwned ? "frame_hdrp_owned" : changed ? "pipeline_changed" : "cull_bridge_unavailable");
             Record(SessionFeature.Shadows, Srp.StereoShadowReuse, active && !changed && host.ShadowBridgeReady,
-                changed ? "pipeline_changed" : "shadow_bridge_unavailable");
+                frameHdrpOwned ? "frame_hdrp_owned" : changed ? "pipeline_changed" : "shadow_bridge_unavailable");
             Record(SessionFeature.SingleContext, Srp.SingleContextStereo, active && !changed && host.SingleContextStereoReady,
-                changed ? "pipeline_changed" : "hook_unavailable");
+                frameHdrpOwned ? "frame_hdrp_owned" : changed ? "pipeline_changed" : "hook_unavailable");
         }
 
         internal void ReportVrs(bool available, bool srp, bool adaptive)

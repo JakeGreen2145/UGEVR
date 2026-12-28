@@ -190,6 +190,36 @@ static class DynamicEyeTargetsChecks
         var dstR = new NativeRenderTexture(1000, 1000, new IntPtr(21), srgb: false);
 
         // First call while Idle (0) must prewarm on render thread and return false so Bilinear populates this pair.
+        // Simulate a native drain resetting status back to Idle BEFORE managed code ever observes Ready:
+        // the next pair must re-issue prewarm instead of stranding CAS on Bilinear.
+        bool dropFirstPrewarm = true;
+        int status2 = 0, prewarms2 = 0, staged2 = 0;
+        var drainRaceUpscaler = D3D11NativeSpatialUpscaler.TryCreateCustom(
+            () => 1,
+            () => cbPtr,
+            (slot, src, dst, sh, flags) =>
+            {
+                if (slot != 2) ++staged2;
+                return 1;
+            },
+            () => status2,
+            (cb, id) =>
+            {
+                if (id == 2)
+                {
+                    ++prewarms2;
+                    if (dropFirstPrewarm) { dropFirstPrewarm = false; status2 = 0; }
+                    else status2 = 2;
+                }
+            });
+        check(!drainRaceUpscaler.TryUpscalePair(srcL, srcR, dstL, dstR, 0.75f) && prewarms2 == 1 && staged2 == 0,
+            "First prewarm issued while Idle; drain resets status to Idle before Ready is observed");
+        check(!drainRaceUpscaler.TryUpscalePair(srcL, srcR, dstL, dstR, 0.75f) && prewarms2 == 2 && staged2 == 0,
+            "Drain before managed observes Ready re-issues prewarm instead of stranding on Bilinear");
+        check(drainRaceUpscaler.TryUpscalePair(srcL, srcR, dstL, dstR, 0.75f) && staged2 == 2,
+            "Adapter admits CAS cleanly once post-drain prewarm reaches Ready");
+
+        // First call while Idle (0) must prewarm on render thread and return false so Bilinear populates this pair.
         check(!upscaler.TryUpscalePair(srcL, srcR, dstL, dstR, 0.75f) &&
               prewarmEvents == 1 && stagedCalls == 0 && issuedEvents == 0,
             "First CAS call prewarms pipeline and falls back to Bilinear until native status is Ready");

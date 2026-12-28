@@ -286,6 +286,7 @@ public partial class Injector : BaseUnityPlugin
     {
         if (srpCoordinator != null) return;
         bool frameHdrpOwned = hdrpRenderer != null && hdrpRenderer.Ready;
+        ResolveUnifiedPerformancePreset(emitLog: true);
         var srpConfig = frameHdrpOwned ? SrpCoordinatorConfig.Disabled : resolved.Srp;
         if (srpConfig.Enabled)
         {
@@ -311,7 +312,7 @@ public partial class Injector : BaseUnityPlugin
             }
         }
         InitializeBuiltInShadowReuse();
-        resolved.ReportPipeline(srpCoordinator);
+        resolved.ReportPipeline(srpCoordinator, frameHdrpOwned: frameHdrpOwned);
     }
 
     void InitializeBuiltInShadowReuse()

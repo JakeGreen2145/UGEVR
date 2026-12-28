@@ -41,7 +41,7 @@ public partial class Injector
         float gazeDirtyThreshold = Config.Bind("FoveatedRendering", "DirtyThreshold", FoveatedRenderingConfig.DefaultDirtyThreshold,
             "Minimum UV distance from the last shading-rate image center before updating it (0 to 0.1).").Value;
         bool? extendedOverride;
-        var preset = ResolveUnifiedPerformancePreset(emitLog: true, out extendedOverride);
+        var preset = ResolveUnifiedPerformancePreset(emitLog: false, out extendedOverride);
         var srpConfig = preset.FrameHdrpStereoRouteActive
             ? SrpCoordinatorConfig.Disabled
             : SrpCoordinatorConfig.Resolve(

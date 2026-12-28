@@ -566,6 +566,11 @@ void __stdcall SpatialUpscaleEvent(int eventId) noexcept {
 
     ComPtr<ID3D11DeviceContext1> context1;
     context.As(&context1);
+    D3D11_FEATURE_DATA_D3D11_OPTIONS d3d11Options{};
+    const bool supportsCbOffsetting = context1 &&
+        SUCCEEDED(pipeline.device->CheckFeatureSupport(
+            D3D11_FEATURE_D3D11_OPTIONS, &d3d11Options, sizeof(d3d11Options))) &&
+        d3d11Options.ConstantBufferOffsetting != FALSE;
 
     ComPtr<ID3D11Predicate> savedPredicate;
     BOOL savedPredicateValue = FALSE;
@@ -577,7 +582,7 @@ void __stdcall SpatialUpscaleEvent(int eventId) noexcept {
     ComPtr<ID3D11Buffer> savedPsCb;
     UINT savedPsCbFirst = 0;
     UINT savedPsCbNum = 0;
-    if (context1) {
+    if (supportsCbOffsetting) {
         context1->PSGetConstantBuffers1(0, 1, &savedPsCb, &savedPsCbFirst, &savedPsCbNum);
     } else {
         context->PSGetConstantBuffers(0, 1, &savedPsCb);
@@ -687,7 +692,7 @@ void __stdcall SpatialUpscaleEvent(int eventId) noexcept {
     savedDsSrvs.Restore();
     savedCsSrvs.Restore();
 
-    if (context1) {
+    if (supportsCbOffsetting) {
         if (savedPsCb) {
             context1->PSSetConstantBuffers1(0, 1, savedPsCb.GetAddressOf(), &savedPsCbFirst, &savedPsCbNum);
         } else {
