@@ -3,6 +3,8 @@ using System.IO.Compression;
 using UGEVR.Controller;
 using System.Text.Json;
 
+if (args is ["--native-deployment"]) return NativeDeploymentChecks.Run();
+
 // The packaged desktop launches a selected player without test-only game arguments.
 if (args.Length == 0 && Path.GetFileName(Environment.ProcessPath) == "Example.exe" &&
     Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY") != null)
