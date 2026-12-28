@@ -565,8 +565,60 @@ static class D3D11VrsRenderGraphChecks
             backend.InvokeDeferred(targets2022.HdrpPixelDeferred, rgCmd, pixelDeferredBody);
             backend.InvokeFullscreen(fullscreen, rgCmd, post, drawPost);
             check(SequenceEquals(rgCmd, CommandBuffer.EventDeferred, CommandBuffer.EventDraw),
-                "Default SRP passes exclude deferred lighting and fullscreen FX");
+                "OpaqueOnly SRP passes exclude deferred lighting and fullscreen FX");
         }
+
+        // 2b. SafeExtended SRP scope: brackets opaque geometry + deferred pixel lighting,
+        // while keeping transparents, UI, and final post-FX strictly at 1x1 full rate.
+        var safeShaderNames = D3D11VrsRenderGraphDraws.FullscreenShaderNamesForScope(FoveatedVrsPassScope.SafeExtended);
+        var opaqueShaderNames = D3D11VrsRenderGraphDraws.FullscreenShaderNamesForScope(FoveatedVrsPassScope.OpaqueOnly);
+        var fullShaderNames = D3D11VrsRenderGraphDraws.FullscreenShaderNamesForScope(FoveatedVrsPassScope.FullExtended);
+        check(opaqueShaderNames.Length == 0 &&
+            Array.IndexOf(safeShaderNames, "Hidden/HDRP/Deferred") >= 0 &&
+            Array.IndexOf(safeShaderNames, "Hidden/HDRP/DeferredTile") >= 0 &&
+            Array.IndexOf(safeShaderNames, "Hidden/Universal Render Pipeline/StencilDeferred") >= 0 &&
+            Array.IndexOf(safeShaderNames, "Hidden/Universal Render Pipeline/UberPost") < 0 &&
+            Array.IndexOf(safeShaderNames, "Hidden/HDRP/FinalPass") < 0 &&
+            Array.IndexOf(fullShaderNames, "Hidden/Universal Render Pipeline/UberPost") >= 0 &&
+            Array.IndexOf(fullShaderNames, "Hidden/HDRP/Deferred") >= 0,
+            "Fullscreen shader scope classification separates deferred lighting (SafeExtended) from post-FX (FullExtended)");
+
+        using (var safeDraws = new D3D11VrsRenderGraphDraws(targets2022, backend,
+            new D3D11VrsRenderGraphDraws.PassTags(FoveatedVrsPassScope.SafeExtended)))
+        {
+            safeDraws.Begin(sceneCam, beginBuf, endBuf, cbPtr, 50);
+            safeDraws.SetMatching(true);
+            var pSafeGbuf = MakeParams(RenderQueueRange.opaque, "GBuffer");
+            var pSafeFwd = MakeParams(RenderQueueRange.opaque, "ForwardOnly");
+            var pSafeTrans = MakeParams(RenderQueueRange.transparent, "Forward");
+            var pSafeDepth = MakeParams(RenderQueueRange.opaque, "DepthOnly");
+            var rlSafeGbuf = backend.InvokeCreate(targets2022.CreateFromParams, ref pSafeGbuf, createBody2022);
+            var rlSafeFwd = backend.InvokeCreate(targets2022.CreateFromParams, ref pSafeFwd, createBody2022);
+            var rlSafeTrans = backend.InvokeCreate(targets2022.CreateFromParams, ref pSafeTrans, createBody2022);
+            var rlSafeDepth = backend.InvokeCreate(targets2022.CreateFromParams, ref pSafeDepth, createBody2022);
+
+            rgCmd.ResetTrace(32);
+            backend.InvokeDraw(targets2022.HdrpOpaqueDraw, rgCmd, rlSafeGbuf, hdrpOpaqueBody);
+            backend.InvokeDraw(targets2022.CoreUtilsDraw3, rgCmd, rlSafeFwd, core3Body);
+            backend.InvokeDeferred(targets2022.HdrpPixelDeferred, rgCmd, pixelDeferredBody);
+            backend.InvokeDeferred(targets2022.HdrpComputeAsPixelDeferred, rgCmd, computeAsPixelDeferredBody);
+            backend.InvokeDraw(targets2022.CoreUtilsDraw3, rgCmd, rlSafeTrans, core3Body);
+            backend.InvokeDraw(targets2022.CoreUtilsDraw3, rgCmd, rlSafeDepth, core3Body);
+            backend.InvokeFullscreen(fullscreen, rgCmd, post, drawPost);
+            backend.InvokeFullscreen(fullscreen, rgCmd, ui, drawPost);
+            check(SequenceEquals(rgCmd,
+                50, CommandBuffer.EventDraw, 51,
+                50, CommandBuffer.EventDraw, 51,
+                50, CommandBuffer.EventDeferred, 51,
+                50, CommandBuffer.EventDeferred, 51,
+                CommandBuffer.EventDraw,
+                CommandBuffer.EventDraw,
+                CommandBuffer.EventDraw,
+                CommandBuffer.EventDraw),
+                "SafeExtended brackets opaque + deferred pixel lighting while keeping transparents, depth, post-FX, and UI at 1x1");
+            safeDraws.End();
+        }
+        check(backend.ActiveCount == 0, "SafeExtended RenderGraph hooks unpatch cleanly on Dispose");
 
         var draws = new D3D11VrsRenderGraphDraws(targets2022, backend, new D3D11VrsRenderGraphDraws.PassTags(true));
         try

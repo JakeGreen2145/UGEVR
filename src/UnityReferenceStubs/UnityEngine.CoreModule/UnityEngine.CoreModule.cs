@@ -67,6 +67,8 @@ namespace UnityEngine
         public void RemoveCommandBuffer(CameraEvent evt, CommandBuffer buffer) => throw null;
         public void Render() => throw null;
         public void ResetCullingMatrix() => throw null;
+        public void ResetStereoProjectionMatrices() => throw null;
+        public void ResetStereoViewMatrices() => throw null;
         public void ResetProjectionMatrix() => throw null;
         public void ResetWorldToCameraMatrix() => throw null;
         public Ray ScreenPointToRay(Vector3 pos) => throw null;
@@ -87,6 +89,7 @@ namespace UnityEngine
         public float depth { get => throw null; set => throw null; }
         public DepthTextureMode depthTextureMode { get => throw null; set => throw null; }
         public float farClipPlane { get => throw null; set => throw null; }
+        public bool layerCullSpherical { get => throw null; set => throw null; }
         public float fieldOfView { get => throw null; set => throw null; }
         public static Camera main { get => throw null; }
         public float nearClipPlane { get => throw null; set => throw null; }
@@ -415,6 +418,9 @@ namespace UnityEngine
         public string name { get => throw null; set => throw null; }
     }
 
+    public sealed class OcclusionArea : Component { }
+    public sealed class OcclusionPortal : Component { }
+
     public sealed class QualitySettings : Object
     {
         public static ColorSpace activeColorSpace { get => throw null; }
@@ -666,6 +672,7 @@ namespace UnityEngine
         public static int graphicsDeviceVendorID { get => throw null; }
         public static int maxTextureSize { get => throw null; }
         public static bool supports2DArrayTextures { get => throw null; }
+        public static bool supportsInstancing { get => throw null; }
         public static bool supportsMotionVectors { get => throw null; }
         public static int supportsMultisampledTextures { get => throw null; }
         public static bool supportsShadows { get => throw null; }
@@ -909,7 +916,23 @@ namespace UnityEngine.Rendering
     public enum CopyTextureSupport
     {
         Basic = 1,
+        DifferentTypes = 4,
     }
+
+    [Flags]
+    public enum CullingOptions
+    {
+        None = 0,
+        ForceEvenIfCameraIsNotActive = 1,
+        OcclusionCull = 2,
+        NeedsLighting = 4,
+        NeedsReflectionProbes = 8,
+        Stereo = 16,
+        DisablePerObjectCulling = 32,
+        ShadowCasters = 64,
+    }
+
+    public struct CullingResults { }
 
     public struct DrawingSettings
     {
@@ -957,8 +980,18 @@ namespace UnityEngine.Rendering
         public static implicit operator RenderTargetIdentifier(Texture tex) => throw null;
     }
 
+    public struct ScriptableCullingParameters
+    {
+        public uint cullingMask { get => throw null; set => throw null; }
+        public Matrix4x4 cullingMatrix { get => throw null; set => throw null; }
+        public CullingOptions cullingOptions { get => throw null; set => throw null; }
+        public int cullingPlaneCount { get => throw null; set => throw null; }
+        public bool isOrthographic { get => throw null; set => throw null; }
+    }
+
     public struct ScriptableRenderContext
     {
+        public CullingResults Cull(ref ScriptableCullingParameters parameters) => throw null;
         public void ExecuteCommandBuffer(CommandBuffer commandBuffer) => throw null;
         public void Submit() => throw null;
     }

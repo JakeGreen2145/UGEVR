@@ -1,4 +1,7 @@
 #include "V5Copy.h"
+#ifdef UGEVR_V5_MONO
+#include "D3D12FoveatedVrsAbi.h"
+#endif
 #include "StereoColor.h"
 #include <IUnityGraphicsD3D12.h>
 #include <wrl/client.h>
@@ -200,10 +203,31 @@ Result Collect(Eyes* output) {
 }
 
 #ifdef UGEVR_V5_MONO
-// Transfer a reference under the same lock used for device invalidation.
+// Retain the original device-only export for earlier managed clients.
 extern "C" __declspec(dllexport) ID3D12Device* __cdecl V5AcquireVrsDevice() {
     std::lock_guard lock(guard);
     if (!generation || stopped || !device || FAILED(device->GetDeviceRemovedReason())) return nullptr;
+    device->AddRef();
+    return device.Get();
+}
+
+// Only the render event may use the Unity D3D12 interface. The bridge owns
+// its upload list until the returned fence is complete.
+static uint64_t __cdecl VrsFrame(void* owner, void* completion, void* upload) {
+    std::lock_guard lock(guard);
+    if (!generation || stopped || owner != device.Get() || completion != fence.Get() ||
+        !Current() || !binding->GetNextFrameFenceValue) return 0;
+    return upload ? binding->ExecuteCommandList(static_cast<ID3D12GraphicsCommandList*>(upload), 0, nullptr)
+                  : binding->GetNextFrameFenceValue();
+}
+
+// Transfer both references under the lock used for device invalidation.
+extern "C" __declspec(dllexport) ID3D12Device* __cdecl V5AcquireVrsBinding(UgevrVrsUnityBinding* output) {
+    std::lock_guard lock(guard);
+    if (!output || !generation || stopped || !device || !binding->GetNextFrameFenceValue ||
+        FAILED(device->GetDeviceRemovedReason())) return nullptr;
+    *output = {fence.Get(), VrsFrame, eventId + 1};
+    fence->AddRef();
     device->AddRef();
     return device.Get();
 }
@@ -290,7 +314,12 @@ void UNITY_INTERFACE_API UnityPluginLoad(IUnityInterfaces* unity) {
     auto* gfx = unity->Get<IUnityGraphics>();
     if (!gfx || !gfx->GetRenderer || !gfx->RegisterDeviceEventCallback ||
         !gfx->UnregisterDeviceEventCallback || !gfx->ReserveEventIDRange) return;
+#ifdef UGEVR_V5_MONO
+    const int id = gfx->ReserveEventIDRange(2);
+    if (id == INT_MAX) return;
+#else
     const int id = gfx->ReserveEventIDRange(1);
+#endif
     if (id < 0 || !GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
         reinterpret_cast<LPCWSTR>(&module), &module)) return;
     registry = unity;

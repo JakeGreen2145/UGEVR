@@ -5,6 +5,8 @@ namespace Ugevr
 {
     internal partial struct StereoFrameExecutor
     {
+        internal bool LayoutPairCurrent => pair.Active && pair.Current;
+
         partial void CheckTargets(RenderTexture left, RenderTexture right, ref bool accepted)
         {
             // An enabled host that refused a nested pair must not be
@@ -157,6 +159,38 @@ namespace Ugevr
         readonly SrpEyeSlot<SrpShaderKeywordAndGlobalStateGuard.StereoShaderStateScope> shader =
             new SrpEyeSlot<SrpShaderKeywordAndGlobalStateGuard.StereoShaderStateScope>(EyeFeature.ShaderState);
         bool changingEye, changingPair;
+        internal SrpXrLayoutStereoAdapter XrLayout { get; private set; }
+        internal bool LayoutOwned { get; private set; }
+        public SrpXrLayoutStereoMode XrLayoutMode => XrLayout?.Mode ?? SrpXrLayoutStereoMode.FallbackSingleContext;
+
+        long layoutGeneration;
+        internal bool LayoutAdmitted => LayoutOwned && config.AllowSharedLayout &&
+            layoutGeneration == reuse.LayoutAdmission.SceneGeneration;
+
+        internal bool TryOwnLayout(Camera camera, Camera right = null)
+        {
+            if (!config.AllowSharedLayout || !Active || !pairActive || eyeLeaseActive || changingEye || changingPair || LayoutOwned ||
+                !camera || reuse.CullBound || reuse.ShadowBound || lastCameraClassification.OverlayCount > 0)
+                return false;
+            bool occlusion = camera.useOcclusionCulling || (right && right.useOcclusionCulling);
+            if (!reuse.LayoutAdmission.Admit(occlusion, out layoutGeneration)) return false;
+            LayoutOwned = true;
+            return true;
+        }
+
+        internal void ReleaseLayout() => LayoutOwned = false;
+
+        internal void AttachLayout(object asset, IXrLayoutRenderer renderer, ISrpHookBackend backend = null)
+        {
+            if (!config.AllowSharedLayout)
+            {
+                renderer.Dispose();
+                return;
+            }
+            if (XrLayout != null || !Active) throw new InvalidOperationException("xr_layout_already_owned");
+            XrLayout = new SrpXrLayoutStereoAdapter(this, asset, renderer, logWarning, backend);
+        }
+
         Camera activeEyeCamera;
         int activeEyeIndex = -1;
         StereoCullAction activeEyeCullAction;
@@ -242,11 +276,14 @@ namespace Ugevr
         public SrpFoveationAggressiveness LastFoveationAggressiveness =>
             quality.Foveation != null && Active ? quality.Foveation.Aggressiveness : SrpFoveationAggressiveness.Off;
         public SrpLightFingerprintProvider LightFingerprintProvider => reuse.Lights;
-        public bool CullBridgeReady => Active && reuse.CullReady;
-        public bool ShadowBridgeReady => Active && reuse.ShadowReady;
+        public bool CullBridgeReady => Active && !LayoutOwned && reuse.CullReady;
+        public bool ShadowBridgeReady => Active && !LayoutOwned && reuse.ShadowReady;
         public bool SingleContextStereoReady => SingleContextBridge != null;
-        public ISrpSingleContextStereoBridge SingleContextBridge => Active && config.SingleContextStereo ? reuse.SingleContextBridge : null;
-        internal SrpCullContext SingleContextCull => Active ? reuse.SingleContextCull : null;
+        public ISrpSingleContextStereoBridge SingleContextBridge =>
+            Active && !LayoutOwned && config.SingleContextStereo
+                ? reuse.SingleContextBridge ?? (XrLayout?.IsValid == true ? XrLayout : null)
+                : null;
+        internal SrpCullContext SingleContextCull => Active && !LayoutOwned ? reuse.SingleContextCull : null;
         public UnitySrpShadowMapHandoff ShadowMapHandoff => reuse.Handoff;
         public ISrpShadowPassSuppressor ShadowPassSuppressor => reuse.Suppressor;
         public bool HasActiveShadowHandoff => Active && coordinator.IsEyeActive && reuse.ShadowBound;
@@ -290,8 +327,25 @@ namespace Ugevr
             var hdrpScanner = config.NeutralizePostFx ? SrpHdrpFrameSettingsScanner.CreateForUnity() : null;
             var legacyScanner = config.NeutralizePostFx ? SrpLegacyPostProcessScanner.CreateForUnity() : null;
             var reuse = SrpStereoReuse.ForUnity(config, chokepoint, hooks?.Globals, hooks?.Shadows, hooks);
-            return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner,
+            var host = new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner,
                 hdrpScanner, legacyScanner, reuse, logWarning, logInfo, 120, stack);
+#if !NETCOREAPP
+            if (config.AllowSharedLayout)
+            {
+                try
+                {
+                    var asset = UnityPipelineAccess.Read(UnityPipelineAccess.GetPipeline);
+                    var renderer = HdrpXrLayout.TryCreateCoordinated(asset, host, logInfo);
+                    if (renderer != null)
+                        host.AttachLayout(asset, renderer);
+                }
+                catch (Exception ex)
+                {
+                    logWarning?.Invoke("SRP_XRLAYOUT mode=FallbackSingleContext reason=" + ex.GetType().Name);
+                }
+            }
+#endif
+            return host;
         }
 
         internal static SrpCoordinatorRuntimeHost CreateForTargets(
@@ -366,6 +420,9 @@ namespace Ugevr
             if (config.EnableOverlayStackStereo)
                 this.overlayStackStereoCoordinator = overlayStackStereoCoordinator ??
                     new SrpOverlayStackStereoCoordinator(new SrpOverlayStackStereoConfig(true), this.cameraStackClassifier);
+            if (config.EnableSinglePassStereoProbe && singlePassStereoDetector == null)
+                singlePassStereoDetector = SrpSinglePassStereoCapabilityDetector.CreateForUnity(
+                    new SrpSinglePassStereoProbeConfig(true), () => XrLayoutMode == SrpXrLayoutStereoMode.SinglePassInstanced);
             validation = new SrpPairValidation(config, msaaAndHdrTargetGuard, singlePassStereoDetector,
                 renderScaleGuard, projectionParityGuard);
             quality = new SrpFrameQuality(config, qualityPresetController, foveationPolicyAdapter);
@@ -499,7 +556,7 @@ namespace Ugevr
         }
 
         bool CanBeginPair(Camera camera) =>
-            Active && !changingPair && !changingEye && !pairActive && camera != null;
+            Active && !LayoutOwned && !changingPair && !changingEye && !pairActive && camera != null;
 
         struct EyeSetup
         {
@@ -569,7 +626,7 @@ namespace Ugevr
             bool disableOcclusionCulling,
             ISrpShadowCascadeSink shadowSink = null)
         {
-            if (!Active || !pairActive || eyeLeaseActive || changingEye || changingPair || camera == null)
+            if (!Active || !pairActive || LayoutOwned || eyeLeaseActive || changingEye || changingPair || camera == null)
                 return default(EyeLease);
 
             changingEye = true;
@@ -622,7 +679,7 @@ namespace Ugevr
             var choke = coordinator.Chokepoint;
             var cull = coordinator.CullSession;
             var shadow = coordinator.ShadowController;
-            var bridge = reuse.SingleContextBridge;
+            var bridge = reuse.SingleContextBridge ?? XrLayout;
 
             return new SrpCoordinatorDiagnostics(
                 choke.Descriptor.Kind,
@@ -928,6 +985,9 @@ namespace Ugevr
         internal void RevertUnconsumedRightEyeCullHit()
         {
             if (!Active || !pairActive) return;
+            var context = reuse.SingleContextCull;
+            leftCullFallback = context?.NativeLeftRefusal ?? leftCullFallback;
+            rightCullFallback = context?.NativeRightRefusal ?? rightCullFallback;
             try { coordinator.CullSession.RevertRightEyeReuse(); }
             catch { }
         }
@@ -960,6 +1020,11 @@ namespace Ugevr
         RestoreFailure ReleasePair()
         {
             pairActive = false;
+            if (XrLayout?.LastRenderFaulted == true)
+            {
+                XrLayout.Dispose();
+                XrLayout = null;
+            }
             CloseEyeLease();
             reuse.LastCullToken = 0;
             validation.EndPair();
@@ -1066,6 +1131,8 @@ namespace Ugevr
 
         void EndSession(string stage, Exception fault)
         {
+            XrLayout?.Dispose();
+            XrLayout = null;
             validation.Reset();
             var failures = ReleasePair();
             quality.Dispose();

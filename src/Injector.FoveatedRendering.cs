@@ -57,9 +57,10 @@ public partial class Injector
                 SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11, msg => Logger.LogWarning(msg));
             if (host != null)
             {
-                if (resolved.ExtendedPasses)
-                    Logger.LogInfo("D3D11_VRS_" + (srp ? "SRP" : "BUILTIN") + "_EXTENDED_PASSES preset=" + resolved.Preset + " extended=true");
-                vrsCamera = new D3D11VrsCamera(host, srp, msg => Logger.LogWarning(msg), resolved.ExtendedPasses);
+                if (resolved.VrsPassScope != FoveatedVrsPassScope.OpaqueOnly)
+                    Logger.LogInfo("D3D11_VRS_" + (srp ? "SRP" : "BUILTIN") + "_EXTENDED_PASSES preset=" + resolved.Preset +
+                        " scope=" + resolved.VrsPassScope + " extended=" + (resolved.ExtendedPasses ? "true" : "false"));
+                vrsCamera = new D3D11VrsCamera(host, srp, msg => Logger.LogWarning(msg), resolved.VrsPassScope);
             }
         }
         // Gaze negotiation is legal only while the native host is Created.

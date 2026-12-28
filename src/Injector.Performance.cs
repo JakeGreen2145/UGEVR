@@ -16,6 +16,8 @@ public partial class Injector
     string configuredDynamicRaw;
     bool performancePaused, resumePerformance, renderingPair, releaseEyesPending;
     partial void ResetOpenVrEyeTextureBounds();
+    partial void ResolvePresetUpscaler(ref DynamicResolutionUpscaler upscaler);
+    partial void PopulateSubRectAdmissionContext(bool nativeCasAvailable, ref SubRectAdmissionContext context);
 
     void BindDynamicControls()
     {
@@ -41,7 +43,13 @@ public partial class Injector
         performanceRefreshHz = 0;
         if (options.Dynamic.Enabled)
         {
-            var requestedUpscaler = DynamicResolutionUpscalerConfig.ResolveMode(configuredUpscaler);
+            var presetUpscaler = DynamicResolutionUpscaler.Auto;
+            ResolvePresetUpscaler(ref presetUpscaler);
+            var effectiveConfiguredUpscaler = configuredUpscaler == DynamicResolutionUpscaler.Auto &&
+                presetUpscaler != DynamicResolutionUpscaler.Auto
+                ? presetUpscaler
+                : configuredUpscaler;
+            var requestedUpscaler = DynamicResolutionUpscalerConfig.ResolveMode(effectiveConfiguredUpscaler);
             bool predicted = openXRRequested;
 #if UGEVR_MONO_D3D12
             if (mono12 != null)
@@ -53,14 +61,11 @@ public partial class Injector
             ISpatialUpscaler nativeUpscaler = requestedUpscaler == DynamicResolutionUpscaler.Bilinear
                 ? null
                 : D3D11NativeSpatialUpscaler.TryCreate(openXRRequested, message => Logger.LogWarning(message));
-            // Unity documents that Camera.targetTexture ignores Camera.rect/pixelRect and
-            // renders into the entire target texture; SubRect requires an explicitly verified
-            // GPU-viewport path so unverified targetTexture routes fall back to CAS or Bilinear.
-            bool allowSubRect = false;
+            var admission = BuildSubRectAdmissionContext(nativeUpscaler != null && nativeUpscaler.IsAvailable);
             if (predicted)
             {
                 dynamicEyes = new DynamicEyeTargets(options.Dynamic, 16, AllocateOpenXrTargets, DestroyPrivateTargets,
-                    requestedUpscaler, configuredSharpness, nativeUpscaler, allowSubRect);
+                    requestedUpscaler, configuredSharpness, nativeUpscaler, admission);
             }
             else
             {
@@ -68,18 +73,31 @@ public partial class Injector
                 int bytes = 16 + (overlaySettings.CaptureBeforeUi ? 8 : 0) +
                     (overlaySettings.CaptureUncroppedUi ? 8 : 0) + (captureOpaqueLeft ? 4 : 0);
                 dynamicEyes = new DynamicEyeTargets(options.Dynamic, bytes, AllocateTargets, DestroyPrivateTargets,
-                    requestedUpscaler, configuredSharpness, nativeUpscaler, allowSubRect);
+                    requestedUpscaler, configuredSharpness, nativeUpscaler, admission);
             }
             Logger.LogInfo("VR_DYNRES_UPSCALER requested=" + dynamicEyes.RequestedUpscaler +
                 " effective=" + dynamicEyes.EffectiveUpscaler +
                 " sharpness=" + dynamicEyes.Sharpness.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) +
-                (requestedUpscaler == DynamicResolutionUpscaler.SubRect && !allowSubRect
-                    ? " reason=target_texture_viewport_unverified"
-                    : ""));
+                " reason=" + dynamicEyes.UpscalerReason);
         }
         performancePresets = new VrPerformancePresetHost(options, UnityPipelineAccess.GetPipeline,
             message => Logger.LogInfo(message), explicitEyeTargets: true, eyeScale: dynamicEyes);
         if (srpCoordinator != null) srpCoordinator.PerformancePresets = performancePresets;
+    }
+
+    SubRectAdmissionContext BuildSubRectAdmissionContext(bool nativeCasAvailable)
+    {
+        var context = new SubRectAdmissionContext
+        {
+            IsOpenVr = !openXRRequested && (resolved == null || resolved.Route.Name == SessionRoute.OpenVr),
+            IsD3D11 = UnityEngine.SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11,
+            NativeCasAvailable = nativeCasAvailable,
+            HasScreenSpacePostFx = true,
+            MsaaParityVerified = false,
+            ViewportParityVerified = false
+        };
+        PopulateSubRectAdmissionContext(nativeCasAvailable, ref context);
+        return context;
     }
 
     static EyeTargetSet AllocateOpenXrTargets(EyeTargetSize size)

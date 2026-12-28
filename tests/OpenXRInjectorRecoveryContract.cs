@@ -33,6 +33,17 @@ namespace Ugevr
         {
             return new ResolvedSession(route, log) { Pipeline = new PipelineCapabilities(null, RenderPipelineKind.BuiltIn, true) };
         }
+#if UGEVR_OPENXR_DEPTH
+        internal OpenXrSpaceWarpMode SpaceWarpConfiguredMode { get; private set; }
+        internal string SpaceWarpUnavailableReason { get; private set; }
+        internal OpenXrSpaceWarpMode ResolveSpaceWarp(string configured, bool supportedPipeline, bool motionVectors)
+        {
+            SpaceWarpConfiguredMode = OpenXRSpaceWarp.ResolveMode(configured, null);
+            SpaceWarpUnavailableReason = !supportedPipeline ? "unsupported_pipeline" :
+                !motionVectors ? "motion_vectors_unsupported" : null;
+            return SpaceWarpUnavailableReason == null ? SpaceWarpConfiguredMode : OpenXrSpaceWarpMode.Off;
+        }
+#endif
     }
     static class UnifiedPerformancePreset { internal const string AutoSettingToken = "Auto"; }
     enum VrQualityPreset { Off }
@@ -67,12 +78,15 @@ namespace Ugevr
 namespace UnityEngine
 {
     enum RuntimePlatform { WindowsPlayer }
-    static class Application
+    static partial class Application
     {
         internal static int targetFrameRate = 60;
         internal static RuntimePlatform platform = RuntimePlatform.WindowsPlayer;
         internal static bool isEditor = false;
         internal static string dataPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "Data");
+#if !UGEVR_SRP_WARP_CONTRACT
+        internal static bool isFocused = true;
+#endif
     }
     enum TextureFormat { RGBA32 }
     public partial class RenderTexture
@@ -187,6 +201,11 @@ public partial class Injector : UnityEngine.Object
             {
                 Check(fallback == "Auto", "dynamic resolution must inherit Auto (default off)");
                 entry.Value = adaptive ? "true" : "Auto";
+                return entry;
+            }
+            if (key == "OpenXrSpaceWarp")
+            {
+                Check(fallback == "Auto", "OpenXrSpaceWarp must default to Auto");
                 return entry;
             }
             return entry;
@@ -347,6 +366,125 @@ public partial class Injector : UnityEngine.Object
             Right = new Xr.Eye { X=1.03f, Qw=1, AngleLeft=-.3f, AngleRight=.8f, AngleDown=-.5f, AngleUp=.9f }
         };
         Camera scratch = null;
+#if UGEVR_OPENXR_DEPTH && UGEVR_SRP_WARP_CONTRACT
+        if (scenario == "async-spacewarp")
+        {
+            Texture2D.flush = () => Host.drained = true;
+            Host.mockWarpEnabled = true;
+            Host.deferSubmitComplete = true;
+            Host.mockBusyPostRead = true;
+            Host.submitOutcome = Host.Outcome.Submitted;
+            Host.snapshot.SessionState = 5;
+            Application.isFocused = true;
+            Time.timeScale = 1;
+            OpenXRD3D11Scheduler.simulatedFrameMs = 6.0;
+
+            Action<double> pumpAsync = delegate(double frameMs) {
+                OpenXRD3D11Scheduler.simulatedFrameMs = frameMs;
+                ++Time.frameCount;
+                ++Host.sample.Id.Number;
+                Host.sample.Id.DisplayTime += 11111111L;
+                RunLateFrame();
+            };
+
+            // Warmup + healthy 90 FPS under normal async busy submission -> stays Dormant.
+            for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultWarmupFrames + 10; ++i)
+            {
+                pumpAsync(6.0);
+                Check(!openXR.SpaceWarpEngaged, "P1 #8: healthy async frames stay Dormant");
+            }
+
+            // P1 #8: Sustained over-budget frames under normal async busy submission
+            // (openXR.Read(out postStatus, false) returns false EVERY frame!) MUST accumulate
+            // hysteresis cleanly and engage on the 20th over-budget frame!
+            for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames - 1; ++i)
+            {
+                pumpAsync(11.0);
+                Check(!openXR.SpaceWarpEngaged, "P1 #8: below 20 async pressure frames stays Dormant");
+            }
+            pumpAsync(11.0);
+            Check(openXR.SpaceWarpEngaged &&
+                openXR.ReadSpaceWarpDiagnostics().State == OpenXrSpaceWarpState.Active,
+                "P1 #8 regression: normal async busy submission must NOT reset Auto hysteresis");
+
+            // Next two async busy frames MUST stay Active and submit Continuity=1 (seed) then Continuity=2!
+            pumpAsync(11.0);
+            Check(openXR.SpaceWarpEngaged && Host.lastSubmittedWarp.Continuity == 1,
+                "P1 #8: first engaged async frame seeds cleanly");
+            pumpAsync(11.0);
+            Check(openXR.SpaceWarpEngaged && Host.lastSubmittedWarp.Continuity == 2,
+                "P1 #8: second engaged async frame sustains continuous motion under async busy reads");
+
+            // P1 #9 end-to-end through Injector.OpenXR.cs: native completes color submission
+            // (LastOutcome == Submitted) while rejecting motion (WarpFrameOutcome.Rejected)!
+            long fallbacksBeforeReject = openXR.ReadSpaceWarpDiagnostics().FallbackFrames;
+            Host.mockWarpOutcomeAvailable = true;
+            Host.mockWarpOutcome = Host.WarpFrameOutcome.Rejected;
+            Host.mockWarpGeneration = Host.sample.Id.Generation;
+            Host.mockWarpFrame = Host.sample.Id.Number;
+            pumpAsync(11.0);
+            var afterReject = openXR.ReadSpaceWarpDiagnostics();
+            Check(!openXR.SpaceWarpEngaged &&
+                afterReject.State == OpenXrSpaceWarpState.Dormant &&
+                afterReject.Reason == "native_motion_rejected" &&
+                afterReject.FallbackFrames == fallbacksBeforeReject + 1 &&
+                Host.lastSubmittedWarp.Continuity == 0,
+                "P1 #9 regression: native motion rejection via Injector immediately disengages Auto and sends Continuity=0");
+            Host.mockWarpOutcomeAvailable = false;
+
+            // Re-engage under async busy load -> verify confirmed runtime unfocus (SessionState=4) DOES disengage!
+            for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+                pumpAsync(11.0);
+            Check(openXR.SpaceWarpEngaged, "Re-engaged under async load before unfocus check");
+            Host.snapshot.SessionState = 4; // XR_SESSION_STATE_VISIBLE (unfocused)
+            pumpAsync(11.0);
+            Check(!openXR.SpaceWarpEngaged &&
+                openXR.ReadSpaceWarpDiagnostics().Reason == "session_unfocused",
+                "Confirmed runtime unfocus (SessionState != FOCUSED) disengages Auto");
+            Host.snapshot.SessionState = 5;
+
+            // Re-engage -> verify confirmed !Application.isFocused DOES disengage!
+            for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+                pumpAsync(11.0);
+            Check(openXR.SpaceWarpEngaged, "Re-engaged before Application.isFocused=false check");
+            Application.isFocused = false;
+            pumpAsync(11.0);
+            Application.isFocused = true;
+            Check(!openXR.SpaceWarpEngaged, "Confirmed Application.isFocused=false disengages Auto");
+
+            // Re-engage -> verify confirmed submission fault (EndFailed) DOES disengage!
+            for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+                pumpAsync(11.0);
+            Check(openXR.SpaceWarpEngaged, "Re-engaged before EndFailed check");
+            Host.mockBusyPostRead = false;
+            Host.deferSubmitComplete = false;
+            Host.submitOutcome = Host.Outcome.EndFailed;
+            pumpAsync(11.0);
+            Host.submitOutcome = Host.Outcome.Submitted;
+            Check(!openXR.SpaceWarpEngaged &&
+                openXR.ReadSpaceWarpDiagnostics().Reason == "submission_fault",
+                "Confirmed EndFailed disengages Auto with submission_fault");
+
+            // Also test ClassifyPostSubmitSpaceWarp directly for Host.Phase.Failed post-read.
+            var preOk = new Host.Status { State = Host.Phase.Running, SessionState = 5 };
+            var postFailed = new Host.Status { State = Host.Phase.Failed, SessionState = 5 };
+            Check(ClassifyPostSubmitSpaceWarp(true, preOk, true, postFailed) == PostSubmitWarpAction.Fault,
+                "Post-read Host.Phase.Failed classifies as Fault");
+            Check(ClassifyPostSubmitSpaceWarp(true, preOk, false, default(Host.Status)) == PostSubmitWarpAction.None,
+                "Normal async busy with focused preStatus classifies as None");
+            Check(ClassifyPostSubmitSpaceWarp(true, new Host.Status { State = Host.Phase.Running, SessionState = 4 },
+                false, default(Host.Status)) == PostSubmitWarpAction.Pause,
+                "Async busy with unfocused preStatus classifies as Pause");
+
+            OpenXRD3D11Scheduler.simulatedFrameMs = 0.0;
+            Host.mockWarpEnabled = false;
+            Host.mockBusyPostRead = false;
+            Host.deferSubmitComplete = false;
+            StopOpenXR();
+            Console.WriteLine("OpenXR Injector async SpaceWarp contract passed");
+            return;
+        }
+#endif
         if (scenario == "retry-stop")
         {
             var duplicate = new Injector();

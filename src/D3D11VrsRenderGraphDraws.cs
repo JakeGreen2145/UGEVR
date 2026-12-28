@@ -229,11 +229,48 @@ namespace Ugevr
 
         internal int PatchedMethodCount { get { return patched.Count; } }
 
+        internal static readonly string[] DeferredFullscreenShaderNames = {
+            "Hidden/HDRP/Deferred",
+            "Hidden/HDRP/DeferredTile",
+            "Hidden/Universal Render Pipeline/StencilDeferred"
+        };
+
+        internal static readonly string[] PostFxFullscreenShaderNames = {
+            "Hidden/Universal Render Pipeline/UberPost",
+            "Hidden/Universal Render Pipeline/FinalPost",
+            "Hidden/Universal Render Pipeline/Bloom",
+            "Hidden/Universal Render Pipeline/TemporalAA",
+            "Hidden/Universal Render Pipeline/GaussianDepthOfField",
+            "Hidden/Universal Render Pipeline/BokehDepthOfField",
+            "Hidden/Universal Render Pipeline/CameraMotionBlur",
+            "Hidden/Universal Render Pipeline/PaniniProjection",
+            "Hidden/Universal Render Pipeline/SubpixelMorphologicalAntialiasing",
+            "Hidden/HDRP/TemporalAntialiasing",
+            "Hidden/HDRP/FinalPass",
+            "Hidden/PostProcessing/SubpixelMorphologicalAntialiasing"
+        };
+
+        static readonly string[] EmptyShaderNames = new string[0];
+
+        internal static string[] FullscreenShaderNamesForScope(FoveatedVrsPassScope scope)
+        {
+            if (scope == FoveatedVrsPassScope.SafeExtended)
+                return DeferredFullscreenShaderNames;
+            if (scope == FoveatedVrsPassScope.FullExtended)
+            {
+                var combined = new string[DeferredFullscreenShaderNames.Length + PostFxFullscreenShaderNames.Length];
+                Array.Copy(DeferredFullscreenShaderNames, 0, combined, 0, DeferredFullscreenShaderNames.Length);
+                Array.Copy(PostFxFullscreenShaderNames, 0, combined, DeferredFullscreenShaderNames.Length, PostFxFullscreenShaderNames.Length);
+                return combined;
+            }
+            return EmptyShaderNames;
+        }
+
         internal static D3D11VrsRenderGraphDraws TryCreate(PassTags passes)
         {
             try
             {
-                var targets = DiscoverTargets(passes.Extended);
+                var targets = DiscoverTargets(passes != null && passes.IncludeDeferredLighting);
                 return targets == null ? null : new D3D11VrsRenderGraphDraws(targets, null, passes);
             }
             catch (Exception) { return null; }
@@ -246,16 +283,16 @@ namespace Ugevr
 
             hookBackend = backend ?? new HarmonySrpHookBackend(Owner);
             monoRuntime = monoRuntimeOverride ?? RunningOnMono;
-            passes = tags ?? new PassTags(false);
+            passes = tags ?? new PassTags(FoveatedVrsPassScope.OpaqueOnly);
 
             try
             {
                 if (targets.RendererListType != null) PatchRendererLists(targets);
-                if (passes.Extended)
+                if (passes.IncludeDeferredLighting)
                 {
                     PatchDraw(targets.HdrpPixelDeferred, nameof(BeforeDeferredLighting));
                     PatchDraw(targets.HdrpComputeAsPixelDeferred, nameof(BeforeDeferredLighting));
-                    PatchFullscreenDraws();
+                    PatchFullscreenDraws(passes.Scope);
                 }
                 if (patched.Count == 0) throw new NotSupportedException("No compatible SRP draws.");
             }
@@ -293,11 +330,23 @@ namespace Ugevr
         {
             readonly ShaderTagId[] opaque = Build(OpaqueShaderPassNames);
             readonly ShaderTagId[] transparent;
-            internal bool Extended => transparent != null;
+            internal readonly FoveatedVrsPassScope Scope;
+            internal bool IncludeDeferredLighting => Scope >= FoveatedVrsPassScope.SafeExtended;
+            internal bool IncludeTransparent => Scope >= FoveatedVrsPassScope.FullExtended;
+            internal bool IncludePostFx => Scope >= FoveatedVrsPassScope.FullExtended;
+            internal bool Extended => Scope >= FoveatedVrsPassScope.FullExtended;
 
             internal PassTags(bool extended)
+                : this(extended ? FoveatedVrsPassScope.FullExtended : FoveatedVrsPassScope.OpaqueOnly)
             {
-                if (extended)
+            }
+
+            internal PassTags(FoveatedVrsPassScope scope)
+            {
+                Scope = (uint)scope <= (uint)FoveatedVrsPassScope.FullExtended
+                    ? scope
+                    : FoveatedVrsPassScope.OpaqueOnly;
+                if (IncludeTransparent)
                     transparent = Build(new[] { "UniversalForward", "UniversalForwardOnly", "LightweightForward",
                         "Forward", "ForwardOnly", "TransparentBackface" });
             }
@@ -637,22 +686,19 @@ namespace Ugevr
         // CoreUtils, HDUtils and URP Blitter eventually record these commands.
         // Cache shader identities once. Reading shader.name on every draw allocates,
         // and a blanket blit hook would also shade UI, depth copies and final resolves.
-        void PatchFullscreenDraws()
+        // SafeExtended includes only deferred pixel lighting shaders; FullExtended adds post-FX shaders.
+        void PatchFullscreenDraws(FoveatedVrsPassScope scope)
         {
-            var names = new[] {
-                "Hidden/Universal Render Pipeline/UberPost", "Hidden/Universal Render Pipeline/FinalPost",
-                "Hidden/Universal Render Pipeline/Bloom", "Hidden/Universal Render Pipeline/TemporalAA",
-                "Hidden/Universal Render Pipeline/GaussianDepthOfField",
-                "Hidden/Universal Render Pipeline/BokehDepthOfField",
-                "Hidden/Universal Render Pipeline/CameraMotionBlur",
-                "Hidden/Universal Render Pipeline/PaniniProjection",
-                "Hidden/Universal Render Pipeline/SubpixelMorphologicalAntialiasing",
-                "Hidden/HDRP/TemporalAntialiasing", "Hidden/HDRP/FinalPass",
-                "Hidden/HDRP/Deferred", "Hidden/HDRP/DeferredTile",
-                "Hidden/PostProcessing/SubpixelMorphologicalAntialiasing"
-            };
+            var names = FullscreenShaderNamesForScope(scope);
+            if (names.Length == 0) return;
             fullscreenShaders = new Shader[names.Length];
-            for (int i = 0; i < names.Length; ++i) fullscreenShaders[i] = Shader.Find(names[i]);
+            bool anyFound = false;
+            for (int i = 0; i < names.Length; ++i)
+            {
+                fullscreenShaders[i] = Shader.Find(names[i]);
+                if (fullscreenShaders[i] != null) anyFound = true;
+            }
+            if (!anyFound) return;
             foreach (var method in typeof(CommandBuffer).GetMethods(BindingFlags.Instance | BindingFlags.Public))
             {
                 int index = method.Name == "DrawProcedural" ? 1 :

@@ -18,6 +18,32 @@ constexpr int32_t UGEVR_VRS_NOT_ACTIVE = -4;
 constexpr int32_t UGEVR_VRS_IN_FLIGHT_WORK = -5;
 constexpr int32_t UGEVR_VRS_INTERNAL_ERROR = -6;
 constexpr int32_t UGEVR_VRS_FAILED = -7;
+constexpr int32_t UGEVR_VRS_COMMAND_LIST5_UNSUPPORTED = -9;
+constexpr int32_t UGEVR_VRS_HOOK_FAILED = -10;
+
+// Render-thread callback. A null list queries the next Unity frame fence,
+// otherwise submit the immutable upload list and return its completion value.
+struct UgevrVrsUnityBinding {
+    void* fence;
+    uint64_t (__cdecl *frame)(void* device, void* fence, void* upload);
+    int32_t eventId;
+};
+struct UgevrVrsSceneEye {
+    uint32_t eye, width, height, preset;
+    float left, right, up, down;
+};
+using UgevrVrsEvent = void (__stdcall *)(int32_t, void*);
+static_assert(sizeof(UgevrVrsUnityBinding) == sizeof(void*) * 3);
+static_assert(sizeof(UgevrVrsSceneEye) == 32);
+UGEVR_VRS_API int32_t __cdecl UgevrVrs_EnableSceneHook(
+    const UgevrVrsUnityBinding* binding, UgevrVrsEvent* callback) noexcept;
+UGEVR_VRS_API uintptr_t __cdecl UgevrVrs_QueueSceneEye(const UgevrVrsSceneEye* eye) noexcept;
+
+namespace ugevr::vrs {
+struct VrsCommandSink;
+// Internal contract seam. Capability overrides cannot enable hardware calls.
+int32_t EnableSceneHook(const UgevrVrsUnityBinding*, UgevrVrsEvent*, const VrsCommandSink*) noexcept;
+}
 
 // Preset values matching ugevr::vrs::FoveationPreset:
 // 0 = Off, 1 = Conservative, 2 = Balanced, 3 = Performance.

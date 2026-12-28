@@ -57,6 +57,7 @@ namespace Ugevr
         public readonly bool EnableQualityPresetController;
         public readonly bool EnableFoveationPolicyAdapter;
         public readonly bool SingleContextStereo;
+        internal bool AllowSharedLayout => SingleContextStereo && SharedStereoCulling;
 
         internal SrpCoordinatorConfig(
             bool enabled,

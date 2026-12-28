@@ -41,10 +41,12 @@ static class UnifiedPerformancePresetChecks
         check(custom.Profile == VrPerformanceProfile.Custom &&
               !custom.InvalidEnvironmentPreset &&
               custom.FoveatedRendering == FoveatedRenderingPreset.Off &&
+              custom.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly &&
               !custom.FoveatedAlphaAndPostFx &&
               !custom.Srp.Enabled &&
               !custom.Srp.ReuseEnabled &&
               !custom.Srp.SingleContextStereo &&
+              !custom.BuiltInShadowReuse &&
               !custom.DynamicResolution &&
               Math.Abs(custom.DynamicResolutionMinScale - 0.70f) < 1e-5f &&
               custom.VrQualityPreset == VrQualityPreset.Off &&
@@ -52,12 +54,21 @@ static class UnifiedPerformancePresetChecks
               !custom.IsFrameArm64,
             "Custom tier leaves every feature at its explicit configured baseline");
 
+        // Custom on Built-in keeps BuiltInShadowReuse off unless explicitly configured.
+        var customBuiltIn = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Custom, RenderPipelineKind.BuiltIn, isD3d11: true),
+            NoEnv);
+        check(!customBuiltIn.BuiltInShadowReuse && !customBuiltIn.DynamicResolution &&
+              customBuiltIn.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly,
+            "Custom tier on Built-in keeps BuiltInShadowReuse, DynRes, and VRS extended passes off by default");
+
         // Custom with manual feature selections preserves them exactly.
         customInput.ConfiguredFoveatedRendering = FoveatedRenderingPreset.Conservative;
         customInput.ConfiguredFoveatedAlphaAndPostFx = true;
         customInput.ConfiguredEnableSrpCoordinator = true;
         customInput.ConfiguredEnableSrpStereoReuse = true;
         customInput.ConfiguredSrpSingleContextStereo = false;
+        customInput.ConfiguredBuiltInShadowReuse = true;
         customInput.ConfiguredDynamicResolution = true;
         customInput.ConfiguredDynamicResolutionMinScale = 0.80f;
         customInput.ConfiguredVrQualityPreset = VrQualityPreset.Quality;
@@ -65,90 +76,125 @@ static class UnifiedPerformancePresetChecks
         var customManual = UnifiedPerformancePreset.Resolve(customInput, NoEnv);
         check(customManual.Profile == VrPerformanceProfile.Custom &&
               customManual.FoveatedRendering == FoveatedRenderingPreset.Conservative &&
+              customManual.VrsPassScope == FoveatedVrsPassScope.FullExtended &&
               customManual.FoveatedAlphaAndPostFx &&
               customManual.Srp.Enabled &&
               customManual.Srp.ReuseEnabled &&
               !customManual.Srp.SingleContextStereo &&
+              customManual.BuiltInShadowReuse &&
               customManual.DynamicResolution &&
               Math.Abs(customManual.DynamicResolutionMinScale - 0.80f) < 1e-5f &&
               customManual.VrQualityPreset == VrQualityPreset.Quality &&
               customManual.HdrpVrPerformanceMode == HdrpVrPerformanceMode.Forward,
             "Custom tier preserves all manual per-key settings");
 
-        // 2. Auto tier on Desktop D3D11 Built-in: Balanced opaque-only VRS, no SRP overhead, DynRes off, Quality off.
+        // 2. Auto tier on Desktop D3D11 Built-in: Balanced SafeExtended VRS, BuiltInShadowReuse on, high-floor 0.85 CAS DynRes on, no SRP overhead, Quality off.
         var autoBuiltIn = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: true),
             NoEnv);
         check(autoBuiltIn.Profile == VrPerformanceProfile.Auto &&
               autoBuiltIn.FoveatedRendering == FoveatedRenderingPreset.Balanced &&
+              autoBuiltIn.VrsPassScope == FoveatedVrsPassScope.SafeExtended &&
               !autoBuiltIn.FoveatedAlphaAndPostFx &&
               !autoBuiltIn.Srp.Enabled &&
               !autoBuiltIn.Srp.ReuseEnabled &&
               !autoBuiltIn.Srp.SingleContextStereo &&
-              !autoBuiltIn.DynamicResolution &&
+              autoBuiltIn.BuiltInShadowReuse &&
+              autoBuiltIn.DynamicResolution &&
+              Math.Abs(autoBuiltIn.DynamicResolutionMinScale - 0.85f) < 1e-5f &&
+              autoBuiltIn.DynamicResolutionUpscaler == DynamicResolutionUpscaler.Cas &&
               autoBuiltIn.VrQualityPreset == VrQualityPreset.Off &&
               autoBuiltIn.HdrpVrPerformanceMode == HdrpVrPerformanceMode.Off,
-            "Auto on desktop D3D11 Built-in enables Balanced opaque-only VRS and skips SRP/DynRes/Quality mutation");
+            "Auto on desktop D3D11 Built-in enables Balanced SafeExtended VRS, BuiltInShadowReuse, and 0.85x CAS DynRes safety net");
 
-        // Auto tier on Desktop D3D12 (non-D3D11): VRS stays Off automatically.
+        // Auto tier on Desktop D3D12 (non-D3D11): VRS stays Off automatically (scope OpaqueOnly), BuiltInShadowReuse on, 0.85 DynRes on.
         var autoD3d12 = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: false, isD3d12: true),
             NoEnv);
         check(autoD3d12.Profile == VrPerformanceProfile.Auto &&
               autoD3d12.FoveatedRendering == FoveatedRenderingPreset.Off &&
+              autoD3d12.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly &&
               !autoD3d12.FoveatedAlphaAndPostFx &&
               !autoD3d12.Srp.Enabled &&
-              !autoD3d12.DynamicResolution,
-            "Auto on non-D3D11 (D3D12) leaves VRS Off by default");
+              autoD3d12.BuiltInShadowReuse &&
+              autoD3d12.DynamicResolution &&
+              Math.Abs(autoD3d12.DynamicResolutionMinScale - 0.85f) < 1e-5f,
+            "Auto on non-D3D11 (D3D12) leaves VRS Off by default while keeping BuiltInShadowReuse and 0.85x DynRes safety net");
 
-        // Auto tier on Desktop D3D11 URP: Balanced VRS + SRP coordinator/reuse/singleContext, DynRes off.
+        // Auto tier on Desktop D3D11 URP: Balanced SafeExtended VRS + SRP coordinator/reuse/singleContext, 0.85 CAS DynRes on, BuiltInShadowReuse off (SRP).
         var autoUrp = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.Universal, isD3d11: true),
             NoEnv);
         check(autoUrp.Profile == VrPerformanceProfile.Auto &&
               autoUrp.FoveatedRendering == FoveatedRenderingPreset.Balanced &&
+              autoUrp.VrsPassScope == FoveatedVrsPassScope.SafeExtended &&
               !autoUrp.FoveatedAlphaAndPostFx &&
               autoUrp.Srp.Enabled &&
               autoUrp.Srp.ReuseEnabled &&
               autoUrp.Srp.SharedStereoCulling &&
               autoUrp.Srp.StereoShadowReuse &&
               autoUrp.Srp.SingleContextStereo &&
-              !autoUrp.DynamicResolution &&
+              !autoUrp.BuiltInShadowReuse &&
+              autoUrp.DynamicResolution &&
+              Math.Abs(autoUrp.DynamicResolutionMinScale - 0.85f) < 1e-5f &&
+              autoUrp.DynamicResolutionUpscaler == DynamicResolutionUpscaler.Cas &&
               autoUrp.VrQualityPreset == VrQualityPreset.Off &&
               autoUrp.HdrpVrPerformanceMode == HdrpVrPerformanceMode.Off,
-            "Auto on desktop D3D11 URP enables Balanced VRS and SRP stereo reuse/single-context without DynRes");
+            "Auto on desktop D3D11 URP enables Balanced SafeExtended VRS, SRP reuse/single-context, and 0.85x CAS DynRes");
 
-        // 3. Quality tier on Desktop Unity 6 HDRP: Conservative opaque-only VRS, SRP reuse on, DynRes off, Quality off, HDRP Off.
+        // 3. Quality tier on Desktop Unity 6 HDRP & Built-in: Conservative OpaqueOnly VRS, SRP reuse on (SRP), BuiltInShadowReuse on (BuiltIn), DynRes off, Quality off, HDRP Off.
         var qualityHdrp = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Quality, RenderPipelineKind.HighDefinition, isD3d11: true, isUnity6: true),
             NoEnv);
         check(qualityHdrp.Profile == VrPerformanceProfile.Quality &&
               qualityHdrp.FoveatedRendering == FoveatedRenderingPreset.Conservative &&
+              qualityHdrp.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly &&
               !qualityHdrp.FoveatedAlphaAndPostFx &&
               qualityHdrp.Srp.Enabled &&
               qualityHdrp.Srp.ReuseEnabled &&
               qualityHdrp.Srp.SingleContextStereo &&
+              !qualityHdrp.BuiltInShadowReuse &&
               !qualityHdrp.DynamicResolution &&
               Math.Abs(qualityHdrp.DynamicResolutionMinScale - 0.70f) < 1e-5f &&
               qualityHdrp.VrQualityPreset == VrQualityPreset.Off &&
               qualityHdrp.HdrpVrPerformanceMode == HdrpVrPerformanceMode.Off,
-            "Quality tier selects Conservative opaque-only VRS, SRP reuse, and keeps DynRes/VrQuality/HdrpMode off");
+            "Quality tier selects Conservative OpaqueOnly VRS, SRP reuse, and keeps DynRes/VrQuality/HdrpMode off");
 
-        // 4. Balanced tier on Desktop Unity 6 HDRP: Balanced opaque-only VRS, SRP reuse on, DynRes off (gentle 0.85 floor), VrQuality Balanced, HDRP Balanced.
+        var qualityBuiltIn = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Quality, RenderPipelineKind.BuiltIn, isD3d11: true),
+            NoEnv);
+        check(qualityBuiltIn.FoveatedRendering == FoveatedRenderingPreset.Conservative &&
+              qualityBuiltIn.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly &&
+              qualityBuiltIn.BuiltInShadowReuse &&
+              !qualityBuiltIn.DynamicResolution,
+            "Quality tier on Built-in enables zero-loss BuiltInShadowReuse while keeping VRS OpaqueOnly and DynRes off");
+
+        // 4. Balanced tier on Desktop Unity 6 HDRP & Built-in: Balanced SafeExtended VRS, SRP reuse on, DynRes on (0.80 CAS), VrQuality Balanced, HDRP Balanced.
         var balancedHdrp = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Balanced, RenderPipelineKind.HighDefinition, isD3d11: true, isUnity6: true),
             NoEnv);
         check(balancedHdrp.Profile == VrPerformanceProfile.Balanced &&
               balancedHdrp.FoveatedRendering == FoveatedRenderingPreset.Balanced &&
+              balancedHdrp.VrsPassScope == FoveatedVrsPassScope.SafeExtended &&
               !balancedHdrp.FoveatedAlphaAndPostFx &&
               balancedHdrp.Srp.Enabled &&
               balancedHdrp.Srp.ReuseEnabled &&
               balancedHdrp.Srp.SingleContextStereo &&
-              !balancedHdrp.DynamicResolution &&
-              Math.Abs(balancedHdrp.DynamicResolutionMinScale - 0.85f) < 1e-5f &&
+              balancedHdrp.DynamicResolution &&
+              Math.Abs(balancedHdrp.DynamicResolutionMinScale - 0.80f) < 1e-5f &&
+              balancedHdrp.DynamicResolutionUpscaler == DynamicResolutionUpscaler.Cas &&
               balancedHdrp.VrQualityPreset == VrQualityPreset.Balanced &&
               balancedHdrp.HdrpVrPerformanceMode == HdrpVrPerformanceMode.Balanced,
-            "Balanced tier selects Balanced VRS, SRP reuse, gentle 0.85 DynRes floor (off), VrQuality=Balanced, HdrpMode=Balanced");
+            "Balanced tier selects Balanced SafeExtended VRS, SRP reuse, 0.80 CAS DynRes, VrQuality=Balanced, HdrpMode=Balanced");
+
+        var balancedBuiltIn = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Balanced, RenderPipelineKind.BuiltIn, isD3d11: true),
+            NoEnv);
+        check(balancedBuiltIn.BuiltInShadowReuse &&
+              balancedBuiltIn.VrsPassScope == FoveatedVrsPassScope.SafeExtended &&
+              balancedBuiltIn.DynamicResolution &&
+              Math.Abs(balancedBuiltIn.DynamicResolutionMinScale - 0.80f) < 1e-5f,
+            "Balanced tier on Built-in enables BuiltInShadowReuse, SafeExtended VRS, and 0.80 CAS DynRes");
 
         // Balanced tier on non-Unity-6 HDRP (e.g. Unity 2019/2022) keeps HdrpVrPerformanceMode Off unless explicitly overridden.
         var balancedLegacyHdrp = UnifiedPerformancePreset.Resolve(
@@ -159,34 +205,38 @@ static class UnifiedPerformancePresetChecks
               balancedLegacyHdrp.Srp.ReuseEnabled,
             "Balanced tier keeps HdrpVrPerformanceMode Off on non-Unity-6 HDRP");
 
-        // 5. Performance tier on Desktop Unity 6 HDRP: Performance VRS + extended alpha/post-FX, SRP reuse on, DynRes enabled 0.70-1.0, VrQuality Performance, HDRP Performance.
+        // 5. Performance tier on Desktop Unity 6 HDRP: Performance VRS + FullExtended, SRP reuse on, DynRes enabled 0.70-1.0 CAS, VrQuality Performance, HDRP Performance.
         var perfHdrp = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Performance, RenderPipelineKind.HighDefinition, isD3d11: true, isUnity6: true),
             NoEnv);
         check(perfHdrp.Profile == VrPerformanceProfile.Performance &&
               perfHdrp.FoveatedRendering == FoveatedRenderingPreset.Performance &&
+              perfHdrp.VrsPassScope == FoveatedVrsPassScope.FullExtended &&
               perfHdrp.FoveatedAlphaAndPostFx &&
               perfHdrp.Srp.Enabled &&
               perfHdrp.Srp.ReuseEnabled &&
               perfHdrp.Srp.SingleContextStereo &&
               perfHdrp.DynamicResolution &&
               Math.Abs(perfHdrp.DynamicResolutionMinScale - 0.70f) < 1e-5f &&
+              perfHdrp.DynamicResolutionUpscaler == DynamicResolutionUpscaler.Cas &&
               perfHdrp.VrQualityPreset == VrQualityPreset.Performance &&
               perfHdrp.HdrpVrPerformanceMode == HdrpVrPerformanceMode.Performance,
-            "Performance tier selects Performance VRS + extended passes, SRP reuse, DynRes 0.70, VrQuality=Performance, HdrpMode=Performance");
+            "Performance tier selects Performance VRS + FullExtended, SRP reuse, DynRes 0.70 CAS, VrQuality=Performance, HdrpMode=Performance");
 
-        // Built-in Performance tier enables Built-in VrQualityPreset=Performance and DynRes without activating SRP coordinator.
+        // Built-in Performance tier enables BuiltInShadowReuse, Built-in VrQualityPreset=Performance, and DynRes without activating SRP coordinator.
         var perfBuiltIn = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Performance, RenderPipelineKind.BuiltIn, isD3d11: true),
             NoEnv);
         check(perfBuiltIn.FoveatedRendering == FoveatedRenderingPreset.Performance &&
+              perfBuiltIn.VrsPassScope == FoveatedVrsPassScope.FullExtended &&
               perfBuiltIn.FoveatedAlphaAndPostFx &&
               !perfBuiltIn.Srp.Enabled &&
               !perfBuiltIn.Srp.ReuseEnabled &&
+              perfBuiltIn.BuiltInShadowReuse &&
               perfBuiltIn.DynamicResolution &&
               perfBuiltIn.VrQualityPreset == VrQualityPreset.Performance &&
               perfBuiltIn.HdrpVrPerformanceMode == HdrpVrPerformanceMode.Off,
-            "Performance tier on Built-in activates VRS+extended, DynRes, VrQuality=Performance, and skips SRP coordinator");
+            "Performance tier on Built-in activates VRS+FullExtended, BuiltInShadowReuse, DynRes, VrQuality=Performance, and skips SRP coordinator");
     }
 
     static void CheckSteamFrameArm64Isolation(Action<bool, string> check)
@@ -340,14 +390,31 @@ static class UnifiedPerformancePresetChecks
               resolved.HdrpVrPerformanceMode == HdrpVrPerformanceMode.ForwardFast,
             "Explicit user config overrides win over Performance preset tier across all features");
 
-        // Explicit user opt-in to DynamicResolution under Balanced uses Balanced's gentle 0.85 floor unless min scale also overridden.
+        // Explicit user opt-in to DynamicResolution under Balanced uses Balanced's 0.80 floor unless min scale also overridden.
         var balancedDynOptIn = UnifiedPerformancePresetInput.Default(
             VrPerformanceProfile.Balanced, RenderPipelineKind.Universal, isD3d11: true);
         balancedDynOptIn.DynamicResolutionOverride = true;
         var resolvedBalancedOptIn = UnifiedPerformancePreset.Resolve(balancedDynOptIn, NoEnv);
         check(resolvedBalancedOptIn.DynamicResolution &&
-              Math.Abs(resolvedBalancedOptIn.DynamicResolutionMinScale - 0.85f) < 1e-5f,
-            "DynamicResolution opt-in under Balanced inherits gentle 0.85 floor");
+              Math.Abs(resolvedBalancedOptIn.DynamicResolutionMinScale - 0.80f) < 1e-5f,
+            "DynamicResolution under Balanced uses 0.80 floor unless min scale is overridden");
+
+        // Explicit BuiltInShadowReuse=false opt-out under Auto/Quality/Balanced/Performance wins.
+        var autoNoBuiltInShadow = UnifiedPerformancePresetInput.Default(
+            VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: true);
+        autoNoBuiltInShadow.BuiltInShadowReuseOverride = false;
+        check(!UnifiedPerformancePreset.Resolve(autoNoBuiltInShadow, NoEnv).BuiltInShadowReuse,
+            "Explicit BuiltInShadowReuse=false opts out under Auto preset");
+
+        // Explicit FoveatedAlphaAndPostFx=false under Auto opts out of SafeExtended to OpaqueOnly.
+        var autoOpaqueVrs = UnifiedPerformancePresetInput.Default(
+            VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: true);
+        autoOpaqueVrs.FoveatedAlphaAndPostFxOverride = false;
+        var resolvedAutoOpaque = UnifiedPerformancePreset.Resolve(autoOpaqueVrs, NoEnv);
+        check(resolvedAutoOpaque.FoveatedRendering == FoveatedRenderingPreset.Balanced &&
+              resolvedAutoOpaque.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly &&
+              !resolvedAutoOpaque.FoveatedAlphaAndPostFx,
+            "Explicit FoveatedAlphaAndPostFx=false opts Auto VRS back to OpaqueOnly");
 
         // Explicit user opt-out of SRP coordinator/reuse under Auto wins.
         var autoNoSrp = UnifiedPerformancePresetInput.Default(
@@ -423,8 +490,37 @@ static class UnifiedPerformancePresetChecks
             UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Performance, RenderPipelineKind.BuiltIn, isD3d11: true),
             Env((FoveatedRenderingConfig.ExtendedPassesEnvironmentKey, "0")));
         check(vrsOpaqueOnly.FoveatedRendering == FoveatedRenderingPreset.Performance &&
+              vrsOpaqueOnly.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly &&
               !vrsOpaqueOnly.FoveatedAlphaAndPostFx,
-            "UGEVR_VRS_EXTENDED_PASSES=0 disables extended passes under Performance preset");
+            "UGEVR_VRS_EXTENDED_PASSES=0 disables extended passes to OpaqueOnly under Performance preset");
+
+        // 3b. UGEVR_VRS_PASS_SCOPE overrides tier defaults cleanly (opaque, safe, full) and overrides UGEVR_VRS_EXTENDED_PASSES.
+        var scopeSafeUnderPerf = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Performance, RenderPipelineKind.BuiltIn, isD3d11: true),
+            Env((FoveatedRenderingConfig.PassScopeEnvironmentKey, "safe"),
+                (FoveatedRenderingConfig.ExtendedPassesEnvironmentKey, "1")));
+        check(scopeSafeUnderPerf.VrsPassScope == FoveatedVrsPassScope.SafeExtended && !scopeSafeUnderPerf.FoveatedAlphaAndPostFx,
+            "UGEVR_VRS_PASS_SCOPE=safe overrides Performance FullExtended and UGEVR_VRS_EXTENDED_PASSES=1");
+
+        var scopeFullUnderAuto = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: true),
+            Env((FoveatedRenderingConfig.PassScopeEnvironmentKey, "full")));
+        check(scopeFullUnderAuto.VrsPassScope == FoveatedVrsPassScope.FullExtended && scopeFullUnderAuto.FoveatedAlphaAndPostFx,
+            "UGEVR_VRS_PASS_SCOPE=full promotes Auto to FullExtended");
+
+        // 3c. UGEVR_BUILTIN_SHADOW_REUSE=0/1/invalid overrides preset and config cleanly.
+        var builtInShadowEnvOff = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: true),
+            Env((BuiltInShadowReuseConfig.EnvEnable, "0")));
+        check(!builtInShadowEnvOff.BuiltInShadowReuse, "UGEVR_BUILTIN_SHADOW_REUSE=0 disables BuiltInShadowReuse under Auto");
+        var builtInShadowEnvOnCustom = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Custom, RenderPipelineKind.BuiltIn, isD3d11: true),
+            Env((BuiltInShadowReuseConfig.EnvEnable, "1")));
+        check(builtInShadowEnvOnCustom.BuiltInShadowReuse, "UGEVR_BUILTIN_SHADOW_REUSE=1 enables BuiltInShadowReuse under Custom");
+        var builtInShadowEnvInvalid = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: true),
+            Env((BuiltInShadowReuseConfig.EnvEnable, "bogus")));
+        check(!builtInShadowEnvInvalid.BuiltInShadowReuse, "Invalid UGEVR_BUILTIN_SHADOW_REUSE fails closed to false");
 
         // 4. UGEVR_SRP_STEREO_REUSE=0 and UGEVR_SRP_SINGLE_CONTEXT_STEREO=0 work independently under Auto.
         var srpNoSingleContext = UnifiedPerformancePreset.Resolve(
@@ -450,12 +546,33 @@ static class UnifiedPerformancePresetChecks
         check(dynResCanonicalWins.DynamicResolution,
             "Canonical UGEVR_SRP_DYNAMIC_RESOLUTION takes precedence over UGEVR_DYNRES_ENABLED");
 
-        // 6. UGEVR_D3D12_VRS=1 enables VRS on D3D12 under Auto.
+        var dynResCanonicalInvalid = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: true),
+            Env((SrpStereoDynamicResolutionConfig.EnvEnableDynamicResolution, "bogus")));
+        check(!dynResCanonicalInvalid.DynamicResolution,
+            "Invalid UGEVR_SRP_DYNAMIC_RESOLUTION fails closed to false under Auto");
+
+        var dynResCanonicalWhitespace = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: true),
+            Env(
+                (SrpStereoDynamicResolutionConfig.EnvEnableDynamicResolution, "   "),
+                (UnifiedPerformancePreset.DynResEnabledEnvironmentKey, "1")));
+        check(!dynResCanonicalWhitespace.DynamicResolution,
+            "Whitespace-only UGEVR_SRP_DYNAMIC_RESOLUTION fails closed to false under Auto and blocks alias fallback");
+
+        var dynResAliasWhitespace = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: true),
+            Env((UnifiedPerformancePreset.DynResEnabledEnvironmentKey, "\t  ")));
+        check(!dynResAliasWhitespace.DynamicResolution,
+            "Whitespace-only UGEVR_DYNRES_ENABLED fails closed to false under Auto");
+
+        // 6. UGEVR_D3D12_VRS=1 enables VRS on D3D12 under Auto (and activates SafeExtended scope).
         var d3d12VrsEnv = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: false, isD3d12: true),
             Env((D3D12FoveatedVrsBridge.OptInEnvironmentKey, "1")));
-        check(d3d12VrsEnv.FoveatedRendering == FoveatedRenderingPreset.Balanced,
-            "UGEVR_D3D12_VRS=1 promotes Off to Balanced on D3D12");
+        check(d3d12VrsEnv.FoveatedRendering == FoveatedRenderingPreset.Balanced &&
+              d3d12VrsEnv.VrsPassScope == FoveatedVrsPassScope.SafeExtended,
+            "UGEVR_D3D12_VRS=1 promotes Off to Balanced SafeExtended on D3D12");
     }
 
     static void CheckInvalidEnvironmentFailClosed(Action<bool, string> check)
@@ -508,7 +625,7 @@ static class UnifiedPerformancePresetChecks
             var s = UnifiedPerformancePreset.Resolve(
                 UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Balanced, RenderPipelineKind.BuiltIn, isD3d11: true),
                 Env((UnifiedPerformancePreset.DynResMinScaleEnvironmentKey, badScale)));
-            check(Math.Abs(s.DynamicResolutionMinScale - 0.85f) < 1e-5f,
+            check(Math.Abs(s.DynamicResolutionMinScale - 0.80f) < 1e-5f,
                 "Invalid UGEVR_DYNRES_MIN_SCALE='" + badScale + "' is rejected cleanly");
         }
     }
@@ -529,10 +646,30 @@ static class UnifiedPerformancePresetChecks
                 defaultHdrpMode: HdrpVrPerformanceMode.Off),
             NoEnv);
         check(freshAuto.FoveatedRendering == FoveatedRenderingPreset.Balanced &&
+              freshAuto.VrsPassScope == FoveatedVrsPassScope.SafeExtended &&
               !freshAuto.FoveatedAlphaAndPostFx &&
               freshAuto.Srp.Enabled && freshAuto.Srp.ReuseEnabled &&
-              freshAuto.Srp.SingleContextStereo && !freshAuto.DynamicResolution,
-            "Fresh Auto config strings inherit Auto tier defaults");
+              freshAuto.Srp.SingleContextStereo && freshAuto.DynamicResolution &&
+              Math.Abs(freshAuto.DynamicResolutionMinScale - 0.85f) < 1e-5f,
+            "Fresh Auto config strings inherit Auto tier defaults (SafeExtended VRS + 0.85x CAS DynRes + SRP reuse)");
+
+        // Auto Built-in config string opt-out of BuiltInShadowReuse and DynamicResolution works cleanly.
+        var autoBuiltInOptOut = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePreset.BuildFromConfigStrings(
+                VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn,
+                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false,
+                rawFoveatedRendering: "Auto", rawFoveatedAlphaAndPostFx: "Auto",
+                rawEnableSrpCoordinator: "Auto", rawEnableSrpStereoReuse: "Auto",
+                rawSrpSharedStereoCulling: "Auto", rawSrpStereoShadowReuse: "Auto",
+                rawSrpSingleContextStereo: "Auto", configuredSrpNeutralizePostFx: true,
+                rawDynamicResolution: "false", rawDynamicResolutionMinScale: "Auto",
+                rawVrQualityPreset: "Auto", rawHdrpVrPerformanceMode: "Auto",
+                defaultHdrpMode: HdrpVrPerformanceMode.Off,
+                rawBuiltInShadowReuse: "false"),
+            NoEnv);
+        check(!autoBuiltInOptOut.BuiltInShadowReuse && !autoBuiltInOptOut.DynamicResolution &&
+              autoBuiltInOptOut.VrsPassScope == FoveatedVrsPassScope.SafeExtended,
+            "Explicit false config strings opt out of BuiltInShadowReuse and DynamicResolution under Auto");
 
         // P1 #9: Auto + explicit FoveatedRendering="Off" keeps VRS Off on desktop D3D11!
         var autoVrsOff = UnifiedPerformancePreset.Resolve(
@@ -681,8 +818,16 @@ static class UnifiedPerformancePresetChecks
             NoEnv);
         string desktopLog = desktopPerf.FormatStartupLog();
         check(desktopLog ==
-              "PERFORMANCE_PRESET profile=Performance ffr=Performance ffrExtended=true srpReuse=true singleContext=true dynRes=true hdrpMode=Performance frameArm64=false",
+              "PERFORMANCE_PRESET profile=Performance ffr=Performance ffrScope=FullExtended ffrExtended=true srpReuse=true singleContext=true builtInShadowReuse=false dynRes=true dynResMin=0.7 hdrpMode=Performance frameArm64=false",
             "Desktop Performance startup log matches structured schema: " + desktopLog);
+
+        var desktopAutoBuiltIn = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: true),
+            NoEnv);
+        string autoBuiltInLog = desktopAutoBuiltIn.FormatStartupLog();
+        check(autoBuiltInLog ==
+              "PERFORMANCE_PRESET profile=Auto ffr=Balanced ffrScope=SafeExtended ffrExtended=false srpReuse=false singleContext=false builtInShadowReuse=true dynRes=true dynResMin=0.85 hdrpMode=Off frameArm64=false",
+            "Desktop Auto Built-in startup log matches structured schema: " + autoBuiltInLog);
 
         var frameAuto = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(
@@ -694,7 +839,7 @@ static class UnifiedPerformancePresetChecks
             NoEnv);
         string frameLog = frameAuto.FormatStartupLog(frameHdrpOwned: true);
         check(frameLog ==
-              "PERFORMANCE_PRESET profile=Auto ffr=Off ffrExtended=false srpReuse=false singleContext=false dynRes=true hdrpMode=PerformanceLite frameArm64=true",
+              "PERFORMANCE_PRESET profile=Auto ffr=Off ffrScope=OpaqueOnly ffrExtended=false srpReuse=false singleContext=false builtInShadowReuse=false dynRes=true dynResMin=0.7 hdrpMode=PerformanceLite frameArm64=true",
             "Steam Frame ARM64 Auto startup log matches structured schema: " + frameLog);
     }
 

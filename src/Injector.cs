@@ -288,16 +288,22 @@ public partial class Injector : BaseUnityPlugin
     void InitializeBuiltInShadowReuse()
     {
         if (builtInShadowReuse != null) return;
-        bool configured = Config.Bind("Rendering", "BuiltInShadowReuse", false,
-            "Opt-in fail-closed Built-in pipeline directional shadow reuse across stereo eyes. Overridden by UGEVR_BUILTIN_SHADOW_REUSE=1/0.").Value;
-        var shadowConfig = BuiltInShadowReuseConfig.Resolve(configured);
-        if (shadowConfig.InvalidEnvironmentValue)
+        var envCheck = BuiltInShadowReuseConfig.Resolve(false);
+        if (envCheck.InvalidEnvironmentValue)
         {
             Logger.LogWarning("BUILTIN_SHADOW_REUSE disabled due to invalid " + BuiltInShadowReuseConfig.EnvEnable + " value.");
             return;
         }
+        var shadowConfig = new BuiltInShadowReuseConfig(resolved != null && resolved.BuiltInShadowReuse, false);
         if (!shadowConfig.Enabled) return;
-        builtInShadowReuse = new BuiltInShadowReuse(shadowConfig, logInfo: Logger.LogInfo);
+        var shadowInstance = new BuiltInShadowReuse(shadowConfig, logInfo: Logger.LogInfo);
+        if (!shadowInstance.IsBackendReady)
+        {
+            shadowInstance.Dispose();
+            Logger.LogInfo("BUILTIN_SHADOW_REUSE_UNAVAILABLE reason=source_attachment_unverified");
+            return;
+        }
+        builtInShadowReuse = shadowInstance;
         Logger.LogInfo("BUILTIN_SHADOW_REUSE_ENABLED");
     }
 

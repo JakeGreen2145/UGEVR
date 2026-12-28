@@ -3,7 +3,7 @@ using Ugevr;
 
 // By default uploads complete immediately. Fence tests opt into deferred
 // completion and COM ownership tests supply device lifetime callbacks.
-internal sealed class VrsTransport : ID3D12FoveatedVrsAbiTransport
+internal sealed class VrsTransport : ID3D12FoveatedVrsAbiTransport, ID3D12VrsSceneTransport
 {
     readonly Func<IntPtr, int> addRef, release;
     readonly Func<bool> isDestroyed;
@@ -17,6 +17,19 @@ internal sealed class VrsTransport : ID3D12FoveatedVrsAbiTransport
     public bool Active;
     public ulong UploadFence, InFlight;
     public Action OnShutdownHook;
+    public int HookStatus, HookCalls, QueuedEyes;
+
+    public int EnableSceneHook(ref D3D12VrsUnityBinding binding, out IntPtr callback)
+    {
+        ++HookCalls;
+        callback = HookStatus == 0 ? new IntPtr(1) : IntPtr.Zero;
+        return HookStatus;
+    }
+
+    public IntPtr QueueSceneEye(ref D3D12VrsSceneEye eye)
+    {
+        return new IntPtr(++QueuedEyes * 4);
+    }
 
     public VrsTransport(Func<IntPtr, int> addRef = null, Func<IntPtr, int> release = null, Func<bool> isDestroyed = null)
     {

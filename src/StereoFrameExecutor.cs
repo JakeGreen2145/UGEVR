@@ -230,6 +230,7 @@ namespace Ugevr
         RenderTexture checkedLeft;
         RenderTexture checkedRight;
         bool targetsAccepted;
+        internal bool RequireEyeDepthTargets;
 
         internal StereoFrameExecutor(SrpCoordinatorRuntimeHost host, Camera camera,
             RigidPose left, EyeFrustum leftBounds, RigidPose right, EyeFrustum rightBounds,
@@ -242,6 +243,7 @@ namespace Ugevr
             checkedLeft = null;
             checkedRight = null;
             targetsAccepted = false;
+            RequireEyeDepthTargets = false;
             if (host == null || !host.Active) return;
             bool shadows = !requireShadowBridge || host.ShadowBridgeReady;
             pair = host.BeginPair(Time.frameCount, camera, left, leftBounds, right, rightBounds,

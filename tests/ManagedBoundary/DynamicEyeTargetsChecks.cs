@@ -72,8 +72,10 @@ static class DynamicEyeTargetsChecks
         try
         {
             CheckConfigAndSelection(check);
+            CheckSubRectAdmissionPolicy(check);
             CheckNativeUpscalerAdapter(check);
             CheckCasPoolAndFallback(check);
+            CheckAutoHighFloorZeroCostIdleAndPressure(check);
             CheckSubRectMode(check);
         }
         finally
@@ -118,8 +120,10 @@ static class DynamicEyeTargetsChecks
 
         check(DynamicResolutionUpscalerConfig.SelectEffective(DynamicResolutionUpscaler.Auto, true, true, true) == DynamicResolutionUpscaler.Cas,
             "Auto chooses Cas on D3D11 when native upscaler is available");
-        check(DynamicResolutionUpscalerConfig.SelectEffective(DynamicResolutionUpscaler.Auto, true, false, true) == DynamicResolutionUpscaler.Bilinear,
-            "Auto falls back to Bilinear when native CAS export is unavailable");
+        check(DynamicResolutionUpscalerConfig.SelectEffective(DynamicResolutionUpscaler.Auto, true, false, true) == DynamicResolutionUpscaler.SubRect,
+            "Auto admits SubRect on D3D11 when CAS is unavailable and all sub-rect invariants are verified");
+        check(DynamicResolutionUpscalerConfig.SelectEffective(DynamicResolutionUpscaler.Auto, true, false, false) == DynamicResolutionUpscaler.Bilinear,
+            "Auto falls back to Bilinear when CAS is unavailable and sub-rect is refused");
         check(DynamicResolutionUpscalerConfig.SelectEffective(DynamicResolutionUpscaler.Auto, false, true, true) == DynamicResolutionUpscaler.Bilinear,
             "Auto falls back to Bilinear on non-D3D11 graphics devices");
         check(DynamicResolutionUpscalerConfig.SelectEffective(DynamicResolutionUpscaler.Cas, true, false, true) == DynamicResolutionUpscaler.Bilinear,
@@ -127,11 +131,218 @@ static class DynamicEyeTargetsChecks
         check(DynamicResolutionUpscalerConfig.SelectEffective(DynamicResolutionUpscaler.Bilinear, true, true, true) == DynamicResolutionUpscaler.Bilinear,
             "Explicit Bilinear ignores available native CAS");
         check(DynamicResolutionUpscalerConfig.SelectEffective(DynamicResolutionUpscaler.SubRect, true, true, true) == DynamicResolutionUpscaler.SubRect,
-            "SubRect selected when allowed");
+            "SubRect selected when allowed on D3D11");
+        check(DynamicResolutionUpscalerConfig.SelectEffective(DynamicResolutionUpscaler.SubRect, false, false, true) == DynamicResolutionUpscaler.Bilinear,
+            "SubRect refused on non-D3D11 even when allowSubRect flag is true");
         check(DynamicResolutionUpscalerConfig.SelectEffective(DynamicResolutionUpscaler.SubRect, true, true, false) == DynamicResolutionUpscaler.Cas,
             "SubRect falls back to Cas when sub-rect is disallowed on D3D11");
         check(DynamicResolutionUpscalerConfig.SelectEffective(DynamicResolutionUpscaler.SubRect, false, false, false) == DynamicResolutionUpscaler.Bilinear,
             "SubRect falls back to Bilinear when neither sub-rect nor CAS is available");
+    }
+
+    sealed class FakeOnRenderImageEffect : MonoBehaviour
+    {
+        void OnRenderImage(RenderTexture src, RenderTexture dst) { }
+    }
+
+    sealed class FakeBloomEffect : MonoBehaviour { }
+
+    sealed class FakeHarmlessBehaviour : MonoBehaviour { }
+
+    sealed class FakeUniversalAdditionalCameraData : Behaviour
+    {
+        public bool renderPostProcessing { get; set; }
+        public int antialiasing { get; set; }
+    }
+
+    sealed class UniversalRenderPipelineAsset { }
+    sealed class HDRenderPipelineAsset { }
+
+    static void CheckSubRectAdmissionPolicy(Action<bool, string> check)
+    {
+        var cleanOpenVr = new SubRectAdmissionContext
+        {
+            IsOpenVr = true,
+            IsD3D11 = true,
+            NativeCasAvailable = true,
+            HasScreenSpacePostFx = false,
+            MsaaParityVerified = true,
+            ViewportParityVerified = true
+        };
+
+        // CAS preferred on D3D11 when available under Auto, with structured reason.
+        var autoCas = DynamicResolutionUpscalerConfig.Evaluate(DynamicResolutionUpscaler.Auto, cleanOpenVr);
+        check(autoCas.Effective == DynamicResolutionUpscaler.Cas && !autoCas.SubRectAdmitted &&
+              autoCas.Reason == "cas_preferred",
+            "Auto prefers CAS over SubRect when native CAS is available on D3D11");
+
+        // Auto admits SubRect when CAS is unavailable and all safety invariants hold.
+        var noCasClean = cleanOpenVr;
+        noCasClean.NativeCasAvailable = false;
+        var autoSubRect = DynamicResolutionUpscalerConfig.Evaluate(DynamicResolutionUpscaler.Auto, noCasClean);
+        check(autoSubRect.Effective == DynamicResolutionUpscaler.SubRect && autoSubRect.SubRectAdmitted &&
+              autoSubRect.Reason == "cas_unavailable_subrect_admitted",
+            "Auto admits verified zero-copy SubRect when CAS is unavailable and camera has no screen-space post-FX");
+
+        // Explicit SubRect admitted when all safety invariants hold.
+        var explicitSubRect = DynamicResolutionUpscalerConfig.Evaluate(DynamicResolutionUpscaler.SubRect, cleanOpenVr);
+        check(explicitSubRect.Effective == DynamicResolutionUpscaler.SubRect && explicitSubRect.SubRectAdmitted &&
+              explicitSubRect.Reason == "subrect_admitted",
+            "Explicit SubRect is admitted when OpenVR D3D11 + no post-FX + MSAA/viewport parity hold");
+
+        // Post-FX present -> fail-closed refusal with exact diagnostic reason.
+        var withPostFx = cleanOpenVr;
+        withPostFx.HasScreenSpacePostFx = true;
+        var postFxRefusedCas = DynamicResolutionUpscalerConfig.Evaluate(DynamicResolutionUpscaler.SubRect, withPostFx);
+        check(postFxRefusedCas.Effective == DynamicResolutionUpscaler.Cas && !postFxRefusedCas.SubRectAdmitted &&
+              postFxRefusedCas.Reason == "postfx_present_subrect_refused",
+            "SubRect refused when screen-space post-FX is present and falls back to CAS with structured reason");
+
+        withPostFx.NativeCasAvailable = false;
+        var postFxRefusedAuto = DynamicResolutionUpscalerConfig.Evaluate(DynamicResolutionUpscaler.Auto, withPostFx);
+        check(postFxRefusedAuto.Effective == DynamicResolutionUpscaler.Bilinear && !postFxRefusedAuto.SubRectAdmitted &&
+              postFxRefusedAuto.Reason == "postfx_present_subrect_refused",
+            "Auto without CAS refuses SubRect when post-FX is present and falls back to Bilinear");
+
+        // Non-OpenVR (OpenXR) refused.
+        var openXrCtx = cleanOpenVr;
+        openXrCtx.IsOpenVr = false;
+        var openXrRefused = DynamicResolutionUpscalerConfig.Evaluate(DynamicResolutionUpscaler.SubRect, openXrCtx);
+        check(openXrRefused.Effective == DynamicResolutionUpscaler.Cas && !openXrRefused.SubRectAdmitted &&
+              openXrRefused.Reason == "non_openvr_subrect_refused",
+            "Non-OpenVR route refuses SubRect with structured reason");
+
+        // Non-D3D11 refused.
+        var nonD3d11Ctx = cleanOpenVr;
+        nonD3d11Ctx.IsD3D11 = false;
+        var nonD3d11Refused = DynamicResolutionUpscalerConfig.Evaluate(DynamicResolutionUpscaler.SubRect, nonD3d11Ctx);
+        check(nonD3d11Refused.Effective == DynamicResolutionUpscaler.Bilinear && !nonD3d11Refused.SubRectAdmitted &&
+              nonD3d11Refused.Reason == "non_d3d11_subrect_refused",
+            "Non-D3D11 device refuses SubRect with structured reason");
+
+        // Unverified MSAA parity refused.
+        var msaaCtx = cleanOpenVr;
+        msaaCtx.MsaaParityVerified = false;
+        var msaaRefused = DynamicResolutionUpscalerConfig.Evaluate(DynamicResolutionUpscaler.SubRect, msaaCtx);
+        check(msaaRefused.Effective == DynamicResolutionUpscaler.Cas && !msaaRefused.SubRectAdmitted &&
+              msaaRefused.Reason == "msaa_parity_unverified",
+            "Unverified MSAA parity refuses SubRect with structured reason");
+
+        // Unverified viewport parity refused.
+        var viewportCtx = cleanOpenVr;
+        viewportCtx.ViewportParityVerified = false;
+        var viewportRefused = DynamicResolutionUpscalerConfig.Evaluate(DynamicResolutionUpscaler.SubRect, viewportCtx);
+        check(viewportRefused.Effective == DynamicResolutionUpscaler.Cas && !viewportRefused.SubRectAdmitted &&
+              viewportRefused.Reason == "viewport_parity_unverified",
+            "Unverified viewport parity refuses SubRect with structured reason");
+
+        // DynamicEyeTargets exposes UpscalerReason when constructed with SubRectAdmissionContext.
+        var cfg = VrPerformanceConfig.Resolve(true, minScale: 0.85f, maxScale: 1.0f, getEnv: NoEnv);
+        var alloc = new RecordingAllocator();
+        var cas = new FakeSpatialUpscaler();
+        using (var dynCas = new DynamicEyeTargets(cfg.Dynamic, 16, alloc.Create, alloc.Release,
+            DynamicResolutionUpscaler.Auto, 0.6f, cas, cleanOpenVr))
+            check(dynCas.EffectiveUpscaler == DynamicResolutionUpscaler.Cas && dynCas.UpscalerReason == "cas_preferred",
+                "DynamicEyeTargets records cas_preferred when CAS is available under Auto");
+        using (var dynSubRect = new DynamicEyeTargets(cfg.Dynamic, 16, alloc.Create, alloc.Release,
+            DynamicResolutionUpscaler.Auto, 0.6f, null, noCasClean))
+            check(dynSubRect.EffectiveUpscaler == DynamicResolutionUpscaler.SubRect &&
+                  dynSubRect.UpscalerReason == "cas_unavailable_subrect_admitted",
+                "DynamicEyeTargets admits verified SubRect when CAS is unavailable under Auto");
+
+        // ProbeCameraHasScreenSpacePostFx checks.
+        check(DynamicResolutionUpscalerConfig.ProbeCameraHasScreenSpacePostFx(null, null),
+            "Null camera fails closed as having screen-space post-FX");
+        var cleanCam = new Camera { AttachedComponents = new Component[] { new FakeHarmlessBehaviour() } };
+        check(!DynamicResolutionUpscalerConfig.ProbeCameraHasScreenSpacePostFx(cleanCam, null),
+            "Built-in camera without image effects or post-FX components reports clean");
+        var onRenderCam = new Camera { AttachedComponents = new Component[] { new FakeOnRenderImageEffect() } };
+        check(DynamicResolutionUpscalerConfig.ProbeCameraHasScreenSpacePostFx(onRenderCam, null),
+            "Built-in camera with enabled OnRenderImage effect reports screen-space post-FX");
+        var disabledOnRenderCam = new Camera { AttachedComponents = new Component[] { new FakeOnRenderImageEffect { enabled = false } } };
+        check(!DynamicResolutionUpscalerConfig.ProbeCameraHasScreenSpacePostFx(disabledOnRenderCam, null),
+            "Disabled OnRenderImage effect does not block SubRect");
+        var bloomCam = new Camera { AttachedComponents = new Component[] { new FakeBloomEffect() } };
+        check(DynamicResolutionUpscalerConfig.ProbeCameraHasScreenSpacePostFx(bloomCam, null),
+            "Enabled Bloom component reports screen-space post-FX");
+        var urpCleanData = new FakeUniversalAdditionalCameraData { renderPostProcessing = false, antialiasing = 0 };
+        var urpCleanCam = new Camera { AttachedComponents = new Component[] { urpCleanData } };
+        var urpAsset = new UniversalRenderPipelineAsset();
+        check(!DynamicResolutionUpscalerConfig.ProbeCameraHasScreenSpacePostFx(urpCleanCam, urpAsset),
+            "URP camera with renderPostProcessing=false and antialiasing=0 reports clean");
+        var urpPostData = new FakeUniversalAdditionalCameraData { renderPostProcessing = true, antialiasing = 0 };
+        var urpPostCam = new Camera { AttachedComponents = new Component[] { urpPostData } };
+        check(DynamicResolutionUpscalerConfig.ProbeCameraHasScreenSpacePostFx(urpPostCam, urpAsset),
+            "URP camera with renderPostProcessing=true reports screen-space post-FX");
+        var urpAaData = new FakeUniversalAdditionalCameraData { renderPostProcessing = false, antialiasing = 2 };
+        var urpAaCam = new Camera { AttachedComponents = new Component[] { urpAaData } };
+        check(DynamicResolutionUpscalerConfig.ProbeCameraHasScreenSpacePostFx(urpAaCam, urpAsset),
+            "URP camera with screen-space antialiasing enabled reports screen-space post-FX");
+        check(DynamicResolutionUpscalerConfig.ProbeCameraHasScreenSpacePostFx(cleanCam, new HDRenderPipelineAsset()),
+            "HDRP pipeline fails closed as having screen-space post-FX");
+    }
+
+    static void CheckAutoHighFloorZeroCostIdleAndPressure(Action<bool, string> check)
+    {
+        SystemInfo.graphicsDeviceType = GraphicsDeviceType.Direct3D11;
+        var preset = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: true),
+            NoEnv);
+        var config = VrPerformanceConfig.Resolve(preset.DynamicResolution, preset.DynamicResolutionMinScale, 1.0f,
+            preset.VrQualityPreset, targetHz: 90f, getEnv: NoEnv);
+        var basis = new EyeTargetSize(2000, 2000, "1", 4096);
+        var allocator = new RecordingAllocator();
+        var submission = allocator.Create(basis);
+        var fakeCas = new FakeSpatialUpscaler();
+        int blits = 0;
+        Graphics.OnBlit = (src, dst, scale, offset) => { ++blits; };
+
+        using (var pool = new DynamicEyeTargets(config.Dynamic, 16, allocator.Create, allocator.Release,
+            DynamicResolutionUpscaler.Auto, 0.6f, fakeCas, allowSubRect: false))
+        using (var host = new VrPerformancePresetHost(config, () => null, eyeScale: pool))
+        {
+            check(pool.EffectiveUpscaler == DynamicResolutionUpscaler.Cas,
+                "Auto high-floor DynRes selects D3D11 CAS upscaler");
+
+            // 1. Under budget (8 ms vs 11.1 ms @ 90 Hz): stays strictly at 1.00x with ZERO CAS calls and ZERO blits!
+            for (int i = 0; i < 300; ++i)
+            {
+                host.CompletedPair(8.0f);
+                pool.BeginPair(basis, 4096);
+                var renderSet = pool.Current ?? submission;
+                renderSet.ResolveTo(submission);
+                renderSet.ResolveTo(submission.Eyes[0], submission.Eyes[1]);
+            }
+            check(pool.Current == null && pool.Size == basis && fakeCas.Calls == 0 && blits == 0,
+                "At 1.00x under refresh budget, Auto CAS DynRes performs 0 CAS passes and 0 Graphics.Blit calls");
+
+            // 2. Sustained over-budget GPU pressure (18 ms @ 90 Hz): steps down to 0.85x floor (never below) with CAS!
+            for (int i = 0; i < 400; ++i)
+            {
+                host.CompletedPair(18.0f);
+                pool.BeginPair(basis, 4096);
+                (pool.Current ?? submission).ResolveTo(submission);
+            }
+            check(pool.Current != null && pool.Size.Width == 1700 && pool.Size.Height == 1700 &&
+                  fakeCas.Calls > 0 && blits == 0,
+                "Sustained over-budget pressure smoothly steps down to exact 0.85x floor using CAS with 0 blits");
+
+            // 3. Recovery when GPU pressure subsides (6 ms @ 90 Hz): returns to 1.00x and resumes zero-cost idle!
+            for (int i = 0; i < 600; ++i)
+            {
+                host.CompletedPair(6.0f);
+                pool.BeginPair(basis, 4096);
+            }
+            int casCallsBeforeIdle = fakeCas.Calls;
+            for (int i = 0; i < 100; ++i)
+            {
+                host.CompletedPair(6.0f);
+                pool.BeginPair(basis, 4096);
+                (pool.Current ?? submission).ResolveTo(submission);
+            }
+            check(pool.Current == null && pool.Size == basis && fakeCas.Calls == casCallsBeforeIdle && blits == 0,
+                "Recovery returns to 1.00x native target and resumes zero-cost idle (0 extra CAS/blit passes)");
+        }
     }
 
     static void CheckNativeUpscalerAdapter(Action<bool, string> check)
