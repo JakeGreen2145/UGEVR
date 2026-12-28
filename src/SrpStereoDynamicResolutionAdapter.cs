@@ -167,7 +167,6 @@ namespace Ugevr
 
         struct AssetTypeBinding
         {
-            public Type AssetType;
             public Func<object, float> Getter;
             public Action<object, float> Setter;
             public bool Supported;
@@ -177,12 +176,10 @@ namespace Ugevr
             UnityPipelineAccess.GetPipeline ?? (() => null);
 
         readonly Func<object> getActivePipelineAsset;
-        readonly AssetTypeBinding[] typeCache = new AssetTypeBinding[TypeCacheCapacity];
+        readonly SrpBindingCache<AssetTypeBinding> typeCache =
+            new SrpBindingCache<AssetTypeBinding>(TypeCacheCapacity, BuildBinding);
         readonly WeakReference trackedAssetRef = new WeakReference(null);
         bool hasTrackedTarget;
-        int typeCacheCount;
-        int lastHitSlot = -1;
-        int nextEvictSlot;
 
         public SrpRenderScaleSink(Func<object> getActivePipelineAsset = null)
         {
@@ -196,7 +193,7 @@ namespace Ugevr
                 object asset = ReadActiveAsset();
                 if (IsNullOrDestroyedUnityObject(asset))
                     return false;
-                return ResolveBinding(asset.GetType()).Supported;
+                return typeCache.Get(asset.GetType()).Supported;
             }
         }
 
@@ -221,7 +218,7 @@ namespace Ugevr
                 return false;
             }
 
-            AssetTypeBinding binding = ResolveBinding(asset.GetType());
+            AssetTypeBinding binding = typeCache.Get(asset.GetType());
             if (!binding.Supported || binding.Getter == null)
             {
                 scale = 0f;
@@ -257,7 +254,7 @@ namespace Ugevr
                     return false;
             }
 
-            AssetTypeBinding binding = ResolveBinding(asset.GetType());
+            AssetTypeBinding binding = typeCache.Get(asset.GetType());
             if (!binding.Supported || binding.Setter == null)
                 return false;
 
@@ -282,7 +279,7 @@ namespace Ugevr
                 return true;
             }
 
-            AssetTypeBinding binding = ResolveBinding(tracked.GetType());
+            AssetTypeBinding binding = typeCache.Get(tracked.GetType());
             if (!binding.Supported || binding.Setter == null || binding.Getter == null)
                 return false;
 
@@ -312,44 +309,10 @@ namespace Ugevr
             }
         }
 
-        AssetTypeBinding ResolveBinding(Type assetType)
-        {
-            if (lastHitSlot >= 0 && lastHitSlot < typeCacheCount &&
-                object.ReferenceEquals(typeCache[lastHitSlot].AssetType, assetType))
-            {
-                return typeCache[lastHitSlot];
-            }
-
-            for (int i = 0; i < typeCacheCount; ++i)
-            {
-                if (object.ReferenceEquals(typeCache[i].AssetType, assetType))
-                {
-                    lastHitSlot = i;
-                    return typeCache[i];
-                }
-            }
-
-            AssetTypeBinding built = BuildBinding(assetType);
-            int slot;
-            if (typeCacheCount < TypeCacheCapacity)
-            {
-                slot = typeCacheCount++;
-            }
-            else
-            {
-                slot = nextEvictSlot;
-                nextEvictSlot = (nextEvictSlot + 1) % TypeCacheCapacity;
-            }
-            typeCache[slot] = built;
-            lastHitSlot = slot;
-            return built;
-        }
-
         static AssetTypeBinding BuildBinding(Type assetType)
         {
             var binding = new AssetTypeBinding
             {
-                AssetType = assetType,
                 Supported = false
             };
 

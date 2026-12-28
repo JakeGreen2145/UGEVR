@@ -1,37 +1,9 @@
 using System;
 using Ugevr;
+using static NativeInputFixtures;
 
 static class NativeInputRuntimeHostPointerRayChecks
 {
-    private sealed class FakeAbiTransport : INativeInputAbiTransport
-    {
-        public uint Profile;
-        public uint SixDofFlags;
-        public int ResetCalls;
-
-        public int SetRoutingProfile(uint abiVersion, uint profile) { Profile = profile; return 0; }
-        public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership) { SixDofFlags = ownership.Flags; return 0; }
-        public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds) { return 0; }
-        public int BeginUnityFrame(uint abiVersion, float deltaSeconds) { return 0; }
-        public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics) { diagnostics.Profile = Profile; return 0; }
-        public void Reset() { ResetCalls++; Profile = 0u; SixDofFlags = 0u; }
-    }
-
-    private sealed class FakeTriggerControllerSource : INativeInputControllerSource
-    {
-        public float LeftTrigger = 0.0f;
-        public float RightTrigger = 0.0f;
-
-        public bool TrySampleControllers(ref NativeInputControllerPair pair)
-        {
-            pair.Left.Connected = 1u;
-            pair.Left.Trigger = LeftTrigger;
-            pair.Right.Connected = 1u;
-            pair.Right.Trigger = RightTrigger;
-            return true;
-        }
-    }
-
     private sealed class FakeSixDofPoseSource : ISixDofPoseSource
     {
         public NativeInputSixDofSnapshot Snapshot;
@@ -82,7 +54,7 @@ static class NativeInputRuntimeHostPointerRayChecks
     public static void Run(Action<bool, string> assert)
     {
         var routing = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
-        var transport = new FakeAbiTransport();
+        var transport = new RoutingTransport();
         var bridge = new NativeInputCoordinatorBridge(true, transport);
         var ctrlSource = new FakeTriggerControllerSource();
         var poseSource = new FakeSixDofPoseSource { Snapshot = MakeValidSnapshot(0.3f, 1.2f, 0.4f) };

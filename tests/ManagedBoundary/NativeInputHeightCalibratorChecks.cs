@@ -1,5 +1,6 @@
 using System;
 using Ugevr;
+using static NativeInputFixtures;
 
 static class NativeInputHeightCalibratorChecks
 {
@@ -29,17 +30,7 @@ static class NativeInputHeightCalibratorChecks
     public static void Run(Action<bool, string> assert)
     {
         // 1. Env opt-in defaults OFF and disabled calibrator allocates 0 B.
-        string priorEnv = Environment.GetEnvironmentVariable(NativeInputSeatedStandingHeightCalibrator.OptInEnvironmentKey);
-        try
-        {
-            Environment.SetEnvironmentVariable(NativeInputSeatedStandingHeightCalibrator.OptInEnvironmentKey, null);
-            assert(!NativeInputSeatedStandingHeightCalibrator.IsEnvOptInEnabled(),
-                "NativeInputSeatedStandingHeightCalibrator env opt-in defaults OFF");
-        }
-        finally
-        {
-            Environment.SetEnvironmentVariable(NativeInputSeatedStandingHeightCalibrator.OptInEnvironmentKey, priorEnv);
-        }
+        CheckOptIn(assert, NativeInputSeatedStandingHeightCalibrator.OptInEnvironmentKey, NativeInputSeatedStandingHeightCalibrator.IsEnvOptInEnabled);
 
         var hmd = MakeYawPitchRollPose(1.0f, 1.2f, -0.5f, 90.0, 0.0, 0.0, 100UL);
         var disabled = new NativeInputSeatedStandingHeightCalibrator(false, NativeInputHeightCalibratorConfig.DefaultStanding());

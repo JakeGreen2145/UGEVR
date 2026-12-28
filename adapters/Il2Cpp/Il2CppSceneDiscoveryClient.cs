@@ -2,7 +2,6 @@ using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Text;
-using System.Threading;
 
 namespace Ugevr.Il2Cpp
 {
@@ -143,24 +142,7 @@ namespace Ugevr.Il2Cpp
     {
         public const uint ExpectedAbiVersion = 1u;
 
-        // Bit 31 (sign bit): FinalizingOrDisposedBit (no calls admitted; Reject = NotInitialized).
-        // Bit 30: DisposePendingBit (only allowDuringDisposePending calls admitted; otherwise ShuttingDown).
-        // Bits 0..29: active in-flight call count.
-        const int FinalizingOrDisposedBit = unchecked((int)0x80000000);
-        const int DisposePendingBit = 0x40000000;
-        const int StateFlagsMask = FinalizingOrDisposedBit | DisposePendingBit;
-        const int ActiveCountMask = ~StateFlagsMask;
-
-        [ThreadStatic]
-        static Il2CppSceneDiscoveryClient currentCallClient;
-
-        readonly object lifecycleLock = new object();
-        IntPtr libraryHandle;
-        bool disposePending;
-        bool finalizingUnload;
-        bool disposed;
-        bool retainedLibraryForPendingState;
-        int callState;
+        readonly NativeClientLifetime<UgevrIl2CppSceneStatus> lifetime;
 
         readonly delegate* unmanaged[Cdecl]<uint> fnGetAbiVersion;
         readonly delegate* unmanaged[Cdecl]<UgevrIl2CppSceneInitParamsNative*, int> fnInitialize;
@@ -173,9 +155,9 @@ namespace Ugevr.Il2Cpp
         internal Action OnDiagnosticsAdmittedForTest;
 
         public uint LoadedAbiVersion { get; }
-        public bool IsDisposePending { get { lock (lifecycleLock) return disposePending; } }
-        public bool IsDisposed { get { lock (lifecycleLock) return disposed; } }
-        public bool RetainedNativeLibraryOnDispose { get { lock (lifecycleLock) return retainedLibraryForPendingState; } }
+        public bool IsDisposePending => lifetime.IsDisposePending;
+        public bool IsDisposed => lifetime.IsDisposed;
+        public bool RetainedNativeLibraryOnDispose => lifetime.RetainedOnDispose;
 
         public Il2CppSceneDiscoveryClient(string dllPath)
         {
@@ -207,7 +189,8 @@ namespace Ugevr.Il2Cpp
                 }
 
                 LoadedAbiVersion = ver;
-                libraryHandle = handle;
+                lifetime = new NativeClientLifetime<UgevrIl2CppSceneStatus>(handle,
+                    UgevrIl2CppSceneStatus.NotInitialized, UgevrIl2CppSceneStatus.ShuttingDown, UgevrIl2CppSceneStatus.Busy);
             }
             catch
             {
@@ -216,159 +199,55 @@ namespace Ugevr.Il2Cpp
             }
         }
 
-        void SetCallStateBit(int bit)
-        {
-            while (true)
-            {
-                int state = Volatile.Read(ref callState);
-                if ((state & bit) != 0) return;
-                if (Interlocked.CompareExchange(ref callState, state | bit, state) == state)
-                    return;
-            }
-        }
-
-        bool TryEnterCall(
-            bool allowDuringDisposePending,
-            out Il2CppSceneDiscoveryClient previousClient,
-            out UgevrIl2CppSceneStatus rejectStatus)
-        {
-            previousClient = currentCallClient;
-            while (true)
-            {
-                int state = Volatile.Read(ref callState);
-                if (state < 0)
-                {
-                    rejectStatus = UgevrIl2CppSceneStatus.NotInitialized;
-                    return false;
-                }
-                if ((state & DisposePendingBit) != 0 && !allowDuringDisposePending)
-                {
-                    rejectStatus = UgevrIl2CppSceneStatus.ShuttingDown;
-                    return false;
-                }
-                if ((state & ActiveCountMask) == ActiveCountMask)
-                {
-                    rejectStatus = UgevrIl2CppSceneStatus.Busy;
-                    return false;
-                }
-                if (Interlocked.CompareExchange(ref callState, state + 1, state) == state)
-                {
-                    currentCallClient = this;
-                    rejectStatus = UgevrIl2CppSceneStatus.Ok;
-                    return true;
-                }
-            }
-        }
-
-        void ExitCall(Il2CppSceneDiscoveryClient previousClient)
-        {
-            currentCallClient = previousClient;
-            int after = Interlocked.Decrement(ref callState);
-            if ((after & ActiveCountMask) == 0 && (after & StateFlagsMask) != 0)
-            {
-                lock (lifecycleLock)
-                {
-                    Monitor.PulseAll(lifecycleLock);
-                }
-            }
-        }
-
-        void TryFinalizeUnloadIfClean()
-        {
-            if (ReferenceEquals(currentCallClient, this)) return;
-
-            IntPtr handleToFree = IntPtr.Zero;
-            lock (lifecycleLock)
-            {
-                if (disposed || finalizingUnload || !disposePending || libraryHandle == IntPtr.Zero)
-                {
-                    return;
-                }
-                finalizingUnload = true;
-                SetCallStateBit(FinalizingOrDisposedBit);
-                while ((Volatile.Read(ref callState) & ActiveCountMask) > 0)
-                {
-                    Monitor.Wait(lifecycleLock);
-                }
-                handleToFree = libraryHandle;
-                libraryHandle = IntPtr.Zero;
-                disposed = true;
-                retainedLibraryForPendingState = false;
-            }
-
-            if (handleToFree != IntPtr.Zero)
-            {
-                NativeLibrary.Free(handleToFree);
-            }
-        }
-
         public UgevrIl2CppSceneStatus Initialize(IntPtr gameAssemblyModule)
         {
             if (gameAssemblyModule == IntPtr.Zero) return UgevrIl2CppSceneStatus.InvalidArgument;
-            if (!TryEnterCall(false, out Il2CppSceneDiscoveryClient prev, out UgevrIl2CppSceneStatus reject)) return reject;
-            try
-            {
-                UgevrIl2CppSceneInitParamsNative p = default;
-                p.StructSize = (uint)sizeof(UgevrIl2CppSceneInitParamsNative);
-                p.AbiVersion = ExpectedAbiVersion;
-                p.GameAssemblyModule = gameAssemblyModule;
-                return (UgevrIl2CppSceneStatus)fnInitialize(&p);
-            }
-            finally
-            {
-                ExitCall(prev);
-            }
+            using var call = lifetime.Enter();
+            if (!call.Admitted) return call.Rejection;
+            UgevrIl2CppSceneInitParamsNative p = default;
+            p.StructSize = (uint)sizeof(UgevrIl2CppSceneInitParamsNative);
+            p.AbiVersion = ExpectedAbiVersion;
+            p.GameAssemblyModule = gameAssemblyModule;
+            return (UgevrIl2CppSceneStatus)fnInitialize(&p);
         }
 
         public UgevrIl2CppSceneStatus InitializeRaw(ref UgevrIl2CppSceneInitParamsNative rawParams)
         {
-            if (!TryEnterCall(false, out Il2CppSceneDiscoveryClient prev, out UgevrIl2CppSceneStatus reject)) return reject;
-            try
+            using var call = lifetime.Enter();
+            if (!call.Admitted) return call.Rejection;
+            fixed (UgevrIl2CppSceneInitParamsNative* p = &rawParams)
             {
-                fixed (UgevrIl2CppSceneInitParamsNative* p = &rawParams)
-                {
-                    return (UgevrIl2CppSceneStatus)fnInitialize(p);
-                }
-            }
-            finally
-            {
-                ExitCall(prev);
+                return (UgevrIl2CppSceneStatus)fnInitialize(p);
             }
         }
 
         public UgevrIl2CppSceneStatus PollScene(out UgevrIl2CppSceneSnapshotNative snapshot)
         {
-            if (!TryEnterCall(false, out Il2CppSceneDiscoveryClient prev, out UgevrIl2CppSceneStatus reject))
+            using var call = lifetime.Enter();
+            if (!call.Admitted)
             {
                 snapshot = default;
                 snapshot.StructSize = (uint)sizeof(UgevrIl2CppSceneSnapshotNative);
                 snapshot.AbiVersion = ExpectedAbiVersion;
-                return reject;
+                return call.Rejection;
             }
             // Skip redundant 2,664-byte managed zero-fill: UgevrIl2CppScene_PollScene writes
             // the full struct via memcpy on steady-state or zeroes it via ClearOutputKeepingHeader on error.
             Unsafe.SkipInit(out snapshot);
             snapshot.StructSize = (uint)sizeof(UgevrIl2CppSceneSnapshotNative);
             snapshot.AbiVersion = ExpectedAbiVersion;
-            try
+            UgevrIl2CppSceneStatus st;
+            fixed (UgevrIl2CppSceneSnapshotNative* p = &snapshot)
             {
-                UgevrIl2CppSceneStatus st;
-                fixed (UgevrIl2CppSceneSnapshotNative* p = &snapshot)
-                {
-                    st = (UgevrIl2CppSceneStatus)fnPollScene(p);
-                }
-                if (st != UgevrIl2CppSceneStatus.Ok)
-                {
-                    snapshot = default;
-                    snapshot.StructSize = (uint)sizeof(UgevrIl2CppSceneSnapshotNative);
-                    snapshot.AbiVersion = ExpectedAbiVersion;
-                }
-                return st;
+                st = (UgevrIl2CppSceneStatus)fnPollScene(p);
             }
-            finally
+            if (st != UgevrIl2CppSceneStatus.Ok)
             {
-                ExitCall(prev);
+                snapshot = default;
+                snapshot.StructSize = (uint)sizeof(UgevrIl2CppSceneSnapshotNative);
+                snapshot.AbiVersion = ExpectedAbiVersion;
             }
+            return st;
         }
 
         public UgevrIl2CppSceneStatus ReadDiagnostics(out UgevrIl2CppSceneDiagnosticsNative diagnostics)
@@ -376,73 +255,37 @@ namespace Ugevr.Il2Cpp
             diagnostics = default;
             diagnostics.StructSize = (uint)sizeof(UgevrIl2CppSceneDiagnosticsNative);
             diagnostics.AbiVersion = ExpectedAbiVersion;
-            if (!TryEnterCall(true, out Il2CppSceneDiscoveryClient prev, out UgevrIl2CppSceneStatus reject)) return reject;
-            try
+            using var call = lifetime.Enter(allowDuringShutdown: true);
+            if (!call.Admitted) return call.Rejection;
+            Action admittedHook = OnDiagnosticsAdmittedForTest;
+            if (admittedHook != null) admittedHook();
+            fixed (UgevrIl2CppSceneDiagnosticsNative* p = &diagnostics)
             {
-                Action admittedHook = OnDiagnosticsAdmittedForTest;
-                if (admittedHook != null) admittedHook();
-                fixed (UgevrIl2CppSceneDiagnosticsNative* p = &diagnostics)
-                {
-                    return (UgevrIl2CppSceneStatus)fnReadDiagnostics(p);
-                }
-            }
-            finally
-            {
-                ExitCall(prev);
+                return (UgevrIl2CppSceneStatus)fnReadDiagnostics(p);
             }
         }
 
         public UgevrIl2CppSceneStatus Shutdown()
         {
-            if (!TryEnterCall(true, out Il2CppSceneDiscoveryClient prev, out UgevrIl2CppSceneStatus reject)) return reject;
-            UgevrIl2CppSceneStatus shutSt = UgevrIl2CppSceneStatus.InternalError;
-            bool canFinalizeUnload = false;
-            try
+            using (var call = lifetime.Enter(allowDuringShutdown: true))
             {
-                shutSt = (UgevrIl2CppSceneStatus)fnShutdown();
-                if (shutSt == UgevrIl2CppSceneStatus.Ok)
-                {
-                    bool pending;
-                    lock (lifecycleLock) pending = disposePending;
-                    if (pending)
-                    {
-                        UgevrIl2CppSceneDiagnosticsNative diag = default;
-                        diag.StructSize = (uint)sizeof(UgevrIl2CppSceneDiagnosticsNative);
-                        diag.AbiVersion = ExpectedAbiVersion;
-                        UgevrIl2CppSceneStatus diagSt = (UgevrIl2CppSceneStatus)fnReadDiagnostics(&diag);
-                        canFinalizeUnload = diagSt == UgevrIl2CppSceneStatus.Ok && diag.Initialized == 0;
-                    }
-                }
-                return shutSt;
+                if (!call.Admitted) return call.Rejection;
+                var status = (UgevrIl2CppSceneStatus)fnShutdown();
+                if (status != UgevrIl2CppSceneStatus.Ok || !IsDisposePending) return status;
+                UgevrIl2CppSceneDiagnosticsNative diag = default;
+                diag.StructSize = (uint)sizeof(UgevrIl2CppSceneDiagnosticsNative);
+                diag.AbiVersion = ExpectedAbiVersion;
+                var diagnosticsStatus = (UgevrIl2CppSceneStatus)fnReadDiagnostics(&diag);
+                if (diagnosticsStatus != UgevrIl2CppSceneStatus.Ok ||
+                    diag.Initialized != 0) return status;
             }
-            finally
-            {
-                ExitCall(prev);
-                if (canFinalizeUnload)
-                {
-                    TryFinalizeUnloadIfClean();
-                }
-            }
+            lifetime.Unload();
+            return UgevrIl2CppSceneStatus.Ok;
         }
 
         public void Dispose()
         {
-            lock (lifecycleLock)
-            {
-                if (disposed || finalizingUnload) return;
-                disposePending = true;
-                retainedLibraryForPendingState = true;
-                SetCallStateBit(DisposePendingBit);
-                if (ReferenceEquals(currentCallClient, this))
-                {
-                    // Reentrant Dispose() from inside a native callback: quiesce future polls
-                    // without deadlocking on activeCalls, keeping export pointers, DLL handle,
-                    // ReadDiagnostics, and owner-thread Shutdown callable on this client.
-                    return;
-                }
-            }
-
-            _ = Shutdown();
+            if (lifetime.RequestDisposal()) _ = Shutdown();
         }
     }
 }

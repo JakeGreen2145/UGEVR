@@ -399,18 +399,9 @@ static class SrpRenderScaleAndViewportGuardChecks
 
         // 13. SrpCoordinatorRuntimeHost opt-in wiring, diagnostics, 0 B steady-state,
         //     post-pair retention, reentrant Dispose() guard, and fault/dispose clearing.
-        var hostDefaultCfg = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
-        check(!hostDefaultCfg.EnableRenderScaleGuard,
-            "SrpCoordinatorConfig defaults EnableRenderScaleGuard to false");
-
-        var hostEnvOnCfg = SrpCoordinatorConfig.Resolve(
-            true,
-            false,
-            false,
-            false,
-            k => k == SrpCoordinatorConfig.EnvEnableRenderScaleGuard ? "1" : null);
-        check(hostEnvOnCfg.EnableRenderScaleGuard,
-            "UGEVR_SRP_RENDER_SCALE_GUARD=1 enables SrpCoordinatorConfig.EnableRenderScaleGuard");
+        SrpCoordinatorRuntimeHostChecks.CheckOptIn(check,
+            SrpCoordinatorConfig.EnvEnableRenderScaleGuard, cfg => cfg.EnableRenderScaleGuard,
+            out var hostDefaultCfg, out var hostEnvOnCfg);
 
         using (var unityOff = SrpCoordinatorRuntimeHost.CreateForUnity(hostDefaultCfg))
         using (var unityOn = SrpCoordinatorRuntimeHost.CreateForUnity(hostEnvOnCfg))

@@ -1,6 +1,7 @@
 // Dynamic-DLL contract tests for UgevrIl2CppStereoRuntime.dll (Il2CppStereoRuntimeAbi).
 // Loads the compiled C-ABI DLL dynamically via LoadLibraryW + GetProcAddress and exercises
 // Direct 2018-2023 and Unity 6000 _Injected mocks end-to-end.
+#include "MockIl2CppStereoFlags.h"
 #include "../../src/Il2CppStereoRuntimeAbi.h"
 
 #ifndef WIN32_LEAN_AND_MEAN
@@ -14,7 +15,7 @@
 
 namespace {
 
-constexpr uint32_t kStripCameraRenderOnly = 1u << 0;
+using namespace stereo_mock;
 
 struct AbiExports {
     uint32_t (__cdecl* getAbiVersion)() = nullptr;
@@ -327,7 +328,7 @@ done:
 }
 
 int TestUnloadWhileLeasedCustody() {
-    HMODULE mockMod = LoadLibraryW(L"MockIl2CppStereoAbi2021.dll");
+    HMODULE mockMod = LoadLibraryW(L"MockIl2CppStereo2021.dll");
     HMODULE abiDll = LoadLibraryW(L"UgevrIl2CppStereoRuntime.dll");
     if (!mockMod || !abiDll) return 70;
 
@@ -391,12 +392,12 @@ int main() {
         return 3;
     }
 
-    if (const int rc = RunAbiSuite(L"MockIl2CppStereoAbi2021.dll", false, abi)) {
+    if (const int rc = RunAbiSuite(L"MockIl2CppStereo2021.dll", false, abi)) {
         std::fprintf(stderr, "Direct2018To2023 C-ABI suite failed: %d\n", rc);
         FreeLibrary(abiDll);
         return rc;
     }
-    if (const int rc = RunAbiSuite(L"MockIl2CppStereoAbi6000.dll", true, abi)) {
+    if (const int rc = RunAbiSuite(L"MockIl2CppStereo6000.dll", true, abi)) {
         std::fprintf(stderr, "Marshalled6000 C-ABI suite failed: %d\n", rc);
         FreeLibrary(abiDll);
         return rc;

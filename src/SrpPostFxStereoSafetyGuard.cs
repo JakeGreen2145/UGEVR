@@ -148,7 +148,6 @@ namespace Ugevr
 
         struct ComponentTypeBinding
         {
-            public Type ComponentType;
             public SrpPostFxSafetyMask Category;
             public Func<object, bool> GetActive;
             public Action<object, bool> SetActive;
@@ -199,12 +198,10 @@ namespace Ugevr
         }
 
         readonly SrpPostFxSafetyGuardConfig config;
-        readonly ComponentTypeBinding[] typeCache = new ComponentTypeBinding[TypeCacheCapacity];
+        readonly SrpBindingCache<ComponentTypeBinding> typeCache =
+            new SrpBindingCache<ComponentTypeBinding>(TypeCacheCapacity, BuildTypeBinding);
         readonly SavedComponentEntry[] savedEntries;
 
-        int typeCacheCount;
-        int lastHitSlot = -1;
-        int nextEvictSlot;
 
         bool inScope;
         bool scanning;
@@ -217,7 +214,6 @@ namespace Ugevr
         long overflowRefusals;
         long rollbacksPerformed;
         long rollbackFailures;
-        long typeCacheMisses;
 
         public SrpPostFxSafetyGuardConfig Config => config;
         public bool Enabled => config.Enabled;
@@ -258,7 +254,7 @@ namespace Ugevr
             overflowRefusals = 0;
             rollbacksPerformed = 0;
             rollbackFailures = 0;
-            typeCacheMisses = 0;
+            typeCache.Misses = 0;
         }
 
         public SrpPostFxSafetyDiagnostics ReadDiagnostics()
@@ -274,7 +270,7 @@ namespace Ugevr
                 overflowRefusals,
                 rollbacksPerformed,
                 rollbackFailures,
-                typeCacheMisses);
+                typeCache.Misses);
         }
 
         public StereoPostFxScope BeginScope(object[] components, int count)
@@ -332,8 +328,7 @@ namespace Ugevr
                         continue;
                     }
 
-                    int slot = ResolveTypeBindingSlot(comp.GetType());
-                    ref ComponentTypeBinding binding = ref typeCache[slot];
+                    ref ComponentTypeBinding binding = ref typeCache.Get(comp.GetType());
                     if (binding.GetActive == null || binding.SetActive == null)
                         continue;
                     if ((binding.Category & mask) == SrpPostFxSafetyMask.None)
@@ -481,38 +476,6 @@ namespace Ugevr
             return false;
         }
 
-        int ResolveTypeBindingSlot(Type componentType)
-        {
-            if (lastHitSlot >= 0 && lastHitSlot < typeCacheCount &&
-                ReferenceEquals(typeCache[lastHitSlot].ComponentType, componentType))
-                return lastHitSlot;
-
-            for (int i = 0; i < typeCacheCount; ++i)
-            {
-                if (ReferenceEquals(typeCache[i].ComponentType, componentType))
-                {
-                    lastHitSlot = i;
-                    return i;
-                }
-            }
-
-            ++typeCacheMisses;
-            int slot;
-            if (typeCacheCount < TypeCacheCapacity)
-            {
-                slot = typeCacheCount++;
-            }
-            else
-            {
-                slot = nextEvictSlot;
-                nextEvictSlot = (nextEvictSlot + 1) % TypeCacheCapacity;
-            }
-
-            typeCache[slot] = BuildTypeBinding(componentType);
-            lastHitSlot = slot;
-            return slot;
-        }
-
         static ComponentTypeBinding BuildTypeBinding(Type componentType)
         {
             SrpPostFxSafetyMask category = ClassifyComponentType(componentType.Name);
@@ -524,7 +487,6 @@ namespace Ugevr
 
             return new ComponentTypeBinding
             {
-                ComponentType = componentType,
                 Category = category,
                 GetActive = getter,
                 SetActive = setter

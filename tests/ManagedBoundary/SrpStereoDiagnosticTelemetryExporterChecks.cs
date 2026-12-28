@@ -191,21 +191,9 @@ static class SrpStereoDiagnosticTelemetryExporterChecks
         // 10. SrpCoordinatorRuntimeHost integration: strictly opt-in UGEVR_SRP_TELEMETRY=1,
         //     0 B disabled + 0 B across 1,000 unchanged steady-state pairs, transition emission,
         //     TripFault()/Dispose() flush, sink exception isolation, and reentrant Dispose() from sink.
-        var hostDefaultCfg = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
-        check(hostDefaultCfg.Enabled && !hostDefaultCfg.EnableDiagnosticTelemetry,
-            "EnableDiagnosticTelemetry defaults to false when UGEVR_SRP_TELEMETRY is unset");
-
-        var hostEnvOnCfg = SrpCoordinatorConfig.Resolve(
-            true, false, false, false,
-            k => k == SrpCoordinatorConfig.EnvEnableTelemetry ? "1" : null);
-        check(hostEnvOnCfg.Enabled && hostEnvOnCfg.EnableDiagnosticTelemetry,
-            "UGEVR_SRP_TELEMETRY=1 enables EnableDiagnosticTelemetry on SrpCoordinatorConfig");
-
-        var hostDisabledCoordCfg = SrpCoordinatorConfig.Resolve(
-            false, false, false, false,
-            k => k == SrpCoordinatorConfig.EnvEnableTelemetry ? "1" : null);
-        check(!hostDisabledCoordCfg.Enabled && !hostDisabledCoordCfg.EnableDiagnosticTelemetry,
-            "EnableDiagnosticTelemetry stays false when coordinator is disabled");
+        SrpCoordinatorRuntimeHostChecks.CheckOptIn(check,
+            SrpCoordinatorConfig.EnvEnableTelemetry, cfg => cfg.EnableDiagnosticTelemetry,
+            out var hostDefaultCfg, out var hostEnvOnCfg);
 
         using (var unityHostOff = SrpCoordinatorRuntimeHost.CreateForUnity(hostDefaultCfg))
         {
