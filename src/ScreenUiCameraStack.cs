@@ -4,11 +4,6 @@ using UnityEngine;
 
 namespace Ugevr
 {
-    internal sealed class ScreenUiChangedException : InvalidOperationException
-    {
-        internal ScreenUiChangedException() : base("Screen UI changed during stereo rendering.") {}
-    }
-
     // Only storage and managed type identities survive a pair. Desktop cameras
     // are sampled afresh and rendered through the injector's private camera.
     internal sealed class ScreenUiCameraStack
