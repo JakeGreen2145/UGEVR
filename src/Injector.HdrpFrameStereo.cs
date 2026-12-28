@@ -607,6 +607,8 @@ namespace Ugevr
         readonly object[] addViewArgBuf = new object[1];
         readonly object[] viewCtorArgs;
         readonly object[] addPassArgBuf = new object[2];
+        readonly float[] unionViewBuf = new float[16];
+        readonly float[] unionProjBuf = new float[16];
         readonly Mesh[] occlusionMeshes = new Mesh[2];
         readonly ulong[] occlusionVersions = new ulong[2];
 
@@ -720,6 +722,7 @@ namespace Ugevr
 
             if (addCameraMethod == null || addPassMethod == null || createDefaultPassMethod == null ||
                 addViewMethod == null || releasePassMethod == null || xrPassEnabledGet == null ||
+                xrPassViewCountGet == null ||
                 xrViewCtor == null || viewCtorArgs == null ||
                 ciRenderTarget == null || ciRenderTargetDesc == null || ciCullingParameters == null ||
                 tryGetCullingParamsMethod == null)
@@ -857,7 +860,7 @@ namespace Ugevr
                 addViewArgBuf[0] = xrViewCtor.Invoke(viewCtorArgs);
                 addViewMethod.Invoke(pass, addViewArgBuf);
                 bool enabled = (bool)xrPassEnabledGet.Invoke(pass, null);
-                int views = xrPassViewCountGet != null ? (int)xrPassViewCountGet.Invoke(pass, null) : 1;
+                int views = (int)xrPassViewCountGet.Invoke(pass, null);
                 if (!enabled || views != 1)
                     throw new InvalidOperationException(!enabled ? "xr_pass_disabled" : "xr_pass_view_count_mismatch");
                 return pass;
@@ -880,9 +883,8 @@ namespace Ugevr
             Camera camera,
             RenderTexture leftEye,
             RenderTexture rightEye,
-            Vector3 leftPos, Quaternion leftRot, Matrix4x4 leftProj,
-            Vector3 rightPos, Quaternion rightRot, Matrix4x4 rightProj,
-            bool disableOcclusionCulling,
+            RigidPose leftPose, Vector3 leftPos, Quaternion leftRot, Matrix4x4 leftProj,
+            RigidPose rightPose, Vector3 rightPos, Quaternion rightRot, Matrix4x4 rightProj,
             bool stripShadowCulling,
             bool stripProbeCulling,
             IntPtr timingEvent,
@@ -896,16 +898,18 @@ namespace Ugevr
                 Matrix4x4 leftView = ComputeWorldToCameraMatrix(leftPos, leftRot);
                 Matrix4x4 rightView = ComputeWorldToCameraMatrix(rightPos, rightRot);
 
-                Vector3 midPos = 0.5f * (leftPos + rightPos);
-                Quaternion midRot = Quaternion.Slerp(leftRot, rightRot, 0.5f);
                 float ipd = Vector3.Distance(leftPos, rightPos);
-                Matrix4x4 unionProj = HdrpSinglePassStereo.ComputeUnionProjection(
-                    leftProj, rightProj, ipd, camera.nearClipPlane, camera.farClipPlane);
+                HdrpSinglePassStereo.BuildConservativeStereoUnion(
+                    leftPose, leftProj, rightPose, rightProj,
+                    camera.nearClipPlane, camera.farClipPlane,
+                    unionViewBuf, unionProjBuf,
+                    out Matrix4x4 unionView, out Matrix4x4 unionProj);
 
-                Matrix4x4 midView = ComputeWorldToCameraMatrix(midPos, midRot);
-                camera.worldToCameraMatrix = midView;
+                camera.worldToCameraMatrix = unionView;
                 camera.projectionMatrix = unionProj;
-                if (disableOcclusionCulling) camera.useOcclusionCulling = false;
+                // Single-viewpoint occlusion culling can discard objects visible around an occluder
+                // to Left/Right eye parallax; disable it during shared-cull stereo (restored by scope).
+                camera.useOcclusionCulling = false;
                 camera.rect = new Rect(0, 0, 1, 1);
                 camera.targetTexture = null;
                 recordOwnedPose?.Invoke();
@@ -914,7 +918,7 @@ namespace Ugevr
                 if (!(bool)tryGetCullingParamsMethod.Invoke(camera, cullArgsBuf))
                     return false;
                 object cullParams = cullArgsBuf[0];
-                cpStereoViewProp?.SetValue(cullParams, camera.worldToCameraMatrix, null);
+                cpStereoViewProp?.SetValue(cullParams, unionView, null);
                 cpStereoProjProp?.SetValue(cullParams, unionProj, null);
                 cpStereoSepProp?.SetValue(cullParams, ipd, null);
                 if (stripShadowCulling && cpShadowDistanceProp != null)
@@ -1095,6 +1099,8 @@ namespace Ugevr
         readonly object[] addViewArgBuf = new object[1];
         readonly object[] viewCtorArgs;
         readonly object[] addPassArgBuf = new object[2];
+        readonly float[] unionViewBuf = new float[16];
+        readonly float[] unionProjBuf = new float[16];
         readonly Mesh[] occlusionMeshes = new Mesh[2];
         readonly ulong[] occlusionVersions = new ulong[2];
         int savedMaxViews = 1;
@@ -1255,6 +1261,9 @@ namespace Ugevr
                     {
                         var s = loaded[i];
                         if (s == null || !HdrpStereoCapability.IsSceneShaderName(s.name)) continue;
+                        if (defaultShader != null && (ReferenceEquals(s, defaultShader) ||
+                            string.Equals(s.name, defaultShader.name, StringComparison.Ordinal)))
+                            continue;
                         ++input.InspectedSceneShaders;
                         if (ShaderHasStereoInstancing(s))
                             ++input.StereoInstancingSceneShaders;
@@ -1380,7 +1389,7 @@ namespace Ugevr
 
             if (addCameraMethod == null || addPassMethod == null || createDefaultPassMethod == null ||
                 addViewMethod == null || releasePassMethod == null || xrPassEnabledGet == null ||
-                textureXrMaxViewsProp == null ||
+                xrPassViewCountGet == null || textureXrMaxViewsProp == null ||
                 ciRenderTarget == null || ciRenderTargetDesc == null || ciCullingParameters == null ||
                 xrViewCtor == null || viewCtorArgs == null || tryGetCullingParamsMethod == null || rtiSliceCtor == null)
                 return;
@@ -1540,33 +1549,47 @@ namespace Ugevr
             return mesh;
         }
 
-        internal static Matrix4x4 ComputeUnionProjection(Matrix4x4 leftProj, Matrix4x4 rightProj, float ipd, float near, float far)
+        static EyeFrustum ExtractEyeFrustum(Matrix4x4 proj, float near, float far)
         {
-            float l0 = (-1f + leftProj.m02) / leftProj.m00;
-            float r0 = (1f + leftProj.m02) / leftProj.m00;
-            float b0 = (-1f + leftProj.m12) / leftProj.m11;
-            float t0 = (1f + leftProj.m12) / leftProj.m11;
+            double l = near * (-1.0 + proj.m02) / proj.m00;
+            double r = near * (1.0 + proj.m02) / proj.m00;
+            double b = near * (-1.0 + proj.m12) / proj.m11;
+            double t = near * (1.0 + proj.m12) / proj.m11;
+            return new EyeFrustum(l, r, b, t, near, far);
+        }
 
-            float l1 = (-1f + rightProj.m02) / rightProj.m00;
-            float r1 = (1f + rightProj.m02) / rightProj.m00;
-            float b1 = (-1f + rightProj.m12) / rightProj.m11;
-            float t1 = (1f + rightProj.m12) / rightProj.m11;
+        static Matrix4x4 MatrixFromColumnMajor(float[] m)
+        {
+            var r = new Matrix4x4();
+            r.m00 = m[0];  r.m10 = m[1];  r.m20 = m[2];  r.m30 = m[3];
+            r.m01 = m[4];  r.m11 = m[5];  r.m21 = m[6];  r.m31 = m[7];
+            r.m02 = m[8];  r.m12 = m[9];  r.m22 = m[10]; r.m32 = m[11];
+            r.m03 = m[12]; r.m13 = m[13]; r.m23 = m[14]; r.m33 = m[15];
+            return r;
+        }
 
-            float pad = near > 1e-4f ? (0.5f * ipd / near) : 0.25f;
-            float left = Math.Min(l0, l1) - pad;
-            float right = Math.Max(r0, r1) + pad;
-            float bottom = Math.Min(b0, b1);
-            float top = Math.Max(t0, t1);
-            return Matrix4x4.Frustum(left * near, right * near, bottom * near, top * near, near, far);
+        internal static void BuildConservativeStereoUnion(
+            RigidPose leftPose, Matrix4x4 leftProj,
+            RigidPose rightPose, Matrix4x4 rightProj,
+            float near, float far,
+            float[] viewBuf16, float[] projBuf16,
+            out Matrix4x4 unionView, out Matrix4x4 unionProj)
+        {
+            var leftFrustum = ExtractEyeFrustum(leftProj, near, far);
+            var rightFrustum = ExtractEyeFrustum(rightProj, near, far);
+            var union = StereoUnionFrustumBuilder.Build(leftPose, leftFrustum, rightPose, rightFrustum);
+            union.WriteViewMatrix(viewBuf16);
+            union.WriteProjectionMatrix(projBuf16);
+            unionView = MatrixFromColumnMajor(viewBuf16);
+            unionProj = MatrixFromColumnMajor(projBuf16);
         }
 
         internal bool RenderStereoPair(
             Camera camera,
             RenderTexture leftEye,
             RenderTexture rightEye,
-            Vector3 leftPos, Quaternion leftRot, Matrix4x4 leftProj,
-            Vector3 rightPos, Quaternion rightRot, Matrix4x4 rightProj,
-            bool disableOcclusionCulling,
+            RigidPose leftPose, Vector3 leftPos, Quaternion leftRot, Matrix4x4 leftProj,
+            RigidPose rightPose, Vector3 rightPos, Quaternion rightRot, Matrix4x4 rightProj,
             bool stripShadowCulling,
             bool stripProbeCulling,
             IntPtr timingEvent,
@@ -1606,16 +1629,18 @@ namespace Ugevr
                 Matrix4x4 rightView = Matrix4x4.TRS(rightPos, rightRot, Vector3.one).inverse;
                 rightView.m20 = -rightView.m20; rightView.m21 = -rightView.m21; rightView.m22 = -rightView.m22; rightView.m23 = -rightView.m23;
 
-                Vector3 midPos = 0.5f * (leftPos + rightPos);
-                Quaternion midRot = Quaternion.Slerp(leftRot, rightRot, 0.5f);
                 float ipd = Vector3.Distance(leftPos, rightPos);
-                Matrix4x4 unionProj = ComputeUnionProjection(leftProj, rightProj, ipd, camera.nearClipPlane, camera.farClipPlane);
+                BuildConservativeStereoUnion(
+                    leftPose, leftProj, rightPose, rightProj,
+                    camera.nearClipPlane, camera.farClipPlane,
+                    unionViewBuf, unionProjBuf,
+                    out Matrix4x4 unionView, out Matrix4x4 unionProj);
 
-                Matrix4x4 midView = Matrix4x4.TRS(midPos, midRot, Vector3.one).inverse;
-                midView.m20 = -midView.m20; midView.m21 = -midView.m21; midView.m22 = -midView.m22; midView.m23 = -midView.m23;
-                camera.worldToCameraMatrix = midView;
+                camera.worldToCameraMatrix = unionView;
                 camera.projectionMatrix = unionProj;
-                if (disableOcclusionCulling) camera.useOcclusionCulling = false;
+                // Single-viewpoint occlusion culling can discard objects visible around an occluder
+                // to Left/Right eye parallax; disable it during shared-cull stereo (restored by scope).
+                camera.useOcclusionCulling = false;
                 camera.rect = new Rect(0, 0, 1, 1);
                 camera.targetTexture = null;
                 recordOwnedPose?.Invoke();
@@ -1624,7 +1649,7 @@ namespace Ugevr
                 if (!(bool)tryGetCullingParamsMethod.Invoke(camera, cullArgsBuf))
                     return false;
                 object cullParams = cullArgsBuf[0];
-                cpStereoViewProp?.SetValue(cullParams, midView, null);
+                cpStereoViewProp?.SetValue(cullParams, unionView, null);
                 cpStereoProjProp?.SetValue(cullParams, unionProj, null);
                 cpStereoSepProp?.SetValue(cullParams, ipd, null);
                 if (stripShadowCulling && cpShadowDistanceProp != null)
@@ -1667,7 +1692,7 @@ namespace Ugevr
                     addViewMethod.Invoke(pass, addViewArgBuf);
 
                     bool enabled = (bool)xrPassEnabledGet.Invoke(pass, null);
-                    int views = xrPassViewCountGet != null ? (int)xrPassViewCountGet.Invoke(pass, null) : 2;
+                    int views = (int)xrPassViewCountGet.Invoke(pass, null);
                     if (!enabled || views != 2)
                         throw new InvalidOperationException(!enabled ? "xr_pass_disabled" : "xr_pass_view_count_mismatch");
 
@@ -1738,22 +1763,23 @@ namespace Ugevr
             }
         }
 
-        // Proves at runtime that compiled STEREO_INSTANCING_ON variants actually rasterize slice 1.
-        // If Unity stripped stereo variants while keeping keyword metadata, mono shaders write only
-        // slice 0 and leave slice 1 blank/uniform; this detects that and falls back to Multi-Pass.
-        // Once verified once, probe resources are disposed and steady-state overhead is zero.
+        // Fail-closed runtime verification that compiled STEREO_INSTANCING_ON variants actually
+        // rasterize slice 1. Checks every SPI frame starting on frame 1 until verified:
+        // - If left rendered content while right is blank/uniform, immediately fails closed BEFORE
+        //   submitting so the caller promotes Multi-Pass XRLayout on the same frame (0 blank submits).
+        // - If both eyes remain blank/uniform for 3 frames or the probe faults, fails closed to Multi-Pass.
+        // - Once right-eye rendering is proven once, probe resources are disposed (0 steady-state cost).
         bool VerifyRightEyeSliceRendered(RenderTexture leftEye, RenderTexture rightEye)
         {
             if (rightEyeSliceVerified) return true;
             ++spiRenderedFrames;
-            if (spiRenderedFrames < 3 || ((spiRenderedFrames - 3) % 5) != 0)
-                return true;
             try
             {
                 if (sliceProbeRt == null)
                 {
                     sliceProbeRt = new RenderTexture(8, 8, 0, RenderTextureFormat.ARGB32, RenderTextureReadWrite.sRGB);
-                    sliceProbeRt.Create();
+                    if (!sliceProbeRt.Create())
+                        throw new InvalidOperationException("slice_probe_rt_create_failed");
                 }
                 if (sliceProbeTex == null)
                     sliceProbeTex = new Texture2D(8, 8, TextureFormat.RGBA32, false);
@@ -1769,21 +1795,28 @@ namespace Ugevr
                 }
                 if (leftHasContent)
                 {
-                    ++rightEyeBlankStreak;
-                    if (rightEyeBlankStreak >= 5)
-                    {
-                        faulted = true;
-                        DisposeSliceProbe();
-                        log?.Invoke("HDRP_SPI_FALLBACK reason=right_eye_slice_unrendered");
-                        return false;
-                    }
+                    faulted = true;
+                    DisposeSliceProbe();
+                    log?.Invoke("HDRP_SPI_FALLBACK reason=right_eye_slice_unrendered");
+                    return false;
                 }
+                ++rightEyeBlankStreak;
+                if (rightEyeBlankStreak >= 3)
+                {
+                    faulted = true;
+                    DisposeSliceProbe();
+                    log?.Invoke("HDRP_SPI_FALLBACK reason=spi_unverified_uniform_eyes");
+                    return false;
+                }
+                return true;
             }
-            catch
+            catch (Exception ex)
             {
-                // Ignore transient probe errors without crashing rendering.
+                faulted = true;
+                DisposeSliceProbe();
+                log?.Invoke("HDRP_SPI_FALLBACK reason=slice_probe_failed:" + ex.Message);
+                return false;
             }
-            return true;
         }
 
         bool SampleHasRenderedContent(RenderTexture source)

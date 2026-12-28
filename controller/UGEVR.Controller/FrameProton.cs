@@ -203,6 +203,11 @@ internal static partial class Program
                 string pidName = Path.GetFileName(procDir);
                 if (!int.TryParse(pidName, NumberStyles.None, CultureInfo.InvariantCulture, out int pid) || pid <= 1)
                     continue;
+                // Read process start time BEFORE inspecting cmdline/environ so a PID recycled
+                // between identity verification and affinity pinning is always detected.
+                long startBefore = ReadLinuxProcStartTime(procDir);
+                if (startBefore < 0) continue;
+
                 string cmdline, environText;
                 try
                 {
@@ -213,9 +218,8 @@ internal static partial class Program
                 catch { continue; }
                 if (!ProcessMatchesSession(cmdline, environText, exeName, sessionEnvKey, sessionId))
                     continue;
-
-                long startBefore = ReadLinuxProcStartTime(procDir);
-                if (startBefore < 0) continue;
+                if (ReadLinuxProcStartTime(procDir) != startBefore)
+                    continue;
 
                 string taskDir = Path.Join(procDir, "task");
                 if (!Directory.Exists(taskDir)) continue;
@@ -319,7 +323,8 @@ internal static partial class Program
         if (launch.FexTsoEnabled is { } fexTso)
             env["STEAM_FEX_TSOENABLED"] = fexTso ? "1" : "0";
 
-        env["UGEVR_FRAME_STANDALONE"] = "1";
+        if (hostArch == Architecture.Arm64)
+            env["UGEVR_FRAME_STANDALONE"] = "1";
         env["UGEVR_FRAME_RUNTIME"] = selected;
         env["UGEVR_LINUX_HOST_ARCH"] = LinuxProton.ArchitectureName(hostArch);
         env["UGEVR_LINUX_GRAPHICS_API"] = LinuxProton.GraphicsApiName(launch.GraphicsApi);

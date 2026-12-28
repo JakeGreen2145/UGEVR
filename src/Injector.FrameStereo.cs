@@ -22,7 +22,8 @@ public partial class Injector
     bool IsFrameStandaloneSession()
     {
         return session != null && session.Available &&
-            Environment.GetEnvironmentVariable("UGEVR_FRAME_STANDALONE") == "1";
+            Environment.GetEnvironmentVariable("UGEVR_FRAME_STANDALONE") == "1" &&
+            string.Equals(Environment.GetEnvironmentVariable("UGEVR_LINUX_HOST_ARCH"), "arm64", StringComparison.OrdinalIgnoreCase);
     }
 
     void BindFrameRenderingSettings()
@@ -160,9 +161,8 @@ public partial class Injector
         {
             return hdrpSharedCull.RenderStereoPair(
                 camera, eyes[0], eyes[1],
-                leftPos, leftRot, leftProj,
-                rightPos, rightRot, rightProj,
-                disableOcclusionCulling,
+                actualEyes[0], leftPos, leftRot, leftProj,
+                actualEyes[1], rightPos, rightRot, rightProj,
                 hdrpVrProfile != null && hdrpVrProfile.DisablesShadows,
                 hdrpVrProfile != null && hdrpVrProfile.DisablesProbes,
                 timingEvent, measurePair, recordOwnedPose);
@@ -216,9 +216,8 @@ public partial class Injector
         {
             bool ok = hdrpSinglePass.RenderStereoPair(
                 camera, eyes[0], eyes[1],
-                leftPos, leftRot, leftProj,
-                rightPos, rightRot, rightProj,
-                disableOcclusionCulling,
+                actualEyes[0], leftPos, leftRot, leftProj,
+                actualEyes[1], rightPos, rightRot, rightProj,
                 hdrpVrProfile != null && hdrpVrProfile.DisablesShadows,
                 hdrpVrProfile != null && hdrpVrProfile.DisablesProbes,
                 timingEvent, measurePair, recordOwnedPose);

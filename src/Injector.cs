@@ -1564,7 +1564,7 @@ public partial class Injector : BaseUnityPlugin
                             if (hdrpVrProfile != null) hdrpVrProfile.EnsureSessionQuality();
                             using (hdrpVrProfile == null ? default(HdrpVrFrameProfile.Scope) : hdrpVrProfile.Begin(camera))
                             {
-                                bool frameRouteEligible = srpCamera == null && overlays == null &&
+                                bool frameRouteEligible = srpCamera == null && overlays == null && hierarchy == null &&
                                     (viewport == null || !viewport.Stacked) && !captureAdmission.CaptureBeforeUi &&
                                     taa == null && rootEye == null && singleViewScript == null && eyeShadows == null &&
                                     eyeHdr == null && jitter == null && !refineEyeView && !refineEyePosition &&

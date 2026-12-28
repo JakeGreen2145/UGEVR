@@ -496,6 +496,7 @@ try
         !x64Start.Environment.ContainsKey("STEAM_FEX_TSOENABLED") &&
         !x64Start.Environment.ContainsKey("FEX_TSOENABLED") &&
         !x64Start.Environment.ContainsKey("DXVK_CONFIG") &&
+        !x64Start.Environment.ContainsKey("UGEVR_FRAME_STANDALONE") &&
         x64Start.Environment["UGEVR_LINUX_HOST_ARCH"] == "x64" &&
         x64Start.Environment["UGEVR_LINUX_TRANSLATION_LAYER"] == "vkd3d-proton",
         "x64 desktop Linux D3D12/VKD3D-Proton launch selects Sniper + x64 Proton and strips ambient pollution");
@@ -512,6 +513,7 @@ try
         arm64Start.Environment["FEX_TSOENABLED"] == "0" &&
         arm64Start.Environment.ContainsKey("DXVK_CONFIG") &&
         !arm64Start.Environment.ContainsKey("PROTON_ENABLE_NVAPI") &&
+        arm64Start.Environment["UGEVR_FRAME_STANDALONE"] == "1" &&
         arm64Start.Environment["UGEVR_LINUX_HOST_ARCH"] == "arm64" &&
         arm64Start.Environment["UGEVR_LINUX_TRANSLATION_LAYER"] == "dxvk",
         "ARM64 Steam Frame D3D11/DXVK launch selects ARM64 Proton/runtime and forwards explicit STEAM_FEX_TSOENABLED");
