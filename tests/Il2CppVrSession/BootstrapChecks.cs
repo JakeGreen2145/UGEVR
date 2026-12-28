@@ -518,6 +518,55 @@ namespace Ugevr.Il2CppVrSessionTests
                         shutRes.AllSubsystemsShutdown && exitDetachCount == 1,
                     $"{label}: Shutdown after ProcessExit detach must not double-detach");
             }
+
+            // 4. UGEVR_IL2CPP_DETACH_OPENVR=1 auto-wires RenderBridge UgevrDetachOpenVrRuntime
+            //    and ProcessExit hook from environment, executing strictly once on clean Shutdown.
+            string prevDetachEnv = Environment.GetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvDetachOpenVr);
+            try
+            {
+                Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvDetachOpenVr, "1");
+                Il2CppVrBootstrapOptions envOpts = Il2CppVrBootstrapOptions.FromEnvironment(pluginDir);
+                Require(envOpts.AutoDetachOpenVr && envOpts.HookProcessExit,
+                    $"{label}: FromEnvironment must enable AutoDetachOpenVr and HookProcessExit when UGEVR_IL2CPP_DETACH_OPENVR=1");
+                Require(Il2CppVrRuntimeBootstrap.AllEnvironmentVariables.Length == 10,
+                    $"{label}: AllEnvironmentVariables must list all 10 UGEVR_IL2CPP_* environment variables");
+
+                int bridgeDetachCalls = 0;
+                using (var boot = new Il2CppVrRuntimeBootstrap())
+                {
+                    boot.RenderBridgeDetachProbeForTest = () => { bridgeDetachCalls++; return 0; };
+                    Require(boot.TryStart(in envOpts, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
+                        $"{label}: env auto-detach start failed");
+                    Require(boot.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrBootstrapStatus.Ok &&
+                            shutRes.AllSubsystemsShutdown && bridgeDetachCalls == 1,
+                        $"{label}: AutoDetachOpenVr must invoke RenderBridge detach once on clean Shutdown");
+                    Require(boot.ReadDiagnostics(out Il2CppVrBootstrapDiagnostics diag) == Il2CppVrBootstrapStatus.Ok &&
+                            diag.RuntimeDetachInvoked && diag.RenderBridgeDetachAttempted &&
+                            diag.LastRuntimeDetachCode == 0 && diag.RuntimeDetachFailures == 0ul,
+                        $"{label}: AutoDetachOpenVr diagnostics must record clean bridge detach");
+                    boot.TriggerProcessExitForTest();
+                    Require(bridgeDetachCalls == 1, $"{label}: ProcessExit must not double-invoke RenderBridge detach");
+                }
+
+                // Non-zero native detach return code records failure without throwing.
+                using (var boot = new Il2CppVrRuntimeBootstrap())
+                {
+                    boot.RenderBridgeDetachProbeForTest = () => -15;
+                    Require(boot.TryStart(in envOpts, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
+                        $"{label}: env auto-detach error-code start failed");
+                    Require(boot.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrBootstrapStatus.Ok &&
+                            shutRes.AllSubsystemsShutdown,
+                        $"{label}: Shutdown must complete even if RenderBridge detach returns non-zero");
+                    Require(boot.ReadDiagnostics(out Il2CppVrBootstrapDiagnostics diag) == Il2CppVrBootstrapStatus.Ok &&
+                            diag.RenderBridgeDetachAttempted && diag.LastRuntimeDetachCode == -15 &&
+                            diag.RuntimeDetachFailures == 1ul,
+                        $"{label}: non-zero RenderBridge detach code must be recorded in diagnostics");
+                }
+            }
+            finally
+            {
+                Environment.SetEnvironmentVariable(Il2CppVrRuntimeBootstrap.EnvDetachOpenVr, prevDetachEnv);
+            }
         }
     }
 }

@@ -91,8 +91,11 @@ internal static partial class Program
 
     private static async Task<int> Launch(Options o)
     {
-        o.Allow("exe", "provider-exe", "session-dir", "retry-session-dir", "retry-run-id", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id", "render-scale", "render-preset", "wait-for-render", "game-preset", "game-id", "storage-root", "session-config", "expected-adapter-sha256", "snapshot-camera", "expected-profile-sha256", "firewatch-quick-settings", "outer-wilds-quick-settings", "quick-settings");
+        o.Allow("exe", "provider-exe", "session-dir", "retry-session-dir", "retry-run-id", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id", "render-scale", "render-preset", "wait-for-render", "game-preset", "game-id", "storage-root", "session-config", "expected-adapter-sha256", "snapshot-camera", "expected-profile-sha256", "firewatch-quick-settings", "outer-wilds-quick-settings", "quick-settings", "il2cpp-opt-in");
         bool waitForRender = o.Boolean("wait-for-render", false);
+        bool il2cppOptIn = o.Boolean("il2cpp-opt-in", false);
+        if (il2cppOptIn && o.Has("game-preset"))
+            throw new ArgumentException("--il2cpp-opt-in cannot be combined with a Mono --game-preset.");
         if (o.All("game-arg").Any(arg => arg.StartsWith("-ugevrOpenXR", StringComparison.OrdinalIgnoreCase)
             || arg.Equals("-ugevrDepth", StringComparison.OrdinalIgnoreCase)
             || arg.StartsWith("-ugevrDepthScale", StringComparison.OrdinalIgnoreCase)
@@ -219,7 +222,25 @@ internal static partial class Program
         // Prepared non-player helpers and generic deployment fixtures have no Unity payload.
         var parent = Path.GetDirectoryName(executable)!;
         var payload = prepared ? parent : Path.GetFullPath(o.Required("distribution-root"));
-        if (expected != null || o.Has("game-preset") ||
+        if (il2cppOptIn)
+        {
+            var adapter = PlayerInspection.CheckIl2CppOptInLaunch(
+                executable,
+                launch["executable_sha256"],
+                expected,
+                prepared ? null : payload,
+                prepared ? null : Path.GetFullPath(o.Required("game-root")),
+                allowUnverifiedLiveRetailForTest: false,
+                out var loader,
+                out _,
+                out var verifiedSubsystems);
+            launch["loader_product"] = loader;
+            launch["adapter_route"] = AdapterLaunch.Il2CppCandidate;
+            launch["adapter_inputs_sha256"] = adapter.InputsSha256!;
+            launch["il2cpp_bootstrap_enabled"] = "true";
+            launch["il2cpp_verified_subsystems"] = string.Join(",", verifiedSubsystems);
+        }
+        else if (expected != null || o.Has("game-preset") ||
             Directory.Exists(Path.Combine(parent, Path.GetFileNameWithoutExtension(executable) + "_Data")) ||
             File.Exists(Path.Combine(parent, "GameAssembly.dll")) ||
             File.Exists(Path.Combine(parent, "UnityPlayer.dll")) ||
@@ -230,6 +251,12 @@ internal static partial class Program
             launch["loader_product"] = loader;
             launch["adapter_route"] = adapter.Route;
             launch["adapter_inputs_sha256"] = adapter.InputsSha256!;
+            if (adapter.Route == AdapterLaunch.Il2CppCandidate)
+            {
+                var verifiedSubsystems = PlayerInspection.RequireIl2CppPayload(payload, !prepared);
+                launch["il2cpp_bootstrap_enabled"] = "true";
+                launch["il2cpp_verified_subsystems"] = string.Join(",", verifiedSubsystems);
+            }
         }
         Directory.CreateDirectory(directory);
         // CreateNew gives simultaneous launch callers one owner of this directory.
@@ -346,6 +373,7 @@ internal static partial class Program
             if (session.GetValueOrDefault("snapshot_camera") == "true")
                 start.Environment["UGEVR_SNAPSHOT_CAMERA"] = session["profile_game_id"] + "|" + session["executable_sha256"];
             ApplyInjectorSettings(start, session);
+            ApplyIl2CppBootstrapEnvironment(start, session);
             if (o.Has("steam-app-id")) { start.Environment["SteamAppId"] = o.Required("steam-app-id"); start.Environment["SteamGameId"] = o.Required("steam-app-id"); }
             Task stdout = Task.CompletedTask, stderr = Task.CompletedTask;
             if (session.ContainsKey("provider_executable"))
@@ -513,6 +541,47 @@ internal static partial class Program
             start.Environment[Ugevr.RenderPreset.EnvironmentKey] = preset;
         if (session.GetValueOrDefault("requested_render_scale") is { Length: > 0 } scale)
             start.Environment[Ugevr.EyeTargetSize.EnvironmentKey] = scale;
+    }
+
+    private static readonly (string DllName, string EnvKey)[] Il2CppSubsystemEnvMap =
+    [
+        ("UgevrIl2CppStereoRuntime.dll", "UGEVR_IL2CPP_STEREO"),
+        ("UgevrIl2CppCanvasInput.dll", "UGEVR_IL2CPP_CANVAS_INPUT"),
+        ("UgevrIl2CppCameraRig.dll", "UGEVR_IL2CPP_CAMERA_RIG"),
+        ("UgevrIl2CppSceneDiscovery.dll", "UGEVR_IL2CPP_SCENE_DISCOVERY"),
+        ("UgevrIl2CppDepthTexture.dll", "UGEVR_IL2CPP_DEPTH_TEXTURE"),
+        ("UgevrIl2CppAudioListener.dll", "UGEVR_IL2CPP_AUDIO_LISTENER"),
+        ("UgevrIl2CppTimePhysics.dll", "UGEVR_IL2CPP_TIME_PHYSICS"),
+    ];
+
+    private static void ApplyIl2CppBootstrapEnvironment(ProcessStartInfo start, Dictionary<string, string> session)
+    {
+        for (int i = 0; i < Il2CppSubsystemEnvMap.Length; ++i)
+            start.Environment.Remove(Il2CppSubsystemEnvMap[i].EnvKey);
+        start.Environment.Remove("UGEVR_IL2CPP_REFUSE_SHIPPED_OPENXR");
+        start.Environment.Remove("UGEVR_IL2CPP_HOOK_PROCESS_EXIT");
+        start.Environment.Remove("UGEVR_IL2CPP_DETACH_OPENVR");
+
+        if (session.GetValueOrDefault("il2cpp_bootstrap_enabled") != "true" ||
+            session.GetValueOrDefault("adapter_route") != AdapterLaunch.Il2CppCandidate)
+            return;
+
+        var verified = new HashSet<string>(
+            session.GetValueOrDefault("il2cpp_verified_subsystems", "")
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries),
+            StringComparer.OrdinalIgnoreCase);
+        if (!verified.Contains(PlayerInspection.Il2CppStereoRuntimeDllName))
+            return;
+
+        start.Environment["UGEVR_IL2CPP_STEREO"] = "1";
+        start.Environment["UGEVR_IL2CPP_REFUSE_SHIPPED_OPENXR"] = "1";
+        start.Environment["UGEVR_IL2CPP_HOOK_PROCESS_EXIT"] = "1";
+        start.Environment["UGEVR_IL2CPP_DETACH_OPENVR"] = "1";
+        for (int i = 1; i < Il2CppSubsystemEnvMap.Length; ++i)
+        {
+            if (verified.Contains(Il2CppSubsystemEnvMap[i].DllName))
+                start.Environment[Il2CppSubsystemEnvMap[i].EnvKey] = "1";
+        }
     }
 
     static string RequestedMotion(Dictionary<string,string> session) =>
