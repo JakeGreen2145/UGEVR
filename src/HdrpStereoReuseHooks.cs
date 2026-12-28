@@ -738,19 +738,8 @@ namespace Ugevr
     public sealed class HdrpShadowPassSuppressor : ISrpShadowPassSuppressor, ISrpLeftEyeShadowCaptureGate, IDisposable
     {
         static HdrpShadowPassSuppressor activeInstance;
-        static object skipNextSyncDataForManager;
-        static bool pendingShiftSyncData;
-        static Vector3 pendingShiftDelta;
-
-        static object rgSuppressAtlasRequestsList;
-        static object rgArmedManager;
-        static Camera rgArmedCamera;
-        static bool rgArmedCamRel;
-        static Vector3 rgArmedDelta;
-        static bool rgEye1CascadePassRecorded;
-
+        readonly SrpShadowCapture capture;
         readonly ISrpHookBackend hookBackend;
-        readonly object pipelineAsset;
         readonly bool isRenderGraphMode;
         readonly bool isCameraRelative;
 
@@ -796,66 +785,40 @@ namespace Ugevr
         readonly Func<object, object> getPassDataShadowRequestsList;
 
         readonly Vector4[] scratchDirectionalSpheres = new Vector4[StereoShadowCascadePlanner.MaxCascades];
-        int[] capturedRequestIdentities;
-        int[] scratchRequestIdentities;
+        readonly int[] capturedIds = new int[StereoShadowCascadePlanner.MaxCascades * 3];
+        readonly int[] scratchIds = new int[StereoShadowCascadePlanner.MaxCascades * 3];
 
-        object capturedShadowManager;
-        object capturedCascadeAtlas;
-        int capturedAtlasWidth;
-        int capturedAtlasHeight;
-        int capturedCascadeCount;
-        int capturedShadowRequestCount;
-        int capturedDirectionalLightId;
-        Vector3 capturedLeftCamPos;
-        bool hasEye0ShadowCapture;
+        // These are HDRP resources. Frame, camera and light authorization belongs to SrpShadowCapture.
+        struct ShadowPass
+        {
+            internal object Manager, Atlas, ShadowBuffer, DirectionalBuffer, AtlasRequests;
+            internal int Count, Width, Height, Light;
+            internal Vector3 Position;
+        }
 
-        // Pending HDRP 14 Eye 0 state between PrepareGPUShadowDatas and confirmed CascadeAtlas.RenderShadowMaps execution
-        object pendingRgEye0Manager;
-        object pendingRgEye0Atlas;
-        object pendingRgEye0AtlasRequestsList;
-        int pendingRgEye0AtlasWidth;
-        int pendingRgEye0AtlasHeight;
-        int pendingRgEye0Requests;
-        int pendingRgEye0Cascades;
-        int pendingRgEye0LightId;
-        Vector3 pendingRgEye0CamPos;
-        int pendingRgEye0Frame = -1;
-        long pendingRgEye0PairGen;
-        bool pendingRgEye0Prepared;
-        bool pendingRgEye0CascadePassRecorded;
-        bool pendingRgEye0AwaitingExecution;
-
-        Camera leftEyeCaptureCamera;
-        int leftEyeCaptureFrame = -1;
-        long leftEyeCapturePairGen;
-        int expectedLightInstanceId;
-        bool leftEyeCaptureActive;
-        readonly float[] expectedUnionCullingMatrix = new float[16];
-        bool hasExpectedUnionCullingMatrix;
-        readonly StereoShadowCascade[] expectedPlannedCascades = new StereoShadowCascade[StereoShadowCascadePlanner.MaxCascades];
-        int expectedPlannedCascadeCount;
-        long capturedPairGen;
-        int capturedFrame = -1;
-
-        Camera suppressedCamera;
-        int suppressedFrame = -1;
-        bool suppressed;
+        // Preparing HDRP 14 data does not prove that the matching atlas pass ran.
+        enum GraphStage { Idle, Prepared, Recorded, AwaitingExecution }
+        GraphStage graph;
+        ShadowPass source;
+        long preparedGeneration;
+        object rightRequests;
+        Vector3 shift;
+        bool syncPending;
         bool ready;
         bool disposed;
 
         long shadowPassesSkipped;
         long syncDataPreservedCount;
         long cameraRelativeShiftsApplied;
-        long fallbackCount;
 
         public bool IsReady => !disposed && ready && ReferenceEquals(activeInstance, this);
-        public bool IsSuppressed => !disposed && suppressed && suppressedCamera != null;
+        public bool IsSuppressed => !disposed && capture.Right != null;
         public bool IsCameraRelative => isCameraRelative;
         public bool IsRenderGraphMode => isRenderGraphMode;
         public long ShadowPassesSkipped => shadowPassesSkipped;
         public long SyncDataPreservedCount => syncDataPreservedCount;
         public long CameraRelativeShiftsApplied => cameraRelativeShiftsApplied;
-        public long FallbackCount => fallbackCount;
+        public long FallbackCount => capture.Fallbacks;
 
         // Exact REA-verified HDRP camera-relative shift on a single HDShadowData entry.
         // Given delta = leftCamPos - rightCamPos:
@@ -973,7 +936,7 @@ namespace Ugevr
             Type hdCamType,
             Type shaderConfigType)
         {
-            this.pipelineAsset = pipelineAsset;
+            capture = new SrpShadowCapture(pipelineAsset);
             const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
             getCameraRelativeRendering = CompileStaticIntFieldGetter(shaderConfigType, "s_CameraRelativeRendering");
@@ -1054,7 +1017,6 @@ namespace Ugevr
 
                 hookBackend = hookBackendOverride ?? new HarmonySrpHookBackend("dev.ugevr.srp.hdrp.shadow." + Guid.NewGuid().ToString("N"));
                 activeInstance = this;
-                ClearStaticTransientState();
 
                 try
                 {
@@ -1077,7 +1039,6 @@ namespace Ugevr
                 {
                     UnpatchAllSafe();
                     activeInstance = null;
-                    ClearStaticTransientState();
                     ready = false;
                 }
                 return;
@@ -1162,7 +1123,6 @@ namespace Ugevr
 
             hookBackend = hookBackendOverride ?? new HarmonySrpHookBackend("dev.ugevr.srp.hdrp.rgshadow." + Guid.NewGuid().ToString("N"));
             activeInstance = this;
-            ClearStaticTransientState();
 
             try
             {
@@ -1191,168 +1151,63 @@ namespace Ugevr
             {
                 UnpatchAllSafe();
                 activeInstance = null;
-                ClearStaticTransientState();
                 ready = false;
             }
         }
 
-        static void ClearStaticTransientState()
-        {
-            skipNextSyncDataForManager = null;
-            pendingShiftSyncData = false;
-            pendingShiftDelta = default(Vector3);
-            ClearRgArmedState();
-        }
-
-        static void ClearRgArmedState()
-        {
-            rgSuppressAtlasRequestsList = null;
-            rgArmedManager = null;
-            rgArmedCamera = null;
-            rgArmedCamRel = false;
-            rgArmedDelta = default(Vector3);
-            rgEye1CascadePassRecorded = false;
-        }
-
         public void BeginLeftEyeShadowCapture(
-            Camera leftEyeCamera,
-            int frameCount,
-            long pairGeneration,
-            float[] expectedCullingMatrix,
-            StereoShadowCascade[] plannedCascades,
-            int plannedCascadeCount,
-            int expectedLightInstanceId = 0)
+            Camera leftEyeCamera, int frameCount, long pairGeneration, float[] expectedCullingMatrix,
+            StereoShadowCascade[] plannedCascades, int plannedCascadeCount, int expectedLightInstanceId = 0)
         {
-            InvalidateShadowCapture();
-            if (!IsReady || leftEyeCamera == null || pairGeneration <= 0 ||
-                expectedCullingMatrix == null || expectedCullingMatrix.Length < 16 ||
-                plannedCascades == null || plannedCascadeCount <= 0 ||
-                plannedCascadeCount > expectedPlannedCascades.Length ||
-                plannedCascades.Length < plannedCascadeCount)
-                return;
-            Array.Copy(expectedCullingMatrix, 0, expectedUnionCullingMatrix, 0, 16);
-            hasExpectedUnionCullingMatrix = true;
-            for (int c = 0; c < plannedCascadeCount; ++c)
-                expectedPlannedCascades[c] = plannedCascades[c];
-            expectedPlannedCascadeCount = plannedCascadeCount;
-            leftEyeCaptureCamera = leftEyeCamera;
-            int unityFrame = SafeFrameCount();
-            leftEyeCaptureFrame = unityFrame >= 0 ? unityFrame : frameCount;
-            leftEyeCapturePairGen = pairGeneration;
-            this.expectedLightInstanceId = expectedLightInstanceId;
-            leftEyeCaptureActive = true;
+            if (!IsReady) return;
+            ClearResources();
+            capture.Begin(leftEyeCamera, frameCount, pairGeneration, expectedCullingMatrix,
+                plannedCascades, plannedCascadeCount, expectedLightInstanceId);
         }
 
         public bool EndLeftEyeShadowCapture(long pairGeneration)
         {
-            leftEyeCaptureActive = false;
-            leftEyeCaptureCamera = null;
-            leftEyeCaptureFrame = -1;
-            leftEyeCapturePairGen = 0;
-            expectedLightInstanceId = 0;
-            hasExpectedUnionCullingMatrix = false;
-            expectedPlannedCascadeCount = 0;
-            ClearPendingRgEye0();
-            return IsReady && hasEye0ShadowCapture && pairGeneration > 0 && capturedPairGen == pairGeneration;
+            if (IsReady && graph == GraphStage.Idle && capture.End(pairGeneration)) return true;
+            InvalidateShadowCapture();
+            return false;
         }
 
         public void InvalidateShadowCapture()
         {
-            leftEyeCaptureActive = false;
-            leftEyeCaptureCamera = null;
-            leftEyeCaptureFrame = -1;
-            leftEyeCapturePairGen = 0;
-            expectedLightInstanceId = 0;
-            hasExpectedUnionCullingMatrix = false;
-            expectedPlannedCascadeCount = 0;
-            ClearPendingRgEye0();
-            capturedPairGen = 0;
-            capturedFrame = -1;
-            capturedDirectionalLightId = 0;
-            capturedShadowManager = null;
-            capturedCascadeAtlas = null;
-            capturedAtlasWidth = 0;
-            capturedAtlasHeight = 0;
-            capturedLeftCamPos = default(Vector3);
-            hasEye0ShadowCapture = false;
-            if (bufferAdapter != null)
-                bufferAdapter.ClearSnapshot();
+            capture.Reset();
+            ClearResources();
         }
 
-        void ClearPendingRgEye0()
+        void ClearResources()
         {
-            pendingRgEye0Prepared = false;
-            pendingRgEye0CascadePassRecorded = false;
-            pendingRgEye0AwaitingExecution = false;
-            pendingRgEye0Manager = null;
-            pendingRgEye0Atlas = null;
-            pendingRgEye0AtlasRequestsList = null;
-            pendingRgEye0AtlasWidth = 0;
-            pendingRgEye0AtlasHeight = 0;
-            pendingRgEye0Requests = 0;
-            pendingRgEye0Cascades = 0;
-            pendingRgEye0LightId = 0;
-            pendingRgEye0CamPos = default(Vector3);
-            pendingRgEye0Frame = -1;
-            pendingRgEye0PairGen = 0;
-        }
-
-        void InvalidateSuppressionAfterNativeRender(bool incrementFallback)
-        {
-            if (bufferAdapter != null && bufferAdapter.HasPendingCpuRestore)
+            syncPending = false;
+            graph = GraphStage.Idle;
+            rightRequests = null;
+            source = default;
+            preparedGeneration = 0;
+            shift = default;
+            if (bufferAdapter == null) return;
+            if (bufferAdapter.HasPendingCpuRestore)
                 bufferAdapter.RestoreManagerAfterSyncData(null);
-            suppressed = false;
-            suppressedCamera = null;
-            suppressedFrame = -1;
-            ClearStaticTransientState();
-            ClearPendingRgEye0();
-            hasEye0ShadowCapture = false;
-            capturedShadowManager = null;
-            capturedCascadeAtlas = null;
-            capturedAtlasWidth = 0;
-            capturedAtlasHeight = 0;
-            capturedPairGen = 0;
-            capturedFrame = -1;
-            capturedDirectionalLightId = 0;
-            capturedLeftCamPos = default(Vector3);
-            if (bufferAdapter != null)
-                bufferAdapter.ClearSnapshot();
-            if (incrementFallback)
-                ++fallbackCount;
+            bufferAdapter.ClearSnapshot();
+        }
+
+        // Drop an overwritten atlas without closing a still-active left bracket.
+        void Discard(bool fallback = false)
+        {
+            capture.Discard(fallback);
+            ClearResources();
         }
 
         public bool SuppressRightEyeShadows(Camera rightEyeCamera)
         {
-            if (!IsReady || rightEyeCamera == null) return false;
-            if (!UnityPipelineAccess.IsCurrent(pipelineAsset))
-            {
-                RestoreRightEyeShadows();
-                return false;
-            }
-            int frame = SafeFrameCount();
-            if (!hasEye0ShadowCapture || capturedPairGen <= 0 ||
-                (frame >= 0 && capturedFrame >= 0 && capturedFrame != frame))
-            {
-                RestoreRightEyeShadows();
-                return false;
-            }
-            suppressedCamera = rightEyeCamera;
-            suppressedFrame = frame;
-            suppressed = true;
-            ClearStaticTransientState();
-            return true;
+            if (!IsReady) return false;
+            if (capture.Suppress(rightEyeCamera)) return true;
+            ClearResources();
+            return false;
         }
 
-        public void RestoreRightEyeShadows()
-        {
-            if (bufferAdapter != null && bufferAdapter.HasPendingCpuRestore)
-                bufferAdapter.RestoreManagerAfterSyncData(null);
-            suppressed = false;
-            suppressedCamera = null;
-            suppressedFrame = -1;
-            ClearStaticTransientState();
-            InvalidateShadowCapture();
-        }
+        public void RestoreRightEyeShadows() => InvalidateShadowCapture();
 
         public void Dispose()
         {
@@ -1361,27 +1216,137 @@ namespace Ugevr
             ready = false;
             RestoreRightEyeShadows();
             UnpatchAllSafe();
-            capturedShadowManager = null;
-            capturedCascadeAtlas = null;
-            hasEye0ShadowCapture = false;
-            if (ReferenceEquals(activeInstance, this))
-                activeInstance = null;
+            if (ReferenceEquals(activeInstance, this)) activeInstance = null;
         }
 
-        static int SafeFrameCount()
+        Camera CameraOf(object hdCamera)
         {
-            try { return Time.frameCount; }
-            catch { return -1; }
+            if (hdCamera == null) return null;
+            try { return getHdCamera(hdCamera); }
+            catch { return null; }
         }
 
-        bool IsCurrentCameraRelativeValid(out bool camRelNow)
+        bool ReadResources(object manager, out ShadowPass pass)
         {
-            camRelNow = getCameraRelativeRendering() != 0;
-            if (camRelNow != isCameraRelative)
-                return false;
-            if (camRelNow && (getHdCameraWorldPos == null || bufferAdapter == null))
-                return false;
+            pass = default;
+            if (manager == null || (getCameraRelativeRendering() != 0) != isCameraRelative) return false;
+            pass.Manager = manager;
+
+            // HDRP stores the highest cascade index, not the number of cascades.
+            int count = pass.Count = getShadowRequestCount(manager);
+            if (count <= 0 || count > StereoShadowCascadePlanner.MaxCascades ||
+                getCascadeCount(manager) != count - 1 || count < capture.CascadeCount) return false;
+            pass.Atlas = getCascadeAtlas(manager);
+            pass.ShadowBuffer = getShadowDataBuffer(manager);
+            pass.DirectionalBuffer = getDirectionalShadowDataBuffer(manager);
+            if (pass.Atlas == null || pass.ShadowBuffer == null || pass.DirectionalBuffer == null ||
+                getPunctualAtlas(manager) == null) return false;
+            if (isRenderGraphMode)
+            {
+                pass.Width = getAtlasWidth(pass.Atlas);
+                pass.Height = getAtlasHeight(pass.Atlas);
+                pass.AtlasRequests = getAtlasShadowRequestsList(pass.Atlas);
+                if (pass.AtlasRequests == null || pass.Width <= 0 || pass.Height <= 0 ||
+                    !getAtlasUseSharedTexture(pass.Atlas) || getAtlasBlurAlgorithm(pass.Atlas) != 0) return false;
+            }
+
+            return readShadowRequestIdentities(manager, count, scratchIds) == count &&
+                IsDirectionalCascadeOnlyRequests(scratchIds, count);
+        }
+
+        bool ReadPass<T>(object manager, object hdCamera,
+            SrpVisibleLightIdentity.RefIndexedIntReader<T> readLight, ref T results, out ShadowPass pass)
+        {
+            if (!ReadResources(manager, out pass) || readLight == null) return false;
+            if (isCameraRelative)
+            {
+                pass.Position = getHdCameraWorldPos(hdCamera);
+                if (!IsFinite(pass.Position)) return false;
+            }
+            pass.Light = readLight(ref results, scratchIds[0]);
+            return pass.Light != 0;
+        }
+
+        bool SameResources(in ShadowPass pass) =>
+            ReferenceEquals(source.Atlas, pass.Atlas) && ReferenceEquals(source.ShadowBuffer, pass.ShadowBuffer) &&
+            ReferenceEquals(source.DirectionalBuffer, pass.DirectionalBuffer) && source.Width == pass.Width &&
+            source.Height == pass.Height && source.Count == pass.Count && SameRequests(pass.Count);
+
+        bool SameRequests(int count)
+        {
+            for (int i = 0; i < count * 3; ++i)
+                if (scratchIds[i] != capturedIds[i]) return false;
             return true;
+        }
+
+        bool PrepareLeft<T>(object manager, object hdCamera,
+            SrpVisibleLightIdentity.RefIndexedIntReader<T> readLight, ref T results)
+        {
+            long generation = capture.Generation;
+            if (!ReadPass(manager, hdCamera, readLight, ref results, out var pass) ||
+                !capture.MatchesLight(pass.Light) || !capture.CoversUnion()) return false;
+            readDirectionalSphereCascades(manager, scratchDirectionalSpheres);
+            NormalizeDirectionalSpheresToWorld(pass.Count, isCameraRelative, pass.Position);
+            if (!capture.CoversCascades(scratchDirectionalSpheres, pass.Count, true)) return false;
+            if ((isCameraRelative || isRenderGraphMode) && !bufferAdapter.SnapshotEye0(manager, pass.Count))
+                return false;
+
+            Array.Copy(scratchIds, capturedIds, pass.Count * 3);
+            source = pass;
+            preparedGeneration = generation;
+            if (!isRenderGraphMode) return Publish();
+            graph = GraphStage.Prepared;
+            return true;
+        }
+
+        bool Publish()
+        {
+            graph = GraphStage.Idle;
+            return capture.Record(preparedGeneration, source.Manager, source.Light);
+        }
+
+        bool PrepareRight<T>(object manager, object hdCamera,
+            SrpVisibleLightIdentity.RefIndexedIntReader<T> readLight, ref T results)
+        {
+            if (!capture.Owns(manager) || !ReadPass(manager, hdCamera, readLight, ref results, out var pass) ||
+                !SameResources(pass) || pass.Light != capture.Light) return false;
+
+            if ((isCameraRelative || isRenderGraphMode) && (!bufferAdapter.HasEye0Snapshot ||
+                !bufferAdapter.CanAccessShadowDatas(manager, pass.Count))) return false;
+            shift = source.Position - pass.Position;
+            if (!IsFinite(shift) || !capture.IsCurrentRight) return false;
+            if (isRenderGraphMode)
+            {
+                rightRequests = pass.AtlasRequests;
+                graph = GraphStage.Prepared;
+            }
+            else syncPending = true;
+            return true;
+        }
+
+        // HDRP 7 calls this around the native shadow draw. HDRP 14 calls it once
+        // after preparing shadow data and defers publication or upload to execution.
+        void Prepare<T>(object manager, object hdCamera,
+            SrpVisibleLightIdentity.RefIndexedIntReader<T> readLight, ref T results)
+        {
+            var camera = CameraOf(hdCamera);
+            if (capture.Suppressed)
+            {
+                if (!capture.IsCurrentRight) { Discard(); return; }
+                if (!ReferenceEquals(camera, capture.Right)) { Discard(true); return; }
+                try { if (PrepareRight(manager, hdCamera, readLight, ref results)) return; }
+                catch { }
+            }
+            else
+            {
+                if (!capture.Authorizes(camera)) { Discard(); return; }
+                // A new draw invalidates the previously recorded atlas, even
+                // when the replacement graph is later culled or throws.
+                Discard();
+                try { if (PrepareLeft(manager, hdCamera, readLight, ref results)) return; }
+                catch { }
+            }
+            Discard(true);
         }
 
         void NormalizeDirectionalSpheresToWorld(int activeCascades, bool camRel, Vector3 camPos)
@@ -1401,146 +1366,21 @@ namespace Ugevr
             }
         }
 
-        // =========================================================================
-        // HDRP 7 Non-RenderGraph hooks (world-space + camera-relative)
-        // =========================================================================
-
+        // HDRP 7 runs a direct shadow draw followed by a separate GPU sync.
         internal static bool BeforeRenderShadowsCore<TCullingResults>(
             object __instance,
             SrpVisibleLightIdentity.RefIndexedIntReader<TCullingResults> readVisibleLightId,
             ref TCullingResults cullResults,
             object __3)
         {
-            skipNextSyncDataForManager = null;
-            pendingShiftSyncData = false;
-            pendingShiftDelta = default(Vector3);
-
             var inst = activeInstance;
-            if (inst == null || !inst.IsReady || inst.isRenderGraphMode || __instance == null || __3 == null)
+            if (inst == null || !inst.IsReady || inst.isRenderGraphMode || !inst.capture.Suppressed)
                 return true;
-
-            if (!inst.suppressed || inst.suppressedCamera == null)
-                return true;
-            if (!UnityPipelineAccess.IsCurrent(inst.pipelineAsset))
-                return true;
-
-            int frame = SafeFrameCount();
-            if (inst.suppressedFrame >= 0 && frame >= 0 && frame != inst.suppressedFrame)
-                return true;
-
-            Camera renderingCam;
-            try { renderingCam = inst.getHdCamera(__3); }
-            catch
-            {
-                inst.InvalidateSuppressionAfterNativeRender(true);
-                return true;
-            }
-
-            if (!ReferenceEquals(renderingCam, inst.suppressedCamera))
-            {
-                // A nested probe or foreign camera rendering HDRP shadows while suppression is
-                // armed overwrites m_CascadeAtlas / m_Atlas / m_ShadowDataBuffer; disarm immediately.
-                inst.InvalidateSuppressionAfterNativeRender(true);
-                return true;
-            }
-
-            if (!inst.hasEye0ShadowCapture || !ReferenceEquals(__instance, inst.capturedShadowManager) ||
-                inst.capturedDirectionalLightId == 0)
-            {
-                ++inst.fallbackCount;
-                return true;
-            }
-
-            try
-            {
-                bool camRelNow;
-                if (!inst.IsCurrentCameraRelativeValid(out camRelNow))
-                {
-                    ++inst.fallbackCount;
-                    return true;
-                }
-                int curRequests = inst.getShadowRequestCount(__instance);
-                int curCascades = inst.getCascadeCount(__instance);
-                int activeCascades = (curCascades >= 0 && curCascades < StereoShadowCascadePlanner.MaxCascades)
-                    ? (curCascades + 1)
-                    : 0;
-                if (curRequests <= 0 ||
-                    curRequests != activeCascades ||
-                    curRequests != inst.capturedShadowRequestCount ||
-                    curCascades != inst.capturedCascadeCount ||
-                    inst.capturedRequestIdentities == null ||
-                    inst.capturedRequestIdentities.Length < curRequests * 3 ||
-                    inst.getShadowDataBuffer(__instance) == null ||
-                    inst.getDirectionalShadowDataBuffer(__instance) == null ||
-                    inst.getCascadeAtlas(__instance) == null ||
-                    inst.getPunctualAtlas(__instance) == null)
-                {
-                    ++inst.fallbackCount;
-                    return true;
-                }
-
-                if (camRelNow && (!inst.bufferAdapter.HasEye0Snapshot || !inst.bufferAdapter.CanAccessShadowDatas(__instance, curRequests)))
-                {
-                    ++inst.fallbackCount;
-                    return true;
-                }
-
-                // Verify directional-only cascade requests (shadowMapType == 0, sequential shadowIndex)
-                // AND verify the actual selected directional light's stable VisibleLight.m_InstanceId
-                // from cullResults.visibleLights[lightIndex] matches Eye 0 exactly.
-                int needed = curRequests * 3;
-                if (inst.scratchRequestIdentities == null || inst.scratchRequestIdentities.Length < needed)
-                    inst.scratchRequestIdentities = new int[needed];
-                int readCount = inst.readShadowRequestIdentities(__instance, curRequests, inst.scratchRequestIdentities);
-                if (readCount != curRequests || !IsDirectionalCascadeOnlyRequests(inst.scratchRequestIdentities, curRequests))
-                {
-                    ++inst.fallbackCount;
-                    return true;
-                }
-                for (int i = 0; i < needed; ++i)
-                {
-                    if (inst.scratchRequestIdentities[i] != inst.capturedRequestIdentities[i])
-                    {
-                        ++inst.fallbackCount;
-                        return true;
-                    }
-                }
-                int curStableLightId = readVisibleLightId != null
-                    ? readVisibleLightId(ref cullResults, inst.scratchRequestIdentities[0])
-                    : 0;
-                if (curStableLightId == 0 || curStableLightId != inst.capturedDirectionalLightId)
-                {
-                    ++inst.fallbackCount;
-                    return true;
-                }
-
-                if (camRelNow)
-                {
-                    Vector3 rightCamPos = inst.getHdCameraWorldPos(__3);
-                    if (!IsFinite(rightCamPos) || !IsFinite(inst.capturedLeftCamPos))
-                    {
-                        ++inst.fallbackCount;
-                        return true;
-                    }
-                    pendingShiftDelta = inst.capturedLeftCamPos - rightCamPos;
-                    pendingShiftSyncData = true;
-                }
-
-                // Skip caster draws. On world-space HDRP 7, BeforeSyncData skips SyncData() to preserve Eye 0's GPU buffers.
-                // On camera-relative HDRP 7, BeforeSyncData swaps shifted Eye 0 buffers in so SyncData() uploads Eye-1-relative
-                // GPU buffers, then AfterSyncData / AfterRenderShadowMaps restores Eye 1's CPU buffers cleanly.
-                skipNextSyncDataForManager = __instance;
-                ++inst.shadowPassesSkipped;
-                return false;
-            }
-            catch
-            {
-                skipNextSyncDataForManager = null;
-                pendingShiftSyncData = false;
-                pendingShiftDelta = default(Vector3);
-                ++inst.fallbackCount;
-                return true;
-            }
+            inst.syncPending = false;
+            inst.Prepare(__instance, __3, readVisibleLightId, ref cullResults);
+            if (!inst.syncPending) return true;
+            ++inst.shadowPassesSkipped;
+            return false;
         }
 
         internal static void AfterRenderShadowsCore<TCullingResults>(
@@ -1551,208 +1391,68 @@ namespace Ugevr
             bool __runOriginal)
         {
             var inst = activeInstance;
-            if (inst == null || !inst.IsReady || inst.isRenderGraphMode || __instance == null) return;
-
-            int frame = SafeFrameCount();
-            Camera renderingCam = null;
-            if (__3 != null)
+            if (inst == null || !inst.IsReady || inst.isRenderGraphMode) return;
+            if (inst.capture.Suppressed)
             {
-                try { renderingCam = inst.getHdCamera(__3); }
-                catch { renderingCam = null; }
-            }
-
-            if (inst.suppressed)
-            {
-                // Whenever native RenderShadows actually ran (skipNextSyncDataForManager == null),
-                // whether on a foreign probe camera OR via a same-camera fallback, Eye 0's atlases
-                // and buffers have been overwritten. Disarm suppression immediately.
-                if (skipNextSyncDataForManager == null)
-                    inst.InvalidateSuppressionAfterNativeRender(!ReferenceEquals(renderingCam, inst.suppressedCamera));
+                if (__runOriginal || !inst.syncPending) inst.Discard(true);
                 return;
             }
-
             if (!__runOriginal)
             {
-                // Another Harmony prefix skipped Eye 0's RenderShadows draw without throwing:
-                // never authorize reuse of an unrendered/stale shadow atlas.
-                bool wasCapturing = inst.leftEyeCaptureActive;
-                inst.ClearCapturedStateOnly();
-                if (wasCapturing)
-                    ++inst.fallbackCount;
+                inst.Discard(inst.capture.Generation != 0);
                 return;
             }
-
-            bool authorized = inst.leftEyeCaptureActive &&
-                              inst.leftEyeCapturePairGen > 0 &&
-                              inst.hasExpectedUnionCullingMatrix &&
-                              inst.expectedPlannedCascadeCount > 0 &&
-                              UnityPipelineAccess.IsCurrent(inst.pipelineAsset) &&
-                              ReferenceEquals(renderingCam, inst.leftEyeCaptureCamera) &&
-                              (inst.leftEyeCaptureFrame < 0 || frame < 0 || frame == inst.leftEyeCaptureFrame);
-            if (!authorized)
-            {
-                // Any intervening desktop, reflection, or probe shadow pass invalidates prior captures.
-                inst.ClearCapturedStateOnly();
-                return;
-            }
-
-            try
-            {
-                bool camRelNow;
-                if (!inst.IsCurrentCameraRelativeValid(out camRelNow))
-                {
-                    inst.ClearCapturedStateOnly();
-                    ++inst.fallbackCount;
-                    return;
-                }
-
-                Vector3 leftCamPos = default(Vector3);
-                if (camRelNow)
-                {
-                    leftCamPos = inst.getHdCameraWorldPos(__3);
-                    if (!IsFinite(leftCamPos))
-                    {
-                        inst.ClearCapturedStateOnly();
-                        ++inst.fallbackCount;
-                        return;
-                    }
-                }
-
-                int requests = inst.getShadowRequestCount(__instance);
-                int cascades = inst.getCascadeCount(__instance);
-                int activeCascades = (cascades >= 0 && cascades < StereoShadowCascadePlanner.MaxCascades)
-                    ? (cascades + 1)
-                    : 0;
-                bool buffersPresent = requests > 0 &&
-                                      requests == activeCascades &&
-                                      activeCascades >= inst.expectedPlannedCascadeCount &&
-                                      inst.getShadowDataBuffer(__instance) != null &&
-                                      inst.getDirectionalShadowDataBuffer(__instance) != null &&
-                                      inst.getCascadeAtlas(__instance) != null &&
-                                      inst.getPunctualAtlas(__instance) != null;
-                bool coverageVerified = false;
-                int capturedLightId = 0;
-                if (buffersPresent &&
-                    StereoShadowCoverageVerifier.VerifyUnionCullingMatrix(
-                        inst.leftEyeCaptureCamera, inst.expectedUnionCullingMatrix))
-                {
-                    int needed = requests * 3;
-                    if (inst.capturedRequestIdentities == null || inst.capturedRequestIdentities.Length < needed)
-                        inst.capturedRequestIdentities = new int[needed];
-                    int readCount = inst.readShadowRequestIdentities(__instance, requests, inst.capturedRequestIdentities);
-                    if (readCount == requests && IsDirectionalCascadeOnlyRequests(inst.capturedRequestIdentities, requests))
-                    {
-                        capturedLightId = readVisibleLightId != null
-                            ? readVisibleLightId(ref cullResults, inst.capturedRequestIdentities[0])
-                            : 0;
-                        bool lightIdentityMatches = capturedLightId != 0 &&
-                            (inst.expectedLightInstanceId == 0 || capturedLightId == inst.expectedLightInstanceId);
-                        if (lightIdentityMatches)
-                        {
-                            inst.readDirectionalSphereCascades(__instance, inst.scratchDirectionalSpheres);
-                            inst.NormalizeDirectionalSpheresToWorld(activeCascades, camRelNow, leftCamPos);
-                            coverageVerified = StereoShadowCoverageVerifier.VerifyCascadeSpheresEnclosePlanned(
-                                inst.scratchDirectionalSpheres,
-                                activeCascades,
-                                true,
-                                inst.expectedPlannedCascades,
-                                inst.expectedPlannedCascadeCount);
-                        }
-                    }
-                }
-
-                if (coverageVerified && (!camRelNow || inst.bufferAdapter.SnapshotEye0(__instance, requests)))
-                {
-                    inst.capturedShadowManager = __instance;
-                    inst.capturedShadowRequestCount = requests;
-                    inst.capturedCascadeCount = cascades;
-                    inst.capturedDirectionalLightId = capturedLightId;
-                    inst.capturedLeftCamPos = leftCamPos;
-                    inst.capturedPairGen = inst.leftEyeCapturePairGen;
-                    inst.capturedFrame = frame;
-                    inst.hasEye0ShadowCapture = true;
-                }
-                else
-                {
-                    inst.ClearCapturedStateOnly();
-                    ++inst.fallbackCount;
-                }
-            }
-            catch
-            {
-                inst.ClearCapturedStateOnly();
-            }
+            inst.Prepare(__instance, __3, readVisibleLightId, ref cullResults);
         }
 
         static bool BeforeSyncData(object __instance)
         {
-            if (skipNextSyncDataForManager == null || !ReferenceEquals(__instance, skipNextSyncDataForManager))
-                return true;
-
-            skipNextSyncDataForManager = null;
-            bool doShift = pendingShiftSyncData;
-            Vector3 delta = pendingShiftDelta;
-            pendingShiftSyncData = false;
-            pendingShiftDelta = default(Vector3);
-
             var inst = activeInstance;
-            if (!doShift)
+            if (inst == null || !inst.syncPending || !inst.capture.Owns(__instance)) return true;
+            inst.syncPending = false;
+            if (!inst.capture.IsCurrentRight)
             {
-                if (inst != null) ++inst.syncDataPreservedCount;
-                // World-space HDRP 7: skip ComputeBuffer.SetData so Eye 0's GPU shadow buffers stay synced with Eye 0's atlases.
-                return false;
-            }
-
-            if (inst == null || !inst.IsReady || inst.bufferAdapter == null)
+                inst.Discard(true);
                 return true;
+            }
+            if (!inst.isCameraRelative)
+            {
+                ++inst.syncDataPreservedCount;
+                return false; // Keep the left eye's world-space GPU data.
+            }
 
             try
             {
-                if (inst.bufferAdapter.SwapEye0IntoManagerForSyncData(__instance, true, delta))
+                if (inst.bufferAdapter.SwapEye0IntoManagerForSyncData(__instance, true, inst.shift))
                 {
                     ++inst.syncDataPreservedCount;
                     ++inst.cameraRelativeShiftsApplied;
-                    // Allow HDRP 7's native SyncData() to upload the shifted Eye-1-camera-relative buffers!
-                    return true;
+                    return true; // Upload shifted data, then restore the right eye's CPU state.
                 }
             }
-            catch
-            {
-                inst.bufferAdapter.RestoreManagerAfterSyncData(__instance);
-            }
-
-            inst.InvalidateSuppressionAfterNativeRender(true);
+            catch { }
+            inst.Discard(true);
             return true;
         }
 
         static void AfterSyncData(object __instance)
         {
-            var inst = activeInstance;
-            if (inst != null && inst.bufferAdapter != null && inst.bufferAdapter.HasPendingCpuRestore)
-                inst.bufferAdapter.RestoreManagerAfterSyncData(__instance);
+            var adapter = activeInstance?.bufferAdapter;
+            if (adapter != null && adapter.HasPendingCpuRestore)
+                adapter.RestoreManagerAfterSyncData(__instance);
         }
 
         static Exception AfterRenderShadowMaps(Exception __exception)
         {
-            // Never allow transient SyncData state or swapped CPU scratch to leak past RenderShadowMaps on exception.
-            skipNextSyncDataForManager = null;
-            pendingShiftSyncData = false;
-            pendingShiftDelta = default(Vector3);
             var inst = activeInstance;
-            if (inst != null)
-            {
-                if (inst.bufferAdapter != null && inst.bufferAdapter.HasPendingCpuRestore)
-                    inst.bufferAdapter.RestoreManagerAfterSyncData(null);
-                if (__exception != null && inst.suppressed)
-                    inst.InvalidateSuppressionAfterNativeRender(false);
-            }
+            if (inst == null) return __exception;
+            inst.syncPending = false;
+            AfterSyncData(null);
+            if (__exception != null) inst.Discard();
             return __exception;
         }
 
-        // =========================================================================
-        // HDRP 14 RenderGraph hooks (Lethal Company HDRP 14.0.12 verified)
-        // =========================================================================
-
+        // HDRP 14 records a shared cascade atlas pass and executes it later.
         internal static void AfterPrepareGpuShadowDatasCore<TCullingResults>(
             object __instance,
             SrpVisibleLightIdentity.RefIndexedIntReader<TCullingResults> readVisibleLightId,
@@ -1760,517 +1460,103 @@ namespace Ugevr
             object __1)
         {
             var inst = activeInstance;
-            if (inst == null || !inst.IsReady || !inst.isRenderGraphMode || __instance == null || __1 == null)
-                return;
+            if (inst == null || !inst.IsReady || !inst.isRenderGraphMode) return;
+            inst.Prepare(__instance, __1, readVisibleLightId, ref cullResults);
+        }
 
-            int frame = SafeFrameCount();
-            Camera renderingCam;
-            try { renderingCam = inst.getHdCamera(__1); }
-            catch
-            {
-                if (inst.suppressed)
-                    inst.InvalidateSuppressionAfterNativeRender(true);
-                else
-                    inst.ClearCapturedStateOnly();
-                return;
-            }
-
-            if (inst.suppressed)
-            {
-                // Always reset armed RenderGraph suppression before evaluating this PrepareGPUShadowDatas call.
-                ClearRgArmedState();
-
-                if (!UnityPipelineAccess.IsCurrent(inst.pipelineAsset) ||
-                    (inst.suppressedFrame >= 0 && frame >= 0 && frame != inst.suppressedFrame))
-                {
-                    inst.InvalidateSuppressionAfterNativeRender(false);
-                    return;
-                }
-
-                if (!ReferenceEquals(renderingCam, inst.suppressedCamera))
-                {
-                    // Foreign/probe camera just overwrote m_ShadowDataBuffer / m_DirectionalShadowDataBuffer!
-                    inst.InvalidateSuppressionAfterNativeRender(true);
-                    return;
-                }
-
-                if (!inst.hasEye0ShadowCapture || !ReferenceEquals(__instance, inst.capturedShadowManager) ||
-                    inst.capturedDirectionalLightId == 0 || !inst.bufferAdapter.HasEye0Snapshot)
-                {
-                    inst.InvalidateSuppressionAfterNativeRender(true);
-                    return;
-                }
-
-                try
-                {
-                    bool camRelNow;
-                    if (!inst.IsCurrentCameraRelativeValid(out camRelNow))
-                    {
-                        inst.InvalidateSuppressionAfterNativeRender(true);
-                        return;
-                    }
-
-                    int curRequests = inst.getShadowRequestCount(__instance);
-                    int curCascades = inst.getCascadeCount(__instance);
-                    int activeCascades = (curCascades >= 0 && curCascades < StereoShadowCascadePlanner.MaxCascades)
-                        ? (curCascades + 1)
-                        : 0;
-                    object curAtlas = inst.getCascadeAtlas(__instance);
-                    object curAtlasReqs = curAtlas != null ? inst.getAtlasShadowRequestsList(curAtlas) : null;
-                    if (curRequests <= 0 ||
-                        curRequests != activeCascades ||
-                        curRequests != inst.capturedShadowRequestCount ||
-                        curCascades != inst.capturedCascadeCount ||
-                        inst.capturedRequestIdentities == null ||
-                        inst.capturedRequestIdentities.Length < curRequests * 3 ||
-                        inst.getShadowDataBuffer(__instance) == null ||
-                        inst.getDirectionalShadowDataBuffer(__instance) == null ||
-                        inst.getPunctualAtlas(__instance) == null ||
-                        curAtlas == null ||
-                        !ReferenceEquals(curAtlas, inst.capturedCascadeAtlas) ||
-                        curAtlasReqs == null ||
-                        !inst.getAtlasUseSharedTexture(curAtlas) ||
-                        inst.getAtlasBlurAlgorithm(curAtlas) != 0 ||
-                        inst.getAtlasWidth(curAtlas) != inst.capturedAtlasWidth ||
-                        inst.getAtlasHeight(curAtlas) != inst.capturedAtlasHeight)
-                    {
-                        inst.InvalidateSuppressionAfterNativeRender(true);
-                        return;
-                    }
-
-                    int needed = curRequests * 3;
-                    if (inst.scratchRequestIdentities == null || inst.scratchRequestIdentities.Length < needed)
-                        inst.scratchRequestIdentities = new int[needed];
-                    int readCount = inst.readShadowRequestIdentities(__instance, curRequests, inst.scratchRequestIdentities);
-                    if (readCount != curRequests || !IsDirectionalCascadeOnlyRequests(inst.scratchRequestIdentities, curRequests))
-                    {
-                        inst.InvalidateSuppressionAfterNativeRender(true);
-                        return;
-                    }
-                    for (int i = 0; i < needed; ++i)
-                    {
-                        if (inst.scratchRequestIdentities[i] != inst.capturedRequestIdentities[i])
-                        {
-                            inst.InvalidateSuppressionAfterNativeRender(true);
-                            return;
-                        }
-                    }
-
-                    int curStableLightId = readVisibleLightId != null
-                        ? readVisibleLightId(ref cullResults, inst.scratchRequestIdentities[0])
-                        : 0;
-                    if (curStableLightId == 0 || curStableLightId != inst.capturedDirectionalLightId)
-                    {
-                        inst.InvalidateSuppressionAfterNativeRender(true);
-                        return;
-                    }
-
-                    Vector3 delta = default(Vector3);
-                    if (camRelNow)
-                    {
-                        Vector3 rightCamPos = inst.getHdCameraWorldPos(__1);
-                        if (!IsFinite(rightCamPos) || !IsFinite(inst.capturedLeftCamPos))
-                        {
-                            inst.InvalidateSuppressionAfterNativeRender(true);
-                            return;
-                        }
-                        delta = inst.capturedLeftCamPos - rightCamPos;
-                    }
-
-                    // Defer GPU shadow buffer upload until BeforeAtlasRenderShadowMapsFunc confirms
-                    // that the matching cascade RenderShadowMaps callback is actually suppressed.
-                    // If fallback occurs before or during RenderGraph execution, Eye 1's native GPU
-                    // shadow buffers remain untouched and match the natively rendered atlas.
-                    rgArmedManager = __instance;
-                    rgArmedCamera = renderingCam;
-                    rgSuppressAtlasRequestsList = curAtlasReqs;
-                    rgArmedCamRel = camRelNow;
-                    rgArmedDelta = delta;
-                    rgEye1CascadePassRecorded = false;
-                }
-                catch
-                {
-                    inst.InvalidateSuppressionAfterNativeRender(true);
-                }
-                return;
-            }
-
-            // Left-eye capture preparation phase (promoted to hasEye0ShadowCapture only after
-            // HDShadowAtlas.RenderShadowMaps + HDShadowManager.RenderShadows confirm Eye 0 rendered m_CascadeAtlas).
-            inst.ClearPendingRgEye0();
-            bool authorized = inst.leftEyeCaptureActive &&
-                              inst.leftEyeCapturePairGen > 0 &&
-                              inst.hasExpectedUnionCullingMatrix &&
-                              inst.expectedPlannedCascadeCount > 0 &&
-                              UnityPipelineAccess.IsCurrent(inst.pipelineAsset) &&
-                              ReferenceEquals(renderingCam, inst.leftEyeCaptureCamera) &&
-                              (inst.leftEyeCaptureFrame < 0 || frame < 0 || frame == inst.leftEyeCaptureFrame);
-            if (!authorized)
-            {
-                inst.ClearCapturedStateOnly();
-                return;
-            }
-
-            try
-            {
-                bool camRelNow;
-                if (!inst.IsCurrentCameraRelativeValid(out camRelNow))
-                {
-                    inst.ClearCapturedStateOnly();
-                    ++inst.fallbackCount;
-                    return;
-                }
-
-                Vector3 leftCamPos = default(Vector3);
-                if (camRelNow)
-                {
-                    leftCamPos = inst.getHdCameraWorldPos(__1);
-                    if (!IsFinite(leftCamPos))
-                    {
-                        inst.ClearCapturedStateOnly();
-                        ++inst.fallbackCount;
-                        return;
-                    }
-                }
-
-                int requests = inst.getShadowRequestCount(__instance);
-                int cascades = inst.getCascadeCount(__instance);
-                int activeCascades = (cascades >= 0 && cascades < StereoShadowCascadePlanner.MaxCascades)
-                    ? (cascades + 1)
-                    : 0;
-                object cascadeAtlas = inst.getCascadeAtlas(__instance);
-                int atlasW = cascadeAtlas != null ? inst.getAtlasWidth(cascadeAtlas) : 0;
-                int atlasH = cascadeAtlas != null ? inst.getAtlasHeight(cascadeAtlas) : 0;
-                bool buffersPresent = requests > 0 &&
-                                      requests == activeCascades &&
-                                      activeCascades >= inst.expectedPlannedCascadeCount &&
-                                      inst.getShadowDataBuffer(__instance) != null &&
-                                      inst.getDirectionalShadowDataBuffer(__instance) != null &&
-                                      inst.getPunctualAtlas(__instance) != null &&
-                                      cascadeAtlas != null &&
-                                      inst.getAtlasShadowRequestsList(cascadeAtlas) != null &&
-                                      inst.getAtlasUseSharedTexture(cascadeAtlas) &&
-                                      inst.getAtlasBlurAlgorithm(cascadeAtlas) == 0 &&
-                                      atlasW > 0 && atlasH > 0;
-
-                bool coverageVerified = false;
-                int capturedLightId = 0;
-                if (buffersPresent &&
-                    StereoShadowCoverageVerifier.VerifyUnionCullingMatrix(
-                        inst.leftEyeCaptureCamera, inst.expectedUnionCullingMatrix))
-                {
-                    int needed = requests * 3;
-                    if (inst.capturedRequestIdentities == null || inst.capturedRequestIdentities.Length < needed)
-                        inst.capturedRequestIdentities = new int[needed];
-                    int readCount = inst.readShadowRequestIdentities(__instance, requests, inst.capturedRequestIdentities);
-                    if (readCount == requests && IsDirectionalCascadeOnlyRequests(inst.capturedRequestIdentities, requests))
-                    {
-                        capturedLightId = readVisibleLightId != null
-                            ? readVisibleLightId(ref cullResults, inst.capturedRequestIdentities[0])
-                            : 0;
-                        bool lightIdentityMatches = capturedLightId != 0 &&
-                            (inst.expectedLightInstanceId == 0 || capturedLightId == inst.expectedLightInstanceId);
-                        if (lightIdentityMatches)
-                        {
-                            inst.readDirectionalSphereCascades(__instance, inst.scratchDirectionalSpheres);
-                            inst.NormalizeDirectionalSpheresToWorld(activeCascades, camRelNow, leftCamPos);
-                            coverageVerified = StereoShadowCoverageVerifier.VerifyCascadeSpheresEnclosePlanned(
-                                inst.scratchDirectionalSpheres,
-                                activeCascades,
-                                true,
-                                inst.expectedPlannedCascades,
-                                inst.expectedPlannedCascadeCount);
-                        }
-                    }
-                }
-
-                if (coverageVerified && inst.bufferAdapter.SnapshotEye0(__instance, requests))
-                {
-                    inst.pendingRgEye0Manager = __instance;
-                    inst.pendingRgEye0Atlas = cascadeAtlas;
-                    inst.pendingRgEye0AtlasRequestsList = inst.getAtlasShadowRequestsList(cascadeAtlas);
-                    inst.pendingRgEye0AtlasWidth = atlasW;
-                    inst.pendingRgEye0AtlasHeight = atlasH;
-                    inst.pendingRgEye0Requests = requests;
-                    inst.pendingRgEye0Cascades = cascades;
-                    inst.pendingRgEye0LightId = capturedLightId;
-                    inst.pendingRgEye0CamPos = leftCamPos;
-                    inst.pendingRgEye0Frame = frame;
-                    inst.pendingRgEye0PairGen = inst.leftEyeCapturePairGen;
-                    inst.pendingRgEye0CascadePassRecorded = false;
-                    inst.pendingRgEye0AwaitingExecution = false;
-                    inst.pendingRgEye0Prepared = true;
-                }
-                else
-                {
-                    inst.ClearCapturedStateOnly();
-                    ++inst.fallbackCount;
-                }
-            }
-            catch
-            {
-                inst.ClearCapturedStateOnly();
-            }
+        bool MatchesGraph(object manager, object hdCamera)
+        {
+            if (!ReferenceEquals(manager, source.Manager)) return false;
+            var camera = CameraOf(hdCamera);
+            return capture.Suppressed
+                ? capture.IsCurrentRight && ReferenceEquals(camera, capture.Right)
+                : capture.Authorizes(camera);
         }
 
         static void BeforeRenderShadowsRg(object __instance, object __2)
         {
             var inst = activeInstance;
             if (inst == null || !inst.IsReady || !inst.isRenderGraphMode) return;
-
-            Camera renderingCam = null;
-            if (__2 != null)
-            {
-                try { renderingCam = inst.getHdCamera(__2); }
-                catch { renderingCam = null; }
-            }
-
-            if (inst.suppressed)
-            {
-                // If an armed RenderGraph shadow suppression does not match this manager/camera, disarm immediately.
-                if (rgArmedManager != null &&
-                    (!ReferenceEquals(__instance, rgArmedManager) || !ReferenceEquals(renderingCam, rgArmedCamera)))
-                {
-                    inst.InvalidateSuppressionAfterNativeRender(!ReferenceEquals(renderingCam, inst.suppressedCamera));
-                }
-            }
-            else if (inst.pendingRgEye0Prepared)
-            {
-                if (!ReferenceEquals(__instance, inst.pendingRgEye0Manager) ||
-                    !ReferenceEquals(renderingCam, inst.leftEyeCaptureCamera))
-                {
-                    inst.ClearPendingRgEye0();
-                    inst.ClearCapturedStateOnly();
-                }
-            }
+            if (inst.graph != GraphStage.Prepared || !inst.MatchesGraph(__instance, __2))
+                inst.Discard(inst.graph != GraphStage.Idle);
         }
 
         static void AfterAtlasRenderShadowMaps(object __instance)
         {
             var inst = activeInstance;
-            if (inst == null || !inst.IsReady || !inst.isRenderGraphMode || __instance == null)
-                return;
-            if (inst.suppressed)
-            {
-                if (rgArmedManager != null && ReferenceEquals(__instance, inst.capturedCascadeAtlas))
-                    rgEye1CascadePassRecorded = true;
-            }
-            else if (inst.pendingRgEye0Prepared && ReferenceEquals(__instance, inst.pendingRgEye0Atlas))
-            {
-                inst.pendingRgEye0CascadePassRecorded = true;
-            }
+            if (inst != null && inst.graph == GraphStage.Prepared && ReferenceEquals(__instance, inst.source.Atlas))
+                inst.graph = GraphStage.Recorded;
         }
 
         static void AfterRenderShadowsRg(object __instance, object __2)
         {
             var inst = activeInstance;
-            if (inst == null || !inst.IsReady || !inst.isRenderGraphMode) return;
-
-            Camera renderingCam = null;
-            if (__2 != null)
-            {
-                try { renderingCam = inst.getHdCamera(__2); }
-                catch { renderingCam = null; }
-            }
-
-            if (inst.suppressed)
-            {
-                if (rgSuppressAtlasRequestsList == null || !rgEye1CascadePassRecorded)
-                    inst.InvalidateSuppressionAfterNativeRender(!ReferenceEquals(renderingCam, inst.suppressedCamera));
-                return;
-            }
-
-            if (inst.pendingRgEye0Prepared &&
-                inst.pendingRgEye0CascadePassRecorded &&
-                ReferenceEquals(__instance, inst.pendingRgEye0Manager) &&
-                ReferenceEquals(renderingCam, inst.leftEyeCaptureCamera))
-            {
-                // Do not promote capture on pass recording alone; require confirmed execution
-                // of Eye 0's matching RenderShadowMaps callback without exception.
-                inst.pendingRgEye0AwaitingExecution = true;
-            }
-            else
-            {
-                bool hadPending = inst.pendingRgEye0Prepared;
-                inst.ClearPendingRgEye0();
-                inst.ClearCapturedStateOnly();
-                if (hadPending)
-                    ++inst.fallbackCount;
-            }
+            if (inst == null || inst.graph == GraphStage.Idle) return;
+            if (inst.graph == GraphStage.Recorded && inst.MatchesGraph(__instance, __2))
+                inst.graph = GraphStage.AwaitingExecution;
+            else inst.Discard(true);
         }
+
+        // Recheck mutable resources at execution. Neither recording nor an unrelated
+        // pass proves that the original cascade atlas is still the one being drawn.
+        bool GraphResourcesCurrent(object requests) =>
+            ReadResources(source.Manager, out var current) && SameResources(current) &&
+            ReferenceEquals(requests, current.AtlasRequests);
 
         static bool BeforeAtlasRenderShadowMapsFunc(object __0)
         {
-            object armedList = rgSuppressAtlasRequestsList;
-            if (armedList == null || __0 == null)
-                return true;
-
             var inst = activeInstance;
-            if (inst == null || !inst.IsReady || !inst.isRenderGraphMode)
-            {
-                ClearRgArmedState();
-                return true;
-            }
-
+            if (inst == null || inst.graph != GraphStage.AwaitingExecution ||
+                !inst.capture.Suppressed || __0 == null) return true;
             try
             {
-                object passRequests = inst.getPassDataShadowRequestsList(__0);
-                if (ReferenceEquals(passRequests, armedList))
+                var requests = inst.getPassDataShadowRequestsList(__0);
+                if (!ReferenceEquals(requests, inst.rightRequests)) return true;
+                inst.graph = GraphStage.Idle;
+                if (inst.GraphResourcesCurrent(requests) && inst.capture.IsCurrentRight &&
+                    inst.capture.Owns(inst.source.Manager) &&
+                    inst.bufferAdapter.UploadEye0ToGpuBuffers(inst.source.Manager, inst.isCameraRelative, inst.shift))
                 {
-                    object mgr = rgArmedManager;
-                    bool camRel = rgArmedCamRel;
-                    Vector3 delta = rgArmedDelta;
-                    ClearRgArmedState();
-
-                    if (mgr == null || !inst.suppressed || !inst.hasEye0ShadowCapture ||
-                        !inst.bufferAdapter.UploadEye0ToGpuBuffers(mgr, camRel, delta))
-                    {
-                        inst.InvalidateSuppressionAfterNativeRender(true);
-                        return true;
-                    }
-
                     ++inst.syncDataPreservedCount;
-                    if (camRel) ++inst.cameraRelativeShiftsApplied;
+                    if (inst.isCameraRelative) ++inst.cameraRelativeShiftsApplied;
                     ++inst.shadowPassesSkipped;
-                    // Skip SetRenderTarget + clearMaterial + DrawShadows while RenderGraph keeps Eye 0's
-                    // persistent shared m_Output TextureHandle valid for all downstream lighting passes!
                     return false;
                 }
             }
-            catch
-            {
-                inst.InvalidateSuppressionAfterNativeRender(true);
-            }
+            catch { }
+            inst.Discard(true);
             return true;
         }
 
-        // HarmonyX 2.9 injects __runOriginal into Postfixes (not Finalizers). A Postfix runs
-        // only when no exception was thrown; requiring __runOriginal guarantees another prefix
-        // did not skip Eye 0's cascade caster draw without throwing.
+        // HarmonyX only supplies __runOriginal to the postfix. Exceptions arrive
+        // through the finalizer, including errors swallowed by the render graph.
         static void AfterAtlasRenderShadowMapsFunc(object __0, bool __runOriginal)
         {
             var inst = activeInstance;
-            if (inst == null || !inst.IsReady || !inst.isRenderGraphMode || __0 == null)
-                return;
-
-            if (!inst.suppressed && inst.pendingRgEye0AwaitingExecution && inst.pendingRgEye0AtlasRequestsList != null)
+            if (inst == null || inst.graph != GraphStage.AwaitingExecution ||
+                inst.capture.Suppressed || __0 == null) return;
+            try
             {
-                try
-                {
-                    object passRequests = inst.getPassDataShadowRequestsList(__0);
-                    if (ReferenceEquals(passRequests, inst.pendingRgEye0AtlasRequestsList))
-                    {
-                        if (__runOriginal)
-                        {
-                            inst.capturedShadowManager = inst.pendingRgEye0Manager;
-                            inst.capturedCascadeAtlas = inst.pendingRgEye0Atlas;
-                            inst.capturedAtlasWidth = inst.pendingRgEye0AtlasWidth;
-                            inst.capturedAtlasHeight = inst.pendingRgEye0AtlasHeight;
-                            inst.capturedShadowRequestCount = inst.pendingRgEye0Requests;
-                            inst.capturedCascadeCount = inst.pendingRgEye0Cascades;
-                            inst.capturedDirectionalLightId = inst.pendingRgEye0LightId;
-                            inst.capturedLeftCamPos = inst.pendingRgEye0CamPos;
-                            inst.capturedFrame = inst.pendingRgEye0Frame;
-                            inst.capturedPairGen = inst.pendingRgEye0PairGen;
-                            inst.hasEye0ShadowCapture = true;
-                            inst.ClearPendingRgEye0();
-                        }
-                        else
-                        {
-                            // Another Harmony prefix skipped Eye 0's cascade caster callback:
-                            // never authorize reuse of an unrendered shadow atlas.
-                            inst.ClearPendingRgEye0();
-                            inst.ClearCapturedStateOnly();
-                            ++inst.fallbackCount;
-                        }
-                    }
-                }
-                catch
-                {
-                    inst.ClearPendingRgEye0();
-                    inst.ClearCapturedStateOnly();
-                    ++inst.fallbackCount;
-                }
+                var requests = inst.getPassDataShadowRequestsList(__0);
+                if (!ReferenceEquals(requests, inst.source.AtlasRequests)) return;
+                if (__runOriginal && inst.GraphResourcesCurrent(requests) && inst.Publish()) return;
             }
+            catch { }
+            inst.Discard(true);
         }
 
         static Exception FinalizeAtlasRenderShadowMapsFunc(object __0, Exception __exception)
         {
-            var inst = activeInstance;
-            if (inst == null || !inst.IsReady || !inst.isRenderGraphMode || __0 == null || __exception == null)
-                return __exception;
-
-            if (!inst.suppressed && inst.pendingRgEye0AwaitingExecution && inst.pendingRgEye0AtlasRequestsList != null)
-            {
-                try
-                {
-                    object passRequests = inst.getPassDataShadowRequestsList(__0);
-                    if (ReferenceEquals(passRequests, inst.pendingRgEye0AtlasRequestsList))
-                    {
-                        // Eye 0's cascade caster callback threw (RenderGraph may catch internally):
-                        // never authorize reuse of a partially rendered or unrendered atlas.
-                        inst.ClearPendingRgEye0();
-                        inst.ClearCapturedStateOnly();
-                        ++inst.fallbackCount;
-                    }
-                }
-                catch
-                {
-                    inst.ClearPendingRgEye0();
-                    inst.ClearCapturedStateOnly();
-                    ++inst.fallbackCount;
-                }
-            }
-
+            if (__exception != null) AfterAtlasRenderShadowMapsFunc(__0, false);
             return __exception;
         }
 
         static Exception AfterExecuteWithRenderGraph(Exception __exception)
         {
-            bool hadUnconsumedSuppression = rgSuppressAtlasRequestsList != null;
-            // Never allow armed RenderGraph suppression state to leak past ExecuteWithRenderGraph on exception or early exit.
-            ClearRgArmedState();
             var inst = activeInstance;
-            if (inst != null)
-            {
-                bool hadUnfinishedEye0 = inst.pendingRgEye0Prepared || inst.pendingRgEye0AwaitingExecution;
-                inst.ClearPendingRgEye0();
-                if (hadUnfinishedEye0)
-                {
-                    inst.ClearCapturedStateOnly();
-                    ++inst.fallbackCount;
-                }
-                if (hadUnconsumedSuppression && inst.suppressed)
-                {
-                    inst.InvalidateSuppressionAfterNativeRender(true);
-                }
-                else if (__exception != null)
-                {
-                    if (inst.suppressed)
-                        inst.InvalidateSuppressionAfterNativeRender(false);
-                    else if (inst.leftEyeCaptureActive)
-                    {
-                        inst.ClearCapturedStateOnly();
-                        ++inst.fallbackCount;
-                    }
-                }
-            }
+            if (inst != null && (inst.graph != GraphStage.Idle || __exception != null))
+                inst.Discard(inst.graph != GraphStage.Idle || inst.capture.Generation != 0);
             return __exception;
-        }
-
-        void ClearCapturedStateOnly()
-        {
-            hasEye0ShadowCapture = false;
-            capturedShadowManager = null;
-            capturedCascadeAtlas = null;
-            capturedAtlasWidth = 0;
-            capturedAtlasHeight = 0;
-            capturedPairGen = 0;
-            capturedFrame = -1;
-            capturedDirectionalLightId = 0;
-            capturedLeftCamPos = default(Vector3);
-            if (bufferAdapter != null)
-                bufferAdapter.ClearSnapshot();
         }
 
         void UnpatchAllSafe()
