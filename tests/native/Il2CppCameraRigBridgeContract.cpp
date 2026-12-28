@@ -9,16 +9,11 @@
 #include <limits>
 #include <thread>
 
+#include "MockIl2CppRigFlags.h"
+
 namespace {
 
 using namespace ugevr::il2cpp;
-
-constexpr uint32_t kStripAll = 1u << 0;
-constexpr uint32_t kStripLocal = 1u << 1;
-constexpr uint32_t kRejectRestoreWrite = 1u << 2;
-constexpr uint32_t kFaultOnSetRotation = 1u << 3;
-constexpr uint32_t kDestroyOnSetPosition = 1u << 4;
-constexpr uint32_t kRebindOnSetPosition = 1u << 5;
 
 struct MockApi {
     void (*resetState)(uint32_t) = nullptr;
@@ -232,6 +227,23 @@ int RunAbiSuite(const char* dllName, Il2CppRigAbiMode expectedAbi) {
         if (rig.ReadWorldPose(mock.getRigRoot(), &afterRoot) != Il2CppRigStatus::Ok ||
             !Near(afterRoot.position.x, origRoot.position.x)) {
             suiteRc = 31; goto cleanup;
+        }
+
+        // A setter can mutate before raising a fault. Keep the baseline until
+        // a verified restore, even when position rollback alone succeeded.
+        for (auto fault : {kFaultAfterPosition, kFaultAfterRotation}) {
+            mock.setFlags(fault);
+            if (rig.WriteWorldPose(mock.getRigRoot(), vrRoot) != Il2CppRigStatus::ReadFault ||
+                rig.TrackedMountCount() != 1u || mock.activeGcHandles() != 1u) {
+                suiteRc = 70; goto cleanup;
+            }
+            mock.setFlags(0u);
+            if (rig.RestoreMount(mock.getRigRoot()) != Il2CppRigStatus::Ok ||
+                rig.ReadWorldPose(mock.getRigRoot(), &afterRoot) != Il2CppRigStatus::Ok ||
+                !Near(afterRoot.position.x, origRoot.position.x) || !Near(afterRoot.rotation.w, origRoot.rotation.w) ||
+                rig.TrackedMountCount() != 0u || mock.activeGcHandles() != 0u) {
+                suiteRc = 71; goto cleanup;
+            }
         }
 
         // --- 7. Mid-setter destruction (set_position destroys transform -> set_rotation never called on dead target) ---

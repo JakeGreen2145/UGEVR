@@ -16,6 +16,9 @@
 
 #include "MockIl2CppHandles.h"
 
+#include "MockIl2CppRigFlags.h"
+#include "MockIl2CppIcalls.h"
+
 namespace {
 
 struct MockVec3 { float x, y, z; };
@@ -28,14 +31,6 @@ struct MockNativeTransform {
     MockVec3 localPos;
     MockQuat localRot;
 };
-
-constexpr uint32_t kStripAll = 1u << 0;
-constexpr uint32_t kStripLocal = 1u << 1;
-constexpr uint32_t kRejectRestoreWrite = 1u << 2;
-constexpr uint32_t kFaultOnSetRotation = 1u << 3;
-constexpr uint32_t kDestroyOnSetPosition = 1u << 4;
-constexpr uint32_t kRebindOnSetPosition = 1u << 5;
-
 
 constexpr size_t kMaxExtraMounts = 36u;
 MockNativeTransform g_rigRootNative{};
@@ -81,11 +76,13 @@ MockNativeTransform* UnwrapTransform(void* self) noexcept {
 void* Icall_GetParent(void*) { return nullptr; }
 int32_t Icall_GetChildCount(void*) { return 0; }
 
+template<bool Local>
 void Icall_GetPosition(void* s, MockVec3* o) {
     g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
-    if (g_reentrancyHook) g_reentrancyHook();
-    if (auto* t = UnwrapTransform(s)) { if (o) *o = t->worldPos; }
+    if constexpr (!Local) { if (g_reentrancyHook) g_reentrancyHook(); }
+    if (auto* t = UnwrapTransform(s)) { if (o) *o = (Local ? t->localPos : t->worldPos); }
 }
+template<bool Local>
 void Icall_SetPosition(void* s, const MockVec3* v) {
     g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
     g_setPoseCalls.fetch_add(1u, std::memory_order_relaxed);
@@ -103,12 +100,15 @@ void Icall_SetPosition(void* s, const MockVec3* v) {
         return;
     }
     if (g_flags & kRejectRestoreWrite) return;
-    t->worldPos = *v;
+    (Local ? t->localPos : t->worldPos) = *v;
+    if (g_flags & kFaultAfterPosition) RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
 }
+template<bool Local>
 void Icall_GetRotation(void* s, MockQuat* o) {
     g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
-    if (auto* t = UnwrapTransform(s)) { if (o) *o = t->worldRot; }
+    if (auto* t = UnwrapTransform(s)) { if (o) *o = (Local ? t->localRot : t->worldRot); }
 }
+template<bool Local>
 void Icall_SetRotation(void* s, const MockQuat* q) {
     g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
     g_setPoseCalls.fetch_add(1u, std::memory_order_relaxed);
@@ -119,48 +119,9 @@ void Icall_SetRotation(void* s, const MockQuat* q) {
     auto* t = UnwrapTransform(s);
     if (!t || !q) return;
     if (g_flags & kRejectRestoreWrite) return;
-    t->worldRot = *q;
+    (Local ? t->localRot : t->worldRot) = *q;
+    if (g_flags & kFaultAfterRotation) RaiseException(EXCEPTION_ACCESS_VIOLATION, 0, 0, nullptr);
 }
-void Icall_GetLocalPosition(void* s, MockVec3* o) {
-    g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
-    if (auto* t = UnwrapTransform(s)) { if (o) *o = t->localPos; }
-}
-void Icall_SetLocalPosition(void* s, const MockVec3* v) {
-    g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
-    g_setPoseCalls.fetch_add(1u, std::memory_order_relaxed);
-    auto* t = UnwrapTransform(s);
-    if (!t || !v) return;
-    if (g_flags & kDestroyOnSetPosition) {
-        if (t->managedSelf) t->managedSelf->cachedPtr = nullptr;
-        return;
-    }
-    if (g_flags & kRebindOnSetPosition) {
-        if (t->managedSelf) {
-            g_replacementNative.managedSelf = t->managedSelf;
-            t->managedSelf->cachedPtr = &g_replacementNative;
-        }
-        return;
-    }
-    if (g_flags & kRejectRestoreWrite) return;
-    t->localPos = *v;
-}
-void Icall_GetLocalRotation(void* s, MockQuat* o) {
-    g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
-    if (auto* t = UnwrapTransform(s)) { if (o) *o = t->localRot; }
-}
-void Icall_SetLocalRotation(void* s, const MockQuat* q) {
-    g_totalIcallCalls.fetch_add(1u, std::memory_order_relaxed);
-    g_setPoseCalls.fetch_add(1u, std::memory_order_relaxed);
-    if (g_flags & kFaultOnSetRotation) {
-        volatile int* bad = nullptr;
-        (void)*bad;
-    }
-    auto* t = UnwrapTransform(s);
-    if (!t || !q) return;
-    if (g_flags & kRejectRestoreWrite) return;
-    t->localRot = *q;
-}
-
 } // namespace
 
 MOCK_EXPORT void* il2cpp_class_from_name(const void* image, const char* ns, const char* name) {
@@ -171,22 +132,18 @@ MOCK_EXPORT void* il2cpp_class_from_name(const void* image, const char* ns, cons
 MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     if (g_reentrancyHook) g_reentrancyHook();
     if (!name || (g_flags & kStripAll)) return nullptr;
-#ifdef MOCK_UNITY_6000
-    if (std::strcmp(name, "UnityEngine.Transform::GetParent_Injected") == 0) return reinterpret_cast<void*>(&Icall_GetParent);
-    if (std::strcmp(name, "UnityEngine.Transform::get_childCount_Injected") == 0) return reinterpret_cast<void*>(&Icall_GetChildCount);
-#else
-    if (std::strcmp(name, "UnityEngine.Transform::GetParent") == 0) return reinterpret_cast<void*>(&Icall_GetParent);
-    if (std::strcmp(name, "UnityEngine.Transform::get_childCount") == 0) return reinterpret_cast<void*>(&Icall_GetChildCount);
-#endif
-    if (std::strcmp(name, "UnityEngine.Transform::get_position_Injected") == 0) return reinterpret_cast<void*>(&Icall_GetPosition);
-    if (std::strcmp(name, "UnityEngine.Transform::set_position_Injected") == 0) return reinterpret_cast<void*>(&Icall_SetPosition);
-    if (std::strcmp(name, "UnityEngine.Transform::get_rotation_Injected") == 0) return reinterpret_cast<void*>(&Icall_GetRotation);
-    if (std::strcmp(name, "UnityEngine.Transform::set_rotation_Injected") == 0) return reinterpret_cast<void*>(&Icall_SetRotation);
+    const auto matches = MockIcallMatcher(name);
+    if (matches("UnityEngine.Transform::GetParent")) return reinterpret_cast<void*>(&Icall_GetParent);
+    if (matches("UnityEngine.Transform::get_childCount")) return reinterpret_cast<void*>(&Icall_GetChildCount);
+    if (std::strcmp(name, "UnityEngine.Transform::get_position_Injected") == 0) return reinterpret_cast<void*>(&Icall_GetPosition<false>);
+    if (std::strcmp(name, "UnityEngine.Transform::set_position_Injected") == 0) return reinterpret_cast<void*>(&Icall_SetPosition<false>);
+    if (std::strcmp(name, "UnityEngine.Transform::get_rotation_Injected") == 0) return reinterpret_cast<void*>(&Icall_GetRotation<false>);
+    if (std::strcmp(name, "UnityEngine.Transform::set_rotation_Injected") == 0) return reinterpret_cast<void*>(&Icall_SetRotation<false>);
     if (!(g_flags & kStripLocal)) {
-        if (std::strcmp(name, "UnityEngine.Transform::get_localPosition_Injected") == 0) return reinterpret_cast<void*>(&Icall_GetLocalPosition);
-        if (std::strcmp(name, "UnityEngine.Transform::set_localPosition_Injected") == 0) return reinterpret_cast<void*>(&Icall_SetLocalPosition);
-        if (std::strcmp(name, "UnityEngine.Transform::get_localRotation_Injected") == 0) return reinterpret_cast<void*>(&Icall_GetLocalRotation);
-        if (std::strcmp(name, "UnityEngine.Transform::set_localRotation_Injected") == 0) return reinterpret_cast<void*>(&Icall_SetLocalRotation);
+        if (std::strcmp(name, "UnityEngine.Transform::get_localPosition_Injected") == 0) return reinterpret_cast<void*>(&Icall_GetPosition<true>);
+        if (std::strcmp(name, "UnityEngine.Transform::set_localPosition_Injected") == 0) return reinterpret_cast<void*>(&Icall_SetPosition<true>);
+        if (std::strcmp(name, "UnityEngine.Transform::get_localRotation_Injected") == 0) return reinterpret_cast<void*>(&Icall_GetRotation<true>);
+        if (std::strcmp(name, "UnityEngine.Transform::set_localRotation_Injected") == 0) return reinterpret_cast<void*>(&Icall_SetRotation<true>);
     }
     return nullptr;
 }

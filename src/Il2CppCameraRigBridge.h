@@ -1,6 +1,7 @@
 #pragma once
 
-#include "Il2CppRuntimeApi.h"
+#include "Il2CppTransformPose.h"
+#include "Il2CppTrackedChanges.h"
 
 #include <cstddef>
 #include <cstdint>
@@ -34,25 +35,9 @@ enum class Il2CppRigStatus : int32_t {
     AllocationFailed = 12,
 };
 
-struct Il2CppRigVec3 {
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-};
-static_assert(sizeof(Il2CppRigVec3) == 12u, "Il2CppRigVec3 must match UnityEngine.Vector3");
-
-struct Il2CppRigQuat {
-    float x = 0.0f;
-    float y = 0.0f;
-    float z = 0.0f;
-    float w = 1.0f;
-};
-static_assert(sizeof(Il2CppRigQuat) == 16u, "Il2CppRigQuat must match UnityEngine.Quaternion");
-
-struct Il2CppRigPose {
-    Il2CppRigVec3 position{};
-    Il2CppRigQuat rotation{};
-};
+using Il2CppRigVec3 = Il2CppVec3f;
+using Il2CppRigQuat = Il2CppQuatf;
+using Il2CppRigPose = UnityPose;
 
 struct Il2CppRigRestoreSummary {
     uint32_t attemptedCount = 0u;
@@ -137,35 +122,21 @@ public:
     // mounts destroyed mid-session and retaining un-restored entries on verification failure.
     Il2CppRigStatus RestoreAll(Il2CppRigRestoreSummary* outSummary = nullptr) noexcept;
 
-    static bool IsFiniteVec3(const Il2CppRigVec3& v) noexcept;
-    static bool IsValidUnitQuat(const Il2CppRigQuat& q) noexcept;
+    static bool IsFiniteVec3(const Il2CppVec3f& v) noexcept { return UnityPose::Finite(v); }
+    static bool IsValidUnitQuat(const Il2CppQuatf& q) noexcept { return UnityPose::Unit(q); }
     static const char* StatusName(Il2CppRigStatus status) noexcept;
 
 private:
-    struct TrackedMountEntry {
-        bool occupied = false;
-        Il2CppObject* managedObject = nullptr;
-        void* nativePtr = nullptr;
-        Il2CppGcHandle gcHandle = 0u;
-        Il2CppRigPoseSpace savedSpace = Il2CppRigPoseSpace::World;
-        Il2CppRigPose savedPose{};
-    };
+    struct MountPose { Il2CppRigPoseSpace space; Il2CppRigPose pose; };
+    using Changes = TrackedChanges<Il2CppRigStatus, MountPose, kMaxTrackedMounts>;
 
-    using GetVec3Fn = void (*)(void*, Il2CppRigVec3*);
-    using SetVec3Fn = void (*)(void*, const Il2CppRigVec3*);
-    using GetQuatFn = void (*)(void*, Il2CppRigQuat*);
-    using SetQuatFn = void (*)(void*, const Il2CppRigQuat*);
     using GetStringNoArgsFn = Il2CppString* (*)();
 
     bool IsOwnerThread() const noexcept;
-    Il2CppRigStatus ValidateLiveNativePtr(
-        Il2CppObject* transformObject,
-        void* expectedNativePtr,
-        void** outNativePtr) noexcept;
-    Il2CppRigStatus ValidateTransform(Il2CppObject* transformObject, void** outNativePtr) noexcept;
-    void* CallTarget(Il2CppObject* managedObj, void* nativePtr) const noexcept;
-    int32_t FindTrackedIndex(Il2CppObject* managedObj, void* nativePtr, int32_t* outFreeIdx = nullptr) const noexcept;
-    void FreeEntryGcHandle(TrackedMountEntry& entry) noexcept;
+    Il2CppRigStatus ResolveTarget(Il2CppObject* object, void*& native, void*& target) noexcept;
+    const TransformPoseCalls& Calls(Il2CppRigPoseSpace space) const noexcept {
+        return space == Il2CppRigPoseSpace::World ? world_ : local_;
+    }
 
     Il2CppRigStatus ReadPoseInSpace(
         Il2CppObject* transformObject,
@@ -177,27 +148,17 @@ private:
         Il2CppRigPoseSpace space,
         const Il2CppRigPose& pose) noexcept;
 
-    Il2CppRigStatus RestoreEntry(
-        TrackedMountEntry& entry,
-        bool& outSkippedDestroyed) noexcept;
+    Il2CppRigStatus RestoreEntry(Il2CppObject* object, const Changes::Entry& entry) noexcept;
 
     Il2CppRuntimeApi* api_ = nullptr;
     Il2CppClass* transformClass_ = nullptr;
     bool initialized_ = false;
     uint32_t ownerThreadId_ = 0u;
-    size_t trackedHighWater_ = 0u;
     Il2CppRigDiagnostics diagnostics_{};
 
-    GetVec3Fn getPosition_ = nullptr;
-    SetVec3Fn setPosition_ = nullptr;
-    GetQuatFn getRotation_ = nullptr;
-    SetQuatFn setRotation_ = nullptr;
-    GetVec3Fn getLocalPosition_ = nullptr;
-    SetVec3Fn setLocalPosition_ = nullptr;
-    GetQuatFn getLocalRotation_ = nullptr;
-    SetQuatFn setLocalRotation_ = nullptr;
+    TransformPoseCalls world_{}, local_{};
 
-    TrackedMountEntry tracked_[kMaxTrackedMounts]{};
+    Changes tracked_{api_, diagnostics_.trackedMountCount, diagnostics_.destroyedSkips, diagnostics_.totalRestorations};
 };
 
 } // namespace ugevr::il2cpp
