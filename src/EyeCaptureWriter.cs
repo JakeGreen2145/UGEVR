@@ -84,10 +84,16 @@ namespace Ugevr
                     File.Move(temporary, marker);
                     temporary = null;
                 }
+                catch (ThreadAbortException)
+                {
+#if !NETCOREAPP
+                    try { Thread.ResetAbort(); } catch {}
+#endif
+                }
                 catch (Exception error) { failure = "frame=" + frame + " " + error.Message; }
                 finally
                 {
-                    if (temporary != null) try { File.Delete(temporary); } catch (IOException) {} catch (UnauthorizedAccessException) {}
+                    if (temporary != null) try { File.Delete(temporary); } catch {}
                 }
             });
             next.IsBackground = true;

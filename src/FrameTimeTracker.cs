@@ -258,15 +258,24 @@ namespace Ugevr
                 long gen = NextWriteGeneration();
                 if (!ThreadPool.QueueUserWorkItem(RunAsyncWrite, new AsyncWriteWork(path, summary, gen)))
                 {
-                    Interlocked.Exchange(ref pendingAsyncWrites, 0);
+                    ClearPendingAsyncWrite();
                     return false;
                 }
                 return true;
             }
             catch
             {
-                Interlocked.Exchange(ref pendingAsyncWrites, 0);
+                ClearPendingAsyncWrite();
                 return false;
+            }
+        }
+
+        static void ClearPendingAsyncWrite()
+        {
+            lock (WriteLock)
+            {
+                Interlocked.Exchange(ref pendingAsyncWrites, 0);
+                Monitor.PulseAll(WriteLock);
             }
         }
 
@@ -274,12 +283,37 @@ namespace Ugevr
         {
             try
             {
-                var work = (AsyncWriteWork)state;
-                TryWriteIfGeneration(work.Path, work.Summary, work.Generation);
+                var work = state as AsyncWriteWork;
+                if (work != null) TryWriteIfGeneration(work.Path, work.Summary, work.Generation);
+            }
+            catch (ThreadAbortException)
+            {
+#if !NETCOREAPP
+                try { Thread.ResetAbort(); } catch { }
+#endif
+            }
+            catch
+            {
             }
             finally
             {
-                Interlocked.Exchange(ref pendingAsyncWrites, 0);
+                ClearPendingAsyncWrite();
+            }
+        }
+
+        public static bool DrainAsyncWrites(int timeoutMs)
+        {
+            long deadline = Stopwatch.GetTimestamp() + (long)Math.Max(0, timeoutMs) * Stopwatch.Frequency / 1000L;
+            lock (WriteLock)
+            {
+                while (Interlocked.CompareExchange(ref pendingAsyncWrites, 0, 0) != 0)
+                {
+                    long remainingTicks = deadline - Stopwatch.GetTimestamp();
+                    if (remainingTicks <= 0) return false;
+                    int waitMs = (int)Math.Min(int.MaxValue, Math.Max(1L, remainingTicks * 1000L / Stopwatch.Frequency));
+                    Monitor.Wait(WriteLock, waitMs);
+                }
+                return true;
             }
         }
 
@@ -296,9 +330,10 @@ namespace Ugevr
         static bool WriteJsonCore(string path, FrameTimeSummary summary)
         {
             if (String.IsNullOrEmpty(path)) return false;
-            string staging = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            string staging = null;
             try
             {
+                staging = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
                 string directory = Path.GetDirectoryName(path);
                 if (!String.IsNullOrEmpty(directory) && !Directory.Exists(directory))
                     Directory.CreateDirectory(directory);
@@ -313,7 +348,7 @@ namespace Ugevr
             }
             finally
             {
-                try { if (File.Exists(staging)) File.Delete(staging); } catch { }
+                try { if (staging != null && File.Exists(staging)) File.Delete(staging); } catch { }
             }
         }
 

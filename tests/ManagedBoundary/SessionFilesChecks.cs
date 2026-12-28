@@ -36,9 +36,29 @@ static class SessionFilesChecks
         }
         finally { release.Set(); }
         check(files.Flush(5000) && String.Join(",",writes)=="first,final","Latest complete status wins after slow write");
-        check(SpinWait.SpinUntil(() => {files.Poll(false,out var value); return value=="command";},5000)
-              && reads==1,"Only one read during stall");
+        check(!files.Poll(false,out var commandAfterFlush) && commandAfterFlush=="command" && reads==1,
+              "Flush also waits for in-flight background read");
         check(!files.Poll(false,out var consumed) && consumed==null,"Read result consumed once");
+
+        // Verify Flush waits for a read-only in-flight poll with no pending writes.
+        using var readOnlyStarted=new ManualResetEventSlim();
+        using var readOnlyRelease=new ManualResetEventSlim();
+        var readOnlyFiles=new SessionFiles(() =>
+        {
+            readOnlyStarted.Set();
+            if(!readOnlyRelease.Wait(5000)) throw new TimeoutException();
+            return "late-command";
+        }, _ => {});
+        try
+        {
+            check(readOnlyFiles.Poll(true,out var pending) && pending==null && readOnlyStarted.Wait(5000),
+                "Read-only background poll started");
+            check(!readOnlyFiles.Flush(1),"Flush reports pending while background read is still active");
+        }
+        finally { readOnlyRelease.Set(); }
+        check(readOnlyFiles.Flush(5000),"Flush completes once background read exits");
+        check(!readOnlyFiles.Poll(false,out var lateValue) && lateValue=="late-command",
+            "Completed background read is available immediately after Flush");
 
         var dir=Directory.CreateTempSubdirectory();
         try

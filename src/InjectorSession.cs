@@ -478,14 +478,41 @@ namespace Ugevr
             string result=null;
             Exception failure=null;
             long start=Stopwatch.GetTimestamp();
-            try { result=read(); }
-            catch(Exception ex) { failure=ex; }
-            long elapsed=Stopwatch.GetTimestamp()-start;
-            lock(gate)
+            bool completed=false;
+            try
             {
-                ++reads;
-                maxReadTicks=Math.Max(maxReadTicks,elapsed);
-                command=result; readError=failure; reading=false;
+                try { result=read(); }
+                catch(ThreadAbortException)
+                {
+#if !NETCOREAPP
+                    try { Thread.ResetAbort(); } catch {}
+#endif
+                    return;
+                }
+                catch(Exception ex) { failure=ex; }
+                completed=true;
+            }
+            catch(ThreadAbortException)
+            {
+#if !NETCOREAPP
+                try { Thread.ResetAbort(); } catch {}
+#endif
+            }
+            catch {}
+            finally
+            {
+                long elapsed=Stopwatch.GetTimestamp()-start;
+                lock(gate)
+                {
+                    if(completed)
+                    {
+                        ++reads;
+                        maxReadTicks=Math.Max(maxReadTicks,elapsed);
+                        command=result; readError=failure;
+                    }
+                    reading=false;
+                    Monitor.PulseAll(gate);
+                }
             }
         }
 
@@ -505,37 +532,69 @@ namespace Ugevr
 
         void Write(object state)
         {
-            while(true)
+            try
             {
-                string body;
-                lock(gate)
+                while(true)
                 {
-                    body=pending; pending=null;
-                    if(body==null)
+                    string body;
+                    lock(gate)
                     {
-                        writing=false;
-                        Monitor.PulseAll(gate);
+                        body=pending; pending=null;
+                        if(body==null)
+                        {
+                            writing=false;
+                            Monitor.PulseAll(gate);
+                            return;
+                        }
+                    }
+                    long start=Stopwatch.GetTimestamp();
+                    try { write(body); }
+                    catch(ThreadAbortException)
+                    {
+#if !NETCOREAPP
+                        try { Thread.ResetAbort(); } catch {}
+#endif
                         return;
                     }
+                    catch(Exception ex) { lock(gate) writeError=ex.Message; }
+                    long elapsed=Stopwatch.GetTimestamp()-start;
+                    lock(gate)
+                    {
+                        ++writes;
+                        maxWriteTicks=Math.Max(maxWriteTicks,elapsed);
+                    }
                 }
-                long start=Stopwatch.GetTimestamp();
-                try { write(body); }
-                catch(Exception ex) { lock(gate) writeError=ex.Message; }
-                long elapsed=Stopwatch.GetTimestamp()-start;
+            }
+            catch(ThreadAbortException)
+            {
+#if !NETCOREAPP
+                try { Thread.ResetAbort(); } catch {}
+#endif
+            }
+            catch {}
+            finally
+            {
                 lock(gate)
                 {
-                    ++writes;
-                    maxWriteTicks=Math.Max(maxWriteTicks,elapsed);
+                    writing=false;
+                    Monitor.PulseAll(gate);
                 }
             }
         }
 
         internal bool Flush(int timeoutMs)
         {
+            long deadline=Stopwatch.GetTimestamp()+(long)Math.Max(0,timeoutMs)*Stopwatch.Frequency/1000L;
             lock(gate)
             {
-                if(writing) Monitor.Wait(gate,timeoutMs);
-                return !writing && pending==null && writeError==null;
+                while(writing || reading)
+                {
+                    long remainingTicks=deadline-Stopwatch.GetTimestamp();
+                    if(remainingTicks<=0) break;
+                    int waitMs=(int)Math.Min(int.MaxValue,Math.Max(1L,remainingTicks*1000L/Stopwatch.Frequency));
+                    Monitor.Wait(gate,waitMs);
+                }
+                return !writing && !reading && pending==null && writeError==null;
             }
         }
     }
