@@ -179,6 +179,11 @@ public partial class Injector : UnityEngine.Object
                 entry.Value = adaptive ? "true" : "Auto";
                 return entry;
             }
+            if (key == "OpenXrSpaceWarp")
+            {
+                Check(fallback == "Auto", "OpenXrSpaceWarp must default to Auto");
+                return entry;
+            }
             return entry;
         }
         internal static BepInEx.Configuration.ConfigEntry<bool> Bind(string section, string key, bool fallback, string description)

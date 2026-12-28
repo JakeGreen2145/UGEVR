@@ -51,8 +51,15 @@ namespace Ugevr
                     (rendered.depthTextureMode & required) != required ||
                     !UnityValue.Same(rendered.nonJitteredProjectionMatrix, projection) ||
                     !scheduler.DepthClipsMatch(rendered)) return false;
-                if (history[index] != rendered) scheduler.RestartWarpHistory();
-                history[index] = rendered;
+                if (history[index] != rendered)
+                {
+                    bool cameraCut = history[index] != null;
+                    history[index] = rendered;
+                    scheduler.RestartWarpHistory();
+                    if (cameraCut && scheduler.SpaceWarpController != null &&
+                        scheduler.SpaceWarpController.Mode == OpenXrSpaceWarpMode.Auto)
+                        return false;
+                }
 
                 var first = Shader.GetGlobalTexture(motion);
                 var second = Shader.GetGlobalTexture(cameraMotion);
@@ -85,8 +92,410 @@ namespace Ugevr
         internal uint Continuity;
     }
 
+    internal enum OpenXrSpaceWarpMode
+    {
+        Off = 0,
+        Always = 1,
+        Auto = 2
+    }
+
+    internal enum OpenXrSpaceWarpState
+    {
+        Unavailable = 0,
+        Dormant = 1,
+        Active = 2
+    }
+
+    internal struct OpenXrSpaceWarpDiagnostics
+    {
+        internal OpenXrSpaceWarpMode Mode;
+        internal OpenXrSpaceWarpState State;
+        internal string Reason;
+        internal long Engagements;
+        internal long Disengagements;
+        internal long FallbackFrames;
+        internal long EvaluatedFrames;
+        internal double LastFrameMs;
+        internal double RefreshPeriodMs;
+        internal double EmaRatio;
+
+        internal string FormatSummary()
+        {
+            return "mode=" + Mode +
+                " state=" + State +
+                " reason=" + (String.IsNullOrEmpty(Reason) ? "none" : Reason) +
+                " engagements=" + Engagements +
+                " disengagements=" + Disengagements +
+                " fallbackFrames=" + FallbackFrames;
+        }
+    }
+
+    // Allocation-free hysteresis pressure controller for adaptive OpenXR Application SpaceWarp.
+    // Keeps Auto sessions Dormant (zero motion-vector overhead) while GPU frame times stay within
+    // refresh budget, engages under sustained pressure, enforces dwell/cooldown against thrashing,
+    // and fails closed immediately on invalid motion, cuts/teleports, pause, resize, or faults.
+    internal sealed class OpenXrSpaceWarpAdaptiveController
+    {
+        internal const double DefaultRefreshRateHz = 90.0;
+        internal const double DefaultRefreshPeriodMs = 1000.0 / DefaultRefreshRateHz;
+        internal const double MinRefreshPeriodMs = 1000.0 / 240.0;
+        internal const double MaxRefreshPeriodMs = 1000.0 / 45.0;
+
+        internal const double DefaultEngageRatioThreshold = 0.92;
+        internal const int DefaultEngageConsecutiveFrames = 20;
+        internal const double DefaultEngageEmaThreshold = 0.95;
+        internal const int DefaultEngageEmaWindowFrames = 30;
+        internal const double DefaultDisengageRatioThreshold = 0.72;
+        internal const int DefaultDisengageConsecutiveFrames = 120;
+        internal const int DefaultMinDwellFrames = 180;
+        internal const int DefaultWarmupFrames = 30;
+        internal const double EmaSampleRatioCap = 2.5;
+        internal const double PacedIntervalTolerance = 1.08;
+
+        readonly OpenXrSpaceWarpMode mode;
+        readonly int warmupFrames;
+        readonly double engageRatioThreshold;
+        readonly int engageConsecutiveFrames;
+        readonly double engageEmaThreshold;
+        readonly int engageEmaWindowFrames;
+        readonly double disengageRatioThreshold;
+        readonly int disengageConsecutiveFrames;
+        readonly int minDwellFrames;
+        readonly double emaAlpha;
+
+        OpenXrSpaceWarpState state;
+        string reason;
+        bool runtimeChecked;
+        bool runtimeAvailable;
+        bool hasObservedRefreshPeriod;
+        bool frameSuppressed;
+        bool frameFallbackCounted;
+
+        double refreshPeriodMs;
+        double lastFrameMs;
+        double emaRatio;
+        int emaSamples;
+        int warmupRemaining;
+        int consecutiveOverBudget;
+        int consecutiveRecovered;
+        int dwellRemaining;
+
+        long engagements;
+        long disengagements;
+        long fallbackFrames;
+        long evaluatedFrames;
+        int stateVersion;
+
+        internal OpenXrSpaceWarpAdaptiveController(
+            OpenXrSpaceWarpMode mode,
+            string initialUnavailableReason = null,
+            double refreshPeriodMs = DefaultRefreshPeriodMs,
+            int warmupFrames = DefaultWarmupFrames,
+            double engageRatioThreshold = DefaultEngageRatioThreshold,
+            int engageConsecutiveFrames = DefaultEngageConsecutiveFrames,
+            double engageEmaThreshold = DefaultEngageEmaThreshold,
+            int engageEmaWindowFrames = DefaultEngageEmaWindowFrames,
+            double disengageRatioThreshold = DefaultDisengageRatioThreshold,
+            int disengageConsecutiveFrames = DefaultDisengageConsecutiveFrames,
+            int minDwellFrames = DefaultMinDwellFrames)
+        {
+            this.mode = mode;
+            this.warmupFrames = warmupFrames < 0 ? 0 : warmupFrames;
+            this.engageRatioThreshold = engageRatioThreshold;
+            this.engageConsecutiveFrames = engageConsecutiveFrames < 1 ? 1 : engageConsecutiveFrames;
+            this.engageEmaThreshold = engageEmaThreshold;
+            this.engageEmaWindowFrames = engageEmaWindowFrames < 1 ? 1 : engageEmaWindowFrames;
+            this.disengageRatioThreshold = disengageRatioThreshold;
+            this.disengageConsecutiveFrames = disengageConsecutiveFrames < 1 ? 1 : disengageConsecutiveFrames;
+            this.minDwellFrames = minDwellFrames < 0 ? 0 : minDwellFrames;
+            this.emaAlpha = 2.0 / (this.engageEmaWindowFrames + 1.0);
+            this.refreshPeriodMs = IsValidRefreshPeriodMs(refreshPeriodMs) ? refreshPeriodMs : DefaultRefreshPeriodMs;
+            this.warmupRemaining = this.warmupFrames;
+
+            if (mode == OpenXrSpaceWarpMode.Off)
+            {
+                state = OpenXrSpaceWarpState.Unavailable;
+                reason = String.IsNullOrEmpty(initialUnavailableReason) ? "disabled_by_config" : initialUnavailableReason;
+                runtimeChecked = true;
+                runtimeAvailable = false;
+            }
+            else if (!String.IsNullOrEmpty(initialUnavailableReason))
+            {
+                state = OpenXrSpaceWarpState.Unavailable;
+                reason = initialUnavailableReason;
+                runtimeChecked = true;
+                runtimeAvailable = false;
+            }
+            else
+            {
+                state = OpenXrSpaceWarpState.Dormant;
+                reason = "awaiting_runtime";
+            }
+        }
+
+        internal OpenXrSpaceWarpMode Mode { get { return mode; } }
+        internal OpenXrSpaceWarpState State { get { return state; } }
+        internal string Reason { get { return reason; } }
+        internal bool RuntimeAvailable { get { return runtimeAvailable; } }
+        internal bool IsEngaged { get { return state == OpenXrSpaceWarpState.Active && !frameSuppressed; } }
+        internal double RefreshPeriodMs { get { return refreshPeriodMs; } }
+        internal int StateVersion { get { return stateVersion; } }
+
+        internal static bool IsValidRefreshPeriodMs(double periodMs)
+        {
+            return !Double.IsNaN(periodMs) && !Double.IsInfinity(periodMs) &&
+                periodMs >= MinRefreshPeriodMs && periodMs <= MaxRefreshPeriodMs;
+        }
+
+        // OpenXR xrWaitFrame paces consecutive frames to the headset refresh period even when GPU
+        // work finishes early. Use active stereo render duration while paced within tolerance, and
+        // promote completed-pair wall time whenever frames exceed refresh cadence (async GPU stalls).
+        internal static double CombineFrameTimingMs(double activeRenderMs, double completedPairMs, double refreshPeriodMs)
+        {
+            double period = IsValidRefreshPeriodMs(refreshPeriodMs) ? refreshPeriodMs : DefaultRefreshPeriodMs;
+            bool validRender = activeRenderMs > 0.0 && !Double.IsNaN(activeRenderMs) && !Double.IsInfinity(activeRenderMs);
+            bool validPair = completedPairMs > 0.0 && !Double.IsNaN(completedPairMs) && !Double.IsInfinity(completedPairMs);
+            if (validPair && completedPairMs > period * PacedIntervalTolerance)
+                return validRender && activeRenderMs > completedPairMs ? activeRenderMs : completedPairMs;
+            return validRender ? activeRenderMs : 0.0;
+        }
+
+        internal void BeginFrame()
+        {
+            frameSuppressed = false;
+            frameFallbackCounted = false;
+        }
+
+        internal void SetRuntimeAvailability(bool available, string unavailableReason = null)
+        {
+            if (mode == OpenXrSpaceWarpMode.Off)
+            {
+                runtimeChecked = true;
+                runtimeAvailable = false;
+                if (state != OpenXrSpaceWarpState.Unavailable)
+                {
+                    state = OpenXrSpaceWarpState.Unavailable;
+                    SetReason(String.IsNullOrEmpty(unavailableReason) ? "disabled_by_config" : unavailableReason);
+                }
+                return;
+            }
+            if (runtimeChecked && runtimeAvailable == available)
+            {
+                if (!available && !String.IsNullOrEmpty(unavailableReason))
+                    SetReason(unavailableReason);
+                return;
+            }
+            runtimeChecked = true;
+            runtimeAvailable = available;
+            if (!available)
+            {
+                if (state == OpenXrSpaceWarpState.Active)
+                    ++disengagements;
+                state = OpenXrSpaceWarpState.Unavailable;
+                ResetHysteresis();
+                SetReason(String.IsNullOrEmpty(unavailableReason) ? "runtime_extension_unavailable" : unavailableReason);
+                return;
+            }
+            if (mode == OpenXrSpaceWarpMode.Always)
+            {
+                if (state != OpenXrSpaceWarpState.Active)
+                {
+                    state = OpenXrSpaceWarpState.Active;
+                    ++engagements;
+                }
+                SetReason("forced_always");
+                return;
+            }
+            state = OpenXrSpaceWarpState.Dormant;
+            warmupRemaining = warmupFrames;
+            ResetHysteresis();
+            SetReason(warmupRemaining > 0 ? "warmup" : "headroom_ok");
+        }
+
+        internal void ResetObservedRefreshPeriod()
+        {
+            hasObservedRefreshPeriod = false;
+        }
+
+        internal bool ObserveDisplayPeriodMs(double periodMs)
+        {
+            if (!IsValidRefreshPeriodMs(periodMs)) return false;
+            if (!hasObservedRefreshPeriod || periodMs < refreshPeriodMs)
+            {
+                refreshPeriodMs = periodMs;
+                hasObservedRefreshPeriod = true;
+                return true;
+            }
+            return false;
+        }
+
+        internal bool UpdateRefreshPeriodMs(double periodMs)
+        {
+            if (!IsValidRefreshPeriodMs(periodMs)) return false;
+            refreshPeriodMs = periodMs;
+            hasObservedRefreshPeriod = true;
+            return true;
+        }
+
+        internal bool UpdateRefreshRateHz(double refreshHz)
+        {
+            if (Double.IsNaN(refreshHz) || Double.IsInfinity(refreshHz) || refreshHz < 45.0 || refreshHz > 240.0)
+                return false;
+            return UpdateRefreshPeriodMs(1000.0 / refreshHz);
+        }
+
+        internal OpenXrSpaceWarpState EvaluateFrame(double frameDurationMs, double refreshPeriodMsOverride = 0.0)
+        {
+            if (refreshPeriodMsOverride > 0.0)
+                UpdateRefreshPeriodMs(refreshPeriodMsOverride);
+
+            bool validDuration = frameDurationMs > 0.0 && !Double.IsNaN(frameDurationMs) && !Double.IsInfinity(frameDurationMs);
+            if (mode != OpenXrSpaceWarpMode.Auto || !runtimeAvailable || state == OpenXrSpaceWarpState.Unavailable)
+            {
+                if (mode == OpenXrSpaceWarpMode.Always && runtimeAvailable && validDuration)
+                {
+                    lastFrameMs = frameDurationMs;
+                    ++evaluatedFrames;
+                }
+                return state;
+            }
+            if (!validDuration) return state;
+
+            lastFrameMs = frameDurationMs;
+            ++evaluatedFrames;
+
+            if (warmupRemaining > 0)
+            {
+                --warmupRemaining;
+                ResetHysteresis();
+                if (warmupRemaining == 0 && state == OpenXrSpaceWarpState.Dormant)
+                    SetReason("headroom_ok");
+                return state;
+            }
+
+            double ratio = frameDurationMs / refreshPeriodMs;
+            double clamped = ratio > EmaSampleRatioCap ? EmaSampleRatioCap : ratio;
+            if (emaSamples == 0) emaRatio = clamped;
+            else emaRatio = emaAlpha * clamped + (1.0 - emaAlpha) * emaRatio;
+            ++emaSamples;
+
+            if (state == OpenXrSpaceWarpState.Dormant)
+            {
+                if (ratio > engageRatioThreshold) ++consecutiveOverBudget;
+                else consecutiveOverBudget = 0;
+                consecutiveRecovered = 0;
+
+                bool streakTriggered = consecutiveOverBudget >= engageConsecutiveFrames;
+                bool emaTriggered = emaSamples >= engageEmaWindowFrames && emaRatio > engageEmaThreshold;
+                if (streakTriggered || emaTriggered)
+                {
+                    state = OpenXrSpaceWarpState.Active;
+                    ++engagements;
+                    dwellRemaining = minDwellFrames;
+                    consecutiveOverBudget = 0;
+                    consecutiveRecovered = 0;
+                    SetReason(streakTriggered ? "sustained_frame_pressure" : "ema_frame_pressure");
+                }
+            }
+            else if (state == OpenXrSpaceWarpState.Active)
+            {
+                if (dwellRemaining > 0) --dwellRemaining;
+                if (ratio < disengageRatioThreshold)
+                {
+                    ++consecutiveRecovered;
+                    consecutiveOverBudget = 0;
+                }
+                else
+                {
+                    consecutiveRecovered = 0;
+                }
+
+                if (dwellRemaining == 0 && consecutiveRecovered >= disengageConsecutiveFrames)
+                {
+                    state = OpenXrSpaceWarpState.Dormant;
+                    ++disengagements;
+                    ResetHysteresis();
+                    SetReason("headroom_recovered");
+                }
+            }
+
+            return state;
+        }
+
+        internal void FailClosed(string failReason, bool countFallbackFrame = true)
+        {
+            frameSuppressed = true;
+            bool wasActive = state == OpenXrSpaceWarpState.Active;
+            if (countFallbackFrame && !frameFallbackCounted && (wasActive || (mode == OpenXrSpaceWarpMode.Always && runtimeAvailable)))
+            {
+                ++fallbackFrames;
+                frameFallbackCounted = true;
+            }
+            ResetHysteresis();
+            if (mode == OpenXrSpaceWarpMode.Auto && wasActive)
+            {
+                state = OpenXrSpaceWarpState.Dormant;
+                ++disengagements;
+                SetReason(String.IsNullOrEmpty(failReason) ? "fail_closed" : failReason);
+            }
+        }
+
+        internal void RecordFallbackOnly(string failReason = null)
+        {
+            if (!frameFallbackCounted && (state == OpenXrSpaceWarpState.Active || (mode == OpenXrSpaceWarpMode.Always && runtimeAvailable)))
+            {
+                ++fallbackFrames;
+                frameFallbackCounted = true;
+            }
+            if (mode == OpenXrSpaceWarpMode.Auto)
+                FailClosed(failReason, false);
+        }
+
+        internal OpenXrSpaceWarpDiagnostics ReadDiagnostics()
+        {
+            return new OpenXrSpaceWarpDiagnostics
+            {
+                Mode = mode,
+                State = state,
+                Reason = reason,
+                Engagements = engagements,
+                Disengagements = disengagements,
+                FallbackFrames = fallbackFrames,
+                EvaluatedFrames = evaluatedFrames,
+                LastFrameMs = lastFrameMs,
+                RefreshPeriodMs = refreshPeriodMs,
+                EmaRatio = emaRatio
+            };
+        }
+
+        void ResetHysteresis()
+        {
+            consecutiveOverBudget = 0;
+            consecutiveRecovered = 0;
+            emaSamples = 0;
+            emaRatio = 0.0;
+            dwellRemaining = 0;
+        }
+
+        void SetReason(string nextReason)
+        {
+            if (!String.Equals(reason, nextReason, StringComparison.Ordinal))
+            {
+                reason = nextReason;
+                ++stateVersion;
+            }
+        }
+    }
+
     internal sealed class OpenXRSpaceWarp
     {
+        internal const string EnvironmentKey = "UGEVR_OPENXR_SPACE_WARP";
+        internal const string DefaultConfigValue = "Auto";
+        internal const double TeleportDistanceMeters = 5.0;
+        const double TeleportDistanceSquared = TeleportDistanceMeters * TeleportDistanceMeters;
+        // cos(45 deg): rejects >90 deg single-frame camera rotation cuts/teleports.
+        const double TeleportCosHalfAngle = 0.7071067811865475;
+
         RigidPose previous;
         long selection;
         int frame;
@@ -95,10 +504,58 @@ namespace Ugevr
         double units;
         CameraOffset offset;
 
+        internal bool LastSampleWasDiscontinuity { get; private set; }
+        internal string LastDiscontinuityReason { get; private set; }
+
+        internal static bool TryParseMode(string raw, out OpenXrSpaceWarpMode mode)
+        {
+            mode = OpenXrSpaceWarpMode.Off;
+            if (String.IsNullOrEmpty(raw)) return false;
+            string trimmed = raw.Trim();
+            if (trimmed.Length == 0) return false;
+            if (String.Equals(trimmed, "auto", StringComparison.OrdinalIgnoreCase))
+            {
+                mode = OpenXrSpaceWarpMode.Auto;
+                return true;
+            }
+            if (trimmed == "1" ||
+                String.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(trimmed, "on", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(trimmed, "always", StringComparison.OrdinalIgnoreCase))
+            {
+                mode = OpenXrSpaceWarpMode.Always;
+                return true;
+            }
+            if (trimmed == "0" ||
+                String.Equals(trimmed, "false", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(trimmed, "off", StringComparison.OrdinalIgnoreCase))
+            {
+                mode = OpenXrSpaceWarpMode.Off;
+                return true;
+            }
+            return false;
+        }
+
+        internal static OpenXrSpaceWarpMode ResolveMode(string configured, string envOverride)
+        {
+            OpenXrSpaceWarpMode parsed;
+            if (!String.IsNullOrEmpty(envOverride))
+                return TryParseMode(envOverride, out parsed) ? parsed : OpenXrSpaceWarpMode.Off;
+            if (String.IsNullOrEmpty(configured))
+                return OpenXrSpaceWarpMode.Auto;
+            return TryParseMode(configured, out parsed) ? parsed : OpenXrSpaceWarpMode.Off;
+        }
+
         internal static bool Enabled(bool configured, string value)
         {
-            if (String.IsNullOrEmpty(value)) return configured;
-            return value == "1" || String.Equals(value, "true", StringComparison.OrdinalIgnoreCase);
+            return ResolveMode(configured ? "true" : "false", value) != OpenXrSpaceWarpMode.Off;
+        }
+
+        internal void ResetHistory()
+        {
+            selection = 0;
+            LastSampleWasDiscontinuity = false;
+            LastDiscontinuityReason = null;
         }
 
         // Evaluate the same transform as the rendered eyes at LOCAL identity.
@@ -106,30 +563,55 @@ namespace Ugevr
         internal WarpSample Sample(RigidPose anchor, TrackingOrigin origin, double scale,
             bool tilt, long camera, int unityFrame, bool playing)
         {
+            bool hadPrevious = selection > 0;
             if (!playing || camera <= 0)
             {
                 selection = 0;
+                LastSampleWasDiscontinuity = hadPrevious;
+                LastDiscontinuityReason = !playing ? "vr_paused" : "camera_unavailable";
                 return default(WarpSample);
             }
             var identity = new RigidPose(new Position(), Orientation.Identity);
             var current = TrackingMath.ComposeEye(anchor, identity, identity, origin, scale, tilt);
             var result = new WarpSample { Continuity = 1, Qw = 1 };
-            if (selection == camera && unityFrame == frame + 1 && units == scale &&
+            bool consecutive = selection == camera && unityFrame == frame + 1 && units == scale &&
                 offset == origin.Offset && center.X == origin.Center.X && center.Y == origin.Center.Y &&
                 center.Z == origin.Center.Z && rotation.X == origin.Rotation.X && rotation.Y == origin.Rotation.Y &&
-                rotation.Z == origin.Rotation.Z && rotation.W == origin.Rotation.W)
+                rotation.Z == origin.Rotation.Z && rotation.W == origin.Rotation.W;
+            if (consecutive)
             {
                 // inverse(previous) * current, in metres, then reflect Z.
                 var inverse = previous.Rotation.Inverse();
                 var q = inverse * current.Rotation;
                 var t = inverse.Rotate((current.Position - previous.Position) * (1 / scale));
-                double sign = q.W < 0 ? -1 : 1;
-                result = new WarpSample {
-                    Continuity = 2,
-                    Qx = (float)(-q.X * sign), Qy = (float)(-q.Y * sign),
-                    Qz = (float)(q.Z * sign), Qw = (float)(q.W * sign),
-                    X = (float)t.X, Y = (float)t.Y, Z = (float)-t.Z
-                };
+                double distSq = t.X * t.X + t.Y * t.Y + t.Z * t.Z;
+                bool teleport = Double.IsNaN(distSq) || Double.IsInfinity(distSq) ||
+                    distSq > TeleportDistanceSquared ||
+                    Double.IsNaN(q.W) || Math.Abs(q.W) < TeleportCosHalfAngle;
+                if (teleport)
+                {
+                    LastSampleWasDiscontinuity = true;
+                    LastDiscontinuityReason = "camera_teleport";
+                }
+                else
+                {
+                    double sign = q.W < 0 ? -1 : 1;
+                    result = new WarpSample {
+                        Continuity = 2,
+                        Qx = (float)(-q.X * sign), Qy = (float)(-q.Y * sign),
+                        Qz = (float)(q.Z * sign), Qw = (float)(q.W * sign),
+                        X = (float)t.X, Y = (float)t.Y, Z = (float)-t.Z
+                    };
+                    LastSampleWasDiscontinuity = false;
+                    LastDiscontinuityReason = null;
+                }
+            }
+            else
+            {
+                LastSampleWasDiscontinuity = hadPrevious;
+                LastDiscontinuityReason = !hadPrevious ? null :
+                    selection != camera ? "camera_cut" :
+                    unityFrame != frame + 1 ? "frame_gap" : "origin_changed";
             }
             previous = current;
             selection = camera;

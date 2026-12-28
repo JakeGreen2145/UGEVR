@@ -16,8 +16,10 @@ namespace Ugevr
     }
     internal struct SrpStereoDynamicResolutionConfig
     {
+#pragma warning disable 0649
         internal float MinScale, MaxScale;
         internal bool Enabled;
+#pragma warning restore 0649
         internal static bool IsFinite(float value) { return !float.IsNaN(value) && !float.IsInfinity(value); }
     }
     internal sealed class HiddenAreaMeshPass : IDisposable
@@ -280,8 +282,18 @@ namespace UnityEngine
 #if UGEVR_SRP_WARP_CONTRACT
         public DepthTextureMode depthTextureMode;
         public Matrix4x4 nonJitteredProjectionMatrix;
-        public void AddCommandBuffer(CameraEvent when, CommandBuffer commands) {}
-        public void RemoveCommandBuffer(CameraEvent when, CommandBuffer commands) {}
+        internal int addedCommandBuffers, removedCommandBuffers;
+        internal CommandBuffer activeCommandBuffer;
+        public void AddCommandBuffer(CameraEvent when, CommandBuffer commands)
+        {
+            ++addedCommandBuffers;
+            activeCommandBuffer = commands;
+        }
+        public void RemoveCommandBuffer(CameraEvent when, CommandBuffer commands)
+        {
+            ++removedCommandBuffers;
+            if (activeCommandBuffer == commands) activeCommandBuffer = null;
+        }
 #endif
 #if UGEVR_V5_MONO
         public static Camera current;
@@ -310,6 +322,9 @@ namespace UnityEngine
             clearFlags = source.clearFlags;
             worldToCameraMatrix = source.worldToCameraMatrix;
             projectionMatrix = source.projectionMatrix;
+#if UGEVR_SRP_WARP_CONTRACT
+            depthTextureMode = source.depthTextureMode;
+#endif
         }
         public void ResetWorldToCameraMatrix() { worldToCameraMatrix = new Matrix4x4(); }
         public void ResetCullingMatrix() { cullingMatrix = projectionMatrix; }
@@ -318,8 +333,11 @@ namespace UnityEngine
             RenderTexture.active = targetTexture;
 #if !UGEVR_OPENXR_DEPTH
             Graphics.trace += targetTexture.pointer.ToInt32() == 1 ? "L" : "R";
+#elif UGEVR_SRP_WARP_CONTRACT
+            if (activeCommandBuffer != null && activeCommandBuffer.ticket != 0)
+                ++Graphics.captures;
 #endif
-            during(this);
+            if (during != null) during(this);
             if (onPreRender != null) onPreRender(this);
             if (afterPreRender != null) afterPreRender(this);
         }
@@ -374,12 +392,17 @@ namespace Ugevr
 #if UGEVR_SRP_WARP_CONTRACT
     sealed partial class OpenXRD3D11Scheduler
     {
-        internal void BeginWarpFixture(Xr.Frame id)
+        internal void BeginWarpFixture(Xr.Frame id, bool runtimeAvailable = true)
         {
-            WarpActive = depthActive = true;
+            WarpActive = depthActive = runtimeAvailable;
             depthBound = false;
             depthFrame = id;
             Graphics.captures = 0;
+            if (warpController != null)
+            {
+                warpController.BeginFrame();
+                warpController.SetRuntimeAvailability(runtimeAvailable, runtimeAvailable ? null : "runtime_extension_unavailable");
+            }
         }
         internal uint Continuity { get { return sample.Continuity; } }
     }
@@ -422,11 +445,11 @@ namespace Ugevr
         internal static Action reading = delegate {};
         internal static int live, created;
         readonly int offset;
-        internal static int destroyInstance;
+        internal static int destroyInstance = 0;
         int tick;
-        internal static Xr.Prediction sample;
+        internal static Xr.Prediction sample = default(Xr.Prediction);
         internal static int takes;
-        internal static bool available, drained, failed, refuseRelease, lagTick = false;
+        internal static bool available = false, drained = false, failed = false, refuseRelease = false, lagTick = false;
         internal static string loaderPath;
         internal OpenXRD3D11Host(string loader, IntPtr device, int format, bool linearScene, bool gammaScene,
 #if UGEVR_SRP_WARP_CONTRACT
@@ -508,3 +531,313 @@ namespace Ugevr
     }
 #endif
 }
+
+#if UGEVR_ADAPTIVE_WARP_CONTRACT
+static class AdaptiveSpaceWarpContract
+{
+    static void Check(bool ok, string message) { if (!ok) throw new Exception(message); }
+
+    sealed class AdaptiveSrpEyes : Ugevr.IOpenXRSingleContextEyes
+    {
+        public bool Current { get { return true; } }
+        public Ugevr.RenderPipelineKind Kind { get; set; }
+        public int Draws, MotionRequests;
+        internal readonly RenderTexture vectors = new RenderTexture { format = RenderTextureFormat.RGHalf };
+        internal readonly Camera[] cameras = new Camera[2];
+        internal bool dropMotion, swapCamera;
+
+        public void BeginPair(RenderTexture l, RenderTexture r) { Draws = 0; }
+
+        public Camera Draw(Camera source, Camera view, int index, Ugevr.StereoDrawFeatures features,
+            Ugevr.StereoFrameExecutor frame, bool requestMotion)
+        {
+            ++Draws;
+            if (requestMotion)
+            {
+                ++MotionRequests;
+                if (!cameras[index]) cameras[index] = view;
+                view.depthTextureMode = DepthTextureMode.Depth | DepthTextureMode.MotionVectors;
+                view.nonJitteredProjectionMatrix = view.projectionMatrix;
+                if (!dropMotion)
+                    Shader.SetGlobalTexture(Kind == Ugevr.RenderPipelineKind.Universal ? 0 : 1, vectors);
+                if (swapCamera) return cameras[1 - index];
+            }
+            return view;
+        }
+
+        public Ugevr.SrpSingleContextOutcome TryRenderSingleContextPair(Camera source, Camera first, Camera second,
+            Ugevr.StereoDrawFeatures features, Ugevr.StereoFrameExecutor frame)
+        {
+            return Ugevr.SrpSingleContextOutcome.NotAttempted;
+        }
+
+        public void Dispose() {}
+    }
+
+    static Xr.Prediction MakePrediction()
+    {
+        return new Xr.Prediction {
+            Id = new Xr.Frame { Number = 1, Generation = 1, DisplayTime = 1000000000L },
+            Width = 100, Height = 80,
+            Left = new Xr.Eye { X = .97f, Qy = 0, Qw = 1, AngleLeft = -.7f, AngleRight = .4f, AngleDown = -.6f, AngleUp = .5f },
+            Right = new Xr.Eye { X = 1.03f, Qy = 0, Qw = 1, AngleLeft = -.3f, AngleRight = .8f, AngleDown = -.5f, AngleUp = .9f }
+        };
+    }
+
+    static void RunBuiltInAuto()
+    {
+        double period90 = Ugevr.OpenXrSpaceWarpAdaptiveController.DefaultRefreshPeriodMs;
+        var source = new GameObject("builtin").AddComponent<Camera>();
+        source.transform.position = new Vector3(10, 0, 0);
+        source.depthTextureMode = 0;
+        var selection = new Ugevr.CameraLifetime(new Ugevr.RenderActivity());
+        long token = selection.Select(source);
+        var origin = new Ugevr.TrackingOrigin();
+        origin.RecenterPosition(new Ugevr.Position(1, 0, 0));
+        var left = new RenderTexture { pointer = new IntPtr(1) };
+        var right = new RenderTexture { pointer = new IntPtr(2) };
+        var scheduler = new Scheduler("test", new Texture(), 28, false, null, Ugevr.OpenXrSpaceWarpMode.Auto, null);
+        var producer = new Ugevr.OpenXRBuiltInEyes(scheduler, selection, origin, 1, true, left, right);
+        var prediction = MakePrediction();
+
+        bool stripMotion = false;
+        Camera lastRenderedCamera = null;
+        Camera.during = delegate(Camera c) {
+            lastRenderedCamera = c;
+            if (stripMotion) c.depthTextureMode = 0;
+        };
+
+        Action<double, bool> step = delegate(double frameMs, bool runtimeAvailable) {
+            prediction.Id.Number = (ulong)++Time.frameCount;
+            prediction.Id.DisplayTime += 11111111L;
+            scheduler.BeginWarpFixture(prediction.Id, runtimeAvailable);
+            Check(producer.Render(token, prediction, new Ugevr.OpenXRStereo(prediction)), "Built-in render failed");
+            if (lastRenderedCamera != null)
+                Check(lastRenderedCamera.addedCommandBuffers == lastRenderedCamera.removedCommandBuffers,
+                    "CommandBuffer add/remove imbalanced");
+            scheduler.ObserveWarpFrameTiming(frameMs, period90);
+        };
+
+        // Warmup + healthy 90 FPS: must stay Dormant with 0 motion captures and 0 CommandBuffer adds.
+        for (int i = 0; i < Ugevr.OpenXrSpaceWarpAdaptiveController.DefaultWarmupFrames + 30; ++i)
+        {
+            step(6.0, true);
+            Check(!scheduler.WarpEngaged && Graphics.captures == 0 &&
+                lastRenderedCamera != null && lastRenderedCamera.addedCommandBuffers == 0,
+                "Built-in Auto at 90 FPS must stay Dormant with 0 captures");
+        }
+
+        // Verify OpenXRD3D11Handoff.TryComputeDisplayPeriodMs directly.
+        double inferredMs;
+        Check(Xr.TryComputeDisplayPeriodMs(
+            new Xr.Frame { Generation = 1, Number = 1, DisplayTime = 1000000000L },
+            new Xr.Frame { Generation = 1, Number = 2, DisplayTime = 1008333333L },
+            out inferredMs) && Math.Abs(inferredMs - 8.333333) < 1e-4,
+            "OpenXRD3D11Handoff display period inference");
+        Check(!Xr.TryComputeDisplayPeriodMs(
+            new Xr.Frame { Generation = 1, Number = 2, DisplayTime = 1008333333L },
+            new Xr.Frame { Generation = 2, Number = 3, DisplayTime = 1016666666L },
+            out inferredMs),
+            "Generation mismatch rejected by TryComputeDisplayPeriodMs");
+
+        // 0 B allocations across 1,000 Dormant Built-in frames.
+        long startDormant = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; ++i)
+        {
+            step(6.0, true);
+            if (Graphics.captures != 0) throw new Exception("Dormant capture");
+        }
+        long dormantBytes = GC.GetAllocatedBytesForCurrentThread() - startDormant;
+        Check(dormantBytes == 0, "Built-in Auto Dormant 1000 frames allocated " + dormantBytes + " B");
+
+        // Sustained over-budget pressure -> engages on 20th frame!
+        for (int i = 0; i < Ugevr.OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+            step(10.6, true);
+        Check(scheduler.WarpEngaged, "Built-in Auto engaged under sustained pressure");
+
+        // Next two frames seed (1) then sustain (2) motion captures.
+        step(10.6, true);
+        Check(Graphics.captures == 2 && scheduler.Continuity == 1, "Built-in engaged first frame seeds");
+        step(10.6, true);
+        Check(Graphics.captures == 2 && scheduler.Continuity == 2, "Built-in engaged second frame continuous");
+
+        // 0 B allocations across 1,000 Active Built-in frames.
+        long startActive = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; ++i)
+        {
+            step(10.6, true);
+            if (Graphics.captures != 2 || scheduler.Continuity != 2) throw new Exception("Active capture");
+        }
+        long activeBytes = GC.GetAllocatedBytesForCurrentThread() - startActive;
+        Check(activeBytes == 0, "Built-in Auto Active 1000 frames allocated " + activeBytes + " B");
+
+        // Brief dip (< 120 frames) stays engaged; 120 recovered frames disengages back to Dormant.
+        for (int i = 0; i < 50; ++i) step(5.0, true);
+        Check(scheduler.WarpEngaged, "Brief dip keeps Built-in SpaceWarp engaged");
+        step(9.5, true); // break recovery streak
+        for (int i = 0; i < Ugevr.OpenXrSpaceWarpAdaptiveController.DefaultDisengageConsecutiveFrames; ++i)
+            step(5.0, true);
+        Check(!scheduler.WarpEngaged, "Sustained headroom disengages Built-in SpaceWarp");
+        step(5.0, true);
+        Check(Graphics.captures == 0, "Disengaged Built-in returns to 0 motion captures");
+
+        // Re-engage -> verify immediate fail-closed on stripped motion vectors, pause, teleport, and resize.
+        for (int i = 0; i < Ugevr.OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+            step(11.0, true);
+        Check(scheduler.WarpEngaged, "Built-in re-engaged");
+        stripMotion = true;
+        step(11.0, true);
+        stripMotion = false;
+        Check(!scheduler.WarpEngaged && scheduler.Continuity == 0, "Invalid Built-in motion immediately disengages");
+
+        for (int i = 0; i < Ugevr.OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+            step(11.0, true);
+        Check(scheduler.WarpEngaged, "Re-engaged before teleport");
+        step(11.0, true); // seed
+        source.transform.position = new Vector3(100, 0, 0); // > 5m teleport!
+        step(11.0, true);
+        Check(!scheduler.WarpEngaged && scheduler.Continuity == 0 && Graphics.captures == 0,
+            "Camera teleport immediately disengages Auto SpaceWarp");
+
+        for (int i = 0; i < Ugevr.OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+            step(11.0, true);
+        Check(scheduler.WarpEngaged, "Re-engaged before pause");
+        Time.timeScale = 0;
+        step(11.0, true);
+        Time.timeScale = 1;
+        Check(!scheduler.WarpEngaged && scheduler.Continuity == 0, "VR pause immediately disengages Auto SpaceWarp");
+
+        for (int i = 0; i < Ugevr.OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+            step(11.0, true);
+        Check(scheduler.WarpEngaged, "Re-engaged before resize");
+        scheduler.NotifyWarpFault("target_resize");
+        Check(!scheduler.WarpEngaged, "Resize immediately disengages Auto SpaceWarp");
+
+        var diag = scheduler.ReadSpaceWarpDiagnostics();
+        Check(diag.Mode == Ugevr.OpenXrSpaceWarpMode.Auto && diag.Engagements == 5 &&
+            diag.Disengagements == 5 && diag.FallbackFrames == 4,
+            "Built-in telemetry mismatch: " + diag.FormatSummary());
+
+        Ugevr.OpenXRD3D11Host.drained = true;
+        Check(producer.TryDrain(), "Built-in drain");
+        selection.Dispose();
+        Console.WriteLine("Built-in adaptive SpaceWarp passed (" + diag.FormatSummary() +
+            ", dormant=" + dormantBytes + " B, active=" + activeBytes + " B)");
+    }
+
+    static void RunSrpAutoAndModes(Ugevr.RenderPipelineKind kind)
+    {
+        double period90 = Ugevr.OpenXrSpaceWarpAdaptiveController.DefaultRefreshPeriodMs;
+        var source = new GameObject("srp").AddComponent<Camera>();
+        source.transform.position = new Vector3(5, 0, 0);
+        var selection = new Ugevr.CameraLifetime(new Ugevr.RenderActivity());
+        long token = selection.Select(source);
+        var origin = new Ugevr.TrackingOrigin();
+        origin.RecenterPosition(new Ugevr.Position(1, 0, 0));
+        var left = new RenderTexture { pointer = new IntPtr(1) };
+        var right = new RenderTexture { pointer = new IntPtr(2) };
+        var pipeline = new AdaptiveSrpEyes { Kind = kind };
+        var scheduler = new Scheduler("test", new Texture(), 28, false, null, Ugevr.OpenXrSpaceWarpMode.Auto, null);
+        var producer = new Ugevr.OpenXRBuiltInEyes(scheduler, selection, origin, 1, true, left, right);
+        producer.Pipeline = pipeline;
+        var prediction = MakePrediction();
+        var stale = new RenderTexture { format = RenderTextureFormat.RGFloat };
+        Shader.SetGlobalTexture(0, stale);
+        Shader.SetGlobalTexture(1, stale);
+
+        Action<double, bool> step = delegate(double frameMs, bool runtimeAvailable) {
+            prediction.Id.Number = (ulong)++Time.frameCount;
+            scheduler.BeginWarpFixture(prediction.Id, runtimeAvailable);
+            Check(producer.Render(token, prediction, new Ugevr.OpenXRStereo(prediction)) && pipeline.Draws == 2,
+                "SRP render failed");
+            Check(Shader.GetGlobalTexture(0) == stale && Shader.GetGlobalTexture(1) == stale, "SRP globals restored");
+            scheduler.ObserveWarpFrameTiming(frameMs, period90);
+        };
+
+        // Dormant at 90 FPS -> 0 motion requests and 0 captures.
+        for (int i = 0; i < Ugevr.OpenXrSpaceWarpAdaptiveController.DefaultWarmupFrames + 20; ++i)
+        {
+            step(6.0, true);
+            Check(!scheduler.WarpEngaged && pipeline.MotionRequests == 0 && Graphics.captures == 0,
+                kind + " Dormant must not request motion vectors");
+        }
+
+        // Engage under sustained pressure.
+        for (int i = 0; i < Ugevr.OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+            step(11.0, true);
+        Check(scheduler.WarpEngaged, kind + " engaged under pressure");
+        step(11.0, true);
+        Check(Graphics.captures == 2 && scheduler.Continuity == 1, kind + " engaged seed");
+        step(11.0, true);
+        Check(Graphics.captures == 2 && scheduler.Continuity == 2, kind + " engaged continuous");
+
+        // 0 B allocations across 1,000 Active SRP frames.
+        long startActive = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; ++i)
+        {
+            step(11.0, true);
+            if (Graphics.captures != 2 || scheduler.Continuity != 2) throw new Exception("SRP active capture");
+        }
+        long activeBytes = GC.GetAllocatedBytesForCurrentThread() - startActive;
+        Check(activeBytes == 0, kind + " Auto Active 1000 frames allocated " + activeBytes + " B");
+
+        // Invalid SRP motion texture immediately disengages.
+        pipeline.dropMotion = true;
+        step(11.0, true);
+        pipeline.dropMotion = false;
+        Check(!scheduler.WarpEngaged && scheduler.Continuity == 0, kind + " invalid motion disengages");
+
+        // Re-engage -> swapped SRP camera (camera cut) immediately disengages!
+        for (int i = 0; i < Ugevr.OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+            step(11.0, true);
+        Check(scheduler.WarpEngaged, kind + " re-engaged before camera cut");
+        pipeline.swapCamera = true;
+        step(11.0, true);
+        pipeline.swapCamera = false;
+        Check(!scheduler.WarpEngaged && scheduler.Continuity == 0, kind + " SRP camera cut immediately disengages");
+
+        // Unavailable runtime stays permanently dormant with 0 captures.
+        var noExt = new Scheduler("test", new Texture(), 28, false, null, Ugevr.OpenXrSpaceWarpMode.Auto, null);
+        var noExtProducer = new Ugevr.OpenXRBuiltInEyes(noExt, selection, origin, 1, true, left, right);
+        noExtProducer.Pipeline = pipeline;
+        int requestsBefore = pipeline.MotionRequests;
+        for (int i = 0; i < 60; ++i)
+        {
+            prediction.Id.Number = (ulong)++Time.frameCount;
+            noExt.BeginWarpFixture(prediction.Id, false);
+            Check(noExtProducer.Render(token, prediction, new Ugevr.OpenXRStereo(prediction)), "Unavailable render");
+            noExt.ObserveWarpFrameTiming(20.0, period90);
+        }
+        Check(!noExt.WarpEngaged && pipeline.MotionRequests == requestsBefore &&
+            noExt.ReadSpaceWarpDiagnostics().State == Ugevr.OpenXrSpaceWarpState.Unavailable,
+            kind + " missing extension stays Unavailable with 0 motion requests");
+
+        // Off mode stays permanently off with 0 captures.
+        var offSched = new Scheduler("test", new Texture(), 28, false, null, Ugevr.OpenXrSpaceWarpMode.Off, null);
+        var offProducer = new Ugevr.OpenXRBuiltInEyes(offSched, selection, origin, 1, true, left, right);
+        offProducer.Pipeline = pipeline;
+        for (int i = 0; i < 60; ++i)
+        {
+            prediction.Id.Number = (ulong)++Time.frameCount;
+            offSched.BeginWarpFixture(prediction.Id, true);
+            Check(offProducer.Render(token, prediction, new Ugevr.OpenXRStereo(prediction)), "Off render");
+            offSched.ObserveWarpFrameTiming(20.0, period90);
+        }
+        Check(!offSched.WarpEngaged && pipeline.MotionRequests == requestsBefore,
+            kind + " Off mode never requests motion");
+
+        Ugevr.OpenXRD3D11Host.drained = true;
+        Check(producer.TryDrain() && noExtProducer.TryDrain() && offProducer.TryDrain(), kind + " drain");
+        selection.Dispose();
+        Console.WriteLine(kind + " adaptive SpaceWarp passed (active 1000 frames allocated " + activeBytes + " B)");
+    }
+
+    static void Main()
+    {
+        RunBuiltInAuto();
+        RunSrpAutoAndModes(Ugevr.RenderPipelineKind.Universal);
+        RunSrpAutoAndModes(Ugevr.RenderPipelineKind.HighDefinition);
+        Console.WriteLine("Adaptive OpenXR SpaceWarp managed eye/scheduler contract passed");
+    }
+}
+#endif
