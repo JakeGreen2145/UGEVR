@@ -1,6 +1,53 @@
 # Linux and Steam Proton runtime layer
 
-The Linux controller (`linux-proton`, with full CLI parity under `frame`) prepares and launches Windows x64 Unity Mono players under Steam Proton on both **x86_64 desktop Linux** (SteamOS and Linux PC) and **ARM64 Steam Frame**.
+The Linux controller prepares and launches Windows x64 Unity Mono players under Steam Proton on both **x86_64 desktop Linux** (including Steam Deck) and **ARM64 Steam Frame**. The `frame` alias supports `prepare`, `inspect`, and `run`. Use `linux-proton launch-options` for games started by the Steam client.
+
+## Build and extract a Linux package
+
+From the repository root, use Python 3.11 or later and the .NET 10 SDK.
+
+```sh
+python scripts/package_linux_proton.py --rid linux-x64 --output dist/ugevr-linux-x64.tar.gz
+python scripts/package_linux_proton.py --rid linux-arm64 --self-contained --output dist/ugevr-linux-arm64.tar.gz
+```
+
+Add `--self-contained` to either build to include the .NET runtime. A framework-dependent package requires the .NET 10 runtime for the target architecture, with `dotnet` on the Steam session's `PATH`. Both packages contain the Linux Controller and Frontend CLI, the Steam wrapper, documentation, licenses and `manifest.json`. The manifest lists the SHA-256 of each other archive file relative to the `ugevr/` directory. The packager also prints the archive's SHA-256.
+
+Add `--windows-payload dist/dev` to include the injector from a standard Windows x64 Mono development distribution, or pass its `payload` directory directly. See [Package on the coding machine](steam-frame.md#package-on-the-coding-machine) for the distribution build. For OpenXR, build the distribution with `-IncludeOpenXRHost`.
+
+Extract the archive for your host to a stable directory accessible to Steam. For example, on Steam Deck or x64 desktop Linux:
+
+```sh
+mkdir -p "$HOME/ugevr-linux"
+tar -xzf dist/ugevr-linux-x64.tar.gz -C "$HOME/ugevr-linux"
+cd "$HOME/ugevr-linux/ugevr"
+./UGEVR.Controller linux-proton help
+./UGEVR.Frontend preferences show
+```
+
+On Steam Frame, use `ugevr-linux-arm64.tar.gz` in the extraction command. When using a bundled payload with `linux-proton prepare`, the controller finds `payload/` in the extracted directory automatically.
+
+## Generate Steam Launch Options
+
+1. Install the UGEVR Windows x64 payload in a compatible game's directory. Enable Proton in the game's **Properties → Compatibility** and select the Proton version you intend to use. Start the game once to initialize its prefix, then exit. For OpenVR, start SteamVR in the same Linux or SteamOS session.
+2. From the extracted UGEVR directory, generate the line for your game's Steam app ID. Add `--steam-root DIR` if autodetection misses Steam. If Steam uses a secondary library, pass its actual prefix directory with `--compat-data "/path/to/SteamLibrary/steamapps/compatdata/383870"`. When multiple Proton or Steam Linux Runtime versions are installed, use `--proton DIR` and `--runtime DIR` to match the tools Steam uses for this game.
+
+   ```sh
+   ./UGEVR.Controller linux-proton launch-options --steam-app-id 383870 --vr-runtime openvr --graphics-api d3d11
+   ```
+
+   For VKD3D-Proton and OpenXR, supply the trusted Windows loader and the native Linux OpenXR manifest:
+
+   ```sh
+   ./UGEVR.Controller linux-proton launch-options --steam-app-id 383870 \
+     --graphics-api d3d12 --vr-runtime openxr \
+     --openxr-loader "$HOME/xr/openxr_loader.dll" \
+     --openxr-runtime-json /usr/share/openxr/1/openxr_monado.json
+   ```
+
+3. Paste the entire output line into **Properties → General → Launch Options**, including `%command%`, then start the game from Steam. Leave the archive extracted at the path shown in the line. The bundled wrapper reruns preflight with Steam's environment and forwards Steam's command and arguments. For a controller published on its own, the generated line sets the environment inline.
+
+Use `--format json` for automation. On success, `launch_options` contains the same line as plain text. A preflight refusal exits with code `2`, reports `preflight.blocking_issues` and `preflight.next_steps`, and leaves `launch_options` null. For a controller-managed game copy with session logs and heartbeat verification, use `linux-proton prepare` followed by `linux-proton run`.
 
 ## Supported hosts and runtime discovery
 
@@ -52,12 +99,12 @@ Run read-only preflight checks before launching a game. `inspect` writes no file
 
 ### OpenXR via `wineopenxr` (SteamVR OpenXR, Monado, WiVRn)
 
-`--vr-runtime openxr` requires a workspace prepared with `-IncludeOpenXRHost` and a trusted Windows x64 `openxr_loader.dll` (`--openxr-loader PATH`). The controller:
+`--vr-runtime openxr` requires the OpenXR host built with `-IncludeOpenXRHost` and a trusted Windows x64 `openxr_loader.dll` (`--openxr-loader PATH`). The controller:
 
 - Resolves the native Linux OpenXR manifest from `--openxr-runtime-json PATH`, `XR_RUNTIME_JSON`, `$XDG_CONFIG_HOME/openxr/1/active_runtime.json`, or `/etc/xdg/openxr/1/active_runtime.json`.
 - Classifies SteamVR (`steamvr`), Monado (`monado`), WiVRn (`wivrn`), or custom runtimes and checks that the referenced native `.so` library and Proton's `wineopenxr` bridge exist.
 - Exposes the OpenXR manifest and runtime library directories read-only inside pressure-vessel via `PRESSURE_VESSEL_FILESYSTEMS_RO` without clobbering existing entries, mounts the Windows loader directory via `STEAM_COMPAT_MOUNTS`, and preserves `XR_RUNTIME_JSON`.
-- Enforces strict OpenXR identity (`UGEVR_FRAME_OPENXR_ID`, omitting `UGEVR_SESSION_ID`) and **never silently falls back to OpenVR**.
+- Passes the loader explicitly and **never silently falls back to OpenVR**. Controller-managed `run` sessions use `UGEVR_FRAME_OPENXR_ID` for heartbeat reporting.
 
 ```sh
 ./UGEVR.Controller linux-proton run \

@@ -89,7 +89,7 @@ internal sealed class DesktopSavedPlan : TextBox
                 .OrderBy(field => field, StringComparer.Ordinal).ToArray();
             if (fields.Length == 0) continue;
             lines.Add("");
-            lines.Add(requirement == "live" ? "Live (applies immediately)" : "Requires game restart");
+            lines.Add(requirement == "live" ? "Live (requires runtime acknowledgment)" : "Requires game restart");
             string savedState = requirement == "restart" || Get("operation_result") == "restart_required"
                 ? "Saved for next launch" : "Saved for live apply";
             foreach (string field in fields)
@@ -105,6 +105,7 @@ internal sealed class DesktopSavedPlan : TextBox
     static string LiveChanges(IReadOnlyDictionary<string, string> preview)
     {
         var changes = new List<string>();
+        var restart = new List<string>();
         foreach (var key in preview.Keys)
         {
             if (!key.StartsWith("desired_", StringComparison.Ordinal)) continue;
@@ -117,11 +118,22 @@ internal sealed class DesktopSavedPlan : TextBox
         {
             if (!key.EndsWith("_pending", StringComparison.Ordinal) || pending == "false") continue;
             var field = key[..^"_pending".Length];
+            if (pending == "true" && preview.GetValueOrDefault(field + "_apply") == "restart")
+            {
+                if (!ProfileModel.Settings.ContainsKey(Program.ProfileFieldLabel(field)) ||
+                    !preview.ContainsKey("desired_" + field))
+                    throw new IOException("Incomplete restart change. Review again.");
+                restart.Add(Program.ProfileFieldLabel(field));
+                continue;
+            }
             var label = field switch
             {
                 "Tracking_UnitsPerMeter" => "Game units per meter",
                 "Tracking_RetainGamePitchAndRoll" => "Keep game pitch and roll",
                 "Tracking_CameraSlot" => "Camera slot",
+                _ when ProfileModel.Settings.ContainsKey(Program.ProfileFieldLabel(field)) &&
+                    ProfileHotReload.ClassifyProfileSetting(Program.ProfileFieldLabel(field)) is
+                        HotReloadTier.ComponentReload or HotReloadTier.VrReinit => Program.ProfileFieldLabel(field),
                 _ => throw new IOException("The plan includes a change that cannot be applied live.")
             };
             if (pending != "true" || preview.GetValueOrDefault(field + "_apply") != "live" ||
@@ -132,6 +144,8 @@ internal sealed class DesktopSavedPlan : TextBox
             changes.Add($"{label}: {current} → {desired}");
         }
         if (changes.Count == 0) throw new IOException("The plan did not identify any live changes.");
+        if (restart.Count > 0)
+            changes.Add("Saved for next launch (excluded from live apply): " + string.Join(", ", restart));
         return string.Join(Environment.NewLine, changes);
     }
 
@@ -159,6 +173,24 @@ internal sealed class DesktopSavedPlan : TextBox
         {
             ShowMessage("Could not verify the saved revisions. Review the saved plan again.");
         }
+    }
+
+    internal async Task ApplyConfirmed(Func<Task<string?>> apply, bool restartPending)
+    {
+        ShowMessage("Waiting for the game to acknowledge live changes…");
+        string? acknowledged;
+        try { acknowledged = await apply(); }
+        catch (KeyNotFoundException)
+        {
+            // A failed apply may return a plan without a complete process identity.
+            // Never infer partial success or retry a command without a new preview.
+            acknowledged = null;
+        }
+        if (IsDisposed) return;
+        ShowMessage(acknowledged == null
+            ? "Live changes unconfirmed. Check session status and review the saved plan again."
+            : $"Injector acknowledged live changes at revision {acknowledged}." +
+                (restartPending ? " Restart changes remain saved for next launch." : ""));
     }
 
     internal void ShowMessage(string message)

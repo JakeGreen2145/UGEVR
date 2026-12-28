@@ -1,7 +1,7 @@
 using System;
-using System.Threading;
 using Ugevr.Il2Cpp;
 using Ugevr.Il2CppTests;
+using static Ugevr.Il2CppTests.ClientContract;
 
 namespace Ugevr.Il2CppDepthTextureTests
 {
@@ -10,11 +10,6 @@ namespace Ugevr.Il2CppDepthTextureTests
         const uint kStripAll = 1u << 0;
         const uint kRejectRestoreWriteOnly = 1u << 3;
         const uint kNoBoundGlobalTextures = 1u << 6;
-
-        static void Require(bool condition, string message)
-        {
-            if (!condition) throw new InvalidOperationException("ASSERT FAILED: " + message);
-        }
 
         static void RunSuite(string runtimeDllPath, string mockDllPath, bool isUnity6000)
         {
@@ -26,21 +21,11 @@ namespace Ugevr.Il2CppDepthTextureTests
             mock.ResetState(0u);
             using (var client = new Il2CppDepthTextureClient(runtimeDllPath))
             {
-                Require(client.LoadedAbiVersion == Il2CppDepthTextureClient.ExpectedAbiVersion, $"{label}: ABI mismatch");
-
-                UgevrIl2CppDepthInitParamsNative badVer = default;
-                badVer.StructSize = (uint)sizeof(UgevrIl2CppDepthInitParamsNative);
-                badVer.AbiVersion = 99u;
-                badVer.GameAssemblyModule = mock.Handle;
-                Require(client.InitializeRaw(ref badVer) == UgevrIl2CppDepthStatus.AbiVersionMismatch,
-                    $"{label}: expected AbiVersionMismatch");
-
-                UgevrIl2CppDepthInitParamsNative badSz = default;
-                badSz.StructSize = 16u;
-                badSz.AbiVersion = Il2CppDepthTextureClient.ExpectedAbiVersion;
-                badSz.GameAssemblyModule = mock.Handle;
-                Require(client.InitializeRaw(ref badSz) == UgevrIl2CppDepthStatus.StructSizeMismatch,
-                    $"{label}: expected StructSizeMismatch");
+                CheckHeaders(label, client.LoadedAbiVersion, Il2CppDepthTextureClient.ExpectedAbiVersion, 16u,
+                    client.InitializeRaw, (size, version) => new UgevrIl2CppDepthInitParamsNative
+                    {
+                        StructSize = size, AbiVersion = version, GameAssemblyModule = mock.Handle
+                    }, UgevrIl2CppDepthStatus.AbiVersionMismatch, UgevrIl2CppDepthStatus.StructSizeMismatch);
 
                 Require(client.Initialize(mock.Handle, UgevrIl2CppDepthAbiMode.Auto, marshalFn) == UgevrIl2CppDepthStatus.Ok,
                     $"{label}: Initialize failed");
@@ -80,28 +65,13 @@ namespace Ugevr.Il2CppDepthTextureTests
                 mock.SetFlags(0u);
 
                 // Wrong-thread enforcement + concurrent ReadDiagnostics.
-                UgevrIl2CppDepthStatus wtRead = UgevrIl2CppDepthStatus.Ok;
-                UgevrIl2CppDepthStatus wtQuery = UgevrIl2CppDepthStatus.Ok;
-                UgevrIl2CppDepthStatus wtShut = UgevrIl2CppDepthStatus.Ok;
-                UgevrIl2CppDepthStatus bgDiagSt = UgevrIl2CppDepthStatus.Busy;
-                UgevrIl2CppDepthDiagnosticsNative bgDiag = default;
-                var bg = new Thread(() =>
-                {
-                    wtRead = client.ReadDepthTextureMode(mainCam, out _);
-                    wtQuery = client.QueryGlobalTextures(out _);
-                    wtShut = client.Shutdown();
-                    bgDiagSt = client.ReadDiagnostics(out bgDiag);
-                });
-                bg.Start();
-                bg.Join();
-                Require(wtRead == UgevrIl2CppDepthStatus.WrongThread &&
-                        wtQuery == UgevrIl2CppDepthStatus.WrongThread &&
-                        wtShut == UgevrIl2CppDepthStatus.WrongThread,
-                    $"{label}: wrong-thread refusal failed");
-                Require(bgDiagSt == UgevrIl2CppDepthStatus.Ok && bgDiag.Initialized == 1 &&
+                CheckWorker(label, UgevrIl2CppDepthStatus.WrongThread,
+                    () => client.ReadDiagnostics(out var bgDiag) == UgevrIl2CppDepthStatus.Ok && bgDiag.Initialized == 1 &&
                         bgDiag.TrackedCameraCount == 2u &&
                         bgDiag.AbiMode == (isUnity6000 ? 2u : 1u),
-                    $"{label}: concurrent ReadDiagnostics mismatch");
+                    () => client.ReadDepthTextureMode(mainCam, out _),
+                    () => client.QueryGlobalTextures(out _),
+                    client.Shutdown);
 
                 // 1,000-frame steady-state 0 B managed allocation check across QueryGlobalTextures + ReadDepthTextureMode + ReadDiagnostics.
                 for (int w = 0; w < 5; w++)
@@ -224,26 +194,6 @@ namespace Ugevr.Il2CppDepthTextureTests
             Console.WriteLine($"Il2CppDepthTextureClient live P/Invoke suite passed ({label}, 1000-frame 0 B allocs)");
         }
 
-        static int Main(string[] args)
-        {
-            if (args.Length < 3)
-            {
-                Console.Error.WriteLine("Usage: Il2CppDepthTexture.exe <runtimeDll> <mock2021Dll> <mock6000Dll>");
-                return 2;
-            }
-
-            try
-            {
-                RunSuite(args[0], args[1], isUnity6000: false);
-                RunSuite(args[0], args[2], isUnity6000: true);
-                Console.WriteLine("All Il2CppDepthTextureClient live C#->C++ tests passed (Direct 2018-2023 + Unity 6000 _Injected)");
-                return 0;
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine(ex.ToString());
-                return 1;
-            }
-        }
+        static int Main(string[] args) => RunBoth(args, "Il2CppDepthTexture", RunSuite);
     }
 }

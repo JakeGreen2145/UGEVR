@@ -455,6 +455,7 @@ namespace Ugevr
                 if (rendered) scheduler.SetSubRect(ActiveSubRectWidth, ActiveSubRectHeight);
                 return rendered;
             }
+            catch (ScreenUiChangedException) { return false; }
             finally { RestoreHud(); }
         }
 

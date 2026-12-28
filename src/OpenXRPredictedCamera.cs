@@ -62,7 +62,7 @@ namespace Ugevr
 
     // D3D11 and D3D12 render the same predicted views. The transport owns
     // admission, depth and resource retirement. This camera owns neither target.
-    internal abstract class OpenXRPredictedCamera
+    internal abstract class OpenXRPredictedCamera : IStereoCameraDraw<RenderTexture>
     {
         internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
         internal Func<int, int, EyeTargetSet> SelectTargets { get; set; }
@@ -379,19 +379,18 @@ namespace Ugevr
             {
                 if (!ViewCurrent()) return false;
                 if (TryRenderCustomEye(index, target, frame)) return DrawUnchanged();
-                using (var lease = frame.BeginEye(index, eye))
-                {
-                    Camera.onPreRender += onPreRenderCheck;
-                    try { RenderEye(index, target, drawProjection); }
-                    finally { Camera.onPreRender -= onPreRenderCheck; }
-                    if (drawObserved != 1) return false;
-                    if (!lease.Active) return DrawUnchanged();
-                    if (!DrawUnchanged()) return false;
-                    lease.CommitLeftEyeIfAuthorized();
-                }
-                return DrawUnchanged();
+                var renderer = this;
+                return frame.RenderCamera(ref renderer, target, index, eye) && DrawUnchanged();
             }
             finally { drawTarget = null; }
+        }
+
+        bool IStereoCameraDraw<RenderTexture>.Render(int index, RenderTexture target, SrpCoordinatorRuntimeHost.EyeLease lease)
+        {
+            Camera.onPreRender += onPreRenderCheck;
+            try { RenderEye(index, target, drawProjection); }
+            finally { Camera.onPreRender -= onPreRenderCheck; }
+            return drawObserved == 1 && (!lease.Active || DrawUnchanged());
         }
     }
 }

@@ -404,12 +404,84 @@ namespace Ugevr
 
         SrpSingleContextEyeSession(Type renderPipelineManagerTypeOverride)
         {
+            renderLeft = RenderLeft;
+            beginLeft = BeginLeft;
+            beginRight = BeginRight;
+            endDraw = EndDraw;
+            observe = Observe;
             leftEyeCulledHandler = OnLeftEyeCulled;
             cameraEvents = SrpCameraPass.BindCameraEvents(
                 renderPipelineManagerTypeOverride,
                 HandleCameraBegin,
                 HandleCameraEnd,
                 false);
+        }
+
+        // Borrowed, URP and private HDRP cameras share one synchronous feature
+        // lifetime. HDRP begins both cameras before the first draw completes.
+        readonly Action renderLeft, beginLeft, beginRight, endDraw;
+        readonly Action<int, Camera> observe;
+        StereoDrawFeatures leftFeatures, rightFeatures;
+        StereoDrawFeatures.Scope draw;
+        Matrix4x4 leftProjection, rightProjection;
+        RenderTexture leftTarget, rightTarget;
+        EyeView sample;
+
+        internal SrpSingleContextOutcome ExecuteCameras(StereoFrameExecutor frame, ISrpSingleContextStereoBridge bridge,
+            Camera left, Camera right, ref SrpEyeView leftView, ref SrpEyeView rightView,
+            D3D11VrsCamera vrs, EyeView evidence = null, bool privateLeft = false,
+            Camera predictedLeft = null, Camera predictedRight = null)
+        {
+            if (activeBridge != null) return SrpSingleContextOutcome.NotAttempted;
+            leftTarget = leftView.Target;
+            rightTarget = rightView.Target;
+            leftFeatures = new StereoDrawFeatures(leftView.Mask, vrs);
+            rightFeatures = new StereoDrawFeatures(rightView.Mask, vrs);
+            leftProjection = leftView.Projection;
+            rightProjection = rightView.Projection;
+            sample = evidence;
+            try
+            {
+                bool shadows = frame.UseShadows;
+                var result = Execute(frame.Host, bridge, left, right, Time.frameCount,
+                    shadows ? QualitySettings.shadowDistance : 0, shadows ? QualitySettings.shadowCascades : 0,
+                    shadows && QualitySettings.shadows != ShadowQuality.Disable, !privateLeft && frame.DisableOcclusion,
+                    renderLeft, evidence == null ? null : observe, endDraw, beginRight, endDraw, beginLeft,
+                    predictedLeft, predictedRight);
+                if (result == SrpSingleContextOutcome.CompletedBothEyes &&
+                    (!right || right.enabled || !rightTarget || right.targetTexture != rightTarget || !rightTarget.IsCreated()))
+                    return SrpSingleContextOutcome.FailedMidPair;
+                if ((result == SrpSingleContextOutcome.CompletedBothEyes || result == SrpSingleContextOutcome.LeftEyeOnlyFallback) &&
+                    (!left || (privateLeft && left.enabled) || !leftTarget || left.targetTexture != leftTarget || !leftTarget.IsCreated()))
+                    return SrpSingleContextOutcome.FailedMidPair;
+                return result;
+            }
+            finally
+            {
+                try { EndDraw(); } catch { }
+                leftTarget = rightTarget = null;
+                leftFeatures = rightFeatures = default;
+                sample = null;
+            }
+        }
+
+        void RenderLeft() => activeEye0.Render();
+        void BeginLeft() => draw = leftFeatures.Begin(activeEye0, leftTarget, 0, leftProjection,
+            ignoredSibling: activeTwoPhase ? activeEye1 : null);
+        void BeginRight() => draw = rightFeatures.Begin(activeEye1, rightTarget, 1, rightProjection,
+            alreadyBegun: activeTwoPhase);
+        void EndDraw()
+        {
+            var previous = draw;
+            draw = default;
+            previous.Dispose();
+        }
+
+        void Observe(int index, Camera camera)
+        {
+            sample.Eye = index;
+            if (activeTwoPhase) sample.RecordEye(camera);
+            else sample.Observe(camera);
         }
 
         public SrpSingleContextOutcome Execute(

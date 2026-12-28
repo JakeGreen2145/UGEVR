@@ -151,7 +151,8 @@ void CopyWidePtrToAscii64(const wchar_t* chars, int32_t len, char (&dest)[64]) n
 
 Il2CppRuntimeStatus Il2CppCameraDiscovery::Initialize(
     Il2CppRuntimeApi& runtimeApi,
-    size_t arrayDataOffset) noexcept {
+    size_t arrayDataOffset,
+    bool readInjectedNames) noexcept {
     Reset();
     if (!runtimeApi.IsInitialized() || !runtimeApi.Module()) {
         return Il2CppRuntimeStatus::NotInitialized;
@@ -176,7 +177,11 @@ Il2CppRuntimeStatus Il2CppCameraDiscovery::Initialize(
     abiMode_ = probe.Select(Il2CppCameraAbiMode::Direct2018To2023, IcallPreference::PreferDirect);
     UnityIcalls calls(resolver, abiMode_);
     getAllCamerasCount_ = ResolveSingle<GetAllCamerasCountFn>(resolver, "UnityEngine.Camera::GetAllCamerasCount");
+    if (!getAllCamerasCount_)
+        getAllCamerasCount_ = ResolveSingle<GetAllCamerasCountFn>(resolver, "UnityEngine.Camera::get_allCamerasCount");
     getAllCamerasImpl_ = ResolveSingle<GetAllCamerasImplFn>(resolver, "UnityEngine.Camera::GetAllCamerasImpl");
+    if (!getAllCamerasImpl_)
+        getAllCamerasImpl_ = ResolveSingle<GetAllCamerasImplFn>(resolver, "UnityEngine.Camera::GetAllCamerasImpl(UnityEngine.Camera[])");
     calls.Bind(getMain_, main);
     calls.Bind(getDepth_, depth);
     calls.Bind(getOrthographic_, "UnityEngine.Camera::get_orthographic");
@@ -187,7 +192,8 @@ Il2CppRuntimeStatus Il2CppCameraDiscovery::Initialize(
     calls.Bind(getNearClip_, "UnityEngine.Camera::get_nearClipPlane");
     calls.Bind(getFarClip_, "UnityEngine.Camera::get_farClipPlane");
     calls.Bind(getIsActiveAndEnabled_, "UnityEngine.Behaviour::get_isActiveAndEnabled");
-    calls.Bind(getObjectName_, "UnityEngine.Object::GetName");
+    if (abiMode_ == Il2CppCameraAbiMode::Direct2018To2023 || readInjectedNames)
+        calls.Bind(getObjectName_, "UnityEngine.Object::GetName");
 
     cameraClass_ = api_->FindUnityClass("Camera");
 

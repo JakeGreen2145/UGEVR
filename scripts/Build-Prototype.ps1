@@ -1,9 +1,9 @@
-param([string]$GameManaged = $env:UGEVR_GAME_MANAGED,[string]$CompilerRoot,[string]$SdkRoot,[string]$SdkVersion,[switch]$DistributionBuild,[switch]$IncludeSymbols)
+param([string]$GameManaged = $env:UGEVR_GAME_MANAGED,[string]$CompilerRoot,[string]$SdkRoot,[string]$SdkVersion,[switch]$DistributionBuild,[switch]$IncludeSymbols,[switch]$Il2CppOnly)
 $ErrorActionPreference = 'Stop'
 if ($IncludeSymbols -and !$DistributionBuild) { throw 'IncludeSymbols requires DistributionBuild.' }
 $repo = Split-Path $PSScriptRoot -Parent
 & "$PSScriptRoot/Restore-VrSdk.ps1"
-if (-not $GameManaged -or -not (Test-Path -LiteralPath (Join-Path $GameManaged 'UnityEngine.CoreModule.dll'))) {
+if (!$Il2CppOnly -and (!$GameManaged -or !(Test-Path -LiteralPath (Join-Path $GameManaged 'UnityEngine.CoreModule.dll')))) {
     throw 'Pass -GameManaged pointing to the compatible Unity game''s Managed directory.'
 }
 $buildTools = & (Join-Path $PSScriptRoot 'Resolve-BuildTools.ps1') -CompilerRoot $CompilerRoot -SdkRoot $SdkRoot -SdkVersion $SdkVersion
@@ -11,6 +11,18 @@ $oldInclude = $env:INCLUDE
 $oldLib = $env:LIB
 Push-Location $repo
 try {
+    $um = $buildTools.Include.Split(';') | Where-Object { (Split-Path $_ -Leaf) -eq 'um' }
+    $env:INCLUDE = $buildTools.Include + ';' + (Join-Path (Split-Path $um -Parent) 'winrt')
+    $env:LIB = $buildTools.Lib
+    New-Item -ItemType Directory -Force 'build' | Out-Null
+    $linkFlags = @('/MACHINE:X64')
+    if ($DistributionBuild) { $linkFlags += '/Brepro' }
+    . "$PSScriptRoot\Il2CppModules.ps1"
+    if ($Il2CppOnly) {
+        Build-Il2CppModule (Get-Il2CppModules).StereoRuntime $buildTools.Compiler "$repo\build" $linkFlags -RequireDumpbin
+        Build-Il2CppPlayer $buildTools.Compiler "$repo\build" $linkFlags
+        return
+    }
     $buildArgs = @('build','src\UnityVRInjector.csproj','-c','Release')
     if ($GameManaged) { $buildArgs += "-p:GameManaged=$GameManaged" }
     if ($DistributionBuild) {
@@ -20,12 +32,6 @@ try {
     }
     & dotnet @buildArgs
     if ($LASTEXITCODE -ne 0) { throw 'Managed build failed' }
-    $um = $buildTools.Include.Split(';') | Where-Object { (Split-Path $_ -Leaf) -eq 'um' }
-    $env:INCLUDE = $buildTools.Include + ';' + (Join-Path (Split-Path $um -Parent) 'winrt')
-    $env:LIB = $buildTools.Lib
-    New-Item -ItemType Directory -Force 'build' | Out-Null
-    $linkFlags = @('/MACHINE:X64')
-    if ($DistributionBuild) { $linkFlags += '/Brepro' }
     . "$PSScriptRoot\RenderBridgeSources.ps1"
     $bridgeInputs = Get-RenderBridgeCoreInputs
     $prototypeBridgeInputs = $bridgeInputs[0..($bridgeInputs.Length - 2)] + @(
@@ -44,8 +50,8 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'D3D11 NVAPI VRS native build failed' }
     & $buildTools.Compiler /nologo /LD /EHsc /std:c++17 /W4 /WX /MD /O2 'src\FoveatedShadingRateImage.cpp' 'src\D3D12ShadingRateImageUploader.cpp' 'src\D3D12FoveatedVrsBridge.cpp' 'src\D3D12FoveatedVrsAbi.cpp' d3d12.lib dxgi.lib /Febuild\UgevrD3D12FoveatedVrs.dll /Fobuild/ /link @linkFlags
     if ($LASTEXITCODE -ne 0) { throw 'D3D12 foveated VRS native build failed' }
-    . "$PSScriptRoot\Il2CppModules.ps1"
     foreach ($module in (Get-Il2CppModules).Values) {
         Build-Il2CppModule $module $buildTools.Compiler "$repo\build" $linkFlags
     }
+    Build-Il2CppPlayer $buildTools.Compiler "$repo\build" $linkFlags
 } finally { $env:INCLUDE=$oldInclude; $env:LIB=$oldLib; Pop-Location }

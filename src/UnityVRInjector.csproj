@@ -7,6 +7,10 @@
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <GameManaged Condition="'$(GameManaged)' == ''">$(UGEVR_GAME_MANAGED)</GameManaged>
     <PhysicsModule>$(GameManaged)\UnityEngine.PhysicsModule.dll</PhysicsModule>
+    <AnimationModule>$(GameManaged)\UnityEngine.AnimationModule.dll</AnimationModule>
+    <WorldUiModule>$(GameManaged)\UnityEngine.UI.dll</WorldUiModule>
+    <DefineConstants Condition="Exists('$(WorldUiModule)')">$(DefineConstants);UGEVR_WORLD_UGUI</DefineConstants>
+    <DefineConstants Condition="!Exists('$(AnimationModule)')">$(DefineConstants);UGEVR_NO_ANIMATION</DefineConstants>
     <DefineConstants Condition="!Exists('$(PhysicsModule)')">$(DefineConstants);UGEVR_NO_PHYSICS</DefineConstants>
   </PropertyGroup>
   <ItemGroup>
@@ -16,9 +20,11 @@
     <Reference Include="0Harmony"><HintPath>..\vendor\BepInEx\BepInEx\core\0Harmony.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(GameManaged)\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.PhysicsModule" Condition="Exists('$(PhysicsModule)')"><HintPath>$(PhysicsModule)</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.AnimationModule" Condition="Exists('$(AnimationModule)')"><HintPath>$(AnimationModule)</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine"><HintPath>$(GameManaged)\UnityEngine.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.ImageConversionModule"><HintPath>$(GameManaged)\UnityEngine.ImageConversionModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.UIModule"><HintPath>$(GameManaged)\UnityEngine.UIModule.dll</HintPath><Private>false</Private></Reference>
+    <Reference Include="UnityEngine.UI" Condition="Exists('$(WorldUiModule)')"><HintPath>$(WorldUiModule)</HintPath><Private>false</Private></Reference>
     <Compile Include="..\sdk\roomscale\HorizontalRoomscale.cs" Link="HorizontalRoomscale.cs" />
     <Compile Include="..\sdk\roomscale\CharacterControllerRoomscale.cs;..\sdk\roomscale\HeadContact.cs" Condition="Exists('$(PhysicsModule)')" />
     <Compile Include="..\vendor\openvr_api.cs" Link="OpenVR.cs" />

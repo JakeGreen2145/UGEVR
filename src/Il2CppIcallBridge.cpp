@@ -115,6 +115,12 @@ bool ParseUnityVersion(const char* text, Il2CppUnityVersion* outVersion) {
             return false;
         }
     }
+    // Regional Unity builds can append a China revision (e.g. 2021.3.16f1c1).
+    if (parsed.releaseType == 'f' && *p == 'c') {
+        ++p;
+        uint32_t revision = 0;
+        if (!ParseUintDigits(p, revision)) return false;
+    }
     if (*p != '\0') return false;
 
     std::memcpy(parsed.raw, text, len + 1);
@@ -401,7 +407,7 @@ Il2CppStatus Il2CppIcallBridge::FinishReturnedObject(void* rawReturn, void** out
     if (abiTier_ == Il2CppAbiUnity6000Marshalled) {
         if (!exports_.marshalObject) return Il2CppSymbolUnavailable;
         *outManagedObj = exports_.marshalObject(rawReturn, exports_.user);
-        return Il2CppOk;
+        return *outManagedObj ? Il2CppOk : Il2CppSymbolUnavailable;
     }
     *outManagedObj = rawReturn;
     return Il2CppOk;

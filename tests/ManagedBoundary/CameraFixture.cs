@@ -79,7 +79,13 @@ namespace UnityEngine
             foreach(Component component in AttachedComponents) if(component is T) results.Add((T)(object)component);
         }
     }
-    public class Renderer : Component {public bool enabled=true;}
+    public class Renderer : Component
+    {
+        public bool enabled=true;
+        public Bounds bounds;
+        public Material sharedMaterial;
+        public Rendering.ShadowCastingMode shadowCastingMode;
+    }
     public static class Resources
     {
         public static System.Collections.Generic.List<Object> Extras=new System.Collections.Generic.List<Object>();
@@ -123,7 +129,7 @@ namespace UnityEngine
         public override bool Equals(object other) {return other is Vector3 v && x==v.x && y==v.y && z==v.z;}
         public override int GetHashCode() {return x.GetHashCode()^y.GetHashCode()^z.GetHashCode();}
     }
-    public struct Quaternion {
+    public partial struct Quaternion {
         public float x,y,z,w; public Quaternion(float x,float y,float z,float w) {this.x=x;this.y=y;this.z=z;this.w=w;}
         public static float Dot(Quaternion a,Quaternion b) {return a.x*b.x+a.y*b.y+a.z*b.z+a.w*b.w;}
         public static bool operator ==(Quaternion a,Quaternion b) {return Dot(a,b)>.999999f;}
@@ -212,6 +218,9 @@ namespace UnityEngine
     public class Sprite : Object {public Texture texture;}
     public class Material : Object
     {
+        public float Alpha=1;
+        public bool HasProperty(int id) => id==Shader.PropertyToID("_Color");
+        public Color GetColor(int id) => new Color {a=Alpha};
         public Shader shader;
         public Texture mainTexture;
         public Material() : this(new Shader()) {}

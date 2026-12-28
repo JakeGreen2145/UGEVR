@@ -2,6 +2,7 @@ using System;
 using System.Threading;
 using Ugevr.Il2Cpp;
 using Ugevr.Il2CppTests;
+using static Ugevr.Il2CppTests.ClientContract;
 
 namespace Ugevr.Il2CppSceneDiscoveryTests
 {
@@ -9,11 +10,6 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
     {
         const uint kStripAll = 1u << 0;
         const uint kFaultOnActiveScene = 1u << 2;
-
-        static void Require(bool condition, string message)
-        {
-            if (!condition) throw new InvalidOperationException("ASSERT FAILED: " + message);
-        }
 
         static void RunSuite(string runtimeDllPath, string mockDllPath, bool isUnity6000)
         {
@@ -24,21 +20,11 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
             mock.ResetState(0u);
             using (var client = new Il2CppSceneDiscoveryClient(runtimeDllPath))
             {
-                Require(client.LoadedAbiVersion == Il2CppSceneDiscoveryClient.ExpectedAbiVersion, $"{label}: ABI mismatch");
-
-                UgevrIl2CppSceneInitParamsNative badVer = default;
-                badVer.StructSize = (uint)sizeof(UgevrIl2CppSceneInitParamsNative);
-                badVer.AbiVersion = 99u;
-                badVer.GameAssemblyModule = mock.Handle;
-                Require(client.InitializeRaw(ref badVer) == UgevrIl2CppSceneStatus.AbiVersionMismatch,
-                    $"{label}: expected AbiVersionMismatch");
-
-                UgevrIl2CppSceneInitParamsNative badSz = default;
-                badSz.StructSize = 8u;
-                badSz.AbiVersion = Il2CppSceneDiscoveryClient.ExpectedAbiVersion;
-                badSz.GameAssemblyModule = mock.Handle;
-                Require(client.InitializeRaw(ref badSz) == UgevrIl2CppSceneStatus.StructSizeMismatch,
-                    $"{label}: expected StructSizeMismatch");
+                CheckHeaders(label, client.LoadedAbiVersion, Il2CppSceneDiscoveryClient.ExpectedAbiVersion, 8u,
+                    client.InitializeRaw, (size, version) => new UgevrIl2CppSceneInitParamsNative
+                    {
+                        StructSize = size, AbiVersion = version, GameAssemblyModule = mock.Handle
+                    }, UgevrIl2CppSceneStatus.AbiVersionMismatch, UgevrIl2CppSceneStatus.StructSizeMismatch);
 
                 Require(client.Initialize(mock.Handle) == UgevrIl2CppSceneStatus.Ok, $"{label}: Initialize failed");
                 Require(client.Initialize(mock.Handle) == UgevrIl2CppSceneStatus.AlreadyInitialized,
@@ -97,26 +83,14 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
                     $"{label}: additive unload mismatch");
 
                 // Wrong-thread enforcement on PollScene/Shutdown + concurrent ReadDiagnostics.
-                UgevrIl2CppSceneStatus wtPoll = UgevrIl2CppSceneStatus.Ok;
-                UgevrIl2CppSceneStatus wtShut = UgevrIl2CppSceneStatus.Ok;
-                UgevrIl2CppSceneStatus bgDiagSt = UgevrIl2CppSceneStatus.Busy;
-                UgevrIl2CppSceneDiagnosticsNative bgDiag = default;
-                var bg = new Thread(() =>
-                {
-                    wtPoll = client.PollScene(out _);
-                    wtShut = client.Shutdown();
-                    bgDiagSt = client.ReadDiagnostics(out bgDiag);
-                });
-                bg.Start();
-                bg.Join();
-                Require(wtPoll == UgevrIl2CppSceneStatus.WrongThread && wtShut == UgevrIl2CppSceneStatus.WrongThread,
-                    $"{label}: wrong-thread refusal failed");
                 uint expectedAbiMode = isUnity6000
                     ? (uint)UgevrIl2CppSceneAbiMode.Marshalled6000
                     : (uint)UgevrIl2CppSceneAbiMode.Direct2018To2023;
-                Require(bgDiagSt == UgevrIl2CppSceneStatus.Ok && bgDiag.Initialized == 1 &&
+                CheckWorker(label, UgevrIl2CppSceneStatus.WrongThread,
+                    () => client.ReadDiagnostics(out var bgDiag) == UgevrIl2CppSceneStatus.Ok && bgDiag.Initialized == 1 &&
                         bgDiag.AbiMode == expectedAbiMode && bgDiag.CurrentGeneration == 5u,
-                    $"{label}: concurrent ReadDiagnostics mismatch");
+                    () => client.PollScene(out _),
+                    client.Shutdown);
 
                 // 1,000-frame steady-state 0 B managed allocation check + 0 name queries.
                 for (int w = 0; w < 5; w++)
@@ -207,26 +181,6 @@ namespace Ugevr.Il2CppSceneDiscoveryTests
             Console.WriteLine($"Il2CppSceneDiscoveryClient live P/Invoke suite passed ({label}, 1000-frame 0 B allocs)");
         }
 
-        static int Main(string[] args)
-        {
-            if (args.Length < 3)
-            {
-                Console.Error.WriteLine("Usage: Il2CppSceneDiscovery.exe <runtimeDll> <mock2021Dll> <mock6000Dll>");
-                return 2;
-            }
-
-            try
-            {
-                RunSuite(args[0], args[1], isUnity6000: false);
-                RunSuite(args[0], args[2], isUnity6000: true);
-                Console.WriteLine("All Il2CppSceneDiscoveryClient live C#->C++ tests passed (Direct 2018-2023 + Unity 6000 _Injected)");
-                return 0;
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine(ex.ToString());
-                return 1;
-            }
-        }
+        static int Main(string[] args) => RunBoth(args, "Il2CppSceneDiscovery", RunSuite);
     }
 }

@@ -1,6 +1,8 @@
 using System;
 using System.Collections.Generic;
 using System.Reflection;
+using System.Reflection.Emit;
+using HarmonyLib;
 using System.Runtime.CompilerServices;
 using Ugevr;
 using UnityEngine;
@@ -68,6 +70,12 @@ namespace UnityEngine.Rendering
 
     public struct ScriptableRenderContext
     {
+        internal D3D11VrsRenderGraphChecks.RendererList2022 CreateRendererList(
+            ref D3D11VrsRenderGraphChecks.RendererListParams2022 value) =>
+            new D3D11VrsRenderGraphChecks.RendererList2022 { index = 37, frame = 12 };
+        internal D3D11VrsRenderGraphChecks.RendererList2022 CreateRendererList(
+            D3D11VrsRenderGraphChecks.RendererListDescLegacy value) =>
+            new D3D11VrsRenderGraphChecks.RendererList2022 { index = 37, frame = 12 };
         internal void DrawRendererList(D3D11VrsRenderGraphChecks.RendererList2022 list) { }
         internal int ExecutedBuffers;
         internal CommandBuffer LastBuffer;
@@ -135,7 +143,7 @@ static class D3D11VrsRenderGraphChecks
         internal uint type;
     }
 
-    struct RendererListParams2022
+    internal struct RendererListParams2022
     {
         public DrawingSettings drawSettings;
         public FilteringSettings filteringSettings;
@@ -152,7 +160,7 @@ static class D3D11VrsRenderGraphChecks
         internal uint contextID;
     }
 
-    struct RendererListDescLegacy
+    internal struct RendererListDescLegacy
     {
         public RenderQueueRange renderQueueRange;
         internal ShaderTagId passName;
@@ -500,6 +508,27 @@ static class D3D11VrsRenderGraphChecks
 
     public static void Run(Action<bool, string> check)
     {
+        // Exercise the real struct-return stack shape in both Unity calling conventions.
+        foreach (var create in typeof(ScriptableRenderContext).GetMethods(BindingFlags.NonPublic | BindingFlags.Instance))
+        {
+            if (create.Name != "CreateRendererList") continue;
+            var method = new DynamicMethod("CreateList", typeof(RendererList2022), Type.EmptyTypes, typeof(D3D11VrsRenderGraphChecks), true);
+            var il = method.GetILGenerator();
+            var arg = create.GetParameters()[0].ParameterType;
+            il.Emit(OpCodes.Ldloca, il.DeclareLocal(typeof(ScriptableRenderContext)));
+            il.Emit(arg.IsByRef ? OpCodes.Ldloca : OpCodes.Ldloc, il.DeclareLocal(arg.IsByRef ? arg.GetElementType() : arg));
+            int calls = 0;
+            foreach (var code in D3D11VrsRenderGraphDraws.ObserveLists(new[] { new CodeInstruction(OpCodes.Call, create) }, il))
+            {
+                if (code.operand is MethodInfo target) { ++calls; il.Emit(code.opcode, target); }
+                else if (code.operand is LocalBuilder local) il.Emit(code.opcode, local);
+                else il.Emit(code.opcode);
+            }
+            il.Emit(OpCodes.Ret);
+            var actual = ((Func<RendererList2022>)method.CreateDelegate(typeof(Func<RendererList2022>)))();
+            check(calls == 2 && actual.index == 37 && actual.frame == 12, "RenderGraph observer preserves native list result for " + arg);
+        }
+
         // 1. Fail-closed on Unity 2019.4 / environments without DrawRendererList.
         check(D3D11VrsRenderGraphDraws.TryCreate(new D3D11VrsRenderGraphDraws.PassTags(false)) == null,
             "TryCreate fails closed with null when DrawRendererList is absent (Unity 2019.4 safety)");

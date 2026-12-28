@@ -348,6 +348,73 @@ namespace Ugevr
             return true;
         }
 
+        [ThreadStatic] static bool observedCreation;
+
+        bool PatchCreation(Targets targets, Type list)
+        {
+            // Mono's detour ABI for a struct receiver returning a large struct
+            // can corrupt the hidden return buffer. Keep Unity's call intact
+            // and observe the result in its void RenderGraph caller instead.
+            var create = targets.CreateFromParams ?? targets.CreateFromDesc;
+            if (create == null) return false;
+            if (!create.DeclaringType.IsValueType)
+                return PatchCreate(targets.CreateFromParams, list, true) ||
+                    PatchCreate(targets.CreateFromDesc, list, false);
+
+            var registry = FindType("UnityEngine.Rendering.RenderGraphModule.RenderGraphResourceRegistry") ??
+                FindType("UnityEngine.Experimental.Rendering.RenderGraphModule.RenderGraphResourceRegistry");
+            if (registry == null) return false;
+            foreach (var method in registry.GetMethods(AnyInstance))
+            {
+                if (method.Name != "CreateRendererLists" || method.ReturnType != typeof(void) ||
+                    method.ContainsGenericParameters || method.GetMethodBody() == null) continue;
+                var transpiler = typeof(D3D11VrsRenderGraphDraws).GetMethod(nameof(ObserveLists), AnyStatic);
+                observedCreation = false;
+                hookBackend.Patch(method, null, null, transpiler, null);
+                patched.Add(method);
+                if (observedCreation) return true;
+            }
+            return false;
+        }
+
+        internal static IEnumerable<CodeInstruction> ObserveLists(IEnumerable<CodeInstruction> instructions, ILGenerator generator)
+        {
+            foreach (var code in instructions)
+            {
+                var call = code.operand as MethodInfo;
+                if (code.opcode != OpCodes.Call || call == null || call.Name != "CreateRendererList" ||
+                    call.DeclaringType != typeof(ScriptableRenderContext) || !call.ReturnType.IsValueType ||
+                    call.ReturnType == typeof(void) || call.GetParameters().Length != 1 ||
+                    code.labels.Count != 0 || code.blocks.Count != 0)
+                {
+                    yield return code;
+                    continue;
+                }
+                var arg = call.GetParameters()[0].ParameterType;
+                bool byRef = arg.IsByRef;
+                var input = byRef ? arg.GetElementType() : arg;
+                if (!input.IsValueType || !(byRef ? EnsureParamsChecker(input) : EnsureDescChecker(input)))
+                {
+                    yield return code;
+                    continue;
+                }
+                var observe = typeof(D3D11VrsRenderGraphDraws)
+                    .GetMethod(byRef ? nameof(AfterCreateParams) : nameof(AfterCreateDesc), AnyStatic)
+                    .MakeGenericMethod(input, call.ReturnType);
+                observedCreation = true;
+                var source = generator.DeclareLocal(arg);
+                var result = generator.DeclareLocal(call.ReturnType);
+                yield return new CodeInstruction(OpCodes.Dup);
+                yield return new CodeInstruction(OpCodes.Stloc, source);
+                yield return code;
+                yield return new CodeInstruction(OpCodes.Stloc, result);
+                yield return new CodeInstruction(byRef ? OpCodes.Ldloc : OpCodes.Ldloca, source);
+                yield return new CodeInstruction(OpCodes.Ldloca, result);
+                yield return new CodeInstruction(OpCodes.Call, observe);
+                yield return new CodeInstruction(OpCodes.Ldloc, result);
+            }
+        }
+
         bool PatchCreate(MethodInfo target, Type list, bool fromParams)
         {
             if (target == null || IsUnsafeMonoStructReturn(target, monoRuntime)) return false;

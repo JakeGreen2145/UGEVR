@@ -1,6 +1,8 @@
+using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Imaging;
 using System.Security.Cryptography;
+using System.Text;
 using UGEVR.Frontend;
 
 static void Check(bool condition, string message)
@@ -19,14 +21,28 @@ static void Manifest(string library, uint id, string installed, string name, uin
         $"\"AppState\" {{ \"appid\" \"{embedded ?? id}\" \"name\" {Quote(name)} \"installdir\" {Quote(installed)} \"StateFlags\" \"4\" }}");
 }
 
-static string Player(string library, string installed, string executable, bool unity = true, string? nested = null)
+static string Player(string library, string installed, string executable, bool unity = true, string? nested = null) =>
+    PlayerAt(Path.Combine(library, "steamapps", "common", installed, nested ?? ""), executable, unity);
+
+static string PlayerAt(string path, string executable, bool unity = true)
 {
-    var path = Path.Combine(library, "steamapps", "common", installed, nested ?? "");
     Directory.CreateDirectory(Path.Combine(path, executable + "_Data"));
     if (unity) File.WriteAllText(Path.Combine(path, "UnityPlayer.dll"), "");
     var player = Path.Combine(path, executable + ".exe");
     File.WriteAllText(player, "");
     return player;
+}
+
+static void Junction(string link, string target)
+{
+    using var process = Process.Start(new ProcessStartInfo("cmd.exe", $"/d /c mklink /J \"{link}\" \"{target}\"")
+    {
+        UseShellExecute = false,
+        RedirectStandardOutput = true
+    })!;
+    var output = process.StandardOutput.ReadToEnd();
+    process.WaitForExit();
+    if (process.ExitCode != 0) throw new InvalidOperationException(output);
 }
 
 static Dictionary<string, string> Snapshot(string root) => Directory.EnumerateFiles(root, "*", SearchOption.AllDirectories)
@@ -72,6 +88,63 @@ try
     Check(storeLibrary.Read().Games.Select(g => g.Store).SequenceEqual(new[] { epicGame.Store, gogGame.Store }),
         "store labels survive saving and reopening the library");
 
+    var drive = Path.Combine(temp.FullName, "Xbox drive");
+    var customRoot = Path.Combine(drive, "Games", "Custom Xbox");
+    var fallbackRoot = Path.Combine(drive, "XboxGames");
+    var gdk = Path.Combine(customRoot, "GDK folder", "Content");
+    var gdkExe = PlayerAt(Path.Combine(gdk, "Win64"), "Game");
+    _ = PlayerAt(gdk, "Launcher");
+    File.WriteAllText(Path.Combine(gdk, "MicrosoftGame.config"), """
+        <Game>
+          <Identity Name="Studio.Gdk" Publisher="CN=Studio" />
+          <ExecutableList><Executable Name="Win64\Game.exe" /></ExecutableList>
+          <ShellVisuals DefaultDisplayName="GDK &amp; Unity" />
+        </Game>
+        """);
+    var appx = Path.Combine(fallbackRoot, "Appx folder");
+    var appxExe = PlayerAt(appx, "Appx");
+    const string appxXml = """
+        <Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10">
+          <Identity Name="Studio.Appx" Publisher="CN=Studio" />
+          <Properties><DisplayName>Appx Unity</DisplayName></Properties>
+        </Package>
+        """;
+    File.WriteAllText(Path.Combine(appx, "AppxManifest.xml"), appxXml);
+    var localized = Path.Combine(fallbackRoot, "Localized folder");
+    var localizedExe = PlayerAt(localized, "Localized");
+    File.WriteAllText(Path.Combine(localized, "AppxManifest.xml"),
+        "<Package><Properties><DisplayName>ms-resource:Game</DisplayName></Properties></Package>");
+    File.WriteAllLines(Path.Combine(localized, "Localized_Data", "app.info"), ["Studio", "Unity Product"]);
+    var folderOnly = PlayerAt(Path.Combine(fallbackRoot, "Folder Title", "Content"), "Untitled");
+    _ = PlayerAt(Path.Combine(fallbackRoot, "Native", "Content"), "Native", unity: false);
+    _ = PlayerAt(Path.Combine(fallbackRoot, "Unmarked"), "Unmarked");
+    var movedRoot = Path.Combine(temp.FullName, "Moved Xbox");
+    var moved = Path.Combine(movedRoot, "Renamed");
+    _ = PlayerAt(moved, "Appx");
+    File.WriteAllText(Path.Combine(moved, "AppxManifest.xml"), appxXml);
+
+    var marker = Path.Combine(drive, ".GamingRoot");
+    byte[] headerBytes = [0x52, 0x47, 0x42, 0x58, 1, 0, 0, 0];
+    File.WriteAllBytes(marker, [.. headerBytes, .. Encoding.Unicode.GetBytes("\\Games\\Custom Xbox\0..\\Outside\0C:\\Outside\0")]);
+    var xboxRoots = StoreGameDiscovery.XboxRoots([drive]).ToArray();
+    Check(xboxRoots.SequenceEqual(new[] { customRoot, fallbackRoot }),
+        "Xbox reads the drive-relative .GamingRoot path and retains the fixed-drive fallback");
+    File.WriteAllBytes(marker, [0xff, .. headerBytes]);
+    Check(StoreGameDiscovery.XboxRoots([drive]).SequenceEqual(new[] { fallbackRoot }),
+        "invalid .GamingRoot metadata leaves the XboxGames fallback available");
+
+    var xboxBefore = Snapshot(drive);
+    var xbox = StoreGameDiscovery.DiscoverXbox([.. xboxRoots, fallbackRoot + "\\", movedRoot])
+        .ToDictionary(game => game.Executable);
+    Check(xbox.Count == 4 && xbox[gdkExe].Name == "GDK & Unity" && xbox[appxExe].Name == "Appx Unity" &&
+        xbox[localizedExe].Name == "Unity Product" && xbox[folderOnly].Name == "Folder Title" &&
+        xbox.Values.All(game => game.Store == "Xbox" && game.GameId.StartsWith("assigned:", StringComparison.Ordinal) &&
+            Guid.TryParseExact(game.GameId["assigned:".Length..], "D", out _)),
+        "Xbox verifies Unity players in both layouts and uses configuration, manifest, Unity and folder titles");
+    Check(StoreGameDiscovery.DiscoverXbox([movedRoot]).Single().GameId == xbox[appxExe].GameId &&
+        xboxBefore.OrderBy(x => x.Key).SequenceEqual(Snapshot(drive).OrderBy(x => x.Key)),
+        "Xbox deduplicates repeated roots and package identities, with stable IDs and read-only discovery");
+
     var steam = Path.Combine(temp.FullName, "Steam");
     var secondary = Path.Combine(temp.FullName, "Library with spaces");
     var legacy = Path.Combine(temp.FullName, "Legacy");
@@ -105,6 +178,30 @@ try
     File.WriteAllText(libraries, "\"libraryfolders\" {");
     Check(SteamGameDiscovery.Discover(steam).Select(game => game.AppId).SequenceEqual(new uint[] { 100 }),
         "malformed library list retains default Steam library");
+    File.WriteAllText(libraries, vdf);
+
+    const string unc = @"\\TRUENAS\games\SteamLibrary";
+    Check(SteamGameDiscovery.IsDiscoveryPath(unc) && SteamGameDiscovery.IsDiscoveryPath(@"\\TRUENAS\games") &&
+        new[] { @"\\?\C:\foo", @"\\.\pipe\x", @"\\server", @"\\server\..\evil", @"C:\Games\..\Outside",
+            "C:\\Games\\bad\tname", @"C:Steam", @"Steam\Library" }.All(path => !SteamGameDiscovery.IsDiscoveryPath(path)),
+        "discovery accepts standard UNC shares and rejects device, incomplete, relative and traversal paths");
+    var nas = Path.Combine(temp.FullName, "NAS fixture");
+    Manifest(nas, 900, "Linked Game", "NAS Unity");
+    var linkedInstall = Path.Combine(nas, "steamapps", "common", "Linked Game");
+    Directory.CreateDirectory(linkedInstall);
+    var target = Path.Combine(temp.FullName, "Junction target");
+    _ = PlayerAt(target, "NasPlayer");
+    var linkedPlayer = Path.Combine(linkedInstall, "Win64");
+    Junction(linkedPlayer, target);
+    try
+    {
+        File.WriteAllText(libraries, $"\"libraryfolders\" {{ \"1\" {{ \"path\" {Quote(unc)} }} }}");
+        var nasGame = SteamGameDiscovery.Discover(steam, path => path == unc ? nas :
+            throw new InvalidOperationException($"Unexpected library path {path}")).Single(game => game.AppId == 900);
+        Check(nasGame.Name == "NAS Unity" && nasGame.Executable == Path.Combine(linkedPlayer, "NasPlayer.exe"),
+            "Steam parses an escaped UNC root and discovers the fixture player through a directory junction");
+    }
+    finally { Directory.Delete(linkedPlayer); }
     File.WriteAllText(libraries, vdf);
 
     var store = new DesktopLibraryStore(Path.Combine(temp.FullName, "Desktop", "library.json"));

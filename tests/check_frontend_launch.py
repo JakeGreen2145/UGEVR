@@ -44,7 +44,7 @@ class Launch(unittest.TestCase):
             write(metadata, struct.pack('<II', 0xfab11baf, 24))
             refusal = run(confirm, 2)
             self.assertIn('Adapter preflight refused (il2cpp_host_unavailable)', refusal)
-            self.assertIn('IL2CPP launch is unsupported', refusal)
+            self.assertIn('missing_direct_icall_exports', refusal)
             self.assertNotIn('Type LAUNCH', refusal)
             module.unlink()
             metadata.unlink()
@@ -52,6 +52,12 @@ class Launch(unittest.TestCase):
             write(game/'Player_Data/Managed'/core.name, core.read_bytes())
             mono = game/'MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll'
             write(mono, native(exports=['mono_get_root_domain', 'mono_runtime_invoke'], dll=True))
+            proxy = game/'winhttp.dll'
+            write(proxy, native(dll=True))
+            refusal = run(confirm, 2)
+            self.assertIn('Loader preflight refused (partial_or_unknown)', refusal)
+            self.assertNotIn('Type LAUNCH', refusal)
+            proxy.unlink()
             self.assertIn('Cancelled', run('LAUNCH Other.exe', 2))
             self.assertIn('retry-launch', run(confirm, 2, '--retry-session-dir', str(scope/'old')))
             self.assertIn('Adapter inputs changed', run(confirm, 2, '--expected-adapter-sha256', '0'*64))

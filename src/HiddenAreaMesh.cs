@@ -48,13 +48,15 @@ namespace Ugevr
 
         readonly Eye[] eyes = { new Eye(), new Eye() };
         readonly Reader read;
-        readonly RenderPipelineKind pipeline;
-        readonly bool enabled;
+        RenderPipelineKind pipeline;
+        bool enabled;
         readonly Action<string> logInfo;
+        internal Action<string> ReportAvailability { get; set; }
         readonly Func<int, int, IntPtr> prepareNative;
         Material material;
         Shader shader;
         bool failed, reported, triedMaterial, managedReady;
+        string reportedFailure;
         HiddenAreaSrp srp;
         Eye active;
         Camera camera;
@@ -75,6 +77,18 @@ namespace Ugevr
             this.enabled = enabled;
             this.logInfo = logInfo;
             this.prepareNative = prepareNative;
+        }
+
+        // The OpenXR owner and its eye renderer share this instance. Keep the
+        // reference stable, but retire all hooks and meshes on asset replacement.
+        internal void RebindPipeline(RenderPipelineKind kind, bool requested)
+        {
+            if (active != null) throw new InvalidOperationException("Cannot replace an active hidden-area pass.");
+            Dispose();
+            pipeline = kind;
+            enabled = requested;
+            reported = false;
+            reportedFailure = null;
         }
 
         static IntPtr PrepareNative(int eye, int reversedZ)
@@ -119,11 +133,11 @@ namespace Ugevr
 
         void ReportFailure(string reason)
         {
-            if (!reported && logInfo != null)
-            {
-                reported = true;
-                logInfo("HIDDEN_AREA active=False reason=" + reason);
-            }
+            if (reportedFailure == reason) return;
+            reported = true;
+            reportedFailure = reason;
+            ReportAvailability?.Invoke(reason);
+            logInfo?.Invoke("HIDDEN_AREA active=False reason=" + reason);
         }
 
         bool Prepare(Eye eye, int index, RenderTexture expected)
@@ -139,7 +153,7 @@ namespace Ugevr
                 eye.Generation = version;
                 // A spectator can suppress the other eye's pass. Check its
                 // mask before reporting that the runtime supplied no mesh.
-                if (!reported && logInfo != null &&
+                if ((!reported || reportedFailure == null) && (logInfo != null || ReportAvailability != null) &&
                     read(index ^ 1, IntPtr.Zero, 0, out count, out version) == 1 && version != 0 &&
                     (count <= 0 || count > 65532 || count % 3 != 0))
                     ReportFailure("no_mesh");
@@ -236,13 +250,14 @@ namespace Ugevr
                     if (srp == null) srp = new HiddenAreaSrp(pipeline);
                     srp.Begin(this, pipeline);
                 }
-                if (!reported && logInfo != null)
-                {
-                    reported = true;
-                    logInfo("HIDDEN_AREA active=True mode=" + (managedReady ? "managed" : "nativeD3D11") +
-                        " eye=" + index + " tris=" + active.TriangleCount);
-                }
+                activeIndex = index;
+                if (attached > 0) ReportActive();
                 return new Scope(this);
+            }
+            catch (NotSupportedException)
+            {
+                Stop("pipeline_hook_unavailable");
+                return default(Scope);
             }
             catch (Exception)
             {
@@ -251,11 +266,29 @@ namespace Ugevr
             }
         }
 
+        internal Camera ActiveCamera => camera;
+        int activeIndex;
+
+        void ReportActive()
+        {
+            if (!reported || reportedFailure != null)
+            {
+                reported = true;
+                reportedFailure = null;
+                ReportAvailability?.Invoke(null);
+                logInfo?.Invoke("HIDDEN_AREA active=True mode=" + (managedReady ? "managed" : "nativeD3D11") +
+                    " eye=" + activeIndex + " tris=" + active.TriangleCount);
+            }
+        }
+
         internal void Record(Camera rendering, CommandBuffer commands)
         {
             if (active != null && rendering && rendering == camera && target && rendering.targetTexture == target &&
                 target.IsCreated() && target.depth > 0)
+            {
                 Record(active, commands);
+                ReportActive();
+            }
         }
 
         void Record(Eye eye, CommandBuffer commands)

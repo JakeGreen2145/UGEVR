@@ -194,9 +194,12 @@ void Il2CppStereoRuntimeHost::PrepareEyeEvents(const UgevrIl2CppPerformanceOptio
         const auto status = api->initialize(resource, &vrsOwner_, &callback);
         vrsCallback_ = reinterpret_cast<void*>(callback);
         // Busy can return a cleanup callback from the previous session.
-        if (status != 0 && callback) {
-            events.vrsCallback = vrsCallback_;
-            events.vrsCleanupEvent = kUgevrNvCleanupEvent;
+        if (status != 0 || !vrsOwner_ || !callback) {
+            if (callback) {
+                events.vrsCallback = vrsCallback_;
+                events.vrsCleanupEvent = kUgevrNvCleanupEvent;
+            }
+            StopVrs();
             return;
         }
         vrsDevice_ = device;

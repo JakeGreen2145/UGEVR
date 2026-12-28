@@ -134,7 +134,8 @@ public partial class Injector
     void RequireV5Ownership()
     {
         if (!OwnsOpenXR()) throw new InvalidOperationException("V5 ownership lost.");
-        V5MonoOptions.RequireRuntime(ViewmodelPass.BuiltIn,
+        resolved.RefreshPipeline(UnityPipelineAccess.GetPipeline);
+        V5MonoOptions.RequireRuntime(resolved.Pipeline.IsBuiltIn,
             SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D12,
             QualitySettings.activeColorSpace == ColorSpace.Linear);
     }
@@ -151,7 +152,7 @@ public partial class Injector
         RequireStandalone(path, plugin);
         RequireV5Ownership();
         BindStandalonePresentation();
-        resolved.ReportVrs(false, false, false);
+        resolved.ReportVrs(false, false);
         v5 = retainedV5 = new V5Lease(path, resolved.Route.Resolve4x, resolved.Route.ScaleMilli, srpCoordinator);
         v5.SelectTargets = SelectOpenXrTargets;
         v5.Start(desktopSuppression);

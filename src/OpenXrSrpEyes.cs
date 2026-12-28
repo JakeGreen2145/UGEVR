@@ -76,20 +76,10 @@ namespace Ugevr
                     }
 
                     if (frame.DisableOcclusion) source.useOcclusionCulling = false;
-                    var projection = view.projectionMatrix;
-                    var rightProjection = right.projectionMatrix;
-                    var pose = right.transform;
-                    if (pass is UniversalCameraPass urp)
-                        return urp.TryRenderSingleContextPair(source, null, asset,
-                            view.targetTexture, projection,
-                            right.targetTexture, pose.position, pose.rotation, right.worldToCameraMatrix,
-                            rightProjection, rightProjection, frame, features.Mask, features.Mask, features.Vrs, view, right);
-
-                    return ((HighDefinitionCameraPass)pass).TryRenderSingleContextPair(source, null, asset,
-                        view.targetTexture, view.transform.position, view.transform.rotation,
-                        view.worldToCameraMatrix, projection, projection,
-                        right.targetTexture, pose.position, pose.rotation, right.worldToCameraMatrix,
-                        rightProjection, rightProjection, frame, features.Mask, features.Mask, features.Vrs, view, right);
+                    var leftEyeView = new SrpEyeView(view, view.targetTexture, view.projectionMatrix, features.Mask);
+                    var rightEyeView = new SrpEyeView(right, right.targetTexture, right.projectionMatrix, features.Mask);
+                    return pass.TryRenderPair(source, null, asset, ref leftEyeView, ref rightEyeView,
+                        frame, features.Vrs, view, right);
                 }
                 finally
                 {

@@ -10,18 +10,21 @@ namespace Ugevr
         internal Injector UiOwner { get; set; }
         internal long UiSelection { get; set; }
         OverlayCanvasScope hud;
+        OverlayCanvasScope.RectBuffer hudLease;
 
         partial void BeginHud(OpenXRStereo pair)
         {
             if (UiOwner == null) return;
-            hud = UiOwner.CreateOpenXrHud(eye);
+            hudLease = UiOwner.BeginScreenUiSnapshot();
+            if (hudLease == null) return;
+            hud = UiOwner.CreateOpenXrHud(eye, selection.Current, hudLease);
             if (hud != null) UiOwner.PlaceOpenXrHud(hud, pair,
                 MotionAnchor ?? Injector.CameraAnchor(selection.Current), origin, UiSelection);
         }
 
         partial void BeforeHudEye(int index)
         {
-            if (hud == null || hud.SelectedCount == 0) return;
+            if (hud == null || !hud.HasUi) return;
             hud.ApplyMaskTo(eye);
             hud.ApplyEye(index);
             hud.ValidateLayerExclusive("before OpenXR scene");
@@ -29,7 +32,7 @@ namespace Ugevr
 
         partial void DrawHudEye(int index, RenderTexture target)
         {
-            if (hud != null && hud.SelectedCount != 0)
+            if (hud != null && hud.HasUi)
                 UiOwner.RenderOpenXrHud(hud, eye, index, target);
         }
 
@@ -37,12 +40,20 @@ namespace Ugevr
         {
             var scope = hud;
             hud = null;
-            if (scope == null) return;
-            try { scope.Dispose(); }
-            finally { scope.RebuildRestoredGeometry(); }
-            scope.ValidateInactiveCanvases("after OpenXR desktop restoration");
-            if (scope.RestorationConflicts != 0)
-                throw new InvalidOperationException("OpenXR HUD restoration failed. " + scope.RestorationError);
+            try
+            {
+                if (scope == null) return;
+                try { scope.Dispose(); }
+                finally { scope.RebuildRestoredGeometry(); }
+                scope.ValidateInactiveCanvases("after OpenXR desktop restoration");
+                if (scope.RestorationConflicts != 0)
+                    throw new InvalidOperationException("OpenXR HUD restoration failed. " + scope.RestorationError);
+            }
+            finally
+            {
+                hudLease?.Dispose();
+                hudLease = null;
+            }
         }
     }
 }
@@ -200,18 +211,23 @@ public partial class Injector
         finally { xrPanelEyes[0] = xrPanelEyes[1] = null; }
     }
 
-    internal OverlayCanvasScope CreateOpenXrHud(Camera view)
+    internal OverlayCanvasScope.RectBuffer BeginScreenUiSnapshot()
     {
-        if (!overlaySettings.CaptureScreenCameraCanvases) return null;
+        return overlaySettings.CaptureScreenCameraCanvases ? overlayRects.Begin() : null;
+    }
+
+    internal OverlayCanvasScope CreateOpenXrHud(Camera view, Camera desktop, OverlayCanvasScope.RectBuffer buffer)
+    {
         return new OverlayCanvasScope(view, unitsPerMeter, overlaySettings.OverlayPlaneMeters, false,
-            overlaySettings.OverlayWidthMeters, false, null, false, 0, UiPanelClipping.None, null, screenCameraCanvases: true);
+            overlaySettings.OverlayWidthMeters, false, null, false, 0, UiPanelClipping.None, null, buffer: buffer,
+            screenCameraCanvases: true, desktopCamera: desktop);
     }
 
     internal void PlaceOpenXrHud(OverlayCanvasScope scope, OpenXRStereo pair, RigidPose anchor,
         TrackingOrigin calibration, long selection)
     {
         var placement = quickHudPlacement ?? overlayPlacement;
-        if (scope.SelectedCount == 0) { placement?.Clear(); return; }
+        if (!scope.HasUi) { placement?.Clear(); return; }
         if (!overlayCamera)
         {
             var owner = new GameObject("UGEVR OpenXR HUD") { hideFlags = HideFlags.HideAndDontSave };

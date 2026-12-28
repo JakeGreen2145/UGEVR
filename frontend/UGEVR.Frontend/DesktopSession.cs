@@ -9,6 +9,8 @@ internal static partial class Program
 {
     internal sealed partial class DesktopLibrary
     {
+        readonly Button recenter = ActionButton("Recenter"), stop = ActionButton("Stop");
+        (string Directory, Identity Target)? stopTarget;
         readonly Label connection = new() { AutoSize = true, Text = "No VR session", UseMnemonic = false };
         readonly Button toggleVr = new() { AutoSize = true, Visible = false };
         readonly Button exportSupport = new() { Text = "Export support bundle", AutoSize = true, Enabled = false };
@@ -35,26 +37,31 @@ internal static partial class Program
             trackingView = view;
             trackingDirectory = view != null ? directory : null;
             refreshTrackingEvidence?.Invoke();
+            UpdateSummary();
         }
         (string Directory, Identity Target, long Revision, bool Resume, bool RecoverCancelled)? action;
         (Identity Target, long Ticks, ulong Pairs)? previousCadence;
 
         void AddSessionBar(Panel footer)
         {
-            var line = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(16, 0, 16, 4) };
+            var line = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(20, 8, 20, 8) };
             connection.MaximumSize = new System.Drawing.Size(ClientSize.Width - 48, 0);
             ClientSizeChanged += (_, _) => connection.MaximumSize = new System.Drawing.Size(Math.Max(1, ClientSize.Width - 48), 0);
+            connection.Margin = new Padding(3, 7, 12, 7);
             line.Controls.Add(connection);
             line.Controls.Add(toggleVr);
-            line.Controls.Add(new Label { Text = "Spectator (restart)", AutoSize = true, Margin = new Padding(3, 7, 3, 0) });
+            line.Controls.Add(recenter);
+            line.Controls.Add(stop);
             spectator.Items.AddRange(SpectatorChoices.Select(choice => choice.Label).ToArray());
-            line.Controls.Add(spectator);
+
             line.Controls.Add(exportSupport);
             footer.Controls.Add(line);
             spectator.DropDown += (_, _) => ReadSpectatorChoice();
             spectator.SelectionChangeCommitted += (_, _) => SaveSpectatorChoice();
             exportSupport.Click += async (_, _) => await ExportSelectedSupport();
             toggleVr.Click += async (_, _) => await ChangeVr();
+            recenter.Click += async (_, _) => await ChangeVr(center: true);
+            stop.Click += async (_, _) => await StopSession();
             sessionTimer.Tick += async (_, _) =>
             {
                 refreshTrackingEvidence?.Invoke();
@@ -91,6 +98,7 @@ internal static partial class Program
             {
                 var store = new ProfileStore(Path.Combine(DataRoot, "profiles"), game.GameId);
                 spectatorRevision = store.Edit("personal", revision, SpectatorKey, choice.Value, reset: choice.Value == null);
+                BindProfile();
                 status.Text = $"Spectator mode saved for {Display(Path.GetFileName(game.Executable))}. Restart the game to apply it.";
             }
             catch (Exception error) when (IsLibraryError(error))
@@ -144,6 +152,8 @@ internal static partial class Program
             readingSession = true;
             action = null;
             toggleVr.Enabled = false;
+            recenter.Enabled = stop.Enabled = false;
+            stopTarget = null;
             var game = selected;
             try
             {
@@ -201,6 +211,9 @@ internal static partial class Program
                     return;
                 }
                 var status = new SessionStatus(current);
+                if (status.Owned && Get("process_identity") == "matched" && Get("process_alive") == "true" &&
+                    Get("state") is "active" or "failed" or "waiting_for_injector")
+                    stopTarget = (session, target);
                 bool connected = status.Connected;
                 bool submitted = status.HasRendered(out var pairs);
                 if (submitted && unconfirmedDirectory == session)
@@ -210,12 +223,13 @@ internal static partial class Program
                 }
                 string state = submitted ? "VR rendering" :
                     connected ? "VR connected · Waiting for stereo rendering…" :
-                    Get("state") == "failed" ? "Session failed · " + Display(Get("last_error")) :
+                    Get("state") == "failed" ? "Session failed · Check Details or export a support bundle." :
                     status.Current && Get("runtime_ready") == "false"
                         ? "VR disconnected · Check the headset connection, then wait for the session to reconnect."
                         : Get("state") == "active"
                             ? "VR status unavailable · Check the injector connection and session log."
                             : "Session " + Display(Get("state"));
+                if (Get("state") == "failed") sessionError = Display(Get("last_error"));
                 string requested = Get("rendering_requested");
                 bool resume = requested == "false";
                 if (requested is "true" or "false" && status.CanChange(Get("last_command_revision"), resume) &&
@@ -244,7 +258,11 @@ internal static partial class Program
             }
             catch (Exception error) when (IsLibraryError(error))
             {
-                if (!IsDisposed && !busy && selected == game) ShowConnection("Session status unavailable · " + Display(error.Message));
+                if (!IsDisposed && !busy && selected == game)
+                {
+                    sessionError = Display(error.Message);
+                    ShowConnection("Session unavailable · Check Details and the game connection.");
+                }
             }
             finally
             {
@@ -274,13 +292,19 @@ internal static partial class Program
                     ? $"Game exited with code {Display(code)}." : "Game exited.";
                 if (view.GetValueOrDefault("failure_kind") == "initialization" &&
                     view.GetValueOrDefault("initialization_error") is { Length: > 0 } reason)
-                    exit += " VR initialization failed. " + Display(reason);
+                {
+                    sessionError = Display(reason);
+                    exit += " VR initialization failed. Check Details.";
+                }
                 else if (unconfirmedDirectory == directory) exit += " VR rendering was never confirmed.";
                 if (view.GetValueOrDefault("deployment_restored") == "true") exit += " Temporary setup restored.";
                 ShowSelection(exit + " You can launch again.");
             }
             else if (view["state"] == "failed")
-                ShowSelection("Session failed. " + Display(view["last_error"]) + " Check " + directory);
+            {
+                sessionError = Display(view["last_error"]);
+                ShowSelection("Session failed. Check Details or export a support bundle before retrying.");
+            }
             else ShowSelection("Session ended. Review the game before launching again.");
         }
 
@@ -299,13 +323,54 @@ internal static partial class Program
             previousCadence = null;
             SetTrackingView(null);
             connection.Text = message;
-            toggleVr.Visible = false;
+            action = null;
+            stopTarget = null;
+            toggleVr.Visible = recenter.Visible = stop.Visible = false;
         }
 
-        async Task ChangeVr()
+        async Task StopSession()
         {
-            if (readingSession || changingVr || action is not { } command) return;
+            if (busy || changingVr || readingSession || stopTarget is not { } command) return;
             changingVr = true;
+            RefreshLaunchActions();
+            try
+            {
+                RequireStopTarget(await ReadStatus(command.Directory, command.Target));
+                if (IsDisposed || MessageBox.Show(this,
+                    $"Ask {Display(Path.GetFileName(command.Target.Path))} to exit and clean up? Save your progress first. " +
+                    "Use Turn off VR to keep playing without VR.", "Stop game",
+                    MessageBoxButtons.OKCancel, MessageBoxIcon.Warning, MessageBoxDefaultButton.Button2) != DialogResult.OK) return;
+                RequireStopTarget(await ReadStatus(command.Directory, command.Target));
+                if (IsDisposed) return;
+                var (exit, text) = await Query("stop", "--session-dir", command.Directory,
+                    "--expected-run-id", command.Target.Run, "--timeout-seconds", "5");
+                if (IsDisposed) return;
+                var result = FlatYaml.Parse(text);
+                if (Identify(result) != command.Target) throw new IOException("Stop receipt belongs to another process.");
+                if (exit == 4 && result["operation_result"] == "stop_pending")
+                    status.Text = "Exit requested. Close the game normally and wait for cleanup.";
+                else if (exit != 0 || result["state"] != "stopped" || result["process_alive"] != "false" ||
+                    result["cleanup_complete"] != "true" || result["deployment_restored"] is not ("true" or "not_applicable"))
+                    throw new IOException("Exit or cleanup is unconfirmed. Check the session receipt.");
+                else status.Text = "Game exited and cleanup completed.";
+            }
+            catch (Exception error) when (IsLibraryError(error))
+            {
+                if (!IsDisposed) ShowError(error);
+            }
+            finally
+            {
+                changingVr = false;
+                await RefreshSession();
+            }
+        }
+
+        async Task ChangeVr(bool center = false)
+        {
+            if (busy || readingSession || changingVr || action is not { } command ||
+                center && (command.Resume || command.RecoverCancelled)) return;
+            changingVr = true;
+            RefreshLaunchActions();
             toggleVr.Enabled = false;
             try
             {
@@ -317,12 +382,16 @@ internal static partial class Program
                     : acknowledged == command.Revision;
                 if (!currentRevision)
                     throw new IOException("The session changed. Wait for the next status update.");
+                if (center && !new SessionStatus(view).CanChange(view["last_command_revision"]))
+                    throw new IOException("Recenter requires active VR rendering.");
+                bool enable = command.Resume || center;
                 var arguments = new List<string> {
-                    command.Resume ? "configure" : "disable", "--session-dir", command.Directory,
+                    enable ? "configure" : "disable", "--session-dir", command.Directory,
                     "--expected-run-id", command.Target.Run, "--expected-command-revision",
                     command.Revision.ToString(CultureInfo.InvariantCulture), "--timeout-seconds", "5"
                 };
-                if (command.Resume) arguments.AddRange(["--enabled", "true", "--wait-for-render", "true"]);
+                if (center) arguments.AddRange(["--recenter", "true"]);
+                if (enable) arguments.AddRange(["--enabled", "true", "--wait-for-render", "true"]);
                 var (exit, text) = await Query(arguments.ToArray());
                 var result = UGEVR.Controller.FlatYaml.Parse(text);
                 if (result.TryGetValue("error", out var error)) throw new IOException(error);
@@ -331,9 +400,10 @@ internal static partial class Program
                     result.GetValueOrDefault("requested_revision") != result.GetValueOrDefault("acknowledged_revision") ||
                     !long.TryParse(result.GetValueOrDefault("requested_revision"), out var revision) || revision != command.Revision + 1 ||
                     result.GetValueOrDefault("injector_status") != "fresh" ||
-                    result.GetValueOrDefault("rendering_active") != (command.Resume ? "true" : "false"))
+                    result.GetValueOrDefault("rendering_active") != (enable ? "true" : "false") ||
+                    center && result.GetValueOrDefault("injector_error") is { Length: > 0 })
                     throw new IOException("VR state change is unconfirmed. Check the live session status.");
-                if (!IsDisposed) status.Text = command.Resume ? "VR rendering resumed." : "VR is off. The game is still running.";
+                if (!IsDisposed) status.Text = center ? "View recentered." : command.Resume ? "VR rendering resumed." : "VR is off. The game is still running.";
             }
             catch (Exception error) when (IsLibraryError(error))
             {

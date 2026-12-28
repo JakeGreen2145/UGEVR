@@ -174,7 +174,12 @@ against real Unity SRP assemblies on disk:
     `CullingResults` is invalidated and `TryCaptureLeftEyeCull` /
     `TryBindRightEyeCull` return `false`.
 
-### HDRP (`src/HdrpStereoReuseHooks.cs`)
+### HDRP
+
+[Shared culling](../src/HdrpCullResultsBridge.cs) and [shadow suppression](../src/HdrpShadowPassSuppressor.cs) install independently. [Shadow bindings](../src/HdrpShadowBindings.cs) select one draw path and roll back incomplete hook installations. The [buffer adapter](../src/HdrpShadowBufferAdapter.cs) handles private shadow data and camera-relative shifts.
+
+The [pair validator](../src/SrpPairValidation.cs) checks eye targets, viewports and projections against the current pair lease. [Frame quality](../src/SrpFrameQuality.cs) keeps delivered pair cadence separate from active GPU work when selecting scale and foveation.
+
 * **Shadow suppression (`HdrpShadowPassSuppressor`):**
   * Supports **both** world-space (`ShaderConfig.s_CameraRelativeRendering == 0`)
     AND default camera-relative HDRP (`ShaderConfig.s_CameraRelativeRendering == 1`,

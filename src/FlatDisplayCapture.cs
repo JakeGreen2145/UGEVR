@@ -3,10 +3,12 @@ using UnityEngine;
 
 namespace Ugevr
 {
-    // Transitions own presentation preferences only. They never acquire
-    // ownership of the tracking origin or change a serialized game setting.
+    // The portal and flat routes share one lazy renderer for this session.
     internal sealed class DisplayTransitions
     {
+        FlatDisplayStereo renderer;
+        internal FlatDisplayStereo Renderer => renderer ?? (renderer = new FlatDisplayStereo());
+
         public bool HudHidden { get; private set; }
         public bool Flat { get; private set; }
 
@@ -20,16 +22,23 @@ namespace Ugevr
         public bool ToggleFlat(bool supported)
         {
             if (!Flat && !supported) return false;
-            Flat = !Flat;
+            if (Flat) LeaveFlat();
+            else Flat = true;
             return true;
         }
 
-        public void LeaveFlat() { Flat = false; }
+        public void LeaveFlat()
+        {
+            Flat = false;
+            var owned = renderer;
+            renderer = null;
+            owned?.Dispose();
+        }
 
         public void Reset()
         {
             HudHidden = false;
-            Flat = false;
+            LeaveFlat();
         }
     }
 

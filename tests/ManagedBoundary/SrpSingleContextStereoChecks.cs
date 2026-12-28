@@ -2069,7 +2069,12 @@ static class SrpSingleContextStereoChecks
                         finally { backend.ExitSingleCamera(renderSingle); }
                     }
                 };
-                Action renderEye0 = () =>
+                eye0.targetTexture = new RenderTexture { width = 64, height = 64 };
+                eye1.targetTexture = new RenderTexture { width = 64, height = 64 };
+                var left = new SrpEyeView(eye0, eye0.targetTexture, eye0.projectionMatrix, null);
+                var right = new SrpEyeView(eye1, eye1.targetTexture, eye1.projectionMatrix, null);
+                eye0.enabled = eye1.enabled = false;
+                eye0.RenderAction = () =>
                 {
                     var arg = singleEyeInput;
                     backend.InvokeRenderArray(renderMethod, ref arg, renderBody);
@@ -2079,8 +2084,9 @@ static class SrpSingleContextStereoChecks
                 for (int w = 0; w < 5; ++w)
                 {
                     ++Time.frameCount;
-                    using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
-                        session.Execute(host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true, renderEye0);
+                    using (var frame = new StereoFrameExecutor(host, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, true, true))
+                        session.ExecuteCameras(frame, scBridge, eye0, eye1, ref left, ref right,
+                            null, privateLeft: scBridge.PipelineKind == RenderPipelineKind.HighDefinition);
                 }
 
                 long hitsBefore = urpCull.CullCallsSkipped;
@@ -2091,9 +2097,10 @@ static class SrpSingleContextStereoChecks
                 for (int i = 0; i < 500; ++i)
                 {
                     ++Time.frameCount;
-                    using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                    using (var frame = new StereoFrameExecutor(host, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, true, true))
                     {
-                        var outcome = session.Execute(host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true, renderEye0);
+                        var outcome = session.ExecuteCameras(frame, scBridge, eye0, eye1, ref left, ref right,
+                            null, privateLeft: scBridge.PipelineKind == RenderPipelineKind.HighDefinition);
                         if (outcome != SrpSingleContextOutcome.CompletedBothEyes)
                             throw new Exception("URP pair failed at iteration " + i + ": " + outcome);
                     }
@@ -2152,7 +2159,12 @@ static class SrpSingleContextStereoChecks
                     pool0.decalCullResults.Clear();
                     pool1.decalCullResults.Clear();
                 };
-                Action renderEye0 = () =>
+                eye0.targetTexture = new RenderTexture { width = 64, height = 64 };
+                eye1.targetTexture = new RenderTexture { width = 64, height = 64 };
+                var left = new SrpEyeView(eye0, eye0.targetTexture, eye0.projectionMatrix, null);
+                var right = new SrpEyeView(eye1, eye1.targetTexture, eye1.projectionMatrix, null);
+                eye0.enabled = eye1.enabled = false;
+                eye0.RenderAction = () =>
                 {
                     var arg = unityList;
                     backend.InvokeRenderList(renderListMethod, ref arg, renderBody);
@@ -2162,8 +2174,9 @@ static class SrpSingleContextStereoChecks
                 for (int w = 0; w < 5; ++w)
                 {
                     ++Time.frameCount;
-                    using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
-                        session.Execute(host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true, renderEye0);
+                    using (var frame = new StereoFrameExecutor(host, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, true, true))
+                        session.ExecuteCameras(frame, scBridge, eye0, eye1, ref left, ref right,
+                            null, privateLeft: scBridge.PipelineKind == RenderPipelineKind.HighDefinition);
                 }
 
                 long hitsBefore = hdrpCull.CullCallsSkipped;
@@ -2174,9 +2187,10 @@ static class SrpSingleContextStereoChecks
                 for (int i = 0; i < 500; ++i)
                 {
                     ++Time.frameCount;
-                    using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                    using (var frame = new StereoFrameExecutor(host, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, true, true))
                     {
-                        var outcome = session.Execute(host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true, renderEye0);
+                        var outcome = session.ExecuteCameras(frame, scBridge, eye0, eye1, ref left, ref right,
+                            null, privateLeft: scBridge.PipelineKind == RenderPipelineKind.HighDefinition);
                         if (outcome != SrpSingleContextOutcome.CompletedBothEyes)
                             throw new Exception("HDRP pair failed at iteration " + i + ": " + outcome);
                     }

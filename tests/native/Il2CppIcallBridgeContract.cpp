@@ -77,6 +77,9 @@ void TestVersionParsingAndClassification() {
     CHECK(v.major == 2019 && v.minor == 4 && v.patch == 31 && v.releaseType == 'f' && v.build == 1);
     CHECK(ugevr::ClassifyUnityIcallAbi(v) == Il2CppAbiUnity2018To2023);
 
+    CHECK(ugevr::ParseUnityVersion("2021.3.16f1c1", &v));
+    CHECK(v.major == 2021 && v.build == 1);
+    CHECK(!ugevr::ParseUnityVersion("2021.3.16f1c", &v));
     CHECK(ugevr::ParseUnityVersion("2018.2.0f2", &v));
     CHECK(ugevr::ClassifyUnityIcallAbi(v) == Il2CppAbiUnity2018To2023);
 

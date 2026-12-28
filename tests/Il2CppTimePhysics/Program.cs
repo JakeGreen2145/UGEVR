@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using Ugevr.Il2Cpp;
 using Ugevr.Il2CppTests;
+using static Ugevr.Il2CppTests.ClientContract;
 
 namespace Ugevr.Il2CppTimePhysicsTests
 {
@@ -83,11 +84,6 @@ namespace Ugevr.Il2CppTimePhysicsTests
             }
         }
 
-        static void Require(bool condition, string message)
-        {
-            if (!condition) throw new InvalidOperationException("ASSERT FAILED: " + message);
-        }
-
         static bool Near(float a, float b) => MathF.Abs(a - b) <= 1e-4f;
 
         static void RunSuite(string runtimeDllPath, string mockDllPath, bool isUnity6000)
@@ -99,21 +95,11 @@ namespace Ugevr.Il2CppTimePhysicsTests
             mock.ResetState(0u);
             using (var client = new Il2CppTimeAndPhysicsClient(runtimeDllPath))
             {
-                Require(client.LoadedAbiVersion == Il2CppTimeAndPhysicsClient.ExpectedAbiVersion, $"{label}: ABI mismatch");
-
-                UgevrIl2CppTimeInitParamsNative badVer = default;
-                badVer.StructSize = (uint)sizeof(UgevrIl2CppTimeInitParamsNative);
-                badVer.AbiVersion = 99u;
-                badVer.GameAssemblyModule = mock.Handle;
-                Require(client.InitializeRaw(ref badVer) == UgevrIl2CppTimeStatus.AbiVersionMismatch,
-                    $"{label}: expected AbiVersionMismatch");
-
-                UgevrIl2CppTimeInitParamsNative badSz = default;
-                badSz.StructSize = 12u;
-                badSz.AbiVersion = Il2CppTimeAndPhysicsClient.ExpectedAbiVersion;
-                badSz.GameAssemblyModule = mock.Handle;
-                Require(client.InitializeRaw(ref badSz) == UgevrIl2CppTimeStatus.StructSizeMismatch,
-                    $"{label}: expected StructSizeMismatch");
+                CheckHeaders(label, client.LoadedAbiVersion, Il2CppTimeAndPhysicsClient.ExpectedAbiVersion, 12u,
+                    client.InitializeRaw, (size, version) => new UgevrIl2CppTimeInitParamsNative
+                    {
+                        StructSize = size, AbiVersion = version, GameAssemblyModule = mock.Handle
+                    }, UgevrIl2CppTimeStatus.AbiVersionMismatch, UgevrIl2CppTimeStatus.StructSizeMismatch);
 
                 Require(client.Initialize(mock.Handle, UgevrIl2CppTimeAbiMode.Auto) == UgevrIl2CppTimeStatus.Ok &&
                         client.OwnsNativeSession,
@@ -142,31 +128,14 @@ namespace Ugevr.Il2CppTimePhysicsTests
                     $"{label}: Apply 120 Hz failed");
 
                 // Wrong-thread refusal + concurrent ReadDiagnostics.
-                UgevrIl2CppTimeStatus wtTel = UgevrIl2CppTimeStatus.Ok;
-                UgevrIl2CppTimeStatus wtApply = UgevrIl2CppTimeStatus.Ok;
-                UgevrIl2CppTimeStatus wtRestore = UgevrIl2CppTimeStatus.Ok;
-                UgevrIl2CppTimeStatus wtShut = UgevrIl2CppTimeStatus.Ok;
-                UgevrIl2CppTimeStatus bgDiagSt = UgevrIl2CppTimeStatus.Busy;
-                UgevrIl2CppTimeDiagnosticsNative bgDiag = default;
-                var bg = new Thread(() =>
-                {
-                    wtTel = client.ReadTelemetry(out _);
-                    wtApply = client.ApplyRefreshRateHz(90.0f);
-                    wtRestore = client.RestoreFixedDeltaTime();
-                    wtShut = client.Shutdown();
-                    bgDiagSt = client.ReadDiagnostics(out bgDiag);
-                });
-                bg.Start();
-                bg.Join();
-                Require(wtTel == UgevrIl2CppTimeStatus.WrongThread &&
-                        wtApply == UgevrIl2CppTimeStatus.WrongThread &&
-                        wtRestore == UgevrIl2CppTimeStatus.WrongThread &&
-                        wtShut == UgevrIl2CppTimeStatus.WrongThread,
-                    $"{label}: wrong-thread refusal failed");
-                Require(bgDiagSt == UgevrIl2CppTimeStatus.Ok && bgDiag.Initialized == 1 &&
+                CheckWorker(label, UgevrIl2CppTimeStatus.WrongThread,
+                    () => client.ReadDiagnostics(out var bgDiag) == UgevrIl2CppTimeStatus.Ok && bgDiag.Initialized == 1 &&
                         bgDiag.OverrideActive == 1 && bgDiag.OriginalFixedDeltaTime == 0.02f &&
                         bgDiag.AbiMode == (isUnity6000 ? 2u : 1u),
-                    $"{label}: concurrent ReadDiagnostics mismatch");
+                    () => client.ReadTelemetry(out _),
+                    () => client.ApplyRefreshRateHz(90.0f),
+                    () => client.RestoreFixedDeltaTime(),
+                    client.Shutdown);
 
                 // 1,000-frame steady-state 0 B managed allocation check across ReadTelemetry + ApplyRefreshRateHz + ReadDiagnostics.
                 for (int w = 0; w < 5; w++)
@@ -380,26 +349,6 @@ namespace Ugevr.Il2CppTimePhysicsTests
             Console.WriteLine($"Il2CppTimeAndPhysicsClient live P/Invoke suite passed ({label}, 1000-frame 0 B allocs)");
         }
 
-        static int Main(string[] args)
-        {
-            if (args.Length < 3)
-            {
-                Console.Error.WriteLine("Usage: Il2CppTimePhysics.exe <runtimeDll> <mock2021Dll> <mock6000Dll>");
-                return 2;
-            }
-
-            try
-            {
-                RunSuite(args[0], args[1], isUnity6000: false);
-                RunSuite(args[0], args[2], isUnity6000: true);
-                Console.WriteLine("All Il2CppTimeAndPhysicsClient live C#->C++ tests passed (Direct 2018-2023 + Unity 6000 _Injected)");
-                return 0;
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine(ex.ToString());
-                return 1;
-            }
-        }
+        static int Main(string[] args) => RunBoth(args, "Il2CppTimePhysics", RunSuite);
     }
 }

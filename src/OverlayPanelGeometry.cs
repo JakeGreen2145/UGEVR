@@ -56,8 +56,11 @@ namespace Ugevr
 
         internal bool SetVisible(Position[] corners,int width,int height,float near)
         {
+            Runs.Clear();
+            if (corners==null || corners.Length!=4 || width<=0 || height<=0 || !(near>=0) || Single.IsInfinity(near))
+                throw new ArgumentException("Invalid visible panel bounds.");
             for (int i = 0; i < 4; ++i)
-                if (!(corners[i].Z > near)) { Runs.Clear(); return false; }
+                if (!(corners[i].Z > near)) return false;
             Set(corners,width,height,true,true);
             return Runs.Count != 0;
         }

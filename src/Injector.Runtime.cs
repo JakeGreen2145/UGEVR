@@ -25,36 +25,73 @@ public partial class Injector
         catch (Exception error) { Logger.LogError(error); }
     }
 
+    RuntimeAutoDetect.Srp srpSelection;
+    bool automaticHud;
+    readonly RuntimeAutoDetect.Telemetry autoTelemetry = new RuntimeAutoDetect.Telemetry();
+
+    string Preference(string section, string key, string description) =>
+        Config.Bind(section, key, "auto", description).Value.Trim();
+
     ResolvedSession ResolveSession(SessionRoute route)
     {
-        configuredFoveatedRenderingRaw = Config.Bind("Rendering", "FoveatedRendering",
+        bool gamePreset = route.Name == SessionRoute.OpenVr && !String.IsNullOrEmpty(RuntimeSettings.Read(GamePreset.EnvironmentKey));
+        bool d3d11 = route.Name != SessionRoute.V5 &&
+            SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11;
+        string modeRaw = Preference("FoveatedRendering", "Mode",
+            "auto, Off, Conservative, Balanced or Performance. " + FoveatedRenderingConfig.Description);
+        string legacyFoveationRaw = Config.Bind("Rendering", "FoveatedRendering",
             UnifiedPerformancePreset.AutoSettingToken,
             "Auto (inherit from PerformancePreset), Off, Conservative, Balanced, or Performance. " +
             FoveatedRenderingConfig.Description).Value;
+        configuredFoveatedRenderingRaw = !RuntimeAutoDetect.Auto(modeRaw) ? modeRaw : legacyFoveationRaw;
         configuredFoveatedAlphaAndPostFxRaw = Config.Bind("Rendering", "FoveatedAlphaAndPostFx",
             UnifiedPerformancePreset.AutoSettingToken,
             "Auto (inherit from PerformancePreset), true, or false. " +
             FoveatedRenderingConfig.ExtendedPassesDescription).Value;
         BindPerformancePresetSettings();
-        bool eyeTracked = Config.Bind("FoveatedRendering", "EyeTracked", true,
-            "Use OpenXR eye gaze when foveated rendering is enabled. Falls back to centered fixed shading. Restart required.").Value;
+        bool eyeTracked = RuntimeAutoDetect.Enabled(Preference("FoveatedRendering", "EyeTracked",
+            "auto, true or false. Use OpenXR gaze with active foveation, otherwise use centered fixed shading."), true);
         float gazeDirtyThreshold = Config.Bind("FoveatedRendering", "DirtyThreshold", FoveatedRenderingConfig.DefaultDirtyThreshold,
             "Minimum UV distance from the last shading-rate image center before updating it (0 to 0.1).").Value;
         bool? extendedOverride;
         var preset = ResolveUnifiedPerformancePreset(emitLog: false, out extendedOverride);
+        string Setting(string key, string help) => Preference("Rendering", key, "auto, true or false. " + help);
+        string coordSetting = !RuntimeAutoDetect.Auto(configuredEnableSrpCoordinatorRaw)
+            ? configuredEnableSrpCoordinatorRaw
+            : Setting("SrpUnifiedCoordinator", "Coordinate URP/HDRP stereo draws.");
+        string reuseSetting = !RuntimeAutoDetect.Auto(configuredEnableSrpStereoReuseRaw)
+            ? configuredEnableSrpStereoReuseRaw
+            : Setting("SrpStereoReuse", "UGEVR_SRP_STEREO_REUSE=0 disables both reuse paths.");
+        srpSelection = new RuntimeAutoDetect.Srp(RuntimeAutoDetect.Detect(UnityPipelineAccess.GetPipeline), gamePreset || !d3d11,
+            Setting("UseUniversalCameraPass", "Select the URP stereo route."),
+            Setting("UseHighDefinitionCameraPass", "Select the HDRP stereo route."),
+            coordSetting, reuseSetting);
+        bool enableCoord = !RuntimeAutoDetect.Auto(configuredEnableSrpCoordinatorRaw)
+            ? preset.EnableSrpCoordinator
+            : (preset.EnableSrpCoordinator || srpSelection.Coordinator);
+        bool enableCull = !RuntimeAutoDetect.Auto(configuredSrpSharedStereoCullingRaw) || !RuntimeAutoDetect.Auto(configuredEnableSrpStereoReuseRaw)
+            ? preset.SrpSharedStereoCulling
+            : (preset.SrpSharedStereoCulling || srpSelection.Reuse);
+        bool enableShadow = !RuntimeAutoDetect.Auto(configuredSrpStereoShadowReuseRaw) || !RuntimeAutoDetect.Auto(configuredEnableSrpStereoReuseRaw)
+            ? preset.SrpStereoShadowReuse
+            : (preset.SrpStereoShadowReuse || srpSelection.Reuse);
         var srpConfig = preset.FrameHdrpStereoRouteActive
             ? SrpCoordinatorConfig.Disabled
             : SrpCoordinatorConfig.Resolve(
-                preset.EnableSrpCoordinator,
+                enableCoord,
                 preset.SrpNeutralizePostFx,
-                preset.SrpSharedStereoCulling,
-                preset.SrpStereoShadowReuse,
+                enableCull,
+                enableShadow,
                 configSingleContextStereo: preset.SrpSingleContextStereo);
-        var options = new ResolvedSession(route, srpConfig, preset.FoveatedRendering, eyeTracked, gazeDirtyThreshold,
+        var foveatedRendering = gamePreset && RuntimeAutoDetect.Auto(configuredFoveatedRenderingRaw)
+            ? FoveatedRenderingPreset.Off
+            : preset.FoveatedRendering;
+        var options = new ResolvedSession(route, srpConfig, foveatedRendering, eyeTracked, gazeDirtyThreshold,
             preset.FoveatedAlphaAndPostFx, log: message => Logger.LogInfo(message), extendedOverride: extendedOverride);
         frameTimeMetricsPath = options.MetricsPath;
         return options;
     }
+
 
     bool QuickSettingsEnabled()
     {
@@ -95,18 +132,35 @@ public partial class Injector
 
     SrpCameraPass BindCameraPass()
     {
-        bool urp = Config.Bind("Rendering", "UseUniversalCameraPass", false,
-            "Experimental URP 7 or 14 base camera. Requires CameraViewport, no post-processing. Stacks require URP 7.").Value;
-        bool hdrp = Config.Bind("Rendering", "UseHighDefinitionCameraPass", false,
-            "Experimental HDRP 7 or 14. Requires one CameraViewport and separate history cameras.").Value;
+        bool urp = srpSelection.Universal, hdrp = srpSelection.HighDefinition;
         if (!urp && !hdrp && resolved.Route.Name == SessionRoute.OpenVr) return null;
-        string refusal = SessionRoute.CameraPassRefusal(resolved.Route.Name, urp, hdrp, viewport != null,
+        // The dedicated SRP 7 passes are version-pinned. Other OpenVR
+        // players use the coordinator's general SRP stereo path.
+        bool automatic = srpSelection.AutomaticPass;
+        if (automatic && !openXRRequested && Application.unityVersion != SessionRoute.CameraUnityVersion)
+            return null;
+        var selected = viewport ?? (automatic ? CameraViewport.Parse("0,0,0,1,1") : null);
+        string refusal = SessionRoute.CameraPassRefusal(resolved.Route.Name, urp, hdrp, selected != null,
             viewport != null && viewport.Stacked, overlaySettings.CaptureOverlayCanvases || useEyeCullingMatrix ||
             restoreBorrowedCameraCurrent || useDesktopJitter || outerTaa != null);
+        if (automatic && !openXRRequested && refusal.Length != 0) return null;
         if (refusal.Length != 0) throw new InvalidOperationException(refusal);
-        if (viewport.Stacked && Application.unityVersion != SessionRoute.CameraUnityVersion)
+        if (selected != null && selected.Stacked && Application.unityVersion != SessionRoute.CameraUnityVersion)
             throw new InvalidOperationException("Stacked camera rendering requires Unity " + SessionRoute.CameraUnityVersion + ".");
+        SrpCameraPass pass;
+        try { pass = CreateCameraPass(urp); }
+        catch (Exception error) when (automatic && !openXRRequested)
+        {
+            Logger.LogWarning("Dedicated SRP camera pass unavailable. Using general stereo path. " + error.Message);
+            return null;
+        }
+        viewport = selected;
         viewport.UniversalStack = urp;
+        return pass;
+    }
+
+    SrpCameraPass CreateCameraPass(bool urp)
+    {
         if (urp) return new UniversalCameraPass();
         return new HighDefinitionCameraPass
         {
@@ -117,13 +171,31 @@ public partial class Injector
 
     void BindStereoHud()
     {
-        overlaySettings.CaptureScreenCameraCanvases=Config.Bind("UI","CaptureScreenCameraCanvases",false,
-            "Project screen-camera and overlay Canvas roots in an isolated Built-in stereo HUD pass.").Value;
+        bool eligible = resolved.Pipeline.IsBuiltIn && !srpSelection.Universal && !srpSelection.HighDefinition &&
+            !overlaySettings.DepthSlice && !overlaySettings.CopyPanelOnly && overlaySettings.PanelClipping == UiPanelClipping.None &&
+            singleViewScript == null && eyeFarClip == null && !resolved.Route.DisableEyeHdr &&
+            (SystemInfo.copyTextureSupport & UnityEngine.Rendering.CopyTextureSupport.Basic) != 0;
+        var hud = new RuntimeAutoDetect.Hud(
+            Preference("UI", "CaptureScreenUiMode", "auto, on or off. Project safe Built-in screen-space HUDs into both eyes."),
+            Preference("UI", "CaptureOverlayCanvases", "auto, true or false. Borrow screen overlay canvases and restore desktop state."),
+            Preference("UI", "CaptureScreenCameraCanvases", "auto, true or false. Project screen-space Canvas roots and dedicated orthographic NGUI cameras in a cropped Built-in stereo UI pass."),
+            eligible);
+        automaticHud = hud.Automatic;
+        overlaySettings.CaptureScreenCameraCanvases = hud.Screen;
+        overlaySettings.CaptureOverlayCanvases = hud.Overlay && (!openXRRequested || hud.Screen);
+        overlaySettings.OverlayAfterImageEffects |= hud.Screen;
         overlaySettings.OverlayPlaneMeters=Config.Bind("UI","OverlayPlaneDistanceMeters",2f,"Experimental overlay camera plane distance in physical meters; bounded by game camera clipping.").Value;
         overlaySettings.OverlayWidthMeters=Config.Bind("UI","OverlayPanelWidthMeters",1.8f,"Experimental common physical panel width; desktop aspect/layout retained independently of game FOV.").Value;
         if (openXRRequested && !overlaySettings.CaptureScreenCameraCanvases) return;
         overlaySettings.OverlayIsolationLayer=Config.Bind("UI","OverlayIsolationLayer",-1,"-1 selects an unused unnamed layer. Explicit 8..31 may borrow a named layer only while no loaded scene object, including inactive objects, occupies it.").Value;
         overlaySettings.OverlaySceneScanLimit=Config.Bind("UI","OverlaySceneScanLimit",OverlayLayerInventory.DefaultScanLimit,"Per-query object inspection bound for UI layer inventory and exclusivity. Explicit range 100000..1000000; incomplete inventories reject borrowing. Unity still allocates each complete query result.").Value;
+    }
+
+    void RefuseAutomaticHud(Exception error)
+    {
+        automaticHud = false;
+        overlaySettings.CaptureOverlayCanvases = overlaySettings.CaptureScreenCameraCanvases = false;
+        Logger.LogWarning("Automatic HUD capture unavailable. " + error.Message);
     }
 
     void Update()
@@ -134,7 +206,11 @@ public partial class Injector
             PrepareDesktop();
             if (openXRRequested)
             {
-                if (!stopXR && openXR != null) ReadOpenXrKeyboard();
+                if (!stopXR && openXR != null)
+                {
+                    ReadOpenXrKeyboard();
+                    if (!stopXR) UpdateAutoXrInput();
+                }
             }
             else UpdateOpenVr();
         }
@@ -146,10 +222,27 @@ public partial class Injector
         finally { callbacks.LeaveWork(); }
     }
 
+    void ReportAutoDetection()
+    {
+        string shading = RuntimeAutoDetect.VrsMode(vrsCamera?.Host, resolved.Pipeline.Supported);
+        if (!autoTelemetry.Update(resolved.Pipeline, srpCoordinator?.Active == true,
+            HasActiveInput ? nativeInputHost.Profile : NativeInputRoutingProfile.Disabled, overlaySettings, shading)) return;
+        if (shading != "pending") resolved.ReportVrs(shading != "off", vrsPolicy?.Active == true);
+        Logger.LogInfo("SESSION_AUTO " + autoTelemetry.Fields);
+        var reporter = session ?? frameOpenXr;
+        if (reporter != null) reporter.FeatureSummary = AutoSummary;
+    }
+
+    string AutoSummary() => autoTelemetry.Summary(resolved.Summary());
+
     void LateUpdate()
     {
         D3D11VrsCamera.PumpPendingCleanup();
-        if (callbacks.Running) ObserveFrameTime();
+        if (callbacks.Running)
+        {
+            ObserveFrameTime();
+            ReportAutoDetection();
+        }
         if (openXRRequested) { PumpOpenXR(); return; }
         if (!callbacks.EnterWork()) return;
         try
@@ -173,9 +266,9 @@ public partial class Injector
             if (openXRRequested ? (stopXR || !desktopLoopInstalled) :
                 !active || !runtimeReady || tracking.Paused || draining || quitting ||
                 (!desktopLoopInstalled && !endFramesRunning) ||
-                (phase != 1 && (phase != 2 || !TryReadCompletedSubmit(out _))))
+                (!schedule.AwaitingPose && (!schedule.AwaitingSubmit || !TryReadCompletedSubmit(out _))))
                 desktopSuppression.Restore();
-            else desktopSuppression.BeforeDesktop(SelectCamera(), displayTransitions != null && displayTransitions.Flat);
+            else desktopSuppression.BeforeDesktop(SelectCamera(), displayTransitions.Flat);
         }
         catch (Exception error)
         {
@@ -271,6 +364,7 @@ public partial class Injector
 
     void OnApplicationPause(bool paused)
     {
+        if (paused) RestoreStereoCamera();
         try { desktopSuppression?.SetPaused(paused); }
         catch(Exception error) { Logger.LogError(error); }
         PausePerformance(paused);
