@@ -67,6 +67,19 @@ namespace Ugevr.Il2CppVrSessionTests
             ResetMocks(timeFlags: kTimeStripAll);
             using (var orch = CreateOrchestrator())
             {
+                // A failure partway through startup should unwind just the live
+                // prefix. The stripped time plugin must not replace the rig error.
+                var badRig = MakeInitRequest();
+                badRig.CameraRigAbiOverride = (UgevrIl2CppRigAbiMode)99;
+                Require(orch.Initialize(in badRig, out var failed) == Il2CppVrSessionStatus.InvalidValue &&
+                        failed.CameraRigStatus == UgevrIl2CppRigStatus.InvalidValue &&
+                        failed.TimePhysicsStatus == UgevrIl2CppTimeStatus.Ok,
+                    $"{label}: startup lost the first subsystem failure");
+                Require(orch.ReadDiagnostics(out var rolledBack) == Il2CppVrSessionStatus.Ok &&
+                        !rolledBack.Initialized && !rolledBack.Draining && !rolledBack.StereoActive &&
+                        !rolledBack.CanvasInputActive && !rolledBack.CameraRigActive,
+                    $"{label}: partial startup left active subsystems");
+
                 Il2CppVrSessionInitRequest initReq = MakeInitRequest();
                 Il2CppVrSessionStatus initSt = orch.Initialize(in initReq, out Il2CppVrSessionInitResult initRes);
                 Require(initSt == Il2CppVrSessionStatus.SubsystemFailed &&

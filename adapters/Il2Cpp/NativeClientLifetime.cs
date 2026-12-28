@@ -18,13 +18,37 @@ namespace Ugevr.Il2Cpp
         readonly TStatus notInitialized, shuttingDown, busy;
         IntPtr handle;
         int state;
+        readonly bool sharedCallbackLock;
+        bool ownsSession;
+        bool unloadOnExit;
 
-        internal NativeClientLifetime(IntPtr handle, TStatus notInitialized, TStatus shuttingDown, TStatus busy)
+        internal NativeClientLifetime(IntPtr handle, TStatus notInitialized, TStatus shuttingDown, TStatus busy,
+            bool sharedCallbackLock = false)
         {
             this.handle = handle;
             this.notInitialized = notInitialized;
             this.shuttingDown = shuttingDown;
             this.busy = busy;
+            this.sharedCallbackLock = sharedCallbackLock;
+        }
+
+        // Audio and time each have one native session per DLL. A second
+        // client may load the exports but must not shut down another owner.
+        internal bool OwnsSession => Volatile.Read(ref ownsSession);
+
+        internal void SetOwnership(bool acquired)
+        {
+            lock (gate)
+            {
+                Volatile.Write(ref ownsSession, acquired);
+                if (acquired && unloadOnExit)
+                {
+                    // Initialize won a race with callback disposal. Keep the
+                    // pending flag so the owner can still restore and shut down.
+                    unloadOnExit = false;
+                    Interlocked.And(ref state, ~Closed);
+                }
+            }
         }
 
         internal bool IsDisposePending => (Volatile.Read(ref state) & Pending) != 0;
@@ -57,7 +81,7 @@ namespace Ugevr.Il2Cpp
                 current = previous;
                 if (Interlocked.Decrement(ref owner.state) == (Closed | Pending))
                 {
-                    lock (owner.gate) Monitor.PulseAll(owner.gate);
+                    owner.LastCallExited();
                 }
             }
         }
@@ -81,25 +105,65 @@ namespace Ugevr.Il2Cpp
             {
                 if ((state & Closed) != 0) return false;
                 Interlocked.Or(ref state, Pending);
-                // A callback must leave its own call before shutdown can wait for readers.
-                return !ReferenceEquals(current, this);
+                // Do not enter native shutdown recursively from a callback.
+                if (!sharedCallbackLock) return !ReferenceEquals(current, this);
+                if (ownsSession) return current == null;
             }
+
+            // An unowned client only releases its library reference. Unload
+            // rechecks ownership if an admitted Initialize completes meanwhile.
+            Unload();
+            return false;
         }
 
-        // Only after native diagnostics confirm shutdown and no outstanding restores.
-        internal void Unload()
+        void LastCallExited()
         {
-            if (ReferenceEquals(current, this)) return;
             IntPtr library;
             lock (gate)
             {
-                if ((state & (Pending | Closed)) != Pending) return;
-                Interlocked.Or(ref state, Closed);
-                while ((Volatile.Read(ref state) & CountMask) != 0) Monitor.Wait(gate);
-                library = handle;
-                handle = IntPtr.Zero;
+                Monitor.PulseAll(gate);
+                if (!unloadOnExit) return;
+                unloadOnExit = false;
+                library = DetachLibrary();
             }
-            NativeLibrary.Free(library);
+            if (library != IntPtr.Zero) NativeLibrary.Free(library);
+        }
+
+        // Called under the gate after closing admission and draining callers.
+        IntPtr DetachLibrary()
+        {
+            if (ownsSession)
+            {
+                Interlocked.And(ref state, ~Closed);
+                return IntPtr.Zero;
+            }
+            var library = handle;
+            handle = IntPtr.Zero;
+            return library;
+        }
+
+        internal void Unload()
+        {
+            if (!sharedCallbackLock && ReferenceEquals(current, this)) return;
+            IntPtr library;
+            lock (gate)
+            {
+                if ((state & (Pending | Closed)) != Pending || ownsSession) return;
+                Interlocked.Or(ref state, Closed);
+                while ((Volatile.Read(ref state) & CountMask) != 0)
+                {
+                    // A time callback can hold the DLL lock that another client's
+                    // last call needs. That caller must finish the unload itself.
+                    if (sharedCallbackLock && current != null)
+                    {
+                        unloadOnExit = true;
+                        return;
+                    }
+                    Monitor.Wait(gate);
+                }
+                library = DetachLibrary();
+            }
+            if (library != IntPtr.Zero) NativeLibrary.Free(library);
         }
     }
 }

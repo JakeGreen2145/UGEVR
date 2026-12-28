@@ -8,6 +8,28 @@ namespace Ugevr
         // overrides. The older Built-in player only has renderPipelineAsset.
         internal static readonly Func<object> GetPipeline=BindPipelineGetter();
 
+        internal static bool IsCurrent(object pipelineAsset)
+        {
+            if (GetPipeline == null) return true;
+            try { return ReferenceEquals(pipelineAsset, GetPipeline()); }
+            catch { return false; }
+        }
+
+        internal static Type FindLoadedType(string fullName)
+        {
+            var assemblies = AppDomain.CurrentDomain.GetAssemblies();
+            for (int i = 0; i < assemblies.Length; ++i)
+            {
+                try
+                {
+                    var t = assemblies[i].GetType(fullName, false);
+                    if (t != null) return t;
+                }
+                catch { }
+            }
+            return null;
+        }
+
         static Func<object> BindPipelineGetter()
         {
             var property=

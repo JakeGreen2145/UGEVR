@@ -325,7 +325,7 @@ namespace Ugevr
         public bool SuppressRightEyeShadows(Camera rightEyeCamera)
         {
             if (!IsReady || rightEyeCamera == null) return false;
-            if (!IsPipelineAssetStillCurrent())
+            if (!UnityPipelineAccess.IsCurrent(pipelineAsset))
             {
                 RestoreRightEyeShadows();
                 return false;
@@ -366,13 +366,6 @@ namespace Ugevr
                 activeInstance = null;
         }
 
-        bool IsPipelineAssetStillCurrent()
-        {
-            if (UnityPipelineAccess.GetPipeline == null) return true;
-            try { return ReferenceEquals(pipelineAsset, UnityPipelineAccess.GetPipeline()); }
-            catch { return false; }
-        }
-
         static int SafeFrameCount()
         {
             try { return Time.frameCount; }
@@ -392,7 +385,7 @@ namespace Ugevr
 
             if (!inst.suppressed || inst.suppressedCamera == null)
                 return true;
-            if (!inst.IsPipelineAssetStillCurrent())
+            if (!UnityPipelineAccess.IsCurrent(inst.pipelineAsset))
                 return true;
 
             int frame = SafeFrameCount();
@@ -524,7 +517,7 @@ namespace Ugevr
                               inst.leftEyeCapturePairGen > 0 &&
                               inst.hasExpectedUnionCullingMatrix &&
                               inst.expectedPlannedCascadeCount > 0 &&
-                              inst.IsPipelineAssetStillCurrent() &&
+                              UnityPipelineAccess.IsCurrent(inst.pipelineAsset) &&
                               ReferenceEquals(renderingCam, inst.leftEyeCaptureCamera) &&
                               (inst.leftEyeCaptureFrame < 0 || frame < 0 || frame == inst.leftEyeCaptureFrame);
             if (!authorized)
@@ -761,17 +754,7 @@ namespace Ugevr
                 var inSame = hdrpAsm.GetType(fullName, false);
                 if (inSame != null) return inSame;
             }
-            var loaded = AppDomain.CurrentDomain.GetAssemblies();
-            for (int i = 0; i < loaded.Length; ++i)
-            {
-                try
-                {
-                    var found = loaded[i].GetType(fullName, false);
-                    if (found != null) return found;
-                }
-                catch { }
-            }
-            return null;
+            return UnityPipelineAccess.FindLoadedType(fullName);
         }
 
         static Func<int> CompileStaticIntFieldGetter(Type type, string fieldName)
@@ -1069,25 +1052,9 @@ namespace Ugevr
             ref THdCullResults cullingResults);
 
 #pragma warning disable 0649
-        public static TryCullDelegate OriginalTryCull;
-        public static HdrpCullResultsBridge ActiveBridge;
+        public static TryCullDelegate Original;
+        public static SrpCullContext<THdCullResults> ActiveContext;
 #pragma warning restore 0649
-
-        static THdCullResults capturedResults;
-        static long capturedContextGeneration;
-        static bool hasCaptured;
-
-        public static bool HasLiveCapture(long currentContextGeneration)
-        {
-            return hasCaptured && currentContextGeneration > 0L && capturedContextGeneration == currentContextGeneration;
-        }
-
-        public static void ClearCapture()
-        {
-            hasCaptured = false;
-            capturedContextGeneration = 0L;
-            capturedResults = default(THdCullResults);
-        }
 
         public static bool Intercept(
             Camera camera,
@@ -1098,23 +1065,15 @@ namespace Ugevr
             TAsset hdrp,
             ref THdCullResults cullingResults)
         {
-            var bridge = ActiveBridge;
-            if (bridge != null && bridge.CanConsumeRightEyeCull(capturedContextGeneration, hasCaptured))
+            var capture = ActiveContext;
+            if (capture != null && capture.TryReuse(out var reused))
             {
-                cullingResults = capturedResults;
-                bridge.RecordCullSkipped();
+                cullingResults = reused;
                 return true;
             }
 
-            bool ok = OriginalTryCull(camera, hdCamera, renderContext, skyManager, cullingParams, hdrp, ref cullingResults);
-
-            if (ok && bridge != null && bridge.TryRecordLeftEyeCullCapture(out long gen))
-            {
-                capturedResults = cullingResults;
-                capturedContextGeneration = gen;
-                hasCaptured = true;
-            }
-
+            bool ok = Original(camera, hdCamera, renderContext, skyManager, cullingParams, hdrp, ref cullingResults);
+            if (ok && capture != null) capture.Record(cullingResults);
             return ok;
         }
     }
@@ -1130,52 +1089,33 @@ namespace Ugevr
     // unconditional SetCustomLayout(null) wipe when an active custom multi-pass layout is installed.
     public sealed class HdrpCullResultsBridge : ISrpCullResultsBridge, IDisposable
     {
-        sealed class CullHandleSlot
-        {
-            public ulong Token;
-            public int CullingMask;
-            public long ContextGeneration;
-        }
-
         static HdrpCullResultsBridge activeInstance;
-        static MethodInfo transpilerTargetTryCullMethod;
-        static MethodInfo transpilerReplacementMethod;
-        static int transpilerMatchedCalls;
 
         readonly ISrpHookBackend hookBackend;
         readonly object pipelineAsset;
         readonly MethodInfo renderMethod;
-        readonly MethodInfo tryCullMethod;
         readonly MethodInfo setCustomLayoutMethod;
         readonly bool renderPatched;
         readonly bool setCustomLayoutPatched;
-        readonly Func<long, bool> hasLiveCaptureDelegate;
-        readonly Action clearCaptureDelegate;
-        readonly Action clearInterceptorBindingDelegate;
+        readonly SrpCullHook hook;
+        SrpCullContext capture => hook.Context;
         readonly bool hasXrCustomLayoutSupport;
 
         Delegate activeCustomLayout;
         bool internalLayoutMutation;
 
-        int renderContextDepth;
-        long activeContextGeneration;
-        ulong boundToken;
-        long boundContextGeneration;
-        bool rightEyeBound;
         bool valid;
         bool disposed;
 
-        long cullCallsSkipped;
-        long crossContextRefusals;
         long setupFrameWipesBlocked;
 
         public bool IsValid => !disposed && valid && ReferenceEquals(activeInstance, this);
-        public bool IsInRenderContext => !disposed && renderContextDepth > 0;
-        public bool IsRightEyeBound => !disposed && rightEyeBound;
+        public bool IsInRenderContext => IsValid && capture.InRender;
+        public bool IsRightEyeBound => IsValid && capture.RightEyeBound;
         public bool HasXrCustomLayoutSupport => hasXrCustomLayoutSupport;
         public bool HasActiveCustomLayout => !disposed && activeCustomLayout != null;
-        public long CullCallsSkipped => cullCallsSkipped;
-        public long CrossContextRefusals => crossContextRefusals;
+        public long CullCallsSkipped => capture.CullCallsSkipped;
+        public long CrossContextRefusals => capture.CrossContextRefusals;
         public long SetupFrameWipesBlocked => setupFrameWipesBlocked;
 
         public static HdrpCullResultsBridge TryInstall(
@@ -1222,10 +1162,10 @@ namespace Ugevr
                                  asm.GetType("UnityEngine.Rendering.HighDefinition.HDCamera", false);
                 Type xrSystemType = xrSystemTypeOverride ??
                                     asm.GetType("UnityEngine.Rendering.HighDefinition.XRSystem", false) ??
-                                    FindTypeAcrossLoadedAssemblies("UnityEngine.Experimental.Rendering.XRSystem");
+                                    UnityPipelineAccess.FindLoadedType("UnityEngine.Experimental.Rendering.XRSystem");
                 Type xrPassType = xrPassTypeOverride ??
                                   asm.GetType("UnityEngine.Rendering.HighDefinition.XRPass", false) ??
-                                  FindTypeAcrossLoadedAssemblies("UnityEngine.Experimental.Rendering.XRPass");
+                                  UnityPipelineAccess.FindLoadedType("UnityEngine.Experimental.Rendering.XRPass");
 
                 if (hdrpType == null || hdCamType == null || xrSystemType == null || xrPassType == null)
                     return null;
@@ -1296,7 +1236,7 @@ namespace Ugevr
             }
 
             // Locate HDRenderPipeline.TryCull (7-arg static bool method ending in ref HDCullingResults).
-            tryCullMethod = FindTryCullMethod(hdrpType, hdCamType, statAny);
+            var tryCullMethod = FindTryCullMethod(hdrpType, hdCamType, statAny);
             if (tryCullMethod == null) return;
 
             var tcParams = tryCullMethod.GetParameters();
@@ -1321,35 +1261,11 @@ namespace Ugevr
             var originalTryCullDelegate = Delegate.CreateDelegate(delegateType, tryCullMethod, false);
             if (originalTryCullDelegate == null) return;
 
-            var originalField = interceptorType.GetField("OriginalTryCull", BindingFlags.Static | BindingFlags.Public);
-            var activeField = interceptorType.GetField("ActiveBridge", BindingFlags.Static | BindingFlags.Public);
-            var interceptMethod = interceptorType.GetMethod("Intercept", BindingFlags.Static | BindingFlags.Public);
-            var hasLiveMethod = interceptorType.GetMethod("HasLiveCapture", BindingFlags.Static | BindingFlags.Public);
-            var clearMethod = interceptorType.GetMethod("ClearCapture", BindingFlags.Static | BindingFlags.Public);
-            if (originalField == null || activeField == null || interceptMethod == null ||
-                hasLiveMethod == null || clearMethod == null)
-                return;
-
-            hasLiveCaptureDelegate = (Func<long, bool>)Delegate.CreateDelegate(typeof(Func<long, bool>), hasLiveMethod);
-            clearCaptureDelegate = (Action)Delegate.CreateDelegate(typeof(Action), clearMethod);
-            clearInterceptorBindingDelegate = () =>
-            {
-                clearMethod.Invoke(null, null);
-                if (ReferenceEquals(activeField.GetValue(null), this))
-                    activeField.SetValue(null, null);
-            };
-
             hookBackend = hookBackendOverride ?? new HarmonySrpHookBackend("dev.ugevr.srp.hdrp.cull." + Guid.NewGuid().ToString("N"));
             activeInstance = this;
-            originalField.SetValue(null, originalTryCullDelegate);
-            activeField.SetValue(null, this);
-
             try
             {
-                transpilerTargetTryCullMethod = tryCullMethod;
-                transpilerReplacementMethod = interceptMethod;
-                transpilerMatchedCalls = 0;
-
+                hook = new SrpCullHook(interceptorType, tryCullMethod, originalTryCullDelegate);
                 var renderPrefix = typeof(HdrpCullResultsBridge).GetMethod("BeforeHdrpRender", BindingFlags.Static | BindingFlags.NonPublic);
                 var renderTranspiler = typeof(HdrpCullResultsBridge).GetMethod("TranspileHdrpRenderTryCull", BindingFlags.Static | BindingFlags.NonPublic);
                 var renderFinalizer = typeof(HdrpCullResultsBridge).GetMethod("AfterHdrpRender", BindingFlags.Static | BindingFlags.NonPublic);
@@ -1357,13 +1273,7 @@ namespace Ugevr
                 hookBackend.Patch(renderMethod, renderPrefix, null, renderTranspiler, renderFinalizer);
                 renderPatched = true;
 
-                if (transpilerMatchedCalls <= 0)
-                {
-                    UnpatchAllSafe();
-                    clearInterceptorBindingDelegate();
-                    activeInstance = null;
-                    return;
-                }
+                if (!hook.Matched) return;
 
                 // Patch XRSystem.SetCustomLayout so HDRP 7's SetupFrame SetCustomLayout(null) cannot wipe
                 // an actively installed UGEVR multi-pass layout callback.
@@ -1375,15 +1285,8 @@ namespace Ugevr
             }
             catch
             {
-                UnpatchAllSafe();
-                try { clearInterceptorBindingDelegate(); } catch { }
-                activeInstance = null;
-                valid = false;
-            }
-            finally
-            {
-                transpilerTargetTryCullMethod = null;
-                transpilerReplacementMethod = null;
+                Dispose();
+                throw;
             }
         }
 
@@ -1434,123 +1337,25 @@ namespace Ugevr
         }
 
         public bool TryCaptureLeftEyeCull(ulong cullToken, int cullingMask, ref object capturedHandle)
-        {
-            if (!IsValid || cullToken == 0UL) return false;
-            if (!IsPipelineAssetStillCurrent()) return false;
-
-            // Strict single-ScriptableRenderContext lifetime enforcement.
-            if (renderContextDepth <= 0 || !hasLiveCaptureDelegate(activeContextGeneration))
-            {
-                ++crossContextRefusals;
-                return false;
-            }
-
-            var slot = capturedHandle as CullHandleSlot;
-            if (slot == null)
-            {
-                slot = new CullHandleSlot();
-                capturedHandle = slot;
-            }
-            slot.Token = cullToken;
-            slot.CullingMask = cullingMask;
-            slot.ContextGeneration = activeContextGeneration;
-            return true;
-        }
+            => IsValid && UnityPipelineAccess.IsCurrent(pipelineAsset) && capture.Capture(cullToken, ref capturedHandle);
 
         public bool TryBindRightEyeCull(ulong cullToken, object capturedHandle)
-        {
-            if (!IsValid || cullToken == 0UL) return false;
-            if (!IsPipelineAssetStillCurrent()) return false;
+            => IsValid && UnityPipelineAccess.IsCurrent(pipelineAsset) && capture.Bind(cullToken, capturedHandle);
 
-            var slot = capturedHandle as CullHandleSlot;
-            if (slot == null || slot.Token != cullToken || slot.ContextGeneration <= 0L)
-                return false;
+        public void RestoreRightEyeCull() => capture.Restore();
 
-            if (renderContextDepth <= 0 ||
-                slot.ContextGeneration != activeContextGeneration ||
-                !hasLiveCaptureDelegate(activeContextGeneration))
-            {
-                ++crossContextRefusals;
-                return false;
-            }
-
-            boundToken = cullToken;
-            boundContextGeneration = slot.ContextGeneration;
-            rightEyeBound = true;
-            return true;
-        }
-
-        public void RestoreRightEyeCull()
-        {
-            rightEyeBound = false;
-            boundToken = 0UL;
-            boundContextGeneration = 0L;
-        }
-
-        public void ReleaseCullHandle(ref object capturedHandle)
-        {
-            var slot = capturedHandle as CullHandleSlot;
-            if (slot != null)
-            {
-                slot.Token = 0UL;
-                slot.CullingMask = 0;
-                slot.ContextGeneration = 0L;
-            }
-            capturedHandle = null;
-        }
+        public void ReleaseCullHandle(ref object capturedHandle) => capture.Release(ref capturedHandle);
 
         public void Dispose()
         {
             if (disposed) return;
             disposed = true;
             valid = false;
-            RestoreRightEyeCull();
+            try { hook?.Dispose(); } catch { }
             ClearCustomXrLayout();
-            renderContextDepth = 0;
             UnpatchAllSafe();
-            try
-            {
-                if (clearInterceptorBindingDelegate != null)
-                    clearInterceptorBindingDelegate();
-            }
-            catch { }
             if (ReferenceEquals(activeInstance, this))
                 activeInstance = null;
-        }
-
-        internal bool CanConsumeRightEyeCull(long capturedGen, bool hasCaptured)
-        {
-            return !disposed &&
-                   valid &&
-                   rightEyeBound &&
-                   hasCaptured &&
-                   renderContextDepth > 0 &&
-                   activeContextGeneration > 0L &&
-                   capturedGen == activeContextGeneration &&
-                   boundContextGeneration == activeContextGeneration;
-        }
-
-        internal bool TryRecordLeftEyeCullCapture(out long generation)
-        {
-            if (!disposed && valid && renderContextDepth > 0 && !rightEyeBound && activeContextGeneration > 0L)
-            {
-                generation = activeContextGeneration;
-                return true;
-            }
-            generation = 0L;
-            return false;
-        }
-
-        internal void RecordCullSkipped()
-        {
-            ++cullCallsSkipped;
-        }
-
-        bool IsPipelineAssetStillCurrent()
-        {
-            if (UnityPipelineAccess.GetPipeline == null) return true;
-            try { return ReferenceEquals(pipelineAsset, UnityPipelineAccess.GetPipeline()); }
-            catch { return false; }
         }
 
         static bool BeforeSetCustomLayout(object __0)
@@ -1571,54 +1376,18 @@ namespace Ugevr
         static void BeforeHdrpRender()
         {
             var inst = activeInstance;
-            if (inst == null || inst.disposed) return;
-            if (inst.renderContextDepth == 0)
-            {
-                ++inst.activeContextGeneration;
-                inst.RestoreRightEyeCull();
-                inst.clearCaptureDelegate();
-            }
-            ++inst.renderContextDepth;
+            if (inst != null && inst.IsValid) inst.capture.BeginRender();
         }
 
         static Exception AfterHdrpRender(Exception __exception)
         {
             var inst = activeInstance;
-            if (inst == null) return __exception;
-            if (inst.renderContextDepth > 0)
-                --inst.renderContextDepth;
-            if (inst.renderContextDepth == 0)
-            {
-                inst.RestoreRightEyeCull();
-                if (inst.clearCaptureDelegate != null)
-                    inst.clearCaptureDelegate();
-            }
+            if (inst != null) inst.capture.EndRender();
             return __exception;
         }
 
         static IEnumerable<CodeInstruction> TranspileHdrpRenderTryCull(IEnumerable<CodeInstruction> instructions)
-        {
-            var target = transpilerTargetTryCullMethod;
-            var replacement = transpilerReplacementMethod;
-            var output = new List<CodeInstruction>();
-            foreach (var instr in instructions)
-            {
-                if ((instr.opcode == OpCodes.Call || instr.opcode == OpCodes.Callvirt) &&
-                    Equals(instr.operand, target))
-                {
-                    ++transpilerMatchedCalls;
-                    var callInstr = new CodeInstruction(OpCodes.Call, replacement);
-                    if (instr.labels != null && instr.labels.Count > 0)
-                        callInstr.labels.AddRange(instr.labels);
-                    if (instr.blocks != null && instr.blocks.Count > 0)
-                        callInstr.blocks.AddRange(instr.blocks);
-                    output.Add(callInstr);
-                    continue;
-                }
-                output.Add(instr);
-            }
-            return output;
-        }
+            => activeInstance?.hook.Rewrite(instructions) ?? instructions;
 
         void UnpatchAllSafe()
         {
@@ -1685,21 +1454,6 @@ namespace Ugevr
                 var ps = m.GetParameters();
                 if (ps.Length >= 1 && ps[0].ParameterType == typeof(Camera[]))
                     return m;
-            }
-            return null;
-        }
-
-        static Type FindTypeAcrossLoadedAssemblies(string fullName)
-        {
-            var assemblies = AppDomain.CurrentDomain.GetAssemblies();
-            for (int i = 0; i < assemblies.Length; ++i)
-            {
-                try
-                {
-                    var t = assemblies[i].GetType(fullName, false);
-                    if (t != null) return t;
-                }
-                catch { }
             }
             return null;
         }

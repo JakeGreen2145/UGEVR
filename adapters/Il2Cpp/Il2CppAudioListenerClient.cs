@@ -1,7 +1,6 @@
 using System;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Threading;
 
 namespace Ugevr.Il2Cpp
 {
@@ -117,7 +116,7 @@ namespace Ugevr.Il2Cpp
 
     // Zero-allocation managed P/Invoke client for UgevrIl2CppAudioListener.dll.
     // Binds all 10 UgevrIl2CppAudio_* exports via readonly delegate* unmanaged[Cdecl] pointers
-    // with lock-free packed callState admission, strict ABI-version & struct-size checks,
+    // with lock-free call admission, strict ABI-version & struct-size checks,
     // Unsafe.SkipInit on admitted struct-out hot paths, retryable quiescing Shutdown(), and
     // deferred Dispose() custody that keeps ReadListenerPose, RestoreListener, RestoreAllListeners,
     // Shutdown, and ReadDiagnostics callable on the same client until cleanup succeeds cleanly.
@@ -125,25 +124,7 @@ namespace Ugevr.Il2Cpp
     {
         public const uint ExpectedAbiVersion = 1u;
 
-        // Bit 31 (sign bit): FinalizingOrDisposedBit (no calls admitted; Reject = NotInitialized).
-        // Bit 30: DisposePendingBit (only allowDuringDisposePending calls admitted; otherwise ShuttingDown).
-        // Bits 0..29: active in-flight call count.
-        const int FinalizingOrDisposedBit = unchecked((int)0x80000000);
-        const int DisposePendingBit = 0x40000000;
-        const int StateFlagsMask = FinalizingOrDisposedBit | DisposePendingBit;
-        const int ActiveCountMask = ~StateFlagsMask;
-
-        [ThreadStatic]
-        static Il2CppAudioListenerClient currentCallClient;
-
-        readonly object lifecycleLock = new object();
-        IntPtr libraryHandle;
-        volatile bool disposePending;
-        bool finalizingUnload;
-        volatile bool disposed;
-        volatile bool retainedLibraryForPendingState;
-        bool ownsNativeSession;
-        int callState;
+        readonly NativeClientLifetime<UgevrIl2CppAudioStatus> lifetime;
 
         readonly delegate* unmanaged[Cdecl]<uint> fnGetAbiVersion;
         readonly delegate* unmanaged[Cdecl]<UgevrIl2CppAudioInitParamsNative*, int> fnInitialize;
@@ -161,10 +142,10 @@ namespace Ugevr.Il2Cpp
         internal Action OnDiagnosticsAdmittedForTest;
 
         public uint LoadedAbiVersion { get; }
-        public bool OwnsNativeSession { get { return Volatile.Read(ref ownsNativeSession); } }
-        public bool IsDisposePending { get { return disposePending; } }
-        public bool IsDisposed { get { return disposed; } }
-        public bool RetainedNativeLibraryOnDispose { get { return retainedLibraryForPendingState; } }
+        public bool OwnsNativeSession => lifetime.OwnsSession;
+        public bool IsDisposePending => lifetime.IsDisposePending;
+        public bool IsDisposed => lifetime.IsDisposed;
+        public bool RetainedNativeLibraryOnDispose => lifetime.RetainedOnDispose;
 
         public Il2CppAudioListenerClient(string dllPath)
         {
@@ -202,117 +183,13 @@ namespace Ugevr.Il2Cpp
                 }
 
                 LoadedAbiVersion = ver;
-                libraryHandle = handle;
+                lifetime = new NativeClientLifetime<UgevrIl2CppAudioStatus>(handle,
+                    UgevrIl2CppAudioStatus.NotInitialized, UgevrIl2CppAudioStatus.ShuttingDown, UgevrIl2CppAudioStatus.Busy);
             }
             catch
             {
                 NativeLibrary.Free(handle);
                 throw;
-            }
-        }
-
-        void SetCallStateBit(int bit)
-        {
-            while (true)
-            {
-                int state = Volatile.Read(ref callState);
-                if ((state & bit) != 0) return;
-                if (Interlocked.CompareExchange(ref callState, state | bit, state) == state)
-                    return;
-            }
-        }
-
-        void ClearCallStateBit(int bit)
-        {
-            while (true)
-            {
-                int state = Volatile.Read(ref callState);
-                if ((state & bit) == 0) return;
-                if (Interlocked.CompareExchange(ref callState, state & ~bit, state) == state)
-                    return;
-            }
-        }
-
-        bool TryEnterCall(
-            bool allowDuringDisposePending,
-            out Il2CppAudioListenerClient previousClient,
-            out UgevrIl2CppAudioStatus rejectStatus)
-        {
-            previousClient = currentCallClient;
-            while (true)
-            {
-                int state = Volatile.Read(ref callState);
-                if (state < 0)
-                {
-                    rejectStatus = UgevrIl2CppAudioStatus.NotInitialized;
-                    return false;
-                }
-                if ((state & DisposePendingBit) != 0 && !allowDuringDisposePending)
-                {
-                    rejectStatus = UgevrIl2CppAudioStatus.ShuttingDown;
-                    return false;
-                }
-                if ((state & ActiveCountMask) == ActiveCountMask)
-                {
-                    rejectStatus = UgevrIl2CppAudioStatus.Busy;
-                    return false;
-                }
-                if (Interlocked.CompareExchange(ref callState, state + 1, state) == state)
-                {
-                    currentCallClient = this;
-                    rejectStatus = UgevrIl2CppAudioStatus.Ok;
-                    return true;
-                }
-            }
-        }
-
-        void ExitCall(Il2CppAudioListenerClient previousClient)
-        {
-            currentCallClient = previousClient;
-            int after = Interlocked.Decrement(ref callState);
-            if ((after & ActiveCountMask) == 0 && (after & StateFlagsMask) != 0)
-            {
-                lock (lifecycleLock)
-                {
-                    Monitor.PulseAll(lifecycleLock);
-                }
-            }
-        }
-
-        void TryFinalizeUnloadIfClean()
-        {
-            if (ReferenceEquals(currentCallClient, this)) return;
-
-            IntPtr handleToFree = IntPtr.Zero;
-            lock (lifecycleLock)
-            {
-                if (disposed || finalizingUnload || !disposePending || ownsNativeSession || libraryHandle == IntPtr.Zero)
-                {
-                    return;
-                }
-                finalizingUnload = true;
-                SetCallStateBit(FinalizingOrDisposedBit);
-                while ((Volatile.Read(ref callState) & ActiveCountMask) > 0)
-                {
-                    Monitor.Wait(lifecycleLock);
-                }
-                if (ownsNativeSession)
-                {
-                    // An in-flight Initialize() acquired native session ownership before draining;
-                    // retain the DLL until the owning session shuts down cleanly.
-                    finalizingUnload = false;
-                    ClearCallStateBit(FinalizingOrDisposedBit);
-                    return;
-                }
-                handleToFree = libraryHandle;
-                libraryHandle = IntPtr.Zero;
-                disposed = true;
-                retainedLibraryForPendingState = false;
-            }
-
-            if (handleToFree != IntPtr.Zero)
-            {
-                NativeLibrary.Free(handleToFree);
             }
         }
 
@@ -324,177 +201,116 @@ namespace Ugevr.Il2Cpp
             uint arrayDataOffset = 0u)
         {
             if (gameAssemblyModule == IntPtr.Zero) return UgevrIl2CppAudioStatus.InvalidArgument;
-            if (!TryEnterCall(false, out Il2CppAudioListenerClient prev, out UgevrIl2CppAudioStatus reject)) return reject;
-            try
-            {
-                UgevrIl2CppAudioInitParamsNative p = default;
-                p.StructSize = (uint)sizeof(UgevrIl2CppAudioInitParamsNative);
-                p.AbiVersion = ExpectedAbiVersion;
-                p.GameAssemblyModule = gameAssemblyModule;
-                p.AbiOverride = (uint)abiOverride;
-                p.ArrayDataOffset = arrayDataOffset;
-                p.MarshalObject = marshalObject;
-                p.MarshalUser = marshalUser;
-                UgevrIl2CppAudioStatus st = (UgevrIl2CppAudioStatus)fnInitialize(&p);
-                if (st == UgevrIl2CppAudioStatus.Ok)
-                {
-                    lock (lifecycleLock) Volatile.Write(ref ownsNativeSession, true);
-                }
-                return st;
-            }
-            finally
-            {
-                ExitCall(prev);
-            }
+            UgevrIl2CppAudioInitParamsNative p = default;
+            p.StructSize = (uint)sizeof(UgevrIl2CppAudioInitParamsNative);
+            p.AbiVersion = ExpectedAbiVersion;
+            p.GameAssemblyModule = gameAssemblyModule;
+            p.AbiOverride = (uint)abiOverride;
+            p.ArrayDataOffset = arrayDataOffset;
+            p.MarshalObject = marshalObject;
+            p.MarshalUser = marshalUser;
+            return InitializeRaw(ref p);
         }
 
         public UgevrIl2CppAudioStatus InitializeRaw(ref UgevrIl2CppAudioInitParamsNative rawParams)
         {
-            if (!TryEnterCall(false, out Il2CppAudioListenerClient prev, out UgevrIl2CppAudioStatus reject)) return reject;
-            try
+            using var call = lifetime.Enter();
+            if (!call.Admitted) return call.Rejection;
+            fixed (UgevrIl2CppAudioInitParamsNative* p = &rawParams)
             {
-                UgevrIl2CppAudioStatus st;
-                fixed (UgevrIl2CppAudioInitParamsNative* p = &rawParams)
-                {
-                    st = (UgevrIl2CppAudioStatus)fnInitialize(p);
-                }
-                if (st == UgevrIl2CppAudioStatus.Ok)
-                {
-                    lock (lifecycleLock) Volatile.Write(ref ownsNativeSession, true);
-                }
-                return st;
-            }
-            finally
-            {
-                ExitCall(prev);
+                var status = (UgevrIl2CppAudioStatus)fnInitialize(p);
+                if (status == UgevrIl2CppAudioStatus.Ok) lifetime.SetOwnership(true);
+                return status;
             }
         }
 
         public UgevrIl2CppAudioStatus Shutdown()
         {
-            if (!TryEnterCall(true, out Il2CppAudioListenerClient prev, out UgevrIl2CppAudioStatus reject)) return reject;
-            UgevrIl2CppAudioStatus shutSt = UgevrIl2CppAudioStatus.InternalError;
-            bool canFinalizeUnload = false;
-            try
+            using (var call = lifetime.Enter(allowDuringShutdown: true))
             {
-                bool ownsSession;
-                lock (lifecycleLock) ownsSession = ownsNativeSession;
-                if (!ownsSession)
+                if (!call.Admitted) return call.Rejection;
+                if (OwnsNativeSession)
                 {
-                    // Non-owning client (never initialized, AlreadyInitialized, or already shut down):
-                    // never tear down another client's active native session; only release our own DLL ref if disposing.
-                    lock (lifecycleLock) canFinalizeUnload = disposePending;
-                    return UgevrIl2CppAudioStatus.Ok;
-                }
+                    var status = (UgevrIl2CppAudioStatus)fnShutdown();
+                    if (status != UgevrIl2CppAudioStatus.Ok) return status;
+                    lifetime.SetOwnership(false);
+                    if (!IsDisposePending) return status;
 
-                shutSt = (UgevrIl2CppAudioStatus)fnShutdown();
-                if (shutSt == UgevrIl2CppAudioStatus.Ok)
-                {
-                    bool pending;
-                    lock (lifecycleLock)
-                    {
-                        Volatile.Write(ref ownsNativeSession, false);
-                        pending = disposePending;
-                    }
-                    if (pending)
-                    {
-                        UgevrIl2CppAudioDiagnosticsNative diag = default;
-                        diag.StructSize = (uint)sizeof(UgevrIl2CppAudioDiagnosticsNative);
-                        diag.AbiVersion = ExpectedAbiVersion;
-                        UgevrIl2CppAudioStatus diagSt = (UgevrIl2CppAudioStatus)fnReadDiagnostics(&diag);
-                        canFinalizeUnload =
-                            diagSt == UgevrIl2CppAudioStatus.Ok &&
-                            diag.Initialized == 0 &&
-                            diag.TrackedListenerCount == 0u;
-                    }
-                }
-                return shutSt;
-            }
-            finally
-            {
-                ExitCall(prev);
-                if (canFinalizeUnload)
-                {
-                    TryFinalizeUnloadIfClean();
+                    UgevrIl2CppAudioDiagnosticsNative diag = default;
+                    diag.StructSize = (uint)sizeof(UgevrIl2CppAudioDiagnosticsNative);
+                    diag.AbiVersion = ExpectedAbiVersion;
+                    var diagnosticsStatus = (UgevrIl2CppAudioStatus)fnReadDiagnostics(&diag);
+                    if (diagnosticsStatus != UgevrIl2CppAudioStatus.Ok ||
+                        diag.Initialized != 0 || diag.TrackedListenerCount != 0u) return status;
                 }
             }
+            if (IsDisposePending) lifetime.Unload();
+            return UgevrIl2CppAudioStatus.Ok;
         }
 
         public UgevrIl2CppAudioStatus ReadDiagnostics(out UgevrIl2CppAudioDiagnosticsNative diagnostics)
         {
-            if (!TryEnterCall(true, out Il2CppAudioListenerClient prev, out UgevrIl2CppAudioStatus reject))
+            using var call = lifetime.Enter(allowDuringShutdown: true);
+            if (!call.Admitted)
             {
                 diagnostics = default;
                 diagnostics.StructSize = (uint)sizeof(UgevrIl2CppAudioDiagnosticsNative);
                 diagnostics.AbiVersion = ExpectedAbiVersion;
-                return reject;
+                return call.Rejection;
             }
             Unsafe.SkipInit(out diagnostics);
             diagnostics.StructSize = (uint)sizeof(UgevrIl2CppAudioDiagnosticsNative);
             diagnostics.AbiVersion = ExpectedAbiVersion;
-            try
+            Action admittedHook = OnDiagnosticsAdmittedForTest;
+            if (admittedHook != null) admittedHook();
+            UgevrIl2CppAudioStatus st;
+            fixed (UgevrIl2CppAudioDiagnosticsNative* p = &diagnostics)
             {
-                Action admittedHook = OnDiagnosticsAdmittedForTest;
-                if (admittedHook != null) admittedHook();
-                UgevrIl2CppAudioStatus st;
-                fixed (UgevrIl2CppAudioDiagnosticsNative* p = &diagnostics)
-                {
-                    st = (UgevrIl2CppAudioStatus)fnReadDiagnostics(p);
-                }
-                if (st != UgevrIl2CppAudioStatus.Ok)
-                {
-                    diagnostics = default;
-                    diagnostics.StructSize = (uint)sizeof(UgevrIl2CppAudioDiagnosticsNative);
-                    diagnostics.AbiVersion = ExpectedAbiVersion;
-                }
-                return st;
+                st = (UgevrIl2CppAudioStatus)fnReadDiagnostics(p);
             }
-            finally
+            if (st != UgevrIl2CppAudioStatus.Ok)
             {
-                ExitCall(prev);
+                diagnostics = default;
+                diagnostics.StructSize = (uint)sizeof(UgevrIl2CppAudioDiagnosticsNative);
+                diagnostics.AbiVersion = ExpectedAbiVersion;
             }
+            return st;
         }
 
         public UgevrIl2CppAudioStatus DiscoverActiveListener(
             out UgevrIl2CppAudioListenerInfoNative info,
             bool forceRediscover = false)
         {
-            if (!TryEnterCall(false, out Il2CppAudioListenerClient prev, out UgevrIl2CppAudioStatus reject))
+            using var call = lifetime.Enter();
+            if (!call.Admitted)
             {
                 info = default;
                 info.StructSize = (uint)sizeof(UgevrIl2CppAudioListenerInfoNative);
                 info.AbiVersion = ExpectedAbiVersion;
-                return reject;
+                return call.Rejection;
             }
             Unsafe.SkipInit(out info);
             info.StructSize = (uint)sizeof(UgevrIl2CppAudioListenerInfoNative);
             info.AbiVersion = ExpectedAbiVersion;
-            try
+            if (!OwnsNativeSession)
             {
-                if (!Volatile.Read(ref ownsNativeSession))
-                {
-                    info = default;
-                    info.StructSize = (uint)sizeof(UgevrIl2CppAudioListenerInfoNative);
-                    info.AbiVersion = ExpectedAbiVersion;
-                    return UgevrIl2CppAudioStatus.NotInitialized;
-                }
-                UgevrIl2CppAudioStatus st;
-                fixed (UgevrIl2CppAudioListenerInfoNative* p = &info)
-                {
-                    st = (UgevrIl2CppAudioStatus)fnDiscoverActiveListener(forceRediscover ? (byte)1 : (byte)0, p);
-                }
-                if (st != UgevrIl2CppAudioStatus.Ok)
-                {
-                    info = default;
-                    info.StructSize = (uint)sizeof(UgevrIl2CppAudioListenerInfoNative);
-                    info.AbiVersion = ExpectedAbiVersion;
-                }
-                return st;
+                info = default;
+                info.StructSize = (uint)sizeof(UgevrIl2CppAudioListenerInfoNative);
+                info.AbiVersion = ExpectedAbiVersion;
+                return UgevrIl2CppAudioStatus.NotInitialized;
             }
-            finally
+            UgevrIl2CppAudioStatus st;
+            fixed (UgevrIl2CppAudioListenerInfoNative* p = &info)
             {
-                ExitCall(prev);
+                st = (UgevrIl2CppAudioStatus)fnDiscoverActiveListener(forceRediscover ? (byte)1 : (byte)0, p);
             }
+            if (st != UgevrIl2CppAudioStatus.Ok)
+            {
+                info = default;
+                info.StructSize = (uint)sizeof(UgevrIl2CppAudioListenerInfoNative);
+                info.AbiVersion = ExpectedAbiVersion;
+            }
+            return st;
         }
 
         public UgevrIl2CppAudioStatus ReadListenerPose(IntPtr listenerObject, out UgevrIl2CppAudioPoseNative pose)
@@ -504,31 +320,25 @@ namespace Ugevr.Il2Cpp
                 pose = default;
                 return UgevrIl2CppAudioStatus.InvalidArgument;
             }
-            if (!TryEnterCall(true, out Il2CppAudioListenerClient prev, out UgevrIl2CppAudioStatus reject))
+            using var call = lifetime.Enter(allowDuringShutdown: true);
+            if (!call.Admitted)
             {
                 pose = default;
-                return reject;
+                return call.Rejection;
             }
             Unsafe.SkipInit(out pose);
-            try
+            if (!OwnsNativeSession)
             {
-                if (!Volatile.Read(ref ownsNativeSession))
-                {
-                    pose = default;
-                    return UgevrIl2CppAudioStatus.NotInitialized;
-                }
-                UgevrIl2CppAudioStatus st;
-                fixed (UgevrIl2CppAudioPoseNative* p = &pose)
-                {
-                    st = (UgevrIl2CppAudioStatus)fnReadListenerPose(listenerObject, p);
-                }
-                if (st != UgevrIl2CppAudioStatus.Ok) pose = default;
-                return st;
+                pose = default;
+                return UgevrIl2CppAudioStatus.NotInitialized;
             }
-            finally
+            UgevrIl2CppAudioStatus st;
+            fixed (UgevrIl2CppAudioPoseNative* p = &pose)
             {
-                ExitCall(prev);
+                st = (UgevrIl2CppAudioStatus)fnReadListenerPose(listenerObject, p);
             }
+            if (st != UgevrIl2CppAudioStatus.Ok) pose = default;
+            return st;
         }
 
         public UgevrIl2CppAudioStatus SyncActiveListenerPose(
@@ -536,156 +346,102 @@ namespace Ugevr.Il2Cpp
             out UgevrIl2CppAudioListenerInfoNative syncedInfo,
             bool forceRediscover = false)
         {
-            if (!TryEnterCall(false, out Il2CppAudioListenerClient prev, out UgevrIl2CppAudioStatus reject))
+            using var call = lifetime.Enter();
+            if (!call.Admitted)
             {
                 syncedInfo = default;
                 syncedInfo.StructSize = (uint)sizeof(UgevrIl2CppAudioListenerInfoNative);
                 syncedInfo.AbiVersion = ExpectedAbiVersion;
-                return reject;
+                return call.Rejection;
             }
             Unsafe.SkipInit(out syncedInfo);
             syncedInfo.StructSize = (uint)sizeof(UgevrIl2CppAudioListenerInfoNative);
             syncedInfo.AbiVersion = ExpectedAbiVersion;
-            try
+            if (!OwnsNativeSession)
             {
-                if (!Volatile.Read(ref ownsNativeSession))
-                {
-                    syncedInfo = default;
-                    syncedInfo.StructSize = (uint)sizeof(UgevrIl2CppAudioListenerInfoNative);
-                    syncedInfo.AbiVersion = ExpectedAbiVersion;
-                    return UgevrIl2CppAudioStatus.NotInitialized;
-                }
-                UgevrIl2CppAudioStatus st;
-                fixed (UgevrIl2CppAudioPoseNative* pPose = &hmdWorldPose)
-                fixed (UgevrIl2CppAudioListenerInfoNative* pInfo = &syncedInfo)
-                {
-                    st = (UgevrIl2CppAudioStatus)fnSyncActiveListenerPose(pPose, forceRediscover ? (byte)1 : (byte)0, pInfo);
-                }
-                if (st != UgevrIl2CppAudioStatus.Ok)
-                {
-                    syncedInfo = default;
-                    syncedInfo.StructSize = (uint)sizeof(UgevrIl2CppAudioListenerInfoNative);
-                    syncedInfo.AbiVersion = ExpectedAbiVersion;
-                }
-                return st;
+                syncedInfo = default;
+                syncedInfo.StructSize = (uint)sizeof(UgevrIl2CppAudioListenerInfoNative);
+                syncedInfo.AbiVersion = ExpectedAbiVersion;
+                return UgevrIl2CppAudioStatus.NotInitialized;
             }
-            finally
+            UgevrIl2CppAudioStatus st;
+            fixed (UgevrIl2CppAudioPoseNative* pPose = &hmdWorldPose)
+            fixed (UgevrIl2CppAudioListenerInfoNative* pInfo = &syncedInfo)
             {
-                ExitCall(prev);
+                st = (UgevrIl2CppAudioStatus)fnSyncActiveListenerPose(pPose, forceRediscover ? (byte)1 : (byte)0, pInfo);
             }
+            if (st != UgevrIl2CppAudioStatus.Ok)
+            {
+                syncedInfo = default;
+                syncedInfo.StructSize = (uint)sizeof(UgevrIl2CppAudioListenerInfoNative);
+                syncedInfo.AbiVersion = ExpectedAbiVersion;
+            }
+            return st;
         }
 
         public UgevrIl2CppAudioStatus SyncActiveListenerPose(
             in UgevrIl2CppAudioPoseNative hmdWorldPose,
             bool forceRediscover = false)
         {
-            if (!TryEnterCall(false, out Il2CppAudioListenerClient prev, out UgevrIl2CppAudioStatus reject)) return reject;
-            try
+            using var call = lifetime.Enter();
+            if (!call.Admitted) return call.Rejection;
+            if (!OwnsNativeSession) return UgevrIl2CppAudioStatus.NotInitialized;
+            fixed (UgevrIl2CppAudioPoseNative* pPose = &hmdWorldPose)
             {
-                if (!Volatile.Read(ref ownsNativeSession)) return UgevrIl2CppAudioStatus.NotInitialized;
-                fixed (UgevrIl2CppAudioPoseNative* pPose = &hmdWorldPose)
-                {
-                    return (UgevrIl2CppAudioStatus)fnSyncActiveListenerPose(pPose, forceRediscover ? (byte)1 : (byte)0, null);
-                }
-            }
-            finally
-            {
-                ExitCall(prev);
+                return (UgevrIl2CppAudioStatus)fnSyncActiveListenerPose(pPose, forceRediscover ? (byte)1 : (byte)0, null);
             }
         }
 
         public UgevrIl2CppAudioStatus SyncListenerPose(IntPtr listenerObject, in UgevrIl2CppAudioPoseNative hmdWorldPose)
         {
             if (listenerObject == IntPtr.Zero) return UgevrIl2CppAudioStatus.InvalidArgument;
-            if (!TryEnterCall(false, out Il2CppAudioListenerClient prev, out UgevrIl2CppAudioStatus reject)) return reject;
-            try
+            using var call = lifetime.Enter();
+            if (!call.Admitted) return call.Rejection;
+            if (!OwnsNativeSession) return UgevrIl2CppAudioStatus.NotInitialized;
+            fixed (UgevrIl2CppAudioPoseNative* pPose = &hmdWorldPose)
             {
-                if (!Volatile.Read(ref ownsNativeSession)) return UgevrIl2CppAudioStatus.NotInitialized;
-                fixed (UgevrIl2CppAudioPoseNative* pPose = &hmdWorldPose)
-                {
-                    return (UgevrIl2CppAudioStatus)fnSyncListenerPose(listenerObject, pPose);
-                }
-            }
-            finally
-            {
-                ExitCall(prev);
+                return (UgevrIl2CppAudioStatus)fnSyncListenerPose(listenerObject, pPose);
             }
         }
 
         public UgevrIl2CppAudioStatus RestoreListener(IntPtr listenerObject)
         {
             if (listenerObject == IntPtr.Zero) return UgevrIl2CppAudioStatus.InvalidArgument;
-            if (!TryEnterCall(true, out Il2CppAudioListenerClient prev, out UgevrIl2CppAudioStatus reject)) return reject;
-            try
-            {
-                if (!Volatile.Read(ref ownsNativeSession)) return UgevrIl2CppAudioStatus.NotInitialized;
-                return (UgevrIl2CppAudioStatus)fnRestoreListener(listenerObject);
-            }
-            finally
-            {
-                ExitCall(prev);
-            }
+            using var call = lifetime.Enter(allowDuringShutdown: true);
+            if (!call.Admitted) return call.Rejection;
+            if (!OwnsNativeSession) return UgevrIl2CppAudioStatus.NotInitialized;
+            return (UgevrIl2CppAudioStatus)fnRestoreListener(listenerObject);
         }
 
         public UgevrIl2CppAudioStatus RestoreAllListeners(out UgevrIl2CppAudioRestoreSummaryNative summary)
         {
-            if (!TryEnterCall(true, out Il2CppAudioListenerClient prev, out UgevrIl2CppAudioStatus reject))
+            using var call = lifetime.Enter(allowDuringShutdown: true);
+            if (!call.Admitted)
             {
                 summary = default;
                 summary.StructSize = (uint)sizeof(UgevrIl2CppAudioRestoreSummaryNative);
                 summary.AbiVersion = ExpectedAbiVersion;
-                return reject;
+                return call.Rejection;
             }
             Unsafe.SkipInit(out summary);
             summary.StructSize = (uint)sizeof(UgevrIl2CppAudioRestoreSummaryNative);
             summary.AbiVersion = ExpectedAbiVersion;
-            try
+            if (!OwnsNativeSession)
             {
-                if (!Volatile.Read(ref ownsNativeSession))
-                {
-                    summary = default;
-                    summary.StructSize = (uint)sizeof(UgevrIl2CppAudioRestoreSummaryNative);
-                    summary.AbiVersion = ExpectedAbiVersion;
-                    return UgevrIl2CppAudioStatus.NotInitialized;
-                }
-                fixed (UgevrIl2CppAudioRestoreSummaryNative* p = &summary)
-                {
-                    return (UgevrIl2CppAudioStatus)fnRestoreAll(p);
-                }
+                summary = default;
+                summary.StructSize = (uint)sizeof(UgevrIl2CppAudioRestoreSummaryNative);
+                summary.AbiVersion = ExpectedAbiVersion;
+                return UgevrIl2CppAudioStatus.NotInitialized;
             }
-            finally
+            fixed (UgevrIl2CppAudioRestoreSummaryNative* p = &summary)
             {
-                ExitCall(prev);
+                return (UgevrIl2CppAudioStatus)fnRestoreAll(p);
             }
         }
 
         public void Dispose()
         {
-            bool ownsSession;
-            lock (lifecycleLock)
-            {
-                if (disposed || finalizingUnload) return;
-                disposePending = true;
-                retainedLibraryForPendingState = true;
-                SetCallStateBit(DisposePendingBit);
-                if (ReferenceEquals(currentCallClient, this))
-                {
-                    // Reentrant Dispose() from inside a native callback: quiesce future discovery/sync
-                    // without deadlocking on activeCalls, keeping export pointers, DLL handle,
-                    // ReadListenerPose/RestoreListener/RestoreAllListeners, ReadDiagnostics, and Shutdown usable.
-                    return;
-                }
-                ownsSession = ownsNativeSession;
-            }
-
-            if (ownsSession)
-            {
-                _ = Shutdown();
-            }
-            else
-            {
-                TryFinalizeUnloadIfClean();
-            }
+            if (lifetime.RequestDisposal()) _ = Shutdown();
         }
     }
 }

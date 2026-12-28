@@ -137,6 +137,17 @@ static class SrpHarmonyReuseHooksChecks
             hooks[target] = rec;
         }
 
+        public bool ReapplyCullPatch()
+        {
+            foreach (var rec in hooks.Values)
+            {
+                if (rec.CullInterceptor == null) continue;
+                Patch(rec.Target, rec.Prefix, rec.Postfix, rec.Transpiler, rec.Finalizer);
+                return Get(rec.Target).CullInterceptor?.Method == rec.CullInterceptor.Method;
+            }
+            return false;
+        }
+
         public void Unpatch(MethodInfo target)
         {
             if (target != null)
@@ -949,6 +960,7 @@ static class SrpHarmonyReuseHooksChecks
         activeBackend = new TestSrpHookBackend();
         try
         {
+            CheckCullHandleLifetime(check);
             RunUrpEndToEndChecks(check);
             RunHdrpEndToEndChecks(check);
             RunFailClosedAndLifecycleChecks(check);
@@ -960,6 +972,31 @@ static class SrpHarmonyReuseHooksChecks
             activeBackend = null;
             UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = prevPipeline;
         }
+    }
+
+    static void CheckCullHandleLifetime(Action<bool, string> check)
+    {
+        var first = new SrpCullContext<int>();
+        var second = new SrpCullContext<int>();
+        object handle = null;
+        first.BeginRender();
+        first.Record(41);
+        check(first.Capture(7, ref handle), "Live left eye produces a cull handle");
+        second.BeginRender();
+        second.Record(42);
+        check(!second.Bind(7, handle), "Matching token and generation cannot cross pipelines");
+        first.BeginRender();
+        check(first.Bind(7, handle) && first.TryReuse(out var value) && value == 41,
+            "Nested render shares the outer cull context");
+        first.EndRender();
+        check(first.RightEyeBound, "Nested exit preserves outer binding");
+        first.EndRender();
+        first.BeginRender();
+        first.Record(43);
+        check(!first.Bind(7, handle), "Reusing a token cannot revive an earlier render's handle");
+        first.Release(ref handle);
+        first.Close();
+        second.Close();
     }
 
     static void RunUrpEndToEndChecks(Action<bool, string> check)
@@ -996,6 +1033,7 @@ static class SrpHarmonyReuseHooksChecks
 
             var urpSuppressor = installer.ShadowSuppressor as UrpShadowPassSuppressor;
             var urpCullBridge = installer.CullBridge as UrpCullResultsBridge;
+            check(activeBackend.ReapplyCullPatch(), "URP preserves the cull redirect when Harmony rebuilds the method");
             check(urpSuppressor != null && !urpSuppressor.HasAdditionalLightsHook,
                 "URP shadow suppressor binds directional MainLight pass only (leaving AdditionalLights independent per eye)");
             check(urpCullBridge != null && urpCullBridge.HasModernXrLayoutOverride,
@@ -1583,6 +1621,7 @@ static class SrpHarmonyReuseHooksChecks
 
             var hdrpSuppressor = installer.ShadowSuppressor as HdrpShadowPassSuppressor;
             var hdrpCullBridge = installer.CullBridge as HdrpCullResultsBridge;
+            check(activeBackend.ReapplyCullPatch(), "HDRP preserves the cull redirect when Harmony rebuilds the method");
             check(hdrpSuppressor != null && hdrpCullBridge != null && hdrpCullBridge.HasXrCustomLayoutSupport,
                 "HDRP shadow suppressor and XRSystem custom-layout cull bridge installed");
 

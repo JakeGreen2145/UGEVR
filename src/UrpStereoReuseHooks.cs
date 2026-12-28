@@ -353,7 +353,7 @@ namespace Ugevr
         public bool SuppressRightEyeShadows(Camera rightEyeCamera)
         {
             if (!IsReady || rightEyeCamera == null) return false;
-            if (!IsPipelineAssetStillCurrent())
+            if (!UnityPipelineAccess.IsCurrent(pipelineAsset))
             {
                 RestoreRightEyeShadows();
                 return false;
@@ -412,18 +412,11 @@ namespace Ugevr
                 activeInstance = null;
         }
 
-        bool IsPipelineAssetStillCurrent()
-        {
-            if (UnityPipelineAccess.GetPipeline == null) return true;
-            try { return ReferenceEquals(pipelineAsset, UnityPipelineAccess.GetPipeline()); }
-            catch { return false; }
-        }
-
         bool IsAuthorizedLeftEyeCaptureActive()
         {
             if (!leftEyeCaptureActive || leftEyeCaptureCamera == null || leftEyeCapturePairGen <= 0)
                 return false;
-            if (!IsPipelineAssetStillCurrent())
+            if (!UnityPipelineAccess.IsCurrent(pipelineAsset))
                 return false;
             int frame = SafeFrameCount();
             if (leftEyeCaptureFrame >= 0 && frame >= 0 && frame != leftEyeCaptureFrame)
@@ -437,7 +430,7 @@ namespace Ugevr
         bool IsTargetRightEyeActive()
         {
             if (!suppressed || suppressedCamera == null) return false;
-            if (!IsPipelineAssetStillCurrent()) return false;
+            if (!UnityPipelineAccess.IsCurrent(pipelineAsset)) return false;
             int frame = SafeFrameCount();
             if (suppressedFrame >= 0 && frame >= 0 && frame != suppressedFrame)
                 return false;
@@ -927,44 +920,17 @@ namespace Ugevr
         public delegate TResults CullDelegate(ref TContext context, ref TParams parameters);
 
 #pragma warning disable 0649
-        public static CullDelegate OriginalCull;
-        public static UrpCullResultsBridge ActiveBridge;
+        public static CullDelegate Original;
+        public static SrpCullContext<TResults> ActiveContext;
 #pragma warning restore 0649
-
-        static TResults capturedResults;
-        static long capturedContextGeneration;
-        static bool hasCaptured;
-
-        public static bool HasLiveCapture(long currentContextGeneration)
-        {
-            return hasCaptured && currentContextGeneration > 0L && capturedContextGeneration == currentContextGeneration;
-        }
-
-        public static void ClearCapture()
-        {
-            hasCaptured = false;
-            capturedContextGeneration = 0L;
-            capturedResults = default(TResults);
-        }
 
         public static TResults Intercept(ref TContext context, ref TParams parameters)
         {
-            var bridge = ActiveBridge;
-            if (bridge != null && bridge.CanConsumeRightEyeCull(capturedContextGeneration, hasCaptured))
-            {
-                bridge.RecordCullSkipped();
-                return capturedResults;
-            }
+            var capture = ActiveContext;
+            if (capture != null && capture.TryReuse(out var reused)) return reused;
 
-            TResults results = OriginalCull(ref context, ref parameters);
-
-            if (bridge != null && bridge.TryRecordLeftEyeCullCapture(out long gen))
-            {
-                capturedResults = results;
-                capturedContextGeneration = gen;
-                hasCaptured = true;
-            }
-
+            TResults results = Original(ref context, ref parameters);
+            if (capture != null) capture.Record(results);
             return results;
         }
     }
@@ -979,17 +945,7 @@ namespace Ugevr
     //      shared culling capability probing & lifecycle management where present.
     public sealed class UrpCullResultsBridge : ISrpCullResultsBridge, IDisposable
     {
-        sealed class CullHandleSlot
-        {
-            public ulong Token;
-            public int CullingMask;
-            public long ContextGeneration;
-        }
-
         static UrpCullResultsBridge activeInstance;
-        static MethodInfo transpilerTargetCullMethod;
-        static MethodInfo transpilerReplacementMethod;
-        static int transpilerMatchedCalls;
 
         readonly ISrpHookBackend hookBackend;
         readonly object pipelineAsset;
@@ -997,33 +953,24 @@ namespace Ugevr
         readonly MethodInfo renderSingleCameraMethod;
         readonly bool renderMethodPatched;
         readonly bool renderSingleCameraPatched;
-        readonly Func<long, bool> hasLiveCaptureDelegate;
-        readonly Action clearCaptureDelegate;
-        readonly Action clearInterceptorBindingDelegate;
+        readonly SrpCullHook hook;
+        SrpCullContext capture => hook.Context;
 
         // Optional SRP Core 14+/17+ XRSystem.SetLayoutOverride reflection surface.
         readonly MethodInfo modernXrSetLayoutOverrideMethod;
         readonly bool hasModernXrLayoutOverride;
         Delegate activeModernXrLayoutOverride;
 
-        int renderContextDepth;
-        long activeContextGeneration;
-        ulong boundToken;
-        long boundContextGeneration;
-        bool rightEyeBound;
         bool valid;
         bool disposed;
 
-        long cullCallsSkipped;
-        long crossContextRefusals;
-
         public bool IsValid => !disposed && valid && ReferenceEquals(activeInstance, this);
-        public bool IsInRenderContext => !disposed && renderContextDepth > 0;
-        public bool IsRightEyeBound => !disposed && rightEyeBound;
+        public bool IsInRenderContext => IsValid && capture.InRender;
+        public bool IsRightEyeBound => IsValid && capture.RightEyeBound;
         public bool HasModernXrLayoutOverride => hasModernXrLayoutOverride;
         public bool HasActiveModernXrLayoutOverride => !disposed && activeModernXrLayoutOverride != null;
-        public long CullCallsSkipped => cullCallsSkipped;
-        public long CrossContextRefusals => crossContextRefusals;
+        public long CullCallsSkipped => capture.CullCallsSkipped;
+        public long CrossContextRefusals => capture.CrossContextRefusals;
 
         public static UrpCullResultsBridge TryInstall(
             object pipelineAsset,
@@ -1092,9 +1039,9 @@ namespace Ugevr
                     return null;
 
                 Type xrSystemType = modernXrSystemTypeOverride ??
-                                    FindTypeAcrossLoadedAssemblies("UnityEngine.Experimental.Rendering.XRSystem");
+                                    UnityPipelineAccess.FindLoadedType("UnityEngine.Experimental.Rendering.XRSystem");
                 Type xrPassType = modernXrPassTypeOverride ??
-                                  FindTypeAcrossLoadedAssemblies("UnityEngine.Experimental.Rendering.XRPass");
+                                  UnityPipelineAccess.FindLoadedType("UnityEngine.Experimental.Rendering.XRPass");
 
                 var bridge = new UrpCullResultsBridge(
                     pipelineAsset,
@@ -1182,137 +1129,40 @@ namespace Ugevr
             if (originalCullDelegate == null)
                 return;
 
-            var originalField = interceptorType.GetField("OriginalCull", BindingFlags.Static | BindingFlags.Public);
-            var activeField = interceptorType.GetField("ActiveBridge", BindingFlags.Static | BindingFlags.Public);
-            var interceptMethod = interceptorType.GetMethod("Intercept", BindingFlags.Static | BindingFlags.Public);
-            var hasLiveMethod = interceptorType.GetMethod("HasLiveCapture", BindingFlags.Static | BindingFlags.Public);
-            var clearMethod = interceptorType.GetMethod("ClearCapture", BindingFlags.Static | BindingFlags.Public);
-            if (originalField == null || activeField == null || interceptMethod == null ||
-                hasLiveMethod == null || clearMethod == null)
-                return;
-
-            hasLiveCaptureDelegate = (Func<long, bool>)Delegate.CreateDelegate(typeof(Func<long, bool>), hasLiveMethod);
-            clearCaptureDelegate = (Action)Delegate.CreateDelegate(typeof(Action), clearMethod);
-            clearInterceptorBindingDelegate = () =>
-            {
-                clearMethod.Invoke(null, null);
-                if (ReferenceEquals(activeField.GetValue(null), this))
-                    activeField.SetValue(null, null);
-            };
-
             hookBackend = hookBackendOverride ?? new HarmonySrpHookBackend("dev.ugevr.srp.urp.cull." + Guid.NewGuid().ToString("N"));
             activeInstance = this;
-            originalField.SetValue(null, originalCullDelegate);
-            activeField.SetValue(null, this);
-
             try
             {
+                hook = new SrpCullHook(interceptorType, cullMethod, originalCullDelegate);
                 var renderPrefix = typeof(UrpCullResultsBridge).GetMethod("BeforeUrpRender", BindingFlags.Static | BindingFlags.NonPublic);
                 var renderFinalizer = typeof(UrpCullResultsBridge).GetMethod("AfterUrpRender", BindingFlags.Static | BindingFlags.NonPublic);
                 hookBackend.Patch(renderMethod, renderPrefix, null, null, renderFinalizer);
                 renderMethodPatched = true;
 
-                transpilerTargetCullMethod = cullMethod;
-                transpilerReplacementMethod = interceptMethod;
-                transpilerMatchedCalls = 0;
-
                 var cullTranspiler = typeof(UrpCullResultsBridge).GetMethod("TranspileRenderSingleCameraCull", BindingFlags.Static | BindingFlags.NonPublic);
                 hookBackend.Patch(renderSingleCameraMethod, null, null, cullTranspiler, null);
                 renderSingleCameraPatched = true;
 
-                if (transpilerMatchedCalls <= 0)
-                {
-                    UnpatchAllSafe();
-                    clearInterceptorBindingDelegate();
-                    activeInstance = null;
-                    return;
-                }
+                if (!hook.Matched) return;
 
                 valid = true;
             }
             catch
             {
-                UnpatchAllSafe();
-                try { clearInterceptorBindingDelegate(); } catch { }
-                activeInstance = null;
-                valid = false;
-            }
-            finally
-            {
-                transpilerTargetCullMethod = null;
-                transpilerReplacementMethod = null;
+                Dispose();
+                throw;
             }
         }
 
         public bool TryCaptureLeftEyeCull(ulong cullToken, int cullingMask, ref object capturedHandle)
-        {
-            if (!IsValid || cullToken == 0UL) return false;
-            if (!IsPipelineAssetStillCurrent()) return false;
-
-            // Strict single-ScriptableRenderContext lifetime enforcement:
-            // Refuse capture if UniversalRenderPipeline.Render already exited (native CullingResults
-            // cannot survive across separate Camera.Render() calls).
-            if (renderContextDepth <= 0 || !hasLiveCaptureDelegate(activeContextGeneration))
-            {
-                ++crossContextRefusals;
-                return false;
-            }
-
-            var slot = capturedHandle as CullHandleSlot;
-            if (slot == null)
-            {
-                slot = new CullHandleSlot();
-                capturedHandle = slot;
-            }
-            slot.Token = cullToken;
-            slot.CullingMask = cullingMask;
-            slot.ContextGeneration = activeContextGeneration;
-            return true;
-        }
+            => IsValid && UnityPipelineAccess.IsCurrent(pipelineAsset) && capture.Capture(cullToken, ref capturedHandle);
 
         public bool TryBindRightEyeCull(ulong cullToken, object capturedHandle)
-        {
-            if (!IsValid || cullToken == 0UL) return false;
-            if (!IsPipelineAssetStillCurrent()) return false;
+            => IsValid && UnityPipelineAccess.IsCurrent(pipelineAsset) && capture.Bind(cullToken, capturedHandle);
 
-            var slot = capturedHandle as CullHandleSlot;
-            if (slot == null || slot.Token != cullToken || slot.ContextGeneration <= 0L)
-                return false;
+        public void RestoreRightEyeCull() => capture.Restore();
 
-            // Strict single-ScriptableRenderContext lifetime enforcement:
-            // Only bind if we are STILL inside the EXACT SAME ScriptableRenderContext generation.
-            if (renderContextDepth <= 0 ||
-                slot.ContextGeneration != activeContextGeneration ||
-                !hasLiveCaptureDelegate(activeContextGeneration))
-            {
-                ++crossContextRefusals;
-                return false;
-            }
-
-            boundToken = cullToken;
-            boundContextGeneration = slot.ContextGeneration;
-            rightEyeBound = true;
-            return true;
-        }
-
-        public void RestoreRightEyeCull()
-        {
-            rightEyeBound = false;
-            boundToken = 0UL;
-            boundContextGeneration = 0L;
-        }
-
-        public void ReleaseCullHandle(ref object capturedHandle)
-        {
-            var slot = capturedHandle as CullHandleSlot;
-            if (slot != null)
-            {
-                slot.Token = 0UL;
-                slot.CullingMask = 0;
-                slot.ContextGeneration = 0L;
-            }
-            capturedHandle = null;
-        }
+        public void ReleaseCullHandle(ref object capturedHandle) => capture.Release(ref capturedHandle);
 
         public bool TrySetModernXrLayoutOverride(Delegate layoutOverride)
         {
@@ -1353,107 +1203,28 @@ namespace Ugevr
             if (disposed) return;
             disposed = true;
             valid = false;
-            RestoreRightEyeCull();
+            try { hook?.Dispose(); } catch { }
             ClearModernXrLayoutOverride();
-            renderContextDepth = 0;
             UnpatchAllSafe();
-            try
-            {
-                if (clearInterceptorBindingDelegate != null)
-                    clearInterceptorBindingDelegate();
-            }
-            catch { }
             if (ReferenceEquals(activeInstance, this))
                 activeInstance = null;
-        }
-
-        internal bool CanConsumeRightEyeCull(long capturedGen, bool hasCaptured)
-        {
-            return !disposed &&
-                   valid &&
-                   rightEyeBound &&
-                   hasCaptured &&
-                   renderContextDepth > 0 &&
-                   activeContextGeneration > 0L &&
-                   capturedGen == activeContextGeneration &&
-                   boundContextGeneration == activeContextGeneration;
-        }
-
-        internal bool TryRecordLeftEyeCullCapture(out long generation)
-        {
-            if (!disposed && valid && renderContextDepth > 0 && !rightEyeBound && activeContextGeneration > 0L)
-            {
-                generation = activeContextGeneration;
-                return true;
-            }
-            generation = 0L;
-            return false;
-        }
-
-        internal void RecordCullSkipped()
-        {
-            ++cullCallsSkipped;
-        }
-
-        bool IsPipelineAssetStillCurrent()
-        {
-            if (UnityPipelineAccess.GetPipeline == null) return true;
-            try { return ReferenceEquals(pipelineAsset, UnityPipelineAccess.GetPipeline()); }
-            catch { return false; }
         }
 
         static void BeforeUrpRender()
         {
             var inst = activeInstance;
-            if (inst == null || inst.disposed) return;
-            if (inst.renderContextDepth == 0)
-            {
-                ++inst.activeContextGeneration;
-                inst.RestoreRightEyeCull();
-                inst.clearCaptureDelegate();
-            }
-            ++inst.renderContextDepth;
+            if (inst != null && inst.IsValid) inst.capture.BeginRender();
         }
 
         static Exception AfterUrpRender(Exception __exception)
         {
             var inst = activeInstance;
-            if (inst == null) return __exception;
-            if (inst.renderContextDepth > 0)
-                --inst.renderContextDepth;
-            if (inst.renderContextDepth == 0)
-            {
-                // Immediately invalidate native CullingResults as soon as ScriptableRenderContext ends.
-                inst.RestoreRightEyeCull();
-                if (inst.clearCaptureDelegate != null)
-                    inst.clearCaptureDelegate();
-            }
+            if (inst != null) inst.capture.EndRender();
             return __exception;
         }
 
         static IEnumerable<CodeInstruction> TranspileRenderSingleCameraCull(IEnumerable<CodeInstruction> instructions)
-        {
-            var target = transpilerTargetCullMethod;
-            var replacement = transpilerReplacementMethod;
-            var output = new List<CodeInstruction>();
-            foreach (var instr in instructions)
-            {
-                if ((instr.opcode == OpCodes.Call || instr.opcode == OpCodes.Callvirt) &&
-                    Equals(instr.operand, target))
-                {
-                    ++transpilerMatchedCalls;
-                    var callInstr = new CodeInstruction(OpCodes.Call, replacement);
-                    if (instr.labels != null && instr.labels.Count > 0)
-                        callInstr.labels.AddRange(instr.labels);
-                    if (instr.blocks != null && instr.blocks.Count > 0)
-                        callInstr.blocks.AddRange(instr.blocks);
-                    output.Add(callInstr);
-                    continue;
-                }
-                output.Add(instr);
-            }
-            return output;
-        }
+            => activeInstance?.hook.Rewrite(instructions) ?? instructions;
 
         void UnpatchAllSafe()
         {
@@ -1539,21 +1310,6 @@ namespace Ugevr
             {
                 return null;
             }
-        }
-
-        static Type FindTypeAcrossLoadedAssemblies(string fullName)
-        {
-            var assemblies = AppDomain.CurrentDomain.GetAssemblies();
-            for (int i = 0; i < assemblies.Length; ++i)
-            {
-                try
-                {
-                    var t = assemblies[i].GetType(fullName, false);
-                    if (t != null) return t;
-                }
-                catch { }
-            }
-            return null;
         }
     }
 }
