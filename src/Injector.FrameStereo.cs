@@ -57,15 +57,9 @@ public partial class Injector
         bool sharedCull = Config.Bind("Rendering", "HdrpSharedStereoCull", frameHdrp,
             "Unity 6 HDRP Multi-Pass XRLayout with shared stereo culling (works with standard flat-screen shaders). Default fallback on Steam Frame standalone for Unity 6 HDRP. Restart required.").Value;
 
-        HdrpVrPerformanceMode defaultHdrpMode = frameHdrp ? HdrpVrPerformanceMode.PerformanceLite : HdrpVrPerformanceMode.Off;
-        string configuredHdrpModeRaw = Config.Bind("Rendering", "HdrpVrPerformanceMode",
-            UnifiedPerformancePreset.AutoSettingToken,
-            "Reversible Unity 6 HDRP VR FrameSettings profile applied only during stereo eye rendering. Auto (inherit from PerformancePreset), Off, Balanced, Performance, PerformanceLite, UltraFast, Forward, or ForwardFast. Restart required.").Value;
-        var mode = ResolveHdrpVrPerformanceMode(standalone, frameHdrp, configuredHdrpModeRaw, defaultHdrpMode);
-
         float lodBias = Config.Bind("Rendering", "HdrpVrLodBias", 0f,
             "Optional Unity 6 HDRP FrameSettings LOD bias override during VR eye rendering (0 uses mode default, 0.2 to 2.0 overrides). Restart required.").Value;
-        resolved.BindFrame(new ResolvedSession.FrameSettings(hud, interval, singlePass, sharedCull, mode, lodBias));
+        resolved.BindFrame(new ResolvedSession.FrameSettings(hud, interval, singlePass, sharedCull, resolved.PerformancePreset.HdrpVrPerformanceMode, lodBias));
     }
 
     partial void InitializeFrameStereoRoutes()

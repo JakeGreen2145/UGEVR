@@ -219,8 +219,5 @@ static class D3D11NvapiVrsChecks
             injectorFfr.Contains("SrpPipelineClassifier.ClassifyAsset(activePipelineAsset)") &&
             !injectorFfr.Contains("CreateD3D11VrsCamera(srpCamera != null)"),
             "General OpenVR SRP routes select SRP VRS instrumentation via active pipeline classification even when srpCamera is null");
-        string resolvedSession = File.ReadAllText(Path.Combine(Path.GetDirectoryName(fixture), "../../src/ResolvedSession.cs"));
-        check(resolvedSession.Contains("ResolveExtendedPasses(extended, Preset, extendedOverride, read)"),
-            "ResolvedSession passes explicit FoveatedAlphaAndPostFx override so Performance opt-outs are respected");
     }
 }

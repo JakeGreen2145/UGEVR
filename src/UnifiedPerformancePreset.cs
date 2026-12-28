@@ -19,7 +19,7 @@ namespace Ugevr
         public bool IsD3D11;
         public bool IsD3D12;
         public bool IsUnity6;
-        public bool IsFrameArm64;
+        public bool? IsFrameArm64;
         public bool FrameHdrpStereoRouteActive;
 
         // Baseline configured values (used directly when resolved profile is Custom).
@@ -35,6 +35,8 @@ namespace Ugevr
         public bool ConfiguredSrpNeutralizePostFx;
         public bool ConfiguredDynamicResolution;
         public float ConfiguredDynamicResolutionMinScale;
+        public float? DynamicResolutionMaxScale;
+        public float TargetFrameRateHz;
         public VrQualityPreset ConfiguredVrQualityPreset;
         public HdrpVrPerformanceMode ConfiguredHdrpVrPerformanceMode;
 
@@ -58,10 +60,10 @@ namespace Ugevr
             bool isD3d11 = true,
             bool isD3d12 = false,
             bool isUnity6 = false,
-            bool isFrameArm64 = false,
+            bool? isFrameArm64 = null,
             bool frameHdrpStereoRouteActive = false)
         {
-            bool frameHdrp = isFrameArm64 && isUnity6 && pipeline == RenderPipelineKind.HighDefinition;
+            bool frameHdrp = isFrameArm64 == true && isUnity6 && pipeline == RenderPipelineKind.HighDefinition;
             return new UnifiedPerformancePresetInput
             {
                 ConfiguredProfile = configuredProfile,
@@ -121,9 +123,10 @@ namespace Ugevr
         public bool SrpStereoShadowReuse => Srp.StereoShadowReuse;
         public bool SrpSingleContextStereo => Srp.SingleContextStereo;
         public bool SrpNeutralizePostFx => Srp.NeutralizePostFx;
-        public readonly bool DynamicResolution;
-        public readonly float DynamicResolutionMinScale;
-        public readonly VrQualityPreset VrQualityPreset;
+        internal readonly VrPerformanceConfig Performance;
+        public bool DynamicResolution => Performance.Dynamic.Enabled;
+        public float DynamicResolutionMinScale => Performance.Dynamic.MinScale;
+        public VrQualityPreset VrQualityPreset => Performance.Preset;
         public readonly HdrpVrPerformanceMode HdrpVrPerformanceMode;
         public readonly bool IsFrameArm64;
         public readonly bool FrameHdrpStereoRouteActive;
@@ -134,9 +137,7 @@ namespace Ugevr
             FoveatedRenderingPreset foveatedRendering,
             bool foveatedAlphaAndPostFx,
             SrpCoordinatorConfig srp,
-            bool dynamicResolution,
-            float dynamicResolutionMinScale,
-            VrQualityPreset vrQualityPreset,
+            VrPerformanceConfig performance,
             HdrpVrPerformanceMode hdrpVrPerformanceMode,
             bool isFrameArm64,
             bool frameHdrpStereoRouteActive)
@@ -146,9 +147,7 @@ namespace Ugevr
             FoveatedRendering = foveatedRendering;
             FoveatedAlphaAndPostFx = foveatedAlphaAndPostFx;
             Srp = srp;
-            DynamicResolution = dynamicResolution;
-            DynamicResolutionMinScale = dynamicResolutionMinScale;
-            VrQualityPreset = vrQualityPreset;
+            Performance = performance;
             HdrpVrPerformanceMode = hdrpVrPerformanceMode;
             IsFrameArm64 = isFrameArm64;
             FrameHdrpStereoRouteActive = frameHdrpStereoRouteActive;
@@ -477,7 +476,7 @@ namespace Ugevr
                 profile = VrPerformanceProfile.Custom;
             }
 
-            bool isFrameArm64 = input.IsFrameArm64 || IsFrameArm64Session(getEnv);
+            bool isFrameArm64 = input.IsFrameArm64 ?? IsFrameArm64Session(getEnv);
             bool isSupportedSrp = input.Pipeline == RenderPipelineKind.Universal ||
                                   input.Pipeline == RenderPipelineKind.HighDefinition;
             bool isUnity6Hdrp = input.IsUnity6 && input.Pipeline == RenderPipelineKind.HighDefinition;
@@ -601,29 +600,6 @@ namespace Ugevr
             if (input.VrQualityPresetOverride.HasValue)
                 baseVrQuality = ValidVrQuality(input.VrQualityPresetOverride.Value);
 
-            // Environment overrides for DynamicResolution:
-            // Canonical UGEVR_SRP_DYNAMIC_RESOLUTION wins; optional UGEVR_DYNRES_ENABLED acts as fail-closed fallback.
-            string rawSrpDynRes = RuntimeSettings.Read(SrpStereoDynamicResolutionConfig.EnvEnableDynamicResolution, getEnv);
-            bool? parsedSrpDynRes = RuntimeSettings.ParseFlag(rawSrpDynRes);
-            bool resolvedDynamicRes;
-            if (parsedSrpDynRes.HasValue)
-            {
-                resolvedDynamicRes = parsedSrpDynRes.Value;
-            }
-            else if (!string.IsNullOrEmpty(rawSrpDynRes) && TrimIfNeeded(rawSrpDynRes).Length > 0)
-            {
-                // Preserve VrPerformanceConfig.Resolve fallback behavior for invalid UGEVR_SRP_DYNAMIC_RESOLUTION.
-                resolvedDynamicRes = baseDynamicRes;
-            }
-            else
-            {
-                string rawDynResAlias = RuntimeSettings.Read(DynResEnabledEnvironmentKey, getEnv);
-                if (!string.IsNullOrEmpty(rawDynResAlias) && TrimIfNeeded(rawDynResAlias).Length > 0)
-                    resolvedDynamicRes = RuntimeSettings.ParseFlag(rawDynResAlias) == true;
-                else
-                    resolvedDynamicRes = baseDynamicRes;
-            }
-
             float resolvedMinScale = ClampMinScale(baseMinScale);
             string rawMinScale = RuntimeSettings.Read(DynResMinScaleEnvironmentKey, getEnv);
             if (!string.IsNullOrEmpty(rawMinScale))
@@ -640,15 +616,8 @@ namespace Ugevr
                 }
             }
 
-            // Environment override for VrQualityPreset via UGEVR_SRP_QUALITY_PRESET.
-            var perfResolved = VrPerformanceConfig.Resolve(
-                dynamicResolution: resolvedDynamicRes,
-                minScale: resolvedMinScale,
-                maxScale: 1f,
-                preset: baseVrQuality,
-                targetHz: 0f,
-                getEnv: getEnv);
-            VrQualityPreset resolvedVrQuality = perfResolved.Preset;
+            var performance = VrPerformanceConfig.Resolve(baseDynamicRes, resolvedMinScale,
+                input.DynamicResolutionMaxScale ?? 1f, baseVrQuality, input.TargetFrameRateHz, getEnv);
 
             // --- Unity 6 HDRP VR Performance Mode ---
             // Respects Steam Frame ARM64 PerformanceLite default when isFrameHdrp == true.
@@ -705,21 +674,19 @@ namespace Ugevr
                 resolvedFfr,
                 resolvedFfrExtended,
                 srp,
-                resolvedDynamicRes,
-                resolvedMinScale,
-                resolvedVrQuality,
+                performance,
                 resolvedHdrpMode,
                 isFrameArm64,
                 frameHdrpRouteActive);
         }
 
-        public string FormatStartupLog()
+        public string FormatStartupLog(bool frameHdrpOwned = false)
         {
             return "PERFORMANCE_PRESET profile=" + Profile +
                 " ffr=" + FoveatedRendering +
                 " ffrExtended=" + (FoveatedAlphaAndPostFx ? "true" : "false") +
-                " srpReuse=" + (EnableSrpStereoReuse ? "true" : "false") +
-                " singleContext=" + (SrpSingleContextStereo ? "true" : "false") +
+                " srpReuse=" + (!frameHdrpOwned && EnableSrpStereoReuse ? "true" : "false") +
+                " singleContext=" + (!frameHdrpOwned && SrpSingleContextStereo ? "true" : "false") +
                 " dynRes=" + (DynamicResolution ? "true" : "false") +
                 " hdrpMode=" + HdrpVrPerformanceMode +
                 " frameArm64=" + (IsFrameArm64 ? "true" : "false");

@@ -17,79 +17,25 @@ public partial class Injector
     bool performancePaused, resumePerformance, renderingPair, releaseEyesPending;
     partial void ResetOpenVrEyeTextureBounds();
 
-    partial void ApplyUnifiedPerformancePreset(string rawDynamicRes, string rawMinScale, string rawQualityPreset,
-        ref bool dynamicRes, ref float minScale, ref VrQualityPreset qualityPreset);
-
-    const string AutoPerformanceToken = "Auto";
-
-    static bool ParseDynamicBoolSetting(string raw)
+    void BindDynamicControls()
     {
-        if (String.IsNullOrEmpty(raw)) return false;
-        string trimmed = raw.Trim();
-        return String.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) ||
-            String.Equals(trimmed, "on", StringComparison.OrdinalIgnoreCase) ||
-            String.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase) ||
-            trimmed == "1";
-    }
-
-    static float ParseDynamicMinScaleSetting(string raw)
-    {
-        if (!String.IsNullOrEmpty(raw))
-        {
-            float parsed;
-            if (Single.TryParse(raw.Trim(), System.Globalization.NumberStyles.Float,
-                System.Globalization.CultureInfo.InvariantCulture, out parsed) &&
-                !Single.IsNaN(parsed) && !Single.IsInfinity(parsed))
-                return parsed;
-        }
-        return .7f;
-    }
-
-    static VrQualityPreset ParseVrQualityPresetSetting(string raw)
-    {
-        if (!String.IsNullOrEmpty(raw))
-        {
-            string trimmed = raw.Trim();
-            if (!String.Equals(trimmed, AutoPerformanceToken, StringComparison.OrdinalIgnoreCase))
-            {
-                try
-                {
-                    object parsed = Enum.Parse(typeof(VrQualityPreset), trimmed, true);
-                    if (parsed is VrQualityPreset) return (VrQualityPreset)parsed;
-                }
-                catch (ArgumentException) { }
-            }
-        }
-        return VrQualityPreset.Off;
-    }
-
-    void InitializePerformancePresets()
-    {
-        if (performancePresets != null) return;
-        if (performancePaused) { resumePerformance = true; return; }
-        dynamicSetting = Config.Bind("Rendering", "DynamicResolution", AutoPerformanceToken,
+        dynamicSetting = Config.Bind("Rendering", "DynamicResolution",
+            UnifiedPerformancePreset.AutoSettingToken,
             "Adapt eye render dimensions to completed stereo pairs (Auto, true, false). Auto inherits from PerformancePreset; explicit false opts out. UGEVR_SRP_DYNAMIC_RESOLUTION overrides this.");
         dynamicUpscalerSetting = Config.Bind("Rendering", "DynamicResolutionUpscaler", DynamicResolutionUpscaler.Auto,
             "Dynamic resolution upscaler: Auto (D3D11 CAS with Bilinear fallback), Bilinear, Cas, or SubRect (zero-copy viewport scaling). UGEVR_DYNRES_UPSCALER overrides this.");
         dynamicSharpnessSetting = Config.Bind("Rendering", "DynamicResolutionSharpness", DynamicResolutionUpscalerConfig.DefaultSharpness,
             "Contrast-adaptive sharpening strength for dynamic resolution CAS upscaling (0.0 to 1.0, default 0.6).");
         configuredDynamicRaw = dynamicSetting.Value;
+    }
+
+    void InitializePerformancePresets()
+    {
+        if (performancePresets != null) return;
+        if (performancePaused) { resumePerformance = true; return; }
         configuredUpscaler = dynamicUpscalerSetting.Value;
         configuredSharpness = DynamicResolutionUpscalerConfig.ClampSharpness(dynamicSharpnessSetting.Value);
-        string rawMinScale = Config.Bind("Rendering", "DynamicResolutionMinScale", AutoPerformanceToken,
-            "Lower eye scale limit (Auto, or 0.5 to 1.0). Auto inherits from PerformancePreset.").Value;
-        float maxScale = Config.Bind("Rendering", "DynamicResolutionMaxScale", 1f,
-            "Upper eye scale limit (0.5 to 1.5). Values above 1 allow supersampling.").Value;
-        string rawQuality = Config.Bind("Rendering", "VrQualityPreset", AutoPerformanceToken,
-            "Reversible Built-in quality caps or SRP scale preset (Auto, Off, Quality, Balanced, Performance). Auto inherits from PerformancePreset. UGEVR_SRP_QUALITY_PRESET overrides this.").Value;
-        float targetHz = Config.Bind("Rendering", "TargetFrameRateHz", 0f,
-            "Stereo frame budget in Hz (45 to 240). Zero uses runtime refresh, falling back to 90 Hz.").Value;
-        bool effectiveDynamic = ParseDynamicBoolSetting(configuredDynamicRaw);
-        float minScale = ParseDynamicMinScaleSetting(rawMinScale);
-        VrQualityPreset quality = ParseVrQualityPresetSetting(rawQuality);
-        ApplyUnifiedPerformancePreset(configuredDynamicRaw, rawMinScale, rawQuality,
-            ref effectiveDynamic, ref minScale, ref quality);
-        var options = resolved.Performance(effectiveDynamic, minScale, maxScale, quality, targetHz);
+        var options = resolved.Performance(configuredDynamicRaw);
         if (!options.Enabled) return;
         readPerformanceRefresh = options.TargetHz == 0 && !openXRRequested;
         performanceRefreshHz = 0;
@@ -163,6 +109,7 @@ public partial class Injector
         if (resumePerformance || settingsChanged)
         {
             resumePerformance = false;
+            configuredDynamicRaw = dynamicSetting.Value;
             DisposePerformancePresets();
             // Auto-Hz needs two display timestamps from the new controller.
             if (openXRRequested) frameTimeTracker.ResetVrPairClock();
