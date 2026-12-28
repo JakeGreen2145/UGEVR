@@ -414,6 +414,9 @@ namespace UnityEngine
         public string name { get => throw null; set => throw null; }
     }
 
+    public sealed class OcclusionArea : Component { }
+    public sealed class OcclusionPortal : Component { }
+
     public sealed class QualitySettings : Object
     {
         public static ColorSpace activeColorSpace { get => throw null; }
@@ -906,6 +909,21 @@ namespace UnityEngine.Rendering
         Basic = 1,
     }
 
+    [Flags]
+    public enum CullingOptions
+    {
+        None = 0,
+        ForceEvenIfCameraIsNotActive = 1,
+        OcclusionCull = 2,
+        NeedsLighting = 4,
+        NeedsReflectionProbes = 8,
+        Stereo = 16,
+        DisablePerObjectCulling = 32,
+        ShadowCasters = 64,
+    }
+
+    public struct CullingResults { }
+
     public struct DrawingSettings
     {
         public static readonly int maxShaderPasses;
@@ -952,8 +970,18 @@ namespace UnityEngine.Rendering
         public static implicit operator RenderTargetIdentifier(Texture tex) => throw null;
     }
 
+    public struct ScriptableCullingParameters
+    {
+        public uint cullingMask { get => throw null; set => throw null; }
+        public Matrix4x4 cullingMatrix { get => throw null; set => throw null; }
+        public CullingOptions cullingOptions { get => throw null; set => throw null; }
+        public int cullingPlaneCount { get => throw null; set => throw null; }
+        public bool isOrthographic { get => throw null; set => throw null; }
+    }
+
     public struct ScriptableRenderContext
     {
+        public CullingResults Cull(ref ScriptableCullingParameters parameters) => throw null;
         public void ExecuteCommandBuffer(CommandBuffer commandBuffer) => throw null;
         public void Submit() => throw null;
     }

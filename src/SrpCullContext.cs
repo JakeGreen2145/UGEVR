@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Reflection;
 using System.Reflection.Emit;
 using UnityEngine;
+using UnityEngine.SceneManagement;
 
 namespace Ugevr
 {
@@ -27,9 +28,121 @@ namespace Ugevr
         protected bool capturedOcclusion;
         protected bool capturedOrthographic;
         protected bool hasCapturedCameraState;
-        protected bool requireOcclusionDisabled;
+        internal const string OcclusionEnvironment = "UGEVR_SRP_UNION_OCCLUSION";
+        internal bool HasParameterGuard { get; set; }
+        internal bool AllowOcclusionRemoval { get; private set; }
+        internal string OcclusionReason { get; private set; }
+        readonly bool allowUnion = AllowsUnion(RuntimeSettings.Read(OcclusionEnvironment));
+        bool watchingScenes, sceneChecked, preserveOcclusion;
+        bool armed, attempted, verified;
+        Matrix4x4 unionMatrix;
+        int unionMask;
         Camera currentCamera;
         internal Action OnRecorded;
+
+        internal static bool AllowsUnion(string value) => string.IsNullOrEmpty(value) || value == "1";
+
+        // Areas and portals are only cost hints. A scene baked with the default
+        // volume can have neither. Never reuse an occluded result in either case.
+        internal bool CanRemoveOcclusion(Func<bool> sceneHint = null)
+        {
+            if (!HasParameterGuard || !allowUnion)
+            {
+                OcclusionReason = HasParameterGuard ? "occlusion_policy_disabled" : "occlusion_parameters_unavailable";
+                return false;
+            }
+            if (!sceneChecked)
+            {
+                sceneChecked = true;
+                preserveOcclusion = true;
+                try
+                {
+                    if (!watchingScenes)
+                    {
+                        watchingScenes = true;
+                        SceneManager.sceneLoaded += SceneLoaded;
+                        SceneManager.sceneUnloaded += SceneUnloaded;
+                        SceneManager.activeSceneChanged += SceneChanged;
+                    }
+                    preserveOcclusion = sceneHint != null ? sceneHint() :
+                        HasHint("UnityEngine.OcclusionArea") || HasHint("UnityEngine.OcclusionPortal");
+                }
+                catch { }
+            }
+            if (preserveOcclusion) OcclusionReason = "occlusion_scene_hint_refused";
+            return !preserveOcclusion;
+        }
+
+        static bool HasHint(string name)
+        {
+            Type type = typeof(Camera).Assembly.GetType(name, false);
+            return type != null && UnityEngine.Object.FindObjectsOfType(type).Length != 0;
+        }
+
+        void SceneChanged(Scene previous, Scene next) => SceneUnloaded(previous);
+        void SceneLoaded(Scene scene, LoadSceneMode mode) => SceneUnloaded(scene);
+        void SceneUnloaded(Scene scene)
+        {
+            sceneChecked = false;
+            OcclusionReason = "occlusion_scene_changed";
+            DisarmUnion();
+        }
+
+        internal void ArmUnion(Camera camera, bool occlusion)
+        {
+            unionMatrix = camera.cullingMatrix;
+            unionMask = camera.cullingMask;
+            AllowOcclusionRemoval = occlusion;
+            armed = HasParameterGuard;
+            attempted = verified = false;
+            OcclusionReason = armed ? "occlusion_pending" : "occlusion_parameters_unavailable";
+        }
+
+        internal void DisarmUnion()
+        {
+            ResetCapture();
+            armed = attempted = verified = AllowOcclusionRemoval = false;
+        }
+
+        internal bool TryBeginUnionCull(Camera camera)
+        {
+            var left = ResolveCamera(camera);
+            if (!armed || !IsOuterScope || left == null || !ReferenceEquals(left, authorizedLeftCamera))
+                return false;
+            verified = false;
+            if (attempted || authorizedRightCamera == null || ReferenceEquals(left, authorizedRightCamera) ||
+                !MatchesLeft(left))
+            {
+                OcclusionReason = "occlusion_camera_state_mismatch";
+                armed = false;
+                return false;
+            }
+            attempted = true;
+            return true;
+        }
+
+        bool MatchesLeft(Camera left) => left != null && !left.orthographic &&
+            left.useOcclusionCulling == AllowOcclusionRemoval && left.cullingMask == unionMask &&
+            UnityValue.ExactFiniteMatrixEqual(left.cullingMatrix, unionMatrix);
+
+        protected bool CanPublish(Camera left)
+        {
+            if (!HasParameterGuard && ReferenceEquals(authorizedLeftCamera, null)) return true;
+            if (armed && !attempted) OcclusionReason = "occlusion_native_cull_unobserved";
+            return armed && verified && MatchesLeft(left);
+        }
+
+        internal bool MatchesUnion(Matrix4x4 matrix, uint mask) =>
+            mask == unchecked((uint)unionMask) && UnityValue.ExactFiniteMatrixEqual(matrix, unionMatrix);
+
+        internal void NoteCullOptions(bool safe, bool requested)
+        {
+            if (!armed || !attempted) return;
+            verified = safe;
+            OcclusionReason = !safe ? "occlusion_parameters_refused" :
+                requested ? "occlusion_union_cleared" :
+                AllowOcclusionRemoval ? "occlusion_option_disabled" : "occlusion_camera_disabled";
+        }
 
         public bool InRender => depth > 0;
         public int Depth => depth;
@@ -44,14 +157,14 @@ namespace Ugevr
         {
             authorizedLeftCamera = left;
             authorizedRightCamera = right;
-            requireOcclusionDisabled = disableOcclusion;
+            if (disableOcclusion && AllowOcclusionRemoval) DisarmUnion();
         }
 
         public void ClearAuthorizedCameras()
         {
             authorizedLeftCamera = null;
             authorizedRightCamera = null;
-            requireOcclusionDisabled = false;
+            DisarmUnion();
             currentCamera = null;
             cameraDepth = 0;
         }
@@ -129,6 +242,14 @@ namespace Ugevr
 
         public void Close()
         {
+            DisarmUnion();
+            if (watchingScenes)
+            {
+                watchingScenes = false;
+                try { SceneManager.sceneLoaded -= SceneLoaded; } catch { }
+                try { SceneManager.sceneUnloaded -= SceneUnloaded; } catch { }
+                try { SceneManager.activeSceneChanged -= SceneChanged; } catch { }
+            }
             depth = 0;
             cameraDepth = 0;
             currentCamera = null;
@@ -140,6 +261,7 @@ namespace Ugevr
 
         protected void ResetCapture()
         {
+            verified = false;
             RightEyeBound = false;
             hasCapture = false;
             hasCapturedCameraState = false;
@@ -149,9 +271,9 @@ namespace Ugevr
         protected Camera ResolveCamera(Camera explicitCamera) => explicitCamera ?? currentCamera;
         protected bool IsOuterScope => depth == 1 && cameraDepth <= 1;
         protected bool IsAuthorizedLeft(Camera camera) =>
-            authorizedLeftCamera == null || ReferenceEquals(camera, authorizedLeftCamera);
+            ReferenceEquals(authorizedLeftCamera, null) || ReferenceEquals(camera, authorizedLeftCamera);
         protected bool IsAuthorizedRight(Camera camera) =>
-            authorizedRightCamera == null || ReferenceEquals(camera, authorizedRightCamera);
+            ReferenceEquals(authorizedRightCamera, null) || ReferenceEquals(camera, authorizedRightCamera);
 
         protected abstract void ClearResults();
 
@@ -243,6 +365,14 @@ namespace Ugevr
                 if (hasCapture) ResetCapture();
                 return;
             }
+            // A call-site match alone cannot authorize a result. HDRP may
+            // return without calling Cull, or use an unsupported call shape.
+            if (!CanPublish(effective))
+            {
+                ++LeftCullCount;
+                ResetCapture();
+                return;
+            }
             results = value;
             hasCapture = true;
             if (effective != null)
@@ -288,12 +418,13 @@ namespace Ugevr
             }
             // Revalidate Eye 1 culling compatibility at consumption time so post-bind mutations
             // (e.g. an Eye 1 BeginCameraRendering callback changing cullingMask or enabling occlusion)
-            // cannot bypass SharedStereoCulling invariants. Shared culling strictly requires
-            // occlusion culling disabled on both eyes (conservative union visibility).
-            if (effective != null && hasCapturedCameraState &&
-                (effective.cullingMask != capturedCullingMask ||
+            // cannot bypass the validated, unoccluded native union call.
+            if (hasCapturedCameraState &&
+                (effective == null || effective.cullingMask != capturedCullingMask ||
                  effective.orthographic != capturedOrthographic ||
-                 capturedOcclusion || effective.useOcclusionCulling))
+                 capturedOcclusion != effective.useOcclusionCulling ||
+                 (capturedOcclusion && !AllowOcclusionRemoval) ||
+                 (HasParameterGuard && authorizedLeftCamera == null)))
             {
                 ResetCapture();
                 value = default(T);
