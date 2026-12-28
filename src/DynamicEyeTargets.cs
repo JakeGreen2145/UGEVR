@@ -701,6 +701,8 @@ namespace Ugevr
             IsAvailable = false;
             requested = 1;
             Clear();
+            var disposableUpscaler = nativeUpscaler as IDisposable;
+            if (disposableUpscaler != null) disposableUpscaler.Dispose();
         }
     }
 }

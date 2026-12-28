@@ -10,5 +10,5 @@ New-Item -ItemType Directory -Force -Path "$root\BepInEx\config" | Out-Null
 # This fixed the observed Awake-only plugin failure in Outer Wilds.
 "[Chainloader]`r`nHideManagerGameObject = true`r`n" | Set-Content -LiteralPath "$root\BepInEx\config\BepInEx.cfg" -Encoding utf8
 Copy-Item -LiteralPath "$repo\src\bin\Release\net35\UnityVRInjector.dll" -Destination "$root\BepInEx\plugins\UnityVRInjector"
-Copy-Item -LiteralPath "$repo\build\UnityVRRenderBridge.dll","$repo\build\UgevrD3D11NvapiVrs.dll","$repo\vendor\openvr_api.dll" -Destination $root
+Copy-Item -LiteralPath "$repo\build\UnityVRRenderBridge.dll","$repo\build\UgevrD3D11NvapiVrs.dll","$repo\build\UgevrD3D11ShadowReuse.dll","$repo\vendor\openvr_api.dll" -Destination $root
 Write-Output "Installed prototype into $root"

@@ -74,7 +74,8 @@ try {
     $injector = Join-Path $artifacts 'bin/UnityVRInjector/release/UnityVRInjector.dll'
 
     $requiredRuntimes = 'UnityVRRenderBridge.dll', 'UGEVR.OpenXR.dll', 'UgevrD3D11NvapiVrs.dll',
-        'UgevrUnityD3D12.dll', 'UgevrLuaBridge.dll', 'UgevrOpenXrDepthMotion.dll', 'UgevrD3D12FoveatedVrs.dll'
+        'UgevrD3D11ShadowReuse.dll', 'UgevrUnityD3D12.dll', 'UgevrLuaBridge.dll',
+        'UgevrOpenXrDepthMotion.dll', 'UgevrD3D12FoveatedVrs.dll'
     . "$PSScriptRoot/Il2CppModules.ps1"
     $requiredRuntimes += (Get-Il2CppModules).Values | ForEach-Object { $_.File }
     $il2cppFiles = 'UgevrIl2CppProxy.dll', 'UgevrIl2CppPlayer.dll'

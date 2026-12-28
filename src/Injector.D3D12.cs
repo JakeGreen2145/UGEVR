@@ -12,6 +12,8 @@ public partial class Injector
     S.Live mono12;
     UnityD3D12Eyes eyes12;
     UnityD3D12VrsCamera vrsCamera12;
+    HiddenAreaMeshPass hiddenArea12;
+    bool nativeHam12;
     static Injector retained12;
     RenderTexture syncTarget12;
     Texture2D syncPixel12;
@@ -53,7 +55,6 @@ public partial class Injector
         InitializeSrpCoordinator();
         eyes12.CoordinatorHost = srpCoordinator;
         eyes12.SelectTargets = SelectTargets12;
-        InitializePerformancePresets();
         scale12 = Config.Bind("Rendering", "RenderScale", openXRRequested ? "1" : "auto",
             "Per-axis multiplier of the runtime recommendation.");
         IntPtr compositorPtr = IntPtr.Zero;
@@ -95,8 +96,113 @@ public partial class Injector
         mono12.Start(binding.Generation, compositorPtr, openXRRequested ? resolved.Route.PathToLoader : null,
             resolved.EyeTracked, warp);
         StartD3D12Vrs();
+        StartD3D12HiddenArea();
+        InitializePerformancePresets();
         AcquireBackground();
         Logger.LogInfo("Selected " + RuntimeDiscovery.D3D12 + " " + resolved.RouteLabel + " generation=" + binding.Generation);
+    }
+
+    partial void TryCreateD3D12SpatialUpscaler(bool openXr, Action<string> log, ref ISpatialUpscaler upscaler)
+    {
+        if (mono12 == null) return;
+        D3D12SpatialUpscalerBridge bridge = null;
+        try
+        {
+            bridge = new D3D12SpatialUpscalerBridge();
+            if (!bridge.IsAvailable)
+            {
+                bridge.Dispose();
+                return;
+            }
+            upscaler = bridge;
+        }
+        catch (Exception error)
+        {
+            if (bridge != null) bridge.Dispose();
+            if (log != null) log("D3D12_CAS_UNAVAILABLE reason=" + error.Message);
+        }
+    }
+
+    void StartD3D12HiddenArea()
+    {
+        bool requested = Config.Bind("Rendering", "HiddenAreaMesh", true,
+            "Mask pixels outside the headset lens visibility area before opaque geometry.").Value;
+        resolved.BindHiddenArea(requested);
+        if (!resolved.HiddenArea || eyes12 == null) return;
+
+        bool nativeUploaded = false;
+        if (!openXRRequested && system != null && resolved.Pipeline.IsBuiltIn)
+        {
+            try
+            {
+                bool leftOk = UploadOpenVrHam12(0u);
+                bool rightOk = leftOk && UploadOpenVrHam12(1u);
+                if (rightOk)
+                {
+                    nativeUploaded = true;
+                    nativeHam12 = true;
+                    eyes12.NativeHam = true;
+                    resolved.ReportHiddenArea(null);
+                    Logger.LogInfo("D3D12_HAM_ENABLED route=" + resolved.RouteLabel + " mode=native_depth");
+                }
+                else
+                {
+                    S.HamClear();
+                }
+            }
+            catch (Exception error)
+            {
+                S.HamClear();
+                Logger.LogWarning("D3D12_HAM_FALLBACK reason=" + error.Message);
+            }
+        }
+
+        if (!nativeUploaded && !resolved.Pipeline.IsBuiltIn)
+        {
+            hiddenArea12 = new HiddenAreaMeshPass(openXRRequested, true,
+                msg => Logger.LogInfo(msg), resolved.Pipeline.Kind)
+            {
+                ReportAvailability = resolved.ReportHiddenArea
+            };
+            eyes12.HiddenArea = hiddenArea12;
+        }
+    }
+
+    bool UploadOpenVrHam12(uint eyeIndex)
+    {
+        var mesh = system.GetHiddenAreaMesh((EVREye)eyeIndex, EHiddenAreaMeshType.k_eHiddenAreaMesh_Standard);
+        if (mesh.unTriangleCount == 0 || mesh.pVertexData == IntPtr.Zero) return false;
+        int vertexCount = checked((int)mesh.unTriangleCount * 3);
+        if (vertexCount <= 0 || vertexCount > 65532) return false;
+        var xy = new float[vertexCount * 2];
+        System.Runtime.InteropServices.Marshal.Copy(mesh.pVertexData, xy, 0, xy.Length);
+        for (int i = 0; i < xy.Length; ++i)
+        {
+            float ndc = 2f * xy[i] - 1f;
+            if (Single.IsNaN(ndc) || Single.IsInfinity(ndc)) return false;
+            xy[i] = ndc;
+        }
+        return S.HamUpload(eyeIndex, xy, 1ul);
+    }
+
+    void StopD3D12HiddenArea()
+    {
+        if (eyes12 != null)
+        {
+            eyes12.NativeHam = false;
+            eyes12.HiddenArea = null;
+        }
+        if (nativeHam12)
+        {
+            nativeHam12 = false;
+            try { S.HamClear(); }
+            catch (Exception) { }
+        }
+        if (hiddenArea12 != null)
+        {
+            hiddenArea12.Dispose();
+            hiddenArea12 = null;
+        }
     }
 
     void StartD3D12Vrs()
@@ -390,6 +496,7 @@ public partial class Injector
     void RetireD3D12(bool final)
     {
         StopAgentContext();
+        StopD3D12HiddenArea();
         StopD3D12Vrs();
         if (openXRRequested && eyes12 != null)
             Logger.LogInfo("OPENXR_SPACE_WARP_SUMMARY route=d3d12 " + eyes12.ReadSpaceWarpDiagnostics().FormatSummary());
@@ -437,6 +544,7 @@ public partial class Injector
                 }
             }
             if (system != null) { OpenVR.Shutdown(); system = null; compositor = null; }
+            StopD3D12HiddenArea();
             StopD3D12Vrs();
             mono12.Dispose();
             if (syncPixel12) Destroy(syncPixel12);

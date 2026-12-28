@@ -9,14 +9,23 @@ namespace Ugevr
     // recording restores them before returning the list to Unity.
     internal sealed class D3D12SpatialUpscalerBridge : ISpatialUpscaler, IDisposable
     {
+        const uint UnityStateTrackedFlag = 4u;
         readonly Scheduler.State sourceState, destinationState;
+        readonly bool useUnityStateTracker;
         CommandBuffer commands;
         bool closed;
 
+        internal D3D12SpatialUpscalerBridge()
+            : this(Scheduler.State.PixelShaderResource, Scheduler.State.RenderTarget, true) { }
+
         internal D3D12SpatialUpscalerBridge(Scheduler.State source, Scheduler.State destination)
+            : this(source, destination, false) { }
+
+        D3D12SpatialUpscalerBridge(Scheduler.State source, Scheduler.State destination, bool trackUnityStates)
         {
             sourceState = source;
             destinationState = destination;
+            useUnityStateTracker = trackUnityStates;
         }
 
         public bool IsAvailable
@@ -45,8 +54,9 @@ namespace Ugevr
                     SecondTarget = new Scheduler.Texture(rightDestination.GetNativeTexturePtr(), destinationState)
                 };
                 if (commands == null) commands = new CommandBuffer();
+                uint leftFlags = Flags(leftSource, leftDestination) | (useUnityStateTracker ? UnityStateTrackedFlag : 0u);
                 return Scheduler.CasQueuePair(commands, ref pair, sharpness,
-                    Flags(leftSource, leftDestination), Flags(rightSource, rightDestination));
+                    leftFlags, Flags(rightSource, rightDestination));
             }
             catch (Exception)
             {

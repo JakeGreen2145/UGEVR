@@ -114,7 +114,7 @@ $plugins=Join-Path $payload 'BepInEx/plugins/UnityVRInjector'
 $config=Join-Path $payload 'BepInEx/config'
 $null=New-Item -ItemType Directory -Path $plugins,$config
 Copy-Item -LiteralPath (Join-Path $repo 'src/bin/Release/net35/UnityVRInjector.dll') -Destination $plugins
-Copy-Item -LiteralPath (Join-Path $repo 'build/UnityVRRenderBridge.dll'),(Join-Path $repo 'build/UgevrD3D11NvapiVrs.dll'),(Join-Path $repo 'vendor/openvr_api.dll') -Destination $payload
+Copy-Item -LiteralPath (Join-Path $repo 'build/UnityVRRenderBridge.dll'),(Join-Path $repo 'build/UgevrD3D11NvapiVrs.dll'),(Join-Path $repo 'build/UgevrD3D11ShadowReuse.dll'),(Join-Path $repo 'vendor/openvr_api.dll') -Destination $payload
 # The loader rewrites partial configs, which would invalidate the deployment receipt.
 $template=Join-Path $PSScriptRoot 'templates/BepInEx-5.4.23.5.cfg'
 if((Get-FileHash -LiteralPath $template).Hash -ne '3242f51c5393320a62629921512da863e47bfd837528b635c253f390c9a01c96') {

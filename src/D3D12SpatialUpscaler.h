@@ -33,6 +33,11 @@ public:
     RasterPass(const RasterPass&) = delete;
     RasterPass& operator=(const RasterPass&) = delete;
     bool Drained() noexcept { return Collect() == Capacity; }
+    void AdvanceRetire(uint64_t previous, uint64_t receipt) noexcept {
+        if (receipt <= previous) return;
+        for (auto& flight : flights)
+            if (flight.retire == previous) flight.retire = receipt;
+    }
 };
 
 class D3D12SpatialUpscaler final : public RasterPass {

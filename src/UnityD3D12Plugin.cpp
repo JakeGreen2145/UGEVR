@@ -99,10 +99,21 @@ bool CollectVrs() {
 struct PassSession {
     D3D12HiddenAreaDepth ham;
     D3D12SpatialUpscaler cas;
+    Microsoft::WRL::ComPtr<ID3D12Device> device;
+    Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+    struct CasCommandSlot {
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list;
+        uint64_t fenceValue{};
+    } casSlots[4]{};
     bool casFailed{};
     explicit PassSession(const UnityRecording& binding)
-        : ham(binding.device.Get(), binding.fence.Get()), cas(binding.device.Get(), binding.fence.Get()) {}
+        : ham(binding.device.Get(), binding.fence.Get()),
+          cas(binding.device.Get(), binding.fence.Get()),
+          device(binding.device),
+          fence(binding.fence) {}
 };
+constexpr unsigned kCasUnityStateTracked = 4u;
 PassSession* passes{};
 bool retiringPasses{};
 uintptr_t lastPassToken{};
@@ -127,7 +138,11 @@ unsigned QueuedPasses(bool depth) {
 bool CollectPasses() {
     if (!passes) return true;
     const bool depthDone = passes->ham.Drained();
-    if (!passes->cas.Drained() || !depthDone) return false;
+    const uint64_t completed = passes->fence ? passes->fence->GetCompletedValue() : 0;
+    bool casListsDone = completed != UINT64_MAX;
+    for (const auto& slot : passes->casSlots)
+        if (slot.fenceValue && slot.fenceValue > completed) casListsDone = false;
+    if (!passes->cas.Drained() || !depthDone || !casListsDone) return false;
     if (retiringPasses) {
         delete passes;
         passes = nullptr;
@@ -166,6 +181,58 @@ void UNITY_INTERFACE_API RenderPass(int id, void* data) {
     if (job.mesh) {
         if (current && job.mesh == passes->ham.Generation(job.eye))
             passes->ham.Record(list.Get(), job.eye, job.resources[0].Get(), job.reversed, next);
+    } else if (job.leftFlags & kCasUnityStateTracked) {
+        const auto exec = recording.v7 ? recording.v7->ExecuteCommandList
+                                       : (recording.v6 ? recording.v6->ExecuteCommandList : nullptr);
+        const auto getNext = recording.v7 ? recording.v7->GetNextFrameFenceValue
+                                          : (recording.v6 ? recording.v6->GetNextFrameFenceValue : nullptr);
+        const bool vrsIdle = !vrsRestorePending && (!vrsSession || !vrsSession->scene.BoundTicket());
+        const uint64_t completed = passes->fence ? passes->fence->GetCompletedValue() : UINT64_MAX;
+        const uint64_t nextFence = getNext ? getNext() : 0;
+        PassSession::CasCommandSlot* cmd = nullptr;
+        if (vrsIdle && exec && nextFence && completed != UINT64_MAX && passes->device) {
+            for (auto& candidate : passes->casSlots) {
+                if (candidate.fenceValue <= completed) { cmd = &candidate; break; }
+            }
+        }
+        bool ok = false;
+        if (cmd) {
+            if (!cmd->allocator) {
+                ok = SUCCEEDED(passes->device->CreateCommandAllocator(
+                         D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&cmd->allocator))) &&
+                     SUCCEEDED(passes->device->CreateCommandList(
+                         0, D3D12_COMMAND_LIST_TYPE_DIRECT, cmd->allocator.Get(), nullptr, IID_PPV_ARGS(&cmd->list)));
+            } else {
+                ok = SUCCEEDED(cmd->allocator->Reset()) && SUCCEEDED(cmd->list->Reset(cmd->allocator.Get(), nullptr));
+            }
+            if (ok) {
+                Stereo tracked = job.pair;
+                tracked.left.state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                tracked.right.state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+                tracked.target.state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                tracked.secondTarget.state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                ok = passes->cas.RecordPair(cmd->list.Get(), tracked, job.sharpness,
+                                            job.leftFlags & 3u, job.rightFlags & 3u, nextFence) &&
+                     SUCCEEDED(cmd->list->Close());
+                if (ok) {
+                    UnityGraphicsD3D12ResourceState states[4]{
+                        {tracked.left.resource, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE},
+                        {tracked.right.resource, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE},
+                        {tracked.target.resource, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET},
+                        {tracked.secondTarget.resource, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_RENDER_TARGET}
+                    };
+                    const uint64_t receipt = exec(cmd->list.Get(), 4, states);
+                    ok = receipt >= nextFence && receipt != UINT64_MAX;
+                    if (ok) {
+                        cmd->fenceValue = receipt;
+                        passes->cas.AdvanceRetire(nextFence, receipt);
+                    }
+                } else {
+                    cmd->list->Close();
+                }
+            }
+        }
+        if (!ok) passes->casFailed = true;
     } else if (!current || !passes->cas.RecordPair(list.Get(), job.pair, job.sharpness,
                                                    job.leftFlags, job.rightFlags, next)) {
         passes->casFailed = true;
@@ -814,7 +881,11 @@ RenderRequest UNITY_INTERFACE_API UgevrD3D12CasQueuePair(const Stereo* pair, flo
                                                         unsigned leftFlags, unsigned rightFlags) {
     std::lock_guard lock(mutex);
     if (!pair || !EnsurePasses() || passes->casFailed) return {};
-    if (!passes->cas.PreparePair(*pair, leftFlags, rightFlags, QueuedPasses(false))) return {};
+    if ((leftFlags & ~7u) || (rightFlags & ~3u)) return {};
+    if ((leftFlags & kCasUnityStateTracked) &&
+        !(recording.v7 && recording.v7->ExecuteCommandList) &&
+        !(recording.v6 && recording.v6->ExecuteCommandList)) return {};
+    if (!passes->cas.PreparePair(*pair, leftFlags & 3u, rightFlags & 3u, QueuedPasses(false))) return {};
     PassTicket job{};
     job.sharpness = sharpness;
     job.leftFlags = leftFlags;

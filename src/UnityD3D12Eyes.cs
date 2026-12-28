@@ -31,10 +31,13 @@ namespace Ugevr
         readonly RenderTexture[] vectors = new RenderTexture[2];
         readonly Camera[] previous = new Camera[2];
         readonly uint[] draws = new uint[2];
+        readonly CommandBuffer[] hamCommands = new CommandBuffer[2];
         readonly OpenXRSrpMotion motion = new OpenXRSrpMotion();
         readonly OpenXRSpaceWarp history = new OpenXRSpaceWarp();
         internal IOpenXRSrpEyes Pipeline;
         internal ID3D12VrsEyeBracket VrsCamera;
+        internal HiddenAreaMeshPass HiddenArea;
+        internal bool NativeHam;
         internal S.MonoInput Input;
         RenderTexture left, right;
         internal RenderTexture Left { get { return left; } }
@@ -393,7 +396,8 @@ namespace Ugevr
                     rightView.targetTexture, rightView.projectionMatrix);
             try
             {
-                return single.TryRenderSingleContextPair(source, leftView, rightView, default(StereoDrawFeatures), frame);
+                return single.TryRenderSingleContextPair(source, leftView, rightView,
+                    new StereoDrawFeatures(HiddenArea, null), frame);
             }
             finally
             {
@@ -420,7 +424,8 @@ namespace Ugevr
             if (vrs != null) vrs.BeginSrpEye(i, target, projection);
             try
             {
-                var rendered = Pipeline.Draw(selection.Current, eye, i, default(StereoDrawFeatures), frame, armed);
+                var rendered = Pipeline.Draw(selection.Current, eye, i,
+                    new StereoDrawFeatures(HiddenArea, null), frame, armed);
                 if (warp)
                 {
                     Observe(i, rendered, projection);
@@ -441,13 +446,51 @@ namespace Ugevr
             return true;
         }
 
+        void RenderEyeWithNativeHam(int i, RenderTexture target)
+        {
+            if (!NativeHam || !target)
+            {
+                eye.Render();
+                return;
+            }
+            IntPtr depth = target.GetNativeDepthBufferPtr();
+            if (depth == IntPtr.Zero)
+            {
+                eye.Render();
+                return;
+            }
+            if (hamCommands[i] == null)
+                hamCommands[i] = new CommandBuffer { name = "UGEVR D3D12 HAM" };
+            IntPtr hamTicket;
+            if (!S.HamQueue(hamCommands[i], (uint)i, depth, SystemInfo.usesReversedZBuffer, out hamTicket))
+            {
+                eye.Render();
+                return;
+            }
+            CameraEvent hamEvent = eye.actualRenderingPath == RenderingPath.DeferredShading
+                ? CameraEvent.BeforeGBuffer
+                : CameraEvent.BeforeForwardOpaque;
+            bool rendered = false;
+            eye.AddCommandBuffer(hamEvent, hamCommands[i]);
+            try
+            {
+                eye.Render();
+                rendered = true;
+            }
+            finally
+            {
+                eye.RemoveCommandBuffer(hamEvent, hamCommands[i]);
+                if (!rendered && hamTicket != IntPtr.Zero) S.CancelPass(hamTicket);
+            }
+        }
+
         protected override void RenderEye(int i, RenderTexture target, Matrix4x4 projection)
         {
             var vrs = VrsCamera;
             if (!warp)
             {
                 if (vrs != null) vrs.BeginBuiltInEye(eye, i, projection);
-                try { eye.Render(); }
+                try { RenderEyeWithNativeHam(i, target); }
                 finally { if (vrs != null) vrs.EndBuiltInEye(); }
                 return;
             }
@@ -460,7 +503,7 @@ namespace Ugevr
             try
             {
                 eye.AddCommandBuffer(CameraEvent.BeforeImageEffects, capture);
-                try { eye.Render(); }
+                try { RenderEyeWithNativeHam(i, target); }
                 finally { eye.RemoveCommandBuffer(CameraEvent.BeforeImageEffects, capture); }
             }
             finally { if (vrs != null) vrs.EndBuiltInEye(); }
@@ -479,6 +522,13 @@ namespace Ugevr
         public void Dispose()
         {
             VrsCamera = null;
+            HiddenArea = null;
+            NativeHam = false;
+            for (int i = 0; i < 2; ++i)
+            {
+                if (hamCommands[i] != null) hamCommands[i].Dispose();
+                hamCommands[i] = null;
+            }
             DestroyEye();
             ReleaseTargets();
             if (capture != null) capture.Dispose();
