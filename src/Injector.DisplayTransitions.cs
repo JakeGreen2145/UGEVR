@@ -5,19 +5,18 @@ using UnityEngine.Rendering;
 
 public partial class Injector
 {
-    DisplayTransitions displayTransitions;
-    FlatDisplayStereo flatDisplay;
+    readonly DisplayTransitions displayTransitions = new DisplayTransitions();
+    bool displayShortcuts;
 
     void BindDisplayTransitions()
     {
-        if (Config.Bind("UI", "EnableDisplayTransitions", false,
-            "Opt-in F6 captured HUD toggle and F7 virtual flat game display in the Built-in OpenVR route.").Value)
-            displayTransitions = new DisplayTransitions();
+        displayShortcuts = Config.Bind("UI", "EnableDisplayTransitions", false,
+            "Opt-in F6 captured HUD toggle and F7 virtual flat game display in the Built-in OpenVR route.").Value;
     }
 
     void ReadDisplayTransitionInput()
     {
-        if (displayTransitions == null || !active || draining || quitting || pending != null ||
+        if (!displayShortcuts || !active || draining || quitting || pending != null ||
             !Application.isFocused || !ViewmodelPass.BuiltIn) return;
         if (overlaySettings.CaptureOverlayCanvases && KeyPressed(KeyCode.F6, "f6"))
         {
@@ -30,7 +29,6 @@ public partial class Injector
             Logger.LogWarning("DISPLAY_FLAT refused: requires a compatible Built-in D3D11 desktop camera and default HUD placement and opacity.");
             return;
         }
-        if (!displayTransitions.Flat) ReleaseFlatDisplay();
         Logger.LogInfo("DISPLAY_FLAT active=" + displayTransitions.Flat);
     }
 
@@ -50,29 +48,15 @@ public partial class Injector
             rect.x == 0 && rect.y == 0 && rect.width == 1 && rect.height == 1;
     }
 
-    void ResetDisplayTransitions()
-    {
-        if (displayTransitions != null) displayTransitions.Reset();
-        ReleaseFlatDisplay();
-    }
-
-    void ReleaseFlatDisplay()
-    {
-        var owned = flatDisplay;
-        flatDisplay = null;
-        if (owned != null) owned.Dispose();
-    }
-
     bool TryRenderDisplay(Camera camera, long selection, RigidPose head, bool captureHud)
     {
         var portal = SelectPortal();
         if (portal == null)
         {
-            if (displayTransitions == null || !displayTransitions.Flat) return false;
+            if (!displayTransitions.Flat) return false;
             if (!SupportsFlatDisplay(camera))
             {
                 displayTransitions.LeaveFlat();
-                ReleaseFlatDisplay();
                 Logger.LogWarning("DISPLAY_FLAT left: the selected camera is no longer compatible.");
                 return false;
             }
@@ -138,7 +122,7 @@ public partial class Injector
                 }
             }
             if (current.Conflict) throw new InvalidOperationException("Display camera context conflict: " + current.Outcome);
-            if (!rendered && pass.pair.Running) phase = 0;
+            if (!rendered && pass.pair.Running) schedule.DropPose();
             if (!rendered || !DisplayCurrent(pass.pair))
             {
                 if (portal == null && !cameras.Valid(pass.pair.Selection)) Report("FLAT_CAMERA_CHANGED_DURING_CAPTURE");
@@ -146,7 +130,7 @@ public partial class Injector
             }
             if (!left || !left.IsCreated() || (portal != null && (!right || !right.IsCreated())))
                 throw new InvalidOperationException("Display capture lost a temporary target.");
-            if (flatDisplay == null) flatDisplay = new FlatDisplayStereo();
+            var flatDisplay = displayTransitions.Renderer;
             if (portal == null) flatDisplay.Draw(left, eyes, optics);
             else flatDisplay.Draw(left, right, eyes, optics, head, portal.Window, portal.Width * .5, portal.Height * .5);
             return true;
