@@ -1171,7 +1171,9 @@ namespace Ugevr
         bool disposed;
 
         public bool IsEnabled => !disposed && config.Enabled;
-        public bool IsBackendReady => !disposed && config.Enabled && backend != null && backend.IsReady;
+        public bool IsBackendReady => !disposed && config.Enabled && backend != null && backend.IsReady &&
+            (!(backend is UnityBuiltInShadowBackend unityBackend) ||
+             (unityBackend.HasSourceAttachmentVerifier && unityBackend.HasLayerCullSuppression));
         public bool InvalidEnvironmentValue => config.InvalidEnvironmentValue;
         public bool IsPairActive => pairActive;
         public bool IsEyeScopeActive => eyeScopeActive;

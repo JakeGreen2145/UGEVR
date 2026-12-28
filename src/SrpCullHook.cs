@@ -437,7 +437,8 @@ namespace Ugevr
             var rewrite = bridge.GetMethod("TranspileCull", flags);
             if (prefix == null || finalizer == null || rewrite == null ||
                 !render.DeclaringType.IsClass || render.ReturnType != typeof(void) ||
-                (inner != null && (!inner.DeclaringType.IsClass || inner.ReturnType != typeof(void)))) return;
+                (inner != null && (!inner.DeclaringType.IsClass ||
+                    (inner.ReturnType != typeof(void) && inner.ReturnType != typeof(bool))))) return;
             if (hdrpContext != null)
             {
                 if (!target.IsStatic || !target.DeclaringType.IsClass || target.ReturnType != typeof(bool)) return;

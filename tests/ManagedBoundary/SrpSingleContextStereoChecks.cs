@@ -537,11 +537,11 @@ static class SrpSingleContextStereoChecks
             PrepareAndCullCamera(null, ctx);
         }
 
-        void PrepareAndCullCamera(Camera cam, FakeScriptableRenderContext ctx)
+        bool PrepareAndCullCamera(Camera cam, FakeScriptableRenderContext ctx)
         {
             var p = new FakeScriptableCullingParameters();
             var r = new FakeHdrp14CleanCullingResults();
-            TryCull(cam, null, ctx, null, p, null, ref r);
+            return TryCull(cam, null, ctx, null, p, null, ref r);
         }
 
         static bool TryCull(Camera camera, FakeHdCamera hdCamera, FakeScriptableRenderContext ctx,
