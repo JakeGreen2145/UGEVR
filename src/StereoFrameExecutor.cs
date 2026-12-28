@@ -3,6 +3,40 @@ using UnityEngine;
 
 namespace Ugevr
 {
+    internal interface IStereoWorkTiming
+    {
+        void BeginStereoFrameWork();
+        bool CompleteStereoFrameWork();
+        void CancelStereoFrameWork();
+    }
+
+    // Bind the timer to the original session even when callbacks stop or
+    // replace it. Discard every unfinished sample, including early returns.
+    internal struct StereoFrameWork : IDisposable
+    {
+        IStereoWorkTiming timer;
+
+        internal StereoFrameWork(IStereoWorkTiming timer)
+        {
+            this.timer = timer;
+            if (timer != null) timer.BeginStereoFrameWork();
+        }
+
+        internal void Submitted()
+        {
+            var current = timer;
+            timer = null;
+            if (current != null) current.CompleteStereoFrameWork();
+        }
+
+        public void Dispose()
+        {
+            var current = timer;
+            timer = null;
+            if (current != null) current.CancelStereoFrameWork();
+        }
+    }
+
     // Capture the coordinator at pair entry. A camera callback may invalidate it
     // or install a different host, which must never inherit the previous eye.
     internal struct StereoFrameExecutor : IDisposable

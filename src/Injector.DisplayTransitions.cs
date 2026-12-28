@@ -112,11 +112,7 @@ public partial class Injector
             }
             if (!callbacks.Running || !active || draining || pairGeneration!=generation ||
                 pairFrame!=frameId || !CheckTargets(false)) return true;
-            if (eyes[0].GetNativeTexturePtr()!=waitedLeft || eyes[1].GetNativeTexturePtr()!=waitedRight)
-            {
-                RefreshTargets(false);
-                return true;
-            }
+            if (!WaitedTargetsCurrent()) return true;
             if (flatDisplay == null) flatDisplay = new FlatDisplayStereo();
             flatDisplay.Draw(source,eyes,optics);
         }
@@ -130,14 +126,8 @@ public partial class Injector
             }
         }
 
-        pendingCamera=selection;
-        skippedSkewedPairs=0;
-        // Use the ordinary native pair handoff only after both virtual
-        // views and the original camera/canvas state are complete.
-        DrawPanel(optics,head);
-        SetEyeTextures(waitedLeft,waitedRight);
-        QueueStereoSubmit(false);
-        PresentDesktop(pairGeneration,pairFrame);
+        if (TryQueueStereoPair(pairGeneration, pairFrame, selection, optics, head, false, false))
+            PresentDesktop(pairGeneration,pairFrame);
         return true;
     }
 }

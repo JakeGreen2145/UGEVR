@@ -62,7 +62,8 @@ namespace UnityEngine
     sealed class Material : Object
     {
         public static Material last;
-        public Texture2D mainTexture;
+        public Object mainTexture;
+        public Texture2D Panel => (Texture2D)mainTexture;
         public Material(Shader shader) { last = this; }
         public bool SetPass(int pass) => pass == 0 && mainTexture && !destroyed;
     }
@@ -112,7 +113,7 @@ namespace UnityEngine
         public static void PopMatrix() => stack--;
         public static void Clear(bool depth, bool color, Color value)
         {
-            if (!depth || color) throw new Exception("scene cleared");
+            if (!depth || color == (bool)RenderTexture.scratch) throw new Exception("wrong color clear");
         }
         public static void LoadProjectionMatrix(Matrix4x4 matrix) => projection = matrix;
         public static void Begin(int mode)

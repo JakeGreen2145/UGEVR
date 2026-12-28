@@ -35,29 +35,28 @@ namespace UnityEngine
 public partial class Injector : UnityEngine.Object
 {
     // The recovery fixture runs without optional input, depth, VRS or metrics services.
-    sealed class Service
+    sealed class Service : IStereoWorkTiming
     {
         public void Clear() {}
         public int Ticks, Begins, Completes, Cancels;
         public void Tick() { ++Ticks; }
         public void BeginStereoFrameWork() { ++Begins; }
-        public void CompleteStereoFrameWork() { ++Completes; }
+        public bool CompleteStereoFrameWork() { ++Completes; return true; }
         public void CancelStereoFrameWork() { ++Cancels; }
         public void ResetVrPairClock() {}
     }
-    Service openXrInputSource = null, openXrVrsPolicyWiring = null, openXrDepthHost = null;
+    Service openXrInputSource = null, vrsPolicy = null, openXrDepthHost = null;
     readonly Service frameTimeTracker = new Service();
     SrpCoordinatorRuntimeHost srpCoordinator = null;
     void InitializeSrpCoordinator() {}
     void DisposeSrpCoordinator() {}
     void InitializeOpenXrNativeInputHost() {}
     void InitializeOpenXrDepthMotionHost() {}
-    void InitializeOpenXrVrsHost() {}
-    void InitializeOpenXrVrsPolicyWiring() {}
+    void StartD3D11Vrs() {}
     int inputTicks;
     void TickOpenXrNativeInputHost() { ++inputTicks; }
     void ShutdownOpenXrDepthMotionHost(string reason) {}
-    void ShutdownOpenXrVrsHost(string reason) {}
+    void StopD3D11Vrs() {}
     void ShutdownNativeInputHost(string reason) {}
     void FlushFrameTimeBaseline(long now, bool force) {}
     DesktopRenderSuppression desktopSuppression;
@@ -308,7 +307,7 @@ public partial class Injector : UnityEngine.Object
             Host.sample.Right.X += 5;
             Camera.during = c => Check(c != scratch && Math.Abs(c.transform.position.x - 10) < .04 &&
                 (c.targetTexture == textures[4] || c.targetTexture == textures[5]), "stale stereo state");
-            var policy = openXrVrsPolicyWiring = new Service();
+            var policy = vrsPolicy = new Service();
             PumpOpenXR();
             Check(openXR.Submitted == 1 && openXR.Calibrated && textures.Count == 6, "fresh pair");
             Check(policy.Begins == 1 && policy.Completes == 1 && policy.Cancels == 0 && policy.Ticks == 1,

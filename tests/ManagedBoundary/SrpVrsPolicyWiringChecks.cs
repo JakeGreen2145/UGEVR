@@ -439,9 +439,8 @@ static class SrpVrsPolicyWiringChecks
                       timingWiring.ReadDiagnostics().RecordedFrameSamples == 0,
                     "CompleteStereoFrameWork() without BeginStereoFrameWork() returns false and records nothing");
 
-                timingWiring.BeginStereoFrameWork();
-                fakeClockTicks += 20000L;
-                timingWiring.CancelStereoFrameWork();
+                using (new StereoFrameWork(timingWiring))
+                    fakeClockTicks += 20000L;
                 check(!timingWiring.CompleteStereoFrameWork() &&
                       timingWiring.ReadDiagnostics().RecordedFrameSamples == 0 &&
                       timingWiring.Tick() &&
@@ -453,10 +452,12 @@ static class SrpVrsPolicyWiringChecks
                 // active work is 3.5 ms so headroom MUST stay Optimal and VRS MUST NEVER falsely escalate!
                 for (int i = 0; i < 60; ++i)
                 {
-                    timingWiring.BeginStereoFrameWork();
+                    var work = new StereoFrameWork(timingWiring);
                     fakeClockTicks += 3500L; // 3.5 ms active stereo render/submit work
-                    check(timingWiring.CompleteStereoFrameWork(),
-                        "Paced 90 Hz active work sample recorded at " + i);
+                    work.Submitted();
+                    work.Dispose();
+                    check(timingWiring.ReadDiagnostics().RecordedFrameSamples == i + 1,
+                        "Paced 90 Hz active work sample recorded exactly once at " + i);
                     check(timingWiring.Tick(),
                         "Wiring tick succeeded during paced 90 Hz stream at " + i);
                     fakeClockTicks += 7611L; // 7.611 ms runtime pacing/vsync idle wait (total 11.111 ms = 90 Hz)

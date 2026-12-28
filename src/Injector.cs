@@ -267,8 +267,6 @@ public partial class Injector : BaseUnityPlugin
     NativeInputControllerBindingsProfile controllerProfileCatalog;
     NativeInputControllerProfileState controllerProfileState;
     OpenVrSixDofPoseAdapter openVrSixDofAdapter;
-    D3D11VrsCamera openVrVrsHost;
-    SrpVrsPolicyWiring openVrVrsPolicyWiring;
     ulong submittedPairs;
     readonly SpectatorOutput spectator = new SpectatorOutput();
     BepInEx.Configuration.ConfigEntry<SpectatorEye> desktopEye;
@@ -320,10 +318,8 @@ public partial class Injector : BaseUnityPlugin
     void DisposeSrpCoordinator()
     {
         DisposePerformancePresets();
-        try { ShutdownVrsPolicy(ref openVrVrsPolicyWiring); }
-        catch (Exception error) { Logger.LogError("OpenVR VRS policy shutdown failed: " + error); }
-        try { ShutdownVrsPolicy(ref openXrVrsPolicyWiring); }
-        catch (Exception error) { Logger.LogError("OpenXR VRS policy shutdown failed: " + error); }
+        try { StopD3D11Vrs(); }
+        catch (Exception error) { Logger.LogError("VRS shutdown failed: " + error); }
         if (highDefinition != null) highDefinition.CoordinatorHost = null;
         var coordinatorToDispose = srpCoordinator;
         srpCoordinator = null;
@@ -600,38 +596,6 @@ public partial class Injector : BaseUnityPlugin
         }
     }
 
-    void InitializeOpenVrVrsHost()
-    {
-        if (openVrVrsHost != null || openXRRequested) return;
-        openVrVrsHost = CreateD3D11VrsCamera(universal != null || highDefinition != null);
-    }
-
-    void InitializeOpenVrVrsPolicyWiring()
-    {
-        if (openVrVrsPolicyWiring != null || openXRRequested) return;
-        openVrVrsPolicyWiring = CreateVrsPolicy(openVrVrsHost, "openvr");
-    }
-
-    static void ShutdownVrsPolicy(ref SrpVrsPolicyWiring policy)
-    {
-        if (policy == null) return;
-        policy.Dispose();
-        policy = null;
-    }
-
-    void TickOpenVrVrsHost()
-    {
-        if (openVrVrsPolicyWiring != null) openVrVrsPolicyWiring.Tick();
-    }
-
-    void ShutdownOpenVrVrsHost(string reason)
-    {
-        ShutdownVrsPolicy(ref openVrVrsPolicyWiring);
-        if (openVrVrsHost == null) return;
-        openVrVrsHost.Dispose();
-        openVrVrsHost = null;
-    }
-
     SpectatorEye DesktopSource { get { return session.SpectatorMode == null ? desktopEye.Value : profileEye; } }
 
     bool PresentDesktop(ulong pairGeneration, ulong pairFrame)
@@ -845,7 +809,7 @@ public partial class Injector : BaseUnityPlugin
         TickRewiredSourceObservation();
         TickRewiredPairSourceObservation();
         TickNativeInputHost();
-        TickOpenVrVrsHost();
+        if (vrsPolicy != null) vrsPolicy.Tick();
         Publish(cameraLost);
     }
 
@@ -1102,8 +1066,7 @@ public partial class Injector : BaseUnityPlugin
                 ++generation; frameId=0; phase=0; skippedSkewedPairs=0; active=true; tracking.Reset(); ClearTrackingDiagnostic(); AcquireBackground();
                 frameTimeTracker.ResetVrPairClock();
                 InitializeSrpCoordinator();
-                InitializeOpenVrVrsHost();
-                InitializeOpenVrVrsPolicyWiring();
+                StartD3D11Vrs();
                 if (highDefinition != null) highDefinition.CoordinatorHost = srpCoordinator;
                 if(allowDualResume && gamepadBinding!=null) gamepadBinding.RequestDualResume();
                 if(allowRewiredResume && rewiredFiveDiagnostic!=null)
@@ -1186,7 +1149,6 @@ public partial class Injector : BaseUnityPlugin
         if(!active || quitting)
         {
             DisposeSrpCoordinator();
-            ShutdownOpenVrVrsHost(quitting ? "quitting" : "vr_disabled");
         }
         if(outerTaa!=null)
         {
@@ -1316,13 +1278,35 @@ public partial class Injector : BaseUnityPlugin
         catch(Exception error) { Fail(error); }
     }
 
-    void QueueStereoSubmit(bool capturePending)
+    // The flat and game camera paths both borrow the native targets associated
+    // with the pose. Only hand them off after all camera state has unwound.
+    bool TryQueueStereoPair(ulong pairGeneration, ulong pairFrame, long selection,
+        StereoOptics optics, RigidPose head, bool capturePending, bool measure)
     {
+        if (!callbacks.Running || !active || draining || pairGeneration != generation ||
+            pairFrame != frameId) return false;
+        if (!cameras.Valid(selection))
+        {
+            ResetPanel();
+            phase = 0;
+            return false;
+        }
+        if (!WaitedTargetsCurrent()) return false;
+        pendingCamera = selection;
+        skippedSkewedPairs = 0;
+        DrawPanel(optics, head);
+        SetEyeTextures(waitedLeft, waitedRight);
+        if (measure)
+        {
+            pairTiming.Submitted = Stopwatch.GetTimestamp();
+            GL.IssuePluginEvent(timingEvent, 15);
+        }
         handoffQueued=steadyStatePose && !capturePending;
         handoffUnityFrame=Time.frameCount;
         if(handoffQueued && timingEvent!=IntPtr.Zero) handoffQueuedAt=Stopwatch.GetTimestamp();
         GL.IssuePluginEvent(renderEvent,handoffQueued ? SubmitAndWaitForNextPose : 1);
         phase=2; mirrorQueued=false; phaseStarted=Time.realtimeSinceStartup; ++rendered;
+        return true;
     }
 
     bool TryReadCompletedSubmit(out NativeFrameDiagnostics diag)
@@ -1552,6 +1536,7 @@ public partial class Injector : BaseUnityPlugin
         GuardedCameraFailureRecord guardedFailure=guardedFailureDiagnostics!=null && cameraTransformRestoration==CameraTransformRestoration.GuardedLocal?guardedFailureDiagnostics.Begin(frameId,generation,rendered+1):null;
         object pairPipeline=null;
         bool desktopReady;
+        var work = default(StereoFrameWork);
         using(var rectBuffer=captureHud?overlayRects.Begin():null)
         try
         {
@@ -1626,7 +1611,7 @@ public partial class Injector : BaseUnityPlugin
         using (var farClip=eyeFarClip==null ? default(EyeFarClipLimit.Pair) : eyeFarClip.Begin(camera,unitsPerMeter))
         {
             if(guardedFailure!=null)guardedFailure.Bind(restore.CachedLocalRestoration,overlays);
-            if(openVrVrsPolicyWiring!=null) openVrVrsPolicyWiring.BeginStereoFrameWork();
+            work = new StereoFrameWork(vrsPolicy);
             optics=new StereoOptics(system);
             for(int side=0;side<2;++side)
                 actualEyes[side]=TrackingMath.ComposeEye(anchor,head,optics[side].EyeToHead,origin,unitsPerMeter,retainGameTilt);
@@ -1768,9 +1753,9 @@ public partial class Injector : BaseUnityPlugin
                     universal!=null?HiddenAreaMeshPass.Pipeline.Universal:HiddenAreaMeshPass.Pipeline.BuiltIn))
                 using(var srpEye=highDefinition==null?frameExecutor.BeginEye(i,camera):default(SrpCoordinatorRuntimeHost.EyeLease))
                 {
-                    using (highDefinition != null || openVrVrsHost == null ? default(D3D11VrsCamera.Lease) : openVrVrsHost.Begin(camera, i, stableProjection))
+                    using (highDefinition != null || vrsCamera == null ? default(D3D11VrsCamera.Lease) : vrsCamera.Begin(camera, i, stableProjection))
                     {
-                        if(highDefinition!=null) highDefinition.Render(camera,eyeView,pairPipeline,i,mask,openVrVrsHost,stableProjection);
+                        if(highDefinition!=null) highDefinition.Render(camera,eyeView,pairPipeline,i,mask,vrsCamera,stableProjection);
                         else if(universal!=null && stacked)
                         {
                             var child=viewport.Viewmodel;
@@ -1903,17 +1888,10 @@ public partial class Injector : BaseUnityPlugin
             outerTaa.CommitPair();
             if(!loggedTaa) { Logger.LogInfo("OUTER_TAA verified separate histories for both eye renders."); loggedTaa=true; }
         }
-        skippedSkewedPairs=0;
-        pendingCamera=selection;
         if (overlays!=null && overlays.UnexpectedGeometryChanges>0 && ReportDue()) Report("UI_RENDER_STATE_CHANGED count="+overlays.UnexpectedGeometryChanges+"; inspect appliedEyes/afterRenderEyes before claiming UI stereo correctness.");
         if(measurePair) pairTiming.Restored=Stopwatch.GetTimestamp();
-        if (!WaitedTargetsCurrent()) return;
-        DrawPanel(optics,head);
-        SetEyeTextures(waitedLeft,waitedRight);
-        if(measurePair) pairTiming.Submitted=Stopwatch.GetTimestamp();
-        if(measurePair) GL.IssuePluginEvent(timingEvent,15);
-        QueueStereoSubmit(pairCaptureEnabled);
-        if(openVrVrsPolicyWiring!=null) openVrVrsPolicyWiring.CompleteStereoFrameWork();
+        if (!TryQueueStereoPair(pairGeneration, pairFrame, selection, optics, head, pairCaptureEnabled, measurePair)) return;
+        work.Submitted();
         desktopReady=PresentDesktop(pairGeneration, pairFrame);
         // A producer may still hold capture-request open. A diagnostic file
         // conflict must not tear down an already submitted stereo session.
@@ -1995,6 +1973,7 @@ public partial class Injector : BaseUnityPlugin
         }
         finally
         {
+            work.Dispose();
             if(guardedFailure!=null)
             {
                 guardedFailure.PublishAfterPairUnwind();
@@ -2293,7 +2272,6 @@ public partial class Injector : BaseUnityPlugin
         }
         active=false; renderActivity.Interrupt(); poseCommands.CancelShortcut(); RestoreBackground();
         StopOpenVrInput("vr_failure",true);
-        ShutdownOpenVrVrsHost("vr_failure");
         DisposeSrpCoordinator();
         try { BeginDrain(); } catch (Exception drainError) { Logger.LogError("Drain failed: "+drainError.Message); }
         Publish(true);
@@ -2333,9 +2311,8 @@ public partial class Injector : BaseUnityPlugin
         // Awake already started the initial epoch. Never initialize OpenVR twice.
         if(!callbacks.Resume()) return;
         InitializeNativeInputHost();
-        InitializeOpenVrVrsHost();
         InitializeSrpCoordinator();
-        InitializeOpenVrVrsPolicyWiring();
+        StartD3D11Vrs();
         if(highDefinition!=null) highDefinition.CoordinatorHost=srpCoordinator;
         if(runtimeReady) StartCoroutine(EndFrames(callbacks.Epoch));
         Publish(true);
@@ -2354,7 +2331,6 @@ public partial class Injector : BaseUnityPlugin
         frameTimeTracker.ResetVrPairClock();
         if(openXRRequested) { StopOpenXR(); return; }
         DisposeSrpCoordinator();
-        ShutdownOpenVrVrsHost("component_disabled");
         if(!callbacks.Suspend()) return;
         ReleasePacing();
         if(cameras!=null) cameras.Clear();
@@ -2390,7 +2366,6 @@ public partial class Injector : BaseUnityPlugin
             return;
         }
         DisposeSrpCoordinator();
-        ShutdownOpenVrVrsHost("game_lifecycle_end");
         FlushFrameTimeBaseline(Stopwatch.GetTimestamp(), true);
         if(!callbacks.Stop()) return;
         ReleasePacing();

@@ -8,6 +8,37 @@ namespace Ugevr
         readonly RecenterPanelTexture surface = new RecenterPanelTexture();
         Material material;
 
+        public static bool Supported { get { return StereoQuad.Supported; } }
+
+        public void Draw(RecenterPanel panel, RigidPose head, StereoOptics optics, RenderTexture[] eyes,
+            ControlledPanelPlacement preview = ControlledPanelPlacement.Fixed)
+        {
+            if (!material) material = StereoQuad.CreateMaterial();
+            material.mainTexture = surface.Render(panel.Hover, panel.Pressed, panel.EditingPlacement, preview, panel.NavigatingPlacement, panel);
+            // Borrow a separate depth buffer so scene depth survives the overlay.
+            var depth = RenderTexture.GetTemporary(eyes[0].width, eyes[0].height, 24, RenderTextureFormat.Depth);
+            try
+            {
+                if (!depth || (!depth.IsCreated() && !depth.Create()))
+                    throw new InvalidOperationException("Panel depth unavailable.");
+                StereoQuad.Draw(material, eyes, optics, head, panel.Anchor,
+                    .5 * RecenterPanel.Width / panel.ScaledPixelsPerMeter,
+                    .5 * RecenterPanel.Height / panel.ScaledPixelsPerMeter, depth);
+            }
+            finally { if (depth) RenderTexture.ReleaseTemporary(depth); }
+        }
+
+        public void Dispose()
+        {
+            try { if (material) UnityEngine.Object.Destroy(material); }
+            finally { material = null; surface.Dispose(); }
+        }
+    }
+
+    // Both full-screen sources and in-scene panels are textured quads in
+    // tracking space. Only overlays supply a separate depth attachment.
+    internal static class StereoQuad
+    {
         public static bool Supported
         {
             get
@@ -17,65 +48,59 @@ namespace Ugevr
             }
         }
 
-        public void Draw(RecenterPanel panel, RigidPose head, StereoOptics optics, RenderTexture[] eyes,
-            ControlledPanelPlacement preview = ControlledPanelPlacement.Fixed)
+        internal static Material CreateMaterial()
         {
-            if (!material)
-            {
-                var shader = Shader.Find("Unlit/Texture");
-                if (!shader || !shader.isSupported) throw new InvalidOperationException("Panel requires Unlit/Texture.");
-                material = new Material(shader);
-            }
-            material.mainTexture = surface.Render(panel.Hover, panel.Pressed, panel.EditingPlacement, preview, panel.NavigatingPlacement, panel);
+            var shader = Shader.Find("Unlit/Texture");
+            if (!shader || !shader.isSupported) throw new InvalidOperationException("Stereo display requires Unlit/Texture.");
+            return new Material(shader);
+        }
+
+        internal static void Draw(Material material, RenderTexture[] eyes, StereoOptics optics,
+            RigidPose head, RigidPose anchor, double halfWidth, double halfHeight, RenderTexture overlayDepth)
+        {
             var previous = RenderTexture.active;
             bool write = GL.sRGBWrite, invert = GL.invertCulling;
-            // Keep scene depth intact and prevent game geometry occluding the controls.
-            var depth = RenderTexture.GetTemporary(eyes[0].width, eyes[0].height, 24, RenderTextureFormat.Depth);
+            GL.PushMatrix();
             try
             {
-                if (!depth || (!depth.IsCreated() && !depth.Create()))
-                    throw new InvalidOperationException("Panel depth unavailable.");
-                GL.PushMatrix();
-                try
+                GL.invertCulling = false;
+                for (int i = 0; i < 2; ++i)
                 {
-                    GL.invertCulling = false;
-                    for (int i = 0; i < 2; i++)
-                    {
-                        var target = eyes[i];
-                        Graphics.SetRenderTarget(target.colorBuffer, depth.depthBuffer);
-                        GL.sRGBWrite = target.sRGB;
-                        GL.Clear(true, false, Color.black);
-                        DrawEye(panel.Anchor, panel.ScaledPixelsPerMeter, head, optics[i]);
-                    }
+                    var target = eyes[i];
+                    if (overlayDepth) Graphics.SetRenderTarget(target.colorBuffer, overlayDepth.depthBuffer);
+                    else RenderTexture.active = target;
+                    GL.sRGBWrite = target.sRGB;
+                    GL.Clear(true, !overlayDepth, Color.black);
+                    DrawEye(material, optics[i], head, anchor, halfWidth, halfHeight);
                 }
-                finally { GL.PopMatrix(); }
             }
             finally
             {
-                try { RenderTexture.active = previous; }
+                try { GL.PopMatrix(); }
                 finally
                 {
-                    try { GL.sRGBWrite = write; }
+                    try { RenderTexture.active = previous; }
                     finally
                     {
-                        try { GL.invertCulling = invert; }
-                        finally { if (depth) RenderTexture.ReleaseTemporary(depth); }
+                        try { GL.sRGBWrite = write; }
+                        finally { GL.invertCulling = invert; }
                     }
                 }
             }
         }
 
-        void DrawEye(RigidPose anchor, double pixelsPerMeter, RigidPose head, StereoOptics.Eye eye)
+        static void DrawEye(Material material, StereoOptics.Eye eye, RigidPose head,
+            RigidPose anchor, double halfWidth, double halfHeight)
         {
             var offset = eye.EyeToHead;
             var inverse = (head.Rotation * offset.Rotation).Inverse();
             var center = inverse.Rotate(anchor.Position - head.Position - head.Rotation.Rotate(offset.Position));
             var rotation = inverse * anchor.Rotation;
-            var x = rotation.Rotate(new Position(.5 * RecenterPanel.Width / pixelsPerMeter, 0, 0));
-            var y = rotation.Rotate(new Position(0, .5 * RecenterPanel.Height / pixelsPerMeter, 0));
+            var x = rotation.Rotate(new Position(halfWidth, 0, 0));
+            var y = rotation.Rotate(new Position(0, halfHeight, 0));
             GL.modelview = Matrix4x4.identity;
             GL.LoadProjectionMatrix(EyeCameraProjection.Projection(eye, .01f, 100f));
-            if (!material.SetPass(0)) throw new InvalidOperationException("Panel material pass unavailable.");
+            if (!material.SetPass(0)) throw new InvalidOperationException("Stereo quad material pass unavailable.");
             GL.Begin(GL.QUADS);
             try
             {
@@ -91,12 +116,6 @@ namespace Ugevr
         {
             GL.TexCoord2(u, v);
             GL.Vertex3((float)p.X, (float)p.Y, (float)-p.Z);
-        }
-
-        public void Dispose()
-        {
-            try { if (material) UnityEngine.Object.Destroy(material); }
-            finally { material = null; surface.Dispose(); }
         }
     }
 }
