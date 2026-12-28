@@ -48,6 +48,7 @@ struct Eyes {
     EyeEncoding encoding = EyeEncoding::Typed;
     DepthPair depth{};
     WarpSample warp{};
+    EyeOrientation orientation = EyeOrientation::TopDown;
 };
 
 struct StereoSource {

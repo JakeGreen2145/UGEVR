@@ -217,6 +217,16 @@ static int testWaitError{}, testLeftError{}, testRightError{};
 static bool testRuntimeAvailable=true, testPoseValid=true;
 static std::atomic<uint64_t> testWaitCalls{0}, testSubmitCalls{0}, testPostPresentHandoffCalls{0};
 static std::atomic<uint64_t> testDrainFenceCalls{0}, testOpenVrDetachCalls{0};
+static std::atomic<uint64_t> testReadbacks{0};
+static void* testEyes[2]{};
+static vr::VRTextureBounds_t testBounds[2]{};
+// Synchronous inspection on the contract's render thread. Never retain COM references.
+EXPORT int TestSubmittedEye(unsigned eye, void* texture, int topDown) {
+    if(eye>=2 || testEyes[eye]!=texture) return 0;
+    const auto& uv=testBounds[eye];
+    return uv.uMin==0 && uv.uMax==1 && uv.vMin==(topDown ? 0 : 1) && uv.vMax==(topDown ? 1 : 0);
+}
+EXPORT uint64_t TestReadbacks() { return testReadbacks.load(); }
 static std::atomic<void (__cdecl*)(void*)> testPostPresentHandoffCallback{nullptr};
 static std::atomic<void*> testPostPresentHandoffContext{nullptr};
 static HANDLE testWaitEntered=CreateEvent(nullptr,TRUE,FALSE,nullptr);
@@ -366,13 +376,14 @@ struct Runtime {
 #endif
     }
     int Submit(vr::EVREye eye, void* texture, bool topDown) {
-#ifdef UGEVR_NATIVE_CONTRACT_TEST
-        (void)topDown;
-        ++testSubmitCalls; return eye==vr::Eye_Left ? testLeftError : testRightError;
-#else
         // Unity render targets use bottom-up UVs relative to OpenVR; XRPass renders top-down.
         vr::VRTextureBounds_t bounds = topDown ? vr::VRTextureBounds_t{0.f,0.f,1.f,1.f} : vr::VRTextureBounds_t{0.f,1.f,1.f,0.f};
         vr::Texture_t value{texture,vr::TextureType_DirectX,vr::ColorSpace_Auto};
+#ifdef UGEVR_NATIVE_CONTRACT_TEST
+        testEyes[eye]=value.handle;
+        testBounds[eye]=bounds;
+        ++testSubmitCalls; return eye==vr::Eye_Left ? testLeftError : testRightError;
+#else
         return compositor->Submit(eye,&value,&bounds);
 #endif
     }
@@ -667,6 +678,9 @@ static int ReadTexture(ID3D11Device* device,ID3D11Texture2D* source,const std::s
     if(FAILED(device->CreateTexture2D(&desc,nullptr,&staging))) return -6;
     ID3D11DeviceContext* context=nullptr; device->GetImmediateContext(&context);
     context->CopyResource(staging,source);
+#ifdef UGEVR_NATIVE_CONTRACT_TEST
+    ++testReadbacks;
+#endif
     D3D11_MAPPED_SUBRESOURCE mapped;
     HRESULT result=context->Map(staging,0,D3D11_MAP_READ,0,&mapped);
     if(SUCCEEDED(result)) {
@@ -1180,8 +1194,7 @@ static void __stdcall RenderEvent(int eventId) {
     ID3D11DeviceContext* context=nullptr; device->GetImmediateContext(&context);
     if(!context) { device->Release(); Reject(BridgeInvalidTextures); return; }
     renderStage=1;
-    // Flush dispatches queued commands. It is not a GPU completion fence.
-    // Unity issued both Camera.Render command streams before this callback.
+    // Submit the original eye resources. Only an explicit mirror capture stages pixels.
     const uint64_t generation=diag.generation, frame=diag.frame, revision=diag.textureRevision;
     auto* left=textures[0]; auto* right=textures[1];
     bool submitTopDown=eyeTopDown;
@@ -1200,6 +1213,7 @@ static void __stdcall RenderEvent(int eventId) {
 #ifndef UGEVR_IL2CPP_OPENVR_FIXTURE
     PresentHook().EnsureInstalledAndActive(device, thread, PresentHookAutoDiscover);
 #endif
+    // Publish Unity's queued writes before the compositor can read either eye.
     context->Flush(); renderStage=2;
     int leftResult=runtime.Submit(vr::Eye_Left,left,submitTopDown); renderStage=3;
     int rightResult=runtime.Submit(vr::Eye_Right,right,submitTopDown); renderStage=4;
@@ -1216,6 +1230,8 @@ static void __stdcall RenderEvent(int eventId) {
 #if defined(UGEVR_IL2CPP_OPENVR_FIXTURE) && !defined(UGEVR_NATIVE_CONTRACT_TEST)
     const uint32_t submitPresent=!leftResult && !rightResult ? FixturePresent(*runtime.compositor,false) : 0;
 #endif
+    // Submit and overlay updates can enqueue more work on this context. Dispatch
+    // it before another wait or handoff. Neither flush replaces the drain fence.
     // Desktop Present has not run yet. Non-prefetched submits queue
     // PostPresentHandoff to run on the D3D11 Present hook strictly after
     // origPresent returns; prefetched submits invoke WaitGetPoses below.

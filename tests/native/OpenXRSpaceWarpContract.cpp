@@ -347,6 +347,21 @@ void Exercise(Warp& gpu, uint64_t& generation) {
 }
 
 int main() {
+    auto bgraFirst = [](XrSession, uint32_t n, uint32_t* count, int64_t* formats) {
+        *count = 2;
+        if (n) {
+            formats[0] = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+            formats[1] = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        }
+        return XR_SUCCESS;
+    };
+    for (bool gamma : {false, true}) {
+        detail::Targets targets{13, 7, rgba, 0, true};
+        targets.gammaRgbaBytes = gamma;
+        Check(detail::SelectFormat(bgraFirst, session, targets) == XR_SUCCESS &&
+              targets.format == (gamma ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB),
+              "prefer byte-compatible fallback only for gamma RGBA");
+    }
     Warp gpu;
     device = gpu.device.Get();
     ComPtr<IDXGIDevice> dxgi;

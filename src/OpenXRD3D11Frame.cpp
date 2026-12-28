@@ -132,6 +132,8 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
         transfer = TransferResult::DepthIndex;
         if (!depth.index || *depth.index >= depthImages.size()) return false;
         transfer = TransferResult::DepthLayout;
+        // A color-only flip would misregister depth and motion.
+        if (eyes.orientation != EyeOrientation::TopDown) return false;
         if (!z.left || !z.right || z.left == z.right ||
             !(z.nearMeters > 0 && z.farMeters > z.nearMeters && std::isfinite(z.farMeters)) ||
             z.reversed > 1) return false;
@@ -173,7 +175,7 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
     }
     transfer = CopyStereoD3D11Verified(owner.device, immediateContext, imageTargets[index],
         eyes.left, eyes.right, target, eyes.encoding,
-        owner.format, owner.fallback != SceneColor::Exact ? &conversion : nullptr, owner.runtimeSharedColorCopy);
+        owner.format, &conversion, owner.runtimeSharedColorCopy, eyes.orientation);
     if (transfer != TransferResult::CopiesIssued) return false;
     if (owner.depth) {
         const auto& z = eyes.depth;

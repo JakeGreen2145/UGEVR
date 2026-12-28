@@ -120,7 +120,7 @@ space, the ordered `xrEnumerateSwapchainFormats` list and the actual
   Keep camera output linear. Custom effects that already apply a display
   transfer function are outside this contract. The host cannot detect them.
 * Gamma projects opt in through `UgevrXr11CreateGammaScene`. When 28 is
-  absent, the first listed 29 or 91 wins. The non-sRGB eye views already
+  absent, prefer 29 over 91 even if 91 comes first. The non-sRGB eye views already
   contain display codes. Copy them for 29 or pack BGRA through a private
   UNORM array for 91. Neither path applies a second transfer curve.
 * Unknown projects and producers without opt-in still require 28. An unsupported
@@ -129,7 +129,7 @@ space, the ordered `xrEnumerateSwapchainFormats` list and the actual
   At that stage -8 means conversion setup was unavailable. Check feature
   level 10+, deferred context support and the system D3DCompiler_47 DLL.
 * Check for `Submitted` after the callback. For paths requiring a draw,
-  a missing shader-resource bind on either eye causes `WriteFailed` and an empty end. Capture the first
+  an eye without shader-resource binding uses a private sampling texture. Capture the first
   failure and all four cleanup results. Do not infer color accuracy from
   successful projection.
 
