@@ -163,6 +163,7 @@ class Program
         if (args.Length == 1 && args[0] == "--display-transitions")
         {
             FlatDisplayChecks.Run(Assert);
+            PortalModeChecks.Run(Assert);
             Console.WriteLine("Display transition checks passed: " + checks);
             return;
         }

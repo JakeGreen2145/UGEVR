@@ -15,6 +15,23 @@ foreach (var setting in ProfileModel.Settings.Values)
     Require(tier == expected, setting.Name);
 }
 Require(ProfileModel.Settings["Rendering.RenderScale"].Apply == ApplyRequirement.Restart, "Offline metadata must not claim an unverified runtime capability.");
+Require(ProfileModel.Settings["Rendering.PortalMode"].DefaultValue == "false", "Portal Mode is opt-in.");
+var portal = ProfileModel.Parse("[Rendering]\nPortalMode=True\nPortalWidthMeters=2.400\nPortalHeightMeters=1.35\nPortalDistanceMeters=3\nPortalLockMode=recenter-on-command\n");
+Require(portal.Values["Rendering.PortalMode"] == "true" && portal.Values["Rendering.PortalWidthMeters"] == "2.4" &&
+    ProfileModel.Parse(ProfileModel.Serialize(portal)).Values.SequenceEqual(portal.Values.OrderBy(pair => pair.Key, StringComparer.Ordinal)),
+    "Portal settings round-trip as normalized profile values.");
+Require(ProfileHotReload.ClassifySet(portal.Values.Keys, []).SequenceEqual([HotReloadTier.GameRestart]),
+    "Changing Portal Mode or its geometry requires a game restart.");
+foreach (var (setting, value) in new[] { ("PortalMode", "yes"), ("PortalWidthMeters", "NaN"),
+    ("PortalHeightMeters", "0"), ("PortalDistanceMeters", "Infinity"), ("PortalLockMode", "head-locked") })
+{
+    try
+    {
+        ProfileModel.Validate("Rendering." + setting, value);
+        throw new InvalidOperationException("Invalid portal setting was accepted.");
+    }
+    catch (FormatException) { }
+}
 
 foreach (var component in new[] { AdaptationChange.Overlay, AdaptationChange.Hud, AdaptationChange.InputAdapter, AdaptationChange.TrackedAttachment, AdaptationChange.LuaScript })
     Require(ProfileHotReload.ClassifyAdaptation(component) == HotReloadTier.ComponentReload, component.ToString());

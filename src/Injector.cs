@@ -982,6 +982,7 @@ public partial class Injector : BaseUnityPlugin
         if(hiddenArea!=null) hiddenArea.Dispose();
         ResetPanel();
         ResetDisplayTransitions();
+        ReleasePortalMode();
         if (!active || quitting)
         {
             SuspendAuthoringSessionCommands();
@@ -1241,7 +1242,8 @@ public partial class Injector : BaseUnityPlugin
         renderingPair=true;
         try
         {
-            if (TryRenderFlatDisplay(camera,selection,head,captureHud)) { SuspendMotion(); return; }
+            if (TryRenderPortalMode(camera,selection,head,captureHud) ||
+                TryRenderFlatDisplay(camera,selection,head,captureHud)) { SuspendMotion(); return; }
             PrepareOpenVrMotion(camera, selection, head);
             if (!active || draining || quitting || !cameras.Valid(selection)) return;
             RenderStereoPair(camera, selection, head, captureHud, desktopFlush);

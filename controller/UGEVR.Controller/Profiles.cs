@@ -1,11 +1,12 @@
 using System.Globalization;
 using System.Security.Cryptography;
 using System.Text;
+using Ugevr;
 
 namespace UGEVR.Controller;
 
 // Pure declarative values. No engine, process, extension or runtime activation.
-public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale, Milliseconds, Spectator, Meters, Motion, Overlay }
+public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale, Milliseconds, Spectator, Meters, Motion, Overlay, PortalLock }
 public enum ApplyRequirement { Live, Restart }
 public sealed record ProfileSetting(string Name, ProfileValueType Type, ApplyRequirement Apply, string DefaultValue, Func<string, string> Validate);
 public sealed record ProfileValue(string Value, string Source);
@@ -33,6 +34,10 @@ public static class ProfileModel
         ApplyRequirement.Restart, PluginDefault, value => value == PluginDefault ? value : Ugevr.LiveComponents.Validate("Rendering_" + key, value));
     static ProfileSetting Motion(string key) => new("Motion." + key, ProfileValueType.Motion,
         ApplyRequirement.Restart, PluginDefault, value => value == PluginDefault ? value : Ugevr.MotionSettings.Validate(key, value));
+    internal static readonly string[] PortalKeys = [PortalModeSettings.Mode, PortalModeSettings.Width,
+        PortalModeSettings.Height, PortalModeSettings.Distance, PortalModeSettings.Lock];
+    static ProfileSetting PortalMeters(string key, float fallback) => new("Rendering." + key, ProfileValueType.Meters,
+        ApplyRequirement.Restart, fallback.ToString("R", CultureInfo.InvariantCulture), PortalModeSettings.ValidateMeters);
     public static readonly IReadOnlyDictionary<string, ProfileSetting> Settings =
         new System.Collections.ObjectModel.ReadOnlyDictionary<string, ProfileSetting>(new Dictionary<string, ProfileSetting>(StringComparer.Ordinal)
         {
@@ -51,6 +56,13 @@ public static class ProfileModel
             ["Rendering.OverlayFollow"] = Overlay("OverlayFollow"),
             ["Rendering.RenderScale"] = new("Rendering.RenderScale", ProfileValueType.RenderScale, ApplyRequirement.Restart, PluginScale,
                 value => value == PluginScale ? value : Ugevr.EyeTargetSize.ValidateScale(value)),
+            ["Rendering.PortalMode"] = new("Rendering.PortalMode", ProfileValueType.Boolean, ApplyRequirement.Restart, "false",
+                value => bool.TryParse(value, out var flag) ? flag ? "true" : "false" : throw new FormatException("PortalMode must be true or false.")),
+            ["Rendering.PortalWidthMeters"] = PortalMeters(PortalModeSettings.Width, PortalModeSettings.DefaultWidth),
+            ["Rendering.PortalHeightMeters"] = PortalMeters(PortalModeSettings.Height, PortalModeSettings.DefaultHeight),
+            ["Rendering.PortalDistanceMeters"] = PortalMeters(PortalModeSettings.Distance, PortalModeSettings.DefaultDistance),
+            ["Rendering.PortalLockMode"] = new("Rendering.PortalLockMode", ProfileValueType.PortalLock, ApplyRequirement.Restart,
+                PortalModeSettings.WorldLocked, PortalModeSettings.ValidateLock),
             ["Rendering.EyeNearClipLimitMeters"] = new("Rendering.EyeNearClipLimitMeters", ProfileValueType.Meters,
                 ApplyRequirement.Restart, PluginDefault, value => value == PluginDefault ? value : Ugevr.EyeClipLimit.Validate(value)),
             ["Rendering.Spectator"] = new("Rendering.Spectator", ProfileValueType.Spectator, ApplyRequirement.Restart, PluginDefault,

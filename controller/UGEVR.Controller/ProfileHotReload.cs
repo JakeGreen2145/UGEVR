@@ -15,6 +15,8 @@ public static class ProfileHotReload
         "Motion.Movement" or "Motion.Turn" or "Motion.SnapDegrees" or "Motion.SmoothDegreesPerSecond"
             => HotReloadTier.ComponentReload,
         "Rendering.RenderScale" => HotReloadTier.VrReinit,
+        "Rendering.PortalMode" or "Rendering.PortalWidthMeters" or "Rendering.PortalHeightMeters" or
+        "Rendering.PortalDistanceMeters" or "Rendering.PortalLockMode" => HotReloadTier.GameRestart,
         "Rendering.EyeNearClipLimitMeters" or "Rendering.Spectator" or "Rendering.SuppressRedundantDesktopRender" or "Rendering.PoseCompletionWaitMs" or
         "Tracking.BaseXHalfLifeMs" or "Tracking.BaseYHalfLifeMs" or "Tracking.BaseZHalfLifeMs" or
         "Tracking.BaseYawHalfLifeMs" or "Tracking.CameraPreset1" or "Tracking.CameraPreset2" or "Tracking.CameraPreset3" or

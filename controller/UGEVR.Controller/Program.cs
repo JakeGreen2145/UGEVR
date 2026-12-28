@@ -460,6 +460,14 @@ internal static partial class Program
             if (session.TryGetValue("requested_" + field, out var value) && value != ProfileModel.PluginDefault)
                 start.Environment[name] = Ugevr.LiveComponents.Validate(field, value);
         }
+        foreach (var key in ProfileModel.PortalKeys)
+        {
+            start.Environment.Remove(Ugevr.PortalModeSettings.EnvironmentKey(key));
+            if (session.GetValueOrDefault("requested_Rendering_" + key) is { Length: > 0 } portal)
+                start.Environment[Ugevr.PortalModeSettings.EnvironmentKey(key)] = key == Ugevr.PortalModeSettings.Mode
+                    ? (ProfileModel.Validate("Rendering." + key, portal) == "true" ? "1" : "0")
+                    : ProfileModel.Validate("Rendering." + key, portal);
+        }
         foreach (var key in Ugevr.MotionSettings.Keys)
         {
             var name = Ugevr.MotionSettings.Prefix + key;

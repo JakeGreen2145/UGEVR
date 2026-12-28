@@ -81,6 +81,8 @@ internal static partial class Program
         map["pose_completion_wait_ms"] = new SettingFieldMeta("pose_completion_wait_ms", "Rendering.PoseCompletionWaitMs");
         map["spectator_mode"] = new SettingFieldMeta("spectator_mode", "Rendering.Spectator");
         map["suppress_redundant_desktop_render"] = new SettingFieldMeta("suppress_redundant_desktop_render", "Rendering.SuppressRedundantDesktopRender");
+        foreach (var key in ProfileModel.PortalKeys)
+            map["Rendering_" + key] = new SettingFieldMeta("Rendering_" + key, "Rendering." + key);
         return map;
     }
 
@@ -110,6 +112,11 @@ internal static partial class Program
         settings["spectator_mode"] = new(spectator.Value == ProfileModel.PluginDefault ? "" : spectator.Value, spectator.Source);
         var suppression = profile.Values["Rendering.SuppressRedundantDesktopRender"];
         settings["suppress_redundant_desktop_render"] = new(suppression.Value == ProfileModel.PluginDefault ? "" : suppression.Value, suppression.Source);
+        foreach (var key in ProfileModel.PortalKeys)
+        {
+            var setting = profile.Values["Rendering." + key];
+            settings["Rendering_" + key] = setting.Source == "built_in" ? new("", "plugin") : setting;
+        }
         return settings;
     }
 
@@ -332,6 +339,7 @@ internal static partial class Program
                 _ when supported && meta.Tier is HotReloadTier.ComponentReload or HotReloadTier.VrReinit => actual!,
                 _ when meta.Tier == HotReloadTier.ComponentReload => view.GetValueOrDefault(meta.RequestedKey, ProfileModel.PluginDefault),
                 _ when field.StartsWith("Motion_", StringComparison.Ordinal) => view.GetValueOrDefault(meta.RequestedKey, ProfileModel.PluginDefault),
+                _ when field.StartsWith("Rendering_Portal", StringComparison.Ordinal) => view.GetValueOrDefault(meta.RequestedKey, ""),
                 _ when meta.IsBaseOffset => view.GetValueOrDefault(meta.RequestedKey, "0"),
                 _ => view[meta.RequestedKey]
             };

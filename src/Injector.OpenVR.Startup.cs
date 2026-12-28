@@ -29,6 +29,7 @@ public partial class Injector
         BindOpenVrPresentation(requestPacing);
         BindCameraPasses();
         BindEyeOverrides(hasPreset, EyeHdrOverride.Requested(args));
+        BindPortalMode();
         Publish(true);
         if (!callbacks.Running) return;
         InitializeOpenVr();

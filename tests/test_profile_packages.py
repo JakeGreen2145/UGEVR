@@ -580,6 +580,11 @@ class AdaptationRoundTrip(unittest.TestCase):
                 "Spectator": "right-flipped",
                 "SuppressRedundantDesktopRender": "false",
                 "PoseCompletionWaitMs": "8",
+                "PortalMode": "true",
+                "PortalWidthMeters": "2.4",
+                "PortalHeightMeters": "1.35",
+                "PortalDistanceMeters": "3",
+                "PortalLockMode": "recenter-on-command",
             },
             "Tracking": {
                 "BaseXHalfLifeMs": "15",

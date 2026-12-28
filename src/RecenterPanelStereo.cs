@@ -56,7 +56,8 @@ namespace Ugevr
         }
 
         internal static void Draw(Material material, RenderTexture[] eyes, StereoOptics optics,
-            RigidPose head, RigidPose anchor, double halfWidth, double halfHeight, RenderTexture overlayDepth)
+            RigidPose head, RigidPose anchor, double halfWidth, double halfHeight, RenderTexture overlayDepth,
+            RenderTexture rightSource = null)
         {
             var previous = RenderTexture.active;
             bool write = GL.sRGBWrite, invert = GL.invertCulling;
@@ -71,6 +72,7 @@ namespace Ugevr
                     else RenderTexture.active = target;
                     GL.sRGBWrite = target.sRGB;
                     GL.Clear(true, !overlayDepth, Color.black);
+                    if (i == 1 && rightSource) material.mainTexture = rightSource;
                     DrawEye(material, optics[i], head, anchor, halfWidth, halfHeight);
                 }
             }
@@ -98,8 +100,9 @@ namespace Ugevr
             var rotation = inverse * anchor.Rotation;
             var x = rotation.Rotate(new Position(halfWidth, 0, 0));
             var y = rotation.Rotate(new Position(0, halfHeight, 0));
+            float far = (float)Math.Max(100, center.Z + Math.Abs(x.Z) + Math.Abs(y.Z) + 1);
             GL.modelview = Matrix4x4.identity;
-            GL.LoadProjectionMatrix(EyeCameraProjection.Projection(eye, .01f, 100f));
+            GL.LoadProjectionMatrix(EyeCameraProjection.Projection(eye, .01f, far));
             if (!material.SetPass(0)) throw new InvalidOperationException("Stereo quad material pass unavailable.");
             GL.Begin(GL.QUADS);
             try
