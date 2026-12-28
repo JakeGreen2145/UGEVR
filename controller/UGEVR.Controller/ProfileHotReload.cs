@@ -21,6 +21,8 @@ public static class ProfileHotReload
         "Tracking.BaseXHalfLifeMs" or "Tracking.BaseYHalfLifeMs" or "Tracking.BaseZHalfLifeMs" or
         "Tracking.BaseYawHalfLifeMs" or "Tracking.CameraPreset1" or "Tracking.CameraPreset2" or "Tracking.CameraPreset3" or
         "Motion.Aim" or "Motion.AimTarget" or "Motion.MoveSpeed" or
+        "Motion.AutoHeldAttachment" or "Motion.VisibleSurfaceSnapping" or
+        "Motion.HandBumpInteraction" or "Motion.HandBumpHaptics" or "Motion.HandBumpAction" or
         "Motion.Haptics" or "Motion.Roomscale" or "Motion.BlockingLayers"
             => HotReloadTier.GameRestart,
         _ => throw new ArgumentException("Unclassified profile setting.", nameof(setting))

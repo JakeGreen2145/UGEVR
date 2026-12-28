@@ -22,6 +22,7 @@ namespace Ugevr
             moveY = mapped.Z;
         }
         internal bool Admitted;
+        internal NativeInputControllerPair Hands;
         bool armed;
         uint connected;
 
@@ -37,6 +38,7 @@ namespace Ugevr
         internal void Suspend()
         {
             armed = Admitted = false;
+            Hands = default(NativeInputControllerPair);
             Move = default(Position);
             if (Solver != null) Solver.Reset();
         }
@@ -72,6 +74,7 @@ namespace Ugevr
                 if (!armed) return false;
             }
             Admitted = true;
+            Hands = pair;
             if (Settings.Movement != "off")
             {
                 var axis = new Position(pair.Left.ThumbstickX, 0, pair.Left.ThumbstickY);
