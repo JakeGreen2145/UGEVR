@@ -211,6 +211,8 @@ namespace Ugevr
 
         public SrpStereoProjectionParityConfig Config => config;
         public bool Enabled => config.Enabled;
+        internal long FailedChecks => totalChecks - okCount;
+        internal long TotalChecks => totalChecks;
 
         public static SrpStereoProjectionParityGuard CreateForUnity(SrpStereoProjectionParityConfig config)
         {

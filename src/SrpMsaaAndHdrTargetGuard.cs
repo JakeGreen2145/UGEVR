@@ -197,6 +197,7 @@ namespace Ugevr
 
         public SrpMsaaAndHdrTargetGuardConfig Config => config;
         public bool Enabled => config.Enabled;
+        internal long FailedChecks => totalChecks - okCount;
 
         public static SrpMsaaAndHdrTargetGuard CreateForUnity(SrpMsaaAndHdrTargetGuardConfig config)
         {

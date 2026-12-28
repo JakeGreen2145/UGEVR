@@ -299,6 +299,8 @@ namespace Ugevr
         public bool Enabled => config.Enabled;
         public bool IsReady => config.Enabled && bridge != null && bridge.IsValid;
         public bool IsInScope => inScope;
+        internal long ScopesApplied => scopesApplied;
+        internal long RollbackFailures => rollbackFailures;
         public int RegisteredCount => registeredCount;
         public int StereoEyeIndexPropertyId => stereoEyeIndexPropId;
 
