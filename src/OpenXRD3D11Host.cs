@@ -61,7 +61,11 @@ namespace Ugevr
         readonly IntPtr token;
         readonly IntPtr callback;
 
-        internal OpenXRD3D11Host(string trustedLoader, IntPtr deviceTexture, int dxgiFormat, bool linearScene = false, bool gammaScene = false)
+        internal OpenXRD3D11Host(string trustedLoader, IntPtr deviceTexture, int dxgiFormat, bool linearScene = false, bool gammaScene = false
+#if UGEVR_OPENXR_DEPTH
+            , DepthSettings? settings = null
+#endif
+            )
         {
             if (String.IsNullOrEmpty(trustedLoader) || trustedLoader.IndexOf('\0') >= 0)
                 throw new ArgumentException("Expected a trusted loader path");
@@ -69,8 +73,10 @@ namespace Ugevr
             callback = UgevrXr11Event();
             int depth = 0;
 #if UGEVR_OPENXR_DEPTH
-            depthRequested = dxgiFormat == 28 && Array.Exists(Environment.GetCommandLineArgs(),
-                arg => String.Equals(arg, "-ugevrDepth", StringComparison.OrdinalIgnoreCase));
+            // Standalone callers can construct a host without the injector.
+            var request = settings ?? new DepthSettings(Environment.GetCommandLineArgs());
+            DepthCheck = DepthCorrespondence.Create(request);
+            depthRequested = dxgiFormat == 28 && request.Requested;
             if (depthRequested) depth = 1;
 #endif
             if (gammaScene)

@@ -133,7 +133,7 @@ static class SingleViewChecks
         Refuse<ArgumentException>(()=>SingleViewScript.Parse(new[]{"game",flag,Pin(typeof(ParticleDriver)),Pin(typeof(CameraEvent))}));
         Refuse<InvalidOperationException>(()=>SingleViewScript.Parse(new[]{"game",flag,Pin(typeof(CameraEvent))}).Begin(scene));
         check(script.enabled,"A missing second script leaves the first enabled");
-        Refuse<NotSupportedException>(()=>SingleViewScript.Parse(new[]{"game","-ugevrOpenXR",flag}));
+        Refuse<NotSupportedException>(()=>new SessionRoute(new[]{"game","-ugevrOpenXR",@"C:\xr\openxr_loader.dll",flag}));
         for (int i=0; i<5; i++)
             Refuse<NotSupportedException>(()=>repair.RequireRoute(i==0,i==1,i==2,i==3,i==4));
         Refuse<NotSupportedException>(()=>SingleViewScript.Parse(new[]{"game",Pin(typeof(Effect))}).Begin(scene));

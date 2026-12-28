@@ -17,12 +17,11 @@ static class EyeHdrChecks
         }
 
         const string flag = "-ugevrDisableEyeHDR";
-        check(!EyeHdrOverride.Requested(new[]{"player", "-ugevrOpenXR"}), "No override by default");
-        check(EyeHdrOverride.Requested(new[]{"player", flag.ToLowerInvariant()}), "Explicit HDR remedy");
-        Reject<ArgumentException>(() => EyeHdrOverride.Requested(new[]{"player", flag, flag}), "Duplicate");
-        Reject<ArgumentException>(() => EyeHdrOverride.Requested(new[]{"player", flag+"=false"}), "Malformed");
-        Reject<NotSupportedException>(() => EyeHdrOverride.Requested(new[]{"player", flag, "-ugevrOpenXR"}), "D3D11");
-        Reject<NotSupportedException>(() => EyeHdrOverride.Requested(new[]{"player", "-ugevrOpenXRV5", flag}), "V5");
+        check(!new SessionRoute(new[]{"player"}).DisableEyeHdr, "No override by default");
+        check(new SessionRoute(new[]{"player", flag.ToLowerInvariant()}).DisableEyeHdr, "Explicit HDR remedy");
+        Reject<ArgumentException>(() => new SessionRoute(new[]{"player", flag, flag}), "Duplicate");
+        Reject<ArgumentException>(() => new SessionRoute(new[]{"player", flag+"=false"}), "Malformed");
+        Reject<ArgumentException>(() => new SessionRoute(new[]{"player", "-ugevrOpenXRV5", flag}), "V5");
         for (int i=0; i<4; ++i)
             Reject<NotSupportedException>(() => new EyeHdrOverride(i==0,i==1,i==2,i==3), "Adapter or preset "+i);
 

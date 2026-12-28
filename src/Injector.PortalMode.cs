@@ -13,7 +13,7 @@ public partial class Injector
     {
         bool configured = Config.Bind("Rendering", PortalModeSettings.Mode, false,
             "Stereo parallax window for Built-in OpenVR. Restart required.").Value;
-        string mode = Environment.GetEnvironmentVariable(PortalModeSettings.EnvironmentKey(PortalModeSettings.Mode));
+        string mode = RuntimeSettings.Read(PortalModeSettings.EnvironmentKey(PortalModeSettings.Mode));
         if (mode != "1" && (mode != null || !configured)) return;
 
         double width = BindPortalMeters(PortalModeSettings.Width, PortalModeSettings.DefaultWidth);
@@ -22,14 +22,14 @@ public partial class Injector
         string lockMode = Config.Bind("Rendering", PortalModeSettings.Lock, PortalModeSettings.WorldLocked,
             "world-locked or recenter-on-command. Restart required.").Value;
         lockMode = PortalModeSettings.ValidateLock(
-            Environment.GetEnvironmentVariable(PortalModeSettings.EnvironmentKey(PortalModeSettings.Lock)) ?? lockMode);
+            RuntimeSettings.Read(PortalModeSettings.EnvironmentKey(PortalModeSettings.Lock)) ?? lockMode);
         portalMode = new PortalModeHost(width, height, distance, lockMode == PortalModeSettings.RecenterOnCommand);
     }
 
     double BindPortalMeters(string key, float fallback)
     {
         float configured = Config.Bind("Rendering", key, fallback, "Meters (0.05 to 100). Restart required.").Value;
-        string value = Environment.GetEnvironmentVariable(PortalModeSettings.EnvironmentKey(key)) ??
+        string value = RuntimeSettings.Read(PortalModeSettings.EnvironmentKey(key)) ??
             configured.ToString("R", CultureInfo.InvariantCulture);
         return Single.Parse(PortalModeSettings.ValidateMeters(value), CultureInfo.InvariantCulture);
     }

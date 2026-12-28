@@ -1,3 +1,4 @@
+using Ugevr;
 using System.Globalization;
 
 namespace UGEVR.Controller;
@@ -18,16 +19,15 @@ internal static class EyeHistoryControls
             "reset-on-frame-gap", "frame-delta", ..incompatible]);
         bool preview = options.Has("reset-on-frame-gap") || options.Has("frame-delta");
         bool discover = options.Arguments.Length == 0;
-        string route = discover ? "openvr" : options.Required("route");
+        string route = discover ? SessionRoute.OpenVr : options.Required("route");
         string Declared(string key, string supported) =>
             discover ? supported : options.Has(key) ? options.Required(key) : "unknown";
         string pipeline = Declared("pipeline", "hdrp");
         string version = Declared("unity-version", UnityVersion);
         string major = Declared("hdrp-major", HdrpMajor);
         string aa = Declared("aa", "taa");
-        if (route is not ("openvr" or DepthControls.Standalone or "openxr-v5" or "hosted-il2cpp"))
-            throw new ArgumentException("Unknown history route.");
-        string? reason = route != "openvr" || pipeline != "hdrp" ? "The frame-gap reset requires OpenVR with HDRP."
+        SessionRoute.RequireKnown(route);
+        string? reason = route != SessionRoute.OpenVr || pipeline != "hdrp" ? "The frame-gap reset requires OpenVR with HDRP."
             : version != UnityVersion || major != HdrpMajor ? "Only Unity 2019.4.31f1 with HDRP 7 is covered."
             : aa != "taa" ? "The private cameras only request history resets when the source uses TAA."
             : null;

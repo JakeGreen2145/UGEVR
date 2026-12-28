@@ -11,7 +11,7 @@ public partial class Injector
 {
     // OpenVR only. Bind in launch order: presets can override runtime values,
     // but must never write those overrides back into the game's configuration.
-    void StartOpenVr(string[] args, bool requestPacing)
+    void StartOpenVr()
     {
         Logger.LogInfo("BOOT Unity=" + Application.unityVersion + " game=" + Application.productName +
             " graphics=" + SystemInfo.graphicsDeviceType);
@@ -26,9 +26,9 @@ public partial class Injector
         InitializeCaptureServices(processId, compatibility);
         BindKeyboard();
         BindGameCompatibility(compatibility?.Preset);
-        BindOpenVrPresentation(requestPacing);
+        BindOpenVrPresentation(launch.RequestPacing);
         BindCameraPasses();
-        BindEyeOverrides(hasPreset, EyeHdrOverride.Requested(args));
+        BindEyeOverrides(hasPreset, launch.DisableEyeHdr);
         BindPortalMode();
         Publish(true);
         if (!callbacks.Running) return;
@@ -225,8 +225,7 @@ public partial class Injector
         }
         BindMotionSticks(game,route);
         BindInputResume(route, compatibility);
-        genericQuickSettings = game == null && (RuntimeSettings.OptIn(GamePreset.QuickSettingsEnvironmentKey) ||
-            Config.Bind("Input", "EnableQuickSettings", false, "Open Quick Settings with F10 or left stick click + right menu.").Value);
+        genericQuickSettings = game == null && QuickSettingsEnabled();
         return compatibility;
     }
 
@@ -304,10 +303,8 @@ public partial class Injector
             "Experimental Built-in right-eye shadow cap (1 to 10000 meters, 0 off). May cause stereo mismatch. Includes nested cameras.").Value;
         if(compatibility!=null) shadowMeters=rightShadowMeters=0;
         if(shadowMeters!=0 || rightShadowMeters!=0) eyeShadows=new EyeShadowDistance(shadowMeters,rightShadowMeters);
-        eyeNearClipLimitMeters=Config.Bind("Rendering","EyeNearClipLimitMeters",0f,"Optional upper limit for the eye near clip in meters. Zero keeps the game's plane. Smaller distances can reduce depth precision.").Value;
-        eyeNearClipLimitMeters=EyeClipLimit.Select(session.StartupValue(EyeClipLimit.EnvironmentKey),
-            compatibility!=null,eyeNearClipLimitMeters,
-            out session.EyeNearClipLimitMeters);
+        eyeNearClipLimitMeters=BindNearClip(session.StartupValue(EyeClipLimit.EnvironmentKey),
+            compatibility!=null, out session.EyeNearClipLimitMeters);
         string preset=session.StartupValue(RenderPreset.EnvironmentKey);
         lightweightUi=Config.Bind("UI","LightweightOverlayCamera",false,"Experimental: omit scene depth textures, HDR and MSAA on the private after-effects UI camera. Custom shaders may depend on these settings.").Value;
         bool profileTracking=session.ApplyStartupTracking(ref unitsPerMeter,ref retainGameTilt);
@@ -363,21 +360,16 @@ public partial class Injector
         disableOcclusionCulling=Config.Bind("Rendering","DisableOcclusionCulling",false,"Explicit fidelity remedy: disable the selected camera's occlusion culling only during eye rendering.").Value;
         useEyeCullingMatrix=Config.Bind("Rendering","UseEyeCullingMatrix",false,"Explicit fidelity remedy: replace a fixed desktop culling matrix with Unity's automatic per-eye frustum during stereo rendering.").Value;
         useDesktopJitter=Config.Bind("Rendering","UseDesktopJitter",false,"Experimental Built-in perspective projection correction. Preserve one measured desktop jitter sample across both eyes. Does not separate effect histories.").Value;
-        overlaySettings.CaptureScreenCameraCanvases=Config.Bind("UI","CaptureScreenCameraCanvases",false,
-            "Project screen-camera and overlay Canvas roots in an isolated Built-in stereo HUD pass.").Value;
+        BindStereoHud();
         overlaySettings.CaptureOverlayCanvases=Config.Bind("UI","CaptureOverlayCanvases",false,"Borrow active screen overlay canvases during eye rendering and restore desktop state.").Value || overlaySettings.CaptureScreenCameraCanvases;
         overlaySettings.FlushDesktopLayoutBeforeBorrow=Config.Bind("UI","FlushDesktopLayoutBeforeBorrow",false,"Explicit experimental fallback: flush pending desktop canvas layout once before current camera selection and all state snapshots. Runs game canvas callbacks; requires CaptureOverlayCanvases.").Value;
         cameraTransformRestoration=CameraLocalRestoration.Parse(Config.Bind("Rendering","CameraTransformRestoration","world","World retains legacy restoration. Explicit guarded-local restores canonical local pose only under unchanged finite sampled context and exact raw eye ownership; conflicts preserve foreign pose, attempt other camera field cleanup and prevent pair submission. local-with-world-fallback retains the earlier explicit experiment and its ownership limits. Default unchanged; guarded-local requires runtime validation.").Value);
         restoreBorrowedCameraCurrent=Config.Bind("Rendering","RestoreBorrowedCameraCurrent",false,"Explicit experiment: restore a live selected Camera.current after manual eye renders only from null or an owned rendered-camera context. Foreign current is preserved and reported; desktop fidelity remains unvalidated.").Value;
         overlaySettings.IncludeOverlayLayers=Config.Bind("UI","IncludeOverlayLayers",false,"Explicitly include selected overlay canvas renderer layers in the borrowed camera mask; may also reveal other geometry on those layers.").Value;
-        overlaySettings.OverlayPlaneMeters=Config.Bind("UI","OverlayPlaneDistanceMeters",2f,"Experimental overlay camera plane distance in physical meters; bounded by game camera clipping.").Value;
-        overlaySettings.OverlayWidthMeters=Config.Bind("UI","OverlayPanelWidthMeters",1.8f,"Experimental common physical panel width; desktop aspect/layout retained independently of game FOV.").Value;
         overlaySettings.OverlayAfterImageEffects=Config.Bind("UI","OverlayAfterImageEffects",false,"Render selected overlay UI in an isolated no-effect pass after the game eye's effects. Requires explicit overlay capture activation.").Value || overlaySettings.CaptureScreenCameraCanvases;
         overlaySettings.PanelClipping=UiPanelClipScope.Parse(Config.Bind("UI","PanelClipping","none","Explicit experimental canonical-ugui-default-root-v1 crop, or none. Requires CaptureOverlayCanvases and OverlayAfterImageEffects. Only inspected canonical default-material Image/Text roots without masks, nested/inactive descendants or existing clips are admitted. Cleanup verifies the original false clip flag; foreign rectangle replacement is unobservable.").Value);
         overlaySettings.CopyPanelOnly=Config.Bind("UI","CopyPanelOnly",false,"Experimental: composite only the visible common panel rectangle. Requires isolated after-effects UI, matching projected panel coverage and texture copy support.").Value;
         overlaySettings.DepthSlice=Config.Bind("UI","DepthSlice",false,"Experimental after-effects UI without layer borrowing. Geometry intersecting the thin UI camera volume may show through. Parallel eyes only.").Value;
-        overlaySettings.OverlayIsolationLayer=Config.Bind("UI","OverlayIsolationLayer",-1,"-1 selects an unused unnamed layer. Explicit 8..31 may borrow a named layer only while no loaded scene object, including inactive objects, occupies it.").Value;
-        overlaySettings.OverlaySceneScanLimit=Config.Bind("UI","OverlaySceneScanLimit",OverlayLayerInventory.DefaultScanLimit,"Per-query object inspection bound for UI layer inventory and exclusivity. Explicit range 100000..1000000; incomplete inventories reject borrowing. Unity still allocates each complete query result.").Value;
     }
 
     void ApplyRenderPreset(string preset, bool profileTracking)

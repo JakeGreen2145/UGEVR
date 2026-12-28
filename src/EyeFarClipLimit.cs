@@ -26,19 +26,15 @@ namespace Ugevr
         internal static EyeFarClipLimit Parse(string[] args)
         {
             EyeFarClipLimit request = null;
-            bool unsupportedXR = false;
             for (int i = 1; i < args.Length; i++)
             {
                 string arg = args[i];
-                if (arg.StartsWith("-ugevrOpenXR", StringComparison.OrdinalIgnoreCase) &&
-                    !String.Equals(arg, "-ugevrOpenXR", StringComparison.OrdinalIgnoreCase)) unsupportedXR = true;
                 if (!arg.StartsWith(Option, StringComparison.OrdinalIgnoreCase)) continue;
                 string value = arg.StartsWith(Option + "=", StringComparison.OrdinalIgnoreCase)
                     ? arg.Substring(Option.Length + 1) : "";
                 if (request != null) throw new ArgumentException("Use " + Option + " only once.");
                 request = new EyeFarClipLimit(EyeClipLimit.ParseFar(value));
             }
-            if (request != null && unsupportedXR) throw new NotSupportedException(Option + " requires OpenVR or OpenXR D3D11.");
             return request;
         }
 

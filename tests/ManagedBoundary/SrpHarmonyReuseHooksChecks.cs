@@ -1844,12 +1844,12 @@ static class SrpHarmonyReuseHooksChecks
             renderRight();
     }
 
-    static void CheckWarmedPairs(Action<bool, string> check, string scenario, Action<int> run)
+    static void CheckWarmedPairs(Action<bool, string> check, string scenario, Action<int> run, int start = 10)
     {
-        run(10);
-        run(11);
+        run(start);
+        run(start + 1);
         long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int frame = 12; frame < 512; ++frame) run(frame);
+        for (int frame = start + 2; frame < start + 502; ++frame) run(frame);
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         check(allocated == 0, scenario + " allocated " + allocated + " bytes over 500 warmed pairs");
     }
@@ -2883,58 +2883,27 @@ static class SrpHarmonyReuseHooksChecks
                     }
                 }
 
-                // 2. Unshifted spheres on camera-relative Eye 0 MUST fail closed!
-                using (var pair = host.BeginPair(2, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                void CheckRejectedCapture(int frame, Vector3 position, float radius, string reason, bool skip = false)
                 {
-                    using (var eye0 = host.BeginEye(0, leftCam, 2, 80f, 4, lightHash, true, true))
+                    using var pair = host.BeginPair(frame, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true);
+                    using (var eye = host.BeginEye(0, leftCam, frame, 80f, 4, lightHash, true, true))
                     {
-                        // Pass world-space spheres (camPos == zero) while leftCamPos is (12.4, 1.75, -38.2) -> +leftCamPos shifts them off-center!
-                        PopulateCamRelSpheres(host, hdrp.m_ShadowManager.SetCascadeSphere, default(Vector3));
-                        hdrp.RenderShadowMaps(ctx, cmd, dummyCull, leftHdCam);
-                        eye0.CommitLeftEyeIfAuthorized();
-                    }
-                    using (var eye1 = host.BeginEye(1, rightCam, 2, 80f, 4, lightHash, true, true))
-                    {
-                        check(!suppressor.IsSuppressed && !host.HasActiveShadowHandoff,
-                            "Camera-relative HDRP 7 fails closed when Eye 0 spheres are unshifted (world-space instead of camera-relative)");
-                    }
-                }
-
-                // 3. Under-sized camera-relative spheres on Eye 0 MUST fail closed!
-                using (var pair = host.BeginPair(3, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
-                {
-                    using (var eye0 = host.BeginEye(0, leftCam, 3, 80f, 4, lightHash, true, true))
-                    {
-                        PopulateCamRelSpheres(host, hdrp.m_ShadowManager.SetCascadeSphere, leftCamPos, radiusScale: 0.5f);
-                        hdrp.RenderShadowMaps(ctx, cmd, dummyCull, leftHdCam);
-                        eye0.CommitLeftEyeIfAuthorized();
-                    }
-                    using (var eye1 = host.BeginEye(1, rightCam, 3, 80f, 4, lightHash, true, true))
-                    {
-                        check(!suppressor.IsSuppressed && !host.HasActiveShadowHandoff,
-                            "Camera-relative HDRP 7 fails closed when Eye 0 camera-relative spheres are under-sized");
-                    }
-                }
-
-                // 3b. Another Harmony prefix skipping Eye 0 RenderShadows (__runOriginal == false) MUST NOT authorize Eye 1 reuse!
-                using (var pair = host.BeginPair(301, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
-                {
-                    using (var eye0 = host.BeginEye(0, leftCam, 301, 80f, 4, lightHash, true, true))
-                    {
-                        PopulateCamRelSpheres(host, hdrp.m_ShadowManager.SetCascadeSphere, leftCamPos);
-                        for (int c = 0; c < 4; ++c)
-                            hdrp.m_ShadowManager.m_ShadowDatas[c] = BuildRealisticHdrpCameraRelativeShadowData(c, leftCamPos, 0f);
-                        hdrp.m_ShadowManager.ExternalPrefixSkipsRenderShadows = true;
+                        PopulateCamRelSpheres(host, hdrp.m_ShadowManager.SetCascadeSphere, position, radius);
+                        if (skip)
+                            for (int c = 0; c < 4; ++c)
+                                hdrp.m_ShadowManager.m_ShadowDatas[c] = BuildRealisticHdrpCameraRelativeShadowData(c, leftCamPos, 0f);
+                        hdrp.m_ShadowManager.ExternalPrefixSkipsRenderShadows = skip;
                         try { hdrp.RenderShadowMaps(ctx, cmd, dummyCull, leftHdCam); }
                         finally { hdrp.m_ShadowManager.ExternalPrefixSkipsRenderShadows = false; }
-                        eye0.CommitLeftEyeIfAuthorized();
+                        eye.CommitLeftEyeIfAuthorized();
                     }
-                    using (var eye1 = host.BeginEye(1, rightCam, 301, 80f, 4, lightHash, true, true))
-                    {
+                    using (host.BeginEye(1, rightCam, frame, 80f, 4, lightHash, true, true))
                         check(!suppressor.IsSuppressed && !host.HasActiveShadowHandoff,
-                            "Camera-relative HDRP 7 refuses reuse when another Harmony prefix skipped Eye 0 RenderShadows (__runOriginal == false)");
-                    }
+                            "Camera-relative HDRP 7 refuses reuse for " + reason);
                 }
+                CheckRejectedCapture(2, default, 1.02f, "world-space spheres");
+                CheckRejectedCapture(3, leftCamPos, .5f, "undersized spheres");
+                CheckRejectedCapture(301, leftCamPos, 1.02f, "a skipped RenderShadows prefix", skip: true);
 
                 // 4. Mid-eye exception inside SyncData restores CPU m_ShadowDatas cleanly via Finalizer!
                 using (var pair = host.BeginPair(4, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
@@ -2996,7 +2965,7 @@ static class SrpHarmonyReuseHooksChecks
                     for (int c = 0; c < 4; ++c)
                         hdrp.m_ShadowManager.m_ShadowDatas[c] = BuildRealisticHdrpCameraRelativeShadowData(c, leftCamPos, 0f);
                 }
-                Action<int> runCamRelPair = f =>
+                CheckWarmedPairs(check, "HDRP 7 camera-relative shadows", f =>
                 {
                     using (var p = host.BeginPair(f, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
                     {
@@ -3010,15 +2979,7 @@ static class SrpHarmonyReuseHooksChecks
                             hdrp.RenderShadowMaps(ctx, cmd, dummyCull, rightHdCam);
                         }
                     }
-                };
-                runCamRelPair(20);
-                runCamRelPair(21);
-                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-                for (int f = 22; f < 522; ++f)
-                    runCamRelPair(f);
-                long allocAfter = GC.GetAllocatedBytesForCurrentThread();
-                check(allocAfter == allocBefore,
-                    "Expected 0 B steady-state allocation across 500 warmed camera-relative HDRP 7 pairs, got " + (allocAfter - allocBefore));
+                }, 20);
             }
         }
         check(activeBackend.ActivePatchCount == 0,
@@ -3221,221 +3182,95 @@ static class SrpHarmonyReuseHooksChecks
                     }
                 }
 
-                // 2b. HDRP 14 fail-closed safety cases:
-                //     - m_UseSharedTexture == false
-                //     - m_BlurAlgorithm == EVSM
-                //     - Atlas resized between Eye 0 and Eye 1
-                //     - isMixedCached == true on a shadow request
-                //     - ExecuteWithRenderGraph exception finalizer cleanup
-                hdrp14.m_ShadowManager.m_CascadeAtlas.Configure(false, FakeHdrp14ShadowAtlas.BlurAlgorithm.None, 2048, 2048);
-                using (var pair = host.BeginPair(2, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
-                {
-                    using (var eye0 = host.BeginEye(0, leftCam, 2, 80f, 4, lightHash, true, true))
-                    {
-                        PopulateCamRelSpheres(host, hdrp14.m_ShadowManager.SetCascadeSphere, leftCamPos);
-                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, leftHdCam);
-                        hdrp14.ExecuteWithRenderGraph(leftHdCam, dummyCull, cmd);
-                        eye0.CommitLeftEyeIfAuthorized();
-                    }
-                    using (var eye1 = host.BeginEye(1, rightCam, 2, 80f, 4, lightHash, true, true))
-                        check(!rgSuppressor.IsSuppressed, "HDRP 14 fails closed when m_CascadeAtlas.m_UseSharedTexture == false");
-                }
+                var manager = hdrp14.m_ShadowManager;
+                var atlas = manager.m_CascadeAtlas;
+                var graph = hdrp14.m_RenderGraph;
 
-                hdrp14.m_ShadowManager.m_CascadeAtlas.Configure(true, FakeHdrp14ShadowAtlas.BlurAlgorithm.EVSM, 2048, 2048);
-                using (var pair = host.BeginPair(3, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                // Authorization requires a completed left draw. A right-eye failure must
+                // resume native rendering with the right eye's own GPU buffers.
+                void CheckRightEye(int frame, Action right, Action<bool> leftFault = null, bool seedData = false)
                 {
-                    using (var eye0 = host.BeginEye(0, leftCam, 3, 80f, 4, lightHash, true, true))
+                    using var pair = host.BeginPair(frame, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true);
+                    using (var eye = host.BeginEye(0, leftCam, frame, 80f, 4, lightHash, true, true))
                     {
-                        PopulateCamRelSpheres(host, hdrp14.m_ShadowManager.SetCascadeSphere, leftCamPos);
-                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, leftHdCam);
-                        hdrp14.ExecuteWithRenderGraph(leftHdCam, dummyCull, cmd);
-                        eye0.CommitLeftEyeIfAuthorized();
-                    }
-                    using (var eye1 = host.BeginEye(1, rightCam, 3, 80f, 4, lightHash, true, true))
-                        check(!rgSuppressor.IsSuppressed, "HDRP 14 fails closed when m_CascadeAtlas.m_BlurAlgorithm != None");
-                }
-                hdrp14.m_ShadowManager.m_CascadeAtlas.Configure(true, FakeHdrp14ShadowAtlas.BlurAlgorithm.None, 2048, 2048);
-
-                // Cached shadow request flag (isMixedCached == true) fails closed!
-                hdrp14.m_ShadowManager.m_ShadowRequests[2].isMixedCached = true;
-                using (var pair = host.BeginPair(4, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
-                {
-                    using (var eye0 = host.BeginEye(0, leftCam, 4, 80f, 4, lightHash, true, true))
-                    {
-                        PopulateCamRelSpheres(host, hdrp14.m_ShadowManager.SetCascadeSphere, leftCamPos);
-                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, leftHdCam);
-                        hdrp14.ExecuteWithRenderGraph(leftHdCam, dummyCull, cmd);
-                        eye0.CommitLeftEyeIfAuthorized();
-                    }
-                    using (var eye1 = host.BeginEye(1, rightCam, 4, 80f, 4, lightHash, true, true))
-                        check(!rgSuppressor.IsSuppressed, "HDRP 14 fails closed when any directional request has isMixedCached == true");
-                }
-                hdrp14.m_ShadowManager.m_ShadowRequests[2].isMixedCached = false;
-
-                // Atlas resized between Eye 0 and Eye 1 fails closed and draws natively!
-                using (var pair = host.BeginPair(5, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
-                {
-                    using (var eye0 = host.BeginEye(0, leftCam, 5, 80f, 4, lightHash, true, true))
-                    {
-                        PopulateCamRelSpheres(host, hdrp14.m_ShadowManager.SetCascadeSphere, leftCamPos);
-                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, leftHdCam);
-                        hdrp14.ExecuteWithRenderGraph(leftHdCam, dummyCull, cmd);
-                        eye0.CommitLeftEyeIfAuthorized();
-                    }
-                    using (var eye1 = host.BeginEye(1, rightCam, 5, 80f, 4, lightHash, true, true))
-                    {
-                        hdrp14.m_ShadowManager.m_CascadeAtlas.Configure(true, FakeHdrp14ShadowAtlas.BlurAlgorithm.None, 4096, 4096);
-                        int drawsBeforeResize = hdrp14.m_ShadowManager.m_CascadeAtlas.DrawCount;
-                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, rightHdCam);
-                        hdrp14.ExecuteWithRenderGraph(rightHdCam, dummyCull, cmd);
-                        check(hdrp14.m_ShadowManager.m_CascadeAtlas.DrawCount == drawsBeforeResize + 1 && !rgSuppressor.IsSuppressed,
-                            "HDRP 14 fails closed and draws natively when cascade atlas dimensions change between eyes");
-                    }
-                }
-                hdrp14.m_ShadowManager.m_CascadeAtlas.Configure(true, FakeHdrp14ShadowAtlas.BlurAlgorithm.None, 2048, 2048);
-
-                // ExecuteWithRenderGraph exception clears armed RenderFunc suppression cleanly via Finalizer!
-                using (var pair = host.BeginPair(6, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
-                {
-                    using (var eye0 = host.BeginEye(0, leftCam, 6, 80f, 4, lightHash, true, true))
-                    {
-                        PopulateCamRelSpheres(host, hdrp14.m_ShadowManager.SetCascadeSphere, leftCamPos);
-                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, leftHdCam);
-                        hdrp14.ExecuteWithRenderGraph(leftHdCam, dummyCull, cmd);
-                        eye0.CommitLeftEyeIfAuthorized();
-                    }
-                    using (var eye1 = host.BeginEye(1, rightCam, 6, 80f, 4, lightHash, true, true))
-                    {
-                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, rightHdCam);
-                        hdrp14.ThrowInExecuteRenderGraph = true;
-                        bool threw = false;
-                        try { hdrp14.ExecuteWithRenderGraph(rightHdCam, dummyCull, cmd); }
-                        catch (InvalidOperationException) { threw = true; }
-                        finally { hdrp14.ThrowInExecuteRenderGraph = false; }
-
-                        int drawsAfterEx = hdrp14.m_ShadowManager.m_CascadeAtlas.DrawCount;
-                        hdrp14.ExecuteWithRenderGraph(rightHdCam, dummyCull, cmd);
-                        check(threw && !rgSuppressor.IsSuppressed &&
-                              hdrp14.m_ShadowManager.m_CascadeAtlas.DrawCount == drawsAfterEx + 1,
-                            "HDRP 14 ExecuteWithRenderGraph Finalizer clears armed RenderFunc suppression on exception");
-                    }
-                }
-
-                // Eye 0 pass recorded but NOT executed (e.g. RenderGraph culled pass) MUST NOT authorize Eye 1 reuse!
-                using (var pair = host.BeginPair(601, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
-                {
-                    using (var eye0 = host.BeginEye(0, leftCam, 601, 80f, 4, lightHash, true, true))
-                    {
-                        PopulateCamRelSpheres(host, hdrp14.m_ShadowManager.SetCascadeSphere, leftCamPos);
-                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, leftHdCam);
-                        hdrp14.m_RenderGraph.SkipCallbackExecution = true;
+                        PopulateCamRelSpheres(host, manager.SetCascadeSphere, leftCamPos);
+                        if (seedData)
+                            for (int c = 0; c < 4; ++c)
+                                manager.m_ShadowDatas[c] = BuildRealisticHdrpCameraRelativeShadowData(c, leftCamPos, 0f);
+                        manager.PrepareGPUShadowDatas(dummyCull, leftHdCam);
+                        leftFault?.Invoke(true);
                         try { hdrp14.ExecuteWithRenderGraph(leftHdCam, dummyCull, cmd); }
-                        finally { hdrp14.m_RenderGraph.SkipCallbackExecution = false; }
-                        eye0.CommitLeftEyeIfAuthorized();
+                        finally { leftFault?.Invoke(false); }
+                        eye.CommitLeftEyeIfAuthorized();
                     }
-                    using (var eye1 = host.BeginEye(1, rightCam, 601, 80f, 4, lightHash, true, true))
-                        check(!rgSuppressor.IsSuppressed, "HDRP 14 refuses reuse when Eye 0 RenderShadowMaps callback never executed");
+                    using (host.BeginEye(1, rightCam, frame, 80f, 4, lightHash, true, true))
+                        right();
                 }
 
-                // Eye 0 RenderShadowMaps callback throws and RenderGraph catches it internally -> MUST NOT authorize reuse!
-                using (var pair = host.BeginPair(602, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
-                {
-                    using (var eye0 = host.BeginEye(0, leftCam, 602, 80f, 4, lightHash, true, true))
-                    {
-                        PopulateCamRelSpheres(host, hdrp14.m_ShadowManager.SetCascadeSphere, leftCamPos);
-                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, leftHdCam);
-                        hdrp14.m_RenderGraph.ThrowAndSwallowInCallback = true;
-                        try { hdrp14.ExecuteWithRenderGraph(leftHdCam, dummyCull, cmd); }
-                        finally { hdrp14.m_RenderGraph.ThrowAndSwallowInCallback = false; }
-                        eye0.CommitLeftEyeIfAuthorized();
-                    }
-                    using (var eye1 = host.BeginEye(1, rightCam, 602, 80f, 4, lightHash, true, true))
-                        check(!rgSuppressor.IsSuppressed, "HDRP 14 refuses reuse when Eye 0 RenderShadowMaps callback threw an internally caught RenderGraph exception");
-                }
+                void RefuseReuse(int frame, string reason, Action<bool> leftFault = null) =>
+                    CheckRightEye(frame, () => check(!rgSuppressor.IsSuppressed,
+                        "HDRP 14 refuses shadow reuse for " + reason), leftFault);
 
-                // Eye 1 RenderShadowMaps callback mismatch (fallback to native draw) MUST leave Eye 1's OWN GPU shadow buffers untouched!
-                using (var pair = host.BeginPair(603, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                atlas.Configure(false, FakeHdrp14ShadowAtlas.BlurAlgorithm.None, 2048, 2048);
+                RefuseReuse(2, "a non-shared atlas");
+                atlas.Configure(true, FakeHdrp14ShadowAtlas.BlurAlgorithm.EVSM, 2048, 2048);
+                RefuseReuse(3, "EVSM blur");
+                atlas.Configure(true, FakeHdrp14ShadowAtlas.BlurAlgorithm.None, 2048, 2048);
+                manager.m_ShadowRequests[2].isMixedCached = true;
+                RefuseReuse(4, "a mixed cached directional request");
+                manager.m_ShadowRequests[2].isMixedCached = false;
+
+                CheckRightEye(5, () =>
                 {
-                    using (var eye0 = host.BeginEye(0, leftCam, 603, 80f, 4, lightHash, true, true))
+                    atlas.Configure(true, FakeHdrp14ShadowAtlas.BlurAlgorithm.None, 4096, 4096);
+                    int before = atlas.DrawCount;
+                    manager.PrepareGPUShadowDatas(dummyCull, rightHdCam);
+                    hdrp14.ExecuteWithRenderGraph(rightHdCam, dummyCull, cmd);
+                    check(atlas.DrawCount == before + 1 && !rgSuppressor.IsSuppressed,
+                        "HDRP 14 redraws the atlas after an inter-eye resize");
+                });
+                atlas.Configure(true, FakeHdrp14ShadowAtlas.BlurAlgorithm.None, 2048, 2048);
+
+                CheckRightEye(6, () =>
+                {
+                    manager.PrepareGPUShadowDatas(dummyCull, rightHdCam);
+                    hdrp14.ThrowInExecuteRenderGraph = true;
+                    bool threw = false;
+                    try { hdrp14.ExecuteWithRenderGraph(rightHdCam, dummyCull, cmd); }
+                    catch (InvalidOperationException) { threw = true; }
+                    finally { hdrp14.ThrowInExecuteRenderGraph = false; }
+                    int before = atlas.DrawCount;
+                    hdrp14.ExecuteWithRenderGraph(rightHdCam, dummyCull, cmd);
+                    check(threw && !rgSuppressor.IsSuppressed && atlas.DrawCount == before + 1,
+                        "HDRP 14 finalizer clears armed RenderFunc suppression on exception");
+                });
+
+                void CheckFallback(int frame, float tag, string fault, Action inject) =>
+                    CheckRightEye(frame, () =>
                     {
-                        PopulateCamRelSpheres(host, hdrp14.m_ShadowManager.SetCascadeSphere, leftCamPos);
+                        check(rgSuppressor.IsSuppressed, "HDRP 14 armed before " + fault);
+                        PopulateCamRelSpheres(host, manager.SetCascadeSphere, rightCamPos, radiusScale: 1.5f);
                         for (int c = 0; c < 4; ++c)
-                            hdrp14.m_ShadowManager.m_ShadowDatas[c] = BuildRealisticHdrpCameraRelativeShadowData(c, leftCamPos, 0f);
-                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, leftHdCam);
-                        hdrp14.ExecuteWithRenderGraph(leftHdCam, dummyCull, cmd);
-                        eye0.CommitLeftEyeIfAuthorized();
-                    }
-                    using (var eye1 = host.BeginEye(1, rightCam, 603, 80f, 4, lightHash, true, true))
-                    {
-                        check(rgSuppressor.IsSuppressed, "HDRP 14 armed before Eye 1 callback mismatch fallback check");
-                        PopulateCamRelSpheres(host, hdrp14.m_ShadowManager.SetCascadeSphere, rightCamPos, radiusScale: 1.5f);
-                        var eye1Native0 = BuildRealisticHdrpCameraRelativeShadowData(0, rightCamPos, 88f);
-                        for (int c = 0; c < 4; ++c)
-                            hdrp14.m_ShadowManager.m_ShadowDatas[c] = BuildRealisticHdrpCameraRelativeShadowData(c, rightCamPos, 88f);
-                        int drawsBeforeMismatch = hdrp14.m_ShadowManager.m_CascadeAtlas.DrawCount;
-                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, rightHdCam);
-                        hdrp14.m_RenderGraph.OverridePassDataMismatchOnNextExecute = true;
+                            manager.m_ShadowDatas[c] = BuildRealisticHdrpCameraRelativeShadowData(c, rightCamPos, tag);
+                        var expected = manager.m_ShadowDatas[0].pos;
+                        int before = atlas.DrawCount;
+                        manager.PrepareGPUShadowDatas(dummyCull, rightHdCam);
+                        inject();
                         hdrp14.ExecuteWithRenderGraph(rightHdCam, dummyCull, cmd);
-                        var uploaded0 = hdrp14.m_ShadowManager.m_ShadowDataBuffer.UploadedShadowDatas[0];
-                        check(hdrp14.m_ShadowManager.m_CascadeAtlas.DrawCount == drawsBeforeMismatch + 1 &&
-                              !rgSuppressor.IsSuppressed &&
-                              Math.Abs(uploaded0.pos.x - eye1Native0.pos.x) < 1e-5f &&
-                              Math.Abs(uploaded0.pos.y - eye1Native0.pos.y) < 1e-5f &&
-                              Math.Abs(uploaded0.pos.z - eye1Native0.pos.z) < 1e-5f,
-                            "HDRP 14 right-eye RenderShadowMaps mismatch renders natively and preserves Eye 1 GPU shadow buffers untouched");
-                    }
-                }
+                        var actual = manager.m_ShadowDataBuffer.UploadedShadowDatas[0].pos;
+                        check(atlas.DrawCount == before + 1 && !rgSuppressor.IsSuppressed &&
+                              Math.Abs(actual.x - expected.x) < 1e-5f &&
+                              Math.Abs(actual.y - expected.y) < 1e-5f &&
+                              Math.Abs(actual.z - expected.z) < 1e-5f,
+                            "HDRP 14 preserves right-eye data and draws natively after " + fault);
+                    }, seedData: true);
 
-                // Eye 0 RenderShadowMaps callback skipped by another Harmony prefix (__runOriginal == false, no exception)
-                // MUST NOT authorize Eye 1 reuse!
-                using (var pair = host.BeginPair(604, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
-                {
-                    using (var eye0 = host.BeginEye(0, leftCam, 604, 80f, 4, lightHash, true, true))
-                    {
-                        PopulateCamRelSpheres(host, hdrp14.m_ShadowManager.SetCascadeSphere, leftCamPos);
-                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, leftHdCam);
-                        hdrp14.m_RenderGraph.ExternalPrefixSkipsCallback = true;
-                        try { hdrp14.ExecuteWithRenderGraph(leftHdCam, dummyCull, cmd); }
-                        finally { hdrp14.m_RenderGraph.ExternalPrefixSkipsCallback = false; }
-                        eye0.CommitLeftEyeIfAuthorized();
-                    }
-                    using (var eye1 = host.BeginEye(1, rightCam, 604, 80f, 4, lightHash, true, true))
-                        check(!rgSuppressor.IsSuppressed, "HDRP 14 refuses reuse when another Harmony prefix skipped Eye 0 RenderShadowMaps callback (__runOriginal == false)");
-                }
-
-                // Eye 1 second GPU SetData (m_DirectionalShadowDataBuffer) throws after first SetData succeeded ->
-                // MUST roll back m_ShadowDataBuffer to Eye 1's native CPU m_ShadowDatas and draw natively!
-                using (var pair = host.BeginPair(605, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
-                {
-                    using (var eye0 = host.BeginEye(0, leftCam, 605, 80f, 4, lightHash, true, true))
-                    {
-                        PopulateCamRelSpheres(host, hdrp14.m_ShadowManager.SetCascadeSphere, leftCamPos);
-                        for (int c = 0; c < 4; ++c)
-                            hdrp14.m_ShadowManager.m_ShadowDatas[c] = BuildRealisticHdrpCameraRelativeShadowData(c, leftCamPos, 0f);
-                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, leftHdCam);
-                        hdrp14.ExecuteWithRenderGraph(leftHdCam, dummyCull, cmd);
-                        eye0.CommitLeftEyeIfAuthorized();
-                    }
-                    using (var eye1 = host.BeginEye(1, rightCam, 605, 80f, 4, lightHash, true, true))
-                    {
-                        check(rgSuppressor.IsSuppressed, "HDRP 14 armed before second-SetData rollback check");
-                        PopulateCamRelSpheres(host, hdrp14.m_ShadowManager.SetCascadeSphere, rightCamPos, radiusScale: 1.5f);
-                        var eye1Native0 = BuildRealisticHdrpCameraRelativeShadowData(0, rightCamPos, 73f);
-                        for (int c = 0; c < 4; ++c)
-                            hdrp14.m_ShadowManager.m_ShadowDatas[c] = BuildRealisticHdrpCameraRelativeShadowData(c, rightCamPos, 73f);
-                        int drawsBeforeFail = hdrp14.m_ShadowManager.m_CascadeAtlas.DrawCount;
-                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, rightHdCam);
-                        hdrp14.m_ShadowManager.m_DirectionalShadowDataBuffer.ThrowOnceOnArraySetData = true;
-                        hdrp14.ExecuteWithRenderGraph(rightHdCam, dummyCull, cmd);
-                        var uploaded0 = hdrp14.m_ShadowManager.m_ShadowDataBuffer.UploadedShadowDatas[0];
-                        check(hdrp14.m_ShadowManager.m_CascadeAtlas.DrawCount == drawsBeforeFail + 1 &&
-                              !rgSuppressor.IsSuppressed &&
-                              Math.Abs(uploaded0.pos.x - eye1Native0.pos.x) < 1e-5f &&
-                              Math.Abs(uploaded0.pos.y - eye1Native0.pos.y) < 1e-5f &&
-                              Math.Abs(uploaded0.pos.z - eye1Native0.pos.z) < 1e-5f,
-                            "HDRP 14 rolls back m_ShadowDataBuffer to Eye 1 native data when second SetData throws and falls back cleanly");
-                    }
-                }
+                RefuseReuse(601, "a culled callback", value => graph.SkipCallbackExecution = value);
+                RefuseReuse(602, "a swallowed callback exception", value => graph.ThrowAndSwallowInCallback = value);
+                CheckFallback(603, 88f, "a RenderShadowMaps mismatch", () => graph.OverridePassDataMismatchOnNextExecute = true);
+                RefuseReuse(604, "a Harmony prefix skipping the callback", value => graph.ExternalPrefixSkipsCallback = value);
+                CheckFallback(605, 73f, "a failed second GPU upload",
+                    () => manager.m_DirectionalShadowDataBuffer.ThrowOnceOnArraySetData = true);
 
                 // 2c. HDRP 14 Single-Context Culling (Render(ctx, List<Camera>) -> PrepareAndCullCamera -> TryCull with class HDCullingResults)!
                 FakeHdrp14RenderPipeline.TotalTryCullCalls = 0;
@@ -3504,7 +3339,7 @@ static class SrpHarmonyReuseHooksChecks
                         for (int c = 0; c < 4; ++c)
                             hdrp14.m_ShadowManager.m_ShadowDatas[c] = BuildRealisticHdrpCameraRelativeShadowData(c, leftCamPos, 0f);
                     }
-                    Action<int> runRgShadowPair = f =>
+                    CheckWarmedPairs(check, "HDRP 14 RenderGraph camera-relative shadows", f =>
                     {
                         using (var p = rgShadowHost.BeginPair(f, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
                         {
@@ -3520,15 +3355,7 @@ static class SrpHarmonyReuseHooksChecks
                                 hdrp14.ExecuteWithRenderGraph(rightHdCam, dummyCull, cmd);
                             }
                         }
-                    };
-                    runRgShadowPair(20);
-                    runRgShadowPair(21);
-                    long rgShadowAllocBefore = GC.GetAllocatedBytesForCurrentThread();
-                    for (int f = 22; f < 522; ++f)
-                        runRgShadowPair(f);
-                    long rgShadowAllocAfter = GC.GetAllocatedBytesForCurrentThread();
-                    check(rgShadowAllocAfter == rgShadowAllocBefore,
-                        "Expected 0 B steady-state allocation across 500 warmed HDRP 14 RenderGraph camera-relative shadow pairs, got " + (rgShadowAllocAfter - rgShadowAllocBefore));
+                    }, 20);
                 }
 
                 var cullConsumer = host.RightEyeCullConsumer;

@@ -26,9 +26,34 @@ public partial class Injector
             var args = Environment.GetCommandLineArgs();
             eyeFarClip = EyeFarClipLimit.Parse(args);
             singleViewScript = SingleViewScript.Parse(args);
-            StartRuntime(args, RuntimePacing.Requested(args));
+            StartRuntime(args);
         }
         catch (Exception error) { Logger.LogError(error); }
+    }
+
+    bool QuickSettingsEnabled()
+    {
+        return RuntimeSettings.OptIn(GamePreset.QuickSettingsEnvironmentKey) ||
+            Config.Bind("Input", "EnableQuickSettings", false,
+                "Open Quick Settings with F10, both OpenXR primary buttons or OpenVR left stick click + right menu.").Value;
+    }
+
+    float BindNearClip(string requested, bool gamePreset, out string report)
+    {
+        float configured = Config.Bind("Rendering", "EyeNearClipLimitMeters", 0f,
+            "Optional upper limit for the eye near clip in meters. Zero keeps the game's plane. Smaller distances can reduce depth precision.").Value;
+        return EyeClipLimit.Select(requested, gamePreset, configured, out report);
+    }
+
+    void BindStereoHud()
+    {
+        overlaySettings.CaptureScreenCameraCanvases=Config.Bind("UI","CaptureScreenCameraCanvases",false,
+            "Project screen-camera and overlay Canvas roots in an isolated Built-in stereo HUD pass.").Value;
+        overlaySettings.OverlayPlaneMeters=Config.Bind("UI","OverlayPlaneDistanceMeters",2f,"Experimental overlay camera plane distance in physical meters; bounded by game camera clipping.").Value;
+        overlaySettings.OverlayWidthMeters=Config.Bind("UI","OverlayPanelWidthMeters",1.8f,"Experimental common physical panel width; desktop aspect/layout retained independently of game FOV.").Value;
+        if (openXRRequested && !overlaySettings.CaptureScreenCameraCanvases) return;
+        overlaySettings.OverlayIsolationLayer=Config.Bind("UI","OverlayIsolationLayer",-1,"-1 selects an unused unnamed layer. Explicit 8..31 may borrow a named layer only while no loaded scene object, including inactive objects, occupies it.").Value;
+        overlaySettings.OverlaySceneScanLimit=Config.Bind("UI","OverlaySceneScanLimit",OverlayLayerInventory.DefaultScanLimit,"Per-query object inspection bound for UI layer inventory and exclusivity. Explicit range 100000..1000000; incomplete inventories reject borrowing. Unity still allocates each complete query result.").Value;
     }
 
     void Update()

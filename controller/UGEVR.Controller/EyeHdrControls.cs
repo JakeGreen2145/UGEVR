@@ -1,3 +1,5 @@
+using Ugevr;
+
 namespace UGEVR.Controller;
 
 // Player inspection cannot prove Built-in. Only bare discovery defaults to the supported route.
@@ -6,19 +8,12 @@ internal readonly record struct SceneEyeRoute(string Route, string Pipeline, str
     internal static SceneEyeRoute Read(Options options, bool preview, string effect)
     {
         bool discover = !preview && !options.Has("route") && !options.Has("pipeline");
-        string route = discover ? "openvr" : options.Required("route");
+        string route = discover ? SessionRoute.OpenVr : options.Required("route");
         string pipeline = discover ? "builtin" : options.Has("pipeline") ? options.Required("pipeline") : "unknown";
         if (pipeline is not ("builtin" or "urp" or "hdrp" or "unknown"))
             throw new ArgumentException("Expected --pipeline builtin, urp, hdrp or unknown.");
-        string? reason = route switch
-        {
-            "openvr" when pipeline == "builtin" => null,
-            "openvr" when pipeline == "unknown" => "Confirm the Built-in pipeline with --pipeline builtin before previewing.",
-            "openvr" => effect + " is unavailable on scriptable render pipelines.",
-            DepthControls.Standalone or "openxr-v5" or "hosted-il2cpp" => effect + " requires Built-in OpenVR.",
-            _ => throw new ArgumentException("Unknown scene eye route. Expected openvr, standalone-openxr-d3d11, openxr-v5 or hosted-il2cpp.")
-        };
-        return new(route, pipeline, reason);
+        var reason = SessionRoute.SceneEyeRefusal(route, pipeline, effect);
+        return new(route, pipeline, reason.Length == 0 ? null : reason);
     }
 }
 
@@ -37,7 +32,7 @@ internal static class EyeHdrControls
             ["operation"] = preview ? "preview" : "describe",
             ["route"] = route,
             ["pipeline"] = pipeline,
-            ["supported_route"] = "openvr",
+            ["supported_route"] = SessionRoute.OpenVr,
             ["supported_pipeline"] = "builtin",
             ["runtime_verified"] = "false",
             ["disable_eye_hdr_default"] = "false",
@@ -55,7 +50,7 @@ internal static class EyeHdrControls
             {
                 bool disable = options.Boolean("disable-eye-hdr");
                 result["disable_eye_hdr"] = disable ? "true" : "false";
-                if (disable) result["player_argument"] = "-ugevrDisableEyeHDR";
+                if (disable) result["player_argument"] = SessionRoute.DisableHdr;
             }
         }
         FlatYaml.Print(result);

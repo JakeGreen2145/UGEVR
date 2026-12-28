@@ -41,9 +41,9 @@ try {
     if ($LASTEXITCODE) { throw 'V5 managed build failed' }
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $tools.Include.Split(';')[-1] -Parent) winrt)
     $env:LIB = $tools.Lib
+    $inputSources = & "$PSScriptRoot\Get-OpenXRInputSources.ps1" -NativeInput
     & $tools.Compiler /nologo /std:c++17 /EHsc /W4 /WX /MT /O2 "/I$api" /LD /DUGEVR_V5_PLAYER /DUGEVR_V5_MONO `
-        "$repo\src\OpenXRActions.cpp" "$repo\src\UniversalNativeInputCoordinator.cpp" "$repo\src\UniversalNativeInputAbi.cpp" `
-        "$repo\src\NativeXInputFallback.cpp" "$repo\src\NativeRawInputFallback.cpp" "$repo\src\NativeUnityInputFallback.cpp" `
+        @inputSources `
         "$repo\src\V5Copy.cpp" "$repo\src\V5RenderTransport.cpp" `
         "$repo\src\StagedD3D12OpenXR.cpp" "$repo\src\D3D12Transfer.cpp" `
         "$repo\src\OpenXRFrame.cpp" "$repo\src\OpenXRD3D12Frame.cpp" "$repo\src\OpenXRD3D12Session.cpp" `

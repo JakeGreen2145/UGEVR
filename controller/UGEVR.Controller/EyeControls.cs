@@ -1,3 +1,5 @@
+using Ugevr;
+
 namespace UGEVR.Controller;
 
 internal static partial class Program
@@ -23,6 +25,6 @@ internal static partial class Program
             ? "asymmetric_with_eye_fov" : "asymmetric";
         view["matched_depth"] = "unavailable_openvr";
         view["depth_check_apply"] = "unavailable";
-        view["depth_check_supported_route"] = DepthControls.Standalone;
+        view["depth_check_supported_route"] = SessionRoute.OpenXr;
     }
 }

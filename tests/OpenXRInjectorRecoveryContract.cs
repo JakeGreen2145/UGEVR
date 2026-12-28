@@ -38,13 +38,15 @@ public partial class Injector : UnityEngine.Object
     string launchId = null, launchDirectory = null;
 
     int openVrStarts, openVrStops;
-    void StartOpenVr(string[] args, bool requestPacing) { ++openVrStarts; }
+    void StartOpenVr() { ++openVrStarts; }
     void RetireOpenVr(bool final) { ++openVrStops; }
     void Fail(Exception error, bool startup) { throw error; }
 
     bool TryOpenXR(bool requestPacing = false)
     {
-        StartRuntime(Environment.GetCommandLineArgs(), requestPacing);
+        var args = Environment.GetCommandLineArgs();
+        if (requestPacing) { Array.Resize(ref args, args.Length + 1); args[args.Length - 1] = "-ugevrRuntimePacing"; }
+        StartRuntime(args);
         return openXRRequested;
     }
 
@@ -59,7 +61,7 @@ public partial class Injector : UnityEngine.Object
         public void CancelStereoFrameWork() { ++Cancels; }
         public void ResetVrPairClock() {}
     }
-    Service openXrInputSource = null, vrsPolicy = null, openXrDepthHost = null;
+    Service vrsPolicy = null, openXrDepthHost = null;
     readonly Service frameTimeTracker = new Service();
     SrpCoordinatorRuntimeHost srpCoordinator = null;
     void InitializeSrpCoordinator() {}
@@ -73,7 +75,7 @@ public partial class Injector : UnityEngine.Object
     void ShutdownOpenXrDepthMotionHost(string reason) {}
     void StopD3D11Vrs() {}
     int serviceStops;
-    void ShutdownNativeInputHost(string reason) { ++serviceStops; }
+    void StopOpenXrNativeInputHost(bool replacing) { if (!replacing) ++serviceStops; }
     void FlushFrameTimeBaseline(long now, bool force) {}
     DesktopRenderSuppression desktopSuppression;
     RuntimePacing runtimePacing;
@@ -138,10 +140,24 @@ public partial class Injector : UnityEngine.Object
         if (scenario == "select")
         {
             var invalid = new Injector();
-            invalid.StartRuntime(new[] { "player", "-ugevrOpenXR" }, false);
+            invalid.StartRuntime(new[] { "player", "-ugevrOpenXR" });
             Check(invalid.openVrStarts == 0 && invalid.stopXR && !invalid.callbacks.Running, "invalid loader fell back");
-            StartRuntime(new[] { "player" }, false);
-            StartRuntime(Environment.GetCommandLineArgs(), false);
+            var loader = Environment.GetCommandLineArgs()[3];
+            foreach (var rejected in new[] {
+                new[] { "player", "-ugevrOpenXR", loader, "-ugevrDisableEyeHDR" },
+                new[] { "player", "-ugevrDepth" },
+                new[] { "player", "-ugevrPairedActions" },
+                new[] { "player", "-ugevrOpenXR", loader, "-ugevrDepth", "-ugevrDepthCheck=0.1,2,auto" },
+                new[] { "player", "-ugevrV5EyeScale=1" },
+                new[] { "player", "-ugevrDisableEyeHDR=true" } })
+            {
+                var refused = new Injector();
+                refused.StartRuntime(rejected);
+                Check(refused.openVrStarts == 0 && Host.created == 0 && !refused.callbacks.Running &&
+                    refused.callbacks.ThreadId == 0, "unsupported options claimed a session: " + rejected[1]);
+            }
+            StartRuntime(new[] { "player" });
+            StartRuntime(Environment.GetCommandLineArgs());
             Check(!openXRRequested && openVrStarts == 1 && Host.created == 0 && callbacks.Running, "route selected twice");
             Check(callbacks.Suspend() && callbacks.Resume() && callbacks.Stop() && openVrStops == 2, "OpenVR callback lifetime");
             return;

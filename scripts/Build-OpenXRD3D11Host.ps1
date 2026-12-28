@@ -12,14 +12,14 @@ try {
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $um -Parent) 'winrt')
     $env:LIB = $tools.Lib
     $sources = 'OpenXRD3D11Transfer', 'OpenXRFrame', 'OpenXRD3D11Frame', 'OpenXRD3D11Session',
-        'OpenXRD3D11Instance', 'OpenXRD3D11Handoff', 'OpenXRD3D11Host', 'OpenXREyeGaze' |
+        'OpenXRD3D11Instance', 'OpenXRD3D11Handoff', 'OpenXRD3D11Host' |
         ForEach-Object { Join-Path $repo "src\$_.cpp" }
     $pose = @()
     if ($IncludeActions) {
-        $sources = @('/DUGEVR_OPENXR_ACTIONS') + $sources + "$repo\src\OpenXRActions.cpp"
-        foreach ($unit in 'NativeXInputFallback','NativeRawInputFallback','NativeUnityInputFallback','UniversalNativeInputCoordinator','UniversalNativeInputAbi') {
-            $sources += "$repo\src\$unit.cpp"
-        }
+        $sources = @('/DUGEVR_OPENXR_ACTIONS') + $sources
+        $sources += & "$PSScriptRoot\Get-OpenXRInputSources.ps1" -NativeInput
+    } else {
+        $sources += "$repo\src\OpenXREyeGaze.cpp"
     }
     if ($IncludePoseSdk) {
         # Preserve the publisher's exception guard across callbacks with C linkage.

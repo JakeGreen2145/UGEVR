@@ -141,7 +141,7 @@ public partial class Injector
         var settings=new Dictionary<string,string>();
         foreach (string key in LiveComponents.Overlay)
         {
-            string value=Environment.GetEnvironmentVariable("UGEVR_"+key);
+            string value=session.StartupValue("UGEVR_"+key);
             if (value!=null) settings.Add(key,LiveComponents.Validate(key,value));
         }
         if (settings.Count!=0) ReloadComponents(settings);

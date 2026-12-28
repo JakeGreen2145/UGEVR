@@ -829,7 +829,7 @@ class Program
         Assert(session.AppliedPanelPlacement==ControlledPanelPlacement.HeadFollow &&
             Poll(1,"enabled=true\npanel_placement=fixed")==null,"stale revision cannot replace applied placement");
         // Startup HDR selection survives live placement changes between stereo pairs.
-        var hdr = EyeHdrOverride.Requested(new[]{"player","-ugevrDisableEyeHDR"})
+        var hdr = new SessionRoute(new[]{"player","-ugevrDisableEyeHDR"}).DisableEyeHdr
             ? new EyeHdrOverride(false,false,false,false) : null;
         var scene = new Camera {allowHDR=true};
         void DrawPair(ControlledPanelPlacement placement)

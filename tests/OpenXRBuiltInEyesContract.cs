@@ -78,8 +78,18 @@ static class Contract
         const string option = "-ugevrOpenXR";
         Check(OpenXRStartup.Loader(new[] { "player", "-force-d3d11" }) == null, "default changed");
         Check(OpenXRStartup.Loader(new[] { "player", option, loader }) == loader, "explicit route refused");
+        var args = new[] { "player", "-ugevrDepthScale=2", "-ugevrPairedActions", option, loader,
+            "-ugevrDepth", "-ugevrDepthCheck=0.25,12,reversed" };
+        var launch = new SessionRoute(args);
+        args[2] = args[4] = "";
+        Check(launch.Name == SessionRoute.OpenXr && launch.PathToLoader == loader && launch.PairedActions &&
+            launch.Depth.Requested && launch.Depth.Reversed && launch.Depth.Near == .25f && launch.Depth.Far == 12 &&
+            launch.Depth.SubmittedNear == .5f && launch.Depth.SubmittedFar == 24, "session options changed after resolution");
         foreach (var invalid in new[] {
             new[] { "player", option }, new[] { "player", option + "=" + loader },
+            new[] { "player", option, loader, "-ugevrPairedActions", "-ugevrPairedActions" },
+            new[] { "player", option, loader, "-ugevrDepth=false" },
+            new[] { "player", option, loader, "-ugevrDepth", "-ugevrDepthScale=1" },
             new[] { "player", option, loader, option, loader },
             new[] { "player", option, "openxr_loader.dll" },
             new[] { "player", option, @"\\host\share\openxr_loader.dll" },
