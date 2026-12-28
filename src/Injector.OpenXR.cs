@@ -54,12 +54,7 @@ public partial class Injector
                 Config.Bind(section, key, fallback, description).Value);
             if (desktopSuppression != null)
                 openXR.OnCameraRelease(desktopSuppression.Restore);
-            StartPairedActions();
-            InitializeOpenXrNativeInputHost();
-            InitializeOpenXrDepthMotionHost();
-            InitializeOpenXrVrsHost();
-            InitializeOpenXrVrsPolicyWiring();
-            StartOpenXRPoseHost();
+            StartOpenXRServices(replacing: false);
             Logger.LogInfo("OpenXR Built-in D3D11 selected. Automatic desktop camera, one unit per metre.");
         }
         catch (Exception error)
@@ -97,6 +92,25 @@ public partial class Injector
         ExistingXr.RequireInactive();
     }
 
+    // Service callbacks can stop the session. A wait timeout has no frame to finish.
+    void TickOpenXRServices(OpenXRD3D11Scheduler.Pass pass, bool frameStarted)
+    {
+        if (!stopXR) DeliverPairedActions(pass);
+        if (!stopXR) TickOpenXrNativeInputHost();
+        if (!stopXR && openXrDepthHost != null) openXrDepthHost.Tick();
+        if (!stopXR && openXrVrsPolicyWiring != null)
+        {
+            if (frameStarted)
+            {
+                if (pass == OpenXRD3D11Scheduler.Pass.Submitted)
+                    openXrVrsPolicyWiring.CompleteStereoFrameWork();
+                else
+                    openXrVrsPolicyWiring.CancelStereoFrameWork();
+            }
+            openXrVrsPolicyWiring.Tick();
+        }
+    }
+
     void PumpOpenXR()
     {
 #if UGEVR_V5_MONO
@@ -118,10 +132,7 @@ public partial class Injector
             {
                 // Keep paired-action validation and focus-loss input neutralization
                 // running even when the previous render tick wait times out.
-                if (!stopXR) DeliverPairedActions(OpenXRD3D11Scheduler.Pass.Pending);
-                if (!stopXR) TickOpenXrNativeInputHost();
-                if (!stopXR && openXrDepthHost != null) openXrDepthHost.Tick();
-                if (!stopXR && openXrVrsPolicyWiring != null) openXrVrsPolicyWiring.Tick();
+                TickOpenXRServices(OpenXRD3D11Scheduler.Pass.Pending, frameStarted: false);
                 return;
             }
             if (status.State != Host.Phase.Failed)
@@ -129,8 +140,10 @@ public partial class Injector
                 var camera = SelectCamera();
                 try
                 {
-                    // Confirm any asynchronously completed prior submission before Pump without
-                    // suppressing the source camera yet (OpenXRBuiltInEyes requires Skybox/SolidColor).
+                    // Capture prior submission identity BEFORE Pump overwrites SubmittedCamera/SubmittedSelection,
+                    // and confirm any asynchronously completed prior submission without suppressing yet.
+                    Camera priorCamera = openXR.SubmittedCamera;
+                    long priorSelection = openXR.SubmittedSelection;
                     bool confirmedPrior = ConfirmOpenXrSubmission(status);
                     if (!stopXR && openXrVrsPolicyWiring != null) openXrVrsPolicyWiring.BeginStereoFrameWork();
                     var pass = openXR.Pump(camera);
@@ -148,13 +161,21 @@ public partial class Injector
                         if (runtimePacing != null) runtimePacing.OnValidPose();
                         PublishOpenXRPose();
                         Host.Status postStatus;
-                        bool confirmedCurrent = openXR.Read(out postStatus, false) &&
-                            postStatus.State != Host.Phase.Failed &&
-                            ConfirmOpenXrSubmission(postStatus);
-                        if (confirmedCurrent || confirmedPrior)
+                        bool postRead = openXR.Read(out postStatus, false) && postStatus.State != Host.Phase.Failed;
+                        bool confirmedCurrent = postRead && ConfirmOpenXrSubmission(postStatus);
+                        bool currentOutcomeHealthy = postRead &&
+                            (postStatus.LastOutcome == Host.Outcome.Submitted ||
+                             postStatus.LastOutcome == Host.Outcome.Predicted);
+                        if (confirmedCurrent)
                         {
-                            ulong suppressGeneration = confirmedCurrent ? postStatus.Generation : status.Generation;
-                            TrySuppressOpenXrDesktop(camera, suppressGeneration);
+                            TrySuppressOpenXrDesktop(camera, postStatus.Generation);
+                        }
+                        else if (confirmedPrior && currentOutcomeHealthy &&
+                                 ReferenceEquals(priorCamera, camera) &&
+                                 priorSelection == openXR.SubmittedSelection &&
+                                 status.Generation == openXR.LastScheduled.Generation)
+                        {
+                            TrySuppressOpenXrDesktop(camera, status.Generation);
                         }
                     }
                     else if (!stopXR && pass != OpenXRD3D11Scheduler.Pass.Pending && runtimePacing != null)
@@ -231,7 +252,14 @@ public partial class Injector
         openXR = openXR.Replace(FlushOpenXR, final => VerifyReplacement(status, final));
         InitializePerformancePresets();
         if (desktopSuppression != null) openXR.OnCameraRelease(desktopSuppression.Restore);
+        StartOpenXRServices(replacing: true);
+    }
+
+    void StartOpenXRServices(bool replacing)
+    {
         StartPairedActions();
+        // Replacement keeps the input host, with the old action snapshot cleared.
+        if (!replacing) InitializeOpenXrNativeInputHost();
         InitializeOpenXrDepthMotionHost();
         InitializeOpenXrVrsHost();
         InitializeOpenXrVrsPolicyWiring();

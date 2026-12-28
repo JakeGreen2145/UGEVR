@@ -1,4 +1,4 @@
-﻿# Gameplay input
+# Gameplay input
 
 The [test game presets](session-controller.md#test-game-presets) select paired input for one launch without manual configuration. For a persistent mapping, follow the steps below.
 
@@ -28,7 +28,7 @@ DiagnosticNeutralReads = 3
 
 The left stick moves, the right stick looks, right A interacts and the right trigger click confirms. The shorter `outer-1.4.1-dual-hand-a-west-sticks-v1` omits trigger confirmation.
 
-**Use one gamepad source per session.** Paired gameplay refuses another Unity Input System gamepad, even an idle or non-current one. This applies to all Outer Wilds gameplay profiles, including presets that specify `CurrentGamepadConflictPolicy = prefer-owned`. Timed [gamepad diagnostics](openvr-gamepad-diagnostic.md) retain their current-device policy.
+**Use one gamepad source per session.** Paired gameplay refuses another Unity Input System gamepad, even an idle or non-current one. This applies to all Outer Wilds gameplay profiles, including presets that specify `CurrentGamepadConflictPolicy = prefer-owned`.
 
 If `gameplay_input_state` becomes `stopped`, check the `INPUT_DIAGNOSTIC` log for `competing_gamepad_disconnect_and_restart` in `reason` or `gameplayRefusal`. To keep using the physical pad, leave the VR feed stopped. For VR input, disconnect the competing pad or stop its virtual mapping, restart the session and return both hands to neutral for three reads. Disconnecting alone cannot restart the feed. If you see `gamepad_inventory_unconfirmed`, the public device list was unreadable or exceeded 256 entries. Check the device list before restarting. Treat `cleanup_unconfirmed` as a separate removal failure.
 
@@ -52,18 +52,18 @@ GameplayInputProfile = firewatch-2017-rewired-dual-sticks-declared-trigger-v1
 RewiredStartCamera = ActualCamera
 ```
 
-Both sticks and the right trigger drive movement, look and context use. The example waits for the gameplay camera, so use existing menu controls to enter the game. With `RewiredStartCamera` blank, the paired gameplay adapter waits for two seconds of stable stereo submissions from the same camera before checking neutral input. This allows menu shortcuts when the menu camera is stable. Selecting an exact name adds a restriction to this wait. The alternate `firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-v1` requires the specific controller signature described in the [Rewired adapter](rewired-input-diagnostic.md). Do not assume the simulator mapping matches a physical controller.
+Both sticks and the right trigger drive movement, look and context use. The example waits for the gameplay camera, so use existing menu controls to enter the game. With `RewiredStartCamera` blank, the paired gameplay adapter waits for two seconds of stable stereo submissions from the same camera before checking neutral input. This allows menu shortcuts when the menu camera is stable. Selecting an exact name adds a restriction to this wait. The alternate `firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-v1` requires the controller signature described below for `firewatch-observed-v1`.
 
 ### Firewatch confirmation and loading
 
 Choose the preset by the controller properties reported inside the game. Each preset requires its specified hand layout.
 
 - `firewatch-v1` requires joystick 0, trigger 1 and three unused axes on both hands.
-- `firewatch-observed-v1` requires the exact left and right model strings `Oculus Quest2 (Left Controller)` and `Oculus Quest2 (Right Controller)` with the axis types `[2,3,3,0,0]` on each hand. These are compatibility properties recorded by the [physical probes](physical-probes.md), not proof that all Steam Frame connections report this layout. Axis 2 is checked but never forwarded. The gameplay setting is `firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-confirm-v1`.
+- `firewatch-observed-v1` requires the exact left and right model strings `Oculus Quest2 (Left Controller)` and `Oculus Quest2 (Right Controller)` with the axis types `[2,3,3,0,0]` on each hand. Check the reported layout for each connection. Axis 2 is checked but never forwarded. The gameplay setting is `firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-confirm-v1`.
 
 - `firewatch-observed-pause-v1` uses the same observed layout and adds left OpenVR A (bit 7) on a seventh owned axis for Rewired action 33 (`PauseButton`). Press and release once to pause, then press and release again to resume. The underlying gameplay profile is `firewatch-2017-rewired-dual-sticks-observed-trigger-axis1-confirm-pause-v1`. Verify that the physical left controller exposes this button. No navigation or save action is assigned by this addition.
 
-- `firewatch-observed-menu-v1` is experimental. It adds left-stick UI actions 17 and 18 to the pause preset. The movement and UI actions receive the same filtered values. Firewatch handles the active context. The simulated menu can skip rows. Check the highlighted item before pressing Confirm. See the [reliability failure](simulated-openvr-regression.md#experimental-firewatch-menu-navigation-2026-12-17).
+- `firewatch-observed-menu-v1` is experimental. It adds left-stick UI actions 17 and 18 to the pause preset. The movement and UI actions receive the same filtered values. Firewatch handles the active context. Menu navigation can skip rows. Check the highlighted item before pressing Confirm.
 
 All four presets use right A for Confirm and right axis 1 for the contextual trigger. They require three neutral reads, distinct stable hand identities, valid poses and an owned session. Verify that the application actually receives right A on the intended hardware. An axis declaration alone cannot verify a button binding.
 
@@ -102,7 +102,7 @@ Hold the modifier first, then push one stick at least 80% along a single axis. R
 | Right | Slot 1 | Slot 2 | Slot 3 | Original |
 | Left | Raise 10 mm | Right 10 mm | Lower 10 mm | Left 10 mm |
 
-To recenter position and yaw, face forward and center both sticks. Hold the modifier first, then hold right A with it for at least 750 ms. Release both buttons to rearm. On the simulator this is right B plus A. Release all other controls before starting. Keep the headset still until the view moves. A gap over 200 ms between samples restarts the hold. The next valid tracked pose must arrive within 250 ms of recognition, with focus and input still active. Desktop commands take priority. A successful recenter increments `camera_shortcut_count` and preserves the selected viewpoint, scale and horizon correction.
+To recenter position and yaw, face forward and center both sticks. Hold the modifier first, then hold right A with it for at least 750 ms. Release both buttons to rearm. Release all other controls before starting. Keep the headset still until the view moves. A gap over 200 ms between samples restarts the hold. The next valid tracked pose must arrive within 250 ms of recognition, with focus and input still active. Desktop commands take priority. A successful recenter increments `camera_shortcut_count` and preserves the selected viewpoint, scale and horizon correction.
 
 Adjustments are session-local and preserve the forward offset. The paired adapter sends neutral gameplay controls through the gesture and release. This covers only the injector-owned gamepad or Rewired feed. SteamVR and any independent game input paths can still see the original controller. The controller status shows `camera_offset` and `camera_shortcut_count` when shortcuts are configured. The count tracks accepted gestures, separate from desktop command revisions.
 
@@ -173,7 +173,7 @@ Run `dotnet run --project tests/OwnedFeedback -c Release -f net10.0` for the con
 
 ### Optional legacy pulse conversion
 
-An integration can explicitly choose `OpenVrLegacyFeedback` as the output for this observer. It accepts only the two channel presets above and converts each positive level into one pulse, rounded to the nearest microsecond with a minimum of 1 and a maximum of 3,999. Frequency selects a supported preset only. OpenVR receives a width. [SteamVR can translate that width into amplitude](../diagnostics/test-hmd-driver/hand-haptics.md#observed-steamvr-translation). A stop leaves any in-flight pulse to expire.
+An integration can explicitly choose `OpenVrLegacyFeedback` as the output for this observer. It accepts only the two channel presets above and converts each positive level into one pulse, rounded to the nearest microsecond with a minimum of 1 and a maximum of 3,999. Frequency selects a supported preset only. OpenVR receives a width. A stop leaves any in-flight pulse to expire.
 
 The adapter exposes the last command result separately for each hand. It drops requests during cooldown and checks the supplied ownership predicate and admitted pair again on subsequent requests. No game installs this adapter automatically.
 

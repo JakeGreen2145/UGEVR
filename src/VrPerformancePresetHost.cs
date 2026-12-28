@@ -149,10 +149,10 @@ namespace Ugevr
                 Stop("unsupported_pipeline");
                 return false;
             }
-            // URP builds color target descriptors directly from camera.targetTexture when explicit
-            // eye RenderTextures are assigned, so mutating asset.renderScale would only degrade
-            // desktop rendering without resizing either VR eye.
-            if (kind == RenderPipelineKind.Universal && explicitEyeTargets)
+            // When explicit eye RenderTextures are assigned (URP/HDRP Mono injector routes),
+            // mutating pipeline asset renderScale can degrade desktop rendering without resizing
+            // the explicit VR eye targets. Refuse asset scaling on explicit-target routes.
+            if (explicitEyeTargets)
             {
                 Stop("explicit_eye_targets_ignore_asset_scale");
                 return false;

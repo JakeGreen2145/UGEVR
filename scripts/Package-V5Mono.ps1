@@ -7,6 +7,7 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
+& "$PSScriptRoot/Restore-VrSdk.ps1"
 if (!$BepInExArchive) { $BepInExArchive = "$repo\downloads\BepInEx_win_x64_5.4.23.5.zip" }
 if ((Get-FileHash -LiteralPath $BepInExArchive).Hash -ne '82f9878551030f54657792c0740d9d51a09500eeae1fba21106b0c441e6732c4') {
     throw 'Expected pinned BepInEx 5.4.23.5 x64 archive'
@@ -41,8 +42,8 @@ try {
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $tools.Include.Split(';')[-1] -Parent) winrt)
     $env:LIB = $tools.Lib
     & $tools.Compiler /nologo /std:c++17 /EHsc /W4 /WX /MT /O2 "/I$api" /LD /DUGEVR_V5_PLAYER /DUGEVR_V5_MONO `
-        "$repo\diagnostics\UnityV5Copy\Copy.cpp" "$repo\src\V5RenderTransport.cpp" `
-        "$repo\diagnostics\UnityV5OpenXR\StagedD3D12OpenXR.cpp" "$repo\src\D3D12Transfer.cpp" `
+        "$repo\src\V5Copy.cpp" "$repo\src\V5RenderTransport.cpp" `
+        "$repo\src\StagedD3D12OpenXR.cpp" "$repo\src\D3D12Transfer.cpp" `
         "$repo\src\OpenXRFrame.cpp" "$repo\src\OpenXRD3D12Frame.cpp" "$repo\src\OpenXRD3D12Session.cpp" `
         /FeUgevrV5Transport.dll /link /Brepro
     if ($LASTEXITCODE) { throw 'V5 native build failed' }

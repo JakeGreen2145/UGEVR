@@ -27,7 +27,7 @@ The separate UI camera uses the original layers of the selected canvases and the
 
 This mode trades layer exclusivity for speed. Other geometry on those layers that intersects the slice can appear in the UI pass. Deeply offset UI children can be clipped. Moving the rig may affect scripts that depend on world coordinates, and large coordinates can lose precision. Use the layer path when these effects matter. Check `overlayCapture.depthSlice`, both eyes, restoration conflicts and the desktop after a scene transition.
 
-The [simulator runs](simulated-openvr-regression.md) also used `UI.FlushDesktopLayoutBeforeBorrow = true` for Outer Wilds and `UI.CopyPanelOnly = true` for Firewatch. These switches remain independent.
+`UI.FlushDesktopLayoutBeforeBorrow` and `UI.CopyPanelOnly` can be set independently.
 
 With `CopyPanelOnly` and a canted runtime eye, the injector projects a convex panel and copies whole pixels inside all four edges. It merges adjacent columns with identical limits and reuses the run buffers. The number of texture copies can grow to the eye width. All roots must agree on pixel coverage before and after UI rendering. A folded panel, a corner behind the eye or a changed footprint fails the pass. With `CaptureBeforeUi` and `CaptureUncroppedUi`, the capture stores `panelCopyRegionsBottomLeft` for canted panels and retains `panelCopyXYWHBottomLeft` for ordinary rectangular copies.
 
@@ -58,13 +58,5 @@ These overrides require regular Built-in overlay capture. Depth slices,
 panel-only copies and panel clipping are outside this settings route. Run
 `dotnet run --project tests/ManagedBoundary -c Release -- --overlay-presentation`
 for authored motion, opacity, refusal, and restoration checks with managed
-stand-ins. The [controlled overlay presentation fixture](../diagnostics/UnityPanelNavigation/Validation.md#overlay-extraction-and-presentation-extension)
-has separate paired-pixel controls for the captured HUD, ordinary
-screen-camera and world-space UI, and exclusion of a desktop IMGUI repaint.
-The retained Unity 2019.4.31f1 D3D11 run at `a92f73b` passed all 89 RGB24
-image checks. Its 16 overlay presentation images include fixed and following
-positions, half-alpha blending, and zero-opacity equality in both eyes.
-Camera and world UI stayed unchanged against matching ordinary renders.
-Screen-camera, world-space and IMGUI extraction remain outside this
-screen-overlay adapter. The result also leaves a separate HUD texture,
-in-game compatibility and native compositor delivery unverified.
+stand-ins. Screen-camera, world-space and IMGUI extraction remain outside
+this screen-overlay adapter.

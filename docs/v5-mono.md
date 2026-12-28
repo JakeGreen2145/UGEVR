@@ -152,14 +152,8 @@ signals the sentinel on an idle stand-in WARP fence before callback delivery,
 then requires a replacement generation and fresh render-thread confirmation.
 These cases do not change the system display or remove a device.
 
-## Evidence boundary
+## Runtime limits
 
-Single-sample eyes remain the default. In the [controlled 4× player run](../diagnostics/UnityV5Mono/Validation.md#controlled-resolve-at-66cb621),
-Unity 2019.4.31f1 rendered 48 stereo pairs through the packaged Mono injector.
-Each eye produced the expected blend of one red and three blue samples
-on a moving chart. The private scripted loader verified every pixel.
-The [standalone resolve](../diagnostics/UnityV5OpenXR/Resolve.md) has
-separate CPU WARP coverage. Neither test establishes external compositor
-acceptance, tracking or headset presentation.
-The optional eye scale has [offline grid coverage and separate player profiles](../diagnostics/UnityV5Mono/Validation.md#eye-scale-grid).
-The controlled player observations below that section used default sizing.
+Single-sample eyes remain the default. Verify multisampling, resolution
+changes, compositor acceptance and headset presentation separately for
+each player and runtime.

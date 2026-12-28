@@ -40,25 +40,10 @@ namespace Ugevr
             int maxOverlays = DefaultMaxOverlays)
         {
             Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = ParseEnvOverride(env(EnvEnableOverlayStereo), configEnabled);
+            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnableOverlayStereo), configEnabled);
             return enabled
                 ? new SrpOverlayStackStereoConfig(true, maxOverlays)
                 : new SrpOverlayStackStereoConfig(false, maxOverlays);
-        }
-
-        static bool ParseEnvOverride(string raw, bool fallback)
-        {
-            if (string.IsNullOrEmpty(raw)) return fallback;
-            string trimmed = raw.Trim();
-            if (trimmed == "1" ||
-                string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (trimmed == "0" ||
-                string.Equals(trimmed, "false", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(trimmed, "no", StringComparison.OrdinalIgnoreCase))
-                return false;
-            return fallback;
         }
     }
 

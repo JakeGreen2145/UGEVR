@@ -38,10 +38,11 @@ public partial class Injector : UnityEngine.Object
     sealed class Service
     {
         public void Clear() {}
-        public void Tick() {}
-        public void BeginStereoFrameWork() {}
-        public void CompleteStereoFrameWork() {}
-        public void CancelStereoFrameWork() {}
+        public int Ticks, Begins, Completes, Cancels;
+        public void Tick() { ++Ticks; }
+        public void BeginStereoFrameWork() { ++Begins; }
+        public void CompleteStereoFrameWork() { ++Completes; }
+        public void CancelStereoFrameWork() { ++Cancels; }
         public void ResetVrPairClock() {}
     }
     Service openXrInputSource = null, openXrVrsPolicyWiring = null, openXrDepthHost = null;
@@ -211,7 +212,27 @@ public partial class Injector : UnityEngine.Object
             PumpOpenXR();
             Check(first.Submitted == 9 && observedPairs == pairsBeforeAsync + 2 && source.cullingMask == 0,
                 "consecutive async pumps sustain continuous stereo without alternating skips");
+            // Regression (R3 #1a): switching cameras while a prior async frame completes must NOT
+            // suppress the newly selected camera until a submission on the new camera is confirmed.
+            var switchedSource = new GameObject("switched").AddComponent<Camera>();
+            source = switchedSource;
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(first.Submitted == 10 && observedPairs == pairsBeforeAsync + 3 && source.cullingMask == 15,
+                "delayed confirmation for prior camera must not suppress newly selected camera");
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(first.Submitted == 11 && observedPairs == pairsBeforeAsync + 4 && source.cullingMask == 0,
+                "new camera suppresses only after its own submission is confirmed");
+            // Regression (R3 #1b): an explicit EndFailed on the current pump following a delayed
+            // prior success must NOT suppress desktop rendering.
             Host.deferSubmitComplete = false;
+            Host.submitOutcome = Host.Outcome.EndFailed;
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(first.Submitted == 12 && source.cullingMask == 15,
+                "current EndFailed following delayed prior success must not suppress desktop");
+            Host.submitOutcome = Host.Outcome.Submitted;
             StopOpenXR();
             Check(Application.targetFrameRate == 75 && QualitySettings.vSyncCount == 2, "foreign cap lost");
             return;
@@ -287,15 +308,18 @@ public partial class Injector : UnityEngine.Object
             Host.sample.Right.X += 5;
             Camera.during = c => Check(c != scratch && Math.Abs(c.transform.position.x - 10) < .04 &&
                 (c.targetTexture == textures[4] || c.targetTexture == textures[5]), "stale stereo state");
+            var policy = openXrVrsPolicyWiring = new Service();
             PumpOpenXR();
             Check(openXR.Submitted == 1 && openXR.Calibrated && textures.Count == 6, "fresh pair");
-        // Regression: when WaitTick times out (status.Tick < issuedTick -> ReadForPump returns false),
-        // PumpOpenXR must still tick the native input host so focus-loss neutralization runs.
-        int beforeLagInputTicks = inputTicks;
-        Host.lagTick = true;
-        PumpOpenXR();
-        Host.lagTick = false;
-        Check(inputTicks == beforeLagInputTicks + 1 && openXR.Submitted == 1, "wait timeout still ticks OpenXR native input host");
+            Check(policy.Begins == 1 && policy.Completes == 1 && policy.Cancels == 0 && policy.Ticks == 1,
+                "replacement pair completes VRS work");
+            int beforeLagInputTicks = inputTicks;
+            Host.lagTick = true;
+            PumpOpenXR();
+            Host.lagTick = false;
+            Check(inputTicks == beforeLagInputTicks + 1 && openXR.Submitted == 1, "wait timeout still ticks OpenXR native input host");
+            Check(policy.Begins == 1 && policy.Completes == 1 && policy.Cancels == 0 && policy.Ticks == 2,
+                "wait timeout ticks services without starting or ending a frame");
             Texture2D.flush = () => Host.drained = true;
             Host.failed = true;
             PumpOpenXR();

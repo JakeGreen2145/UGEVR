@@ -49,23 +49,8 @@ namespace Ugevr
             Func<string, string> getEnv = null)
         {
             Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
-            bool enabled = ParseEnvOverride(env(EnvEnableMsaaGuard), configEnabled);
+            bool enabled = SrpCoordinatorConfig.ParseEnvOverride(env(EnvEnableMsaaGuard), configEnabled);
             return new SrpMsaaAndHdrTargetGuardConfig(enabled);
-        }
-
-        static bool ParseEnvOverride(string raw, bool fallback)
-        {
-            if (string.IsNullOrEmpty(raw)) return fallback;
-            string trimmed = raw.Trim();
-            if (trimmed == "1" ||
-                string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase))
-                return true;
-            if (trimmed == "0" ||
-                string.Equals(trimmed, "false", StringComparison.OrdinalIgnoreCase) ||
-                string.Equals(trimmed, "no", StringComparison.OrdinalIgnoreCase))
-                return false;
-            return fallback;
         }
     }
 
@@ -215,11 +200,6 @@ namespace Ugevr
 
         static readonly Func<object> DefaultPipelineAssetProvider =
             UnityPipelineAccess.GetPipeline ?? (() => null);
-        static readonly Func<RenderTexture, int> GetAntiAliasingDelegate =
-            BindRenderTextureIntGetter("antiAliasing", 1);
-        static readonly int[] HdrFormatCodes = BuildHdrFormatCodes();
-        static readonly ulong HdrFormatMask = BuildHdrFormatMask(HdrFormatCodes);
-        static readonly bool HasHighHdrFormatCodes = CheckHighHdrFormatCodes(HdrFormatCodes);
 
         readonly SrpMsaaAndHdrTargetGuardConfig config;
         readonly Func<object> getActivePipelineAsset;
@@ -343,12 +323,12 @@ namespace Ugevr
             int lh = leftEye.height;
             int rw = rightEye.width;
             int rh = rightEye.height;
-            int laa = GetAntiAliasingDelegate(leftEye);
-            int raa = GetAntiAliasingDelegate(rightEye);
+            int laa = SrpEyeTargetFormat.GetAntiAliasing(leftEye);
+            int raa = SrpEyeTargetFormat.GetAntiAliasing(rightEye);
             int lfmt = (int)leftEye.format;
             int rfmt = (int)rightEye.format;
-            bool lhdr = IsHdrFormatCode(lfmt);
-            bool rhdr = rfmt == lfmt ? lhdr : IsHdrFormatCode(rfmt);
+            bool lhdr = SrpEyeTargetFormat.IsHdrFormatCode(lfmt);
+            bool rhdr = rfmt == lfmt ? lhdr : SrpEyeTargetFormat.IsHdrFormatCode(rfmt);
 
             if (pipelineAsset == null)
             {
@@ -849,104 +829,6 @@ namespace Ugevr
                 il.Emit(OpCodes.Ldfld, member.Field);
             if (member.MemberType.IsEnum)
                 il.Emit(OpCodes.Conv_I4);
-        }
-
-        static bool IsHdrFormatCode(int formatCode)
-        {
-            if ((uint)formatCode < 64u)
-                return (HdrFormatMask & (1UL << formatCode)) != 0UL;
-            if (!HasHighHdrFormatCodes)
-                return false;
-            for (int i = 0; i < HdrFormatCodes.Length; ++i)
-            {
-                if (HdrFormatCodes[i] == formatCode)
-                    return true;
-            }
-            return false;
-        }
-
-        static ulong BuildHdrFormatMask(int[] codes)
-        {
-            ulong mask = 0UL;
-            for (int i = 0; i < codes.Length; ++i)
-            {
-                int c = codes[i];
-                if ((uint)c < 64u)
-                    mask |= (1UL << c);
-            }
-            return mask;
-        }
-
-        static bool CheckHighHdrFormatCodes(int[] codes)
-        {
-            for (int i = 0; i < codes.Length; ++i)
-            {
-                if ((uint)codes[i] >= 64u)
-                    return true;
-            }
-            return false;
-        }
-
-        static int[] BuildHdrFormatCodes()
-        {
-            var names = new[]
-            {
-                "ARGBHalf",
-                "ARGBFloat",
-                "DefaultHDR",
-                "RGB111110Float",
-                "RGHalf",
-                "RGFloat",
-                "RGBAUShort"
-            };
-            var found = new int[names.Length];
-            int count = 0;
-            var enumType = typeof(RenderTextureFormat);
-            for (int i = 0; i < names.Length; ++i)
-            {
-                try
-                {
-                    if (Enum.IsDefined(enumType, names[i]))
-                        found[count++] = Convert.ToInt32(Enum.Parse(enumType, names[i]));
-                }
-                catch { }
-            }
-            var result = new int[count];
-            for (int i = 0; i < count; ++i)
-                result[i] = found[i];
-            return result;
-        }
-
-        static Func<RenderTexture, int> BindRenderTextureIntGetter(string memberName, int fallbackValue)
-        {
-            try
-            {
-                const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
-                var prop = typeof(RenderTexture).GetProperty(memberName, flags);
-                if (prop != null && prop.PropertyType == typeof(int) && prop.CanRead)
-                {
-                    var getter = prop.GetGetMethod(false);
-                    if (getter != null && !getter.IsStatic)
-                        return (Func<RenderTexture, int>)Delegate.CreateDelegate(typeof(Func<RenderTexture, int>), getter);
-                }
-                var field = typeof(RenderTexture).GetField(memberName, flags);
-                if (field != null && field.FieldType == typeof(int))
-                {
-                    var dm = new DynamicMethod(
-                        "Ugevr_MsaaGuard_Rt_" + memberName,
-                        typeof(int),
-                        new[] { typeof(RenderTexture) },
-                        typeof(SrpMsaaAndHdrTargetGuard),
-                        true);
-                    var il = dm.GetILGenerator();
-                    il.Emit(OpCodes.Ldarg_0);
-                    il.Emit(OpCodes.Ldfld, field);
-                    il.Emit(OpCodes.Ret);
-                    return (Func<RenderTexture, int>)dm.CreateDelegate(typeof(Func<RenderTexture, int>));
-                }
-            }
-            catch { }
-            return _ => fallbackValue;
         }
     }
 }

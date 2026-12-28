@@ -36,33 +36,6 @@ frame is consumed even on refusal or failure. A new generation allows frame
 numbers to restart. The caller must exclude drains and partial renders.
 Single-eye updates and alternating-eye retention are outside this contract.
 
-### Separate alternating desktop comparison
-
-The [controlled comparison](../diagnostics/UnityAlternatingEyes/README.md)
-uses its own capture history. Sequential draws share one pose. Alternating
-draws retain the other eye for one frame. A cadence change retires both
-records. Switching back requires two current draws before presentation.
-Restarting alternation warms up with a fresh left image. The desktop owner
-already resets its targets on a switch. The history also enforces this
-boundary when the caller changes only cadence.
-
-Run `dotnet run --project tests/AlternatingEyes -c Release` for the offline
-moving chart. Its synthetic clock advances a marker one pixel per millisecond.
-The motion column subtracts the fixed eight-pixel binocular disparity from
-the left minus right marker position.
-
-| Frame | Mode | Pose skew | CPU draw-return skew | Motion |
-| --- | --- | ---: | ---: | ---: |
-| 2 | Alternating | 10 ms | 11 ms | −10 px |
-| 3 | Alternating | 13 ms | 11 ms | +13 px |
-| 4 | Sequential | 0 ms | 3 ms | 0 px |
-| 6 | Alternating | 9 ms | 9 ms | −9 px |
-| 8 | Sequential | 0 ms | 4 ms | 0 px |
-
-Frames 1 and 5 warm up. Frame 7 deliberately offers a retired right eye
-after drawing the new left eye. The pair is refused. Frame 8 redraws both.
-These synthetic intervals do not measure GPU completion or display latency.
-
 ## Presentation and recovery
 
 The primary game window fills with a centered crop. A wider window removes
@@ -86,23 +59,11 @@ or changing headset submission. BlitIssued only means the Unity call returned.
 A failed draw can already have changed pixels. Restoration covers the active
 render texture and GL.sRGBWrite, not pixels or custom MRT/viewport state.
 
-## Controlled Unity evidence
-
-The [Unity 2019.4.31f1 Built-in readback](../diagnostics/UnitySpectator/README.md) exercised both eyes, both vertical orientations, both crop axes and Off in a Gamma D3D11 player. All twelve pre/post images matched exactly. The probe invoked the presenter directly. It used the earlier presenter layout from `ed2bd17`, before the enum split and launch settings integration. Historical replay reports `currentSources=false` and `checkedBuildFiles=false`. The current source layout passed reference compilation. Game UI usability, later overlays and the OS display remain unverified.
-
-## Offline evidence
+## Offline checks
 
 Run `dotnet run --project tests/Spectator -c Release` with .NET 10.
 The stand-in Unity boundary observes source and destination, UV endpoints,
 write state, skips and injected draw and cleanup failures. It executes no GPU work.
-
-The full net35 injector rebuilt in Release with SDK 10.0.300 and each local
-GameManaged reference set. UnityEngine.CoreModule.dll SHA-256 values follow.
-
-| Reference | SHA-256 |
-| --- | --- |
-| Firewatch | 49C2EB2295D731773A5549FC2325C9633E908DED86F31A2E80DFB5DF79150887 |
-| Outer Wilds | 9CBD669F76900A90025B7ACE9A90025360EDA03ED0877F630BD2AD91713F9969 |
 
 These checks establish API availability and requested transforms only. Actual
 orientation, color, desktop UI and pointer usability, timing, later overwrites

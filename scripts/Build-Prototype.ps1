@@ -1,6 +1,7 @@
 param([string]$GameManaged = $env:UGEVR_GAME_MANAGED,[string]$CompilerRoot,[string]$SdkRoot,[string]$SdkVersion,[switch]$DistributionBuild)
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
+& "$PSScriptRoot/Restore-VrSdk.ps1"
 if (-not $GameManaged -or -not (Test-Path -LiteralPath (Join-Path $GameManaged 'UnityEngine.CoreModule.dll'))) {
     throw 'Pass -GameManaged pointing to the compatible Unity game''s Managed directory.'
 }

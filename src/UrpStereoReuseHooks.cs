@@ -58,7 +58,8 @@ namespace Ugevr
         readonly Type additionalTexFieldType;
         readonly Func<object, Array> getAdditionalSlices;
         readonly Func<object, Vector4[]> getAdditionalParams;
-        readonly Func<object, IList> getAdditionalLightIndices;
+        readonly Func<object, List<int>> getAdditionalLightIndicesList;
+        readonly Func<object, int[]> getAdditionalLightIndicesArray;
         readonly Func<object, int> getAdditionalWidth;
         readonly Func<object, int> getAdditionalHeight;
         readonly bool additionalPassPatched;
@@ -82,6 +83,7 @@ namespace Ugevr
         Array savedRightAdditionalSlices;
         Vector4[] capturedAdditionalParams;
         Vector4[] savedRightAdditionalParams;
+        int[] capturedAdditionalLightIndices;
         int capturedAdditionalLightCount;
         int capturedAdditionalWidth;
         int capturedAdditionalHeight;
@@ -287,7 +289,8 @@ namespace Ugevr
                         addTexField != null && !addTexField.FieldType.IsValueType &&
                         addSlicesField != null && addSlicesField.FieldType.IsArray &&
                         addParamsField != null && addParamsField.FieldType == typeof(Vector4[]) &&
-                        addIndicesField != null && typeof(IList).IsAssignableFrom(addIndicesField.FieldType) &&
+                        addIndicesField != null &&
+                        (addIndicesField.FieldType == typeof(List<int>) || addIndicesField.FieldType == typeof(int[])) &&
                         addWidthField != null && addWidthField.FieldType == typeof(int) &&
                         addHeightField != null && addHeightField.FieldType == typeof(int))
                     {
@@ -295,12 +298,17 @@ namespace Ugevr
                         var sTex = CompileFieldSetter(additionalLightsPassType, addTexField);
                         var gSlices = CompileFieldGetter<Array>(additionalLightsPassType, addSlicesField);
                         var gParams = CompileFieldGetter<Vector4[]>(additionalLightsPassType, addParamsField);
-                        var gIndices = CompileFieldGetter<IList>(additionalLightsPassType, addIndicesField);
+                        var gIndicesList = addIndicesField.FieldType == typeof(List<int>)
+                            ? CompileFieldGetter<List<int>>(additionalLightsPassType, addIndicesField)
+                            : null;
+                        var gIndicesArray = addIndicesField.FieldType == typeof(int[])
+                            ? CompileFieldGetter<int[]>(additionalLightsPassType, addIndicesField)
+                            : null;
                         var gW = CompileFieldGetter<int>(additionalLightsPassType, addWidthField);
                         var gH = CompileFieldGetter<int>(additionalLightsPassType, addHeightField);
 
                         if (gTex != null && sTex != null && gSlices != null && gParams != null &&
-                            gIndices != null && gW != null && gH != null)
+                            (gIndicesList != null || gIndicesArray != null) && gW != null && gH != null)
                         {
                             additionalRenderMethod = addRender;
                             additionalTexFieldType = addTexField.FieldType;
@@ -308,7 +316,8 @@ namespace Ugevr
                             setAdditionalTex = sTex;
                             getAdditionalSlices = gSlices;
                             getAdditionalParams = gParams;
-                            getAdditionalLightIndices = gIndices;
+                            getAdditionalLightIndicesList = gIndicesList;
+                            getAdditionalLightIndicesArray = gIndicesArray;
                             getAdditionalWidth = gW;
                             getAdditionalHeight = gH;
 
@@ -345,8 +354,21 @@ namespace Ugevr
                     }
                 }
 
-                // Subscribe optionally to RenderPipelineManager camera begin/end to isolate nested cameras.
+                // Subscribe to RenderPipelineManager camera begin/end for positive camera identity.
+                // Fail closed in production when camera event subscription is unavailable (unit tests
+                // with hookBackendOverride drive NotifyCameraRenderBegin/End explicitly and still require
+                // cameraStackDepth > 0 on every capture/suppression check).
                 TryBindCameraEvents(renderPipelineManagerTypeOverride, out removeBeginCameraEvent, out removeEndCameraEvent);
+                if (hookBackendOverride == null && (removeBeginCameraEvent == null || removeEndCameraEvent == null))
+                {
+                    try { if (removeBeginCameraEvent != null) removeBeginCameraEvent(); } catch { }
+                    try { if (removeEndCameraEvent != null) removeEndCameraEvent(); } catch { }
+                    removeBeginCameraEvent = null;
+                    removeEndCameraEvent = null;
+                    UnpatchAllSafe();
+                    activeInstance = null;
+                    return;
+                }
                 ready = true;
             }
             catch
@@ -518,13 +540,10 @@ namespace Ugevr
             int frame = SafeFrameCount();
             if (leftEyeCaptureFrame >= 0 && frame >= 0 && frame != leftEyeCaptureFrame)
                 return false;
-            if (cameraStackDepth > 0)
-            {
-                int topIdx = cameraStackDepth - 1;
-                if (topIdx >= cameraStack.Length || !ReferenceEquals(cameraStack[topIdx], leftEyeCaptureCamera))
-                    return false;
-            }
-            return true;
+            // Require positive camera identification on the active render stack (never fail open).
+            if (cameraStackDepth <= 0 || cameraStackDepth > cameraStack.Length)
+                return false;
+            return ReferenceEquals(cameraStack[cameraStackDepth - 1], leftEyeCaptureCamera);
         }
 
         bool IsTargetRightEyeActive()
@@ -534,14 +553,10 @@ namespace Ugevr
             int frame = SafeFrameCount();
             if (suppressedFrame >= 0 && frame >= 0 && frame != suppressedFrame)
                 return false;
-            if (cameraStackDepth > 0)
-            {
-                int topIdx = cameraStackDepth - 1;
-                if (topIdx >= cameraStack.Length) return false;
-                if (!ReferenceEquals(cameraStack[topIdx], suppressedCamera))
-                    return false;
-            }
-            return true;
+            // Require positive camera identification on the active render stack (never fail open).
+            if (cameraStackDepth <= 0 || cameraStackDepth > cameraStack.Length)
+                return false;
+            return ReferenceEquals(cameraStack[cameraStackDepth - 1], suppressedCamera);
         }
 
         static int SafeFrameCount()
@@ -677,7 +692,8 @@ namespace Ugevr
                 return __exception;
             if (inst.suppressed)
             {
-                inst.InvalidateSuppressionOnForeignShadowPass();
+                if (!inst.IsTargetRightEyeActive())
+                    inst.InvalidateSuppressionOnForeignShadowPass();
                 return __exception;
             }
             if (__exception != null || !inst.IsAuthorizedLeftEyeCaptureActive() ||
@@ -762,13 +778,39 @@ namespace Ugevr
 
             try
             {
-                IList indices = inst.getAdditionalLightIndices(__instance);
-                int curCount = indices != null ? indices.Count : 0;
+                int curCount;
+                List<int> listIndices = null;
+                int[] arrIndices = null;
+                if (inst.getAdditionalLightIndicesList != null)
+                {
+                    listIndices = inst.getAdditionalLightIndicesList(__instance);
+                    curCount = listIndices != null ? listIndices.Count : 0;
+                }
+                else
+                {
+                    arrIndices = inst.getAdditionalLightIndicesArray(__instance);
+                    curCount = arrIndices != null ? arrIndices.Length : 0;
+                }
                 int curW = inst.getAdditionalWidth(__instance);
                 int curH = inst.getAdditionalHeight(__instance);
                 if (curCount <= 0 || curCount != inst.capturedAdditionalLightCount ||
-                    curW != inst.capturedAdditionalWidth || curH != inst.capturedAdditionalHeight)
+                    curW != inst.capturedAdditionalWidth || curH != inst.capturedAdditionalHeight ||
+                    inst.capturedAdditionalLightIndices == null || inst.capturedAdditionalLightIndices.Length < curCount)
+                {
+                    ++inst.fallbackCount;
                     return;
+                }
+
+                // Verify exact ordered light identity across Eye 0 -> Eye 1 (no reordered or swapped lights).
+                for (int i = 0; i < curCount; ++i)
+                {
+                    int curLight = listIndices != null ? listIndices[i] : arrIndices[i];
+                    if (curLight != inst.capturedAdditionalLightIndices[i])
+                    {
+                        ++inst.fallbackCount;
+                        return;
+                    }
+                }
 
                 Array curSlices = inst.getAdditionalSlices(__instance);
                 Vector4[] curParams = inst.getAdditionalParams(__instance);
@@ -776,7 +818,10 @@ namespace Ugevr
                     inst.capturedAdditionalSlices == null || inst.capturedAdditionalParams == null ||
                     curSlices.Length != inst.capturedAdditionalSlices.Length ||
                     curParams.Length != inst.capturedAdditionalParams.Length)
+                {
+                    ++inst.fallbackCount;
                     return;
+                }
 
                 if (inst.savedRightAdditionalSlices == null || inst.savedRightAdditionalSlices.Length < curSlices.Length)
                     inst.savedRightAdditionalSlices = Array.CreateInstance(curSlices.GetType().GetElementType(), curSlices.Length);
@@ -833,10 +878,14 @@ namespace Ugevr
                 return __exception;
             if (inst.suppressed)
             {
-                inst.InvalidateSuppressionOnForeignShadowPass();
+                if (!inst.IsTargetRightEyeActive())
+                    inst.InvalidateSuppressionOnForeignShadowPass();
                 return __exception;
             }
-            if (__exception != null || !inst.IsAuthorizedLeftEyeCaptureActive())
+            if (__exception != null || !inst.IsAuthorizedLeftEyeCaptureActive() ||
+                !inst.hasExpectedUnionCullingMatrix ||
+                !StereoShadowCoverageVerifier.VerifyUnionCullingMatrix(
+                    inst.leftEyeCaptureCamera, inst.expectedUnionCullingMatrix))
             {
                 inst.hasEye0AdditionalSnapshot = false;
                 inst.capturedAdditionalPass = null;
@@ -845,8 +894,19 @@ namespace Ugevr
 
             try
             {
-                IList indices = inst.getAdditionalLightIndices(__instance);
-                int count = indices != null ? indices.Count : 0;
+                int count;
+                List<int> listIndices = null;
+                int[] arrIndices = null;
+                if (inst.getAdditionalLightIndicesList != null)
+                {
+                    listIndices = inst.getAdditionalLightIndicesList(__instance);
+                    count = listIndices != null ? listIndices.Count : 0;
+                }
+                else
+                {
+                    arrIndices = inst.getAdditionalLightIndicesArray(__instance);
+                    count = arrIndices != null ? arrIndices.Length : 0;
+                }
                 int w = inst.getAdditionalWidth(__instance);
                 int h = inst.getAdditionalHeight(__instance);
                 object srcTex = inst.getAdditionalTex(__instance);
@@ -859,6 +919,10 @@ namespace Ugevr
                     inst.shadowBridge.CopyShadowTexture(srcTex, ref inst.retainedAdditionalShadowTex) &&
                     inst.retainedAdditionalShadowTex != null)
                 {
+                    if (inst.capturedAdditionalLightIndices == null || inst.capturedAdditionalLightIndices.Length < count)
+                        inst.capturedAdditionalLightIndices = new int[count];
+                    for (int i = 0; i < count; ++i)
+                        inst.capturedAdditionalLightIndices[i] = listIndices != null ? listIndices[i] : arrIndices[i];
                     if (inst.capturedAdditionalSlices == null || inst.capturedAdditionalSlices.Length < slices.Length)
                         inst.capturedAdditionalSlices = Array.CreateInstance(slices.GetType().GetElementType(), slices.Length);
                     if (inst.capturedAdditionalParams == null || inst.capturedAdditionalParams.Length < shadowParams.Length)

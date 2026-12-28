@@ -3,7 +3,7 @@
 For temporary visibility or shadow changes on a selected renderer, use the
 separate [renderer scope](renderer-scope.md).
 
-The [controlled Unity player](../diagnostics/UnityAttachment/README.md) verified placement, rotation and restoration with synthetic poses and a controller-selected mesh. It supplied the selector and offset directly. Production activation and render hooks remain open for #51. The host must own an explicitly enabled AuthoringBrowser on the Unity main thread. Resolve a GameObject selector under approved roots and construct a VisualAttachment for that handle and one source (Hmd, LeftAim, LeftGrip, RightAim or RightGrip). Keep independent calibration per selection and source. The RigidPose offset contains XYZ in game world units along source-local axes and a local quaternion for all three rotational degrees of freedom.
+The host must own an explicitly enabled AuthoringBrowser on the Unity main thread. Resolve a GameObject selector under approved roots and construct a VisualAttachment for that handle and one source (Hmd, LeftAim, LeftGrip, RightAim or RightGrip). Keep independent calibration per selection and source. The RigidPose offset contains XYZ in game world units along source-local axes and a local quaternion for all three rotational degrees of freedom.
 
 For each synchronous render scope, call TryRender with the current browser and approved roots, the exact handle separately approved for visual use, a nonnegative render frame ID, a VisualAttachmentSample and a draw callback. The tracking owner must authenticate validity, source, session and freshness before setting Trusted. Supply the matching frame ID and a Unity world pose with origin, recentering and units already applied. Never substitute another hand or aim for grip. World position is the source position plus the source-rotated offset. World rotation is source times offset.
 
@@ -76,8 +76,7 @@ Build with `dotnet build controller/UGEVR.Controller -c Release` and run `python
 
 ## Controlled stored-rule host
 
-The opt-in [stored attachment fixture](../diagnostics/UnityAttachment/README.md#stored-attachment-fixture-v1)
-connects a real pinned controller response to `StoredVisualAttachment`. The
+Pass the pinned controller response to `StoredVisualAttachment`. The
 host checks the response against the reviewed game and build, GameObject
 scene and path, selector, rule and calibration revisions, and rule source.
 The controller validates record binding and selector digest. The host also
@@ -94,9 +93,7 @@ draw, so this contract requires the controlled caller to exclude concurrent
 writers in that interval. The host retires after a changed or refused snapshot
 or an exception. Scene changes and ambiguity refuse stale handles. The caller
 can resolve and independently approve a replacement under a current scope.
-The host reuses the synchronous visual render and restoration API. The fixture
-uses a controller process per admitted scope for validation and has no
-automatic startup or production render hook.
+The host reuses the synchronous visual render and restoration API.
 
 ## Inspect and reattach after a scene change
 
@@ -208,9 +205,7 @@ overload. A named snapshot must carry the expected role. Detach or removal
 in the attachment role does not remove or authorize the mount.
 
 `dotnet run --project tests/VisualAttachment` uses the managed ABI callback
-with synthetic poses. Run `python -B tests/VisualAttachment/run_profile_host.py`
-for the same flow with a disposable controller store, real saves, resolved
-snapshots and removal-based revocation. The fixture is managed-only.
+with synthetic poses.
 
 ## Preview and save a new HMD calibration
 

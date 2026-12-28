@@ -19,7 +19,7 @@ public partial class Injector
     {
         if (displayTransitions == null || !active || draining || quitting || pending != null ||
             !Application.isFocused || !ViewmodelPass.BuiltIn) return;
-        if (captureOverlayCanvases && KeyPressed(KeyCode.F6, "f6"))
+        if (overlaySettings.CaptureOverlayCanvases && KeyPressed(KeyCode.F6, "f6"))
         {
             displayTransitions.ToggleHud();
             Logger.LogInfo("DISPLAY_HUD visible=" + !displayTransitions.HudHidden);
@@ -40,7 +40,7 @@ public partial class Injector
             SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11 ||
             !CameraLifetime.DesktopCandidate(camera) || (viewport != null && viewport.Stacked) ||
             !DisplayTransitions.SupportsOverlayPresentation(overlayPlacement) ||
-            overlayAfterImageEffects || baseMotion != null || useDesktopJitter ||
+            overlaySettings.OverlayAfterImageEffects || baseMotion != null || useDesktopJitter ||
             refineEyeView || refineEyePosition || rootEye != null || useEyeCullingMatrix ||
             eyeFarClip != null || eyeNearClipLimitMeters > 0 || outerTaa != null ||
             cameraTransformRestoration != CameraTransformRestoration.World ||
@@ -96,8 +96,8 @@ public partial class Injector
             {
                 if (current.Conflict) throw new InvalidOperationException("Flat display camera context conflict: " + current.Outcome);
                 var desktopPose = new RigidPose(Position(camera.transform.position),Rotation(camera.transform.rotation));
-                var hud = captureHud ? new OverlayCanvasScope(camera,unitsPerMeter,overlayPlaneMeters,
-                    includeOverlayLayers,overlayWidthMeters,false,null,false,
+                var hud = captureHud ? new OverlayCanvasScope(camera,unitsPerMeter,overlaySettings.OverlayPlaneMeters,
+                    overlaySettings.IncludeOverlayLayers,overlaySettings.OverlayWidthMeters,false,null,false,
                     NativeUiStateDiagnostics.DefaultRendererLimit,UiPanelClipping.None,null,false,rectBuffer) : null;
                 FlatDisplayCapture.Render(camera,source,hud,desktopPose,current);
             }

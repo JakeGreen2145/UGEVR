@@ -611,6 +611,15 @@ static class SrpHarmonyReuseHooksChecks
     sealed class FakeComputeBuffer { public int UploadCount; public int LastTag; }
     sealed class FakeHDShadowAtlas { public int DrawCount; public int BindCount; }
 
+    enum FakeHDShadowMapType { CascadedDirectional = 0, PunctualAtlas = 1, AreaLightAtlas = 2 }
+
+    sealed class FakeHDShadowRequest
+    {
+        public int lightIndex;
+        public int shadowIndex;
+        public FakeHDShadowMapType shadowMapType;
+    }
+
     unsafe struct FakeHDDirectionalShadowData
     {
         public fixed float sphereCascades[16];
@@ -621,8 +630,18 @@ static class SrpHarmonyReuseHooksChecks
         static readonly MethodInfo RenderShadowsMethod = typeof(FakeHDShadowManager).GetMethod("RenderShadows");
         static readonly MethodInfo SyncDataMethod = typeof(FakeHDShadowManager).GetMethod("SyncData");
 
+        // HDRP 7 HDShadowManager stores 0-indexed max cascade index in m_CascadeCount (3 => 4 active cascades).
         public int m_ShadowRequestCount = 4;
-        public int m_CascadeCount = 4;
+        public int m_CascadeCount = 3;
+        public FakeHDShadowRequest[] m_ShadowRequests = new[]
+        {
+            new FakeHDShadowRequest { lightIndex = 0, shadowIndex = 0, shadowMapType = FakeHDShadowMapType.CascadedDirectional },
+            new FakeHDShadowRequest { lightIndex = 0, shadowIndex = 1, shadowMapType = FakeHDShadowMapType.CascadedDirectional },
+            new FakeHDShadowRequest { lightIndex = 0, shadowIndex = 2, shadowMapType = FakeHDShadowMapType.CascadedDirectional },
+            new FakeHDShadowRequest { lightIndex = 0, shadowIndex = 3, shadowMapType = FakeHDShadowMapType.CascadedDirectional },
+            new FakeHDShadowRequest { lightIndex = 5, shadowIndex = 4, shadowMapType = FakeHDShadowMapType.PunctualAtlas },
+            new FakeHDShadowRequest { lightIndex = 6, shadowIndex = 5, shadowMapType = FakeHDShadowMapType.PunctualAtlas }
+        };
         public FakeHDDirectionalShadowData m_DirectionalShadowData = default(FakeHDDirectionalShadowData);
         public FakeComputeBuffer m_ShadowDataBuffer = new FakeComputeBuffer();
         public FakeComputeBuffer m_DirectionalShadowDataBuffer = new FakeComputeBuffer();
@@ -1039,27 +1058,83 @@ static class SrpHarmonyReuseHooksChecks
                             "Changed cascade count on Eye 1 fails closed to normal shadow caster draw");
                         mainPass.m_ShadowCasterCascadesCount = 4;
 
-                        // Nested reflection probe camera rendering WITH real globalBridge during Eye 1 MUST render
-                        // normally AND immediately disarm Right-eye suppression so Right eye does not consume
-                        // the probe's overwritten global shadow texture alongside Eye 0's slices!
+                        // Reordered URP additional-light indices with identical count/dimensions MUST fail closed!
+                        int addDrawsBeforeReorder = FakeShadowUtils.AdditionalSliceDraws;
+                        addPass.m_AdditionalShadowCastingLightIndices[0] = 2;
+                        addPass.m_AdditionalShadowCastingLightIndices[1] = 1;
+                        urpSuppressor.NotifyCameraRenderBegin(rightCam);
+                        addPass.m_AdditionalLightsShadowmapTexture = rightAddTex;
+                        addPass.RenderAdditionalShadowmapAtlas();
+                        urpSuppressor.NotifyCameraRenderEnd(rightCam);
+                        check(FakeShadowUtils.AdditionalSliceDraws == addDrawsBeforeReorder + 2 &&
+                              ReferenceEquals(addPass.LastBoundTexture, rightAddTex),
+                            "URP AdditionalLights with reordered light indices fails closed and renders independently");
+                        addPass.m_AdditionalShadowCastingLightIndices[0] = 1;
+                        addPass.m_AdditionalShadowCastingLightIndices[1] = 2;
+                    }
+                    check(!urpSuppressor.IsSuppressed, "URP shadow suppressor restored after Right-eye EndEye");
+                }
+
+                // 1a-probe. Fresh armed URP pair: nested probe rendering WITH real globalBridge during Eye 1
+                //           MUST render normally AND disarm Right-eye suppression; and an untracked camera
+                //           (empty camera stack) MUST fail closed instead of skipping slices!
+                using (var pair = host.BeginPair(2, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    using (var eye0 = host.BeginEye(0, leftCam, 2, 80f, 4, lightHash, true, true))
+                    {
+                        urpSuppressor.NotifyCameraRenderBegin(leftCam);
+                        mainPass.m_MainLightShadowmapTexture = leftMainTex;
+                        PopulateUrpUnionSpheres(host, mainPass);
+                        mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                        urpSuppressor.NotifyCameraRenderEnd(leftCam);
+                        eye0.CommitLeftEyeIfAuthorized();
+                    }
+                    using (var eye1 = host.BeginEye(1, rightCam, 2, 80f, 4, lightHash, true, true))
+                    {
+                        check(urpSuppressor.IsSuppressed, "URP Eye 1 is actively armed prior to nested probe");
+                        int drawsBeforeProbe = FakeShadowUtils.MainSliceDraws;
                         var probeShadowTex = new FakeShadowTexture("probe_main", 2048, 2048, 777);
                         urpSuppressor.NotifyCameraRenderBegin(probeCam);
                         mainPass.m_MainLightShadowmapTexture = probeShadowTex;
                         mainPass.m_CascadeSlices[0] = new FakeShadowSliceData { SliceId = 0, TransformTag = 777f };
                         mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
                         urpSuppressor.NotifyCameraRenderEnd(probeCam);
-                        check(FakeShadowUtils.MainSliceDraws == 10 && !urpSuppressor.IsSuppressed,
-                            "Nested URP probe shadow render during Eye 1 renders normally and disarms Right-eye suppression");
+                        check(FakeShadowUtils.MainSliceDraws == drawsBeforeProbe + 4 && !urpSuppressor.IsSuppressed,
+                            "Nested URP probe shadow render during armed Eye 1 renders normally and disarms Right-eye suppression");
 
-                        // Subsequent Right eye render in the same window must now draw its own shadows (fails closed)
                         urpSuppressor.NotifyCameraRenderBegin(rightCam);
                         mainPass.m_MainLightShadowmapTexture = rightMainTex;
                         mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
                         urpSuppressor.NotifyCameraRenderEnd(rightCam);
-                        check(FakeShadowUtils.MainSliceDraws == 14 && ReferenceEquals(mainPass.LastBoundTexture, rightMainTex),
+                        check(FakeShadowUtils.MainSliceDraws == drawsBeforeProbe + 8 && ReferenceEquals(mainPass.LastBoundTexture, rightMainTex),
                             "URP Right eye after nested probe overwrite renders its own full shadow maps instead of sampling probe globals");
                     }
-                    check(!urpSuppressor.IsSuppressed, "URP shadow suppressor restored after Right-eye EndEye");
+                }
+
+                // Untracked camera (empty camera stack -> no NotifyCameraRenderBegin) MUST NOT skip slices or bind Eye 0 texture!
+                using (var pair = host.BeginPair(3, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    using (var eye0 = host.BeginEye(0, leftCam, 3, 80f, 4, lightHash, true, true))
+                    {
+                        urpSuppressor.NotifyCameraRenderBegin(leftCam);
+                        mainPass.m_MainLightShadowmapTexture = leftMainTex;
+                        PopulateUrpUnionSpheres(host, mainPass);
+                        mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                        urpSuppressor.NotifyCameraRenderEnd(leftCam);
+                        eye0.CommitLeftEyeIfAuthorized();
+                    }
+                    using (var eye1 = host.BeginEye(1, rightCam, 3, 80f, 4, lightHash, true, true))
+                    {
+                        check(urpSuppressor.IsSuppressed, "URP Eye 1 is actively armed prior to untracked probe");
+                        int drawsBeforeUntracked = FakeShadowUtils.MainSliceDraws;
+                        var untrackedTex = new FakeShadowTexture("untracked_probe", 2048, 2048, 888);
+                        mainPass.m_MainLightShadowmapTexture = untrackedTex;
+                        mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                        check(FakeShadowUtils.MainSliceDraws == drawsBeforeUntracked + 4 &&
+                              ReferenceEquals(mainPass.LastBoundTexture, untrackedTex) &&
+                              !urpSuppressor.IsSuppressed,
+                            "URP untracked camera (empty camera stack) fails closed, renders all slices, and disarms suppression");
+                    }
                 }
 
                 // 1b. Left-eye ownership & intervening desktop/probe invalidation + stereo union coverage checks
@@ -1451,6 +1526,17 @@ static class SrpHarmonyReuseHooksChecks
                             "HDRP changed m_ShadowRequestCount fails closed and renders shadows normally");
                         hdrp.m_ShadowManager.m_ShadowRequestCount = 4;
 
+                        // Reordered/swapped HDShadowRequest identities with unchanged request count MUST fail closed!
+                        int callsBeforeSwap = hdrp.m_ShadowManager.RenderShadowsCalls;
+                        var savedReq0 = hdrp.m_ShadowManager.m_ShadowRequests[0];
+                        hdrp.m_ShadowManager.m_ShadowRequests[0] = hdrp.m_ShadowManager.m_ShadowRequests[1];
+                        hdrp.m_ShadowManager.m_ShadowRequests[1] = savedReq0;
+                        hdrp.RenderShadowMaps(ctx, cmd, dummyCull, rightHdCam);
+                        check(hdrp.m_ShadowManager.RenderShadowsCalls == callsBeforeSwap + 1,
+                            "HDRP reordered m_ShadowRequests with unchanged count fails closed and renders independently");
+                        hdrp.m_ShadowManager.m_ShadowRequests[1] = hdrp.m_ShadowManager.m_ShadowRequests[0];
+                        hdrp.m_ShadowManager.m_ShadowRequests[0] = savedReq0;
+
                         // Exception inside PushShadowGlobalParams clears SyncData suppression via Finalizer
                         hdrp.ThrowInPushShadowParams = true;
                         bool threw = false;
@@ -1512,6 +1598,27 @@ static class SrpHarmonyReuseHooksChecks
                             check(!hdrpSuppressor.IsSuppressed && !ownershipHost.HasActiveShadowHandoff,
                                 "HDRP Eye 0 capture fails closed when m_DirectionalShadowData.sphereCascades do not enclose two-eye union cascades");
                         }
+                    }
+
+                    // Regression (R3 #2): insufficient reported active cascade count (m_CascadeCount=0 => 1 active cascade
+                    // vs 4 planned, even with stale enclosing spheres left in slots 0..3) MUST fail closed!
+                    using (var pair = ownershipHost.BeginPair(104, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                    {
+                        hdrp.m_ShadowManager.m_CascadeCount = 0; // 1 active cascade
+                        hdrp.m_ShadowManager.m_ShadowRequestCount = 2;
+                        using (var eye0 = ownershipHost.BeginEye(0, leftCam, 104, 80f, 4, lightHash, true, true))
+                        {
+                            PopulateHdrpUnionSpheres(ownershipHost, hdrp.m_ShadowManager);
+                            hdrp.RenderShadowMaps(ctx, cmd, dummyCull, leftHdCam);
+                            eye0.CommitLeftEyeIfAuthorized();
+                        }
+                        using (var eye1 = ownershipHost.BeginEye(1, rightCam, 104, 80f, 4, lightHash, true, true))
+                        {
+                            check(!hdrpSuppressor.IsSuppressed && !ownershipHost.HasActiveShadowHandoff,
+                                "HDRP Eye 0 capture fails closed when active cascade count (m_CascadeCount+1) is fewer than planned cascades even with stale slots populated");
+                        }
+                        hdrp.m_ShadowManager.m_CascadeCount = 3;
+                        hdrp.m_ShadowManager.m_ShadowRequestCount = 4;
                     }
 
                     // Callback replacing Camera.cullingMatrix on Eye 0 fails renderer-level coverage verification

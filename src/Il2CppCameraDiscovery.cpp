@@ -1,4 +1,5 @@
 #include "Il2CppCameraDiscovery.h"
+#include "Il2CppBridgeSupport.h"
 
 #include <algorithm>
 #include <cmath>
@@ -102,11 +103,7 @@ bool SafeReadArrayElements(
         const uint8_t* addr = reinterpret_cast<const uint8_t*>(array) + dataOffset;
         std::memcpy(outElems, addr, static_cast<size_t>(count) * sizeof(void*));
         return true;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
-                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
-                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
-                    ? EXCEPTION_EXECUTE_HANDLER
-                    : EXCEPTION_CONTINUE_SEARCH) {
+    } __except (SehFilter(GetExceptionCode())) {
         return false;
     }
 }
@@ -125,11 +122,7 @@ bool SafeReadArrayElement(
         std::memcpy(&value, addr, sizeof(void*));
         *outElem = value;
         return true;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
-                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
-                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
-                    ? EXCEPTION_EXECUTE_HANDLER
-                    : EXCEPTION_CONTINUE_SEARCH) {
+    } __except (SehFilter(GetExceptionCode())) {
         *outElem = nullptr;
         return false;
     }
@@ -144,11 +137,7 @@ bool SafeZeroArrayElements(
         uint8_t* addr = reinterpret_cast<uint8_t*>(array) + dataOffset;
         std::memset(addr, 0, static_cast<size_t>(count) * sizeof(void*));
         return true;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
-                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
-                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
-                    ? EXCEPTION_EXECUTE_HANDLER
-                    : EXCEPTION_CONTINUE_SEARCH) {
+    } __except (SehFilter(GetExceptionCode())) {
         return false;
     }
 }
@@ -174,11 +163,7 @@ bool SafeCheckCameraSubclass(
             current = next;
         }
         return false;
-    } __except (GetExceptionCode() == EXCEPTION_ACCESS_VIOLATION ||
-                GetExceptionCode() == EXCEPTION_IN_PAGE_ERROR ||
-                GetExceptionCode() == EXCEPTION_DATATYPE_MISALIGNMENT
-                    ? EXCEPTION_EXECUTE_HANDLER
-                    : EXCEPTION_CONTINUE_SEARCH) {
+    } __except (SehFilter(GetExceptionCode())) {
         return false;
     }
 }

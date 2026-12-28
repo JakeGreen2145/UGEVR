@@ -1,15 +1,8 @@
 <Project Sdk="Microsoft.NET.Sdk">
-  <PropertyGroup>
-    <OutputType>Exe</OutputType>
-    <TargetFramework>net10.0</TargetFramework>
-    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <ImplicitUsings>disable</ImplicitUsings>
-    <Nullable>disable</Nullable>
-    <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
-  </PropertyGroup>
+  <Import Project="../Il2CppContract.props" />
   <ItemGroup>
-    <Compile Include="../../adapters/Il2Cpp/Il2CppIcallBridge.cs" Link="Il2CppIcallBridge.cs" />
-    <Compile Include="../../adapters/Il2Cpp/Il2CppStereoRuntimeClient.cs" Link="Il2CppStereoRuntimeClient.cs" />
-    <Compile Include="../../adapters/Il2Cpp/Il2CppStereoSessionAdapter.cs" Link="Il2CppStereoSessionAdapter.cs" />
+    <Compile Include="../../adapters/Il2Cpp/Il2CppIcallBridge.cs" />
+    <Compile Include="../../adapters/Il2Cpp/Il2CppStereoRuntimeClient.cs" />
+    <Compile Include="../../adapters/Il2Cpp/Il2CppStereoSessionAdapter.cs" />
   </ItemGroup>
 </Project>

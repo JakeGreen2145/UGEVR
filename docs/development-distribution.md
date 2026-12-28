@@ -4,7 +4,7 @@
 
 ## Build once and package
 
-Prepare the official BepInEx 5.4.23.5 Windows x64 release with `scripts/Fetch-Dependencies.ps1`. Packaging verifies the archive against its published release digest, `82f9878551030f54657792c0740d9d51a09500eeae1fba21106b0c441e6732c4`. The prepared BepInEx reference DLL must match that archive. The committed OpenVR revision remains pinned in `vendor/OpenVR-commit.txt`.
+Prepare the official BepInEx 5.4.23.5 Windows x64 release with `scripts/Fetch-Dependencies.ps1`. Packaging verifies the archive against its published release digest, `82f9878551030f54657792c0740d9d51a09500eeae1fba21106b0c441e6732c4`. The prepared BepInEx reference DLL must match that archive. The same script restores the OpenVR and OpenXR files and verifies their SHA-256 digests against the [SDK manifest](../vendor/vr-sdk.json).
 
 Run this from PowerShell 7 with the chosen Mono game's Managed directory. Supply a public build label rather than a private path for `ReferenceBuild`.
 

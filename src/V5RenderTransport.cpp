@@ -1,5 +1,5 @@
 #include "V5RenderTransport.h"
-#include "../diagnostics/UnityV5Player/Hooks.h"
+#include "V5Hooks.h"
 #include <atomic>
 #include <new>
 #ifdef UGEVR_V5_MONO
@@ -310,7 +310,7 @@ int V5Close(UnityRenderingEvent* event) {
 }
 
 #ifdef UGEVR_V5_FIXTURE
-#include "../diagnostics/UnityV5Transport/Fixture.h"
+#include "V5Fixture.h"
 Snapshot Inspect() {
     return {current, issuer.load(), renderer.load(), renderThread.load(), marker.load(),
         callbacks.load(), before.load(), submittedValue.load(), observed.load(), state == State::Idle,

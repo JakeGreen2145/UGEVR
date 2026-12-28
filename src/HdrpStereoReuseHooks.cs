@@ -43,7 +43,10 @@ namespace Ugevr
         readonly Func<object, object> getCascadeAtlas;
         readonly Func<object, object> getPunctualAtlas;
         readonly Action<object, Vector4[]> readDirectionalSphereCascades;
+        readonly Func<object, int, int[], int> readShadowRequestIdentities;
         readonly Vector4[] scratchDirectionalSpheres = new Vector4[StereoShadowCascadePlanner.MaxCascades];
+        int[] capturedRequestIdentities;
+        int[] scratchRequestIdentities;
 
         object capturedShadowManager;
         int capturedCascadeCount;
@@ -185,11 +188,12 @@ namespace Ugevr
             getCascadeAtlas = UrpShadowPassSuppressor.CompileFieldGetter<object>(mgrType, cascadeAtlasField);
             getPunctualAtlas = UrpShadowPassSuppressor.CompileFieldGetter<object>(mgrType, punctualAtlasField);
             readDirectionalSphereCascades = CompileDirectionalSphereCascadeReader(mgrType);
+            readShadowRequestIdentities = CompileShadowRequestIdentityReader(mgrType);
 
             if (getShadowRequestCount == null || getCascadeCount == null ||
                 getShadowDataBuffer == null || getDirectionalShadowDataBuffer == null ||
                 getCascadeAtlas == null || getPunctualAtlas == null ||
-                readDirectionalSphereCascades == null)
+                readDirectionalSphereCascades == null || readShadowRequestIdentities == null)
                 return;
 
             hookBackend = hookBackendOverride ?? new HarmonySrpHookBackend("dev.ugevr.srp.hdrp.shadow." + Guid.NewGuid().ToString("N"));
@@ -388,6 +392,8 @@ namespace Ugevr
                 if (curRequests <= 0 ||
                     curRequests != inst.capturedShadowRequestCount ||
                     curCascades != inst.capturedCascadeCount ||
+                    inst.capturedRequestIdentities == null ||
+                    inst.capturedRequestIdentities.Length < curRequests * 3 ||
                     inst.getShadowDataBuffer(__instance) == null ||
                     inst.getDirectionalShadowDataBuffer(__instance) == null ||
                     inst.getCascadeAtlas(__instance) == null ||
@@ -395,6 +401,26 @@ namespace Ugevr
                 {
                     ++inst.fallbackCount;
                     return true;
+                }
+
+                // Verify exact ordered (lightIndex, shadowIndex, shadowMapType) identity of every
+                // shadow request in m_ShadowRequests before skipping caster draws.
+                int needed = curRequests * 3;
+                if (inst.scratchRequestIdentities == null || inst.scratchRequestIdentities.Length < needed)
+                    inst.scratchRequestIdentities = new int[needed];
+                int readCount = inst.readShadowRequestIdentities(__instance, curRequests, inst.scratchRequestIdentities);
+                if (readCount != curRequests)
+                {
+                    ++inst.fallbackCount;
+                    return true;
+                }
+                for (int i = 0; i < needed; ++i)
+                {
+                    if (inst.scratchRequestIdentities[i] != inst.capturedRequestIdentities[i])
+                    {
+                        ++inst.fallbackCount;
+                        return true;
+                    }
                 }
 
                 // Skip caster draws while preserving Eye 0's m_ShadowDataBuffer / m_DirectionalShadowDataBuffer
@@ -451,7 +477,13 @@ namespace Ugevr
             {
                 int requests = inst.getShadowRequestCount(__instance);
                 int cascades = inst.getCascadeCount(__instance);
+                // HDRP 7 HDShadowManager stores 0-indexed max cascade index in m_CascadeCount and
+                // publishes (m_CascadeCount + 1) to _CascadeShadowCount in BindResources().
+                int activeCascades = (cascades >= 0 && cascades < StereoShadowCascadePlanner.MaxCascades)
+                    ? (cascades + 1)
+                    : 0;
                 bool buffersPresent = requests > 0 &&
+                                      activeCascades >= inst.expectedPlannedCascadeCount &&
                                       inst.getShadowDataBuffer(__instance) != null &&
                                       inst.getDirectionalShadowDataBuffer(__instance) != null &&
                                       inst.getCascadeAtlas(__instance) != null &&
@@ -461,16 +493,20 @@ namespace Ugevr
                     StereoShadowCoverageVerifier.VerifyUnionCullingMatrix(
                         inst.leftEyeCaptureCamera, inst.expectedUnionCullingMatrix))
                 {
-                    inst.readDirectionalSphereCascades(__instance, inst.scratchDirectionalSpheres);
-                    int effectiveCascades = cascades >= inst.expectedPlannedCascadeCount
-                        ? cascades
-                        : StereoShadowCascadePlanner.MaxCascades;
-                    coverageVerified = StereoShadowCoverageVerifier.VerifyCascadeSpheresEnclosePlanned(
-                        inst.scratchDirectionalSpheres,
-                        effectiveCascades,
-                        true,
-                        inst.expectedPlannedCascades,
-                        inst.expectedPlannedCascadeCount);
+                    int needed = requests * 3;
+                    if (inst.capturedRequestIdentities == null || inst.capturedRequestIdentities.Length < needed)
+                        inst.capturedRequestIdentities = new int[needed];
+                    int readCount = inst.readShadowRequestIdentities(__instance, requests, inst.capturedRequestIdentities);
+                    if (readCount == requests)
+                    {
+                        inst.readDirectionalSphereCascades(__instance, inst.scratchDirectionalSpheres);
+                        coverageVerified = StereoShadowCoverageVerifier.VerifyCascadeSpheresEnclosePlanned(
+                            inst.scratchDirectionalSpheres,
+                            activeCascades,
+                            true,
+                            inst.expectedPlannedCascades,
+                            inst.expectedPlannedCascadeCount);
+                    }
                 }
 
                 if (coverageVerified)
@@ -570,6 +606,142 @@ namespace Ugevr
                     return m;
             }
             return null;
+        }
+
+        static Func<object, int, int[], int> CompileShadowRequestIdentityReader(Type mgrType)
+        {
+            const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var reqsField = mgrType.GetField("m_ShadowRequests", instAny);
+            if (reqsField == null || !reqsField.FieldType.IsArray)
+                return null;
+
+            var reqType = reqsField.FieldType.GetElementType();
+            if (reqType == null || reqType.IsValueType)
+                return null;
+
+            var lightIdxField = reqType.GetField("lightIndex", instAny);
+            var shadowIdxField = reqType.GetField("shadowIndex", instAny);
+            var mapTypeField = reqType.GetField("shadowMapType", instAny);
+            if (lightIdxField == null || lightIdxField.FieldType != typeof(int) ||
+                shadowIdxField == null || shadowIdxField.FieldType != typeof(int) ||
+                mapTypeField == null || (!mapTypeField.FieldType.IsEnum && mapTypeField.FieldType != typeof(int)))
+                return null;
+            if (mapTypeField.FieldType.IsEnum && Enum.GetUnderlyingType(mapTypeField.FieldType) != typeof(int))
+                return null;
+
+            try
+            {
+                // int Read(object mgr, int count, int[] dst) -> returns count read, or -1 if null/too short.
+                var dm = new DynamicMethod(
+                    "Ugevr_ReadHdrpShadowRequestIds",
+                    typeof(int),
+                    new[] { typeof(object), typeof(int), typeof(int[]) },
+                    typeof(HdrpShadowPassSuppressor).Module,
+                    true);
+                var il = dm.GetILGenerator();
+                var arrLocal = il.DeclareLocal(reqsField.FieldType);
+                var idxLocal = il.DeclareLocal(typeof(int));
+                var elemLocal = il.DeclareLocal(reqType);
+                var failLabel = il.DefineLabel();
+                var loopCheck = il.DefineLabel();
+                var loopBody = il.DefineLabel();
+
+                // arr = ((HDShadowManager)mgr).m_ShadowRequests;
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Castclass, mgrType);
+                il.Emit(OpCodes.Ldfld, reqsField);
+                il.Emit(OpCodes.Stloc, arrLocal);
+
+                // if (arr == null || dst == null || count < 0 || arr.Length < count || dst.Length < count * 3) return -1;
+                il.Emit(OpCodes.Ldloc, arrLocal);
+                il.Emit(OpCodes.Brfalse, failLabel);
+                il.Emit(OpCodes.Ldarg_2);
+                il.Emit(OpCodes.Brfalse, failLabel);
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Blt, failLabel);
+                il.Emit(OpCodes.Ldloc, arrLocal);
+                il.Emit(OpCodes.Ldlen);
+                il.Emit(OpCodes.Conv_I4);
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Blt, failLabel);
+                il.Emit(OpCodes.Ldarg_2);
+                il.Emit(OpCodes.Ldlen);
+                il.Emit(OpCodes.Conv_I4);
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Ldc_I4_3);
+                il.Emit(OpCodes.Mul);
+                il.Emit(OpCodes.Blt, failLabel);
+
+                // for (int i = 0; i < count; ++i)
+                il.Emit(OpCodes.Ldc_I4_0);
+                il.Emit(OpCodes.Stloc, idxLocal);
+                il.Emit(OpCodes.Br, loopCheck);
+
+                il.MarkLabel(loopBody);
+                // elem = arr[i]; if (elem == null) return -1;
+                il.Emit(OpCodes.Ldloc, arrLocal);
+                il.Emit(OpCodes.Ldloc, idxLocal);
+                il.Emit(OpCodes.Ldelem_Ref);
+                il.Emit(OpCodes.Stloc, elemLocal);
+                il.Emit(OpCodes.Ldloc, elemLocal);
+                il.Emit(OpCodes.Brfalse, failLabel);
+
+                // dst[i*3 + 0] = elem.lightIndex;
+                il.Emit(OpCodes.Ldarg_2);
+                il.Emit(OpCodes.Ldloc, idxLocal);
+                il.Emit(OpCodes.Ldc_I4_3);
+                il.Emit(OpCodes.Mul);
+                il.Emit(OpCodes.Ldloc, elemLocal);
+                il.Emit(OpCodes.Ldfld, lightIdxField);
+                il.Emit(OpCodes.Stelem_I4);
+
+                // dst[i*3 + 1] = elem.shadowIndex;
+                il.Emit(OpCodes.Ldarg_2);
+                il.Emit(OpCodes.Ldloc, idxLocal);
+                il.Emit(OpCodes.Ldc_I4_3);
+                il.Emit(OpCodes.Mul);
+                il.Emit(OpCodes.Ldc_I4_1);
+                il.Emit(OpCodes.Add);
+                il.Emit(OpCodes.Ldloc, elemLocal);
+                il.Emit(OpCodes.Ldfld, shadowIdxField);
+                il.Emit(OpCodes.Stelem_I4);
+
+                // dst[i*3 + 2] = (int)elem.shadowMapType;
+                il.Emit(OpCodes.Ldarg_2);
+                il.Emit(OpCodes.Ldloc, idxLocal);
+                il.Emit(OpCodes.Ldc_I4_3);
+                il.Emit(OpCodes.Mul);
+                il.Emit(OpCodes.Ldc_I4_2);
+                il.Emit(OpCodes.Add);
+                il.Emit(OpCodes.Ldloc, elemLocal);
+                il.Emit(OpCodes.Ldfld, mapTypeField);
+                il.Emit(OpCodes.Stelem_I4);
+
+                // ++i
+                il.Emit(OpCodes.Ldloc, idxLocal);
+                il.Emit(OpCodes.Ldc_I4_1);
+                il.Emit(OpCodes.Add);
+                il.Emit(OpCodes.Stloc, idxLocal);
+
+                il.MarkLabel(loopCheck);
+                il.Emit(OpCodes.Ldloc, idxLocal);
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Blt, loopBody);
+
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Ret);
+
+                il.MarkLabel(failLabel);
+                il.Emit(OpCodes.Ldc_I4_M1);
+                il.Emit(OpCodes.Ret);
+
+                return (Func<object, int, int[], int>)dm.CreateDelegate(typeof(Func<object, int, int[], int>));
+            }
+            catch
+            {
+                return null;
+            }
         }
 
         static Action<object, Vector4[]> CompileDirectionalSphereCascadeReader(Type mgrType)

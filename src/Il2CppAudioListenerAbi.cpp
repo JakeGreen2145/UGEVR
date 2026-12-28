@@ -4,8 +4,8 @@
 #include "Il2CppAudioListenerAbi.h"
 
 #include "Il2CppAudioListenerBridge.h"
+#include "Il2CppAbiSupport.h"
 
-#include <atomic>
 #include <cstring>
 #include <new>
 
@@ -25,84 +25,14 @@ struct AbiAudioState {
 // No DllMain, no global C++ constructors/destructors, no global hooks.
 // If the DLL is unloaded off-thread without Shutdown(), g_state is intentionally not
 // deleted so il2cpp_gchandle_free is never called on a non-owner thread.
-SRWLOCK g_stateLock = SRWLOCK_INIT;
-std::atomic<uint32_t> g_lockHolderTid{0u};
-static_assert(std::atomic<uint32_t>::is_always_lock_free, "g_lockHolderTid must be lock-free");
+AbiStateLock g_stateLock{};
 AbiAudioState* g_state = nullptr;
 
-class SrwExclusiveGuard final {
-public:
-    explicit SrwExclusiveGuard(SRWLOCK& lock) noexcept
-        : lock_(lock), tid_(GetCurrentThreadId()) {
-        if (g_lockHolderTid.load(std::memory_order_relaxed) == tid_) {
-            reentrant_ = true;
-            return;
-        }
-        AcquireSRWLockExclusive(&lock_);
-        g_lockHolderTid.store(tid_, std::memory_order_relaxed);
-        acquired_ = true;
-    }
-    ~SrwExclusiveGuard() noexcept {
-        if (acquired_) {
-            g_lockHolderTid.store(0u, std::memory_order_relaxed);
-            ReleaseSRWLockExclusive(&lock_);
-        }
-    }
-    bool IsReentrant() const noexcept { return reentrant_; }
-    uint32_t CallerThreadId() const noexcept { return tid_; }
-    SrwExclusiveGuard(const SrwExclusiveGuard&) = delete;
-    SrwExclusiveGuard& operator=(const SrwExclusiveGuard&) = delete;
-
-private:
-    SRWLOCK& lock_;
-    uint32_t tid_ = 0u;
-    bool acquired_ = false;
-    bool reentrant_ = false;
+constexpr AbiChecks<UgevrIl2CppAudioStatus> abi{
+    UGEVR_IL2CPP_AUDIO_LISTENER_ABI_VERSION, UgevrIl2CppAudio_Ok,
+    UgevrIl2CppAudio_InvalidArgument, UgevrIl2CppAudio_AbiVersionMismatch, UgevrIl2CppAudio_StructSizeMismatch,
+    UgevrIl2CppAudio_Busy, UgevrIl2CppAudio_NotInitialized, UgevrIl2CppAudio_WrongThread
 };
-
-class SrwSharedGuard final {
-public:
-    explicit SrwSharedGuard(SRWLOCK& lock) noexcept
-        : lock_(lock), tid_(GetCurrentThreadId()) {
-        if (g_lockHolderTid.load(std::memory_order_relaxed) == tid_) {
-            reentrant_ = true;
-            return;
-        }
-        AcquireSRWLockShared(&lock_);
-        acquired_ = true;
-    }
-    ~SrwSharedGuard() noexcept {
-        if (acquired_) {
-            ReleaseSRWLockShared(&lock_);
-        }
-    }
-    bool IsReentrant() const noexcept { return reentrant_; }
-    SrwSharedGuard(const SrwSharedGuard&) = delete;
-    SrwSharedGuard& operator=(const SrwSharedGuard&) = delete;
-
-private:
-    SRWLOCK& lock_;
-    uint32_t tid_ = 0u;
-    bool acquired_ = false;
-    bool reentrant_ = false;
-};
-
-template <typename T>
-UgevrIl2CppAudioStatus ValidateHeader(const T* ptr) noexcept {
-    if (!ptr) return UgevrIl2CppAudio_InvalidArgument;
-    if (ptr->abiVersion != UGEVR_IL2CPP_AUDIO_LISTENER_ABI_VERSION) return UgevrIl2CppAudio_AbiVersionMismatch;
-    if (ptr->structSize != sizeof(T)) return UgevrIl2CppAudio_StructSizeMismatch;
-    return UgevrIl2CppAudio_Ok;
-}
-
-template <typename T>
-void ClearOutputKeepingHeader(T* ptr) noexcept {
-    const uint32_t sz = ptr->structSize;
-    const uint32_t ver = ptr->abiVersion;
-    std::memset(ptr, 0, sizeof(T));
-    ptr->structSize = sz;
-    ptr->abiVersion = ver;
-}
 
 UgevrIl2CppAudioStatus MapAudioStatus(Il2CppAudioStatus st) noexcept {
     switch (st) {
@@ -167,7 +97,7 @@ UGEVR_IL2CPP_AUDIO_API uint32_t __cdecl UgevrIl2CppAudio_GetAbiVersion() noexcep
 UGEVR_IL2CPP_AUDIO_API int32_t __cdecl UgevrIl2CppAudio_Initialize(
     const UgevrIl2CppAudioInitParams* params) noexcept {
     try {
-        const UgevrIl2CppAudioStatus hdrSt = ValidateHeader(params);
+        const UgevrIl2CppAudioStatus hdrSt = abi.ValidateHeader(params);
         if (hdrSt != UgevrIl2CppAudio_Ok) return hdrSt;
         if (!params->gameAssemblyModule) return UgevrIl2CppAudio_InvalidArgument;
         if (params->abiOverride > static_cast<uint32_t>(Il2CppAudioAbiMode::Marshalled6000)) {
@@ -248,7 +178,7 @@ UGEVR_IL2CPP_AUDIO_API int32_t __cdecl UgevrIl2CppAudio_Shutdown() noexcept {
 UGEVR_IL2CPP_AUDIO_API int32_t __cdecl UgevrIl2CppAudio_ReadDiagnostics(
     UgevrIl2CppAudioDiagnosticsC* outDiagnostics) noexcept {
     try {
-        const UgevrIl2CppAudioStatus hdrSt = ValidateHeader(outDiagnostics);
+        const UgevrIl2CppAudioStatus hdrSt = abi.ValidateHeader(outDiagnostics);
         if (hdrSt != UgevrIl2CppAudio_Ok) return hdrSt;
 
         SrwSharedGuard guard(g_stateLock);
@@ -294,21 +224,13 @@ UGEVR_IL2CPP_AUDIO_API int32_t __cdecl UgevrIl2CppAudio_DiscoverActiveListener(
     uint8_t forceRediscover,
     UgevrIl2CppAudioListenerInfoC* outInfo) noexcept {
     try {
-        const UgevrIl2CppAudioStatus hdrSt = ValidateHeader(outInfo);
+        const UgevrIl2CppAudioStatus hdrSt = abi.ValidateHeader(outInfo);
         if (hdrSt != UgevrIl2CppAudio_Ok) return hdrSt;
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) {
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppAudio_Ok) {
             ClearOutputKeepingHeader(outInfo);
-            return UgevrIl2CppAudio_Busy;
-        }
-        if (!g_state) {
-            ClearOutputKeepingHeader(outInfo);
-            return UgevrIl2CppAudio_NotInitialized;
-        }
-        if (guard.CallerThreadId() != g_state->ownerThreadId) {
-            ClearOutputKeepingHeader(outInfo);
-            return UgevrIl2CppAudio_WrongThread;
+            return status;
         }
         if (g_state->shuttingDown) {
             ClearOutputKeepingHeader(outInfo);
@@ -341,17 +263,9 @@ UGEVR_IL2CPP_AUDIO_API int32_t __cdecl UgevrIl2CppAudio_ReadListenerPose(
         }
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) {
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppAudio_Ok) {
             std::memset(outPose, 0, sizeof(*outPose));
-            return UgevrIl2CppAudio_Busy;
-        }
-        if (!g_state) {
-            std::memset(outPose, 0, sizeof(*outPose));
-            return UgevrIl2CppAudio_NotInitialized;
-        }
-        if (guard.CallerThreadId() != g_state->ownerThreadId) {
-            std::memset(outPose, 0, sizeof(*outPose));
-            return UgevrIl2CppAudio_WrongThread;
+            return status;
         }
 
         Il2CppAudioPose pose{};
@@ -377,7 +291,7 @@ UGEVR_IL2CPP_AUDIO_API int32_t __cdecl UgevrIl2CppAudio_SyncActiveListenerPose(
     UgevrIl2CppAudioListenerInfoC* outSyncedInfo) noexcept {
     try {
         if (outSyncedInfo != nullptr) {
-            const UgevrIl2CppAudioStatus hdrSt = ValidateHeader(outSyncedInfo);
+            const UgevrIl2CppAudioStatus hdrSt = abi.ValidateHeader(outSyncedInfo);
             if (hdrSt != UgevrIl2CppAudio_Ok) return hdrSt;
         }
         if (!hmdWorldPose) {
@@ -393,17 +307,9 @@ UGEVR_IL2CPP_AUDIO_API int32_t __cdecl UgevrIl2CppAudio_SyncActiveListenerPose(
         }
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) {
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppAudio_Ok) {
             if (outSyncedInfo) ClearOutputKeepingHeader(outSyncedInfo);
-            return UgevrIl2CppAudio_Busy;
-        }
-        if (!g_state) {
-            if (outSyncedInfo) ClearOutputKeepingHeader(outSyncedInfo);
-            return UgevrIl2CppAudio_NotInitialized;
-        }
-        if (guard.CallerThreadId() != g_state->ownerThreadId) {
-            if (outSyncedInfo) ClearOutputKeepingHeader(outSyncedInfo);
-            return UgevrIl2CppAudio_WrongThread;
+            return status;
         }
         if (g_state->shuttingDown) {
             if (outSyncedInfo) ClearOutputKeepingHeader(outSyncedInfo);
@@ -443,9 +349,7 @@ UGEVR_IL2CPP_AUDIO_API int32_t __cdecl UgevrIl2CppAudio_SyncListenerPose(
         }
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppAudio_Busy;
-        if (!g_state) return UgevrIl2CppAudio_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppAudio_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppAudio_Ok) return status;
         if (g_state->shuttingDown) return UgevrIl2CppAudio_ShuttingDown;
 
         const Il2CppAudioStatus st = g_state->audio.SyncListenerPose(
@@ -463,9 +367,7 @@ UGEVR_IL2CPP_AUDIO_API int32_t __cdecl UgevrIl2CppAudio_RestoreListener(
         if (!listenerObject) return UgevrIl2CppAudio_InvalidArgument;
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppAudio_Busy;
-        if (!g_state) return UgevrIl2CppAudio_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppAudio_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppAudio_Ok) return status;
 
         const Il2CppAudioStatus st = g_state->audio.RestoreListener(
             static_cast<Il2CppObject*>(listenerObject));
@@ -479,22 +381,14 @@ UGEVR_IL2CPP_AUDIO_API int32_t __cdecl UgevrIl2CppAudio_RestoreAll(
     UgevrIl2CppAudioRestoreSummaryC* outSummary) noexcept {
     try {
         if (outSummary != nullptr) {
-            const UgevrIl2CppAudioStatus hdrSt = ValidateHeader(outSummary);
+            const UgevrIl2CppAudioStatus hdrSt = abi.ValidateHeader(outSummary);
             if (hdrSt != UgevrIl2CppAudio_Ok) return hdrSt;
         }
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) {
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppAudio_Ok) {
             if (outSummary) ClearOutputKeepingHeader(outSummary);
-            return UgevrIl2CppAudio_Busy;
-        }
-        if (!g_state) {
-            if (outSummary) ClearOutputKeepingHeader(outSummary);
-            return UgevrIl2CppAudio_NotInitialized;
-        }
-        if (guard.CallerThreadId() != g_state->ownerThreadId) {
-            if (outSummary) ClearOutputKeepingHeader(outSummary);
-            return UgevrIl2CppAudio_WrongThread;
+            return status;
         }
 
         Il2CppAudioRestoreSummary summary{};

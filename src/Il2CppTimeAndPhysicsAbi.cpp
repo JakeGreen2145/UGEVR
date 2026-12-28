@@ -4,9 +4,8 @@
 #include "Il2CppTimeAndPhysicsAbi.h"
 
 #include "Il2CppTimeAndPhysicsBridge.h"
+#include "Il2CppAbiSupport.h"
 
-#include <atomic>
-#include <cstring>
 #include <new>
 
 namespace {
@@ -25,84 +24,14 @@ struct AbiTimeState {
 // No DllMain, no global C++ constructors/destructors, no global hooks.
 // If the DLL is unloaded off-thread without Shutdown(), g_state is intentionally not
 // deleted so Unity icalls are never invoked on a non-owner thread.
-SRWLOCK g_stateLock = SRWLOCK_INIT;
-std::atomic<uint32_t> g_lockHolderTid{0u};
-static_assert(std::atomic<uint32_t>::is_always_lock_free, "g_lockHolderTid must be lock-free");
+AbiStateLock g_stateLock{};
 AbiTimeState* g_state = nullptr;
 
-class SrwExclusiveGuard final {
-public:
-    explicit SrwExclusiveGuard(SRWLOCK& lock) noexcept
-        : lock_(lock), tid_(GetCurrentThreadId()) {
-        if (g_lockHolderTid.load(std::memory_order_relaxed) == tid_) {
-            reentrant_ = true;
-            return;
-        }
-        AcquireSRWLockExclusive(&lock_);
-        g_lockHolderTid.store(tid_, std::memory_order_relaxed);
-        acquired_ = true;
-    }
-    ~SrwExclusiveGuard() noexcept {
-        if (acquired_) {
-            g_lockHolderTid.store(0u, std::memory_order_relaxed);
-            ReleaseSRWLockExclusive(&lock_);
-        }
-    }
-    bool IsReentrant() const noexcept { return reentrant_; }
-    uint32_t CallerThreadId() const noexcept { return tid_; }
-    SrwExclusiveGuard(const SrwExclusiveGuard&) = delete;
-    SrwExclusiveGuard& operator=(const SrwExclusiveGuard&) = delete;
-
-private:
-    SRWLOCK& lock_;
-    uint32_t tid_ = 0u;
-    bool acquired_ = false;
-    bool reentrant_ = false;
+constexpr AbiChecks<UgevrIl2CppTimeStatus> abi{
+    UGEVR_IL2CPP_TIME_PHYSICS_ABI_VERSION, UgevrIl2CppTime_Ok,
+    UgevrIl2CppTime_InvalidArgument, UgevrIl2CppTime_AbiVersionMismatch, UgevrIl2CppTime_StructSizeMismatch,
+    UgevrIl2CppTime_Busy, UgevrIl2CppTime_NotInitialized, UgevrIl2CppTime_WrongThread
 };
-
-class SrwSharedGuard final {
-public:
-    explicit SrwSharedGuard(SRWLOCK& lock) noexcept
-        : lock_(lock), tid_(GetCurrentThreadId()) {
-        if (g_lockHolderTid.load(std::memory_order_relaxed) == tid_) {
-            reentrant_ = true;
-            return;
-        }
-        AcquireSRWLockShared(&lock_);
-        acquired_ = true;
-    }
-    ~SrwSharedGuard() noexcept {
-        if (acquired_) {
-            ReleaseSRWLockShared(&lock_);
-        }
-    }
-    bool IsReentrant() const noexcept { return reentrant_; }
-    SrwSharedGuard(const SrwSharedGuard&) = delete;
-    SrwSharedGuard& operator=(const SrwSharedGuard&) = delete;
-
-private:
-    SRWLOCK& lock_;
-    uint32_t tid_ = 0u;
-    bool acquired_ = false;
-    bool reentrant_ = false;
-};
-
-template <typename T>
-UgevrIl2CppTimeStatus ValidateHeader(const T* ptr) noexcept {
-    if (!ptr) return UgevrIl2CppTime_InvalidArgument;
-    if (ptr->abiVersion != UGEVR_IL2CPP_TIME_PHYSICS_ABI_VERSION) return UgevrIl2CppTime_AbiVersionMismatch;
-    if (ptr->structSize != sizeof(T)) return UgevrIl2CppTime_StructSizeMismatch;
-    return UgevrIl2CppTime_Ok;
-}
-
-template <typename T>
-void ClearOutputKeepingHeader(T* ptr) noexcept {
-    const uint32_t sz = ptr->structSize;
-    const uint32_t ver = ptr->abiVersion;
-    std::memset(ptr, 0, sizeof(T));
-    ptr->structSize = sz;
-    ptr->abiVersion = ver;
-}
 
 UgevrIl2CppTimeStatus MapTimeStatus(Il2CppTimeStatus st) noexcept {
     switch (st) {
@@ -143,7 +72,7 @@ UGEVR_IL2CPP_TIME_API uint32_t __cdecl UgevrIl2CppTime_GetAbiVersion() noexcept 
 UGEVR_IL2CPP_TIME_API int32_t __cdecl UgevrIl2CppTime_Initialize(
     const UgevrIl2CppTimeInitParams* params) noexcept {
     try {
-        const UgevrIl2CppTimeStatus hdrSt = ValidateHeader(params);
+        const UgevrIl2CppTimeStatus hdrSt = abi.ValidateHeader(params);
         if (hdrSt != UgevrIl2CppTime_Ok) return hdrSt;
         if (!params->gameAssemblyModule) return UgevrIl2CppTime_InvalidArgument;
         if (params->abiOverride > static_cast<uint32_t>(Il2CppTimeAbiMode::Marshalled6000)) {
@@ -212,7 +141,7 @@ UGEVR_IL2CPP_TIME_API int32_t __cdecl UgevrIl2CppTime_Shutdown() noexcept {
 UGEVR_IL2CPP_TIME_API int32_t __cdecl UgevrIl2CppTime_ReadDiagnostics(
     UgevrIl2CppTimeDiagnosticsC* outDiagnostics) noexcept {
     try {
-        const UgevrIl2CppTimeStatus hdrSt = ValidateHeader(outDiagnostics);
+        const UgevrIl2CppTimeStatus hdrSt = abi.ValidateHeader(outDiagnostics);
         if (hdrSt != UgevrIl2CppTime_Ok) return hdrSt;
 
         SrwSharedGuard guard(g_stateLock);
@@ -258,7 +187,7 @@ UGEVR_IL2CPP_TIME_API int32_t __cdecl UgevrIl2CppTime_ReadDiagnostics(
 UGEVR_IL2CPP_TIME_API int32_t __cdecl UgevrIl2CppTime_ReadTelemetry(
     UgevrIl2CppTimeTelemetryC* outTelemetry) noexcept {
     try {
-        const UgevrIl2CppTimeStatus hdrSt = ValidateHeader(outTelemetry);
+        const UgevrIl2CppTimeStatus hdrSt = abi.ValidateHeader(outTelemetry);
         if (hdrSt != UgevrIl2CppTime_Ok) return hdrSt;
 
         auto fail = [outTelemetry](UgevrIl2CppTimeStatus status) noexcept -> int32_t {
@@ -267,9 +196,7 @@ UGEVR_IL2CPP_TIME_API int32_t __cdecl UgevrIl2CppTime_ReadTelemetry(
         };
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return fail(UgevrIl2CppTime_Busy);
-        if (!g_state) return fail(UgevrIl2CppTime_NotInitialized);
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return fail(UgevrIl2CppTime_WrongThread);
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppTime_Ok) return fail(status);
 
         Il2CppTimeTelemetry tel;
         const Il2CppTimeStatus st = g_state->time.ReadTelemetry(&tel);
@@ -293,9 +220,7 @@ UGEVR_IL2CPP_TIME_API int32_t __cdecl UgevrIl2CppTime_ApplyFixedDeltaTime(
         }
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppTime_Busy;
-        if (!g_state) return UgevrIl2CppTime_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppTime_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppTime_Ok) return status;
         if (g_state->shuttingDown) return UgevrIl2CppTime_ShuttingDown;
 
         const Il2CppTimeStatus st = g_state->time.ApplyFixedDeltaTime(targetSeconds);
@@ -313,9 +238,7 @@ UGEVR_IL2CPP_TIME_API int32_t __cdecl UgevrIl2CppTime_ApplyRefreshRateHz(
         }
 
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppTime_Busy;
-        if (!g_state) return UgevrIl2CppTime_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppTime_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppTime_Ok) return status;
         if (g_state->shuttingDown) return UgevrIl2CppTime_ShuttingDown;
 
         const Il2CppTimeStatus st = g_state->time.ApplyRefreshRateHz(refreshHz);
@@ -328,9 +251,7 @@ UGEVR_IL2CPP_TIME_API int32_t __cdecl UgevrIl2CppTime_ApplyRefreshRateHz(
 UGEVR_IL2CPP_TIME_API int32_t __cdecl UgevrIl2CppTime_RestoreFixedDeltaTime() noexcept {
     try {
         SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppTime_Busy;
-        if (!g_state) return UgevrIl2CppTime_NotInitialized;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppTime_WrongThread;
+        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppTime_Ok) return status;
 
         const Il2CppTimeStatus st = g_state->time.RestoreFixedDeltaTime();
         return MapTimeStatus(st);

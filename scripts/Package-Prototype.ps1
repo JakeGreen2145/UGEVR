@@ -1,5 +1,6 @@
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
+& "$PSScriptRoot/Restore-VrSdk.ps1"
 $package = Join-Path $repo 'dist\UnityVRInjector-poc'
 if (Test-Path -LiteralPath $package) { throw 'Package directory already exists; use a new destination or review existing files.' }
 New-Item -ItemType Directory -Force -Path $package | Out-Null
@@ -11,6 +12,6 @@ Copy-Item -LiteralPath "$repo\build\UnityVRRenderBridge.dll","$repo\build\UgevrD
 # Keep game-specific examples outside BepInEx/config so they remain opt-in.
 New-Item -ItemType Directory -Path "$package\docs" | Out-Null
 Copy-Item -LiteralPath "$repo\docs\examples" -Destination "$package\docs" -Recurse
-Copy-Item -LiteralPath "$repo\docs\simulated-openvr-regression.md","$repo\docs\camera-local-restoration-experiment.md" -Destination "$package\docs"
+Copy-Item -LiteralPath "$repo\docs\manual-prototype.md" -Destination "$package\docs"
 Compress-Archive -Path "$package\*" -DestinationPath "$repo\dist\UnityVRInjector-poc.zip"
 Write-Output "Packaged $repo\dist\UnityVRInjector-poc.zip"

@@ -18,7 +18,7 @@
 #include "D3D11PresentHook.h"
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
 #include <memory>
-#include "../diagnostics/UnityIl2CppOpenVr/FixtureMirrorMatch.h"
+#include "FixtureMirrorMatch.h"
 #endif
 
 #define EXPORT extern "C" __declspec(dllexport)
