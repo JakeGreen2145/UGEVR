@@ -181,7 +181,7 @@ namespace Ugevr
 
             mainTexFieldType = mainTexField.FieldType;
             getMainTex = SrpReflection.BindFieldGetter<object>(mainTexField, false);
-            setMainTex = CompileFieldSetter(mainLightPassType, mainTexField);
+            setMainTex = SrpReflection.TryBindFieldSetter<object>(mainTexField);
             getMainSlices = SrpReflection.BindFieldGetter<Array>(mainSlicesField, false);
             getMainSplitDistances = SrpReflection.BindFieldGetter<Vector4[]>(mainSplitField, false);
             getMainCascadeCount = SrpReflection.BindFieldGetter<int>(mainCascadeCountField, false);
@@ -570,32 +570,6 @@ namespace Ugevr
                 byRef ? "BeforeRenderMainLightByRef" : "BeforeRenderMainLightByVal",
                 BindingFlags.Static | BindingFlags.Public);
         }
-
-        internal static Action<object, object> CompileFieldSetter(Type ownerType, FieldInfo field)
-        {
-            if (ownerType == null || field == null || field.IsStatic || field.FieldType.IsValueType) return null;
-            try
-            {
-                var dm = new DynamicMethod(
-                    "Ugevr_Set_" + ownerType.Name + "_" + field.Name,
-                    typeof(void),
-                    new[] { typeof(object), typeof(object) },
-                    typeof(UrpShadowPassSuppressor).Module,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, ownerType);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Castclass, field.FieldType);
-                il.Emit(OpCodes.Stfld, field);
-                il.Emit(OpCodes.Ret);
-                return (Action<object, object>)dm.CreateDelegate(typeof(Action<object, object>));
-            }
-            catch
-            {
-                return null;
-            }
-        }
     }
 
     internal static class UrpMainLightHookHelper<TLightData>
@@ -815,7 +789,7 @@ namespace Ugevr
             // Bind closed generic interceptor + compiled original Cull delegate (0 B steady-state).
             var interceptorType = typeof(UrpCullCallInterceptor<,,>).MakeGenericType(contextType, paramsType, resultsType);
             var delegateType = interceptorType.GetNestedType("CullDelegate").MakeGenericType(contextType, paramsType, resultsType);
-            var originalCullDelegate = CompileStructCullDelegate(delegateType, cullMethod, contextType, paramsType, resultsType);
+            var originalCullDelegate = CompileStructCullDelegate(delegateType, cullMethod);
             if (originalCullDelegate == null)
                 return;
 
@@ -890,21 +864,11 @@ namespace Ugevr
             return candidate;
         }
 
-        static Delegate CompileStructCullDelegate(
-            Type delegateType,
-            MethodInfo cullMethod,
-            Type contextType,
-            Type paramsType,
-            Type resultsType)
+        static Delegate CompileStructCullDelegate(Type delegateType, MethodInfo cullMethod)
         {
             try
             {
-                var dm = new DynamicMethod(
-                    "Ugevr_UrpOriginalCull",
-                    resultsType,
-                    new[] { contextType.MakeByRefType(), paramsType.MakeByRefType() },
-                    typeof(UrpCullResultsBridge).Module,
-                    true);
+                var dm = SrpReflection.NewMethod(delegateType, "Ugevr_UrpOriginalCull");
                 var il = dm.GetILGenerator();
                 il.Emit(OpCodes.Ldarg_0);
                 il.Emit(OpCodes.Ldarg_1);

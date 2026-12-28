@@ -135,11 +135,40 @@ namespace Ugevr
             core?.GetType(name, false) ?? Type.GetType(name + ", UnityEngine.CoreModule", false) ??
             Type.GetType(name + ", UnityEngine", false);
 
-        internal static T BindStatic<T>(Type type, string name) where T : Delegate
+        static Type[] Parameters(MethodInfo invoke)
         {
-            var signature = typeof(T).GetMethod("Invoke").GetParameters();
+            var signature = invoke.GetParameters();
             var parameters = new Type[signature.Length];
             for (int i = 0; i < signature.Length; ++i) parameters[i] = signature[i].ParameterType;
+            return parameters;
+        }
+
+        // Derive ref/out parameters and the result from the closed delegate once,
+        // while installing the hook. The emitted method runs directly per eye.
+        internal static DynamicMethod NewMethod(Type delegateType, string name)
+        {
+            var invoke = delegateType.GetMethod("Invoke");
+            return new DynamicMethod(name, invoke.ReturnType, Parameters(invoke), typeof(SrpReflection).Module, true);
+        }
+
+        // Optional hooks fail closed. Required bindings use NewMethod directly
+        // so the installer can report failures or select its own fallback.
+        internal static T TryCompile<T>(string name, Action<ILGenerator> emit) where T : Delegate
+        {
+            try
+            {
+                var method = NewMethod(typeof(T), name);
+                var il = method.GetILGenerator();
+                emit(il);
+                il.Emit(OpCodes.Ret);
+                return (T)method.CreateDelegate(typeof(T));
+            }
+            catch { return null; }
+        }
+
+        internal static T BindStatic<T>(Type type, string name) where T : Delegate
+        {
+            var parameters = Parameters(typeof(T).GetMethod("Invoke"));
             var method = type.GetMethod(name, BindingFlags.Public | BindingFlags.Static, null, parameters, null);
             return (T)Delegate.CreateDelegate(typeof(T), method);
         }
@@ -290,8 +319,7 @@ namespace Ugevr
                 throw new InvalidOperationException("Incompatible SRP field " + field.Name);
             try
             {
-                var method = new DynamicMethod("Read_" + field.Name, typeof(T), new[] { typeof(object) },
-                    typeof(SrpReflection).Module, true);
+                var method = NewMethod(typeof(Func<object, T>), "Read_" + field.Name);
                 var il = method.GetILGenerator();
                 LoadInstance(il, field.DeclaringType);
                 il.Emit(OpCodes.Ldfld, field);
@@ -299,6 +327,24 @@ namespace Ugevr
                 return (Func<object, T>)method.CreateDelegate(typeof(Func<object, T>));
             }
             catch when (allowFallback) { return target => (T)field.GetValue(target); }
+        }
+
+        internal static Func<object, T> TryBindFieldGetter<T>(FieldInfo field)
+        {
+            if (field == null) return null;
+            try { return BindFieldGetter<T>(field, false); }
+            catch { return null; }
+        }
+
+        internal static Action<object, T> TryBindFieldSetter<T>(FieldInfo field)
+        {
+            if (field == null || field.IsStatic || field.IsInitOnly) return null;
+            // Opaque slots (TAA components, URP shadow textures) still need a
+            // checked cast to their runtime class. Never unbox a value here.
+            if (field.FieldType != typeof(T) && (typeof(T) != typeof(object) || field.FieldType.IsValueType))
+                return null;
+            try { return CompileSetter<T>(field, null); }
+            catch { return null; }
         }
 
         static void LoadInstance(ILGenerator il, Type type)
@@ -315,12 +361,21 @@ namespace Ugevr
             if (field != null ? field.IsStatic || field.FieldType != typeof(T)
                 : setter == null || setter.IsStatic || property.PropertyType != typeof(T) || property.GetIndexParameters().Length != 0)
                 throw new InvalidOperationException("Incompatible SRP setter " + member.Name);
-            var method = new DynamicMethod("Write_" + member.Name, typeof(void),
-                new[] { typeof(object), typeof(T) }, typeof(SrpReflection).Module, true);
+            return CompileSetter<T>(field, setter);
+        }
+
+        static Action<object, T> CompileSetter<T>(FieldInfo field, MethodInfo setter)
+        {
+            var member = (MemberInfo)field ?? setter;
+            var method = NewMethod(typeof(Action<object, T>), "Write_" + member.Name);
             var il = method.GetILGenerator();
             LoadInstance(il, member.DeclaringType);
             il.Emit(OpCodes.Ldarg_1);
-            if (field != null) il.Emit(OpCodes.Stfld, field);
+            if (field != null)
+            {
+                if (field.FieldType != typeof(T)) il.Emit(OpCodes.Castclass, field.FieldType);
+                il.Emit(OpCodes.Stfld, field);
+            }
             else il.Emit(setter.IsVirtual && !member.DeclaringType.IsValueType ? OpCodes.Callvirt : OpCodes.Call, setter);
             il.Emit(OpCodes.Ret);
             return (Action<object, T>)method.CreateDelegate(typeof(Action<object, T>));

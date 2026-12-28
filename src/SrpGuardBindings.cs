@@ -306,7 +306,7 @@ namespace Ugevr
                 var field = typeof(RenderTexture).GetField(memberName, flags);
                 if (field != null && field.FieldType == typeof(int))
                 {
-                    var dm = new DynamicMethod("Ugevr_Rt_" + memberName, typeof(int), new[] { typeof(RenderTexture) }, typeof(SrpEyeTargetFormat), true);
+                    var dm = SrpReflection.NewMethod(typeof(Func<RenderTexture, int>), "Ugevr_Rt_" + memberName);
                     var il = dm.GetILGenerator();
                     il.Emit(OpCodes.Ldarg_0);
                     il.Emit(OpCodes.Ldfld, field);

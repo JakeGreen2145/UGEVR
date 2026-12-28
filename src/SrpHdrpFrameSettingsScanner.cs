@@ -164,8 +164,8 @@ namespace Ugevr
                 catch { continue; }
 
                 int enumInt = Convert.ToInt32(enumValue);
-                var getter = CompileFrameSettingsGetter(hdCameraDataType, frameSettingsField, isEnabledMethod, enumInt, name);
-                var setter = CompileFrameSettingsSetter(hdCameraDataType, frameSettingsField, setEnabledMethod, enumInt, name);
+                var getter = CompileAccess<Func<object, bool>>(frameSettingsField, isEnabledMethod, enumInt, name);
+                var setter = CompileAccess<Action<object, bool>>(frameSettingsField, setEnabledMethod, enumInt, name);
                 if (getter != null && setter != null)
                     list.Add(new FieldBinding(name, getter, setter));
             }
@@ -219,71 +219,17 @@ namespace Ugevr
             }
         }
 
-        static Func<object, bool> CompileFrameSettingsGetter(
-            Type hdCameraDataType,
-            FieldInfo frameSettingsField,
-            MethodInfo isEnabledMethod,
-            int enumInt,
-            string fieldName)
+        static T CompileAccess<T>(FieldInfo settings, MethodInfo method, int flag, string name) where T : Delegate
         {
-            try
+            return SrpReflection.TryCompile<T>(method.Name + "_" + name, il =>
             {
-                var dm = new DynamicMethod(
-                    "HdrpFSGet_" + fieldName,
-                    typeof(bool),
-                    new[] { typeof(object) },
-                    hdCameraDataType,
-                    true);
-                var il = dm.GetILGenerator();
                 il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, hdCameraDataType);
-                if (frameSettingsField.FieldType.IsValueType)
-                    il.Emit(OpCodes.Ldflda, frameSettingsField);
-                else
-                    il.Emit(OpCodes.Ldfld, frameSettingsField);
-                il.Emit(OpCodes.Ldc_I4, enumInt);
-                il.Emit(OpCodes.Call, isEnabledMethod);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, bool>)dm.CreateDelegate(typeof(Func<object, bool>));
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        static Action<object, bool> CompileFrameSettingsSetter(
-            Type hdCameraDataType,
-            FieldInfo frameSettingsField,
-            MethodInfo setEnabledMethod,
-            int enumInt,
-            string fieldName)
-        {
-            try
-            {
-                var dm = new DynamicMethod(
-                    "HdrpFSSet_" + fieldName,
-                    typeof(void),
-                    new[] { typeof(object), typeof(bool) },
-                    hdCameraDataType,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, hdCameraDataType);
-                if (frameSettingsField.FieldType.IsValueType)
-                    il.Emit(OpCodes.Ldflda, frameSettingsField);
-                else
-                    il.Emit(OpCodes.Ldfld, frameSettingsField);
-                il.Emit(OpCodes.Ldc_I4, enumInt);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Call, setEnabledMethod);
-                il.Emit(OpCodes.Ret);
-                return (Action<object, bool>)dm.CreateDelegate(typeof(Action<object, bool>));
-            }
-            catch
-            {
-                return null;
-            }
+                il.Emit(OpCodes.Castclass, settings.DeclaringType);
+                il.Emit(settings.FieldType.IsValueType ? OpCodes.Ldflda : OpCodes.Ldfld, settings);
+                il.Emit(OpCodes.Ldc_I4, flag);
+                if (method.ReturnType == typeof(void)) il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Call, method);
+            });
         }
     }
 }

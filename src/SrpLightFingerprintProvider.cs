@@ -280,12 +280,7 @@ namespace Ugevr
             var typed = (Func<TInstance, TEnum>)Delegate.CreateDelegate(typeof(Func<TInstance, TEnum>), getter);
             try
             {
-                var dm = new DynamicMethod(
-                    "EnumToInt_" + typeof(TEnum).Name,
-                    typeof(int),
-                    new[] { typeof(TEnum) },
-                    typeof(SrpLightFingerprintProvider),
-                    true);
+                var dm = SrpReflection.NewMethod(typeof(Func<TEnum, int>), "EnumToInt_" + typeof(TEnum).Name);
                 var il = dm.GetILGenerator();
                 il.Emit(OpCodes.Ldarg_0);
                 il.Emit(OpCodes.Conv_I4);

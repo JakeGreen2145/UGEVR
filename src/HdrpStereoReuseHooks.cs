@@ -325,13 +325,16 @@ namespace Ugevr
             FieldInfo dirBufField,
             bool requireDirectGpuUpload)
         {
-            var getList = HdrpShadowPassSuppressor.CompileFieldGetter<List<TShadowData>>(mgrType, shadowDatasField);
+            var getList = SrpReflection.TryBindFieldGetter<List<TShadowData>>(shadowDatasField);
             var readDir = CompileDirDataReader(mgrType, dirDataField);
             var writeDir = CompileDirDataWriter(mgrType, dirDataField);
             var shiftShadow = CompileShadowDataShifter();
             var shiftDir = CompileDirectionalDataShifter();
-            var shadowUploader = CompileShadowBufferUploader(mgrType, shadowBufField);
-            var dirUploader = CompileDirBufferUploader(mgrType, dirBufField);
+            var shadowUploader = CompileUploader<ShadowBufferUploader>(shadowBufField,
+                FindGenericSetDataListMethod(shadowBufField.FieldType, typeof(TShadowData)));
+            var dirUploader = CompileUploader<DirBufferUploader>(dirBufField,
+                dirBufField.FieldType.GetMethod("SetData", BindingFlags.Instance | BindingFlags.Public,
+                    null, new[] { typeof(Array) }, null));
 
             if (getList == null || readDir == null || writeDir == null ||
                 shiftShadow == null || shiftDir == null)
@@ -485,52 +488,26 @@ namespace Ugevr
 
         static DirDataReader CompileDirDataReader(Type mgrType, FieldInfo dirDataField)
         {
-            try
+            return SrpReflection.TryCompile<DirDataReader>("Ugevr_ReadHdrpDirData", il =>
             {
-                var dm = new DynamicMethod(
-                    "Ugevr_ReadHdrpDirData",
-                    typeof(void),
-                    new[] { typeof(object), typeof(TDirectionalData).MakeByRefType() },
-                    typeof(HdrpShadowPassSuppressor).Module,
-                    true);
-                var il = dm.GetILGenerator();
                 il.Emit(OpCodes.Ldarg_1);
                 il.Emit(OpCodes.Ldarg_0);
                 il.Emit(OpCodes.Castclass, mgrType);
                 il.Emit(OpCodes.Ldfld, dirDataField);
                 il.Emit(OpCodes.Stobj, typeof(TDirectionalData));
-                il.Emit(OpCodes.Ret);
-                return (DirDataReader)dm.CreateDelegate(typeof(DirDataReader));
-            }
-            catch
-            {
-                return null;
-            }
+            });
         }
 
         static DirDataWriter CompileDirDataWriter(Type mgrType, FieldInfo dirDataField)
         {
-            try
+            return SrpReflection.TryCompile<DirDataWriter>("Ugevr_WriteHdrpDirData", il =>
             {
-                var dm = new DynamicMethod(
-                    "Ugevr_WriteHdrpDirData",
-                    typeof(void),
-                    new[] { typeof(object), typeof(TDirectionalData).MakeByRefType() },
-                    typeof(HdrpShadowPassSuppressor).Module,
-                    true);
-                var il = dm.GetILGenerator();
                 il.Emit(OpCodes.Ldarg_0);
                 il.Emit(OpCodes.Castclass, mgrType);
                 il.Emit(OpCodes.Ldarg_1);
                 il.Emit(OpCodes.Ldobj, typeof(TDirectionalData));
                 il.Emit(OpCodes.Stfld, dirDataField);
-                il.Emit(OpCodes.Ret);
-                return (DirDataWriter)dm.CreateDelegate(typeof(DirDataWriter));
-            }
-            catch
-            {
-                return null;
-            }
+            });
         }
 
         static ShadowDataShifter CompileShadowDataShifter()
@@ -553,15 +530,8 @@ namespace Ugevr
                 "ShiftShadowDataCore", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
             if (helper == null) return null;
 
-            try
+            return SrpReflection.TryCompile<ShadowDataShifter>("Ugevr_ShiftHdrpShadowData", il =>
             {
-                var dm = new DynamicMethod(
-                    "Ugevr_ShiftHdrpShadowData",
-                    typeof(void),
-                    new[] { typeof(TShadowData).MakeByRefType(), typeof(Vector3) },
-                    typeof(HdrpShadowPassSuppressor).Module,
-                    true);
-                var il = dm.GetILGenerator();
                 il.Emit(OpCodes.Ldarg_0);
                 il.Emit(OpCodes.Ldfld, rot0);
                 il.Emit(OpCodes.Ldarg_0);
@@ -574,13 +544,7 @@ namespace Ugevr
                 il.Emit(OpCodes.Ldflda, shadowToWorld);
                 il.Emit(OpCodes.Ldarg_1);
                 il.Emit(OpCodes.Call, helper);
-                il.Emit(OpCodes.Ret);
-                return (ShadowDataShifter)dm.CreateDelegate(typeof(ShadowDataShifter));
-            }
-            catch
-            {
-                return null;
-            }
+            });
         }
 
         static DirectionalDataShifter CompileDirectionalDataShifter()
@@ -598,15 +562,8 @@ namespace Ugevr
                 "ShiftFixedSphereCascadesCore", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
             if (helper == null) return null;
 
-            try
+            return SrpReflection.TryCompile<DirectionalDataShifter>("Ugevr_ShiftHdrpDirSpheres", il =>
             {
-                var dm = new DynamicMethod(
-                    "Ugevr_ShiftHdrpDirSpheres",
-                    typeof(void),
-                    new[] { typeof(TDirectionalData).MakeByRefType(), typeof(Vector3) },
-                    typeof(HdrpShadowPassSuppressor).Module,
-                    true);
-                var il = dm.GetILGenerator();
                 var pinnedFloat = il.DeclareLocal(typeof(float).MakeByRefType(), true);
 
                 il.Emit(OpCodes.Ldarg_0);
@@ -622,76 +579,20 @@ namespace Ugevr
                 il.Emit(OpCodes.Ldc_I4_0);
                 il.Emit(OpCodes.Conv_U);
                 il.Emit(OpCodes.Stloc, pinnedFloat);
-                il.Emit(OpCodes.Ret);
-                return (DirectionalDataShifter)dm.CreateDelegate(typeof(DirectionalDataShifter));
-            }
-            catch
-            {
-                return null;
-            }
+            });
         }
 
-        static ShadowBufferUploader CompileShadowBufferUploader(Type mgrType, FieldInfo shadowBufField)
+        static T CompileUploader<T>(FieldInfo buffer, MethodInfo setData) where T : Delegate
         {
-            MethodInfo setDataListMethod = FindGenericSetDataListMethod(shadowBufField.FieldType, typeof(TShadowData));
-            if (setDataListMethod == null)
-                return null;
-
-            try
+            if (setData == null) return null;
+            return SrpReflection.TryCompile<T>("Upload_" + buffer.Name, il =>
             {
-                var dm = new DynamicMethod(
-                    "Ugevr_UploadHdrpShadowDataBuffer",
-                    typeof(void),
-                    new[] { typeof(object), typeof(List<TShadowData>) },
-                    typeof(HdrpShadowPassSuppressor).Module,
-                    true);
-                var il = dm.GetILGenerator();
                 il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, mgrType);
-                il.Emit(OpCodes.Ldfld, shadowBufField);
+                il.Emit(OpCodes.Castclass, buffer.DeclaringType);
+                il.Emit(OpCodes.Ldfld, buffer);
                 il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Callvirt, setDataListMethod);
-                il.Emit(OpCodes.Ret);
-                return (ShadowBufferUploader)dm.CreateDelegate(typeof(ShadowBufferUploader));
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        static DirBufferUploader CompileDirBufferUploader(Type mgrType, FieldInfo dirBufField)
-        {
-            MethodInfo setDataArrayMethod = dirBufField.FieldType.GetMethod(
-                "SetData",
-                BindingFlags.Instance | BindingFlags.Public,
-                null,
-                new[] { typeof(Array) },
-                null);
-            if (setDataArrayMethod == null)
-                return null;
-
-            try
-            {
-                var dm = new DynamicMethod(
-                    "Ugevr_UploadHdrpDirDataBuffer",
-                    typeof(void),
-                    new[] { typeof(object), typeof(TDirectionalData[]) },
-                    typeof(HdrpShadowPassSuppressor).Module,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, mgrType);
-                il.Emit(OpCodes.Ldfld, dirBufField);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Callvirt, setDataArrayMethod);
-                il.Emit(OpCodes.Ret);
-                return (DirBufferUploader)dm.CreateDelegate(typeof(DirBufferUploader));
-            }
-            catch
-            {
-                return null;
-            }
+                il.Emit(OpCodes.Callvirt, setData);
+            });
         }
 
         static MethodInfo FindGenericSetDataListMethod(Type bufferType, Type elemType)
@@ -772,7 +673,7 @@ namespace Ugevr
         readonly Func<object, object> getCascadeAtlas;
         readonly Func<object, object> getPunctualAtlas;
         readonly Action<object, Vector4[]> readDirectionalSphereCascades;
-        readonly Func<object, int, int[], int> readShadowRequestIdentities;
+        readonly Func<object, int, int> readDirectionalLightIndex;
         readonly Func<int> getCameraRelativeRendering;
         readonly HdrpShadowBufferAdapter bufferAdapter;
 
@@ -785,14 +686,12 @@ namespace Ugevr
         readonly Func<object, object> getPassDataShadowRequestsList;
 
         readonly Vector4[] scratchDirectionalSpheres = new Vector4[StereoShadowCascadePlanner.MaxCascades];
-        readonly int[] capturedIds = new int[StereoShadowCascadePlanner.MaxCascades * 3];
-        readonly int[] scratchIds = new int[StereoShadowCascadePlanner.MaxCascades * 3];
 
         // These are HDRP resources. Frame, camera and light authorization belongs to SrpShadowCapture.
         struct ShadowPass
         {
             internal object Manager, Atlas, ShadowBuffer, DirectionalBuffer, AtlasRequests;
-            internal int Count, Width, Height, Light;
+            internal int Count, Width, Height, Light, LightIndex;
             internal Vector3 Position;
         }
 
@@ -965,12 +864,12 @@ namespace Ugevr
                 cascadeAtlasField == null || punctualAtlasField == null)
                 return;
 
-            getShadowRequestCount = HdrpShadowPassSuppressor.CompileFieldGetter<int>(mgrType, reqCountField);
-            getCascadeCount = HdrpShadowPassSuppressor.CompileFieldGetter<int>(mgrType, cascadeCountField);
-            getShadowDataBuffer = HdrpShadowPassSuppressor.CompileFieldGetter<object>(mgrType, shadowBufField);
-            getDirectionalShadowDataBuffer = HdrpShadowPassSuppressor.CompileFieldGetter<object>(mgrType, dirBufField);
-            getCascadeAtlas = HdrpShadowPassSuppressor.CompileFieldGetter<object>(mgrType, cascadeAtlasField);
-            getPunctualAtlas = HdrpShadowPassSuppressor.CompileFieldGetter<object>(mgrType, punctualAtlasField);
+            getShadowRequestCount = SrpReflection.TryBindFieldGetter<int>(reqCountField);
+            getCascadeCount = SrpReflection.TryBindFieldGetter<int>(cascadeCountField);
+            getShadowDataBuffer = SrpReflection.TryBindFieldGetter<object>(shadowBufField);
+            getDirectionalShadowDataBuffer = SrpReflection.TryBindFieldGetter<object>(dirBufField);
+            getCascadeAtlas = SrpReflection.TryBindFieldGetter<object>(cascadeAtlasField);
+            getPunctualAtlas = SrpReflection.TryBindFieldGetter<object>(punctualAtlasField);
             readDirectionalSphereCascades = CompileDirectionalSphereCascadeReader(mgrType);
 
             if (getShadowRequestCount == null || getCascadeCount == null ||
@@ -995,8 +894,8 @@ namespace Ugevr
             if (hasNonRgPath)
             {
                 isRenderGraphMode = false;
-                readShadowRequestIdentities = CompileShadowRequestIdentityReader(mgrType, false);
-                if (readShadowRequestIdentities == null) return;
+                readDirectionalLightIndex = BindDirectionalLightIndex(mgrType, false);
+                if (readDirectionalLightIndex == null) return;
 
                 if (isCameraRelative)
                 {
@@ -1046,8 +945,8 @@ namespace Ugevr
 
             // Otherwise try HDRP 14 RenderGraph path (Lethal Company HDRP 14.0.12 verified).
             isRenderGraphMode = true;
-            readShadowRequestIdentities = CompileShadowRequestIdentityReader(mgrType, true);
-            if (readShadowRequestIdentities == null) return;
+            readDirectionalLightIndex = BindDirectionalLightIndex(mgrType, true);
+            if (readDirectionalLightIndex == null) return;
 
             bufferAdapter = HdrpShadowBufferAdapter.TryCreate(mgrType, true);
             if (bufferAdapter == null) return;
@@ -1076,15 +975,9 @@ namespace Ugevr
             var atlasReqsField = FindFieldInHierarchy(cascadeAtlasField.FieldType, "m_ShadowRequests");
             var atlasSharedField = FindFieldInHierarchy(cascadeAtlasField.FieldType, "m_UseSharedTexture");
             var atlasBlurField = FindFieldInHierarchy(cascadeAtlasField.FieldType, "m_BlurAlgorithm");
-            if (atlasReqsField == null || atlasSharedField == null || atlasSharedField.FieldType != typeof(bool) ||
-                atlasBlurField == null || (!atlasBlurField.FieldType.IsEnum && atlasBlurField.FieldType != typeof(int)))
-                return;
-            if (atlasBlurField.FieldType.IsEnum && Enum.GetUnderlyingType(atlasBlurField.FieldType) != typeof(int))
-                return;
-
-            getAtlasShadowRequestsList = HdrpShadowPassSuppressor.CompileFieldGetter<object>(atlasReqsField.DeclaringType, atlasReqsField);
-            getAtlasUseSharedTexture = HdrpShadowPassSuppressor.CompileFieldGetter<bool>(atlasSharedField.DeclaringType, atlasSharedField);
-            getAtlasBlurAlgorithm = CompileIntOrEnumFieldGetter(atlasBlurField.DeclaringType, atlasBlurField);
+            getAtlasShadowRequestsList = SrpReflection.TryBindFieldGetter<object>(atlasReqsField);
+            getAtlasUseSharedTexture = SrpReflection.TryBindFieldGetter<bool>(atlasSharedField);
+            getAtlasBlurAlgorithm = CompileIntOrEnumFieldGetter(atlasBlurField);
             getAtlasWidth = BindIntPropertyOrFieldGetter(cascadeAtlasField.FieldType, "width");
             getAtlasHeight = BindIntPropertyOrFieldGetter(cascadeAtlasField.FieldType, "height");
             if (getAtlasShadowRequestsList == null || getAtlasUseSharedTexture == null ||
@@ -1112,8 +1005,7 @@ namespace Ugevr
             if (rgAtlasRenderShadowMapsFuncMethod == null || passDataShadowReqsField == null)
                 return;
 
-            getPassDataShadowRequestsList = HdrpShadowPassSuppressor.CompileFieldGetter<object>(
-                passDataShadowReqsField.DeclaringType, passDataShadowReqsField);
+            getPassDataShadowRequestsList = SrpReflection.TryBindFieldGetter<object>(passDataShadowReqsField);
             if (getPassDataShadowRequestsList == null)
                 return;
 
@@ -1250,8 +1142,8 @@ namespace Ugevr
                     !getAtlasUseSharedTexture(pass.Atlas) || getAtlasBlurAlgorithm(pass.Atlas) != 0) return false;
             }
 
-            return readShadowRequestIdentities(manager, count, scratchIds) == count &&
-                IsDirectionalCascadeOnlyRequests(scratchIds, count);
+            pass.LightIndex = readDirectionalLightIndex(manager, count);
+            return pass.LightIndex >= 0;
         }
 
         bool ReadPass<T>(object manager, object hdCamera,
@@ -1263,21 +1155,14 @@ namespace Ugevr
                 pass.Position = getHdCameraWorldPos(hdCamera);
                 if (!IsFinite(pass.Position)) return false;
             }
-            pass.Light = readLight(ref results, scratchIds[0]);
+            pass.Light = readLight(ref results, pass.LightIndex);
             return pass.Light != 0;
         }
 
         bool SameResources(in ShadowPass pass) =>
             ReferenceEquals(source.Atlas, pass.Atlas) && ReferenceEquals(source.ShadowBuffer, pass.ShadowBuffer) &&
             ReferenceEquals(source.DirectionalBuffer, pass.DirectionalBuffer) && source.Width == pass.Width &&
-            source.Height == pass.Height && source.Count == pass.Count && SameRequests(pass.Count);
-
-        bool SameRequests(int count)
-        {
-            for (int i = 0; i < count * 3; ++i)
-                if (scratchIds[i] != capturedIds[i]) return false;
-            return true;
-        }
+            source.Height == pass.Height && source.Count == pass.Count && source.LightIndex == pass.LightIndex;
 
         bool PrepareLeft<T>(object manager, object hdCamera,
             SrpVisibleLightIdentity.RefIndexedIntReader<T> readLight, ref T results)
@@ -1291,7 +1176,6 @@ namespace Ugevr
             if ((isCameraRelative || isRenderGraphMode) && !bufferAdapter.SnapshotEye0(manager, pass.Count))
                 return false;
 
-            Array.Copy(scratchIds, capturedIds, pass.Count * 3);
             source = pass;
             preparedGeneration = generation;
             if (!isRenderGraphMode) return Publish();
@@ -1709,28 +1593,17 @@ namespace Ugevr
             return null;
         }
 
-        static Func<object, int> CompileIntOrEnumFieldGetter(Type declaringType, FieldInfo field)
+        static Func<object, int> CompileIntOrEnumFieldGetter(FieldInfo field)
         {
-            if (declaringType == null || field == null) return null;
-            try
+            if (field == null || field.IsStatic) return null;
+            var type = field.FieldType;
+            if (type != typeof(int) && (!type.IsEnum || Enum.GetUnderlyingType(type) != typeof(int))) return null;
+            return SrpReflection.TryCompile<Func<object, int>>("Ugevr_GetIntField_" + field.Name, il =>
             {
-                var dm = new DynamicMethod(
-                    "Ugevr_GetIntField_" + field.Name,
-                    typeof(int),
-                    new[] { typeof(object) },
-                    typeof(HdrpShadowPassSuppressor).Module,
-                    true);
-                var il = dm.GetILGenerator();
                 il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, declaringType);
+                il.Emit(OpCodes.Castclass, field.DeclaringType);
                 il.Emit(OpCodes.Ldfld, field);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, int>)dm.CreateDelegate(typeof(Func<object, int>));
-            }
-            catch
-            {
-                return null;
-            }
+            });
         }
 
         static Func<object, int> BindIntPropertyOrFieldGetter(Type type, string name)
@@ -1739,32 +1612,14 @@ namespace Ugevr
             for (Type t = type; t != null && t != typeof(object); t = t.BaseType)
             {
                 var prop = t.GetProperty(name, flags);
-                if (prop != null && prop.PropertyType == typeof(int))
+                if (prop?.PropertyType == typeof(int) && prop.GetGetMethod(true) != null)
                 {
-                    var getter = prop.GetGetMethod(true);
-                    if (getter != null)
-                    {
-                        try
-                        {
-                            var dm = new DynamicMethod(
-                                "Ugevr_GetIntProp_" + name,
-                                typeof(int),
-                                new[] { typeof(object) },
-                                typeof(HdrpShadowPassSuppressor).Module,
-                                true);
-                            var il = dm.GetILGenerator();
-                            il.Emit(OpCodes.Ldarg_0);
-                            il.Emit(OpCodes.Castclass, t);
-                            il.Emit(getter.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, getter);
-                            il.Emit(OpCodes.Ret);
-                            return (Func<object, int>)dm.CreateDelegate(typeof(Func<object, int>));
-                        }
-                        catch { return null; }
-                    }
+                    try { return SrpReflection.BindGetter<int>(t, prop, true); }
+                    catch { return null; }
                 }
                 var field = t.GetField(name, flags);
                 if (field != null && field.FieldType == typeof(int))
-                    return HdrpShadowPassSuppressor.CompileFieldGetter<int>(t, field);
+                    return SrpReflection.TryBindFieldGetter<int>(field);
             }
             return null;
         }
@@ -1778,23 +1633,13 @@ namespace Ugevr
                 var worldPosField = viewConstField.FieldType.GetField("worldSpaceCameraPos", instAny);
                 if (worldPosField == null || worldPosField.FieldType != typeof(Vector3))
                     return null;
-                try
+                return SrpReflection.TryCompile<Func<object, Vector3>>("Ugevr_GetHdCamWorldPos", il =>
                 {
-                    var dm = new DynamicMethod(
-                        "Ugevr_GetHdCamWorldPos",
-                        typeof(Vector3),
-                        new[] { typeof(object) },
-                        typeof(HdrpShadowPassSuppressor).Module,
-                        true);
-                    var il = dm.GetILGenerator();
                     il.Emit(OpCodes.Ldarg_0);
                     il.Emit(OpCodes.Castclass, hdCamType);
                     il.Emit(OpCodes.Ldflda, viewConstField);
                     il.Emit(OpCodes.Ldfld, worldPosField);
-                    il.Emit(OpCodes.Ret);
-                    return (Func<object, Vector3>)dm.CreateDelegate(typeof(Func<object, Vector3>));
-                }
-                catch { return null; }
+                });
             }
 
             var viewConstProp = hdCamType.GetProperty("mainViewConstants", instAny);
@@ -1804,15 +1649,8 @@ namespace Ugevr
                 var worldPosField = viewConstProp.PropertyType.GetField("worldSpaceCameraPos", instAny);
                 if (getter == null || worldPosField == null || worldPosField.FieldType != typeof(Vector3))
                     return null;
-                try
+                return SrpReflection.TryCompile<Func<object, Vector3>>("Ugevr_GetHdCamWorldPosProp", il =>
                 {
-                    var dm = new DynamicMethod(
-                        "Ugevr_GetHdCamWorldPosProp",
-                        typeof(Vector3),
-                        new[] { typeof(object) },
-                        typeof(HdrpShadowPassSuppressor).Module,
-                        true);
-                    var il = dm.GetILGenerator();
                     var local = il.DeclareLocal(viewConstProp.PropertyType);
                     il.Emit(OpCodes.Ldarg_0);
                     il.Emit(OpCodes.Castclass, hdCamType);
@@ -1820,10 +1658,7 @@ namespace Ugevr
                     il.Emit(OpCodes.Stloc, local);
                     il.Emit(OpCodes.Ldloca, local);
                     il.Emit(OpCodes.Ldfld, worldPosField);
-                    il.Emit(OpCodes.Ret);
-                    return (Func<object, Vector3>)dm.CreateDelegate(typeof(Func<object, Vector3>));
-                }
-                catch { return null; }
+                });
             }
             return null;
         }
@@ -1891,24 +1726,6 @@ namespace Ugevr
                 BindingFlags.Static | BindingFlags.Public);
         }
 
-        static bool IsDirectionalCascadeOnlyRequests(int[] packedIds, int count)
-        {
-            if (packedIds == null || count <= 0 || packedIds.Length < count * 3)
-                return false;
-            int expectedLight = packedIds[0];
-            for (int i = 0; i < count; ++i)
-            {
-                int o = i * 3;
-                int lightIndex = packedIds[o + 0];
-                int shadowIndex = packedIds[o + 1];
-                int mapType = packedIds[o + 2];
-                // ShadowMapType.CascadedDirectional == 0; require single directional light and sequential cascade slots.
-                if (mapType != 0 || shadowIndex != i || lightIndex != expectedLight)
-                    return false;
-            }
-            return true;
-        }
-
         static Type ResolveHdrpShaderConfigType(Assembly hdrpAsm)
         {
             const string fullName = "UnityEngine.Rendering.HighDefinition.ShaderConfig";
@@ -1927,188 +1744,55 @@ namespace Ugevr
             if (type == null || string.IsNullOrEmpty(fieldName)) return null;
             var field = type.GetField(fieldName, BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
             if (field == null || field.FieldType != typeof(int)) return null;
-            try
+            return SrpReflection.TryCompile<Func<int>>("Ugevr_GetStaticInt_" + fieldName, il =>
             {
-                var dm = new DynamicMethod(
-                    "Ugevr_GetStaticInt_" + fieldName,
-                    typeof(int),
-                    Type.EmptyTypes,
-                    typeof(HdrpShadowPassSuppressor).Module,
-                    true);
-                var il = dm.GetILGenerator();
                 il.Emit(OpCodes.Ldsfld, field);
-                il.Emit(OpCodes.Ret);
-                return (Func<int>)dm.CreateDelegate(typeof(Func<int>));
-            }
-            catch
-            {
-                return null;
-            }
+            });
         }
 
-        static Func<object, int, int[], int> CompileShadowRequestIdentityReader(Type mgrType, bool requireCacheFlags)
+        static Func<object, int, int> BindDirectionalLightIndex(Type mgrType, bool requireCacheFlags)
         {
-            const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-            var reqsField = mgrType.GetField("m_ShadowRequests", instAny);
-            if (reqsField == null || !reqsField.FieldType.IsArray)
-                return null;
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            var field = mgrType.GetField("m_ShadowRequests", flags);
+            var requests = SrpReflection.TryBindFieldGetter<object[]>(field);
+            if (requests == null) return null;
 
-            var reqType = reqsField.FieldType.GetElementType();
-            if (reqType == null || reqType.IsValueType)
-                return null;
+            var type = field.FieldType.GetElementType();
+            var light = SrpReflection.TryBindFieldGetter<int>(type.GetField("lightIndex", flags));
+            var slot = SrpReflection.TryBindFieldGetter<int>(type.GetField("shadowIndex", flags));
+            var map = CompileIntOrEnumFieldGetter(type.GetField("shadowMapType", flags));
+            if (light == null || slot == null || map == null) return null;
 
-            var lightIdxField = reqType.GetField("lightIndex", instAny);
-            var shadowIdxField = reqType.GetField("shadowIndex", instAny);
-            var mapTypeField = reqType.GetField("shadowMapType", instAny);
-            if (lightIdxField == null || lightIdxField.FieldType != typeof(int) ||
-                shadowIdxField == null || shadowIdxField.FieldType != typeof(int) ||
-                mapTypeField == null || (!mapTypeField.FieldType.IsEnum && mapTypeField.FieldType != typeof(int)))
-                return null;
-            if (mapTypeField.FieldType.IsEnum && Enum.GetUnderlyingType(mapTypeField.FieldType) != typeof(int))
-                return null;
-
-            var isInCachedField = reqType.GetField("isInCachedAtlas", instAny);
-            var isMixedCachedField = reqType.GetField("isMixedCached", instAny);
-            var shouldUseCachedField = reqType.GetField("shouldUseCachedShadowData", instAny);
-            if (requireCacheFlags &&
-                (isInCachedField == null || isInCachedField.FieldType != typeof(bool) ||
-                 isMixedCachedField == null || isMixedCachedField.FieldType != typeof(bool) ||
-                 shouldUseCachedField == null || shouldUseCachedField.FieldType != typeof(bool)))
-                return null;
-
-            try
+            // HDRP 14 requires all three flags. Older versions may expose a subset.
+            var cacheFlags = new List<Func<object, bool>>(3);
+            foreach (var name in new[] { "isInCachedAtlas", "isMixedCached", "shouldUseCachedShadowData" })
             {
-                // int Read(object mgr, int count, int[] dst) -> returns count read, or -1 if null/too short/cached.
-                var dm = new DynamicMethod(
-                    "Ugevr_ReadHdrpShadowRequestIds",
-                    typeof(int),
-                    new[] { typeof(object), typeof(int), typeof(int[]) },
-                    typeof(HdrpShadowPassSuppressor).Module,
-                    true);
-                var il = dm.GetILGenerator();
-                var arrLocal = il.DeclareLocal(reqsField.FieldType);
-                var idxLocal = il.DeclareLocal(typeof(int));
-                var elemLocal = il.DeclareLocal(reqType);
-                var failLabel = il.DefineLabel();
-                var loopCheck = il.DefineLabel();
-                var loopBody = il.DefineLabel();
-
-                // arr = ((HDShadowManager)mgr).m_ShadowRequests;
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, mgrType);
-                il.Emit(OpCodes.Ldfld, reqsField);
-                il.Emit(OpCodes.Stloc, arrLocal);
-
-                // if (arr == null || dst == null || count < 0 || arr.Length < count || dst.Length < count * 3) return -1;
-                il.Emit(OpCodes.Ldloc, arrLocal);
-                il.Emit(OpCodes.Brfalse, failLabel);
-                il.Emit(OpCodes.Ldarg_2);
-                il.Emit(OpCodes.Brfalse, failLabel);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Ldc_I4_0);
-                il.Emit(OpCodes.Blt, failLabel);
-                il.Emit(OpCodes.Ldloc, arrLocal);
-                il.Emit(OpCodes.Ldlen);
-                il.Emit(OpCodes.Conv_I4);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Blt, failLabel);
-                il.Emit(OpCodes.Ldarg_2);
-                il.Emit(OpCodes.Ldlen);
-                il.Emit(OpCodes.Conv_I4);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Ldc_I4_3);
-                il.Emit(OpCodes.Mul);
-                il.Emit(OpCodes.Blt, failLabel);
-
-                // for (int i = 0; i < count; ++i)
-                il.Emit(OpCodes.Ldc_I4_0);
-                il.Emit(OpCodes.Stloc, idxLocal);
-                il.Emit(OpCodes.Br, loopCheck);
-
-                il.MarkLabel(loopBody);
-                // elem = arr[i]; if (elem == null) return -1;
-                il.Emit(OpCodes.Ldloc, arrLocal);
-                il.Emit(OpCodes.Ldloc, idxLocal);
-                il.Emit(OpCodes.Ldelem_Ref);
-                il.Emit(OpCodes.Stloc, elemLocal);
-                il.Emit(OpCodes.Ldloc, elemLocal);
-                il.Emit(OpCodes.Brfalse, failLabel);
-
-                // Fail closed if any active request uses cached/mixed shadow atlas data (HDRP 14).
-                if (isInCachedField != null && isInCachedField.FieldType == typeof(bool))
-                {
-                    il.Emit(OpCodes.Ldloc, elemLocal);
-                    il.Emit(OpCodes.Ldfld, isInCachedField);
-                    il.Emit(OpCodes.Brtrue, failLabel);
-                }
-                if (isMixedCachedField != null && isMixedCachedField.FieldType == typeof(bool))
-                {
-                    il.Emit(OpCodes.Ldloc, elemLocal);
-                    il.Emit(OpCodes.Ldfld, isMixedCachedField);
-                    il.Emit(OpCodes.Brtrue, failLabel);
-                }
-                if (shouldUseCachedField != null && shouldUseCachedField.FieldType == typeof(bool))
-                {
-                    il.Emit(OpCodes.Ldloc, elemLocal);
-                    il.Emit(OpCodes.Ldfld, shouldUseCachedField);
-                    il.Emit(OpCodes.Brtrue, failLabel);
-                }
-
-                // dst[i*3 + 0] = elem.lightIndex;
-                il.Emit(OpCodes.Ldarg_2);
-                il.Emit(OpCodes.Ldloc, idxLocal);
-                il.Emit(OpCodes.Ldc_I4_3);
-                il.Emit(OpCodes.Mul);
-                il.Emit(OpCodes.Ldloc, elemLocal);
-                il.Emit(OpCodes.Ldfld, lightIdxField);
-                il.Emit(OpCodes.Stelem_I4);
-
-                // dst[i*3 + 1] = elem.shadowIndex;
-                il.Emit(OpCodes.Ldarg_2);
-                il.Emit(OpCodes.Ldloc, idxLocal);
-                il.Emit(OpCodes.Ldc_I4_3);
-                il.Emit(OpCodes.Mul);
-                il.Emit(OpCodes.Ldc_I4_1);
-                il.Emit(OpCodes.Add);
-                il.Emit(OpCodes.Ldloc, elemLocal);
-                il.Emit(OpCodes.Ldfld, shadowIdxField);
-                il.Emit(OpCodes.Stelem_I4);
-
-                // dst[i*3 + 2] = (int)elem.shadowMapType;
-                il.Emit(OpCodes.Ldarg_2);
-                il.Emit(OpCodes.Ldloc, idxLocal);
-                il.Emit(OpCodes.Ldc_I4_3);
-                il.Emit(OpCodes.Mul);
-                il.Emit(OpCodes.Ldc_I4_2);
-                il.Emit(OpCodes.Add);
-                il.Emit(OpCodes.Ldloc, elemLocal);
-                il.Emit(OpCodes.Ldfld, mapTypeField);
-                il.Emit(OpCodes.Stelem_I4);
-
-                // ++i
-                il.Emit(OpCodes.Ldloc, idxLocal);
-                il.Emit(OpCodes.Ldc_I4_1);
-                il.Emit(OpCodes.Add);
-                il.Emit(OpCodes.Stloc, idxLocal);
-
-                il.MarkLabel(loopCheck);
-                il.Emit(OpCodes.Ldloc, idxLocal);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Blt, loopBody);
-
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Ret);
-
-                il.MarkLabel(failLabel);
-                il.Emit(OpCodes.Ldc_I4_M1);
-                il.Emit(OpCodes.Ret);
-
-                return (Func<object, int, int[], int>)dm.CreateDelegate(typeof(Func<object, int, int[], int>));
+                var flag = type.GetField(name, flags);
+                if (!requireCacheFlags && flag?.FieldType != typeof(bool)) continue;
+                var read = SrpReflection.TryBindFieldGetter<bool>(flag);
+                if (read == null) return null;
+                cacheFlags.Add(read);
             }
-            catch
+
+            // Every accepted request is (same light, sequential slot, CascadedDirectional).
+            // Count and light index therefore identify the entire ordered set.
+            return (manager, count) =>
             {
-                return null;
-            }
+                var entries = requests(manager);
+                if (entries == null || entries.Length < count) return -1;
+                int index = -1;
+                for (int i = 0; i < count; ++i)
+                {
+                    var request = entries[i];
+                    if (request == null || slot(request) != i || map(request) != 0) return -1;
+                    foreach (var cached in cacheFlags)
+                        if (cached(request)) return -1;
+                    int current = light(request);
+                    if (i == 0) index = current;
+                    else if (current != index) return -1;
+                }
+                return index;
+            };
         }
 
         internal static FieldInfo ValidateFixedFloatBuffer(
@@ -2177,15 +1861,8 @@ namespace Ugevr
             if (fx == null || fy == null || fz == null || fw == null)
                 return null;
 
-            try
+            return SrpReflection.TryCompile<Action<object, Vector4[]>>("Ugevr_ReadHdrpDirectionalSpheres", il =>
             {
-                var dm = new DynamicMethod(
-                    "Ugevr_ReadHdrpDirectionalSpheres",
-                    typeof(void),
-                    new[] { typeof(object), typeof(Vector4[]) },
-                    typeof(HdrpShadowPassSuppressor).Module,
-                    true);
-                var il = dm.GetILGenerator();
                 var pinnedFloat = il.DeclareLocal(typeof(float).MakeByRefType(), true);
                 var vecFields = new[] { fx, fy, fz, fw };
 
@@ -2220,20 +1897,7 @@ namespace Ugevr
                 il.Emit(OpCodes.Ldc_I4_0);
                 il.Emit(OpCodes.Conv_U);
                 il.Emit(OpCodes.Stloc, pinnedFloat);
-                il.Emit(OpCodes.Ret);
-                return (Action<object, Vector4[]>)dm.CreateDelegate(typeof(Action<object, Vector4[]>));
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        internal static Func<object, T> CompileFieldGetter<T>(Type ownerType, FieldInfo field)
-        {
-            if (ownerType == null || field == null) return null;
-            try { return SrpReflection.BindFieldGetter<T>(field, false); }
-            catch { return null; }
+            });
         }
 
         internal static Func<object, Camera> BindCameraAccessor(Type hdCamType)
@@ -2241,7 +1905,7 @@ namespace Ugevr
             const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
             var field = hdCamType.GetField("camera", instAny);
             if (field != null && field.FieldType == typeof(Camera))
-                return HdrpShadowPassSuppressor.CompileFieldGetter<Camera>(hdCamType, field);
+                return SrpReflection.TryBindFieldGetter<Camera>(field);
 
             var prop = hdCamType.GetProperty("camera", instAny);
             if (prop != null && prop.PropertyType == typeof(Camera))
@@ -2667,197 +2331,116 @@ namespace Ugevr
             return true;
         }
 
-        static bool TryMatchGenericList(Type type, out Type elementType)
+        internal static Delegate CompileReferenceCullResultsCopier(Type type)
         {
-            elementType = null;
-            if (type == null || !type.IsGenericType || type.GetGenericTypeDefinition() != typeof(List<>))
-                return false;
-            elementType = type.GetGenericArguments()[0];
-            return true;
-        }
-
-        static bool TryMatchSingleListWrapper(Type type, out FieldInfo innerListField, out Type elementType)
-        {
-            innerListField = null;
-            elementType = null;
-            if (type == null) return false;
-            const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-            var fields = type.GetFields(instAny);
-            if (fields.Length != 1) return false;
-            if (!TryMatchGenericList(fields[0].FieldType, out elementType))
-                return false;
-            if (!type.IsValueType && type.GetConstructor(instAny, null, Type.EmptyTypes, null) == null)
-                return false;
-            innerListField = fields[0];
-            return true;
-        }
-
-        static Delegate CompileReferenceCullResultsCopier(Type hdCullResultsType)
-        {
-            const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-            var fields = hdCullResultsType.GetFields(instAny);
-            Type cullingResultsFieldType = null;
-            for (int i = 0; i < fields.Length; ++i)
-            {
-                if (fields[i].Name == "cullingResults" && fields[i].FieldType.IsValueType)
-                {
-                    cullingResultsFieldType = fields[i].FieldType;
-                    break;
-                }
-            }
-            if (cullingResultsFieldType == null)
-                return null;
-
-            Type nullableCullingResultsType = typeof(Nullable<>).MakeGenericType(cullingResultsFieldType);
-            var valueCopyFields = new List<FieldInfo>(fields.Length);
-            var directListFields = new List<KeyValuePair<FieldInfo, Type>>();
-            var wrapperListFields = new List<KeyValuePair<FieldInfo, FieldInfo>>();
-            var wrapperElemTypes = new List<Type>();
-
-            for (int i = 0; i < fields.Length; ++i)
-            {
-                var f = fields[i];
-                if (f.FieldType == cullingResultsFieldType ||
-                    f.FieldType == nullableCullingResultsType ||
-                    IsUnmanagedValueType(f.FieldType))
-                {
-                    valueCopyFields.Add(f);
-                    continue;
-                }
-
-                Type listElem;
-                if (TryMatchGenericList(f.FieldType, out listElem))
-                {
-                    directListFields.Add(new KeyValuePair<FieldInfo, Type>(f, listElem));
-                    continue;
-                }
-
-                FieldInfo innerListField;
-                if (TryMatchSingleListWrapper(f.FieldType, out innerListField, out listElem))
-                {
-                    wrapperListFields.Add(new KeyValuePair<FieldInfo, FieldInfo>(f, innerListField));
-                    wrapperElemTypes.Add(listElem);
-                    continue;
-                }
-
-                // Refuse any pooled reference-type HDCullingResults layout carrying uncopyable mutable
-                // reference state (such as DecalSystem.CullResult) rather than dropping decals or aliasing.
-                return null;
-            }
-            if (valueCopyFields.Count == 0)
-                return null;
-
-            var copyListOpen = typeof(HdrpCullResultsBridge).GetMethod("CopyListContents", BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public);
-            if (copyListOpen == null) return null;
-
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
             try
             {
-                var actionType = typeof(Action<,>).MakeGenericType(hdCullResultsType, hdCullResultsType);
-                var dm = new DynamicMethod(
-                    "Ugevr_CopyHdrpClassCullResults",
-                    typeof(void),
-                    new[] { hdCullResultsType, hdCullResultsType },
-                    typeof(HdrpCullResultsBridge).Module,
-                    true);
-                var il = dm.GetILGenerator();
+                var results = type.GetField("cullingResults", flags)?.FieldType;
+                if (results == null || !results.IsValueType) return null;
+                var nullableResults = typeof(Nullable<>).MakeGenericType(results);
+                var action = typeof(Action<,>).MakeGenericType(type, type);
+                var method = SrpReflection.NewMethod(action, "Ugevr_CopyHdrpClassCullResults");
+                var il = method.GetILGenerator();
+                var copy = typeof(HdrpCullResultsBridge).GetMethod(nameof(CopyListContents),
+                    BindingFlags.Static | BindingFlags.NonPublic);
 
-                for (int i = 0; i < valueCopyFields.Count; ++i)
+                foreach (var field in type.GetFields(flags))
                 {
-                    var f = valueCopyFields[i];
-                    il.Emit(OpCodes.Ldarg_1);
-                    il.Emit(OpCodes.Ldarg_0);
-                    il.Emit(OpCodes.Ldfld, f);
-                    il.Emit(OpCodes.Stfld, f);
-                }
-
-                for (int i = 0; i < directListFields.Count; ++i)
-                {
-                    var f = directListFields[i].Key;
-                    var copyClosed = copyListOpen.MakeGenericMethod(directListFields[i].Value);
-                    il.Emit(OpCodes.Ldarg_0);
-                    il.Emit(OpCodes.Ldfld, f);
-                    il.Emit(OpCodes.Ldarg_1);
-                    il.Emit(OpCodes.Ldflda, f);
-                    il.Emit(OpCodes.Call, copyClosed);
-                }
-
-                for (int i = 0; i < wrapperListFields.Count; ++i)
-                {
-                    var outerField = wrapperListFields[i].Key;
-                    var innerField = wrapperListFields[i].Value;
-                    var copyClosed = copyListOpen.MakeGenericMethod(wrapperElemTypes[i]);
-
-                    if (outerField.FieldType.IsValueType)
+                    var t = field.FieldType;
+                    if (t == results || t == nullableResults || IsUnmanagedValueType(t))
                     {
-                        il.Emit(OpCodes.Ldarg_0);
-                        il.Emit(OpCodes.Ldflda, outerField);
-                        il.Emit(OpCodes.Ldfld, innerField);
                         il.Emit(OpCodes.Ldarg_1);
-                        il.Emit(OpCodes.Ldflda, outerField);
-                        il.Emit(OpCodes.Ldflda, innerField);
-                        il.Emit(OpCodes.Call, copyClosed);
+                        il.Emit(OpCodes.Ldarg_0);
+                        il.Emit(OpCodes.Ldfld, field);
+                        il.Emit(OpCodes.Stfld, field);
+                        continue;
                     }
-                    else
+
+                    // Only lists and single-list wrappers can be copied independently.
+                    // Reject the entire layout for other mutable state (e.g. decal results).
+                    FieldInfo wrapper = null, list = field;
+                    if (!IsList(t))
                     {
-                        var srcWrapper = il.DeclareLocal(outerField.FieldType);
-                        var dstWrapper = il.DeclareLocal(outerField.FieldType);
-                        var srcNullLabel = il.DefineLabel();
-                        var haveDstLabel = il.DefineLabel();
-                        var doneLabel = il.DefineLabel();
-                        var ctor = outerField.FieldType.GetConstructor(instAny, null, Type.EmptyTypes, null);
-
-                        il.Emit(OpCodes.Ldarg_0);
-                        il.Emit(OpCodes.Ldfld, outerField);
-                        il.Emit(OpCodes.Stloc, srcWrapper);
-                        il.Emit(OpCodes.Ldarg_1);
-                        il.Emit(OpCodes.Ldfld, outerField);
-                        il.Emit(OpCodes.Stloc, dstWrapper);
-
-                        il.Emit(OpCodes.Ldloc, srcWrapper);
-                        il.Emit(OpCodes.Brfalse, srcNullLabel);
-
-                        // Ensure dst owns an independent wrapper instance (never aliased to src).
-                        il.Emit(OpCodes.Ldloc, dstWrapper);
-                        il.Emit(OpCodes.Brfalse, haveDstLabel);
-                        il.Emit(OpCodes.Ldloc, dstWrapper);
-                        il.Emit(OpCodes.Ldloc, srcWrapper);
-                        il.Emit(OpCodes.Bne_Un, doneLabel);
-
-                        il.MarkLabel(haveDstLabel);
-                        il.Emit(OpCodes.Newobj, ctor);
-                        il.Emit(OpCodes.Stloc, dstWrapper);
-                        il.Emit(OpCodes.Ldarg_1);
-                        il.Emit(OpCodes.Ldloc, dstWrapper);
-                        il.Emit(OpCodes.Stfld, outerField);
-
-                        il.MarkLabel(doneLabel);
-                        il.Emit(OpCodes.Ldloc, srcWrapper);
-                        il.Emit(OpCodes.Ldfld, innerField);
-                        il.Emit(OpCodes.Ldloc, dstWrapper);
-                        il.Emit(OpCodes.Ldflda, innerField);
-                        il.Emit(OpCodes.Call, copyClosed);
-                        var endFieldLabel = il.DefineLabel();
-                        il.Emit(OpCodes.Br, endFieldLabel);
-
-                        il.MarkLabel(srcNullLabel);
-                        il.Emit(OpCodes.Ldloc, dstWrapper);
-                        il.Emit(OpCodes.Brfalse, endFieldLabel);
-                        il.Emit(OpCodes.Ldnull);
-                        il.Emit(OpCodes.Ldloc, dstWrapper);
-                        il.Emit(OpCodes.Ldflda, innerField);
-                        il.Emit(OpCodes.Call, copyClosed);
-
-                        il.MarkLabel(endFieldLabel);
+                        var members = t.GetFields(flags);
+                        if (members.Length != 1 || !IsList(members[0].FieldType)) return null;
+                        wrapper = field;
+                        list = members[0];
                     }
-                }
+                    var copyList = copy.MakeGenericMethod(list.FieldType.GetGenericArguments());
+                    if (wrapper != null && !t.IsValueType)
+                    {
+                        var ctor = t.GetConstructor(flags, null, Type.EmptyTypes, null);
+                        if (ctor == null) return null;
+                        EmitReferenceListCopy(il, wrapper, list, ctor, copyList);
+                        continue;
+                    }
 
+                    il.Emit(OpCodes.Ldarg_0);
+                    if (wrapper != null) il.Emit(OpCodes.Ldflda, wrapper);
+                    il.Emit(OpCodes.Ldfld, list);
+                    il.Emit(OpCodes.Ldarg_1);
+                    if (wrapper != null) il.Emit(OpCodes.Ldflda, wrapper);
+                    il.Emit(OpCodes.Ldflda, list);
+                    il.Emit(OpCodes.Call, copyList);
+                }
                 il.Emit(OpCodes.Ret);
-                return dm.CreateDelegate(actionType);
+                return method.CreateDelegate(action);
             }
-            catch
-            {
-                return null;
-            }
+            catch { return null; }
+        }
+
+        static bool IsList(Type type) => type.IsGenericType && type.GetGenericTypeDefinition() == typeof(List<>);
+
+        static void EmitReferenceListCopy(ILGenerator il, FieldInfo wrapper, FieldInfo list,
+            ConstructorInfo ctor, MethodInfo copyList)
+        {
+            var src = il.DeclareLocal(wrapper.FieldType);
+            var dst = il.DeclareLocal(wrapper.FieldType);
+            var empty = il.DefineLabel();
+            var create = il.DefineLabel();
+            var ready = il.DefineLabel();
+            var copy = il.DefineLabel();
+            var done = il.DefineLabel();
+
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldfld, wrapper);
+            il.Emit(OpCodes.Stloc, src);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldfld, wrapper);
+            il.Emit(OpCodes.Stloc, dst);
+
+            // Reuse the destination wrapper unless it is missing or shared with the source.
+            il.Emit(OpCodes.Ldloc, src);
+            il.Emit(OpCodes.Brfalse, empty);
+            il.Emit(OpCodes.Ldloc, dst);
+            il.Emit(OpCodes.Brfalse, create);
+            il.Emit(OpCodes.Ldloc, dst);
+            il.Emit(OpCodes.Ldloc, src);
+            il.Emit(OpCodes.Bne_Un, ready);
+            il.MarkLabel(create);
+            il.Emit(OpCodes.Newobj, ctor);
+            il.Emit(OpCodes.Stloc, dst);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Ldloc, dst);
+            il.Emit(OpCodes.Stfld, wrapper);
+
+            il.MarkLabel(ready);
+            il.Emit(OpCodes.Ldloc, src);
+            il.Emit(OpCodes.Ldfld, list);
+            il.Emit(OpCodes.Br, copy);
+
+            // A missing source clears stale entries without creating a new wrapper.
+            il.MarkLabel(empty);
+            il.Emit(OpCodes.Ldloc, dst);
+            il.Emit(OpCodes.Brfalse, done);
+            il.Emit(OpCodes.Ldnull);
+
+            il.MarkLabel(copy);
+            il.Emit(OpCodes.Ldloc, dst);
+            il.Emit(OpCodes.Ldflda, list);
+            il.Emit(OpCodes.Call, copyList);
+            il.MarkLabel(done);
         }
 
         static Delegate CompileOptionalUpdateSkySettings(Type skyMgrType, Type hdCamType)
@@ -2870,18 +2453,7 @@ namespace Ugevr
             try
             {
                 var actionType = typeof(Action<,>).MakeGenericType(skyMgrType, hdCamType);
-                var dm = new DynamicMethod(
-                    "Ugevr_UpdateHdrpSkySettings",
-                    typeof(void),
-                    new[] { skyMgrType, hdCamType },
-                    typeof(HdrpCullResultsBridge).Module,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(method.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, method);
-                il.Emit(OpCodes.Ret);
-                return dm.CreateDelegate(actionType);
+                return Delegate.CreateDelegate(actionType, method, false);
             }
             catch
             {

@@ -377,12 +377,7 @@ namespace Ugevr
 
         static Func<object, float> BuildPropertyGetter(Type ownerType, MethodInfo getMethod)
         {
-            var dm = new DynamicMethod(
-                "Ugevr_GetRenderScale_" + ownerType.Name,
-                typeof(float),
-                new[] { typeof(object) },
-                typeof(SrpRenderScaleSink).Module,
-                true);
+            var dm = SrpReflection.NewMethod(typeof(Func<object, float>), "Ugevr_GetRenderScale_" + ownerType.Name);
             ILGenerator il = dm.GetILGenerator();
             il.Emit(OpCodes.Ldarg_0);
             il.Emit(ownerType.IsValueType ? OpCodes.Unbox : OpCodes.Castclass, ownerType);
