@@ -113,6 +113,17 @@ static class SrpVrsPolicyWiringChecks
               SrpVrsPolicyWiring.IsEnvOptInEnabled(k => k == SrpVrsPolicyWiring.EnvEnableDynamicVrs ? "yes" : null),
             "UGEVR_SRP_DYNAMIC_VRS=1/true/yes enables dynamic VRS wiring");
 
+        check(SrpVrsPolicyWiring.IsEnabled(FoveatedRenderingPreset.Conservative, _ => null) &&
+              !SrpVrsPolicyWiring.IsEnabled(FoveatedRenderingPreset.Performance, _ => "0"),
+            "Configured preset enables policy with explicit environment veto");
+        using (var srp = CreateSrpHost(enableFoveation: true, enableQuality: true))
+        using (var nv = D3D11NvapiVrsRuntimeHost.TryStart(FoveatedRenderingPreset.Performance, true, null))
+        using (var policy = SrpVrsPolicyWiring.TryCreateForSink(true, srp, nv, "openvr"))
+        {
+            check(policy != null && policy.Active && policy.Tick() && policy.Bridge.HasAppliedTier,
+                "D3D11 host accepts an SRP decision before the first eye");
+        }
+
         // 2. Disabled TryCreate allocates 0 B and logs nothing across 1,000 calls
         int disabledLogCount = 0;
         Action<string> countLogs = _ => ++disabledLogCount;

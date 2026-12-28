@@ -240,6 +240,12 @@ bool D3D11Session::Poll() {
     if (result == XR_EVENT_UNAVAILABLE) return false;
     if (result != XR_SUCCESS) return Retire(Stage::Poll, result);
     switch (event.type) {
+    case XR_TYPE_EVENT_DATA_VISIBILITY_MASK_CHANGED_KHR: {
+        const auto& change = reinterpret_cast<const XrEventDataVisibilityMaskChangedKHR&>(event);
+        if (change.session == binding.session && change.viewConfigurationType == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO &&
+            change.viewIndex < 2) masks[change.viewIndex].dirty = true;
+        break;
+    }
     case XR_TYPE_EVENT_DATA_INTERACTION_PROFILE_CHANGED:
         if (input && reinterpret_cast<const XrEventDataInteractionProfileChanged&>(event).session == binding.session)
             input->Cancel();
@@ -270,6 +276,9 @@ bool D3D11Session::Poll() {
 
 Report D3D11Session::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& views) noexcept {
     auto report = frame->Predict(generation, number, views);
+    if (report.outcome == Outcome::Predicted)
+        for (uint32_t eye = 0; eye < 2; ++eye)
+            masks[eye].Update(getVisibilityMask, binding.session, generation, eye, views[eye].fov);
     if (!input || report.outcome == Outcome::Stale) return report;
     if (report.outcome != Outcome::Predicted || status.state != XR_SESSION_STATE_FOCUSED) {
         input->Cancel();

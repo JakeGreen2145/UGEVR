@@ -101,7 +101,13 @@ namespace Ugevr
 
         public void RecordVrPairTimestamp(long nowTicks)
         {
-            pairs.Record(nowTicks, ticksToMs);
+            RecordCompletedPairMs(nowTicks);
+        }
+
+        // The first completion after a clock reset establishes an anchor only.
+        internal float RecordCompletedPairMs(long nowTicks)
+        {
+            return (float)pairs.Record(nowTicks, ticksToMs);
         }
 
         public void RecordFrameDeltaMs(double deltaMs)
@@ -141,11 +147,13 @@ namespace Ugevr
 
             public IntervalWindow(int capacity) { samples = new double[capacity]; }
 
-            public void Record(long tick, double ticksToMs)
+            public double Record(long tick, double ticksToMs)
             {
-                if (HasTick && tick > lastTick) Add((tick - lastTick) * ticksToMs);
+                double elapsed = HasTick && tick > lastTick ? (tick - lastTick) * ticksToMs : 0;
+                if (elapsed > 0) Add(elapsed);
                 lastTick = tick;
                 HasTick = true;
+                return elapsed;
             }
 
             public void Add(double deltaMs)

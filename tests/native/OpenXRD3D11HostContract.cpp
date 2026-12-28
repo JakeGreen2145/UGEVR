@@ -11,7 +11,49 @@ struct Fixture {
 Fixture* test;
 Fixture* replacement;
 unsigned burst;
+bool offerMask, changeMask;
+unsigned queries[2]{};
+XrResult MaskExtensions(const char* layer, uint32_t n, uint32_t* count, XrExtensionProperties* out) {
+    auto result = Extensions(layer, n, count, out);
+    if (n) strcpy_s(out[0].extensionName, XR_KHR_VISIBILITY_MASK_EXTENSION_NAME);
+    return result;
+}
+XrResult MaskCreate(const XrInstanceCreateInfo* info, XrInstance* out) {
+    Check(info->enabledExtensionCount == 2 &&
+        !strcmp(info->enabledExtensionNames[1], XR_KHR_VISIBILITY_MASK_EXTENSION_NAME), "optional mask extension");
+    auto copy = *info;
+    --copy.enabledExtensionCount;
+    return Create(&copy, out);
+}
+XrResult Mask(XrSession s, XrViewConfigurationType type, uint32_t eye,
+              XrVisibilityMaskTypeKHR kind, XrVisibilityMaskKHR* out) {
+    Check(s == session && type == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO && eye < 2 &&
+        kind == XR_VISIBILITY_MASK_TYPE_HIDDEN_TRIANGLE_MESH_KHR && out->type == XR_TYPE_VISIBILITY_MASK_KHR,
+        "hidden mesh request");
+    ++queries[eye];
+    if (eye == 1) return XR_SUCCESS; // valid empty mesh
+    out->vertexCountOutput = 4;
+    out->indexCountOutput = 3;
+    if (out->vertexCapacityInput) {
+        Check(out->vertexCapacityInput == 4 && out->indexCapacityInput == 3, "mask capacities");
+        const auto& f = views[eye].fov;
+        out->vertices[0] = {std::tan(f.angleLeft), std::tan(f.angleUp)};
+        out->vertices[1] = {std::tan(f.angleRight), std::tan(f.angleDown)};
+        out->vertices[2] = {0, 0};
+        out->indices[0] = 1;
+        out->indices[1] = 0;
+        out->indices[2] = queries[eye] > 2 ? 4u : 2u; // malformed replacement
+    }
+    return XR_SUCCESS;
+}
 XrResult EventQueue(XrInstance i, XrEventDataBuffer* out) {
+    if (changeMask) {
+        changeMask = false;
+        XrEventDataVisibilityMaskChangedKHR changed{XR_TYPE_EVENT_DATA_VISIBILITY_MASK_CHANGED_KHR,
+            nullptr, session, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 0};
+        std::memcpy(out, &changed, sizeof(changed));
+        return XR_SUCCESS;
+    }
     if (!burst) return Poll(i, out);
     trace += 'P';
     if (--burst) {
@@ -28,6 +70,12 @@ XrResult EventQueue(XrInstance i, XrEventDataBuffer* out) {
 }
 
 extern "C" __declspec(dllexport) XrResult ScriptedGet(XrInstance i, const char* name, PFN_xrVoidFunction* out) {
+    if (offerMask) {
+        auto set = [&](auto fn) { std::memcpy(out, &fn, sizeof(fn)); return XR_SUCCESS; };
+        if (!std::strcmp(name, "xrEnumerateInstanceExtensionProperties")) return set(MaskExtensions);
+        if (!std::strcmp(name, "xrCreateInstance")) return set(MaskCreate);
+        if (!std::strcmp(name, "xrGetVisibilityMaskKHR")) return set(Mask);
+    }
     if (!std::strcmp(name, "xrPollEvent")) {
         PFN_xrPollEvent poll = EventQueue;
         std::memcpy(out, &poll, sizeof(poll));
@@ -140,6 +188,12 @@ extern "C" __declspec(dllexport) void Verify(const char* expected, unsigned reta
 }
 extern "C" __declspec(dllexport) void Fault(const char* value) {
     if (!std::strcmp(value, "burst")) burst = 18;
+    else if (!std::strcmp(value, "mask")) offerMask = true;
+    else if (!std::strcmp(value, "change-mask")) changeMask = true;
+    else if (!std::strcmp(value, "check-mask")) {
+        Check(queries[0] == 4 && queries[1] == 1, "only refresh changed eye");
+        offerMask = false;
+    }
     else fault = value;
 }
 extern "C" __declspec(dllexport) void Finish() { delete replacement; delete test; }

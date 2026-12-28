@@ -530,6 +530,7 @@ class AdaptationRoundTrip(unittest.TestCase):
                 "RenderScale": "0.75",
                 "EyeNearClipLimitMeters": "0.05",
                 "Spectator": "right-flipped",
+                "SuppressRedundantDesktopRender": "false",
                 "PoseCompletionWaitMs": "8",
             },
             "Tracking": {

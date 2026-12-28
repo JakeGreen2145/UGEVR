@@ -67,6 +67,8 @@ struct InstanceCore {
     bool depthEnabled = false;
     bool requestSpaceWarp = false;
     bool spaceWarpEnabled = false;
+    bool requestVisibilityMask = false;
+    PFN_xrGetVisibilityMaskKHR getVisibilityMask{};
 
     InstanceCore() = default;
     InstanceCore(const InstanceCore&) = delete;
@@ -135,7 +137,8 @@ struct InstanceCore {
         PFN_xrCreateInstance create{};
         if (!bind(extensions, "xrEnumerateInstanceExtensionProperties") ||
             !bind(create, "xrCreateInstance")) return false;
-        const char* enabledNames[3]{};
+        const char* enabledNames[4]{};
+        bool visibilityMask = false;
         bool graphicsFound = false;
         depthEnabled = false;
         spaceWarpEnabled = false;
@@ -149,9 +152,12 @@ struct InstanceCore {
                     depthEnabled = true;
                 if (requestSpaceWarp && std::strncmp(p.extensionName, XR_FB_SPACE_WARP_EXTENSION_NAME, XR_MAX_EXTENSION_NAME_SIZE) == 0)
                     spaceWarpEnabled = true;
-                return graphicsFound && (!requestDepth || depthEnabled) && (!requestSpaceWarp || spaceWarpEnabled);
+                if (requestVisibilityMask && std::strncmp(p.extensionName, XR_KHR_VISIBILITY_MASK_EXTENSION_NAME, XR_MAX_EXTENSION_NAME_SIZE) == 0)
+                    visibilityMask = true;
+                return graphicsFound && (!requestDepth || depthEnabled) && (!requestSpaceWarp || spaceWarpEnabled) &&
+                    (!requestVisibilityMask || visibilityMask);
             }, XR_ERROR_EXTENSION_NOT_PRESENT);
-        // Depth and SpaceWarp are optional. A runtime with only the graphics extension stays color-only.
+        // Depth, SpaceWarp and visibility masks are optional.
         if (result == XR_ERROR_EXTENSION_NOT_PRESENT && graphicsFound) result = XR_SUCCESS;
         if (result != XR_SUCCESS) return Fail("xrEnumerateInstanceExtensionProperties", result);
 
@@ -159,6 +165,7 @@ struct InstanceCore {
         enabledNames[enabledCount++] = Graphics::extension;
         if (depthEnabled) enabledNames[enabledCount++] = XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME;
         if (spaceWarpEnabled) enabledNames[enabledCount++] = XR_FB_SPACE_WARP_EXTENSION_NAME;
+        if (visibilityMask) enabledNames[enabledCount++] = XR_KHR_VISIBILITY_MASK_EXTENSION_NAME;
         status.depthEnabled = depthEnabled;
         status.spaceWarpEnabled = spaceWarpEnabled;
 
@@ -168,11 +175,22 @@ struct InstanceCore {
         info.enabledExtensionNames = enabledNames;
         XrInstance handle{};
         result = create(&info, &handle);
+        if (visibilityMask && result == XR_ERROR_EXTENSION_NOT_PRESENT) {
+            visibilityMask = false;
+            --info.enabledExtensionCount;
+            handle = XR_NULL_HANDLE;
+            result = create(&info, &handle);
+        }
         if (XR_SUCCEEDED(result)) instance = handle;
         destroy = release;
         if (result != XR_SUCCESS || !instance)
             return Fail("xrCreateInstance", result == XR_SUCCESS ? XR_ERROR_RUNTIME_FAILURE : result);
 
+        if (visibilityMask) {
+            PFN_xrVoidFunction raw{};
+            if (get(instance, "xrGetVisibilityMaskKHR", &raw) == XR_SUCCESS && raw)
+                getVisibilityMask = Function<PFN_xrGetVisibilityMaskKHR>(raw);
+        }
         PFN_xrGetSystem findSystem{};
         PFN_xrEnumerateViewConfigurations configurations{};
         PFN_xrEnumerateViewConfigurationViews views{};

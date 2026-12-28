@@ -210,6 +210,16 @@ Result Collect(Eyes* output) {
 }
 }
 
+#ifdef UGEVR_V5_MONO
+// Transfer a reference under the same lock used for device invalidation.
+extern "C" __declspec(dllexport) ID3D12Device* __cdecl V5AcquireVrsDevice() {
+    std::lock_guard lock(guard);
+    if (!generation || stopped || !device || FAILED(device->GetDeviceRemovedReason())) return nullptr;
+    device->AddRef();
+    return device.Get();
+}
+#endif
+
 UINT64 V5Generation() {
     std::lock_guard lock(guard);
 #ifdef UGEVR_V5_MONO

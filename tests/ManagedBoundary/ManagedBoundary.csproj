@@ -7,6 +7,7 @@
     <Nullable>disable</Nullable>
   </PropertyGroup>
   <ItemGroup>
+    <EmbeddedResource Include="../../src/hiddenarea.bundle" LogicalName="UGEVR.HiddenArea" />
     <Reference Include="0Harmony"><HintPath>../../vendor/BepInEx/BepInEx/core/0Harmony.dll</HintPath></Reference>
     <Compile Include="../../vendor/openvr_api.cs" Link="OpenVR.cs" />
     <Compile Include="../fixtures/CalibrationScenario.cs;../OwnedFeedback/CommandFixture.cs" />
@@ -17,6 +18,7 @@
     <Compile Remove="../../src/UnityD3D12*.cs;../../src/OpenXR*.cs;../../src/OpenXr*.cs" />
     <Compile Include="../../src/OpenXrDepthMotion*.cs" />
     <Compile Remove="../../src/AlternatingEyeSpectator.cs;../../src/CameraDiagnostics.cs;../../src/CameraMount.cs" />
+    <Compile Remove="../../src/D3D11VrsCamera.cs;../../src/D3D11VrsSrpDraws.cs" />
     <Compile Remove="../../src/EyeBodyFilter.cs;../../src/FlatDisplayStereo.cs;../../src/OuterTaaAdapter.cs" />
     <Compile Remove="../../src/OpenVrActionFeedback.cs;../../src/OpenVrPoseHost.cs;../../src/*VisualAttachment.cs" />
     <Compile Remove="../../src/RecenterPanelStereo.cs;../../src/RecenterPanelTexture.cs;../../src/StereoCaptureHistory.cs" />

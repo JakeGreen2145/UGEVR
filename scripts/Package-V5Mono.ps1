@@ -54,7 +54,11 @@ try {
     }
     $plugin = New-Item -ItemType Directory -Path "overlay\$DataFolder\Plugins\x86_64"
     $managed = New-Item -ItemType Directory -Path 'overlay\BepInEx\plugins\UnityVRInjector'
-    Copy-Item -LiteralPath UgevrV5Transport.dll -Destination $plugin
+    & $tools.Compiler /nologo /LD /EHsc /std:c++17 /W4 /WX /MT /O2 "$repo\src\FoveatedShadingRateImage.cpp" `
+        "$repo\src\D3D12ShadingRateImageUploader.cpp" "$repo\src\D3D12FoveatedVrsBridge.cpp" "$repo\src\D3D12FoveatedVrsAbi.cpp" `
+        d3d12.lib dxgi.lib /FeUgevrD3D12FoveatedVrs.dll /link /Brepro
+    if ($LASTEXITCODE) { throw 'V5 D3D12 VRS build failed' }
+    Copy-Item -LiteralPath UgevrV5Transport.dll,UgevrD3D12FoveatedVrs.dll -Destination $plugin
     Copy-Item -LiteralPath managed\UnityVRInjector.dll -Destination $managed
     Copy-Item -LiteralPath "$repo\vendor\BepInEx-LICENSE","$repo\vendor\Valve-OpenVR-LICENSE","$repo\THIRD_PARTY_NOTICES.md","$repo\docs\v5-mono.md" -Destination overlay
     $null = New-Item -ItemType Directory -Force -Path (Split-Path $package -Parent)

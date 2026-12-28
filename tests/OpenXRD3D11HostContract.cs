@@ -14,6 +14,8 @@ class HostContract
     [DllImport(Library)] static extern void Verify(string expected, int retained, int copied);
     [DllImport(Library)] static extern void Fault(string value);
     [DllImport(Library)] static extern void Finish();
+    [DllImport("UGEVR.OpenXR.dll", CallingConvention = CallingConvention.Cdecl)]
+    static extern int UgevrReadHiddenAreaMesh(int eye, [Out] float[] xy, int capacity, out int count, out ulong generation);
     [UnmanagedFunctionPointer(CallingConvention.StdCall)]
     delegate void Event(int ticket, IntPtr data);
     static Action pending;
@@ -46,6 +48,7 @@ class HostContract
         Check(missing.Stop(Issue));
         pending();
         Check(missing.Release() && GetModuleHandle(path) == IntPtr.Zero);
+        Fault("mask");
         var host = new Host(path, left, 28);
         Check(!host.Release() && host.Tick(Issue));
         Action first = pending;
@@ -55,6 +58,18 @@ class HostContract
         Check(GetModuleHandle(path) != IntPtr.Zero);
         Verify("CPPWL", 0, 0);
         Check(host.Take(out p) && p.Id.Generation == 1 && p.Id.Number == 1);
+        ulong initial, version, rightVersion;
+        int count;
+        var xy = new float[6];
+        Check(UgevrReadHiddenAreaMesh(0, null, 0, out count, out initial) == 1 && count == 3 && initial != 0);
+        Check(UgevrReadHiddenAreaMesh(0, xy, 2, out count, out version) == 0 && xy[0] == 0 && count == 3);
+        Check(UgevrReadHiddenAreaMesh(0, xy, 3, out count, out version) == 1 && version == initial &&
+            Math.Abs(xy[0]-1) < 1e-5 && Math.Abs(xy[1]+1) < 1e-5 &&
+            Math.Abs(xy[2]+1) < 1e-5 && Math.Abs(xy[3]-1) < 1e-5 &&
+            Math.Abs(xy[4] - (Math.Tan(.9)-Math.Tan(.7))/(Math.Tan(.9)+Math.Tan(.7))) < 1e-5 &&
+            Math.Abs(xy[5] - (Math.Tan(.6)-Math.Tan(.8))/(Math.Tan(.6)+Math.Tan(.8))) < 1e-5);
+        Check(UgevrReadHiddenAreaMesh(1, null, 0, out count, out rightVersion) == 1 && count == 0);
+        Fault("change-mask");
         var stale = p.Id;
         Check(host.Submit(Issue, p.Id, left, right));
         Action late = pending;
@@ -66,6 +81,9 @@ class HostContract
         pending();
         late();
         Verify("sPWL", 0, 0);
+        Check(UgevrReadHiddenAreaMesh(0, null, 0, out count, out version) == 1 && version > initial && count == 0);
+        Check(UgevrReadHiddenAreaMesh(1, null, 0, out count, out version) == 1 && version == rightVersion);
+        Fault("check-mask");
         Check(host.Read(out status) && status.Abandoned == 1 && status.Finished == 1);
         Check(host.Take(out p) && !host.Skip(Issue, stale) && host.Submit(Issue, p.Id, left, right));
         pending();
@@ -99,6 +117,7 @@ class HostContract
         Check(next.Tick(Issue));
         pending();
         Check(next.Take(out p) && p.Id.Generation == 2 && next.Submit(Issue, p.Id, left, right));
+        Check(UgevrReadHiddenAreaMesh(0, null, 0, out count, out version) == 1 && count == 0 && version > initial);
         first();
         late(); // identical local ticket on the replacement
         drain();

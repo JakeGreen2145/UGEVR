@@ -24,6 +24,7 @@ FIELDS = {
     "Rendering.RenderScale": ("1.25", "9"),
     "Rendering.EyeNearClipLimitMeters": ("0.12", "0.001"),
     "Rendering.Spectator": ("right-flipped", "right"),
+    "Rendering.SuppressRedundantDesktopRender": ("false", "yes"),
     "Rendering.PoseCompletionWaitMs": ("12", "16"),
     "Tracking.BaseXHalfLifeMs": ("-1", "-2"),
     "Tracking.BaseYHalfLifeMs": ("125", "1.5"),

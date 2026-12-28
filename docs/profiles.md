@@ -36,7 +36,7 @@ The `current_*` and `desired_*` fields show the effective and proposed choices. 
 
 - `unchanged` leaves the command revision alone.
 - `live_pending` allows one command for units per meter, tilt and slot. Verify `operation_result` is `acknowledged` and `applied_plan_sha256` matches the reviewed plan. A timeout leaves the result uncertain. Check status before another preview.
-- `restart_required` means render scale, the pose wait budget or a preset definition changed. Apply returns exit 4 and writes no command. Restart with the saved settings or revert the restart-only edits and preview again.
+- `restart_required` means a launch setting such as render scale, spectator output, desktop suppression, the pose wait budget or a preset definition changed. Apply returns exit 4 and writes no command. Restart with the saved settings or revert the restart-only edits and preview again.
 
 The [baseline review](profile-application.md) records the original scope and outstanding live-build checks. Desktop and headset client synchronization still needs separate validation.
 
@@ -67,7 +67,8 @@ Look for `operation_result` equal to `acknowledged`. The launch values stay in `
 
 Set `Rendering.Spectator` to select the desktop image at the next profile launch.
 The default `plugin` leaves the [plugin configuration](spectator.md) in control.
-Use `off` to force normal desktop rendering, even if the plugin enables a copy.
+Use `off` to disable the copy and keep normal desktop rendering unless the
+profile explicitly enables suppression.
 Choose `left-upright`, `right-upright`, `left-flipped` or `right-flipped` for a
 specific eye. Flipped reverses the vertical source coordinates. Desktop-only
 controls can be obscured. Use the orientation verified for your route.
@@ -83,6 +84,21 @@ The controller clears inherited `UGEVR_SPECTATOR` and passes only explicit
 selections. A missing or different startup acknowledgement blocks readiness.
 The receipt records the selection, not visible desktop pixels. Profile preview
 reports changes as restart-required. Older injectors can launch with `plugin`.
+
+`Rendering.SuppressRedundantDesktopRender` accepts `true`, `false` or
+`plugin` (default). The injector defaults to `true` when no value is saved.
+An explicit Boolean takes precedence over the injector setting and the
+`Spectator=off` fallback. To keep normal scene draws without changing the
+mirror selection, use this restart-only profile or session overlay.
+
+```ini
+[Rendering]
+SuppressRedundantDesktopRender=false
+```
+
+The controller clears inherited `UGEVR_SUPPRESS_REDUNDANT_DESKTOP_RENDER`
+and checks the injector's `suppress_redundant_desktop_render` acknowledgement
+for an explicit override. Older injectors cannot confirm that override.
 
 ## Saved pose completion wait
 

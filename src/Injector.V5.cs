@@ -14,6 +14,28 @@ public partial class Injector
     int v5CleanupTicks;
     static V5Lease retainedV5;
 
+    [System.Runtime.InteropServices.DllImport("UgevrV5Transport")]
+    static extern IntPtr V5AcquireVrsDevice();
+
+    void ProbeV5Vrs()
+    {
+        if (FoveatedRenderingConfig.Resolve(foveatedRendering, true) == FoveatedRenderingPreset.Off) return;
+        IntPtr device = IntPtr.Zero;
+        try
+        {
+            device = V5AcquireVrsDevice();
+            var host = D3D12FoveatedVrsRuntimeHost.TryStartConfigured(foveatedRendering,
+                new D3D12FoveatedVrsPrerequisites { D3D12Device = device }, null, null, msg => Logger.LogWarning(msg));
+            if (host == null) return;
+            // Unity 2019's IUnityGraphicsD3D12v5 exposes ExecuteCommandList for
+            // copies. Shading state on a separate list cannot affect scene draws.
+            host.TryShutdown("scene_command_list_unavailable");
+            Logger.LogWarning("D3D12_VRS_DISABLED reason=unity_v5_scene_command_list_unavailable tier2=1");
+        }
+        catch (Exception error) { Logger.LogWarning("D3D12_VRS_DISABLED reason=" + error.Message); }
+        finally { if (device != IntPtr.Zero) System.Runtime.InteropServices.Marshal.Release(device); }
+    }
+
     sealed class V5Lease
     {
         internal readonly V5RenderTransport Transport;
@@ -147,9 +169,8 @@ public partial class Injector
                 runtimePacing = new RuntimePacing(0, () => Application.targetFrameRate,
                     value => Application.targetFrameRate = value, () => QualitySettings.vSyncCount,
                     value => QualitySettings.vSyncCount = value);
-            if (Config.Bind("Rendering", "SuppressRedundantDesktopRender", false,
-                "Skip the Built-in desktop scene after completed V5 pairs.").Value)
-                desktopSuppression = new DesktopRenderSuppression();
+            desktopSuppression = DesktopRenderSuppression.Bind((section, key, fallback, description) =>
+                Config.Bind(section, key, fallback, description).Value);
             InitializeSrpCoordinator();
             InitializeV5NativeInputHost();
             v5 = retainedV5 = new V5Lease(path, resolve4x, scaleMilli, srpCoordinator);
@@ -208,11 +229,12 @@ public partial class Injector
             // Keep closure creation in a separate method so C# does not hoist a
             // display class into PumpV5Mono on steady-state frames.
             bool retired = v5.Tick(selected, previous != 0 ? null : CreateV5OwnershipCheck(selected));
-            if (retired) ObserveVrPair();
+            if (retired) ObserveVrPair(v5.LastRetired.Frame.DisplayTime);
             V5Presentation.AfterTick(runtimePacing, desktopSuppression, retired, v5.Submitting && !stopXR,
                 selected, v5.SelectionToken, v5.LastRetired.Frame.Generation,
                 retired && desktopSuppression != null ? SelectCamera() : null);
             TickV5NativeInputHost();
+            if (previous == 0 && v5.Revision != 0) ProbeV5Vrs();
             if (previous != 0 && v5.Revision != previous)
                 Logger.LogInfo("UGEVR_V5_MONO rebound revision=" + v5.Revision + " pairs=" + v5.Pairs);
             if (v5.Revision != previous)
@@ -241,6 +263,7 @@ public partial class Injector
     void StopV5Mono()
     {
         stopXR = true;
+        DisposePerformancePresets();
         RestoreDesktopSuppressionSafely();
         ReleasePacing();
         ShutdownNativeInputHost("v5_mono_stop");

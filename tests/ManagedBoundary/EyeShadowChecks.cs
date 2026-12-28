@@ -8,6 +8,21 @@ namespace UnityEngine
     public static class QualitySettings
     {
         public static int shadowCascades;
+        public static int antiAliasing;
+        public static bool softParticles;
+        static bool probes;
+        internal static bool ThrowAfterProbesWrite;
+        public static bool realtimeReflectionProbes
+        {
+            get => probes;
+            set
+            {
+                probes = value;
+                if (!ThrowAfterProbesWrite) return;
+                ThrowAfterProbesWrite = false;
+                throw new InvalidOperationException("Simulated QualitySettings mutation failure");
+            }
+        }
         public static ShadowQuality shadows;
         public static float shadowDistance;
     }

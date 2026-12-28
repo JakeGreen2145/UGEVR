@@ -45,7 +45,7 @@ public partial class Injector : UnityEngine.Object
         public void CancelStereoFrameWork() { ++Cancels; }
         public void ResetVrPairClock() {}
     }
-    Service openXrInputSource = null, openXrVrsPolicyWiring = null, openXrVrsHost = null, openXrDepthHost = null;
+    Service openXrInputSource = null, openXrVrsPolicyWiring = null, openXrDepthHost = null;
     readonly Service frameTimeTracker = new Service();
     SrpCoordinatorRuntimeHost srpCoordinator = null;
     void InitializeSrpCoordinator() {}
@@ -77,16 +77,18 @@ public partial class Injector : UnityEngine.Object
         {
             if (section == "Rendering")
             {
-                Check((key == "RuntimePacing" && fallback) ||
-                    (key == "SuppressRedundantDesktopRender" && !fallback), "rendering defaults");
-                return new Setting { Value = desktop };
+                Check((key == "HiddenAreaMesh" || key == "RuntimePacing" || key == "SuppressRedundantDesktopRender") && fallback,
+                    "rendering defaults");
+                return new Setting { Value = desktop && fallback };
             }
             Check(section == "Extensions" && key == "EnablePoseHost" && !fallback, "pose opt-in");
             return new Setting { Value = optIn };
         }
     }
     int observedPairs;
-    void ObserveVrPair() { ++observedPairs; }
+    void ObserveVrPair(long displayTime) { ++observedPairs; }
+    void InitializePerformancePresets() {}
+    void DisposePerformancePresets() {}
     Camera SelectCamera()
     {
         if (cameraError) { Host.failed = true; throw new InvalidOperationException("camera"); }
@@ -179,6 +181,58 @@ public partial class Injector : UnityEngine.Object
             Host.available = false;
             PumpOpenXR();
             Check(first.Submitted == 4 && source.cullingMask == 15, "no desktop suppression without pair");
+            // Regression: native xrEndFrame failure (EndFailed) after Pass.Submitted must NOT
+            // suppress desktop rendering or increment observedPairs.
+            int pairsBeforeFailedEnd = observedPairs;
+            Host.available = true;
+            Host.submitOutcome = Host.Outcome.EndFailed;
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(first.Submitted == 5 && observedPairs == pairsBeforeFailedEnd && source.cullingMask == 15,
+                "unconfirmed/failed xrEndFrame must not suppress desktop or record VR pair");
+            Host.submitOutcome = Host.Outcome.Submitted;
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(first.Submitted == 6 && observedPairs == pairsBeforeFailedEnd + 1 && source.cullingMask == 0,
+                "confirmed xrEndFrame restores desktop suppression and pair observation");
+            // Regression: delayed/asynchronous native completion becomes visible only on the next
+            // pump. Confirmation must NOT suppress source before openXR.Pump(source) runs (which
+            // would cause alternating skipped frames), and must suppress only after Pump finishes.
+            Host.deferSubmitComplete = true;
+            int pairsBeforeAsync = observedPairs;
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(first.Submitted == 7 && observedPairs == pairsBeforeAsync && source.cullingMask == 15,
+                "async submission must not suppress desktop or record pair before native completion");
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(first.Submitted == 8 && observedPairs == pairsBeforeAsync + 1 && source.cullingMask == 0,
+                "delayed confirmation must not suppress next Pump and must suppress desktop afterward");
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(first.Submitted == 9 && observedPairs == pairsBeforeAsync + 2 && source.cullingMask == 0,
+                "consecutive async pumps sustain continuous stereo without alternating skips");
+            // Regression (R3 #1a): switching cameras while a prior async frame completes must NOT
+            // suppress the newly selected camera until a submission on the new camera is confirmed.
+            var switchedSource = new GameObject("switched").AddComponent<Camera>();
+            source = switchedSource;
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(first.Submitted == 10 && observedPairs == pairsBeforeAsync + 3 && source.cullingMask == 15,
+                "delayed confirmation for prior camera must not suppress newly selected camera");
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(first.Submitted == 11 && observedPairs == pairsBeforeAsync + 4 && source.cullingMask == 0,
+                "new camera suppresses only after its own submission is confirmed");
+            // Regression (R3 #1b): an explicit EndFailed on the current pump following a delayed
+            // prior success must NOT suppress desktop rendering.
+            Host.deferSubmitComplete = false;
+            Host.submitOutcome = Host.Outcome.EndFailed;
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(first.Submitted == 12 && source.cullingMask == 15,
+                "current EndFailed following delayed prior success must not suppress desktop");
+            Host.submitOutcome = Host.Outcome.Submitted;
             StopOpenXR();
             Check(Application.targetFrameRate == 75 && QualitySettings.vSyncCount == 2, "foreign cap lost");
             return;

@@ -62,9 +62,9 @@ namespace Ugevr
     }
 
     // Opt-in, zero-alloc runtime wiring connecting SrpCoordinatorRuntimeHost.CurrentFoveationDecision
-    // to D3D12FoveatedVrsRuntimeHost via SrpVrsFoveationPolicyBridge + D3D12VrsHostTierSink.
+    // to either VRS backend via SrpVrsFoveationPolicyBridge.
     // Default OFF (UGEVR_SRP_DYNAMIC_VRS=1): returns null with 0 B alloc when disabled.
-    // Fails closed with explicit diagnostics if SRP coordinator, foveation policy, or D3D12 VRS is inactive.
+    // Fails closed with explicit diagnostics if SRP coordinator, foveation policy, or VRS is inactive.
     public sealed class SrpVrsPolicyWiring : IDisposable
     {
         public const string EnvEnableDynamicVrs = "UGEVR_SRP_DYNAMIC_VRS";
@@ -77,7 +77,7 @@ namespace Ugevr
         readonly double ticksToMilliseconds;
 
         SrpCoordinatorRuntimeHost srpHost;
-        D3D12FoveatedVrsRuntimeHost vrsHost;
+        ISrpVrsTierSink vrsHost;
         SrpVrsFoveationPolicyBridge bridge;
         SrpVrsPolicyBridgeDiagnostics finalBridgeDiagnostics;
 
@@ -108,15 +108,20 @@ namespace Ugevr
                 var adapter = currentSrp.FoveationPolicyAdapter;
                 if (adapter == null || !adapter.Enabled) return false;
                 var currentVrs = vrsHost;
-                return currentVrs != null && currentVrs.Active && !currentVrs.Draining && !currentVrs.Stopped;
+                return currentVrs != null && currentVrs.IsAvailable;
             }
         }
 
         public static bool IsEnvOptInEnabled(Func<string, string> getEnv = null)
         {
+            return IsEnabled(FoveatedRenderingPreset.Off, getEnv);
+        }
+
+        public static bool IsEnabled(FoveatedRenderingPreset preset, Func<string, string> getEnv = null)
+        {
             Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
             string raw = env(EnvEnableDynamicVrs);
-            if (string.IsNullOrEmpty(raw)) return false;
+            if (string.IsNullOrEmpty(raw)) return (uint)preset >= 1 && (uint)preset <= 3;
             string trimmed = raw.Trim();
             return trimmed == "1" ||
                    string.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) ||
@@ -127,6 +132,23 @@ namespace Ugevr
             bool optInEnabled,
             SrpCoordinatorRuntimeHost srpHost,
             D3D12FoveatedVrsRuntimeHost vrsHost,
+            string route,
+            Action<string> logInfo = null,
+            Action<string> logWarning = null,
+            Func<long> getTimestampTicks = null,
+            long timestampFrequency = 0L)
+        {
+            if (!optInEnabled)
+                return null;
+
+            return TryCreateForSink(true, srpHost, vrsHost == null ? null : new D3D12VrsHostTierSink(vrsHost),
+                route, logInfo, logWarning, getTimestampTicks, timestampFrequency);
+        }
+
+        public static SrpVrsPolicyWiring TryCreateForSink(
+            bool optInEnabled,
+            SrpCoordinatorRuntimeHost srpHost,
+            ISrpVrsTierSink vrsHost,
             string route,
             Action<string> logInfo = null,
             Action<string> logWarning = null,
@@ -156,13 +178,13 @@ namespace Ugevr
                 return null;
             }
 
-            if (vrsHost == null || !vrsHost.Active || vrsHost.Draining || vrsHost.Stopped)
+            if (vrsHost == null || !vrsHost.IsAvailable)
             {
                 SafeLog(logWarning, "SRP_DYNAMIC_VRS_DISABLED route=" + resolvedRoute + " reason=vrs_host_inactive");
                 return null;
             }
 
-            var bridge = SrpVrsFoveationPolicyBridge.CreateForUnity(
+            var bridge = SrpVrsFoveationPolicyBridge.CreateForSink(
                 new SrpVrsPolicyBridgeConfig(true),
                 vrsHost);
             if (bridge == null)
@@ -193,7 +215,7 @@ namespace Ugevr
         SrpVrsPolicyWiring(
             string route,
             SrpCoordinatorRuntimeHost srpHost,
-            D3D12FoveatedVrsRuntimeHost vrsHost,
+            ISrpVrsTierSink vrsHost,
             SrpVrsFoveationPolicyBridge bridge,
             Action<string> logInfo,
             Action<string> logWarning,
@@ -303,7 +325,7 @@ namespace Ugevr
 
             ++failedTicks;
             var currentVrs = vrsHost;
-            if ((currentVrs == null || !currentVrs.Active || currentVrs.Draining || currentVrs.Stopped) &&
+            if ((currentVrs == null || !currentVrs.IsAvailable) &&
                 !loggedVrsUnavailable)
             {
                 loggedVrsUnavailable = true;

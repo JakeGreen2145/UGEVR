@@ -8,7 +8,7 @@ public partial class Injector
     internal IOpenXrHapticsOutput OpenXrHapticsOutput { get; set; }
     internal ISixDofPoseSource OpenXrSixDofPoseFeed { get; set; }
     OpenXrDepthMotionRuntimeHost openXrDepthHost;
-    D3D12FoveatedVrsRuntimeHost openXrVrsHost;
+    D3D11VrsCamera openXrVrsHost;
     SrpVrsPolicyWiring openXrVrsPolicyWiring;
 
     void InitializeOpenXrNativeInputHost()
@@ -106,29 +106,22 @@ public partial class Injector
     void InitializeOpenXrVrsHost()
     {
         if (openXrVrsHost != null) return;
-        if (!D3D12FoveatedVrsBridge.IsEnvOptInEnabled()) return;
-        // Built-in OpenXR runs on D3D11 and does not yet expose an ID3D12Device*
-        // to managed code; pass honest prerequisites so TryStart fails closed
-        // with an explicit diagnostic until a D3D12 device provider is wired.
-        var prerequisites = new D3D12FoveatedVrsPrerequisites
-        {
-            D3D12Device = IntPtr.Zero,
-            Preset = 2u, // Balanced
-        };
-        openXrVrsHost = D3D12FoveatedVrsRuntimeHost.TryStart(
-            true,
-            prerequisites,
-            null,
-            Logger.LogInfo, Logger.LogWarning);
+        openXrVrsHost = CreateD3D11VrsCamera(false);
+        openXR.VrsCamera = openXrVrsHost;
     }
 
     void InitializeOpenXrVrsPolicyWiring()
     {
-        InitializeVrsPolicy(ref openXrVrsPolicyWiring, openXrVrsHost, "openxr");
+        if (openXrVrsPolicyWiring != null) return;
+        openXrVrsPolicyWiring = CreateVrsPolicy(openXrVrsHost, "openxr");
     }
 
     void ShutdownOpenXrVrsHost(string reason)
     {
-        ShutdownVrs(ref openXrVrsPolicyWiring, ref openXrVrsHost, reason);
+        ShutdownVrsPolicy(ref openXrVrsPolicyWiring);
+        if (openXrVrsHost == null) return;
+        if (openXR != null) openXR.VrsCamera = null;
+        openXrVrsHost.Dispose();
+        openXrVrsHost = null;
     }
 }
