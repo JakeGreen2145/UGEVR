@@ -7,7 +7,6 @@
 #include "Il2CppAbiSupport.h"
 
 #include <cstring>
-#include <new>
 
 namespace {
 
@@ -19,19 +18,17 @@ struct AbiDepthState {
     Il2CppDepthTextureDiscovery depth{};
     uint32_t ownerThreadId = 0u;
     bool shuttingDown = false;
+
+    UgevrIl2CppDepthStatus DuplicateInitStatus() const noexcept {
+        return shuttingDown ? UgevrIl2CppDepth_ShuttingDown : UgevrIl2CppDepth_AlreadyInitialized;
+    }
 };
 
-// Pure aggregate zero-static-constructor synchronization and raw state pointer.
-// No DllMain, no global C++ constructors/destructors, no global hooks.
-// If the DLL is unloaded off-thread without Shutdown(), g_state is intentionally not
-// deleted so il2cpp_gchandle_free is never called on a non-owner thread.
-AbiStateLock g_stateLock{};
-AbiDepthState* g_state = nullptr;
-
-constexpr AbiChecks<UgevrIl2CppDepthStatus> abi{
+AbiModule<AbiDepthState, UgevrIl2CppDepthStatus> abi{
     UGEVR_IL2CPP_DEPTH_TEXTURE_ABI_VERSION, UgevrIl2CppDepth_Ok,
     UgevrIl2CppDepth_InvalidArgument, UgevrIl2CppDepth_AbiVersionMismatch, UgevrIl2CppDepth_StructSizeMismatch,
-    UgevrIl2CppDepth_Busy, UgevrIl2CppDepth_NotInitialized, UgevrIl2CppDepth_WrongThread
+    UgevrIl2CppDepth_Busy, UgevrIl2CppDepth_NotInitialized, UgevrIl2CppDepth_WrongThread,
+    UgevrIl2CppDepth_OutOfMemory, UgevrIl2CppDepth_MissingCapabilities, UgevrIl2CppDepth_InternalError
 };
 
 UgevrIl2CppDepthStatus MapDepthStatus(Il2CppDepthStatus st) noexcept {
@@ -71,97 +68,37 @@ UGEVR_IL2CPP_DEPTH_API uint32_t __cdecl UgevrIl2CppDepth_GetAbiVersion() noexcep
 
 UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_Initialize(
     const UgevrIl2CppDepthInitParams* params) noexcept {
-    try {
-        const UgevrIl2CppDepthStatus hdrSt = abi.ValidateHeader(params);
-        if (hdrSt != UgevrIl2CppDepth_Ok) return hdrSt;
-        if (!params->gameAssemblyModule) return UgevrIl2CppDepth_InvalidArgument;
-        if (params->abiOverride > static_cast<uint32_t>(Il2CppDepthAbiMode::Marshalled6000)) {
-            return UgevrIl2CppDepth_InvalidValue;
-        }
-
-        SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppDepth_Busy;
-        if (g_state != nullptr) {
-            return g_state->shuttingDown ? UgevrIl2CppDepth_ShuttingDown : UgevrIl2CppDepth_AlreadyInitialized;
-        }
-
-        auto* state = new (std::nothrow) AbiDepthState();
-        if (!state) return UgevrIl2CppDepth_OutOfMemory;
-
-        state->ownerThreadId = guard.CallerThreadId();
-
-        const Il2CppRuntimeStatus rtSt =
-            state->runtimeApi.Initialize(static_cast<HMODULE>(params->gameAssemblyModule));
-        if (rtSt != Il2CppRuntimeStatus::Ok) {
-            delete state;
-            return (rtSt == Il2CppRuntimeStatus::MissingExport)
-                ? UgevrIl2CppDepth_MissingCapabilities
-                : UgevrIl2CppDepth_InvalidArgument;
-        }
-
+    if (const auto status = abi.ValidateInit(params); status != UgevrIl2CppDepth_Ok) return status;
+    if (params->abiOverride > static_cast<uint32_t>(Il2CppDepthAbiMode::Marshalled6000)) {
+        return UgevrIl2CppDepth_InvalidValue;
+    }
+    return abi.Initialize(params->gameAssemblyModule, [&](AbiDepthState* state) {
         const auto modeOverride = static_cast<Il2CppDepthAbiMode>(params->abiOverride);
         const auto marshalFn = reinterpret_cast<Il2CppDepthMarshalObjectFn>(params->marshalObject);
         const Il2CppDepthStatus depthSt =
             state->depth.Initialize(state->runtimeApi, modeOverride, marshalFn, params->marshalUser);
-        if (depthSt != Il2CppDepthStatus::Ok) {
-            state->runtimeApi.Reset();
-            delete state;
-            return MapDepthStatus(depthSt);
-        }
-
-        g_state = state;
-        return UgevrIl2CppDepth_Ok;
-    } catch (...) {
-        return UgevrIl2CppDepth_InternalError;
-    }
+        return MapDepthStatus(depthSt);
+    });
 }
 
 UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_Shutdown() noexcept {
-    try {
-        SrwExclusiveGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppDepth_Busy;
-        if (!g_state) return UgevrIl2CppDepth_Ok;
-        if (guard.CallerThreadId() != g_state->ownerThreadId) return UgevrIl2CppDepth_WrongThread;
-
-        g_state->shuttingDown = true;
-
-        const Il2CppDepthStatus resetSt = g_state->depth.Reset();
-        if (resetSt != Il2CppDepthStatus::Ok) {
-            // Fail closed: keep g_state alive with shuttingDown=true so caller can retry.
-            return MapDepthStatus(resetSt);
-        }
-
-        g_state->runtimeApi.Reset();
-        delete g_state;
-        g_state = nullptr;
-        return UgevrIl2CppDepth_Ok;
-    } catch (...) {
-        return UgevrIl2CppDepth_InternalError;
-    }
+    return abi.Shutdown([](AbiDepthState* state) {
+        state->shuttingDown = true;
+        return MapDepthStatus(state->depth.Reset());
+    });
 }
 
 UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_ReadDiagnostics(
     UgevrIl2CppDepthDiagnosticsC* outDiagnostics) noexcept {
-    try {
-        const UgevrIl2CppDepthStatus hdrSt = abi.ValidateHeader(outDiagnostics);
-        if (hdrSt != UgevrIl2CppDepth_Ok) return hdrSt;
-        ClearOutputKeepingHeader(outDiagnostics);
-
-        SrwSharedGuard guard(g_stateLock);
-        if (guard.IsReentrant()) return UgevrIl2CppDepth_Busy;
-        if (!g_state) {
-            return UgevrIl2CppDepth_Ok;
-        }
-
-        const auto& d = g_state->depth.Diagnostics();
-        outDiagnostics->ownerThreadId = g_state->ownerThreadId;
+    return abi.ReadDiagnostics(outDiagnostics, [&](AbiDepthState* state) {
+        const auto& d = state->depth.Diagnostics();
         outDiagnostics->abiMode = static_cast<uint32_t>(d.abiMode);
         outDiagnostics->resolvedIcallCount = d.resolvedIcallCount;
         outDiagnostics->trackedCameraCount = d.trackedCameraCount;
         outDiagnostics->depthPropertyId = d.depthPropertyId;
         outDiagnostics->motionVectorsPropertyId = d.motionVectorsPropertyId;
         outDiagnostics->initialized = d.initialized ? 1u : 0u;
-        outDiagnostics->shuttingDown = g_state->shuttingDown ? 1u : 0u;
+        outDiagnostics->shuttingDown = state->shuttingDown ? 1u : 0u;
         outDiagnostics->hasGetDepthTextureMode = d.hasGetDepthTextureMode ? 1u : 0u;
         outDiagnostics->hasSetDepthTextureMode = d.hasSetDepthTextureMode ? 1u : 0u;
         outDiagnostics->hasPropertyToId = d.hasPropertyToId ? 1u : 0u;
@@ -177,85 +114,61 @@ UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_ReadDiagnostics(
         outDiagnostics->destroyedOrReplacedSkips = d.destroyedOrReplacedSkips;
         outDiagnostics->readFaults = d.readFaults;
         outDiagnostics->verificationFailures = d.verificationFailures;
-        return UgevrIl2CppDepth_Ok;
-    } catch (...) {
-        return UgevrIl2CppDepth_InternalError;
-    }
+    });
 }
 
 UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_ReadDepthTextureMode(
     void* cameraObject,
     uint32_t* outModeFlags) noexcept {
-    try {
-        if (!outModeFlags) return UgevrIl2CppDepth_InvalidArgument;
-        *outModeFlags = 0u;
-        if (!cameraObject) return UgevrIl2CppDepth_InvalidArgument;
-
-        SrwExclusiveGuard guard(g_stateLock);
-        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppDepth_Ok) return status;
-
+    if (!outModeFlags) return UgevrIl2CppDepth_InvalidArgument;
+    *outModeFlags = 0u;
+    if (!cameraObject) return UgevrIl2CppDepth_InvalidArgument;
+    return abi.Invoke([&](AbiDepthState* state) {
         const Il2CppDepthStatus st =
-            g_state->depth.ReadDepthTextureMode(static_cast<Il2CppObject*>(cameraObject), outModeFlags);
+            state->depth.ReadDepthTextureMode(static_cast<Il2CppObject*>(cameraObject), outModeFlags);
         return MapDepthStatus(st);
-    } catch (...) {
-        return UgevrIl2CppDepth_InternalError;
-    }
+    });
 }
 
 UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_ConfigureDepthTextureMode(
     void* cameraObject,
     uint32_t modeFlags,
     uint8_t replaceExisting) noexcept {
-    try {
-        if (!cameraObject) return UgevrIl2CppDepth_InvalidArgument;
-        if (!Il2CppDepthTextureDiscovery::IsValidDepthModeFlags(modeFlags)) {
-            return UgevrIl2CppDepth_InvalidValue;
-        }
+    if (!cameraObject) return UgevrIl2CppDepth_InvalidArgument;
+    if (!Il2CppDepthTextureDiscovery::IsValidDepthModeFlags(modeFlags)) {
+        return UgevrIl2CppDepth_InvalidValue;
+    }
+    return abi.Invoke([&](AbiDepthState* state) {
+        if (state->shuttingDown) return UgevrIl2CppDepth_ShuttingDown;
 
-        SrwExclusiveGuard guard(g_stateLock);
-        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppDepth_Ok) return status;
-        if (g_state->shuttingDown) return UgevrIl2CppDepth_ShuttingDown;
-
-        const Il2CppDepthStatus st = g_state->depth.ConfigureDepthTextureMode(
+        const Il2CppDepthStatus st = state->depth.ConfigureDepthTextureMode(
             static_cast<Il2CppObject*>(cameraObject),
             modeFlags,
             replaceExisting != 0u);
         return MapDepthStatus(st);
-    } catch (...) {
-        return UgevrIl2CppDepth_InternalError;
-    }
+    });
 }
 
 UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_RestoreCamera(
     void* cameraObject) noexcept {
-    try {
-        if (!cameraObject) return UgevrIl2CppDepth_InvalidArgument;
-
-        SrwExclusiveGuard guard(g_stateLock);
-        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppDepth_Ok) return status;
-
+    if (!cameraObject) return UgevrIl2CppDepth_InvalidArgument;
+    return abi.Invoke([&](AbiDepthState* state) {
         const Il2CppDepthStatus st =
-            g_state->depth.RestoreCamera(static_cast<Il2CppObject*>(cameraObject));
+            state->depth.RestoreCamera(static_cast<Il2CppObject*>(cameraObject));
         return MapDepthStatus(st);
-    } catch (...) {
-        return UgevrIl2CppDepth_InternalError;
-    }
+    });
 }
 
 UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_RestoreAll(
     UgevrIl2CppDepthRestoreSummaryC* outSummary) noexcept {
-    try {
-        if (outSummary != nullptr) {
-            const UgevrIl2CppDepthStatus hdrSt = abi.ValidateHeader(outSummary);
-            if (hdrSt != UgevrIl2CppDepth_Ok) return hdrSt;
-            ClearOutputKeepingHeader(outSummary);
-        }
-
-        SrwExclusiveGuard guard(g_stateLock);
-        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppDepth_Ok) return status;
-
+    if (outSummary != nullptr) {
+        const UgevrIl2CppDepthStatus hdrSt = abi.ValidateHeader(outSummary);
+        if (hdrSt != UgevrIl2CppDepth_Ok) return hdrSt;
+        ClearOutputKeepingHeader(outSummary);
+    }
+    return abi.Invoke([&](AbiDepthState* state) {
         Il2CppDepthRestoreSummary summary{};
-        const Il2CppDepthStatus st = g_state->depth.RestoreAll(&summary);
+        const Il2CppDepthStatus st = state->depth.RestoreAll(&summary);
         if (outSummary != nullptr) {
             outSummary->attemptedCount = summary.attemptedCount;
             outSummary->restoredCount = summary.restoredCount;
@@ -263,30 +176,18 @@ UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_RestoreAll(
             outSummary->faultCount = summary.faultCount;
         }
         return MapDepthStatus(st);
-    } catch (...) {
-        return UgevrIl2CppDepth_InternalError;
-    }
+    });
 }
 
 UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_QueryGlobalTextures(
     UgevrIl2CppDepthGlobalSnapshotC* outSnapshot) noexcept {
-    try {
-        const UgevrIl2CppDepthStatus hdrSt = abi.ValidateHeader(outSnapshot);
-        if (hdrSt != UgevrIl2CppDepth_Ok) return hdrSt;
-
-        auto fail = [outSnapshot](UgevrIl2CppDepthStatus status) noexcept -> int32_t {
-            ClearOutputKeepingHeader(outSnapshot);
-            return status;
-        };
-
-        SrwExclusiveGuard guard(g_stateLock);
-        if (const auto status = abi.RequireOwner(guard, g_state); status != UgevrIl2CppDepth_Ok) return fail(status);
-        if (g_state->shuttingDown) return fail(UgevrIl2CppDepth_ShuttingDown);
+    return abi.Read(outSnapshot, [&](AbiDepthState* state) {
+        if (state->shuttingDown) return UgevrIl2CppDepth_ShuttingDown;
 
         Il2CppGlobalDepthMotionSnapshot snap;
-        const Il2CppDepthStatus st = g_state->depth.QueryGlobalTextures(&snap);
+        const Il2CppDepthStatus st = state->depth.QueryGlobalTextures(&snap);
         if (st != Il2CppDepthStatus::Ok) {
-            return fail(MapDepthStatus(st));
+            return MapDepthStatus(st);
         }
 
         outSnapshot->depthPropertyId = snap.depthPropertyId;
@@ -294,7 +195,5 @@ UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_QueryGlobalTextures(
         CopyGlobalTexInfo(snap.depthTexture, outSnapshot->depthTexture);
         CopyGlobalTexInfo(snap.motionVectorsTexture, outSnapshot->motionVectorsTexture);
         return UgevrIl2CppDepth_Ok;
-    } catch (...) {
-        return UgevrIl2CppDepth_InternalError;
-    }
+    });
 }

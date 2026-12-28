@@ -1,5 +1,8 @@
 #pragma once
 
+#include "Il2CppRuntimeApi.h"
+#include <memory>
+#include <new>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -68,13 +71,27 @@ private:
     const bool reentrant_;
 };
 
-// Status numbers differ between DLLs. Keep the named values at each ABI
-// boundary and share only the validation order and owner-thread rules.
-template <typename Status>
-struct AbiChecks {
-    uint32_t version;
-    Status ok, invalidArgument, versionMismatch, sizeMismatch;
-    Status busy, notInitialized, wrongThread;
+template <typename T>
+void ClearOutputKeepingHeader(T* ptr) noexcept {
+    const uint32_t size = ptr->structSize;
+    const uint32_t version = ptr->abiVersion;
+    std::memset(ptr, 0, sizeof(T));
+    ptr->structSize = size;
+    ptr->abiVersion = version;
+}
+
+// The seven DLLs share admission and ownership, but each names its own
+// status codes and supplies the bridge-specific startup and drain operations.
+// Keep static storage trivially destructible. Unloading an unclosed DLL from
+// another thread must never call Unity or free GC handles on that thread.
+template <typename State, typename Status>
+struct AbiModule {
+    const uint32_t version;
+    const Status ok, invalidArgument, versionMismatch, sizeMismatch;
+    const Status busy, notInitialized, wrongThread;
+    const Status outOfMemory, missingCapabilities, internalError;
+    AbiStateLock lock{};
+    State* instance = nullptr;
 
     template <typename T>
     Status ValidateHeader(const T* ptr) const noexcept {
@@ -84,25 +101,91 @@ struct AbiChecks {
         return ok;
     }
 
-    // Shutdown is deliberately checked separately: it is idempotent, and
-    // some APIs must still allow restoration after an unsuccessful shutdown.
-    template <typename State>
-    Status RequireOwner(const SrwExclusiveGuard& guard, const State* state) const noexcept {
-        if (guard.IsReentrant()) return busy;
-        if (!state) return notInitialized;
-        if (guard.CallerThreadId() != state->ownerThreadId) return wrongThread;
-        return ok;
+    template <typename Params>
+    Status ValidateInit(const Params* params) const noexcept {
+        const auto status = ValidateHeader(params);
+        if (status != ok) return status;
+        return params->gameAssemblyModule ? ok : invalidArgument;
+    }
+
+    template <typename Start>
+    Status Initialize(void* module, Start start) noexcept {
+        try {
+            SrwExclusiveGuard guard(lock);
+            if (guard.IsReentrant()) return busy;
+            if (instance) return instance->DuplicateInitStatus();
+
+            std::unique_ptr<State> pending(new (std::nothrow) State());
+            if (!pending) return outOfMemory;
+            pending->ownerThreadId = guard.CallerThreadId();
+            const auto rt = pending->runtimeApi.Initialize(static_cast<HMODULE>(module));
+            if (rt != Il2CppRuntimeStatus::Ok)
+                return rt == Il2CppRuntimeStatus::MissingExport ? missingCapabilities : invalidArgument;
+
+            const auto status = start(pending.get());
+            if (status == ok) instance = pending.release();
+            else pending->runtimeApi.Reset();
+            return status;
+        } catch (...) { return internalError; }
+    }
+
+    template <typename Operation>
+    Status Invoke(Operation operation) noexcept {
+        try {
+            SrwExclusiveGuard guard(lock);
+            if (guard.IsReentrant()) return busy;
+            if (!instance) return notInitialized;
+            if (guard.CallerThreadId() != instance->ownerThreadId) return wrongThread;
+            return operation(instance);
+        } catch (...) { return internalError; }
+    }
+
+    // Large snapshots are fully written on success. Zero them only on refusal.
+    template <typename Output, typename Operation>
+    Status Read(Output* output, Operation operation) noexcept {
+        const auto header = ValidateHeader(output);
+        if (header != ok) return header;
+        const auto status = Invoke(operation);
+        if (status != ok) ClearOutputKeepingHeader(output);
+        return status;
+    }
+
+    template <typename Output, typename Copy>
+    Status ReadDiagnostics(Output* output, Copy copy) noexcept {
+        const auto header = ValidateHeader(output);
+        if (header != ok) return header;
+        ClearOutputKeepingHeader(output);
+        try {
+            SrwSharedGuard guard(lock);
+            if (guard.IsReentrant()) return busy;
+            if (instance) {
+                output->ownerThreadId = instance->ownerThreadId;
+                copy(instance);
+            }
+            return ok;
+        } catch (...) {
+            ClearOutputKeepingHeader(output);
+            return internalError;
+        }
+    }
+
+    template <typename Drain>
+    Status Shutdown(Drain drain) noexcept {
+        try {
+            SrwExclusiveGuard guard(lock);
+            if (guard.IsReentrant()) return busy;
+            if (!instance) return ok;
+            if (guard.CallerThreadId() != instance->ownerThreadId) return wrongThread;
+            // Keep handles and GPU leases reachable until the owner can retry.
+            const auto status = drain(instance);
+            if (status != ok) return status;
+            instance->runtimeApi.Reset();
+            delete instance;
+            instance = nullptr;
+            return ok;
+        } catch (...) { return internalError; }
     }
 };
-
-template <typename T>
-void ClearOutputKeepingHeader(T* ptr) noexcept {
-    const uint32_t size = ptr->structSize;
-    const uint32_t version = ptr->abiVersion;
-    std::memset(ptr, 0, sizeof(T));
-    ptr->structSize = size;
-    ptr->abiVersion = version;
-}
 
 template <size_t N>
 void CopyFixed(char (&dst)[N], const char* src) noexcept {
