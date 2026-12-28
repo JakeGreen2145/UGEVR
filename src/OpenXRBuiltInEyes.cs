@@ -25,6 +25,10 @@ namespace Ugevr
         bool retainTilt;
         readonly IOpenXRSrpEyes srp;
         readonly bool requestWarp;
+#if UGEVR_OPENXR_DEPTH
+        readonly OpenXrSpaceWarpMode warpMode;
+        readonly string warpUnavailableReason;
+#endif
         internal EyeClipLimits ClipLimits { get; set; }
         internal uint EyeWidth { get; private set; }
         internal uint EyeHeight { get; private set; }
@@ -68,11 +72,50 @@ namespace Ugevr
         internal OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
             double unitsPerMeter, bool retainGameTilt, IOpenXRSrpEyes pipeline = null, DepthSettings? depth = null,
             EngineCallbacks injector = null, bool spaceWarp = false)
-            : this(trustedLoader, ownsExclusiveRoute, unitsPerMeter, retainGameTilt, pipeline, depth, injector, null, spaceWarp) {}
+            : this(trustedLoader, ownsExclusiveRoute, unitsPerMeter, retainGameTilt, pipeline, depth, injector, null, spaceWarp
+#if UGEVR_OPENXR_DEPTH
+                , spaceWarp ? OpenXrSpaceWarpMode.Always : OpenXrSpaceWarpMode.Off, null
+#endif
+            ) {}
+
+#if UGEVR_OPENXR_DEPTH
+        internal OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
+            double unitsPerMeter, bool retainGameTilt, IOpenXRSrpEyes pipeline, DepthSettings? depth,
+            EngineCallbacks injector, OpenXrSpaceWarpMode spaceWarpMode, string spaceWarpUnavailableReason = null)
+            : this(trustedLoader, ownsExclusiveRoute, unitsPerMeter, retainGameTilt, pipeline, depth, injector, null,
+                spaceWarpMode != OpenXrSpaceWarpMode.Off && String.IsNullOrEmpty(spaceWarpUnavailableReason),
+                spaceWarpMode, spaceWarpUnavailableReason) {}
+
+        internal OpenXrSpaceWarpDiagnostics ReadSpaceWarpDiagnostics()
+        {
+            return scheduler.ReadSpaceWarpDiagnostics();
+        }
+
+        internal bool SpaceWarpEngaged { get { return scheduler.WarpEngaged; } }
+
+        internal void NotifySpaceWarpPaused(string reason)
+        {
+            scheduler.NotifyWarpPause(reason);
+        }
+
+        internal void NotifySpaceWarpFault(string reason)
+        {
+            scheduler.NotifyWarpFault(reason);
+        }
+
+        internal void PollSpaceWarpOutcome()
+        {
+            scheduler.PollNativeWarpOutcome();
+        }
+#endif
 
         OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
             double unitsPerMeter, bool retainGameTilt, IOpenXRSrpEyes pipeline, DepthSettings? depth,
-            EngineCallbacks injector, OpenXRBuiltInOwner previous, bool spaceWarp)
+            EngineCallbacks injector, OpenXRBuiltInOwner previous, bool spaceWarp
+#if UGEVR_OPENXR_DEPTH
+            , OpenXrSpaceWarpMode spaceWarpMode, string spaceWarpUnavailableReason
+#endif
+        )
         {
             if (!OpenXRStartup.ValidPath(trustedLoader))
                 throw new ArgumentException("Supply a trusted absolute local openxr_loader.dll path.");
@@ -80,6 +123,13 @@ namespace Ugevr
                 throw new ArgumentOutOfRangeException("unitsPerMeter");
             srp = pipeline;
             requestWarp = spaceWarp && SupportsWarp(pipeline);
+#if UGEVR_OPENXR_DEPTH
+            warpMode = spaceWarpMode;
+            warpUnavailableReason = spaceWarpMode != OpenXrSpaceWarpMode.Off && !SupportsWarp(pipeline) &&
+                String.IsNullOrEmpty(spaceWarpUnavailableReason)
+                ? "unsupported_pipeline"
+                : spaceWarpUnavailableReason;
+#endif
             exclusive = ownsExclusiveRoute;
             RequireRoute();
             scale = unitsPerMeter;
@@ -103,11 +153,14 @@ namespace Ugevr
                 bootstrap = OpenXREyeTarget.Create(1, 1, out unused);
                 // The owner controls both non-sRGB ARGB32 views. The scheduler
                 // freezes the active scene encoding before allowing sRGB fallback.
-                scheduler = new Scheduler(trustedLoader, bootstrap, 28,
 #if UGEVR_OPENXR_DEPTH
-                    depth: depth,
-#endif
+                scheduler = new Scheduler(trustedLoader, bootstrap, 28,
+                    allowSrgbFallback: true, depth: depth,
+                    spaceWarpMode: warpMode, spaceWarpUnavailableReason: warpUnavailableReason);
+#else
+                scheduler = new Scheduler(trustedLoader, bootstrap, 28,
                     allowSrgbFallback: true, spaceWarp: requestWarp);
+#endif
             }
             catch
             {
@@ -208,6 +261,9 @@ namespace Ugevr
                 if (p.Width != EyeWidth || p.Height != EyeHeight)
                 {
                     ResizePending = true;
+#if UGEVR_OPENXR_DEPTH
+                    scheduler.NotifyWarpFault("target_resize");
+#endif
                     return false;
                 }
             }
@@ -250,7 +306,11 @@ namespace Ugevr
             PrepareMotion(pair);
             CheckLease();
             eyes.SetTracking(scale, retainTilt);
-            bool rendered = eyes.Render(pumpToken, p, pair);
+            IDisposable editor = null;
+            bool capturedActions = false;
+            BeginAgentEditor(pair, ref editor, ref capturedActions);
+            bool rendered;
+            using (editor) rendered = eyes.Render(pumpToken, p, pair);
             RequireRoute();
             CheckLease();
             if (!rendered) return false;
@@ -260,7 +320,7 @@ namespace Ugevr
             RequireRoute();
             CheckLease();
             CapturePose(pair);
-            CaptureActions(p.Id);
+            if (!capturedActions) CaptureActions(p.Id);
             l = left;
             r = right;
             return true;
@@ -272,6 +332,7 @@ namespace Ugevr
         }
 
         // Erased in standalone and hosted copies without the Mono injector.
+        partial void BeginAgentEditor(OpenXRStereo pair, ref IDisposable scope, ref bool capturedActions);
         partial void PrepareEyeGaze(OpenXRStereo pair);
         partial void PrepareMotion(OpenXRStereo pair);
         partial void FinishMotion(OpenXRStereo pair);
@@ -310,7 +371,11 @@ namespace Ugevr
             try
             {
                 verify(final);
-                return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, srp, depth, null, this, requestWarp)
+                return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, srp, depth, null, this, requestWarp
+#if UGEVR_OPENXR_DEPTH
+                    , warpMode, warpUnavailableReason
+#endif
+                )
                 {
                     HiddenArea = HiddenArea,
                     ClipLimits = ClipLimits,
@@ -488,24 +553,29 @@ namespace Ugevr
         {
 #if UGEVR_OPENXR_DEPTH
             scheduler.BindDepth(pair.Id, left, right, near, far, scale, Pipeline != null);
-            if (scheduler.WarpActive)
+            if (scheduler.WarpEngaged)
             {
-                scheduler.SampleWarp(AppAnchor, origin, scale, retainTilt, activeSelectionToken);
-                if (capture == null) capture = new CommandBuffer { name = "UGEVR OpenXR motion vectors" };
-                if (Pipeline != null && srpMotion == null) srpMotion = new OpenXRSrpMotion();
+                scheduler.SampleAdaptiveWarp(AppAnchor, origin, scale, retainTilt, activeSelectionToken);
+                if (scheduler.WarpEngaged)
+                {
+                    if (capture == null) capture = new CommandBuffer { name = "UGEVR OpenXR motion vectors" };
+                    if (Pipeline != null && srpMotion == null) srpMotion = new OpenXRSrpMotion();
+                }
+                else if (capture != null) capture.Clear();
             }
+            else if (capture != null) capture.Clear();
 #endif
             if (Pipeline != null) Pipeline.BeginPair(drawLeft, drawRight);
             else BeginHud(pair);
         }
 
 #if UGEVR_OPENXR_DEPTH
-        // A color blit cannot populate the leased D24 attachments.
-        protected override bool CanScale { get { return !scheduler.DepthActive; } }
-        protected override bool CanSubRect { get { return !scheduler.DepthActive && !scheduler.WarpActive; } }
+        // A color blit cannot populate the leased D24 attachments when depth or SpaceWarp is actively submitted.
+        protected override bool CanScale { get { return !scheduler.DepthSubmissionRequired && !scheduler.WarpEngaged; } }
+        protected override bool CanSubRect { get { return !scheduler.DepthActive && !scheduler.WarpEngaged; } }
         CommandBuffer capture;
         OpenXRSrpMotion srpMotion;
-        protected override bool SeparateEyes { get { return scheduler.WarpActive; } }
+        protected override bool SeparateEyes { get { return scheduler.WarpEngaged; } }
         protected override bool ViewCurrent() { return scheduler.DepthClipsMatch(eye); }
 #endif
 
@@ -520,10 +590,14 @@ namespace Ugevr
             Camera leftView, Camera rightView, StereoFrameExecutor frame)
         {
 #if UGEVR_OPENXR_DEPTH
-            if (scheduler.WarpActive || !scheduler.DepthClipsMatch(leftView) || !scheduler.DepthClipsMatch(rightView))
+            if (scheduler.WarpEngaged || !scheduler.DepthClipsMatch(leftView) || !scheduler.DepthClipsMatch(rightView))
                 return SrpSingleContextOutcome.FailedMidPair;
-            scheduler.PrepareSrpDepth(leftView.targetTexture);
-            scheduler.PrepareSrpDepth(rightView.targetTexture);
+            if (scheduler.DepthSubmissionRequired)
+            {
+                frame.RequireEyeDepthTargets = true;
+                scheduler.PrepareSrpDepth(leftView.targetTexture);
+                scheduler.PrepareSrpDepth(rightView.targetTexture);
+            }
 #endif
             return ((IOpenXRSingleContextEyes)Pipeline).TryRenderSingleContextPair(
                 source, leftView, rightView, DrawFeatures, frame);
@@ -533,8 +607,9 @@ namespace Ugevr
         {
             if (Pipeline == null) return false;
 #if UGEVR_OPENXR_DEPTH
-            scheduler.PrepareSrpDepth(target);
-            if (scheduler.WarpActive)
+            if (scheduler.DepthSubmissionRequired || scheduler.WarpEngaged)
+                scheduler.PrepareSrpDepth(target);
+            if (scheduler.WarpEngaged)
             {
                 var source = selection.Current;
                 var projection = eye.projectionMatrix;
@@ -543,7 +618,7 @@ namespace Ugevr
                 {
                     var rendered = Pipeline.Draw(source, eye, index, DrawFeatures, frame, armed);
                     if (!armed || !srpMotion.Capture(scheduler, capture, index, source, rendered, target, projection))
-                        scheduler.InvalidateWarp();
+                        scheduler.InvalidateWarpFrame("motion_vector_invalid");
                 }
                 finally { srpMotion.Restore(); }
                 return true;
@@ -559,7 +634,7 @@ namespace Ugevr
             using (DrawFeatures.Begin(eye, target, index, projection))
             {
 #if UGEVR_OPENXR_DEPTH
-                if (scheduler.WarpActive)
+                if (scheduler.WarpEngaged)
                 {
                     eye.depthTextureMode |= DepthTextureMode.Depth | DepthTextureMode.MotionVectors;
                     eye.nonJitteredProjectionMatrix = projection;
@@ -572,7 +647,7 @@ namespace Ugevr
                     finally { eye.RemoveCommandBuffer(CameraEvent.BeforeImageEffects, capture); }
                     if ((eye.depthTextureMode & DepthTextureMode.MotionVectors) == 0 ||
                         !UnityValue.Same(eye.nonJitteredProjectionMatrix, projection))
-                        scheduler.InvalidateWarp();
+                        scheduler.InvalidateWarpFrame("motion_vector_invalid");
                 }
                 else
 #endif

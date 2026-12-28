@@ -24,8 +24,13 @@ namespace Ugevr
         bool matching;
 
         internal D3D11VrsSrpDraws(bool extended)
+            : this(extended ? FoveatedVrsPassScope.FullExtended : FoveatedVrsPassScope.OpaqueOnly)
         {
-            passes = new D3D11VrsRenderGraphDraws.PassTags(extended);
+        }
+
+        internal D3D11VrsSrpDraws(FoveatedVrsPassScope passScope)
+        {
+            passes = new D3D11VrsRenderGraphDraws.PassTags(passScope);
             try
             {
                 int count = 0;

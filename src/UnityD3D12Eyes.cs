@@ -23,6 +23,10 @@ namespace Ugevr
         internal UnityD3D12VrsCamera VrsCamera { get; set; }
         internal S.MonoInput Input;
         RenderTexture left, right;
+        internal RenderTexture Left { get { return left; } }
+        internal RenderTexture Right { get { return right; } }
+        internal RigidPose Head { get; private set; }
+        internal Func<Camera, RigidPose, IDisposable> Editor { get; set; }
         StereoHandles handles;
         ulong generation;
         long token;
@@ -93,8 +97,12 @@ namespace Ugevr
             }
             Input = new S.MonoInput { Left = handles.Left, Right = handles.Right, Width = prediction.Width, Height = prediction.Height };
             captured = warp;
-            if (!PairCurrent(source) || !RenderPair(source, pair, origin, scale, tilt, left, right, false) ||
-                !PairCurrent(source)) { ResetHistory(); return false; }
+            Head = pair.Head;
+            using (Editor == null ? null : Editor(source, pair.Head))
+            {
+                if (!PairCurrent(source) || !RenderPair(source, pair, origin, scale, tilt, left, right, false) ||
+                    !PairCurrent(source)) { ResetHistory(); return false; }
+            }
             if (captured)
             {
                 Input.DepthLeft = left.GetNativeDepthBufferPtr();

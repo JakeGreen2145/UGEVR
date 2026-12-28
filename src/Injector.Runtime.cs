@@ -172,6 +172,7 @@ public partial class Injector
                 }
             }
             else UpdateOpenVr();
+            TickAgentContext();
         }
         catch (Exception error)
         {
@@ -331,6 +332,8 @@ public partial class Injector
             RestoreStereoCamera();
             RestoreOpenXrHdrpSessionQuality();
         }
+        try { builtInShadowReuse?.InvalidateActiveCapture(); }
+        catch(Exception error) { Logger.LogError(error); }
         try { desktopSuppression?.SetPaused(paused); }
         catch(Exception error) { Logger.LogError(error); }
         PausePerformance(paused);

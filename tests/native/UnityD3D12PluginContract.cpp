@@ -1,6 +1,7 @@
 #include "D3D12Warp.h"
 #include "../../src/UnityD3D12Plugin.h"
 #include <IUnityGraphicsD3D12.h>
+#include <d3d12sdklayers.h>
 #include <cstring>
 
 namespace {
@@ -40,6 +41,9 @@ void Deliver(RenderRequest request) {
 }
 
 int main() {
+    ComPtr<ID3D12Debug> debug;
+    OK(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)));
+    debug->EnableDebugLayer();
     ComPtr<IDXGIFactory4> factory;
     OK(CreateDXGIFactory1(IID_PPV_ARGS(&factory)));
     ComPtr<IDXGIAdapter> warp;
@@ -47,6 +51,14 @@ int main() {
     ComPtr<ID3D12Device> owner;
     OK(D3D12CreateDevice(warp.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&owner)));
     device = owner.Get();
+    ComPtr<ID3D12InfoQueue> messages;
+    OK(owner.As(&messages));
+    D3D12_MESSAGE_SEVERITY failures[] = {D3D12_MESSAGE_SEVERITY_CORRUPTION,
+        D3D12_MESSAGE_SEVERITY_ERROR, D3D12_MESSAGE_SEVERITY_WARNING};
+    D3D12_INFO_QUEUE_FILTER filter{};
+    filter.AllowList.NumSeverities = static_cast<UINT>(std::size(failures));
+    filter.AllowList.pSeverityList = failures;
+    OK(messages->PushRetrievalFilter(&filter));
     auto first = Queue(device), second = Queue(device);
     direct = first.Get();
     IUnityInterfaces unity{};
@@ -162,6 +174,8 @@ int main() {
     } else CHECK(!bracket.callback && !vrsGaze(&gazeEye).callback);
     scene.Run(direct);
     CHECK(drain(false));
+    CHECK(messages->GetNumStoredMessagesAllowedByRetrievalFilter() == 0);
+    messages->PopRetrievalFilter();
     activeList = nullptr;
 
     auto left = Texture2D(device), right = Texture2D(device), target = Texture2D(device, 2);

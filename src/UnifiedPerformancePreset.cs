@@ -32,6 +32,7 @@ namespace Ugevr
         public bool ConfiguredSrpStereoShadowReuse;
         public bool ConfiguredSrpSingleContextStereo;
         public bool ConfiguredSrpNeutralizePostFx;
+        public bool ConfiguredBuiltInShadowReuse;
         public bool ConfiguredDynamicResolution;
         public float ConfiguredDynamicResolutionMinScale;
         public float? DynamicResolutionMaxScale;
@@ -48,6 +49,7 @@ namespace Ugevr
         public bool? SrpSharedStereoCullingOverride;
         public bool? SrpStereoShadowReuseOverride;
         public bool? SrpSingleContextStereoOverride;
+        public bool? BuiltInShadowReuseOverride;
         public bool? DynamicResolutionOverride;
         public float? DynamicResolutionMinScaleOverride;
         public VrQualityPreset? VrQualityPresetOverride;
@@ -78,6 +80,7 @@ namespace Ugevr
                 ConfiguredSrpStereoShadowReuse = false,
                 ConfiguredSrpSingleContextStereo = true,
                 ConfiguredSrpNeutralizePostFx = true,
+                ConfiguredBuiltInShadowReuse = false,
                 ConfiguredDynamicResolution = false,
                 ConfiguredDynamicResolutionMinScale = UnifiedPerformancePreset.DefaultDynamicResolutionMinScale,
                 ConfiguredVrQualityPreset = VrQualityPreset.Off,
@@ -98,13 +101,14 @@ namespace Ugevr
 
         public const VrPerformanceProfile DefaultProfile = VrPerformanceProfile.Auto;
         public const float DefaultDynamicResolutionMinScale = 0.70f;
-        public const float BalancedDynamicResolutionMinScale = 0.85f;
+        public const float AutoDynamicResolutionMinScale = 0.85f;
+        public const float BalancedDynamicResolutionMinScale = 0.80f;
         public const float AbsoluteMinDynamicResolutionScale = 0.50f;
         public const float AbsoluteMaxDynamicResolutionScale = 1.00f;
 
         public const string Description =
-            "Unified VR performance preset coordinating VRS foveation, SRP stereo reuse, dynamic resolution, " +
-            "quality caps, and Unity 6 HDRP VR mode without colliding with Steam Frame standalone defaults. " +
+            "Unified VR performance preset coordinating tiered VRS foveation, SRP stereo reuse, Built-in shadow reuse, " +
+            "CAS dynamic resolution, quality caps, and Unity 6 HDRP VR mode without colliding with Steam Frame standalone defaults. " +
             "Custom (manual per-key control), Auto (safe hardware-aware defaults), Quality, Balanced, or Performance. " +
             "Explicit per-feature config edits and UGEVR_* environment variables always take precedence. " +
             "Overridden by UGEVR_PERFORMANCE_PRESET (invalid values fail closed to Custom). Restart required.";
@@ -112,11 +116,14 @@ namespace Ugevr
         public readonly VrPerformanceProfile Profile;
         public readonly bool InvalidEnvironmentPreset;
         public readonly FoveatedRenderingPreset FoveatedRendering;
+        public readonly FoveatedVrsPassScope VrsPassScope;
         public readonly bool FoveatedAlphaAndPostFx;
         public readonly SrpCoordinatorConfig Srp;
+        public readonly bool BuiltInShadowReuse;
         internal readonly VrPerformanceConfig Performance;
         public bool DynamicResolution => Performance.Dynamic.Enabled;
         public float DynamicResolutionMinScale => Performance.Dynamic.MinScale;
+        public readonly DynamicResolutionUpscaler DynamicResolutionUpscaler;
         public VrQualityPreset VrQualityPreset => Performance.Preset;
         public readonly HdrpVrPerformanceMode HdrpVrPerformanceMode;
         public readonly bool IsFrameArm64;
@@ -125,24 +132,31 @@ namespace Ugevr
             VrPerformanceProfile profile,
             bool invalidEnvironmentPreset,
             FoveatedRenderingPreset foveatedRendering,
+            FoveatedVrsPassScope vrsPassScope,
             bool foveatedAlphaAndPostFx,
             SrpCoordinatorConfig srp,
+            bool builtInShadowReuse,
             VrPerformanceConfig performance,
+            DynamicResolutionUpscaler dynamicResolutionUpscaler,
             HdrpVrPerformanceMode hdrpVrPerformanceMode,
             bool isFrameArm64)
         {
             Profile = profile;
             InvalidEnvironmentPreset = invalidEnvironmentPreset;
             FoveatedRendering = foveatedRendering;
+            VrsPassScope = vrsPassScope;
             FoveatedAlphaAndPostFx = foveatedAlphaAndPostFx;
             Srp = srp;
+            BuiltInShadowReuse = builtInShadowReuse;
             Performance = performance;
+            DynamicResolutionUpscaler = dynamicResolutionUpscaler;
             HdrpVrPerformanceMode = hdrpVrPerformanceMode;
             IsFrameArm64 = isFrameArm64;
         }
 
         internal static bool DefaultDynamicResolution(VrPerformanceProfile profile, bool frameArm64) =>
-            profile == VrPerformanceProfile.Performance || (profile == VrPerformanceProfile.Auto && frameArm64);
+            profile == VrPerformanceProfile.Auto || profile == VrPerformanceProfile.Balanced ||
+            profile == VrPerformanceProfile.Performance;
 
         public static bool IsFrameArm64Session(Func<string, string> getEnv = null)
         {
@@ -367,7 +381,8 @@ namespace Ugevr
             string rawDynamicResolutionMinScale,
             string rawVrQualityPreset,
             string rawHdrpVrPerformanceMode,
-            HdrpVrPerformanceMode defaultHdrpMode)
+            HdrpVrPerformanceMode defaultHdrpMode,
+            string rawBuiltInShadowReuse = AutoSettingToken)
         {
             FoveatedRenderingPreset cfgFfr;
             var ovFfr = ParseFoveatedRenderingSetting(rawFoveatedRendering, out cfgFfr);
@@ -383,6 +398,8 @@ namespace Ugevr
             var ovSrpShadow = ParseTriStateBool(rawSrpStereoShadowReuse, false, out cfgSrpShadow);
             bool cfgSrpSc;
             var ovSrpSc = ParseTriStateBool(rawSrpSingleContextStereo, true, out cfgSrpSc);
+            bool cfgBuiltInShadowReuse;
+            var ovBuiltInShadowReuse = ParseTriStateBool(rawBuiltInShadowReuse, false, out cfgBuiltInShadowReuse);
             bool cfgDynRes;
             var ovDynRes = ParseTriStateBool(rawDynamicResolution, false, out cfgDynRes);
             float cfgMinScale;
@@ -408,6 +425,7 @@ namespace Ugevr
                 ConfiguredSrpStereoShadowReuse = cfgSrpShadow,
                 ConfiguredSrpSingleContextStereo = cfgSrpSc,
                 ConfiguredSrpNeutralizePostFx = configuredSrpNeutralizePostFx,
+                ConfiguredBuiltInShadowReuse = cfgBuiltInShadowReuse,
                 ConfiguredDynamicResolution = cfgDynRes,
                 ConfiguredDynamicResolutionMinScale = cfgMinScale,
                 ConfiguredVrQualityPreset = cfgVrQuality,
@@ -419,6 +437,7 @@ namespace Ugevr
                 SrpSharedStereoCullingOverride = ovSrpCull,
                 SrpStereoShadowReuseOverride = ovSrpShadow,
                 SrpSingleContextStereoOverride = ovSrpSc,
+                BuiltInShadowReuseOverride = ovBuiltInShadowReuse,
                 DynamicResolutionOverride = ovDynRes,
                 DynamicResolutionMinScaleOverride = ovMinScale,
                 VrQualityPresetOverride = ovVrQuality,
@@ -476,41 +495,42 @@ namespace Ugevr
 
             // --- Foveated Rendering (VRS) ---
             FoveatedRenderingPreset baseFfr;
-            bool baseFfrExtended;
+            FoveatedVrsPassScope baseVrsPassScope;
             switch (profile)
             {
                 case VrPerformanceProfile.Auto:
                     baseFfr = ((input.IsD3D11 && !isFrameArm64) || (input.IsD3D12 && isFrameArm64))
                         ? FoveatedRenderingPreset.Balanced
                         : FoveatedRenderingPreset.Off;
-                    baseFfrExtended = false;
+                    baseVrsPassScope = FoveatedVrsPassScope.SafeExtended;
                     break;
                 case VrPerformanceProfile.Quality:
                     baseFfr = FoveatedRenderingPreset.Conservative;
-                    baseFfrExtended = false;
+                    baseVrsPassScope = FoveatedVrsPassScope.OpaqueOnly;
                     break;
                 case VrPerformanceProfile.Balanced:
                     baseFfr = FoveatedRenderingPreset.Balanced;
-                    baseFfrExtended = false;
+                    baseVrsPassScope = FoveatedVrsPassScope.SafeExtended;
                     break;
                 case VrPerformanceProfile.Performance:
                     baseFfr = FoveatedRenderingPreset.Performance;
-                    baseFfrExtended = true;
+                    baseVrsPassScope = FoveatedVrsPassScope.FullExtended;
                     break;
                 default:
                     baseFfr = input.ConfiguredFoveatedRendering;
-                    baseFfrExtended = input.ConfiguredFoveatedAlphaAndPostFx;
+                    baseVrsPassScope = input.ConfiguredFoveatedAlphaAndPostFx
+                        ? FoveatedVrsPassScope.FullExtended
+                        : FoveatedVrsPassScope.OpaqueOnly;
                     break;
             }
 
             if (input.FoveatedRenderingOverride.HasValue)
                 baseFfr = input.FoveatedRenderingOverride.Value;
-            if (input.FoveatedAlphaAndPostFxOverride.HasValue)
-                baseFfrExtended = input.FoveatedAlphaAndPostFxOverride.Value;
 
             FoveatedRenderingPreset resolvedFfr = FoveatedRenderingConfig.Resolve(baseFfr, input.IsD3D12, getEnv);
-            bool resolvedFfrExtended = FoveatedRenderingConfig.ResolveExtendedPasses(
-                baseFfrExtended, resolvedFfr, input.FoveatedAlphaAndPostFxOverride, getEnv);
+            FoveatedVrsPassScope resolvedVrsPassScope = FoveatedRenderingConfig.ResolvePassScope(
+                baseVrsPassScope, resolvedFfr, input.FoveatedAlphaAndPostFxOverride, getEnv);
+            bool resolvedFfrExtended = resolvedVrsPassScope == FoveatedVrsPassScope.FullExtended;
 
             bool autoSrp = !input.SuppressAutoSrp && profile != VrPerformanceProfile.Custom && isSupportedSrp;
             bool reuse = input.EnableSrpStereoReuseOverride ?? (autoSrp || input.ConfiguredEnableSrpStereoReuse);
@@ -522,31 +542,50 @@ namespace Ugevr
                 singleContextStereo: input.SrpSingleContextStereoOverride ?? (autoSrp || input.ConfiguredSrpSingleContextStereo),
                 environment: input.EnvironmentOverrides ?? new SrpEnvironment(getEnv ?? Environment.GetEnvironmentVariable));
 
+            // --- Built-in Directional Shadow Reuse ---
+            bool isBuiltIn = input.Pipeline == RenderPipelineKind.BuiltIn;
+            bool baseBuiltInShadowReuse = profile == VrPerformanceProfile.Custom
+                ? input.ConfiguredBuiltInShadowReuse
+                : isBuiltIn;
+            if (input.BuiltInShadowReuseOverride.HasValue)
+                baseBuiltInShadowReuse = input.BuiltInShadowReuseOverride.Value;
+            bool resolvedBuiltInShadowReuse = BuiltInShadowReuseConfig.Resolve(baseBuiltInShadowReuse, getEnv).Enabled;
+
             // --- Dynamic Resolution & VR Quality Preset ---
             bool baseDynamicRes = DefaultDynamicResolution(profile, isFrameArm64);
             float baseMinScale;
+            DynamicResolutionUpscaler resolvedUpscaler;
             VrQualityPreset baseVrQuality;
             switch (profile)
             {
                 case VrPerformanceProfile.Auto:
-                    baseMinScale = DefaultDynamicResolutionMinScale;
+                    // Desktop: high-floor (0.85x) budget-triggered CAS safety net (0 GPU copy/CAS
+                    // cost when under budget). Steam Frame ARM64: preserves 72 Hz 0.70x floor.
+                    baseDynamicRes = true;
+                    baseMinScale = isFrameArm64 ? DefaultDynamicResolutionMinScale : AutoDynamicResolutionMinScale;
+                    resolvedUpscaler = !isFrameArm64 ? DynamicResolutionUpscaler.Cas : DynamicResolutionUpscaler.Auto;
                     baseVrQuality = VrQualityPreset.Off;
                     break;
                 case VrPerformanceProfile.Quality:
                     baseMinScale = DefaultDynamicResolutionMinScale;
+                    resolvedUpscaler = DynamicResolutionUpscaler.Auto;
                     baseVrQuality = VrQualityPreset.Off;
                     break;
                 case VrPerformanceProfile.Balanced:
+                    baseDynamicRes = true;
                     baseMinScale = BalancedDynamicResolutionMinScale;
+                    resolvedUpscaler = DynamicResolutionUpscaler.Cas;
                     baseVrQuality = VrQualityPreset.Balanced;
                     break;
                 case VrPerformanceProfile.Performance:
                     baseMinScale = DefaultDynamicResolutionMinScale;
+                    resolvedUpscaler = DynamicResolutionUpscaler.Cas;
                     baseVrQuality = VrQualityPreset.Performance;
                     break;
                 default:
                     baseDynamicRes = input.ConfiguredDynamicResolution;
                     baseMinScale = ClampMinScale(input.ConfiguredDynamicResolutionMinScale);
+                    resolvedUpscaler = DynamicResolutionUpscaler.Auto;
                     baseVrQuality = ValidVrQuality(input.ConfiguredVrQualityPreset);
                     break;
             }
@@ -574,7 +613,18 @@ namespace Ugevr
                 }
             }
 
-            var performance = VrPerformanceConfig.Resolve(baseDynamicRes, resolvedMinScale,
+            bool resolvedDynamicRes = baseDynamicRes;
+            string rawDynRes = RuntimeSettings.Read(SrpStereoDynamicResolutionConfig.EnvEnableDynamicResolution, getEnv);
+            if (!string.IsNullOrEmpty(rawDynRes))
+                resolvedDynamicRes = RuntimeSettings.ParseFlag(rawDynRes) == true;
+            else
+            {
+                string rawDynResAlias = RuntimeSettings.Read(DynResEnabledEnvironmentKey, getEnv);
+                if (!string.IsNullOrEmpty(rawDynResAlias))
+                    resolvedDynamicRes = RuntimeSettings.ParseFlag(rawDynResAlias) == true;
+            }
+
+            var performance = VrPerformanceConfig.Resolve(resolvedDynamicRes, resolvedMinScale,
                 input.DynamicResolutionMaxScale ?? 1f, baseVrQuality, input.TargetFrameRateHz, getEnv);
 
             // --- Unity 6 HDRP VR Performance Mode ---
@@ -630,9 +680,12 @@ namespace Ugevr
                 profile,
                 invalidEnvPreset,
                 resolvedFfr,
+                resolvedVrsPassScope,
                 resolvedFfrExtended,
                 srp,
+                resolvedBuiltInShadowReuse,
                 performance,
+                resolvedUpscaler,
                 resolvedHdrpMode,
                 isFrameArm64);
         }
@@ -646,10 +699,13 @@ namespace Ugevr
             var effective = EffectiveSrp(frameHdrpOwned);
             return "PERFORMANCE_PRESET profile=" + Profile +
                 " ffr=" + FoveatedRendering +
+                " ffrScope=" + VrsPassScope +
                 " ffrExtended=" + (FoveatedAlphaAndPostFx ? "true" : "false") +
                 " srpReuse=" + (effective.ReuseEnabled ? "true" : "false") +
                 " singleContext=" + (effective.SingleContextStereo ? "true" : "false") +
+                " builtInShadowReuse=" + (BuiltInShadowReuse ? "true" : "false") +
                 " dynRes=" + (DynamicResolution ? "true" : "false") +
+                " dynResMin=" + DynamicResolutionMinScale.ToString("0.##", CultureInfo.InvariantCulture) +
                 " hdrpMode=" + HdrpVrPerformanceMode +
                 " frameArm64=" + (IsFrameArm64 ? "true" : "false");
         }

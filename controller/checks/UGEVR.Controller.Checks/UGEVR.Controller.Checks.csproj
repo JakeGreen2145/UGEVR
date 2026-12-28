@@ -26,5 +26,6 @@
     <Compile Include="../../../src/CameraOffset.cs" Link="CameraOffset.cs" />
     <Compile Include="../../../src/PanelPlacementSettings.cs" Link="PanelPlacementSettings.cs" />
     <Compile Include="../../../src/LiveComponents.cs" />
+    <ProjectReference Include="../../UGEVR.Controller/UGEVR.Controller.csproj" Aliases="AgentController" />
   </ItemGroup>
 </Project>

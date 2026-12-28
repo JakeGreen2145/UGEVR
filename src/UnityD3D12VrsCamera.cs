@@ -12,16 +12,9 @@ namespace Ugevr
     public sealed class UnityD3D12VrsCamera : IDisposable
     {
         [StructLayout(LayoutKind.Sequential)]
-        struct Eye
-        {
-            internal uint Index, Width, Height, Preset;
-            internal float Left, Right, Up, Down;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
         struct EyeGaze
         {
-            internal Eye Base;
+            internal D3D12VrsSceneEye Base;
             internal float CenterX, CenterY, DirtyThreshold;
             internal uint GazeValid, EyeGazeActive, Reserved;
         }
@@ -31,7 +24,7 @@ namespace Ugevr
         [return: MarshalAs(UnmanagedType.I1)]
         static extern bool UgevrD3D12VrsAvailable();
         [DllImport(Library, ExactSpelling = true)]
-        static extern UnityD3D12Scheduler.Request UgevrD3D12VrsQueue(ref Eye eye);
+        static extern UnityD3D12Scheduler.Request UgevrD3D12VrsQueue(ref D3D12VrsSceneEye eye);
         [DllImport(Library, ExactSpelling = true)]
         static extern UnityD3D12Scheduler.Request UgevrD3D12VrsQueueGaze(ref EyeGaze eye);
         [DllImport(Library, ExactSpelling = true)]
@@ -45,6 +38,8 @@ namespace Ugevr
         readonly uint preset;
         readonly uint initialTileSize;
         readonly ID3D11VrsSrpDraws draws;
+        D3D12FoveatedVrsRuntimeHost hook;
+        UnityD3D12Scheduler.Request hookedEvent;
         bool rendering, disposed;
         bool openXrConfigured, eyeTrackedRequested, gazeProbed, gazeAvailable, gazeReadFailed, legacyQueueOnly, reportedEtfr;
         ulong probedGeneration;
@@ -55,7 +50,7 @@ namespace Ugevr
         readonly CommandBuffer restore = new CommandBuffer { name = "UGEVR D3D12 VRS restore" };
         readonly CommandBuffer finish = new CommandBuffer { name = "UGEVR D3D12 VRS eye end" };
 
-        UnityD3D12VrsCamera(FoveatedRenderingPreset value, ID3D11VrsSrpDraws srp, uint tileSize)
+        UnityD3D12VrsCamera(FoveatedRenderingPreset value, ID3D11VrsSrpDraws srp, uint tileSize = 0)
         {
             presetValue = value;
             preset = (uint)value;
@@ -64,7 +59,7 @@ namespace Ugevr
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        static ID3D11VrsSrpDraws CreateSrpDraws(bool extended) => new D3D11VrsSrpDraws(extended);
+        static ID3D11VrsSrpDraws CreateSrpDraws(bool extended = false) => new D3D11VrsSrpDraws(extended);
 
         public static UnityD3D12VrsCamera TryCreate(FoveatedRenderingPreset configured)
         {
@@ -100,6 +95,29 @@ namespace Ugevr
                 if (srp != null) srp.Dispose();
                 if (logWarning != null) logWarning("D3D12_VRS_UNAVAILABLE reason=tier2_unsupported");
                 return null;
+            }
+        }
+
+        internal static UnityD3D12VrsCamera TryCreateHook(D3D12FoveatedVrsRuntimeHost host,
+            ref D3D12VrsUnityBinding binding)
+        {
+            if (host == null || !host.Active || IntPtr.Size != 8 ||
+                SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D12) return null;
+            ID3D11VrsSrpDraws srp = null;
+            try
+            {
+                if (!host.TryEnableSceneHook(ref binding, out var callback)) return null;
+                if (!ViewmodelPass.BuiltIn) srp = CreateSrpDraws();
+                return new UnityD3D12VrsCamera((FoveatedRenderingPreset)host.ActivePolicyPreset, srp)
+                {
+                    hook = host,
+                    hookedEvent = new UnityD3D12Scheduler.Request { Callback = callback, EventId = binding.EventId }
+                };
+            }
+            catch
+            {
+                srp?.Dispose();
+                throw;
             }
         }
 
@@ -194,7 +212,7 @@ namespace Ugevr
             // Some D3D12 cameras flip vertical bounds before Camera.Render.
             float a = Mathf.Atan((projection.m12 + 1) / projection.m11);
             float b = Mathf.Atan((projection.m12 - 1) / projection.m11);
-            var eye = new Eye
+            var eye = new D3D12VrsSceneEye
             {
                 Index = (uint)index,
                 Width = width,
@@ -205,6 +223,16 @@ namespace Ugevr
                 Up = Mathf.Max(a, b),
                 Down = Mathf.Min(a, b)
             };
+            if (hook != null)
+            {
+                try
+                {
+                    var req = hookedEvent;
+                    req.Token = hook.QueueSceneEye(ref eye);
+                    return req;
+                }
+                catch (Exception error) when (NativeBridgeFailure.Unavailable(error)) { return default; }
+            }
             bool useGaze = openXrConfigured && eyeTrackedRequested && gazeAvailable && !gazeReadFailed && !legacyQueueOnly;
             if (useGaze)
             {
@@ -221,7 +249,7 @@ namespace Ugevr
                 try
                 {
                     var req = UgevrD3D12VrsQueueGaze(ref gazeEye);
-                    if (req.Callback != IntPtr.Zero && !reportedEtfr && filter.Tracking)
+                    if (req.Callback != IntPtr.Zero && req.Token != IntPtr.Zero && !reportedEtfr && filter.Tracking)
                     {
                         reportedEtfr = true;
                         if (logInfo != null) logInfo("D3D12_OPENXR_VRS mode=ETFR firstValidSample=true fallback=FFR");
@@ -250,17 +278,20 @@ namespace Ugevr
         internal SrpEyeLease BeginSrpEye(Camera expectedCamera, RenderTexture target, int index, Matrix4x4 projection)
         {
             if (disposed || rendering || draws == null || (uint)index > 1 ||
-                !target || !target.IsCreated() || projection.m00 <= 0 || projection.m11 == 0)
+                !target || !target.IsCreated() || (hook != null && target.antiAliasing != 1) ||
+                projection.m00 <= 0 || projection.m11 == 0)
                 return default;
             var request = QueueEye(index, (uint)target.width, (uint)target.height, projection);
-            if (request.Callback == IntPtr.Zero) return default;
+            if (request.Callback == IntPtr.Zero || request.Token == IntPtr.Zero) return default;
 
             long token = request.Token.ToInt64();
             rendering = true;
+            bool finishArmed = false;
             try
             {
                 finish.Clear();
                 finish.IssuePluginEventAndData(request.Callback, request.EventId, new IntPtr(token + 2));
+                finishArmed = true;
                 restore.Clear();
                 restore.IssuePluginEventAndData(request.Callback, request.EventId, new IntPtr(token + 1));
                 begin.Clear();
@@ -273,7 +304,7 @@ namespace Ugevr
                 try { draws.End(); }
                 finally
                 {
-                    try { Graphics.ExecuteCommandBuffer(finish); }
+                    try { if (finishArmed) Graphics.ExecuteCommandBuffer(finish); }
                     finally { rendering = false; }
                 }
                 throw;
@@ -290,7 +321,7 @@ namespace Ugevr
             }
         }
 
-        // The modern host supplies its already configured scene eye. UI cameras
+        // The host supplies its already configured scene eye. UI cameras
         // and submission run after this synchronous call returns.
         public void Render(Camera camera, int index)
         {
@@ -306,7 +337,8 @@ namespace Ugevr
         {
             var target = camera.targetTexture;
             var projection = camera.projectionMatrix;
-            if (!target || !target.IsCreated() || camera.orthographic || projection.m00 <= 0 || projection.m11 == 0 ||
+            if (!target || !target.IsCreated() || (hook != null && target.antiAliasing != 1) ||
+                camera.orthographic || projection.m00 <= 0 || projection.m11 == 0 ||
                 ViewmodelPass.BuiltIn != (draws == null))
             {
                 camera.Render();
@@ -314,7 +346,7 @@ namespace Ugevr
             }
             var deferred = draws == null && camera.actualRenderingPath == RenderingPath.DeferredShading;
             var request = QueueEye(index, (uint)target.width, (uint)target.height, projection);
-            if (request.Callback == IntPtr.Zero) { camera.Render(); return; }
+            if (request.Callback == IntPtr.Zero || request.Token == IntPtr.Zero) { camera.Render(); return; }
 
             var before = deferred ? CameraEvent.BeforeGBuffer : CameraEvent.BeforeForwardOpaque;
             var after = deferred ? CameraEvent.AfterGBuffer : CameraEvent.AfterForwardOpaque;
@@ -372,10 +404,14 @@ namespace Ugevr
             if (disposed) return;
             if (rendering) throw new InvalidOperationException("Cannot dispose during an eye render.");
             disposed = true;
-            if (draws != null) draws.Dispose();
-            begin.Release();
-            restore.Release();
-            finish.Release();
+            try
+            {
+                if (draws != null) draws.Dispose();
+                begin.Release();
+                restore.Release();
+                finish.Release();
+            }
+            finally { hook?.TryShutdown("camera_disposed"); }
         }
     }
 }

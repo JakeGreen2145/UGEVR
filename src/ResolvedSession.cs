@@ -41,6 +41,7 @@ namespace Ugevr
         readonly string warpOverride, portalMode, portalLock, portalWidth, portalHeight, portalDistance;
         internal FoveatedRenderingPreset Preset => PerformancePreset.FoveatedRendering;
         internal readonly bool EyeTracked, ExtendedPasses, Adaptive;
+        internal readonly FoveatedVrsPassScope VrsPassScope;
         internal readonly float GazeThreshold;
 
         internal ResolvedSession(SessionRoute route,
@@ -83,9 +84,15 @@ namespace Ugevr
             PerformancePreset = UnifiedPerformancePreset.Resolve(bind(Pipeline.Kind, FrameArm64), read);
             EyeTracked = route.Name == SessionRoute.OpenXr && eyeTracked && Preset != FoveatedRenderingPreset.Off;
             GazeThreshold = gazeThreshold;
-            ExtendedPasses = !v5 && PerformancePreset.FoveatedAlphaAndPostFx;
+            VrsPassScope = (!v5 && Preset != FoveatedRenderingPreset.Off)
+                ? PerformancePreset.VrsPassScope
+                : FoveatedVrsPassScope.OpaqueOnly;
+            ExtendedPasses = VrsPassScope == FoveatedVrsPassScope.FullExtended;
             Adaptive = !v5 && Preset != FoveatedRenderingPreset.Off && SrpVrsPolicyWiring.IsEnabled(Preset, read);
         }
+
+        internal DynamicResolutionUpscaler DynamicResolutionUpscaler => PerformancePreset.DynamicResolutionUpscaler;
+        internal bool BuiltInShadowReuse => PerformancePreset.BuiltInShadowReuse;
 
         bool performanceStarted;
 
@@ -138,7 +145,7 @@ namespace Ugevr
         {
             available &= Pipeline.Supported;
             Record(SessionFeature.Vrs, Preset != FoveatedRenderingPreset.Off, available,
-                Route.Name == SessionRoute.V5 ? "unity_v5_scene_command_list_unavailable" :
+                Route.Name == SessionRoute.V5 ? "d3d12_host_unavailable" :
                 !Pipeline.Supported ? Pipeline.Refusal :
                 isD3D12 ? "d3d12_vrs_unavailable" : "d3d11_host_unavailable");
             Record(SessionFeature.ExtendedVrs, ExtendedPasses, available,
@@ -197,6 +204,10 @@ namespace Ugevr
                 !builtIn ? "requires_builtin" : stacked ? "camera_stack" : "shader_unavailable");
         }
 
+        internal OpenXrSpaceWarpMode SpaceWarpConfiguredMode { get; private set; }
+        internal OpenXrSpaceWarpMode SpaceWarpMode { get; private set; }
+        internal string SpaceWarpUnavailableReason { get; private set; }
+
         internal bool SpaceWarp(bool configured, bool supportedPipeline, bool motionVectors)
         {
             return SpaceWarp(configured ? "true" : "false", supportedPipeline, motionVectors);
@@ -207,6 +218,24 @@ namespace Ugevr
             bool requested = OpenXRSpaceWarp.Resolve(configured, warpOverride, FrameArm64 && Route.Name == SessionRoute.OpenXr);
             return Record(SessionFeature.SpaceWarp, requested, Route.Name == SessionRoute.OpenXr && supportedPipeline && motionVectors,
                 Route.Name != SessionRoute.OpenXr ? "unsupported_route" : !supportedPipeline ? "unsupported_pipeline" : "missing_motion_vectors");
+        }
+
+        internal OpenXrSpaceWarpMode ResolveSpaceWarp(string configured, bool supportedPipeline, bool motionVectors)
+        {
+            var requestedMode = OpenXRSpaceWarp.ResolveMode(configured, warpOverride);
+            SpaceWarpConfiguredMode = requestedMode;
+            bool requested = requestedMode != OpenXrSpaceWarpMode.Off;
+            bool eligible = Route.Name == SessionRoute.OpenXr && supportedPipeline && motionVectors;
+            string refusal = !requested ? "disabled_by_config" :
+                Route.Name != SessionRoute.OpenXr ? "unsupported_route" :
+                !supportedPipeline ? "unsupported_pipeline" :
+                !motionVectors ? "motion_vectors_unsupported" : null;
+            bool admitted = Record(SessionFeature.SpaceWarp, requested, eligible,
+                Route.Name != SessionRoute.OpenXr ? "unsupported_route" :
+                !supportedPipeline ? "unsupported_pipeline" : "motion_vectors_unsupported");
+            SpaceWarpMode = admitted ? requestedMode : OpenXrSpaceWarpMode.Off;
+            SpaceWarpUnavailableReason = admitted ? null : refusal;
+            return SpaceWarpMode;
         }
 
         internal NativeInputRoutingConfig Routing(string configured, bool motion)

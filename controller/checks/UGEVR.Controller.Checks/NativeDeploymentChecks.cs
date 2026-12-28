@@ -69,6 +69,7 @@ internal static class NativeDeploymentChecks
             CheckRollback(work);
             CheckLoaderConfig(work);
             CheckUnityPreInit(work);
+            if (OperatingSystem.IsWindows()) CheckRestoreWithTransientLocks(work);
             Console.WriteLine("Native deployment checks passed (selector, preflight, SHA-256 receipt, backup, conflicts, rollback and byte-exact restore).");
             return 0;
         }
@@ -157,6 +158,38 @@ internal static class NativeDeploymentChecks
             CheckBytes(game, boot, existing);
             NativeSessionDeployment.Restore(game, session);
             CheckBytes(game, boot, existing);
+        }
+    }
+
+    private static void CheckRestoreWithTransientLocks(string work)
+    {
+        const string plugin = "Player_Data/Plugins/x86_64/UgevrUnityD3D12.dll";
+        const string boot = "Player_Data/boot.config";
+        var game = Directory.CreateDirectory(Path.Combine(work, "locked-game")).FullName;
+        var payload = Path.Combine(work, "locked-payload");
+        Write(payload, "UGEVR/UgevrIl2CppPlayer.dll", [1]);
+        Write(payload, plugin, [2]);
+        var original = "gfx-enable-gfx-jobs=1\r\n"u8.ToArray();
+        Write(game, boot, original);
+
+        foreach (var lockedFile in new[] { plugin, boot })
+        {
+            var session = Path.Combine(work, Path.GetFileName(lockedFile) + "-session");
+            NativeSessionDeployment.Deploy(game, session, payload, []);
+            using var handle = File.Open(Path.Combine(game, lockedFile), FileMode.Open, FileAccess.Read, FileShare.Read);
+            var release = new Thread(() =>
+            {
+                Thread.Sleep(200);
+                handle.Dispose();
+            });
+            release.Start();
+            try { NativeSessionDeployment.Restore(game, session); }
+            finally { release.Join(); }
+
+            Check(!File.Exists(Path.Combine(game, plugin)), "restoration removes the DLL after a transient lock");
+            CheckBytes(game, boot, original);
+            Check(File.ReadAllLines(Path.Combine(session, NativeSessionDeployment.ReceiptName)).Contains("state: \"restored\""),
+                "restore records completion after a transient lock on " + lockedFile);
         }
     }
 

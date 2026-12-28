@@ -20,7 +20,10 @@ public partial class Injector
     readonly StoredVisualAttachment.EditorMount editorMount = new StoredVisualAttachment.EditorMount();
     InWorldAnchor editorAnchor;
     InWorldTool editorTool;
-    bool editorArmed, editorGrip;
+    bool editorArmed, editorGrip, editorTrigger;
+    TrackingOrigin editorOrigin;
+    ActionPair editorActions;
+    bool editorActionsReady;
     uint editorHand = uint.MaxValue;
     double editorLastSample;
     int editorRefreshFrame;
@@ -35,9 +38,10 @@ public partial class Injector
         switch (operation)
         {
             case "editor-enable":
-                if (openXRRequested || system == null || !CanRegisterSessionExtension())
+                if (openXRRequested ? openXR == null ||
+                    (liveXr == null && xrMenuRoute == null && openXR.ActionRoute == null) : system == null)
                 {
-                    detail = "The editor requires an active OpenVR Unity session.";
+                    detail = "The editor requires a runtime with tracked controller actions.";
                     return false;
                 }
                 if (editorBrowser == null)
@@ -47,6 +51,17 @@ public partial class Injector
                     editorPicker = new InWorldPicker(editorProtection);
                     editorStatus = "Waiting for tracked controller";
                 }
+                break;
+            case "editor-clear-pins":
+                agentPins.Items.Clear();
+                break;
+            case "editor-pin":
+            case "editor-unpin":
+                var selected = AgentSelected;
+                if (selected == null) { detail = "No selected object."; return false; }
+                PruneAgentPins();
+                if (operation == "editor-unpin") agentPins.Items.Remove(selected);
+                else if (!agentPins.Pin(selected)) { detail = "Pin limit reached (16)."; return false; }
                 break;
             case "editor-disable":
                 StopInWorldEditor();
@@ -90,19 +105,21 @@ public partial class Injector
     void CancelInWorldGrab()
     {
         editorGizmo.Cancel();
-        editorArmed = editorGrip = false;
+        editorArmed = editorGrip = editorTrigger = false;
         editorStatus = "Ready";
     }
 
     void StopInWorldEditor()
     {
         CancelInWorldGrab();
+        if (editorBrowser != null) agentDirty = true;
         editorBrowser = null;
         editorPicker = null;
         editorCamera = null;
         editorRoots = editorProtection = null;
         editorSelection = null;
         editorMount.Clear();
+        agentPick = false;
         editorHand = uint.MaxValue;
         editorLastSample = 0;
         if (editorLines != null)
@@ -119,8 +136,20 @@ public partial class Injector
         editorLineMaterial = null;
     }
 
-    bool EditorHandPose(ETrackedControllerRole role, RigidPose trackingAnchor, out uint index, out RigidPose pose)
+    bool EditorHandPose(ETrackedControllerRole role, RigidPose trackingAnchor, out uint index, out RigidPose pose,
+        bool pointer = false)
     {
+        if (openXRRequested)
+        {
+            index = role == ETrackedControllerRole.LeftHand ? 0u : 1u;
+            var hand = index == 0 ? editorActions.Left : editorActions.Right;
+            var samplePose = pointer ? hand.Aim : hand.Grip;
+            pose = default(RigidPose);
+            if (!editorActionsReady || !AgentHand.TryPose(samplePose, out pose)) return false;
+            pose = TrackingMath.ComposeEye(trackingAnchor, pose, new RigidPose(default(Position), Orientation.Identity),
+                editorOrigin, unitsPerMeter, retainGameTilt);
+            return true;
+        }
         index = system.GetTrackedDeviceIndexForControllerRole(role);
         pose = default(RigidPose);
         if (index >= poses.Length) return false;
@@ -138,7 +167,7 @@ public partial class Injector
         {
             case InWorldAnchor.Head:
                 pose = TrackingMath.ComposeEye(trackingAnchor, head, new RigidPose(default(Position), Orientation.Identity),
-                    origin, unitsPerMeter, retainGameTilt);
+                    editorOrigin, unitsPerMeter, retainGameTilt);
                 return true;
             case InWorldAnchor.LeftHand:
             case InWorldAnchor.RightHand:
@@ -151,13 +180,16 @@ public partial class Injector
         }
     }
 
-    InWorldRenderScope BeginInWorldEditor(Camera camera, RigidPose trackingAnchor, RigidPose head, bool captureHud)
+    InWorldRenderScope BeginInWorldEditor(Camera camera, RigidPose trackingAnchor, RigidPose head, bool captureHud,
+        TrackingOrigin calibration = null)
     {
         if (editorBrowser == null) return default(InWorldRenderScope);
+        editorOrigin = calibration ?? origin;
         var preview = default(VisualAttachment.EditorPreview);
         try
         {
-            if (!Application.isFocused || !system.IsInputAvailable() || panelReader != null || localMenus != 0 || motionMenu)
+            if (!Application.isFocused || (openXRRequested ? !editorActionsReady : !system.IsInputAvailable()) ||
+                panelReader != null || localMenus != 0 || motionMenu)
             {
                 CancelInWorldGrab();
                 editorStatus = "Waiting for focus";
@@ -168,6 +200,7 @@ public partial class Injector
             if (editorCamera != camera || editorScene != scene)
             {
                 CancelInWorldGrab();
+                if (editorSelection != null) agentDirty = true;
                 editorSelection = null;
                 editorMount.Clear();
                 editorCamera = camera;
@@ -192,8 +225,8 @@ public partial class Injector
             uint hand;
             var role = editorAnchor == InWorldAnchor.RightHand ? ETrackedControllerRole.LeftHand : ETrackedControllerRole.RightHand;
             VRControllerState_t state = default(VRControllerState_t);
-            if (!EditorHandPose(role, trackingAnchor, out hand, out grip) ||
-                !system.GetControllerState(hand, ref state, editorStateSize) ||
+            if (!EditorHandPose(role, trackingAnchor, out hand, out grip, true) ||
+                (!openXRRequested && !system.GetControllerState(hand, ref state, editorStateSize)) ||
                 !TryEditorAnchor(editorAnchor, trackingAnchor, head, out anchor))
             {
                 CancelInWorldGrab();
@@ -210,13 +243,19 @@ public partial class Injector
 
             const ulong gripButton = 1UL << (int)EVRButtonId.k_EButton_Grip;
             const ulong cancelButton = 1UL << (int)EVRButtonId.k_EButton_ApplicationMenu;
-            if (float.IsNaN(state.rAxis2.x) || float.IsInfinity(state.rAxis2.x))
+            var action = hand == 0 ? editorActions.Left : editorActions.Right;
+            float squeeze = openXRRequested ? action.Squeeze : state.rAxis2.x;
+            float trigger = openXRRequested ? action.Trigger : state.rAxis1.x;
+            bool cancel = openXRRequested ? action.Primary != 0 : (state.ulButtonPressed & cancelButton) != 0;
+            if (float.IsNaN(squeeze) || float.IsInfinity(squeeze) || float.IsNaN(trigger) || float.IsInfinity(trigger))
             {
                 CancelInWorldGrab();
                 editorStatus = "Waiting for valid grip input";
                 return default(InWorldRenderScope);
             }
-            bool pressed = (state.ulButtonPressed & gripButton) != 0 || state.rAxis2.x > (editorGrip ? .4f : .6f);
+            bool pressed = (state.ulButtonPressed & gripButton) != 0 || squeeze > (editorGrip ? .4f : .6f);
+            bool clicked = (state.ulButtonPressed & (1UL << (int)EVRButtonId.k_EButton_Axis1)) != 0 ||
+                trigger > (editorTrigger ? .4f : .6f);
             preview = PreviewEditorMount(trackingAnchor, head);
             GameObject hit;
             float distance;
@@ -230,11 +269,21 @@ public partial class Injector
             var status = editorPicker.Pick(editorRoots, grip, camera, viewer, screenDistance,
                 (float)(12 * unitsPerMeter), out hit, out distance, screenWidth);
             if (editorScopeTooLarge) status = AuthoringStatus.LimitExceeded;
-            if ((state.ulButtonPressed & cancelButton) != 0) CancelInWorldGrab();
-            else if (!pressed) editorArmed = true;
-            else if (editorArmed && !editorGrip && status == AuthoringStatus.Unique)
+            if (cancel) CancelInWorldGrab();
+            else if ((agentPick || (clicked && !editorTrigger && editorArmed)) && !pressed && !editorGizmo.Grabbing &&
+                status == AuthoringStatus.Unique)
             {
                 var selection = editorPicker.Select(editorBrowser, editorRoots, hit, out editorSelection);
+                agentDirty = true;
+                PruneAgentPins();
+                editorStatus = selection != AuthoringStatus.Unique ? selection.ToString() :
+                    agentPins.Pin(hit) ? "Selected and pinned" : "Selected (pin limit reached)";
+            }
+            else if (!pressed && !clicked) editorArmed = true;
+            else if (pressed && editorArmed && !editorGrip && status == AuthoringStatus.Unique)
+            {
+                var selection = editorPicker.Select(editorBrowser, editorRoots, hit, out editorSelection);
+                agentDirty = true;
                 editorStatus = selection.ToString();
                 if (selection == AuthoringStatus.Unique)
                 {
@@ -270,7 +319,9 @@ public partial class Injector
             else if (!editorGizmo.Grabbing && status != AuthoringStatus.Unique && !pressed)
                 editorStatus = status.ToString();
 
+            agentPick = false;
             editorGrip = pressed;
+            editorTrigger = clicked;
             if (editorGizmo.Grabbing)
             {
                 // A committed attachment can be picked at its rendered pose.
@@ -293,6 +344,7 @@ public partial class Injector
                 else if (!pressed)
                 {
                     editorGizmo.Commit(editorMount, editorSelection);
+                    agentDirty = true;
                     editorStatus = "Committed in this session";
                 }
             }

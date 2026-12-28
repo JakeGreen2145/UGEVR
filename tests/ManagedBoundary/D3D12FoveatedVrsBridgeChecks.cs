@@ -10,6 +10,8 @@ static class D3D12FoveatedVrsBridgeChecks
         assert(Marshal.SizeOf(typeof(D3D12VrsInitConfig)) == 40, "D3D12VrsInitConfig ABI size == 40");
         assert(Marshal.SizeOf(typeof(D3D12VrsPrepareEyeInput)) == 64, "D3D12VrsPrepareEyeInput ABI size == 64");
         assert(Marshal.SizeOf(typeof(D3D12VrsDiagnostics)) == 64, "D3D12VrsDiagnostics ABI size == 64");
+        assert(Marshal.SizeOf(typeof(D3D12VrsUnityBinding)) == IntPtr.Size * 3 &&
+            Marshal.SizeOf(typeof(D3D12VrsSceneEye)) == 32, "Unity scene hook ABI layout");
 
         // 2. Env opt-in defaults OFF (UGEVR_D3D12_VRS=1).
         string prior = Environment.GetEnvironmentVariable(D3D12FoveatedVrsBridge.OptInEnvironmentKey);
@@ -382,6 +384,45 @@ static class D3D12FoveatedVrsBridgeChecks
         fake.InFlight = 0;
         assert(openVrHost.TryShutdown("game_lifecycle_end") && !openVrHost.Draining && openVrHost.Stopped,
             "OpenVR VRS host retry succeeds on OnDestroy/StopOwnedWork");
+
+        var scene = D3D12FoveatedVrsRuntimeHost.TryStart(true, validPrereqs, fake, logInfo, logWarning);
+        var binding = new D3D12VrsUnityBinding { EventId = 1, Frame = new IntPtr(1) };
+        var eye = new D3D12VrsSceneEye { Width = 512, Height = 512, Preset = validPrereqs.Preset };
+        assert(!scene.TryEnableSceneHook(ref binding, out _) && fake.HookCalls == 0 &&
+            scene.QueueSceneEye(ref eye) == IntPtr.Zero, "No scene submission before fence and hook admission");
+        binding.Fence = new IntPtr(2);
+        fake.HookStatus = D3D12FoveatedVrsBridge.StatusCommandList5Unsupported;
+        assert(!scene.TryEnableSceneHook(ref binding, out _) &&
+            warnings[warnings.Count - 1].Contains("command_list5_unsupported"), "List5 refusal is diagnostic");
+        fake.HookStatus = D3D12FoveatedVrsBridge.StatusHookFailed;
+        assert(!scene.TryEnableSceneHook(ref binding, out _) && scene.QueueSceneEye(ref eye) == IntPtr.Zero &&
+            warnings[warnings.Count - 1].Contains("command_list_hook_failed"), "Failed installation stays inactive");
+        fake.HookStatus = 0;
+        assert(scene.TryEnableSceneHook(ref binding, out var callback) && callback != IntPtr.Zero &&
+            !scene.TryEnableSceneHook(ref binding, out _) && !scene.TryApplyPolicyTier(0),
+            "One hook admission with a stable preset");
+        NoAllocations.OnAnyThread(assert, 200, i =>
+        {
+            if (scene.QueueSceneEye(ref eye) == IntPtr.Zero) throw new Exception("Missing scene ticket");
+        });
+        eye.Index = 2;
+        assert(scene.QueueSceneEye(ref eye) == IntPtr.Zero, "Invalid scene index cannot queue");
+        eye.Index = 0;
+        const ulong predicted = 30, confirmed = 31;
+        int queued = fake.QueuedEyes;
+        fake.ShutdownReturnStatus = D3D12FoveatedVrsBridge.StatusInFlightWork;
+        assert(!scene.TryShutdown(predicted, "hook") && scene.Draining && !scene.Stopped &&
+            scene.QueueSceneEye(ref eye) == IntPtr.Zero && fake.QueuedEyes == queued,
+            "Draining hook refuses new tickets while render retirement is pending");
+        // The transport now knows the later fence covering the last scene draw.
+        fake.ShutdownReturnStatus = 0;
+        fake.InFlight = 1;
+        fake.UploadFence = confirmed;
+        assert(!scene.TryShutdown("hook_retry") && scene.Draining && fake.Active &&
+            scene.LastStatus == D3D12FoveatedVrsBridge.StatusInFlightWork,
+            "Completing the original prediction cannot release the scene owner");
+        assert(scene.TryShutdown(confirmed, "hook_complete") && scene.Stopped && !fake.Active,
+            "Retry releases the scene owner after the confirmed fence completes");
     }
 
     private static void VerifyRealVrsDllExports(Action<bool, string> assert)
@@ -410,6 +451,8 @@ static class D3D12FoveatedVrsBridgeChecks
             {
                 "UgevrVrs_GetAbiVersion",
                 "UgevrVrs_Initialize",
+                "UgevrVrs_EnableSceneHook",
+                "UgevrVrs_QueueSceneEye",
                 "UgevrVrs_PrepareEye",
                 "UgevrVrs_BindEye",
                 "UgevrVrs_NotifyCompletedFence",
@@ -424,7 +467,7 @@ static class D3D12FoveatedVrsBridgeChecks
                 assert(NativeLibrary.TryGetExport(handle, sym, out addr) && addr != IntPtr.Zero,
                     "Real UgevrD3D12FoveatedVrs.dll exports " + sym);
             }
-            Console.WriteLine("Real UgevrD3D12FoveatedVrs.dll export resolution: 9/9 verified");
+            Console.WriteLine("Real UgevrD3D12FoveatedVrs.dll export resolution: 11/11 verified");
         }
         finally
         {

@@ -38,8 +38,8 @@ namespace Ugevr
     // Pure capability and route-selection policy for Unity 6 HDRP stereo on OpenVR.
     // Single-Pass Instanced (SPI) is an opportunistic fast path that requires positive
     // keyword-space pre-filter evidence on both HDRP's default shader and loaded scene shaders,
-    // followed by live runtime verification that XRPass is enabled and the right-eye slice
-    // actually renders (automatically falling back to Multi-Pass XRLayout if compiled
+    // followed by live runtime verification that XRPass is enabled and both slices
+    // contain distinct rendered content (automatically falling back to Multi-Pass XRLayout if compiled
     // STEREO_INSTANCING_ON variants were stripped).
     internal static class HdrpStereoCapability
     {
@@ -98,6 +98,15 @@ namespace Ugevr
                 name.StartsWith("Unlit/Internal", StringComparison.OrdinalIgnoreCase))
                 return false;
             return true;
+        }
+
+        // Apply the same complete shader inventory requirement before passing
+        // the live Frame probe to the route selector.
+        internal static HdrpStereoProbeInput FrameProbe(HdrpStereoProbeInput input)
+        {
+            input.SpiRequested &= SrpSinglePassStereoCapabilityDetector.CanProbeSlices(
+                RenderPipelineKind.HighDefinition, input);
+            return input;
         }
 
         internal static HdrpStereoDecision Evaluate(HdrpStereoProbeInput input)

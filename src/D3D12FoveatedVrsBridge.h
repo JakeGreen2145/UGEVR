@@ -6,6 +6,17 @@
 
 namespace ugevr::vrs {
 
+// One concrete DIRECT list implementation per process. The render callback
+// owns the ticket and retains the image through Unity's draw fence.
+class D3D12VrsCommandHook final {
+public:
+    enum class Result { Ready, Unsupported, NoList5, InstallFailed };
+    static Result Install(ID3D12Device* device, const VrsCommandSink* sink = nullptr) noexcept;
+    static bool Arm(uintptr_t ticket, uint32_t width, uint32_t height, ID3D12Resource* image) noexcept;
+    static bool Restore(uintptr_t ticket) noexcept;
+    static bool Uninstall() noexcept;
+};
+
 struct EyeGazeNegotiationResult {
     bool extensionAdvertised = false;
     bool systemSupported = false;

@@ -49,6 +49,9 @@ public partial class Injector
         var configuredVrQualityPresetRaw = Config.Bind("Rendering", "VrQualityPreset",
             UnifiedPerformancePreset.AutoSettingToken,
             "Reversible Built-in quality caps or SRP scale preset (Auto, Off, Quality, Balanced, Performance). Auto inherits from PerformancePreset. UGEVR_SRP_QUALITY_PRESET overrides this.").Value;
+        var configuredBuiltInShadowReuseRaw = Config.Bind("Rendering", "BuiltInShadowReuse",
+            UnifiedPerformancePreset.AutoSettingToken,
+            "Fail-closed Built-in pipeline directional shadow reuse across stereo eyes (Auto, true, false). Auto inherits from PerformancePreset; explicit false opts out. Overridden by UGEVR_BUILTIN_SHADOW_REUSE=1/0.").Value;
         string configuredHdrpModeRaw = Config.Bind("Rendering", "HdrpVrPerformanceMode",
             UnifiedPerformancePreset.AutoSettingToken,
             "Reversible Unity 2022.3+ / Unity 6 HDRP VR FrameSettings profile applied only during stereo eye rendering. Auto (inherit from PerformancePreset), Off, Balanced, Performance, PerformanceLite, UltraFast, Forward, or ForwardFast. Restart required.").Value;
@@ -80,7 +83,8 @@ public partial class Injector
             rawDynamicResolutionMinScale: configuredDynamicMinScaleRaw,
             rawVrQualityPreset: RuntimeSettings.Read("UGEVR_VR_QUALITY_PRESET") ?? configuredVrQualityPresetRaw,
             rawHdrpVrPerformanceMode: configuredHdrpModeRaw,
-            defaultHdrpMode: frameHdrpDefault ? HdrpVrPerformanceMode.PerformanceLite : HdrpVrPerformanceMode.Off);
+            defaultHdrpMode: frameHdrpDefault ? HdrpVrPerformanceMode.PerformanceLite : HdrpVrPerformanceMode.Off,
+            rawBuiltInShadowReuse: configuredBuiltInShadowReuseRaw);
         input.SuppressAutoSrp = gamePreset;
         input.EnvironmentOverrides = environment;
         if (gamePreset && RuntimeAutoDetect.Auto(modeRaw)) input.FoveatedRenderingOverride = FoveatedRenderingPreset.Off;
@@ -94,9 +98,35 @@ public partial class Injector
     void LogPerformancePreset(bool frameHdrpOwned)
     {
         var preset = resolved.PerformancePreset;
+        FoveatedRenderingConfig.SessionPassScope = preset.VrsPassScope;
         if (preset.InvalidEnvironmentPreset)
             Logger.LogWarning("PERFORMANCE_PRESET_INVALID_ENV key=" + UnifiedPerformancePreset.EnvironmentKey +
                 " fallback=Custom");
         Logger.LogInfo(preset.FormatStartupLog(frameHdrpOwned));
+    }
+
+    partial void ResolvePresetUpscaler(ref DynamicResolutionUpscaler upscaler)
+    {
+        if (resolved != null) upscaler = resolved.DynamicResolutionUpscaler;
+    }
+
+    partial void PopulateSubRectAdmissionContext(bool nativeCasAvailable, ref SubRectAdmissionContext context)
+    {
+        object pipelineAsset = UnityPipelineAccess.GetPipeline != null ? UnityPipelineAccess.GetPipeline() : null;
+        Camera sceneCamera = Camera.main;
+        context.HasScreenSpacePostFx = DynamicResolutionUpscalerConfig.ProbeCameraHasScreenSpacePostFx(sceneCamera, pipelineAsset);
+        bool msaaVerified = false;
+        if (context.IsOpenVr && context.IsD3D11 && sceneCamera != null)
+        {
+            var currentTargets = targets != null ? targets.Current : null;
+            var currentEyes = currentTargets != null ? currentTargets.Eyes : null;
+            bool targetMsaaOk = currentEyes == null || currentEyes[0] == null || currentEyes[0].antiAliasing <= 1;
+            msaaVerified = targetMsaaOk && (!sceneCamera.allowMSAA || QualitySettings.antiAliasing <= 1);
+        }
+        context.MsaaParityVerified = msaaVerified;
+        // Unity documents that Camera.targetTexture ignores Camera.rect/pixelRect and
+        // renders into the entire target texture; keep SubRect viewport parity unverified
+        // until an actual GPU viewport path and matching compositor bounds are verified.
+        context.ViewportParityVerified = false;
     }
 }

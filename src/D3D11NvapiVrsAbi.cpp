@@ -18,6 +18,11 @@ int current{};
 D3D11NvapiVrs* renderer{};
 Status fault{};
 bool restorePending{};
+BackendStatus lastBackendStatus{};
+
+void RecordBackendStatus(const BackendStatus& status) noexcept {
+    lastBackendStatus = status;
+}
 
 void Release() noexcept {
     if (renderer && !renderer->TryShutdown()) {
@@ -30,6 +35,7 @@ void Release() noexcept {
     owner = 0;
     current = 0;
     restorePending = false;
+    lastBackendStatus.backend = VrsBackend::None;
 }
 
 void __stdcall Render(int event) noexcept {
@@ -43,6 +49,8 @@ void __stdcall Render(int event) noexcept {
                 current = 0;
             } else {
                 fault = retry;
+                lastBackendStatus.status = retry;
+                lastBackendStatus.reason = VrsStatusReason::RuntimeFault;
                 restorePending = true;
             }
         }
@@ -83,12 +91,19 @@ void __stdcall Render(int event) noexcept {
             {e.left, e.right, e.up, e.down}, gaze);
         if (fault == Status::Ok) {
             current = ticket;
-        } else if (renderer->IsDirty() && !renderer->IsDeviceRemoved()) {
-            // Preserve live context/driver ownership so upcoming End/Retire events retry 1x1 restore.
-            restorePending = true;
-            current = ticket;
         } else {
-            renderer->TryShutdown();
+            lastBackendStatus.status = fault;
+            lastBackendStatus.reason = fault == Status::DeviceLost
+                ? VrsStatusReason::DeviceLost
+                : VrsStatusReason::RuntimeFault;
+            if (renderer->IsDirty() && !renderer->IsDeviceRemoved()) {
+                // Preserve live context/driver ownership so upcoming End/Retire events retry 1x1 restore.
+                restorePending = true;
+                current = ticket;
+            } else {
+                renderer->TryShutdown();
+                lastBackendStatus.backend = VrsBackend::None;
+            }
         }
         break;
     }
@@ -101,11 +116,16 @@ void __stdcall Render(int event) noexcept {
                 current = 0;
             } else if (renderer->IsDeviceRemoved()) {
                 fault = Status::DeviceLost;
+                lastBackendStatus.status = Status::DeviceLost;
+                lastBackendStatus.reason = VrsStatusReason::DeviceLost;
                 restorePending = false;
                 current = 0;
                 renderer->TryShutdown();
+                lastBackendStatus.backend = VrsBackend::None;
             } else {
                 fault = endStatus;
+                lastBackendStatus.status = endStatus;
+                lastBackendStatus.reason = VrsStatusReason::RuntimeFault;
                 restorePending = true;
             }
         }
@@ -114,12 +134,19 @@ void __stdcall Render(int event) noexcept {
         break;
     }
 }
-}
+} // namespace
 
 uint32_t __cdecl UgevrNv_GetAbiVersion() noexcept { return 1; }
 
-static int32_t Initialize(void* texture, uint32_t* token, UgevrNvEvent* callback, const Dispatch* injected) noexcept {
-    if (!texture || !token || !callback) return int(Status::InvalidInput);
+static int32_t Initialize(void* texture, uint32_t* token, UgevrNvEvent* callback,
+    const Dispatch* injected, const DxvkProbeConfig* dxvkConfig) noexcept {
+    if (!texture || !token || !callback) {
+        std::lock_guard lock(guard);
+        lastBackendStatus = {};
+        lastBackendStatus.status = Status::InvalidInput;
+        lastBackendStatus.reason = VrsStatusReason::InvalidInput;
+        return int(Status::InvalidInput);
+    }
     std::lock_guard lock(guard);
     if (renderer) {
         if (!owner) *callback = Render;
@@ -128,8 +155,14 @@ static int32_t Initialize(void* texture, uint32_t* token, UgevrNvEvent* callback
     ComPtr<ID3D11Device> device;
     static_cast<ID3D11Resource*>(texture)->GetDevice(&device);
     auto* candidate = new (std::nothrow) D3D11NvapiVrs();
-    if (!candidate) return int(Status::Unavailable);
-    fault = candidate->Initialize(device.Get(), injected);
+    if (!candidate) {
+        lastBackendStatus = {};
+        lastBackendStatus.status = Status::Unavailable;
+        lastBackendStatus.reason = VrsStatusReason::RuntimeFault;
+        return int(Status::Unavailable);
+    }
+    fault = candidate->Initialize(device.Get(), injected, nullptr, dxvkConfig);
+    RecordBackendStatus(candidate->GetBackendStatus());
     if (fault != Status::Ok) {
         delete candidate;
         return int(fault);
@@ -142,12 +175,17 @@ static int32_t Initialize(void* texture, uint32_t* token, UgevrNvEvent* callback
 }
 
 int32_t __cdecl UgevrNv_Initialize(void* texture, uint32_t* token, UgevrNvEvent* callback) noexcept {
-    return Initialize(texture, token, callback, nullptr);
+    return Initialize(texture, token, callback, nullptr, nullptr);
 }
 
 #ifdef UGEVR_VRS_CONTRACT
 int32_t InitializeForContract(void* texture, uint32_t* token, UgevrNvEvent* callback, const Dispatch& mock) noexcept {
-    return Initialize(texture, token, callback, &mock);
+    return Initialize(texture, token, callback, &mock, nullptr);
+}
+
+int32_t InitializeDxvkForContract(void* texture, uint32_t* token, UgevrNvEvent* callback,
+    const DxvkProbeConfig* dxvkConfig) noexcept {
+    return Initialize(texture, token, callback, nullptr, dxvkConfig);
 }
 #endif
 
@@ -182,4 +220,29 @@ void __cdecl UgevrNv_Shutdown(uint32_t token) noexcept {
 int32_t __cdecl UgevrNv_IsCleanupPending() noexcept {
     std::lock_guard lock(guard);
     return (renderer && (!owner || restorePending)) ? 1 : 0;
+}
+
+int32_t __cdecl UgevrNv_GetBackendStatus(UgevrNvBackendStatus* outStatus) noexcept {
+    if (!outStatus || outStatus->size != sizeof(UgevrNvBackendStatus) ||
+        (outStatus->version != 0 && outStatus->version != 1)) {
+        return int(Status::InvalidInput);
+    }
+    std::lock_guard lock(guard);
+    outStatus->size = sizeof(UgevrNvBackendStatus);
+    outStatus->version = 1;
+    outStatus->backend = static_cast<uint32_t>(lastBackendStatus.backend);
+    outStatus->probedBackend = static_cast<uint32_t>(lastBackendStatus.probedBackend);
+    outStatus->reason = static_cast<uint32_t>(lastBackendStatus.reason);
+    outStatus->status = static_cast<int32_t>(lastBackendStatus.status);
+    outStatus->vendorId = lastBackendStatus.vendorId;
+    outStatus->deviceId = lastBackendStatus.deviceId;
+    outStatus->tileWidth = lastBackendStatus.tileWidth;
+    outStatus->tileHeight = lastBackendStatus.tileHeight;
+    outStatus->minTileWidth = lastBackendStatus.minTileWidth;
+    outStatus->minTileHeight = lastBackendStatus.minTileHeight;
+    outStatus->maxTileWidth = lastBackendStatus.maxTileWidth;
+    outStatus->maxTileHeight = lastBackendStatus.maxTileHeight;
+    outStatus->flags = lastBackendStatus.flags;
+    outStatus->reserved = 0;
+    return 0;
 }

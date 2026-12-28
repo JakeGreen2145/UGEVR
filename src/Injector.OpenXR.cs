@@ -130,17 +130,24 @@ public partial class Injector
         var clips = default(EyeClipLimits);
         BindOpenXrPipeline(ref pipeline, ref clips);
         BindStandalonePresentation();
-        bool warp = false;
 #if UGEVR_OPENXR_DEPTH
-        warp = resolved.SpaceWarp(Config.Bind("Rendering", "OpenXrSpaceWarp", OpenXRSpaceWarp.AutoSettingToken,
-            "OpenXR Application SpaceWarp for Built-in, URP and HDRP on D3D11 (Auto, true, false). Auto enables on ARM64 Steam Frame OpenXR. Overridden by UGEVR_OPENXR_SPACE_WARP. Restart required.").Value,
-            OpenXRBuiltInOwner.SupportsWarp(pipeline), SystemInfo.supportsMotionVectors);
-#endif
-        InitializeOpenXrHdrpProfile(pipeline, warp);
-        openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, resolved.Route.Depth, callbacks, warp)
+        string configuredWarp = Config.Bind("Rendering", "OpenXrSpaceWarp", OpenXRSpaceWarp.DefaultConfigValue,
+            "OpenXR Application SpaceWarp for Built-in, URP and HDRP on D3D11 (Auto, true, false). Auto engages under sustained GPU pressure with zero idle overhead. UGEVR_OPENXR_SPACE_WARP overrides this. Restart required.").Value;
+        var warpMode = resolved.ResolveSpaceWarp(configuredWarp, OpenXRBuiltInOwner.SupportsWarp(pipeline), SystemInfo.supportsMotionVectors);
+        InitializeOpenXrHdrpProfile(pipeline, warpMode != OpenXrSpaceWarpMode.Off);
+        openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, resolved.Route.Depth, callbacks,
+            resolved.SpaceWarpConfiguredMode, resolved.SpaceWarpUnavailableReason)
         {
             CoordinatorHost = srpCoordinator, ClipLimits = clips
         };
+        Logger.LogInfo("OPENXR_SPACE_WARP_INIT " + openXR.ReadSpaceWarpDiagnostics().FormatSummary());
+#else
+        InitializeOpenXrHdrpProfile(pipeline, false);
+        openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, resolved.Route.Depth, callbacks, false)
+        {
+            CoordinatorHost = srpCoordinator, ClipLimits = clips
+        };
+#endif
         openXR.HiddenArea = BindHiddenArea();
         StartOpenXRServices();
 #if UGEVR_OPENXR_DEPTH
@@ -264,6 +271,26 @@ public partial class Injector
         }
     }
 
+#if UGEVR_OPENXR_DEPTH
+    internal enum PostSubmitWarpAction { None, Pause, Fault }
+
+    internal static PostSubmitWarpAction ClassifyPostSubmitSpaceWarp(
+        bool appFocused, Host.Status preStatus, bool postAvailable, Host.Status postStatus)
+    {
+        const int focusedState = 5; // XR_SESSION_STATE_FOCUSED
+        if (postAvailable && postStatus.State == Host.Phase.Failed)
+            return PostSubmitWarpAction.Fault;
+        if (!appFocused)
+            return PostSubmitWarpAction.Pause;
+        if (postAvailable)
+            return postStatus.SessionState == focusedState ? PostSubmitWarpAction.None : PostSubmitWarpAction.Pause;
+        // Normal async submission in flight: native host is busy executing the
+        // stereo pair. Preserve hysteresis unless the last confirmed runtime
+        // session state was already unfocused.
+        return preStatus.SessionState == focusedState ? PostSubmitWarpAction.None : PostSubmitWarpAction.Pause;
+    }
+#endif
+
     void PumpD3D11()
     {
         CheckLocalActionOwner();
@@ -275,6 +302,9 @@ public partial class Injector
             // Keep paired-action validation and focus-loss input neutralization
             // running even when the previous render tick wait times out.
             TickOpenXRServices(OpenXRD3D11Scheduler.Pass.Pending);
+#if UGEVR_OPENXR_DEPTH
+            openXR.NotifySpaceWarpPaused("frame_pending");
+#endif
             if (runtimePacing != null) runtimePacing.Suspend();
             PublishFrameStatus(false, null, false);
             if (!stopXR && vrsPolicy != null) vrsPolicy.Tick();
@@ -311,6 +341,13 @@ public partial class Injector
                     // and the desktop camera alone until focus returns.
                     const int focusedState = 5; // XR_SESSION_STATE_FOCUSED
                     bool focused = postRead && postStatus.SessionState == focusedState;
+#if UGEVR_OPENXR_DEPTH
+                    var warpAction = ClassifyPostSubmitSpaceWarp(Application.isFocused, status, available, postStatus);
+                    if (warpAction == PostSubmitWarpAction.Fault)
+                        openXR.NotifySpaceWarpFault("host_failed");
+                    else if (warpAction == PostSubmitWarpAction.Pause)
+                        openXR.NotifySpaceWarpPaused("session_unfocused");
+#endif
                     bool priorWhileBusy = !available && confirmedPrior &&
                         status.Generation == openXR.LastScheduled.Generation;
                     if (runtimePacing != null)
@@ -334,6 +371,9 @@ public partial class Injector
                 }
                 else if (!stopXR && pass != OpenXRD3D11Scheduler.Pass.Pending)
                 {
+#if UGEVR_OPENXR_DEPTH
+                    openXR.NotifySpaceWarpPaused("frame_skipped");
+#endif
                     if (runtimePacing != null) runtimePacing.Suspend();
                     PublishFrameStatus(confirmedPrior, null, false);
                 }
@@ -374,11 +414,19 @@ public partial class Injector
         // A post-pump read can still describe the previous command buffer.
         if (status.LastOutcome != Host.Outcome.Submitted)
         {
-            if (status.LastOutcome != Host.Outcome.Predicted &&
-                submission.Matches(status.Generation, status.Finished)) submission.Discard();
+            if (status.LastOutcome != Host.Outcome.Predicted && status.LastOutcome != Host.Outcome.Inactive)
+            {
+#if UGEVR_OPENXR_DEPTH
+                openXR.NotifySpaceWarpFault("submission_fault");
+#endif
+                if (submission.Matches(status.Generation, status.Finished)) submission.Discard();
+            }
             return false;
         }
         if (!CommitStereoPair(status.Generation, status.Finished)) return false;
+#if UGEVR_OPENXR_DEPTH
+        openXR.PollSpaceWarpOutcome();
+#endif
         RecordFrameSubmission();
         return true;
     }
@@ -427,6 +475,7 @@ public partial class Injector
         // An active host survives a handoff. A replaced motion transport
         // starts fresh after its action source is installed.
         StartFrameServices(InitializeOpenXrNativeInputHost);
+        StartAgentXr();
         StartOpenXRPoseHost();
     }
 
@@ -435,6 +484,7 @@ public partial class Injector
         if (!replacing) FlushFrameTimeBaseline(System.Diagnostics.Stopwatch.GetTimestamp(), true);
         if (replacing) RestoreOpenXrHdrpSessionQuality();
         else DisposeOpenXrHdrpProfile();
+        StopAgentContext();
         RetireFrameServices();
 #if UGEVR_V5_MONO
         ShutdownNativeInputHost("v5_mono_stop");
@@ -507,6 +557,10 @@ public partial class Injector
     {
         Logger.LogInfo("OpenXR cleanup " + status + " color=" + status.DestroyColor +
             " space=" + status.DestroySpace + " session=" + status.DestroySession + " instance=" + status.DestroyInstance);
+#if UGEVR_OPENXR_DEPTH
+        if (openXR != null)
+            Logger.LogInfo("OPENXR_SPACE_WARP_SUMMARY " + openXR.ReadSpaceWarpDiagnostics().FormatSummary());
+#endif
     }
 
     // A synchronous one-pixel readback orders the stop event before retirement.

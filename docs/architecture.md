@@ -23,7 +23,7 @@ The controller owns the launch and cleanup. The game process owns camera changes
 | Restore | Eye scopes release borrowed state even on failure. An executor copied from a retired pair cannot acquire the next pair's renderer hooks. |
 | Submit and retire | [OpenVR](native-frame-contract.md) and [OpenXR](openxr-frame.md) have distinct submission contracts. [D3D12](d3d12-transfer.md) requires GPU synchronization before a resource can be reused. |
 
-The [native IL2CPP coordinator](../src/Il2CppStereoCoordinator.cpp) works through supported engine calls. Its [runtime host](../src/Il2CppStereoRuntimeHost.cpp) manages pooled targets and GPU leases. It cannot assume that managed Mono hooks are available. The [desktop IL2CPP route](installed-player-inspection.md#experimental-native-il2cpp-sessions) requests D3D11.
+The [native IL2CPP coordinator](../src/Il2CppStereoCoordinator.cpp) works through supported engine calls. Its [runtime host](../src/Il2CppStereoRuntimeHost.cpp) manages pooled targets and GPU leases. It cannot assume that managed Mono hooks are available. The [desktop IL2CPP route](installed-player-inspection.md#experimental-native-il2cpp-sessions) uses the player's default graphics API (D3D11 or D3D12).
 
 ## Reading a fallback
 

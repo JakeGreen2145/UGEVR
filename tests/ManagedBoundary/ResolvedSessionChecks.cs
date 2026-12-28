@@ -122,6 +122,28 @@ static class ResolvedSessionChecks
         assert(stable.Srp.Enabled && stable.PerformancePreset.FormatStartupLog(true).Contains("srpReuse=false singleContext=false") &&
             stable.PerformancePreset.FormatStartupLog().Contains("srpReuse=true singleContext=true"),
             "Late HDRP ownership suppresses hooks without losing the requested policy");
+
+        // Repeated live Performance() calls preserve strict fail-closed parsing for both dynamic env keys.
+        foreach (var badPair in new[] {
+            new[] { (SrpStereoDynamicResolutionConfig.EnvEnableDynamicResolution, "bogus") },
+            new[] {
+                (SrpStereoDynamicResolutionConfig.EnvEnableDynamicResolution, "   "),
+                (UnifiedPerformancePreset.DynResEnabledEnvironmentKey, "1")
+            },
+            new[] { (UnifiedPerformancePreset.DynResEnabledEnvironmentKey, "bogus") },
+            new[] { (UnifiedPerformancePreset.DynResEnabledEnvironmentKey, "\t  ") }
+        })
+        {
+            values.Clear();
+            foreach (var entry in badPair) values[entry.Item1] = entry.Item2;
+            var autoStrict = new ResolvedSession(vr.Route,
+                (kind, arm) => UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, kind, isD3d11: true, isFrameArm64: arm),
+                false, 0, key => values.GetValueOrDefault(key));
+            assert(!autoStrict.Performance("Auto").Dynamic.Enabled &&
+                !autoStrict.Performance("Auto").Dynamic.Enabled &&
+                !autoStrict.Performance("true").Dynamic.Enabled,
+                "Invalid or whitespace dynamic resolution env values stay fail-closed across repeated live Performance() calls");
+        }
         values.Clear();
         var options = vr.InputOptions(new MotionSettings((key, fallback) => key == "Haptics" ? "true" : key == "Aim" ? "off" : fallback));
         assert(options.Haptics && options.Poses && options.Profiles && !options.WeaponMount,

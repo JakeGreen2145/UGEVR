@@ -311,6 +311,13 @@ void Srp(Warp& gpu, D3D11Handoff& host, uint64_t generation, uint64_t& number, T
         Check(host.Complete(host.Queue(p.frame, pair)) && host.Last().protocol.outcome == Outcome::Submitted &&
             !host.Last().protocol.teardownRequired && acquired == released &&
             acquired - before == 1u + unsigned(useKhr) + (attach ? 2u : 0u), "SRP fallback and image balance");
+        const auto* sessionStatus = host.Instance().Session();
+        Check(sessionStatus && sessionStatus->lastWarpGeneration == generation &&
+            sessionStatus->lastWarpFrame == number, "SRP per-frame warp generation/frame tracked");
+        const WarpOutcome expectedOutcome = test == Paused ? WarpOutcome::None :
+            test == Cut ? WarpOutcome::Seeded :
+            attach ? WarpOutcome::Submitted : WarpOutcome::Rejected;
+        Check(sessionStatus->lastWarpOutcome == expectedOutcome, "SRP per-frame warp outcome tracks rejection");
     };
     submit(Good);
     submit(Good, true);
@@ -376,6 +383,13 @@ void Exercise(Warp& gpu, uint64_t& generation) {
                 {{{0, 0, 0, 1}, {0, 0, jump}}, continuity}};
             auto ticket = host.Queue(p.frame, eyes);
             Check(host.Complete(ticket) && host.Last().protocol.outcome == Outcome::Submitted, "color retained");
+            const auto* sessionStatus = host.Instance().Session();
+            Check(sessionStatus && sessionStatus->lastWarpGeneration == generation &&
+                sessionStatus->lastWarpFrame == number, "per-frame warp generation/frame tracked");
+            const WarpOutcome expectedOutcome = continuity == 0 ? WarpOutcome::None :
+                continuity == 1 ? (missing || overrideRight ? WarpOutcome::Rejected : WarpOutcome::Seeded) :
+                attach ? WarpOutcome::Submitted : WarpOutcome::Rejected;
+            Check(sessionStatus->lastWarpOutcome == expectedOutcome, "per-frame warp outcome tracks rejection");
         };
         submit(false); // even a producer claiming continuity cannot bypass first-frame suppression
         submit(true);

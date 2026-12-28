@@ -54,8 +54,8 @@ public partial class Injector
                 detail="Session extension command superseded or outside the frame owner.";
             else if (active && runtimeReady && !draining && !tracking.Paused && !quitting)
             {
-                if (command.Extension.StartsWith("editor-", StringComparison.Ordinal))
-                    success=ApplyInWorldEditorCommand(command.Extension, out detail);
+                if (IsAgentCommand(command.Extension))
+                    success=ApplyAgentCommand(command.Extension, session, out detail);
                 else
                 switch (command.Extension)
                 {
@@ -114,7 +114,7 @@ public partial class Injector
 
     void SuspendAuthoringSessionCommands()
     {
-        StopInWorldEditor();
+        StopAgentContext();
         try { if (sessionAttachment!=null) sessionAttachment.Detach(); }
         catch (Exception error) { Logger.LogWarning("Session attachment detach failed: "+error.GetType().Name); }
         try

@@ -225,10 +225,11 @@ host dismisses selection or changes scene. Old previews can neither confirm
 nor cancel a newer result. Cancellation leaves previously confirmed object
 handles subject to their usual lifetime and scope checks.
 
-### Point and mount in an OpenVR session
+### Point and mount in a Mono session
 
 Run `UGEVR live editor-enable --session-dir PATH --expected-run-id GUID`
-while the Mono injector is rendering an OpenVR session. Use the same
+while the Mono injector is rendering with OpenVR or OpenXR D3D11. The
+OpenXR D3D12 host has no controller-action transport. Use the same
 session arguments with the other `editor-*` commands. The editor uses the
 active scene or the roots supplied by a registered authoring host.
 It excludes the camera's player hierarchy, the injector hierarchy and hidden
@@ -241,7 +242,10 @@ helpers. The laser reaches up to 12 metres and checks up to 256 roots and
 - Use `editor-translate`, `editor-rotate` or `editor-scale` to choose a tool.
   Aim at the target, hold grip, and move or turn the controller. In scale
   mode, work along the controller's forward axis. Release grip to commit.
-- Use the controller's application menu button or `editor-cancel` to discard
+- Press the trigger to select and pin the laser hit. `editor-pin` and
+  `editor-unpin` act on the selection. `editor-clear-pins` empties the list.
+  Pinning the same object twice uses one of the 16 slots.
+- Use the application menu button, OpenXR primary or `editor-cancel` to discard
   a grab. `editor-status` reports the selected path and mounted object.
   `editor-disable` clears the session mount and removes the laser and axes.
 
@@ -250,6 +254,34 @@ is limited to a visual-only mesh or a root Canvas with supported built-in
 UI components. The mount applies during stereo rendering, and the original
 Unity transform is restored afterward. Each session holds one mount. It
 expires when VR stops or the selected camera or scene changes.
+
+### Export context and eye views
+
+Use the same `UGEVR live` session arguments. Files stay under
+`<session-dir>/agent-context/` and can include scene names and visible game
+content. Treat them as local session data.
+
+- `context-snapshot` updates `context.json`. Selection and pin changes also
+  refresh it. Periodic updates run every two seconds while editing, while
+  objects are pinned, during capture and for 30 seconds after a request.
+- Write `scene-query-request.json` before `scene-query`. For example,
+  `{"request_id":"1","name_contains":"gun","component_contains":"Renderer","radius_meters":4}`.
+  Read the matching `request_id` in `scene-query-result.json`. A query visits
+  up to 4,096 transforms and returns up to 100 objects. Use a returned
+  `selector` as `inspect_selector` for more detail. The nearby list contains
+  up to 48 active objects within 12 metres of the selection or camera.
+- `capture-eyes` queues a submitted stereo pair. Wait for
+  `captures/<id>/receipt.json` before opening `eye-0.png` and `eye-1.png`.
+- `record-start` optionally reads `record-request.json`. Defaults are
+  `{"max_seconds":5,"target_fps":4,"max_width":512,"stereo":true}`.
+  Duration and sample rate each range from 1 to 10, width from 256 to 1,024.
+  Set `stereo` to false for the left eye only. Clips need asynchronous GPU
+  readback. Busy frames are skipped. Recording ends at the deadline, at 40
+  frames or on `record-stop`. Wait for `recordings/<id>/manifest.json` to
+  confirm which frames were written.
+- The local overlay can atomically publish one action in `quick-action.json`,
+  for example `{"action":"capture-eyes"}`. The injector consumes it once.
+  Use `pick` to select and pin a laser hit, or an editor or capture operation.
 
 ## Limits and evidence
 

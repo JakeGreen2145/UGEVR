@@ -5,6 +5,27 @@ using Status = Ugevr.SrpStereoRenderCapability;
 
 namespace Ugevr
 {
+    public enum SrpXrLayoutStereoMode
+    {
+        FallbackSingleContext,
+        MultiPassSharedCull,
+        SinglePassInstanced
+    }
+
+    internal enum XrLayoutRequest { Auto, Spi, Multipass, Off, Invalid }
+
+    internal readonly struct XrLayoutDecision
+    {
+        internal readonly SrpXrLayoutStereoMode Mode;
+        internal readonly string Reason;
+
+        internal XrLayoutDecision(SrpXrLayoutStereoMode mode, string reason)
+        {
+            Mode = mode;
+            Reason = reason;
+        }
+    }
+
     public enum SrpStereoRenderCapability
     {
         Disabled = 0,
@@ -131,6 +152,84 @@ namespace Ugevr
     // reader (zero retained Unity object references, zero per-frame reflection).
     public sealed class SrpSinglePassStereoCapabilityDetector
     {
+        public const string XrLayoutModeEnvironment = "UGEVR_SRP_XRLAYOUT_MODE";
+
+        internal static XrLayoutRequest ReadRequest(Func<string, string> read = null)
+        {
+            string value = RuntimeSettings.Read(XrLayoutModeEnvironment, read);
+            switch (value?.Trim().ToLowerInvariant())
+            {
+                case null:
+                case "auto": return XrLayoutRequest.Auto;
+                case "spi": return XrLayoutRequest.Spi;
+                case "multipass": return XrLayoutRequest.Multipass;
+                case "off": return XrLayoutRequest.Off;
+                default: return XrLayoutRequest.Invalid;
+            }
+        }
+
+        // A global keyword can be registered by XRSystem even in a stripped player.
+        // Only promote a candidate after a private draw produced two distinct slices.
+        internal static XrLayoutDecision DecideLayout(XrLayoutRequest request, RenderPipelineKind kind,
+            string version, bool desktopX64, bool frameArm64, string graphicsApi, bool layoutBound,
+            bool arrays, bool keywords, bool verifiedSlices)
+        {
+            const SrpXrLayoutStereoMode fallback = SrpXrLayoutStereoMode.FallbackSingleContext;
+            const SrpXrLayoutStereoMode multi = SrpXrLayoutStereoMode.MultiPassSharedCull;
+            if (request == XrLayoutRequest.Invalid) return new XrLayoutDecision(fallback, "invalid_override");
+            if (request == XrLayoutRequest.Off) return new XrLayoutDecision(fallback, "disabled");
+            if (kind != RenderPipelineKind.Universal && kind != RenderPipelineKind.HighDefinition)
+                return new XrLayoutDecision(fallback, "unsupported_pipeline");
+            if (version == null || (!version.StartsWith("2022.3.", StringComparison.Ordinal) &&
+                !version.StartsWith("6000.", StringComparison.Ordinal)))
+                return new XrLayoutDecision(fallback, "unsupported_version");
+            bool d3d = graphicsApi == "Direct3D11" || graphicsApi == "Direct3D12";
+            if (!(desktopX64 && d3d) && !(frameArm64 && (d3d || graphicsApi == "Vulkan")))
+                return new XrLayoutDecision(fallback, "unsupported_platform");
+            if (!layoutBound) return new XrLayoutDecision(fallback, "layout_unavailable");
+            if (request == XrLayoutRequest.Multipass) return new XrLayoutDecision(multi, "multipass_selected");
+            if (!arrays) return new XrLayoutDecision(multi, "array_target_unavailable");
+            if (!keywords) return new XrLayoutDecision(multi, "shader_variants_unproven");
+            return SliceDecision(verifiedSlices);
+        }
+
+        internal static XrLayoutDecision SliceDecision(bool verified) => verified
+            ? new XrLayoutDecision(SrpXrLayoutStereoMode.SinglePassInstanced, "stereo_slices_verified")
+            : new XrLayoutDecision(SrpXrLayoutStereoMode.MultiPassSharedCull, "stereo_slices_unverified");
+
+        internal static bool CanProbeSlices(RenderPipelineKind kind, in HdrpStereoProbeInput shaders) =>
+            (kind == RenderPipelineKind.Universal || (kind == RenderPipelineKind.HighDefinition && shaders.XrMaxViews >= 2)) &&
+            shaders.KeywordApiAvailable && shaders.HasGlobalStereoInstancingKeyword && shaders.HasDefaultShader &&
+            shaders.DefaultShaderSupportsStereoInstancing && shaders.InspectedSceneShaders > 0 &&
+            shaders.StereoInstancingSceneShaders == shaders.InspectedSceneShaders;
+
+        static bool Populated(UnityEngine.Color32[] pixels)
+        {
+            int minR = 255, minG = 255, minB = 255, maxR = 0, maxG = 0, maxB = 0;
+            foreach (var pixel in pixels)
+            {
+                minR = Math.Min(minR, pixel.r); maxR = Math.Max(maxR, pixel.r);
+                minG = Math.Min(minG, pixel.g); maxG = Math.Max(maxG, pixel.g);
+                minB = Math.Min(minB, pixel.b); maxB = Math.Max(maxB, pixel.b);
+            }
+            return maxR - minR >= 4 || maxG - minG >= 4 || maxB - minB >= 4;
+        }
+
+        internal static bool DistinctSlices(UnityEngine.Color32[] left, UnityEngine.Color32[] right)
+        {
+            if (left == null || right == null || left.Length != right.Length ||
+                !Populated(left) || !Populated(right)) return false;
+            int different = 0;
+            for (int i = 0; i < left.Length; ++i)
+            {
+                var a = left[i];
+                var b = right[i];
+                if ((Math.Abs(a.r - b.r) >= 4 || Math.Abs(a.g - b.g) >= 4 || Math.Abs(a.b - b.b) >= 4) &&
+                    ++different >= 3) return true;
+            }
+            return false;
+        }
+
         const int TypeCacheCapacity = 8;
 
         readonly SrpSinglePassStereoProbeConfig config;

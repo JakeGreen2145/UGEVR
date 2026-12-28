@@ -22,9 +22,18 @@ struct SessionDispatch {
     Dispatch frames;
 };
 
+enum class WarpOutcome : int {
+    None = 0,
+    Seeded = 1,
+    Submitted = 2,
+    Rejected = 3
+};
+
 struct SessionStatus : detail::SessionState {
     std::optional<XrResult> destroyDepth;
     bool depthEnabled = false, warpEnabled = false, warpSubmitted = false;
+    WarpOutcome lastWarpOutcome = WarpOutcome::None;
+    uint64_t lastWarpGeneration = 0, lastWarpFrame = 0;
     std::optional<XrResult> destroyMotion, destroyWarpDepth;
 };
 
@@ -55,7 +64,7 @@ private:
     friend class DirectSimulatorAccess;
     Report Predict(uint64_t, uint64_t, std::array<XrView, 2>&) noexcept;
     std::unique_ptr<SessionInput> input;
-    StereoReport Observe(StereoReport) noexcept;
+    StereoReport Observe(StereoReport, uint32_t requestedWarpContinuity = 0) noexcept;
     friend struct detail::SessionCore;
     bool StartFrames();
     bool EndFrames() noexcept;

@@ -89,10 +89,10 @@ of every original file. It does not establish live loader initialization.
 
 ### Experimental native IL2CPP sessions
 
-The desktop launcher selects `payload-il2cpp/` and requests D3D11. For
-controller launches use that directory as `--distribution-root` with
-`scripts/Deploy-Session.ps1` and `--game-arg -force-d3d11`. The deployment
-receipt covers `version.dll` beside the executable and three private files
+The desktop launcher selects `payload-il2cpp/` and keeps the player's default
+graphics API (D3D11 or D3D12). For controller launches, use that directory as
+`--distribution-root` and omit graphics API overrides. The deployment receipt
+covers `version.dll` beside the executable and three private files
 in `UGEVR/` (`UgevrIl2CppPlayer.dll`, `UgevrIl2CppStereoRuntime.dll` and
 `openvr_api.dll`). Conflicting files are never replaced by this route.
 

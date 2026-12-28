@@ -173,4 +173,5 @@ while (child.Attached.Count < AuthoringBrowser.MaxComponents) child.Attached.Add
 Check(browser.Browse(roots, out _) == LimitExceeded);
 Check(Player.SideEffects == 0 && root.transform.Children.Count == 1 && child.name == "A/B");
 InWorldChecks.Run();
+AgentSceneChecks.Run();
 Console.WriteLine("Authoring boundary checks passed");

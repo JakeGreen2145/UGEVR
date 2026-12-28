@@ -78,8 +78,598 @@ int Rates(IUnknown*, ViewportsV1* rates) {
     enabled = true;
     return failRates ? -1 : 0;
 }
+
+// --- Fake DXGI / DXVK / Vulkan test doubles for multi-vendor & Proton/DXVK contracts ---
+
+struct FakeVkState {
+    VkInstance instance{reinterpret_cast<VkInstance>(0x1001)};
+    VkPhysicalDevice physDev{reinterpret_cast<VkPhysicalDevice>(0x1002)};
+    VkDevice device{reinterpret_cast<VkDevice>(0x1003)};
+    VkCommandBuffer cmdBuf{reinterpret_cast<VkCommandBuffer>(0x1004)};
+    VkBool32 pipelineFsr{1};
+    VkBool32 attachmentFsr{1};
+    VkExtent2D minTexel{8, 8};
+    VkExtent2D maxTexel{16, 16};
+    bool exposeCmdSetFsr{true};
+    bool exposeFeatures2{true};
+    bool exposeProperties2{true};
+    bool failAcquireCmdBuf{false};
+    bool failSubmitPlan{false};
+    int features2Calls{};
+    int properties2Calls{};
+    int cmdSetFsrCalls{};
+    int planSubmitCalls{};
+    uint32_t lastSubmittedTileSize{};
+    size_t lastSubmittedTilesCount{};
+    VkExtent2D lastFragmentSize{};
+    VkFragmentShadingRateCombinerOpKHR lastCombinerOps[2]{};
+};
+
+FakeVkState* gFakeVk{};
+
+constexpr uint32_t kExpectedVkFsrFeaturesSType = 1000226003u;
+constexpr uint32_t kExpectedVkFsrPropertiesSType = 1000226002u;
+static_assert(kVkStructureTypePhysicalDeviceFragmentShadingRateFeaturesKHR == kExpectedVkFsrFeaturesSType,
+              "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR must match Khronos spec 1000226003");
+static_assert(kVkStructureTypePhysicalDeviceFragmentShadingRatePropertiesKHR == kExpectedVkFsrPropertiesSType,
+              "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_PROPERTIES_KHR must match Khronos spec 1000226002");
+
+void WINAPI FakeVkGetPhysicalDeviceFeatures2(VkPhysicalDevice physDev, VkPhysicalDeviceFeatures2* out) {
+    assert(gFakeVk && physDev == gFakeVk->physDev);
+    assert(out && out->sType == kVkStructureTypePhysicalDeviceFeatures2);
+    ++gFakeVk->features2Calls;
+    auto* next = static_cast<VkPhysicalDeviceFragmentShadingRateFeaturesKHR*>(out->pNext);
+    if (next && next->sType == kExpectedVkFsrFeaturesSType) {
+        next->pipelineFragmentShadingRate = gFakeVk->pipelineFsr;
+        next->primitiveFragmentShadingRate = 0;
+        next->attachmentFragmentShadingRate = gFakeVk->attachmentFsr;
+    }
 }
+
+void WINAPI FakeVkGetPhysicalDeviceProperties2(VkPhysicalDevice physDev, VkPhysicalDeviceProperties2* out) {
+    assert(gFakeVk && physDev == gFakeVk->physDev);
+    assert(out && out->sType == kVkStructureTypePhysicalDeviceProperties2);
+    ++gFakeVk->properties2Calls;
+    auto* next = static_cast<VkPhysicalDeviceFragmentShadingRatePropertiesKHR*>(out->pNext);
+    if (next && next->sType == kExpectedVkFsrPropertiesSType) {
+        next->minFragmentShadingRateAttachmentTexelSize = gFakeVk->minTexel;
+        next->maxFragmentShadingRateAttachmentTexelSize = gFakeVk->maxTexel;
+        next->maxFragmentShadingRateAttachmentTexelSizeAspectRatio = 2;
+        next->maxFragmentSize = {4, 4};
+    }
+}
+
+void WINAPI FakeVkCmdSetFragmentShadingRateKHR(
+    VkCommandBuffer cmd, const VkExtent2D* fragmentSize,
+    const VkFragmentShadingRateCombinerOpKHR combinerOps[2]) {
+    assert(gFakeVk && cmd == gFakeVk->cmdBuf && fragmentSize && combinerOps);
+    ++gFakeVk->cmdSetFsrCalls;
+    gFakeVk->lastFragmentSize = *fragmentSize;
+    gFakeVk->lastCombinerOps[0] = combinerOps[0];
+    gFakeVk->lastCombinerOps[1] = combinerOps[1];
+}
+
+PFN_vkVoidFunction WINAPI FakeVkGetInstanceProcAddr(VkInstance inst, const char* name) {
+    if (!gFakeVk || !inst || inst != gFakeVk->instance || !name) return nullptr;
+    if (strcmp(name, "vkGetPhysicalDeviceFeatures2") == 0 && gFakeVk->exposeFeatures2) {
+        return reinterpret_cast<PFN_vkVoidFunction>(&FakeVkGetPhysicalDeviceFeatures2);
+    }
+    if (strcmp(name, "vkGetPhysicalDeviceProperties2") == 0 && gFakeVk->exposeProperties2) {
+        return reinterpret_cast<PFN_vkVoidFunction>(&FakeVkGetPhysicalDeviceProperties2);
+    }
+    return nullptr;
+}
+
+PFN_vkVoidFunction WINAPI FakeVkGetDeviceProcAddr(VkDevice dev, const char* name) {
+    if (!gFakeVk || !dev || dev != gFakeVk->device || !name) return nullptr;
+    if (strcmp(name, "vkCmdSetFragmentShadingRateKHR") == 0 && gFakeVk->exposeCmdSetFsr) {
+        return reinterpret_cast<PFN_vkVoidFunction>(&FakeVkCmdSetFragmentShadingRateKHR);
+    }
+    return nullptr;
+}
+
+HMODULE WINAPI FakeMissingVulkanModule(LPCWSTR name) {
+    assert(name && wcscmp(name, L"vulkan-1.dll") == 0);
+    return nullptr;
+}
+
+VkCommandBuffer __cdecl FakeAcquireCommandBuffer(ID3D11DeviceContext* ctx, void* userData) {
+    assert(ctx != nullptr);
+    auto* state = static_cast<FakeVkState*>(userData);
+    assert(state != nullptr);
+    return state->failAcquireCmdBuf ? nullptr : state->cmdBuf;
+}
+
+bool __cdecl FakeSubmitShadingRatePlan(ID3D11DeviceContext* ctx, uint32_t eye,
+    const ShadingRateImagePlan* plan, void* userData) {
+    assert(ctx != nullptr && eye <= 1 && plan != nullptr);
+    auto* state = static_cast<FakeVkState*>(userData);
+    assert(state != nullptr);
+    ++state->planSubmitCalls;
+    state->lastSubmittedTileSize = plan->tileSize;
+    state->lastSubmittedTilesCount = plan->tiles.size();
+    return !state->failSubmitPlan;
+}
+
+class FakeDxgiAdapter final : public IDXGIAdapter {
+    volatile LONG refs{1};
+    uint32_t vendorId;
+    uint32_t deviceId;
+public:
+    FakeDxgiAdapter(uint32_t vendor, uint32_t device) noexcept : vendorId(vendor), deviceId(device) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid == __uuidof(IUnknown) || iid == __uuidof(IDXGIObject) || iid == __uuidof(IDXGIAdapter)) {
+            *out = static_cast<IDXGIAdapter*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const auto left = InterlockedDecrement(&refs);
+        if (!left) delete this;
+        return left;
+    }
+    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetParent(REFIID, void**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE EnumOutputs(UINT, IDXGIOutput**) override { return DXGI_ERROR_NOT_FOUND; }
+    HRESULT STDMETHODCALLTYPE GetDesc(DXGI_ADAPTER_DESC* desc) override {
+        if (!desc) return E_POINTER;
+        *desc = {};
+        desc->VendorId = vendorId;
+        desc->DeviceId = deviceId;
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE CheckInterfaceSupport(REFGUID, LARGE_INTEGER*) override { return E_NOTIMPL; }
+};
+
+class FakeDxgiDevice final : public IDXGIDevice {
+    volatile LONG refs{1};
+    uint32_t vendorId;
+    uint32_t deviceId;
+public:
+    FakeDxgiDevice(uint32_t vendor, uint32_t device) noexcept : vendorId(vendor), deviceId(device) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid == __uuidof(IUnknown) || iid == __uuidof(IDXGIObject) || iid == __uuidof(IDXGIDevice)) {
+            *out = static_cast<IDXGIDevice*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const auto left = InterlockedDecrement(&refs);
+        if (!left) delete this;
+        return left;
+    }
+    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetParent(REFIID, void**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetAdapter(IDXGIAdapter** adapter) override {
+        if (!adapter) return E_POINTER;
+        *adapter = new FakeDxgiAdapter(vendorId, deviceId);
+        return S_OK;
+    }
+    HRESULT STDMETHODCALLTYPE CreateSurface(const DXGI_SURFACE_DESC*, UINT, DXGI_USAGE,
+        const DXGI_SHARED_RESOURCE*, IDXGISurface**) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE QueryResourceResidency(IUnknown* const*, DXGI_RESIDENCY*, UINT) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetGPUThreadPriority(INT) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetGPUThreadPriority(INT*) override { return E_NOTIMPL; }
+};
+
+class FakeDxvkInteropDevice final : public IDXGIVkInteropDevice {
+    volatile LONG refs{1};
+    VkInstance vkInst;
+    VkPhysicalDevice vkPhys;
+    VkDevice vkDev;
+public:
+    FakeDxvkInteropDevice(VkInstance i, VkPhysicalDevice p, VkDevice d) noexcept
+        : vkInst(i), vkPhys(p), vkDev(d) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid == __uuidof(IUnknown) || iid == kIidDxgiVkInteropDevice) {
+            *out = static_cast<IDXGIVkInteropDevice*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const auto left = InterlockedDecrement(&refs);
+        if (!left) delete this;
+        return left;
+    }
+    void STDMETHODCALLTYPE GetVulkanHandles(VkInstance* pInstance, VkPhysicalDevice* pPhysDev, VkDevice* pDevice) override {
+        if (pInstance) *pInstance = vkInst;
+        if (pPhysDev) *pPhysDev = vkPhys;
+        if (pDevice) *pDevice = vkDev;
+    }
+    void STDMETHODCALLTYPE GetSubmissionQueue(VkQueue* pQueue, uint32_t* pQueueFamilyIndex) override {
+        if (pQueue) *pQueue = nullptr;
+        if (pQueueFamilyIndex) *pQueueFamilyIndex = 0;
+    }
+    void STDMETHODCALLTYPE TransitionSurfaceLayout(IDXGIVkInteropSurface*, const VkImageSubresourceRange*,
+        VkImageLayout, VkImageLayout) override {}
+    void STDMETHODCALLTYPE FlushRenderingCommands() override {}
+    void STDMETHODCALLTYPE LockSubmissionQueue() override {}
+    void STDMETHODCALLTYPE ReleaseSubmissionQueue() override {}
+};
+
+// Thin ID3D11Device wrapper delegating to WARP while simulating arbitrary
+// DXGI VendorId/DeviceId and optional DXVK IDXGIVkInteropDevice exposure.
+class FakeVendorDxvkDevice final : public ID3D11Device {
+    volatile LONG refs{1};
+    ComPtr<ID3D11Device> inner;
+    uint32_t vendorId;
+    uint32_t deviceId;
+    bool exposeDxvk;
+    VkInstance vkInst;
+    VkPhysicalDevice vkPhys;
+    VkDevice vkDev;
+public:
+    FakeVendorDxvkDevice(ID3D11Device* base, uint32_t vendor, uint32_t devId,
+        bool dxvk = false, VkInstance i = nullptr, VkPhysicalDevice p = nullptr, VkDevice d = nullptr) noexcept
+        : inner(base), vendorId(vendor), deviceId(devId), exposeDxvk(dxvk), vkInst(i), vkPhys(p), vkDev(d) {}
+
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid == __uuidof(IUnknown) || iid == __uuidof(ID3D11Device)) {
+            *out = static_cast<ID3D11Device*>(this);
+            AddRef();
+            return S_OK;
+        }
+        if (iid == __uuidof(IDXGIDevice)) {
+            *out = new FakeDxgiDevice(vendorId, deviceId);
+            return S_OK;
+        }
+        if (iid == kIidDxgiVkInteropDevice && exposeDxvk) {
+            *out = new FakeDxvkInteropDevice(vkInst, vkPhys, vkDev);
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const auto left = InterlockedDecrement(&refs);
+        if (!left) delete this;
+        return left;
+    }
+
+    HRESULT STDMETHODCALLTYPE CreateBuffer(const D3D11_BUFFER_DESC* a, const D3D11_SUBRESOURCE_DATA* b, ID3D11Buffer** c) override { return inner->CreateBuffer(a, b, c); }
+    HRESULT STDMETHODCALLTYPE CreateTexture1D(const D3D11_TEXTURE1D_DESC* a, const D3D11_SUBRESOURCE_DATA* b, ID3D11Texture1D** c) override { return inner->CreateTexture1D(a, b, c); }
+    HRESULT STDMETHODCALLTYPE CreateTexture2D(const D3D11_TEXTURE2D_DESC* a, const D3D11_SUBRESOURCE_DATA* b, ID3D11Texture2D** c) override { return inner->CreateTexture2D(a, b, c); }
+    HRESULT STDMETHODCALLTYPE CreateTexture3D(const D3D11_TEXTURE3D_DESC* a, const D3D11_SUBRESOURCE_DATA* b, ID3D11Texture3D** c) override { return inner->CreateTexture3D(a, b, c); }
+    HRESULT STDMETHODCALLTYPE CreateShaderResourceView(ID3D11Resource* a, const D3D11_SHADER_RESOURCE_VIEW_DESC* b, ID3D11ShaderResourceView** c) override { return inner->CreateShaderResourceView(a, b, c); }
+    HRESULT STDMETHODCALLTYPE CreateUnorderedAccessView(ID3D11Resource* a, const D3D11_UNORDERED_ACCESS_VIEW_DESC* b, ID3D11UnorderedAccessView** c) override { return inner->CreateUnorderedAccessView(a, b, c); }
+    HRESULT STDMETHODCALLTYPE CreateRenderTargetView(ID3D11Resource* a, const D3D11_RENDER_TARGET_VIEW_DESC* b, ID3D11RenderTargetView** c) override { return inner->CreateRenderTargetView(a, b, c); }
+    HRESULT STDMETHODCALLTYPE CreateDepthStencilView(ID3D11Resource* a, const D3D11_DEPTH_STENCIL_VIEW_DESC* b, ID3D11DepthStencilView** c) override { return inner->CreateDepthStencilView(a, b, c); }
+    HRESULT STDMETHODCALLTYPE CreateInputLayout(const D3D11_INPUT_ELEMENT_DESC* a, UINT b, const void* c, SIZE_T d, ID3D11InputLayout** e) override { return inner->CreateInputLayout(a, b, c, d, e); }
+    HRESULT STDMETHODCALLTYPE CreateVertexShader(const void* a, SIZE_T b, ID3D11ClassLinkage* c, ID3D11VertexShader** d) override { return inner->CreateVertexShader(a, b, c, d); }
+    HRESULT STDMETHODCALLTYPE CreateGeometryShader(const void* a, SIZE_T b, ID3D11ClassLinkage* c, ID3D11GeometryShader** d) override { return inner->CreateGeometryShader(a, b, c, d); }
+    HRESULT STDMETHODCALLTYPE CreateGeometryShaderWithStreamOutput(const void* a, SIZE_T b, const D3D11_SO_DECLARATION_ENTRY* c, UINT d, const UINT* e, UINT f, UINT g, ID3D11ClassLinkage* h, ID3D11GeometryShader** i) override { return inner->CreateGeometryShaderWithStreamOutput(a, b, c, d, e, f, g, h, i); }
+    HRESULT STDMETHODCALLTYPE CreatePixelShader(const void* a, SIZE_T b, ID3D11ClassLinkage* c, ID3D11PixelShader** d) override { return inner->CreatePixelShader(a, b, c, d); }
+    HRESULT STDMETHODCALLTYPE CreateHullShader(const void* a, SIZE_T b, ID3D11ClassLinkage* c, ID3D11HullShader** d) override { return inner->CreateHullShader(a, b, c, d); }
+    HRESULT STDMETHODCALLTYPE CreateDomainShader(const void* a, SIZE_T b, ID3D11ClassLinkage* c, ID3D11DomainShader** d) override { return inner->CreateDomainShader(a, b, c, d); }
+    HRESULT STDMETHODCALLTYPE CreateComputeShader(const void* a, SIZE_T b, ID3D11ClassLinkage* c, ID3D11ComputeShader** d) override { return inner->CreateComputeShader(a, b, c, d); }
+    HRESULT STDMETHODCALLTYPE CreateClassLinkage(ID3D11ClassLinkage** a) override { return inner->CreateClassLinkage(a); }
+    HRESULT STDMETHODCALLTYPE CreateBlendState(const D3D11_BLEND_DESC* a, ID3D11BlendState** b) override { return inner->CreateBlendState(a, b); }
+    HRESULT STDMETHODCALLTYPE CreateDepthStencilState(const D3D11_DEPTH_STENCIL_DESC* a, ID3D11DepthStencilState** b) override { return inner->CreateDepthStencilState(a, b); }
+    HRESULT STDMETHODCALLTYPE CreateRasterizerState(const D3D11_RASTERIZER_DESC* a, ID3D11RasterizerState** b) override { return inner->CreateRasterizerState(a, b); }
+    HRESULT STDMETHODCALLTYPE CreateSamplerState(const D3D11_SAMPLER_DESC* a, ID3D11SamplerState** b) override { return inner->CreateSamplerState(a, b); }
+    HRESULT STDMETHODCALLTYPE CreateQuery(const D3D11_QUERY_DESC* a, ID3D11Query** b) override { return inner->CreateQuery(a, b); }
+    HRESULT STDMETHODCALLTYPE CreatePredicate(const D3D11_QUERY_DESC* a, ID3D11Predicate** b) override { return inner->CreatePredicate(a, b); }
+    HRESULT STDMETHODCALLTYPE CreateCounter(const D3D11_COUNTER_DESC* a, ID3D11Counter** b) override { return inner->CreateCounter(a, b); }
+    HRESULT STDMETHODCALLTYPE CreateDeferredContext(UINT a, ID3D11DeviceContext** b) override { return inner->CreateDeferredContext(a, b); }
+    HRESULT STDMETHODCALLTYPE OpenSharedResource(HANDLE a, REFIID b, void** c) override { return inner->OpenSharedResource(a, b, c); }
+    HRESULT STDMETHODCALLTYPE CheckFormatSupport(DXGI_FORMAT a, UINT* b) override { return inner->CheckFormatSupport(a, b); }
+    HRESULT STDMETHODCALLTYPE CheckMultisampleQualityLevels(DXGI_FORMAT a, UINT b, UINT* c) override { return inner->CheckMultisampleQualityLevels(a, b, c); }
+    void STDMETHODCALLTYPE CheckCounterInfo(D3D11_COUNTER_INFO* a) override { inner->CheckCounterInfo(a); }
+    HRESULT STDMETHODCALLTYPE CheckCounter(const D3D11_COUNTER_DESC* a, D3D11_COUNTER_TYPE* b, UINT* c, LPSTR d, UINT* e, LPSTR f, UINT* g, LPSTR h, UINT* i) override { return inner->CheckCounter(a, b, c, d, e, f, g, h, i); }
+    HRESULT STDMETHODCALLTYPE CheckFeatureSupport(D3D11_FEATURE a, void* b, UINT c) override { return inner->CheckFeatureSupport(a, b, c); }
+    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID a, UINT* b, void* c) override { return inner->GetPrivateData(a, b, c); }
+    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID a, UINT b, const void* c) override { return inner->SetPrivateData(a, b, c); }
+    HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID a, const IUnknown* b) override { return inner->SetPrivateDataInterface(a, b); }
+    D3D_FEATURE_LEVEL STDMETHODCALLTYPE GetFeatureLevel() override { return inner->GetFeatureLevel(); }
+    UINT STDMETHODCALLTYPE GetCreationFlags() override { return inner->GetCreationFlags(); }
+    HRESULT STDMETHODCALLTYPE GetDeviceRemovedReason() override { return inner->GetDeviceRemovedReason(); }
+    void STDMETHODCALLTYPE GetImmediateContext(ID3D11DeviceContext** a) override { inner->GetImmediateContext(a); }
+    HRESULT STDMETHODCALLTYPE SetExceptionMode(UINT a) override { return inner->SetExceptionMode(a); }
+    UINT STDMETHODCALLTYPE GetExceptionMode() override { return inner->GetExceptionMode(); }
+};
+
+class FakeEyeResource final : public ID3D11Resource {
+    volatile LONG refs{1};
+    ComPtr<ID3D11Device> ownerDevice;
+public:
+    explicit FakeEyeResource(ID3D11Device* dev) noexcept : ownerDevice(dev) {}
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void** out) override {
+        if (!out) return E_POINTER;
+        *out = nullptr;
+        if (iid == __uuidof(IUnknown) || iid == __uuidof(ID3D11DeviceChild) || iid == __uuidof(ID3D11Resource)) {
+            *out = static_cast<ID3D11Resource*>(this);
+            AddRef();
+            return S_OK;
+        }
+        return E_NOINTERFACE;
+    }
+    ULONG STDMETHODCALLTYPE AddRef() override { return InterlockedIncrement(&refs); }
+    ULONG STDMETHODCALLTYPE Release() override {
+        const auto left = InterlockedDecrement(&refs);
+        if (!left) delete this;
+        return left;
+    }
+    void STDMETHODCALLTYPE GetDevice(ID3D11Device** out) override {
+        if (!out) return;
+        *out = ownerDevice.Get();
+        if (*out) (*out)->AddRef();
+    }
+    HRESULT STDMETHODCALLTYPE GetPrivateData(REFGUID, UINT*, void*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetPrivateData(REFGUID, UINT, const void*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE SetPrivateDataInterface(REFGUID, const IUnknown*) override { return E_NOTIMPL; }
+    void STDMETHODCALLTYPE GetType(D3D11_RESOURCE_DIMENSION* type) override {
+        if (type) *type = D3D11_RESOURCE_DIMENSION_TEXTURE2D;
+    }
+    void STDMETHODCALLTYPE SetEvictionPriority(UINT) override {}
+    UINT STDMETHODCALLTYPE GetEvictionPriority() override { return 0; }
+};
+} // namespace
+
 int32_t InitializeForContract(void*, uint32_t*, UgevrNvEvent*, const Dispatch&) noexcept;
+int32_t InitializeDxvkForContract(void*, uint32_t*, UgevrNvEvent*, const DxvkProbeConfig*) noexcept;
+
+void CheckMultiBackendAndDxvk(ID3D11Device* warpDevice) {
+    // 1. Native Windows non-NVIDIA D3D11 adapters (AMD, Intel, Qualcomm) report structured refusal + D3D12/CAS hint.
+    const uint32_t nonNvidiaVendors[] = {kVendorAmd, kVendorIntel, kVendorQualcommPci, kVendorQualcommAcpi};
+    for (uint32_t vendor : nonNvidiaVendors) {
+        ComPtr<FakeVendorDxvkDevice> fakeDev;
+        fakeDev.Attach(new FakeVendorDxvkDevice(warpDevice, vendor, 0x744Cu, false));
+        D3D11NvapiVrs vrs;
+        assert(vrs.Initialize(fakeDev.Get()) == Status::NonNvidia);
+        const auto& st = vrs.GetBackendStatus();
+        assert(st.backend == VrsBackend::None && st.probedBackend == VrsBackend::None);
+        assert(st.reason == VrsStatusReason::D3D11VendorNoVrsApi);
+        assert(strcmp(VrsBackendName(st.backend), "none") == 0);
+        assert(strcmp(VrsStatusReasonName(st.reason), "d3d11_vendor_no_vrs_api") == 0);
+        assert(st.vendorId == vendor && st.deviceId == 0x744Cu);
+        assert((st.flags & kBackendFlagRecommendsD3D12VrsOrCas) != 0);
+        assert((st.flags & kBackendFlagDxvkInteropDetected) == 0);
+
+        // Verify ABI export also reflects structured refusal after UgevrNv_Initialize failure.
+        ComPtr<FakeEyeResource> eyeRes;
+        eyeRes.Attach(new FakeEyeResource(fakeDev.Get()));
+        uint32_t token{};
+        UgevrNvEvent cb{};
+        assert(UgevrNv_Initialize(eyeRes.Get(), &token, &cb) == int(Status::NonNvidia));
+        UgevrNvBackendStatus abiStatus{};
+        abiStatus.size = sizeof(abiStatus);
+        abiStatus.version = 1;
+        assert(UgevrNv_GetBackendStatus(&abiStatus) == 0);
+        assert(abiStatus.backend == uint32_t(VrsBackend::None));
+        assert(abiStatus.reason == uint32_t(VrsStatusReason::D3D11VendorNoVrsApi));
+        assert(abiStatus.vendorId == vendor && abiStatus.deviceId == 0x744Cu);
+        assert((abiStatus.flags & kBackendFlagRecommendsD3D12VrsOrCas) != 0);
+    }
+
+    // 2. WARP adapter reports WarpAdapter distinct from hardware vendor refusal.
+    {
+        D3D11NvapiVrs vrs;
+        assert(vrs.Initialize(warpDevice) == Status::NonNvidia);
+        const auto& st = vrs.GetBackendStatus();
+        assert(st.vendorId == kVendorMicrosoftWarp);
+        assert(st.reason == VrsStatusReason::WarpAdapter);
+        assert(strcmp(VrsStatusReasonName(st.reason), "warp_adapter") == 0);
+        assert((st.flags & kBackendFlagRecommendsD3D12VrsOrCas) == 0);
+    }
+
+    // 3. DXVK Vulkan FSR capability probe + honest fail-closed (no synchronous VkCommandBuffer hook).
+    for (uint32_t vendor : {kVendorAmd, kVendorIntel, kVendorQualcommPci, kVendorQualcommAcpi}) {
+        FakeVkState vk{};
+        vk.minTexel = {8, 8};
+        vk.maxTexel = {16, 16};
+        gFakeVk = &vk;
+
+        ComPtr<FakeVendorDxvkDevice> dxvkDev;
+        dxvkDev.Attach(new FakeVendorDxvkDevice(warpDevice, vendor, 0x163Fu, true,
+            vk.instance, vk.physDev, vk.device));
+        DxvkProbeConfig probe{};
+        probe.getInstanceProcAddr = &FakeVkGetInstanceProcAddr;
+        probe.getDeviceProcAddr = &FakeVkGetDeviceProcAddr;
+
+        D3D11NvapiVrs vrs;
+        assert(vrs.Initialize(dxvkDev.Get(), nullptr, nullptr, &probe) == Status::Unsupported);
+        const auto& st = vrs.GetBackendStatus();
+        assert(st.backend == VrsBackend::None);
+        assert(st.probedBackend == VrsBackend::DxvkVulkanFsr);
+        assert(st.reason == VrsStatusReason::DxvkFsrCapableNoCmdBufHook);
+        assert(strcmp(VrsBackendName(st.probedBackend), "dxvk_vk_fsr") == 0);
+        assert(strcmp(VrsStatusReasonName(st.reason), "dxvk_fsr_capable_no_cmdbuf_hook") == 0);
+        assert(st.vendorId == vendor && st.deviceId == 0x163Fu);
+        assert(st.tileWidth == 16 && st.tileHeight == 16);
+        assert(st.minTileWidth == 8 && st.minTileHeight == 8 && st.maxTileWidth == 16 && st.maxTileHeight == 16);
+        assert((st.flags & kBackendFlagDxvkInteropDetected) != 0);
+        assert((st.flags & kBackendFlagVkFsrPipelineSupported) != 0);
+        assert((st.flags & kBackendFlagVkFsrAttachmentSupported) != 0);
+        assert((st.flags & kBackendFlagVkCmdSetFsrResolved) != 0);
+        assert((st.flags & kBackendFlagRecommendsD3D12VrsOrCas) != 0);
+        assert((st.flags & kBackendFlagDxvkCmdBufHookAttached) == 0);
+        assert(vk.features2Calls == 1 && vk.properties2Calls == 1 && vk.cmdSetFsrCalls == 0);
+
+        // Fail-closed invariant: Begin must refuse and never call vkCmdSetFragmentShadingRateKHR.
+        constexpr XrFovf fov{-0.8f, 0.8f, 0.8f, -0.8f};
+        assert(vrs.Begin(0, 512, 512, FoveationPreset::Balanced, fov, {}) == Status::Unavailable);
+        assert(vk.cmdSetFsrCalls == 0);
+    }
+
+    // 3b. NVIDIA on Proton/DXVK (missing nvapi64.dll) falls through cleanly to DXVK Vulkan FSR probe.
+    {
+        FakeVkState vk{};
+        vk.minTexel = {16, 16};
+        vk.maxTexel = {16, 16};
+        gFakeVk = &vk;
+
+        ComPtr<FakeVendorDxvkDevice> nvDxvkDev;
+        nvDxvkDev.Attach(new FakeVendorDxvkDevice(warpDevice, kVendorNvidia, 0x2684u, true,
+            vk.instance, vk.physDev, vk.device));
+        DxvkProbeConfig probe{};
+        probe.getInstanceProcAddr = &FakeVkGetInstanceProcAddr;
+        probe.getDeviceProcAddr = &FakeVkGetDeviceProcAddr;
+
+        D3D11NvapiVrs vrs;
+        assert(vrs.Initialize(nvDxvkDev.Get(), nullptr, Missing, &probe) == Status::Unsupported);
+        const auto& st = vrs.GetBackendStatus();
+        assert(st.vendorId == kVendorNvidia && st.probedBackend == VrsBackend::DxvkVulkanFsr);
+        assert(st.backend == VrsBackend::None && st.reason == VrsStatusReason::DxvkFsrCapableNoCmdBufHook);
+        assert(st.tileWidth == 16 && st.tileHeight == 16);
+        assert((st.flags & kBackendFlagDxvkInteropDetected) != 0);
+
+        // NVIDIA native Windows without DXVK and missing nvapi64.dll preserves NVAPI refusal.
+        ComPtr<FakeVendorDxvkDevice> nvNativeDev;
+        nvNativeDev.Attach(new FakeVendorDxvkDevice(warpDevice, kVendorNvidia, 0x2684u, false));
+        assert(vrs.Initialize(nvNativeDev.Get(), nullptr, Missing, &probe) == Status::MissingDll);
+        assert(vrs.GetBackendStatus().vendorId == kVendorNvidia);
+        assert(vrs.GetBackendStatus().probedBackend == VrsBackend::NvapiD3D11);
+        assert(vrs.GetBackendStatus().reason == VrsStatusReason::NvapiUnavailable);
+        assert((vrs.GetBackendStatus().flags & kBackendFlagRecommendsD3D12VrsOrCas) != 0);
+    }
+
+    // 4. DXVK Vulkan FSR active execution path when synchronous command-buffer hook is attached.
+    {
+        FakeVkState vk{};
+        vk.minTexel = {8, 8};
+        vk.maxTexel = {8, 8}; // Force 8x8 tile selection (e.g. RDNA/Arc 8x8 shading-rate tile)
+        gFakeVk = &vk;
+
+        ComPtr<FakeVendorDxvkDevice> dxvkDev;
+        dxvkDev.Attach(new FakeVendorDxvkDevice(warpDevice, kVendorAmd, 0x744Cu, true,
+            vk.instance, vk.physDev, vk.device));
+        DxvkProbeConfig activeConfig{};
+        activeConfig.getInstanceProcAddr = &FakeVkGetInstanceProcAddr;
+        activeConfig.getDeviceProcAddr = &FakeVkGetDeviceProcAddr;
+        activeConfig.acquireCommandBuffer = &FakeAcquireCommandBuffer;
+        activeConfig.submitShadingRatePlan = &FakeSubmitShadingRatePlan;
+        activeConfig.userData = &vk;
+
+        D3D11NvapiVrs vrs;
+        assert(vrs.Initialize(dxvkDev.Get(), nullptr, nullptr, &activeConfig) == Status::Ok);
+        const auto& st = vrs.GetBackendStatus();
+        assert(vrs.ActiveBackend() == VrsBackend::DxvkVulkanFsr);
+        assert(st.backend == VrsBackend::DxvkVulkanFsr && st.probedBackend == VrsBackend::DxvkVulkanFsr);
+        assert(st.reason == VrsStatusReason::DxvkFsrActive);
+        assert(strcmp(VrsStatusReasonName(st.reason), "dxvk_fsr_active") == 0);
+        assert(st.tileWidth == 8 && st.tileHeight == 8);
+        assert((st.flags & kBackendFlagDxvkCmdBufHookAttached) != 0);
+        assert((st.flags & kBackendFlagRecommendsD3D12VrsOrCas) == 0);
+
+        constexpr XrFovf fov{-0.8f, 0.8f, 0.8f, -0.8f};
+        GazeSample gaze{};
+        assert(vrs.Begin(0, 512, 512, FoveationPreset::Balanced, fov, gaze) == Status::Ok);
+        assert(vrs.IsDirty() && vk.planSubmitCalls == 1 && vk.lastSubmittedTileSize == 8 &&
+            vk.lastSubmittedTilesCount == 64u * 64u);
+        assert(vk.cmdSetFsrCalls == 1 && vk.lastFragmentSize.width == 1 && vk.lastFragmentSize.height == 1);
+        assert(vk.lastCombinerOps[0] == VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR &&
+            vk.lastCombinerOps[1] == VK_FRAGMENT_SHADING_RATE_COMBINER_OP_REPLACE_KHR);
+        assert(vrs.End() == Status::Ok && !vrs.IsDirty() && vk.cmdSetFsrCalls == 2);
+        assert(vk.lastCombinerOps[0] == VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR &&
+            vk.lastCombinerOps[1] == VK_FRAGMENT_SHADING_RATE_COMBINER_OP_KEEP_KHR);
+
+        // Cached eye plan is reused while gaze stays within threshold, then regenerated on shift.
+        assert(vrs.Begin(0, 512, 512, FoveationPreset::Balanced, fov, gaze) == Status::Ok);
+        assert(vk.planSubmitCalls == 1 && vrs.End() == Status::Ok);
+        gaze = GazeSample::FromCenter(0.7f, 0.3f, 0.02f, true);
+        assert(vrs.Begin(0, 512, 512, FoveationPreset::Balanced, fov, gaze) == Status::Ok);
+        assert(vk.planSubmitCalls == 2);
+
+        // Failed restore keeps dirty state and recovers on retry.
+        vk.failAcquireCmdBuf = true;
+        assert(vrs.End() == Status::RestoreFailed && vrs.IsDirty());
+        vk.failAcquireCmdBuf = false;
+        assert(vrs.End() == Status::Ok && !vrs.IsDirty());
+        vrs.Shutdown();
+
+        // Exercise full C ABI queue/render/status lifecycle on DXVK backend.
+        ComPtr<FakeEyeResource> eyeRes;
+        eyeRes.Attach(new FakeEyeResource(dxvkDev.Get()));
+        uint32_t token{};
+        UgevrNvEvent render{};
+        assert(InitializeDxvkForContract(eyeRes.Get(), &token, &render, &activeConfig) == 0 && token && render);
+        UgevrNvBackendStatus abiStatus{};
+        abiStatus.size = sizeof(abiStatus);
+        abiStatus.version = 1;
+        assert(UgevrNv_GetBackendStatus(&abiStatus) == 0);
+        assert(abiStatus.backend == uint32_t(VrsBackend::DxvkVulkanFsr));
+        assert(abiStatus.reason == uint32_t(VrsStatusReason::DxvkFsrActive));
+        assert(abiStatus.tileWidth == 8 && abiStatus.tileHeight == 8);
+        UgevrNvEye input{60, 1, 0, 256, 256, 2, 0, -0.8f, 0.8f, 0.8f, -0.8f, 0, 0, 0, 1};
+        int ticket{};
+        assert(UgevrNv_QueueEye(token, &input, &ticket) == 0);
+        const int callsBefore = vk.cmdSetFsrCalls;
+        render(ticket);
+        assert(vk.cmdSetFsrCalls == callsBefore + 1);
+        render(ticket + 2);
+        assert(vk.cmdSetFsrCalls == callsBefore + 2);
+        UgevrNv_Shutdown(token);
+        assert(UgevrNv_GetBackendStatus(&abiStatus) == 0 && abiStatus.backend == uint32_t(VrsBackend::None));
+    }
+
+    // 5. DXVK negative paths: unsupported attachment FSR, missing vkCmdSetFragmentShadingRateKHR,
+    // missing vulkan-1.dll (never force-loaded), and null Vulkan handles.
+    {
+        FakeVkState vk{};
+        vk.attachmentFsr = 0;
+        gFakeVk = &vk;
+        ComPtr<FakeVendorDxvkDevice> dxvkDev;
+        dxvkDev.Attach(new FakeVendorDxvkDevice(warpDevice, kVendorIntel, 0x56A0u, true,
+            vk.instance, vk.physDev, vk.device));
+        DxvkProbeConfig probe{};
+        probe.getInstanceProcAddr = &FakeVkGetInstanceProcAddr;
+        probe.getDeviceProcAddr = &FakeVkGetDeviceProcAddr;
+        D3D11NvapiVrs vrs;
+        assert(vrs.Initialize(dxvkDev.Get(), nullptr, nullptr, &probe) == Status::Unsupported);
+        assert(vrs.GetBackendStatus().reason == VrsStatusReason::DxvkFsrUnsupported);
+        assert((vrs.GetBackendStatus().flags & kBackendFlagRecommendsD3D12VrsOrCas) != 0);
+
+        vk.attachmentFsr = 1;
+        vk.exposeCmdSetFsr = false;
+        assert(vrs.Initialize(dxvkDev.Get(), nullptr, nullptr, &probe) == Status::Unsupported);
+        assert(vrs.GetBackendStatus().reason == VrsStatusReason::DxvkFsrUnsupported);
+
+        DxvkProbeConfig missingVk{};
+        missingVk.getVulkanModule = &FakeMissingVulkanModule;
+        assert(vrs.Initialize(dxvkDev.Get(), nullptr, nullptr, &missingVk) == Status::Unavailable);
+        assert(vrs.GetBackendStatus().reason == VrsStatusReason::DxvkVulkanUnavailable);
+
+        ComPtr<FakeVendorDxvkDevice> nullHandlesDev;
+        nullHandlesDev.Attach(new FakeVendorDxvkDevice(warpDevice, kVendorAmd, 0x744Cu, true,
+            vk.instance, vk.physDev, nullptr));
+        assert(vrs.Initialize(nullHandlesDev.Get(), nullptr, nullptr, &probe) == Status::Unavailable);
+        assert(vrs.GetBackendStatus().reason == VrsStatusReason::DxvkVulkanUnavailable);
+    }
+
+    // 6. Validate UgevrNv_GetBackendStatus argument checking.
+    {
+        assert(UgevrNv_GetBackendStatus(nullptr) == int(Status::InvalidInput));
+        UgevrNvBackendStatus bad{};
+        bad.size = 16;
+        assert(UgevrNv_GetBackendStatus(&bad) == int(Status::InvalidInput));
+        bad.size = sizeof(bad);
+        bad.version = 99;
+        assert(UgevrNv_GetBackendStatus(&bad) == int(Status::InvalidInput));
+    }
+
+    gFakeVk = nullptr;
+}
 
 void CheckEvents(ID3D11Device* device, const Dispatch& api) {
     ComPtr<ID3D11Texture2D> target;
@@ -91,6 +681,12 @@ void CheckEvents(ID3D11Device* device, const Dispatch& api) {
     uint32_t token{};
     UgevrNvEvent render{};
     assert(InitializeForContract(target.Get(), &token, &render, api) == 0 && token && render);
+    UgevrNvBackendStatus abiStatus{};
+    abiStatus.size = sizeof(abiStatus);
+    abiStatus.version = 1;
+    assert(UgevrNv_GetBackendStatus(&abiStatus) == 0 &&
+        abiStatus.backend == uint32_t(VrsBackend::NvapiD3D11) &&
+        abiStatus.reason == uint32_t(VrsStatusReason::NvapiActive));
     UgevrNvEye input{60, 1, 0, 256, 256, 2, 0, -0.8f, 0.8f, 0.8f, -0.8f, 0, 0, 0, 1};
     int first{}, second{};
     assert(UgevrNv_QueueEye(token, &input, &first) == 0);
@@ -297,14 +893,20 @@ int main(int argc, char** argv) {
     D3D11NvapiVrs renderer;
     Dispatch api{Init, Unload, Caps, Create, View, Rates};
     assert(renderer.Initialize(device) == Status::NonNvidia);
+    assert(renderer.GetBackendStatus().reason == VrsStatusReason::WarpAdapter);
     assert(renderer.Initialize(device, nullptr, Missing) == Status::MissingDll);
+    assert(renderer.GetBackendStatus().reason == VrsStatusReason::NvapiUnavailable);
     auto missing = api;
     missing.setRates = nullptr;
     assert(renderer.Initialize(device, &missing) == Status::MissingFunction);
+    assert(renderer.GetBackendStatus().reason == VrsStatusReason::NvapiUnavailable);
     assert(renderer.Initialize(device, &api) == Status::Unsupported);
+    assert(renderer.GetBackendStatus().reason == VrsStatusReason::NvapiGpuNoVrsSupport);
     assert(!changes && !creates && loads == 1 && unloads == 1);
     supported = true;
     assert(renderer.Initialize(device, &api) == Status::Ok);
+    assert(renderer.ActiveBackend() == VrsBackend::NvapiD3D11);
+    assert(renderer.GetBackendStatus().reason == VrsStatusReason::NvapiActive);
     constexpr XrFovf fov{-0.9f, 0.8f, 0.8f, -0.9f};
     GazeSample gaze{};
     FoveationConfig cfg{};
@@ -353,6 +955,7 @@ int main(int argc, char** argv) {
     assert(!enabled && !bound && unloads == loads);
     assert(UgevrNv_GetAbiVersion() == 1 && UgevrNv_Initialize(nullptr, nullptr, nullptr) == int(Status::InvalidInput));
     CheckEvents(device, api);
+    CheckMultiBackendAndDxvk(device);
     assert(device->Release() == 0);
-    puts("D3D11 NVAPI VRS WARP contract passed (caps, upload, cache, ETFR, restoration, COM release)");
+    puts("D3D11 multi-backend VRS contract passed (NVAPI, DXVK Vulkan FSR probe/active/fail-closed, vendor refusal, ABI, COM release)");
 }

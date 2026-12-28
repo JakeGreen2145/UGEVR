@@ -37,6 +37,7 @@ namespace Ugevr
         private ulong lastCompletedFence;
         private uint activePolicyPreset;
         private bool policySuspended;
+        private bool sceneHook;
         GpuFeatureLifetime lifetime;
 
         private D3D12FoveatedVrsRuntimeHost(
@@ -170,7 +171,8 @@ namespace Ugevr
 
             D3D12VrsDiagnostics initialDiag = default;
             bool started = bridge.Initialize(prerequisites.D3D12Device, ref cfg);
-            if (started && bridge.TryReadDiagnostics(out initialDiag) && initialDiag.Active != 0)
+            if (started && bridge.TryReadDiagnostics(out initialDiag) && initialDiag.Active != 0 &&
+                initialDiag.Tier2Supported != 0 && initialDiag.TileSize != 0)
             {
                 GpuFeatureLifetime.SafeLog(logInfo, "D3D12_VRS_ENABLED preset=" + prerequisites.Preset +
                     " tileSize=" + initialDiag.TileSize + " eyeGaze=" + (initialDiag.EyeGazeActive != 0 ? "1" : "0"));
@@ -196,6 +198,23 @@ namespace Ugevr
                 resolvedRelease, cfg, initialDiag, started, logInfo, logWarning);
         }
 
+        internal bool TryEnableSceneHook(ref D3D12VrsUnityBinding binding, out IntPtr callback)
+        {
+            callback = IntPtr.Zero;
+            if (!Active || sceneHook || policySuspended || initConfig.UseCapabilitiesOverride != 0 ||
+                lastDiagnostics.Tier2Supported == 0 || lastDiagnostics.TileSize == 0) return false;
+            if (!bridge.EnableSceneHook(ref binding, out callback))
+            {
+                GpuFeatureLifetime.SafeLog(logWarning, "D3D12_VRS_DISABLED reason=" + MapFailureReason(LastStatus));
+                return false;
+            }
+            sceneHook = true;
+            return true;
+        }
+
+        internal IntPtr QueueSceneEye(ref D3D12VrsSceneEye eye)
+            => Active && sceneHook && eye.Preset == activePolicyPreset ? bridge.QueueSceneEye(ref eye) : IntPtr.Zero;
+
         bool ISrpVrsTierSink.IsAvailable => Active;
         SrpVrsTierApplyMode ISrpVrsTierSink.ApplyMode => SrpVrsTierApplyMode.PresetOnly;
         bool ISrpVrsTierSink.TryApplyTier(SrpFoveationTier tier, float innerRadius, float middleRadius)
@@ -220,7 +239,7 @@ namespace Ugevr
         //   the native VRS bridge at the new preset so the next PrepareEye() generates the new SRI.
         public bool TryApplyPolicyTier(uint targetPreset)
         {
-            if (!Active || targetPreset > 3u)
+            if (!Active || sceneHook || targetPreset > 3u)
                 return false;
 
             if (targetPreset == 0u)
@@ -288,7 +307,7 @@ namespace Ugevr
         public bool EyeTrackingActive => Active && !legacyPackets && !policySuspended && (leftGaze.Tracking || rightGaze.Tracking);
 
         // A scene-command-list owner supplies the identity of the prediction
-        // being drawn. The V5 copy-only probe never calls this path.
+        // being drawn. Unity scene tickets use fixed foveation.
         public bool PrepareOpenXrEye(IntPtr list, ref D3D12VrsPrepareEyeInput input,
             ulong generation, ulong number, long displayTime, bool eyeTracked = true,
             float dirtyThreshold = FoveatedRenderingConfig.DefaultDirtyThreshold, Orientation? eyeToHead = null)
@@ -407,6 +426,9 @@ namespace Ugevr
         {
             switch (status)
             {
+                case D3D12FoveatedVrsBridge.StatusCommandList5Unsupported: return "command_list5_unsupported";
+                case D3D12FoveatedVrsBridge.StatusHookFailed: return "command_list_hook_failed";
+                case D3D12FoveatedVrsBridge.StatusNotActive: return "tier2_unsupported";
                 case D3D12FoveatedVrsBridge.StatusBridgeUnavailable: return "bridge_unavailable";
                 case D3D12FoveatedVrsBridge.StatusUnsupportedVersion: return "abi_version_mismatch";
                 case D3D12FoveatedVrsBridge.StatusStructSizeMismatch: return "struct_size_mismatch";

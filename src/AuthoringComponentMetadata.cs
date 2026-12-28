@@ -10,6 +10,11 @@ namespace Ugevr
         public const int MaxExportedComponentFields = 64;
         public const int MaxComponentMetadataText = 128 * 1024;
 
+        static FieldInfo[] DeclaredFields(Component component)
+        {
+            return component.GetType().GetFields(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly);
+        }
+
         // Flow-style YAML with JSON arrays. Export declarations only, without reading field values.
         public AuthoringStatus ExportComponentFields(GameObject[] approvedRoots, AuthoringHandle selected,
                                                      bool explicitlyEnabled, out string yaml)
@@ -26,8 +31,7 @@ namespace Ugevr
             if (status != AuthoringStatus.Unique) return status;
             try
             {
-                var fields = component.GetType().GetFields(
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly);
+                var fields = DeclaredFields(component);
                 if (fields.Length > MaxExportedComponentFields) return AuthoringStatus.LimitExceeded;
                 var rows = new string[fields.Length];
                 for (int i = 0; i < fields.Length; ++i)

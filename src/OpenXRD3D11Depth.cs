@@ -74,12 +74,22 @@ namespace Ugevr
         [DllImport(Library)] static extern int UgevrXr11QueueWithSrpDepth(IntPtr token, ref Frame id,
             IntPtr left, IntPtr right, IntPtr depthLeft, IntPtr depthRight, float nearMeters, float farMeters, int reversed);
 
+        internal enum WarpFrameOutcome
+        {
+            Unavailable = -1,
+            None = 0,
+            Seeded = 1,
+            Submitted = 2,
+            Rejected = 3
+        }
+
         readonly IntPtr warpCallback;
         int reportedWarp = -1;
         [DllImport(Library, ExactSpelling = true, CharSet = CharSet.Unicode)]
         static extern IntPtr UgevrXr11CreateWithSpaceWarp(string path, IntPtr texture, int linear, int gamma, int depth);
         [DllImport(Library)] static extern IntPtr UgevrXr11SpaceWarpEvent();
         [DllImport(Library)] static extern int UgevrXr11SpaceWarpState(IntPtr token);
+        [DllImport(Library)] static extern int UgevrXr11SpaceWarpFrameState(IntPtr token, out ulong generation, out ulong frameNumber);
         [DllImport(Library)] static extern int UgevrXr11QueueWithSpaceWarp(IntPtr token, ref Frame id,
             IntPtr left, IntPtr right, IntPtr depthLeft, IntPtr depthRight, float nearMeters, float farMeters,
             int reversed, ref WarpSample sample);
@@ -87,8 +97,17 @@ namespace Ugevr
             IntPtr left, IntPtr right, IntPtr depthLeft, IntPtr depthRight, float nearMeters, float farMeters,
             int reversed, ref WarpSample sample);
 
+        partial void MockWarpEnabled(ref bool handled, ref bool enabled);
+        partial void MockWarpFrameOutcome(ref bool handled, ref bool available,
+            ref WarpFrameOutcome outcome, ref ulong generation, ref ulong frameNumber);
+        partial void MockSubmitDepth(ref bool handled, ref bool submitted, Issue issue, Frame id,
+            IntPtr left, IntPtr right, WarpSample sample);
+
         internal bool WarpEnabled()
         {
+            bool mockHandled = false, mockEnabled = false;
+            MockWarpEnabled(ref mockHandled, ref mockEnabled);
+            if (mockHandled) return mockEnabled;
             if (warpCallback == IntPtr.Zero) return false;
             int state = UgevrXr11SpaceWarpState(token);
             if (state != reportedWarp)
@@ -98,6 +117,21 @@ namespace Ugevr
                 reportedWarp = state;
             }
             return state > 0;
+        }
+
+        internal bool TryReadWarpFrameOutcome(out WarpFrameOutcome outcome, out ulong generation, out ulong frameNumber)
+        {
+            outcome = WarpFrameOutcome.Unavailable;
+            generation = 0;
+            frameNumber = 0;
+            bool mockHandled = false, mockAvailable = false;
+            MockWarpFrameOutcome(ref mockHandled, ref mockAvailable, ref outcome, ref generation, ref frameNumber);
+            if (mockHandled) return mockAvailable;
+            if (warpCallback == IntPtr.Zero) return false;
+            int raw = UgevrXr11SpaceWarpFrameState(token, out generation, out frameNumber);
+            if (raw < 0) return false;
+            outcome = (WarpFrameOutcome)raw;
+            return true;
         }
 
         internal IntPtr WarpCallback { get { return warpCallback; } }
@@ -159,6 +193,9 @@ namespace Ugevr
             IntPtr depthLeft, IntPtr depthRight, float nearMeters, float farMeters, bool reversed,
             bool verifySrp, bool warpActive, WarpSample sample)
         {
+            bool mockHandled = false, mockSubmitted = false;
+            MockSubmitDepth(ref mockHandled, ref mockSubmitted, issue, id, left, right, sample);
+            if (mockHandled) return mockSubmitted;
             if (warpActive && verifySrp)
                 return Schedule(issue, UgevrXr11QueueWithSrpSpaceWarp(token, ref id, left, right,
                     depthLeft, depthRight, nearMeters, farMeters, reversed ? 1 : 0, ref sample));
@@ -287,8 +324,14 @@ namespace Ugevr
         {
             if (!depthBound || !id.Equals(depthFrame) || !colors.Matches(l, r)) return false;
             CheckDepth(left, right, new StereoHandles(left, right));
-            if (WarpActive && (warpFrame != Time.frameCount || !(Time.timeScale > 0) || !Application.isFocused))
-                InvalidateWarp();
+            if (WarpActive)
+            {
+                bool pausedOrUnfocused = !(Time.timeScale > 0) || !Application.isFocused;
+                if (WarpEngaged && (warpFrame != Time.frameCount || pausedOrUnfocused))
+                    InvalidateWarpFrame(pausedOrUnfocused ? "vr_paused" : "motion_vector_invalid");
+                else if (!WarpEngaged || warpFrame != Time.frameCount || pausedOrUnfocused)
+                    InvalidateWarp();
+            }
             return host.SubmitDepth(issue, id, l, r, depths.Left, depths.Right, nearMeters, farMeters, reversed, verifySrp, WarpActive, sample);
         }
     }
