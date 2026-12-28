@@ -182,6 +182,37 @@ static class SrpEyeTargetParityChecks
             var rightF = EyeProjection.FromOpenVrRaw(-0.88, 1.05, -0.95, 0.98, 0.05, 250.0);
             var hostCam = new Camera { enabled = true, allowHDR = true, allowMSAA = true, cullingMask = -1, nearClipPlane = 0.05f, farClipPlane = 250f };
 
+            // A pipeline getter may end the pair and start the next one during validation.
+            // The late result and the stale lease must leave that replacement untouched.
+            var guardConfig = new SrpCoordinatorConfig(true, false, false, false, enableRenderScaleGuard: true);
+            Action replace = null;
+            var scale = new SrpRenderScaleAndViewportGuard(new SrpRenderScaleGuardConfig(true), () =>
+            {
+                replace?.Invoke();
+                return null;
+            });
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(guardConfig, targets, renderScaleGuard: scale))
+            {
+                var first = host.BeginPair(1, hostCam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+                var stale = first;
+                SrpCoordinatorRuntimeHost.PairLease next = default;
+                replace = () =>
+                {
+                    replace = null;
+                    first.Dispose();
+                    next = host.BeginPair(2, hostCam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+                };
+                var source = new Camera { pixelWidth = 128, pixelHeight = 128, rect = new Rect(0, 0, 1, 1) };
+                check(!host.TryCheckPairRenderScaleAndViewport(source, source, out var late) &&
+                    late.LeftWidth == 0 && host.LastRenderScaleResult.LeftWidth == 0 && next.Current,
+                    "A replaced pair never publishes late viewport observations");
+                stale.Dispose();
+                check(next.Current && host.TryCheckPairRenderScaleAndViewport(source, source, out var current) &&
+                    current.LeftWidth == 128 && host.LastRenderScaleResult.LeftWidth == 128,
+                    "The replacement pair owns its viewport results after stale disposal");
+                next.Dispose();
+            }
+
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(cfg, targets))
             {
                 // Valid L/R eye targets -> pair starts, 0 failures, never calls GetNativeTexturePtr()

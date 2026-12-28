@@ -25,15 +25,14 @@ internal sealed class DesktopDeployment
         manifest = File.ReadAllBytes(path);
     }
 
-    internal static DesktopDeployment? Resolve(string loaderState, string frontendDirectory)
+    internal static DesktopDeployment? Resolve(AdapterLaunch launch, string frontendDirectory)
     {
-        if (loaderState == "mono_pinned") return null;
-        if (loaderState is not ("absent" or "il2cpp_candidate" or "il2cpp_native"))
-            throw new IOException("Unrecognized or incomplete loader. Restore a clean game copy or the complete UGEVR installation.");
+        if (launch.Pin == null) throw new IOException(launch.Refusal);
+        if (launch.LoaderState == AdapterLaunch.MonoPinned) return null;
         var folder = new DirectoryInfo(frontendDirectory);
         if (!folder.Name.Equals("controller", StringComparison.OrdinalIgnoreCase) || folder.Parent == null)
             throw new IOException(Incomplete);
-        return new DesktopDeployment(folder.Parent.FullName, loaderState == "absent" ? "payload" : "payload-il2cpp");
+        return new DesktopDeployment(folder.Parent.FullName, launch.IsIl2Cpp ? "payload-il2cpp" : "payload");
     }
 
     internal string[] Arguments(string executable)

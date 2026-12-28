@@ -21,7 +21,15 @@ internal static class FlatDisplayChecks
             "HUD visibility and flat selection are independent");
         check(mode.ToggleFlat(false) && !mode.Flat && !mode.CapturesHud(true),
             "leaving flat does not require re-admission or change HUD preference");
+        var portal = mode.Renderer;
+        check(ReferenceEquals(portal, mode.Renderer), "portal reuses its presentation resource");
         mode.Reset();
+        mode.Reset();
+        check(portal.Releases == 1, "drain retires a portal renderer even outside flat mode");
+        mode.ToggleFlat(true);
+        var flat = mode.Renderer;
+        mode.ToggleFlat(false);
+        check(flat != portal && flat.Releases == 1, "leaving flat mode retires the replacement renderer");
         check(mode.CapturesHud(true) && !mode.Flat,"drain restores default presentation mode");
 
         FlatDisplayCapture.Fit(16.0/9,800,600,out var width,out var height);
@@ -124,5 +132,14 @@ internal static class FlatDisplayChecks
             RenderTexture.active=null;
             Canvas.Instances.Clear();
         }
+    }
+}
+
+namespace Ugevr
+{
+    sealed class FlatDisplayStereo : System.IDisposable
+    {
+        internal int Releases;
+        public void Dispose() { ++Releases; }
     }
 }

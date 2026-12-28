@@ -40,8 +40,6 @@ internal sealed partial class PlayerInspection
         "UnityPlayer.dll", "GameAssembly.dll", "Mono", "MonoBleedingEdge"
     ];
     const string Injector = "BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll";
-    const string MonoProduct = "BepInEx_win_x64_5.4.23.5";
-    internal const string Il2CppProduct = "UGEVR_IL2CPP_native_x64";
     internal const string Il2CppPluginDirectoryPrefix = "BepInEx/plugins/UnityVRInjector/";
     internal const string Il2CppStereoRuntimeDllName = Il2CppModules.StereoDllFileName;
     internal const string NativeDirectory = "UGEVR";
@@ -85,14 +83,6 @@ internal sealed partial class PlayerInspection
         if (HasStartupFiles(directory) || Path.Exists(Path.Combine(directory, "version.dll"))) return true;
         var probe = new PlayerInspection(Path.Combine(directory, "winhttp.dll"));
         return probe.Entries(directory).Any(PlayerFile) || !probe.discoveryComplete;
-    }
-
-    string IntendedProduct(EngineAdapterFacts adapter)
-    {
-        if (adapter.Launch.Pin == null) return "unavailable";
-        if (adapter.Route == AdapterLaunch.Il2CppCandidate)
-            return product.State is AdapterLaunch.Il2CppCandidate or "il2cpp_native" ? Il2CppProduct : "unavailable";
-        return product.State is "mono_pinned" or "absent" ? MonoProduct : "unavailable";
     }
 
     LoaderProduct ReadProduct(bool directPlayer = false)
@@ -174,8 +164,8 @@ internal sealed partial class PlayerInspection
             var clr = Read("dotnet/coreclr.dll");
             if ((clean || hosted) && (bootstrap.State == "absent" || bootstrap.IsNativeX64Dll) &&
                 (clr.State == "absent" || clr.IsNativeX64Dll))
-                return new(IsNativeComponent(Read("version.dll")) ? "il2cpp_native" : AdapterLaunch.Il2CppCandidate,
-                           Il2CppProduct, [], []);
+                return new(IsNativeComponent(Read("version.dll")) ? AdapterLaunch.Il2CppNative : AdapterLaunch.Il2CppCandidate,
+                           AdapterLaunch.Il2CppProduct, [], []);
         }
         if (legacy.Count != 0)
             return new(interop ? "mixed_or_foreign" : "partial_or_unknown", null, [], legacy.ToArray());
@@ -230,39 +220,30 @@ internal sealed partial class PlayerInspection
         if (extra.Length != 0) mismatchList.AddRange(extra);
         string[] missing = missingList.Count == 0 ? [] : missingList.ToArray();
         string[] mismatch = mismatchList.Count == 0 ? [] : mismatchList.ToArray();
-        return new(missing.Length == 0 && mismatch.Length == 0 ? "mono_pinned" : "partial_or_unknown",
-                   MonoProduct, missing, mismatch);
-    }
-
-    static void RequirePayload(string directory, bool distribution)
-    {
-        var probe = new PlayerInspection(Path.Combine(directory, "winhttp.dll"));
-        LoaderProduct loader;
-        try
-        {
-            if (distribution && probe.Entries(directory).Any(PlayerFile))
-                throw new InvalidOperationException("Loader preflight refused player backend files in the distribution.");
-            loader = probe.ReadProduct();
-            if (loader.State == "mono_pinned" &&
-                probe.Inspect(Injector, "injector", "pe") is { State: "observed", Pe.Managed.AssemblyName: "UnityVRInjector" })
-                return;
-        }
-        catch (InspectionRefusal error)
-        {
-            throw new InvalidOperationException($"Loader preflight refused ({error.Code}). Inspect a complete local distribution.");
-        }
-        throw new InvalidOperationException($"Loader preflight refused ({loader.State}). Supply the complete pinned x64 Mono distribution with its injector.");
+        return new(missing.Length == 0 && mismatch.Length == 0 ? AdapterLaunch.MonoPinned : "partial_or_unknown",
+                   AdapterLaunch.MonoProduct, missing, mismatch);
     }
 
     static bool IsNativeComponent(ArtifactFacts artifact) =>
         artifact.IsNativeX64Dll && NativePayload.TryGetValue(artifact.Path, out var marker) &&
         artifact.Pe!.RetainedExportNames.Contains(marker);
 
-    internal static string[] RequireIl2CppPayload(string directory, bool distribution)
+    static string[] RequirePayload(AdapterLaunch launch, string directory, bool distribution)
     {
-        var probe = new PlayerInspection(Path.Combine(directory, "version.dll"));
+        var probe = new PlayerInspection(Path.Combine(directory, launch.IsIl2Cpp ? "version.dll" : "winhttp.dll"));
         try
         {
+            if (distribution && probe.Entries(directory).Any(PlayerFile))
+                throw new InvalidOperationException($"{launch.LoaderPrefix} preflight refused player backend files in the distribution.");
+            if (!launch.IsIl2Cpp)
+            {
+                var loader = probe.ReadProduct();
+                if (loader.State == AdapterLaunch.MonoPinned &&
+                    probe.Inspect(Injector, "injector", "pe") is { State: "observed", Pe.Managed.AssemblyName: "UnityVRInjector" })
+                    return [];
+                throw new InvalidOperationException($"Loader preflight refused ({loader.State}). Supply the complete pinned x64 Mono distribution with its injector.");
+            }
+
             if (distribution)
             {
                 // Deploy-Session copies the entire selected tree. Never mix a Mono payload into it.
@@ -287,7 +268,7 @@ internal sealed partial class PlayerInspection
         }
         catch (InspectionRefusal error)
         {
-            throw new InvalidOperationException($"IL2CPP loader preflight refused ({error.Code}). Inspect a complete local distribution.");
+            throw new InvalidOperationException($"{launch.LoaderPrefix} preflight refused ({error.Code}). Inspect a complete local distribution.");
         }
     }
 }

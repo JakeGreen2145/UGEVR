@@ -11,7 +11,7 @@ The default is nested YAML 1.2 with JSON-quoted strings. `--format json` seriali
 
 ## Engine adapter preflight
 
-`engine_adapter.route` identifies the next action for the Mono or native IL2CPP payload. A `mono_candidate` requires a native x64 executable, complete inventory, unambiguous Mono evidence, no detected version or loader conflict and one game-owned `UnityEngine.CoreModule` with these public declarations.
+`engine_adapter.route` identifies the next action for the inspected backend. Both the frontend and controller use the same adapter fingerprint and loader policy. A candidate route identifies the engine even when its installed loader prevents launch. Check `engine_adapter.launch_supported` and `loader.intended_product` together. Launch still validates the actual payload before creating a session. A `mono_candidate` requires a native x64 executable, complete inventory, unambiguous Mono evidence, no detected version or loader conflict and one game-owned `UnityEngine.CoreModule` with these public declarations.
 
 | Report key | Required declaration |
 | --- | --- |
@@ -23,7 +23,7 @@ The inspector checks public types, calling convention, parameter types and retur
 
 Read `engine_adapter.il2_cpp.native_runtime_readiness` for missing direct-call exports, detected runtime DLLs and `shipped_xr_plugins`. Shipped OpenXR and OpenVR binaries are advisory. The native player checks Unity's active XR device and the XR Management active loader when those APIs are available. It refuses a second VR session if either is active. Stripped APIs can limit that check.
 
-`launch_supported` indicates that the direct-call exports and metadata are present. The controller separately checks architecture, inventory completeness, backend conflicts and the selected payload. A `ready` runtime inventory cannot prove that a game calls the loader, that the render pipeline supports camera rendering, or that a headset will receive frames.
+The nested `il2_cpp.launch_supported` mirrors the shared decision for an `il2cpp_candidate`. It requires the direct-call exports and metadata, compatible architecture, a complete inventory, and an eligible loader state. The controller checks the actual native payload separately. A `ready` runtime inventory cannot prove that a game calls the loader, that the render pipeline supports camera rendering, or that a headset will receive frames.
 
 The eight binary hashes for BepInEx Unity.IL2CPP win-x64 6.0.0-be.794+54792c7 remain diagnostic. `missing_loader_files` lists absent files and `unverified_loader_files` lists changed, unreadable or uninspected files. The native payload runs without BepInEx, CoreCLR or Il2CppInterop in the player process.
 
@@ -77,7 +77,7 @@ evidence. The loader inventory is independent of this backend decision.
   the existing files and inspect a clean copy. Review `missing` and
   `mismatched`. Explicit replacement options cannot bypass the product check.
 
-For Mono player deployment the controller checks the target and payload
+For both backends the controller checks the target and payload
 before creating the session, repeats the checks under the directory lease
 and checks the deployed loader before process start. It rejects backend files
 in a distribution and compares player and runtime hashes again after deployment,

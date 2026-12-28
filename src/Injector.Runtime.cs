@@ -247,9 +247,9 @@ public partial class Injector
             if (openXRRequested ? (stopXR || !desktopLoopInstalled) :
                 !active || !runtimeReady || tracking.Paused || draining || quitting ||
                 (!desktopLoopInstalled && !endFramesRunning) ||
-                (phase != 1 && (phase != 2 || !TryReadCompletedSubmit(out _))))
+                (!schedule.AwaitingPose && (!schedule.AwaitingSubmit || !TryReadCompletedSubmit(out _))))
                 desktopSuppression.Restore();
-            else desktopSuppression.BeforeDesktop(SelectCamera(), displayTransitions != null && displayTransitions.Flat);
+            else desktopSuppression.BeforeDesktop(SelectCamera(), displayTransitions.Flat);
         }
         catch (Exception error)
         {

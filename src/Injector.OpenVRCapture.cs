@@ -13,7 +13,7 @@ public partial class Injector
     {
         internal long Started;
         internal string RequestPath;
-        internal CameraPoseCaptureRequests Requests;
+        internal bool PoseRequested;
         internal CameraRestorationPoseDiagnostics Diagnostics;
         internal CameraPoseCaptureRequest Request;
         internal CameraRestorationPoseRecord Pose;
@@ -26,8 +26,13 @@ public partial class Injector
 
     void AdmitCapture(ref PairCapture capture, Camera camera, bool captureHud, Vector3 basePosition, Quaternion baseRotation)
     {
-        var poseRequests = capture.Requests;
-        var poseDiagnostics = capture.Diagnostics;
+        capture.Started = Stopwatch.GetTimestamp();
+        if (cameraTransformRestoration == CameraTransformRestoration.GuardedLocal)
+            capture.Failure = guardedFailureDiagnostics?.Begin(frameId, generation, rendered + 1);
+        var poseRequests = cameraPoseCaptureRequests;
+        var poseDiagnostics = capture.Diagnostics = cameraPoseDiagnostics;
+        capture.RequestPath = captureRequestPath;
+        capture.PoseRequested = poseRequests != null;
         string captureError;
         bool captureReady=captureWriter.Ready(out captureError) && capturesEnabled;
         if (!captureHud && overlaySettings.CaptureOverlayCanvases && (captureNativeUiState || overlaySettings.CaptureBeforeUi))
@@ -56,7 +61,7 @@ public partial class Injector
         // conflict must not tear down an already submitted stereo session.
         try
         {
-            return capture.Requests == null ? capture.Admission.TryConsume(capture.RequestPath) :
+            return !capture.PoseRequested ? capture.Admission.TryConsume(capture.RequestPath) :
                 capture.Request != null && capture.Request.TryConsume(capture.Admission, capture.Pose != null);
         }
         catch(Exception error) when (error is IOException || error is UnauthorizedAccessException)
@@ -120,7 +125,7 @@ public partial class Injector
         else if(ticket==0) Logger.LogWarning("CAPTURE_WRITE_FAILED mirror capture already pending");
         else
         {
-            mirrorQueued=true;
+            schedule.QueueMirror();
             GL.IssuePluginEvent(renderEvent,2);
             captureWriter.Start(evidenceDir,rendered.ToString(CultureInfo.InvariantCulture),snapshots.ToArray(),receipt,ticket);
         }
@@ -187,9 +192,9 @@ public partial class Injector
             ",\"correlation\":"+session.CaptureCorrelationJson()+
             (outerTaa==null?"":outerTaa.CaptureJson())+
             ",\"gameFrame\":"+Time.frameCount+",\"unitsPerMeter\":"+Number(unitsPerMeter)+
-            ",\"poseCompletionWaitMs\":"+poseCompletionWaitMs+",\"poseWaitAttempts\":"+poseWaitAttempts+
-            ",\"poseWaitHits\":"+poseWaitHits+",\"poseWaitTotalMs\":"+Number(poseWaitTotalMs)+
-            ",\"earlyPose\":"+earlyPose.ToString().ToLowerInvariant()+",\"poseRequestFrame\":"+poseRequestFrame+
+            ",\"poseCompletionWaitMs\":"+poseCompletionWaitMs+",\"poseWaitAttempts\":"+schedule.WaitAttempts+
+            ",\"poseWaitHits\":"+schedule.WaitHits+",\"poseWaitTotalMs\":"+Number(schedule.WaitTotalMs)+
+            ",\"earlyPose\":"+earlyPose.ToString().ToLowerInvariant()+",\"poseRequestFrame\":"+schedule.PoseFrame+
             ",\"renderScale\":\""+session.EyeTarget.Scale+"\",\"eyeWidth\":"+eyes[0].width+",\"eyeHeight\":"+eyes[0].height+
             (hasUncroppedUi?((copiedPanels[0].Oblique || copiedPanels[1].Oblique)?
                 ",\"panelCopyRegionsBottomLeft\":[":",\"panelCopyXYWHBottomLeft\":[")+PanelJson(copiedPanels[0])+","+PanelJson(copiedPanels[1])+"]":"")+

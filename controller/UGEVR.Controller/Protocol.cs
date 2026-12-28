@@ -185,15 +185,34 @@ internal static class FlatYaml
 #nullable enable
 // The controller and frontend share this file. A digest identifies inspected
 // files even for unsupported routes, so it cannot authorize a launch by itself.
-internal readonly record struct AdapterLaunch(string? Route, string? InputsSha256, string? NextStep)
+internal readonly record struct AdapterLaunch(string? Route, string? InputsSha256, string? NextStep, string? LoaderState)
 {
     internal const string MonoCandidate = "mono_candidate";
     internal const string Il2CppCandidate = "il2cpp_candidate";
+    internal const string MonoProduct = "BepInEx_win_x64_5.4.23.5";
+    internal const string Il2CppProduct = "UGEVR_IL2CPP_native_x64";
+    internal const string MonoPinned = "mono_pinned";
+    internal const string Il2CppNative = "il2cpp_native";
     internal static bool ValidFingerprint(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
-    internal string? Pin => Route is MonoCandidate or Il2CppCandidate && ValidFingerprint(InputsSha256) ? InputsSha256 : null;
-    internal string Refusal => Route is null or MonoCandidate
-        ? "Launch requires a complete Mono candidate inspection."
-        : $"Adapter preflight refused ({Route}). {NextStep ?? "Review the inspection report."}";
+
+    // A receipt identifies a previous inspection. Only a current inventory can
+    // admit a new launch, including deployment into a clean player directory.
+    static string? Identity(string? route, string? hash) =>
+        route is MonoCandidate or Il2CppCandidate && ValidFingerprint(hash) ? hash : null;
+    internal bool IsIl2Cpp => Route == Il2CppCandidate;
+    internal string? Pin => (Route, LoaderState) switch
+    {
+        (MonoCandidate, "absent" or MonoPinned) or (Il2CppCandidate, Il2CppCandidate or Il2CppNative) =>
+            Identity(Route, InputsSha256),
+        _ => null
+    };
+    internal string IntendedProduct => Pin == null ? "unavailable" : IsIl2Cpp ? Il2CppProduct : MonoProduct;
+    internal string LoaderPrefix => IsIl2Cpp ? "IL2CPP loader" : "Loader";
+    internal string Refusal => Identity(Route, InputsSha256) != null
+        ? $"{LoaderPrefix} preflight refused ({LoaderState ?? "incomplete"}). Use a clean copy or a compatible installation. Leave existing loaders intact."
+        : Route is null or MonoCandidate or Il2CppCandidate
+            ? "Launch requires a complete player and adapter inspection."
+            : $"Adapter preflight refused ({Route}). {NextStep ?? "Review the inspection report."}";
 
     internal static AdapterLaunch FromReport(JsonElement report)
     {
@@ -201,15 +220,15 @@ internal readonly record struct AdapterLaunch(string? Route, string? InputsSha25
             return default;
         return new(adapter.GetProperty("route").GetString(),
             report.GetProperty("evidence_complete").GetBoolean() ? adapter.GetProperty("inputs_sha256").GetString() : null,
-            adapter.GetProperty("next_step").GetString());
+            adapter.GetProperty("next_step").GetString(),
+            report.GetProperty("loader").GetProperty("product").GetProperty("state").GetString());
     }
 
     internal static string? ReceiptPin(IReadOnlyDictionary<string, string> receipt)
     {
-        // Prepared helpers have no adapter. A partial identity is never valid.
         if (!receipt.ContainsKey("adapter_route") && !receipt.ContainsKey("adapter_inputs_sha256")) return null;
-        var adapter = new AdapterLaunch(receipt.GetValueOrDefault("adapter_route"), receipt.GetValueOrDefault("adapter_inputs_sha256"), null);
-        return adapter.Pin ?? throw new FormatException("Invalid session adapter identity.");
+        return Identity(receipt.GetValueOrDefault("adapter_route"), receipt.GetValueOrDefault("adapter_inputs_sha256"))
+            ?? throw new FormatException("Invalid session adapter identity.");
     }
 }
 
