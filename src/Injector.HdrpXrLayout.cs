@@ -1,79 +1,44 @@
 using System;
 using System.Reflection;
 using System.Runtime.InteropServices;
-using HarmonyLib;
 using UnityEngine;
 using UnityEngine.Rendering;
 using Object = UnityEngine.Object;
 
 namespace Ugevr
 {
-    // Both Unity 6 HDRP layouts use one Render() and one shared culling frustum.
-    // SPI registers one pass with two views, multi-pass registers one per eye.
-    internal sealed class HdrpXrLayout : IDisposable
+    // Shared SRP renderer. The legacy Frame entry points keep their existing
+    // profile, timing, hidden-area mesh and fallback contract.
+    internal sealed class HdrpXrLayout : IXrLayoutRenderer
     {
         [ThreadStatic] static HdrpXrLayout active;
+        static HdrpXrLayout installed;
         Camera activeCamera;
-        readonly XrLayoutPasses passes;
+        XrLayoutPasses passes;
         readonly object pipeline;
-        readonly Harmony harmony;
+        readonly SrpHookSet hooks;
         readonly string diagnostic;
-        internal readonly bool SinglePass;
+        readonly bool coordinated, universal;
+        readonly XrLayoutBindings bindings;
+        readonly Func<bool> displayActive;
+        bool ended;
+        Exception registrationError;
+        internal bool SinglePass { get; private set; }
+        public SrpXrLayoutStereoMode Mode => !Ready ? SrpXrLayoutStereoMode.FallbackSingleContext :
+            SrpSinglePassStereoCapabilityDetector.SliceDecision(SinglePass && rightEyeSliceVerified).Mode;
 
         [DllImport("UnityVRRenderBridge.dll", EntryPoint = "UgevrReadHiddenAreaMesh", CallingConvention = CallingConvention.Cdecl)]
         static extern int ReadOpenVrHiddenArea(int eye, IntPtr pairs, int capacity, out int count, out ulong generation);
 
         readonly Action<string> log;
         readonly bool useOcclusionMesh;
-        readonly MethodInfo addCameraMethod;
-        readonly MethodInfo addPassMethod;
-        readonly MethodInfo isHdrDisplayOutputActiveGetter;
-        readonly MethodInfo drawUiOverlayMethod;
-        readonly MethodInfo renderScreenSpaceUiMethod;
-        readonly MethodInfo createDefaultPassMethod;
-        readonly MethodInfo addViewMethod;
-        readonly MethodInfo releasePassMethod;
-        readonly MethodInfo xrPassEnabledGet;
-        readonly MethodInfo xrPassViewCountGet;
-        readonly PropertyInfo textureXrMaxViewsProp;
-        readonly PropertyInfo textureXrSlicesProp;
-        readonly PropertyInfo xrSinglePassAllowedProp;
-        readonly FieldInfo xrOcclusionMaterialField;
-        readonly Type createInfoType;
-        readonly FieldInfo ciRenderTarget;
-        readonly FieldInfo ciRenderTargetDesc;
-        readonly FieldInfo ciCullingParameters;
-        readonly FieldInfo ciOcclusionMeshMaterial;
-        readonly FieldInfo ciOcclusionMeshScale;
-        readonly FieldInfo ciScaledWidth;
-        readonly FieldInfo ciScaledHeight;
-        readonly FieldInfo ciMultipassId;
-        readonly FieldInfo ciCullingPassId;
-        readonly FieldInfo ciIsLastCameraPass;
-        readonly ConstructorInfo xrViewCtor;
-        readonly int xrViewCtorArgCount;
-        readonly MethodInfo tryGetCullingParamsMethod;
-        readonly Type cullingParamsType;
-        readonly PropertyInfo cpStereoViewProp;
-        readonly PropertyInfo cpStereoProjProp;
-        readonly PropertyInfo cpStereoSepProp;
-        readonly PropertyInfo cpCullingOptionsProp;
-        readonly PropertyInfo cpShadowDistanceProp;
-        readonly Type cullingOptionsEnumType;
         readonly Func<int> getXrSlices;
-        readonly ConstructorInfo rtiSliceCtor;
-
+        readonly Action<int> setMaxViews;
+        readonly Func<bool> getSinglePass;
+        readonly Action<bool> setSinglePass;
         RenderTexture stereoArray;
-        object stereoArrayRti;
-        object cachedCreateInfo;
-        object cachedOcclusionMaterial;
-        bool cachedCreateInfoValid;
+        RenderTargetIdentifier stereoArrayRti;
         int occlusionPollCountdown;
-        readonly object[] cullArgsBuf = new object[1];
-        readonly object[] createPassArgBuf = new object[1];
-        readonly object[] addViewArgBuf = new object[1];
-        readonly object[] viewCtorArgs;
-        readonly object[] addPassArgBuf = new object[2];
         readonly float[] unionViewBuf = new float[16];
         readonly float[] unionProjBuf = new float[16];
         readonly Mesh[] occlusionMeshes = new Mesh[2];
@@ -93,62 +58,31 @@ namespace Ugevr
 
         public bool Ready => patched && !faulted;
 
-        static ConstructorInfo ResolveXrViewCtor(Type xrViewType, out int argCount)
-        {
-            const BindingFlags anyInst = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
-            // Unity 6000.3+ (8 arguments: includes visibleMesh).
-            var ctor8 = xrViewType.GetConstructor(anyInst, null, new[]
-            {
-                typeof(Matrix4x4), typeof(Matrix4x4), typeof(Matrix4x4), typeof(bool),
-                typeof(Rect), typeof(Mesh), typeof(Mesh), typeof(int)
-            }, null);
-            if (ctor8 != null) { argCount = 8; return ctor8; }
-            // Unity 6000.0-6000.2 (7 arguments: no visibleMesh parameter).
-            var ctor7 = xrViewType.GetConstructor(anyInst, null, new[]
-            {
-                typeof(Matrix4x4), typeof(Matrix4x4), typeof(Matrix4x4), typeof(bool),
-                typeof(Rect), typeof(Mesh), typeof(int)
-            }, null);
-            if (ctor7 != null) { argCount = 7; return ctor7; }
-            argCount = 0;
-            return null;
-        }
-
-        static void FillXrViewArgs(object[] buf, int argCount, Matrix4x4 proj, Matrix4x4 view,
-            Rect viewport, Mesh occlusionMesh, int textureArraySlice)
-        {
-            buf[0] = proj;
-            buf[1] = view;
-            buf[2] = view;
-            buf[3] = false;
-            buf[4] = viewport;
-            buf[5] = occlusionMesh;
-            if (argCount == 8)
-            {
-                buf[6] = null;
-                buf[7] = textureArraySlice;
-            }
-            else
-            {
-                buf[6] = textureArraySlice;
-            }
-        }
-
         internal static HdrpStereoProbeInput ProbeCapability(object pipeline, bool spiRequested, bool multiPassRequested)
         {
+            var request = SrpSinglePassStereoCapabilityDetector.ReadRequest();
+            if (request == XrLayoutRequest.Off || request == XrLayoutRequest.Invalid)
+                spiRequested = multiPassRequested = false;
+            if (request == XrLayoutRequest.Multipass) { spiRequested = false; multiPassRequested = true; }
+            if (request == XrLayoutRequest.Spi) spiRequested = multiPassRequested = true;
             var input = new HdrpStereoProbeInput
             {
                 IsUnity6 = Application.unityVersion.StartsWith("6000.", StringComparison.Ordinal),
                 IsHdrp = pipeline != null &&
                     pipeline.GetType().FullName == "UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset",
                 IsD3D11 = SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11,
-                Supports2DArray = SystemInfo.supports2DArrayTextures,
+                Supports2DArray = SystemInfo.supports2DArrayTextures && SystemInfo.supportsInstancing,
                 SpiRequested = spiRequested,
                 MultiPassRequested = multiPassRequested
             };
             if (!input.IsUnity6 || !input.IsHdrp || !input.IsD3D11)
                 return input;
 
+            return ProbeShaders(pipeline, input, false);
+        }
+
+        static HdrpStereoProbeInput ProbeShaders(object pipeline, HdrpStereoProbeInput input, bool universal)
+        {
             try
             {
                 var shaderConfig = Type.GetType("UnityEngine.Rendering.HighDefinition.ShaderConfig, Unity.RenderPipelines.HighDefinition.Config.Runtime", false);
@@ -213,7 +147,7 @@ namespace Ugevr
                 if (defaultShaderProp != null)
                     defaultShader = defaultShaderProp.GetValue(pipeline, null) as Shader;
                 if (defaultShader == null)
-                    defaultShader = Shader.Find("HDRP/Lit");
+                    defaultShader = Shader.Find(universal ? "Universal Render Pipeline/Lit" : "HDRP/Lit");
                 if (defaultShader != null)
                 {
                     input.HasDefaultShader = true;
@@ -223,14 +157,12 @@ namespace Ugevr
                 var loaded = Resources.FindObjectsOfTypeAll<Shader>();
                 if (loaded != null)
                 {
-                    int limit = Math.Min(loaded.Length, 512);
+                    int limit = loaded.Length;
                     for (int i = 0; i < limit; ++i)
                     {
                         var s = loaded[i];
                         if (s == null || !HdrpStereoCapability.IsSceneShaderName(s.name)) continue;
-                        if (defaultShader != null && (ReferenceEquals(s, defaultShader) ||
-                            string.Equals(s.name, defaultShader.name, StringComparison.Ordinal)))
-                            continue;
+                        if (ReferenceEquals(s, defaultShader)) continue;
                         ++input.InspectedSceneShaders;
                         if (ShaderHasStereoInstancing(s))
                             ++input.StereoInstancingSceneShaders;
@@ -262,141 +194,142 @@ namespace Ugevr
             return null;
         }
 
-        HdrpXrLayout(bool singlePass, bool useOcclusionMesh, Action<string> log, string diagnostic, object pipeline)
+        internal static HdrpXrLayout TryCreateCoordinated(object asset, Action<string> log)
         {
+            if (asset == null || installed != null || !UnityPipelineAccess.IsCurrent(asset)) return null;
+            var request = SrpSinglePassStereoCapabilityDetector.ReadRequest();
+            var kind = SrpPipelineClassifier.ClassifyAsset(asset);
+            bool universal = kind == RenderPipelineKind.Universal;
+            string version = Application.unityVersion, api = SystemInfo.graphicsDeviceType.ToString();
+            bool frame = IntPtr.Size == 8 && UnifiedPerformancePreset.IsFrameArm64Session();
+            bool desktop = !frame && IntPtr.Size == 8 && Application.platform == RuntimePlatform.WindowsPlayer &&
+                string.Equals(Environment.GetEnvironmentVariable("PROCESSOR_ARCHITECTURE"), "AMD64", StringComparison.OrdinalIgnoreCase);
+            XrLayoutDecision Decide(bool bound, bool arrays, bool keywords) =>
+                SrpSinglePassStereoCapabilityDetector.DecideLayout(request, kind, version, desktop, frame,
+                    api, bound, arrays, keywords, false);
+            var decision = Decide(true, false, false);
+            HdrpXrLayout result = null;
+            if (decision.Mode != SrpXrLayoutStereoMode.FallbackSingleContext)
+            {
+                const CopyTextureSupport copy = CopyTextureSupport.Basic | CopyTextureSupport.DifferentTypes;
+                bool arrays = request != XrLayoutRequest.Multipass && SystemInfo.supportsInstancing &&
+                    SystemInfo.supports2DArrayTextures && (SystemInfo.copyTextureSupport & copy) == copy;
+                bool keywords = false;
+                if (arrays)
+                {
+                    var probe = ProbeShaders(asset, default, universal);
+                    keywords = SrpSinglePassStereoCapabilityDetector.CanProbeSlices(kind, probe);
+                }
+                try
+                {
+                    result = new HdrpXrLayout(keywords, false, log, "SRP_XRLAYOUT", asset, true, universal);
+                    decision = Decide(true, arrays && (!keywords || result.SinglePass), keywords);
+                }
+                catch (Exception ex)
+                {
+                    decision = Decide(false, false, false);
+                    log?.Invoke("SRP_XRLAYOUT binding=" + (ex.InnerException ?? ex).Message);
+                }
+            }
+            log?.Invoke("SRP_XRLAYOUT pipeline=" + kind + " requested=" + request +
+                " mode=" + decision.Mode + " reason=" + decision.Reason);
+            return result;
+        }
+
+        HdrpXrLayout(bool singlePass, bool useOcclusionMesh, Action<string> log, string diagnostic, object pipeline,
+            bool coordinated = false, bool universal = false)
+        {
+            if (installed != null) throw new InvalidOperationException("xr_layout_already_owned");
             this.pipeline = pipeline;
-            SinglePass = singlePass;
+            this.coordinated = coordinated;
+            this.universal = universal;
             this.diagnostic = diagnostic;
-            harmony = new Harmony("dev.codex.unityvrinjector.hdrp." + (singlePass ? "spi" : "multipass"));
-            passes = new XrLayoutPasses(singlePass, RegisterPass, ReleasePass);
             this.useOcclusionMesh = useOcclusionMesh;
             this.log = log;
             const BindingFlags anyInst = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
             const BindingFlags anyStat = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
-
-            var coreAsm = Type.GetType("UnityEngine.Experimental.Rendering.XRSystem, Unity.RenderPipelines.Core.Runtime", true).Assembly;
-            var xrSystemType = coreAsm.GetType("UnityEngine.Experimental.Rendering.XRSystem", true);
-            var xrLayoutType = coreAsm.GetType("UnityEngine.Experimental.Rendering.XRLayout", true);
-            var xrPassType = coreAsm.GetType("UnityEngine.Experimental.Rendering.XRPass", true);
-            createInfoType = coreAsm.GetType("UnityEngine.Experimental.Rendering.XRPassCreateInfo", true);
-            var xrViewType = coreAsm.GetType("UnityEngine.Experimental.Rendering.XRView", true);
-            addCameraMethod = xrLayoutType.GetMethod("AddCamera", anyInst, null, new[] { typeof(Camera), typeof(bool) }, null);
-            addPassMethod = xrLayoutType.GetMethod("AddPass", anyInst, null, new[] { typeof(Camera), xrPassType }, null);
-            isHdrDisplayOutputActiveGetter = xrPassType.GetProperty("isHDRDisplayOutputActive", anyInst)?.GetGetMethod(true);
-            drawUiOverlayMethod = typeof(ScriptableRenderContext).GetMethod("DrawUIOverlay", anyInst, null, new[] { typeof(Camera) }, null);
-            var hpType = pipeline.GetType().Assembly.GetType("UnityEngine.Rendering.HighDefinition.HDRenderPipeline", false);
-            if (hpType != null)
-            {
-                foreach (var m in hpType.GetMethods(anyInst))
-                    if (m.Name == "RenderScreenSpaceOverlayUI") { renderScreenSpaceUiMethod = m; break; }
-            }
-            createDefaultPassMethod = xrPassType.GetMethod("CreateDefault", anyStat, null, new[] { createInfoType }, null);
-            addViewMethod = xrPassType.GetMethod("AddView", anyInst, null, new[] { xrViewType }, null);
-            releasePassMethod = xrPassType.GetMethod("Release", anyInst, null, Type.EmptyTypes, null);
-            xrPassEnabledGet = xrPassType.GetProperty("enabled", anyInst)?.GetGetMethod(true);
-            xrPassViewCountGet = xrPassType.GetProperty("viewCount", anyInst)?.GetGetMethod(true);
-
+            var system = Type.GetType("UnityEngine.Experimental.Rendering.XRSystem, Unity.RenderPipelines.Core.Runtime", true);
+            var core = system.Assembly;
+            Type Xr(string name) => core.GetType("UnityEngine.Experimental.Rendering." + name, true);
+            var asm = pipeline.GetType().Assembly;
+            var urpPass = universal ? asm.GetType("UnityEngine.Rendering.Universal.XRPassUniversal", true) : null;
+            bindings = XrLayoutBindings.Bind(system, Xr("XRLayout"), Xr("XRPass"), Xr("XRPassCreateInfo"), Xr("XRView"),
+                typeof(Camera).Assembly.GetType("UnityEngine.Rendering.ScriptableCullingParameters", true), urpPass);
+            if (coordinated)
+                displayActive = (Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>),
+                    system.GetProperty("displayActive", anyStat).GetGetMethod(true));
             if (singlePass)
             {
-                var textureXrType = coreAsm.GetType("UnityEngine.Rendering.TextureXR", true);
-                textureXrMaxViewsProp = textureXrType.GetProperty("maxViews", anyStat);
-                textureXrSlicesProp = textureXrType.GetProperty("slices", anyStat);
-                var slicesGet = textureXrSlicesProp?.GetGetMethod(true);
-                if (slicesGet != null)
-                    getXrSlices = (Func<int>)Delegate.CreateDelegate(typeof(Func<int>), slicesGet, false);
-                xrSinglePassAllowedProp = xrSystemType.GetProperty("singlePassAllowed", anyStat);
-                rtiSliceCtor = typeof(RenderTargetIdentifier).GetConstructor(new[]
+                try
                 {
-                    typeof(Texture), typeof(int), typeof(CubemapFace), typeof(int)
-                });
-
-                if (textureXrMaxViewsProp == null || rtiSliceCtor == null) return;
-            }
-            xrOcclusionMaterialField = xrSystemType.GetField("s_OcclusionMeshMaterial", anyStat);
-
-            ciRenderTarget = createInfoType.GetField("renderTarget", anyInst);
-            ciRenderTargetDesc = createInfoType.GetField("renderTargetDesc", anyInst);
-            ciCullingParameters = createInfoType.GetField("cullingParameters", anyInst);
-            ciOcclusionMeshMaterial = createInfoType.GetField("occlusionMeshMaterial", anyInst);
-            ciOcclusionMeshScale = createInfoType.GetField("occlusionMeshScale", anyInst);
-            ciScaledWidth = createInfoType.GetField("renderTargetScaledWidth", anyInst);
-            ciScaledHeight = createInfoType.GetField("renderTargetScaledHeight", anyInst);
-            ciMultipassId = createInfoType.GetField("multipassId", anyInst);
-            ciCullingPassId = createInfoType.GetField("cullingPassId", anyInst);
-            ciIsLastCameraPass = createInfoType.GetField("isLastCameraPass", anyInst);
-
-            xrViewCtor = ResolveXrViewCtor(xrViewType, out xrViewCtorArgCount);
-            if (xrViewCtorArgCount > 0) viewCtorArgs = new object[xrViewCtorArgCount];
-
-            foreach (var m in typeof(Camera).GetMethods(BindingFlags.Instance | BindingFlags.Public))
-            {
-                if (m.Name != "TryGetCullingParameters") continue;
-                var ps = m.GetParameters();
-                if (ps.Length == 1 && ps[0].IsOut && ps[0].ParameterType.IsByRef &&
-                    ps[0].ParameterType.GetElementType().Name == "ScriptableCullingParameters")
-                {
-                    tryGetCullingParamsMethod = m;
-                    cullingParamsType = ps[0].ParameterType.GetElementType();
-                    break;
+                    var texture = core.GetType("UnityEngine.Rendering.TextureXR", true);
+                    getXrSlices = (Func<int>)Delegate.CreateDelegate(typeof(Func<int>), texture.GetProperty("slices", anyStat).GetGetMethod(true));
+                    setMaxViews = (Action<int>)Delegate.CreateDelegate(typeof(Action<int>), texture.GetProperty("maxViews", anyStat).GetSetMethod(true));
+                    var allowed = system.GetProperty("singlePassAllowed", anyStat);
+                    getSinglePass = (Func<bool>)Delegate.CreateDelegate(typeof(Func<bool>), allowed.GetGetMethod(true));
+                    setSinglePass = (Action<bool>)Delegate.CreateDelegate(typeof(Action<bool>), allowed.GetSetMethod(true));
+                    SinglePass = true;
                 }
+                catch { if (!coordinated) throw; }
             }
-
-            if (cullingParamsType != null)
-            {
-                cpStereoViewProp = cullingParamsType.GetProperty("stereoViewMatrix", anyInst);
-                cpStereoProjProp = cullingParamsType.GetProperty("stereoProjectionMatrix", anyInst);
-                cpStereoSepProp = cullingParamsType.GetProperty("stereoSeparationDistance", anyInst);
-                cpCullingOptionsProp = cullingParamsType.GetProperty("cullingOptions", anyInst);
-                cpShadowDistanceProp = cullingParamsType.GetProperty("shadowDistance", anyInst);
-                cullingOptionsEnumType = cpCullingOptionsProp?.PropertyType;
-            }
-
-            if (addCameraMethod == null || addPassMethod == null || createDefaultPassMethod == null ||
-                addViewMethod == null || releasePassMethod == null || xrPassEnabledGet == null ||
-                xrPassViewCountGet == null ||
-                ciRenderTarget == null || ciRenderTargetDesc == null || ciCullingParameters == null ||
-                xrViewCtor == null || viewCtorArgs == null || tryGetCullingParamsMethod == null)
-                return;
-
+            passes = new XrLayoutPasses(SinglePass, RegisterPass, bindings.Release);
+            hooks = new SrpHookSet(null, "xrlayout.passes");
             try
             {
-                Patch(addCameraMethod, nameof(OnAddCamera));
-                Patch(isHdrDisplayOutputActiveGetter, nameof(OnIsHdrDisplayOutputActive));
-                Patch(drawUiOverlayMethod, nameof(OnDrawUiOverlay));
-                Patch(renderScreenSpaceUiMethod, nameof(OnRenderScreenSpaceOverlayUI));
+                Patch(bindings.AddCamera, nameof(OnAddCamera));
+                Patch(bindings.HdrGetter, nameof(OnIsHdrDisplayOutputActive));
+                if (coordinated)
+                {
+                    Patch(bindings.TargetGetter, nameof(OnTarget));
+                    hooks.Patch(bindings.EndLayout, postfix: Callback(nameof(OnEndLayout)));
+                }
+                else
+                {
+                    Patch(typeof(ScriptableRenderContext).GetMethod("DrawUIOverlay", anyInst, null, new[] { typeof(Camera) }, null),
+                        nameof(OnDrawUiOverlay));
+                    var hp = asm.GetType("UnityEngine.Rendering.HighDefinition.HDRenderPipeline", false);
+                    if (hp != null)
+                        foreach (var method in hp.GetMethods(anyInst))
+                            if (method.Name == "RenderScreenSpaceOverlayUI" && method.ReturnType == typeof(void))
+                            { Patch(method, nameof(OnRenderScreenSpaceOverlayUI)); break; }
+                }
+                installed = this;
                 patched = true;
-                log?.Invoke(diagnostic + "_INSTALLED occlusionMesh=" + useOcclusionMesh +
-                    " suppressUi=" + (renderScreenSpaceUiMethod != null));
+                log?.Invoke(diagnostic + "_INSTALLED occlusionMesh=" + useOcclusionMesh);
             }
-            catch
-            {
-                try { harmony.UnpatchSelf(); } catch { }
-                throw;
-            }
+            catch { Dispose(); throw; }
         }
 
+        static MethodInfo Callback(string name) => typeof(HdrpXrLayout).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic);
         void Patch(MethodInfo target, string name)
         {
-            if (target == null) return;
-            var prefix = typeof(HdrpXrLayout).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic);
-            harmony.Patch(target, prefix: new HarmonyMethod(prefix));
+            if (target != null) hooks.Patch(target, prefix: Callback(name));
         }
 
-        static bool OnAddCamera(object __instance, Camera camera, bool enableXR)
+        // The pipeline owns NewLayout/EndLayout. Only replace AddCamera on its
+        // live layout, never allocate a nested layout or touch another camera.
+        static bool OnAddCamera(object __instance, Camera __0)
         {
-            if (active == null || !ReferenceEquals(camera, active.activeCamera)) return true;
-            active.passes.Register(__instance);
+            if (active == null || !ReferenceEquals(__0, active.activeCamera)) return true;
+            try
+            {
+                if (active.coordinated && active.displayActive()) return true;
+                if (active.registrationError == null) active.passes.Register(__instance);
+            }
+            catch (Exception error)
+            {
+                // Let the pipeline close its own layout and release any transferred pass.
+                active.registrationError = error;
+            }
             return false;
         }
 
-        void RegisterPass(object layout, object pass)
+        void RegisterPass(object layout, object pass) => bindings.Register(layout, activeCamera, pass);
+        static void OnTarget(object __instance) => active?.passes.ObserveTarget(__instance);
+        static void OnEndLayout()
         {
-            addPassArgBuf[0] = activeCamera;
-            addPassArgBuf[1] = pass;
-            addPassMethod.Invoke(layout, addPassArgBuf);
+            if (active != null && active.passes.Consumed) active.ended = true;
         }
-
-        void ReleasePass(object pass) => releasePassMethod.Invoke(pass, null);
 
         static bool OnDrawUiOverlay(Camera camera) => active == null || !ReferenceEquals(camera, active.activeCamera);
         static bool OnRenderScreenSpaceOverlayUI() => active == null;
@@ -411,6 +344,7 @@ namespace Ugevr
         void EnsureTarget(RenderTexture eye)
         {
             if (stereoArray != null && stereoArray.IsCreated() &&
+                stereoArray.dimension == TextureDimension.Tex2DArray && stereoArray.volumeDepth == 2 &&
                 stereoArray.width == eye.width && stereoArray.height == eye.height &&
                 stereoArray.format == eye.format && stereoArray.sRGB == eye.sRGB)
                 return;
@@ -422,19 +356,27 @@ namespace Ugevr
             }
             var rt = new RenderTexture(eye.width, eye.height, 0, eye.format,
                 eye.sRGB ? RenderTextureReadWrite.sRGB : RenderTextureReadWrite.Linear);
-            rt.dimension = TextureDimension.Tex2DArray;
-            rt.volumeDepth = 2;
-            rt.antiAliasing = 1;
-            rt.useMipMap = false;
-            rt.autoGenerateMips = false;
-            if (!rt.Create())
+            try
             {
-                Object.Destroy(rt);
-                throw new InvalidOperationException("Cannot allocate HDRP SPI Texture2DArray target.");
+                rt.dimension = TextureDimension.Tex2DArray;
+                rt.volumeDepth = 2;
+                rt.antiAliasing = 1;
+                rt.useMipMap = false;
+                rt.autoGenerateMips = false;
+                if (!rt.Create() || !rt.IsCreated() || rt.dimension != TextureDimension.Tex2DArray ||
+                    rt.volumeDepth != 2 || rt.format != eye.format || rt.sRGB != eye.sRGB)
+                    throw new InvalidOperationException("xr_array_target_unavailable");
+                // XRPass.InitBase selects all slices on the supplied texture.
+                stereoArrayRti = new RenderTargetIdentifier(rt);
+                stereoArray = rt;
+                rightEyeSliceVerified = false;
             }
-            stereoArray = rt;
-            stereoArrayRti = rtiSliceCtor.Invoke(new object[] { stereoArray, 0, CubemapFace.Unknown, -1 });
-            cachedCreateInfoValid = false;
+            catch
+            {
+                rt.Release();
+                Object.Destroy(rt);
+                throw;
+            }
         }
 
         void PrepareArray(RenderTexture leftEye)
@@ -442,77 +384,18 @@ namespace Ugevr
             EnsureTarget(leftEye);
             if (!maxViewsApplied)
             {
-                if (getXrSlices != null) savedMaxViews = getXrSlices();
-                else if (textureXrSlicesProp != null) savedMaxViews = Convert.ToInt32(textureXrSlicesProp.GetValue(null, null));
+                savedMaxViews = getXrSlices();
                 maxViewsApplied = true;
-                textureXrMaxViewsProp.SetValue(null, 2, null);
             }
-            else
+            if (getXrSlices() != 2) setMaxViews(2);
+            if (getXrSlices() != 2) throw new InvalidOperationException("xr_array_slices");
+            if (!singlePassAllowedSaved)
             {
-                int slices = getXrSlices != null ? getXrSlices()
-                    : (textureXrSlicesProp != null ? Convert.ToInt32(textureXrSlicesProp.GetValue(null, null)) : 2);
-                if (slices < 2) textureXrMaxViewsProp.SetValue(null, 2, null);
+                savedSinglePassAllowed = getSinglePass();
+                singlePassAllowedSaved = true;
             }
-            if (xrSinglePassAllowedProp != null)
-            {
-                if (!singlePassAllowedSaved)
-                {
-                    savedSinglePassAllowed = Convert.ToBoolean(xrSinglePassAllowedProp.GetValue(null, null));
-                    singlePassAllowedSaved = true;
-                }
-                xrSinglePassAllowedProp.SetValue(null, true, null);
-            }
-        }
-
-        object CreateInfo(RenderTexture target, int eye)
-        {
-            var material = ciOcclusionMeshMaterial == null ? null : xrOcclusionMaterialField?.GetValue(null);
-            if (SinglePass && cachedCreateInfoValid && ReferenceEquals(material, cachedOcclusionMaterial))
-                return cachedCreateInfo;
-            object info = Activator.CreateInstance(createInfoType);
-            ciRenderTarget.SetValue(info, SinglePass ? stereoArrayRti : (object)new RenderTargetIdentifier(target));
-            ciRenderTargetDesc.SetValue(info, target.descriptor);
-            if (material != null) ciOcclusionMeshMaterial.SetValue(info, material);
-            ciOcclusionMeshScale?.SetValue(info, 1f);
-            ciScaledWidth?.SetValue(info, target.width);
-            ciScaledHeight?.SetValue(info, target.height);
-            ciMultipassId?.SetValue(info, eye);
-            ciCullingPassId?.SetValue(info, 0);
-            // Only the final pass closes HDRP's EndCameraRendering callbacks.
-            ciIsLastCameraPass?.SetValue(info, SinglePass || eye == 1);
-            if (SinglePass)
-            {
-                cachedCreateInfo = info;
-                cachedOcclusionMaterial = material;
-                cachedCreateInfoValid = true;
-            }
-            return info;
-        }
-
-        object CreatePass(RenderTexture target, int eye, object cullParams)
-        {
-            var info = CreateInfo(target, eye);
-            ciCullingParameters.SetValue(info, cullParams);
-            createPassArgBuf[0] = info;
-            var pass = createDefaultPassMethod.Invoke(null, createPassArgBuf);
-            passes.Own(pass);
-            return pass;
-        }
-
-        void AddView(object pass, RenderTexture target, Matrix4x4 projection, Matrix4x4 view, Mesh mesh, int slice)
-        {
-            FillXrViewArgs(viewCtorArgs, xrViewCtorArgCount, projection, view,
-                new Rect(0, 0, target.width, target.height), mesh, slice);
-            addViewArgBuf[0] = xrViewCtor.Invoke(viewCtorArgs);
-            addViewMethod.Invoke(pass, addViewArgBuf);
-        }
-
-        void ValidatePass(object pass)
-        {
-            if (!(bool)xrPassEnabledGet.Invoke(pass, null))
-                throw new InvalidOperationException("xr_pass_disabled");
-            if ((int)xrPassViewCountGet.Invoke(pass, null) != (SinglePass ? 2 : 1))
-                throw new InvalidOperationException("xr_pass_view_count_mismatch");
+            if (!getSinglePass()) setSinglePass(true);
+            if (!getSinglePass()) throw new InvalidOperationException("xr_single_pass_disabled");
         }
 
         unsafe Mesh PrepareOcclusionMesh(int eye)
@@ -598,6 +481,61 @@ namespace Ugevr
             return m;
         }
 
+        static RigidPose Pose(ref SrpEyeView eye)
+        {
+            var p = eye.Position;
+            var q = eye.Rotation;
+            return new RigidPose(new Position(p.x, p.y, p.z), new Orientation(q.x, q.y, q.z, q.w));
+        }
+
+        public bool Draw(Camera camera, ref SrpEyeView left, ref SrpEyeView right)
+        {
+            if (displayActive()) throw new InvalidOperationException("xr_display_owned");
+            try
+            {
+                if (SinglePass && !rightEyeSliceVerified)
+                {
+                    try { EnsureTarget(left.Target); }
+                    catch (InvalidOperationException) { Downgrade("array_target_unavailable"); }
+                }
+                bool result = DrawPrepared(camera, ref left, ref right);
+                if (result || faulted || !SinglePass || !UnityPipelineAccess.IsCurrent(pipeline)) return result;
+                // A candidate draw with no provable disparity is never submitted.
+                Downgrade("stereo_slices_unverified");
+                return DrawPrepared(camera, ref left, ref right);
+            }
+            finally
+            {
+                RestoreArraySettings();
+                if (universal && camera)
+                {
+                    camera.ResetStereoProjectionMatrices();
+                    camera.ResetStereoViewMatrices();
+                }
+            }
+        }
+
+        bool DrawPrepared(Camera camera, ref SrpEyeView left, ref SrpEyeView right) =>
+            RenderStereoPair(camera, left.Target, right.Target,
+                Pose(ref left), left.Position, left.Rotation, left.Projection,
+                Pose(ref right), right.Position, right.Rotation, right.Projection,
+                false, false, IntPtr.Zero, false, null, left.View, right.View);
+
+        void Downgrade(string reason)
+        {
+            RestoreArraySettings();
+            DisposeSliceProbe();
+            if (stereoArray != null)
+            {
+                stereoArray.Release();
+                Object.Destroy(stereoArray);
+                stereoArray = null;
+            }
+            SinglePass = false;
+            passes = new XrLayoutPasses(false, RegisterPass, bindings.Release);
+            log?.Invoke("SRP_XRLAYOUT mode=MultiPassSharedCull reason=" + reason);
+        }
+
         internal bool RenderStereoPair(
             Camera camera,
             RenderTexture leftEye,
@@ -608,15 +546,15 @@ namespace Ugevr
             bool stripProbeCulling,
             IntPtr timingEvent,
             bool measurePair,
-            Action recordOwnedPose)
+            Action recordOwnedPose, Matrix4x4 preparedLeft = default, Matrix4x4 preparedRight = default)
         {
             if (!Ready || camera == null || leftEye == null || rightEye == null) return false;
             if (active != null || !UnityPipelineAccess.IsCurrent(pipeline)) return false;
             try
             {
                 if (SinglePass) PrepareArray(leftEye);
-                var leftView = ComputeWorldToCameraMatrix(leftPos, leftRot);
-                var rightView = ComputeWorldToCameraMatrix(rightPos, rightRot);
+                var leftView = coordinated ? preparedLeft : ComputeWorldToCameraMatrix(leftPos, leftRot);
+                var rightView = coordinated ? preparedRight : ComputeWorldToCameraMatrix(rightPos, rightRot);
                 float ipd = Vector3.Distance(leftPos, rightPos);
                 BuildConservativeStereoUnion(
                     leftPose, leftProj, rightPose, rightProj,
@@ -633,22 +571,7 @@ namespace Ugevr
                 camera.targetTexture = null;
                 recordOwnedPose?.Invoke();
 
-                cullArgsBuf[0] = null;
-                if (!(bool)tryGetCullingParamsMethod.Invoke(camera, cullArgsBuf))
-                    return false;
-                object cullParams = cullArgsBuf[0];
-                cpStereoViewProp?.SetValue(cullParams, unionView, null);
-                cpStereoProjProp?.SetValue(cullParams, unionProj, null);
-                cpStereoSepProp?.SetValue(cullParams, ipd, null);
-                if (stripShadowCulling && cpShadowDistanceProp != null)
-                    cpShadowDistanceProp.SetValue(cullParams, 0f, null);
-                if ((stripShadowCulling || stripProbeCulling) && cpCullingOptionsProp != null && cullingOptionsEnumType != null)
-                {
-                    int opts = Convert.ToInt32(cpCullingOptionsProp.GetValue(cullParams, null));
-                    if (stripShadowCulling) opts &= ~64; // CullingOptions.ShadowCasters
-                    if (stripProbeCulling) opts &= ~8;   // CullingOptions.NeedsReflectionProbes
-                    cpCullingOptionsProp.SetValue(cullParams, Enum.ToObject(cullingOptionsEnumType, opts), null);
-                }
+                bindings.Cull(camera, unionView, unionProj, ipd, stripShadowCulling, stripProbeCulling);
 
                 Mesh occ0, occ1;
                 if (useOcclusionMesh && (occlusionPollCountdown <= 0 || occlusionVersions[0] == 0))
@@ -665,25 +588,24 @@ namespace Ugevr
                 }
                 using (passes)
                 {
-                    var firstTarget = SinglePass ? stereoArray : leftEye;
-                    var secondTarget = SinglePass ? stereoArray : rightEye;
-                    var first = CreatePass(firstTarget, 0, cullParams);
-                    AddView(first, firstTarget, leftProj, leftView, occ0, 0);
-                    if (!SinglePass) ValidatePass(first);
-                    var last = SinglePass ? first : CreatePass(secondTarget, 1, cullParams);
-                    AddView(last, secondTarget, rightProj, rightView, occ1, SinglePass ? 1 : 0);
-                    ValidatePass(last);
+                    passes.Build(bindings, leftEye, rightEye, stereoArray, stereoArrayRti,
+                        leftProj, leftView, occ0, rightProj, rightView, occ1);
 
+                    registrationError = null;
+                    ended = false;
                     active = this;
                     activeCamera = camera;
                     try
                     {
                         if (measurePair) GL.IssuePluginEvent(timingEvent, 9);
                         camera.Render();
+                        if (registrationError != null) throw new InvalidOperationException("xr_registration_failed", registrationError);
+                        if (!passes.Complete || (coordinated && !ended))
+                            throw new InvalidOperationException("xr_incomplete_layout");
                         if (!UnityPipelineAccess.IsCurrent(pipeline)) return false;
                         if (measurePair)
                             for (int i = 10; i <= 12; ++i) GL.IssuePluginEvent(timingEvent, i);
-                        if (SinglePass && passes.Complete)
+                        if (SinglePass)
                         {
                             Graphics.CopyTexture(stereoArray, 0, 0, leftEye, 0, 0);
                             Graphics.CopyTexture(stereoArray, 1, 0, rightEye, 0, 0);
@@ -695,17 +617,16 @@ namespace Ugevr
                     {
                         active = null;
                         activeCamera = null;
-                        addPassArgBuf[0] = addPassArgBuf[1] = null;
                     }
-                    if (!passes.Complete)
-                        throw new InvalidOperationException("xr_layout_not_registered");
                 }
 
                 if (SinglePass && !VerifyRightEyeSliceRendered(leftEye, rightEye)) return false;
                 if (!loggedActive)
                 {
                     loggedActive = true;
-                    log?.Invoke(SinglePass
+                    if (coordinated) log?.Invoke("SRP_XRLAYOUT mode=" + Mode +
+                        (SinglePass ? " reason=stereo_slices_verified" : " reason=both_targets_consumed"));
+                    else log?.Invoke(SinglePass
                         ? "HDRP_SPI_ACTIVE resolution=" + stereoArray.width + "x" + stereoArray.height +
                             " occlusionMesh=" + (occ0 != null && occ1 != null)
                         : "HDRP_MULTIPASS_ACTIVE width=" + leftEye.width + " height=" + leftEye.height +
@@ -742,13 +663,24 @@ namespace Ugevr
                 if (sliceProbeTex == null)
                     sliceProbeTex = new Texture2D(8, 8, TextureFormat.RGBA32, false);
 
-                bool leftHasContent = SampleHasRenderedContent(leftEye);
-                bool rightHasContent = SampleHasRenderedContent(rightEye);
+                bool leftHasContent = SampleHasRenderedContent(leftEye, out var leftPixels);
+                bool rightHasContent = SampleHasRenderedContent(rightEye, out var rightPixels);
+                if (leftHasContent && rightHasContent &&
+                    !SrpSinglePassStereoCapabilityDetector.DistinctSlices(leftPixels, rightPixels))
+                {
+                    if (!coordinated)
+                    {
+                        faulted = true;
+                        log?.Invoke("HDRP_SPI_FALLBACK reason=duplicate_eye_slices");
+                    }
+                    return false;
+                }
+                if (coordinated && (!leftHasContent || !rightHasContent)) return false;
                 if (rightHasContent)
                 {
                     rightEyeSliceVerified = true;
                     DisposeSliceProbe();
-                    log?.Invoke("HDRP_SPI_RIGHT_EYE_VERIFIED frames=" + spiRenderedFrames);
+                    if (!coordinated) log?.Invoke("HDRP_SPI_RIGHT_EYE_VERIFIED frames=" + spiRenderedFrames);
                     return true;
                 }
                 if (leftHasContent)
@@ -777,7 +709,7 @@ namespace Ugevr
             }
         }
 
-        bool SampleHasRenderedContent(RenderTexture source)
+        bool SampleHasRenderedContent(RenderTexture source, out Color32[] pixels)
         {
             var prevActive = RenderTexture.active;
             try
@@ -785,7 +717,7 @@ namespace Ugevr
                 Graphics.Blit(source, sliceProbeRt);
                 RenderTexture.active = sliceProbeRt;
                 sliceProbeTex.ReadPixels(new Rect(0, 0, 8, 8), 0, 0, false);
-                var pixels = sliceProbeTex.GetPixels32();
+                pixels = sliceProbeTex.GetPixels32();
                 byte minR = 255, maxR = 0, minG = 255, maxG = 0, minB = 255, maxB = 0;
                 bool nonBlack = false;
                 for (int i = 0; i < pixels.Length; ++i)
@@ -820,26 +752,27 @@ namespace Ugevr
             }
         }
 
-        public void Dispose()
+        void RestoreArraySettings()
         {
-            DisposeSliceProbe();
-            if (patched)
+            if (maxViewsApplied)
             {
-                try { harmony.UnpatchSelf(); } catch { }
-                patched = false;
-            }
-            if (maxViewsApplied && textureXrMaxViewsProp != null)
-            {
-                try { textureXrMaxViewsProp.SetValue(null, Math.Max(1, savedMaxViews), null); }
-                catch { }
+                try { setMaxViews(savedMaxViews); } catch { }
                 maxViewsApplied = false;
             }
-            if (singlePassAllowedSaved && xrSinglePassAllowedProp != null)
+            if (singlePassAllowedSaved)
             {
-                try { xrSinglePassAllowedProp.SetValue(null, savedSinglePassAllowed, null); }
-                catch { }
+                try { setSinglePass(savedSinglePassAllowed); } catch { }
                 singlePassAllowedSaved = false;
             }
+        }
+
+        public void Dispose()
+        {
+            hooks?.Dispose();
+            if (ReferenceEquals(installed, this)) installed = null;
+            patched = false;
+            RestoreArraySettings();
+            DisposeSliceProbe();
             for (int i = 0; i < 2; ++i)
             {
                 if (occlusionMeshes[i] != null) Object.Destroy(occlusionMeshes[i]);
