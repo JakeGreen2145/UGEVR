@@ -11,6 +11,7 @@ using Microsoft::WRL::ComPtr;
 struct Vertex { float x, y, z; };
 struct StagedMask {
     ComPtr<ID3D11Device> device;
+    ID3D11Resource* expectedColor = nullptr; // Identity only. The eye lease owns the resource.
     std::vector<Vertex> vertices;
     uint64_t generation{};
 };
@@ -92,20 +93,24 @@ struct SavedShader {
 
 // CPU-only staging callable safely from Unity's main thread; all ID3D11Device
 // resource creation is deferred to HiddenAreaDepthEvent on the render thread.
-bool PrepareHiddenAreaDepth(ID3D11Device* device, const HiddenAreaMesh& mesh, int eventId) noexcept {
+bool PrepareHiddenAreaDepth(ID3D11Device* device, const HiddenAreaMesh& mesh, int eventId,
+                            ID3D11Resource* expectedColor) noexcept {
     if (!device || static_cast<unsigned>(eventId) >= 4) return false;
     if (!mesh.generation || mesh.xy.empty() || mesh.xy.size() % 6 || mesh.xy.size() > HiddenAreaMesh::Limit * 2)
         return false;
     std::lock_guard lock(mutex);
     auto& slot = staged[eventId];
-    if (slot.device.Get() == device && slot.generation == mesh.generation && !slot.vertices.empty())
+    if (slot.device.Get() == device && slot.generation == mesh.generation && !slot.vertices.empty()) {
+        slot.expectedColor = expectedColor;
         return true;
+    }
     try {
         std::vector<Vertex> vertices(mesh.xy.size() / 2);
         const float z = (eventId & 2) ? 1.0f : 0.0f;
         for (size_t i = 0; i < vertices.size(); ++i)
             vertices[i] = {mesh.xy[i * 2], mesh.xy[i * 2 + 1], z};
         slot.device = device;
+        slot.expectedColor = expectedColor;
         slot.vertices = std::move(vertices);
         slot.generation = mesh.generation;
         return true;
@@ -142,8 +147,15 @@ void __stdcall HiddenAreaDepthEvent(int eventId) noexcept {
     pipeline.device->GetImmediateContext(&context);
     if (!context) return;
     ComPtr<ID3D11DepthStencilView> view;
-    context->OMGetRenderTargets(0, nullptr, &view);
+    ComPtr<ID3D11RenderTargetView> color;
+    context->OMGetRenderTargets(src.expectedColor ? 1 : 0, src.expectedColor ? color.GetAddressOf() : nullptr, &view);
     if (!view) return;
+    if (src.expectedColor) {
+        if (!color) return;
+        ComPtr<ID3D11Resource> resource;
+        color->GetResource(&resource);
+        if (resource.Get() != src.expectedColor) return;
+    }
     D3D11_DEPTH_STENCIL_VIEW_DESC viewDesc{};
     view->GetDesc(&viewDesc);
     if (viewDesc.Flags & D3D11_DSV_READ_ONLY_DEPTH) return;

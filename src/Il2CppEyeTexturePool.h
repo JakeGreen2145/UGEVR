@@ -19,6 +19,7 @@ enum class Il2CppEyeTexturePoolStatus : int32_t {
     InFlightLeaseActive = 8,
     QuarantineFull = 9,
     LeaseCapacityReached = 10,
+    ScaledBudgetExceeded = 11,
 };
 
 struct Il2CppEyeTextureDesc {
@@ -188,10 +189,12 @@ public:
     // destruction; rolls back atomically with zero leaked targets/GC handles on failure.
     Il2CppEyeTexturePoolStatus AcquirePair(
         const Il2CppEyeTextureDesc& desc,
-        Il2CppEyeTexturePair* outPair) noexcept;
+        Il2CppEyeTexturePair* outPair,
+        bool scaled = false) noexcept;
 
     static const char* StatusName(Il2CppEyeTexturePoolStatus status) noexcept;
     static bool IsValidDesc(const Il2CppEyeTextureDesc& desc) noexcept;
+    static bool ApplyScale(Il2CppEyeTextureDesc& desc, float scale) noexcept;
 
 private:
     struct EyeSlot {
@@ -209,6 +212,7 @@ private:
         uint32_t generation = 0u;
         uint32_t leaseCount = 0u;
         uint64_t leaseTokens[kMaxLeasesPerPair]{};
+        uint64_t estimatedBytes = 0;
         bool occupied = false;
     };
 
@@ -243,6 +247,7 @@ private:
     uint64_t activeLeaseTokens_[kMaxLeasesPerPair]{};
     uint64_t nextLeaseToken_ = 1ull;
     Il2CppEyeTextureDesc activeDesc_{};
+    uint64_t activeScaledBytes_ = 0;
     EyeSlot left_{};
     EyeSlot right_{};
     QuarantinedPair quarantine_[kMaxQuarantinedPairs]{};

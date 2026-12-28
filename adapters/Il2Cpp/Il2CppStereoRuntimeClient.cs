@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Ugevr.Il2Cpp
@@ -17,6 +18,26 @@ namespace Ugevr.Il2Cpp
         Unspecified = 0,
         ResetToAutomatic = 1,
         RestoreCapturedMatrix = 2
+    }
+
+    public enum Il2CppFoveatedRendering : uint
+    {
+        Off, Quality, Balanced, Performance
+    }
+
+    [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
+    public unsafe delegate void Il2CppScheduleEyeEvents(
+        IntPtr user, IntPtr camera, uint eye, uint afterRender, UgevrIl2CppEyeEventsNative* events);
+
+    public unsafe partial struct UgevrIl2CppPerformanceOptionsNative
+    {
+        public UgevrIl2CppPerformanceOptionsNative() { EyeScale = 1f; }
+
+        public Il2CppFoveatedRendering FoveatedRenderingPreset
+        {
+            get => (Il2CppFoveatedRendering)FoveatedRendering;
+            set => FoveatedRendering = (uint)value;
+        }
     }
 
     public unsafe partial struct UgevrIl2CppSrpInfoNative
@@ -165,12 +186,31 @@ namespace Ugevr.Il2Cpp
             ref UgevrIl2CppFrameDescNative frameDesc,
             out UgevrIl2CppSubmissionNative submission,
             string rigRootName = null)
+            => RenderStereoFrame(ref frameDesc, out submission, null, null, rigRootName);
+
+        // Scheduler calls are synchronous. Keep mesh arrays pinned for this
+        // call. The scheduler attaches graphics events at the eye pass
+        // boundaries and, after render, removes hooks and queues retirement.
+        // The scheduler must handle failures internally and must never throw.
+        public UgevrIl2CppAbiStatus RenderStereoFrame(
+            ref UgevrIl2CppFrameDescNative frameDesc,
+            out UgevrIl2CppSubmissionNative submission,
+            UgevrIl2CppPerformanceOptionsNative? performance,
+            Il2CppScheduleEyeEvents scheduleEye,
+            string rigRootName = null)
         {
             submission = default;
             submission.StructSize = (uint)sizeof(UgevrIl2CppSubmissionNative);
             submission.AbiVersion = ExpectedAbiVersion;
             using var call = lifetime.Enter();
             if (!call.Admitted) return call.Rejection;
+            if (performance.HasValue && api.RenderStereoFrameWithPerformance == null)
+                return UgevrIl2CppAbiStatus.MissingCapabilities;
+            var options = performance.GetValueOrDefault();
+            options.StructSize = (uint)sizeof(UgevrIl2CppPerformanceOptionsNative);
+            options.AbiVersion = ExpectedAbiVersion;
+            if (performance.HasValue && scheduleEye != null)
+                options.ScheduleEye = Marshal.GetFunctionPointerForDelegate(scheduleEye);
             IntPtr savedRigPtr = frameDesc.RigRootName;
             if (rigRootName != null)
             {
@@ -194,12 +234,15 @@ namespace Ugevr.Il2Cpp
                 fixed (UgevrIl2CppFrameDescNative* descPtr = &frameDesc)
                 fixed (UgevrIl2CppSubmissionNative* subPtr = &submission)
                 {
-                    return (UgevrIl2CppAbiStatus)api.RenderStereoFrame(descPtr, subPtr);
+                    return performance.HasValue
+                        ? (UgevrIl2CppAbiStatus)api.RenderStereoFrameWithPerformance(descPtr, &options, subPtr)
+                        : (UgevrIl2CppAbiStatus)api.RenderStereoFrame(descPtr, subPtr);
                 }
             }
             finally
             {
                 frameDesc.RigRootName = savedRigPtr;
+                GC.KeepAlive(scheduleEye);
             }
         }
 

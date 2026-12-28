@@ -1,6 +1,121 @@
 #include "Il2CppStereoRuntimeHost.h"
+#include "D3D11HiddenAreaDepth.h"
+#include "D3D11NvapiVrsAbi.h"
+#include <algorithm>
+
+extern "C" IMAGE_DOS_HEADER __ImageBase;
 
 namespace ugevr::il2cpp {
+namespace {
+
+struct Nvapi {
+    decltype(&UgevrNv_Initialize) initialize = nullptr;
+    decltype(&UgevrNv_QueueEye) queueEye = nullptr;
+    decltype(&UgevrNv_Shutdown) shutdown = nullptr;
+};
+
+const Nvapi& VrsApi() noexcept {
+    static const Nvapi api = []() noexcept -> Nvapi {
+        wchar_t path[MAX_PATH]{};
+        const auto length = GetModuleFileNameW(reinterpret_cast<HMODULE>(&__ImageBase), path, MAX_PATH);
+        if (!length || length >= MAX_PATH) return {};
+        auto* name = wcsrchr(path, L'\\');
+        if (!name || wcscpy_s(name + 1, MAX_PATH - (name + 1 - path), L"UgevrD3D11NvapiVrs.dll")) return {};
+        const auto module = LoadLibraryExW(path, nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
+        if (!module) return {};
+        const auto version = reinterpret_cast<decltype(&UgevrNv_GetAbiVersion)>(GetProcAddress(module, "UgevrNv_GetAbiVersion"));
+        const Nvapi candidate{
+            reinterpret_cast<decltype(Nvapi::initialize)>(GetProcAddress(module, "UgevrNv_Initialize")),
+            reinterpret_cast<decltype(Nvapi::queueEye)>(GetProcAddress(module, "UgevrNv_QueueEye")),
+            reinterpret_cast<decltype(Nvapi::shutdown)>(GetProcAddress(module, "UgevrNv_Shutdown"))
+        };
+        // Unity may have render events queued after the stereo session stops.
+        if (version && version() == 1 && candidate.initialize && candidate.queueEye && candidate.shutdown)
+            return candidate;
+        FreeLibrary(module);
+        return {};
+    }();
+    return api;
+}
+
+} // namespace
+
+void Il2CppStereoRuntimeHost::StopVrs() noexcept {
+    if (vrsOwner_) {
+        VrsApi().shutdown(vrsOwner_);
+        vrsOwner_ = 0;
+    }
+    vrsCallback_ = nullptr;
+    vrsDevice_.Reset();
+}
+
+void Il2CppStereoRuntimeHost::PrepareEyeEvents(const UgevrIl2CppPerformanceOptionsC& options,
+    const Il2CppEyeTextureTarget& target, const Il2CppMat4& projection, uint32_t eye,
+    UgevrIl2CppEyeEventsC& events) noexcept {
+    const auto* xy = eye ? options.rightHiddenAreaXY : options.leftHiddenAreaXY;
+    const auto count = eye ? options.rightHiddenAreaFloatCount : options.leftHiddenAreaFloatCount;
+    const bool hasMesh = xy && count && count <= HiddenAreaMesh::Limit * 2 && count % 6 == 0;
+    const auto* api = options.foveatedRendering ? &VrsApi() : nullptr;
+    if (!hasMesh && (!api || !api->initialize)) return;
+    auto* resource = static_cast<ID3D11Resource*>(target.nativeTexturePtr);
+    Microsoft::WRL::ComPtr<ID3D11Device> device;
+    resource->GetDevice(&device);
+    if (!device) return;
+
+    if (hasMesh) {
+        auto& mesh = hiddenArea_[eye];
+        if (mesh.xy.size() != count || std::memcmp(mesh.xy.data(), xy, count * sizeof(float)) != 0) {
+            mesh.Reset();
+            if (std::all_of(xy, xy + count, [](float value) { return std::isfinite(value); })) {
+                try { mesh.xy.assign(xy, xy + count); }
+                catch (...) {}
+            }
+        }
+        const int event = static_cast<int>(eye | (options.reversedZ << 1));
+        // The managed client may unload its DLL after shutdown while Unity
+        // still owns queued callbacks. The callback code must stay mapped.
+        static const bool pinned = []() noexcept {
+            HMODULE module = nullptr;
+            return GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&__ImageBase), &module) != 0;
+        }();
+        if (pinned && PrepareHiddenAreaDepth(device.Get(), mesh, event, resource)) {
+            events.hiddenAreaCallback = reinterpret_cast<void*>(&HiddenAreaDepthEvent);
+            events.hiddenAreaEvent = event;
+        }
+    }
+
+    if (!api || !api->initialize) return;
+    const auto& m = projection.m;
+    if (m[0] <= 0 || m[5] <= 0 || m[11] != -1.0f || m[15] != 0.0f) return;
+    if (vrsDevice_.Get() != device.Get()) StopVrs();
+    if (!vrsDevice_) {
+        UgevrNvEvent callback = nullptr;
+        const auto status = api->initialize(resource, &vrsOwner_, &callback);
+        vrsCallback_ = reinterpret_cast<void*>(callback);
+        // Busy can return a cleanup callback from the previous session.
+        if (status != 0 && callback) {
+            events.vrsCallback = vrsCallback_;
+            events.vrsCleanupEvent = kUgevrNvCleanupEvent;
+            return;
+        }
+        vrsDevice_ = device;
+    }
+    if (!vrsOwner_) return;
+    const UgevrNvEye input{
+        sizeof(UgevrNvEye), 1, eye, static_cast<uint32_t>(target.width), static_cast<uint32_t>(target.height),
+        options.foveatedRendering, 0, std::atan((m[8] - 1) / m[0]), std::atan((m[8] + 1) / m[0]),
+        std::atan((m[9] + 1) / m[5]), std::atan((m[9] - 1) / m[5]), 0, 0, 0, 1
+    };
+    int ticket = 0;
+    events.vrsCallback = vrsCallback_;
+    events.vrsCleanupEvent = kUgevrNvCleanupEvent;
+    if (api->queueEye(vrsOwner_, &input, &ticket) == 0) {
+        events.vrsBeginEvent = ticket;
+        events.vrsEndEvent = ticket | 1;
+        events.vrsRetireEvent = ticket | 2;
+    }
+}
 
 const char* Il2CppStereoRuntimeHost::StatusName(Il2CppStereoHostStatus status) noexcept {
     switch (status) {
@@ -123,7 +238,8 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::Initialize(
 
 Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
     const Il2CppStereoHostFrameDesc& frameDesc,
-    Il2CppStereoSubmission* outSubmission) noexcept {
+    Il2CppStereoSubmission* outSubmission,
+    const UgevrIl2CppPerformanceOptionsC* performance) noexcept {
     using Status = Il2CppStereoHostStatus;
     if (!outSubmission) return Status::InvalidArgument;
     *outSubmission = {};
@@ -132,6 +248,8 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
         ++diagnostics_.rejectedWhileShuttingDown;
         return outSubmission->status = Status::ShuttingDown;
     }
+    const auto options = performance ? *performance : UgevrIl2CppPerformanceOptionsC{};
+    if (performance) performance = &options;
 
     ++diagnostics_.framesAttempted;
     auto finish = [&](Status status) noexcept {
@@ -154,10 +272,15 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
     request.maxRigRootAscent = frameDesc.maxRigRootAscent;
     request.forceRediscover = frameDesc.forceRediscover;
 
-    const auto& desc = frameDesc.eyeTextureDesc;
-    if (!Il2CppEyeTexturePool::IsValidDesc(desc) || !request.HasValidRestoreModes())
+    auto desc = frameDesc.eyeTextureDesc;
+    if (!request.HasValidRestoreModes() ||
+        !Il2CppEyeTexturePool::ApplyScale(desc, performance ? performance->eyeScale : 1.0f))
         return finish(Status::InvalidArgument);
     if (!request.HasFiniteMatrices()) return finish(Status::InvalidValue);
+    if (performance && (performance->foveatedRendering > 3 || performance->d3d11 > 1 || performance->reversedZ > 1))
+        return finish(Status::InvalidArgument);
+    const bool useEvents = performance && performance->d3d11 && performance->scheduleEye;
+    if (!useEvents || !performance->foveatedRendering) StopVrs();
 
     // A size/format change quarantines the old pair. Reusing it would overwrite a live GPU lease.
     if (eyePool_.HasActivePair() && eyePool_.ActiveLeaseCount() && eyePool_.ActiveDesc() == desc) {
@@ -167,7 +290,8 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
 
     Il2CppEyeTexturePair pair{};
     auto& poolStatus = outSubmission->poolStatus;
-    poolStatus = eyePool_.AcquirePair(desc, &pair);
+    const bool scaled = desc != frameDesc.eyeTextureDesc;
+    poolStatus = eyePool_.AcquirePair(desc, &pair, scaled);
     if (poolStatus != Il2CppEyeTexturePoolStatus::Ok) return finish(MapPoolStatus(poolStatus));
 
     uint64_t leaseToken = 0;
@@ -177,6 +301,29 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
 
     request.leftEye.renderTexture = pair.left.managedObject;
     request.rightEye.renderTexture = pair.right.managedObject;
+    struct EyeScope {
+        Il2CppStereoRuntimeHost& host;
+        const UgevrIl2CppPerformanceOptionsC* options;
+        const Il2CppEyeTexturePair& pair;
+        const Il2CppStereoHostFrameDesc& frame;
+        UgevrIl2CppEyeEventsC events{};
+    } scope{*this, performance, pair, frameDesc};
+    if (useEvents) {
+        request.eyeHookUser = &scope;
+        request.eyeHook = [](void* user, Il2CppObject* camera, uint32_t eye, bool after) noexcept {
+            auto& scope = *static_cast<EyeScope*>(user);
+            const auto& options = *scope.options;
+            if (!after) {
+                scope.events = {};
+                scope.host.PrepareEyeEvents(options, eye ? scope.pair.right : scope.pair.left,
+                    eye ? scope.frame.rightProjectionMatrix : scope.frame.leftProjectionMatrix, eye, scope.events);
+            }
+            if (scope.events.hiddenAreaCallback || scope.events.vrsCallback) {
+                reinterpret_cast<UgevrIl2CppScheduleEyeFn>(options.scheduleEye)(
+                    options.scheduleUser, camera, eye, after ? 1u : 0u, &scope.events);
+            }
+        };
+    }
     auto& report = outSubmission->coordinatorReport;
     auto status = MapCoordinatorStatus(coordinator_.ExecuteFrame(request, &report));
     if (status == Status::Ok && !report.BothEyesRendered()) status = Status::RenderFailed;
@@ -231,6 +378,9 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::Shutdown() noexcept {
     // Quiesce all new RenderStereoFrame() calls immediately.
     shuttingDown_ = true;
     diagnostics_.shuttingDown = true;
+    StopVrs();
+    ResetHiddenAreaDepth();
+    for (auto& mesh : hiddenArea_) mesh = {};
 
     // Release any unleased active eye pair immediately, or move a leased active pair to quarantine.
     const Il2CppEyeTexturePoolStatus releaseSt = eyePool_.ReleasePair();

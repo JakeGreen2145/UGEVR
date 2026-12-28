@@ -535,7 +535,8 @@ struct Il2CppStereoCoordinator::CameraPass {
         return Status::Ok;
     }
 
-    Status Draw(const Il2CppStereoEyeTarget& eye, void* nativeTarget, Il2CppStereoEyeReport& result) noexcept {
+    Status Draw(const Il2CppStereoEyeTarget& eye, void* nativeTarget, uint32_t index,
+                Il2CppStereoEyeReport& result) noexcept {
         result.bridgeStatus = Il2CppOk;
         // A Unity callback in the first eye can replace either wrapper's backing object.
         auto valid = owner.ValidateLiveNativePtr(camera, report.cameraNativePtr, report.runtimeStatus);
@@ -601,9 +602,11 @@ struct Il2CppStereoCoordinator::CameraPass {
             status = bridge.CameraSetProjectionMatrix(camera, &eye.projectionMatrix);
         }
         if (status == Il2CppOk) {
+            if (request.eyeHook) request.eyeHook(request.eyeHookUser, camera, index, false);
             // Even a failed Camera.Render can enqueue GPU work.
             result.renderAttempted = true;
             status = bridge.CameraRender(camera);
+            if (request.eyeHook) request.eyeHook(request.eyeHookUser, camera, index, true);
             result.rendered = status == Il2CppOk;
         }
         result.bridgeStatus = status;
@@ -649,8 +652,8 @@ struct Il2CppStereoCoordinator::CameraPass {
 
     Status Run(void* left, void* right) noexcept {
         auto status = Capture();
-        if (status == Status::Ok) status = Draw(request.leftEye, left, report.leftEye);
-        if (status == Status::Ok) status = Draw(request.rightEye, right, report.rightEye);
+        if (status == Status::Ok) status = Draw(request.leftEye, left, 0, report.leftEye);
+        if (status == Status::Ok) status = Draw(request.rightEye, right, 1, report.rightEye);
         const auto rollback = Restore();
         report.restoredCleanly = rollback == Status::Ok;
         if (status == Status::Ok) return rollback;

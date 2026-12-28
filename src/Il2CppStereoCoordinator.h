@@ -39,6 +39,7 @@ struct Il2CppStereoEyeTarget {
 };
 
 struct Il2CppStereoFrameRequest {
+    using EyeHook = void (*)(void* user, Il2CppObject* camera, uint32_t eye, bool afterRender) noexcept;
     Il2CppStereoEyeTarget leftEye{};
     Il2CppStereoEyeTarget rightEye{};
     Il2CppMatrixRestoreMode viewMatrixRestoreMode = Il2CppMatrixRestoreMode::Unspecified;
@@ -49,6 +50,8 @@ struct Il2CppStereoFrameRequest {
     bool rigRootCaseInsensitive = true;
     uint32_t maxRigRootAscent = 16u;
     bool forceRediscover = false;
+    EyeHook eyeHook = nullptr;
+    void* eyeHookUser = nullptr;
 
     bool HasValidRestoreModes() const noexcept {
         auto valid = [](Il2CppMatrixRestoreMode mode) noexcept {

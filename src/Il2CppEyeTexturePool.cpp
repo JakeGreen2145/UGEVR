@@ -1,7 +1,18 @@
 #include "Il2CppEyeTexturePool.h"
+#include <algorithm>
+#include <cmath>
 
 namespace ugevr::il2cpp {
 namespace {
+
+constexpr uint64_t kScaledPoolBudget = 192ull * 1024 * 1024;
+
+uint64_t EstimatePairBytes(const Il2CppEyeTextureDesc& desc) noexcept {
+    // Up to RGBA32F color and a 64-bit depth/stencil surface per sample,
+    // plus the resolved color surface when multisampling is used.
+    const int bytesPerPixel = 24 * desc.antiAliasing + (desc.antiAliasing > 1 ? 16 : 0);
+    return 2ull * desc.width * desc.height * bytesPerPixel;
+}
 
 template <typename FnPtr>
 FnPtr ResolveFirst(void* (*resolver)(const char*), const char* primary, const char* alternate = nullptr) noexcept {
@@ -30,8 +41,17 @@ const char* Il2CppEyeTexturePool::StatusName(Il2CppEyeTexturePoolStatus status) 
     case Il2CppEyeTexturePoolStatus::InFlightLeaseActive: return "InFlightLeaseActive";
     case Il2CppEyeTexturePoolStatus::QuarantineFull: return "QuarantineFull";
     case Il2CppEyeTexturePoolStatus::LeaseCapacityReached: return "LeaseCapacityReached";
+    case Il2CppEyeTexturePoolStatus::ScaledBudgetExceeded: return "ScaledBudgetExceeded";
     default: return "Unknown";
     }
+}
+
+bool Il2CppEyeTexturePool::ApplyScale(Il2CppEyeTextureDesc& desc, float scale) noexcept {
+    if (!IsValidDesc(desc) || !std::isfinite(scale) || scale < 0.5f || scale > 1.0f) return false;
+    const int step = static_cast<int>(std::round(scale * 20.0f));
+    desc.width = (std::max)(1, (desc.width * step + 10) / 20);
+    desc.height = (std::max)(1, (desc.height * step + 10) / 20);
+    return true;
 }
 
 bool Il2CppEyeTexturePool::IsValidDesc(const Il2CppEyeTextureDesc& desc) noexcept {
@@ -142,6 +162,7 @@ bool Il2CppEyeTexturePool::MoveActivePairToQuarantine() noexcept {
             quarantine_[i].right = right_;
             quarantine_[i].generation = activeGeneration_;
             quarantine_[i].leaseCount = activeLeaseCount_;
+            quarantine_[i].estimatedBytes = activeScaledBytes_;
             for (size_t t = 0u; t < kMaxLeasesPerPair; ++t) {
                 quarantine_[i].leaseTokens[t] = activeLeaseTokens_[t];
                 activeLeaseTokens_[t] = 0ull;
@@ -154,6 +175,7 @@ bool Il2CppEyeTexturePool::MoveActivePairToQuarantine() noexcept {
             activeGeneration_ = 0u;
             activeLeaseCount_ = 0u;
             activeDesc_ = {};
+            activeScaledBytes_ = 0;
             diagnostics_.hasActivePair = false;
             diagnostics_.activeLeaseCount = 0u;
             ++diagnostics_.quarantinedPairCount;
@@ -249,6 +271,7 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::ReleasePair() noexcept {
     activeLeaseCount_ = 0u;
     for (size_t i = 0u; i < kMaxLeasesPerPair; ++i) activeLeaseTokens_[i] = 0ull;
     activeDesc_ = {};
+    activeScaledBytes_ = 0;
     diagnostics_.hasActivePair = false;
     diagnostics_.activeLeaseCount = 0u;
     return Il2CppEyeTexturePoolStatus::Ok;
@@ -650,7 +673,8 @@ void Il2CppEyeTexturePool::PopulateTarget(
 
 Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquirePair(
     const Il2CppEyeTextureDesc& desc,
-    Il2CppEyeTexturePair* outPair) noexcept {
+    Il2CppEyeTexturePair* outPair,
+    bool scaled) noexcept {
     if (!outPair) {
         return Il2CppEyeTexturePoolStatus::InvalidArgument;
     }
@@ -671,6 +695,15 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquirePair(
     bool recoveredFromDestruction = false;
     bool recoveredFromConfigChange = false;
 
+    const uint64_t scaledBytes = scaled ? EstimatePairBytes(desc) : 0;
+    uint64_t quarantinedBytes = 0;
+    if (scaled) {
+        for (const auto& pair : quarantine_) {
+            if (pair.occupied) quarantinedBytes += pair.estimatedBytes;
+        }
+        if (scaledBytes + quarantinedBytes > kScaledPoolBudget) return Il2CppEyeTexturePoolStatus::ScaledBudgetExceeded;
+    }
+
     if (hasActivePair_) {
         if (desc == activeDesc_) {
             bool leftDestroyed = false;
@@ -680,6 +713,7 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquirePair(
             const bool leftOk = RevalidateSteadyStateSlot(desc, left_, leftDestroyed, leftManaged);
             const bool rightOk = RevalidateSteadyStateSlot(desc, right_, rightDestroyed, rightManaged);
             if (leftOk && rightOk) {
+                if (scaled) activeScaledBytes_ = scaledBytes;
                 ++diagnostics_.steadyStateReuses;
                 PopulateTarget(left_, leftManaged, outPair->left);
                 PopulateTarget(right_, rightManaged, outPair->right);
@@ -697,6 +731,8 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquirePair(
     }
 
     const bool wasActive = hasActivePair_;
+    if (scaled && activeLeaseCount_ && scaledBytes + quarantinedBytes + activeScaledBytes_ > kScaledPoolBudget)
+        return Il2CppEyeTexturePoolStatus::ScaledBudgetExceeded;
     if (wasActive && activeLeaseCount_ > 0u && diagnostics_.quarantinedPairCount >= kMaxQuarantinedPairs) {
         // Fail closed without mutating or releasing the in-flight active pair when quarantine is saturated.
         return Il2CppEyeTexturePoolStatus::QuarantineFull;
@@ -753,6 +789,7 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquirePair(
     left_ = newLeft;
     right_ = newRight;
     activeDesc_ = desc;
+    activeScaledBytes_ = scaledBytes;
     hasActivePair_ = true;
     diagnostics_.hasActivePair = true;
     ++diagnostics_.generation;

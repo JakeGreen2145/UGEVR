@@ -106,6 +106,12 @@ int RunAbiSuite(const char* dllName, Il2CppRenderTextureAbiMode expectedAbi) {
             if (pool.AcquirePair(bad, &pair) != Il2CppEyeTexturePoolStatus::InvalidArgument) { suiteRc = 7; goto cleanup; }
             bad = MakeDesc(1024, 1024, 3); // invalid AA
             if (pool.AcquirePair(bad, &pair) != Il2CppEyeTexturePoolStatus::InvalidArgument) { suiteRc = 8; goto cleanup; }
+            auto scaled = MakeDesc(4096, 4096, 2);
+            if (Il2CppEyeTexturePool::ApplyScale(scaled, 1.01f) ||
+                !Il2CppEyeTexturePool::ApplyScale(scaled, 0.51f) || scaled.width != 2048 ||
+                pool.AcquirePair(scaled, &pair, true) != Il2CppEyeTexturePoolStatus::ScaledBudgetExceeded) {
+                suiteRc = 80; goto cleanup;
+            }
             if (mock.activeGcHandles() != 0u || mock.liveGpuResources() != 0u) { suiteRc = 9; goto cleanup; }
         }
 

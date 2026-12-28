@@ -1,10 +1,14 @@
 #pragma once
 
+#include "HiddenAreaMesh.h"
 #include "Il2CppEyeTexturePool.h"
 #include "Il2CppIcallBridge.h"
 #include "Il2CppRenderTextureBridge.h"
 #include "Il2CppRuntimeApi.h"
 #include "Il2CppStereoCoordinator.h"
+#include "Il2CppStereoRuntimeAbi.h"
+#include <d3d11.h>
+#include <wrl/client.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -127,7 +131,8 @@ public:
     // lease if rendering fails. Zero steady-state heap allocations.
     Il2CppStereoHostStatus RenderStereoFrame(
         const Il2CppStereoHostFrameDesc& frameDesc,
-        Il2CppStereoSubmission* outSubmission) noexcept;
+        Il2CppStereoSubmission* outSubmission,
+        const UgevrIl2CppPerformanceOptionsC* performance = nullptr) noexcept;
 
     // Retires a previously returned `leaseToken` after downstream GPU work completes.
     // Valid both while active and during quiesced shutdown.
@@ -153,12 +158,19 @@ private:
     static Il2CppStereoHostStatus MapPoolStatus(Il2CppEyeTexturePoolStatus st) noexcept;
     static Il2CppStereoHostStatus MapCoordinatorStatus(Il2CppStereoCoordinatorStatus st) noexcept;
     void RefreshPoolDiagnostics() noexcept;
+    void StopVrs() noexcept;
+    void PrepareEyeEvents(const UgevrIl2CppPerformanceOptionsC& options, const Il2CppEyeTextureTarget& target,
+        const Il2CppMat4& projection, uint32_t eye, UgevrIl2CppEyeEventsC& events) noexcept;
 
     // Member declaration order preserves destructor dependency safety:
     // coordinator_ -> eyePool_ -> rtBridge_ (rtBridge_ outlives eyePool_).
     Il2CppRenderTextureBridge rtBridge_{};
     Il2CppEyeTexturePool eyePool_{};
     Il2CppStereoCoordinator coordinator_{};
+    Microsoft::WRL::ComPtr<ID3D11Device> vrsDevice_;
+    uint32_t vrsOwner_ = 0;
+    void* vrsCallback_ = nullptr;
+    HiddenAreaMesh hiddenArea_[2];
 
     bool initialized_ = false;
     bool shuttingDown_ = false;

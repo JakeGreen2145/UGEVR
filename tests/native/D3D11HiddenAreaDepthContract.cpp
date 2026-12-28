@@ -87,7 +87,19 @@ int main() {
         mesh.xy = {edge, 1, edge / 16, 1, edge, 1.0f / 16};
         for (int reversed = 0; reversed < 2; ++reversed) {
             const int event = eye | (reversed << 1);
-            Check(ugevr::PrepareHiddenAreaDepth(device.Get(), mesh, event), "prepare hidden area");
+            if (eye == 0 && reversed) {
+                const auto other = texture(DXGI_FORMAT_R8G8B8A8_UNORM, D3D11_BIND_RENDER_TARGET);
+                Check(ugevr::PrepareHiddenAreaDepth(device.Get(), mesh, event, other.Get()), "stage different target");
+                ctx->ClearDepthStencilView(dsv.Get(), D3D11_CLEAR_DEPTH, 0.0f, 0);
+                ugevr::HiddenAreaDepthEvent(event);
+                ctx->CopyResource(depthCopy.Get(), depth.Get());
+                D3D11_MAPPED_SUBRESOURCE skipped{};
+                Check(SUCCEEDED(ctx->Map(depthCopy.Get(), 0, D3D11_MAP_READ, 0, &skipped)), "map skipped mask");
+                Check(*static_cast<const float*>(skipped.pData) == 0.0f, "skip a different bound target");
+                ctx->Unmap(depthCopy.Get(), 0);
+            }
+            Check(ugevr::PrepareHiddenAreaDepth(device.Get(), mesh, event, reversed ? color.Get() : nullptr),
+                  "prepare hidden area");
             ctx->ClearDepthStencilView(dsv.Get(), D3D11_CLEAR_DEPTH, reversed ? 0.0f : 1.0f, 0);
             ctx->ClearRenderTargetView(rtv.Get(), clear);
             ugevr::HiddenAreaDepthEvent(event);
