@@ -53,7 +53,6 @@ public partial class Injector : BaseUnityPlugin
     EyeTargetRecovery<EyeTargetSet> targets;
     HiddenAreaMeshPass hiddenArea;
     StereoHandles waited;
-    int waitedTargetsVerified;
     float nextSizeCheck;
     EyeTargetSet renderTargets => dynamicEyes?.Current ?? targets.Current;
     RenderTexture[] eyes => renderTargets.Eyes;
@@ -1011,7 +1010,6 @@ public partial class Injector : BaseUnityPlugin
 
     void BeginDrain()
     {
-        waitedTargetsVerified=0;
         if(eyeTextureTopDownState) { SetEyeTextureTopDown(0); eyeTextureTopDownState=false; }
         frameHud?.Hide();
         hdrpVrProfile?.RestoreSessionQuality();
@@ -1247,7 +1245,6 @@ public partial class Injector : BaseUnityPlugin
             }
             SetFrameState(generation,frameId);
             waited = new StereoHandles(targets.Current.Eyes[0], targets.Current.Eyes[1]);
-            waitedTargetsVerified = 0;
             if (!waited.Valid)
             {
                 RefreshTargets(false);
@@ -1405,31 +1402,10 @@ public partial class Injector : BaseUnityPlugin
     }
 
     // Unity can recreate the native textures during Camera.Render. A new resource
-    // must never inherit a pose requested for the previous pair. Desktop PC VR
-    // always verifies native pointers every frame; Steam Frame standalone bounds
-    // render-thread sync cost by revalidating every 60 pairs and on any IsCreated() reset.
+    // must never inherit a pose requested for the previous pair.
     bool WaitedTargetsCurrent()
     {
-        var left = targets.Current.Eyes[0];
-        var right = targets.Current.Eyes[1];
-        if (!left || !right || !left.IsCreated() || !right.IsCreated())
-        {
-            waitedTargetsVerified = 0;
-            RefreshTargets(false);
-            return false;
-        }
-        if (IsFrameStandaloneSession() && (hdrpSinglePass != null || hdrpSharedCull != null) &&
-            waitedTargetsVerified >= 6 && (waitedTargetsVerified % 60) != 0 && waited.Valid)
-        {
-            ++waitedTargetsVerified;
-            return true;
-        }
-        if (waited.Current(left, right))
-        {
-            ++waitedTargetsVerified;
-            return true;
-        }
-        waitedTargetsVerified = 0;
+        if (waited.Current(targets.Current.Eyes[0], targets.Current.Eyes[1])) return true;
         RefreshTargets(false);
         return false;
     }
@@ -1565,6 +1541,7 @@ public partial class Injector : BaseUnityPlugin
                             using (hdrpVrProfile == null ? default(HdrpVrFrameProfile.Scope) : hdrpVrProfile.Begin(camera))
                             {
                                 bool frameRouteEligible = srpCamera == null && overlays == null && hierarchy == null &&
+                                    !useEyeCullingMatrix &&
                                     (viewport == null || !viewport.Stacked) && !captureAdmission.CaptureBeforeUi &&
                                     taa == null && rootEye == null && singleViewScript == null && eyeShadows == null &&
                                     eyeHdr == null && jitter == null && !refineEyeView && !refineEyePosition &&

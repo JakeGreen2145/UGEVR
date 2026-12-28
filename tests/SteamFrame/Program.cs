@@ -496,7 +496,7 @@ try
         !x64Start.Environment.ContainsKey("STEAM_FEX_TSOENABLED") &&
         !x64Start.Environment.ContainsKey("FEX_TSOENABLED") &&
         !x64Start.Environment.ContainsKey("DXVK_CONFIG") &&
-        !x64Start.Environment.ContainsKey("UGEVR_FRAME_STANDALONE") &&
+        x64Start.Environment["UGEVR_FRAME_STANDALONE"] == "1" &&
         x64Start.Environment["UGEVR_LINUX_HOST_ARCH"] == "x64" &&
         x64Start.Environment["UGEVR_LINUX_TRANSLATION_LAYER"] == "vkd3d-proton",
         "x64 desktop Linux D3D12/VKD3D-Proton launch selects Sniper + x64 Proton and strips ambient pollution");
@@ -528,6 +528,23 @@ try
         !arm64StrictTso.Environment.ContainsKey("FEX_HALFBARRIERTSOENABLED") &&
         !arm64StrictTso.Environment.ContainsKey("FEX_MEMCPYSETTSOENABLED"),
         "ARM64 explicit --fex-tso-enabled true does not inject conflicting FEX_*TSOENABLED=0 overrides");
+
+    var arm64AmbientStrictEnv = arm64Env with
+    {
+        EnvironmentVariables = new Dictionary<string, string>
+        {
+            ["WINEDLLOVERRIDES"] = "custom=b",
+            ["STEAM_FEX_TSOENABLED"] = "1"
+        }
+    };
+    var arm64AmbientStrict = Host.ProtonStart(
+        new Options(["--steam-root", steamRoot]),
+        Path.Join(lpRoot, "Game.exe"), "383870", compatWin64, "/home/steamos/session", session,
+        hostArchitecture: Architecture.Arm64, environment: arm64AmbientStrictEnv);
+    Require(arm64AmbientStrict.Environment["STEAM_FEX_TSOENABLED"] == "1" &&
+        !arm64AmbientStrict.Environment.ContainsKey("FEX_TSOENABLED") &&
+        !arm64AmbientStrict.Environment.ContainsKey("FEX_VECTORTSOENABLED"),
+        "ARM64 caller-provided STEAM_FEX_TSOENABLED=1 is preserved without injecting FEX_*TSOENABLED=0");
 
     // Process session identity matching prevents pinning unrelated copies of the same executable.
     string gameCmd = "Z:\\home\\steamos\\workspace-a\\Game.exe\0-force-d3d11\0";

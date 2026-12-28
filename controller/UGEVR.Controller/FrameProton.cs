@@ -291,6 +291,9 @@ internal static partial class Program
             env["DISPLAY"] = ":1";
         foreach (var key in env.Keys.Where(k => k.StartsWith("UGEVR_", StringComparison.OrdinalIgnoreCase)).ToArray())
             env.Remove(key);
+        string? ambientArm64FexTso = hostArch == Architecture.Arm64 &&
+            env.TryGetValue("STEAM_FEX_TSOENABLED", out var rawTso) && !string.IsNullOrWhiteSpace(rawTso)
+            ? rawTso.Trim() : null;
         env.Remove("WINEPREFIX");
         env.Remove("DOORSTOP_DISABLE");
         env.Remove("PROTON_USE_WINED3D");
@@ -320,17 +323,26 @@ internal static partial class Program
             env["PROTON_ENABLE_NVAPI"] = "1";
         if (launch.Vkd3dConfig is { } vkd3dConfig)
             env["VKD3D_CONFIG"] = vkd3dConfig;
+        bool? effectiveFexTso = launch.FexTsoEnabled;
         if (launch.FexTsoEnabled is { } fexTso)
             env["STEAM_FEX_TSOENABLED"] = fexTso ? "1" : "0";
+        else if (ambientArm64FexTso != null)
+        {
+            env["STEAM_FEX_TSOENABLED"] = ambientArm64FexTso;
+            if (!string.Equals(ambientArm64FexTso, "0", StringComparison.Ordinal) &&
+                !string.Equals(ambientArm64FexTso, "false", StringComparison.OrdinalIgnoreCase))
+                effectiveFexTso = true;
+        }
 
-        if (hostArch == Architecture.Arm64)
-            env["UGEVR_FRAME_STANDALONE"] = "1";
+        // UGEVR_FRAME_STANDALONE enables controller heartbeat reporting on all Linux Proton launches;
+        // ARM64 Steam Frame-specific rendering defaults are gated separately on UGEVR_LINUX_HOST_ARCH=arm64.
+        env["UGEVR_FRAME_STANDALONE"] = "1";
         env["UGEVR_FRAME_RUNTIME"] = selected;
         env["UGEVR_LINUX_HOST_ARCH"] = LinuxProton.ArchitectureName(hostArch);
         env["UGEVR_LINUX_GRAPHICS_API"] = LinuxProton.GraphicsApiName(launch.GraphicsApi);
         env["UGEVR_LINUX_TRANSLATION_LAYER"] = LinuxProton.TranslationLayerName(launch.TranslationLayer);
         env["UGEVR_SESSION_DIRECTORY"] = WinePath(directory);
-        ApplyFrameRuntimeTuning(env, hostArch, launch.TranslationLayer, launch.FexTsoEnabled);
+        ApplyFrameRuntimeTuning(env, hostArch, launch.TranslationLayer, effectiveFexTso);
         if (selected == "openxr")
         {
             string loader = Path.GetFullPath(launch.OpenXrLoader!);
