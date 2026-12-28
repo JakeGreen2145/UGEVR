@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Ugevr.Il2Cpp;
+using Ugevr.Il2CppTests;
 
 namespace Ugevr.Il2CppCameraRigTests
 {
@@ -100,48 +101,10 @@ namespace Ugevr.Il2CppCameraRigTests
 
         static bool Near(float a, float b) => MathF.Abs(a - b) <= 1e-3f;
 
-        sealed unsafe class MockDll : IDisposable
-        {
-            public IntPtr Handle { get; private set; }
-            readonly delegate* unmanaged[Cdecl]<uint, void> fnResetState;
-            readonly delegate* unmanaged[Cdecl]<uint, void> fnSetFlags;
-            readonly delegate* unmanaged[Cdecl]<IntPtr, void> fnSetReentrancyHook;
-            readonly delegate* unmanaged[Cdecl]<IntPtr> fnGetRigRoot;
-            readonly delegate* unmanaged[Cdecl]<IntPtr> fnGetLeftHand;
-            readonly delegate* unmanaged[Cdecl]<uint> fnActiveGcHandles;
-
-            public MockDll(string path)
-            {
-                Handle = NativeLibrary.Load(path);
-                fnResetState = (delegate* unmanaged[Cdecl]<uint, void>)NativeLibrary.GetExport(Handle, "MockResetState");
-                fnSetFlags = (delegate* unmanaged[Cdecl]<uint, void>)NativeLibrary.GetExport(Handle, "MockSetFlags");
-                fnSetReentrancyHook = (delegate* unmanaged[Cdecl]<IntPtr, void>)NativeLibrary.GetExport(Handle, "MockSetReentrancyHook");
-                fnGetRigRoot = (delegate* unmanaged[Cdecl]<IntPtr>)NativeLibrary.GetExport(Handle, "MockGetRigRoot");
-                fnGetLeftHand = (delegate* unmanaged[Cdecl]<IntPtr>)NativeLibrary.GetExport(Handle, "MockGetLeftHand");
-                fnActiveGcHandles = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockActiveGcHandles");
-            }
-
-            public void ResetState(uint flags) => fnResetState(flags);
-            public void SetFlags(uint flags) => fnSetFlags(flags);
-            public void SetReentrancyHook(IntPtr hook) => fnSetReentrancyHook(hook);
-            public IntPtr RigRoot() => fnGetRigRoot();
-            public IntPtr LeftHand() => fnGetLeftHand();
-            public uint ActiveGcHandles() => fnActiveGcHandles();
-
-            public void Dispose()
-            {
-                if (Handle != IntPtr.Zero)
-                {
-                    NativeLibrary.Free(Handle);
-                    Handle = IntPtr.Zero;
-                }
-            }
-        }
-
         static void RunAbiSuite(string runtimeDllPath, string mockDllPath, uint expectedAbiMode)
         {
             string label = expectedAbiMode == 2u ? "Unity6000_Injected" : "Direct2018To2023";
-            using var mock = new MockDll(mockDllPath);
+            using var mock = new RigMockDll(mockDllPath);
             float invSqrt2 = 0.70710678f;
             var vrRoot = new UgevrIl2CppRigPoseNative(2.0f, 1.85f, 3.0f, 0.0f, invSqrt2, 0.0f, invSqrt2);
             var vrLeft = new UgevrIl2CppRigPoseNative(-0.25f, -0.2f, 0.45f, 0.0f, 0.0f, invSqrt2, invSqrt2);
@@ -311,7 +274,7 @@ namespace Ugevr.Il2CppCameraRigTests
         static void RunSessionAdapterSuite(string runtimeDllPath, string mockDllPath, uint expectedAbiMode)
         {
             string label = expectedAbiMode == 2u ? "Session_Unity6000" : "Session_Direct2018To2023";
-            using var mock = new MockDll(mockDllPath);
+            using var mock = new RigMockDll(mockDllPath);
             float invSqrt2 = 0.70710678f;
             var vrRoot = new UgevrIl2CppRigPoseNative(2.0f, 1.85f, 3.0f, 0.0f, invSqrt2, 0.0f, invSqrt2);
             var vrLeft = new UgevrIl2CppRigPoseNative(-0.25f, -0.2f, 0.45f, 0.0f, 0.0f, invSqrt2, invSqrt2);

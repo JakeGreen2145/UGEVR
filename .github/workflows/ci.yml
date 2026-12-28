@@ -22,6 +22,8 @@ jobs:
           python-version: "3.12"
       - run: python -B -m unittest tests.test_distribution_docs tests.test_source_layout -v
       - run: dotnet run --project tests/FrameTimeTracker -c Release
+      - run: ./scripts/Test-Il2CppIcallBridge.ps1
+      - run: ./scripts/Test-Il2CppVrSessionOrchestrator.ps1
       - run: ./scripts/Fetch-Dependencies.ps1
       - run: dotnet run --project tests/ManagedBoundary -c Release
       - run: dotnet build frontend/UGEVR.Frontend -c Release

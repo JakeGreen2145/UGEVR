@@ -183,6 +183,16 @@ void TestUnity2019DirectAndAlternate(HMODULE fakeMod) {
     CHECK(bridge.CameraResetProjectionMatrix(mainCam) == Il2CppOk);
     CHECK(bridge.CameraGetProjectionMatrix(mainCam, &readProj) == Il2CppOk && readProj.m[0] == 1.0f && readProj.m[15] == 1.0f && readProj.m[1] == 0.0f);
 
+    uint8_t enabled = 0;
+    CHECK(bridge.BehaviourSetEnabled(mainCam, 42) == Il2CppOk);
+    CHECK(bridge.BehaviourGetEnabled(mainCam, &enabled) == Il2CppOk && enabled == 1);
+    CHECK(bridge.BehaviourSetEnabled(mainCam, 0) == Il2CppOk);
+    CHECK(bridge.BehaviourGetEnabled(mainCam, &enabled) == Il2CppOk && enabled == 0);
+    CHECK(bridge.BehaviourSetEnabled(mainCam, 1) == Il2CppOk);
+    int32_t mask = 0;
+    CHECK(bridge.CameraSetCullingMask(mainCam, -17) == Il2CppOk);
+    CHECK(bridge.CameraGetCullingMask(mainCam, &mask) == Il2CppOk && mask == -17);
+
     // RenderTexture operations
     void* rt = getRt();
     CHECK(bridge.CameraSetTargetTexture(mainCam, rt) == Il2CppOk);
@@ -207,6 +217,11 @@ void TestUnity2019DirectAndAlternate(HMODULE fakeMod) {
     std::thread worker([&] {
         void* c = nullptr;
         CHECK(bridge.CameraGetMain(&c) == Il2CppWrongThread);
+        // A wrong-thread call must fail before validating pointers or changing outputs.
+        c = mainCam;
+        CHECK(bridge.ComponentGetTransform(mainCam, &c) == Il2CppWrongThread && c == mainCam);
+        CHECK(bridge.BehaviourGetEnabled(nullptr, nullptr) == Il2CppWrongThread);
+        CHECK(bridge.CameraSetProjectionMatrix(nullptr, nullptr) == Il2CppWrongThread);
         CHECK(bridge.Drain() == Il2CppWrongThread);
     });
     worker.join();
@@ -257,6 +272,11 @@ void TestUnity6000MarshalledAbi(HMODULE fakeMod) {
     fb.size = sizeof(Il2CppFallbackTable);
     fb.user = &fbState;
     fb.cameraGetFieldOfView = FallbackCameraGetFov;
+    fb.componentGetTransform = [](void* user, void* managed, void** result) -> Il2CppStatus {
+        CHECK(user && managed && !*result);
+        *result = managed;
+        return Il2CppOk;
+    };
 
     ugevr::Il2CppIcallBridge noMarshall;
     CHECK(noMarshall.BindFromModule(fakeMod, "6000.0.23f1", &fb) == Il2CppOk);
@@ -264,7 +284,10 @@ void TestUnity6000MarshalledAbi(HMODULE fakeMod) {
     CHECK(noMarshall.ReadDiagnostics(&diag) == Il2CppOk);
     CHECK(diag.abiTier == Il2CppAbiUnity6000Marshalled);
     CHECK(diag.marshalledIcallCount == 0);
-    CHECK(diag.fallbackCount == 1);
+    CHECK(diag.fallbackCount == 2);
+    void* fallbackResult = getRt();
+    CHECK(noMarshall.ComponentGetTransform(getCam(), &fallbackResult) == Il2CppOk && fallbackResult == getCam());
+    CHECK(noMarshall.ComponentGetGameObject(getCam(), &fallbackResult) == Il2CppSymbolUnavailable && !fallbackResult);
     float fov = 0.0f;
     CHECK(noMarshall.CameraGetFieldOfView(getCam(), &fov) == Il2CppOk && fov == 82.0f && fbState.fovFallbackCalls == 1);
     void* mainCam = nullptr;
@@ -298,6 +321,11 @@ void TestUnity6000MarshalledAbi(HMODULE fakeMod) {
     // Destroyed Unity object (m_CachedPtr == nullptr) must fail closed before invoking icall.
     Il2CppVec3 pos{};
     CHECK(unity6.TransformGetPosition(&destroyedWrap, &pos) == Il2CppDestroyedObject);
+    tr = mainCam;
+    CHECK(unity6.ComponentGetTransform(&destroyedWrap, &tr) == Il2CppDestroyedObject && !tr);
+    fov = 71.0f;
+    CHECK(unity6.CameraGetFieldOfView(&destroyedWrap, &fov) == Il2CppDestroyedObject && fov == 71.0f);
+    CHECK(unity6.CameraSetFieldOfView(&destroyedWrap, 180.0f) == Il2CppInvalidValue);
     CHECK(unity6.CameraSetTargetTexture(mainCam, &destroyedWrap) == Il2CppDestroyedObject);
     CHECK(mctx.unmarshallCalls > 0 && mctx.marshalCalls > 0);
     CHECK(unity6.Drain() == Il2CppOk);

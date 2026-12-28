@@ -7,6 +7,7 @@
 #include <cmath>
 #include <cstring>
 #include <mutex>
+#include <type_traits>
 
 namespace ugevr {
 
@@ -616,87 +617,83 @@ Il2CppStatus Il2CppIcallBridge::FinishReturnedObject(void* rawReturn, void** out
     return Il2CppOk;
 }
 
-Il2CppStatus Il2CppIcallBridge::ComponentGetTransform(void* component, void** outTransform) const {
+// Only direct calls take native Unity 6 objects. Fallbacks always use the
+// original managed handle and own their output and status.
+Il2CppStatus Il2CppIcallBridge::ReadManagedObject(Il2CppSymbolId id, void* target, void** result,
+    Il2CppStatus(__cdecl* fallback)(void*, void*, void**)) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
-    if (!component || !outTransform) return Il2CppInvalidArgument;
-    *outTransform = nullptr;
-    if (IsDirectSource(sources_[Il2CppSymComponentGetTransform])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(component, &self); s != Il2CppOk) return s;
-        using Fn = void* (__cdecl*)(void*);
-        void* raw = reinterpret_cast<Fn>(resolved_[Il2CppSymComponentGetTransform])(self);
-        return FinishReturnedObject(raw, outTransform);
+    if (!target || !result) return Il2CppInvalidArgument;
+    *result = nullptr;
+    if (sources_[id] == Il2CppSourceFallback) return fallback(fallbacks_.user, target, result);
+    if (!IsDirectSource(sources_[id])) return Il2CppSymbolUnavailable;
+
+    void* self = nullptr;
+    if (const auto status = PrepareTargetSelf(target, &self); status != Il2CppOk) return status;
+    using Fn = void* (__cdecl*)(void*);
+    return FinishReturnedObject(reinterpret_cast<Fn>(resolved_[id])(self), result);
+}
+
+template<class T>
+Il2CppStatus Il2CppIcallBridge::ReadScalar(Il2CppSymbolId id, void* target, T* result,
+    Il2CppStatus(__cdecl* fallback)(void*, void*, T*)) const {
+    if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
+    if (!target || !result) return Il2CppInvalidArgument;
+    if (sources_[id] == Il2CppSourceFallback) return fallback(fallbacks_.user, target, result);
+    if (!IsDirectSource(sources_[id])) return Il2CppSymbolUnavailable;
+
+    void* self = nullptr;
+    if (const auto status = PrepareTargetSelf(target, &self); status != Il2CppOk) return status;
+    using Fn = T(__cdecl*)(void*);
+    const T value = reinterpret_cast<Fn>(resolved_[id])(self);
+    if constexpr (std::is_same_v<T, uint8_t>) {
+        *result = value ? 1u : 0u;
+    } else {
+        *result = value;
     }
-    if (sources_[Il2CppSymComponentGetTransform] == Il2CppSourceFallback) {
-        return fallbacks_.componentGetTransform(fallbacks_.user, component, outTransform);
-    }
-    return Il2CppSymbolUnavailable;
+    return Il2CppOk;
+}
+
+// Setters, injected struct reads and parameterless commands all return void.
+// The caller checks lifecycle, arguments and value ranges before dispatch.
+template<class... Args>
+Il2CppStatus Il2CppIcallBridge::InvokeCheckedVoid(Il2CppSymbolId id, void* target,
+    Il2CppStatus(__cdecl* fallback)(void*, void*, Args...), Args... args) const {
+    if (sources_[id] == Il2CppSourceFallback) return fallback(fallbacks_.user, target, args...);
+    if (!IsDirectSource(sources_[id])) return Il2CppSymbolUnavailable;
+
+    void* self = nullptr;
+    if (const auto status = PrepareTargetSelf(target, &self); status != Il2CppOk) return status;
+    using Fn = void(__cdecl*)(void*, Args...);
+    reinterpret_cast<Fn>(resolved_[id])(self, args...);
+    return Il2CppOk;
+}
+
+Il2CppStatus Il2CppIcallBridge::ComponentGetTransform(void* component, void** outTransform) const {
+    return ReadManagedObject(Il2CppSymComponentGetTransform, component, outTransform,
+        fallbacks_.componentGetTransform);
 }
 
 Il2CppStatus Il2CppIcallBridge::ComponentGetGameObject(void* component, void** outGameObject) const {
-    if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
-    if (!component || !outGameObject) return Il2CppInvalidArgument;
-    *outGameObject = nullptr;
-    if (IsDirectSource(sources_[Il2CppSymComponentGetGameObject])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(component, &self); s != Il2CppOk) return s;
-        using Fn = void* (__cdecl*)(void*);
-        void* raw = reinterpret_cast<Fn>(resolved_[Il2CppSymComponentGetGameObject])(self);
-        return FinishReturnedObject(raw, outGameObject);
-    }
-    if (sources_[Il2CppSymComponentGetGameObject] == Il2CppSourceFallback) {
-        return fallbacks_.componentGetGameObject(fallbacks_.user, component, outGameObject);
-    }
-    return Il2CppSymbolUnavailable;
+    return ReadManagedObject(Il2CppSymComponentGetGameObject, component, outGameObject,
+        fallbacks_.componentGetGameObject);
 }
 
 Il2CppStatus Il2CppIcallBridge::BehaviourGetEnabled(void* behaviour, uint8_t* outEnabled) const {
-    if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
-    if (!behaviour || !outEnabled) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymBehaviourGetEnabled])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(behaviour, &self); s != Il2CppOk) return s;
-        using Fn = uint8_t(__cdecl*)(void*);
-        *outEnabled = reinterpret_cast<Fn>(resolved_[Il2CppSymBehaviourGetEnabled])(self) ? 1u : 0u;
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymBehaviourGetEnabled] == Il2CppSourceFallback) {
-        return fallbacks_.behaviourGetEnabled(fallbacks_.user, behaviour, outEnabled);
-    }
-    return Il2CppSymbolUnavailable;
+    return ReadScalar(Il2CppSymBehaviourGetEnabled, behaviour, outEnabled,
+        fallbacks_.behaviourGetEnabled);
 }
 
 Il2CppStatus Il2CppIcallBridge::BehaviourSetEnabled(void* behaviour, uint8_t enabled) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!behaviour) return Il2CppInvalidArgument;
     const uint8_t norm = enabled ? 1u : 0u;
-    if (IsDirectSource(sources_[Il2CppSymBehaviourSetEnabled])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(behaviour, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*, uint8_t);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymBehaviourSetEnabled])(self, norm);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymBehaviourSetEnabled] == Il2CppSourceFallback) {
-        return fallbacks_.behaviourSetEnabled(fallbacks_.user, behaviour, norm);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymBehaviourSetEnabled, behaviour,
+        fallbacks_.behaviourSetEnabled, norm);
 }
 
 Il2CppStatus Il2CppIcallBridge::BehaviourGetIsActiveAndEnabled(void* behaviour, uint8_t* outActive) const {
-    if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
-    if (!behaviour || !outActive) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymBehaviourGetIsActiveAndEnabled])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(behaviour, &self); s != Il2CppOk) return s;
-        using Fn = uint8_t(__cdecl*)(void*);
-        *outActive = reinterpret_cast<Fn>(resolved_[Il2CppSymBehaviourGetIsActiveAndEnabled])(self) ? 1u : 0u;
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymBehaviourGetIsActiveAndEnabled] == Il2CppSourceFallback) {
-        return fallbacks_.behaviourGetIsActiveAndEnabled(fallbacks_.user, behaviour, outActive);
-    }
-    return Il2CppSymbolUnavailable;
+    return ReadScalar(Il2CppSymBehaviourGetIsActiveAndEnabled, behaviour, outActive,
+        fallbacks_.behaviourGetIsActiveAndEnabled);
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraGetMain(void** outCamera) const {
@@ -715,20 +712,8 @@ Il2CppStatus Il2CppIcallBridge::CameraGetMain(void** outCamera) const {
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraGetTargetTexture(void* camera, void** outTexture) const {
-    if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
-    if (!camera || !outTexture) return Il2CppInvalidArgument;
-    *outTexture = nullptr;
-    if (IsDirectSource(sources_[Il2CppSymCameraGetTargetTexture])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(camera, &self); s != Il2CppOk) return s;
-        using Fn = void* (__cdecl*)(void*);
-        void* raw = reinterpret_cast<Fn>(resolved_[Il2CppSymCameraGetTargetTexture])(self);
-        return FinishReturnedObject(raw, outTexture);
-    }
-    if (sources_[Il2CppSymCameraGetTargetTexture] == Il2CppSourceFallback) {
-        return fallbacks_.cameraGetTargetTexture(fallbacks_.user, camera, outTexture);
-    }
-    return Il2CppSymbolUnavailable;
+    return ReadManagedObject(Il2CppSymCameraGetTargetTexture, camera, outTexture,
+        fallbacks_.cameraGetTargetTexture);
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraSetTargetTexture(void* camera, void* texture) const {
@@ -754,474 +739,201 @@ Il2CppStatus Il2CppIcallBridge::CameraSetTargetTexture(void* camera, void* textu
 Il2CppStatus Il2CppIcallBridge::CameraGetProjectionMatrix(void* camera, Il2CppMat4* outMatrix) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!camera || !outMatrix) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymCameraGetProjectionMatrix])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(camera, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*, Il2CppMat4*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymCameraGetProjectionMatrix])(self, outMatrix);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymCameraGetProjectionMatrix] == Il2CppSourceFallback) {
-        return fallbacks_.cameraGetProjectionMatrix(fallbacks_.user, camera, outMatrix);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymCameraGetProjectionMatrix, camera,
+        fallbacks_.cameraGetProjectionMatrix, outMatrix);
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraSetProjectionMatrix(void* camera, const Il2CppMat4* matrix) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!camera || !matrix) return Il2CppInvalidArgument;
     if (!IsFiniteMat4(*matrix)) return Il2CppInvalidValue;
-    if (IsDirectSource(sources_[Il2CppSymCameraSetProjectionMatrix])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(camera, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*, const Il2CppMat4*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymCameraSetProjectionMatrix])(self, matrix);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymCameraSetProjectionMatrix] == Il2CppSourceFallback) {
-        return fallbacks_.cameraSetProjectionMatrix(fallbacks_.user, camera, matrix);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymCameraSetProjectionMatrix, camera,
+        fallbacks_.cameraSetProjectionMatrix, matrix);
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraResetProjectionMatrix(void* camera) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!camera) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymCameraResetProjectionMatrix])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(camera, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymCameraResetProjectionMatrix])(self);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymCameraResetProjectionMatrix] == Il2CppSourceFallback) {
-        return fallbacks_.cameraResetProjectionMatrix(fallbacks_.user, camera);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymCameraResetProjectionMatrix, camera,
+        fallbacks_.cameraResetProjectionMatrix);
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraGetWorldToCameraMatrix(void* camera, Il2CppMat4* outMatrix) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!camera || !outMatrix) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymCameraGetWorldToCameraMatrix])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(camera, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*, Il2CppMat4*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymCameraGetWorldToCameraMatrix])(self, outMatrix);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymCameraGetWorldToCameraMatrix] == Il2CppSourceFallback) {
-        return fallbacks_.cameraGetWorldToCameraMatrix(fallbacks_.user, camera, outMatrix);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymCameraGetWorldToCameraMatrix, camera,
+        fallbacks_.cameraGetWorldToCameraMatrix, outMatrix);
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraSetWorldToCameraMatrix(void* camera, const Il2CppMat4* matrix) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!camera || !matrix) return Il2CppInvalidArgument;
     if (!IsFiniteMat4(*matrix)) return Il2CppInvalidValue;
-    if (IsDirectSource(sources_[Il2CppSymCameraSetWorldToCameraMatrix])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(camera, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*, const Il2CppMat4*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymCameraSetWorldToCameraMatrix])(self, matrix);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymCameraSetWorldToCameraMatrix] == Il2CppSourceFallback) {
-        return fallbacks_.cameraSetWorldToCameraMatrix(fallbacks_.user, camera, matrix);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymCameraSetWorldToCameraMatrix, camera,
+        fallbacks_.cameraSetWorldToCameraMatrix, matrix);
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraResetWorldToCameraMatrix(void* camera) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!camera) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymCameraResetWorldToCameraMatrix])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(camera, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymCameraResetWorldToCameraMatrix])(self);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymCameraResetWorldToCameraMatrix] == Il2CppSourceFallback) {
-        return fallbacks_.cameraResetWorldToCameraMatrix(fallbacks_.user, camera);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymCameraResetWorldToCameraMatrix, camera,
+        fallbacks_.cameraResetWorldToCameraMatrix);
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraGetCullingMatrix(void* camera, Il2CppMat4* outMatrix) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!camera || !outMatrix) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymCameraGetCullingMatrix])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(camera, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*, Il2CppMat4*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymCameraGetCullingMatrix])(self, outMatrix);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymCameraGetCullingMatrix] == Il2CppSourceFallback) {
-        return fallbacks_.cameraGetCullingMatrix(fallbacks_.user, camera, outMatrix);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymCameraGetCullingMatrix, camera,
+        fallbacks_.cameraGetCullingMatrix, outMatrix);
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraSetCullingMatrix(void* camera, const Il2CppMat4* matrix) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!camera || !matrix) return Il2CppInvalidArgument;
     if (!IsFiniteMat4(*matrix)) return Il2CppInvalidValue;
-    if (IsDirectSource(sources_[Il2CppSymCameraSetCullingMatrix])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(camera, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*, const Il2CppMat4*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymCameraSetCullingMatrix])(self, matrix);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymCameraSetCullingMatrix] == Il2CppSourceFallback) {
-        return fallbacks_.cameraSetCullingMatrix(fallbacks_.user, camera, matrix);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymCameraSetCullingMatrix, camera,
+        fallbacks_.cameraSetCullingMatrix, matrix);
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraResetCullingMatrix(void* camera) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!camera) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymCameraResetCullingMatrix])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(camera, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymCameraResetCullingMatrix])(self);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymCameraResetCullingMatrix] == Il2CppSourceFallback) {
-        return fallbacks_.cameraResetCullingMatrix(fallbacks_.user, camera);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymCameraResetCullingMatrix, camera,
+        fallbacks_.cameraResetCullingMatrix);
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraGetRect(void* camera, Il2CppRect* outRect) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!camera || !outRect) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymCameraGetRect])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(camera, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*, Il2CppRect*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymCameraGetRect])(self, outRect);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymCameraGetRect] == Il2CppSourceFallback) {
-        return fallbacks_.cameraGetRect(fallbacks_.user, camera, outRect);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymCameraGetRect, camera,
+        fallbacks_.cameraGetRect, outRect);
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraSetRect(void* camera, const Il2CppRect* rect) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!camera || !rect) return Il2CppInvalidArgument;
     if (!IsValidRect(*rect)) return Il2CppInvalidValue;
-    if (IsDirectSource(sources_[Il2CppSymCameraSetRect])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(camera, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*, const Il2CppRect*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymCameraSetRect])(self, rect);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymCameraSetRect] == Il2CppSourceFallback) {
-        return fallbacks_.cameraSetRect(fallbacks_.user, camera, rect);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymCameraSetRect, camera,
+        fallbacks_.cameraSetRect, rect);
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraGetFieldOfView(void* camera, float* outFov) const {
-    if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
-    if (!camera || !outFov) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymCameraGetFieldOfView])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(camera, &self); s != Il2CppOk) return s;
-        using Fn = float(__cdecl*)(void*);
-        *outFov = reinterpret_cast<Fn>(resolved_[Il2CppSymCameraGetFieldOfView])(self);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymCameraGetFieldOfView] == Il2CppSourceFallback) {
-        return fallbacks_.cameraGetFieldOfView(fallbacks_.user, camera, outFov);
-    }
-    return Il2CppSymbolUnavailable;
+    return ReadScalar(Il2CppSymCameraGetFieldOfView, camera, outFov,
+        fallbacks_.cameraGetFieldOfView);
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraSetFieldOfView(void* camera, float fov) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!camera) return Il2CppInvalidArgument;
     if (!IsValidFov(fov)) return Il2CppInvalidValue;
-    if (IsDirectSource(sources_[Il2CppSymCameraSetFieldOfView])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(camera, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*, float);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymCameraSetFieldOfView])(self, fov);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymCameraSetFieldOfView] == Il2CppSourceFallback) {
-        return fallbacks_.cameraSetFieldOfView(fallbacks_.user, camera, fov);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymCameraSetFieldOfView, camera,
+        fallbacks_.cameraSetFieldOfView, fov);
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraGetNearClipPlane(void* camera, float* outNear) const {
-    if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
-    if (!camera || !outNear) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymCameraGetNearClipPlane])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(camera, &self); s != Il2CppOk) return s;
-        using Fn = float(__cdecl*)(void*);
-        *outNear = reinterpret_cast<Fn>(resolved_[Il2CppSymCameraGetNearClipPlane])(self);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymCameraGetNearClipPlane] == Il2CppSourceFallback) {
-        return fallbacks_.cameraGetNearClipPlane(fallbacks_.user, camera, outNear);
-    }
-    return Il2CppSymbolUnavailable;
+    return ReadScalar(Il2CppSymCameraGetNearClipPlane, camera, outNear,
+        fallbacks_.cameraGetNearClipPlane);
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraGetFarClipPlane(void* camera, float* outFar) const {
-    if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
-    if (!camera || !outFar) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymCameraGetFarClipPlane])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(camera, &self); s != Il2CppOk) return s;
-        using Fn = float(__cdecl*)(void*);
-        *outFar = reinterpret_cast<Fn>(resolved_[Il2CppSymCameraGetFarClipPlane])(self);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymCameraGetFarClipPlane] == Il2CppSourceFallback) {
-        return fallbacks_.cameraGetFarClipPlane(fallbacks_.user, camera, outFar);
-    }
-    return Il2CppSymbolUnavailable;
+    return ReadScalar(Il2CppSymCameraGetFarClipPlane, camera, outFar,
+        fallbacks_.cameraGetFarClipPlane);
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraGetCullingMask(void* camera, int32_t* outMask) const {
-    if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
-    if (!camera || !outMask) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymCameraGetCullingMask])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(camera, &self); s != Il2CppOk) return s;
-        using Fn = int32_t(__cdecl*)(void*);
-        *outMask = reinterpret_cast<Fn>(resolved_[Il2CppSymCameraGetCullingMask])(self);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymCameraGetCullingMask] == Il2CppSourceFallback) {
-        return fallbacks_.cameraGetCullingMask(fallbacks_.user, camera, outMask);
-    }
-    return Il2CppSymbolUnavailable;
+    return ReadScalar(Il2CppSymCameraGetCullingMask, camera, outMask,
+        fallbacks_.cameraGetCullingMask);
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraSetCullingMask(void* camera, int32_t mask) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!camera) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymCameraSetCullingMask])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(camera, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*, int32_t);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymCameraSetCullingMask])(self, mask);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymCameraSetCullingMask] == Il2CppSourceFallback) {
-        return fallbacks_.cameraSetCullingMask(fallbacks_.user, camera, mask);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymCameraSetCullingMask, camera,
+        fallbacks_.cameraSetCullingMask, mask);
 }
 
 Il2CppStatus Il2CppIcallBridge::CameraRender(void* camera) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!camera) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymCameraRender])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(camera, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymCameraRender])(self);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymCameraRender] == Il2CppSourceFallback) {
-        return fallbacks_.cameraRender(fallbacks_.user, camera);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymCameraRender, camera,
+        fallbacks_.cameraRender);
 }
 
 Il2CppStatus Il2CppIcallBridge::TransformGetPosition(void* transform, Il2CppVec3* outPosition) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!transform || !outPosition) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymTransformGetPosition])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(transform, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*, Il2CppVec3*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymTransformGetPosition])(self, outPosition);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymTransformGetPosition] == Il2CppSourceFallback) {
-        return fallbacks_.transformGetPosition(fallbacks_.user, transform, outPosition);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymTransformGetPosition, transform,
+        fallbacks_.transformGetPosition, outPosition);
 }
 
 Il2CppStatus Il2CppIcallBridge::TransformSetPosition(void* transform, const Il2CppVec3* position) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!transform || !position) return Il2CppInvalidArgument;
     if (!IsFiniteVec3(*position)) return Il2CppInvalidValue;
-    if (IsDirectSource(sources_[Il2CppSymTransformSetPosition])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(transform, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*, const Il2CppVec3*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymTransformSetPosition])(self, position);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymTransformSetPosition] == Il2CppSourceFallback) {
-        return fallbacks_.transformSetPosition(fallbacks_.user, transform, position);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymTransformSetPosition, transform,
+        fallbacks_.transformSetPosition, position);
 }
 
 Il2CppStatus Il2CppIcallBridge::TransformGetRotation(void* transform, Il2CppQuat* outRotation) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!transform || !outRotation) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymTransformGetRotation])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(transform, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*, Il2CppQuat*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymTransformGetRotation])(self, outRotation);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymTransformGetRotation] == Il2CppSourceFallback) {
-        return fallbacks_.transformGetRotation(fallbacks_.user, transform, outRotation);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymTransformGetRotation, transform,
+        fallbacks_.transformGetRotation, outRotation);
 }
 
 Il2CppStatus Il2CppIcallBridge::TransformSetRotation(void* transform, const Il2CppQuat* rotation) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!transform || !rotation) return Il2CppInvalidArgument;
     if (!IsValidUnitQuat(*rotation)) return Il2CppInvalidValue;
-    if (IsDirectSource(sources_[Il2CppSymTransformSetRotation])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(transform, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*, const Il2CppQuat*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymTransformSetRotation])(self, rotation);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymTransformSetRotation] == Il2CppSourceFallback) {
-        return fallbacks_.transformSetRotation(fallbacks_.user, transform, rotation);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymTransformSetRotation, transform,
+        fallbacks_.transformSetRotation, rotation);
 }
 
 Il2CppStatus Il2CppIcallBridge::TransformGetLocalPosition(void* transform, Il2CppVec3* outPosition) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!transform || !outPosition) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymTransformGetLocalPosition])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(transform, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*, Il2CppVec3*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymTransformGetLocalPosition])(self, outPosition);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymTransformGetLocalPosition] == Il2CppSourceFallback) {
-        return fallbacks_.transformGetLocalPosition(fallbacks_.user, transform, outPosition);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymTransformGetLocalPosition, transform,
+        fallbacks_.transformGetLocalPosition, outPosition);
 }
 
 Il2CppStatus Il2CppIcallBridge::TransformSetLocalPosition(void* transform, const Il2CppVec3* position) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!transform || !position) return Il2CppInvalidArgument;
     if (!IsFiniteVec3(*position)) return Il2CppInvalidValue;
-    if (IsDirectSource(sources_[Il2CppSymTransformSetLocalPosition])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(transform, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*, const Il2CppVec3*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymTransformSetLocalPosition])(self, position);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymTransformSetLocalPosition] == Il2CppSourceFallback) {
-        return fallbacks_.transformSetLocalPosition(fallbacks_.user, transform, position);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymTransformSetLocalPosition, transform,
+        fallbacks_.transformSetLocalPosition, position);
 }
 
 Il2CppStatus Il2CppIcallBridge::TransformGetLocalRotation(void* transform, Il2CppQuat* outRotation) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!transform || !outRotation) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymTransformGetLocalRotation])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(transform, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*, Il2CppQuat*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymTransformGetLocalRotation])(self, outRotation);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymTransformGetLocalRotation] == Il2CppSourceFallback) {
-        return fallbacks_.transformGetLocalRotation(fallbacks_.user, transform, outRotation);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymTransformGetLocalRotation, transform,
+        fallbacks_.transformGetLocalRotation, outRotation);
 }
 
 Il2CppStatus Il2CppIcallBridge::TransformSetLocalRotation(void* transform, const Il2CppQuat* rotation) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!transform || !rotation) return Il2CppInvalidArgument;
     if (!IsValidUnitQuat(*rotation)) return Il2CppInvalidValue;
-    if (IsDirectSource(sources_[Il2CppSymTransformSetLocalRotation])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(transform, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*, const Il2CppQuat*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymTransformSetLocalRotation])(self, rotation);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymTransformSetLocalRotation] == Il2CppSourceFallback) {
-        return fallbacks_.transformSetLocalRotation(fallbacks_.user, transform, rotation);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymTransformSetLocalRotation, transform,
+        fallbacks_.transformSetLocalRotation, rotation);
 }
 
 Il2CppStatus Il2CppIcallBridge::RenderTextureCreate(void* renderTexture, uint8_t* outCreated) const {
-    if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
-    if (!renderTexture || !outCreated) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymRenderTextureCreate])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(renderTexture, &self); s != Il2CppOk) return s;
-        using Fn = uint8_t(__cdecl*)(void*);
-        *outCreated = reinterpret_cast<Fn>(resolved_[Il2CppSymRenderTextureCreate])(self) ? 1u : 0u;
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymRenderTextureCreate] == Il2CppSourceFallback) {
-        return fallbacks_.renderTextureCreate(fallbacks_.user, renderTexture, outCreated);
-    }
-    return Il2CppSymbolUnavailable;
+    return ReadScalar(Il2CppSymRenderTextureCreate, renderTexture, outCreated,
+        fallbacks_.renderTextureCreate);
 }
 
 Il2CppStatus Il2CppIcallBridge::RenderTextureRelease(void* renderTexture) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!renderTexture) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymRenderTextureRelease])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(renderTexture, &self); s != Il2CppOk) return s;
-        using Fn = void(__cdecl*)(void*);
-        reinterpret_cast<Fn>(resolved_[Il2CppSymRenderTextureRelease])(self);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymRenderTextureRelease] == Il2CppSourceFallback) {
-        return fallbacks_.renderTextureRelease(fallbacks_.user, renderTexture);
-    }
-    return Il2CppSymbolUnavailable;
+    return InvokeCheckedVoid(Il2CppSymRenderTextureRelease, renderTexture,
+        fallbacks_.renderTextureRelease);
 }
 
 Il2CppStatus Il2CppIcallBridge::RenderTextureIsCreated(void* renderTexture, uint8_t* outCreated) const {
-    if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
-    if (!renderTexture || !outCreated) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymRenderTextureIsCreated])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(renderTexture, &self); s != Il2CppOk) return s;
-        using Fn = uint8_t(__cdecl*)(void*);
-        *outCreated = reinterpret_cast<Fn>(resolved_[Il2CppSymRenderTextureIsCreated])(self) ? 1u : 0u;
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymRenderTextureIsCreated] == Il2CppSourceFallback) {
-        return fallbacks_.renderTextureIsCreated(fallbacks_.user, renderTexture, outCreated);
-    }
-    return Il2CppSymbolUnavailable;
+    return ReadScalar(Il2CppSymRenderTextureIsCreated, renderTexture, outCreated,
+        fallbacks_.renderTextureIsCreated);
 }
 
 Il2CppStatus Il2CppIcallBridge::TextureGetNativeTexturePtr(void* texture, void** outPtr) const {
@@ -1242,35 +954,13 @@ Il2CppStatus Il2CppIcallBridge::TextureGetNativeTexturePtr(void* texture, void**
 }
 
 Il2CppStatus Il2CppIcallBridge::TextureGetWidth(void* texture, int32_t* outWidth) const {
-    if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
-    if (!texture || !outWidth) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymTextureGetWidth])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(texture, &self); s != Il2CppOk) return s;
-        using Fn = int32_t(__cdecl*)(void*);
-        *outWidth = reinterpret_cast<Fn>(resolved_[Il2CppSymTextureGetWidth])(self);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymTextureGetWidth] == Il2CppSourceFallback) {
-        return fallbacks_.textureGetWidth(fallbacks_.user, texture, outWidth);
-    }
-    return Il2CppSymbolUnavailable;
+    return ReadScalar(Il2CppSymTextureGetWidth, texture, outWidth,
+        fallbacks_.textureGetWidth);
 }
 
 Il2CppStatus Il2CppIcallBridge::TextureGetHeight(void* texture, int32_t* outHeight) const {
-    if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
-    if (!texture || !outHeight) return Il2CppInvalidArgument;
-    if (IsDirectSource(sources_[Il2CppSymTextureGetHeight])) {
-        void* self = nullptr;
-        if (const auto s = PrepareTargetSelf(texture, &self); s != Il2CppOk) return s;
-        using Fn = int32_t(__cdecl*)(void*);
-        *outHeight = reinterpret_cast<Fn>(resolved_[Il2CppSymTextureGetHeight])(self);
-        return Il2CppOk;
-    }
-    if (sources_[Il2CppSymTextureGetHeight] == Il2CppSourceFallback) {
-        return fallbacks_.textureGetHeight(fallbacks_.user, texture, outHeight);
-    }
-    return Il2CppSymbolUnavailable;
+    return ReadScalar(Il2CppSymTextureGetHeight, texture, outHeight,
+        fallbacks_.textureGetHeight);
 }
 
 } // namespace ugevr

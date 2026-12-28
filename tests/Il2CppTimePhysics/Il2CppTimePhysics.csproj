@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <Import Project="../Il2CppContract.props" />
   <ItemGroup>
+    <Compile Include="../fixtures/Il2Cpp/TimeMockDll.cs" />
     <Compile Include="../../adapters/Il2Cpp/Il2CppTimeAndPhysicsClient.cs" />
   </ItemGroup>
 </Project>

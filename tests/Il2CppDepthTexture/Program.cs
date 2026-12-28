@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Ugevr.Il2Cpp;
+using Ugevr.Il2CppTests;
 
 namespace Ugevr.Il2CppDepthTextureTests
 {
@@ -76,62 +77,10 @@ namespace Ugevr.Il2CppDepthTextureTests
             if (!condition) throw new InvalidOperationException("ASSERT FAILED: " + message);
         }
 
-        sealed unsafe class MockDll : IDisposable
-        {
-            public IntPtr Handle { get; private set; }
-            public IntPtr MarshalNativeToManaged { get; }
-            readonly delegate* unmanaged[Cdecl]<uint, void> fnResetState;
-            readonly delegate* unmanaged[Cdecl]<uint, void> fnSetFlags;
-            readonly delegate* unmanaged[Cdecl]<IntPtr, void> fnSetReentrancyHook;
-            readonly delegate* unmanaged[Cdecl]<IntPtr> fnGetMainCamera;
-            readonly delegate* unmanaged[Cdecl]<IntPtr> fnGetOverlayCamera;
-            readonly delegate* unmanaged[Cdecl]<void> fnReplaceMainCameraNativePtr;
-            readonly delegate* unmanaged[Cdecl]<uint> fnGetReplacementSetterCalls;
-            readonly delegate* unmanaged[Cdecl]<uint> fnActiveGcHandles;
-            readonly delegate* unmanaged[Cdecl]<uint> fnStringNewCalls;
-            readonly delegate* unmanaged[Cdecl]<uint> fnPropertyToIdCalls;
-
-            public MockDll(string path)
-            {
-                Handle = NativeLibrary.Load(path);
-                MarshalNativeToManaged = NativeLibrary.GetExport(Handle, "MockMarshalNativeToManaged");
-                fnResetState = (delegate* unmanaged[Cdecl]<uint, void>)NativeLibrary.GetExport(Handle, "MockResetState");
-                fnSetFlags = (delegate* unmanaged[Cdecl]<uint, void>)NativeLibrary.GetExport(Handle, "MockSetFlags");
-                fnSetReentrancyHook = (delegate* unmanaged[Cdecl]<IntPtr, void>)NativeLibrary.GetExport(Handle, "MockSetReentrancyHook");
-                fnGetMainCamera = (delegate* unmanaged[Cdecl]<IntPtr>)NativeLibrary.GetExport(Handle, "MockGetMainCamera");
-                fnGetOverlayCamera = (delegate* unmanaged[Cdecl]<IntPtr>)NativeLibrary.GetExport(Handle, "MockGetOverlayCamera");
-                fnReplaceMainCameraNativePtr = (delegate* unmanaged[Cdecl]<void>)NativeLibrary.GetExport(Handle, "MockReplaceMainCameraNativePtr");
-                fnGetReplacementSetterCalls = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockGetReplacementSetterCalls");
-                fnActiveGcHandles = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockActiveGcHandles");
-                fnStringNewCalls = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockStringNewCalls");
-                fnPropertyToIdCalls = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockPropertyToIdCalls");
-            }
-
-            public void ResetState(uint flags) => fnResetState(flags);
-            public void SetFlags(uint flags) => fnSetFlags(flags);
-            public void SetReentrancyHook(IntPtr hook) => fnSetReentrancyHook(hook);
-            public IntPtr GetMainCamera() => fnGetMainCamera();
-            public IntPtr GetOverlayCamera() => fnGetOverlayCamera();
-            public void ReplaceMainCameraNativePtr() => fnReplaceMainCameraNativePtr();
-            public uint GetReplacementSetterCalls() => fnGetReplacementSetterCalls();
-            public uint ActiveGcHandles() => fnActiveGcHandles();
-            public uint StringNewCalls() => fnStringNewCalls();
-            public uint PropertyToIdCalls() => fnPropertyToIdCalls();
-
-            public void Dispose()
-            {
-                if (Handle != IntPtr.Zero)
-                {
-                    NativeLibrary.Free(Handle);
-                    Handle = IntPtr.Zero;
-                }
-            }
-        }
-
         static void RunSuite(string runtimeDllPath, string mockDllPath, bool isUnity6000)
         {
             string label = isUnity6000 ? "Unity6000_Injected" : "Direct2018To2023";
-            using var mock = new MockDll(mockDllPath);
+            using var mock = new DepthMockDll(mockDllPath);
             IntPtr marshalFn = isUnity6000 ? mock.MarshalNativeToManaged : IntPtr.Zero;
 
             // 1. ABI/size validation + reversible depthTextureMode + QueryGlobalTextures + 1,000-frame 0 B allocs.

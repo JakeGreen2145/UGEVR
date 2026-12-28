@@ -3,6 +3,7 @@ using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using System.Threading;
 using Ugevr.Il2Cpp;
+using Ugevr.Il2CppTests;
 
 namespace Ugevr.Il2CppAudioListenerTests
 {
@@ -94,62 +95,10 @@ namespace Ugevr.Il2CppAudioListenerTests
             return p;
         }
 
-        sealed unsafe class MockDll : IDisposable
-        {
-            public IntPtr Handle { get; private set; }
-            public IntPtr MarshalNativeToManaged { get; }
-            readonly delegate* unmanaged[Cdecl]<uint, void> fnResetState;
-            readonly delegate* unmanaged[Cdecl]<uint, void> fnSetFlags;
-            readonly delegate* unmanaged[Cdecl]<IntPtr, void> fnSetReentrancyHook;
-            readonly delegate* unmanaged[Cdecl]<IntPtr> fnGetActiveListener;
-            readonly delegate* unmanaged[Cdecl]<void> fnReplaceActiveTransformNativePtr;
-            readonly delegate* unmanaged[Cdecl]<uint> fnGetReplacementSetterCalls;
-            readonly delegate* unmanaged[Cdecl]<uint> fnGetDisabledSetterCalls;
-            readonly delegate* unmanaged[Cdecl]<uint> fnGetActiveSetterCalls;
-            readonly delegate* unmanaged[Cdecl]<uint> fnActiveGcHandles;
-            readonly delegate* unmanaged[Cdecl]<uint> fnFindObjectsCalls;
-
-            public MockDll(string path)
-            {
-                Handle = NativeLibrary.Load(path);
-                MarshalNativeToManaged = NativeLibrary.GetExport(Handle, "MockMarshalNativeToManaged");
-                fnResetState = (delegate* unmanaged[Cdecl]<uint, void>)NativeLibrary.GetExport(Handle, "MockResetState");
-                fnSetFlags = (delegate* unmanaged[Cdecl]<uint, void>)NativeLibrary.GetExport(Handle, "MockSetFlags");
-                fnSetReentrancyHook = (delegate* unmanaged[Cdecl]<IntPtr, void>)NativeLibrary.GetExport(Handle, "MockSetReentrancyHook");
-                fnGetActiveListener = (delegate* unmanaged[Cdecl]<IntPtr>)NativeLibrary.GetExport(Handle, "MockGetActiveListener");
-                fnReplaceActiveTransformNativePtr = (delegate* unmanaged[Cdecl]<void>)NativeLibrary.GetExport(Handle, "MockReplaceActiveTransformNativePtr");
-                fnGetReplacementSetterCalls = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockGetReplacementSetterCalls");
-                fnGetDisabledSetterCalls = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockGetDisabledSetterCalls");
-                fnGetActiveSetterCalls = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockGetActiveSetterCalls");
-                fnActiveGcHandles = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockActiveGcHandles");
-                fnFindObjectsCalls = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(Handle, "MockFindObjectsCalls");
-            }
-
-            public void ResetState(uint flags) => fnResetState(flags);
-            public void SetFlags(uint flags) => fnSetFlags(flags);
-            public void SetReentrancyHook(IntPtr hook) => fnSetReentrancyHook(hook);
-            public IntPtr GetActiveListener() => fnGetActiveListener();
-            public void ReplaceActiveTransformNativePtr() => fnReplaceActiveTransformNativePtr();
-            public uint GetReplacementSetterCalls() => fnGetReplacementSetterCalls();
-            public uint GetDisabledSetterCalls() => fnGetDisabledSetterCalls();
-            public uint GetActiveSetterCalls() => fnGetActiveSetterCalls();
-            public uint ActiveGcHandles() => fnActiveGcHandles();
-            public uint FindObjectsCalls() => fnFindObjectsCalls();
-
-            public void Dispose()
-            {
-                if (Handle != IntPtr.Zero)
-                {
-                    NativeLibrary.Free(Handle);
-                    Handle = IntPtr.Zero;
-                }
-            }
-        }
-
         static void RunSuite(string runtimeDllPath, string mockDllPath, bool isUnity6000)
         {
             string label = isUnity6000 ? "Unity6000_Injected" : "Direct2018To2023";
-            using var mock = new MockDll(mockDllPath);
+            using var mock = new AudioMockDll(mockDllPath);
             IntPtr marshalFn = isUnity6000 ? mock.MarshalNativeToManaged : IntPtr.Zero;
 
             // 1. ABI/size validation + discovery + reversible HMD pose sync + 1,000-frame 0 B allocs.

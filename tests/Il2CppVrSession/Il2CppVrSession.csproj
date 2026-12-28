@@ -1,6 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <Import Project="../Il2CppContract.props" />
   <ItemGroup>
+    <Compile Include="../fixtures/Il2Cpp/*MockDll.cs" />
     <Compile Include="../../adapters/Il2Cpp/Il2Cpp*Client.cs" />
     <Compile Include="../../adapters/Il2Cpp/Il2Cpp*SessionAdapter.cs" />
     <Compile Include="../../adapters/Il2Cpp/Il2CppIcallBridge.cs" />
