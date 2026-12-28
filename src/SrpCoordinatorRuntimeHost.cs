@@ -622,6 +622,7 @@ namespace Ugevr
             var choke = coordinator.Chokepoint;
             var cull = coordinator.CullSession;
             var shadow = coordinator.ShadowController;
+            var bridge = reuse.SingleContextBridge;
 
             return new SrpCoordinatorDiagnostics(
                 choke.Descriptor.Kind,
@@ -684,7 +685,9 @@ namespace Ugevr
                 LastFoveationTier,
                 LastFoveationAggressiveness,
                 performance != null ? performance.PairSamples : 0,
-                performance != null ? performance.Scale.ApplyCount : 0);
+                performance != null ? performance.Scale.ApplyCount : 0,
+                bridge?.PairsCompleted ?? 0, bridge?.Fallbacks ?? 0,
+                leftCullFallback, rightCullFallback);
         }
 
         public bool TryRecordStereoFrameTimeMs(float frameTimeMs, out SrpStereoQualityRecommendation recommendation) =>
@@ -848,20 +851,10 @@ namespace Ugevr
             LogDiagnostics();
         }
 
-        string FormatCheckpoint()
-        {
-            var bridge = reuse.SingleContextBridge;
-            return SrpCoordinatorDiagnostics.FormatLine(BuildDiagnosticsSnapshot()) +
-                " singleContextPairs=" + (bridge?.PairsCompleted ?? 0) +
-                " singleContextFallbacks=" + (bridge?.Fallbacks ?? 0) +
-                " leftCullFallback=" + (leftCullFallback ?? "none") +
-                " rightCullFallback=" + (rightCullFallback ?? "none");
-        }
-
         void LogDiagnostics()
         {
             if (logInfo == null || disposed) return;
-            try { logInfo(FormatCheckpoint()); }
+            try { logInfo(SrpCoordinatorDiagnostics.FormatLine(BuildDiagnosticsSnapshot())); }
             catch { }
         }
 
@@ -1084,7 +1077,7 @@ namespace Ugevr
                 LastFaultMessage = stage + ": " + LastFaultException.Message;
                 if (logInfo != null && !disposed)
                 {
-                    try { logInfo(FormatCheckpoint()); }
+                    try { logInfo(SrpCoordinatorDiagnostics.FormatLine(BuildDiagnosticsSnapshot())); }
                     catch { }
                 }
             }

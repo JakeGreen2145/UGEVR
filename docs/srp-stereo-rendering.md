@@ -273,10 +273,9 @@ The [pair validator](../src/SrpPairValidation.cs) checks eye targets, viewports 
     reference-type `HDCullingResults` layouts, strictly validates every field:
     copies unmanaged/`CullingResults` value fields and deep-copies single-`List<T>`
     probe wrappers (such as `HDProbeCullingResults.m_VisibleProbes`) into Eye 1's
-    own pooled container without aliasing, and fails closed (`TryInstall` returns
-    `null`) when uncopyable pooled reference fields (such as
-    `DecalSystem.CullResult decalCullResults`) are present rather than dropping
-    decals or aliasing pooled containers. Invokes
+    own pooled container. On recognized HDRP decal layouts, the bridge rents
+    independent right-eye sets and copies the visible decal indices. Unknown
+    fields or pool contracts prevent installation. Invokes
     `SkyManager.UpdateCurrentSkySettings(hdCamera)` when present.
 
 ### Single-Context SRP Stereo (`src/SrpSingleContextStereo.cs`)
@@ -327,12 +326,15 @@ The [pair validator](../src/SrpPairValidation.cs) checks eye targets, viewports 
     per-eye adapters (`overlays`, `rootEye`, `jitter`, `taa`, `eyeShadows`,
     `singleViewScript`, `eyeHdr`, `useEyeCullingMatrix`, `restoreBorrowedCameraCurrent`,
     or `pairCaptureEnabled`) are active in `OpenVrEyes`.
-  * On HDRP 14 layouts carrying uncopyable pooled `DecalSystem.CullResult
-    decalCullResults`, `HdrpCullResultsBridge` continues to fail closed
-    (`cullBridgeReady=false`, never dropping decals or aliasing pooled
-    containers), and `SrpSingleContextStereoBridge` likewise declines
-    installation when no cull bridge is active so RenderGraph shadow reuse
-    runs on the standard two-pass path (`cullHits=0`).
+  * A completed single-context pair can still run two culls. In
+    `SRP_COORDINATOR_STATS`, compare `singleContextPairs` with `cullHits`.
+    `leftCullFallback=OcclusionCullingActive` means one eye's occlusion
+    results could hide objects visible to the other. No union result is
+    available for the right eye in this case.
+  * On OpenVR, `Rendering.DisableOcclusionCulling = true` disables occlusion
+    during eye rendering and allows eligible cameras to share a union cull.
+    This can increase geometry work in occluded scenes. Measure in gameplay
+    before opting in. The default preserves the camera's occlusion setting.
   * If expansion does not occur on a frame, `SrpSingleContextEyeSession` returns
     `LeftEyeOnlyFallback` and falls back seamlessly to rendering Eye 1 via the
     standard per-eye `Camera.Render()` path.

@@ -1481,6 +1481,9 @@ static class SrpSingleContextStereoChecks
                 SrpCoordinatorDiagnostics diag;
                 host.TryReadDiagnostics(out diag);
                 assert(diag.SharedCullHits == 1 && diag.SharedCullFallbacks == 0, "HDRP 14 recorded cullHits=1");
+                assert(diag.SingleContextPairs == 1 && diag.SingleContextFallbacks == 0 &&
+                    SrpCoordinatorDiagnostics.FormatLine(diag).Contains("singleContextPairs=1 singleContextFallbacks=0 leftCullFallback=none rightCullFallback=none"),
+                    "HDRP 14 reports completed camera pairs separately from reuse decisions");
 
                 var version = Application.unityVersion;
                 var previousRender = Camera.PipelineRender;

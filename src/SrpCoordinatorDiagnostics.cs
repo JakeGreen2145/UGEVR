@@ -24,6 +24,8 @@ namespace Ugevr
         public readonly long PairsStarted;
         public readonly long SharedCullHits;
         public readonly long SharedCullFallbacks;
+        public readonly long SingleContextPairs, SingleContextFallbacks;
+        public readonly string LeftCullFallback, RightCullFallback;
         public readonly long CullHandoffsCaptured;
         public readonly long CullHandoffsApplied;
         public readonly bool HasActiveCullReuse;
@@ -131,7 +133,11 @@ namespace Ugevr
             SrpFoveationTier lastFoveationTier = SrpFoveationTier.Disabled,
             SrpFoveationAggressiveness lastFoveationAggressiveness = SrpFoveationAggressiveness.Off,
             long performancePairSamples = 0,
-            long renderScaleChanges = 0)
+            long renderScaleChanges = 0,
+            long singleContextPairs = 0,
+            long singleContextFallbacks = 0,
+            string leftCullFallback = null,
+            string rightCullFallback = null)
         {
             PipelineKind = pipelineKind;
             Active = active;
@@ -149,6 +155,10 @@ namespace Ugevr
             PairsStarted = pairsStarted;
             SharedCullHits = sharedCullHits;
             SharedCullFallbacks = sharedCullFallbacks;
+            SingleContextPairs = singleContextPairs;
+            SingleContextFallbacks = singleContextFallbacks;
+            LeftCullFallback = leftCullFallback;
+            RightCullFallback = rightCullFallback;
             CullHandoffsCaptured = cullHandoffsCaptured;
             CullHandoffsApplied = cullHandoffsApplied;
             HasActiveCullReuse = hasActiveCullReuse;
@@ -222,6 +232,10 @@ namespace Ugevr
             sb.Append(" postFxMutated=").Append(d.PostFxGameMutatedCount.ToString(CultureInfo.InvariantCulture));
             sb.Append(" cullHits=").Append(d.SharedCullHits.ToString(CultureInfo.InvariantCulture));
             sb.Append(" cullFallbacks=").Append(d.SharedCullFallbacks.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" singleContextPairs=").Append(d.SingleContextPairs.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" singleContextFallbacks=").Append(d.SingleContextFallbacks.ToString(CultureInfo.InvariantCulture));
+            sb.Append(" leftCullFallback=").Append(d.LeftCullFallback ?? "none");
+            sb.Append(" rightCullFallback=").Append(d.RightCullFallback ?? "none");
             sb.Append(" cullHandoffsCaptured=").Append(d.CullHandoffsCaptured.ToString(CultureInfo.InvariantCulture));
             sb.Append(" cullHandoffsApplied=").Append(d.CullHandoffsApplied.ToString(CultureInfo.InvariantCulture));
             sb.Append(" cullReuseActive=").Append(d.HasActiveCullReuse ? "true" : "false");
