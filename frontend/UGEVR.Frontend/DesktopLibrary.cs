@@ -244,7 +244,8 @@ internal static partial class Program
                     var manifests = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
                         "Epic", "EpicGamesLauncher", "Data", "Manifests");
                     return StoreGameDiscovery.DiscoverEpic(manifests)
-                        .Concat(StoreGameDiscovery.DiscoverGog(StoreGameDiscovery.GogInstalls())).ToArray();
+                        .Concat(StoreGameDiscovery.DiscoverGog(StoreGameDiscovery.GogInstalls()))
+                        .Concat(StoreGameDiscovery.DiscoverXbox()).ToArray();
                 }, token);
                 if (IsDisposed || token.IsCancellationRequested) return;
                 var saved = library.Read().Games;
