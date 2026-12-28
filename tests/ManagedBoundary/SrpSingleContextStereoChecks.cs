@@ -1442,6 +1442,73 @@ static class SrpSingleContextStereoChecks
                         "Foreign probe camera cannot steal right-eye cull and disarms reuse so Eye 1 runs native TryCull");
                 }
 
+                // 2d-ii. Regression (R5 P1 #1): Reversed HDRP eye completion order (EndCameraRendering(eye1)
+                // before EndCameraRendering(eye0)) MUST fault and return FailedMidPair.
+                ++Time.frameCount;
+                using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                {
+                    var reversedOutcome = session.Execute(
+                        host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                        renderEye0: () =>
+                        {
+                            var cams = new[] { eye0 };
+                            backend.InvokeRenderArray(renderMethod, ref cams, batch =>
+                            {
+                                var ctx = default(FakeScriptableRenderContext);
+                                var cp = new FakeScriptableCullingParameters();
+                                var r0 = default(FakeHdrp7CullingResults);
+                                var r1 = default(FakeHdrp7CullingResults);
+                                tryCullDel(batch[0], hd0, ctx, sky, cp, asset, ref r0);
+                                tryCullDel(batch[1], hd1, ctx, sky, cp, asset, ref r1);
+                                // Reversed order: Eye 1 ends before Eye 0!
+                                FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[1]);
+                                FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
+                            });
+                        });
+                    assert(reversedOutcome == SrpSingleContextOutcome.FailedMidPair,
+                        "HDRP reversed EndCameraRendering(eye1) before EndCameraRendering(eye0) returns FailedMidPair");
+                }
+
+                // 2d-iii. Regression (R5 P1 #2): HDRP cull-hit skips Eye 1's native TryCull begin callback;
+                // redirecting Eye 1's targetTexture before Eye 0 ends and restoring it before Eye 1 ends
+                // MUST be caught right before opening Eye 1's lease and return FailedMidPair.
+                ++Time.frameCount;
+                var hdrpTempRt = new RenderTexture { width = 64, height = 64 };
+                using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                {
+                    var hdrpRedirectOutcome = session.Execute(
+                        host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                        renderEye0: () =>
+                        {
+                            var cams = new[] { eye0 };
+                            backend.InvokeRenderArray(renderMethod, ref cams, batch =>
+                            {
+                                var ctx = default(FakeScriptableRenderContext);
+                                var cp = new FakeScriptableCullingParameters();
+                                var r0 = default(FakeHdrp7CullingResults);
+                                var r1 = default(FakeHdrp7CullingResults);
+                                tryCullDel(batch[0], hd0, ctx, sky, cp, asset, ref r0);
+                                // Right eye hits shared cull (skipping native TryCull & BeginCameraRendering(eye1))
+                                tryCullDel(batch[1], hd1, ctx, sky, cp, asset, ref r1);
+                                var origEye1Rt = batch[1].targetTexture;
+                                try
+                                {
+                                    // Redirect Eye 1 target during Eye 0 -> Eye 1 transition, then restore before EndCamera(eye1)
+                                    batch[1].targetTexture = hdrpTempRt;
+                                    FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
+                                    batch[1].targetTexture = origEye1Rt;
+                                    FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[1]);
+                                }
+                                finally
+                                {
+                                    batch[1].targetTexture = origEye1Rt;
+                                }
+                            });
+                        });
+                    assert(hdrpRedirectOutcome == SrpSingleContextOutcome.FailedMidPair,
+                        "HDRP cull-hit Eye 1 targetTexture redirection before transition restored before EndCamera returns FailedMidPair");
+                }
+
                 // 2e. Regression (R2 P2 / R1 P1 #1): HighDefinitionCameraPass creates singleContextSession
                 // strictly AFTER the generation Dispose() reset inside TryRenderSingleContextPair.
                 {

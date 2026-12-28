@@ -744,7 +744,9 @@ namespace Ugevr
 
                     var host = activeHost;
                     var eye1 = activeEye1;
-                    if (host == null || !host.Active || eye1 == null)
+                    if (host == null || !host.Active || eye1 == null ||
+                        !MatchesExpectedEye(eye1, eye1ExpectedTarget, eye1ExpectedNear, eye1ExpectedFar,
+                            eye1ExpectedView, eye1ExpectedProj))
                     {
                         transitionFaulted = true;
                         return;
@@ -760,7 +762,7 @@ namespace Ugevr
                 }
                 else if (ReferenceEquals(camera, activeEye1))
                 {
-                    if ((!sawEye1Begin && !activeTwoPhase) || sawEye1End)
+                    if (!sawEye0End || !transitionedToEye1 || (!sawEye1Begin && !activeTwoPhase) || sawEye1End)
                     {
                         transitionFaulted = true;
                         return;
