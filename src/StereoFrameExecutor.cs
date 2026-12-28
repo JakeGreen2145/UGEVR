@@ -85,7 +85,7 @@ namespace Ugevr
 
     // Capture the coordinator at pair entry. A camera callback may invalidate it
     // or install a different host, which must never inherit the previous eye.
-    internal struct StereoFrameExecutor : IDisposable
+    internal partial struct StereoFrameExecutor : IDisposable
     {
         readonly SrpCoordinatorRuntimeHost host;
         readonly bool disableOcclusion;
@@ -107,12 +107,18 @@ namespace Ugevr
                 disableOcclusion);
         }
 
+        // Built-in-only adapters omit the optional SRP target policy.
+        partial void CheckTargets(RenderTexture left, RenderTexture right, ref bool accepted);
+
         // The caller owns the pair lease around any route-specific preparation.
         // Constrained calls keep mutable eye state on the stack without boxing.
         internal bool Execute<T>(ref T pass, RenderTexture left, RenderTexture right)
             where T : struct, IStereoEyePass
         {
-            if (left == right || !Ready(left, right)) return false;
+            if (left == right) return false;
+            bool accepted = true;
+            CheckTargets(left, right, ref accepted);
+            if (!accepted || !Ready(left, right)) return false;
             for (int index = 0; index < 2; ++index)
             {
                 if (!pass.Draw(index, index == 0 ? left : right, this)) return false;

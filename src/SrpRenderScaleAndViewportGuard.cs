@@ -316,19 +316,6 @@ namespace Ugevr
             return Validate(new Viewport(leftEyeCamera), new Viewport(rightEyeCamera));
         }
 
-        // The caller keeps one pending snapshot per pair, even if the guard is shared.
-        internal bool ObserveEye(int index, Camera camera, ref Viewport left, out SrpRenderScaleCheckResult result)
-        {
-            result = default;
-            if (!Enabled) return false;
-            if (index == 0) left = new Viewport(camera);
-            if (index != 1 || !left.Present) return false;
-            var prior = left;
-            left = default;
-            result = Validate(prior, new Viewport(camera));
-            return true;
-        }
-
         internal SrpRenderScaleCheckResult Validate(Viewport left, Viewport right)
         {
             if (!config.Enabled)

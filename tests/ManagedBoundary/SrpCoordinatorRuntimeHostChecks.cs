@@ -86,8 +86,12 @@ static class SrpCoordinatorRuntimeHostChecks
     }
 
     sealed class MockUrpAsset { }
-    sealed class MockUniversalRenderPipelineAsset { }
-    sealed class MockHDRenderPipelineAsset { }
+    class MockUniversalRenderPipelineAsset
+    {
+        public int msaaSampleCount => 1;
+        public bool supportsHDR => false;
+    }
+    sealed class MockHDRenderPipelineAsset : MockUniversalRenderPipelineAsset { }
 
     static SrpBindingTargets CreateTargets()
     {
@@ -184,30 +188,92 @@ static class SrpCoordinatorRuntimeHostChecks
             var leftF = EyeProjection.FromOpenVrRaw(-1.05, 0.88, -0.95, 0.98, 0.05, 250.0);
             var rightF = EyeProjection.FromOpenVrRaw(-0.88, 1.05, -0.95, 0.98, 0.05, 250.0);
 
-            var scaleConfig = new SrpCoordinatorConfig(true, false, false, false, enableRenderScaleGuard: true);
+            var scaleConfig = new SrpCoordinatorConfig(true, false, false, false, enableRenderScaleGuard: true,
+                enableProjectionParityGuard: true, enableMsaaAndHdrGuard: true);
             var scaleGuard = new SrpRenderScaleAndViewportGuard(new SrpRenderScaleGuardConfig(true), () => null);
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(scaleConfig, CreateTargets(), renderScaleGuard: scaleGuard))
             {
                 var reused = new Camera { enabled = true, rect = new Rect(0, 0, 1, 1), pixelWidth = 64, pixelHeight = 64 };
+                var view = new Matrix4x4();
+                for (int i = 0; i < 4; ++i) view[i, i] = 1;
+                reused.worldToCameraMatrix = view;
+                reused.projectionMatrix = Matrix4x4.Frustum(-1, 1, -1, 1, .1f, 100);
+                reused.nearClipPlane = .1f;
+                reused.farClipPlane = 100;
                 using (var frame = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
                 {
                     using (frame.BeginEye(0, reused)) { }
                     reused.pixelWidth = 32;
+                    reused.farClipPlane = 80;
                     using (var eye = frame.BeginEye(1, reused))
                         check(eye.Active, "Opt-in viewport diagnostics leave the right eye active");
                 }
+                check(host.LastProjectionParityStatus == SrpStereoProjectionParityStatus.ClipPlaneMismatch &&
+                    host.LastProjectionParityResult.LeftFarClip == 100 && host.LastProjectionParityResult.RightFarClip == 80,
+                    "Sequential views retain independent clip planes");
                 var result = host.LastRenderScaleResult;
                 check(host.RenderScaleChecks == 1 && result.Status == SrpRenderScaleStatus.EyeDimensionMismatch &&
                     result.LeftWidth == 64 && result.RightWidth == 32, "Reused camera retains both eye dimensions");
                 using (var skipped = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
                     using (skipped.BeginEye(0, reused)) { }
-                check(host.RenderScaleChecks == 1, "An interrupted pair does not publish a viewport comparison");
+                check(host.RenderScaleChecks == 1 && host.ProjectionParityChecks == 1,
+                    "An interrupted pair does not publish either comparison");
+
+                var pass = new CameraEyes { camera = reused };
+                var left = new RenderTexture { width = 32, height = 64 };
+                var right = new RenderTexture { width = 64, height = 64 };
+                using (var bad = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                    check(!bad.Execute(ref pass, left, right) && pass.draws == 0 &&
+                        host.LastMsaaHdrStatus == SrpMsaaHdrStatus.EyePairAsymmetry, "Reject mismatched targets before drawing");
+                right.width = left.width;
+                right.depth = 16;
+                using (var depth = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                    check(!depth.Execute(ref pass, left, right) && pass.draws == 0 &&
+                        host.LastEyeTargetParityStatus == SrpEyeTargetParityIssue.DepthMismatch &&
+                        host.LastMsaaHdrResult.IsOk, "Matching color targets must still agree on depth");
+                right.depth = left.depth;
                 using (var next = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
-                {
-                    using (next.BeginEye(0, reused)) { }
-                    using (next.BeginEye(1, reused)) { }
-                }
-                check(host.RenderScaleChecks == 2 && host.LastRenderScaleResult.IsOk, "Fresh pair replaces both measurements");
+                    check(next.Execute(ref pass, left, right) && pass.draws == 2 && host.LastMsaaHdrResult.IsOk,
+                        "A later pair can render with matching targets");
+                check(host.RenderScaleChecks == 2 && host.LastRenderScaleResult.IsOk &&
+                    host.ProjectionParityChecks == 2 && host.LastProjectionParityResult.IsOk,
+                    "Fresh pair replaces both measurements");
+                var second = new Camera { nearClipPlane = .1f, farClipPlane = 80, projectionMatrix = reused.projectionMatrix,
+                    worldToCameraMatrix = view };
+                second.transform.position = new Vector3(6, 0, 0);
+                var guard = host.ProjectionParityGuard;
+                var baseline = guard.ValidateCameras(reused, second, 100);
+                check(baseline.IsOk && baseline.BaselineChecked && Math.Abs(baseline.BaselineMeters - .06f) < 1e-6f &&
+                    guard.ValidateCameras(reused, second, 0).Status == SrpStereoProjectionParityStatus.BaselineInvalid,
+                    "Explicit camera pairs convert world units and reject invalid scales");
+                view[2, 1] = float.NaN;
+                var invalid = guard.ValidateMatrices(reused.projectionMatrix, second.projectionMatrix,
+                    view, second.worldToCameraMatrix, .1f, 80, .1f, 80);
+                check(invalid.Status == SrpStereoProjectionParityStatus.InvalidMatrix &&
+                    invalid.Flags == SrpStereoProjectionParityFlags.NonFiniteViewMatrix, "Matrix inputs use the same parity checks");
+
+                var stale = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF);
+                var copy = stale;
+                stale.Dispose();
+                using (var current = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                    check(!copy.Execute(ref pass, left, right) && current.Execute(ref pass, left, right) &&
+                        pass.draws == 4, "A copied frame cannot draw against its replacement");
+            }
+
+            StereoFrameExecutor interrupted = default;
+            var reentrant = new SrpMsaaAndHdrTargetGuard(new SrpMsaaAndHdrTargetGuardConfig(true), () =>
+            {
+                interrupted.Dispose();
+                return UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+            });
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(scaleConfig, CreateTargets(), msaaAndHdrTargetGuard: reentrant))
+            {
+                var pass = new CameraEyes { camera = cam };
+                interrupted = new StereoFrameExecutor(host, cam, leftPose, leftF, rightPose, rightF);
+                check(!interrupted.Execute(ref pass, new RenderTexture { width = 16, height = 16 },
+                    new RenderTexture { width = 16, height = 16 }) && pass.draws == 0 &&
+                    host.LastMsaaHdrStatus == SrpMsaaHdrStatus.Disabled && !host.Coordinator.IsFrameActive,
+                    "Ending a pair inside the asset getter cancels both draws and does not publish a stale target result");
             }
 
             var mockShadowSink = new MockShadowSink();
@@ -431,7 +497,8 @@ static class SrpCoordinatorRuntimeHostChecks
             UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUniversalRenderPipelineAsset();
             var swapInfos = new List<string>();
             var swapWarnings = new List<string>();
-            var swapOnlyCfg = new SrpCoordinatorConfig(true, true, false, false);
+            var swapOnlyCfg = new SrpCoordinatorConfig(true, true, false, false, enableMsaaAndHdrGuard: true,
+                enableProjectionParityGuard: true, enableRenderScaleGuard: true);
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(
                 swapOnlyCfg, CreateTargets(), msg => swapWarnings.Add(msg), logInfo: msg => swapInfos.Add(msg), checkpointIntervalPairs: 100000))
             {
@@ -453,8 +520,8 @@ static class SrpCoordinatorRuntimeHostChecks
                 // Steady-state pairs after swap allocate 0 B and emit 0 extra lines
                 int countBeforeSteady = swapInfos.Count;
                 var pass = new CameraEyes { camera = cam };
-                var leftTarget = new RenderTexture();
-                var rightTarget = new RenderTexture();
+                var leftTarget = new RenderTexture { width = 64, height = 64 };
+                var rightTarget = new RenderTexture { width = 64, height = 64 };
                 using (var warm = new StereoFrameExecutor(host, cam, leftPose, leftF, rightPose, rightF))
                     check(warm.Execute(ref pass, leftTarget, rightTarget), "Warm both eye leases");
                 int completed = 0;
@@ -463,7 +530,10 @@ static class SrpCoordinatorRuntimeHostChecks
                     using (var frame = new StereoFrameExecutor(host, cam, leftPose, leftF, rightPose, rightF))
                         if (frame.Execute(ref pass, leftTarget, rightTarget)) ++completed;
                 long bytes = GC.GetAllocatedBytesForCurrentThread() - beforeSteady;
-                check(completed == 1000 && pass.draws == 2002 && bytes == 0 && swapInfos.Count == countBeforeSteady,
+                check(completed == 1000 && pass.draws == 2002 && bytes == 0 && swapInfos.Count == countBeforeSteady &&
+                    host.ProjectionParityChecks == 1001 && host.RenderScaleChecks == 1001 &&
+                    host.EyeTargetParityValidator.TotalChecks == 1001 &&
+                    host.MsaaAndHdrTargetGuard.ReadDiagnostics().TotalChecks == 1001,
                     "Steady pairs draw both eyes with no extra logs or allocations, bytes=" + bytes);
 
                 // Fault teardown emits one-shot SRP_COORDINATOR_STATS line with faulted=true alongside SRP_COORDINATOR_FAIL_CLOSED warning
