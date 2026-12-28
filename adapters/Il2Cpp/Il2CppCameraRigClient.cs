@@ -60,29 +60,18 @@ namespace Ugevr.Il2Cpp
             UgevrIl2CppRigAbiMode abiOverride = UgevrIl2CppRigAbiMode.Auto)
         {
             if (gameAssemblyModule == IntPtr.Zero) return UgevrIl2CppRigStatus.InvalidArgument;
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
             UgevrIl2CppRigInitParamsNative p = default;
             p.StructSize = (uint)sizeof(UgevrIl2CppRigInitParamsNative);
             p.AbiVersion = ExpectedAbiVersion;
             p.GameAssemblyModule = gameAssemblyModule;
             p.AbiOverride = (uint)abiOverride;
-            return (UgevrIl2CppRigStatus)api.Initialize(&p);
+            return InitializeRaw(ref p);
         }
 
-        public UgevrIl2CppRigStatus InitializeRaw(ref UgevrIl2CppRigInitParamsNative rawParams)
-        {
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
-            fixed (UgevrIl2CppRigInitParamsNative* p = &rawParams)
-            {
-                return (UgevrIl2CppRigStatus)api.Initialize(p);
-            }
-        }
+        public UgevrIl2CppRigStatus InitializeRaw(ref UgevrIl2CppRigInitParamsNative rawParams) =>
+            lifetime.Initialize(api, ref rawParams);
 
-        public UgevrIl2CppRigStatus Shutdown() =>
-            lifetime.Shutdown(api, static (UgevrIl2CppRigDiagnosticsNative diag) =>
-                diag.Initialized == 0 && diag.TrackedMountCount == 0);
+        public UgevrIl2CppRigStatus Shutdown() => lifetime.Shutdown(api);
 
         public UgevrIl2CppRigStatus ReadDiagnostics(out UgevrIl2CppRigDiagnosticsNative diagnostics) =>
             lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);

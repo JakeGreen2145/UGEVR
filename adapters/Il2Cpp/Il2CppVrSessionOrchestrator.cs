@@ -176,8 +176,10 @@ namespace Ugevr.Il2Cpp
     // across all configured subsystems so no GPU lease, GC handle, or native DLL is leaked.
     public sealed class Il2CppVrSessionOrchestrator : IDisposable
     {
-        [ThreadStatic]
-        static Il2CppVrSessionOrchestrator currentCallOrchestrator;
+        internal Action BeforeUnload;
+        int callingThreadId;
+        bool InCall => callingThreadId != 0;
+        bool IsReentrant => Volatile.Read(ref callingThreadId) == Environment.CurrentManagedThreadId;
 
         readonly object orchestratorLock = new object();
         readonly Il2CppStereoSessionAdapter stereo;
@@ -192,7 +194,6 @@ namespace Ugevr.Il2Cpp
         bool draining;
         bool disposePending;
         bool disposed;
-        bool inCall;
         int ownerManagedThreadId;
 
         readonly Subsystem configured;
@@ -359,6 +360,9 @@ namespace Ugevr.Il2Cpp
         void DisposeOwnedAdapters()
         {
             if (!ownsAdapters) return;
+            var detach = BeforeUnload;
+            BeforeUnload = null;
+            detach?.Invoke();
             timePhysics?.Dispose();
             audioListener?.Dispose();
             depthTexture?.Dispose();
@@ -373,7 +377,6 @@ namespace Ugevr.Il2Cpp
         readonly ref struct OwnerCall
         {
             readonly Il2CppVrSessionOrchestrator owner;
-            readonly Il2CppVrSessionOrchestrator previous;
             public readonly Il2CppVrSessionStatus Status;
             public bool Admitted => owner != null;
 
@@ -393,36 +396,26 @@ namespace Ugevr.Il2Cpp
 
             public OwnerCall(Il2CppVrSessionStatus status)
             {
-                owner = previous = null;
+                owner = null;
                 Status = status;
             }
 
             public OwnerCall(Il2CppVrSessionOrchestrator owner)
             {
                 this.owner = owner;
-                previous = currentCallOrchestrator;
-                currentCallOrchestrator = owner;
                 Status = Il2CppVrSessionStatus.Ok;
             }
 
             public void Dispose()
             {
                 if (owner == null) return;
-                currentCallOrchestrator = previous;
-                lock (owner.orchestratorLock) owner.FinishCall();
+                lock (owner.orchestratorLock) owner.callingThreadId = 0;
             }
-        }
-
-        // Called while holding orchestratorLock.
-        void FinishCall()
-        {
-            inCall = false;
-            if (disposePending) Monitor.PulseAll(orchestratorLock);
         }
 
         OwnerCall BeginCall(Subsystem required, bool allowWhileDraining = false)
         {
-            if (ReferenceEquals(currentCallOrchestrator, this))
+            if (IsReentrant)
                 return new OwnerCall(Il2CppVrSessionStatus.Busy);
             if ((configured & required) != required)
                 return new OwnerCall(Il2CppVrSessionStatus.SubsystemUnavailable);
@@ -433,14 +426,14 @@ namespace Ugevr.Il2Cpp
                     return new OwnerCall(Il2CppVrSessionStatus.NotInitialized);
                 if (Environment.CurrentManagedThreadId != ownerManagedThreadId)
                     return new OwnerCall(Il2CppVrSessionStatus.WrongThread);
-                if (inCall)
+                if (InCall)
                     return new OwnerCall(Il2CppVrSessionStatus.Busy);
                 if ((draining || disposePending) && !allowWhileDraining)
                     return new OwnerCall(Il2CppVrSessionStatus.ShuttingDown);
                 if ((active & required) != required)
                     return new OwnerCall(Il2CppVrSessionStatus.NotInitialized);
 
-                inCall = true;
+                callingThreadId = ownerManagedThreadId;
                 return new OwnerCall(this);
             }
         }
@@ -468,21 +461,17 @@ namespace Ugevr.Il2Cpp
                 result.StereoStatus = UgevrIl2CppAbiStatus.InvalidArgument;
                 return result.Status;
             }
-            if (ReferenceEquals(currentCallOrchestrator, this)) return result.Status = Il2CppVrSessionStatus.Busy;
-
             int callerTid = Environment.CurrentManagedThreadId;
-            Il2CppVrSessionOrchestrator prev = currentCallOrchestrator;
 
             lock (orchestratorLock)
             {
                 if (disposed) return result.Status = Il2CppVrSessionStatus.NotInitialized;
-                if (inCall) return result.Status = Il2CppVrSessionStatus.Busy;
+                if (InCall) return result.Status = Il2CppVrSessionStatus.Busy;
                 if (draining || disposePending) return result.Status = Il2CppVrSessionStatus.ShuttingDown;
                 if (active != Subsystem.None) return result.Status = Il2CppVrSessionStatus.AlreadyInitialized;
-                inCall = true;
+                callingThreadId = callerTid;
             }
 
-            currentCallOrchestrator = this;
             Subsystem started = Subsystem.None;
             bool ready = false;
             try
@@ -500,7 +489,7 @@ namespace Ugevr.Il2Cpp
             }
             finally
             {
-                currentCallOrchestrator = prev;
+                bool release;
                 lock (orchestratorLock)
                 {
                     active = started;
@@ -511,8 +500,11 @@ namespace Ugevr.Il2Cpp
                         hasObservedSceneBaseline = false;
                         currentSceneGeneration = 0u;
                     }
-                    FinishCall();
+                    callingThreadId = 0;
+                    release = disposePending && active == Subsystem.None;
+                    if (release) disposed = true;
                 }
+                if (release) DisposeOwnedAdapters();
             }
         }
 
@@ -1156,44 +1148,21 @@ namespace Ugevr.Il2Cpp
             result.HasAudioListener = audioListener != null;
             result.HasTimePhysics = timePhysics != null;
 
-            if (ReferenceEquals(currentCallOrchestrator, this)) return result.Status = Il2CppVrSessionStatus.Busy;
-
             int callerTid = Environment.CurrentManagedThreadId;
-            Il2CppVrSessionOrchestrator prev = currentCallOrchestrator;
             Subsystem remaining;
-            bool finalizeUninitDispose = false;
-
+            bool hadSession;
             lock (orchestratorLock)
             {
                 if (disposed) return result.Status = Il2CppVrSessionStatus.NotInitialized;
-                // Initialization also holds an exclusive call. It must unwind
-                // before a shutdown request can release any owned adapters.
-                if (active == Subsystem.None && inCall) return result.Status = Il2CppVrSessionStatus.Busy;
                 remaining = active;
-                if (active == Subsystem.None)
-                {
-                    if (disposePending)
-                    {
-                        disposed = true;
-                        finalizeUninitDispose = ownsAdapters;
-                    }
-                    result.Status = Il2CppVrSessionStatus.Ok;
-                    result.AllSubsystemsShutdown = true;
-                }
-                else
-                {
-                    if (callerTid != ownerManagedThreadId) return result.Status = Il2CppVrSessionStatus.WrongThread;
-                    if (inCall) return result.Status = Il2CppVrSessionStatus.Busy;
-                    draining = true;
-                    inCall = true;
-                }
+                hadSession = remaining != Subsystem.None;
+                if (hadSession && callerTid != ownerManagedThreadId)
+                    return result.Status = Il2CppVrSessionStatus.WrongThread;
+                if (InCall) return result.Status = Il2CppVrSessionStatus.Busy;
+                draining = true;
+                callingThreadId = callerTid;
             }
 
-            if (finalizeUninitDispose) DisposeOwnedAdapters();
-            if (remaining == Subsystem.None) return result.Status;
-
-            currentCallOrchestrator = this;
-            bool finalizeOwnedDispose = false;
             try
             {
                 StopSubsystems(ref remaining, ref result, ShutdownOrder);
@@ -1203,10 +1172,10 @@ namespace Ugevr.Il2Cpp
             }
             finally
             {
-                currentCallOrchestrator = prev;
+                bool release;
                 lock (orchestratorLock)
                 {
-                    shutdownAttempts++;
+                    if (hadSession) shutdownAttempts++;
                     active = remaining;
                     if (active == Subsystem.None)
                     {
@@ -1214,30 +1183,20 @@ namespace Ugevr.Il2Cpp
                         ownerManagedThreadId = 0;
                         hasObservedSceneBaseline = false;
                         currentSceneGeneration = 0u;
-                        if (disposePending && !disposed)
-                        {
-                            disposed = true;
-                            finalizeOwnedDispose = ownsAdapters;
-                        }
+                        disposed = disposePending;
                     }
-                    else
-                    {
-                        shutdownPartialFailures++;
-                    }
-                    FinishCall();
+                    else shutdownPartialFailures++;
+                    callingThreadId = 0;
+                    release = disposed;
                 }
-
-                if (finalizeOwnedDispose)
-                {
-                    DisposeOwnedAdapters();
-                }
+                if (release) DisposeOwnedAdapters();
             }
         }
 
         public Il2CppVrSessionStatus ReadDiagnostics(out Il2CppVrSessionDiagnostics diagnostics)
         {
             diagnostics = default;
-            if (ReferenceEquals(currentCallOrchestrator, this)) return Il2CppVrSessionStatus.Busy;
+            if (IsReentrant) return Il2CppVrSessionStatus.Busy;
 
             bool isDisposedSnapshot;
             bool pendingSnapshot;
@@ -1308,56 +1267,20 @@ namespace Ugevr.Il2Cpp
             return Il2CppVrSessionStatus.Ok;
         }
 
-        public void Dispose()
+        internal void RequestDisposal()
         {
-            bool isReentrant = ReferenceEquals(currentCallOrchestrator, this);
-            int callerTid = Environment.CurrentManagedThreadId;
-            bool canTryOwnerShutdown = false;
-            bool finalizeImmediately = false;
-
             lock (orchestratorLock)
             {
-                if (disposed) return;
-                disposePending = true;
-                draining = true;
-
-                if (isReentrant)
-                {
-                    // Reentrant Dispose() from inside a native callback: quiesce future frames,
-                    // adaptations, input calls, and pose writes without deadlocking, and keep
-                    // RetireFrameLease/RestoreAll*/Shutdown callable once the callback unwinds.
-                    return;
-                }
-
-                while (inCall)
-                {
-                    Monitor.Wait(orchestratorLock);
-                }
-
-                if (disposed) return;
-
-                if (active == Subsystem.None)
-                {
-                    disposed = true;
-                    finalizeImmediately = ownsAdapters;
-                }
-                else if (callerTid == ownerManagedThreadId)
-                {
-                    canTryOwnerShutdown = true;
-                }
-                // If called from a non-owner thread while initialized, leave disposePending = true
-                // and all adapters alive so the owner thread can retire leases, restore canvases
-                // and mounts, and call Shutdown() cleanly without losing custody.
+                if (!disposed) draining = disposePending = true;
             }
+        }
 
-            if (canTryOwnerShutdown)
-            {
-                _ = Shutdown(out _);
-            }
-            else if (finalizeImmediately)
-            {
-                DisposeOwnedAdapters();
-            }
+        public void Dispose()
+        {
+            RequestDisposal();
+            // Shutdown already defers reentrant and off-owner requests, and
+            // releases owned adapters even when initialization never succeeded.
+            Shutdown(out _);
         }
     }
 }

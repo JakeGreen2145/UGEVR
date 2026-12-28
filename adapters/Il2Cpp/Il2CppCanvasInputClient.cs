@@ -52,30 +52,19 @@ namespace Ugevr.Il2Cpp
             IntPtr marshalUser = default)
         {
             if (gameAssemblyModule == IntPtr.Zero) return UgevrIl2CppCIStatus.InvalidArgument;
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
             UgevrIl2CppCIInitParamsNative p = default;
             p.StructSize = (uint)sizeof(UgevrIl2CppCIInitParamsNative);
             p.AbiVersion = ExpectedAbiVersion;
             p.GameAssemblyModule = gameAssemblyModule;
             p.MarshalObject = marshalObject;
             p.MarshalUser = marshalUser;
-            return (UgevrIl2CppCIStatus)api.Initialize(&p);
+            return InitializeRaw(ref p);
         }
 
-        public UgevrIl2CppCIStatus InitializeRaw(ref UgevrIl2CppCIInitParamsNative rawParams)
-        {
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
-            fixed (UgevrIl2CppCIInitParamsNative* p = &rawParams)
-            {
-                return (UgevrIl2CppCIStatus)api.Initialize(p);
-            }
-        }
+        public UgevrIl2CppCIStatus InitializeRaw(ref UgevrIl2CppCIInitParamsNative rawParams) =>
+            lifetime.Initialize(api, ref rawParams);
 
-        public UgevrIl2CppCIStatus Shutdown() =>
-            lifetime.Shutdown(api, static (UgevrIl2CppCIDiagnosticsNative diag) =>
-                diag.Initialized == 0 && diag.AdaptedCanvasCount == 0);
+        public UgevrIl2CppCIStatus Shutdown() => lifetime.Shutdown(api);
 
         public UgevrIl2CppCIStatus ReadDiagnostics(out UgevrIl2CppCIDiagnosticsNative diagnostics) =>
             lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);

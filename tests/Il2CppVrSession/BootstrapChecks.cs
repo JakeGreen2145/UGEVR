@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using System.Threading;
 using Ugevr.Il2Cpp;
 using Ugevr.Il2CppTests;
@@ -75,8 +76,9 @@ namespace Ugevr.Il2CppVrSessionTests
                 CheckModuleSelection(pluginDir);
                 CheckBootstrapFrames(pluginDir, in initReq);
                 CheckBootstrapDeferredDisposal(pluginDir, in initReq);
-                CheckBootstrapNonOwnerDisposal(pluginDir, in initReq);
-                CheckShutdownCallbackDisposal(pluginDir, in initReq);
+                CheckDetachOrder(pluginDir, in initReq, worker: true, dispose: true);
+                CheckDetachOrder(pluginDir, in initReq, worker: false, dispose: false);
+                CheckDetachOrder(pluginDir, in initReq, worker: false, dispose: true);
                 CheckStartupCallbackDisposal(pluginDir, in initReq);
                 CheckBootstrapPreflightAndRuntimeDetach(pluginDir, in initReq);
             }
@@ -205,6 +207,18 @@ namespace Ugevr.Il2CppVrSessionTests
                     $"{label}: bootstrap depth config failed");
                 Require(orch.PollSceneAndTransition(out _) == Il2CppVrSessionStatus.Ok, $"{label}: bootstrap baseline scene poll failed");
 
+                // A duplicate host loads the same seven DLLs, but owns none of the live sessions.
+                using (var duplicate = new Il2CppVrRuntimeBootstrap())
+                {
+                    Require(duplicate.TryStartFromEnvironment(pluginDir, in initReq, out var denied) ==
+                            Il2CppVrBootstrapStatus.InitializeFailed && denied.FailedSubsystem == Il2CppVrSubsystemMask.Stereo &&
+                            !duplicate.RetainedNativeLibraryOnDispose, $"{label}: duplicate launch must release only its references");
+                }
+                Require(orch.PollSrp(out _, out _, out _) == Il2CppVrSessionStatus.Ok &&
+                        orch.PollSceneAndTransition(out _) == Il2CppVrSessionStatus.Ok &&
+                        orch.QueryGlobalDepthTextures(out _, out _) == Il2CppVrSessionStatus.Ok,
+                    $"{label}: rejected bootstrap stopped the live session");
+
                 for (int w = 0; w < 5; w++)
                 {
                     Require(orch.PollSceneAndTransition(out _) == Il2CppVrSessionStatus.Ok, $"{label}: boot warmup scene");
@@ -312,33 +326,34 @@ namespace Ugevr.Il2CppVrSessionTests
                 $"{label}: bootstrap deferred Dispose leaked handles");
         }
 
-        void CheckBootstrapNonOwnerDisposal(string pluginDir, in Il2CppVrSessionInitRequest initReq)
+        [DllImport("kernel32.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+        static extern IntPtr GetModuleHandleW(string name);
+
+        void CheckDetachOrder(string pluginDir, in Il2CppVrSessionInitRequest initReq, bool worker, bool dispose)
         {
             ResetMocks();
+            using var boot = new Il2CppVrRuntimeBootstrap();
+            var options = Il2CppVrBootstrapOptions.FromEnvironment(pluginDir);
+            int detaches = 0;
+            bool loadedDuringDetach = false;
+            options.RuntimeDetachCallback = () =>
             {
-                var boot = new Il2CppVrRuntimeBootstrap();
-                Require(boot.TryStartFromEnvironment(pluginDir, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
-                    $"{label}: bootstrap non-owner start failed");
-                var bgDispose = new Thread(() => boot.Dispose());
+                detaches++;
+                loadedDuringDetach = GetModuleHandleW(stereoDll) != IntPtr.Zero;
+            };
+            Require(boot.TryStart(in options, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
+                $"{label}: bootstrap start for detach failed");
+            if (worker)
+            {
+                var bgDispose = new Thread(boot.Dispose);
                 bgDispose.Start();
                 bgDispose.Join();
-
-                Require(boot.IsDisposePending && !boot.IsDisposed && boot.RetainedNativeLibraryOnDispose,
-                    $"{label}: bootstrap non-owner Dispose must defer cleanly");
-                Require(boot.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrBootstrapStatus.Ok &&
-                        shutRes.AllSubsystemsShutdown && boot.IsDisposed && !boot.RetainedNativeLibraryOnDispose,
-                    $"{label}: bootstrap owner Shutdown after non-owner Dispose failed");
+                Require(boot.IsDisposePending && !boot.IsDisposed && boot.RetainedNativeLibraryOnDispose &&
+                        boot.Orchestrator.IsDraining && detaches == 0,
+                    $"{label}: non-owner Dispose must defer and prevent new frames");
             }
-        }
-
-        void CheckShutdownCallbackDisposal(string pluginDir, in Il2CppVrSessionInitRequest initReq)
-        {
-            // A synchronous restore callback may request disposal during shutdown or disposal.
-            ResetMocks();
+            else
             {
-                var boot = new Il2CppVrRuntimeBootstrap();
-                Require(boot.TryStartFromEnvironment(pluginDir, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
-                    $"{label}: bootstrap reentrant shutdown-callback start failed");
                 IntPtr depthCam = depthMock.GetMainCamera();
                 Require(boot.Orchestrator.ConfigureDepthTextureMode(depthCam, UgevrIl2CppDepthModeFlags.Depth, false, out _) == Il2CppVrSessionStatus.Ok,
                     $"{label}: bootstrap reentrant shutdown-callback depth config failed");
@@ -349,46 +364,20 @@ namespace Ugevr.Il2CppVrSessionTests
                 s_bootstrapCallbackSawPendingDispose = false;
                 delegate* unmanaged[Cdecl]<void> reenterHook = &BootstrapShutdownRestoreReentrantDisposeCallback;
                 depthMock.SetReentrancyHook((IntPtr)reenterHook);
-
-                Il2CppVrBootstrapStatus shutSt = boot.Shutdown(out Il2CppVrShutdownResult shutRes);
-                depthMock.SetReentrancyHook(IntPtr.Zero);
-                s_activeCallbackBootstrap = null;
-
-                Require(shutSt == Il2CppVrBootstrapStatus.Ok && shutRes.AllSubsystemsShutdown,
-                    $"{label}: bootstrap Shutdown with reentrant Dispose callback failed");
-                Require(s_bootstrapCallbackInvoked && s_bootstrapCallbackSawBusyShutdown && s_bootstrapCallbackSawPendingDispose,
-                    $"{label}: bootstrap Shutdown callback must observe Busy + deferred DisposePending without deadlocking");
-                Require(boot.IsDisposed && !boot.RetainedNativeLibraryOnDispose && boot.Orchestrator == null &&
-                        depthMock.ActiveGcHandles() == 0u && audioMock.ActiveGcHandles() == 0u,
-                    $"{label}: bootstrap Shutdown with reentrant Dispose callback must complete full cleanup");
             }
+            if (dispose && !worker) boot.Dispose();
+            else Require(boot.Shutdown(out var result) == Il2CppVrBootstrapStatus.Ok && result.AllSubsystemsShutdown,
+                $"{label}: owner Shutdown failed");
+            depthMock.SetReentrancyHook(IntPtr.Zero);
+            s_activeCallbackBootstrap = null;
 
-            ResetMocks();
-            {
-                var boot = new Il2CppVrRuntimeBootstrap();
-                Require(boot.TryStartFromEnvironment(pluginDir, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
-                    $"{label}: bootstrap reentrant dispose-callback start failed");
-                IntPtr depthCam = depthMock.GetMainCamera();
-                Require(boot.Orchestrator.ConfigureDepthTextureMode(depthCam, UgevrIl2CppDepthModeFlags.Depth, false, out _) == Il2CppVrSessionStatus.Ok,
-                    $"{label}: bootstrap reentrant dispose-callback depth config failed");
-
-                s_activeCallbackBootstrap = boot;
-                s_bootstrapCallbackInvoked = false;
-                s_bootstrapCallbackSawBusyShutdown = false;
-                s_bootstrapCallbackSawPendingDispose = false;
-                delegate* unmanaged[Cdecl]<void> reenterHook = &BootstrapShutdownRestoreReentrantDisposeCallback;
-                depthMock.SetReentrancyHook((IntPtr)reenterHook);
-
-                boot.Dispose();
-                depthMock.SetReentrancyHook(IntPtr.Zero);
-                s_activeCallbackBootstrap = null;
-
-                Require(s_bootstrapCallbackInvoked && s_bootstrapCallbackSawBusyShutdown && s_bootstrapCallbackSawPendingDispose,
-                    $"{label}: bootstrap Dispose callback must observe Busy + deferred DisposePending without deadlocking");
-                Require(boot.IsDisposed && !boot.RetainedNativeLibraryOnDispose && boot.Orchestrator == null &&
-                        depthMock.ActiveGcHandles() == 0u && audioMock.ActiveGcHandles() == 0u,
-                    $"{label}: bootstrap Dispose with reentrant Dispose callback must complete full cleanup");
-            }
+            Require(worker || (s_bootstrapCallbackInvoked && s_bootstrapCallbackSawBusyShutdown && s_bootstrapCallbackSawPendingDispose),
+                $"{label}: restore callback must observe Busy and deferred disposal");
+            Require(detaches == 1 && loadedDuringDetach && GetModuleHandleW(stereoDll) == IntPtr.Zero,
+                $"{label}: detach must run once before unload (worker={worker}, dispose={dispose})");
+            Require(boot.IsDisposed && !boot.RetainedNativeLibraryOnDispose && boot.Orchestrator == null &&
+                    depthMock.ActiveGcHandles() == 0u && audioMock.ActiveGcHandles() == 0u,
+                $"{label}: bootstrap did not finish disposal");
         }
 
         void CheckStartupCallbackDisposal(string pluginDir, in Il2CppVrSessionInitRequest initReq)

@@ -66,8 +66,6 @@ namespace Ugevr.Il2Cpp
             IntPtr marshalUser = default)
         {
             if (gameAssemblyModule == IntPtr.Zero) return UgevrIl2CppDepthStatus.InvalidArgument;
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
             UgevrIl2CppDepthInitParamsNative p = default;
             p.StructSize = (uint)sizeof(UgevrIl2CppDepthInitParamsNative);
             p.AbiVersion = ExpectedAbiVersion;
@@ -75,22 +73,13 @@ namespace Ugevr.Il2Cpp
             p.AbiOverride = (uint)abiOverride;
             p.MarshalObject = marshalObject;
             p.MarshalUser = marshalUser;
-            return (UgevrIl2CppDepthStatus)api.Initialize(&p);
+            return InitializeRaw(ref p);
         }
 
-        public UgevrIl2CppDepthStatus InitializeRaw(ref UgevrIl2CppDepthInitParamsNative rawParams)
-        {
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
-            fixed (UgevrIl2CppDepthInitParamsNative* p = &rawParams)
-            {
-                return (UgevrIl2CppDepthStatus)api.Initialize(p);
-            }
-        }
+        public UgevrIl2CppDepthStatus InitializeRaw(ref UgevrIl2CppDepthInitParamsNative rawParams) =>
+            lifetime.Initialize(api, ref rawParams);
 
-        public UgevrIl2CppDepthStatus Shutdown() =>
-            lifetime.Shutdown(api, static (UgevrIl2CppDepthDiagnosticsNative diag) =>
-                diag.Initialized == 0 && diag.TrackedCameraCount == 0);
+        public UgevrIl2CppDepthStatus Shutdown() => lifetime.Shutdown(api);
 
         public UgevrIl2CppDepthStatus ReadDiagnostics(out UgevrIl2CppDepthDiagnosticsNative diagnostics) =>
             lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);

@@ -70,21 +70,10 @@ namespace Ugevr.Il2Cpp
             return InitializeRaw(ref p);
         }
 
-        public UgevrIl2CppAudioStatus InitializeRaw(ref UgevrIl2CppAudioInitParamsNative rawParams)
-        {
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
-            fixed (UgevrIl2CppAudioInitParamsNative* p = &rawParams)
-            {
-                var status = (UgevrIl2CppAudioStatus)api.Initialize(p);
-                if (status == UgevrIl2CppAudioStatus.Ok) lifetime.SetOwnership(true);
-                return status;
-            }
-        }
+        public UgevrIl2CppAudioStatus InitializeRaw(ref UgevrIl2CppAudioInitParamsNative rawParams) =>
+            lifetime.Initialize(api, ref rawParams);
 
-        public UgevrIl2CppAudioStatus Shutdown() =>
-            lifetime.Shutdown(api, static (UgevrIl2CppAudioDiagnosticsNative diag) =>
-                diag.Initialized == 0 && diag.TrackedListenerCount == 0, requireOwner: true);
+        public UgevrIl2CppAudioStatus Shutdown() => lifetime.Shutdown(api);
 
         public UgevrIl2CppAudioStatus ReadDiagnostics(out UgevrIl2CppAudioDiagnosticsNative diagnostics) =>
             lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);
@@ -104,13 +93,6 @@ namespace Ugevr.Il2Cpp
             Unsafe.SkipInit(out info);
             info.StructSize = (uint)sizeof(UgevrIl2CppAudioListenerInfoNative);
             info.AbiVersion = ExpectedAbiVersion;
-            if (!OwnsNativeSession)
-            {
-                info = default;
-                info.StructSize = (uint)sizeof(UgevrIl2CppAudioListenerInfoNative);
-                info.AbiVersion = ExpectedAbiVersion;
-                return UgevrIl2CppAudioStatus.NotInitialized;
-            }
             UgevrIl2CppAudioStatus st;
             fixed (UgevrIl2CppAudioListenerInfoNative* p = &info)
             {
@@ -139,11 +121,6 @@ namespace Ugevr.Il2Cpp
                 return call.Rejection;
             }
             Unsafe.SkipInit(out pose);
-            if (!OwnsNativeSession)
-            {
-                pose = default;
-                return UgevrIl2CppAudioStatus.NotInitialized;
-            }
             UgevrIl2CppAudioStatus st;
             fixed (UgevrIl2CppAudioPoseNative* p = &pose)
             {
@@ -169,13 +146,6 @@ namespace Ugevr.Il2Cpp
             Unsafe.SkipInit(out syncedInfo);
             syncedInfo.StructSize = (uint)sizeof(UgevrIl2CppAudioListenerInfoNative);
             syncedInfo.AbiVersion = ExpectedAbiVersion;
-            if (!OwnsNativeSession)
-            {
-                syncedInfo = default;
-                syncedInfo.StructSize = (uint)sizeof(UgevrIl2CppAudioListenerInfoNative);
-                syncedInfo.AbiVersion = ExpectedAbiVersion;
-                return UgevrIl2CppAudioStatus.NotInitialized;
-            }
             UgevrIl2CppAudioStatus st;
             fixed (UgevrIl2CppAudioPoseNative* pPose = &hmdWorldPose)
             fixed (UgevrIl2CppAudioListenerInfoNative* pInfo = &syncedInfo)
@@ -197,7 +167,6 @@ namespace Ugevr.Il2Cpp
         {
             using var call = lifetime.Enter();
             if (!call.Admitted) return call.Rejection;
-            if (!OwnsNativeSession) return UgevrIl2CppAudioStatus.NotInitialized;
             fixed (UgevrIl2CppAudioPoseNative* pPose = &hmdWorldPose)
             {
                 return (UgevrIl2CppAudioStatus)api.SyncActiveListenerPose(pPose, forceRediscover ? (byte)1 : (byte)0, null);
@@ -209,7 +178,6 @@ namespace Ugevr.Il2Cpp
             if (listenerObject == IntPtr.Zero) return UgevrIl2CppAudioStatus.InvalidArgument;
             using var call = lifetime.Enter();
             if (!call.Admitted) return call.Rejection;
-            if (!OwnsNativeSession) return UgevrIl2CppAudioStatus.NotInitialized;
             fixed (UgevrIl2CppAudioPoseNative* pPose = &hmdWorldPose)
             {
                 return (UgevrIl2CppAudioStatus)api.SyncListenerPose(listenerObject, pPose);
@@ -221,7 +189,6 @@ namespace Ugevr.Il2Cpp
             if (listenerObject == IntPtr.Zero) return UgevrIl2CppAudioStatus.InvalidArgument;
             using var call = lifetime.Enter(allowDuringShutdown: true);
             if (!call.Admitted) return call.Rejection;
-            if (!OwnsNativeSession) return UgevrIl2CppAudioStatus.NotInitialized;
             return (UgevrIl2CppAudioStatus)api.RestoreListener(listenerObject);
         }
 
@@ -238,13 +205,6 @@ namespace Ugevr.Il2Cpp
             Unsafe.SkipInit(out summary);
             summary.StructSize = (uint)sizeof(UgevrIl2CppAudioRestoreSummaryNative);
             summary.AbiVersion = ExpectedAbiVersion;
-            if (!OwnsNativeSession)
-            {
-                summary = default;
-                summary.StructSize = (uint)sizeof(UgevrIl2CppAudioRestoreSummaryNative);
-                summary.AbiVersion = ExpectedAbiVersion;
-                return UgevrIl2CppAudioStatus.NotInitialized;
-            }
             fixed (UgevrIl2CppAudioRestoreSummaryNative* p = &summary)
             {
                 return (UgevrIl2CppAudioStatus)api.RestoreAll(p);

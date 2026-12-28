@@ -2,7 +2,6 @@ using System;
 using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
-using System.Threading;
 
 namespace Ugevr.Il2Cpp
 {
@@ -191,11 +190,9 @@ namespace Ugevr.Il2Cpp
 
         readonly object bootstrapLock = new object();
         volatile Il2CppVrSessionOrchestrator activeOrchestrator;
-        volatile bool started;
         volatile bool disposePending;
         volatile bool disposed;
         bool inLifecycleCall;
-        int lifecycleCallThreadId;
         int ownerManagedThreadId;
         bool shippedOpenXrLoaded;
         bool openXrLoaderLoaded;
@@ -217,7 +214,7 @@ namespace Ugevr.Il2Cpp
         ulong runtimeDetachFailures;
 
         public Il2CppVrSessionOrchestrator Orchestrator { get { return activeOrchestrator; } }
-        public bool IsStarted { get { return started; } }
+        public bool IsStarted => activeOrchestrator != null;
         public bool IsDisposePending { get { return disposePending; } }
         public bool IsDisposed { get { return disposed; } }
 
@@ -387,13 +384,6 @@ namespace Ugevr.Il2Cpp
             }
         }
 
-        EventHandler DetachProcessExitHandlerLocked()
-        {
-            EventHandler handler = processExitHandler;
-            processExitHandler = null;
-            return handler;
-        }
-
         void OnProcessExit(object sender, EventArgs e)
         {
             // During process termination, cleanly detach the VR runtime (e.g., ClearLastSubmittedFrame
@@ -451,13 +441,12 @@ namespace Ugevr.Il2Cpp
                     result.Status = Il2CppVrBootstrapStatus.Busy;
                     return Il2CppVrBootstrapStatus.Busy;
                 }
-                if (started || activeOrchestrator != null)
+                if (IsStarted)
                 {
                     result.Status = Il2CppVrBootstrapStatus.AlreadyStarted;
                     return Il2CppVrBootstrapStatus.AlreadyStarted;
                 }
                 inLifecycleCall = true;
-                lifecycleCallThreadId = callerTid;
                 startAttempts++;
             }
 
@@ -507,8 +496,7 @@ namespace Ugevr.Il2Cpp
                 {
                     if (!disposePending)
                     {
-                        activeOrchestrator = createdOrch;
-                        started = true;
+                        createdOrch.BeforeUnload = InvokeRuntimeDetachOnce;
                         ownerManagedThreadId = callerTid;
                         enabledSubsystems = result.EnabledSubsystems;
                         shippedOpenXrLoaded = result.ShippedOpenXrLoaded;
@@ -524,6 +512,7 @@ namespace Ugevr.Il2Cpp
                             hookToRegister = OnProcessExit;
                             processExitHandler = hookToRegister;
                         }
+                        activeOrchestrator = createdOrch;
                         successfulStarts++;
                         lastStatus = Il2CppVrBootstrapStatus.Ok;
                         lastFailedSubsystem = Il2CppVrSubsystemMask.None;
@@ -559,7 +548,6 @@ namespace Ugevr.Il2Cpp
                         {
                             // Defensive custody retention if rollback/disposal could not fully unload a subsystem.
                             activeOrchestrator = createdOrch;
-                            started = true;
                             ownerManagedThreadId = callerTid;
                             enabledSubsystems = result.EnabledSubsystems;
                             disposePending = true;
@@ -570,8 +558,6 @@ namespace Ugevr.Il2Cpp
                         }
                     }
                     inLifecycleCall = false;
-                    lifecycleCallThreadId = 0;
-                    if (disposePending) Monitor.PulseAll(bootstrapLock);
                 }
             }
         }
@@ -586,7 +572,7 @@ namespace Ugevr.Il2Cpp
             {
                 if (disposed) return Il2CppVrBootstrapStatus.Disposed;
                 if (inLifecycleCall) return Il2CppVrBootstrapStatus.Busy;
-                if (!started || activeOrchestrator == null)
+                if (!IsStarted)
                 {
                     if (disposePending) disposed = true;
                     shutdownResult.AllSubsystemsShutdown = true;
@@ -595,28 +581,26 @@ namespace Ugevr.Il2Cpp
                 }
                 if (callerTid != ownerManagedThreadId) return Il2CppVrBootstrapStatus.WrongThread;
                 inLifecycleCall = true;
-                lifecycleCallThreadId = callerTid;
                 shutdownAttempts++;
                 orch = activeOrchestrator;
             }
 
-            Il2CppVrSessionStatus shutSt = Il2CppVrSessionStatus.PartialFailure;
             bool fullyCleaned = false;
             EventHandler unhookHandler = null;
             try
             {
-                shutSt = orch.Shutdown(out shutdownResult);
-                if (shutSt == Il2CppVrSessionStatus.Ok && shutdownResult.AllSubsystemsShutdown)
+                // A bootstrap never reuses its orchestrator. The orchestrator
+                // detaches the runtime after the last lease and before DLL release.
+                orch.RequestDisposal();
+                if (orch.IsDisposed)
                 {
-                    // All 7 IL2CPP subsystems are quiesced and zero GPU frame leases remain active.
-                    // Detach the external VR runtime (e.g. ClearLastSubmittedFrame + VR_Shutdown)
-                    // before unloading native libraries so compositor handles retire promptly.
-                    InvokeRuntimeDetachOnce();
-                    if (!orch.IsDisposed)
-                    {
-                        orch.Dispose();
-                    }
-                    fullyCleaned = orch.IsDisposed;
+                    shutdownResult.AllSubsystemsShutdown = true;
+                    fullyCleaned = true;
+                }
+                else
+                {
+                    fullyCleaned = orch.Shutdown(out shutdownResult) == Il2CppVrSessionStatus.Ok &&
+                        shutdownResult.AllSubsystemsShutdown && orch.IsDisposed;
                 }
                 return fullyCleaned ? Il2CppVrBootstrapStatus.Ok : Il2CppVrBootstrapStatus.PartialShutdown;
             }
@@ -627,12 +611,12 @@ namespace Ugevr.Il2Cpp
                     if (fullyCleaned)
                     {
                         activeOrchestrator = null;
-                        started = false;
                         ownerManagedThreadId = 0;
                         enabledSubsystems = Il2CppVrSubsystemMask.None;
                         runtimeDetachCallback = null;
                         autoDetachOpenVr = false;
-                        unhookHandler = DetachProcessExitHandlerLocked();
+                        unhookHandler = processExitHandler;
+                        processExitHandler = null;
                         lastStatus = Il2CppVrBootstrapStatus.Ok;
                         if (disposePending) disposed = true;
                     }
@@ -642,8 +626,6 @@ namespace Ugevr.Il2Cpp
                         lastStatus = Il2CppVrBootstrapStatus.PartialShutdown;
                     }
                     inLifecycleCall = false;
-                    lifecycleCallThreadId = 0;
-                    if (disposePending) Monitor.PulseAll(bootstrapLock);
                 }
                 if (unhookHandler != null)
                 {
@@ -661,7 +643,7 @@ namespace Ugevr.Il2Cpp
 
             lock (bootstrapLock)
             {
-                diagnostics.Started = started;
+                diagnostics.Started = IsStarted;
                 diagnostics.DisposePending = disposePending;
                 diagnostics.Disposed = disposed;
                 diagnostics.ShippedOpenXrLoaded = shippedOpenXrLoaded;
@@ -708,77 +690,22 @@ namespace Ugevr.Il2Cpp
 
         public void Dispose()
         {
-            Il2CppVrSessionOrchestrator orchToDispose = null;
-            int callerTid = Environment.CurrentManagedThreadId;
-            bool isOwner = false;
-
             lock (bootstrapLock)
             {
                 if (disposed) return;
                 disposePending = true;
-
-                // Same-thread reentrant Dispose() from a synchronous callback inside TryStart/Shutdown/Dispose:
-                // defer without waiting so the active lifecycle call can unwind and finish cleanup without deadlocking.
-                if (inLifecycleCall && lifecycleCallThreadId == callerTid)
-                {
-                    return;
-                }
-
-                while (inLifecycleCall)
-                {
-                    Monitor.Wait(bootstrapLock);
-                }
-
-                if (disposed) return;
-
-                if (!started || activeOrchestrator == null)
+                // A native callback can be waiting on this thread. Quiesce now
+                // and let the active lifecycle call or the owner finish cleanup.
+                activeOrchestrator?.RequestDisposal();
+                if (inLifecycleCall) return;
+                if (activeOrchestrator == null)
                 {
                     disposed = true;
                     return;
                 }
-
-                isOwner = (callerTid == ownerManagedThreadId);
-                orchToDispose = activeOrchestrator;
-                inLifecycleCall = true;
-                lifecycleCallThreadId = callerTid;
+                if (Environment.CurrentManagedThreadId != ownerManagedThreadId) return;
             }
-
-            bool finalized = false;
-            EventHandler unhookHandler = null;
-            try
-            {
-                orchToDispose.Dispose();
-                finalized = isOwner && orchToDispose.IsDisposed;
-                if (finalized)
-                {
-                    InvokeRuntimeDetachOnce();
-                }
-            }
-            finally
-            {
-                lock (bootstrapLock)
-                {
-                    if (finalized)
-                    {
-                        activeOrchestrator = null;
-                        started = false;
-                        ownerManagedThreadId = 0;
-                        enabledSubsystems = Il2CppVrSubsystemMask.None;
-                        runtimeDetachCallback = null;
-                        autoDetachOpenVr = false;
-                        unhookHandler = DetachProcessExitHandlerLocked();
-                        disposed = true;
-                        lastStatus = Il2CppVrBootstrapStatus.Ok;
-                    }
-                    inLifecycleCall = false;
-                    lifecycleCallThreadId = 0;
-                    Monitor.PulseAll(bootstrapLock);
-                }
-                if (unhookHandler != null)
-                {
-                    AppDomain.CurrentDomain.ProcessExit -= unhookHandler;
-                }
-            }
+            Shutdown(out _);
         }
     }
 }

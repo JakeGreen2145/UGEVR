@@ -98,24 +98,15 @@ namespace Ugevr.Il2Cpp
         public UgevrIl2CppSceneStatus Initialize(IntPtr gameAssemblyModule)
         {
             if (gameAssemblyModule == IntPtr.Zero) return UgevrIl2CppSceneStatus.InvalidArgument;
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
             UgevrIl2CppSceneInitParamsNative p = default;
             p.StructSize = (uint)sizeof(UgevrIl2CppSceneInitParamsNative);
             p.AbiVersion = ExpectedAbiVersion;
             p.GameAssemblyModule = gameAssemblyModule;
-            return (UgevrIl2CppSceneStatus)api.Initialize(&p);
+            return InitializeRaw(ref p);
         }
 
-        public UgevrIl2CppSceneStatus InitializeRaw(ref UgevrIl2CppSceneInitParamsNative rawParams)
-        {
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
-            fixed (UgevrIl2CppSceneInitParamsNative* p = &rawParams)
-            {
-                return (UgevrIl2CppSceneStatus)api.Initialize(p);
-            }
-        }
+        public UgevrIl2CppSceneStatus InitializeRaw(ref UgevrIl2CppSceneInitParamsNative rawParams) =>
+            lifetime.Initialize(api, ref rawParams);
 
         public UgevrIl2CppSceneStatus PollScene(out UgevrIl2CppSceneSnapshotNative snapshot)
         {
@@ -149,9 +140,7 @@ namespace Ugevr.Il2Cpp
         public UgevrIl2CppSceneStatus ReadDiagnostics(out UgevrIl2CppSceneDiagnosticsNative diagnostics) =>
             lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);
 
-        public UgevrIl2CppSceneStatus Shutdown() =>
-            lifetime.Shutdown(api, static (UgevrIl2CppSceneDiagnosticsNative diag) =>
-                diag.Initialized == 0);
+        public UgevrIl2CppSceneStatus Shutdown() => lifetime.Shutdown(api);
 
         public void Dispose()
         {

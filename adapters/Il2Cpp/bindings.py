@@ -161,12 +161,14 @@ def bindings(client):
     for result, symbol, params in exports:
         name = symbol.rsplit("_", 1)[1]
         types = [managed(arg.strip().rsplit(None, 1)[0]) for arg in params.split(",") if arg.strip()]
+        if name == "Initialize":
+            init = types[0].removesuffix("*")
         if name == "ReadDiagnostics":
             diagnostics = types[0].removesuffix("*")
         signature = "delegate* unmanaged[Cdecl]<" + ", ".join(types + [managed(result)]) + ">"
         fields.append(f"    internal readonly {signature} {name};")
         loads.append(f'        {name} = ({signature})NativeLibrary.GetExport(handle, "{symbol}");')
-    return abi_types(source, status) + f"""internal readonly unsafe struct {module}Api : INativeModule<{status}, {diagnostics}>
+    return abi_types(source, status) + f"""internal readonly unsafe struct {module}Api : INativeModule<{status}, {diagnostics}>, INativeStartup<{status}, {init}>
 {{
 {chr(10).join(fields)}
 
@@ -176,6 +178,10 @@ def bindings(client):
     }}
 
     public uint Version => GetAbiVersion();
+    public {status} Start(ref {init} value)
+    {{
+        fixed ({init}* p = &value) return ({status})Initialize(p);
+    }}
     public {status} Stop() => ({status})Shutdown();
     public {diagnostics} EmptyDiagnostics => new()
     {{
