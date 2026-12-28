@@ -452,6 +452,7 @@ namespace UnityEngine
             get { return farPlane; }
             set { ++FarWrites; farPlane=value; AfterFarWrite?.Invoke(value); }
         }
+        public bool layerCullSpherical;
         bool savedEnabled;
         public System.Action EnabledSetter;
         public bool enabled {get {return savedEnabled;} set {EnabledSetter?.Invoke();savedEnabled=value;}}
@@ -478,7 +479,7 @@ namespace UnityEngine
         public System.Action RenderAction;
         public static CameraCallback PipelineRender;
         public void Render() {if(RenderAction!=null) RenderAction(); else PipelineRender?.Invoke(this);}
-        public void CopyFrom(Camera source) {depthTextureMode=source.depthTextureMode;allowHDR=source.allowHDR;allowMSAA=source.allowMSAA;targetTexture=source.targetTexture;projectionMatrix=source.projectionMatrix;worldToCameraMatrix=source.worldToCameraMatrix;rect=source.rect;cullingMask=source.cullingMask;clearFlags=source.clearFlags;nearClipPlane=source.nearClipPlane;farClipPlane=source.farClipPlane;AutomaticCulling=source.AutomaticCulling;culling=source.culling;}
+        public void CopyFrom(Camera source) {depthTextureMode=source.depthTextureMode;allowHDR=source.allowHDR;allowMSAA=source.allowMSAA;targetTexture=source.targetTexture;projectionMatrix=source.projectionMatrix;worldToCameraMatrix=source.worldToCameraMatrix;rect=source.rect;cullingMask=source.cullingMask;clearFlags=source.clearFlags;nearClipPlane=source.nearClipPlane;farClipPlane=source.farClipPlane;layerCullSpherical=source.layerCullSpherical;AutomaticCulling=source.AutomaticCulling;culling=source.culling;}
     }
     public enum DepthTextureMode {None,Depth,DepthNormals,MotionVectors=4}
     public enum RenderingPath {Forward,DeferredShading}

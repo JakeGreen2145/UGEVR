@@ -221,8 +221,11 @@ namespace Ugevr
                 if (height <= 0 || !(fov > 0 && fov < 180) ||
                     (!publish && (height != limits.Pixels || fov != limits.FieldOfView))) return "native_lod";
                 // Unity populates default GetLayerCullingDistance(i) with camera.farClipPlane (> 0).
-                // Only tighter custom per-layer distances depend on the culling origin separately
-                // from the frustum far plane already verified by CoversEye().
+                // With planar layer culling (layerCullSpherical == false), a layer distance equal to
+                // farClipPlane matches the frustum far plane already verified by CoversEye().
+                // Spherical layer culling depends on radial distance from the eye origin and must
+                // never be treated as covered by planar frustum planes across offset stereo eyes.
+                bool planarFarOk = owner.PlanarDefaultFarClipAllowed;
                 float farClip = owner.UnionFarClip;
                 for (int i = 0; i < limits.Distances.Length; ++i)
                 {
@@ -230,7 +233,7 @@ namespace Ugevr
                     if (!(d >= 0 && d < float.PositiveInfinity)) return "native_layer_distance";
                     if (publish) limits.Distances[i] = d;
                     else if (d != limits.Distances[i] ||
-                        (d > 0 && !(farClip > 0 && d >= farClip - 1e-3f) && !UnityValue.Same(pos, limits.Origin)))
+                        (d > 0 && !(planarFarOk && d >= farClip - 1e-3f) && !UnityValue.Same(pos, limits.Origin)))
                         return "native_layer_distance";
                 }
                 if (planes(ref p) != 6) return "native_plane_count";

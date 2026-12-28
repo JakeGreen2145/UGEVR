@@ -727,10 +727,12 @@ static class SrpSingleContextStereoChecks
                 "unlimitedBoth", "unlimitedLeftCappedRight", "defaultFarLayerDistance", "rightMask", "rightFlags",
                 "rightShadowCasters", "rightPlane", "rightLights", "rightUnlimitedWhenLeftCapped",
                 "rightShadows", "rightOutside", "rightLod", "rightLayer", "rightTightLayerOffsetOrigin",
-                "rightOrigin", "rightOrthographic", "rightReduced" })
+                "rightSphericalDefaultFar", "rightOrigin", "rightOrthographic", "rightReduced" })
             {
                 left.farClipPlane = 100f;
                 right.farClipPlane = 100f;
+                left.layerCullSpherical = mode == "rightSphericalDefaultFar";
+                right.layerCullSpherical = mode == "rightSphericalDefaultFar";
                 left.transform.position = new Vector3(-0.032f, 0f, 0f);
                 right.transform.position = new Vector3(0.032f, 0f, 0f);
                 assert(owner.CanRemoveOcclusion(), "Eligible union parameters");
@@ -751,6 +753,7 @@ static class SrpSingleContextStereoChecks
                     case "unlimitedBoth":
                     case "unlimitedLeftCappedRight": cp.maximumVisibleLights = -1; break;
                     case "defaultFarLayerDistance":
+                    case "rightSphericalDefaultFar":
                         cp.LayerDistance = 100f;
                         cp.origin = left.transform.position;
                         cp.lodParameters = new FakeLod { cameraPixelHeight = 1024, fieldOfView = 90, cameraPosition = left.transform.position };
@@ -784,6 +787,7 @@ static class SrpSingleContextStereoChecks
                         case "unlimitedBoth": incoming.maximumVisibleLights = -1; break;
                         case "unlimitedLeftCappedRight": incoming.maximumVisibleLights = 16; break;
                         case "defaultFarLayerDistance":
+                        case "rightSphericalDefaultFar":
                             incoming.LayerDistance = 100f;
                             incoming.origin = right.transform.position;
                             incoming.lodParameters = new FakeLod { cameraPixelHeight = 1024, fieldOfView = 90, cameraPosition = right.transform.position };

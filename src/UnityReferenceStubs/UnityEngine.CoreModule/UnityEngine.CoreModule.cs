@@ -89,6 +89,7 @@ namespace UnityEngine
         public float depth { get => throw null; set => throw null; }
         public DepthTextureMode depthTextureMode { get => throw null; set => throw null; }
         public float farClipPlane { get => throw null; set => throw null; }
+        public bool layerCullSpherical { get => throw null; set => throw null; }
         public float fieldOfView { get => throw null; set => throw null; }
         public static Camera main { get => throw null; }
         public float nearClipPlane { get => throw null; set => throw null; }
