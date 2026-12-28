@@ -72,7 +72,7 @@ public partial class Injector
         if (performancePresets != null) return;
         if (performancePaused) { resumePerformance = true; return; }
         dynamicSetting = Config.Bind("Rendering", "DynamicResolution", AutoPerformanceToken,
-            "Adapt eye render dimensions to completed stereo pairs (Auto, true, false). Auto inherits from PerformancePreset; explicit false opts out. UGEVR_SRP_DYNAMIC_RESOLUTION overrides this.");
+            "Adapt eye render dimensions to completed stereo pairs (Auto, true, false). Auto inherits from PerformancePreset (enabled on Steam Frame ARM64 to hold 72 Hz, off on desktop); explicit false opts out. UGEVR_SRP_DYNAMIC_RESOLUTION overrides this.");
         dynamicUpscalerSetting = Config.Bind("Rendering", "DynamicResolutionUpscaler", DynamicResolutionUpscaler.Auto,
             "Dynamic resolution upscaler: Auto (D3D11 CAS with Bilinear fallback), Bilinear, Cas, or SubRect (zero-copy viewport scaling). UGEVR_DYNRES_UPSCALER overrides this.");
         dynamicSharpnessSetting = Config.Bind("Rendering", "DynamicResolutionSharpness", DynamicResolutionUpscalerConfig.DefaultSharpness,

@@ -66,7 +66,7 @@ namespace Ugevr
             if (request == XrLayoutRequest.Spi) spiRequested = multiPassRequested = true;
             var input = new HdrpStereoProbeInput
             {
-                IsUnity6 = Application.unityVersion.StartsWith("6000.", StringComparison.Ordinal),
+                IsUnity6 = HdrpStereoCapability.IsSupportedHdrpUnityVersion(Application.unityVersion),
                 IsHdrp = pipeline != null &&
                     pipeline.GetType().FullName == "UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset",
                 IsD3D11 = SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11,

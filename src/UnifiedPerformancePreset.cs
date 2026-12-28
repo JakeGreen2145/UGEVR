@@ -597,10 +597,10 @@ namespace Ugevr
             switch (profile)
             {
                 case VrPerformanceProfile.Auto:
-                    // High-floor (0.85x) budget-triggered CAS safety net: stays at 1.00x with
-                    // zero GPU copy/CAS cost when under refresh budget; preserves Frame ARM64 isolation.
-                    baseDynamicRes = !isFrameArm64;
-                    baseMinScale = AutoDynamicResolutionMinScale;
+                    // Desktop: high-floor (0.85x) budget-triggered CAS safety net (0 GPU copy/CAS
+                    // cost when under budget). Steam Frame ARM64: preserves 72 Hz 0.70x floor.
+                    baseDynamicRes = true;
+                    baseMinScale = isFrameArm64 ? DefaultDynamicResolutionMinScale : AutoDynamicResolutionMinScale;
                     resolvedUpscaler = !isFrameArm64 ? DynamicResolutionUpscaler.Cas : DynamicResolutionUpscaler.Auto;
                     baseVrQuality = VrQualityPreset.Off;
                     break;

@@ -24,8 +24,13 @@ public partial class Injector
         readonly MethodInfo renderListMethod;
         bool prepareAndCullPatched;
         bool renderListPatched;
-        readonly MethodInfo draw = typeof(ScriptableRenderContext).GetMethod("DrawUIOverlay",new[]{typeof(Camera)});
+        readonly MethodInfo draw;
+        readonly MethodInfo executeCmd;
+        readonly MethodInfo submitCtx;
+        readonly EventInfo endCameraEvent;
+        readonly Delegate endCameraHandler;
         readonly object[] drawArgs = new object[1];
+        readonly object[] cmdArgs = new object[1];
         readonly CVROverlay overlay;
         readonly CommandBuffer commands;
         readonly Injector owner;
@@ -48,14 +53,40 @@ public partial class Injector
         bool maskYielded;
         int loggedCamera;
 
+        static Type ResolveScriptableRenderContextType()
+        {
+            return typeof(Camera).Assembly.GetType("UnityEngine.Rendering.ScriptableRenderContext", false);
+        }
+
+        static Type ResolveRenderPipelineManagerType()
+        {
+            return typeof(Camera).Assembly.GetType("UnityEngine.Rendering.RenderPipelineManager", false);
+        }
+
+        static void ForwardEndCamera<TContext>(FrameHud target, TContext context, Camera camera)
+        {
+            target.Capture(context, camera);
+        }
+
+        static void ForwardDrawOnly<TContext, THdCamera>(FrameHud target, TContext context, THdCamera hdCamera)
+        {
+            target.DrawOnly(context, hdCamera);
+        }
+
         public static bool IsSupported()
         {
-            if (!Application.unityVersion.StartsWith("6000.", StringComparison.Ordinal) ||
+            if (!Ugevr.HdrpStereoCapability.IsSupportedHdrpUnityVersion(Application.unityVersion) ||
                 SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11)
                 return false;
             var pipeline = Ugevr.UnityPipelineAccess.GetPipeline?.Invoke();
+            var srcType = ResolveScriptableRenderContextType();
+            var rpmType = ResolveRenderPipelineManagerType();
             return pipeline?.GetType().FullName == "UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset" &&
-                typeof(ScriptableRenderContext).GetMethod("DrawUIOverlay", new[] { typeof(Camera) }) != null &&
+                srcType != null && rpmType != null &&
+                srcType.GetMethod("DrawUIOverlay", new[] { typeof(Camera) }) != null &&
+                srcType.GetMethod("ExecuteCommandBuffer", new[] { typeof(CommandBuffer) }) != null &&
+                srcType.GetMethod("Submit", Type.EmptyTypes) != null &&
+                rpmType.GetEvent("endCameraRendering") != null &&
                 Type.GetType("UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData, Unity.RenderPipelines.HighDefinition.Runtime") != null;
         }
 
@@ -64,17 +95,32 @@ public partial class Injector
             this.owner=owner;
             this.interval=interval < 1 ? 1 : (interval > 12 ? 12 : interval);
             var pipeline=Ugevr.UnityPipelineAccess.GetPipeline?.Invoke();
-            if(draw==null || additional==null || !Application.unityVersion.StartsWith("6000.",StringComparison.Ordinal) ||
+            var srcType=ResolveScriptableRenderContextType();
+            var rpmType=ResolveRenderPipelineManagerType();
+            draw=srcType?.GetMethod("DrawUIOverlay",new[]{typeof(Camera)});
+            executeCmd=srcType?.GetMethod("ExecuteCommandBuffer",new[]{typeof(CommandBuffer)});
+            submitCtx=srcType?.GetMethod("Submit",Type.EmptyTypes);
+            endCameraEvent=rpmType?.GetEvent("endCameraRendering");
+            if(draw==null || executeCmd==null || submitCtx==null || endCameraEvent==null || additional==null ||
+                !Ugevr.HdrpStereoCapability.IsSupportedHdrpUnityVersion(Application.unityVersion) ||
                 pipeline?.GetType().FullName!="UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset" ||
                 SystemInfo.graphicsDeviceType!=GraphicsDeviceType.Direct3D11)
-                throw new NotSupportedException("Frame compositor HUD requires Unity 6 HDRP on D3D11.");
+                throw new NotSupportedException("Frame compositor HUD requires Unity 2022.3+ or Unity 6 HDRP on D3D11.");
             overlay=OpenVR.Overlay;
             if(overlay==null) throw new InvalidOperationException("OpenVR overlays unavailable.");
             // HDRP is supplied by the game. A missing hook only costs the desktop draw.
             custom=additional.GetEvent("customRender");
             hasCustom=additional.GetProperty("hasCustomRender");
             if(custom!=null && hasCustom!=null)
-                renderHud=Delegate.CreateDelegate(custom.EventHandlerType,this,GetType().GetMethod("DrawOnly",BindingFlags.NonPublic|BindingFlags.Instance),false);
+            {
+                var invokeParams=custom.EventHandlerType?.GetMethod("Invoke")?.GetParameters();
+                if(invokeParams!=null && invokeParams.Length==2)
+                {
+                    var fwd=typeof(FrameHud).GetMethod(nameof(ForwardDrawOnly),BindingFlags.Static|BindingFlags.NonPublic)
+                        .MakeGenericMethod(invokeParams[0].ParameterType,invokeParams[1].ParameterType);
+                    renderHud=Delegate.CreateDelegate(custom.EventHandlerType,this,fwd,false);
+                }
+            }
             commands=new CommandBuffer { name="UGEVR Frame HUD" };
             try
             {
@@ -86,7 +132,7 @@ public partial class Injector
                         var ps=m.GetParameters();
                         if(m.Name=="PrepareAndCullCamera" && ps.Length>=1 && ps[0].ParameterType==typeof(Camera))
                             prepareAndCullMethod=m;
-                        else if(m.Name=="Render" && ps.Length==2 && ps[0].ParameterType==typeof(ScriptableRenderContext) && ps[1].ParameterType==typeof(List<Camera>))
+                        else if(m.Name=="Render" && ps.Length==2 && ps[0].ParameterType==srcType && ps[1].ParameterType==typeof(List<Camera>))
                             renderListMethod=m;
                     }
                 }
@@ -108,16 +154,21 @@ public partial class Injector
                 try { harmony.UnpatchSelf(); } catch { }
                 prepareAndCullPatched=false; renderListPatched=false;
             }
-            RenderPipelineManager.endCameraRendering+=Capture;
+            var endParams=endCameraEvent.EventHandlerType.GetMethod("Invoke").GetParameters();
+            var endFwd=typeof(FrameHud).GetMethod(nameof(ForwardEndCamera),BindingFlags.Static|BindingFlags.NonPublic)
+                .MakeGenericMethod(endParams[0].ParameterType);
+            endCameraHandler=Delegate.CreateDelegate(endCameraEvent.EventHandlerType,this,endFwd,false);
+            if(endCameraHandler!=null)
+                endCameraEvent.AddEventHandler(null,endCameraHandler);
         }
 
-        static bool OnRenderCameraList(ScriptableRenderContext renderContext, List<Camera> cameras)
+        static bool OnRenderCameraList(object __0, List<Camera> cameras)
         {
             var hud=activeSkipper;
             if(hud==null || cameras==null || cameras.Count!=1 || !ReferenceEquals(cameras[0],hud.source)) return true;
             if(hud.owner.suppressingHudCapture || !hud.visible || hud.hud==null || hud.hudPtr==IntPtr.Zero) return true;
             if(!hud.ShouldSkipDesktopFrame())
-                hud.Capture(renderContext,cameras[0]);
+                hud.Capture(__0,cameras[0]);
             return false;
         }
 
@@ -140,10 +191,10 @@ public partial class Injector
         {
             // Never replace a game's custom renderer or suppress offscreen cameras.
             // The desktop scope removes our delegate before either manual eye render.
-            if(renderHud==null || !visible || camera.targetTexture!=null || camera.cameraType!=CameraType.Game ||
+            if((renderHud==null && !renderListPatched) || !visible || camera.targetTexture!=null || camera.cameraType!=CameraType.Game ||
                 camera.targetDisplay!=0 || !ReferenceEquals(owned,null)) return;
             var data=camera.GetComponent(additional);
-            if(!data || (bool)hasCustom.GetValue(data,null)) return;
+            if(!data || (hasCustom!=null && (bool)hasCustom.GetValue(data,null))) return;
             source=camera;
             if(renderListPatched && hud!=null && hudPtr!=IntPtr.Zero)
             {
@@ -193,7 +244,7 @@ public partial class Injector
             if(!ReferenceEquals(data,null)) custom.RemoveEventHandler(data,renderHud);
         }
 
-        void DrawOnly(ScriptableRenderContext context,object hdCamera)
+        void DrawOnly(object context,object hdCamera)
         {
             if(source && loggedCamera!=source.GetInstanceID())
             {
@@ -207,9 +258,9 @@ public partial class Injector
             Capture(context,source);
         }
 
-        void Capture(ScriptableRenderContext context, Camera camera)
+        void Capture(object context, Camera camera)
         {
-            if(!owner.active || owner.draining || owner.quitting || owner.tracking.Paused ||
+            if(context==null || !owner.active || owner.draining || owner.quitting || owner.tracking.Paused ||
                 owner.suppressingHudCapture ||
                 fault!=null || drawn==Time.frameCount || !camera || camera.targetTexture!=null ||
                 camera.cameraType!=CameraType.Game || camera.targetDisplay!=0) return;
@@ -233,7 +284,8 @@ public partial class Injector
                 commands.SetRenderTarget(hud);
                 commands.SetViewport(new Rect(0,0,w,h));
                 commands.ClearRenderTarget(true,true,Color.clear);
-                context.ExecuteCommandBuffer(commands);
+                cmdArgs[0]=commands;
+                executeCmd.Invoke(context,cmdArgs);
                 drawArgs[0]=camera;
                 try { draw.Invoke(context,drawArgs); }
                 finally
@@ -241,8 +293,10 @@ public partial class Injector
                     drawArgs[0]=null;
                     commands.Clear();
                     commands.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
-                    context.ExecuteCommandBuffer(commands);
-                    context.Submit();
+                    cmdArgs[0]=commands;
+                    executeCmd.Invoke(context,cmdArgs);
+                    cmdArgs[0]=null;
+                    submitCtx.Invoke(context,null);
                 }
                 drawn=Time.frameCount;
             }
@@ -313,7 +367,11 @@ public partial class Injector
 
         public void Dispose()
         {
-            RenderPipelineManager.endCameraRendering-=Capture;
+            if(endCameraEvent!=null && endCameraHandler!=null)
+            {
+                try { endCameraEvent.RemoveEventHandler(null,endCameraHandler); }
+                catch {}
+            }
             if(prepareAndCullPatched && prepareAndCullMethod!=null)
             {
                 try { harmony.Unpatch(prepareAndCullMethod,HarmonyPatchType.All,HarmonyOwner); }

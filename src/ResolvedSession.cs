@@ -9,7 +9,7 @@ namespace Ugevr
     {
         internal readonly SrpCoordinatorConfig Srp;
         internal readonly string MetricsPath, LocalAppData;
-        internal readonly bool QuickSettings, FrameStandalone, FrameArm64;
+        internal readonly bool QuickSettings, FrameStandalone;
         readonly string frameRuntime, frameOpenXrId;
         internal FrameSettings Frame { get; private set; }
 

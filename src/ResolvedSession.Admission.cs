@@ -41,6 +41,7 @@ namespace Ugevr
         internal readonly string LaunchId, Directory;
         string summary;
         internal PipelineCapabilities Pipeline { get; private set; }
+        internal bool FrameArm64 { get; private set; }
         bool? hiddenAreaRequested;
         internal bool HiddenArea { get; private set; }
 

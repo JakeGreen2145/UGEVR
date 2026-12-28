@@ -44,7 +44,9 @@ public partial class Injector
             if (!Current || !frame.AcceptTargets(left, right)) return false;
             var profile = owner.hdrpVrProfile;
             profile?.EnsureSessionQuality();
+            var builtIn = owner.builtInVrProfile;
             using (profile == null ? default(HdrpVrFrameProfile.Scope) : profile.Begin(camera))
+            using (builtIn == null ? default(BuiltInVrFrameProfile.Scope) : builtIn.Begin(camera))
             {
                 var layout = owner.hdrpRenderer;
                 bool paired = TryRenderHdrp(left, right);

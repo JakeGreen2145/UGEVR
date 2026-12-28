@@ -324,6 +324,23 @@ namespace Ugevr
                 var t = Type.GetType(typeNames[i], false);
                 if (t != null) return t;
             }
+            for (int i = 0; i < typeNames.Length; ++i)
+            {
+                string spec = typeNames[i];
+                int comma = spec.IndexOf(',');
+                string fullName = comma > 0 ? spec.Substring(0, comma).Trim() : spec.Trim();
+                if (fullName.Length == 0) continue;
+                var assemblies = AppDomain.CurrentDomain.GetAssemblies();
+                for (int a = 0; a < assemblies.Length; ++a)
+                {
+                    try
+                    {
+                        var t = assemblies[a].GetType(fullName, false);
+                        if (t != null) return t;
+                    }
+                    catch { }
+                }
+            }
             return null;
         }
 

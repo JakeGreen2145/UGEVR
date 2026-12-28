@@ -63,6 +63,17 @@ public partial class Injector
             frameHud=new FrameHud(this, resolved.Frame.Interval);
             if(desktopSuppression!=null) desktopSuppression.Override=frameHud;
         }
+        if(frameHud==null && resolved.FrameArm64 && session.Available && ViewmodelPass.BuiltIn &&
+            overlaySettings.CaptureOverlayCanvases && !overlaySettings.CaptureScreenCameraCanvases &&
+            overlaySettings.PanelClipping == UiPanelClipping.None &&
+            String.IsNullOrEmpty(overlaySettings.FullViewCanvas) &&
+            !overlaySettings.FlushDesktopLayoutBeforeBorrow &&
+            overlayOpacity == 1f && (overlayPlacement == null || !overlayPlacement.Fixed) &&
+            !captureNativeUiState && !overlaySettings.CaptureBeforeUi && !overlaySettings.CaptureUncroppedUi &&
+            Config.Bind("UI","BuiltInFrameCompositorHud",true,"Built-in RP on Steam Frame. Render ScreenSpaceOverlay UI once every N frames into a head-relative OpenVR compositor overlay to eliminate per-eye HUD cost and sharpen text. Restart required.").Value)
+        {
+            builtInFrameHud=new BuiltInFrameHud(this, resolved.Frame.Interval);
+        }
         runtimeReady=true;
         // Install input once with the live system. Resume uses the same path.
         StartFrameServices(InitializeNativeInputHost);

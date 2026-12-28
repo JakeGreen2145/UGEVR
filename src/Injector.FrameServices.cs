@@ -61,7 +61,8 @@ public partial class Injector
         if (resolved.Pacing(steadyState, automatic))
             runtimePacing = new RuntimePacing(waitMs,
                 () => Application.targetFrameRate, value => Application.targetFrameRate = value,
-                () => QualitySettings.vSyncCount, value => QualitySettings.vSyncCount = value, ownership);
+                () => QualitySettings.vSyncCount, value => QualitySettings.vSyncCount = value,
+                ownership, reacquireOnForeignEdit: resolved.FrameArm64);
     }
 
     bool CommitStereoPair(ulong owner, ulong frame)

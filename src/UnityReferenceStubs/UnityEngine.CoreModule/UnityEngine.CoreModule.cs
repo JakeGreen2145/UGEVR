@@ -60,6 +60,7 @@ namespace UnityEngine
     {
         public delegate void CameraCallback(Camera cam);
         public static CameraCallback onPreRender;
+        public float aspect { get => throw null; set => throw null; }
         public void AddCommandBuffer(CameraEvent evt, CommandBuffer buffer) => throw null;
         public void CopyFrom(Camera other) => throw null;
         public static int GetAllCameras(Camera[] cameras) => throw null;
@@ -427,6 +428,7 @@ namespace UnityEngine
         public static float lodBias { get => throw null; set => throw null; }
         public static int maximumLODLevel { get => throw null; set => throw null; }
         public static int particleRaycastBudget { get => throw null; set => throw null; }
+        public static int pixelLightCount { get => throw null; set => throw null; }
         public static bool realtimeReflectionProbes { get => throw null; set => throw null; }
         public static float shadowCascade2Split { get => throw null; set => throw null; }
         public static Vector3 shadowCascade4Split { get => throw null; set => throw null; }
@@ -448,6 +450,7 @@ namespace UnityEngine
         public float y;
         public float z;
         public Quaternion(float x, float y, float z, float w) { }
+        public static Quaternion identity { get => throw null; }
         public static float Dot(Quaternion a, Quaternion b) => throw null;
         public static Quaternion Inverse(Quaternion rotation) => throw null;
         public static Quaternion Slerp(Quaternion a, Quaternion b, float t) => throw null;
@@ -643,6 +646,7 @@ namespace UnityEngine
     {
         Disable = 0,
         HardOnly = 1,
+        All = 2,
     }
 
     public class SkinnedMeshRenderer : Renderer
@@ -760,6 +764,7 @@ namespace UnityEngine
         public float y;
         public float z;
         public Vector3(float x, float y, float z) { }
+        public static Vector3 zero { get => throw null; }
         public static float Distance(Vector3 a, Vector3 b) => throw null;
         public static float Dot(Vector3 lhs, Vector3 rhs) => throw null;
         public static Vector3 operator +(Vector3 a, Vector3 b) => throw null;
