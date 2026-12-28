@@ -184,15 +184,27 @@ void UNITY_INTERFACE_API RenderPass(int id, void* data) {
         if (current && job.mesh == passes->ham.Generation(job.eye))
             passes->ham.Record(list.Get(), job.eye, job.resources[0].Get(), job.reversed, next);
     } else if (job.leftFlags & kCasUnityStateTracked) {
+        auto* gfx = recording.registry ? recording.registry->Get<IUnityGraphics>() : nullptr;
+        const bool rendererOk = gfx && gfx->GetRenderer && gfx->GetRenderer() == kUnityGfxRendererD3D12;
+        const bool apiOk = rendererOk && (recording.v7
+            ? recording.registry->Get<IUnityGraphicsD3D12v7>() == recording.v7
+            : (recording.v6 && recording.registry->Get<IUnityGraphicsD3D12v6>() == recording.v6));
         const auto exec = recording.v7 ? recording.v7->ExecuteCommandList
                                        : (recording.v6 ? recording.v6->ExecuteCommandList : nullptr);
         const auto getNext = recording.v7 ? recording.v7->GetNextFrameFenceValue
                                           : (recording.v6 ? recording.v6->GetNextFrameFenceValue : nullptr);
+        const auto getFence = recording.v7 ? recording.v7->GetFrameFence
+                                           : (recording.v6 ? recording.v6->GetFrameFence : nullptr);
+        const auto getDevice = recording.v7 ? recording.v7->GetDevice
+                                            : (recording.v6 ? recording.v6->GetDevice : nullptr);
+        const bool identityOk = apiOk && getDevice && getFence && passes->device && passes->fence &&
+            getDevice() == passes->device.Get() && getFence() == passes->fence.Get() &&
+            SUCCEEDED(passes->device->GetDeviceRemovedReason());
         const bool vrsIdle = !vrsRestorePending && (!vrsSession || !vrsSession->scene.BoundTicket());
-        const uint64_t completed = passes->fence ? passes->fence->GetCompletedValue() : UINT64_MAX;
-        const uint64_t nextFence = getNext ? getNext() : 0;
+        const uint64_t completed = identityOk ? passes->fence->GetCompletedValue() : UINT64_MAX;
+        const uint64_t nextFence = (identityOk && getNext) ? getNext() : 0;
         PassSession::CasCommandSlot* cmd = nullptr;
-        if (vrsIdle && exec && nextFence && completed != UINT64_MAX && passes->device) {
+        if (identityOk && vrsIdle && exec && nextFence && completed != UINT64_MAX) {
             for (auto& candidate : passes->casSlots) {
                 if (candidate.fenceValue <= completed) { cmd = &candidate; break; }
             }
@@ -213,6 +225,7 @@ void UNITY_INTERFACE_API RenderPass(int id, void* data) {
                 tracked.right.state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
                 tracked.target.state = D3D12_RESOURCE_STATE_RENDER_TARGET;
                 tracked.secondTarget.state = D3D12_RESOURCE_STATE_RENDER_TARGET;
+                const uint64_t tagBefore = passes->cas.LastTag();
                 ok = passes->cas.RecordPair(cmd->list.Get(), tracked, job.sharpness,
                                             job.leftFlags & 3u, job.rightFlags & 3u, nextFence) &&
                      SUCCEEDED(cmd->list->Close());
@@ -227,16 +240,16 @@ void UNITY_INTERFACE_API RenderPass(int id, void* data) {
                     ok = receipt >= nextFence && receipt != UINT64_MAX;
                     if (ok) {
                         cmd->fenceValue = receipt;
-                        passes->cas.AdvanceRetire(nextFence, receipt);
+                        passes->cas.AdvanceSince(tagBefore, receipt);
                     } else {
                         // ExecuteCommandList was already invoked; Unity may have accepted the work.
-                        // Retain both slot and CAS flights rather than freeing potentially in-flight resources.
+                        // Retain both slot and this recording's CAS flights rather than freeing them.
                         cmd->fenceValue = UINT64_MAX;
-                        passes->cas.AdvanceRetire(nextFence, UINT64_MAX);
+                        passes->cas.AdvanceSince(tagBefore, UINT64_MAX);
                     }
                 } else {
                     cmd->list->Close();
-                    passes->cas.DiscardRetire(nextFence);
+                    passes->cas.DiscardSince(tagBefore);
                 }
             }
         }

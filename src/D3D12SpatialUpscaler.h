@@ -18,7 +18,9 @@ protected:
     struct Flight {
         Ptr<ID3D12Resource> first, second;
         uint64_t retire{};
+        uint64_t tag{};
     } flights[Capacity];
+    uint64_t lastTag{};
 
     RasterPass(ID3D12Device*, ID3D12Fence*) noexcept;
     ~RasterPass() { if (compiler) FreeLibrary(compiler); }
@@ -33,15 +35,15 @@ public:
     RasterPass(const RasterPass&) = delete;
     RasterPass& operator=(const RasterPass&) = delete;
     bool Drained() noexcept { return Collect() == Capacity; }
-    void AdvanceRetire(uint64_t previous, uint64_t receipt) noexcept {
-        if (receipt <= previous) return;
+    uint64_t LastTag() const noexcept { return lastTag; }
+    void AdvanceSince(uint64_t tagBefore, uint64_t receipt) noexcept {
         for (auto& flight : flights)
-            if (flight.retire == previous) flight.retire = receipt;
+            if (flight.retire && flight.tag > tagBefore && receipt > flight.retire)
+                flight.retire = receipt;
     }
-    void DiscardRetire(uint64_t target) noexcept {
-        if (!target) return;
+    void DiscardSince(uint64_t tagBefore) noexcept {
         for (auto& flight : flights)
-            if (flight.retire == target) flight = {};
+            if (flight.retire && flight.tag > tagBefore) flight = {};
     }
 };
 

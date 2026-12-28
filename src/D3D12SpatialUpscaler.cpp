@@ -35,7 +35,7 @@ UINT RasterPass::Collect() noexcept {
 UINT RasterPass::Hold(ID3D12Resource* a, ID3D12Resource* b, uint64_t next) noexcept {
     UINT i = 0;
     while (flights[i].retire) ++i;
-    flights[i] = {a, b, next};
+    flights[i] = {a, b, next, ++lastTag};
     return i;
 }
 
