@@ -13,6 +13,9 @@ internal static class Program
     [DllImport("ControlledPose", CallingConvention = CallingConvention.Cdecl)]
     private static extern PoseStatus Publish(ulong generation, ulong frame, out int code, out int threw);
 
+    [DllImport("ControlledPose", CallingConvention = CallingConvention.Cdecl)]
+    private static extern int Malformed(ref PoseDescriptor descriptor, ulong fault);
+
     private const ulong Generation = 0x100000002, Frame = 0x200000003;
     private static PoseBorrow saved;
     private static HeadPose copy;
@@ -117,6 +120,17 @@ internal static class Program
         Send(Generation + 1, 4, PoseStatus.CallbackFailed);
         Collect();
         Check(!registration.IsAlive, "root leaked after callback failure");
+        var descriptor = new PoseDescriptor();
+        PoseClient probe;
+        PoseStatus expected = PoseStatus.Version;
+        Check(PoseClient.Start((ref PoseDescriptor d) => { descriptor = d; return PoseStatus.Ok; },
+            () => PoseStatus.Ok, borrow => {
+                HeadPose rejectedPose;
+                Check(borrow.TryRead(out rejectedPose) == expected && rejectedPose.Frame == 0, "invalid host payload");
+            }, out probe) == PoseStatus.Ok, "probe registration");
+        Check(Malformed(ref descriptor, 1) == 0 && Malformed(ref descriptor, 2) == 0, "size and ABI version");
+        expected = PoseStatus.Expired;
+        Check(Malformed(ref descriptor, 3) == 0 && probe.Stop() == PoseStatus.Ok, "generation");
         Console.WriteLine("Managed pose SDK x64 passed on CLR " + Environment.Version);
     }
 }

@@ -1,4 +1,4 @@
-// Only the engine, route entry and input values are stand-ins. The binding,
+// Only the engine and route entry are stand-ins. The binding,
 // acceptance, cancellation, SDK publisher and both adapters are production sources.
 using System;
 using Ugevr;
@@ -22,26 +22,4 @@ public class Injector
     internal bool HasLocalActionOwner() { return true; }
     internal int LocalMenuReleasedFrame { get { return -1; } }
     internal int LocalMenuGeneration { get { return 1; } }
-}
-
-namespace Ugevr
-{
-    public struct ActionPair
-    {
-        public ulong Generation, Number;
-        public long DisplayTime;
-        public uint Profile;
-    }
-    public struct OwnedPadState
-    {
-        public bool Added, Enabled, ButtonDown;
-        public double X, Y;
-    }
-    public struct OwnedDualPadState
-    {
-        public OwnedPadState Pad;
-        public bool EastDown, SouthDown, StartDown;
-        public double LookX, LookY, RightTrigger;
-        public bool Neutral { get { return Equals(default(OwnedDualPadState)); } }
-    }
 }

@@ -12,24 +12,6 @@ namespace Ugevr
         public ControllerIdentitySnapshot IdentityDiagnostics;
         public double X,Y;
     }
-    public struct OwnedPadState
-    {
-        public bool Added,Enabled,Current,ButtonDown;
-        public double X,Y;
-        public bool Neutral {get {return !ButtonDown && Math.Abs(X)<0.001 && Math.Abs(Y)<0.001;}}
-    }
-    public interface IOwnedGamepad
-    {
-        string UnavailableReason {get;}
-        bool HasOwnedDevice {get;}
-        bool NeedsCleanup {get;}
-        void Add(bool preferOwned);
-        OwnedPadState Read();
-        void Queue(bool down,double x,double y);
-        // Removes only the captured reference. Current restoration is conditional.
-        void Remove();
-        string CleanupStatus {get;}
-    }
     // One owner for admission, output, and retirement across the single-hand,
     // paired, and paired-cancel layouts. The layout adapters only read and write
     // their own controls. OpenXR gameplay uses the same paired session.
@@ -176,6 +158,11 @@ namespace Ugevr
             }
             if(Queues>0 && last.Matches(state,.001)) ++AppliedSamples;
             return true;
+        }
+
+        internal static OwnedDualPadState FromSticks(ControllerStick move,ControllerStick look)
+        {
+            return new OwnedDualPadState {Pad=new OwnedPadState {X=move.X,Y=move.Y},LookX=look.X,LookY=look.Y};
         }
 
         internal void Send(OwnedDualPadState state)

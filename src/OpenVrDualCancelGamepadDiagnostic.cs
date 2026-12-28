@@ -2,17 +2,6 @@ using System;
 
 namespace Ugevr
 {
-    public struct OwnedDualCancelPadState
-    {
-        public OwnedDualPadState Dual;
-        public bool EastDown;
-        public bool Neutral {get {return !EastDown && Dual.Neutral;}}
-    }
-    public interface IOwnedDualCancelGamepad : IOwnedDualGamepad
-    {
-        OwnedDualCancelPadState ReadCancel();
-        void QueueCancel(bool west,bool east,double moveX,double moveY,double lookX,double lookY);
-    }
     public sealed class OpenVrDualCancelGamepadDiagnostic : OwnedGamepadSession
     {
         readonly Func<IOwnedDualCancelGamepad> factory;
@@ -66,7 +55,7 @@ namespace Ugevr
             try
             {
                 if(!Observe(now)) return;
-                var state=OwnedDualPadState.FromSticks(pair.Left.Stick(deadzone),pair.Right.Stick(deadzone));
+                var state=FromSticks(pair.Left.Stick(deadzone),pair.Right.Stick(deadzone));
                 state.Pad.ButtonDown=(pair.Right.Pressed&OuterDualCancelSource.WestPressedMask)!=0;
                 state.EastDown=(pair.Right.Pressed&OuterDualCancelSource.EastPressedMask)!=0;
                 Send(state);

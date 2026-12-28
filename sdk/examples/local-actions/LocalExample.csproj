@@ -8,7 +8,7 @@
   <ItemGroup>
     <ProjectReference Include="../../actions/UGEVR.Actions.csproj" />
     <Compile Include="../../local/LocalActionBridge.cs" />
-    <Compile Include="../../../src/OpenXRLocalInput.cs;../../../src/OpenXRLocalDelivery.cs" />
-    <Compile Include="../../../src/OpenXRLocalFeedback.cs" Condition="Exists('../../../src/OpenXRLocalFeedback.cs')" />
+    <Compile Include="../../../src/OpenXRActionPair.cs;../../../src/OwnedGamepad.cs" />
+    <Compile Include="../../../src/OpenXRLocalInput.cs;../../../src/OpenXRLocalDelivery.cs;../../../src/OpenXRLocalFeedback.cs" />
   </ItemGroup>
 </Project>

@@ -4,7 +4,6 @@ using Valve.VR;
 
 namespace Ugevr
 {
-    public enum OwnedGamepadButton {South,West}
     public static class OuterGamepadCompatibilityProfile
     {
         public const string Name="outer-1.4.1-right-a-south-axis0-leftstick-v1";
