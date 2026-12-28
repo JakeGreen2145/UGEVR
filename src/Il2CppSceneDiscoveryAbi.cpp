@@ -12,11 +12,8 @@ namespace {
 
 using namespace ugevr::il2cpp;
 
-struct AbiSceneState {
-    // Declared in dependency order so destruction tears down discovery -> runtimeApi.
-    Il2CppRuntimeApi runtimeApi{};
+struct AbiSceneState : AbiOwner {
     Il2CppSceneObjectDiscovery discovery{};
-    uint32_t ownerThreadId = 0u;
     UgevrIl2CppSceneSnapshotC cachedSnapshotC{};
     uint32_t cachedGeneration = 0u;
     bool hasCachedSnapshotC = false;

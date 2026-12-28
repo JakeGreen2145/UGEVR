@@ -1,16 +1,8 @@
 #include "../../src/Il2CppTimeAndPhysicsAbi.h"
 
 #include <cmath>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
 #include <limits>
-#include <thread>
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <Windows.h>
 #include "Il2CppAbiContract.h"
 
 namespace {
@@ -19,89 +11,24 @@ constexpr uint32_t kStripAll = 1u << 0;
 constexpr uint32_t kFaultOnGetDeltaTime = 1u << 4;
 constexpr uint32_t kRoundRestoreNearby = 1u << 7;
 
-void Require(bool cond, const char* msg) {
-    if (!cond) {
-        std::fprintf(stderr, "ASSERT FAILED: %s\n", msg);
-        std::exit(1);
-    }
-}
-
 bool Near(float a, float b, float eps = 1e-4f) {
     return std::fabs(a - b) <= eps;
 }
 
-struct MockControls {
-    HMODULE mod = nullptr;
-    void (*ResetState)(uint32_t) = nullptr;
-    void (*SetFlags)(uint32_t) = nullptr;
-    void (*SetReentrancyHook)(void(__cdecl*)()) = nullptr;
-    float (*GetFixedDeltaTimeDirect)() = nullptr;
-    uint32_t (*GetSetterCalls)() = nullptr;
-
-    void Load(const wchar_t* path) {
-        mod = LoadLibraryW(path);
-        Require(mod != nullptr, "LoadLibraryW mock time DLL failed");
-        ResetState = reinterpret_cast<decltype(ResetState)>(GetProcAddress(mod, "MockResetState"));
-        SetFlags = reinterpret_cast<decltype(SetFlags)>(GetProcAddress(mod, "MockSetFlags"));
-        SetReentrancyHook = reinterpret_cast<decltype(SetReentrancyHook)>(GetProcAddress(mod, "MockSetReentrancyHook"));
-        GetFixedDeltaTimeDirect = reinterpret_cast<decltype(GetFixedDeltaTimeDirect)>(GetProcAddress(mod, "MockGetFixedDeltaTimeDirect"));
-        GetSetterCalls = reinterpret_cast<decltype(GetSetterCalls)>(GetProcAddress(mod, "MockGetSetterCalls"));
-        Require(ResetState && SetFlags && SetReentrancyHook && GetFixedDeltaTimeDirect && GetSetterCalls,
-            "Missing mock time control export");
-    }
-
-    ~MockControls() {
-        if (mod) FreeLibrary(mod);
-    }
+struct MockExports {
+    HMODULE mod;
+    void (*ResetState)(uint32_t) = Symbol<decltype(ResetState)>(mod, "MockResetState");
+    void (*SetFlags)(uint32_t) = Symbol<decltype(SetFlags)>(mod, "MockSetFlags");
+    void (*SetReentrancyHook)(void(__cdecl*)()) = Symbol<decltype(SetReentrancyHook)>(mod, "MockSetReentrancyHook");
+    float (*GetFixedDeltaTimeDirect)() = Symbol<decltype(GetFixedDeltaTimeDirect)>(mod, "MockGetFixedDeltaTimeDirect");
+    uint32_t (*GetSetterCalls)() = Symbol<decltype(GetSetterCalls)>(mod, "MockGetSetterCalls");
 };
 
-AbiExports g_reenterAbi{};
-bool g_reenterFired = false;
-bool g_reenterSawBusyDiag = false;
-bool g_reenterSawBusyShutdown = false;
-bool g_reenterSawBusyTelemetry = false;
-bool g_reenterSawBusyApply = false;
-bool g_reenterSawBusyRestore = false;
-
-void __cdecl ReentrancyHook() {
-    g_reenterFired = true;
-    UgevrIl2CppTimeDiagnosticsC diag{};
-    std::memset(&diag, 0xCC, sizeof(diag));
-    diag.structSize = sizeof(diag);
-    diag.abiVersion = UGEVR_IL2CPP_TIME_PHYSICS_ABI_VERSION;
-    g_reenterSawBusyDiag = (g_reenterAbi.ReadDiagnostics(&diag) == UgevrIl2CppTime_Busy && diag.initialized == 0u);
-    g_reenterSawBusyShutdown = (g_reenterAbi.Shutdown() == UgevrIl2CppTime_Busy);
-
-    UgevrIl2CppTimeTelemetryC tel{};
-    std::memset(&tel, 0xCC, sizeof(tel));
-    tel.structSize = sizeof(tel);
-    tel.abiVersion = UGEVR_IL2CPP_TIME_PHYSICS_ABI_VERSION;
-    g_reenterSawBusyTelemetry = (g_reenterAbi.ReadTelemetry(&tel) == UgevrIl2CppTime_Busy && tel.hasDeltaTime == 0u);
-
-    g_reenterSawBusyApply = (g_reenterAbi.ApplyRefreshRateHz(90.0f) == UgevrIl2CppTime_Busy);
-    g_reenterSawBusyRestore = (g_reenterAbi.RestoreFixedDeltaTime() == UgevrIl2CppTime_Busy);
-}
-
-void RunSuite(const AbiExports& abi, const wchar_t* mockDllPath, bool isUnity6000) {
-    MockControls mock;
-    mock.Load(mockDllPath);
-
-    Require(abi.GetAbiVersion() == UGEVR_IL2CPP_TIME_PHYSICS_ABI_VERSION, "ABI version mismatch");
-
-    // 1. ABI/size mismatch + dirty-buffer zero-on-error before Initialize.
+int RunSuite(const AbiExports& abi, HMODULE mockMod, bool isUnity6000) {
+    MockExports mock{mockMod};
     mock.ResetState(0u);
     {
-        UgevrIl2CppTimeInitParams p{};
-        p.structSize = sizeof(p);
-        p.abiVersion = 99u;
-        p.gameAssemblyModule = mock.mod;
-        Require(abi.Initialize(&p) == UgevrIl2CppTime_AbiVersionMismatch, "Expected AbiVersionMismatch");
-
-        p.abiVersion = UGEVR_IL2CPP_TIME_PHYSICS_ABI_VERSION;
-        p.structSize = 12u;
-        Require(abi.Initialize(&p) == UgevrIl2CppTime_StructSizeMismatch, "Expected StructSizeMismatch");
-
-        p.structSize = sizeof(p);
+        UgevrIl2CppTimeInitParams p{sizeof(p), UGEVR_IL2CPP_TIME_PHYSICS_ABI_VERSION, mockMod};
         p.abiOverride = 9u;
         Require(abi.Initialize(&p) == UgevrIl2CppTime_InvalidValue, "Expected InvalidValue on bad abiOverride");
 
@@ -125,7 +52,7 @@ void RunSuite(const AbiExports& abi, const wchar_t* mockDllPath, bool isUnity600
             "Uninitialized ReadDiagnostics must zero dirty buffer");
     }
 
-    // 2. Full lifecycle: Initialize, dirty-buffer success overwrite (no stale reserved bytes),
+    // Full lifecycle: Initialize, dirty-buffer success overwrite (no stale reserved bytes),
     //    telemetry, reversible 90/120 Hz apply, invalid value refusal, dirty-buffer zero-on-fault,
     //    WrongThread + concurrent ReadDiagnostics, Reentrancy Busy, 1000-frame 0-alloc,
     //    nearby-rounded restore exact-equality retryable Shutdown!
@@ -134,7 +61,7 @@ void RunSuite(const AbiExports& abi, const wchar_t* mockDllPath, bool isUnity600
         UgevrIl2CppTimeInitParams p{};
         p.structSize = sizeof(p);
         p.abiVersion = UGEVR_IL2CPP_TIME_PHYSICS_ABI_VERSION;
-        p.gameAssemblyModule = mock.mod;
+        p.gameAssemblyModule = mockMod;
         p.abiOverride = 0u;
         Require(abi.Initialize(&p) == UgevrIl2CppTime_Ok, "Initialize failed");
         Require(abi.Initialize(&p) == UgevrIl2CppTime_AlreadyInitialized, "Expected AlreadyInitialized");
@@ -190,55 +117,31 @@ void RunSuite(const AbiExports& abi, const wchar_t* mockDllPath, bool isUnity600
         mock.SetFlags(0u);
 
         // Wrong-thread refusal + concurrent ReadDiagnostics.
-        int32_t wtTel = UgevrIl2CppTime_Ok;
-        int32_t wtApply = UgevrIl2CppTime_Ok;
-        int32_t wtRestore = UgevrIl2CppTime_Ok;
-        int32_t wtShut = UgevrIl2CppTime_Ok;
-        int32_t bgDiagSt = UgevrIl2CppTime_Busy;
-        UgevrIl2CppTimeDiagnosticsC bgDiag{};
-        bgDiag.structSize = sizeof(bgDiag);
-        bgDiag.abiVersion = UGEVR_IL2CPP_TIME_PHYSICS_ABI_VERSION;
-        std::thread bg([&]() {
+        const auto bgDiag = CheckWorker<UgevrIl2CppTimeDiagnosticsC>(abi, UgevrIl2CppTime_WrongThread, [&] {
             UgevrIl2CppTimeTelemetryC t{};
             t.structSize = sizeof(t);
             t.abiVersion = UGEVR_IL2CPP_TIME_PHYSICS_ABI_VERSION;
-            wtTel = abi.ReadTelemetry(&t);
-            wtApply = abi.ApplyRefreshRateHz(90.0f);
-            wtRestore = abi.RestoreFixedDeltaTime();
-            wtShut = abi.Shutdown();
-            bgDiagSt = abi.ReadDiagnostics(&bgDiag);
+            Require(abi.ReadTelemetry(&t) == UgevrIl2CppTime_WrongThread, "worker ReadTelemetry");
+            Require(abi.ApplyRefreshRateHz(90.0f) == UgevrIl2CppTime_WrongThread, "worker ApplyRefreshRateHz");
+            Require(abi.RestoreFixedDeltaTime() == UgevrIl2CppTime_WrongThread, "worker RestoreFixedDeltaTime");
         });
-        bg.join();
-        Require(wtTel == UgevrIl2CppTime_WrongThread &&
-                wtApply == UgevrIl2CppTime_WrongThread &&
-                wtRestore == UgevrIl2CppTime_WrongThread &&
-                wtShut == UgevrIl2CppTime_WrongThread,
-            "Wrong-thread refusal failed");
-        Require(bgDiagSt == UgevrIl2CppTime_Ok && bgDiag.initialized == 1u &&
-                bgDiag.overrideActive == 1u && bgDiag.originalFixedDeltaTime == 0.02f &&
+        Require(bgDiag.overrideActive == 1u && bgDiag.originalFixedDeltaTime == 0.02f &&
                 bgDiag.abiMode == (isUnity6000 ? 2u : 1u),
             "Concurrent ReadDiagnostics mismatch");
 
         // Same-thread reentrancy Busy guard on both exclusive & shared exports.
-        g_reenterAbi = abi;
-        g_reenterFired = false;
-        g_reenterSawBusyDiag = false;
-        g_reenterSawBusyShutdown = false;
-        g_reenterSawBusyTelemetry = false;
-        g_reenterSawBusyApply = false;
-        g_reenterSawBusyRestore = false;
-        mock.SetReentrancyHook(&ReentrancyHook);
-        Require(abi.ReadTelemetry(&tel) == UgevrIl2CppTime_Ok, "ReadTelemetry with reentrancy hook failed");
-        mock.SetReentrancyHook(nullptr);
-        Require(g_reenterFired && g_reenterSawBusyDiag && g_reenterSawBusyShutdown &&
-                g_reenterSawBusyTelemetry && g_reenterSawBusyApply && g_reenterSawBusyRestore,
-            "Same-thread reentrancy Busy checks failed");
+        CheckReentry<UgevrIl2CppTimeDiagnosticsC>(abi, UgevrIl2CppTime_Busy, mock.SetReentrancyHook,
+            [&] { return abi.ReadTelemetry(&tel); }, [&] {
+                UgevrIl2CppTimeTelemetryC dirty;
+                std::memset(&dirty, 0xCC, sizeof(dirty));
+                dirty.structSize = sizeof(dirty);
+                dirty.abiVersion = UGEVR_IL2CPP_TIME_PHYSICS_ABI_VERSION;
+                Require(abi.ReadTelemetry(&dirty) == UgevrIl2CppTime_Busy && !dirty.hasDeltaTime, "reentrant telemetry");
+                Require(abi.ApplyRefreshRateHz(90) == UgevrIl2CppTime_Busy, "reentrant timing change");
+                Require(abi.RestoreFixedDeltaTime() == UgevrIl2CppTime_Busy, "reentrant timing restore");
+            });
 
-#ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-        // 1,000-frame live operator new 0-alloc probe across ReadTelemetry + ApplyRefreshRateHz + ReadDiagnostics.
-        g_allocCount.store(0u, std::memory_order_relaxed);
-        g_countAllocs.store(true, std::memory_order_seq_cst);
-        for (int i = 0; i < 1000; ++i) {
+        CheckSteadyState([&](int i) {
             UgevrIl2CppTimeTelemetryC t{};
             t.structSize = sizeof(t);
             t.abiVersion = UGEVR_IL2CPP_TIME_PHYSICS_ABI_VERSION;
@@ -251,16 +154,13 @@ void RunSuite(const AbiExports& abi, const wchar_t* mockDllPath, bool isUnity600
                 "1000-frame ApplyRefreshRateHz failed");
             Require(abi.ReadDiagnostics(&d) == UgevrIl2CppTime_Ok && d.initialized == 1u,
                 "1000-frame ReadDiagnostics failed");
-        }
-        g_countAllocs.store(false, std::memory_order_seq_cst);
-        Require(g_allocCount.load(std::memory_order_relaxed) == 0u,
-            "Steady-state C-ABI calls performed heap allocations!");
-#endif
+        });
 
         // Nearby-value rounded restore (0.02005f vs exact 0.02f): Shutdown must fail closed & stay retryable!
         mock.SetFlags(kRoundRestoreNearby);
         Require(abi.Shutdown() == UgevrIl2CppTime_WriteVerificationFailed,
             "Shutdown must fail closed on nearby-rounded restore");
+        Require(abi.Initialize(&p) == UgevrIl2CppTime_ShuttingDown, "cannot replace a draining owner");
 
         // While shuttingDown, Apply* must reject with ShuttingDown while ReadTelemetry/Restore/Shutdown stay callable.
         Require(abi.ApplyFixedDeltaTime(1.0f / 90.0f) == UgevrIl2CppTime_ShuttingDown,
@@ -283,74 +183,40 @@ void RunSuite(const AbiExports& abi, const wchar_t* mockDllPath, bool isUnity600
         Require(abi.Shutdown() == UgevrIl2CppTime_Ok, "Idempotent Shutdown failed");
     }
 
-    // 3. Stripped icalls fail closed.
+    // Stripped icalls fail closed.
     mock.ResetState(kStripAll);
     {
         UgevrIl2CppTimeInitParams p{};
         p.structSize = sizeof(p);
         p.abiVersion = UGEVR_IL2CPP_TIME_PHYSICS_ABI_VERSION;
-        p.gameAssemblyModule = mock.mod;
+        p.gameAssemblyModule = mockMod;
         Require(abi.Initialize(&p) == UgevrIl2CppTime_MissingCapabilities, "Stripped icalls must fail closed");
     }
+    return 0;
 }
 
-#ifndef UGEVR_STATIC_ZERO_ALLOC_PROBE
-void TestOffThreadDllUnloadCustody(const wchar_t* abiDllPath, const wchar_t* mockDllPath) {
-    MockControls mock;
-    mock.Load(mockDllPath);
+void TestUnload(const AbiExports& abi, HMODULE mockMod, HMODULE dll) {
+    MockExports mock{mockMod};
     mock.ResetState(0u);
-
-    HMODULE dll = LoadLibraryW(abiDllPath);
-    Require(dll != nullptr, "LoadLibraryW UgevrIl2CppTimePhysics.dll failed");
-    AbiExports abi{};
-    Require(LoadAbiExports(dll, abi), "Missing ABI export");
 
     UgevrIl2CppTimeInitParams p{};
     p.structSize = sizeof(p);
     p.abiVersion = UGEVR_IL2CPP_TIME_PHYSICS_ABI_VERSION;
-    p.gameAssemblyModule = mock.mod;
+    p.gameAssemblyModule = mockMod;
     Require(abi.Initialize(&p) == UgevrIl2CppTime_Ok, "Off-thread unload test init failed");
     Require(abi.ApplyRefreshRateHz(90.0f) == UgevrIl2CppTime_Ok, "Off-thread unload test apply failed");
 
     const uint32_t settersBefore = mock.GetSetterCalls();
-    std::thread bg([dll]() {
-        FreeLibrary(dll);
-    });
-    bg.join();
+    UnloadOffThread(dll);
     Require(mock.GetSetterCalls() == settersBefore,
         "Off-thread FreeLibrary MUST NOT invoke Unity set_fixedDeltaTime off-thread!");
 }
-#endif
 
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-#ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-    if (argc < 3) {
-        std::fprintf(stderr, "Usage: Il2CppTimeAndPhysicsAbiZeroAlloc.exe <mock2021.dll> <mock6000.dll>\n");
-        return 2;
-    }
-    AbiExports abi{};
-    Require(LoadAbiExports(nullptr, abi), "Missing static ABI export");
-    RunSuite(abi, argv[1], false);
-    RunSuite(abi, argv[2], true);
-    std::printf("Il2CppTimeAndPhysicsAbi 1000-frame 0-alloc probe passed (Direct 2018-2023 + Unity 6000 _Injected)\n");
-#else
-    if (argc < 4) {
-        std::fprintf(stderr, "Usage: Il2CppTimeAndPhysicsAbiContract.exe <UgevrIl2CppTimePhysics.dll> <mock2021.dll> <mock6000.dll>\n");
-        return 2;
-    }
-    {
-        HMODULE dll = LoadLibraryW(argv[1]);
-        Require(dll != nullptr, "LoadLibraryW UgevrIl2CppTimePhysics.dll failed");
-        AbiExports abi{};
-        Require(LoadAbiExports(dll, abi), "Missing ABI export");
-        RunSuite(abi, argv[2], false);
-        RunSuite(abi, argv[3], true);
-        FreeLibrary(dll);
-    }
-    TestOffThreadDllUnloadCustody(argv[1], argv[2]);
-    std::printf("Il2CppTimeAndPhysicsAbi dynamic-DLL contract tests passed (Direct 2018-2023 + Unity 6000 _Injected)\n");
-#endif
-    return 0;
+    return RunAbiContract<UgevrIl2CppTimeInitParams, UgevrIl2CppTimeDiagnosticsC>(argc, argv,
+        {UGEVR_IL2CPP_TIME_PHYSICS_ABI_VERSION, UgevrIl2CppTime_InvalidArgument,
+         UgevrIl2CppTime_AbiVersionMismatch, UgevrIl2CppTime_StructSizeMismatch},
+        RunSuite, TestUnload);
 }

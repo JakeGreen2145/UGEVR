@@ -12,16 +12,8 @@ namespace {
 
 using namespace ugevr::il2cpp;
 
-struct AbiDepthState {
-    // Declared in dependency order so destruction tears down depth -> runtimeApi.
-    Il2CppRuntimeApi runtimeApi{};
+struct AbiDepthState : ReversibleAbiOwner<UgevrIl2CppDepth_AlreadyInitialized, UgevrIl2CppDepth_ShuttingDown> {
     Il2CppDepthTextureDiscovery depth{};
-    uint32_t ownerThreadId = 0u;
-    bool shuttingDown = false;
-
-    UgevrIl2CppDepthStatus DuplicateInitStatus() const noexcept {
-        return shuttingDown ? UgevrIl2CppDepth_ShuttingDown : UgevrIl2CppDepth_AlreadyInitialized;
-    }
 };
 
 AbiModule<AbiDepthState, UgevrIl2CppDepthStatus> abi{
@@ -82,8 +74,7 @@ UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_Initialize(
 }
 
 UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_Shutdown() noexcept {
-    return abi.Shutdown([](AbiDepthState* state) {
-        state->shuttingDown = true;
+    return abi.RestoreAndShutdown([](AbiDepthState* state) {
         return MapDepthStatus(state->depth.Reset());
     });
 }
@@ -138,9 +129,7 @@ UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_ConfigureDepthTextureMod
     if (!Il2CppDepthTextureDiscovery::IsValidDepthModeFlags(modeFlags)) {
         return UgevrIl2CppDepth_InvalidValue;
     }
-    return abi.Invoke([&](AbiDepthState* state) {
-        if (state->shuttingDown) return UgevrIl2CppDepth_ShuttingDown;
-
+    return abi.Submit([&](AbiDepthState* state) {
         const Il2CppDepthStatus st = state->depth.ConfigureDepthTextureMode(
             static_cast<Il2CppObject*>(cameraObject),
             modeFlags,
@@ -161,10 +150,8 @@ UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_RestoreCamera(
 
 UGEVR_IL2CPP_DEPTH_API int32_t __cdecl UgevrIl2CppDepth_RestoreAll(
     UgevrIl2CppDepthRestoreSummaryC* outSummary) noexcept {
-    if (outSummary != nullptr) {
-        const UgevrIl2CppDepthStatus hdrSt = abi.ValidateHeader(outSummary);
-        if (hdrSt != UgevrIl2CppDepth_Ok) return hdrSt;
-        ClearOutputKeepingHeader(outSummary);
+    if (outSummary) {
+        if (const auto status = abi.PrepareOutput(outSummary); status != UgevrIl2CppDepth_Ok) return status;
     }
     return abi.Invoke([&](AbiDepthState* state) {
         Il2CppDepthRestoreSummary summary{};

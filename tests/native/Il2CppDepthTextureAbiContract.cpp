@@ -1,14 +1,5 @@
 #include "../../src/Il2CppDepthTextureAbi.h"
 
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <thread>
-
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <Windows.h>
 #include "Il2CppAbiContract.h"
 
 namespace {
@@ -17,96 +8,25 @@ constexpr uint32_t kStripAll = 1u << 0;
 constexpr uint32_t kRejectRestoreWriteOnly = 1u << 3;
 constexpr uint32_t kFaultOnGetGlobalTexture = 1u << 5;
 
-void Require(bool cond, const char* msg) {
-    if (!cond) {
-        std::fprintf(stderr, "ASSERT FAILED: %s\n", msg);
-        std::exit(1);
-    }
-}
-
-struct MockControls {
-    HMODULE mod = nullptr;
-    void (*ResetState)(uint32_t) = nullptr;
-    void (*SetFlags)(uint32_t) = nullptr;
-    void (*SetReentrancyHook)(void(__cdecl*)()) = nullptr;
-    void* (*GetMainCamera)() = nullptr;
-    void* (*GetOverlayCamera)() = nullptr;
-    void (*ReplaceMainCameraNativePtr)() = nullptr;
-    uint32_t (*GetReplacementSetterCalls)() = nullptr;
-    uint32_t (*ActiveGcHandles)() = nullptr;
-    uint32_t (*FreeGcHandleCalls)() = nullptr;
-    void* (*MarshalNativeToManaged)(void*, void*) = nullptr;
-
-    void Load(const wchar_t* path) {
-        mod = LoadLibraryW(path);
-        Require(mod != nullptr, "LoadLibraryW mock depth DLL failed");
-        ResetState = reinterpret_cast<decltype(ResetState)>(GetProcAddress(mod, "MockResetState"));
-        SetFlags = reinterpret_cast<decltype(SetFlags)>(GetProcAddress(mod, "MockSetFlags"));
-        SetReentrancyHook = reinterpret_cast<decltype(SetReentrancyHook)>(GetProcAddress(mod, "MockSetReentrancyHook"));
-        GetMainCamera = reinterpret_cast<decltype(GetMainCamera)>(GetProcAddress(mod, "MockGetMainCamera"));
-        GetOverlayCamera = reinterpret_cast<decltype(GetOverlayCamera)>(GetProcAddress(mod, "MockGetOverlayCamera"));
-        ReplaceMainCameraNativePtr = reinterpret_cast<decltype(ReplaceMainCameraNativePtr)>(GetProcAddress(mod, "MockReplaceMainCameraNativePtr"));
-        GetReplacementSetterCalls = reinterpret_cast<decltype(GetReplacementSetterCalls)>(GetProcAddress(mod, "MockGetReplacementSetterCalls"));
-        ActiveGcHandles = reinterpret_cast<decltype(ActiveGcHandles)>(GetProcAddress(mod, "MockActiveGcHandles"));
-        FreeGcHandleCalls = reinterpret_cast<decltype(FreeGcHandleCalls)>(GetProcAddress(mod, "MockFreeGcHandleCalls"));
-        MarshalNativeToManaged = reinterpret_cast<decltype(MarshalNativeToManaged)>(GetProcAddress(mod, "MockMarshalNativeToManaged"));
-        Require(ResetState && SetFlags && SetReentrancyHook && GetMainCamera && GetOverlayCamera &&
-                ReplaceMainCameraNativePtr && GetReplacementSetterCalls && ActiveGcHandles &&
-                FreeGcHandleCalls && MarshalNativeToManaged,
-            "Missing mock control export");
-    }
-
-    ~MockControls() {
-        if (mod) FreeLibrary(mod);
-    }
+struct MockExports {
+    HMODULE mod;
+    void (*ResetState)(uint32_t) = Symbol<decltype(ResetState)>(mod, "MockResetState");
+    void (*SetFlags)(uint32_t) = Symbol<decltype(SetFlags)>(mod, "MockSetFlags");
+    void (*SetReentrancyHook)(void(__cdecl*)()) = Symbol<decltype(SetReentrancyHook)>(mod, "MockSetReentrancyHook");
+    void* (*GetMainCamera)() = Symbol<decltype(GetMainCamera)>(mod, "MockGetMainCamera");
+    void* (*GetOverlayCamera)() = Symbol<decltype(GetOverlayCamera)>(mod, "MockGetOverlayCamera");
+    void (*ReplaceMainCameraNativePtr)() = Symbol<decltype(ReplaceMainCameraNativePtr)>(mod, "MockReplaceMainCameraNativePtr");
+    uint32_t (*GetReplacementSetterCalls)() = Symbol<decltype(GetReplacementSetterCalls)>(mod, "MockGetReplacementSetterCalls");
+    uint32_t (*ActiveGcHandles)() = Symbol<decltype(ActiveGcHandles)>(mod, "MockActiveGcHandles");
+    uint32_t (*FreeGcHandleCalls)() = Symbol<decltype(FreeGcHandleCalls)>(mod, "MockFreeGcHandleCalls");
+    void* (*MarshalNativeToManaged)(void*, void*) = Symbol<decltype(MarshalNativeToManaged)>(mod, "MockMarshalNativeToManaged");
 };
 
-AbiExports g_reenterAbi{};
-bool g_reenterFired = false;
-bool g_reenterSawBusyDiag = false;
-bool g_reenterSawBusyShutdown = false;
-bool g_reenterSawBusyQuery = false;
-bool g_reenterSawBusyRestore = false;
-
-void __cdecl ReentrancyHook() {
-    g_reenterFired = true;
-    UgevrIl2CppDepthDiagnosticsC diag{};
-    diag.structSize = sizeof(diag);
-    diag.abiVersion = UGEVR_IL2CPP_DEPTH_TEXTURE_ABI_VERSION;
-    g_reenterSawBusyDiag = (g_reenterAbi.ReadDiagnostics(&diag) == UgevrIl2CppDepth_Busy);
-    g_reenterSawBusyShutdown = (g_reenterAbi.Shutdown() == UgevrIl2CppDepth_Busy);
-
-    UgevrIl2CppDepthGlobalSnapshotC snap{};
-    snap.structSize = sizeof(snap);
-    snap.abiVersion = UGEVR_IL2CPP_DEPTH_TEXTURE_ABI_VERSION;
-    g_reenterSawBusyQuery = (g_reenterAbi.QueryGlobalTextures(&snap) == UgevrIl2CppDepth_Busy);
-
-    UgevrIl2CppDepthRestoreSummaryC sum{};
-    sum.structSize = sizeof(sum);
-    sum.abiVersion = UGEVR_IL2CPP_DEPTH_TEXTURE_ABI_VERSION;
-    g_reenterSawBusyRestore = (g_reenterAbi.RestoreAll(&sum) == UgevrIl2CppDepth_Busy);
-}
-
-void RunSuite(const AbiExports& abi, const wchar_t* mockDllPath, bool isUnity6000) {
-    MockControls mock;
-    mock.Load(mockDllPath);
-
-    Require(abi.GetAbiVersion() == UGEVR_IL2CPP_DEPTH_TEXTURE_ABI_VERSION, "ABI version mismatch");
-
-    // 1. ABI/size mismatch + dirty-buffer zero-on-error before Initialize.
+int RunSuite(const AbiExports& abi, HMODULE mockMod, bool isUnity6000) {
+    MockExports mock{mockMod};
     mock.ResetState(0u);
     {
-        UgevrIl2CppDepthInitParams p{};
-        p.structSize = sizeof(p);
-        p.abiVersion = 99u;
-        p.gameAssemblyModule = mock.mod;
-        Require(abi.Initialize(&p) == UgevrIl2CppDepth_AbiVersionMismatch, "Expected AbiVersionMismatch");
-
-        p.abiVersion = UGEVR_IL2CPP_DEPTH_TEXTURE_ABI_VERSION;
-        p.structSize = 16u;
-        Require(abi.Initialize(&p) == UgevrIl2CppDepth_StructSizeMismatch, "Expected StructSizeMismatch");
-
-        p.structSize = sizeof(p);
+        UgevrIl2CppDepthInitParams p{sizeof(p), UGEVR_IL2CPP_DEPTH_TEXTURE_ABI_VERSION, mockMod};
         p.abiOverride = 9u;
         Require(abi.Initialize(&p) == UgevrIl2CppDepth_InvalidValue, "Expected InvalidValue on bad abiOverride");
 
@@ -126,14 +46,14 @@ void RunSuite(const AbiExports& abi, const wchar_t* mockDllPath, bool isUnity600
             "Dirty mode output must be zeroed on error");
     }
 
-    // 2. Full lifecycle: Initialize, Configure/Read, QueryGlobalTextures, WrongThread + concurrent ReadDiagnostics,
+    // Full lifecycle: Initialize, Configure/Read, QueryGlobalTextures, WrongThread + concurrent ReadDiagnostics,
     //    Reentrancy Busy, Rejected-restore retryable Shutdown, Dirty-buffer zero-on-fault.
     mock.ResetState(0u);
     {
         UgevrIl2CppDepthInitParams p{};
         p.structSize = sizeof(p);
         p.abiVersion = UGEVR_IL2CPP_DEPTH_TEXTURE_ABI_VERSION;
-        p.gameAssemblyModule = mock.mod;
+        p.gameAssemblyModule = mockMod;
         p.abiOverride = 0u;
         p.marshalObject = isUnity6000 ? reinterpret_cast<void*>(mock.MarshalNativeToManaged) : nullptr;
         Require(abi.Initialize(&p) == UgevrIl2CppDepth_Ok, "Initialize failed");
@@ -172,54 +92,28 @@ void RunSuite(const AbiExports& abi, const wchar_t* mockDllPath, bool isUnity600
         mock.SetFlags(0u);
 
         // Wrong-thread refusal + concurrent ReadDiagnostics.
-        int32_t wtRead = UgevrIl2CppDepth_Ok;
-        int32_t wtCfg = UgevrIl2CppDepth_Ok;
-        int32_t wtQuery = UgevrIl2CppDepth_Ok;
-        int32_t wtShut = UgevrIl2CppDepth_Ok;
-        int32_t bgDiagSt = UgevrIl2CppDepth_Busy;
-        UgevrIl2CppDepthDiagnosticsC bgDiag{};
-        bgDiag.structSize = sizeof(bgDiag);
-        bgDiag.abiVersion = UGEVR_IL2CPP_DEPTH_TEXTURE_ABI_VERSION;
-        std::thread bg([&]() {
+        const auto bgDiag = CheckWorker<UgevrIl2CppDepthDiagnosticsC>(abi, UgevrIl2CppDepth_WrongThread, [&] {
             uint32_t m = 0u;
             UgevrIl2CppDepthGlobalSnapshotC s{};
             s.structSize = sizeof(s);
             s.abiVersion = UGEVR_IL2CPP_DEPTH_TEXTURE_ABI_VERSION;
-            wtRead = abi.ReadDepthTextureMode(mainCam, &m);
-            wtCfg = abi.ConfigureDepthTextureMode(mainCam, 1u, 0u);
-            wtQuery = abi.QueryGlobalTextures(&s);
-            wtShut = abi.Shutdown();
-            bgDiagSt = abi.ReadDiagnostics(&bgDiag);
+            Require(abi.ReadDepthTextureMode(mainCam, &m) == UgevrIl2CppDepth_WrongThread, "worker ReadDepthTextureMode");
+            Require(abi.ConfigureDepthTextureMode(mainCam, 1u, 0u) == UgevrIl2CppDepth_WrongThread, "worker ConfigureDepthTextureMode");
+            Require(abi.QueryGlobalTextures(&s) == UgevrIl2CppDepth_WrongThread, "worker QueryGlobalTextures");
         });
-        bg.join();
-        Require(wtRead == UgevrIl2CppDepth_WrongThread &&
-                wtCfg == UgevrIl2CppDepth_WrongThread &&
-                wtQuery == UgevrIl2CppDepth_WrongThread &&
-                wtShut == UgevrIl2CppDepth_WrongThread,
-            "Wrong-thread refusal failed");
-        Require(bgDiagSt == UgevrIl2CppDepth_Ok && bgDiag.initialized == 1u &&
-                bgDiag.trackedCameraCount == 2u && bgDiag.abiMode == (isUnity6000 ? 2u : 1u),
+        Require(bgDiag.trackedCameraCount == 2u && bgDiag.abiMode == (isUnity6000 ? 2u : 1u),
             "Concurrent ReadDiagnostics mismatch");
 
         // Same-thread reentrancy Busy guard on both exclusive & shared exports.
-        g_reenterAbi = abi;
-        g_reenterFired = false;
-        g_reenterSawBusyDiag = false;
-        g_reenterSawBusyShutdown = false;
-        g_reenterSawBusyQuery = false;
-        g_reenterSawBusyRestore = false;
-        mock.SetReentrancyHook(&ReentrancyHook);
-        Require(abi.ReadDepthTextureMode(mainCam, &mode) == UgevrIl2CppDepth_Ok, "Read with reentrancy hook failed");
-        mock.SetReentrancyHook(nullptr);
-        Require(g_reenterFired && g_reenterSawBusyDiag && g_reenterSawBusyShutdown &&
-                g_reenterSawBusyQuery && g_reenterSawBusyRestore,
-            "Same-thread reentrancy Busy checks failed");
+        CheckReentry<UgevrIl2CppDepthDiagnosticsC>(abi, UgevrIl2CppDepth_Busy, mock.SetReentrancyHook,
+            [&] { return abi.ReadDepthTextureMode(mainCam, &mode); }, [&] {
+                UgevrIl2CppDepthGlobalSnapshotC globals{sizeof(globals), UGEVR_IL2CPP_DEPTH_TEXTURE_ABI_VERSION};
+                UgevrIl2CppDepthRestoreSummaryC sum{sizeof(sum), UGEVR_IL2CPP_DEPTH_TEXTURE_ABI_VERSION};
+                Require(abi.QueryGlobalTextures(&globals) == UgevrIl2CppDepth_Busy, "reentrant texture query");
+                Require(abi.RestoreAll(&sum) == UgevrIl2CppDepth_Busy, "reentrant depth restore");
+            });
 
-#ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-        // 1,000-frame live operator new 0-alloc probe across Read + Configure + QueryGlobalTextures + ReadDiagnostics.
-        g_allocCount.store(0u, std::memory_order_relaxed);
-        g_countAllocs.store(true, std::memory_order_seq_cst);
-        for (int i = 0; i < 1000; ++i) {
+        CheckSteadyState([&](int) {
             uint32_t m = 0u;
             UgevrIl2CppDepthGlobalSnapshotC s{};
             s.structSize = sizeof(s);
@@ -234,16 +128,13 @@ void RunSuite(const AbiExports& abi, const wchar_t* mockDllPath, bool isUnity600
                 "1000-frame QueryGlobalTextures failed");
             Require(abi.ReadDiagnostics(&d) == UgevrIl2CppDepth_Ok && d.initialized == 1u,
                 "1000-frame ReadDiagnostics failed");
-        }
-        g_countAllocs.store(false, std::memory_order_seq_cst);
-        Require(g_allocCount.load(std::memory_order_relaxed) == 0u,
-            "Steady-state C-ABI calls performed heap allocations!");
-#endif
+        });
 
         // Rejected-restore retryable quiescing Shutdown!
         mock.SetFlags(kRejectRestoreWriteOnly);
         Require(abi.Shutdown() == UgevrIl2CppDepth_WriteVerificationFailed,
             "Shutdown must fail closed on rejected restore");
+        Require(abi.Initialize(&p) == UgevrIl2CppDepth_ShuttingDown, "cannot replace a draining owner");
 
         // While shuttingDown, Configure & Query must return ShuttingDown while Read/Restore/Shutdown stay callable.
         Require(abi.ConfigureDepthTextureMode(mainCam, 1u, 0u) == UgevrIl2CppDepth_ShuttingDown,
@@ -265,76 +156,42 @@ void RunSuite(const AbiExports& abi, const wchar_t* mockDllPath, bool isUnity600
         Require(abi.Shutdown() == UgevrIl2CppDepth_Ok, "Idempotent Shutdown failed");
     }
 
-    // 3. Stripped icalls fail-closed.
+    // Stripped icalls fail-closed.
     mock.ResetState(kStripAll);
     {
         UgevrIl2CppDepthInitParams p{};
         p.structSize = sizeof(p);
         p.abiVersion = UGEVR_IL2CPP_DEPTH_TEXTURE_ABI_VERSION;
-        p.gameAssemblyModule = mock.mod;
+        p.gameAssemblyModule = mockMod;
         Require(abi.Initialize(&p) == UgevrIl2CppDepth_MissingCapabilities, "Stripped icalls must fail closed");
     }
+    return 0;
 }
 
-#ifndef UGEVR_STATIC_ZERO_ALLOC_PROBE
-void TestOffThreadDllUnloadCustody(const wchar_t* abiDllPath, const wchar_t* mockDllPath) {
-    MockControls mock;
-    mock.Load(mockDllPath);
+void TestUnload(const AbiExports& abi, HMODULE mockMod, HMODULE dll) {
+    MockExports mock{mockMod};
     mock.ResetState(0u);
-
-    HMODULE dll = LoadLibraryW(abiDllPath);
-    Require(dll != nullptr, "LoadLibraryW UgevrIl2CppDepthTexture.dll failed");
-    AbiExports abi{};
-    Require(LoadAbiExports(dll, abi), "Missing ABI export");
 
     UgevrIl2CppDepthInitParams p{};
     p.structSize = sizeof(p);
     p.abiVersion = UGEVR_IL2CPP_DEPTH_TEXTURE_ABI_VERSION;
-    p.gameAssemblyModule = mock.mod;
+    p.gameAssemblyModule = mockMod;
     Require(abi.Initialize(&p) == UgevrIl2CppDepth_Ok, "Off-thread unload test init failed");
     Require(abi.ConfigureDepthTextureMode(mock.GetMainCamera(), 1u, 0u) == UgevrIl2CppDepth_Ok,
         "Off-thread unload test configure failed");
     Require(mock.ActiveGcHandles() == 1u, "Expected 1 GC handle before off-thread FreeLibrary");
 
     const uint32_t freesBefore = mock.FreeGcHandleCalls();
-    std::thread bg([dll]() {
-        FreeLibrary(dll);
-    });
-    bg.join();
+    UnloadOffThread(dll);
     Require(mock.FreeGcHandleCalls() == freesBefore,
         "Off-thread FreeLibrary MUST NOT call il2cpp_gchandle_free!");
 }
-#endif
 
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-#ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-    if (argc < 3) {
-        std::fprintf(stderr, "Usage: Il2CppDepthTextureAbiZeroAlloc.exe <mock2021.dll> <mock6000.dll>\n");
-        return 2;
-    }
-    AbiExports abi{};
-    Require(LoadAbiExports(nullptr, abi), "Missing static ABI export");
-    RunSuite(abi, argv[1], false);
-    RunSuite(abi, argv[2], true);
-    std::printf("Il2CppDepthTextureAbi 1000-frame 0-alloc probe passed (Direct 2018-2023 + Unity 6000 _Injected)\n");
-#else
-    if (argc < 4) {
-        std::fprintf(stderr, "Usage: Il2CppDepthTextureAbiContract.exe <UgevrIl2CppDepthTexture.dll> <mock2021.dll> <mock6000.dll>\n");
-        return 2;
-    }
-    {
-        HMODULE dll = LoadLibraryW(argv[1]);
-        Require(dll != nullptr, "LoadLibraryW UgevrIl2CppDepthTexture.dll failed");
-        AbiExports abi{};
-        Require(LoadAbiExports(dll, abi), "Missing ABI export");
-        RunSuite(abi, argv[2], false);
-        RunSuite(abi, argv[3], true);
-        FreeLibrary(dll);
-    }
-    TestOffThreadDllUnloadCustody(argv[1], argv[2]);
-    std::printf("Il2CppDepthTextureAbi dynamic-DLL contract tests passed (Direct 2018-2023 + Unity 6000 _Injected)\n");
-#endif
-    return 0;
+    return RunAbiContract<UgevrIl2CppDepthInitParams, UgevrIl2CppDepthDiagnosticsC>(argc, argv,
+        {UGEVR_IL2CPP_DEPTH_TEXTURE_ABI_VERSION, UgevrIl2CppDepth_InvalidArgument,
+         UgevrIl2CppDepth_AbiVersionMismatch, UgevrIl2CppDepth_StructSizeMismatch},
+        RunSuite, TestUnload);
 }

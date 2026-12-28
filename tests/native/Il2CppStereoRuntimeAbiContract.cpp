@@ -1,49 +1,23 @@
-// Dynamic-DLL contract tests for UgevrIl2CppStereoRuntime.dll (Il2CppStereoRuntimeAbi).
-// Loads the compiled C-ABI DLL dynamically via LoadLibraryW + GetProcAddress and exercises
-// Direct 2018-2023 and Unity 6000 _Injected mocks end-to-end.
 #include "MockIl2CppStereoFlags.h"
 #include "../../src/Il2CppStereoRuntimeAbi.h"
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <Windows.h>
 #include "Il2CppAbiContract.h"
-
-#include <cstdio>
-#include <cstring>
-#include <thread>
 
 namespace {
 
 using namespace stereo_mock;
 
 struct MockExports {
-    void (*resetAll)(uint32_t) = nullptr;
-    void (*setSrpMode)(int32_t) = nullptr;
-    Il2CppMarshalObjectFn marshalNative = nullptr;
-    uint32_t (*releaseCalls)() = nullptr;
-    uint32_t (*destroyImmediateCalls)() = nullptr;
-    uint32_t (*liveGpuResources)() = nullptr;
-    uint32_t (*liveNativeRts)() = nullptr;
-    uint32_t (*rtGcHandles)() = nullptr;
+    HMODULE mod;
+    void (*resetAll)(uint32_t) = Symbol<decltype(resetAll)>(mod, "MockResetAll");
+    void (*setSrpMode)(int32_t) = Symbol<decltype(setSrpMode)>(mod, "MockSetSrpMode");
+    Il2CppMarshalObjectFn marshalNative = Symbol<decltype(marshalNative)>(mod, "MockMarshalNativeToManaged");
+    uint32_t (*releaseCalls)() = Symbol<decltype(releaseCalls)>(mod, "MockReleaseCalls");
+    uint32_t (*destroyImmediateCalls)() = Symbol<decltype(destroyImmediateCalls)>(mod, "MockDestroyImmediateCalls");
+    uint32_t (*liveGpuResources)() = Symbol<decltype(liveGpuResources)>(mod, "MockLiveGpuResources");
+    uint32_t (*liveNativeRts)() = Symbol<decltype(liveNativeRts)>(mod, "MockLiveNativeRts");
+    uint32_t (*rtGcHandles)() = Symbol<decltype(rtGcHandles)>(mod, "MockRtGcHandles");
 };
-
-bool LoadMockExports(HMODULE mod, MockExports& out) {
-    auto load = [mod](const char* name) -> void* {
-        return reinterpret_cast<void*>(GetProcAddress(mod, name));
-    };
-    out.resetAll = reinterpret_cast<decltype(out.resetAll)>(load("MockResetAll"));
-    out.setSrpMode = reinterpret_cast<decltype(out.setSrpMode)>(load("MockSetSrpMode"));
-    out.marshalNative = reinterpret_cast<Il2CppMarshalObjectFn>(load("MockMarshalNativeToManaged"));
-    out.releaseCalls = reinterpret_cast<decltype(out.releaseCalls)>(load("MockReleaseCalls"));
-    out.destroyImmediateCalls = reinterpret_cast<decltype(out.destroyImmediateCalls)>(load("MockDestroyImmediateCalls"));
-    out.liveGpuResources = reinterpret_cast<decltype(out.liveGpuResources)>(load("MockLiveGpuResources"));
-    out.liveNativeRts = reinterpret_cast<decltype(out.liveNativeRts)>(load("MockLiveNativeRts"));
-    out.rtGcHandles = reinterpret_cast<decltype(out.rtGcHandles)>(load("MockRtGcHandles"));
-    return out.resetAll && out.setSrpMode && out.marshalNative && out.releaseCalls &&
-           out.destroyImmediateCalls && out.liveGpuResources && out.liveNativeRts && out.rtGcHandles;
-}
 
 Il2CppMat4 MakeMat(float diag, float tx) {
     Il2CppMat4 m{};
@@ -107,100 +81,68 @@ Il2CppStatus __cdecl FallbackQueueWorkThenFail(void* user, void*) {
     return Il2CppBusy;
 }
 
-int RunAbiSuite(const wchar_t* mockDllName, bool isUnity6000, const AbiExports& abi) {
-    HMODULE mockMod = LoadLibraryW(mockDllName);
-    if (!mockMod) {
-        std::fprintf(stderr, "Failed to load mock DLL (err=%lu)\n", GetLastError());
-        return 1;
-    }
-
-    MockExports mock{};
-    if (!LoadMockExports(mockMod, mock)) {
-        FreeLibrary(mockMod);
-        return 2;
-    }
-
-    int rc = 0;
+int RunSuite(const AbiExports& abi, HMODULE mockMod, bool isUnity6000) {
+    MockExports mock{mockMod};
     mock.resetAll(0u);
 
-    // 1. ABI version & struct size gating before initialization
     {
-        UgevrIl2CppInitParams badVer{};
-        badVer.structSize = sizeof(UgevrIl2CppInitParams);
-        badVer.abiVersion = UGEVR_IL2CPP_STEREO_ABI_VERSION + 1u;
-        badVer.gameAssemblyModule = mockMod;
-        if (abi.Initialize(&badVer) != UgevrIl2CppAbi_AbiVersionMismatch) { rc = 5; goto done; }
-
-        UgevrIl2CppInitParams badSz{};
-        badSz.structSize = 8u;
-        badSz.abiVersion = UGEVR_IL2CPP_STEREO_ABI_VERSION;
-        badSz.gameAssemblyModule = mockMod;
-        if (abi.Initialize(&badSz) != UgevrIl2CppAbi_StructSizeMismatch) { rc = 6; goto done; }
-
         UgevrIl2CppSrpInfoC srp{};
         srp.structSize = sizeof(UgevrIl2CppSrpInfoC);
         srp.abiVersion = UGEVR_IL2CPP_STEREO_ABI_VERSION;
-        if (abi.PollSrp(&srp) != UgevrIl2CppAbi_NotInitialized) { rc = 7; goto done; }
+        if (abi.PollSrp(&srp) != UgevrIl2CppAbi_NotInitialized) { return 7; }
 
         UgevrIl2CppDiagnosticsC diag{};
         diag.structSize = sizeof(UgevrIl2CppDiagnosticsC);
         diag.abiVersion = UGEVR_IL2CPP_STEREO_ABI_VERSION;
-        if (abi.ReadDiagnostics(&diag) != UgevrIl2CppAbi_Ok || diag.initialized != 0u) { rc = 8; goto done; }
+        if (abi.ReadDiagnostics(&diag) != UgevrIl2CppAbi_Ok || diag.initialized != 0u) { return 8; }
     }
 
-    // 2. Initialize C-ABI host
-    {
-        UgevrIl2CppInitParams init{};
-        init.structSize = sizeof(UgevrIl2CppInitParams);
-        init.abiVersion = UGEVR_IL2CPP_STEREO_ABI_VERSION;
-        init.gameAssemblyModule = mockMod;
-        init.unityVersionOverride = isUnity6000 ? "6000.0.23f1" : nullptr;
-        init.marshalObject = isUnity6000 ? mock.marshalNative : nullptr;
-        if (abi.Initialize(&init) != UgevrIl2CppAbi_Ok) { rc = 10; goto done; }
-        // Double-init fails closed
-        if (abi.Initialize(&init) != UgevrIl2CppAbi_AlreadyInitialized) { rc = 11; goto done; }
-    }
+    UgevrIl2CppInitParams init{sizeof(init), UGEVR_IL2CPP_STEREO_ABI_VERSION, mockMod};
+    init.unityVersionOverride = isUnity6000 ? "6000.0.23f1" : nullptr;
+    init.marshalObject = isUnity6000 ? mock.marshalNative : nullptr;
+    if (abi.Initialize(&init) != UgevrIl2CppAbi_Ok) { return 10; }
+    if (abi.Initialize(&init) != UgevrIl2CppAbi_AlreadyInitialized) { return 11; }
 
-    // 3. SRP discovery polling & pipeline swap detection (Built-In -> URP -> HDRP)
+    // SRP discovery polling & pipeline swap detection (Built-In -> URP -> HDRP)
     {
         UgevrIl2CppSrpInfoC srp{};
         srp.structSize = sizeof(UgevrIl2CppSrpInfoC);
         srp.abiVersion = UGEVR_IL2CPP_STEREO_ABI_VERSION;
         if (abi.PollSrp(&srp) != UgevrIl2CppAbi_Ok || srp.kind != 1u /*BuiltIn*/ || srp.changed != 1u) {
-            rc = 15; goto done;
+            return 15;
         }
         mock.setSrpMode(1); // URP
         if (abi.PollSrp(&srp) != UgevrIl2CppAbi_Ok || srp.kind != 2u /*URP*/ || srp.changed != 1u ||
             srp.pipelineGeneration != 2u || std::strcmp(srp.className, "UniversalRenderPipelineAsset") != 0) {
-            rc = 16; goto done;
+            return 16;
         }
         mock.setSrpMode(2); // HDRP
         if (abi.PollSrp(&srp) != UgevrIl2CppAbi_Ok || srp.kind != 3u /*HDRP*/ || srp.changed != 1u ||
             srp.pipelineGeneration != 3u) {
-            rc = 17; goto done;
+            return 17;
         }
     }
 
-    // 4. Render-to-retire lifecycle, same-size lease guard, resize quarantine, cross-thread guard, quiescing shutdown
+    // Render-to-retire lifecycle, same-size lease guard, resize quarantine, cross-thread guard, quiescing shutdown
     {
         const UgevrIl2CppFrameDescC desc2k = MakeFrameDesc(2048, 2048);
         UgevrIl2CppSubmissionC sub1{};
         sub1.structSize = sizeof(UgevrIl2CppSubmissionC);
         sub1.abiVersion = UGEVR_IL2CPP_STEREO_ABI_VERSION;
-        if (abi.RenderStereoFrame(&desc2k, &sub1) != UgevrIl2CppAbi_Ok) { rc = 20; goto done; }
+        if (abi.RenderStereoFrame(&desc2k, &sub1) != UgevrIl2CppAbi_Ok) { return 20; }
         if (!sub1.hasValidLease || !sub1.leaseRetained || sub1.leaseToken == 0ull ||
             !sub1.leftEyeRendered || !sub1.rightEyeRendered || !sub1.restoredCleanly ||
             !sub1.leftNativeTexturePtr || !sub1.rightNativeTexturePtr ||
             sub1.leftNativeTexturePtr == sub1.rightNativeTexturePtr ||
             std::strcmp(sub1.rigRootName, "VRRig") != 0) {
-            rc = 21; goto done;
+            return 21;
         }
 
         // Same-size frame while lease active -> InFlightLeaseActive
         UgevrIl2CppSubmissionC busySub{};
         busySub.structSize = sizeof(UgevrIl2CppSubmissionC);
         busySub.abiVersion = UGEVR_IL2CPP_STEREO_ABI_VERSION;
-        if (abi.RenderStereoFrame(&desc2k, &busySub) != UgevrIl2CppAbi_InFlightLeaseActive) { rc = 22; goto done; }
+        if (abi.RenderStereoFrame(&desc2k, &busySub) != UgevrIl2CppAbi_InFlightLeaseActive) { return 22; }
 
         // Resize while lease active -> quarantines gen 1, allocates & renders gen 2
         const UgevrIl2CppFrameDescC desc2448 = MakeFrameDesc(2448, 2448);
@@ -209,52 +151,54 @@ int RunAbiSuite(const wchar_t* mockDllName, bool isUnity6000, const AbiExports& 
         sub2.abiVersion = UGEVR_IL2CPP_STEREO_ABI_VERSION;
         if (abi.RenderStereoFrame(&desc2448, &sub2) != UgevrIl2CppAbi_Ok ||
             sub2.textureGeneration != 2u || mock.liveGpuResources() != 4u || mock.releaseCalls() != 0u) {
-            rc = 23; goto done;
+            return 23;
         }
 
-        // Cross-thread RenderStereoFrame / Shutdown -> WrongThread; ReadDiagnostics from worker thread -> Ok!
-        int32_t workerRenderSt = 0;
-        int32_t workerShutSt = 0;
-        int32_t workerDiagSt = 0;
-        uint32_t workerQuarantine = 0u;
-        std::thread worker([&]() {
-            UgevrIl2CppSubmissionC ws{};
-            ws.structSize = sizeof(UgevrIl2CppSubmissionC);
-            ws.abiVersion = UGEVR_IL2CPP_STEREO_ABI_VERSION;
-            workerRenderSt = abi.RenderStereoFrame(&desc2448, &ws);
-            workerShutSt = abi.Shutdown();
-            UgevrIl2CppDiagnosticsC wd{};
-            wd.structSize = sizeof(UgevrIl2CppDiagnosticsC);
-            wd.abiVersion = UGEVR_IL2CPP_STEREO_ABI_VERSION;
-            workerDiagSt = abi.ReadDiagnostics(&wd);
-            workerQuarantine = wd.quarantinedPairCount;
+        const auto workerDiag = CheckWorker<UgevrIl2CppDiagnosticsC>(abi, UgevrIl2CppAbi_WrongThread, [&] {
+            UgevrIl2CppSubmissionC ws{sizeof(ws), UGEVR_IL2CPP_STEREO_ABI_VERSION};
+            Require(abi.RenderStereoFrame(&desc2448, &ws) == UgevrIl2CppAbi_WrongThread, "worker render");
+            Require(abi.RetireFrameLease(sub2.leaseToken) == UgevrIl2CppAbi_WrongThread, "worker lease retirement");
         });
-        worker.join();
-        if (workerRenderSt != UgevrIl2CppAbi_WrongThread ||
-            workerShutSt != UgevrIl2CppAbi_WrongThread ||
-            workerDiagSt != UgevrIl2CppAbi_Ok || workerQuarantine != 1u) {
-            rc = 24; goto done;
-        }
+        Require(workerDiag.quarantinedPairCount == 1, "worker diagnostics lost quarantine");
 
         // Quiescing Shutdown while leases remain active -> InFlightLeaseActive, rejects new frames with ShuttingDown
-        if (abi.Shutdown() != UgevrIl2CppAbi_InFlightLeaseActive || mock.releaseCalls() != 0u) { rc = 25; goto done; }
+        if (abi.Shutdown() != UgevrIl2CppAbi_InFlightLeaseActive || mock.releaseCalls() != 0u) { return 25; }
+        Require(abi.Initialize(&init) == UgevrIl2CppAbi_InFlightLeaseActive, "cannot replace a draining owner");
         UgevrIl2CppSubmissionC shutSub{};
         shutSub.structSize = sizeof(UgevrIl2CppSubmissionC);
         shutSub.abiVersion = UGEVR_IL2CPP_STEREO_ABI_VERSION;
-        if (abi.RenderStereoFrame(&desc2448, &shutSub) != UgevrIl2CppAbi_ShuttingDown) { rc = 26; goto done; }
+        if (abi.RenderStereoFrame(&desc2448, &shutSub) != UgevrIl2CppAbi_ShuttingDown) { return 26; }
 
         // Retire both leases -> deterministic cleanup -> retry Shutdown succeeds!
         if (abi.RetireFrameLease(sub1.leaseToken) != UgevrIl2CppAbi_Ok ||
             abi.RetireFrameLease(sub2.leaseToken) != UgevrIl2CppAbi_Ok) {
-            rc = 27; goto done;
+            return 27;
         }
         if (mock.liveGpuResources() != 0u || mock.liveNativeRts() != 0u || mock.rtGcHandles() != 0u) {
-            rc = 28; goto done;
+            return 28;
         }
-        if (abi.Shutdown() != UgevrIl2CppAbi_Ok) { rc = 29; goto done; }
+        if (abi.Shutdown() != UgevrIl2CppAbi_Ok) { return 29; }
     }
 
-    // 5. Partial-render failure retains GPU lease across shutdown retries AND same-thread
+    // Warm a fresh pair before counting render + lease retirement operations.
+    mock.resetAll(0u);
+    {
+        Require(abi.Initialize(&init) == UgevrIl2CppAbi_Ok, "steady-state stereo init");
+        const auto desc = MakeFrameDesc(1024, 1024);
+        auto frame = [&](int) {
+            UgevrIl2CppSubmissionC sub{sizeof(sub), UGEVR_IL2CPP_STEREO_ABI_VERSION};
+            Require(abi.RenderStereoFrame(&desc, &sub) == UgevrIl2CppAbi_Ok &&
+                    sub.leftEyeRendered && sub.rightEyeRendered && sub.leaseRetained && sub.restoredCleanly,
+                    "steady-state stereo render");
+            Require(abi.RetireFrameLease(sub.leaseToken) == UgevrIl2CppAbi_Ok, "steady-state stereo retire");
+        };
+        frame(0);
+        CheckSteadyState(frame);
+        Require(abi.Shutdown() == UgevrIl2CppAbi_Ok && !mock.liveGpuResources() && !mock.rtGcHandles(),
+                "steady-state stereo shutdown");
+    }
+
+    // Partial-render failure retains GPU lease across shutdown retries AND same-thread
     //    callback re-entry into ReadDiagnostics / Shutdown / PollSrp fails closed with Busy (no deadlock)!
     {
         mock.resetAll(kStripCameraRenderOnly);
@@ -265,57 +209,39 @@ int RunAbiSuite(const wchar_t* mockDllName, bool isUnity6000, const AbiExports& 
         fb.user = &failCtx;
         fb.cameraRender = &FallbackQueueWorkThenFail;
 
-        UgevrIl2CppInitParams init{};
-        init.structSize = sizeof(UgevrIl2CppInitParams);
-        init.abiVersion = UGEVR_IL2CPP_STEREO_ABI_VERSION;
-        init.gameAssemblyModule = mockMod;
-        init.unityVersionOverride = isUnity6000 ? "6000.0.23f1" : nullptr;
-        init.fallbacks = &fb;
-        init.marshalObject = isUnity6000 ? mock.marshalNative : nullptr;
-        if (abi.Initialize(&init) != UgevrIl2CppAbi_Ok) { rc = 30; goto done; }
+        auto fallbackInit = init;
+        fallbackInit.fallbacks = &fb;
+        if (abi.Initialize(&fallbackInit) != UgevrIl2CppAbi_Ok) { return 30; }
 
         const UgevrIl2CppFrameDescC desc2k = MakeFrameDesc(2048, 2048);
         UgevrIl2CppSubmissionC partialSub{};
         partialSub.structSize = sizeof(UgevrIl2CppSubmissionC);
         partialSub.abiVersion = UGEVR_IL2CPP_STEREO_ABI_VERSION;
-        if (abi.RenderStereoFrame(&desc2k, &partialSub) != UgevrIl2CppAbi_RenderFailed) { rc = 31; goto done; }
+        if (abi.RenderStereoFrame(&desc2k, &partialSub) != UgevrIl2CppAbi_RenderFailed) { return 31; }
         if (failCtx.workCount != 1u ||
             failCtx.reentrantDiagStatus != UgevrIl2CppAbi_Busy ||
             failCtx.reentrantShutdownStatus != UgevrIl2CppAbi_Busy ||
             failCtx.reentrantPollSrpStatus != UgevrIl2CppAbi_Busy ||
             !partialSub.leftEyeRenderAttempted || partialSub.leftEyeRendered ||
             !partialSub.hasValidLease || !partialSub.leaseRetained || partialSub.leaseToken == 0ull) {
-            rc = 32; goto done;
+            return 32;
         }
         if (abi.Shutdown() != UgevrIl2CppAbi_InFlightLeaseActive ||
             mock.releaseCalls() != 0u || mock.liveGpuResources() != 2u) {
-            rc = 33; goto done;
+            return 33;
         }
-        if (abi.RetireFrameLease(partialSub.leaseToken) != UgevrIl2CppAbi_Ok) { rc = 34; goto done; }
+        if (abi.RetireFrameLease(partialSub.leaseToken) != UgevrIl2CppAbi_Ok) { return 34; }
         if (abi.Shutdown() != UgevrIl2CppAbi_Ok ||
             mock.liveGpuResources() != 0u || mock.rtGcHandles() != 0u) {
-            rc = 35; goto done;
+            return 35;
         }
     }
 
-done:
-    FreeLibrary(mockMod);
-    return rc;
+    return 0;
 }
 
-int TestUnloadWhileLeasedCustody() {
-    HMODULE mockMod = LoadLibraryW(L"MockIl2CppStereo2021.dll");
-    HMODULE abiDll = LoadLibraryW(L"UgevrIl2CppStereoRuntime.dll");
-    if (!mockMod || !abiDll) return 70;
-
-    MockExports mock{};
-    AbiExports abi{};
-    if (!LoadMockExports(mockMod, mock) || !LoadAbiExports(abiDll, abi)) {
-        FreeLibrary(abiDll);
-        FreeLibrary(mockMod);
-        return 71;
-    }
-
+void TestUnload(const AbiExports& abi, HMODULE mockMod, HMODULE dll) {
+    MockExports mock{mockMod};
     mock.resetAll(0u);
     const uint32_t rtGcBefore = mock.rtGcHandles();
 
@@ -323,69 +249,21 @@ int TestUnloadWhileLeasedCustody() {
     init.structSize = sizeof(UgevrIl2CppInitParams);
     init.abiVersion = UGEVR_IL2CPP_STEREO_ABI_VERSION;
     init.gameAssemblyModule = mockMod;
-    if (abi.Initialize(&init) != UgevrIl2CppAbi_Ok) { FreeLibrary(abiDll); FreeLibrary(mockMod); return 72; }
-
-    const UgevrIl2CppFrameDescC desc = MakeFrameDesc(1024, 1024);
-    UgevrIl2CppSubmissionC sub{};
-    sub.structSize = sizeof(UgevrIl2CppSubmissionC);
-    sub.abiVersion = UGEVR_IL2CPP_STEREO_ABI_VERSION;
-    if (abi.RenderStereoFrame(&desc, &sub) != UgevrIl2CppAbi_Ok || !sub.leaseRetained) {
-        FreeLibrary(abiDll); FreeLibrary(mockMod); return 73;
-    }
-
-    // Unload DLL WITHOUT retiring lease: zero DllMain / zero static destructor guarantees
-    // NO premature Release() / DestroyImmediate() / FreeGcHandle() while GPU work is unproven!
-    FreeLibrary(abiDll);
-
-    int rc = 0;
-    if (mock.releaseCalls() != 0u || mock.destroyImmediateCalls() != 0u ||
-        mock.liveGpuResources() != 2u || mock.liveNativeRts() != 2u ||
-        (mock.rtGcHandles() - rtGcBefore) != 2u) {
-        rc = 74;
-    }
-    FreeLibrary(mockMod);
-    return rc;
+    Require(abi.Initialize(&init) == UgevrIl2CppAbi_Ok, "unload init");
+    const auto desc = MakeFrameDesc(1024, 1024);
+    UgevrIl2CppSubmissionC sub{sizeof(sub), UGEVR_IL2CPP_STEREO_ABI_VERSION};
+    Require(abi.RenderStereoFrame(&desc, &sub) == UgevrIl2CppAbi_Ok && sub.leaseRetained, "unload lease");
+    Require(FreeLibrary(dll) != 0, "unload leased stereo DLL");
+    Require(!mock.releaseCalls() && !mock.destroyImmediateCalls() &&
+            mock.liveGpuResources() == 2 && mock.liveNativeRts() == 2 &&
+            mock.rtGcHandles() - rtGcBefore == 2, "unloading retired live stereo resources");
 }
 
 } // namespace
 
-int main() {
-    HMODULE abiDll = LoadLibraryW(L"UgevrIl2CppStereoRuntime.dll");
-    if (!abiDll) {
-        std::fprintf(stderr, "Failed to load UgevrIl2CppStereoRuntime.dll (err=%lu)\n", GetLastError());
-        return 1;
-    }
-
-    AbiExports abi{};
-    if (!LoadAbiExports(abiDll, abi)) {
-        std::fprintf(stderr, "Missing required UgevrIl2Cpp_* C-ABI export(s)\n");
-        FreeLibrary(abiDll);
-        return 2;
-    }
-    if (abi.GetAbiVersion() != UGEVR_IL2CPP_STEREO_ABI_VERSION) {
-        std::fprintf(stderr, "Unexpected ABI version: %u\n", abi.GetAbiVersion());
-        FreeLibrary(abiDll);
-        return 3;
-    }
-
-    if (const int rc = RunAbiSuite(L"MockIl2CppStereo2021.dll", false, abi)) {
-        std::fprintf(stderr, "Direct2018To2023 C-ABI suite failed: %d\n", rc);
-        FreeLibrary(abiDll);
-        return rc;
-    }
-    if (const int rc = RunAbiSuite(L"MockIl2CppStereo6000.dll", true, abi)) {
-        std::fprintf(stderr, "Marshalled6000 C-ABI suite failed: %d\n", rc);
-        FreeLibrary(abiDll);
-        return rc;
-    }
-
-    FreeLibrary(abiDll);
-
-    if (const int rc = TestUnloadWhileLeasedCustody()) {
-        std::fprintf(stderr, "TestUnloadWhileLeasedCustody failed: %d\n", rc);
-        return rc;
-    }
-
-    std::printf("Il2CppStereoRuntimeAbi dynamic-DLL contract tests passed (Direct 2018-2023 + Marshalled 6000)\n");
-    return 0;
+int wmain(int argc, wchar_t** argv) {
+    return RunAbiContract<UgevrIl2CppInitParams, UgevrIl2CppDiagnosticsC>(argc, argv,
+        {UGEVR_IL2CPP_STEREO_ABI_VERSION, UgevrIl2CppAbi_InvalidArgument,
+         UgevrIl2CppAbi_AbiVersionMismatch, UgevrIl2CppAbi_StructSizeMismatch},
+        RunSuite, TestUnload);
 }

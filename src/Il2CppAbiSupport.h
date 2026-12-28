@@ -80,6 +80,24 @@ void ClearOutputKeepingHeader(T* ptr) noexcept {
     ptr->abiVersion = version;
 }
 
+// Destroy the module's Unity bridges before their runtime and GC handle API.
+struct AbiOwner {
+    Il2CppRuntimeApi runtimeApi{};
+    uint32_t ownerThreadId = 0u;
+};
+
+// A failed restore leaves the owner alive. Allow reads and retries, but
+// refuse new changes and a second initialization until shutdown succeeds.
+template <auto AlreadyInitialized, auto ShuttingDown>
+struct ReversibleAbiOwner : AbiOwner {
+    bool shuttingDown = false;
+    static constexpr auto stopping = ShuttingDown;
+
+    auto DuplicateInitStatus() const noexcept {
+        return shuttingDown ? ShuttingDown : AlreadyInitialized;
+    }
+};
+
 // The seven DLLs share admission and ownership, but each names its own
 // status codes and supplies the bridge-specific startup and drain operations.
 // Keep static storage trivially destructible. Unloading an unclosed DLL from
@@ -99,6 +117,13 @@ struct AbiModule {
         if (ptr->abiVersion != version) return versionMismatch;
         if (ptr->structSize != sizeof(T)) return sizeMismatch;
         return ok;
+    }
+
+    template <typename T>
+    Status PrepareOutput(T* ptr) const noexcept {
+        const auto status = ValidateHeader(ptr);
+        if (status == ok) ClearOutputKeepingHeader(ptr);
+        return status;
     }
 
     template <typename Params>
@@ -140,6 +165,14 @@ struct AbiModule {
         } catch (...) { return internalError; }
     }
 
+    // Check admission under the same writer lock as the Unity operation.
+    template <typename Operation>
+    Status Submit(Operation operation) noexcept {
+        return Invoke([&](State* state) {
+            return state->shuttingDown ? State::stopping : operation(state);
+        });
+    }
+
     // Large snapshots are fully written on success. Zero them only on refusal.
     template <typename Output, typename Operation>
     Status Read(Output* output, Operation operation) noexcept {
@@ -152,9 +185,8 @@ struct AbiModule {
 
     template <typename Output, typename Copy>
     Status ReadDiagnostics(Output* output, Copy copy) noexcept {
-        const auto header = ValidateHeader(output);
+        const auto header = PrepareOutput(output);
         if (header != ok) return header;
-        ClearOutputKeepingHeader(output);
         try {
             SrwSharedGuard guard(lock);
             if (guard.IsReentrant()) return busy;
@@ -167,6 +199,14 @@ struct AbiModule {
             ClearOutputKeepingHeader(output);
             return internalError;
         }
+    }
+
+    template <typename Drain>
+    Status RestoreAndShutdown(Drain drain) noexcept {
+        return Shutdown([&](State* state) {
+            state->shuttingDown = true;
+            return drain(state);
+        });
     }
 
     template <typename Drain>

@@ -1,20 +1,6 @@
-// Dynamic-DLL contract tests for UgevrIl2CppSceneDiscovery.dll (Il2CppSceneDiscoveryAbi).
-// Loads the compiled C-ABI DLL dynamically via LoadLibraryW + GetProcAddress and exercises
-// Direct 2018-2023 and Unity 6000 _Injected mocks end-to-end.
-// When compiled with -DUGEVR_STATIC_ZERO_ALLOC_PROBE, also verifies 0 heap allocations
-// across 1,000 steady-state C-ABI calls via global operator new override.
 #include "../../src/Il2CppSceneDiscoveryAbi.h"
 
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <Windows.h>
 #include "Il2CppAbiContract.h"
-
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <thread>
 
 namespace {
 
@@ -23,101 +9,53 @@ constexpr uint32_t kStripAll = 1u << 0;
 using ReentrancyHookFn = void(__cdecl*)();
 
 struct MockExports {
-    void (*resetState)(uint32_t) = nullptr;
-    void (*setReentrancyHook)(ReentrancyHookFn) = nullptr;
-    void (*loadSingleScene)(int32_t, const wchar_t*, const wchar_t*, int32_t) = nullptr;
-    void (*setAdditiveScene)(int32_t, int32_t, const wchar_t*, const wchar_t*, int32_t) = nullptr;
-    void (*setSceneCount)(int32_t) = nullptr;
-    uint32_t (*nameQueryCalls)() = nullptr;
+    HMODULE mod;
+    void (*resetState)(uint32_t) = Symbol<decltype(resetState)>(mod, "MockResetState");
+    void (*setReentrancyHook)(ReentrancyHookFn) = Symbol<decltype(setReentrancyHook)>(mod, "MockSetReentrancyHook");
+    void (*loadSingleScene)(int32_t, const wchar_t*, const wchar_t*, int32_t) = Symbol<decltype(loadSingleScene)>(mod, "MockLoadSingleScene");
+    void (*setAdditiveScene)(int32_t, int32_t, const wchar_t*, const wchar_t*, int32_t) = Symbol<decltype(setAdditiveScene)>(mod, "MockSetAdditiveScene");
+    void (*setSceneCount)(int32_t) = Symbol<decltype(setSceneCount)>(mod, "MockSetSceneCount");
+    uint32_t (*nameQueryCalls)() = Symbol<decltype(nameQueryCalls)>(mod, "MockNameQueryCalls");
 };
 
-bool LoadMockExports(HMODULE mod, MockExports& out) {
-    auto load = [mod](const char* name) -> void* {
-        return reinterpret_cast<void*>(GetProcAddress(mod, name));
-    };
-    out.resetState = reinterpret_cast<decltype(out.resetState)>(load("MockResetState"));
-    out.setReentrancyHook = reinterpret_cast<decltype(out.setReentrancyHook)>(load("MockSetReentrancyHook"));
-    out.loadSingleScene = reinterpret_cast<decltype(out.loadSingleScene)>(load("MockLoadSingleScene"));
-    out.setAdditiveScene = reinterpret_cast<decltype(out.setAdditiveScene)>(load("MockSetAdditiveScene"));
-    out.setSceneCount = reinterpret_cast<decltype(out.setSceneCount)>(load("MockSetSceneCount"));
-    out.nameQueryCalls = reinterpret_cast<decltype(out.nameQueryCalls)>(load("MockNameQueryCalls"));
-    return out.resetState && out.setReentrancyHook && out.loadSingleScene &&
-           out.setAdditiveScene && out.setSceneCount && out.nameQueryCalls;
-}
-
-const AbiExports* g_reenterAbi = nullptr;
-bool g_reenterRan = false;
-bool g_reenterDiagBusy = false;
-bool g_reenterPollBusy = false;
-bool g_reenterShutdownBusy = false;
-
-void __cdecl ReentrancyCallback() {
-    if (!g_reenterAbi) return;
-    g_reenterRan = true;
-    UgevrIl2CppSceneDiagnosticsC diag{sizeof(diag), UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION};
-    UgevrIl2CppSceneSnapshotC snap{sizeof(snap), UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION};
-    g_reenterDiagBusy = (g_reenterAbi->ReadDiagnostics(&diag) == UgevrIl2CppScene_Busy);
-    g_reenterPollBusy = (g_reenterAbi->PollScene(&snap) == UgevrIl2CppScene_Busy);
-    g_reenterShutdownBusy = (g_reenterAbi->Shutdown() == UgevrIl2CppScene_Busy);
-}
-
-int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, uint32_t expectedAbiMode) {
-    HMODULE mockMod = LoadLibraryW(mockDllName);
-    if (!mockMod) return 10;
-
-    MockExports mock{};
-    if (!LoadMockExports(mockMod, mock)) {
-        FreeLibrary(mockMod);
-        return 11;
-    }
-
-    int rc = 0;
+int RunSuite(const AbiExports& abi, HMODULE mockMod, bool isUnity6000) {
+    MockExports mock{mockMod};
     mock.resetState(0u);
 
-    // 1. ABI version & struct-size mismatch refusal
-    if (abi.GetAbiVersion() != UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION) { rc = 12; goto cleanup; }
-    {
-        UgevrIl2CppSceneInitParams badVer{sizeof(UgevrIl2CppSceneInitParams), 99u, mockMod};
-        if (abi.Initialize(&badVer) != UgevrIl2CppScene_AbiVersionMismatch) { rc = 13; goto cleanup; }
-
-        UgevrIl2CppSceneInitParams badSz{8u, UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION, mockMod};
-        if (abi.Initialize(&badSz) != UgevrIl2CppScene_StructSizeMismatch) { rc = 14; goto cleanup; }
-    }
-
-    // 2. Clean Initialize + Diagnostics
+    // Clean Initialize + Diagnostics
     {
         UgevrIl2CppSceneInitParams p{sizeof(p), UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION, mockMod};
-        if (abi.Initialize(&p) != UgevrIl2CppScene_Ok) { rc = 15; goto cleanup; }
-        if (abi.Initialize(&p) != UgevrIl2CppScene_AlreadyInitialized) { rc = 16; goto cleanup; }
+        if (abi.Initialize(&p) != UgevrIl2CppScene_Ok) { return 15; }
+        if (abi.Initialize(&p) != UgevrIl2CppScene_AlreadyInitialized) { return 16; }
 
         UgevrIl2CppSceneDiagnosticsC diag{sizeof(diag), UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION};
         if (abi.ReadDiagnostics(&diag) != UgevrIl2CppScene_Ok ||
-            diag.initialized != 1u || diag.abiMode != expectedAbiMode ||
+            diag.initialized != 1u || diag.abiMode != (isUnity6000 ? 2u : 1u) ||
             diag.hasGetActiveScene != 1u || diag.hasGetSceneCount != 1u) {
-            rc = 17; goto cleanup;
+            return 17;
         }
     }
 
-    // 3. Baseline -> single-scene load -> additive load -> same-frame additive swap -> unload
+    // Baseline -> single-scene load -> additive load -> same-frame additive swap -> unload
     {
         UgevrIl2CppSceneSnapshotC snap{sizeof(snap), UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION};
         if (abi.PollScene(&snap) != UgevrIl2CppScene_Ok ||
             snap.sceneGeneration != 1u || snap.changed != 1u ||
             snap.activeSceneHandle != 100 || std::strcmp(snap.activeSceneName, "MainMenu") != 0) {
-            rc = 20; goto cleanup;
+            return 20;
         }
 
         mock.loadSingleScene(200, L"Level01", L"Assets/Scenes/Level01.unity", 45);
         if (abi.PollScene(&snap) != UgevrIl2CppScene_Ok ||
             snap.sceneGeneration != 2u || snap.changed != 1u ||
             snap.activeSceneHandle != 200 || std::strcmp(snap.activeSceneName, "Level01") != 0) {
-            rc = 21; goto cleanup;
+            return 21;
         }
 
         mock.setAdditiveScene(1, 201, L"ChunkA", L"Assets/Scenes/ChunkA.unity", 6);
         if (abi.PollScene(&snap) != UgevrIl2CppScene_Ok ||
             snap.sceneGeneration != 3u || snap.changed != 1u || snap.sceneCount != 2) {
-            rc = 22; goto cleanup;
+            return 22;
         }
 
         // Same-frame additive swap (same activeHandle=200 & sceneCount=2, handle 201->202)
@@ -125,147 +63,75 @@ int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, uint32_t expe
         if (abi.PollScene(&snap) != UgevrIl2CppScene_Ok ||
             snap.sceneGeneration != 4u || snap.changed != 1u ||
             snap.scenes[1].handle != 202 || std::strcmp(snap.scenes[1].name, "ChunkB") != 0) {
-            rc = 23; goto cleanup;
+            return 23;
         }
 
         mock.setSceneCount(1);
         if (abi.PollScene(&snap) != UgevrIl2CppScene_Ok ||
             snap.sceneGeneration != 5u || snap.changed != 1u || snap.sceneCount != 1) {
-            rc = 24; goto cleanup;
+            return 24;
         }
     }
 
-    // 4. Same-thread reentrancy Busy guard (exclusive + shared ReadDiagnostics)
+    // Same-thread reentrancy Busy guard (exclusive + shared ReadDiagnostics)
     {
-        g_reenterAbi = &abi;
-        g_reenterRan = false;
-        g_reenterDiagBusy = false;
-        g_reenterPollBusy = false;
-        g_reenterShutdownBusy = false;
-        mock.setReentrancyHook(&ReentrancyCallback);
-
         UgevrIl2CppSceneSnapshotC snap{sizeof(snap), UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION};
-        const int32_t st = abi.PollScene(&snap);
-        mock.setReentrancyHook(nullptr);
-        g_reenterAbi = nullptr;
-
-        if (st != UgevrIl2CppScene_Ok || !g_reenterRan ||
-            !g_reenterDiagBusy || !g_reenterPollBusy || !g_reenterShutdownBusy) {
-            rc = 30; goto cleanup;
-        }
+        CheckReentry<UgevrIl2CppSceneDiagnosticsC>(abi, UgevrIl2CppScene_Busy, mock.setReentrancyHook,
+            [&] { return abi.PollScene(&snap); }, [&] {
+                UgevrIl2CppSceneSnapshotC other{sizeof(other), UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION};
+                Require(abi.PollScene(&other) == UgevrIl2CppScene_Busy, "reentrant scene poll");
+            });
     }
 
-    // 5. Wrong-thread refusal on PollScene & Shutdown + concurrent shared-lock ReadDiagnostics
+    // Wrong-thread refusal on PollScene & Shutdown + concurrent shared-lock ReadDiagnostics
     {
-        std::atomic<int> wtRc{0};
-        std::thread worker([&]() {
+        CheckWorker<UgevrIl2CppSceneDiagnosticsC>(abi, UgevrIl2CppScene_WrongThread, [&] {
             UgevrIl2CppSceneSnapshotC snap{sizeof(snap), UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION};
             snap.activeSceneHandle = 999; // Verify WrongThread zeroes payload while preserving header.
-            UgevrIl2CppSceneDiagnosticsC diag{sizeof(diag), UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION};
-            if (abi.PollScene(&snap) != UgevrIl2CppScene_WrongThread ||
-                snap.activeSceneHandle != 0 ||
-                snap.structSize != sizeof(snap) ||
-                snap.abiVersion != UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION) { wtRc = 1; return; }
-            if (abi.Shutdown() != UgevrIl2CppScene_WrongThread) { wtRc = 2; return; }
-            if (abi.ReadDiagnostics(&diag) != UgevrIl2CppScene_Ok || diag.initialized != 1u) { wtRc = 3; return; }
+            Require(abi.PollScene(&snap) == UgevrIl2CppScene_WrongThread && snap.activeSceneHandle == 0 &&
+                snap.structSize == sizeof(snap) && snap.abiVersion == UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION,
+                "worker PollScene clears payload and keeps header");
         });
-        worker.join();
-        if (wtRc.load() != 0) { rc = 35; goto cleanup; }
     }
 
-    // 6. 1,000-frame steady-state 0-alloc & 0-name-icall probe through C-ABI surface
+    // 1,000-frame steady-state 0-alloc & 0-name-icall probe through C-ABI surface
     {
         const uint32_t nameCallsBefore = mock.nameQueryCalls();
-#ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-        g_allocCount.store(0u, std::memory_order_relaxed);
-        g_countAllocs.store(true, std::memory_order_release);
-        int* probe = new int(31);
-        delete probe;
-        g_countAllocs.store(false, std::memory_order_release);
-        if (g_allocCount.load(std::memory_order_acquire) == 0u) { rc = 40; goto cleanup; }
-        g_allocCount.store(0u, std::memory_order_relaxed);
-        g_countAllocs.store(true, std::memory_order_release);
-#endif
-        for (int f = 0; f < 1000; ++f) {
+        CheckSteadyState([&](int) {
             UgevrIl2CppSceneSnapshotC snap{sizeof(snap), UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION};
             snap.changed = 1u;
             snap.scenes[1].handle = 777; // Verify cached memcpy cleanly overwrites dirty caller buffers.
             UgevrIl2CppSceneDiagnosticsC diag{sizeof(diag), UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION};
-            if (abi.PollScene(&snap) != UgevrIl2CppScene_Ok ||
-                snap.changed != 0u || snap.sceneGeneration != 5u ||
-                snap.activeSceneHandle != 200 ||
-                std::strcmp(snap.activeSceneName, "Level01") != 0 ||
-                snap.scenes[1].handle != 0 ||
-                abi.ReadDiagnostics(&diag) != UgevrIl2CppScene_Ok) {
-#ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-                g_countAllocs.store(false, std::memory_order_release);
-#endif
-                rc = 41; goto cleanup;
-            }
-        }
-#ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-        g_countAllocs.store(false, std::memory_order_release);
-        if (g_allocCount.load(std::memory_order_acquire) != 0u) {
-            std::fprintf(stderr, "1000-frame C-ABI steady-state allocated %llu times\n",
-                         static_cast<unsigned long long>(g_allocCount.load()));
-            rc = 42; goto cleanup;
-        }
-#endif
-        if (mock.nameQueryCalls() != nameCallsBefore) { rc = 43; goto cleanup; }
+            Require(abi.PollScene(&snap) == UgevrIl2CppScene_Ok &&
+                    snap.changed == 0u && snap.sceneGeneration == 5u &&
+                    snap.activeSceneHandle == 200 &&
+                    std::strcmp(snap.activeSceneName, "Level01") == 0 &&
+                    snap.scenes[1].handle == 0 &&
+                    abi.ReadDiagnostics(&diag) == UgevrIl2CppScene_Ok,
+                "steady-state SceneDiscovery operation");
+        });
+        if (mock.nameQueryCalls() != nameCallsBefore) { return 43; }
     }
 
-    // 7. Clean Shutdown + Stripped icalls fail-closed
+    // Clean Shutdown + Stripped icalls fail-closed
     {
-        if (abi.Shutdown() != UgevrIl2CppScene_Ok) { rc = 50; goto cleanup; }
+        if (abi.Shutdown() != UgevrIl2CppScene_Ok) { return 50; }
         UgevrIl2CppSceneDiagnosticsC diag{sizeof(diag), UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION};
-        if (abi.ReadDiagnostics(&diag) != UgevrIl2CppScene_Ok || diag.initialized != 0u) { rc = 51; goto cleanup; }
+        if (abi.ReadDiagnostics(&diag) != UgevrIl2CppScene_Ok || diag.initialized != 0u) { return 51; }
 
         mock.resetState(kStripAll);
         UgevrIl2CppSceneInitParams p{sizeof(p), UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION, mockMod};
-        if (abi.Initialize(&p) != UgevrIl2CppScene_MissingCapabilities) { rc = 52; goto cleanup; }
+        if (abi.Initialize(&p) != UgevrIl2CppScene_MissingCapabilities) { return 52; }
     }
 
-cleanup:
-    (void)abi.Shutdown();
-    FreeLibrary(mockMod);
-    return rc;
+    return 0;
 }
 
 } // namespace
 
-int main() {
-    HMODULE runtimeDll = nullptr;
-#ifndef UGEVR_STATIC_ZERO_ALLOC_PROBE
-    runtimeDll = LoadLibraryW(L"UgevrIl2CppSceneDiscovery.dll");
-    if (!runtimeDll) {
-        std::fprintf(stderr, "Failed to load UgevrIl2CppSceneDiscovery.dll (err=%lu)\n", GetLastError());
-        return 1;
-    }
-#endif
-
-    AbiExports abi{};
-    if (!LoadAbiExports(runtimeDll, abi)) {
-        if (runtimeDll) FreeLibrary(runtimeDll);
-        return 2;
-    }
-
-    if (const int rc = RunAbiSuite(abi, L"MockIl2CppScene2021.dll", 1u)) {
-        std::fprintf(stderr, "Direct2018To2023 suite failed: %d\n", rc);
-        if (runtimeDll) FreeLibrary(runtimeDll);
-        return rc;
-    }
-    if (const int rc = RunAbiSuite(abi, L"MockIl2CppScene6000.dll", 2u)) {
-        std::fprintf(stderr, "Unity6000 suite failed: %d\n", rc);
-        if (runtimeDll) FreeLibrary(runtimeDll);
-        return rc;
-    }
-
-    if (runtimeDll) FreeLibrary(runtimeDll);
-
-#ifndef UGEVR_STATIC_ZERO_ALLOC_PROBE
-    std::printf("Il2CppSceneDiscoveryAbi dynamic-DLL contract tests passed (Direct 2018-2023 + Unity 6000 _Injected)\n");
-#else
-    std::printf("Il2CppSceneDiscoveryAbi 1000-frame 0-alloc probe passed (Direct 2018-2023 + Unity 6000 _Injected)\n");
-#endif
-    return 0;
+int wmain(int argc, wchar_t** argv) {
+    return RunAbiContract<UgevrIl2CppSceneInitParams, UgevrIl2CppSceneDiagnosticsC>(argc, argv,
+        {UGEVR_IL2CPP_SCENE_DISCOVERY_ABI_VERSION, UgevrIl2CppScene_InvalidArgument,
+         UgevrIl2CppScene_AbiVersionMismatch, UgevrIl2CppScene_StructSizeMismatch},
+        RunSuite);
 }
