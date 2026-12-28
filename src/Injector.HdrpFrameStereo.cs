@@ -85,7 +85,11 @@ namespace Ugevr
         // Session-scoped reversible QualitySettings tuning (restored on pause/drain/dispose).
         bool sessionQualityApplied;
         bool sessionQualityLogged;
-        SkinWeights savedSkinWeights;
+        // Unity 2017 loads the profile type even on Built-in. Its CoreModule
+        // predates SkinWeights, so resolve the optional enum only on HDRP.
+        readonly PropertyInfo skinWeightsProp;
+        readonly object twoBones;
+        object savedSkinWeights;
         AnisotropicFiltering savedAniso;
         bool savedSoftParticles;
         bool savedRealtimeProbes;
@@ -214,6 +218,10 @@ namespace Ugevr
                 var pipeline = UnityPipelineAccess.GetPipeline?.Invoke();
                 if (pipeline == null || pipeline.GetType().FullName != "UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset")
                     return;
+                skinWeightsProp = typeof(QualitySettings).GetProperty("skinWeights", pubStat);
+                if (skinWeightsProp != null && skinWeightsProp.CanRead && skinWeightsProp.CanWrite &&
+                    skinWeightsProp.PropertyType.IsEnum && Enum.IsDefined(skinWeightsProp.PropertyType, "TwoBones"))
+                    twoBones = Enum.Parse(skinWeightsProp.PropertyType, "TwoBones");
                 var asm = pipeline.GetType().Assembly;
                 additionalType = asm.GetType("UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData", false);
                 var fieldEnumType = asm.GetType("UnityEngine.Rendering.HighDefinition.FrameSettingsField", false);
@@ -355,7 +363,7 @@ namespace Ugevr
                 return;
             try
             {
-                savedSkinWeights = QualitySettings.skinWeights;
+                if (twoBones != null) savedSkinWeights = skinWeightsProp.GetValue(null, null);
                 savedAniso = QualitySettings.anisotropicFiltering;
                 savedSoftParticles = QualitySettings.softParticles;
                 savedRealtimeProbes = QualitySettings.realtimeReflectionProbes;
@@ -371,7 +379,7 @@ namespace Ugevr
 
                 // Arm rollback before the first mutation so any partial failure restores every field.
                 sessionQualityApplied = true;
-                QualitySettings.skinWeights = SkinWeights.TwoBones;
+                if (twoBones != null) skinWeightsProp.SetValue(null, twoBones, null);
                 QualitySettings.anisotropicFiltering = AnisotropicFiltering.Disable;
                 QualitySettings.softParticles = false;
                 QualitySettings.realtimeReflectionProbes = false;
@@ -385,7 +393,7 @@ namespace Ugevr
                 if (!sessionQualityLogged)
                 {
                     sessionQualityLogged = true;
-                    log?.Invoke("HDRP_VR_SESSION_QUALITY active skin=" + QualitySettings.skinWeights +
+                    log?.Invoke("HDRP_VR_SESSION_QUALITY active skin=" + (twoBones ?? "unchanged") +
                         " origSkin=" + savedSkinWeights + " lod=" + QualitySettings.lodBias.ToString("0.##") +
                         " maxLod=" + QualitySettings.maximumLODLevel);
                 }
@@ -401,7 +409,7 @@ namespace Ugevr
         {
             if (!sessionQualityApplied) return;
             sessionQualityApplied = false;
-            try { QualitySettings.skinWeights = savedSkinWeights; } catch { }
+            try { if (savedSkinWeights != null) skinWeightsProp.SetValue(null, savedSkinWeights, null); } catch { }
             try { QualitySettings.anisotropicFiltering = savedAniso; } catch { }
             try { QualitySettings.softParticles = savedSoftParticles; } catch { }
             try { QualitySettings.realtimeReflectionProbes = savedRealtimeProbes; } catch { }
