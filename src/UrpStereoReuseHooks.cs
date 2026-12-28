@@ -427,6 +427,7 @@ namespace Ugevr
                 inst.capture.Discard(!inst.IsTargetRightEyeActive());
                 return __exception;
             }
+            long generation = inst.capture.Generation;
             if (__exception != null || !inst.capture.Authorizes(inst.CurrentCamera) ||
                 !inst.capture.MatchesLight(callLightId))
             {
@@ -457,7 +458,8 @@ namespace Ugevr
                     inst.capturedMainCascadeCount = cascades;
                     inst.capturedMainWidth = w;
                     inst.capturedMainHeight = h;
-                    inst.capture.Record(__instance, callLightId);
+                    if (!inst.capture.Record(generation, __instance, callLightId))
+                        inst.capture.Discard(true);
                 }
                 else inst.capture.Discard(true);
             }

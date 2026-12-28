@@ -1311,6 +1311,7 @@ static class SrpHarmonyReuseHooksChecks
             pendingFuncMethod = func != null ? func.Method : null;
         }
 
+        public Action BeforeCallback;
         public bool SkipCallbackExecution;
         public bool ExternalPrefixSkipsCallback;
         public bool ThrowAndSwallowInCallback;
@@ -1326,6 +1327,7 @@ static class SrpHarmonyReuseHooksChecks
             pendingFunc = null;
             pendingFuncMethod = null;
             if (func == null || SkipCallbackExecution) return;
+            BeforeCallback?.Invoke();
 
             var passData = data as FakeHdrp14ShadowAtlas.RenderShadowMapsPassData;
             List<FakeHdrp14ShadowRequest> savedRequests = null;
@@ -1925,7 +1927,7 @@ static class SrpHarmonyReuseHooksChecks
         var capture = new SrpShadowCapture(urpAsset);
         var camera = new Camera();
         capture.Begin(camera, 1, 7, new float[16], new StereoShadowCascade[1], 1, 91);
-        capture.Record(new object(), 91);
+        check(capture.Record(7, new object(), 91), "Record an authorized shadow pass");
         check(!capture.End(8) && !capture.Suppress(camera),
             "Rejecting a mismatched pair generation also invalidates the captured atlas");
 
@@ -3271,6 +3273,35 @@ static class SrpHarmonyReuseHooksChecks
                 RefuseReuse(604, "a Harmony prefix skipping the callback", value => graph.ExternalPrefixSkipsCallback = value);
                 CheckFallback(605, 73f, "a failed second GPU upload",
                     () => manager.m_DirectionalShadowDataBuffer.ThrowOnceOnArraySetData = true);
+
+                // A graph may outlive the frame or pipeline that recorded its pass.
+                var previousFrame = Time.frameCount;
+                var previousPipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+                try
+                {
+                    CheckFallback(606, 83f, "frame changed after recording",
+                        () => graph.BeforeCallback = () => ++Time.frameCount);
+                    Time.frameCount = previousFrame;
+                    graph.BeforeCallback = null;
+                    RefuseReuse(607, "a pipeline swap during left execution", enabled =>
+                    {
+                        if (enabled) graph.BeforeCallback = () => UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = null;
+                        else
+                        {
+                            graph.BeforeCallback = null;
+                            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = previousPipeline;
+                        }
+                    });
+                    CheckFallback(608, 97f, "a shadow request changed after recording",
+                        () => graph.BeforeCallback = () => manager.m_ShadowRequests[2].isMixedCached = true);
+                }
+                finally
+                {
+                    manager.m_ShadowRequests[2].isMixedCached = false;
+                    graph.BeforeCallback = null;
+                    Time.frameCount = previousFrame;
+                    UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = previousPipeline;
+                }
 
                 // 2c. HDRP 14 Single-Context Culling (Render(ctx, List<Camera>) -> PrepareAndCullCamera -> TryCull with class HDCullingResults)!
                 FakeHdrp14RenderPipeline.TotalTryCullCalls = 0;
