@@ -272,8 +272,13 @@ namespace Ugevr
             return available;
         }
 
-        internal bool HasPoseSource(string feature, string route, Action<string> warn)
-            => Require(SixDofEnabled, feature, route, "missing_sixdof_provider prerequisite=UGEVR_NATIVE_INPUT_SIXDOF=1", warn);
+        internal static bool CanAttach(NativeInputRuntimeHost host, string feature, string route, Action<string> warn,
+            bool needsPoses = true)
+        {
+            if (!Require(host?.Active == true, feature, route, "host_inactive", warn)) return false;
+            return !needsPoses || Require(host.SixDofEnabled, feature, route,
+                "missing_sixdof_provider prerequisite=UGEVR_NATIVE_INPUT_SIXDOF=1", warn);
+        }
 
         // An active session can acquire each optional controller only once.
         private bool TryAttach<T>(ref T slot, T candidate, bool enabled) where T : class
@@ -539,11 +544,13 @@ namespace Ugevr
                 sixDofInitialized = true;
             }
 
+            // A controller source may stage poses using the same role check
+            // and timestamp. Consume them only after the controller poll.
+            bool sampled = SampleControllers(vrActiveAndFocused);
+            if (!Active) return false;
             SamplePoses(vrActiveAndFocused);
             if (!Active) return false;
             bool gameplay = vrActiveAndFocused && (effectiveSixDof & NativeInputSixDofFlags.UiPointerActive) == 0;
-            bool sampled = SampleControllers(vrActiveAndFocused);
-            if (!Active) return false;
             var routed = pairBuffer;
             if (Motion != null)
             {

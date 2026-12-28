@@ -227,8 +227,7 @@ public partial class Injector
                         ResolveControllerProfile("openxr", null);
                         xrProfilePending = false;
                     }
-                    UpdateActionSource(sample);
-                    nativeInputHost.Tick(Time.unscaledDeltaTime, MotionFocused, NativeInputSixDofFlags.None);
+                    TickActionSource(true, sample, MotionFocused);
                 }
                 StepMotor(camera, pair.Head, calibration, scale);
             }
@@ -242,13 +241,6 @@ public partial class Injector
         return new RigidPose(Position(camera.transform.position), Rotation(camera.transform.rotation));
     }
 
-    void UpdateActionSource(ActionPair snap)
-    {
-        openXrInputSource.UpdateFromActionValues(true, snap.DisplayTime,
-            true, snap.Left.X, snap.Left.Y, snap.Left.Trigger, snap.Left.Squeeze, snap.Left.Primary,
-            true, snap.Right.X, snap.Right.Y, snap.Right.Trigger, snap.Right.Squeeze, snap.Right.Primary);
-    }
-
     void TickOpenXrNativeInputHost()
     {
         if (liveXr != null) return;
@@ -260,7 +252,10 @@ public partial class Injector
 
     void TickActionSource(bool sampled, ActionPair snap, bool focused)
     {
-        if (sampled) UpdateActionSource(snap);
+        if (sampled)
+            openXrInputSource.UpdateFromActionValues(true, snap.DisplayTime,
+                true, snap.Left.X, snap.Left.Y, snap.Left.Trigger, snap.Left.Squeeze, snap.Left.Primary,
+                true, snap.Right.X, snap.Right.Y, snap.Right.Trigger, snap.Right.Squeeze, snap.Right.Primary);
         else openXrInputSource?.Clear();
         nativeInputHost.Tick(Time.unscaledDeltaTime, focused, NativeInputSixDofFlags.None);
     }

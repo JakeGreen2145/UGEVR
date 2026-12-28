@@ -251,13 +251,21 @@ public partial class Injector
         var source = new OpenXrNativeInputControllerSource();
         nativeInputHost = NativeInputRuntimeHost.TryStart(routing, source, null, Logger.LogInfo, Logger.LogWarning);
         if (nativeInputHost == null) return;
-        try
+        bool enabled;
+        try { enabled = V5EnableActions() == 1; }
+        catch (EntryPointNotFoundException) { enabled = false; }
+        if (!enabled)
         {
-            if (V5EnableActions() == 1) { openXrInputSource = source; return; }
+            Logger.LogWarning("NATIVE_INPUT_DISABLED reason=missing_v5_controller_source");
+            ShutdownNativeInputHost("v5_actions_unavailable");
+            return;
         }
-        catch (EntryPointNotFoundException) { }
-        Logger.LogWarning("NATIVE_INPUT_DISABLED reason=missing_v5_controller_source");
-        ShutdownNativeInputHost("v5_actions_unavailable");
+        openXrInputSource = source;
+        // V5 forwards controller actions only. Use the same profile and comfort
+        // policy and explicitly refuse features that require other capabilities.
+        if (inputOptions.Poses) Logger.LogWarning("NATIVE_INPUT_SIXDOF_DISABLED route=v5 reason=missing_pose_feed");
+        if (inputOptions.Haptics) Logger.LogWarning("NATIVE_INPUT_HAPTICS_DISABLED route=v5 reason=missing_haptics_output");
+        AttachInputControllers("v5", null);
     }
 
     void TickV5NativeInputHost()
