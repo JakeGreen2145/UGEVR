@@ -14,7 +14,7 @@ internal sealed class DesktopLaunchDialog : Form
     internal QuickSettingsTarget? QuickSettings => quickSettings?.Checked == true ? offeredMenu : null;
 
     internal DesktopLaunchDialog(string executable, ProfileResolution profile, IReadOnlyList<string> diagnostics,
-        QuickSettingsTarget? offer, Font? font = null, bool deploy = false)
+        QuickSettingsTarget? offer, Font? font = null, bool deploy = false, bool motionSupported = false)
     {
         if (font != null) Font = font;
         Text = "Launch in VR";
@@ -60,10 +60,12 @@ internal sealed class DesktopLaunchDialog : Form
                     $"{descriptor.Type}. Default {descriptor.DefaultValue}. Source: {value.Source}.");
             }
         }
-        list.Controls.Add(DesktopTheme.Section("Pre-launch comfort", DesktopTheme.Surface));
-        list.Controls.Add(new Label { AutoSize = true, Text = "This launch route has no gameplay input adapter for these settings." });
-        foreach (var setting in DesktopLaunchReview.UnavailableComfort)
-            AddSettingRow(setting.Name, "Unavailable (game controls input)", setting.Help);
+        if (!motionSupported)
+        {
+            list.Controls.Add(DesktopTheme.Section("Pre-launch comfort", DesktopTheme.Surface));
+            foreach (var setting in DesktopLaunchReview.UnavailableComfort)
+                AddSettingRow(setting.Name, "Unavailable (game controls input)", setting.Help);
+        }
 
         void AddSettingRow(string name, string value, string description)
         {

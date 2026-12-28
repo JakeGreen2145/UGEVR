@@ -11,6 +11,7 @@ internal static partial class Program
 {
     static int ShowDesktopLibrary()
     {
+        Application.SetHighDpiMode(HighDpiMode.PerMonitorV2);
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
         using var library = new DesktopLibrary();
@@ -24,7 +25,6 @@ internal static partial class Program
         readonly Button add = new() { Text = "Add game", AutoSize = true };
         readonly Label status = new() { Dock = DockStyle.Top, AutoSize = true, MaximumSize = new Size(740, 0), Padding = new Padding(16, 8, 16, 8), UseMnemonic = false };
         readonly Button largerText = new() { Text = "&Larger text", AutoSize = true };
-        readonly Button resetText = new() { Text = "&Reset text size", AutoSize = true };
         Font? largerFont;
         readonly string DataRoot;
         readonly DesktopLibraryStore library;
@@ -55,37 +55,14 @@ internal static partial class Program
             library = new(Path.Combine(dataRoot, "Frontend", "library.json"));
             this.launchGame = launchGame;
             Text = "UGEVR";
-            ClientSize = new Size(800, 520);
-            MinimumSize = new Size(640, 440);
-            DesktopTheme.Apply(this);
-            var header = new FlowLayoutPanel { Dock = DockStyle.Top, AutoSize = true, Padding = new Padding(16, 8, 16, 8) };
-            header.BackColor = DesktopTheme.Surface;
-            DesktopTheme.Style(launch, primary: true);
-            DesktopTheme.Style(retryPreflight, primary: true);
-            foreach (var action in new[] { add, edit, profiles, largerText, resetText })
-                DesktopTheme.Style(action);
-            header.Controls.Add(new Label { Text = "Game library", AutoSize = true, Padding = new Padding(0, 6, 16, 0) });
-            header.Controls.Add(add);
-            header.Controls.Add(edit);
-            header.Controls.Add(profiles);
-            header.Controls.Add(launch);
-            header.Controls.Add(retryPreflight);
-            header.Controls.Add(largerText);
-            header.Controls.Add(resetText);
-            largerText.Click += (_, _) => ChangeTextSize(true);
-            resetText.Click += (_, _) => ChangeTextSize(false);
-            status.Text = "Choose a game executable to inspect.";
-            var footer = new Panel { Dock = DockStyle.Bottom, AutoSize = true, BackColor = DesktopTheme.Surface };
-            footer.Controls.Add(status);
-            AddSessionBar(footer);
-            Controls.Add(games);
-            Controls.Add(footer);
-            Controls.Add(header);
-            ClientSizeChanged += (_, _) => status.MaximumSize = new Size(Math.Max(1, ClientSize.Width - 24), 0);
+            AutoScaleMode = AutoScaleMode.Dpi;
+            AutoScaleDimensions = new SizeF(96, 96);
+            ClientSize = new Size(1040, 680);
+            MinimumSize = new Size(760, 520);
+            BuildShell();
             ApplyTextSize(DisplayPreferences.LoadLargerDesktopText());
             add.Click += async (_, _) => await AddGame();
             edit.Click += (_, _) => EditSelectedProfile();
-            profiles.Click += async (_, _) => await OpenProfiles();
             launch.Click += async (_, _) => await LaunchSelected();
             retryPreflight.Click += async (_, _) => await LaunchSelected();
             Shown += async (_, _) => await LoadStoreGames();
@@ -97,6 +74,7 @@ internal static partial class Program
                 libraryLifetime.Dispose();
                 foreach (var tile in tiles.Values) tile.Image?.Dispose();
                 largerFont?.Dispose();
+                help.Dispose();
             }
             try
             {
@@ -107,6 +85,7 @@ internal static partial class Program
                     foreach (var game in saved.Games) AddTile(game);
                 }
                 finally { games.ResumeLayout(); }
+                FilterGames();
                 selected = saved.Games.SingleOrDefault(game => game.Executable == saved.Selected);
                 ShowSelection();
             }
@@ -119,8 +98,8 @@ internal static partial class Program
                 Font = largerFont ??= new Font(DefaultFont.FontFamily, DefaultFont.SizeInPoints * 1.35f, DefaultFont.Style);
             else if (largerFont != null)
                 Font = DefaultFont;
-            largerText.Enabled = !larger;
-            foreach (var tile in tiles.Values) tile.FitText();
+            largerText.Text = larger ? "&Reset text size" : "&Larger text";
+            FitShell();
         }
 
         void ChangeTextSize(bool larger)
@@ -141,7 +120,10 @@ internal static partial class Program
         {
             using var picker = new OpenFileDialog { Title = "Choose game executable", Filter = "Executables (*.exe)|*.exe", CheckFileExists = true };
             if (picker.ShowDialog(this) != DialogResult.OK) return;
+            if (observedSession != null || busy || changingVr) return;
             string path = picker.FileName;
+            busy = true;
+            RefreshLaunchActions();
             add.Enabled = false;
             status.Text = "Inspecting game…";
             try
@@ -159,14 +141,14 @@ internal static partial class Program
                 if (report.GetProperty("schema_version").GetInt32() != 1 ||
                     report.GetProperty("command").GetString() != "inspect")
                     throw new FormatException("Unexpected game inspection response.");
-                var inspected = AdapterLaunch.FromReport(report);
-                string summary = !report.GetProperty("evidence_complete").GetBoolean()
-                    ? "File inventory is incomplete. Check game files and permissions."
-                    : inspected.Pin == null ? Display(inspected.Refusal)
-                    : "File inspection complete. Runtime support is unverified.";
-                selected = library.Select(path, add: true);
-                AddTile(selected).Focus();
-                ShowSelection(summary);
+                discovered.TryGetValue(path, out var steam);
+                otherStores.TryGetValue(path, out var store);
+                selected = library.Select(path, add: true, discoveredGameId: steam?.GameId ?? store?.GameId, store: SavedStore(store?.Store));
+                AddTile(selected);
+                ShowSelection();
+                inspectedGame = selected;
+                PresentInspection(report);
+                Navigate(play);
             }
             catch (Win32Exception)
             {
@@ -178,7 +160,13 @@ internal static partial class Program
             }
             finally
             {
-                if (!IsDisposed) add.Enabled = true;
+                busy = false;
+                if (!IsDisposed)
+                {
+                    add.Enabled = true;
+                    RefreshLaunchActions();
+                    await RefreshSession();
+                }
             }
         }
 
@@ -266,6 +254,7 @@ internal static partial class Program
                             continue;
                         discovered[game.Executable] = game;
                         var tile = AddTile(new LibraryGame(game.Executable, game.GameId));
+                        tile.Store = "Steam";
                         tile.Text = Display(game.Name);
                         tile.FitText();
                         pendingArtwork.Add((game, tile));
@@ -278,12 +267,15 @@ internal static partial class Program
                             continue;
                         otherStores.Add(game.Executable, game);
                         var tile = AddTile(new LibraryGame(game.Executable, game.GameId) { Store = game.Store });
+                        tile.Store = StoreLabel(game.Store);
                         tile.Text = TileLabel(game.Name, game.Store);
                         tile.FitText();
                     }
                 }
                 finally { games.ResumeLayout(); }
 
+                FilterGames();
+                BindTitle();
                 int maxConcurrency = Math.Clamp(Environment.ProcessorCount, 1, 4);
                 int next = 0;
                 while (next < pendingArtwork.Count || inFlight.Count > 0)
@@ -317,6 +309,7 @@ internal static partial class Program
                     targetTile.ImageAlign = ContentAlignment.MiddleLeft;
                     targetTile.TextImageRelation = TextImageRelation.ImageBeforeText;
                     targetTile.FitText();
+                    if (banner.Tile == targetTile) banner.Invalidate();
                 }
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
@@ -338,6 +331,10 @@ internal static partial class Program
                         CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default);
             }
         }
+        // The current library schema only accepts Epic and GOG labels. Xbox
+        // retains its stable game ID and gets its label from store discovery.
+        internal static string? SavedStore(string? store) => store is "Epic Games Store" or "GOG Galaxy" ? store : null;
+
         static string TileLabel(string name, string? store) =>
             Display(name) + (store == null ? "" : Environment.NewLine + store);
 
@@ -347,32 +344,33 @@ internal static partial class Program
             var tile = new DesktopGameTile
             {
                 Text = TileLabel(Path.GetFileNameWithoutExtension(game.Executable), game.Store), Size = new Size(220, 88),
-                Store = game.Store ?? (game.GameId.StartsWith("steam:", StringComparison.Ordinal) ? "Steam" : null),
+                Store = game.GameId.StartsWith("steam:", StringComparison.Ordinal) ? "Steam" : StoreLabel(game.Store),
                 BackColor = DesktopTheme.Card, ForeColor = DesktopTheme.Ink, Margin = new Padding(8)
             };
-            tile.AccessibleDescription = "Open the launch review for this game.";
+            tile.AccessibleDescription = "Open Play to review this game.";
             tile.Click += async (_, _) =>
             {
-                if (busy) return;
+                if (busy || changingVr) return;
+                if (observedSession?.Game == selected && selected != null &&
+                    !string.Equals(game.Executable, selected.Executable, StringComparison.OrdinalIgnoreCase))
+                {
+                    status.Text = "Finish the current game and wait for cleanup before switching games.";
+                    Navigate(play);
+                    return;
+                }
                 try
                 {
                     discovered.TryGetValue(game.Executable, out var steam);
                     otherStores.TryGetValue(game.Executable, out var store);
                     selected = library.Select(game.Executable, add: steam != null || store != null,
-                        discoveredGameId: steam?.GameId ?? store?.GameId, store: store?.Store);
+                        discoveredGameId: steam?.GameId ?? store?.GameId, store: SavedStore(store?.Store));
                     ShowSelection();
-                    if (observedSession?.Game == selected)
-                        await RefreshSession();
-                    else if (!firstPreflightRefusals.ContainsKey(selected))
-                        await LaunchSelected();
+                    Navigate(play);
+                    await RefreshSession();
                 }
                 catch (Exception error) when (IsLibraryError(error))
                 {
                     if (!IsDisposed) ShowError(error);
-                }
-                finally
-                {
-                    if (!tile.IsDisposed && tile.CanFocus) tile.Focus();
                 }
             };
             tiles.Add(game.Executable, tile);
@@ -390,17 +388,22 @@ internal static partial class Program
                 tile.Selected = string.Equals(exe, selected?.Executable, StringComparison.OrdinalIgnoreCase);
                 tile.Invalidate();
             }
-            SetTrackingView(null);
-            action = null;
-            toggleVr.Enabled = false;
+            if (banner.Tile != (selected == null ? null : tiles[selected.Executable]))
+            {
+                inspectionVersion++;
+                inspectedGame = null;
+                inspection = "";
+                inspectionBuild = null;
+                profileError = sessionError = "";
+                motionSupported = false;
+                ShowConnection("Checking for a VR session…");
+                details.Visible = false;
+                viewingSettings = false;
+            }
+            status.Text = summary ?? "";
+            BindTitle();
+            BindProfile();
             RefreshLaunchActions();
-            if (selected != null)
-                status.Text = Display(selected.Executable) + Environment.NewLine +
-                    (summary ?? (observedSession?.Game == selected
-                        ? "Check the session bar before launching again."
-                        : "Launch in VR checks whether the game needs temporary setup.")) +
-                    (firstPreflightRefusals.TryGetValue(selected, out var first)
-                        ? Environment.NewLine + "First preflight refusal: " + first : "");
         }
 
         void ShowPreflightRefusal(LibraryGame game, IOException error)
@@ -408,30 +411,43 @@ internal static partial class Program
             if (IsDisposed) return;
             var message = Display(error.Message);
             firstPreflightRefusals.TryAdd(game, message);
-            var summary = "Correct the reported condition, then choose Retry preflight.";
-            if (message != firstPreflightRefusals[game])
-                summary += Environment.NewLine + "Latest result: " + message;
-            ShowSelection(summary);
+            sessionError = message;
+            ShowSelection("Launch blocked. Check Details, correct the problem and choose Retry preflight.");
         }
 
         void RefreshLaunchActions()
         {
-            bool canAct = selected != null && !busy;
+            add.Enabled = !busy && !changingVr && observedSession == null;
+            bool canAct = selected != null && !busy && !changingVr;
             spectator.Enabled = canAct;
+            exportSupport.Visible = supportSession != null;
             exportSupport.Enabled = canAct && !exportingSupport && supportSession is { } support && support.Game == selected;
             bool canRetry = selected != null && sessionDirectory == null && firstPreflightRefusals.ContainsKey(selected);
-            profiles.Enabled = edit.Enabled = canAct;
+            profiles.Enabled = play.Enabled = canAct;
+            profileActions.Enabled = edit.Enabled = canAct;
             canAct &= observedSession?.Game != selected;
+            launchProfile.Enabled = canAct && launchProfile.Items.Count > 1;
+            turning.Enabled = movement.Enabled = canAct && motionSupported && profile != null;
             retryPreflight.Visible = canRetry;
             retryPreflight.Enabled = canAct && canRetry;
+            launch.Visible = !canRetry && observedSession?.Game != selected;
             launch.Enabled = canAct && !canRetry;
+            recenter.Visible = action is { Resume: false, RecoverCancelled: false };
+            stop.Visible = stopTarget != null;
+            recenter.Enabled = stop.Enabled = !readingSession && !changingVr && !busy;
+            BindTitle();
         }
 
         internal static bool IsLibraryError(Exception error) =>
             error is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException
                 or FormatException or ArgumentException or KeyNotFoundException or Win32Exception;
 
-        void ShowError(Exception error) => status.Text = Display(error.Message);
+        void ShowError(Exception error)
+        {
+            sessionError = Display(error.Message);
+            status.Text = selected == null ? sessionError : "Could not complete the request. Check Details and try again.";
+            UpdateDetails();
+        }
 
         void EditSelectedProfile()
         {
@@ -448,6 +464,7 @@ internal static partial class Program
                     AccessibleName = "Profile executable", Text = Display(game.Executable) };
                 var setting = new ComboBox { Dock = DockStyle.Top, DropDownStyle = ComboBoxStyle.DropDownList,
                     BackColor = DesktopTheme.Card, ForeColor = DesktopTheme.Ink };
+                DesktopTheme.Style(setting);
                 var descriptors = ProfileModel.Settings.Values.OrderBy(entry => entry.Apply).ThenBy(entry => entry.Name).ToArray();
                 foreach (var descriptor in descriptors)
                     setting.Items.Add(DesktopProfileEdit.Label(descriptor));
@@ -472,7 +489,8 @@ internal static partial class Program
                     if (setting.SelectedIndex < 0 || selected != game) { evidence.Text = ""; return; }
                     var key = descriptors[setting.SelectedIndex].Name;
                     var saved = resolved.Values[key].Value;
-                    string state = value.Text == saved ? "" : "Unsaved edit. ";
+                    string state = value.Text == saved ? "" : $"Unsaved edit: {Display(value.Text)}. ";
+                    if (CurrentValue(key) is { } current) state += $"Current session: {Display(current)}. ";
                     var acknowledged = DesktopTrackingEvidence.Read(game, trackingView, key, resolved, DateTime.UtcNow);
                     evidence.Text = state + "Saved for next launch: " + saved +
                         (acknowledged == null ? "" : Environment.NewLine + acknowledged);
@@ -525,12 +543,9 @@ internal static partial class Program
                         if (dialog.IsDisposed || IsDisposed || selected != game) return;
                         if (trackingDirectory != directory || !DesktopLaunchReview.Matches(resolved, ReadSaved()))
                             throw new IOException("The saved plan or session changed. Reopen the editor and review again.");
-                        plan.ShowMessage("Waiting for the injector to acknowledge the saved changes...");
-                        var acknowledged = await ApplyReviewedProfile(selection, directory, identity, revision, preview["plan_sha256"]);
-                        if (dialog.IsDisposed || IsDisposed) return;
-                        plan.ShowMessage(acknowledged == null
-                            ? "Command pending. Check session status before another review."
-                            : $"Injector acknowledged the saved changes at revision {acknowledged}.");
+                        string digest = preview["plan_sha256"];
+                        await plan.ApplyConfirmed(() => ApplyReviewedProfile(selection, directory, identity, revision, digest),
+                            preview.GetValueOrDefault("restart_fields") is { Length: > 0 });
                     }
                     catch (Exception error) when (IsLibraryError(error))
                     {
@@ -578,7 +593,7 @@ internal static partial class Program
 
         async Task LaunchSelected()
         {
-            if (selected is not { } game || busy || observedSession?.Game == game) return;
+            if (selected is not { } game || busy || changingVr || observedSession?.Game == game) return;
             busy = true;
             add.Enabled = false;
             ShowConnection("Checking for an existing session…");
@@ -605,7 +620,7 @@ internal static partial class Program
                     if (IsDisposed) return;
                 }
                 var directory = Path.Combine(sessions, Guid.NewGuid().ToString("D"));
-                var profilesRoot = Path.Combine(DataRoot, "profiles");
+                var profilesRoot = ProfilesRoot;
                 var arguments = DesktopLaunchReview.Arguments(game, directory, profilesRoot);
                 int result = await launchGame(arguments, false, (executable, build, diagnostics, deployment) =>
                 {
@@ -617,7 +632,8 @@ internal static partial class Program
                         diagnostics = ["First preflight refusal: " + first, .. diagnostics];
                     using var review = new DesktopLaunchDialog(executable, resolved, diagnostics,
                         DesktopLaunchReview.OfferQuickSettings(game, build, resolved),
-                        ReferenceEquals(Font, largerFont) ? Font : null, deploy: deployment != null);
+                        ReferenceEquals(Font, largerFont) ? Font : null, deploy: deployment != null,
+                        motionSupported: diagnostics.Contains("Adapter route: " + AdapterLaunch.MonoCandidate));
                     if (review.ShowDialog(this) != DialogResult.OK || selected != game) return null;
                     if (!DesktopLaunchReview.Matches(resolved, DesktopLaunchReview.Resolve(profilesRoot, game, build)))
                         throw new IOException("The profile changed during review. Reopen Launch in VR.");
@@ -650,8 +666,12 @@ internal static partial class Program
                     if (failure.GetValueOrDefault("last_error") is { Length: > 0 } reason)
                         outcome = Display(reason) + Environment.NewLine + outcome;
                 }
-                if (sessionDirectory != null && firstPreflightRefusals.Remove(game, out var first))
-                    outcome += Environment.NewLine + "First preflight refusal: " + first;
+                if (sessionDirectory != null) firstPreflightRefusals.Remove(game);
+                if (result != 0 && (result != 2 || sessionDirectory != null))
+                {
+                    sessionError = outcome;
+                    outcome = "VR startup was not confirmed. Check the game and headset, then review Details.";
+                }
                 ShowSelection(outcome);
             }
             catch (LaunchPreflightRefusal error) when (sessionDirectory == null)
@@ -667,18 +687,22 @@ internal static partial class Program
                     sessionDirectory = null;
                     ShowPreflightRefusal(game, error);
                 }
-                else if (!IsDisposed) ShowSelection(Display(error.Message));
+                else if (!IsDisposed) ShowError(error);
             }
             catch (Exception error) when (IsLibraryError(error))
             {
-                if (!IsDisposed) ShowSelection(Display(error.Message));
+                if (!IsDisposed) ShowError(error);
             }
             finally
             {
                 busy = false;
-                if (!IsDisposed) add.Enabled = true;
                 if (!IsDisposed) RefreshLaunchActions();
                 await RefreshSession();
+                if (!IsDisposed && currentTab == play)
+                {
+                    if (retryPreflight.CanFocus) retryPreflight.Focus();
+                    else if (launch.CanFocus) launch.Focus();
+                }
             }
         }
     }

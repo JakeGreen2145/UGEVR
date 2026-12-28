@@ -9,9 +9,65 @@ internal static partial class Program
 {
     internal sealed partial class DesktopLibrary
     {
-        readonly Button profiles = new() { Text = "Profiles", AutoSize = true, Enabled = false };
+        sealed record LaunchChoice(string Target, string Label)
+        {
+            public override string ToString() => Label;
+        }
 
-        async Task OpenProfiles()
+        void LoadChoices(ProfileStore store, ProfileResolution saved)
+        {
+            var active = saved.Metadata.GetValueOrDefault("shared_alternate", "default");
+            bool shared = saved.Metadata.GetValueOrDefault("shared_profile") is not (null or "absent");
+            launchProfile.Items.Add(new LaunchChoice("default", shared ? "Default shared + personal" : "Personal + defaults"));
+            launchProfile.SelectedIndex = 0;
+            if (!shared) return;
+            string folder = Path.Combine(store.GameDirectory, "shared-alternates");
+            ProfileStore.CheckPath(folder);
+            if (!Directory.Exists(folder)) return;
+            // File names are candidates only. The controller validates the package,
+            // game, build and original selection again before any change.
+            foreach (var path in Directory.EnumerateFiles(folder, "*.zip").Order(StringComparer.Ordinal))
+            {
+                var id = Path.GetFileNameWithoutExtension(path);
+                if (!Guid.TryParseExact(id, "D", out var parsed) || parsed == Guid.Empty || parsed.ToString("D") != id) continue;
+                int index = launchProfile.Items.Add(new LaunchChoice(id, $"Shared {id[..8]} + personal"));
+                if (active == id) launchProfile.SelectedIndex = index;
+            }
+        }
+
+        async Task SelectLaunchProfile()
+        {
+            if (busy || selected is not { } game || profile == null || !launchProfile.Enabled ||
+                launchProfile.SelectedItem is not LaunchChoice choice ||
+                choice.Target == profile.Metadata.GetValueOrDefault("shared_alternate", "default")) return;
+            busy = true;
+            add.Enabled = false;
+            RefreshLaunchActions();
+            try
+            {
+                var build = await ProfileBuild(game.Executable);
+                if (IsDisposed || selected != game) return;
+                if (await DesktopProfiles.ReviewShared(this, game, ProfilesRoot, build, choice.Target, null))
+                    status.Text = "Launch profile saved for the next launch.";
+            }
+            catch (Exception error) when (IsLibraryError(error))
+            {
+                if (!IsDisposed) ShowError(error);
+            }
+            finally
+            {
+                busy = false;
+                if (!IsDisposed)
+                {
+                    add.Enabled = true;
+                    BindProfile();
+                    ReadSpectatorChoice();
+                    RefreshLaunchActions();
+                }
+            }
+        }
+
+        async Task OpenProfiles(string operation)
         {
             if (busy || selected is not { } game) return;
             busy = true;
@@ -21,8 +77,10 @@ internal static partial class Program
             {
                 var build = await ProfileBuild(game.Executable);
                 if (IsDisposed) return;
-                using var dialog = new DesktopProfiles(game, build, Path.Combine(DataRoot, "profiles"), ReferenceEquals(Font, largerFont) ? Font : null);
+                using var dialog = new DesktopProfiles(game, build, ProfilesRoot, Font, operation);
                 dialog.ShowDialog(this);
+                if (build != inspectionBuild) motionSupported = false;
+                inspectionBuild = build;
                 ShowSelection();
             }
             catch (Exception error) when (IsLibraryError(error))
@@ -86,9 +144,15 @@ internal static partial class Program
         string? sharedProfile;
         bool pending;
 
-        internal DesktopProfiles(LibraryGame game, string build, string root, System.Drawing.Font? font = null)
+        internal static readonly string[] Operations = ["Review", "Import ZIP", "Add alternate", "Export shared", "Convert UEVR", "Rollback"];
+
+        internal DesktopProfiles(LibraryGame game, string build, string root, System.Drawing.Font? font = null,
+            string operation = "Review")
         {
             if (font != null) Font = font;
+            DesktopTheme.Apply(this);
+            DesktopTheme.Style(details);
+            DesktopTheme.Style(rollbackId);
             this.game = game;
             this.build = build;
             this.root = root;
@@ -102,19 +166,29 @@ internal static partial class Program
             Controls.Add(details);
             Controls.Add(notice);
             Controls.Add(commands);
-            Add("Review", Review);
-            Add("Import", Import);
-            Add("Export shared", Export);
-            Add("Convert UEVR", Convert);
-            Add("Rollback", Rollback);
+            Func<Task> Command(string name) => name switch
+            {
+                "Import ZIP" => Import, "Add alternate" => StoreAlternate, "Export shared" => Export,
+                "Convert UEVR" => Convert, "Rollback" => Rollback, _ => Review
+            };
+            foreach (var name in Operations) Add(name, Command(name));
             commands.Controls.Add(rollbackId);
-            Shown += async (_, _) => await Perform(Review);
+            Shown += async (_, _) =>
+            {
+                if (operation == "Rollback")
+                {
+                    await Perform(Review);
+                    rollbackId.Focus();
+                }
+                else await Perform(Command(operation));
+            };
             FormClosing += (_, args) => args.Cancel = pending;
         }
 
         void Add(string label, Func<Task> operation)
         {
             var button = new Button { Text = label, AutoSize = true };
+            DesktopTheme.Style(button);
             button.Click += async (_, _) => await Perform(operation);
             commands.Controls.Add(button);
         }
@@ -137,7 +211,11 @@ internal static partial class Program
             }
         }
 
-        async Task<Dictionary<string, string>> Profile(string operation, string[] options, bool useStore = true)
+        Task<Dictionary<string, string>> Profile(string operation, string[] options, bool useStore = true) =>
+            Profile(game, build, root, operation, options, useStore);
+
+        static async Task<Dictionary<string, string>> Profile(LibraryGame game, string build, string root,
+            string operation, string[] options, bool useStore = true)
         {
             string[] scope = useStore ? ["--storage-root", root] : [];
             var (exit, text) = await Query(["profile", operation, "--game-id", game.GameId, "--build-sha256", build, .. scope, .. options]);
@@ -169,29 +247,72 @@ internal static partial class Program
             details.Lines = lines.ToArray();
         }
 
-        bool Confirm(string title, string summary)
+        bool Confirm(string title, string summary) => Confirm(this, title, summary);
+
+        internal static bool Confirm(Form owner, string title, string summary)
         {
             using var review = new Form {
                 Text = title, ClientSize = new(680, 340), StartPosition = FormStartPosition.CenterParent,
                 MinimizeBox = false, MaximizeBox = false
             };
             var body = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical, Text = summary };
-            if (!ReferenceEquals(Font, DefaultFont)) review.Font = Font;
+            review.Font = owner.Font;
+            DesktopTheme.Apply(review);
+            DesktopTheme.Style(body);
             var actions = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, FlowDirection = FlowDirection.RightToLeft };
             var cancel = new Button { Text = "Cancel", AutoSize = true, DialogResult = DialogResult.Cancel };
             var confirm = new Button { Text = "Confirm", AutoSize = true, DialogResult = DialogResult.OK };
+            DesktopTheme.Style(cancel);
+            DesktopTheme.Style(confirm, primary: true);
             actions.Controls.Add(cancel);
             actions.Controls.Add(confirm);
             review.Controls.Add(body);
             review.Controls.Add(actions);
             review.CancelButton = cancel;
             review.Shown += (_, _) => cancel.Focus();
-            return review.ShowDialog(this) == DialogResult.OK;
+            return review.ShowDialog(owner) == DialogResult.OK;
         }
         async Task VerifyBuild()
         {
             if (await ProfileBuild(game.Executable) != build)
                 throw new IOException("The selected game build changed. Reopen Profiles to review it again.");
+        }
+
+        internal static async Task<bool> ReviewShared(Form owner, LibraryGame game, string root, string build,
+            string? target, string? archive)
+        {
+            bool storing = archive != null;
+            string[] options = storing ? ["--archive", archive!] : ["--profile-id", target!];
+            var plan = await Profile(game, build, root, storing ? "inspect-alternate" : "inspect-shared-selection", options);
+            if (owner.IsDisposed) return false;
+            if (plan["build_sha256"] != build || plan["target"] != (target ?? plan["shared_profile"]) ||
+                plan["package_schema_version"] != "1" || plan["executable_components"] != "none" ||
+                plan["execution_authorized"] != "false" || !ProfileStore.ValidHash(plan["plan_sha256"]))
+                throw new IOException("Unexpected shared profile review.");
+            string title = storing ? "Store an alternate profile" : "Change launch profile";
+            string summary = $"Game: {Display(game.Executable)}\r\nBuild: {build}\r\n" +
+                $"Current: {plan["current_target"]}\r\nShared profile: {plan["shared_profile"]}\r\n" +
+                (storing ? $"Store {Display(archive!)} without activating it?" :
+                    "Use these settings next launch? Personal overrides remain in effect.") +
+                "\r\n\r\n" + plan["settings"].ReplaceLineEndings();
+            if (!Confirm(owner, title, summary)) return false;
+            if (await ProfileBuild(game.Executable) != build || owner.IsDisposed)
+                throw new IOException("The game changed during review.");
+            var receipt = await Profile(game, build, root, storing ? "store-alternate" : "select-shared",
+                [.. options, "--expected-plan", plan["plan_sha256"]]);
+            if (receipt["plan_sha256"] != plan["plan_sha256"] || receipt["config_sha256"] != plan["config_sha256"] ||
+                receipt["target"] != plan["target"] || receipt["execution_authorized"] != "false" ||
+                receipt["current_target"] != (storing ? plan["current_target"] : target))
+                throw new IOException("Profile change unconfirmed. Review the saved settings.");
+            return true;
+        }
+
+        async Task StoreAlternate()
+        {
+            using var picker = new OpenFileDialog { Filter = "Settings packages (*.zip)|*.zip", CheckFileExists = true };
+            if (picker.ShowDialog(this) != DialogResult.OK) return;
+            if (await ReviewShared(this, game, root, build, null, picker.FileName))
+                notice.Text = "Alternate stored. Select it under Launch profile to use it.";
         }
 
         async Task Import()
@@ -258,7 +379,7 @@ internal static partial class Program
             if (target.ShowDialog(this) != DialogResult.OK) return;
             var profile = await Profile("resolve", []);
             var installed = profile.GetValueOrDefault("shared_profile");
-            var id = installed is null or "absent" ? game.GameId["assigned:".Length..] : installed;
+            var id = installed is null or "absent" ? Guid.NewGuid().ToString("D") : installed;
             string[] options = ["--profile-id", id, "--uevr-config", source.FileName, "--select-setting", ConvertedSetting,
                 "--archive", target.FileName];
             var plan = await Profile("inspect-uevr", options, useStore: false);
