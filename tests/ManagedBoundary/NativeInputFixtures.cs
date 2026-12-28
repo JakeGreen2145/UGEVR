@@ -4,6 +4,74 @@ using Valve.VR;
 
 static class NativeInputFixtures
 {
+    // Construct the delegate before measuring. Include all threads, as native
+    // input adapters can dispatch work to other managed threads.
+    internal static void CheckNoAllocations(Action<bool, string> assert, int iterations, Action<int> tick,
+        [System.Runtime.CompilerServices.CallerFilePath] string file = "",
+        [System.Runtime.CompilerServices.CallerLineNumber] int line = 0)
+    {
+        long before = GC.GetTotalAllocatedBytes(true);
+        for (int i = 0; i < iterations; i++) tick(i);
+        long bytes = GC.GetTotalAllocatedBytes(true) - before;
+        assert(bytes == 0, System.IO.Path.GetFileName(file) + " line " + line + " allocated " + bytes + " B");
+    }
+
+    internal sealed class HapticsOutput : IOpenXrHapticsOutput, IOpenVrHapticsOutput
+    {
+        public bool IsAvailable { get; set; } = true;
+        public bool ThrowOnLeftStop, ReturnFalseOnLeftStop, ReturnFalseOnRightStop, RejectPulse;
+        public int ApplyCalls, TriggerCalls, LeftStopCalls, RightStopCalls;
+        public int Pulses => TriggerCalls + ApplyCalls;
+        public int Stops => LeftStopCalls + RightStopCalls;
+        public bool LastRightHand;
+        public float LastAmplitude, LastFrequencyHz;
+        public long LastDurationNs;
+        public ushort LastDurationMicros;
+
+        public bool ApplyHapticFeedback(bool rightHand, float amplitude, long durationNs, float frequencyHz)
+        {
+            ++ApplyCalls;
+            LastDurationNs = durationNs;
+            return Record(rightHand, amplitude, frequencyHz);
+        }
+
+        public bool TriggerPulse(bool rightHand, ushort durationMicroseconds, float amplitude, float frequencyHz)
+        {
+            ++TriggerCalls;
+            LastDurationMicros = durationMicroseconds;
+            return Record(rightHand, amplitude, frequencyHz);
+        }
+
+        bool Record(bool rightHand, float amplitude, float frequencyHz)
+        {
+            LastRightHand = rightHand;
+            LastAmplitude = amplitude;
+            LastFrequencyHz = frequencyHz;
+            return !RejectPulse;
+        }
+
+        public bool StopPulse(bool rightHand) { return StopHapticFeedback(rightHand); }
+        public bool StopHapticFeedback(bool rightHand)
+        {
+            if (rightHand)
+            {
+                ++RightStopCalls;
+                bool failed = ReturnFalseOnRightStop;
+                ReturnFalseOnRightStop = false;
+                return !failed;
+            }
+            ++LeftStopCalls;
+            if (ThrowOnLeftStop)
+            {
+                ThrowOnLeftStop = false;
+                throw new InvalidOperationException("left_stop_failed");
+            }
+            bool rejected = ReturnFalseOnLeftStop;
+            ReturnFalseOnLeftStop = false;
+            return !rejected;
+        }
+    }
+
     // Exercise the native ABI contract in every host, wiring and feedback test.
     internal sealed class RecordingTransport : INativeInputAbiTransport
     {
@@ -120,13 +188,7 @@ static class NativeInputFixtures
     internal static NativeInputHandPose MakeYawPose(float x, float y, float z, double yawDeg, ulong ts)
     {
         double hy = yawDeg * Math.PI / 360.0;
-        var p = new NativeInputHandPose();
-        p.IsTracked = true;
-        p.PoseValid = true;
-        p.Position = new NativeInputVec3(x, y, z);
-        p.Rotation = new NativeInputQuat(0f, (float)Math.Sin(hy), 0f, (float)Math.Cos(hy));
-        p.TimestampNs = ts;
-        return p;
+        return MakePose(x, y, z, ts, new NativeInputQuat(0f, (float)Math.Sin(hy), 0f, (float)Math.Cos(hy)));
     }
 
     internal static void CheckNormalizedHands(Action<bool, string> assert, string route, NativeInputControllerPair pair)
@@ -141,13 +203,36 @@ static class NativeInputFixtures
                route + " clamps stick and preserves analog input");
     }
 
-    internal static NativeInputHandPose MakePose(float x, float y, float z, ulong ts)
+    internal sealed class FakePoseSource : ISixDofPoseSource
+    {
+        public bool Available = true;
+        public bool ThrowOnSample;
+        public int SampleCalls;
+        public Action OnSample;
+        public NativeInputSixDofSnapshot Next;
+
+        public bool IsAvailable { get { return Available; } }
+
+        public bool TrySampleRawSnapshot(out NativeInputSixDofSnapshot rawSnapshot)
+        {
+            SampleCalls++;
+            if (OnSample != null) OnSample();
+            if (ThrowOnSample)
+            {
+                throw new InvalidOperationException("pose_source_fault");
+            }
+            rawSnapshot = Next;
+            return Next.Valid;
+        }
+    }
+
+    internal static NativeInputHandPose MakePose(float x, float y, float z, ulong ts, NativeInputQuat? rotation = null)
     {
         var p = new NativeInputHandPose();
         p.IsTracked = true;
         p.PoseValid = true;
         p.Position = new NativeInputVec3(x, y, z);
-        p.Rotation = NativeInputQuat.Identity;
+        p.Rotation = rotation ?? NativeInputQuat.Identity;
         p.TimestampNs = ts;
         return p;
     }

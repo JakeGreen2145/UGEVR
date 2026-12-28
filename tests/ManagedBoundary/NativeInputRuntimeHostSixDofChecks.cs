@@ -4,29 +4,6 @@ using static NativeInputFixtures;
 
 static class NativeInputRuntimeHostSixDofChecks
 {
-    private sealed class ThrowingPoseSource : ISixDofPoseSource
-    {
-        public bool Available = true;
-        public bool ThrowOnSample;
-        public int SampleCalls;
-        public Action OnSample;
-        public NativeInputSixDofSnapshot Next;
-
-        public bool IsAvailable { get { return Available; } }
-
-        public bool TrySampleRawSnapshot(out NativeInputSixDofSnapshot rawSnapshot)
-        {
-            SampleCalls++;
-            if (OnSample != null) OnSample();
-            if (ThrowOnSample)
-            {
-                throw new InvalidOperationException("pose_source_fault");
-            }
-            rawSnapshot = Next;
-            return Next.Valid;
-        }
-    }
-
     public static void Run(Action<bool, string> assert)
     {
         var config = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
@@ -35,7 +12,7 @@ static class NativeInputRuntimeHostSixDofChecks
         var controllerSource = new FakeControllerSource();
 
         // 1. Default OFF (null provider and disabled provider): 0 B alloc and zero source calls.
-        var poseSource = new ThrowingPoseSource();
+        var poseSource = new FakePoseSource();
         poseSource.Next = new NativeInputSixDofSnapshot
         {
             TimestampNs = 100UL,
@@ -49,14 +26,12 @@ static class NativeInputRuntimeHostSixDofChecks
         assert(hostDisabled.Start() && hostDisabled.Active && !hostDisabled.SixDofEnabled,
             "Host with disabled 6DOF provider reports SixDofEnabled=false");
         assert(hostDisabled.Tick(0.011f, true, NativeInputSixDofFlags.None), "Warmup tick with disabled 6DOF succeeds");
-        long disabledBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 200; i++)
+        CheckNoAllocations(assert, 200, i =>
         {
             assert(hostDisabled.Tick(0.011f, true, NativeInputSixDofFlags.None), "Disabled 6DOF tick succeeds");
-        }
-        long disabledAlloc = GC.GetTotalAllocatedBytes(true) - disabledBefore;
-        assert(disabledAlloc == 0L && poseSource.SampleCalls == 0 && !hostDisabled.LastSixDofSnapshot.Valid,
-            "Disabled 6DOF host performs 0 source calls and allocates 0 B (got " + disabledAlloc + ")");
+        });
+        assert(poseSource.SampleCalls == 0 && !hostDisabled.LastSixDofSnapshot.Valid,
+            "Disabled 6DOF host performs 0 source calls");
         hostDisabled.Shutdown("done");
 
         // 2. Active 6DOF host: 1,000 steady-state ticks allocate 0 B.
@@ -69,8 +44,7 @@ static class NativeInputRuntimeHostSixDofChecks
             host.LastSixDofSnapshot.LeftHand.PoseValid && host.LastSixDofSnapshot.RightHand.PoseValid,
             "Active 6DOF warmup tick populates LastSixDofSnapshot");
 
-        long steadyBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 1000; i++)
+        CheckNoAllocations(assert, 1000, i =>
         {
             ulong ts = (ulong)(200 + i);
             poseSource.Next.TimestampNs = ts;
@@ -79,10 +53,9 @@ static class NativeInputRuntimeHostSixDofChecks
             assert(host.Tick(0.011f, true, NativeInputSixDofFlags.None), "Steady-state 6DOF host tick succeeds");
             assert(host.LastSixDofSnapshot.Valid && host.LastSixDofSnapshot.TimestampNs == ts,
                 "Steady-state 6DOF host updates LastSixDofSnapshot");
-        }
-        long steadyAlloc = GC.GetTotalAllocatedBytes(true) - steadyBefore;
-        assert(steadyAlloc == 0L && host.SixDofDiagnostics.FramesSampled == 1001UL,
-            "1000 steady-state 6DOF host ticks allocate 0 B (got " + steadyAlloc + ")");
+        });
+        assert(host.SixDofDiagnostics.FramesSampled == 1001UL,
+            "1000 steady-state 6DOF host ticks stay active");
 
         // 3. Focus loss and tracking loss clear LastSixDofSnapshot (zero stale carryover).
         assert(host.Tick(0.011f, false, NativeInputSixDofFlags.None) && !host.LastSixDofSnapshot.Valid &&
@@ -140,7 +113,7 @@ static class NativeInputRuntimeHostSixDofChecks
             "Re-entrant Shutdown() inside Sample() keeps LastSixDofSnapshot empty/invalid");
 
         // 7. First tick with nonzero TimestampNs and all poses rejected must leave LastSixDofSnapshot default (TimestampNs == 0).
-        var rejectedSource = new ThrowingPoseSource();
+        var rejectedSource = new FakePoseSource();
         rejectedSource.Next = new NativeInputSixDofSnapshot
         {
             TimestampNs = 987654321UL,

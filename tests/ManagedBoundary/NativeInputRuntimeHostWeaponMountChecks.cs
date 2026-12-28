@@ -33,14 +33,12 @@ static class NativeInputRuntimeHostWeaponMountChecks
         assert(hostDisabled.SetWeaponMountTarget(target), "SetWeaponMountTarget succeeds on disabled mount host");
         assert(hostDisabled.Tick(0.011f, true, NativeInputSixDofFlags.None), "Warmup tick with disabled mount succeeds");
 
-        long disabledBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 200; i++)
+        CheckNoAllocations(assert, 200, i =>
         {
             assert(hostDisabled.Tick(0.011f, true, NativeInputSixDofFlags.None), "Disabled mount tick succeeds");
-        }
-        long disabledAlloc = GC.GetTotalAllocatedBytes(true) - disabledBefore;
-        assert(disabledAlloc == 0L && target.position.x == 10f && hostDisabled.WeaponMountDiagnostics.FramesApplied == 0UL,
-            "Disabled weapon mount host allocates 0 B and applies 0 frames (got " + disabledAlloc + ")");
+        });
+        assert(target.position.x == 10f && hostDisabled.WeaponMountDiagnostics.FramesApplied == 0UL,
+            "Disabled weapon mount host applies 0 frames");
         hostDisabled.Shutdown("disabled_done");
 
         // 2. Active weapon mount host: 1,000 steady-state ticks allocate 0 B.
@@ -57,18 +55,16 @@ static class NativeInputRuntimeHostWeaponMountChecks
             Math.Abs(target.position.z - 0.6f) < 1e-4f,
             "Active weapon mount host applies right-hand 6DOF pose to bound Transform");
 
-        long steadyBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 1000; i++)
+        CheckNoAllocations(assert, 1000, i =>
         {
             ulong ts = (ulong)(200 + i);
             right.Position.X = 0.5f + (i & 7) * 0.01f;
             right.TimestampNs = ts;
             xrAdapter.UpdatePoses(ts, ref hmd, ref left, ref right);
             assert(host.Tick(0.011f, true, NativeInputSixDofFlags.None), "Steady-state weapon mount host tick succeeds");
-        }
-        long steadyAlloc = GC.GetTotalAllocatedBytes(true) - steadyBefore;
-        assert(steadyAlloc == 0L && host.WeaponMountDiagnostics.FramesApplied == 1001UL,
-            "1000 steady-state weapon mount host ticks allocate 0 B (got " + steadyAlloc + ")");
+        });
+        assert(host.WeaponMountDiagnostics.FramesApplied == 1001UL,
+            "1000 steady-state weapon mount host ticks stay active");
 
         // 3. Focus loss and tracking loss auto-restore recorded baseline cleanly.
         assert(host.Tick(0.011f, false, NativeInputSixDofFlags.None) && !host.WeaponMountRestorePending &&

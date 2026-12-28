@@ -18,13 +18,7 @@ static class NativeInputHeightCalibratorChecks
         var qYP = NativeInputQuat.Multiply(ref qYaw, ref qPitch);
         var qAll = NativeInputQuat.Multiply(ref qYP, ref qRoll);
 
-        var pose = new NativeInputHandPose();
-        pose.IsTracked = true;
-        pose.PoseValid = true;
-        pose.Position = new NativeInputVec3(px, py, pz);
-        pose.Rotation = qAll;
-        pose.TimestampNs = ts;
-        return pose;
+        return MakePose(px, py, pz, ts, qAll);
     }
 
     public static void Run(Action<bool, string> assert)
@@ -38,19 +32,17 @@ static class NativeInputHeightCalibratorChecks
         NativeInputRigCalibrationOffset offset;
         NativeInputHandPose calibrated;
         NativeInputHeightCalibratorDiagnostics diag;
-        long disBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 200; i++)
+        CheckNoAllocations(assert, 200, i =>
         {
             assert(!disabled.RecalibrateHeight(ref hmd), "Disabled RecalibrateHeight returns false");
             assert(!disabled.RecenterYawAndPosition(ref hmd), "Disabled RecenterYawAndPosition returns false");
             assert(!disabled.ApplyToPose(ref hmd, out calibrated), "Disabled ApplyToPose returns false");
             disabled.ReadOffset(out offset);
             assert(!offset.Valid, "Disabled ReadOffset reports Valid=false");
-        }
-        long disAlloc = GC.GetTotalAllocatedBytes(true) - disBefore;
+        });
         disabled.ReadDiagnostics(out diag);
-        assert(disAlloc == 0L && diag.HeightCalibrations == 0UL && diag.YawRecenters == 0UL,
-            "Disabled height calibrator allocates 0 B and performs 0 calibrations (got " + disAlloc + ")");
+        assert(diag.HeightCalibrations == 0UL && diag.YawRecenters == 0UL,
+            "Disabled height calibrator performs 0 calibrations");
 
         // 2. Seated/Standing height calibration + clamping to [-1.5m, +1.5m].
         var cfg = NativeInputHeightCalibratorConfig.DefaultStanding();
@@ -127,18 +119,14 @@ static class NativeInputHeightCalibratorChecks
 
         // 5. 1,200 steady-state frames allocate 0 B.
         var steadyHmd = MakeYawPitchRollPose(0.5f, 1.6f, 0.25f, 30.0, 5.0, 0.0, 1000UL);
-        long steadyBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 1200; i++)
+        CheckNoAllocations(assert, 1200, i =>
         {
             steadyHmd.TimestampNs = (ulong)(1000 + i);
             steadyHmd.Position.X = 0.5f + (i & 7) * 0.01f;
             assert(cal.ApplyToPose(ref steadyHmd, out calibrated) && calibrated.PoseValid,
                 "Steady-state ApplyToPose succeeds");
             cal.ReadOffset(out offset);
-        }
-        long steadyAlloc = GC.GetTotalAllocatedBytes(true) - steadyBefore;
-        assert(steadyAlloc == 0L,
-            "1200 steady-state height/recenter ApplyToPose frames allocate 0 B (got " + steadyAlloc + ")");
+        });
 
         // 6. Reset() clears all offsets and diagnostics cleanly.
         cal.Reset();

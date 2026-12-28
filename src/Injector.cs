@@ -667,34 +667,44 @@ public partial class Injector : BaseUnityPlugin
             gamepadBinding.Tick(enabled,Application.isFocused,generation,now);
             if(releasing && gamepadBinding.Complete) nextInputReport=0;
         }
-        if(gamepadBinding.CancelDual!=null)
-        {
-            if(now<nextInputReport)return;nextInputReport=now+1;var cancel=gamepadBinding.CancelDual;
-            Logger.LogInfo("INPUT_DIAGNOSTIC profile="+gamepadDiagnosticProfile+" sourceAxes="+(gamepadBinding.LastCancelPair.Pair.Available?"pinned_dual_joysticks":"unavailable")+" status="+cancel.Status+" reason="+cancel.Reason+" pairReason="+(gamepadBinding.LastCancelPair.Pair.UnavailableReason ?? "not_read")+" neutralReads="+cancel.NeutralReads+" requiredNeutralReads="+OpenVrDualCancelGamepadDiagnostic.RequiredNeutralReads+" addAttempts="+cancel.AddAttempts+" queues="+cancel.Queues+" appliedStateSamples="+cancel.AppliedSamples+" releaseAttempts="+cancel.ReleaseAttempts+" neutralObserved="+cancel.ReleaseObserved+" removeAttempts="+cancel.RemoveAttempts+" cleanup="+cancel.CleanupStatus+" bindingError="+gamepadBinding.LastError+" identityCapture=unsupported gameConsumption=unknown");
-            return;
-        }
-        if(gamepadBinding.Dual!=null)
-        {
-            if(now<nextInputReport) return;nextInputReport=now+1;var dual=gamepadBinding.Dual;
-            Logger.LogInfo("INPUT_DIAGNOSTIC profile="+gamepadDiagnosticProfile+" sourceAxes="+(gamepadBinding.LastPair.Available?"declared_dual_joysticks":"unavailable")+" status="+dual.Status+" resumed="+dual.Resumed+" resumeCount="+dual.ResumeCount+" reason="+dual.Reason+" pairReason="+(gamepadBinding.LastPair.UnavailableReason ?? "not_read")+" neutralReads="+dual.NeutralReads+" requiredNeutralReads="+OpenVrDualGamepadDiagnostic.RequiredNeutralReads+" addAttempts="+dual.AddAttempts+" queues="+dual.Queues+" appliedStateSamples="+dual.AppliedSamples+" releaseAttempts="+dual.ReleaseAttempts+" neutralObserved="+dual.ReleaseObserved+" removeAttempts="+dual.RemoveAttempts+" cleanup="+dual.CleanupStatus+" bindingError="+gamepadBinding.LastError+" identityCapture=unsupported gameConsumption=unknown");
-            return;
-        }
-        var gamepadDiagnostic=gamepadBinding.Single;var input=gamepadBinding.LastSingle;
-        if(gamepadDiagnostic==null) return;
-        if(inputIdentityCapture!=null)
+        var session=gamepadBinding.Session;
+        if(session==null) return;
+        var single=gamepadBinding.Single;
+        var input=gamepadBinding.LastSingle;
+        if(single!=null && inputIdentityCapture!=null)
         {
             if(input.Available && !inputIdentityCapture.FirstSuccessAttempted) inputIdentityCapture.Capture(input.IdentityDiagnostics,true,false,system);
-            if(gamepadDiagnostic.Complete && !inputIdentityCapture.TerminalAttempted) inputIdentityCapture.Capture(gamepadDiagnostic.LastIdentitySnapshot,false,true,system);
+            if(single.Complete && !inputIdentityCapture.TerminalAttempted) inputIdentityCapture.Capture(single.LastIdentitySnapshot,false,true,system);
         }
-        if(now>=nextInputReport)
+        if(now<nextInputReport) return;
+        nextInputReport=now+1;
+        string source;
+        int required;
+        if(single!=null)
         {
-            nextInputReport=now+1;
-            if(inputIdentityCapture!=null && !gamepadDiagnostic.Complete) inputIdentityCapture.Capture(gamepadDiagnostic.LastIdentitySnapshot,false,false,system);
-            var identitySnapshot=gamepadDiagnostic.LastIdentitySnapshot;
-            Logger.LogInfo("INPUT_DIAGNOSTIC profile="+gamepadDiagnosticProfile+" sourceAxes="+(input.AxesSource ?? "unavailable")+" axis0Metadata="+(input.Axis0Metadata ?? "not_queried")+" axis0Type="+(input.Axis0Type.HasValue?input.Axis0Type.Value.ToString():"unavailable")+" status="+gamepadDiagnostic.Status+" reason="+gamepadDiagnostic.Reason+" identityStage="+(identitySnapshot==null?"not_read":identitySnapshot.Stage)+" identityVerdict="+(identitySnapshot==null?"not_read":identitySnapshot.Verdict)+" identityCaptureAttempts="+(inputIdentityCapture==null?0:inputIdentityCapture.Attempts)+" identityCaptureError="+(inputIdentityCapture==null?"":inputIdentityCapture.LastError)+" nativeUnavailableReason="+gamepadDiagnostic.NativeUnavailableReason+" neutralReads="+gamepadDiagnostic.NeutralReads+" requiredNeutralReads="+gamepadDiagnostic.RequiredNeutralReads+" addAttempts="+gamepadDiagnostic.AddAttempts+
-                " queues="+gamepadDiagnostic.Queues+" appliedStateSamples="+gamepadDiagnostic.AppliedSamples+" releaseAttempts="+gamepadDiagnostic.ReleaseAttempts+
-                " neutralObserved="+gamepadDiagnostic.ReleaseObserved+" removeAttempts="+gamepadDiagnostic.RemoveAttempts+" cleanup="+gamepadDiagnostic.CleanupStatus+" gameConsumption=unknown");
+            var snapshot=single.LastIdentitySnapshot;
+            if(inputIdentityCapture!=null && !single.Complete) inputIdentityCapture.Capture(snapshot,false,false,system);
+            required=single.RequiredNeutralReads;
+            source=(input.AxesSource ?? "unavailable")+" axis0Metadata="+(input.Axis0Metadata ?? "not_queried")+
+                " axis0Type="+(input.Axis0Type?.ToString() ?? "unavailable")+" status="+single.Status+" reason="+single.Reason+
+                " identityStage="+(snapshot==null?"not_read":snapshot.Stage)+" identityVerdict="+(snapshot==null?"not_read":snapshot.Verdict)+
+                " identityCaptureAttempts="+(inputIdentityCapture?.Attempts ?? 0)+" identityCaptureError="+(inputIdentityCapture?.LastError ?? "")+
+                " nativeUnavailableReason="+single.NativeUnavailableReason;
         }
+        else
+        {
+            var dual=gamepadBinding.Dual;
+            var pair=dual!=null?gamepadBinding.LastPair:gamepadBinding.LastCancelPair.Pair;
+            required=dual!=null?OpenVrDualGamepadDiagnostic.RequiredNeutralReads:OpenVrDualCancelGamepadDiagnostic.RequiredNeutralReads;
+            source=(!pair.Available?"unavailable":dual!=null?"declared_dual_joysticks":"pinned_dual_joysticks")+
+                " status="+session.Status+(dual==null?"":" resumed="+dual.Resumed+" resumeCount="+dual.ResumeCount)+
+                " reason="+session.Reason+" pairReason="+(pair.UnavailableReason ?? "not_read");
+        }
+        Logger.LogInfo("INPUT_DIAGNOSTIC profile="+gamepadDiagnosticProfile+" sourceAxes="+source+
+            " neutralReads="+session.NeutralReads+" requiredNeutralReads="+required+" addAttempts="+session.AddAttempts+
+            " queues="+session.Queues+" appliedStateSamples="+session.AppliedSamples+" releaseAttempts="+session.ReleaseAttempts+
+            " neutralObserved="+session.ReleaseObserved+" removeAttempts="+session.RemoveAttempts+" cleanup="+session.CleanupStatus+
+            (single==null?" bindingError="+gamepadBinding.LastError+" identityCapture=unsupported":"")+" gameConsumption=unknown");
     }
     void CancelGamepadDiagnostic(string reason,bool reversiblePause=false)
     {
@@ -773,12 +783,23 @@ public partial class Injector : BaseUnityPlugin
         var source=new RewiredRightSample();if(enabled && Application.isFocused && !rewiredDiagnostic.Complete) try {source=OpenVrRewiredRightReader.Read(system,rewiredDiagnosticProfile);} catch { }
         rewiredDiagnostic.Tick(enabled,Application.isFocused,generation,source,now);
         RecordRewiredStart(rewiredDiagnostic.Started);
-        if(now>=nextRewiredReport)
-        {
-            nextRewiredReport=now+1;
-            Logger.LogInfo("REWIRED_DIAGNOSTIC status="+rewiredDiagnostic.Status+" reason="+rewiredDiagnostic.Reason+" addAttempts="+rewiredDiagnostic.AddAttempts+" publicUpdateFeedsReturned="+rewiredDiagnostic.AppliedUpdates+" removeAttempts="+rewiredDiagnostic.RemoveAttempts+" cleanup="+rewiredDiagnostic.CleanupStatus+" "+(rewiredDiagnostic.Failure==null?"failureStage=none":rewiredDiagnostic.Failure.ToLog())+(rewiredDiagnostic.CleanupFailure==null?"":" "+rewiredDiagnostic.CleanupFailure.ToCleanupLog())+" gameConsumption=unknown");
-            if(rewiredDiagnostic.Readback!=null) Logger.LogInfo("REWIRED_READBACK samples="+rewiredDiagnostic.ReadbackSamples+" sampleAgeSeconds="+(now-rewiredDiagnostic.ReadbackAtSeconds).ToString("R",System.Globalization.CultureInfo.InvariantCulture)+" "+rewiredDiagnostic.Readback.ToLog()+" gameConsumption=unknown");
-        }
+        ReportRewired(rewiredDiagnostic,now);
+    }
+    void ReportRewired(RewiredInputSession input,double now)
+    {
+        if(now<nextRewiredReport) return;
+        nextRewiredReport=now+1;
+        var pair=input as RewiredFiveInputDiagnostic;
+        Logger.LogInfo("REWIRED_DIAGNOSTIC"+(pair==null?"":" profile="+rewiredDiagnosticProfile+" channelCount="+pair.ChannelCount)+
+            " status="+input.Status+(pair==null?"":" resumeCount="+pair.ResumeCount)+" reason="+input.Reason+
+            (pair==null?"":" neutralReads="+pair.NeutralReads+" requiredNeutralReads="+RewiredFiveInputDiagnostic.RequiredNeutralReads)+
+            " addAttempts="+input.AddAttempts+" publicUpdateFeedsReturned="+input.AppliedUpdates+
+            " removeAttempts="+input.RemoveAttempts+" cleanup="+input.CleanupStatus+" "+(input.Failure?.ToLog() ?? "failureStage=none")+
+            (input.CleanupFailure==null?"":" "+input.CleanupFailure.ToCleanupLog())+
+            (pair==null?"":" expiryRecovery="+pair.ExpiryRecovery+pair.CallbackTiming())+" gameConsumption=unknown");
+        if(input.Readback!=null) Logger.LogInfo("REWIRED_READBACK samples="+input.ReadbackSamples+
+            " sampleAgeSeconds="+(now-input.ReadbackAtSeconds).ToString("R",System.Globalization.CultureInfo.InvariantCulture)+
+            " "+input.Readback.ToLog()+" gameConsumption=unknown");
     }
     void RecordRewiredStart(bool started)
     {
@@ -803,9 +824,7 @@ public partial class Injector : BaseUnityPlugin
         rewiredFiveDiagnostic.Tick(enabled,Application.isFocused,generation,source,now,firewatchPanelReservation);
         if(firewatchPanelBinding!=null && !rewiredFiveDiagnostic.Started) ReleaseFirewatchPanelInput();
         if(wasActive && rewiredFiveDiagnostic.Complete) nextRewiredReport=0;
-        if(now<nextRewiredReport) return;nextRewiredReport=now+1;
-        Logger.LogInfo("REWIRED_DIAGNOSTIC profile="+rewiredDiagnosticProfile+" channelCount="+rewiredFiveDiagnostic.ChannelCount+" status="+rewiredFiveDiagnostic.Status+" resumeCount="+rewiredFiveDiagnostic.ResumeCount+" reason="+rewiredFiveDiagnostic.Reason+" neutralReads="+rewiredFiveDiagnostic.NeutralReads+" requiredNeutralReads=3 addAttempts="+rewiredFiveDiagnostic.AddAttempts+" publicUpdateFeedsReturned="+rewiredFiveDiagnostic.AppliedUpdates+" removeAttempts="+rewiredFiveDiagnostic.RemoveAttempts+" cleanup="+rewiredFiveDiagnostic.CleanupStatus+" "+(rewiredFiveDiagnostic.Failure==null?"failureStage=none":rewiredFiveDiagnostic.Failure.ToLog())+(rewiredFiveDiagnostic.CleanupFailure==null?"":" "+rewiredFiveDiagnostic.CleanupFailure.ToCleanupLog())+" expiryRecovery="+rewiredFiveDiagnostic.ExpiryRecovery+rewiredFiveDiagnostic.CallbackTiming()+" gameConsumption=unknown");
-        if(rewiredFiveDiagnostic.Readback!=null) Logger.LogInfo("REWIRED_READBACK samples="+rewiredFiveDiagnostic.ReadbackSamples+" sampleAgeSeconds="+(now-rewiredFiveDiagnostic.ReadbackAtSeconds).ToString("R",System.Globalization.CultureInfo.InvariantCulture)+" "+rewiredFiveDiagnostic.Readback.ToLog()+" gameConsumption=unknown");
+        ReportRewired(rewiredFiveDiagnostic,now);
     }
     void CancelRewiredDiagnostic(string reason)
     {

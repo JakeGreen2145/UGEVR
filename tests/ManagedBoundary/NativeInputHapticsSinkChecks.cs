@@ -4,82 +4,27 @@ using static NativeInputFixtures;
 
 static class NativeInputHapticsSinkChecks
 {
-    sealed class Output : IOpenXrHapticsOutput, IOpenVrHapticsOutput
-    {
-        public bool IsAvailable { get; set; } = true;
-        public bool ThrowOnLeftStop, ReturnFalseOnLeftStop, ReturnFalseOnRightStop, RejectPulse;
-        public int ApplyCalls, TriggerCalls, LeftStopCalls, RightStopCalls;
-        public bool LastRightHand;
-        public float LastAmplitude, LastFrequencyHz;
-        public long LastDurationNs;
-        public ushort LastDurationMicros;
-
-        public bool ApplyHapticFeedback(bool rightHand, float amplitude, long durationNs, float frequencyHz)
-        {
-            ++ApplyCalls;
-            LastDurationNs = durationNs;
-            return Record(rightHand, amplitude, frequencyHz);
-        }
-
-        public bool TriggerPulse(bool rightHand, ushort durationMicroseconds, float amplitude, float frequencyHz)
-        {
-            ++TriggerCalls;
-            LastDurationMicros = durationMicroseconds;
-            return Record(rightHand, amplitude, frequencyHz);
-        }
-
-        bool Record(bool rightHand, float amplitude, float frequencyHz)
-        {
-            LastRightHand = rightHand;
-            LastAmplitude = amplitude;
-            LastFrequencyHz = frequencyHz;
-            return !RejectPulse;
-        }
-
-        public bool StopPulse(bool rightHand) { return StopHapticFeedback(rightHand); }
-        public bool StopHapticFeedback(bool rightHand)
-        {
-            if (rightHand)
-            {
-                ++RightStopCalls;
-                bool failed = ReturnFalseOnRightStop;
-                ReturnFalseOnRightStop = false;
-                return !failed;
-            }
-            ++LeftStopCalls;
-            if (ThrowOnLeftStop)
-            {
-                ThrowOnLeftStop = false;
-                throw new InvalidOperationException("left_stop_failed");
-            }
-            bool rejected = ReturnFalseOnLeftStop;
-            ReturnFalseOnLeftStop = false;
-            return !rejected;
-        }
-    }
-
     public static void Run(Action<bool, string> assert)
     {
-        var xr = new Output();
+        var xr = new HapticsOutput();
         CheckRoute(assert, "OpenXR", xr, new NativeInputOpenXrHapticsSink(null), new NativeInputOpenXrHapticsSink(xr));
-        var vr = new Output();
+        var vr = new HapticsOutput();
         CheckRoute(assert, "OpenVR", vr, new NativeInputOpenVrHapticsSink((Valve.VR.CVRSystem)null),
             new NativeInputOpenVrHapticsSink(vr));
     }
 
-    static void CheckRoute(Action<bool, string> assert, string route, Output fake,
+    static void CheckRoute(Action<bool, string> assert, string route, HapticsOutput fake,
         NativeInputHapticsSink nullSink, NativeInputHapticsSink sink)
     {
         bool xr = sink is NativeInputOpenXrHapticsSink;
         assert(!nullSink.Available && sink.Available, route + " availability follows the transport");
-        long nullBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 100; i++)
+        CheckNoAllocations(assert, 100, i =>
         {
             nullSink.EmitPulse(false, 0.5f, 0.02f, 160.0f);
             nullSink.StopAll();
-        }
-        long nullBytes = GC.GetTotalAllocatedBytes(true) - nullBefore;
-        assert(nullBytes == 0 && nullSink.DroppedCalls == 100, route + " unavailable drops without allocating");
+        });
+        assert(nullSink.DroppedCalls == 100,
+            route + " unavailable drops every pulse");
 
         sink.EmitPulse(false, 2.5f, 5f, 999f);
         assert(!fake.LastRightHand && fake.LastAmplitude == 1f && fake.LastFrequencyHz == 500f &&

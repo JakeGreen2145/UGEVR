@@ -130,13 +130,7 @@ static class NativeInputRuntimeHostChecks
 
         // 4. Zero-allocation hot-path check over 500 live ticks.
         activeHost.Tick(0.016f, true, NativeInputSixDofFlags.None); // warm
-        long beforeBytes = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 500; i++)
-        {
-            activeHost.Tick(0.016f, true, NativeInputSixDofFlags.None);
-        }
-        long allocatedBytes = GC.GetTotalAllocatedBytes(true) - beforeBytes;
-        assert(allocatedBytes == 0L, "NativeInputRuntimeHost.Tick allocates 0 bytes on hot path (got " + allocatedBytes + ")");
+        CheckNoAllocations(assert, 500, i => activeHost.Tick(0.016f, true, NativeInputSixDofFlags.None));
 
         // Clean shutdown resets native coordinator and emits one-line shutdown diagnostic (idempotent).
         activeHost.Shutdown("game_lifecycle_end");

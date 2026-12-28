@@ -24,17 +24,11 @@ static class NativeInputPointerRayRouterChecks
         bool tracked = true,
         bool valid = true)
     {
-        return new NativeInputHandPose
-        {
-            IsTracked = tracked,
-            PoseValid = valid,
-            Position = new NativeInputVec3(x, y, z),
-            Rotation = rot,
-            LinearVelocity = NativeInputVec3.Zero,
-            AngularVelocity = NativeInputVec3.Zero,
-            VelocityValid = true,
-            TimestampNs = 1000,
-        };
+        var pose = NativeInputFixtures.MakePose(x, y, z, 1000, rot);
+        pose.IsTracked = tracked;
+        pose.PoseValid = valid;
+        pose.VelocityValid = true;
+        return pose;
     }
 
     private static NativeInputQuat YawDegrees(float degrees)
