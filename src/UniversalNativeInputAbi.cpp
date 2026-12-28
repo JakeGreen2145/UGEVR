@@ -138,6 +138,22 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrInput_ReadDiagnostics(
     }
 }
 
+extern "C" __declspec(dllexport) int32_t __cdecl UgevrInput_ReadGamepad(
+    uint32_t abiVersion, uint32_t slot, void* state, uint32_t size) noexcept {
+    if (abiVersion != UGEVR_INPUT_ABI_VERSION) return UGEVR_INPUT_UNSUPPORTED_VERSION;
+    if (!state || size != sizeof(XINPUT_STATE)) return UGEVR_INPUT_INVALID_ARGUMENT;
+    return Coordinator().XInput().GetState(slot, static_cast<XINPUT_STATE*>(state)) == ERROR_SUCCESS
+        ? UGEVR_INPUT_OK : UGEVR_INPUT_INVALID_ARGUMENT;
+}
+
+extern "C" __declspec(dllexport) int32_t __cdecl UgevrInput_SetVibration(
+    uint32_t abiVersion, uint32_t slot, uint16_t low, uint16_t high) noexcept {
+    if (abiVersion != UGEVR_INPUT_ABI_VERSION) return UGEVR_INPUT_UNSUPPORTED_VERSION;
+    XINPUT_VIBRATION vibration{low, high};
+    return Coordinator().XInput().SetState(slot, &vibration) == ERROR_SUCCESS
+        ? UGEVR_INPUT_OK : UGEVR_INPUT_INVALID_ARGUMENT;
+}
+
 extern "C" __declspec(dllexport) void __cdecl UgevrInput_Reset() noexcept {
     try {
         Coordinator().Reset();

@@ -5,6 +5,7 @@ using UnityEngine;
 public partial class Injector
 {
     OpenXrNativeInputControllerSource openXrInputSource;
+    OpenXrMotionRoute liveXr;
     internal IOpenXrHapticsOutput OpenXrHapticsOutput { get; set; }
     internal ISixDofPoseSource OpenXrSixDofPoseFeed { get; set; }
     OpenXrDepthMotionRuntimeHost openXrDepthHost;
@@ -154,17 +155,17 @@ public partial class Injector
     void InitializeOpenXrNativeInputHost()
     {
         if (!TryBeginNativeInput("openxr_resume_retry", out var routing)) return;
-        bool hasActionRoute = openXR != null && openXR.ActionRoute != null;
+        bool hasActionRoute = liveXr != null || (openXR != null && openXR.ActionRoute != null);
         var candidateSource = new OpenXrNativeInputControllerSource();
         var hapticsRouter = NativeInputHapticsWiring.TryCreateOpenXrRouter(
-            inputOptions.Haptics, hasActionRoute, OpenXrHapticsOutput, Logger.LogInfo, Logger.LogWarning);
+            motion.Haptics || inputOptions.Haptics, hasActionRoute, OpenXrHapticsOutput, Logger.LogInfo, Logger.LogWarning);
         var sixDofProvider = NativeInputSixDofWiring.TryCreateOpenXrProvider(
-            inputOptions.Poses, hasActionRoute, OpenXrSixDofPoseFeed, Logger.LogInfo, Logger.LogWarning);
+            liveXr != null || inputOptions.Poses, hasActionRoute, OpenXrSixDofPoseFeed, Logger.LogInfo, Logger.LogWarning);
         nativeInputHost = OpenXrNativeInputControllerSource.TryStartHost(
             routing,
             hasActionRoute,
             candidateSource,
-            null,
+            liveXr,
             hapticsRouter,
             sixDofProvider,
             Logger.LogInfo, Logger.LogWarning);
@@ -172,23 +173,68 @@ public partial class Injector
         if (nativeInputHost != null) AttachInputControllers("openxr", null, true);
     }
 
+    internal RigidPose PrepareOpenXrMotion(Camera camera, long selection, OpenXRStereo pair,
+        TrackingOrigin calibration, double scale, bool tilt)
+    {
+        try
+        {
+            OpenXRD3D11Host.Status status;
+            if (!openXR.Read(out status) || status.SessionState != 5) // XR_SESSION_STATE_FOCUSED
+                SuspendMotion();
+            else if (BeginMotion(camera, selection, pair.Id.Generation, calibration, scale))
+            {
+                if (liveXr != null)
+                {
+                    ActionPair sample;
+                    bool changed;
+                    if (openXrInputSource == null || !liveXr.Read(pair, motion.TwoHanded, out sample, out changed))
+                    {
+                        SuspendMotion();
+                        return motionView.Anchor(CameraAnchor(camera));
+                    }
+                    if (changed)
+                    {
+                        SuspendMotion();
+                        ControllerProfilePath = sample.Profile == 1 ? "/interaction_profiles/oculus/touch_controller"
+                            : "/interaction_profiles/valve/index_controller";
+                        ResolveControllerProfile("openxr", null);
+                    }
+                    UpdateActionSource(sample);
+                    nativeInputHost.Tick(Time.unscaledDeltaTime, MotionFocused, NativeInputSixDofFlags.None);
+                }
+                StepMotor(camera, pair.Head, calibration, scale);
+            }
+            return ComposeMotion(camera, CameraAnchor(camera), pair.Head, calibration, scale, tilt);
+        }
+        catch (Exception e) { RetireMotion(e); return CameraAnchor(camera); }
+    }
+
+    static RigidPose CameraAnchor(Camera camera)
+    {
+        return new RigidPose(Position(camera.transform.position), Rotation(camera.transform.rotation));
+    }
+
+    void UpdateActionSource(ActionPair snap)
+    {
+        openXrInputSource.UpdateFromActionValues(true, snap.DisplayTime,
+            true, snap.Left.X, snap.Left.Y, snap.Left.Trigger, snap.Left.Squeeze, snap.Left.Primary,
+            true, snap.Right.X, snap.Right.Y, snap.Right.Trigger, snap.Right.Squeeze, snap.Right.Primary);
+    }
+
     void TickOpenXrNativeInputHost()
     {
+        if (liveXr != null) return;
         if (nativeInputHost == null || !nativeInputHost.Active) return;
         ActionPair snap;
         if (openXR != null && openXR.ActionRoute != null && openXR.ActionRoute.TryReadLatestSnapshot(out snap))
         {
-            openXrInputSource.UpdateFromActionValues(
-                true,
-                snap.DisplayTime,
-                true, snap.Left.X, snap.Left.Y, snap.Left.Trigger, snap.Left.Squeeze, snap.Left.Primary,
-                true, snap.Right.X, snap.Right.Y, snap.Right.Trigger, snap.Right.Squeeze, snap.Right.Primary);
+            UpdateActionSource(snap);
         }
         else if (openXrInputSource != null)
         {
             openXrInputSource.Clear();
         }
-        bool activeFocused = !stopXR && isActiveAndEnabled && Application.isFocused;
+        bool activeFocused = MotionFocused && openXR.LastPass == OpenXRD3D11Scheduler.Pass.Submitted;
         nativeInputHost.Tick(Time.unscaledDeltaTime, activeFocused, NativeInputSixDofFlags.None);
     }
 

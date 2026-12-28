@@ -24,7 +24,44 @@ bool Valid(const XrPosef& p) {
 }
 }
 
+bool ActionFeedback::Queue(unsigned hand, float amplitude, XrDuration duration, float frequency, XrTime time) noexcept {
+    if (hand >= 2 || !(amplitude >= 0 && amplitude <= 1) || !(frequency >= 0 && frequency <= 500) ||
+        duration < 0 || duration > 100000000 || (duration && (!time || !amplitude))) return false;
+    std::lock_guard lock(mutex);
+    hands[hand] = {true, amplitude, frequency, duration, time,
+        std::chrono::steady_clock::now() + std::chrono::nanoseconds(duration)};
+    return true;
+}
+
+void Actions::DispatchFeedback(bool cancel, XrTime previous) noexcept {
+    if (!feedback) return;
+    ActionFeedback::Offer offers[2]{};
+    {
+        std::lock_guard lock(feedback->mutex);
+        for (int h = 0; h < 2; ++h) {
+            offers[h] = feedback->hands[h];
+            feedback->hands[h] = {};
+        }
+    }
+    if (!vibration || !session) return;
+    for (int h = 0; h < 2; ++h) {
+        const auto& offer = offers[h];
+        if (!cancel && !offer.pending) continue;
+        XrHapticActionInfo info{XR_TYPE_HAPTIC_ACTION_INFO, nullptr, vibration, users[h]};
+        const auto remaining = std::chrono::duration_cast<std::chrono::nanoseconds>(
+            offer.expires - std::chrono::steady_clock::now()).count();
+        if (cancel || !offer.duration || offer.displayTime != previous || remaining <= 0) {
+            if (vibrating[h] && stopHaptic(session, &info) == XR_SUCCESS) vibrating[h] = false;
+            continue;
+        }
+        XrHapticVibration pulse{XR_TYPE_HAPTIC_VIBRATION, nullptr, remaining, offer.frequency, offer.amplitude};
+        if (applyHaptic(session, &info, reinterpret_cast<const XrHapticBaseHeader*>(&pulse)) == XR_SUCCESS)
+            vibrating[h] = true;
+    }
+}
+
 void Actions::Reset(InputState reason) noexcept {
+    DispatchFeedback(true, 0);
     const bool held = state == InputState::Active;
     state = reason;
     current = HandProfile::None;
@@ -64,6 +101,10 @@ XrResult Actions::Attach(XrInstance instance, XrSession owner, XrSpace base) noe
 #define XR_INPUT(call) do { const auto result_ = (call); if (result_ != XR_SUCCESS) return result_; } while (false)
 XrResult Actions::Setup(XrInstance instance) noexcept {
 #define BIND(field, name) XR_INPUT(Resolve(get, instance, #name, field))
+    if (feedback) {
+        BIND(applyHaptic, xrApplyHapticFeedback);
+        BIND(stopHaptic, xrStopHapticFeedback);
+    }
     BIND(path, xrStringToPath);
     BIND(createSet, xrCreateActionSet);
     BIND(create, xrCreateAction);
@@ -100,12 +141,17 @@ XrResult Actions::Setup(XrInstance instance) noexcept {
         action.subactionPaths = users;
         XR_INPUT(create(set, &action, &actions[k]));
     }
+    if (feedback) {
+        XrActionCreateInfo action{XR_TYPE_ACTION_CREATE_INFO, nullptr, "vibration",
+            XR_ACTION_TYPE_VIBRATION_OUTPUT, 2, users, "Vibration"};
+        XR_INPUT(create(set, &action, &vibration));
+    }
     const char* paths[] = {"/interaction_profiles/oculus/touch_controller", "/interaction_profiles/valve/index_controller"};
     const char* inputs[] = {"thumbstick", "trigger/value", "squeeze/value", "a/click", "aim/pose", "grip/pose"};
     for (int p = 0; p < 2; ++p) {
         XR_INPUT(path(instance, paths[p], &profiles[p]));
         const auto flags = p == 0 ? bindings.touch : bindings.index;
-        XrActionSuggestedBinding suggested[2 * Count]{};
+        XrActionSuggestedBinding suggested[2 * Count + 2]{};
         for (int h = 0; h < 2; ++h) for (int k = 0; k < Count; ++k) {
             const char* component = inputs[k];
             if (k == Primary) {
@@ -121,8 +167,15 @@ XrResult Actions::Setup(XrInstance instance) noexcept {
             binding.action = actions[k];
             XR_INPUT(path(instance, full, &binding.binding));
         }
+        if (feedback) for (int h = 0; h < 2; ++h) {
+            char full[XR_MAX_PATH_LENGTH]{};
+            sprintf_s(full, "%s/output/haptic", hands[h]);
+            auto& binding = suggested[2 * Count + h];
+            binding.action = vibration;
+            XR_INPUT(path(instance, full, &binding.binding));
+        }
         XrInteractionProfileSuggestedBinding suggestion{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING,
-            nullptr, profiles[p], 2 * Count, suggested};
+            nullptr, profiles[p], 2 * Count + (feedback ? 2u : 0u), suggested};
         const auto result = suggest(instance, &suggestion);
         if (result == XR_ERROR_PATH_UNSUPPORTED) profiles[p] = XR_NULL_PATH;
         else if (result != XR_SUCCESS) return result;
@@ -224,6 +277,7 @@ XrResult Actions::Sample(const Frame& id) noexcept {
         return XR_ERROR_TIME_INVALID;
     }
     if (id.generation != last.generation) Reset(InputState::Idle);
+    const auto previous = last.displayTime;
     last = id;
     ActionPair pair{id};
     const auto result = Read(pair);
@@ -232,6 +286,7 @@ XrResult Actions::Sample(const Frame& id) noexcept {
         return XR_SUCCESS;
     }
     if (result != XR_SUCCESS) Reset(InputState::Failed);
+    else if (state == InputState::Active) DispatchFeedback(false, previous);
     return result;
 }
 }

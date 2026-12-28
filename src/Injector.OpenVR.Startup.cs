@@ -17,6 +17,7 @@ public partial class Injector
         int processId;
         using (var process = Process.GetCurrentProcess()) processId = process.Id;
         session = new InjectorSession(runId, directory, processId);
+        BindMotionSettings();
         string launchScale = BindOpenVrSession();
         bool captureGuardedFailures, captureCameraRestorationPose;
         BindCaptureSettings(out captureGuardedFailures, out captureCameraRestorationPose);
@@ -43,6 +44,7 @@ public partial class Injector
             tracking=new TrackingReacquisition(5,true);
         session.EnableCalibrationReporting();
         cameras=new CameraLifetime(renderActivity);
+        if (motion.Enabled) cameras.Releasing += SuspendMotion;
         hiddenArea=new HiddenAreaMeshPass(false, Config.Bind("Rendering","HiddenAreaMesh",true,
             "Pre-fill depth in lens-hidden regions when the headset supplies an occlusion mesh. Restart required.").Value);
         desktopSuppression=DesktopRenderSuppression.Bind((section,key,fallback,description)=>

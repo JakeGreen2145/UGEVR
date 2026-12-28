@@ -17,7 +17,7 @@ try {
     if ($LASTEXITCODE) { throw 'Native action fixture compilation failed' }
     & dotnet run --project "$repo\tests\OpenXRBindings" -c Release -p:NuGetAudit=false -- "$output\ActionFixture.dll"
     if ($LASTEXITCODE) { throw 'OpenXR binding resolution failed' }
-    $managed='OpenVrLegacyPairReader','OpenVrGamepadDiagnostic','OpenVrDualGamepadDiagnostic','OpenXRGameplay','MotionSticks','GamePreset','RenderPreset' |
+    $managed='MotionSticks','GamePreset','RenderPreset','OpenVrLegacyPairReader','OpenVrGamepadDiagnostic','OpenVrDualGamepadDiagnostic','OpenXRGameplay' |
         ForEach-Object { "$repo\src\$_.cs" }
     # Compile the shared C# 6 consumer with SDK Roslyn against the desktop framework.
     $framework = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"

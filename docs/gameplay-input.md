@@ -1,5 +1,7 @@
 # Gameplay input
 
+See [Motion controls and roomscale](motion-controls.md) for profile-driven hand aim, locomotion, turning and haptics.
+
 The [test game presets](session-controller.md#test-game-presets) select paired input for one launch without manual configuration. For a persistent mapping, follow the steps below.
 
 Set `GameplayInputProfile` under `[Input]` in the game’s `BepInEx/config/dev.codex.unityvrinjector.cfg` before starting a controller-owned session. The default `none` leaves the existing timed diagnostics unchanged. Select one exact mapping. Keep `AllowOpenVrGamepadDiagnostic`, `AllowRewiredInputDiagnostic` and `AllowEngineInputExperiment` off. A conflicting input diagnostic or unknown gameplay profile refuses the paired route. Image capture is optional.

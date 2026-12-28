@@ -194,6 +194,31 @@ namespace Ugevr
             tickCount = 0UL;
         }
 
+        internal MotionInput Motion { get; set; }
+        internal bool OwnedGamepadFeedback { get; set; }
+
+        internal bool Pulse(bool right, float level, float seconds, float hz)
+        {
+            if (!Active || !HapticsEnabled || sentNeutralAfterPause ||
+                (lastSixDofFlags & NativeInputSixDofFlags.UiPointerActive) != 0 ||
+                (right ? pairBuffer.Right : pairBuffer.Left).Connected == 0) return false;
+            try { return hapticsRouter.Pulse(right, level, seconds, hz); }
+            catch (Exception)
+            {
+                hapticsQuiesced = true;
+                TryStopHapticsSafely();
+                return false;
+            }
+        }
+
+        internal bool ApplyWorldAim(Transform target, RigidPose world)
+        {
+            if (!Active || Motion == null || !Motion.Admitted || !WeaponMountEnabled ||
+                !SetWeaponMountTarget(target) || target == null) return false;
+            var hand = MotionInput.Hand(world);
+            return weaponMountController.ApplyHandPose(target, ref hand);
+        }
+
         public NativeInputRoutingProfile Profile { get { return activeProfile; } }
         public bool Enabled { get { return config.Enabled; } }
         public bool Active { get { return active && !faulted; } }
@@ -479,6 +504,7 @@ namespace Ugevr
         public bool ApplyProfileSwitch(NativeInputRoutingProfile profile)
         {
             if (!active || faulted || bridge == null || !bridge.Available) return false;
+            if (Motion != null) Motion.Suspend();
             if (profile == NativeInputRoutingProfile.Disabled)
             {
                 active = false;
@@ -535,52 +561,6 @@ namespace Ugevr
                 }
                 lastSixDofFlags = effectiveSixDof;
                 sixDofInitialized = true;
-            }
-
-            if (vrActiveAndFocused && source != null && source.TrySampleControllers(ref pairBuffer))
-            {
-                if (!bridge.UpdateVrControllers(ref pairBuffer, dt))
-                {
-                    HandleNativeFault("update_controllers_failed");
-                    return false;
-                }
-                sentNeutralAfterPause = false;
-            }
-            else if (!sentNeutralAfterPause)
-            {
-                if (!bridge.UpdateVrControllers(ref neutralPair, dt))
-                {
-                    HandleNativeFault("neutral_release_failed");
-                    return false;
-                }
-                sentNeutralAfterPause = true;
-            }
-
-            if (!bridge.BeginUnityFrame(dt))
-            {
-                HandleNativeFault("begin_unity_frame_failed");
-                return false;
-            }
-
-            if (hapticsRouter != null && hapticsRouter.Enabled)
-            {
-                if (hapticsQuiesced)
-                {
-                    TryStopHapticsSafely();
-                }
-                else
-                {
-                    try
-                    {
-                        hapticsRouter.PollAndDispatch(bridge, vrActiveAndFocused && !sentNeutralAfterPause);
-                    }
-                    catch (Exception ex)
-                    {
-                        hapticsQuiesced = true;
-                        EmitWarning("NATIVE_INPUT_HAPTICS_QUIESCED reason=sink_exception error=" + ex.GetType().Name);
-                        TryStopHapticsSafely();
-                    }
-                }
             }
 
             if (sixDofProvider != null && sixDofProvider.Enabled)
@@ -642,16 +622,78 @@ namespace Ugevr
                 }
             }
 
+            if (!active || faulted) return false;
+            bool gameplay = vrActiveAndFocused && (effectiveSixDof & NativeInputSixDofFlags.UiPointerActive) == 0;
+            bool sampled = vrActiveAndFocused && source != null && source.TrySampleControllers(ref pairBuffer);
+            var routed = pairBuffer;
+            if (Motion != null)
+            {
+                if (!sampled || !gameplay)
+                {
+                    Motion.Suspend();
+                    gameplay = false;
+                }
+                else gameplay = Motion.Route(ref routed, lastSixDofSnapshot);
+            }
+            if (sampled && (Motion == null || gameplay))
+            {
+                if (!bridge.UpdateVrControllers(ref routed, dt))
+                {
+                    HandleNativeFault("update_controllers_failed");
+                    return false;
+                }
+                sentNeutralAfterPause = false;
+            }
+            else if (!sentNeutralAfterPause)
+            {
+                if (!bridge.UpdateVrControllers(ref neutralPair, dt))
+                {
+                    HandleNativeFault("neutral_release_failed");
+                    return false;
+                }
+                sentNeutralAfterPause = true;
+            }
+
+            if (!bridge.BeginUnityFrame(dt))
+            {
+                HandleNativeFault("begin_unity_frame_failed");
+                return false;
+            }
+
+            if (hapticsRouter != null && hapticsRouter.Enabled)
+            {
+                if (hapticsQuiesced)
+                {
+                    TryStopHapticsSafely();
+                }
+                else
+                {
+                    try
+                    {
+                        if (!gameplay || sentNeutralAfterPause) hapticsRouter.Stop();
+                        else if (!OwnedGamepadFeedback)
+                            hapticsRouter.PollAndDispatch(bridge, true,
+                                pairBuffer.Left.Connected != 0, pairBuffer.Right.Connected != 0);
+                    }
+                    catch (Exception ex)
+                    {
+                        hapticsQuiesced = true;
+                        EmitWarning("NATIVE_INPUT_HAPTICS_QUIESCED reason=sink_exception error=" + ex.GetType().Name);
+                        TryStopHapticsSafely();
+                    }
+                }
+            }
+
             if (weaponMountController != null && weaponMountController.Enabled)
             {
-                if (!active || faulted || !vrActiveAndFocused || sixDofQuiesced || weaponMountQuiesced || !hasLastSixDofSnapshot)
+                if (!active || faulted || !gameplay || sixDofQuiesced || weaponMountQuiesced || !hasLastSixDofSnapshot)
                 {
                     if (weaponMountController.IsMutated)
                     {
                         TryRestoreWeaponMountSafely(false);
                     }
                 }
-                else if (!ReferenceEquals(weaponMountTarget, null))
+                else if ((Motion == null || Motion.Settings.Aim == "off") && !ReferenceEquals(weaponMountTarget, null))
                 {
                     try
                     {
@@ -709,7 +751,7 @@ namespace Ugevr
             if (active && !faulted && pointerRayRouter != null && pointerRayRouter.Enabled)
             {
                 float triggerValue = 0.0f;
-                if (vrActiveAndFocused && !sentNeutralAfterPause)
+                if (sampled)
                 {
                     triggerValue = pointerRayRouter.Config.Hand == NativeInputMountHand.Left
                         ? pairBuffer.Left.Trigger
@@ -851,6 +893,7 @@ namespace Ugevr
 
         public void Shutdown(string reason)
         {
+            if (Motion != null) Motion.Suspend();
             if (hasLastSixDofSnapshot)
             {
                 lastSixDofSnapshot = default(NativeInputSixDofSnapshot);

@@ -10,6 +10,7 @@ namespace Ugevr
         internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
         internal float NearLimitMeters { get; set; }
         internal float FarLimitMeters { get; set; }
+        internal RigidPose? MotionAnchor { get; set; }
         protected Camera eye;
         Transform eyeTransform;
         GameObject owner;
@@ -88,6 +89,7 @@ namespace Ugevr
             {
                 var anchor = new RigidPose(new Position(position.x, position.y, position.z),
                     new Orientation(rotation.x, rotation.y, rotation.z, rotation.w));
+                if (MotionAnchor.HasValue) anchor = MotionAnchor.Value;
                 leftPose = pair.ComposeEye(0, anchor, origin, scale, retainTilt);
                 rightPose = pair.ComposeEye(1, anchor, origin, scale, retainTilt);
                 leftFrustum = pair.Left.Frustum(drawNear, drawFar);

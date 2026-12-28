@@ -18,6 +18,11 @@ namespace Ugevr
         void StopAll();
     }
 
+    internal interface IHandStop
+    {
+        bool StopHand(bool right);
+    }
+
     // Opt-in, fail-closed, net35-compatible haptics feedback router and 6DOF
     // ownership profile switcher on top of NativeInputCoordinatorBridge.
     // Disabled by default (UGEVR_NATIVE_INPUT_HAPTICS=1): performs zero P/Invokes,
@@ -40,7 +45,7 @@ namespace Ugevr
         private bool uiPointerActive;
         private NativeInputSixDofFlags effectiveSixDofFlags;
         private ulong lastHapticsSequence;
-        private bool lastHapticsActive;
+        private bool sequenceSeen, leftActive, rightActive;
         private bool sinkStopped;
         private ulong pulsesEmitted;
 
@@ -65,7 +70,6 @@ namespace Ugevr
             uiPointerActive = false;
             effectiveSixDofFlags = NativeInputSixDofFlags.None;
             lastHapticsSequence = 0UL;
-            lastHapticsActive = false;
             sinkStopped = true;
             pulsesEmitted = 0UL;
         }
@@ -165,6 +169,12 @@ namespace Ugevr
         // Stops active rumble immediately on focus loss, disconnect, or bridge fault.
         public bool PollAndDispatch(NativeInputCoordinatorBridge bridge, bool vrActiveAndFocused)
         {
+            return PollAndDispatch(bridge, vrActiveAndFocused, true, true);
+        }
+
+        internal bool PollAndDispatch(NativeInputCoordinatorBridge bridge, bool vrActiveAndFocused,
+            bool leftOwned, bool rightOwned)
+        {
             if (!enabled) return false;
 
             if (!vrActiveAndFocused || bridge == null || !bridge.Available)
@@ -189,23 +199,28 @@ namespace Ugevr
 
             float leftAmp = SanitizeAmplitude(diag.HapticsLeftAmplitude);
             float rightAmp = SanitizeAmplitude(diag.HapticsRightAmplitude);
-            bool hasLeft = leftAmp >= minAmplitudeThreshold;
-            bool hasRight = rightAmp >= minAmplitudeThreshold;
+            bool hasLeft = leftOwned && leftAmp > 0 && leftAmp >= minAmplitudeThreshold;
+            bool hasRight = rightOwned && rightAmp > 0 && rightAmp >= minAmplitudeThreshold;
 
             if (!hasLeft && !hasRight)
             {
+                sequenceSeen = true;
                 lastHapticsSequence = diag.HapticsSequence;
                 Stop();
                 return false;
             }
 
-            if (lastHapticsActive && diag.HapticsSequence == lastHapticsSequence)
+            if ((leftActive && !hasLeft && !StopHand(false)) || (rightActive && !hasRight && !StopHand(true)))
+                throw new InvalidOperationException("Unconfirmed haptic channel stop");
+            if (sequenceSeen && diag.HapticsSequence == lastHapticsSequence)
             {
                 return false;
             }
 
             lastHapticsSequence = diag.HapticsSequence;
-            lastHapticsActive = true;
+            sequenceSeen = true;
+            leftActive = hasLeft;
+            rightActive = hasRight;
             sinkStopped = false;
 
             if (sink != null)
@@ -224,15 +239,40 @@ namespace Ugevr
             return hasLeft || hasRight;
         }
 
+        // Only the input host may admit commands for its current device.
+        internal bool Pulse(bool right, float level, float seconds, float hz)
+        {
+            float amplitude = SanitizeAmplitude(level);
+            if (!enabled || sink == null || amplitude <= 0 || !(seconds > 0) || float.IsInfinity(seconds)) return false;
+            sinkStopped = false;
+            sink.EmitPulse(right, amplitude, Clamp(seconds, .001f, .1f, .02f), Clamp(hz, 0, 320, 0));
+            ++pulsesEmitted;
+            return true;
+        }
+
+        internal bool StopHand(bool right)
+        {
+            var hand = sink as IHandStop;
+            if (hand != null)
+            {
+                if (!hand.StopHand(right)) return false;
+                if (right) rightActive = false;
+                else leftActive = false;
+                return true;
+            }
+            Stop();
+            return true;
+        }
+
         public void Stop()
         {
-            lastHapticsActive = false;
             if (!sinkStopped)
             {
                 if (sink != null)
                 {
                     sink.StopAll();
                 }
+                leftActive = rightActive = false;
                 sinkStopped = true;
             }
         }

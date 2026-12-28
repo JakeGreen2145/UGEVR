@@ -19,6 +19,8 @@
     <Reference Include="UnityEngine"><HintPath>$(GameManaged)\UnityEngine.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.ImageConversionModule"><HintPath>$(GameManaged)\UnityEngine.ImageConversionModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.UIModule"><HintPath>$(GameManaged)\UnityEngine.UIModule.dll</HintPath><Private>false</Private></Reference>
+    <Compile Include="..\sdk\roomscale\HorizontalRoomscale.cs" Link="HorizontalRoomscale.cs" />
+    <Compile Include="..\sdk\roomscale\CharacterControllerRoomscale.cs;..\sdk\roomscale\HeadContact.cs" Condition="Exists('$(PhysicsModule)')" />
     <Compile Include="..\vendor\openvr_api.cs" Link="OpenVR.cs" />
   </ItemGroup>
 </Project>

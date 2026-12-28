@@ -438,6 +438,13 @@ internal static partial class Program
 
     private static void ApplyInjectorSettings(ProcessStartInfo start, Dictionary<string, string> session)
     {
+        foreach (var key in Ugevr.MotionSettings.Keys)
+        {
+            var name = Ugevr.MotionSettings.Prefix + key;
+            start.Environment.Remove(name);
+            if (session.TryGetValue("requested_Motion_" + key, out var value) && value != ProfileModel.PluginDefault)
+                start.Environment[name] = Ugevr.MotionSettings.Validate(key, value);
+        }
         start.Environment.Remove("UGEVR_TRACKING_UNITS");
         start.Environment.Remove("UGEVR_TRACKING_TILT");
         start.Environment.Remove(Ugevr.CameraMotionSettings.EnvironmentKey);

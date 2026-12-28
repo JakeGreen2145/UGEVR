@@ -15,7 +15,12 @@ try {
         'OpenXRD3D11Instance', 'OpenXRD3D11Handoff', 'OpenXRD3D11Host' |
         ForEach-Object { Join-Path $repo "src\$_.cpp" }
     $pose = @()
-    if ($IncludeActions) { $sources = @('/DUGEVR_OPENXR_ACTIONS') + $sources + "$repo\src\OpenXRActions.cpp" }
+    if ($IncludeActions) {
+        $sources = @('/DUGEVR_OPENXR_ACTIONS') + $sources + "$repo\src\OpenXRActions.cpp"
+        foreach ($unit in 'NativeXInputFallback','NativeRawInputFallback','NativeUnityInputFallback','UniversalNativeInputCoordinator','UniversalNativeInputAbi') {
+            $sources += "$repo\src\$unit.cpp"
+        }
+    }
     if ($IncludePoseSdk) {
         # Preserve the publisher's exception guard across callbacks with C linkage.
         & $tools.Compiler /nologo /EHs /std:c++17 /W4 /WX /O2 /MD /c "/I$repo\sdk\include" "/I$repo\sdk\host" `
@@ -29,7 +34,7 @@ try {
     $dumpbin = Join-Path (Split-Path $tools.Compiler -Parent) 'dumpbin.exe'
     $exports = & $dumpbin /nologo /exports UGEVR.OpenXR.dll
     if ($LASTEXITCODE) { throw 'Cannot inspect native host exports.' }
-    foreach ($name in 'EnableActions','EnableBoundActions','ReadActions') {
+    foreach ($name in 'EnableActions','EnableBoundActions','ReadActions','EnableMotion','Haptic') {
         if ([bool]($exports -match ("\sUgevrXr11" + $name + "\s*$")) -ne [bool]$IncludeActions) {
             throw "Unexpected action export status UgevrXr11$name"
         }

@@ -31,6 +31,11 @@ if (args.FirstOrDefault() == "child")
     var producerDirectory = stale ? Path.Combine(directory, "staged-heartbeat") : directory;
     bool wrongRun = mode is "wrong" or "initialization-failure-wrong" || handoff && args[2] == "wrong-heartbeat";
     var producer = new Ugevr.InjectorSession(wrongRun ? Guid.Empty.ToString() : run, producerDirectory, mode == "wrongpid" ? Environment.ProcessId + 1 : Environment.ProcessId);
+    if (producer.StartupMotionValue("Aim") is string aim)
+        File.WriteAllText(Path.Combine(directory, "motion-profile.txt"), string.Join("/", aim,
+            producer.StartupMotionValue("Movement"), producer.StartupMotionValue("Turn"),
+            producer.StartupMotionValue("SnapDegrees"), producer.StartupMotionValue("Haptics"),
+            producer.StartupMotionValue("Roomscale")));
     var scale = Environment.GetEnvironmentVariable("UGEVR_RENDER_SCALE");
     if (mode != "legacy-clip")
     {
@@ -456,14 +461,20 @@ async Task CheckMotion()
     Require((await Cli(["profile", "save", ..profile, "--scope", "personal", "--setting", "Tracking.BaseXHalfLifeMs",
         "--value", "50", "--expected-revision", "0"])).Code == 0, "save personal motion");
     var layer = Path.Combine(root, "motion.txt");
-    File.WriteAllText(layer, "[Tracking]\nBaseYHalfLifeMs=-1\nBaseYawHalfLifeMs=10000\n");
+    File.WriteAllText(layer, "[Tracking]\nBaseYHalfLifeMs=-1\nBaseYawHalfLifeMs=10000\n" +
+        "[Motion]\nAim=two-left\nMovement=head\nTurn=snap\nSnapDegrees=45\nHaptics=true\nRoomscale=true\n");
     string[] selection = [..profile, "--session-config", layer];
     var child = await Launch("profile", [..selection, "--render-scale", "auto"]);
     Require(child.Code == 0 && Field(child.Output, "base_motion_ms", "50,-1,0,10000")
         && Field(child.Output, "Tracking_BaseYHalfLifeMs_source", "session"), "startup camera motion acknowledgment");
+    Require(File.ReadAllText(Path.Combine(child.Directory, "motion-profile.txt")) == "two-left/head/snap/45/true/true",
+        "motion profile reaches the injector session with independent aim and movement");
     File.WriteAllText(layer, "[Tracking]\nBaseZHalfLifeMs=10\n");
     var preview = await Cli(["profile", "preview", ..selection, "--session-dir", child.Directory]);
     Require(preview.Code == 0 && Field(preview.Output, "operation_result", "restart_required")
+        && Field(preview.Output, "current_Motion_Aim", "two-left")
+        && Field(preview.Output, "desired_Motion_Aim", "plugin")
+        && Field(preview.Output, "Motion_Aim_apply", "restart")
         && Field(preview.Output, "current_Tracking_BaseYHalfLifeMs", "-1")
         && Field(preview.Output, "desired_Tracking_BaseZHalfLifeMs", "10"), "camera edits require restart" + (preview.Code == 0 ? "" : preview.Output));
     Require((await Cli("stop", "--session-dir", child.Directory, "--force", "true")).Code == 0, "stop motion child");

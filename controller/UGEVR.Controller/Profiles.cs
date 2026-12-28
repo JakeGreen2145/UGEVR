@@ -5,7 +5,7 @@ using System.Text;
 namespace UGEVR.Controller;
 
 // Pure declarative values. No engine, process, extension or runtime activation.
-public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale, Milliseconds, Spectator, Meters }
+public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale, Milliseconds, Spectator, Meters, Motion }
 public enum ApplyRequirement { Live, Restart }
 public sealed record ProfileSetting(string Name, ProfileValueType Type, ApplyRequirement Apply, string DefaultValue, Func<string, string> Validate);
 public sealed record ProfileValue(string Value, string Source);
@@ -29,9 +29,21 @@ public static class ProfileModel
     public const string PluginScale = PluginDefault;
     static ProfileSetting CameraPreset(int slot) => new("Tracking.CameraPreset" + slot,
         ProfileValueType.Millimeters, ApplyRequirement.Restart, "0,0,0", value => Ugevr.CameraOffset.Parse("custom:" + value).Millimeters);
+    static ProfileSetting Motion(string key) => new("Motion." + key, ProfileValueType.Motion,
+        ApplyRequirement.Restart, PluginDefault, value => value == PluginDefault ? value : Ugevr.MotionSettings.Validate(key, value));
     public static readonly IReadOnlyDictionary<string, ProfileSetting> Settings =
         new System.Collections.ObjectModel.ReadOnlyDictionary<string, ProfileSetting>(new Dictionary<string, ProfileSetting>(StringComparer.Ordinal)
         {
+            ["Motion.Aim"] = Motion("Aim"),
+            ["Motion.AimTarget"] = Motion("AimTarget"),
+            ["Motion.Movement"] = Motion("Movement"),
+            ["Motion.MoveSpeed"] = Motion("MoveSpeed"),
+            ["Motion.Turn"] = Motion("Turn"),
+            ["Motion.SnapDegrees"] = Motion("SnapDegrees"),
+            ["Motion.SmoothDegreesPerSecond"] = Motion("SmoothDegreesPerSecond"),
+            ["Motion.Haptics"] = Motion("Haptics"),
+            ["Motion.Roomscale"] = Motion("Roomscale"),
+            ["Motion.BlockingLayers"] = Motion("BlockingLayers"),
             ["Rendering.RenderScale"] = new("Rendering.RenderScale", ProfileValueType.RenderScale, ApplyRequirement.Restart, PluginScale,
                 value => value == PluginScale ? value : Ugevr.EyeTargetSize.ValidateScale(value)),
             ["Rendering.EyeNearClipLimitMeters"] = new("Rendering.EyeNearClipLimitMeters", ProfileValueType.Meters,
@@ -105,12 +117,12 @@ public static class ProfileModel
                 if (line[0] == '[' && line[^1] == ']')
                 {
                     section = line[1..^1].ToString();
-                    if (section is not ("Tracking" or "Rendering") || !sections.Add(section)) throw new FormatException("Unsupported or duplicate profile section.");
+                    if (section is not ("Tracking" or "Rendering" or "Motion") || !sections.Add(section)) throw new FormatException("Unsupported or duplicate profile section.");
                 }
                 else
                 {
                     var equal = line.IndexOf('=');
-                    if (section == null || equal <= 0) throw new FormatException("Expected [Tracking] or [Rendering] and key=value settings.");
+                    if (section == null || equal <= 0) throw new FormatException("Expected [Tracking], [Motion] or [Rendering] and key=value settings.");
                     var key = section + "." + line[..equal].Trim().ToString();
                     if (!values.TryAdd(key, Validate(key, line[(equal + 1)..].Trim().ToString()))) throw new FormatException("Duplicate profile setting: " + key);
                 }

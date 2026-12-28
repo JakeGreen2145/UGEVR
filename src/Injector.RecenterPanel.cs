@@ -167,6 +167,7 @@ public partial class Injector
     void OnApplicationFocus(bool focused)
     {
         if (focused) return;
+        SuspendMotion();
         ReleaseProductionPanelInput?.Invoke();
         panelMenu?.Disarm();
         panelAimHandoff?.Disarm();
@@ -300,6 +301,7 @@ public partial class Injector
         panelDistanceMeters = distanceMeters;
         panelScale = scale;
         panelReader = reader;
+        SuspendMotion();
         panelAimHandoff?.Disarm();
         return true;
     }

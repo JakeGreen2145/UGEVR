@@ -40,6 +40,11 @@ namespace Ugevr
         bool Expired(double now) {return !sessionInput && now-start>=duration;}
         readonly bool preferOwned;
         IOwnedDualGamepad pad;
+        internal PublicOwnedGamepad FeedbackOwner(uint left, uint right)
+        {
+            return started && !ending && !finished && sessionInput &&
+                source.Left.Index == left && source.Right.Index == right ? pad as PublicOwnedGamepad : null;
+        }
         string GameplayRefusal {get {return sessionInput && pad is PublicOwnedGamepad ? ((PublicOwnedGamepad)pad).GameplayRefusal : null;}}
         LegacyPairSample candidate,source;
         ulong candidateGeneration,generation;
@@ -179,7 +184,7 @@ namespace Ugevr
             return new OpenVrDualGamepadDiagnostic(factory,duration,deadzone,lookDeadzone,preferOwned?"prefer-owned":"refuse",triggerConfirm,sessionInput,triggerCancel,analog,rightConfirm)
                 {ResumeCount=ResumeCount+1,RepeatResume=RepeatResume,start=this.start,lastTick=now,source=this.source,Movement=this.Movement,
                     ReservePanelInput=ReservePanelInput,ReleasePanelInput=ReleasePanelInput,
-                    Motion=Motion?.Fresh(),Shortcuts=Shortcuts==null?null:Shortcuts.Fresh()};
+                    Motion=Motion==null?null:Motion.Fresh(),Shortcuts=Shortcuts==null?null:Shortcuts.Fresh()};
         }
         static void Map(double inputX,double inputY,double deadzone,out double x,out double y)
         {double magnitude=Math.Sqrt(inputX*inputX+inputY*inputY);x=y=0;if(magnitude<=deadzone) return;double scale=Math.Min(1,(magnitude-deadzone)/(1-deadzone))/magnitude;x=inputX*scale;y=inputY*scale;}
@@ -303,7 +308,7 @@ namespace Ugevr
             {
                 ending=true;Reason=reason;Status="releasing";releaseDeadline=now+2;
                 // Panel cleanup must never prevent neutral release and device removal.
-                try { ReleasePanelInput?.Invoke(); } catch { }
+                try { if (ReleasePanelInput != null) ReleasePanelInput(); } catch { }
             }
             if(pad==null || !pad.NeedsCleanup) {Finish();return;}if(!pad.HasOwnedDevice) {Remove();return;}
             try {if(!pad.ReadDual().Pad.Current) immediate=true;}catch {immediate=true;}

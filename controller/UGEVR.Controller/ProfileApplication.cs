@@ -59,7 +59,7 @@ internal static partial class Program
         var list = new List<SettingFieldMeta>();
         foreach (var key in ProfileModel.Settings.Keys)
         {
-            if (key.StartsWith("Tracking.", StringComparison.Ordinal))
+            if (key.StartsWith("Tracking.", StringComparison.Ordinal) || key.StartsWith("Motion.", StringComparison.Ordinal))
                 list.Add(new SettingFieldMeta(key.Replace('.', '_'), key));
         }
         return list.ToArray();
@@ -91,7 +91,7 @@ internal static partial class Program
         foreach (var meta in TrackingFieldMetas)
         {
             var value = profile.Values[meta.ProfileKey];
-            var baseline = meta.IsBaseOffset ? "" : session[meta.BaselineKey];
+            var baseline = meta.IsBaseOffset ? "" : session.GetValueOrDefault(meta.BaselineKey, "");
             settings[meta.Field] = baseline.Length > 0 && value.Source == "built_in"
                 ? new(baseline, session["requested_game_preset"]) : value;
         }
@@ -167,6 +167,7 @@ internal static partial class Program
                 // Sessions predating this descriptor leave the plugin in control.
                 "eye_near_clip_limit_meters" or "pose_completion_wait_ms" or "spectator_mode" or
                     "suppress_redundant_desktop_render" => view.GetValueOrDefault(meta.RequestedKey, ""),
+                _ when field.StartsWith("Motion_", StringComparison.Ordinal) => view.GetValueOrDefault(meta.RequestedKey, ProfileModel.PluginDefault),
                 _ when meta.IsBaseOffset => view.GetValueOrDefault(meta.RequestedKey, "0"),
                 _ => view[meta.RequestedKey]
             };

@@ -243,11 +243,14 @@ namespace Ugevr
             eyes.NearLimitMeters = NearLimitMeters;
             eyes.FarLimitMeters = FarLimitMeters;
             eyes.VrsCamera = VrsCamera;
+            PrepareMotion(pair);
+            CheckLease(p);
             bool rendered = eyes.Render(pumpToken, p, pair);
             RequireRoute();
             CheckLease(p);
             if (!rendered) return false;
             pumpScheduled = p.Id;
+            FinishMotion();
             CapturePose(pair);
             CaptureActions(p.Id);
             l = left;
@@ -261,6 +264,8 @@ namespace Ugevr
         }
 
         // Erased in standalone and hosted copies without the Mono injector.
+        partial void PrepareMotion(OpenXRStereo pair);
+        partial void FinishMotion();
         partial void CapturePose(OpenXRStereo pair);
         partial void CheckActionCleanup(Host.Status final);
         partial void CaptureActions(OpenXRD3D11Handoff.Frame frame);

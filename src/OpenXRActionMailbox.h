@@ -5,7 +5,8 @@ namespace ugevr::openxr {
 // Part of one host. Written by the serial render owner while busy, read under
 // the host gate only while idle. Never call managed code from a render event.
 struct ActionMailbox {
-    bool enabled{};
+    bool enabled{}, motion{}, haptics{};
+    ActionFeedback feedback;
     ActionBindings bindings{};
     uint64_t revocations{};
     Frame taken{};
