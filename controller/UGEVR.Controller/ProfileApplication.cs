@@ -152,15 +152,18 @@ internal static partial class Program
             .Where(meta => preview[meta.PendingKey] == "true")
             .Select(meta => preview[meta.ApplyKey] == "live" ? meta.Tier : HotReloadTier.GameRestart));
 
-    static async Task<int> ApplyProfile(Options options, bool emit = true, TimeSpan? commandTimeout = null)
+    static async Task<int> ApplyProfile(Options options, bool emit = true, TimeSpan? commandTimeout = null,
+        IReadOnlySet<string>? selected = null, Action<Dictionary<string, string>>? report = null,
+        CancellationToken? cancellation = null)
     {
         var directory = DirectoryPath(options);
         var path = Path.Combine(directory, "command.txt");
         var timeout = commandTimeout ?? Timeout(options);
         var deadline = DateTime.UtcNow + timeout;
-        using var enableLease = await CommandLease(directory, "enable.lock", deadline);
-        using var writer = await CommandLease(directory, "command.lock", deadline);
-        var preview = Preview(options);
+        var applyToken = cancellation ?? Cancellation.Token;
+        using var enableLease = await CommandLease(directory, "enable.lock", deadline, cancellation: applyToken);
+        using var writer = await CommandLease(directory, "command.lock", deadline, cancellation: applyToken);
+        var preview = Preview(options, selected);
         var digest = options.Required("expected-plan");
         if (preview["plan_sha256"] != digest)
             throw new InvalidOperationException("Profile preview is stale or belongs to another run.");
@@ -168,6 +171,7 @@ internal static partial class Program
         if (plan.Execution.Count == 0)
         {
             if (emit) FlatYaml.Print(preview);
+            report?.Invoke(preview);
             return preview["restart_fields"].Length != 0 ? 4 : 0;
         }
 
@@ -179,7 +183,8 @@ internal static partial class Program
             throw new InvalidOperationException("Insufficient command revisions to apply and roll back.");
         var published = new HashSet<HotReloadTier>();
         var components = LiveFields(preview).Where(meta => meta.Tier == HotReloadTier.ComponentReload).ToArray();
-        var desiredCamera = preview["Tracking_CameraSlot_apply"] == "live"
+        var desiredCamera = preview["Tracking_CameraSlot_apply"] == "live" &&
+            (selected == null || preview["Tracking_CameraSlot_pending"] == "true")
             ? Preset(session, preview["desired_Tracking_CameraSlot"]).ToString() : preview["camera_offset"];
         Dictionary<string,string>? heartbeat = null;
         long lastApply = revision;
@@ -188,7 +193,7 @@ internal static partial class Program
         {
             // Our earlier steps changed the command revision and their live values.
             // All saved sources and unapplied settings must still match the review.
-            var next = Preview(options);
+            var next = Preview(options, selected);
             if (next["run_id"] != run || next["global_revision"] != preview["global_revision"] ||
                 next["personal_revision"] != preview["personal_revision"] ||
                 next["restart_fields"] != preview["restart_fields"] ||
@@ -205,14 +210,14 @@ internal static partial class Program
         {
             if (rollback && !published.Contains(tier)) return;
             var until = rollback ? DateTime.UtcNow + timeout : deadline;
-            var token = rollback ? CancellationToken.None : Cancellation.Token;
+            var token = rollback ? CancellationToken.None : applyToken;
             token.ThrowIfCancellationRequested();
             var prefix = rollback ? "current_" : "desired_";
             var camera = rollback ? preview["camera_offset"] : desiredCamera;
             var payload = tier switch
             {
-                HotReloadTier.Instant => $"camera={camera}\nunits_per_meter={preview[prefix + "Tracking_UnitsPerMeter"]}\n" +
-                    $"retain_game_tilt={preview[prefix + "Tracking_RetainGamePitchAndRoll"]}\n",
+                HotReloadTier.Instant => $"camera={camera}\nunits_per_meter={InstantValue("Tracking_UnitsPerMeter")}\n" +
+                    $"retain_game_tilt={InstantValue("Tracking_RetainGamePitchAndRoll")}\n",
                 HotReloadTier.ComponentReload => string.Concat(components.Select(meta =>
                     $"component_{meta.Field}={preview[prefix + meta.Field]}\n")),
                 HotReloadTier.VrReinit => $"render_scale={preview[prefix + "render_scale"]}\n",
@@ -220,7 +225,7 @@ internal static partial class Program
             };
             var number = revision + 1;
             // Release the writer between steps so disable always has priority.
-            using (published.Count == 0 ? writer : await CommandLease(directory, "command.lock", until, rollback))
+            using (published.Count == 0 ? writer : await CommandLease(directory, "command.lock", until, rollback, token))
             {
                 var current = View(directory);
                 CheckRun(current, run);
@@ -257,8 +262,8 @@ internal static partial class Program
                         {
                             HotReloadTier.Instant => view.GetValueOrDefault("camera_offset") == camera &&
                                 view.GetValueOrDefault("tracking_revision") == Number(number) &&
-                                view.GetValueOrDefault("live_Tracking_UnitsPerMeter") == preview[prefix + "Tracking_UnitsPerMeter"] &&
-                                view.GetValueOrDefault("live_Tracking_RetainGamePitchAndRoll") == preview[prefix + "Tracking_RetainGamePitchAndRoll"],
+                                view.GetValueOrDefault("live_Tracking_UnitsPerMeter") == InstantValue("Tracking_UnitsPerMeter") &&
+                                view.GetValueOrDefault("live_Tracking_RetainGamePitchAndRoll") == InstantValue("Tracking_RetainGamePitchAndRoll"),
                             HotReloadTier.ComponentReload => view.GetValueOrDefault("component_revision") == Number(number) &&
                                 components.All(meta => view.GetValueOrDefault(meta.LiveKey) == preview[prefix + meta.Field]),
                             HotReloadTier.VrReinit => view.GetValueOrDefault("render_scale_revision") == Number(number) &&
@@ -277,6 +282,9 @@ internal static partial class Program
                 await Task.Delay(100, token);
             }
             throw new TimeoutException("The injector did not acknowledge the profile command in time.");
+
+            string InstantValue(string field) => preview[selected != null && !selected.Contains(PreviewFieldMetas[field].ProfileKey)
+                ? "current_" + field : prefix + field];
         }
 
         var receipt = await ProfileHotReloadExecutor.ExecuteLiveAsync(plan, Step);
@@ -289,6 +297,7 @@ internal static partial class Program
             result["operation_result"] = "acknowledged";
             result["applied_plan_sha256"] = digest;
             if (emit) FlatYaml.Print(result);
+            report?.Invoke(result);
             return 0;
         }
         result["operation_result"] = "apply_failed";
@@ -302,12 +311,13 @@ internal static partial class Program
             else result["rollback_revision"] = Number(revision);
         }
         if (emit) FlatYaml.Print(result);
+        report?.Invoke(result);
         return receipt.PrimaryFailure.ExceptionType == typeof(OperationCanceledException).FullName ||
             receipt.PrimaryFailure.ExceptionType == typeof(TaskCanceledException).FullName ? 130 : 4;
     }
 
     // Apply recomputes this snapshot under both command leases before publishing.
-    static Dictionary<string,string> Preview(Options options)
+    static Dictionary<string,string> Preview(Options options, IReadOnlySet<string>? selected = null)
     {
         var directory = DirectoryPath(options);
         var view = View(directory);
@@ -379,6 +389,14 @@ internal static partial class Program
         {
             plan["Tracking_CameraSlot_apply"] = "restart";
             plan["Tracking_CameraSlot_tier"] = HotReloadTier.GameRestart.ToString();
+        }
+        if (selected != null)
+        {
+            foreach (var meta in PreviewFieldMetas.Values.Where(meta => !selected.Contains(meta.ProfileKey)))
+            {
+                plan[meta.PendingKey] = "false";
+                plan[meta.DesiredKey] = plan[meta.CurrentKey];
+            }
         }
         var execution = PlanProfile(plan);
         plan["live_tiers"] = string.Join(",", execution.Execution);

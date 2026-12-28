@@ -221,6 +221,20 @@ async Task<(int Code, string Output)> Cli(params string[] arguments)
 }
 void Require(bool value, string label) { if (!value) throw new Exception(label); checks++; Console.WriteLine("PASS " + label); }
 bool Field(string output, string key, string value) => output.Split('\n').Contains(key + ": " + JsonSerializer.Serialize(value));
+async Task CheckAgent()
+{
+    var profile = Directory.CreateDirectory(Path.Combine(root, "agent-profiles")).FullName;
+    var live = await Launch("profile-rollback", "--storage-root", profile, "--game-id", "steam:731", "--render-scale", "auto");
+    Require(live.Code == 0, "launch Agent Studio session fixture");
+    try
+    {
+        var prior = await Cli("configure", "--session-dir", live.Directory, "--enabled", "true", "--camera-offset-mm", "4,5,6");
+        Require(prior.Code == 0, "set a custom live camera before the agent's profile edit");
+        await AgentChecks.Run(controller, root, live.Directory, profile, Require);
+    }
+    finally { await Cli("stop", "--session-dir", live.Directory, "--force", "true", "--timeout-seconds", "3"); }
+}
+
 async Task CheckSupportBundle()
 {
     string directory = Path.Combine(root, "support-bundle");
@@ -1172,6 +1186,11 @@ try
         Console.WriteLine($"Completed {checks} public live profile and authoring checks.");
         return 0;
     }
+    if (args.ElementAtOrDefault(1) == "--agent-only")
+    {
+        await CheckAgent();
+        return 0;
+    }
     if (args.ElementAtOrDefault(1) == "--quick-profile-only")
     {
         await CheckQuickProfile();
@@ -1849,6 +1868,7 @@ try
         var failedStop = await Cli("stop", "--session-dir", failing.Directory, "--timeout-seconds", "8");
         Require(failedStop.Code == 3 && Field(failedStop.Output, "state", "failed") && Field(failedStop.Output, "deployment_restored", "false"), "cleanup failure is returned after natural process exit");
     }
+    await CheckAgent();
     Console.WriteLine($"Completed {checks} public CLI checks. No Unity or VR runtime was launched."); return 0;
 }
 finally
