@@ -2,7 +2,7 @@
 import re
 
 SOURCES = ("V5StereoCamera", "OpenXRD3D11Handoff", "OpenXRStereo", "CameraOffset",
-           "TrackingMath", "EyeProjection", "CameraCurrentScope")
+           "TrackingMath", "EyeProjection", "CameraCurrentScope", "UnityValue")
 
 
 def verify_camera(lines, require):

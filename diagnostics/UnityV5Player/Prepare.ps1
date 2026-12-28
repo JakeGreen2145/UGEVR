@@ -57,7 +57,7 @@ try {
             $kind = 'v5-camera'
             $flags += '/DUGEVR_V5_CAMERA'
             foreach ($source in 'V5StereoCamera','OpenXRD3D11Handoff','OpenXRStereo','CameraOffset',
-                                'TrackingMath','EyeProjection','CameraCurrentScope') {
+                                'TrackingMath','EyeProjection','CameraCurrentScope','UnityValue') {
                 Copy-Item -LiteralPath "$repo\src\$source.cs" -Destination "$project\Assets"
                 $managedInputs += "Assets\$source.cs"
             }

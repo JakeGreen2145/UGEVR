@@ -48,7 +48,9 @@ namespace Ugevr
         bool observePriorWinding;
 #endif
         internal bool AwaitingRetirement { get { return pending && !busy && !stopping && !stopped; } }
+#if UGEVR_V5_MONO
         internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
+#endif
 
         internal V5StereoCamera(Camera desktop, RenderTexture left, RenderTexture right, ulong textureRevision,
                                 TrackingOrigin tracking, double unitsPerMeter, IV5StereoTransport dispatch, Func<bool> ownership = null,
@@ -212,6 +214,7 @@ namespace Ugevr
                 eye.stereoTargetEye = StereoTargetEyeMask.None;
                 eye.rect = new Rect(0, 0, 1, 1);
                 currentScope.Reset(source, true);
+#if UGEVR_V5_MONO
                 var host = CoordinatorHost;
                 var srpPair = (host != null && host.Active)
                     ? host.BeginPair(
@@ -220,8 +223,11 @@ namespace Ugevr
                         poses[1], rightFrustum,
                         QualitySettings.shadowDistance, QualitySettings.shadowCascades, false)
                     : default(SrpCoordinatorRuntimeHost.PairLease);
+#endif
                 using (currentScope)
+#if UGEVR_V5_MONO
                 using (srpPair)
+#endif
                 {
                     currentScope.AllowUiCamera(eye);
                     for (int i = 0; i < 2; ++i)
@@ -263,9 +269,11 @@ namespace Ugevr
                         observePriorWinding = priorWinding;
 #endif
                         currentScope.MarkRender(eye);
+#if UGEVR_V5_MONO
                         using (var srpEye = (srpPair.Active && host != null && host.Active)
                             ? host.BeginEye(i, eye, Time.frameCount, QualitySettings.shadowDistance, QualitySettings.shadowCascades, 0UL, QualitySettings.shadows != ShadowQuality.Disable, false)
                             : default(SrpCoordinatorRuntimeHost.EyeLease))
+#endif
                         {
                             Camera.onPreRender += observeCallback;
                             try
@@ -287,7 +295,9 @@ namespace Ugevr
                                 GL.invertCulling = priorWinding;
 #endif
                             }
+#if UGEVR_V5_MONO
                             if (srpEye.Active) srpEye.CommitLeftEyeIfAuthorized();
+#endif
                         }
                         CheckLease();
 #if UGEVR_V5_MONO
@@ -319,7 +329,9 @@ namespace Ugevr
             try
             {
                 stopping = stopped = true;
+#if UGEVR_V5_MONO
                 CoordinatorHost = null;
+#endif
                 if (eye) UnityEngine.Object.Destroy(eye.gameObject);
                 eye = null;
                 eyeTransform = null;
@@ -338,7 +350,9 @@ namespace Ugevr
                 if (eye) UnityEngine.Object.Destroy(eye.gameObject);
                 eye = null;
                 eyeTransform = null;
+#if UGEVR_V5_MONO
                 CoordinatorHost = null;
+#endif
                 stopped = true;
                 return true;
             }
