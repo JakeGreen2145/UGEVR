@@ -723,9 +723,10 @@ static class SrpSingleContextStereoChecks
         {
             SrpNativeCull<FakeScriptableRenderContext, FakeScriptableCullingParameters, FakeCullingResults>.HdrpContext = owner;
             foreach (string mode in new[] { "stereo", "mask", "matrix", "planes", "orthographic", "unobserved",
-                "singlePlane", "changedRight", "scene", "alreadyClear", "normal", "rightMask", "rightFlags",
-                "rightShadowCasters", "rightPlane", "rightLights", "rightShadows", "rightOutside", "rightLod",
-                "rightLayer", "rightOrigin", "rightOrthographic", "rightReduced" })
+                "singlePlane", "invalidLights", "changedRight", "scene", "alreadyClear", "normal",
+                "unlimitedBoth", "unlimitedLeftCappedRight", "rightMask", "rightFlags",
+                "rightShadowCasters", "rightPlane", "rightLights", "rightUnlimitedWhenLeftCapped",
+                "rightShadows", "rightOutside", "rightLod", "rightLayer", "rightOrigin", "rightOrthographic", "rightReduced" })
             {
                 assert(owner.CanRemoveOcclusion(), "Eligible union parameters");
                 owner.ArmUnion(left, true);
@@ -739,8 +740,11 @@ static class SrpSingleContextStereoChecks
                     case "matrix": cp.cullingMatrix = new Matrix4x4 { Marker = 456 }; break;
                     case "planes": cp.cullingPlaneCount = 7; break;
                     case "singlePlane": cp.MutatePlane = true; break;
+                    case "invalidLights": cp.maximumVisibleLights = -2; break;
                     case "orthographic": cp.isOrthographic = true; break;
                     case "alreadyClear": cp.cullingOptions &= ~FakeOptions.OcclusionCull; break;
+                    case "unlimitedBoth":
+                    case "unlimitedLeftCappedRight": cp.maximumVisibleLights = -1; break;
                 }
                 var flags = cp.cullingOptions;
                 var result = mode == "unobserved" ? ctx.Cull(ref cp) :
@@ -748,7 +752,9 @@ static class SrpSingleContextStereoChecks
                         ref ctx, ref cp, left);
                 owner.Record(result, left);
                 bool captured = owner.Capture(1, ref handle);
-                bool valid = mode.StartsWith("right", StringComparison.Ordinal) || mode == "normal" || mode == "alreadyClear" || mode == "changedRight" || mode == "scene";
+                bool valid = mode.StartsWith("right", StringComparison.Ordinal) || mode == "normal" ||
+                    mode == "alreadyClear" || mode == "changedRight" || mode == "scene" ||
+                    mode == "unlimitedBoth" || mode == "unlimitedLeftCappedRight";
                 assert(captured == valid && cp.cullingOptions == flags &&
                     FakeScriptableRenderContext.LastOptions == (valid ? FakeOptions.NeedsLighting : flags),
                     "Only the verified union can be shared or have its options changed for " + mode);
@@ -760,11 +766,14 @@ static class SrpSingleContextStereoChecks
                     var incoming = FakeScriptableCullingParameters.From(right);
                     switch (mode)
                     {
+                        case "unlimitedBoth": incoming.maximumVisibleLights = -1; break;
+                        case "unlimitedLeftCappedRight": incoming.maximumVisibleLights = 16; break;
                         case "rightMask": incoming.cullingMask = 3; break;
                         case "rightFlags": incoming.cullingOptions |= FakeOptions.ForceEvenIfCameraIsNotActive; break;
                         case "rightShadowCasters": incoming.cullingOptions |= FakeOptions.ShadowCasters; break;
                         case "rightPlane": incoming.MutatePlane = true; break;
                         case "rightLights": ++incoming.maximumVisibleLights; break;
+                        case "rightUnlimitedWhenLeftCapped": incoming.maximumVisibleLights = -1; break;
                         case "rightShadows": ++incoming.shadowDistance; break;
                         case "rightOutside": incoming.cullingMatrix = Matrix4x4.Frustum(-1, 1, -1, 1, .1f, 80); break;
                         case "rightLod": incoming.lodParameters = new FakeLod { cameraPixelHeight = 4096, fieldOfView = 90 }; break;
@@ -777,7 +786,8 @@ static class SrpSingleContextStereoChecks
                     if (!reused && mode.StartsWith("right", StringComparison.Ordinal))
                         assert(owner.OcclusionReason.StartsWith("native_", StringComparison.Ordinal) && !owner.RightEyeBound,
                             "Native refusal disarms right eye with a diagnostic for " + mode);
-                    assert(reused == (mode == "normal" || mode == "alreadyClear" || mode == "rightReduced") &&
+                    assert(reused == (mode == "normal" || mode == "alreadyClear" || mode == "rightReduced" ||
+                        mode == "unlimitedBoth" || mode == "unlimitedLeftCappedRight") &&
                         (!reused || reusedResult.Id == result.Id), "Recheck at consumption for " + mode);
                     right.useOcclusionCulling = true;
                 }

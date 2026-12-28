@@ -210,7 +210,9 @@ namespace Ugevr
                 int max = lights(ref p), height = pixels(ref p);
                 float shadow = shadows(ref p), fov = fieldOfView(ref p);
                 var pos = origin(ref p);
-                if (max < 0 || (!publish && max > limits.Lights)) return "native_light_limit";
+                // Unity's ScriptableCullingParameters.maximumVisibleLights defaults to -1 (unlimited).
+                if (max < -1 || (!publish && limits.Lights >= 0 && (max < 0 || max > limits.Lights)))
+                    return "native_light_limit";
                 if (!(shadow >= 0 && shadow < float.PositiveInfinity) || (!publish && shadow > limits.Shadows))
                     return "native_shadow_distance";
                 if (!(Math.Abs(pos.x) < float.PositiveInfinity && Math.Abs(pos.y) < float.PositiveInfinity &&
