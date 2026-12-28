@@ -77,14 +77,9 @@ int VerifyHierarchyBehavior(HMODULE mod, Il2CppHierarchyAbiMode expectedMode, in
 
     // 3b. Wide tree: the budget bounds child lookups, not only dequeued nodes.
     {
-        int32_t (*getWideRootIndex)() = nullptr;
-        long (*getChildCallCount)() = nullptr;
-        void (*resetChildCallCount)() = nullptr;
-        if (!LoadFn(mod, "MockHierarchy_GetWideRootIndex", getWideRootIndex) ||
-            !LoadFn(mod, "MockHierarchy_GetChildCallCount", getChildCallCount) ||
-            !LoadFn(mod, "MockHierarchy_ResetChildCallCount", resetChildCallCount)) {
-            return codeBase + 26;
-        }
+        const auto getWideRootIndex = Symbol<int32_t (*)()>(mod, "MockHierarchy_GetWideRootIndex");
+        const auto getChildCallCount = Symbol<long (*)()>(mod, "MockHierarchy_GetChildCallCount");
+        const auto resetChildCallCount = Symbol<void (*)()>(mod, "MockHierarchy_ResetChildCallCount");
         Il2CppTransformHandle wideRoot{
             reinterpret_cast<Il2CppObject*>(ctrl.GetManagedTransform(getWideRootIndex())), nullptr};
 
@@ -108,12 +103,8 @@ int VerifyHierarchyBehavior(HMODULE mod, Il2CppHierarchyAbiMode expectedMode, in
 
         // 3c. Queued child destroyed before dequeue must be revalidated and never passed to GetName/get_childCount.
         if (expectedMode == Il2CppHierarchyAbiMode::Direct2018To2023) {
-            void (*setInvalidateOnGetChild)(int32_t, int32_t) = nullptr;
-            long (*getDestroyedIcallHits)() = nullptr;
-            if (!LoadFn(mod, "MockHierarchy_SetInvalidateOnGetChild", setInvalidateOnGetChild) ||
-                !LoadFn(mod, "MockHierarchy_GetDestroyedIcallHits", getDestroyedIcallHits)) {
-                return codeBase + 30;
-            }
+            const auto setInvalidateOnGetChild = Symbol<void (*)(int32_t, int32_t)>(mod, "MockHierarchy_SetInvalidateOnGetChild");
+            const auto getDestroyedIcallHits = Symbol<long (*)()>(mod, "MockHierarchy_GetDestroyedIcallHits");
             const int32_t firstLeafIdx = getWideRootIndex() + 1;
             setInvalidateOnGetChild(1, firstLeafIdx);
             if (hierarchy.FindDescendantByName(wideRoot, "MissingNode", &found, false, 4u, &visited) != Il2CppRuntimeStatus::NotFound ||
