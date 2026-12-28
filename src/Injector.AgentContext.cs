@@ -212,7 +212,15 @@ public partial class Injector
         switch (action)
         {
             case "capture": action = "capture-eyes"; break;
-            case "record": action = agentRecorder == null ? "record-start" : "record-stop"; break;
+            case "record":
+            case "record-toggle":
+                action = agentRecorder == null ? "record-start" : "record-stop"; break;
+            case "editor-toggle":
+                if (AgentEditing) { action = "editor-disable"; agentPick = false; break; }
+                string toggleDetail;
+                agentPick = ApplyAgentCommand("editor-enable", reporter, out toggleDetail);
+                if (!agentPick) Logger.LogWarning("Agent action refused. " + toggleDetail);
+                return;
             case "pick":
             case "editor-pick":
                 string enableDetail;
