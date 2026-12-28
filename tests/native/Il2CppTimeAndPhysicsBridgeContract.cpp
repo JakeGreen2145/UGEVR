@@ -1,19 +1,15 @@
 #include "../../src/Il2CppTimeAndPhysicsBridge.h"
 
-#include <atomic>
+#include "AllocationProbe.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
-#include <new>
 #include <thread>
 
 namespace {
 
 using namespace ugevr::il2cpp;
-
-std::atomic<bool> g_countAllocs{false};
-std::atomic<size_t> g_allocCount{0u};
 
 constexpr uint32_t kStripAll = 1u << 0;
 constexpr uint32_t kStripSetFixedDeltaOnly = 1u << 1;
@@ -301,24 +297,6 @@ void RunSuite(const wchar_t* mockDllPath, bool isUnity6000) {
 }
 
 } // namespace
-
-void* operator new(std::size_t size) {
-    if (g_countAllocs.load(std::memory_order_relaxed)) {
-        g_allocCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-    void* p = std::malloc(size == 0 ? 1u : size);
-    if (!p) throw std::bad_alloc();
-    return p;
-}
-void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
-    if (g_countAllocs.load(std::memory_order_relaxed)) {
-        g_allocCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-    return std::malloc(size == 0 ? 1u : size);
-}
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
 
 int wmain(int argc, wchar_t** argv) {
     if (argc < 3) {

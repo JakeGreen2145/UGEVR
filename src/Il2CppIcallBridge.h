@@ -50,7 +50,7 @@ enum Il2CppSymbolId : uint32_t {
 #undef UGEVR_ICALL
     Il2CppSymCount
 };
-static_assert(Il2CppSymCount == 41, "Update C# Il2CppSymbolId and Il2CppBridgeDiagnostics layout when adding symbols");
+static_assert(Il2CppSymCount == 41, "Check native and managed diagnostics layouts when adding symbols");
 
 constexpr uint64_t Il2CppCapCameraPose = 1ull << 0;
 constexpr uint64_t Il2CppCapCameraLocalPose = 1ull << 1;
