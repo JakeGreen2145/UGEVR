@@ -48,7 +48,7 @@ try
     var clean = new AdapterLaunch(AdapterLaunch.MonoCandidate, digest, null, "absent");
     Refuses(() => DesktopDeployment.Resolve(clean, controller), "missing distribution cannot trigger setup");
     var manifest = new List<string> { "source_files:", "files:" };
-    foreach (var item in new[] { "scripts/Deploy-Session.ps1", "scripts/Deployment-Receipt.ps1",
+    foreach (var item in new[] {
         "payload-il2cpp/version.dll", "payload-il2cpp/UGEVR/UgevrIl2CppPlayer.dll",
         "payload-il2cpp/UGEVR/UgevrIl2CppStereoRuntime.dll", "payload-il2cpp/UGEVR/openvr_api.dll",
         "payload/BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll", "payload/UnityVRRenderBridge.dll", "payload/openvr_api.dll" })
@@ -68,26 +68,37 @@ try
         var launch = DesktopDeployment.Resolve(native, controller)!;
         launch.Verify();
         Check(launch.Arguments(path).SequenceEqual(["--game-root", root.FullName, "--distribution-root",
-            Path.Combine(package, "payload-il2cpp"), "--deployment-script", Path.Combine(package, "scripts", "Deploy-Session.ps1"),
+            Path.Combine(package, "payload-il2cpp"),
             "--game-arg", "-force-d3d11"]), state + " uses only the native payload and requests D3D11");
     }
     var setup = DesktopDeployment.Resolve(clean, controller + Path.DirectorySeparatorChar)!;
     setup.Verify();
     Check(setup.Arguments(path).SequenceEqual(["--game-root", root.FullName, "--distribution-root",
-        Path.Combine(package, "payload"), "--deployment-script", Path.Combine(package, "scripts", "Deploy-Session.ps1")]),
+        Path.Combine(package, "payload")]),
         "temporary setup uses only the bundled package beside the controller, with no replacements");
     string extra = Path.Combine(setup.Payload, "extra.txt");
     File.WriteAllText(extra, "not shipped");
     Refuses(setup.Verify, "undeclared payload file rejected");
     File.Delete(extra);
-    File.AppendAllText(setup.Script, "changed");
-    Refuses(setup.Verify, "changed script rejected after review");
+    var legacyDirectory = Directory.CreateDirectory(Path.Combine(package, "scripts"));
+    var legacyScript = Path.Combine(legacyDirectory.FullName, "Deploy-Session.ps1");
+    File.WriteAllText(legacyScript, "throw 'legacy script should never run'");
+    manifest.Add("  - path: \"scripts/Deploy-Session.ps1\"");
+    manifest.Add("    sha256: " + JsonSerializer.Serialize(Convert.ToHexStringLower(SHA256.HashData(File.ReadAllBytes(legacyScript)))));
+    File.WriteAllLines(Path.Combine(package, "distribution.yaml"), manifest);
+    var legacySetup = DesktopDeployment.Resolve(clean, controller)!;
+    legacySetup.Verify();
+    Check(legacySetup.Arguments(path).SequenceEqual(setup.Arguments(path)), "legacy manifest keeps native deployment arguments");
+    File.AppendAllText(legacyScript, "changed");
+    Refuses(legacySetup.Verify, "changed legacy script rejected after review");
     Check(!Directory.Exists(session), "setup review creates no session");
 
     if (args is [var extractedController])
     {
         DesktopDeployment.Resolve(clean, extractedController)!.Verify();
-        Check(true, "the extracted package contains a complete desktop deployment");
+        DesktopDeployment.Resolve(new AdapterLaunch(AdapterLaunch.Il2CppCandidate, digest, null, AdapterLaunch.Il2CppCandidate),
+            extractedController)!.Verify();
+        Check(true, "the extracted package contains complete Mono and IL2CPP deployments");
     }
 
     var comfort = DesktopLaunchReview.UnavailableComfort;

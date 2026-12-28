@@ -23,13 +23,18 @@ $abi = [ordered]@{
     'UgevrUnityD3D12.dll' = 'UnityPluginLoad','UnityPluginUnload','UgevrD3D12Status','UgevrD3D12Copy',
         'UgevrD3D12Poll','UgevrD3D12Cancel','UgevrD3D12Drain','UgevrD3D12OpenVR','UgevrD3D12Outcome',
         'UgevrD3D12OpenVRBinding','UgevrD3D12XR','UgevrD3D12XRStatus','UgevrD3D12XRFinishWarp','UgevrD3D12StartXRWithGaze'
+    'UgevrOpenXrDepthMotion.dll' = 'UgevrDepth_InitializeD3D11','UgevrDepth_InitializeD3D12','UgevrDepth_Shutdown'
+    'UgevrD3D12FoveatedVrs.dll' = 'UgevrVrs_GetAbiVersion','UgevrVrs_Initialize','UgevrVrs_Shutdown'
     'UgevrLuaBridge.dll' = 'LuaCreate','LuaLoad','LuaReport','LuaSettings','LuaEyeResize','LuaRelease',
         'CreateActionsLua','ConfigureActionsLua','LoadActionsLua','InvokeActionsLua','ActionsLuaError','ReleaseActionsLua'
-    'UniversalNativeInput.dll' = $inputAbi
 }
+. "$PSScriptRoot/Il2CppModules.ps1"
+$modules = Get-Il2CppModules
+$outputFiles = @($abi.Keys) + @($modules.Values | ForEach-Object { $_.File }) +
+    @('UgevrIl2CppProxy.dll', 'UgevrIl2CppPlayer.dll')
 if (Test-Path -LiteralPath $destination) {
     foreach ($entry in Get-ChildItem -LiteralPath $destination -Force) {
-        if (!$abi.Contains($entry.Name) -or $entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+        if ($entry.Name -notin $outputFiles -or $entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             throw "Choose an empty or previous runtime output directory. Unexpected entry: $entry"
         }
     }
@@ -88,19 +93,30 @@ try {
 
     $nativeInput = 'NativeXInputFallback','NativeRawInputFallback','NativeUnityInputFallback','UniversalNativeInputCoordinator','UniversalNativeInputAbi' |
         ForEach-Object { "$repo\src\$_.cpp" }
-    Build-Runtime 'UniversalNativeInput.dll' $nativeInput @('/EHsc','/W4')
-    $bridge = $nativeInput + @("$repo\src\RenderBridge.cpp","$repo\src\D3D11HiddenAreaDepth.cpp","$repo\src\OpenVrPoseHost.cpp",
-        "$repo\sdk\host\PosePublisher.cpp","$repo\vendor\openvr_api.lib")
+    . "$PSScriptRoot/RenderBridgeSources.ps1"
+    $bridge = $nativeInput + @(Get-RenderBridgeCoreInputs | ForEach-Object { Join-Path $repo $_ })
     Build-Runtime 'UnityVRRenderBridge.dll' $bridge @('/EHs',"/I$repo\sdk\include","/I$repo\sdk\host")
     $vrs = "$repo\src\FoveatedShadingRateImage.cpp","$repo\src\D3D11NvapiVrs.cpp","$repo\src\D3D11NvapiVrsAbi.cpp",'d3d11.lib','dxgi.lib'
     Build-Runtime 'UgevrD3D11NvapiVrs.dll' $vrs @('/EHsc','/W4')
+    $depth = 'D3D11DepthMotionCapture','D3D11DepthMotionSubmitBridge','D3D12DepthMotionCapture','D3D12DepthMotionSubmitBridge',
+        'OpenXrDepthSpaceWarpHandoff','OpenXrDepthMotionCoordinator','OpenXrDepthMotionSessionProvider','OpenXrDepthMotionAbi' |
+        ForEach-Object { "$repo\src\$_.cpp" }
+    Build-Runtime 'UgevrOpenXrDepthMotion.dll' ($depth + @('d3d11.lib','d3d12.lib','dxgi.lib','d3dcompiler.lib')) @('/EHsc','/W4')
+    $vrs12 = 'FoveatedShadingRateImage','D3D12ShadingRateImageUploader','D3D12FoveatedVrsBridge','D3D12FoveatedVrsAbi' |
+        ForEach-Object { "$repo\src\$_.cpp" }
+    Build-Runtime 'UgevrD3D12FoveatedVrs.dll' ($vrs12 + @('d3d12.lib','dxgi.lib')) @('/EHsc','/W4')
     $plugin = & "$PSScriptRoot\Get-UnityD3D12Sources.ps1"
     Build-Runtime 'UgevrUnityD3D12.dll' $plugin @('/EHsc','/W4','/I.')
     & "$PSScriptRoot\Build-OpenXRD3D11Host.ps1" -Tools $tools -OutputDirectory "$work\xr" -IncludePoseSdk -IncludeActions
     Copy-Item -LiteralPath 'xr\UGEVR.OpenXR.dll' -Destination .
     foreach ($name in $abi.Keys) { Test-Runtime $name $abi[$name] }
+    $linkFlags = '/MACHINE:X64', '/Brepro'
+    foreach ($module in $modules.Values) {
+        Build-Il2CppModule $module $tools.Compiler $work.FullName $linkFlags -RequireDumpbin
+    }
+    Build-Il2CppPlayer $tools.Compiler $work.FullName $linkFlags
     [void][IO.Directory]::CreateDirectory($destination)
-    foreach ($name in $abi.Keys) { Copy-Item -LiteralPath $name -Destination $destination -Force }
+    foreach ($name in $outputFiles) { Copy-Item -LiteralPath $name -Destination $destination -Force }
 } finally {
     $env:INCLUDE, $env:LIB = $oldInclude, $oldLib
     Pop-Location
