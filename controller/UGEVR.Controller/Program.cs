@@ -52,7 +52,13 @@ internal static partial class Program
             }
             if (args[0] == "live") return await LiveAuthoring(args[1..]);
             if (args[0] == "frame") return await Frame(args[1..]);
-            if (args[0] == "linux-proton") return await LinuxProtonCommand(args[1..]);
+            if (args[0] == "linux-proton")
+                return args.ElementAtOrDefault(1) switch
+                {
+                    "launch-options" => LinuxProton.RunLaunchOptionsCli(args[2..]),
+                    "steam-launch" => await LinuxProton.RunSteamLaunchCli(args[2..], Cancellation.Token),
+                    _ => await LinuxProtonCommand(args[1..])
+                };
             if (args[0] == "profile" && args.Length > 1 && args[1] is "preview" or "apply")
                 return await ProfileCommand(new Options(args[2..]), args[1] == "apply");
             if (args[0] == "profile") return ProfileCli.Run(args.Skip(1).ToArray());
