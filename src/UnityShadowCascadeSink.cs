@@ -1,5 +1,4 @@
 using System;
-using System.Reflection;
 
 namespace Ugevr
 {
@@ -21,9 +20,6 @@ namespace Ugevr
     // if the game mutates renderShadows mid-eye.
     public sealed class UnityShadowCascadeSink : ISrpShadowCascadeSink
     {
-        static readonly MethodInfo BindBoolSetterMethod =
-            typeof(UnityShadowCascadeSink).GetMethod("BindBoolSetterGeneric", BindingFlags.Static | BindingFlags.NonPublic);
-
         readonly Func<object, bool> getRenderShadows;
         readonly Action<object, bool> setRenderShadows;
         readonly StereoShadowCascade[] activeCascades = new StereoShadowCascade[StereoShadowCascadePlanner.MaxCascades];
@@ -64,22 +60,8 @@ namespace Ugevr
             if (cameraDataType == null || string.IsNullOrEmpty(renderShadowsMemberName))
                 return;
 
-            var prop = cameraDataType.GetProperty(renderShadowsMemberName, BindingFlags.Instance | BindingFlags.Public);
-            if (prop != null && prop.PropertyType == typeof(bool) && prop.CanRead && prop.CanWrite)
-            {
-                getRenderShadows = SrpReflection.BindGetter<bool>(prop.DeclaringType, prop);
-                var setMethod = prop.GetSetMethod(false);
-                if (setMethod != null && !setMethod.IsStatic)
-                    setRenderShadows = BindBoolSetter(prop.DeclaringType, setMethod);
-                return;
-            }
-
-            var field = cameraDataType.GetField(renderShadowsMemberName, BindingFlags.Instance | BindingFlags.Public);
-            if (field != null && field.FieldType == typeof(bool))
-            {
-                getRenderShadows = SrpReflection.BindFieldGetter<bool>(field);
-                setRenderShadows = SrpReflection.BindBoolFieldSetter(field);
-            }
+            SrpReflection.BindBoolMember(cameraDataType, renderShadowsMemberName,
+                out getRenderShadows, out setRenderShadows);
         }
 
         public void Bind(object cameraData, ISrpShadowMapHandoff shadowHandoff)
@@ -179,18 +161,6 @@ namespace Ugevr
                 suppressedInScope = false;
                 hasSnapshot = false;
             }
-        }
-
-        static Action<object, bool> BindBoolSetter(Type declaringType, MethodInfo setMethod)
-        {
-            var binder = BindBoolSetterMethod.MakeGenericMethod(declaringType);
-            return (Action<object, bool>)binder.Invoke(null, new object[] { setMethod });
-        }
-
-        static Action<object, bool> BindBoolSetterGeneric<TInstance>(MethodInfo setMethod)
-        {
-            var typed = (Action<TInstance, bool>)Delegate.CreateDelegate(typeof(Action<TInstance, bool>), setMethod);
-            return (target, value) => typed((TInstance)target, value);
         }
     }
 }

@@ -522,7 +522,7 @@ namespace Ugevr
         {
             if (!config.Enabled) return null;
             var chokepoint = SrpDispatchChokepoint.CreateForUnity();
-            var scanner = config.NeutralizePostFx ? SrpVolumePostFxScanner.CreateForUnity() : null;
+            var scanner = config.NeutralizePostFx || config.EnablePostFxSafetyGuard ? SrpVolumePostFxScanner.CreateForUnity() : null;
             var featureScanner = config.NeutralizePostFx ? SrpRendererFeatureScanner.CreateForUnity() : null;
             var hdrpScanner = config.NeutralizePostFx ? SrpHdrpFrameSettingsScanner.CreateForUnity() : null;
             var legacyScanner = config.NeutralizePostFx ? SrpLegacyPostProcessScanner.CreateForUnity() : null;
@@ -635,9 +635,9 @@ namespace Ugevr
             this.logWarning = logWarning;
             this.logInfo = logInfo;
             this.checkpointIntervalPairs = checkpointIntervalPairs > 0 ? checkpointIntervalPairs : 120;
-            if (config.NeutralizePostFx)
-                targets = new SrpPostFxTargets(chokepoint, volumeScanner, rendererFeatureScanner,
-                    hdrpFrameSettingsScanner, legacyPostProcessScanner);
+            if (config.NeutralizePostFx || (this.postFxSafetyGuard != null && volumeScanner != null))
+                targets = new SrpPostFxTargets(chokepoint, config.NeutralizePostFx, this.postFxSafetyGuard,
+                    volumeScanner, rendererFeatureScanner, hdrpFrameSettingsScanner, legacyPostProcessScanner);
             var options = new SrpStereoCoordinatorOptions
             {
                 EnablePostFxNeutralization = config.NeutralizePostFx,
@@ -710,7 +710,7 @@ namespace Ugevr
                 targets?.ScanSource(camera);
                 if (cameraStackClassifier != null)
                 {
-                    var pipelineKind = PostFx != null
+                    var pipelineKind = targets != null
                         ? coordinator.Chokepoint.CachedDescriptor.Kind
                         : coordinator.Chokepoint.Descriptor.Kind;
                     lastCameraClassification = cameraStackClassifier.Classify(
@@ -854,6 +854,12 @@ namespace Ugevr
                     if (!current) return default;
                 }
 
+                var components = targets?.SafetyComponents;
+                if (components != null && components.Count > 0)
+                {
+                    TryBeginEyePostFxSafetyScope(camera, components, components.Count);
+                    if (!IsCurrentEye(leaseGen, camera)) return default;
+                }
                 if (eyeIndex == 0) reuse.SnapshotCullMask(camera);
                 return new EyeLease(this, scope.CullDecision.CullToken, leaseGen, eyeIndex);
             }
@@ -1097,7 +1103,10 @@ namespace Ugevr
             return checkResult.IsOk;
         }
 
-        public bool TryBeginEyePostFxSafetyScope(Camera eyeCamera, object[] components, int count)
+        public bool TryBeginEyePostFxSafetyScope(Camera eyeCamera, object[] components, int count) =>
+            TryBeginEyePostFxSafetyScope(eyeCamera, (System.Collections.IList)components, count);
+
+        bool TryBeginEyePostFxSafetyScope(Camera eyeCamera, System.Collections.IList components, int count)
         {
             long generation = eyeLeaseGeneration;
             if (postFxSafetyGuard == null || activePostFxSafetyScope.Active ||

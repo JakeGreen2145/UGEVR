@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Reflection;
 
 namespace Ugevr
 {
@@ -102,9 +101,11 @@ namespace Ugevr
 
         // Scans active Volumes and registers matching VR-breaking VolumeComponents
         // into `neutralizer`. Intended to run on scene/camera transitions, never per-frame.
-        public SrpVolumeScanSummary ScanAndRegister(PostFxNeutralizer neutralizer)
+        public SrpVolumeScanSummary ScanAndRegister(PostFxNeutralizer neutralizer) => ScanAndRegister(neutralizer, null);
+
+        internal SrpVolumeScanSummary ScanAndRegister(PostFxNeutralizer neutralizer, Action<object> unclaimed)
         {
-            if (neutralizer == null || bindings.Length == 0)
+            if ((neutralizer == null && unclaimed == null) || bindings.Length == 0)
                 return new SrpVolumeScanSummary(bindings.Length, 0, 0, 0, false);
 
             int volumesInspected = 0;
@@ -136,7 +137,7 @@ namespace Ugevr
                             continue;
 
                         ++profilesScanned;
-                        hazardsRegistered += neutralizer.RegisterVolumeProfile(profile);
+                        hazardsRegistered += PostFxNeutralizer.RegisterVolumeProfile(profile, neutralizer, unclaimed);
                     }
                 }
 
@@ -168,49 +169,13 @@ namespace Ugevr
 
             // Only bind non-cloning profile references (`sharedProfile`, `profileRef`, or
             // backing field `m_InternalProfile`). Never bind `profile` which clones in Unity.
-            Func<object, object> getShared = BindObjectMember(volumeType, "sharedProfile", false);
+            Func<object, object> getShared = SrpReflection.BindObjectMember(volumeType, "sharedProfile", false);
             Func<object, object> getProfileRef =
-                BindObjectMember(volumeType, "profileRef", true) ??
-                BindObjectMember(volumeType, "m_InternalProfile", true);
+                SrpReflection.BindObjectMember(volumeType, "profileRef", true) ??
+                SrpReflection.BindObjectMember(volumeType, "m_InternalProfile", true);
             if (getShared == null && getProfileRef == null) return null;
 
-            Func<object, bool> getEnabled = null;
-            var activeProp = volumeType.GetProperty("isActiveAndEnabled", BindingFlags.Instance | BindingFlags.Public);
-            if (activeProp != null && activeProp.PropertyType == typeof(bool) && activeProp.CanRead)
-            {
-                getEnabled = SrpReflection.BindGetter<bool>(activeProp.DeclaringType, activeProp);
-            }
-            else
-            {
-                var enabledProp = volumeType.GetProperty("enabled", BindingFlags.Instance | BindingFlags.Public);
-                if (enabledProp != null && enabledProp.PropertyType == typeof(bool) && enabledProp.CanRead)
-                    getEnabled = SrpReflection.BindGetter<bool>(enabledProp.DeclaringType, enabledProp);
-            }
-
-            return new VolumeBinding(volumeType, getShared, getProfileRef, getEnabled);
-        }
-
-        static Func<object, object> BindObjectMember(Type type, string name, bool includeNonPublic)
-        {
-            var flags = BindingFlags.Instance | BindingFlags.Public |
-                        (includeNonPublic ? BindingFlags.NonPublic : 0);
-            var prop = type.GetProperty(name, flags);
-            if (prop != null && !prop.PropertyType.IsValueType && prop.CanRead)
-            {
-                var getter = prop.GetGetMethod(includeNonPublic);
-                if (getter != null && !getter.IsStatic)
-                {
-                    if (getter.IsPublic)
-                        return SrpReflection.BindObjectGetter(prop.DeclaringType, prop);
-                    return target => getter.Invoke(target, null);
-                }
-            }
-
-            var field = type.GetField(name, flags);
-            if (field != null && !field.FieldType.IsValueType)
-                return target => field.GetValue(target);
-
-            return null;
+            return new VolumeBinding(volumeType, getShared, getProfileRef, SrpReflection.BindEnabled(volumeType));
         }
 
         static object[] FindUnityObjects(Type type)

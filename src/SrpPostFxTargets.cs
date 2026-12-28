@@ -7,13 +7,15 @@ namespace Ugevr
     // Built-in also register resources on the prepared eye cameras.
     internal sealed class SrpPostFxTargets
     {
-        internal readonly PostFxNeutralizer Effects = new PostFxNeutralizer(SrpRendererFeatureScanner.DefaultRendererFeatureHazards);
+        internal readonly PostFxNeutralizer Effects;
+        internal readonly List<object> SafetyComponents;
+        readonly System.Action<object> collectSafety;
         readonly SrpDispatchChokepoint pipeline;
         readonly SrpVolumePostFxScanner volumeScanner;
         readonly SrpRendererFeatureScanner rendererFeatureScanner;
         readonly SrpHdrpFrameSettingsScanner hdrpFrameSettingsScanner;
         readonly SrpLegacyPostProcessScanner legacyPostProcessScanner;
-        readonly List<MonoBehaviour> scratchBehaviours = new List<MonoBehaviour>(16);
+        readonly List<MonoBehaviour> scratchBehaviours;
         int scannedPipelineChangeCount;
         bool scannedSourceHdrpCustomEnabled;
         bool scannedSourceLegacyLayerEnabled;
@@ -24,12 +26,21 @@ namespace Ugevr
         internal SrpHdrpFrameSettingsScanSummary HdrpFrameSettings { get; private set; }
         internal SrpLegacyPostProcessScanSummary LegacyPostProcess { get; private set; }
 
-        internal SrpPostFxTargets(SrpDispatchChokepoint pipeline, SrpVolumePostFxScanner volumeScanner,
+        internal SrpPostFxTargets(SrpDispatchChokepoint pipeline, bool neutralize,
+            SrpPostFxStereoSafetyGuard safety, SrpVolumePostFxScanner volumeScanner,
             SrpRendererFeatureScanner rendererFeatureScanner, SrpHdrpFrameSettingsScanner hdrpFrameSettingsScanner,
             SrpLegacyPostProcessScanner legacyPostProcessScanner)
         {
             this.pipeline = pipeline;
             this.volumeScanner = volumeScanner;
+            if (safety != null)
+            {
+                SafetyComponents = new List<object>(safety.Config.MaxComponents);
+                collectSafety = component => { if (safety.Matches(component)) SafetyComponents.Add(component); };
+            }
+            if (!neutralize) return;
+            Effects = new PostFxNeutralizer(SrpRendererFeatureScanner.DefaultRendererFeatureHazards);
+            scratchBehaviours = new List<MonoBehaviour>(16);
             this.rendererFeatureScanner = rendererFeatureScanner;
             this.hdrpFrameSettingsScanner = hdrpFrameSettingsScanner;
             this.legacyPostProcessScanner = legacyPostProcessScanner;
@@ -52,21 +63,21 @@ namespace Ugevr
             scannedSourceHdrpCustomEnabled = sourceHdrpCustomNow;
             scannedSourceLegacyLayerEnabled = sourceLegacyLayerNow;
             hdrpEyes = legacyEyes = default;
-            Effects.Clear();
-
-            scratchBehaviours.Clear();
-            camera.GetComponents(scratchBehaviours);
-            for (int i = 0; i < scratchBehaviours.Count; ++i)
+            if (Effects != null)
             {
-                var comp = scratchBehaviours[i];
-                if (comp != null)
-                    Effects.RegisterTarget(comp);
+                Effects.Clear();
+                camera.GetComponents(scratchBehaviours);
+                foreach (var component in scratchBehaviours)
+                    if (component != null) Effects.RegisterTarget(component);
+                scratchBehaviours.Clear();
             }
-            scratchBehaviours.Clear();
-
+            SafetyComponents?.Clear();
             bool legacy = isBuiltIn && legacyPostProcessScanner != null && legacyPostProcessScanner.IsBindingValid;
+            Volume = legacy ? default : volumeScanner?.ScanAndRegister(Effects, collectSafety) ?? default;
+            if (!Volume.Succeeded) SafetyComponents?.Clear();
+            if (Effects == null) return;
+
             LegacyPostProcess = legacy ? legacyPostProcessScanner.ScanAndRegister(camera, Effects) : default;
-            Volume = legacy ? default : volumeScanner?.ScanAndRegister(Effects) ?? default;
             RendererFeature = rendererFeatureScanner?.ScanAndRegister(camera, Effects) ?? default;
             HdrpFrameSettings = hdrpFrameSettingsScanner?.ScanAndRegister(camera, Effects) ?? default;
         }
@@ -155,6 +166,7 @@ namespace Ugevr
 
         internal void ClearCameraCaches()
         {
+            SafetyComponents?.Clear();
             hdrpFrameSettingsScanner?.ClearCameraDataCache();
             legacyPostProcessScanner?.ClearCameraLayerCache();
         }

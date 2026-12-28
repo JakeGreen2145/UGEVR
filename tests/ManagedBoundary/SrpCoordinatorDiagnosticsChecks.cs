@@ -6,6 +6,8 @@ using UnityEngine;
 static class SrpCoordinatorDiagnosticsChecks
 {
     sealed class MockVignetteVolumeComponent { public bool active = true; }
+    sealed class MockMotionBlur { public bool active { get; set; } = true; }
+    sealed class MockBloom { public bool active = true; }
     sealed class MockVolumeProfile { public List<object> components = new List<object>(); }
     sealed class MockVolume
     {
@@ -160,6 +162,49 @@ static class SrpCoordinatorDiagnosticsChecks
                 }
                 long after = GC.GetAllocatedBytesForCurrentThread();
                 check(after == before, "Expected 0 B allocated in TryReadDiagnostics + ShouldLogCheckpoint, got " + (after - before));
+            }
+
+            // Each profile is discovered once per source. With both policies enabled,
+            // broad suppression owns Vignette and the comfort guard handles MotionBlur.
+            var vignette = (MockVignetteVolumeComponent)volProfile.components[0];
+            var blur = new MockMotionBlur();
+            var bloom = new MockBloom();
+            volProfile.components.AddRange(new object[] { vignette, blur, bloom });
+            foreach (bool broad in new[] { false, true })
+            {
+                int scans = 0;
+                var scanner = new SrpVolumePostFxScanner(new[] { typeof(MockVolume) }, _ =>
+                {
+                    ++scans;
+                    return new object[] { new MockVolume { sharedProfile = volProfile } };
+                });
+                var config = new SrpCoordinatorConfig(true, broad, false, false, enablePostFxSafetyGuard: true);
+                using var host = SrpCoordinatorRuntimeHost.CreateForTargets(config, targets, volumeScanner: scanner);
+                if (broad) host.PostFx.EnabledHazards = PostFxHazardKind.Vignette;
+                using (host.BeginPair(1, urpCam, leftPose, leftF, rightPose, rightF, 0, 0, false))
+                {
+                    for (int index = 0; index < 2; ++index)
+                    {
+                        using (var eye = host.BeginEye(index, urpCam, 1, 0, 0, 0, false, false))
+                            check(eye.Active && !vignette.active && !blur.active && bloom.active &&
+                                host.PostFxSafetyGuard.ActiveSuppressedCount == (broad ? 1 : 2) &&
+                                host.HasActiveVolumeNeutralization == broad, "One owner per volume effect");
+                        check(vignette.active && blur.active && host.PostFxSafetyGuard.RetainedComponentRefCount == 0,
+                            "Automatic volume guard releases both eyes");
+                    }
+                }
+                long before = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 2; i < 102; ++i)
+                using (host.BeginPair(i, urpCam, leftPose, leftF, rightPose, rightF, 0, 0, false))
+                using (host.BeginEye(0, urpCam, i, 0, 0, 0, false, false)) { }
+                check(GC.GetAllocatedBytesForCurrentThread() == before && scans == 1 && host.PostFxScopesApplied == 102,
+                    "Cached safety profiles allocate nothing across steady pairs");
+                host.InvalidatePostFxScan();
+                if (broad) host.PostFx.Catalog.AllowName(nameof(MockMotionBlur));
+                using (host.BeginPair(102, urpCam, leftPose, leftF, rightPose, rightF, 0, 0, false))
+                using (host.BeginEye(0, urpCam, 102, 0, 0, 0, false, false))
+                    check(scans == 2 && !vignette.active && blur.active == broad,
+                        "Rescan respects the general policy's explicit allowlist");
             }
 
             // Right-eye suppression owns a snapshot even though only the left eye updates cascades.
