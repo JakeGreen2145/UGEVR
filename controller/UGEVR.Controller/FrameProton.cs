@@ -291,8 +291,17 @@ internal static partial class Program
         bool multiXwayland = env.TryGetValue("STEAM_MULTIPLE_XWAYLANDS", out var multiple) && multiple == "1";
         if (ResolveDisplayOverride(hostArch, display, multiXwayland, File.Exists("/tmp/.X11-unix/X1")) is { } resolvedDisplay)
             env["DISPLAY"] = resolvedDisplay;
+        var preservedPerfEnv = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var pair in env)
+        {
+            if (PreservedPerformanceEnvKeys.Contains(pair.Key, StringComparer.OrdinalIgnoreCase) &&
+                !string.IsNullOrWhiteSpace(pair.Value))
+                preservedPerfEnv[pair.Key] = pair.Value.Trim();
+        }
         foreach (var key in env.Keys.Where(k => k.StartsWith("UGEVR_", StringComparison.OrdinalIgnoreCase)).ToArray())
             env.Remove(key);
+        foreach (var pair in preservedPerfEnv)
+            env[pair.Key] = pair.Value;
         string? ambientArm64FexTso = hostArch == Architecture.Arm64 &&
             env.TryGetValue("STEAM_FEX_TSOENABLED", out var rawTso) && !string.IsNullOrWhiteSpace(rawTso)
             ? rawTso.Trim() : null;
@@ -481,10 +490,21 @@ internal static partial class Program
         return process.ExitCode != 0 ? process.ExitCode : rendered && !failed ? 0 : 3;
     }
 
+    static readonly string[] PreservedPerformanceEnvKeys =
+    [
+        "UGEVR_PERFORMANCE_PRESET",
+        "UGEVR_SRP_DYNAMIC_RESOLUTION",
+        "UGEVR_DYNRES_ENABLED",
+        "UGEVR_DYNRES_MIN_SCALE",
+        "UGEVR_DYNRES_UPSCALER",
+        "UGEVR_HDRP_VR_PERFORMANCE_MODE"
+    ];
+
     internal static string? ResolveDisplayOverride(Architecture hostArch, string? display, bool multiXwayland, bool x1SocketExists)
     {
         if (!x1SocketExists) return null;
-        if (multiXwayland && string.Equals(display, ":0", StringComparison.Ordinal))
+        bool missingOrZero = string.IsNullOrWhiteSpace(display) || string.Equals(display, ":0", StringComparison.Ordinal);
+        if (multiXwayland && missingOrZero)
             return ":1";
         if (hostArch == Architecture.Arm64 && string.IsNullOrWhiteSpace(display))
             return ":1";

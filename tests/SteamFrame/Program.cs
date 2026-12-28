@@ -563,6 +563,8 @@ try
     // Missing DISPLAY fallback is strictly scoped to ARM64 Steam Frame; desktop x64 keeps explicit multi-Xwayland only.
     Require(Host.ResolveDisplayOverride(Architecture.X64, null, false, true) == null,
         "x64 unset DISPLAY does not force :1 even when X1 socket exists");
+    Require(Host.ResolveDisplayOverride(Architecture.X64, null, true, true) == ":1",
+        "x64 multi-Xwayland with unset DISPLAY selects :1 when X1 socket exists");
     Require(Host.ResolveDisplayOverride(Architecture.X64, ":0", true, true) == ":1",
         "x64 multi-Xwayland on :0 still shifts to :1 when X1 socket exists");
     Require(Host.ResolveDisplayOverride(Architecture.Arm64, null, false, true) == ":1",
@@ -571,6 +573,26 @@ try
         "ARM64 explicit DISPLAY=:0 without multi-Xwayland is preserved");
     Require(Host.ResolveDisplayOverride(Architecture.Arm64, null, false, false) == null,
         "ARM64 unset DISPLAY stays unset when X1 socket is absent");
+
+    // Caller-provided dynamic resolution / performance preset opt-outs survive ProtonStart while identity overrides stay stripped.
+    var perfOverrideEnv = arm64Env with
+    {
+        EnvironmentVariables = new Dictionary<string, string>
+        {
+            ["WINEDLLOVERRIDES"] = "custom=b",
+            ["UGEVR_SRP_DYNAMIC_RESOLUTION"] = "0",
+            ["UGEVR_PERFORMANCE_PRESET"] = "Custom",
+            ["UGEVR_GAME_PRESET"] = "spoofed"
+        }
+    };
+    var perfOverrideStart = Host.ProtonStart(
+        new Options(["--steam-root", steamRoot]),
+        Path.Join(lpRoot, "Game.exe"), "383870", compatWin64, "/home/steamos/session", session,
+        hostArchitecture: Architecture.Arm64, environment: perfOverrideEnv);
+    Require(perfOverrideStart.Environment["UGEVR_SRP_DYNAMIC_RESOLUTION"] == "0" &&
+        perfOverrideStart.Environment["UGEVR_PERFORMANCE_PRESET"] == "Custom" &&
+        !perfOverrideStart.Environment.ContainsKey("UGEVR_GAME_PRESET"),
+        "ProtonStart preserves explicit UGEVR_SRP_DYNAMIC_RESOLUTION=0 and UGEVR_PERFORMANCE_PRESET while stripping spoofed UGEVR_GAME_PRESET");
 
     // 5b. Refuse 32-bit prefix on launch
     Refuses(() => Host.ProtonStart(
