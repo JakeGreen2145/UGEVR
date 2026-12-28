@@ -10,11 +10,15 @@
 #include <type_traits>
 
 namespace ugevr::openxr {
-struct InstanceStatus {
+struct StereoExtent {
+    uint32_t width = 0, height = 0;
+    uint32_t recommendedWidth = 0, recommendedHeight = 0;
+};
+
+struct InstanceStatus : StereoExtent {
     const char* failedCall = nullptr;
     std::optional<XrResult> failure, destroyInstance;
     DWORD loaderError = ERROR_SUCCESS;
-    uint32_t width = 0, height = 0;
     bool ready = false, stopped = false;
     bool depthEnabled = false, spaceWarpEnabled = false, eyeGazeSupported = false;
 };
@@ -61,6 +65,8 @@ struct InstanceCore {
     XrInstance instance{};
     XrSystemId system{};
     PFN_xrDestroyInstance destroy{};
+    PFN_xrGetInstanceProcAddr resolve{};
+    uint32_t scaleMilli = 1000;
     PFN_xrEnumerateViewConfigurationViews views{};
     typename Graphics::Dispatch api{};
     bool requestDepth = false;
@@ -81,6 +87,7 @@ struct InstanceCore {
         status.ready = false;
         if (instance) status.destroyInstance = destroy(instance);
         instance = XR_NULL_HANDLE;
+        resolve = nullptr;
         // Preserve the module if the runtime might still own a live instance.
         if (loader && status.destroyInstance.value_or(XR_SUCCESS) == XR_SUCCESS) FreeLibrary(loader);
         loader = nullptr;
@@ -118,11 +125,57 @@ struct InstanceCore {
     bool Open(PFN_xrGetInstanceProcAddr get, PFN_xrDestroyInstance release) {
         if (status.ready || status.stopped) return false;
         if (!get || !release) return Fail("entry points", XR_ERROR_VALIDATION_FAILURE);
+        resolve = get;
         try {
             return Initialize(get, release);
         } catch (const std::bad_alloc&) {
             return Fail("enumeration", XR_ERROR_OUT_OF_MEMORY);
         }
+    }
+
+    PFN_xrRequestExitSession ExitRequest() const noexcept {
+        PFN_xrVoidFunction raw{};
+        if (!resolve || resolve(instance, "xrRequestExitSession", &raw) != XR_SUCCESS) return nullptr;
+        return Function<PFN_xrRequestExitSession>(raw);
+    }
+
+    // Startup and live resize must agree even when the two eyes have different limits.
+    XrResult ReadExtent(StereoExtent& out, const char*& operation) const noexcept {
+        operation = "xrEnumerateViewConfigurationViews";
+        XrViewConfigurationView eyes[2]{{XR_TYPE_VIEW_CONFIGURATION_VIEW}, {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
+        uint32_t count{};
+        auto result = views(instance, system, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 2, &count, eyes);
+        if (result != XR_SUCCESS) return result;
+        operation = "stereo view count";
+        if (count != 2) return XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED;
+
+        operation = "stereo view limits";
+        // At unit scale cap the recommendation. Explicit scaling starts at the
+        // raw recommendation and must fit both eyes and the device after rounding.
+        uint32_t w = scaleMilli == 1000 ? Graphics::limit : UINT32_MAX, h = w;
+        uint32_t maxW = Graphics::limit, maxH = Graphics::limit;
+        for (const auto& eye : eyes) {
+            if (!eye.recommendedImageRectWidth || !eye.recommendedImageRectHeight ||
+                eye.recommendedImageRectWidth > eye.maxImageRectWidth ||
+                eye.recommendedImageRectHeight > eye.maxImageRectHeight ||
+                !eye.recommendedSwapchainSampleCount ||
+                eye.recommendedSwapchainSampleCount > eye.maxSwapchainSampleCount)
+                return XR_ERROR_RUNTIME_FAILURE;
+            w = (std::min)(w, eye.recommendedImageRectWidth);
+            h = (std::min)(h, eye.recommendedImageRectHeight);
+            maxW = (std::min)(maxW, eye.maxImageRectWidth);
+            maxH = (std::min)(maxH, eye.maxImageRectHeight);
+        }
+        const auto scaledWidth = (uint64_t(w) * scaleMilli + 500) / 1000;
+        const auto scaledHeight = (uint64_t(h) * scaleMilli + 500) / 1000;
+        if (!scaledWidth || !scaledHeight || scaledWidth > maxW || scaledHeight > maxH) return XR_ERROR_RUNTIME_FAILURE;
+        out = {uint32_t(scaledWidth), uint32_t(scaledHeight), w, h};
+        return XR_SUCCESS;
+    }
+
+    bool QueryExtent(StereoExtent& out) const noexcept {
+        const char* operation;
+        return status.ready && ReadExtent(out, operation) == XR_SUCCESS;
     }
 
     bool Initialize(PFN_xrGetInstanceProcAddr get, PFN_xrDestroyInstance release) {
@@ -230,22 +283,9 @@ struct InstanceCore {
             }, [stereo](auto type) { return type == stereo; }, XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED);
         if (result != XR_SUCCESS) return Fail("xrEnumerateViewConfigurations", result);
 
-        XrViewConfigurationView eyes[2]{{XR_TYPE_VIEW_CONFIGURATION_VIEW}, {XR_TYPE_VIEW_CONFIGURATION_VIEW}};
-        uint32_t count = 0;
-        result = views(instance, system, stereo, 2, &count, eyes);
-        if (result != XR_SUCCESS) return Fail("xrEnumerateViewConfigurationViews", result);
-        if (count != 2) return Fail("stereo view count", XR_ERROR_VIEW_CONFIGURATION_TYPE_UNSUPPORTED);
-        for (const auto& eye : eyes) {
-            if (!eye.recommendedImageRectWidth || !eye.recommendedImageRectHeight ||
-                eye.recommendedImageRectWidth > eye.maxImageRectWidth ||
-                eye.recommendedImageRectHeight > eye.maxImageRectHeight ||
-                !eye.recommendedSwapchainSampleCount ||
-                eye.recommendedSwapchainSampleCount > eye.maxSwapchainSampleCount)
-                return Fail("stereo view limits", XR_ERROR_RUNTIME_FAILURE);
-        }
-        constexpr uint32_t limit = Graphics::limit;
-        status.width = (std::min)({limit, eyes[0].recommendedImageRectWidth, eyes[1].recommendedImageRectWidth});
-        status.height = (std::min)({limit, eyes[0].recommendedImageRectHeight, eyes[1].recommendedImageRectHeight});
+        const char* operation;
+        result = ReadExtent(status, operation);
+        if (result != XR_SUCCESS) return Fail(operation, result);
         result = Require(XrEnvironmentBlendMode{},
             [&](uint32_t n, uint32_t* total, XrEnvironmentBlendMode* out) {
                 return blends(instance, system, stereo, n, total, out);

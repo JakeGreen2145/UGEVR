@@ -150,9 +150,7 @@ bool D3D12Session::Drain() noexcept {
 }
 
 bool D3D12Session::Retire(Stage reason, std::optional<XrResult> failure, Restart restart) noexcept {
-    status.reason = reason;
-    status.failure = failure;
-    status.restart = failure == XR_ERROR_INSTANCE_LOST ? Restart::Instance : restart;
+    status.RecordFailure(reason, failure, restart);
     (void)Stop();
     return false;
 }
@@ -183,10 +181,8 @@ bool D3D12Session::AttachProjection(std::shared_ptr<D3D12ProjectionProducer> pro
 }
 
 bool D3D12Session::AttachInput(std::unique_ptr<SessionInput> input) noexcept {
-    if (!resources || !input || resources->input || status.state != XR_SESSION_STATE_UNKNOWN) return false;
-    resources->input = std::move(input);
-    const auto result = resources->input->Attach(instance, resources->binding.session, resources->binding.space);
-    return result == XR_SUCCESS || Retire(Stage::Configuration, result);
+    return resources && detail::SessionCore::AttachInput(
+        *this, resources->binding, resources->input, std::move(input));
 }
 
 XrResult D3D12Session::SampleInput(const Frame& frame) noexcept {
@@ -200,7 +196,8 @@ XrResult D3D12Session::SampleInput(const Frame& frame) noexcept {
 void D3D12Session::FailInput(const Frame& frame, XrResult result) noexcept {
     if (!resources || !resources->frame) return;
     const auto report = resources->frame->FailPrediction(frame, result);
-    Retire(Stage::Frame, result, detail::FrameRestart(report.Failure(), false));
+    status.inputFailure = result;
+    detail::SessionCore::FailFrame(*this, report, false);
 }
 
 bool D3D12Session::RequestExit(PFN_xrRequestExitSession request) noexcept {
@@ -248,11 +245,8 @@ D3D12StereoReport D3D12Session::Run(uint64_t generation, uint64_t number, D3D12S
 D3D12StereoReport D3D12Session::Observe(D3D12StereoReport report) noexcept {
     const auto& p = report.protocol;
     resources->projected = p.outcome == Outcome::Submitted && p.end == XR_SUCCESS;
-    if (p.teardownRequired) {
-        const auto failure = p.Failure();
-        Retire(Stage::Frame, detail::ResultOf(failure),
-               detail::FrameRestart(failure, report.transfer == d3d12::Result::DeviceLost));
-    }
+    if (p.teardownRequired)
+        detail::SessionCore::FailFrame(*this, p, report.transfer == d3d12::Result::DeviceLost);
     return report;
 }
 

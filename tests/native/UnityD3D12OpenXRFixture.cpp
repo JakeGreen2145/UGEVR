@@ -42,6 +42,19 @@ XROwner owner{FixtureGet, Fallback, nullptr, Access, [](void*, void* token) { re
 
 #define FIXTURE extern "C" __declspec(dllexport)
 FIXTURE XROwner* PrepareXR() {
+    // Scaled startup and subsequent size probes use the same two-eye limits.
+    ugevr::openxr::detail::InstanceCore<ugevr::openxr::detail::D3D12Graphics> core;
+    core.scaleMilli = 1250;
+    CHECK(core.Open(Get, Fallback));
+    CHECK(core.status.width == 16 && core.status.height == 9);
+    CHECK(core.status.recommendedWidth == 13 && core.status.recommendedHeight == 7);
+    ugevr::openxr::StereoExtent extent;
+    CHECK(core.QueryExtent(extent) && extent.width == 16 && extent.height == 9);
+    core.scaleMilli = 1500; // Rounded height would exceed the runtime maximum.
+    CHECK(!core.QueryExtent(extent) && extent.width == 16 && extent.height == 9);
+    core.Stop();
+    CHECK(!core.resolve && !core.QueryExtent(extent));
+
     GetXRBinding(expectedDevice, expectedQueue, leftEye, rightEye);
     for (int i = 0; i < 2; ++i) {
         images[i] = Texture2D(expectedDevice, 2);
