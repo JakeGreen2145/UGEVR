@@ -41,6 +41,7 @@ public partial class Injector
 
     void StartOpenVrServices()
     {
+        InitializeFrameStereoRoutes();
         InitializeSrpCoordinator();
         InitializeNativeInputHost();
         StartD3D11Vrs();
@@ -71,9 +72,8 @@ public partial class Injector
             frameHud=new FrameHud(this, frameHudInterval);
             if(desktopSuppression!=null) desktopSuppression.Override=frameHud;
         }
-        InitializeFrameStereoRoutes();
         runtimeReady=true;
-        // Install input once with the live system. Resume uses the same path.
+        // Install services and stereo routes once with the live system. Resume uses the same path.
         StartOpenVrServices();
         AcquireBackground();
         Logger.LogInfo("VR_READY resolution="+size.Width+"x"+size.Height+" recommended="+width+"x"+height+" renderScale="+renderScale+" unitsPerMeter="+unitsPerMeter+" captureImages="+capturesEnabled);

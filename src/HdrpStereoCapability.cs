@@ -37,9 +37,10 @@ namespace Ugevr
 
     // Pure capability and route-selection policy for Unity 6 HDRP stereo on OpenVR.
     // Single-Pass Instanced (SPI) is an opportunistic fast path that requires positive
-    // evidence of STEREO_INSTANCING_ON shader variants (not merely s_XrMaxViews >= 2).
-    // Flat-screen builds that strip STEREO_INSTANCING_ON fail closed to Multi-Pass XRLayout,
-    // which shares culling and works with standard mono shaders.
+    // keyword-space pre-filter evidence on both HDRP's default shader and loaded scene shaders,
+    // followed by live runtime verification that XRPass is enabled and the right-eye slice
+    // actually renders (automatically falling back to Multi-Pass XRLayout if compiled
+    // STEREO_INSTANCING_ON variants were stripped).
     internal static class HdrpStereoCapability
     {
         internal const string StereoInstancingKeyword = "STEREO_INSTANCING_ON";
@@ -78,7 +79,7 @@ namespace Ugevr
             if (!input.SpiRequested && !input.MultiPassRequested)
                 return Refused("not_requested");
 
-            bool multiPassAdmitted = input.MultiPassRequested || input.SpiRequested;
+            bool multiPassAdmitted = input.MultiPassRequested;
             if (!input.SpiRequested)
             {
                 return new HdrpStereoDecision
@@ -126,7 +127,7 @@ namespace Ugevr
                 return "spi_global_stereo_instancing_keyword_missing";
             if (input.HasDefaultShader && !input.DefaultShaderSupportsStereoInstancing)
                 return "spi_default_shader_missing_stereo_instancing";
-            if (!input.HasDefaultShader && (input.InspectedSceneShaders <= 0 || input.StereoInstancingSceneShaders <= 0))
+            if (input.InspectedSceneShaders <= 0 || input.StereoInstancingSceneShaders <= 0)
                 return "spi_scene_shaders_missing_stereo_instancing";
             return null;
         }

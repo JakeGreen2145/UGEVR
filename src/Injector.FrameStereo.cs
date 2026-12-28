@@ -119,12 +119,12 @@ public partial class Injector
         }
     }
 
-    bool TryRenderHdrpSharedCull(
+        bool TryRenderHdrpSharedCull(
         Camera camera,
         StereoOptics optics,
         RigidPose[] actualEyes,
         Matrix4x4[] beforeRenderProjection,
-        EyeNearClipScope eyeClip,
+        ref EyeNearClipScope eyeClip,
         EyeFarClipLimit.Pair farClip,
         CameraFieldOfViewScope eyeFov,
         bool measurePair,
@@ -175,12 +175,12 @@ public partial class Injector
         }
     }
 
-    bool TryRenderHdrpSinglePass(
+        bool TryRenderHdrpSinglePass(
         Camera camera,
         StereoOptics optics,
         RigidPose[] actualEyes,
         Matrix4x4[] beforeRenderProjection,
-        EyeNearClipScope eyeClip,
+        ref EyeNearClipScope eyeClip,
         EyeFarClipLimit.Pair farClip,
         CameraFieldOfViewScope eyeFov,
         bool measurePair,

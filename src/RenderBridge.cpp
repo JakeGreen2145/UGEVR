@@ -120,6 +120,7 @@ static ID3D11Texture2D* textures[2]{};
 static uint64_t hudOverlayHandle{};
 static ID3D11Texture2D* hudOverlayTexture{};
 static bool hudOverlayDirty{};
+static std::atomic<int> hudOverlayLastError{0};
 static bool eyeTopDown{};
 
 EXPORT auto __cdecl UgevrGetHiddenAreaRenderEventFunc() noexcept {
@@ -518,6 +519,10 @@ EXPORT void SetHudOverlayTexture(uint64_t handle, void* texture) {
     }
     hudOverlayHandle=handle;
     hudOverlayDirty=handle!=0 && next!=nullptr;
+    if(!hudOverlayDirty) hudOverlayLastError.store(0, std::memory_order_release);
+}
+EXPORT int GetLastHudOverlayError() {
+    return hudOverlayLastError.load(std::memory_order_acquire);
 }
 EXPORT void SetEyeTextureTopDown(int topDown) {
     std::lock_guard<std::mutex> lock(stateMutex);
@@ -1017,7 +1022,7 @@ static void __stdcall RenderEvent(int eventId) {
         ReleaseRetired();
         for(auto*& texture:textures) { if(texture) texture->Release(); texture=nullptr; }
         if(hudOverlayTexture) { hudOverlayTexture->Release(); hudOverlayTexture=nullptr; }
-        hudOverlayHandle=0; hudOverlayDirty=false; eyeTopDown=false;
+        hudOverlayHandle=0; hudOverlayDirty=false; hudOverlayLastError.store(0, std::memory_order_release); eyeTopDown=false;
         validatedTextureRevision=0; validatedTextureOk=false;
         ++diag.textureRevision; poseReady=false; requestedValid=false;
         fencedDrainGeneration=fenced && drainingGeneration==diag.generation ? drainingGeneration : 0;
@@ -1202,7 +1207,9 @@ static void __stdcall RenderEvent(int eventId) {
     if(hudHandle && hudTex) {
         if(auto* ov=vr::VROverlay()) {
             vr::Texture_t hudValue{hudTex,vr::TextureType_DirectX,vr::ColorSpace_Gamma};
-            ov->SetOverlayTexture(hudHandle,&hudValue);
+            hudOverlayLastError.store(static_cast<int>(ov->SetOverlayTexture(hudHandle,&hudValue)), std::memory_order_release);
+        } else {
+            hudOverlayLastError.store(static_cast<int>(vr::VROverlayError_UnknownOverlay), std::memory_order_release);
         }
     }
 #endif

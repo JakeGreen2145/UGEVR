@@ -1375,9 +1375,9 @@ public partial class Injector : BaseUnityPlugin
     }
 
     // Unity can recreate the native textures during Camera.Render. A new resource
-    // must never inherit a pose requested for the previous pair. After steady-state
-    // verification on active targets, checking IsCreated() avoids forcing main-thread
-    // GetNativeTexturePtr() render-thread sync barriers on every eye pair.
+    // must never inherit a pose requested for the previous pair. Desktop PC VR
+    // always verifies native pointers every frame; Steam Frame standalone bounds
+    // render-thread sync cost by revalidating every 60 pairs and on any IsCreated() reset.
     bool WaitedTargetsCurrent()
     {
         var left = targets.Current.Eyes[0];
@@ -1388,8 +1388,12 @@ public partial class Injector : BaseUnityPlugin
             RefreshTargets(false);
             return false;
         }
-        if (waitedTargetsVerified >= 6 && waited.Valid)
+        if (IsFrameStandaloneSession() && (hdrpSinglePass != null || hdrpSharedCull != null) &&
+            waitedTargetsVerified >= 6 && (waitedTargetsVerified % 60) != 0 && waited.Valid)
+        {
+            ++waitedTargetsVerified;
             return true;
+        }
         if (waited.Current(left, right))
         {
             ++waitedTargetsVerified;
@@ -1532,13 +1536,18 @@ public partial class Injector : BaseUnityPlugin
                             {
                                 currentContext.MarkRender(camera);
                                 spiDone = TryRenderHdrpSinglePass(camera, optics, actualEyes, beforeRenderProjection,
-                                    pass.eyeClip, pass.farClip, eyeFov, measurePair, restore.RecordOwnedEyePose);
+                                    ref pass.eyeClip, pass.farClip, eyeFov, measurePair, restore.RecordOwnedEyePose);
                             }
                             if (!spiDone && frameRouteEligible && hdrpSharedCull != null && hdrpSharedCull.Ready)
                             {
                                 currentContext.MarkRender(camera);
                                 spiDone = TryRenderHdrpSharedCull(camera, optics, actualEyes, beforeRenderProjection,
-                                    pass.eyeClip, pass.farClip, eyeFov, measurePair, restore.RecordOwnedEyePose);
+                                    ref pass.eyeClip, pass.farClip, eyeFov, measurePair, restore.RecordOwnedEyePose);
+                            }
+                            if (spiDone)
+                            {
+                                ProtectWorld(eyes[0]);
+                                ProtectWorld(eyes[1]);
                             }
                             if (spiDone != eyeTextureTopDownState)
                             {

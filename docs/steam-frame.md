@@ -39,13 +39,13 @@ OpenXR uses the runtime's eye dimensions at scale 1. Omit `--game-preset` and `-
 
 ## Unity 6 HDRP and 72 FPS tuning on Frame
 
-On standalone Steam Frame sessions (`frame run`), the ARM64 controller automatically detects heterogeneous big.LITTLE CPU topologies (such as Snapdragon 8 Gen 3) to dedicate the prime core to the Unity main thread while placing render, DXVK, and job-worker threads on the performance cores. It also applies safe FEX JIT and DXVK low-latency environment defaults when not already overridden by the caller.
+On standalone ARM64 Steam Frame sessions (`frame run`), the controller detects heterogeneous big.LITTLE CPU topologies (such as Snapdragon 8 Gen 3) and pins the launched session's Unity main thread (matched by its per-session environment ID) to the prime core while placing worker and DXVK threads on the performance cores. On ARM64, it also applies FEX JIT and DXVK low-latency defaults unless overridden by explicit CLI flags (`--fex-tso-enabled true` preserves strict TSO) or caller-supplied environment variables; x86_64 desktop Linux launches are unaffected.
 
-For Unity 6 HDRP D3D11 games such as Escape Simulator 2, standalone Frame sessions automatically enable:
+For Unity 6 (6000.0–6000.3) HDRP D3D11 games such as Escape Simulator 2, standalone Frame sessions automatically enable:
 
 - `FrameCompositorHud = true` (under `[UI]`, default redraw interval `FrameCompositorHudInterval = 6`): draws the screen UI once at desktop resolution on a head-relative SteamVR compositor overlay while bypassing redundant desktop HDRP scene renders (`SuppressRedundantDesktopRender = true`). OpenVR compositor captures include the panel, while raw eye textures omit it.
 - `HdrpSharedStereoCull = true` (under `[Rendering]`): general Multi-Pass `XRLayout` default for Unity 6 HDRP with shared stereo culling and the lens occlusion mesh (`HiddenAreaMesh = true`), compatible with standard flat-screen shaders.
-- `HdrpSinglePassStereo = true` (under `[Rendering]`): opportunistic Single-Pass Instanced (`XRPass` `Texture2DArray`) fast path that activates only when `STEREO_INSTANCING_ON` shader variants are positively verified on the player's HDRP shaders; flat-screen builds without stereo-instanced variants fail closed automatically to Multi-Pass `XRLayout`.
+- `HdrpSinglePassStereo = true` (under `[Rendering]`): opportunistic Single-Pass Instanced (`XRPass` `Texture2DArray`) fast path. Admission pre-filters on `STEREO_INSTANCING_ON` keyword-space membership on both HDRP's default shader and loaded scene shaders, verifies `XRPass.enabled` and layout registration, and checks live right-eye slice rendering at startup—failing closed automatically to Multi-Pass `XRLayout` if compiled stereo variants were stripped or a pass faults.
 - `HdrpVrPerformanceMode = PerformanceLite` (under `[Rendering]`): applies a reversible HDRP `FrameSettings` and session `QualitySettings` VR profile (disabling heavy deferred passes, shadows, and probes while keeping exposure and tonemapping active) that restores original settings on tracking pause, drain, or exit.
 
 All options can be overridden or turned off in `game/BepInEx/config/dev.codex.unityvrinjector.cfg` (non-HDRP and desktop PC builds retain their original defaults).

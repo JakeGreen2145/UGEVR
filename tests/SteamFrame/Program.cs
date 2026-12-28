@@ -494,6 +494,8 @@ try
         x64Start.Environment["PROTON_ENABLE_NVAPI"] == "1" &&
         !x64Start.Environment.ContainsKey("PROTON_USE_WINED3D") &&
         !x64Start.Environment.ContainsKey("STEAM_FEX_TSOENABLED") &&
+        !x64Start.Environment.ContainsKey("FEX_TSOENABLED") &&
+        !x64Start.Environment.ContainsKey("DXVK_CONFIG") &&
         x64Start.Environment["UGEVR_LINUX_HOST_ARCH"] == "x64" &&
         x64Start.Environment["UGEVR_LINUX_TRANSLATION_LAYER"] == "vkd3d-proton",
         "x64 desktop Linux D3D12/VKD3D-Proton launch selects Sniper + x64 Proton and strips ambient pollution");
@@ -507,10 +509,37 @@ try
         arm64Start.ArgumentList[5] == "-force-d3d11" &&
         arm64Start.Environment["WINEDLLOVERRIDES"] == "custom=b;dxgi=n;d3d11=n;winhttp=n,b" &&
         arm64Start.Environment["STEAM_FEX_TSOENABLED"] == "0" &&
+        arm64Start.Environment["FEX_TSOENABLED"] == "0" &&
+        arm64Start.Environment.ContainsKey("DXVK_CONFIG") &&
         !arm64Start.Environment.ContainsKey("PROTON_ENABLE_NVAPI") &&
         arm64Start.Environment["UGEVR_LINUX_HOST_ARCH"] == "arm64" &&
         arm64Start.Environment["UGEVR_LINUX_TRANSLATION_LAYER"] == "dxvk",
         "ARM64 Steam Frame D3D11/DXVK launch selects ARM64 Proton/runtime and forwards explicit STEAM_FEX_TSOENABLED");
+
+    var arm64StrictTso = Host.ProtonStart(
+        new Options(["--steam-root", steamRoot, "--fex-tso-enabled", "true"]),
+        Path.Join(lpRoot, "Game.exe"), "383870", compatWin64, "/home/steamos/session", session,
+        hostArchitecture: Architecture.Arm64, environment: arm64Env);
+    Require(arm64StrictTso.Environment["STEAM_FEX_TSOENABLED"] == "1" &&
+        !arm64StrictTso.Environment.ContainsKey("FEX_TSOENABLED") &&
+        !arm64StrictTso.Environment.ContainsKey("FEX_VECTORTSOENABLED") &&
+        !arm64StrictTso.Environment.ContainsKey("FEX_HALFBARRIERTSOENABLED") &&
+        !arm64StrictTso.Environment.ContainsKey("FEX_MEMCPYSETTSOENABLED"),
+        "ARM64 explicit --fex-tso-enabled true does not inject conflicting FEX_*TSOENABLED=0 overrides");
+
+    // Process session identity matching prevents pinning unrelated copies of the same executable.
+    string gameCmd = "Z:\\home\\steamos\\workspace-a\\Game.exe\0-force-d3d11\0";
+    string matchingEnv = "PATH=/usr/bin\0UGEVR_SESSION_ID=run-123\0HOME=/home/steamos\0";
+    string foreignEnv = "PATH=/usr/bin\0UGEVR_SESSION_ID=run-999\0HOME=/home/steamos\0";
+    string openXrEnv = "PATH=/usr/bin\0UGEVR_FRAME_OPENXR_ID=xr-456\0";
+    Require(Host.ProcessMatchesSession(gameCmd, matchingEnv, "Game.exe", "UGEVR_SESSION_ID", "run-123"),
+        "ProcessMatchesSession accepts matching OpenVR session ID");
+    Require(!Host.ProcessMatchesSession(gameCmd, foreignEnv, "Game.exe", "UGEVR_SESSION_ID", "run-123"),
+        "ProcessMatchesSession rejects unrelated process with different session ID");
+    Require(!Host.ProcessMatchesSession(gameCmd, "PATH=/usr/bin\0", "Game.exe", "UGEVR_SESSION_ID", "run-123"),
+        "ProcessMatchesSession rejects process missing session ID");
+    Require(Host.ProcessMatchesSession(gameCmd, openXrEnv, "Game.exe", "UGEVR_FRAME_OPENXR_ID", "xr-456"),
+        "ProcessMatchesSession accepts matching OpenXR session ID");
 
     // 5b. Refuse 32-bit prefix on launch
     Refuses(() => Host.ProtonStart(

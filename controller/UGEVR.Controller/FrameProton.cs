@@ -92,10 +92,13 @@ internal static partial class Program
         return workerMask == 0 ? (0, 0) : (mainMask, workerMask);
     }
 
-    static void ApplyFrameRuntimeTuning(IDictionary<string, string?> env)
+    internal static void ApplyFrameRuntimeTuning(
+        IDictionary<string, string?> env,
+        Architecture hostArch,
+        LinuxTranslationLayer translationLayer,
+        bool? fexTsoEnabled)
     {
-        if (System.Runtime.InteropServices.RuntimeInformation.ProcessArchitecture !=
-            System.Runtime.InteropServices.Architecture.Arm64)
+        if (hostArch != Architecture.Arm64)
             return;
 
         static void SetDefault(IDictionary<string, string?> target, string key, string value)
@@ -104,18 +107,22 @@ internal static partial class Program
                 target[key] = value;
         }
 
-        // Proven-safe FEX JIT and DXVK latency defaults for ARM64 Steam Frame.
-        // Caller-provided environment variables always take precedence.
-        SetDefault(env, "STEAM_FEX_TSOENABLED", "0");
+        // ARM64 Steam Frame FEX JIT and DXVK latency defaults.
+        // Explicit CLI flags (--fex-tso-enabled) and caller-provided env vars take precedence.
+        if (fexTsoEnabled != true)
+        {
+            SetDefault(env, "STEAM_FEX_TSOENABLED", "0");
+            SetDefault(env, "FEX_TSOENABLED", "0");
+            SetDefault(env, "FEX_VECTORTSOENABLED", "0");
+            SetDefault(env, "FEX_HALFBARRIERTSOENABLED", "0");
+            SetDefault(env, "FEX_MEMCPYSETTSOENABLED", "0");
+        }
         SetDefault(env, "STEAM_FEX_MULTIBLOCK", "1");
-        SetDefault(env, "FEX_TSOENABLED", "0");
-        SetDefault(env, "FEX_VECTORTSOENABLED", "0");
-        SetDefault(env, "FEX_HALFBARRIERTSOENABLED", "0");
-        SetDefault(env, "FEX_MEMCPYSETTSOENABLED", "0");
         SetDefault(env, "FEX_X87REDUCEDPRECISION", "1");
         SetDefault(env, "FEX_MULTIBLOCK", "1");
         SetDefault(env, "FEX_MONOHACKS", "1");
-        SetDefault(env, "DXVK_CONFIG", "dxgi.syncInterval=0; d3d11.maxFrameLatency=1; d3d11.cachedDynamicResources=a");
+        if (translationLayer == LinuxTranslationLayer.Dxvk)
+            SetDefault(env, "DXVK_CONFIG", "dxgi.syncInterval=0; d3d11.maxFrameLatency=1; d3d11.cachedDynamicResources=a");
     }
 
     [DllImport("libc", EntryPoint = "sched_setaffinity", SetLastError = true)]
@@ -151,9 +158,42 @@ internal static partial class Program
         return before == '\\' || before == '/';
     }
 
-    static int ApplyLinuxGameAffinity(string exeName, ulong mainMask, ulong workerMask, HashSet<int> pinnedTids)
+    internal static bool ProcessMatchesSession(
+        string cmdline, string environText, string exeName, string sessionEnvKey, string sessionId)
     {
-        if (!OperatingSystem.IsLinux() || mainMask == 0 || workerMask == 0 || string.IsNullOrEmpty(exeName))
+        if (string.IsNullOrEmpty(sessionEnvKey) || string.IsNullOrEmpty(sessionId)) return false;
+        if (!IsWineGameArgv0(cmdline, exeName)) return false;
+        if (string.IsNullOrEmpty(environText)) return false;
+        string expected = sessionEnvKey + "=" + sessionId;
+        foreach (string entry in environText.Split('\0'))
+        {
+            if (string.Equals(entry, expected, StringComparison.Ordinal))
+                return true;
+        }
+        return false;
+    }
+
+    static long ReadLinuxProcStartTime(string procDir)
+    {
+        try
+        {
+            string stat = File.ReadAllText(Path.Join(procDir, "stat"));
+            int close = stat.LastIndexOf(')');
+            if (close < 0 || close + 2 >= stat.Length) return -1;
+            string[] fields = stat[(close + 2)..].Split(' ', StringSplitOptions.RemoveEmptyEntries);
+            // Field 22 in /proc/<pid>/stat is index 19 after ') '.
+            return fields.Length > 19 && long.TryParse(fields[19], NumberStyles.None, CultureInfo.InvariantCulture, out long start)
+                ? start : -1;
+        }
+        catch { return -1; }
+    }
+
+    static int ApplyLinuxGameAffinity(
+        string exeName, string sessionEnvKey, string sessionId,
+        ulong mainMask, ulong workerMask, HashSet<int> pinnedTids)
+    {
+        if (!OperatingSystem.IsLinux() || mainMask == 0 || workerMask == 0 ||
+            string.IsNullOrEmpty(exeName) || string.IsNullOrEmpty(sessionEnvKey) || string.IsNullOrEmpty(sessionId))
             return 0;
         int applied = 0;
         try
@@ -163,11 +203,19 @@ internal static partial class Program
                 string pidName = Path.GetFileName(procDir);
                 if (!int.TryParse(pidName, NumberStyles.None, CultureInfo.InvariantCulture, out int pid) || pid <= 1)
                     continue;
-                string cmdlinePath = Path.Join(procDir, "cmdline");
-                string cmdline;
-                try { cmdline = File.ReadAllText(cmdlinePath); }
+                string cmdline, environText;
+                try
+                {
+                    cmdline = File.ReadAllText(Path.Join(procDir, "cmdline"));
+                    if (!IsWineGameArgv0(cmdline, exeName)) continue;
+                    environText = File.ReadAllText(Path.Join(procDir, "environ"));
+                }
                 catch { continue; }
-                if (!IsWineGameArgv0(cmdline, exeName)) continue;
+                if (!ProcessMatchesSession(cmdline, environText, exeName, sessionEnvKey, sessionId))
+                    continue;
+
+                long startBefore = ReadLinuxProcStartTime(procDir);
+                if (startBefore < 0) continue;
 
                 string taskDir = Path.Join(procDir, "task");
                 if (!Directory.Exists(taskDir)) continue;
@@ -175,10 +223,15 @@ internal static partial class Program
                 {
                     if (!int.TryParse(Path.GetFileName(tidDir), NumberStyles.None, CultureInfo.InvariantCulture, out int tid))
                         continue;
-                    if (!pinnedTids.Add(tid)) continue;
+                    if (pinnedTids.Contains(tid)) continue;
+                    if (ReadLinuxProcStartTime(procDir) != startBefore || !Directory.Exists(tidDir))
+                        break;
                     ulong mask = tid == pid ? mainMask : workerMask;
                     if (LinuxSchedSetAffinity(tid, (nuint)sizeof(ulong), ref mask) == 0)
+                    {
+                        pinnedTids.Add(tid);
                         ++applied;
+                    }
                 }
                 break;
             }
@@ -272,7 +325,7 @@ internal static partial class Program
         env["UGEVR_LINUX_GRAPHICS_API"] = LinuxProton.GraphicsApiName(launch.GraphicsApi);
         env["UGEVR_LINUX_TRANSLATION_LAYER"] = LinuxProton.TranslationLayerName(launch.TranslationLayer);
         env["UGEVR_SESSION_DIRECTORY"] = WinePath(directory);
-        ApplyFrameRuntimeTuning(env);
+        ApplyFrameRuntimeTuning(env, hostArch, launch.TranslationLayer, launch.FexTsoEnabled);
         if (selected == "openxr")
         {
             string loader = Path.GetFullPath(launch.OpenXrLoader!);
@@ -359,6 +412,8 @@ internal static partial class Program
     internal static async Task<int> MonitorFrame(ProcessStartInfo start, string directory, Dictionary<string, string> session)
     {
         string runtime = session.GetValueOrDefault("requested_runtime") == "openxr" ? "OpenXR" : "OpenVR";
+        string sessionEnvKey = runtime == "OpenXR" ? "UGEVR_FRAME_OPENXR_ID" : "UGEVR_SESSION_ID";
+        string sessionRunId = session.GetValueOrDefault("run_id", "");
         string path = Path.Join(directory, "injector-status.yaml");
         string? exeName = start.ArgumentList.Count >= 5 ? Path.GetFileName(start.ArgumentList[4]) : null;
         var (mainMask, workerMask) = DetectHostFrameAffinity();
@@ -374,7 +429,7 @@ internal static partial class Program
             bool done = exit.IsCompleted;
             if (!done && mainMask != 0 && workerMask != 0 && exeName != null && (affinityTicks++ % 8 == 0))
             {
-                int newlyPinned = ApplyLinuxGameAffinity(exeName, mainMask, workerMask, pinnedTids);
+                int newlyPinned = ApplyLinuxGameAffinity(exeName, sessionEnvKey, sessionRunId, mainMask, workerMask, pinnedTids);
                 if (newlyPinned > 0 && !affinityReported)
                 {
                     affinityReported = true;

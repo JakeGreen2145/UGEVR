@@ -1,5 +1,6 @@
 using System;
 using Ugevr;
+using UnityEngine;
 
 internal static class HdrpStereoCapabilityChecks
 {
@@ -42,8 +43,18 @@ internal static class HdrpStereoCapabilityChecks
         assert(flatDecision.MultiPassAdmitted && flatDecision.Reason == "spi_default_shader_missing_stereo_instancing",
             "Stripped default HDRP shader reports exact refusal reason");
 
-        // 3. Flat-screen build where defaultShader is absent and no non-internal scene shaders
-        //    have STEREO_INSTANCING_ON also refuses SPI and falls back to Multi-Pass XRLayout.
+        // 3. Default shader passing with zero stereo scene shaders must ALSO refuse SPI (no false positive).
+        var defaultOnlyNoScene = hybridInput;
+        defaultOnlyNoScene.InspectedSceneShaders = 10;
+        defaultOnlyNoScene.StereoInstancingSceneShaders = 0;
+        var defaultOnlyDecision = HdrpStereoCapability.Evaluate(defaultOnlyNoScene);
+        assert(!defaultOnlyDecision.SpiAdmitted && defaultOnlyDecision.Route == HdrpStereoRoute.MultiPassXrLayout,
+            "Zero stereo scene shaders refuses SPI even when default shader reports keyword");
+        assert(defaultOnlyDecision.Reason == "spi_scene_shaders_missing_stereo_instancing",
+            "Zero stereo scene shaders reports exact refusal reason");
+
+        // 3b. Flat-screen build where defaultShader is absent and no non-internal scene shaders
+        //     have STEREO_INSTANCING_ON also refuses SPI and falls back to Multi-Pass XRLayout.
         var noDefaultNoScene = hybridInput;
         noDefaultNoScene.HasDefaultShader = false;
         noDefaultNoScene.DefaultShaderSupportsStereoInstancing = false;
@@ -54,6 +65,15 @@ internal static class HdrpStereoCapabilityChecks
             "Missing scene STEREO_INSTANCING_ON refuses SPI and falls back to Multi-Pass XRLayout");
         assert(noSceneDecision.Reason == "spi_scene_shaders_missing_stereo_instancing",
             "Missing scene stereo shaders reports exact refusal reason");
+
+        // 3c. Independent MultiPassRequested=false is honored when SPI is refused.
+        var spiOnlyRefused = flatStrippedDefault;
+        spiOnlyRefused.MultiPassRequested = false;
+        var spiOnlyDecision = HdrpStereoCapability.Evaluate(spiOnlyRefused);
+        assert(!spiOnlyDecision.SpiAdmitted && !spiOnlyDecision.MultiPassAdmitted &&
+            spiOnlyDecision.Route == HdrpStereoRoute.Sequential &&
+            spiOnlyDecision.FallbackRoute == HdrpStereoRoute.Sequential,
+            "Disabling HdrpSharedStereoCull routes refused SPI to Sequential instead of forcing Multi-Pass");
 
         // 4. Custom HDRP without defaultShader still admits SPI when real scene shaders verify keyword.
         var noDefaultWithScene = noDefaultNoScene;
@@ -145,5 +165,26 @@ internal static class HdrpStereoCapabilityChecks
             HdrpStereoCapability.ClampHudInterval(12) == 12 &&
             HdrpStereoCapability.ClampHudInterval(99) == 12,
             "FrameCompositorHudInterval clamps cleanly to 1..12");
+
+        // 12. EyeNearClipScope passed by ref applies and restores cleanly (regression for value-copy leak).
+        var clipCamera = new Camera { nearClipPlane = 0.3f, farClipPlane = 1000f };
+        var scope = new EyeNearClipScope(clipCamera, 0.04f, 1.0);
+        try
+        {
+            ApplyNearClipByRef(ref scope);
+            assert(Math.Abs(clipCamera.nearClipPlane - 0.04f) < 1e-6f,
+                "Ref-passed EyeNearClipScope clamps camera near clip plane");
+        }
+        finally
+        {
+            scope.Dispose();
+        }
+        assert(Math.Abs(clipCamera.nearClipPlane - 0.3f) < 1e-6f,
+            "Ref-passed EyeNearClipScope restores original camera near clip plane without conflict");
+    }
+
+    static void ApplyNearClipByRef(ref EyeNearClipScope scope)
+    {
+        scope.Apply();
     }
 }

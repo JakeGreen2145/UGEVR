@@ -10,6 +10,7 @@ using Valve.VR;
 public partial class Injector
 {
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern void SetHudOverlayTexture(ulong handle, IntPtr texture);
+    [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int GetLastHudOverlayError();
     FrameHud frameHud;
 
     // A compositor overlay keeps text independent of the eye render scale.
@@ -101,7 +102,11 @@ public partial class Injector
                     renderListPatched=true;
                 }
             }
-            catch { prepareAndCullPatched=false; renderListPatched=false; }
+            catch
+            {
+                try { harmony.UnpatchSelf(); } catch { }
+                prepareAndCullPatched=false; renderListPatched=false;
+            }
             RenderPipelineManager.endCameraRendering+=Capture;
         }
 
@@ -280,6 +285,9 @@ public partial class Injector
             }
             else
             {
+                int nativeErr=GetLastHudOverlayError();
+                if(nativeErr!=0)
+                    Check((EVROverlayError)nativeErr);
                 // Hand off subsequent HUD updates to the native render thread alongside eye Submit
                 // so the Unity main thread does not stall on OpenVR overlay synchronization.
                 SetHudOverlayTexture(handle,hudPtr);
