@@ -15,20 +15,13 @@ namespace Ugevr
         internal void ResolveTo(EyeTargetSet submission)
         {
             if (ReferenceEquals(this, submission)) return;
-            var previous = RenderTexture.active;
-            bool write = GL.sRGBWrite;
-            try
+            using (new RenderTargetScope(pushMatrix: false))
             {
                 for (int i = 0; i < 2; ++i)
                 {
                     GL.sRGBWrite = submission.Eyes[i].sRGB;
                     Graphics.Blit(Eyes[i], submission.Eyes[i], new Vector2(1, 1), new Vector2(0, 0));
                 }
-            }
-            finally
-            {
-                try { RenderTexture.active = previous; }
-                finally { GL.sRGBWrite = write; }
             }
         }
     }

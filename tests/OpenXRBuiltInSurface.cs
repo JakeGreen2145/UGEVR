@@ -228,13 +228,9 @@ namespace UnityEngine
 #endif
             during(this);
             if (onPreRender != null) onPreRender(this);
-#if UGEVR_OPENXR_DEPTH
             if (afterPreRender != null) afterPreRender(this);
-#endif
         }
-#if UGEVR_OPENXR_DEPTH
-        public static CameraCallback afterPreRender;
-#endif
+        public static CameraCallback afterPreRender = null;
     }
 }
 

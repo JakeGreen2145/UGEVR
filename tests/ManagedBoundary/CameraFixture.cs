@@ -224,6 +224,7 @@ namespace UnityEngine
         public int antiAliasing=1;
         public RenderTextureFormat format;
         public bool IsCreated() { return created; }
+        public virtual System.IntPtr GetNativeTexturePtr() => throw new System.InvalidOperationException("Unexpected native texture read");
         static RenderTexture savedActive;
         public static int ActiveQueries;
         public static bool ThrowActive;

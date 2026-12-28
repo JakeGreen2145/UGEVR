@@ -45,9 +45,11 @@ namespace Ugevr
 #endif
         }
 
-        internal static bool Current(RenderTexture target, IntPtr pointer, int width, int height, bool resolve4x)
+        internal static bool Current(RenderTexture left, RenderTexture right, StereoHandles handles,
+            int width, int height, bool resolve4x)
         {
-            return pointer != IntPtr.Zero && Matches(target, width, height, resolve4x) && target.GetNativeTexturePtr() == pointer;
+            return Matches(left, width, height, resolve4x) && Matches(right, width, height, resolve4x) &&
+                handles.Current(left, right);
         }
 
         internal static void Retire(RenderTexture target)
@@ -270,7 +272,9 @@ namespace Ugevr
                     try { RenderEye(index, target, drawProjection); }
                     finally { Camera.onPreRender -= onPreRenderCheck; }
                     if (drawObserved != 1) return false;
-                    if (lease.Active) lease.CommitLeftEyeIfAuthorized();
+                    if (!lease.Active) return DrawUnchanged();
+                    if (!DrawUnchanged()) return false;
+                    lease.CommitLeftEyeIfAuthorized();
                 }
                 return DrawUnchanged();
             }

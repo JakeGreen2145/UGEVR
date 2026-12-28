@@ -10,10 +10,9 @@ public partial class Injector
     // references are scoped to one pair and never survive on the injector.
     struct OpenVrEyes : IStereoEyePass
     {
-        internal Injector owner;
+        internal OpenVrFrame pair;
+        Injector owner => pair.Owner;
         internal Camera camera;
-        internal long selection;
-        internal ulong pairGeneration, pairFrame;
         internal StereoOptics optics;
         internal object pairPipeline;
         internal bool measurePair, pairCaptureEnabled;
@@ -31,8 +30,7 @@ public partial class Injector
         internal string[] hierarchy;
         internal int copiedEyes;
 
-        public bool Current => owner.callbacks.Running && owner.active && !owner.draining &&
-            owner.generation == pairGeneration && owner.frameId == pairFrame && owner.cameras.Valid(selection);
+        public bool Current => pair.Current;
 
         internal StereoFrameExecutor BeginFrame()
         {
@@ -256,7 +254,7 @@ public partial class Injector
                     if (i == 1 && !owner.farClipReported)
                     {
                         owner.farClipReported = true;
-                        owner.Logger.LogInfo("EYE_FAR_CLIP generation=" + pairGeneration + " frame=" + pairFrame +
+                        owner.Logger.LogInfo("EYE_FAR_CLIP generation=" + pair.Generation + " frame=" + pair.Number +
                             " beforeUnits=" + Number(farClip.Original) + " eyeUnits=" + Number(farClip.Effective) +
                             " unitsPerMeter=" + Number(owner.unitsPerMeter));
                     }

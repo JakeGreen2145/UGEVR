@@ -1,5 +1,38 @@
 namespace Ugevr
 {
+    using System;
+
+    // Native resources may change while Unity keeps the same texture objects.
+    // The transport decides when to sample them, outside the SRP feature loop.
+    internal struct StereoHandles
+    {
+        internal readonly IntPtr Left, Right;
+
+        internal StereoHandles(IntPtr left, IntPtr right)
+        {
+            Left = left;
+            Right = right;
+        }
+
+        internal bool Valid { get { return Left != IntPtr.Zero && Right != IntPtr.Zero && Left != Right; } }
+
+        internal bool Matches(IntPtr left, IntPtr right)
+        {
+            return Valid && Left == left && Right == right;
+        }
+
+#if !UGEVR_DIRECT_IL2CPP
+        internal StereoHandles(UnityEngine.RenderTexture left, UnityEngine.RenderTexture right)
+            : this(left.GetNativeTexturePtr(), right.GetNativeTexturePtr()) { }
+
+        internal bool Current(UnityEngine.RenderTexture left, UnityEngine.RenderTexture right)
+        {
+            return left && right && left.IsCreated() && right.IsCreated() &&
+                Matches(left.GetNativeTexturePtr(), right.GetNativeTexturePtr());
+        }
+#endif
+    }
+
     // Unity cameras and direct IL2CPP targets use the same admission points.
     // Keep both the owner and mutable pass on the stack across callbacks.
     internal interface IStereoPair<T>
