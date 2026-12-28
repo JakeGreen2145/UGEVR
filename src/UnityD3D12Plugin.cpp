@@ -112,14 +112,13 @@ void UNITY_INTERFACE_API RenderVrs(int id, void* data) {
         return;
     }
     if (op) {
-        scene.Restore(list.Get(), token);
-        vrsRestorePending = false;
+        vrsRestorePending = !scene.Restore(list.Get(), token);
         return;
     }
     if (scene.BoundTicket() || vrsRestorePending) {
         // A missing or failed restoration must never let a new eye inherit the old shading image.
-        if (scene.BoundTicket()) scene.Restore(list.Get(), scene.BoundTicket());
-        vrsRestorePending = false;
+        if (scene.BoundTicket()) vrsRestorePending = !scene.Restore(list.Get(), scene.BoundTicket());
+        else vrsRestorePending = false;
         return;
     }
     const auto& eye = slot.eye;

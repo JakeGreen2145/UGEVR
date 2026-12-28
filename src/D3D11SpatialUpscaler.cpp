@@ -1,4 +1,5 @@
 #include "D3D11SpatialUpscaler.h"
+#include <d3d11_1.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <atomic>
@@ -563,8 +564,24 @@ void __stdcall SpatialUpscaleEvent(int eventId) noexcept {
     context->IAGetInputLayout(&savedInputLayout);
     context->IAGetPrimitiveTopology(&savedTopology);
 
+    ComPtr<ID3D11DeviceContext1> context1;
+    context.As(&context1);
+
+    ComPtr<ID3D11Predicate> savedPredicate;
+    BOOL savedPredicateValue = FALSE;
+    context->GetPredication(&savedPredicate, &savedPredicateValue);
+    if (savedPredicate) {
+        context->SetPredication(nullptr, FALSE);
+    }
+
     ComPtr<ID3D11Buffer> savedPsCb;
-    context->PSGetConstantBuffers(0, 1, &savedPsCb);
+    UINT savedPsCbFirst = 0;
+    UINT savedPsCbNum = 0;
+    if (context1) {
+        context1->PSGetConstantBuffers1(0, 1, &savedPsCb, &savedPsCbFirst, &savedPsCbNum);
+    } else {
+        context->PSGetConstantBuffers(0, 1, &savedPsCb);
+    }
 
     {
         SavedShader<ID3D11VertexShader, &ID3D11DeviceContext::VSGetShader, &ID3D11DeviceContext::VSSetShader>
@@ -670,13 +687,25 @@ void __stdcall SpatialUpscaleEvent(int eventId) noexcept {
     savedDsSrvs.Restore();
     savedCsSrvs.Restore();
 
-    context->PSSetConstantBuffers(0, 1, savedPsCb.GetAddressOf());
+    if (context1) {
+        if (savedPsCb) {
+            context1->PSSetConstantBuffers1(0, 1, savedPsCb.GetAddressOf(), &savedPsCbFirst, &savedPsCbNum);
+        } else {
+            ID3D11Buffer* nullCb = nullptr;
+            context1->PSSetConstantBuffers1(0, 1, &nullCb, nullptr, nullptr);
+        }
+    } else {
+        context->PSSetConstantBuffers(0, 1, savedPsCb.GetAddressOf());
+    }
     context->OMSetBlendState(savedBlend.Get(), savedBlendFactor, savedSampleMask);
     context->OMSetDepthStencilState(savedDepth.Get(), savedStencilRef);
     context->RSSetState(savedRasterizer.Get());
     context->RSSetViewports(savedViewportCount, savedViewports);
     context->IASetPrimitiveTopology(savedTopology);
     context->IASetInputLayout(savedInputLayout.Get());
+    if (savedPredicate) {
+        context->SetPredication(savedPredicate.Get(), savedPredicateValue);
+    }
 
     if (pairPending && job.pairTicket == activePairTicket && !pairFailed) {
         pairCompletedMask |= (1u << static_cast<unsigned>(eventId));

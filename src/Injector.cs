@@ -1208,12 +1208,15 @@ public partial class Injector : BaseUnityPlugin
         return true;
     }
 
+    const int BridgeSpatialUpscaleFailed = -19;
+
     bool TryReadCompletedSubmit(out NativeFrameDiagnostics diag)
     {
         if (GetNativeFrameDiagnostics(out diag, NativeFrameDiagnosticsSize)==0 ||
             diag.CompletedSubmitGeneration!=generation || diag.CompletedSubmitFrame!=frameId) return false;
         if (diag.Generation!=generation || diag.Frame!=frameId) throw new InvalidOperationException("Stale OpenVR submission.");
         session?.RecordEyeSubmission(generation, frameId, diag.Status, diag.LeftSubmitError, diag.RightSubmitError);
+        if (diag.Status==BridgeSpatialUpscaleFailed) return true;
         if (diag.Status!=0) throw new InvalidOperationException("Native bridge rejected submit: "+diag.Status);
         if (diag.LeftSubmitError!=0 || diag.RightSubmitError!=0)
             throw new InvalidOperationException("OpenVR submit failed: "+diag.LeftSubmitError+","+diag.RightSubmitError);
@@ -1227,16 +1230,26 @@ public partial class Injector : BaseUnityPlugin
         {
             NativeFrameDiagnostics diag;
             if (!TryReadCompletedSubmit(out diag)) { CheckPhaseTimeout(); return; }
-            submittedPairs=diag.SubmittedPairs;
-            // Both eyes succeeded even if the camera token expired in flight.
-            ObserveVrPair();
-            if(cameras.Submitted(pendingCamera,InputClock()))
+            if (diag.Status==BridgeSpatialUpscaleFailed)
             {
-                lastSubmittedAt=Time.realtimeSinceStartup;
-                AcknowledgePanelSubmit();
+                Logger.LogWarning("VR_DYNRES_UPSCALER native CAS upscale failed on render thread; discarding pair and resuming with Bilinear");
+                useHandoff=false;
+                handoffQueued=false;
+                phase=0;
             }
-            phase=0;
-            if(pairTiming.Submitted!=0) Logger.LogInfo(pairTiming.Report(generation,frameId));
+            else
+            {
+                submittedPairs=diag.SubmittedPairs;
+                // Both eyes succeeded even if the camera token expired in flight.
+                ObserveVrPair();
+                if(cameras.Submitted(pendingCamera,InputClock()))
+                {
+                    lastSubmittedAt=Time.realtimeSinceStartup;
+                    AcknowledgePanelSubmit();
+                }
+                phase=0;
+                if(pairTiming.Submitted!=0) Logger.LogInfo(pairTiming.Report(generation,frameId));
+            }
         }
         if (phase==0)
         {

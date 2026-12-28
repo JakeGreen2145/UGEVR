@@ -1,4 +1,5 @@
 #include "../../src/D3D11SpatialUpscaler.h"
+#include <d3d11_1.h>
 #include <d3dcompiler.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -212,7 +213,7 @@ int main() {
         ComPtr<ID3D11BlendState> bs;
         const D3D11_INPUT_ELEMENT_DESC elem{"POSITION", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, 0,
                                             D3D11_INPUT_PER_VERTEX_DATA, 0};
-        const CD3D11_BUFFER_DESC cbDesc(16, D3D11_BIND_CONSTANT_BUFFER);
+        const CD3D11_BUFFER_DESC cbDesc(512, D3D11_BIND_CONSTANT_BUFFER);
         auto raster = CD3D11_RASTERIZER_DESC(D3D11_DEFAULT);
         raster.ScissorEnable = TRUE;
         const auto depthState = CD3D11_DEPTH_STENCIL_DESC(D3D11_DEFAULT);
@@ -265,11 +266,49 @@ int main() {
         ctx->PSSetShaderResources(3, 1, dstAsSrv.GetAddressOf());
         ctx->VSSetShaderResources(1, 1, dstAsSrv.GetAddressOf());
         ctx->CSSetShaderResources(2, 1, dstAsSrv.GetAddressOf());
-        ctx->PSSetConstantBuffers(0, 1, priorCb.GetAddressOf());
+        ComPtr<ID3D11DeviceContext1> ctx1;
+        ctx.As(&ctx1);
+        constexpr UINT priorCbFirst = 16;
+        constexpr UINT priorCbNum = 16;
+        if (ctx1) {
+            ctx1->PSSetConstantBuffers1(0, 1, priorCb.GetAddressOf(), &priorCbFirst, &priorCbNum);
+        } else {
+            ctx->PSSetConstantBuffers(0, 1, priorCb.GetAddressOf());
+        }
 
-        Check(ugevr::StageSpatialUpscale(0, srcEdge.Get(), dstBindable.Get(), 0.6f), "stage with bound SRV/OM-UAV hazards");
+        // Create a suppressing occlusion predicate (0 pixels rendered -> predicate evaluates false,
+        // so SetPredication(pred, FALSE) suppresses Draw and UpdateSubresource unless CAS disables it).
+        D3D11_QUERY_DESC predDesc{};
+        predDesc.Query = D3D11_QUERY_OCCLUSION_PREDICATE;
+        ComPtr<ID3D11Predicate> suppressingPred;
+        Check(SUCCEEDED(device->CreatePredicate(&predDesc, &suppressingPred)), "create occlusion predicate");
+        ctx->Begin(suppressingPred.Get());
+        ctx->End(suppressingPred.Get());
+        // Clear dstBindable to bright magenta so we prove CAS actually writes output pixels under predication.
+        ComPtr<ID3D11RenderTargetView> clearRtv;
+        Check(SUCCEEDED(device->CreateRenderTargetView(dstBindable.Get(), nullptr, &clearRtv)), "create clear RTV");
+        const float magenta[4] = {1.0f, 0.0f, 1.0f, 1.0f};
+        ctx->ClearRenderTargetView(clearRtv.Get(), magenta);
+        ctx->SetPredication(suppressingPred.Get(), FALSE);
+
+        Check(ugevr::StageSpatialUpscale(0, srcEdge.Get(), dstBindable.Get(), 0.6f), "stage with bound SRV/OM-UAV/predication hazards");
         ugevr::SpatialUpscaleEvent(0);
         Check(ugevr::GetSpatialUpscalerStatus() == ugevr::SpatialUpscalerOk, "draw with prior state ok");
+
+        // Verify predication was restored AND output pixels were actually written (not suppressed!).
+        ComPtr<ID3D11Predicate> actualPred;
+        BOOL actualPredValue = TRUE;
+        ctx->GetPredication(&actualPred, &actualPredValue);
+        Check(actualPred.Get() == suppressingPred.Get() && actualPredValue == FALSE,
+              "restore active D3D11 predication and PredicateValue");
+        ctx->SetPredication(nullptr, FALSE);
+        const auto predPixels = ReadPixels(device.Get(), ctx.Get(), dstBindable.Get());
+        // Right half of edgeInput has RGB=204; magenta sentinel had green == 0.
+        const uint32_t rightPx = predPixels[static_cast<size_t>(dstH / 2) * dstW + (dstW - 4)];
+        const uint8_t rightGreen = static_cast<uint8_t>((rightPx >> 8) & 0xFFu);
+        Check(rightGreen > 180,
+              "CAS disables inherited suppressing predicate so output pixels are actually written");
+        ctx->SetPredication(suppressingPred.Get(), FALSE);
 
         ID3D11RenderTargetView* actualRtvs[2]{};
         ComPtr<ID3D11DepthStencilView> actualDsv;
@@ -285,6 +324,7 @@ int main() {
         ComPtr<ID3D11ShaderResourceView> actualVsSrv1;
         ComPtr<ID3D11ShaderResourceView> actualCsSrv2;
         ComPtr<ID3D11Buffer> actualCb;
+        UINT actualCbFirst = 0, actualCbNum = 0;
         UINT actualStencil{}, actualMask{}, actualVpCount = 2;
         float actualFactor[4]{};
         D3D11_VIEWPORT actualVps[2]{};
@@ -303,7 +343,11 @@ int main() {
         ctx->PSGetShaderResources(3, 1, &actualPsSrv3);
         ctx->VSGetShaderResources(1, 1, &actualVsSrv1);
         ctx->CSGetShaderResources(2, 1, &actualCsSrv2);
-        ctx->PSGetConstantBuffers(0, 1, &actualCb);
+        if (ctx1) {
+            ctx1->PSGetConstantBuffers1(0, 1, &actualCb, &actualCbFirst, &actualCbNum);
+        } else {
+            ctx->PSGetConstantBuffers(0, 1, &actualCb);
+        }
 
         Check(actualRtvs[0] == rtv0.Get() && actualRtvs[1] == rtv1.Get() && actualDsv.Get() == dsv.Get(),
               "restore RTV0, RTV1, and DSV");
@@ -323,6 +367,10 @@ int main() {
         Check(actualLayout.Get() == layout.Get() && actualTopology == topology, "restore IA");
         Check(actualVs.Get() == vs.Get() && actualPs.Get() == ps.Get(), "restore VS/PS");
         Check(actualSrv.Get() == priorSrv.Get() && actualCb.Get() == priorCb.Get(), "restore PS SRV0 and CB0");
+        if (ctx1) {
+            Check(actualCbFirst == priorCbFirst && actualCbNum == priorCbNum,
+                  "restore D3D11.1 PS constant buffer firstConstant and numConstants range");
+        }
 
         // Separately test destination bound as a CS UAV (mutually exclusive with SRVs in D3D11).
         ctx->ClearState();

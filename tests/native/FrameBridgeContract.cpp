@@ -931,11 +931,18 @@ int main(int argc,char** argv) {
         upscaleEvent(0); upscaleEvent(1);
         const uint64_t submitsBeforeFailedCas=calls(1);
         event(1);
-        Check(calls(1)==submitsBeforeFailedCas && status()==BridgeInvalidTextures && upscaleStatus()<0,
-              "failed CAS pair blocks stale OpenVR submit and latches error");
+        diagnostics(&diag,sizeof(diag));
+        Check(calls(1)==submitsBeforeFailedCas && status()==BridgeSpatialUpscaleFailed &&
+              diag.leftSubmitError==0 && diag.rightSubmitError==0 && upscaleStatus()<0,
+              "failed CAS pair blocks stale OpenVR submit with recoverable BridgeSpatialUpscaleFailed");
+        // Verify subsequent Bilinear pair in the SAME session submits cleanly without draining OpenVR!
+        frame(3,24); event(0); event(1);
+        diagnostics(&diag,sizeof(diag));
+        Check(calls(1)==submitsBeforeFailedCas+2 && status()==BridgeOk && diag.completedSubmitFrame==24,
+              "OpenVR session recovers seamlessly on next Bilinear pair after BridgeSpatialUpscaleFailed");
         nonRtvDst->Release();
         const uint64_t submitsAfterCasGate=calls(1);
-        configure(1,0,1,0,0); frame(3,24); event(0); auto* replacement=Texture(device); set(left,replacement);
+        configure(1,0,1,0,0); frame(3,25); event(0); auto* replacement=Texture(device); set(left,replacement);
         right->Release(); left->Release(); replacement->Release(); Check(destroyed==0,"queued and active references survive caller release");
         event(1); Check(calls(1)==submitsAfterCasGate,"replaced textures invalidate pose association"); Check(destroyed==1,"retired texture released by render callback");
         event(3); context->ClearState(); context->Flush(); Check(destroyed==3,"drain releases active and retired textures on render callback");

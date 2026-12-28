@@ -200,6 +200,13 @@ static class DynamicEyeTargetsChecks
               lastFlags0 == 3 && lastFlags1 == 0 && lastSharp == 0.75f,
             "Native adapter stages both eyes with exact sRGB flags and issues both events after prewarm");
 
+        // Post-drain Idle (0) reset must re-prewarm cleanly rather than stranding a retained adapter on Bilinear.
+        status = 0;
+        check(!upscaler.TryUpscalePair(srcL, srcR, dstL, dstR, 0.75f) && prewarmEvents == 2,
+            "Post-drain Idle status triggers a fresh prewarm before re-admitting CAS");
+        check(upscaler.TryUpscalePair(srcL, srcR, dstL, dstR, 0.75f) && stagedCalls == 4 && issuedEvents == 4,
+            "Adapter resumes CAS once post-drain prewarm completes");
+
         // Runtime native fault must latch unavailable and fall back cleanly.
         status = -4;
         check(!upscaler.TryUpscalePair(srcL, srcR, dstL, dstR, 0.75f) && !upscaler.IsAvailable,

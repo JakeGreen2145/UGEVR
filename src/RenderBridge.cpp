@@ -1223,7 +1223,13 @@ static void __stdcall RenderEvent(int eventId) {
     // Consume even a partially failed pair. Retrying one eye under this pose
     // could produce an AlreadySubmitted result or a temporally mixed pair.
     poseReady=false;
-    if(ugevr::ConsumeSpatialUpscalePairFailure()) { Reject(BridgeInvalidTextures); return; }
+    if(ugevr::ConsumeSpatialUpscalePairFailure()) {
+        PresentHook().ClearPendingHandoff();
+        diag.leftSubmitError=0;
+        diag.rightSubmitError=0;
+        Reject(BridgeSpatialUpscaleFailed);
+        return;
+    }
     ID3D11Device* device=nullptr;
     if(!ValidTextures(&device)) { Reject(BridgeInvalidTextures); return; }
     if(FAILED(device->GetDeviceRemovedReason())) { device->Release(); Reject(BridgeDeviceRemoved); return; }
