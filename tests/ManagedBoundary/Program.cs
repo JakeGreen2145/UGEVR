@@ -66,7 +66,7 @@ class Program
         {
             RunSuites("Srp");
             VrPerformancePresetHostChecks.Run(Assert);
-            Console.WriteLine("SRP coordinator, volume, light/shadow, Built-in, renderer-feature, HDRP FrameSettings, PPv2, shadow-handoff, right-eye cull, eye-target parity, camera-stack, dynres-guard & diagnostics checks passed: " + checks);
+            Console.WriteLine("SRP coordinator checks passed: " + checks);
             return;
         }
         if (args.Length == 1 && args[0] == "--eye-target-recovery")
@@ -79,6 +79,7 @@ class Program
         {
             GamepadBindingChecks.CheckMovement(Assert);
             RewiredFiveChecks.CheckMovement(Assert);
+            RewiredFiveChecks.CheckMotionSticks(Assert);
             RewiredFiveChecks.Run(Assert);
             Console.WriteLine("Movement and paired Rewired checks passed: " + checks);
             return;
@@ -228,6 +229,7 @@ class Program
         Assert(OuterCloudGuard.AlreadyDestroyed(cloud),"A destroyed cloud wrapper is distinct from an unassigned reference");
         GamepadBindingChecks.CheckMovement(Assert);
         RewiredFiveChecks.CheckMovement(Assert);
+        RewiredFiveChecks.CheckMotionSticks(Assert);
         Console.WriteLine($"Managed boundary suite passed in {suite.ElapsedMilliseconds} ms ({checks} assertions)");
     }
 

@@ -88,15 +88,13 @@ There is no automatic startup or pass interception.
 
 ## Offline checks
 
-Run `dotnet run --project tests/AuthoringOperations` for default and already-set
+The offline authoring fixture covers default and already-set
 no-write behavior, both modes, exact selector and main-thread admission,
 overlapping scopes, failure after setter and draw effects, external writes,
 and old or destroyed renderers during scene transitions. The tests use a
 Unity stand-in and do not establish visual output in a player.
 
-Build the Release controller and `tests/AuthoringOperations`, then run
-`python -B -m unittest discover -s tests/Authoring -p test_visibility.py`
-to check round-trip persistence against a disposable store and restore the
+The visibility fixture checks round-trip persistence against a disposable store and restores the
 saved selection through the managed host. The fixture observes the original
 renderer state in separate shadow and additional passes and detects material
 slot or sibling writes. It does not verify GPU shadow or additional-pass images.

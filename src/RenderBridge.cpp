@@ -292,6 +292,9 @@ EXPORT int TestIsPresentHookSelfPinned() {
 EXPORT int TestInstallDummyPresentHook() {
     return PresentHook().InstallViaDummySwapChain() ? 1 : 0;
 }
+EXPORT uint64_t TestGetPresentHookDummyDiscoveries() {
+    return PresentHook().GetDummyDiscoveryCount();
+}
 EXPORT void TestUninstallPresentHook() {
     PresentHook().Uninstall();
 }

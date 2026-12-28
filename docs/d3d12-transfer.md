@@ -1,11 +1,5 @@
 # D3D12 stereo transfer for #44
 
-Run the standalone x64 check from the repository root with Visual Studio C++ tools and a Windows SDK.
-
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-D3D12Transfer.ps1
-```
-
 ## Ownership and ordering
 
 Create one `ugevr::d3d12::Transfer` per serialized owner and nonzero generation. Supply a single-node device and its direct queue. Check for `Ready` with `Poll()`. A failed binding or initialization returns `InvalidBinding`. Pass that same queue pointer and generation to `Copy` after both eye writes have been ordered on it. The frame owner must reject stale frame identities and associate every pointer with the generation. A raw resource cannot identify its originating frame or prove which queue rendered it.

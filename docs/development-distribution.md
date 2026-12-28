@@ -75,6 +75,14 @@ For source-side verification, put Python 3 on PATH so the test can generate a di
 
 The verification extracts to a fresh test directory, checks declared hashes and file omissions, starts the extracted controller CLI, and exercises deployment/restoration through the extracted script with a controlled child executable. The child represents a live injector handshake and does not launch Unity, SteamVR, a game or a headset. It verifies that no developer-only source path is needed by the extracted CLI or deployment operation.
 
+The archive check includes a WinForms test. To repeat just that test from a Windows desktop with the .NET 10 SDK, Python and PowerShell 7 on PATH, use a trusted extracted package.
+
+```powershell
+./tests/Test-DesktopLaunchLifecycle.ps1 -PackageRoot ./dist/UGEVR-development-new
+```
+
+The test saves a personal profile through the packaged frontend, then hosts the packaged library form with disposable data and an empty Steam root. It selects a synthetic player, cancels the review, and tests an early exit before the first stereo submission. Two fresh launches exercise approval, simulated rendering, natural exit and restoration. A second library window checks session discovery. During the first successful launch the test cancels a live profile update, approves it on a fresh review and checks the injector acknowledgment. The next launch must start with the saved value. The synthetic player reports injector heartbeats without loading Unity or the deployed plugins.
+
 The checks keep functional package behavior separate from the physical gate. Native/compositor/GPU behavior, actual game lifetime, headset stream readiness and 3 to 5 minutes of physical gameplay remain required evidence.
 
 ## Optional OpenXR D3D11 host

@@ -149,14 +149,8 @@ independent ray/plane intersection, then decodes each retained depth sample
 using the endpoints observed at frame submission. The fixture also checks
 resource replacement, changed source calibration and reset with a fresh owner.
 
-Run from the repository root in Windows PowerShell.
-
-```powershell
-./scripts/Test-OpenXRDepth.ps1
-```
-
 The test substitutes the Unity surface and drives the production
-owner, scheduler, host and handoff through a [scripted test loader](../tests/native/OpenXRTestLoader.cpp) on
+owner, scheduler, host and handoff through a scripted test loader on
 CPU WARP. It intersects rays from asymmetric views with a known plane
 and checks both waited arrays at release. It also covers capability fallback,
 stale resources, skipped frames, timeouts, loss, failed release and drain.

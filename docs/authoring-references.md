@@ -68,7 +68,7 @@ on transitions that reuse indistinguishable object wrappers.
 
 ## Offline checks
 
-Run `dotnet run --project tests/AuthoringOperations` for typed resolution,
+The offline authoring fixture covers typed resolution,
 wrong-type, duplicate, destroyed, stale scene, changed record, and guarded
 restoration cases. Build the Release controller and run
 `python -B -m unittest discover -s tests/Authoring -p test_references.py`

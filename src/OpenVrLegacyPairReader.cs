@@ -14,6 +14,7 @@ namespace Ugevr
         public string Identity;
         public int Axis0Type;
         public double X,Y,Trigger;
+        internal HmdVector3_t Forward;
     }
     public struct LegacyPairSample
     {
@@ -28,6 +29,14 @@ namespace Ugevr
         static readonly uint ControllerStateSize=(uint)Marshal.SizeOf(typeof(VRControllerState_t));
         [ThreadStatic] static StringBuilder serialBuffer;
         static bool Finite(float v) {return !Single.IsNaN(v) && !Single.IsInfinity(v);}
+        // Use the very same joint read as the buttons. OpenVR forward is -Z,
+        // reflected into the injector's +Z tracking basis. Zero means unavailable.
+        internal static HmdVector3_t TrackedForward(TrackedDevicePose_t pose)
+        {
+            if(pose.eTrackingResult!=ETrackingResult.Running_OK) return default(HmdVector3_t);
+            var m=pose.mDeviceToAbsoluteTracking;
+            return new HmdVector3_t {v0=-m.m2,v1=-m.m6,v2=m.m10};
+        }
         static bool FiniteMatrix(HmdMatrix34_t m)
         {
             return Finite(m.m0) && Finite(m.m1) && Finite(m.m2) && Finite(m.m3) &&
@@ -103,6 +112,7 @@ namespace Ugevr
             sample=new LegacyHandSample {Index=index,Role=role,Identity=serial,Axis0Type=kind};reason="context_changed";
             if(!Context(system,sample)) return false;
             if(!FiniteAxis(state.rAxis0.x) || !FiniteAxis(state.rAxis0.y)) {reason="axis0_invalid";return false;}
+            sample.Forward=TrackedForward(pose);
             sample.Available=true;sample.Packet=state.unPacketNum;sample.Pressed=state.ulButtonPressed;sample.X=state.rAxis0.x;sample.Y=state.rAxis0.y;sample.Trigger=state.rAxis1.x;return true;
         }
         static bool Context(CVRSystem system,LegacyHandSample sample)

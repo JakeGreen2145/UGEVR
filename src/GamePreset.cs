@@ -8,6 +8,15 @@ namespace Ugevr
         public const string EnvironmentKey = "UGEVR_GAME_PRESET";
         public const string FirewatchQuickSettingsEnvironmentKey = "UGEVR_FIREWATCH_QUICK_SETTINGS";
 
+        public const string OuterQuickSettingsEnvironmentKey = "UGEVR_OUTER_WILDS_QUICK_SETTINGS";
+        public const string AnalogOuter = "outer-wilds-v1";
+
+        public static bool AllowsOuterQuickSettings(GamePreset preset, bool quickProfileAvailable)
+        {
+            return preset != null && quickProfileAvailable &&
+                (preset.Name == AnalogOuter || preset.Name == RightConfirmOuter);
+        }
+
         public static bool AllowsFirewatchQuickSettings(GamePreset preset, bool quickProfileAvailable)
         {
             return preset != null && preset.Firewatch && quickProfileAvailable;
@@ -45,7 +54,7 @@ namespace Ugevr
                         "170aa58530cefbd07f24b1a10c95bb8cc1dde8cb36642627d1e4d976fa92d7c0",
                         RenderPreset.CopyEyeFov, "1.25", "1.25");
                 case RightConfirmOuter:
-                case "outer-wilds-v1":
+                case AnalogOuter:
                     return new GamePreset(name, "753640", "OuterWilds.exe",
                         "622d709d1cc428f28526904219e4a9764850f012e9f859c4356f16f5ef9b0265",
                         RenderPreset.Flush, "0.75", "0.875");

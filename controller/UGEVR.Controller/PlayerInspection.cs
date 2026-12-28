@@ -12,6 +12,7 @@ namespace UGEVR.Controller;
 
 internal sealed class InspectionBudget
 {
+    // Keep room for 336 managed DLLs alongside the 48 fixed artifact probes.
     public const int MaximumFiles = 384, MaximumDirectoryEntries = 1024, MaximumOutput = 524288;
     public const long MaximumFileBytes = 134217728, MaximumTotalBytes = 536870912;
     readonly Stopwatch clock = Stopwatch.StartNew();
@@ -298,7 +299,7 @@ internal sealed partial class PlayerInspection
             throw new InvalidOperationException($"Loader preflight refused ({product.State}). Use a clean copy or restore the exact x64 Mono package. Do not mix loaders.");
         bool unity = inspection.artifacts.Any(a => a.Role == "unity_player_module" && a.State != "absent");
         loader = "development_helper";
-        if (unity || product.State == "mono_pinned" || distribution != null && HasStartupFiles(distribution))
+        if (unity || product.State == "mono_pinned" || distribution != null && RequiresPayloadCheck(distribution))
         {
             if (gameRoot != null && !Path.TrimEndingDirectorySeparator(gameRoot).Equals(inspection.root, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Deploy the loader beside the selected player executable.");
@@ -309,7 +310,7 @@ internal sealed partial class PlayerInspection
         // inputs separately so that a valid loader cannot mask a backend swap.
         backend = inspection.artifacts.Where(a => a.Role is "selected_executable" or "unity_player_module"
             or "mono_runtime_candidate" or "managed_inventory" or "il2cpp_native_candidate"
-            or "il2cpp_metadata_candidate" or "interop_wrapper_candidate")
+            or "il2cpp_metadata_candidate" or "interop_wrapper_candidate" or "unhollower_candidate")
             .OrderBy(a => a.Path, StringComparer.Ordinal).Select(a => (a.Path, a.Sha256)).ToArray();
         return adapter;
     }

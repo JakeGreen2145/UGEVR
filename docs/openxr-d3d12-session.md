@@ -18,10 +18,6 @@ Prefer completing Stop before disposing the owner. If disposal happens first, th
 
 ## Offline checks
 
-```powershell
-powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\Test-OpenXRD3D12Session.ps1
-```
-
 Windows build 26300, CPU WARP 10.0.26100.10248, MSVC x64 14.29.30133, SDK 10.0.16299.0, C++17 /O2 /MD /W4 /WX. Scripted ABI callbacks check the binding, creation parameters, adapter and queue refusal, partial creation, begin and image enumeration failures, event gating, stale generations, failed image wait and independent cleanup outcomes. Queue gates hold actual WARP copies through STOPPING, loss, owner destruction and explicit stop. The test checks retained references, ordered destruction and both 13 by 7 RGBA8 eye patterns after unblocking.
 
 No live loader or runtime, Unity handoff, game, hardware GPU or headset was exercised. Signal failure, device removal, cross-device queues, resize and other formats remain unverified here. This standalone source check changes no compatibility claim.

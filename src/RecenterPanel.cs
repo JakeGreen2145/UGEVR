@@ -336,6 +336,11 @@ namespace Ugevr
             held=eitherDown;
             if (eitherDown || Pressed==PanelAction.None) return PanelAction.None;
             PanelAction action=contextPress ? (EditingPlacement ? PanelAction.Cancel : PanelAction.Close) : Pressed;
+            return Activate(action, now, commands);
+        }
+
+        PanelAction Activate(PanelAction action, double now, PoseCommands commands)
+        {
             if (action == PanelAction.PreviewFixed || action == PanelAction.PreviewFollow)
             {
                 Hover=Pressed=PanelAction.None;
@@ -373,6 +378,74 @@ namespace Ugevr
             {
                 if (commands.HasShortcut) return PanelAction.None;
                 commands.RequestShortcut(now,false,true);
+            }
+            return action;
+        }
+
+        // Follow the authored button grid. Use the same hit policy as a ray, including
+        // disabled actions, pending requests, restart-only rows and contextual help.
+        int profileIndex;
+        internal void RequireNeutralNavigation() => navigationArmed = false;
+
+        internal void StartProfileNavigation()
+        {
+            ProfileAvailable = true;
+            profileIndex = 1;
+            Hover = PanelAction.Profiles;
+        }
+
+        PanelAction FocusProfile(ControlledPanelNavigation input)
+        {
+            ProfileFocus = PanelAction.None;
+            RestartFocus = -1;
+            ProfileHelp = null;
+            bool left = input == ControlledPanelNavigation.Left, right = input == ControlledPanelNavigation.Right;
+            bool up = input == ControlledPanelNavigation.Up, down = input == ControlledPanelNavigation.Down;
+            if (!EditingProfile)
+            {
+                if (left && profileIndex > 0) --profileIndex;
+                if (right && profileIndex < 2) ++profileIndex;
+                return profileIndex == 0 ? PanelAction.Recenter : profileIndex == 1 ? PanelAction.Profiles : PanelAction.Close;
+            }
+            if (EditingRestart)
+            {
+                // Negative indices are the five read-only rows above Live/Review/Close.
+                if (up && RestartRows != null) profileIndex = Math.Max(-5, Math.Min(0, profileIndex) - 1);
+                if (down && profileIndex < 0) ++profileIndex;
+                if (profileIndex < 0) return HitProfile(Margin, RestartRowTop + (profileIndex + 5) * RestartRowHeight);
+                if (left && profileIndex > 0) --profileIndex;
+                if (right && profileIndex < 2) ++profileIndex;
+                return HitProfile(ProfileButtonLeft(profileIndex == 2 ? 3 : profileIndex), RestartButtonTop);
+            }
+            if (up) profileIndex = profileIndex >= 4 ? profileIndex - 4 : -1;
+            if (down && profileIndex < 4) profileIndex = profileIndex < 0 ? 3 : profileIndex + 4;
+            if (profileIndex < 0) return HitProfile(RestartTabLeft, RestartTabTop);
+            if (left && profileIndex % 4 > 0) --profileIndex;
+            if (right && profileIndex % 4 < 3) ++profileIndex;
+            return HitProfile(ProfileButtonLeft(profileIndex), ProfileButtonTop(profileIndex));
+        }
+
+        internal PanelAction NavigateProfile(long trackingGeneration, long pointerId, long currentFrame,
+            ControlledPanelNavigation input, bool heldInput, double now, PoseCommands commands)
+        {
+            if (!Advance(trackingGeneration, pointerId, currentFrame, ProfileAvailable && commands != null, now))
+                return PanelAction.None;
+            if (!heldInput) navigationArmed = true;
+            if (!navigationArmed) input = ControlledPanelNavigation.None;
+            if (input != ControlledPanelNavigation.None) navigationArmed = false;
+            Hover = FocusProfile(input);
+            if (input == ControlledPanelNavigation.Back)
+            {
+                if (EditingRestart && !ProfileRequestPending) Hover = PanelAction.ShowLive;
+                else Hover = PanelAction.Close;
+            }
+            else if (input != ControlledPanelNavigation.Submit || Hover == PanelAction.None) return PanelAction.None;
+
+            var action = Activate(Hover, now, commands);
+            if (action == PanelAction.Profiles || action == PanelAction.ShowRestart || action == PanelAction.ShowLive)
+            {
+                profileIndex = 0;
+                Hover = FocusProfile(ControlledPanelNavigation.None);
             }
             return action;
         }

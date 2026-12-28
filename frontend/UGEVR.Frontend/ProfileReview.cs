@@ -86,23 +86,31 @@ internal static partial class Program
             Console.WriteLine("Cancelled. No command sent.");
             return 2;
         }
-        if (RequireActive(await ReadStatus(directory, target), "Apply") != revision)
-            throw new IOException("Command revision changed. Review again.");
-        var digest = plan["plan_sha256"];
-        var (exit, output) = await Query(25, ["profile", "apply", .. arguments, "--expected-plan", digest, "--timeout-seconds", "5"]);
-        var receipt = FlatYaml.Parse(output);
-        if (receipt.TryGetValue("error", out var error)) throw new IOException(error);
-        if (Identify(receipt) != target) throw new IOException("Session identity changed during apply.");
-        if (exit == 4)
+        var acknowledged = await ApplyReviewedProfile(arguments, directory, target, revision, plan["plan_sha256"]);
+        if (acknowledged == null)
         {
             Console.WriteLine("Command pending. Inspect the session before another review.");
             return 4;
         }
+        Console.WriteLine($"Settings acknowledged at revision {acknowledged}.");
+        return 0;
+    }
+
+    static async Task<string?> ApplyReviewedProfile(string[] arguments, string directory, Identity target, long revision,
+        string digest)
+    {
+        if (!ProfileStore.ValidHash(digest)) throw new IOException("Invalid profile plan. Review again.");
+        if (RequireActive(await ReadStatus(directory, target), "Apply") != revision)
+            throw new IOException("Command revision changed. Review again.");
+        var (exit, output) = await Query(25, ["profile", "apply", .. arguments, "--expected-plan", digest, "--timeout-seconds", "5"]);
+        var receipt = FlatYaml.Parse(output);
+        if (receipt.TryGetValue("error", out var error)) throw new IOException(error);
+        if (Identify(receipt) != target) throw new IOException("Session identity changed during apply.");
+        if (exit == 4) return null;
         if (exit != 0 || receipt["operation_result"] != "acknowledged" || receipt["applied_plan_sha256"] != digest ||
             receipt["requested_revision"] != receipt["acknowledged_revision"] ||
             RequireActive(receipt, "Apply") <= revision)
             throw new IOException("Missing matching acknowledgement. Inspect the session before another review.");
-        Console.WriteLine($"Settings acknowledged at revision {receipt["acknowledged_revision"]}.");
-        return 0;
+        return receipt["acknowledged_revision"];
     }
 }

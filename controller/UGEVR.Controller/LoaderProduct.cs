@@ -48,11 +48,24 @@ internal sealed partial class PlayerInspection
         return false;
     }
 
+    static bool PlayerFile(string path)
+    {
+        string name = Path.GetFileName(path);
+        return name.EndsWith("_Data", StringComparison.OrdinalIgnoreCase) ||
+            DisallowedPayloadNames.Contains(name, StringComparer.OrdinalIgnoreCase);
+    }
+
+    // A backend-only payload must not take the non-player helper shortcut.
+    internal static bool RequiresPayloadCheck(string directory)
+    {
+        if (HasStartupFiles(directory)) return true;
+        var probe = new PlayerInspection(Path.Combine(directory, "winhttp.dll"));
+        return probe.Entries(directory).Any(PlayerFile) || !probe.discoveryComplete;
+    }
+
     string IntendedProduct(EngineAdapterFacts adapter) => adapter.Route switch
     {
         "mono_candidate" when product.State is "mono_pinned" or "absent" => MonoProduct,
-        "il2cpp_host_unavailable" when product.State is "diagnostic_pins_only" or "absent"
-            => adapter.Il2Cpp!.DiagnosticLoader,
         _ => "unavailable"
     };
 
@@ -99,24 +112,32 @@ internal sealed partial class PlayerInspection
         }
         var foreign = foreignList.Count == 0 ? [] : foreignList.ToArray();
 
-        bool v6 = false;
+        // BepInEx 6 pre.1 uses Unhollower and bundled Mono. Its generated
+        // assemblies cannot establish Il2CppInterop or game-owned Mono APIs.
+        List<string> legacy = [];
+        foreach (string path in Il2CppPreflight.UnhollowerPaths)
+            if (Inspect(path, "unhollower_candidate", "bytes").State != "absent") legacy.Add(path);
+        bool interop = Read("BepInEx/interop/Il2Cppmscorlib.dll").State != "absent"
+            || Read("BepInEx/interop/UnityEngine.CoreModule.dll").State != "absent"
+            || Read("dotnet/coreclr.dll").State != "absent";
+        bool v6 = legacy.Count != 0;
         for (int i = 0; i < extra.Length; ++i)
         {
             string p = extra[i];
-            if (p.EndsWith("/BepInEx.Core.dll", StringComparison.OrdinalIgnoreCase)
-                || p.Contains("/Il2CppInterop.", StringComparison.OrdinalIgnoreCase)
+            if (p.EndsWith("/BepInEx.Core.dll", StringComparison.OrdinalIgnoreCase)) v6 = true;
+            if (p.Contains("/Il2CppInterop.", StringComparison.OrdinalIgnoreCase)
                 || p.EndsWith("/BepInEx.Unity.IL2CPP.dll", StringComparison.OrdinalIgnoreCase))
             {
-                v6 = true;
+                interop = true;
                 break;
             }
         }
-        if (!v6)
-            v6 = Read("BepInEx/interop/UnityEngine.CoreModule.dll").State != "absent"
-                || Read("dotnet/coreclr.dll").State != "absent";
+        v6 |= interop;
         bool plugin = Read(Injector).State != "absent";
         if (!discoveryComplete) return new("incomplete", null, [], []);
         if (foreign.Length != 0 || (v6 && (v5 || plugin))) return new("mixed_or_foreign", null, [], foreign);
+        if (legacy.Count != 0)
+            return new(interop ? "mixed_or_foreign" : "partial_or_unknown", null, [], legacy.ToArray());
         if (v6)
         {
             var probe = Il2CppPreflight.Describe(artifacts);
@@ -178,29 +199,8 @@ internal sealed partial class PlayerInspection
         LoaderProduct loader;
         try
         {
-            if (distribution)
-            {
-                var dirEntries = probe.Entries(directory);
-                for (int i = 0; i < dirEntries.Length; ++i)
-                {
-                    var name = Path.GetFileName(dirEntries[i]);
-                    if (name == null) continue;
-                    bool disallowed = name.EndsWith("_Data", StringComparison.OrdinalIgnoreCase);
-                    if (!disallowed)
-                    {
-                        for (int j = 0; j < DisallowedPayloadNames.Length; ++j)
-                        {
-                            if (name.Equals(DisallowedPayloadNames[j], StringComparison.OrdinalIgnoreCase))
-                            {
-                                disallowed = true;
-                                break;
-                            }
-                        }
-                    }
-                    if (disallowed)
-                        throw new InvalidOperationException("Loader preflight refused player backend files in the distribution.");
-                }
-            }
+            if (distribution && probe.Entries(directory).Any(PlayerFile))
+                throw new InvalidOperationException("Loader preflight refused player backend files in the distribution.");
             loader = probe.ReadProduct();
             if (loader.State == "mono_pinned" &&
                 probe.Inspect(Injector, "injector", "pe") is { State: "observed", Pe.Managed.AssemblyName: "UnityVRInjector" })

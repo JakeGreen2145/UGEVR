@@ -53,7 +53,7 @@ assigning a replacement or a dead asset. Use the existing
 errors when both occur. Stop using the scope after an exception.
 
 This boundary stores no asset choice and has no automatic startup hook.
-`dotnet run --project tests/AuthoringOperations` exercises default and
+The offline authoring fixture exercises default and
 already-set no-write behavior, shared references, both ownership directions,
 partial setter and draw failures, conflicting slots, changed slot counts,
 and a destroyed original material against a Unity stand-in.

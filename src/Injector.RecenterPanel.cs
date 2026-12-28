@@ -14,6 +14,7 @@ namespace Ugevr
         public RigidPose? Wrist;
         public bool Exclusive, Down, ContextDown;
         public ControlledPanelNavigation Navigation;
+        internal bool NavigationHeld { get; set; }
     }
 
     public delegate ControlledPanelPointer ReadControlledPanelPointer(ulong generation, ulong frame, RigidPose head);
@@ -145,7 +146,9 @@ namespace Ugevr
 
 public partial class Injector
 {
+    // Production menu consent does not authorize the public extension API.
     Thread panelThread;
+    Thread ProductionPanelThread { get; set; }
     Action ReleaseProductionPanelInput { get; set; }
     ReadControlledPanelPointer panelReader;
     ControlledPanelMenu panelMenu;
@@ -218,9 +221,9 @@ public partial class Injector
         bool settings, bool navigation, bool liveProfiles)
     {
         const ControlledPanelMenuButtons known = ControlledPanelMenuButtons.Keyboard | ControlledPanelMenuButtons.StickClick;
-        if (Thread.CurrentThread != panelThread || reader == null || panelReader != null || readingPanel ||
+        if (Thread.CurrentThread != (liveProfiles ? ProductionPanelThread : panelThread) || reader == null || panelReader != null || readingPanel ||
             panelMenu != null || (settings && session == null) || (navigation && !settings) ||
-            (liveProfiles && (!settings || navigation || session.QuickProfiles == null)) ||
+            (liveProfiles && (!settings || session.QuickProfiles == null)) ||
             reserved == ControlledPanelMenuButtons.None || (reserved & ~known) != 0 ||
             reader.GetInvocationList().Length != 1 || !PanelEligible() || !RecenterPanelStereo.Supported)
             return null;
@@ -230,8 +233,12 @@ public partial class Injector
             () =>
             {
                 if (menuPanelOpen) ResetPanel();
-                else menuPanelOpen = settings && !liveProfiles
-                    ? OpenControlledPanelSettings(reader, navigation) : OpenControlledPanel(reader);
+                else if (liveProfiles)
+                {
+                    menuPanelOpen = OpenPanel(reader, session.AppliedPanelPlacement, 1, 1, ProductionPanelThread);
+                    if (menuPanelOpen) panelNavigation = navigation;
+                }
+                else menuPanelOpen = settings ? OpenControlledPanelSettings(reader, navigation) : OpenControlledPanel(reader);
             },
             () => { if (menuPanelOpen) ResetPanel(); },
             () => panelMenu = null);
@@ -271,7 +278,13 @@ public partial class Injector
     public bool OpenControlledPanel(ReadControlledPanelPointer reader, ControlledPanelPlacement placement,
         double distanceMeters, double scale)
     {
-        if (Thread.CurrentThread != panelThread || reader == null || panelReader != null ||
+        return OpenPanel(reader, placement, distanceMeters, scale, panelThread);
+    }
+
+    bool OpenPanel(ReadControlledPanelPointer reader, ControlledPanelPlacement placement,
+        double distanceMeters, double scale, Thread owner)
+    {
+        if (Thread.CurrentThread != owner || reader == null || panelReader != null ||
             readingPanel || reader.GetInvocationList().Length != 1 || !PanelEligible()) return false;
         if (placement != ControlledPanelPlacement.Fixed && placement != ControlledPanelPlacement.HeadFollow &&
             placement != ControlledPanelPlacement.Wrist) return false;
@@ -457,16 +470,21 @@ public partial class Injector
             {
                 panelSuspended = false;
                 if (panelAuthoringLines != null) panel.OpenDetails(panelAuthoringLines);
-                if (panelNavigation) panel.StartPlacementNavigation(panelPlacement);
+                if (panelNavigation && panelEditingPlacement) panel.StartPlacementNavigation(panelPlacement);
+                else if (panelNavigation) panel.StartProfileNavigation();
             }
             return;
         }
         panel.Move(anchor);
         var quickProfiles = session.QuickProfiles;
-        panel.ProfileAvailable = !panel.ShowingDetails && quickProfiles != null && !panelEditingPlacement && !panelNavigation && !panelWristGaze;
+        panel.ProfileAvailable = !panel.ShowingDetails && quickProfiles != null && !panelEditingPlacement && !panelWristGaze;
         if (panel.ProfileAvailable && panel.EditingProfile)
         {
+            bool wasPending = quickProfiles.Pending;
             quickProfiles.Poll();
+            // This sample was taken before the player could see the new values.
+            if (panelNavigation && wasPending && !quickProfiles.Pending)
+                panel.RequireNeutralNavigation();
             panel.ProfileStatus = quickProfiles.Status;
             panel.ProfileRequestPending = quickProfiles.Pending;
             panel.RestartRows = quickProfiles.RestartRows;
@@ -479,8 +497,10 @@ public partial class Injector
             panel.CanSaveTilt = quickProfiles.CanSave;
             panel.CanToggleTilt = quickProfiles.CanToggle;
         }
-        var action = panelNavigation
-            ? panel.Navigate((long)generation, pointer.Source, (long)frameId, pointer.Navigation, panelTime)
+        var action = panelNavigation && !panelEditingPlacement
+            ? panel.NavigateProfile((long)generation, pointer.Source, (long)frameId, pointer.Navigation,
+                pointer.NavigationHeld, panelTime, poseCommands)
+            : panelNavigation ? panel.Navigate((long)generation, pointer.Source, (long)frameId, pointer.Navigation, panelTime)
             : panel.Sample((long)generation, pointer.Source, (long)frameId,
                 true, pointer.Aim, pointer.Down, pointer.ContextDown, panelTime, poseCommands);
         if (panel.ProfileAvailable)

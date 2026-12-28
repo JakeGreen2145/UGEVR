@@ -4,11 +4,25 @@ The [test game presets](session-controller.md#test-game-presets) select paired i
 
 Set `GameplayInputProfile` under `[Input]` in the game’s `BepInEx/config/dev.codex.unityvrinjector.cfg` before starting a controller-owned session. The default `none` leaves the existing timed diagnostics unchanged. Select one exact mapping. Keep `AllowOpenVrGamepadDiagnostic`, `AllowRewiredInputDiagnostic` and `AllowEngineInputExperiment` off. A conflicting input diagnostic or unknown gameplay profile refuses the paired route. Image capture is optional.
 
-## Firewatch Quick Settings
+## In-headset Quick Settings
 
-Use `--firewatch-quick-settings true` with a verified Firewatch game preset and its stored profile (`--game-id steam:383870 --storage-root PATH`). The preset selects the paired Rewired mapping and refuses conflicting input diagnostics. Use the stored profile directly. Session overlays and provider launches remain ineligible. The flag applies only to the new session and leaves profile settings unchanged. For a prepared game configuration, `EnableFirewatchQuickSettings = true` under `[Input]` remains an opt-in for the same eligible route. The Built-in OpenVR route reserves the right stick click on the admitted Rewired pair. Click the stick to open or close the panel, then aim and use the right trigger to select. The owned Rewired feed stays neutral while the panel is open and until both hands return to neutral after closing. Focus or input ownership loss closes the panel and releases the feed through its normal teardown.
+The desktop launch review offers an unchecked Quick Settings option for the matching executable, build fingerprint, Steam game ID and saved personal or shared game profile. Selecting it also enables that game's rendering preset and paired input for this launch. Unset tracking and render scale values inherit the preset defaults. Session overlays, provider launches and simultaneous input experiments are ineligible.
 
-Quick Settings uses the same controller review, apply, and save requests as the controlled fixture. Closing the panel leaves acknowledged live changes active for the session. Save persists acknowledged values explicitly. Review and Apply can restore the saved live values, subject to the existing mixed-plan refusal. Physical controller interaction in the retail title still requires verification.
+For a controller launch, use the matching [game preset](session-controller.md#test-game-presets), `--game-id steam:ID --storage-root PATH` and the corresponding flag below. A prepared installation can instead opt in under `[Input]` for the same eligible preset. No extension switch is needed.
+
+| Game and Steam ID | Desktop preset | Controller flag | Prepared configuration |
+| --- | --- | --- | --- |
+| Firewatch 383870 | `firewatch-observed-v1` | `--firewatch-quick-settings true` | `EnableFirewatchQuickSettings = true` |
+| Outer Wilds 753640 | `outer-wilds-v1` | `--outer-wilds-quick-settings true` | `EnableOuterWildsQuickSettings = true` |
+
+The controller also accepts the other Firewatch game presets and `outer-wilds-right-confirm-v1` with the corresponding game flag. The menu requires the Built-in OpenVR path with standing tracking and the admitted controller pair.
+
+- Click the right stick to open or close. In Firewatch, aim at a button and press and release the right trigger.
+- In Outer Wilds, move the right stick horizontally or vertically and pull the right trigger to select. Release the controls between actions. Click the left trigger to leave Restart or close the menu. The owned Unity Input System gamepad stays neutral while the menu is open, including camera and game menu shortcuts. Both hands must return to neutral before gameplay resumes.
+- Select **Live** to review tilt, world scale and the loaded camera slot. Changes affect the session. A tracking command can close the panel while it waits for a valid pose. Reopen Live to check the result, then select **Review** to refresh the values. **Apply** restores reviewed saved values. **Save Profile** explicitly persists acknowledged live values. Plans with restart-only changes block live edits. Move up from the top row to inspect **Restart**.
+- Focus or ownership loss closes the panel. Follow the paired input recovery rules below. If a result is unknown, review the current values before retrying.
+
+Automated tests cover simulated controller input and session files. Physical controls and retail game behavior still require verification.
 
 ## Camera changes during gameplay
 
@@ -82,6 +96,36 @@ RewiredReleaseOnConfirmCamera = Main Camera
 With Continue already highlighted, move the right stick briefly, release it, then tap right A. The stick motion made the controller active in testing. A alone could leave the title unchanged. Release both hands during loading. Wait for stable rendering and three fresh neutral samples. Move with the left stick, aim with the right and use the trigger to pick up or load gear. Right A confirms the narrative option. After a VR restart, check the displayed page before pressing A again. The first press registered without advancing the page in one test. Navigation between multiple choices has not been validated.
 
 The profile adds right OpenVR A as a sixth axis targeting Rewired action 23 (`ConfirmButton`). It keeps the trigger on action 36 (`DialogDownButton`). Physical bindings can differ. The title camera setting causes release after a successful controller update carrying Confirm. It does not prove the game acted on the input. The loading camera also blocks admission and requests release if the controller is still active. In Firewatch that camera alone appeared too late for safe removal. A new device requires clean removal, at least two seconds of delay, stable non-loading camera submissions and the original controller identities at neutral. The handoff increments `resumeCount`. If the old context was already lost, restart the session. Do not retry an unconfirmed removal against a replacement manager.
+
+## Grip motion controls
+
+With a [Firewatch or Outer Wilds game preset](session-controller.md#test-game-presets) on Mono OpenVR, you can use either hand as an analog stick. Both options default to off. Set the following in the game's `BepInEx/config/dev.codex.unityvrinjector.cfg` before launch. You can enable either option independently. The controller must expose the OpenVR Grip button on each hand you enable.
+
+```ini
+[Input]
+MotionGripMove = true
+MotionGripLook = true
+MotionDeadzoneDegrees = 4
+MotionFullScaleDegrees = 30
+MotionInvertLookY = false
+```
+
+Leave `NativeInputRouting` disabled and check for an override in `UGEVR_NATIVE_INPUT_ROUTING`. When native fallback is enabled at launch, it owns the grip buttons and motion controls stay off.
+
+Start with both grips released and sticks centered. Once the feed is active, point the controller comfortably forward and hold grip to set its center.
+
+| Hold | Turn the hand left or right | Tilt the hand down or up |
+| --- | --- | --- |
+| Left grip | Strafe | Walk forward or backward |
+| Right grip | Turn | Look down or up |
+
+Hold the angle to keep moving or turning. Return to center or release grip to stop. Center that stick before switching back to it. Re-grip to choose a new center. The deadzone accepts 1–15 degrees. Full scale accepts 10–60 degrees and must exceed the deadzone. Increase it for gentler response. Invalid ranges leave the ordinary controls in place. Vertical inversion applies only to motion look.
+
+The adapter sends the owned gamepad sticks in Outer Wilds and Rewired movement and look actions 29–32 in Firewatch. Firewatch's UI axes still follow the physical stick. Release grips in game menus, especially in Outer Wilds where the game can reuse stick axes. The game controls speed, sensitivity and aiming. This mapping provides continuous stick input without changing the player movement reference, camera transforms or weapon rays. It needs neither native fallback routing nor the native comfort controller. A standalone gameplay profile or timed diagnostic cannot enable it.
+
+Injector panel capture, camera shortcuts, degraded tracking or a gap over 200 ms interrupt held motion. Release grip and center the stick before trying again. Pointing nearly vertically or moving more than 90 degrees from center also cancels that hand. Full pose loss, focus loss, disable and shutdown follow the [paired feed lifetime](#lifetime).
+
+Run `dotnet run --project tests/ManagedBoundary -c Release -- --movement` for scripted OpenVR samples, gamepad state after input updates and Rewired actions after callbacks. Physical grip bindings, game consumption and comfort still need live verification.
 
 ## Camera shortcuts
 

@@ -32,7 +32,7 @@ after detach or failure.
 
 ## Offline checks
 
-Run `python -B tests/CameraMount/run.py`. The managed fixture independently
+The managed fixture independently
 checks the world-space muzzle and collider-child centers before, during, and
 after the scope. It checks stale approvals, wrong owner and thread, repeated
 steps, restored state, and preservation of a foreign position edit after a

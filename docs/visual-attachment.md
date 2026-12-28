@@ -72,7 +72,7 @@ The snapshot describes the records at read time. It grants no permission and act
 
 ## Checks and limits
 
-Build with `dotnet build controller/UGEVR.Controller -c Release` and run `python -m unittest discover -s tests/Authoring -p test_attachments.py` for offline attachment checks. Run `dotnet run --project tests/VisualAttachment -c Release` for controlled checks with a Unity stand-in. The two net35 reference builds check API compatibility only. No player, GPU, tracking runtime, gameplay behavior or physical device is qualified here. Session wiring, game-state attachments, mounts and material controls remain separate work.
+Build with `dotnet build controller/UGEVR.Controller -c Release` and run `python -m unittest discover -s tests/Authoring -p test_attachments.py` for offline attachment checks. The two net35 reference builds check API compatibility only. No player, GPU, tracking runtime, gameplay behavior or physical device is qualified here. Session wiring, game-state attachments, mounts and material controls remain separate work.
 
 ## Controlled stored-rule host
 
@@ -204,7 +204,7 @@ the explicit `HmdAttachmentProfile` or `RebindingVisualAttachment`
 overload. A named snapshot must carry the expected role. Detach or removal
 in the attachment role does not remove or authorize the mount.
 
-`dotnet run --project tests/VisualAttachment` uses the managed ABI callback
+The attachment fixture uses the managed ABI callback
 with synthetic poses.
 
 ## Preview and save a new HMD calibration
@@ -291,5 +291,4 @@ available for separate review through the controller if it was only changed.
 Reset writes neither a transform nor the store, and it preserves the frame
 watermark. The next eligible draw uses the saved calibration and restores the
 then-current game pose. Other targets and calibration sources are outside its
-scope. The stand-in checks are included in
-`dotnet run --project tests/VisualAttachment -c Release`.
+scope.

@@ -567,15 +567,16 @@ namespace Ugevr
                 (action == "scale-up" && !CanScaleUp) || (action == "scale-down" && !CanScaleDown)) return;
             var id = Guid.NewGuid().ToString("N");
             var temp = requestPath + "." + id;
+            // A failed refresh must not leave a previous review actionable.
+            CanApply = CanSave = CanToggle = CanScaleUp = CanScaleDown = false;
+            if (action == "restart") RestartRows = null;
             try
             {
                 File.WriteAllText(temp, run + "|" + id + "|" + action + "|" + ((action == "review" || action == "restart") ? "-" : digest));
                 File.Move(temp, requestPath);
                 pending = id;
-                if (action == "restart") RestartRows = null;
                 deadline = DateTime.UtcNow.AddSeconds(8);
                 Status = "PENDING";
-                CanApply = CanSave = CanToggle = CanScaleUp = CanScaleDown = false;
             }
             catch (IOException) { Status = "UNAVAILABLE"; }
             catch (UnauthorizedAccessException) { Status = "UNAVAILABLE"; }

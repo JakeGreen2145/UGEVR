@@ -9,11 +9,12 @@ internal sealed class DesktopLaunchDialog : Form
 {
     readonly ToolTip help = new();
 
-    readonly CheckBox? firewatchQuickSettings;
-    internal bool FirewatchQuickSettings => firewatchQuickSettings?.Checked == true;
+    readonly CheckBox? quickSettings;
+    readonly QuickSettingsTarget? offeredMenu;
+    internal QuickSettingsTarget? QuickSettings => quickSettings?.Checked == true ? offeredMenu : null;
 
     internal DesktopLaunchDialog(string executable, ProfileResolution profile, IReadOnlyList<string> diagnostics,
-        bool offerFirewatchQuickSettings, Font? font = null, bool deploy = false)
+        QuickSettingsTarget? offer, Font? font = null, bool deploy = false)
     {
         if (font != null) Font = font;
         Text = "Launch in VR";
@@ -32,13 +33,17 @@ internal sealed class DesktopLaunchDialog : Form
             Text = deploy
                 ? "Temporary setup for this launch. UGEVR will add its loader and VR files beside the game, then remove unchanged files it added when the game exits. Conflicting files stop launch."
                 : "Using the existing VR installation. UGEVR will check it before starting the game." });
-        if (offerFirewatchQuickSettings)
+        if (offer != null)
         {
-            firewatchQuickSettings = new CheckBox { AutoSize = true, Text = "Enable Firewatch Quick Settings for this launch" };
-            list.Controls.Add(firewatchQuickSettings);
+            offeredMenu = offer;
+            quickSettings = new CheckBox { AutoSize = true, Text = $"Enable {offer.Title} Quick Settings for this launch" };
+            list.Controls.Add(quickSettings);
+            string controls = offer.SteamAppId == "383870"
+                ? "Uses paired Rewired controllers. Aim and pull the right trigger to select."
+                : "Adds a Unity Input System gamepad for the paired controllers. Move the right stick to navigate, pull the right trigger to select and click the left trigger to go back.";
             list.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(530, 0),
-                Text = "Uses the tested Firewatch rendering preset and paired Rewired controllers. The preset fills unset tracking and render scale values. " +
-                    "The panel reserves the right stick click and pauses gameplay input while open. " +
+                Text = $"Uses {offer.Preset} to fill unset tracking and render scale values. {controls} " +
+                    "Click the right stick to open or close. Paired gameplay input stays neutral until you close and release both hands. " +
                     "In-headset Save Profile writes acknowledged changes to this game's stored profile." });
         }
         foreach (var requirement in new[] { ApplyRequirement.Live, ApplyRequirement.Restart })
@@ -63,7 +68,7 @@ internal sealed class DesktopLaunchDialog : Form
                 AccessibleName = name, AccessibleDescription = description,
                 BackColor = Color.FromArgb(43, 44, 47), ForeColor = Color.WhiteSmoke };
             help.SetToolTip(row, description);
-            row.Enter += (_, _) => help.Show(description, row, 0, row.Height, 3500);
+            row.Enter += (_, _) => help.Show(row.AccessibleDescription, row, 0, row.Height, 3500);
             row.Leave += (_, _) => help.Hide(row);
             list.Controls.Add(row);
         }
@@ -77,6 +82,23 @@ internal sealed class DesktopLaunchDialog : Form
                 row.Height = TextRenderer.MeasureText(row.Text, row.Font, new Size(Math.Max(1, width - 10), int.MaxValue),
                     TextFormatFlags.WordBreak | TextFormatFlags.NoPrefix).Height + 8;
             }
+        }
+        if (quickSettings != null && offer != null)
+        {
+            var presetValues = offer.LaunchValues(profile);
+            quickSettings.CheckedChanged += (_, _) =>
+            {
+                var values = quickSettings.Checked ? presetValues : profile.Values;
+                foreach (var row in list.Controls.OfType<TextBox>())
+                {
+                    if (row.AccessibleName is not { } name || !values.TryGetValue(name, out var value)) continue;
+                    var descriptor = ProfileModel.Settings[name];
+                    row.Text = $"{name}   {value.Value}   ({value.Source})";
+                    row.AccessibleDescription = $"{descriptor.Type}. Default {descriptor.DefaultValue}. Source: {value.Source}.";
+                    help.SetToolTip(row, row.AccessibleDescription);
+                }
+                FitRows();
+            };
         }
         ClientSizeChanged += (_, _) => FitRows();
 

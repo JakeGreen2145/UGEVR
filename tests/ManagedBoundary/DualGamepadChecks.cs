@@ -246,6 +246,7 @@ static partial class DualGamepadChecks
 
     public static void Run(Action<bool,string> check)
     {
+        PanelCaptureChecks(check);
         NullDescriptionSerialCheck(check);
         TriggerInteractChecks(check);
         PulseChecks(check);

@@ -51,7 +51,15 @@ namespace Ugevr
                 return false;
             }
             if (!pose.bDeviceIsConnected || !pose.bPoseIsValid) return false;
+            return TryDecode(state, out hand);
+        }
 
+        internal static bool TryDecode(VRControllerState_t state, out NativeInputHandState hand)
+        {
+            hand = default(NativeInputHandState);
+            // An invalid stick is not evidence that the user returned it to center.
+            if (float.IsNaN(state.rAxis0.x) || float.IsInfinity(state.rAxis0.x) ||
+                float.IsNaN(state.rAxis0.y) || float.IsInfinity(state.rAxis0.y)) return false;
             hand.Connected = 1u;
             hand.ThumbstickX = SanitizeAxis(state.rAxis0.x, -1.0f, 1.0f);
             hand.ThumbstickY = SanitizeAxis(state.rAxis0.y, -1.0f, 1.0f);

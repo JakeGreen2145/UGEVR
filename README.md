@@ -26,6 +26,10 @@ UGEVR adds stereo rendering and head tracking to Windows Unity games that shippe
 
 Physical headset gameplay, comfort and sustained 90 FPS remain unverified. A simulator accepting an eye pair does not establish that a headset displayed it. [Known limitations and test conditions](docs/software-status.md) include focus loss, body clipping and shutdown failures.
 
+## Which Unity builds can I launch?
+
+The development package targets compatible Windows x64 Mono games. The controller can [inspect IL2CPP builds](docs/installed-player-inspection.md) but refuses general IL2CPP launch. The [IL2CPP runtime tests](scripts/Test-Il2CppVrSessionOrchestrator.ps1) exercise seven native libraries against simulated Unity interfaces. They do not install a loader or start a game.
+
 ## Inspect a game without launching it
 
 On Windows with the .NET 10 SDK, run these commands from the repository root. Replace the example path with the game's Unity player executable.

@@ -65,9 +65,16 @@ evidence. The loader inventory is independent of this backend decision.
   Doorstop version and configuration, and all core DLL hashes from the
   pinned release. The launch payload also needs the UnityVRInjector
   assembly. This identity check does not authenticate arbitrary plugin code.
-* For IL2CPP, the intended product is the pinned BepInEx 6 Unity.IL2CPP
-  diagnostic package. `diagnostic_pins_only` covers the eight selected
-  binaries. Even matching pins leave generic launch disabled.
+* For IL2CPP, `loader.intended_product` is `unavailable`. The separate
+  `engine_adapter.il2_cpp.diagnostic_loader` identifies the chart's
+  BepInEx 6 Unity.IL2CPP package. `diagnostic_pins_only` covers the eight selected
+  binaries. Only the controlled hosted chart
+  has a separate whole-tree and payload validation route. A generic launch
+  still refuses before deployment, even with matching diagnostic pins.
+  `unhollower_files` reports paths from the older pre.1 layout used by
+  the Ori and PowerWash probes. Those files block Mono selection and
+  cannot supply generated methods to the chart. Their presence alone
+  cannot identify an exact loader build.
 * For `partial_or_unknown`, `mixed_or_foreign` or `incomplete`, preserve
   the existing files and inspect a clean copy. Review `missing` and
   `mismatched`. Explicit replacement options cannot bypass the product check.
@@ -91,6 +98,11 @@ The fixed root candidates are `UnityPlayer.dll`, `GameAssembly.dll`, the Mono ru
 - `winhttp.dll`, `version.dll`, `dxgi.dll`, `d3d11.dll`, `winmm.dll`, `UnityVRRenderBridge.dll` and `doorstop_config.ini`.
 - `BepInEx/core/BepInEx.dll`, `BepInEx/core/BepInEx.Preloader.dll`, `BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll` and `BepInEx/config/dev.codex.unityvrinjector.cfg`.
 - `MelonLoader/MelonLoader.dll`.
+- `BepInEx/core/BepInEx.IL2CPP.dll`, `UnhollowerBaseLib.dll` and
+  `UnhollowerRuntimeLib.dll` in that core directory, plus
+  `BepInEx/unhollowed/UnityEngine.CoreModule.dll` and
+  `Il2Cppmscorlib.dll` under both `BepInEx/unhollowed` and `BepInEx/interop`.
+  These are read as bytes for loader conflict detection.
 - `BepInEx/interop/UnityEngine.CoreModule.dll` and the fixed dependency candidates `Il2CppInterop.Runtime.dll`, `Il2CppInterop.Common.dll`, `Il2CppInterop.Generator.dll`, `BepInEx.Unity.IL2CPP.dll`, `BepInEx.Core.dll` and `0Harmony.dll` under `BepInEx/core`. These six dependencies, `dotnet/coreclr.dll` and the root `winhttp.dll` are the diagnostic loader comparison set.
 
 Within the selected Data directory, discovery checks `il2cpp_data/Metadata/global-metadata.dat`, Mono runtime names under `Mono`, `Mono/EmbedRuntime` and `MonoBleedingEdge/EmbedRuntime`, then top-level `Managed/*.dll`. It does not inspect plugins or serialized scene/resource files. Inventory completeness refers only to this documented set.
