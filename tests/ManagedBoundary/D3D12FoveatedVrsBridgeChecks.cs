@@ -408,11 +408,21 @@ static class D3D12FoveatedVrsBridgeChecks
         eye.Index = 2;
         assert(scene.QueueSceneEye(ref eye) == IntPtr.Zero, "Invalid scene index cannot queue");
         eye.Index = 0;
+        const ulong predicted = 30, confirmed = 31;
+        int queued = fake.QueuedEyes;
         fake.ShutdownReturnStatus = D3D12FoveatedVrsBridge.StatusInFlightWork;
-        assert(!scene.TryShutdown("hook") && scene.QueueSceneEye(ref eye) == IntPtr.Zero,
-            "Draining hook refuses new eye tickets");
+        assert(!scene.TryShutdown(predicted, "hook") && scene.Draining && !scene.Stopped &&
+            scene.QueueSceneEye(ref eye) == IntPtr.Zero && fake.QueuedEyes == queued,
+            "Draining hook refuses new tickets while render retirement is pending");
+        // The transport now knows the later fence covering the last scene draw.
         fake.ShutdownReturnStatus = 0;
-        assert(scene.TryShutdown("hook_retry") && scene.Stopped, "Retry after original fence completion");
+        fake.InFlight = 1;
+        fake.UploadFence = confirmed;
+        assert(!scene.TryShutdown("hook_retry") && scene.Draining && fake.Active &&
+            scene.LastStatus == D3D12FoveatedVrsBridge.StatusInFlightWork,
+            "Completing the original prediction cannot release the scene owner");
+        assert(scene.TryShutdown(confirmed, "hook_complete") && scene.Stopped && !fake.Active,
+            "Retry releases the scene owner after the confirmed fence completes");
     }
 
     private static void VerifyRealVrsDllExports(Action<bool, string> assert)

@@ -324,6 +324,7 @@ struct Interceptor {
     VrsCommandSink sink{};
     uintptr_t ticket{};
     DWORD thread{};
+    bool retiring{};
     UINT width{}, height{};
     UINT stride{};
     RenderTargets targets{};
@@ -363,20 +364,6 @@ bool HasBindings() noexcept {
     return false;
 }
 
-// The caller holds hookLock. Never issue commands into a list from a
-// shutdown thread. A transferred recording restores on its next operation.
-void Retire() noexcept {
-    hook->ticket = 0;
-    for (auto& slot : hook->recordings) {
-        if (hook->thread == GetCurrentThreadId()) SetRate(slot, false);
-        if (!slot.bound) slot = {};
-    }
-    if (!HasBindings()) {
-        hook->image.Reset();
-        watching.store(false, std::memory_order_release);
-    }
-}
-
 enum class Operation { Forget, Draw, Viewport, Targets };
 void Observe(List* list, Operation op, UINT count = 0, const D3D12_VIEWPORT* view = nullptr,
              const Handle* colors = nullptr, const Handle* depth = nullptr, BOOL contiguous = FALSE) noexcept {
@@ -388,14 +375,10 @@ void Observe(List* list, Operation op, UINT count = 0, const D3D12_VIEWPORT* vie
         if (slot.list.Get() == list) { found = &slot; break; }
         if (!slot.list) free = &slot;
     }
-    if (!hook->ticket || hook->thread != GetCurrentThreadId() || op == Operation::Forget) {
+    if (!hook->ticket || hook->retiring || hook->thread != GetCurrentThreadId() || op == Operation::Forget) {
         if (found) {
             SetRate(*found, false);
             *found = {};
-            if (!hook->ticket && !HasBindings()) {
-                hook->image.Reset();
-                watching.store(false, std::memory_order_release);
-            }
         }
         return;
     }
@@ -572,15 +555,27 @@ bool D3D12VrsCommandHook::Arm(uintptr_t ticket, uint32_t width, uint32_t height,
 bool D3D12VrsCommandHook::Restore(uintptr_t ticket) noexcept {
     HookGuard guard;
     if (!hook || !ticket || hook->ticket != ticket) return false;
-    Retire();
+    // A foreign thread can suppress further binds, but only the render
+    // callback can finish retirement and then query Unity's frame fence.
+    if (hook->thread != GetCurrentThreadId()) {
+        hook->retiring = true;
+        return false;
+    }
+    for (auto& slot : hook->recordings) {
+        SetRate(slot, false);
+        slot = {};
+    }
+    hook->ticket = 0;
+    hook->retiring = false;
+    hook->image.Reset();
+    watching.store(false, std::memory_order_release);
     return true;
 }
 
 bool D3D12VrsCommandHook::Uninstall() noexcept {
     HookGuard guard;
     if (!hook) return true;
-    Retire();
-    if (HasBindings() || !PatchTable(false)) return false;
+    if (hook->ticket || HasBindings() || !PatchTable(false)) return false;
     delete hook;
     hook = nullptr;
     return true;
