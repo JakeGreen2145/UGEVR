@@ -1,7 +1,5 @@
 using System;
 using System.Globalization;
-using System.Reflection;
-using System.Reflection.Emit;
 using System.Text;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -177,7 +175,7 @@ namespace Ugevr
                 SrpGuardBindings.BindBoolMember(cameraType, "allowDynamicResolution", out getAllowDynamicResolution, out setAllowDynamicResolution);
 
             if (urpAssetType != null && getActivePipelineAsset != null)
-                getUrpRenderScale = BindFloatGetter(urpAssetType, "renderScale");
+                getUrpRenderScale = SrpReflection.BindMemberGetter<float>(urpAssetType, "renderScale", false);
 
             hasCameraBinding = getAllowDynamicResolution != null && setAllowDynamicResolution != null;
             hasRenderScaleBinding = this.urpAssetType != null && getUrpRenderScale != null && this.getActivePipelineAsset != null;
@@ -369,36 +367,6 @@ namespace Ugevr
                 suppressedInScope = false;
                 inScope = false;
             }
-        }
-
-        static Func<object, float> BindFloatGetter(Type type, string memberName)
-        {
-            const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
-            var prop = type.GetProperty(memberName, flags);
-            if (prop != null && prop.PropertyType == typeof(float) && prop.CanRead)
-            {
-                var gm = prop.GetGetMethod(false);
-                if (gm != null && !gm.IsStatic)
-                    return SrpReflection.BindGetter<float>(prop.DeclaringType, prop);
-            }
-
-            var field = type.GetField(memberName, flags);
-            if (field != null && field.FieldType == typeof(float))
-            {
-                var dm = new DynamicMethod(
-                    "Ugevr_DynRes_GetFloat_" + field.DeclaringType.Name,
-                    typeof(float),
-                    new[] { typeof(object) },
-                    field.DeclaringType,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, field.DeclaringType);
-                il.Emit(OpCodes.Ldfld, field);
-                il.Emit(OpCodes.Ret);
-                return (Func<object, float>)dm.CreateDelegate(typeof(Func<object, float>));
-            }
-            return null;
         }
     }
 }

@@ -1,7 +1,5 @@
 using System;
 using System.Globalization;
-using System.Reflection;
-using System.Reflection.Emit;
 using System.Text;
 using UnityEngine;
 using UnityEngine.Rendering;
@@ -207,19 +205,17 @@ namespace Ugevr
             HdrpDynamicResolution = 2
         }
 
-        // Unified reader signature for both URP direct renderScale and HDRP dynamicResolutionSettings.
-        // Returns 1 on successful read, 0 if an intermediate reference object was null.
-        delegate int PipelineScaleReader(
-            object pipelineAsset,
-            out float primaryScale,
-            out float secondaryScale,
-            out int dynResEnabled);
+        struct ScaleSettings
+        {
+            public float Primary, Secondary;
+            public bool Enabled;
+        }
 
         struct PipelineTypeBinding
         {
             public RenderPipelineKind Kind;
             public PipelineScaleMode Mode;
-            public PipelineScaleReader ReadScale;
+            public SrpSettingsReader<ScaleSettings>.Read ReadScale;
         }
 
         static readonly Func<object> DefaultPipelineAssetProvider =
@@ -295,7 +291,31 @@ namespace Ugevr
                 typeCache.Misses);
         }
 
+        // Sequential stereo often reuses one Camera for both targets. Keep
+        // the values from each eye, never a reference to the borrowed camera.
+        internal readonly struct Viewport
+        {
+            internal readonly int Width, Height;
+            internal readonly Rect Rect;
+            internal readonly bool Present;
+
+            internal Viewport(Camera camera)
+            {
+                Width = camera.pixelWidth;
+                Height = camera.pixelHeight;
+                Rect = camera.rect;
+                Present = true;
+            }
+        }
+
         public SrpRenderScaleCheckResult Validate(Camera leftEyeCamera, Camera rightEyeCamera)
+        {
+            if (!config.Enabled || leftEyeCamera == null || rightEyeCamera == null)
+                return Validate(default(Viewport), default(Viewport));
+            return Validate(new Viewport(leftEyeCamera), new Viewport(rightEyeCamera));
+        }
+
+        internal SrpRenderScaleCheckResult Validate(Viewport left, Viewport right)
         {
             if (!config.Enabled)
             {
@@ -316,28 +336,15 @@ namespace Ugevr
             ++totalChecks;
 
             SrpRenderScaleFlags flags = SrpRenderScaleFlags.None;
-            int leftWidth = 0;
-            int leftHeight = 0;
-            int rightWidth = 0;
-            int rightHeight = 0;
-            Rect leftRect = default(Rect);
-            Rect rightRect = default(Rect);
-
-            bool camerasAlive = !ReferenceEquals(leftEyeCamera, null) && leftEyeCamera != null &&
-                                !ReferenceEquals(rightEyeCamera, null) && rightEyeCamera != null;
-            if (!camerasAlive)
+            int leftWidth = left.Width, leftHeight = left.Height;
+            int rightWidth = right.Width, rightHeight = right.Height;
+            Rect leftRect = left.Rect, rightRect = right.Rect;
+            if (!left.Present || !right.Present)
             {
                 flags |= SrpRenderScaleFlags.NullOrDestroyedCamera;
             }
             else
             {
-                leftWidth = leftEyeCamera.pixelWidth;
-                leftHeight = leftEyeCamera.pixelHeight;
-                rightWidth = rightEyeCamera.pixelWidth;
-                rightHeight = rightEyeCamera.pixelHeight;
-                leftRect = leftEyeCamera.rect;
-                rightRect = rightEyeCamera.rect;
-
                 if (leftWidth <= 0 || leftHeight <= 0 || rightWidth <= 0 || rightHeight <= 0)
                     flags |= SrpRenderScaleFlags.InvalidEyeDimensions;
                 else if (leftWidth != rightWidth || leftHeight != rightHeight)
@@ -383,20 +390,13 @@ namespace Ugevr
                 }
                 else
                 {
-                    float primaryScale = 1.0f;
-                    float secondaryScale = 1.0f;
-                    int dynResRaw = 0;
-                    int readOk = 0;
-                    try
-                    {
-                        readOk = binding.ReadScale(asset, out primaryScale, out secondaryScale, out dynResRaw);
-                    }
-                    catch
-                    {
-                        readOk = 0;
-                    }
+                    var settings = new ScaleSettings { Primary = 1f, Secondary = 1f, Enabled = false };
+                    bool readOk;
+                    try { readOk = binding.ReadScale(asset, ref settings); }
+                    catch { readOk = false; }
+                    float primaryScale = settings.Primary;
 
-                    if (readOk == 0)
+                    if (!readOk)
                     {
                         flags |= SrpRenderScaleFlags.PipelinePropertiesMissing;
                     }
@@ -410,12 +410,12 @@ namespace Ugevr
                     }
                     else if (binding.Mode == PipelineScaleMode.HdrpDynamicResolution)
                     {
-                        hdrpDynResEnabled = dynResRaw != 0;
+                        hdrpDynResEnabled = settings.Enabled;
                         if (hdrpDynResEnabled)
                         {
                             flags |= SrpRenderScaleFlags.HdrpDynamicResolutionEnabled;
                             float minPct = primaryScale;
-                            float maxPct = secondaryScale;
+                            float maxPct = settings.Secondary;
                             if (float.IsNaN(minPct) || float.IsInfinity(minPct) ||
                                 float.IsNaN(maxPct) || float.IsInfinity(maxPct) ||
                                 minPct <= 0f || maxPct <= 0f || minPct > maxPct)
@@ -543,110 +543,52 @@ namespace Ugevr
 
         static PipelineTypeBinding BuildBinding(Type assetType)
         {
-            RenderPipelineKind kind = ClassifyPipelineKind(assetType);
+            var binding = new PipelineTypeBinding { Kind = ClassifyPipelineKind(assetType) };
+            // Prefer an explicit scale (asset before platform settings). For HDRP
+            // fall back to the platform's dynamic range before the asset's range.
+            var platform = ResolveMember(assetType, "currentPlatformRenderPipelineSettings");
+            if (BindScale(ref binding, assetType, default) ||
+                (platform.Found && (BindScale(ref binding, assetType, platform) ||
+                                    BindRange(ref binding, assetType, platform))))
+                return binding;
+            BindRange(ref binding, assetType, default);
+            return binding;
+        }
 
-            // 1. Direct renderScale float member (URP UniversalRenderPipelineAsset.renderScale or compatible SRP asset).
-            ResolvedMember directScale = ResolveFloatMember(assetType, "renderScale");
-            if (directScale.Found)
+        static bool BindScale(ref PipelineTypeBinding binding, Type type, ResolvedMember platform)
+        {
+            var scale = ResolveFloatMember(platform.MemberType ?? type, "renderScale", platform.Found);
+            if (!scale.Found) return false;
+            try
             {
-                PipelineScaleReader reader = CompileDirectRenderScaleReader(assetType, ref directScale);
-                if (reader != null)
-                {
-                    return new PipelineTypeBinding
-                    {
-                        Kind = kind,
-                        Mode = PipelineScaleMode.DirectRenderScale,
-                        ReadScale = reader
-                    };
-                }
+                var reader = new SrpSettingsReader<ScaleSettings>(type, platform);
+                reader.Copy(scale, nameof(ScaleSettings.Primary));
+                binding.ReadScale = reader.Finish();
+                binding.Mode = PipelineScaleMode.DirectRenderScale;
+                return true;
             }
+            catch { return false; }
+        }
 
-            // 2. HDRP currentPlatformRenderPipelineSettings.dynamicResolutionSettings
-            //    (enabled, minPercentage, maxPercentage) or direct dynamicResolutionSettings.
-            ResolvedMember settingsContainer = ResolveMember(assetType, "currentPlatformRenderPipelineSettings");
-            if (settingsContainer.Found && settingsContainer.MemberType != null)
+        static bool BindRange(ref PipelineTypeBinding binding, Type type, ResolvedMember platform)
+        {
+            var group = ResolveMember(platform.MemberType ?? type, "dynamicResolutionSettings");
+            if (!group.Found) return false;
+            var min = ResolveFloatMember(group.MemberType, "minPercentage", true);
+            var max = ResolveFloatMember(group.MemberType, "maxPercentage", true);
+            var enabled = ResolveBoolMember(group.MemberType, "enabled", true);
+            if (!min.Found || !max.Found || !enabled.Found) return false;
+            try
             {
-                ResolvedMember nestedRenderScale = ResolveFloatMember(settingsContainer.MemberType, "renderScale");
-                if (nestedRenderScale.Found)
-                {
-                    PipelineScaleReader reader = CompileNestedDirectScaleReader(
-                        assetType,
-                        ref settingsContainer,
-                        ref nestedRenderScale);
-                    if (reader != null)
-                    {
-                        return new PipelineTypeBinding
-                        {
-                            Kind = kind,
-                            Mode = PipelineScaleMode.DirectRenderScale,
-                            ReadScale = reader
-                        };
-                    }
-                }
-
-                ResolvedMember dynResContainer = ResolveMember(settingsContainer.MemberType, "dynamicResolutionSettings");
-                if (dynResContainer.Found && dynResContainer.MemberType != null)
-                {
-                    ResolvedMember enabledMember = ResolveBoolMember(dynResContainer.MemberType, "enabled");
-                    ResolvedMember minPctMember = ResolveFloatMember(dynResContainer.MemberType, "minPercentage");
-                    ResolvedMember maxPctMember = ResolveFloatMember(dynResContainer.MemberType, "maxPercentage");
-                    if (enabledMember.Found && minPctMember.Found && maxPctMember.Found)
-                    {
-                        PipelineScaleReader reader = CompileHdrpDynamicResReader(
-                            assetType,
-                            ref settingsContainer,
-                            ref dynResContainer,
-                            ref enabledMember,
-                            ref minPctMember,
-                            ref maxPctMember);
-                        if (reader != null)
-                        {
-                            return new PipelineTypeBinding
-                            {
-                                Kind = kind,
-                                Mode = PipelineScaleMode.HdrpDynamicResolution,
-                                ReadScale = reader
-                            };
-                        }
-                    }
-                }
+                var reader = new SrpSettingsReader<ScaleSettings>(type, platform, group);
+                reader.Copy(min, nameof(ScaleSettings.Primary));
+                reader.Copy(max, nameof(ScaleSettings.Secondary));
+                reader.Copy(enabled, nameof(ScaleSettings.Enabled));
+                binding.ReadScale = reader.Finish();
+                binding.Mode = PipelineScaleMode.HdrpDynamicResolution;
+                return true;
             }
-
-            // 3. Direct dynamicResolutionSettings on asset (flat HDRP-style asset).
-            ResolvedMember directDynRes = ResolveMember(assetType, "dynamicResolutionSettings");
-            if (directDynRes.Found && directDynRes.MemberType != null)
-            {
-                ResolvedMember enabledMember = ResolveBoolMember(directDynRes.MemberType, "enabled");
-                ResolvedMember minPctMember = ResolveFloatMember(directDynRes.MemberType, "minPercentage");
-                ResolvedMember maxPctMember = ResolveFloatMember(directDynRes.MemberType, "maxPercentage");
-                if (enabledMember.Found && minPctMember.Found && maxPctMember.Found)
-                {
-                    ResolvedMember emptyOuter = default(ResolvedMember);
-                    PipelineScaleReader reader = CompileHdrpDynamicResReader(
-                        assetType,
-                        ref emptyOuter,
-                        ref directDynRes,
-                        ref enabledMember,
-                        ref minPctMember,
-                        ref maxPctMember);
-                    if (reader != null)
-                    {
-                        return new PipelineTypeBinding
-                        {
-                            Kind = kind,
-                            Mode = PipelineScaleMode.HdrpDynamicResolution,
-                            ReadScale = reader
-                        };
-                    }
-                }
-            }
-
-            return new PipelineTypeBinding
-            {
-                Kind = kind,
-                Mode = PipelineScaleMode.Unsupported,
-                ReadScale = null
-            };
+            catch { return false; }
         }
 
         static RenderPipelineKind ClassifyPipelineKind(Type assetType)
@@ -661,340 +603,6 @@ namespace Ugevr
                 fullName.IndexOf("HDRenderPipeline", StringComparison.OrdinalIgnoreCase) >= 0)
                 return RenderPipelineKind.HighDefinition;
             return RenderPipelineKind.CustomSrp;
-        }
-
-        static PipelineScaleReader CompileDirectRenderScaleReader(
-            Type assetType,
-            ref ResolvedMember scaleMember)
-        {
-            try
-            {
-                var dm = new DynamicMethod(
-                    "Ugevr_ScaleGuard_Direct_" + assetType.Name,
-                    typeof(int),
-                    new[]
-                    {
-                        typeof(object),
-                        typeof(float).MakeByRefType(),
-                        typeof(float).MakeByRefType(),
-                        typeof(int).MakeByRefType()
-                    },
-                    assetType,
-                    true);
-
-                var il = dm.GetILGenerator();
-                var assetLocal = il.DeclareLocal(assetType);
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, assetType);
-                il.Emit(OpCodes.Stloc, assetLocal);
-
-                // arg1: out float primaryScale
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Ldloc, assetLocal);
-                EmitReadFromInstance(il, assetType, ref scaleMember);
-                il.Emit(OpCodes.Stind_R4);
-
-                // arg2: out float secondaryScale = 1.0f
-                il.Emit(OpCodes.Ldarg_2);
-                il.Emit(OpCodes.Ldc_R4, 1.0f);
-                il.Emit(OpCodes.Stind_R4);
-
-                // arg3: out int dynResEnabled = 0
-                il.Emit(OpCodes.Ldarg_3);
-                il.Emit(OpCodes.Ldc_I4_0);
-                il.Emit(OpCodes.Stind_I4);
-
-                il.Emit(OpCodes.Ldc_I4_1);
-                il.Emit(OpCodes.Ret);
-                return (PipelineScaleReader)dm.CreateDelegate(typeof(PipelineScaleReader));
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        static PipelineScaleReader CompileNestedDirectScaleReader(
-            Type assetType,
-            ref ResolvedMember outerMember,
-            ref ResolvedMember scaleMember)
-        {
-            try
-            {
-                var dm = new DynamicMethod(
-                    "Ugevr_ScaleGuard_NestedScale_" + assetType.Name,
-                    typeof(int),
-                    new[]
-                    {
-                        typeof(object),
-                        typeof(float).MakeByRefType(),
-                        typeof(float).MakeByRefType(),
-                        typeof(int).MakeByRefType()
-                    },
-                    assetType,
-                    true);
-
-                var il = dm.GetILGenerator();
-                Label failLabel = il.DefineLabel();
-
-                var assetLocal = il.DeclareLocal(assetType);
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, assetType);
-                il.Emit(OpCodes.Stloc, assetLocal);
-
-                Type outerType = outerMember.MemberType;
-                bool useOuterLdflda = outerType.IsValueType && outerMember.Field != null && scaleMember.GetMethod == null;
-                LocalBuilder outerLocal = null;
-
-                if (!useOuterLdflda)
-                {
-                    outerLocal = il.DeclareLocal(outerType);
-                    il.Emit(OpCodes.Ldloc, assetLocal);
-                    EmitReadFromInstance(il, assetType, ref outerMember);
-                    il.Emit(OpCodes.Stloc, outerLocal);
-                    if (!outerType.IsValueType)
-                    {
-                        il.Emit(OpCodes.Ldloc, outerLocal);
-                        il.Emit(OpCodes.Brfalse, failLabel);
-                    }
-                }
-
-                // arg1: out float primaryScale
-                il.Emit(OpCodes.Ldarg_1);
-                if (useOuterLdflda)
-                {
-                    il.Emit(OpCodes.Ldloc, assetLocal);
-                    il.Emit(OpCodes.Ldflda, outerMember.Field);
-                    il.Emit(OpCodes.Ldfld, scaleMember.Field);
-                }
-                else
-                {
-                    if (outerType.IsValueType)
-                        il.Emit(OpCodes.Ldloca, outerLocal);
-                    else
-                        il.Emit(OpCodes.Ldloc, outerLocal);
-                    EmitReadFromInstance(il, outerType, ref scaleMember);
-                }
-                il.Emit(OpCodes.Stind_R4);
-
-                // arg2: out float secondaryScale = 1.0f
-                il.Emit(OpCodes.Ldarg_2);
-                il.Emit(OpCodes.Ldc_R4, 1.0f);
-                il.Emit(OpCodes.Stind_R4);
-
-                // arg3: out int dynResEnabled = 0
-                il.Emit(OpCodes.Ldarg_3);
-                il.Emit(OpCodes.Ldc_I4_0);
-                il.Emit(OpCodes.Stind_I4);
-
-                il.Emit(OpCodes.Ldc_I4_1);
-                il.Emit(OpCodes.Ret);
-
-                il.MarkLabel(failLabel);
-                EmitFailReturn(il);
-                return (PipelineScaleReader)dm.CreateDelegate(typeof(PipelineScaleReader));
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        static PipelineScaleReader CompileHdrpDynamicResReader(
-            Type assetType,
-            ref ResolvedMember outerSettings,
-            ref ResolvedMember dynResMember,
-            ref ResolvedMember enabledMember,
-            ref ResolvedMember minPctMember,
-            ref ResolvedMember maxPctMember)
-        {
-            try
-            {
-                var dm = new DynamicMethod(
-                    "Ugevr_ScaleGuard_HdrpDynRes_" + assetType.Name,
-                    typeof(int),
-                    new[]
-                    {
-                        typeof(object),
-                        typeof(float).MakeByRefType(),
-                        typeof(float).MakeByRefType(),
-                        typeof(int).MakeByRefType()
-                    },
-                    assetType,
-                    true);
-
-                var il = dm.GetILGenerator();
-                Label failLabel = il.DefineLabel();
-
-                var assetLocal = il.DeclareLocal(assetType);
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, assetType);
-                il.Emit(OpCodes.Stloc, assetLocal);
-
-                bool anyLeafProperty =
-                    enabledMember.GetMethod != null ||
-                    minPctMember.GetMethod != null ||
-                    maxPctMember.GetMethod != null;
-
-                Type dynResType = dynResMember.MemberType;
-
-                // Resolve intermediate settings container (optional) and dynRes container.
-                // Rule: Ldflda is used strictly for direct fields with no nested property getter;
-                // otherwise copy to a local variable first.
-                bool useFullFieldAddressChain =
-                    dynResType.IsValueType &&
-                    !anyLeafProperty &&
-                    dynResMember.Field != null &&
-                    (!outerSettings.Found ||
-                     (outerSettings.MemberType.IsValueType && outerSettings.Field != null));
-
-                LocalBuilder dynResLocal = null;
-
-                if (!useFullFieldAddressChain)
-                {
-                    dynResLocal = il.DeclareLocal(dynResType);
-                    if (outerSettings.Found)
-                    {
-                        Type outerType = outerSettings.MemberType;
-                        bool outerDirectLdflda =
-                            outerType.IsValueType &&
-                            outerSettings.Field != null &&
-                            dynResMember.GetMethod == null;
-
-                        if (outerDirectLdflda)
-                        {
-                            il.Emit(OpCodes.Ldloc, assetLocal);
-                            il.Emit(OpCodes.Ldflda, outerSettings.Field);
-                            il.Emit(OpCodes.Ldfld, dynResMember.Field);
-                        }
-                        else
-                        {
-                            var outerLocal = il.DeclareLocal(outerType);
-                            il.Emit(OpCodes.Ldloc, assetLocal);
-                            EmitReadFromInstance(il, assetType, ref outerSettings);
-                            il.Emit(OpCodes.Stloc, outerLocal);
-                            if (!outerType.IsValueType)
-                            {
-                                il.Emit(OpCodes.Ldloc, outerLocal);
-                                il.Emit(OpCodes.Brfalse, failLabel);
-                            }
-
-                            if (outerType.IsValueType)
-                                il.Emit(OpCodes.Ldloca, outerLocal);
-                            else
-                                il.Emit(OpCodes.Ldloc, outerLocal);
-                            EmitReadFromInstance(il, outerType, ref dynResMember);
-                        }
-                    }
-                    else
-                    {
-                        il.Emit(OpCodes.Ldloc, assetLocal);
-                        EmitReadFromInstance(il, assetType, ref dynResMember);
-                    }
-
-                    il.Emit(OpCodes.Stloc, dynResLocal);
-                    if (!dynResType.IsValueType)
-                    {
-                        il.Emit(OpCodes.Ldloc, dynResLocal);
-                        il.Emit(OpCodes.Brfalse, failLabel);
-                    }
-                }
-
-                // arg1: out float primaryScale = minPercentage
-                il.Emit(OpCodes.Ldarg_1);
-                EmitLoadHdrpLeaf(il, assetLocal, dynResLocal, useFullFieldAddressChain, ref outerSettings, ref dynResMember, dynResType, ref minPctMember);
-                il.Emit(OpCodes.Stind_R4);
-
-                // arg2: out float secondaryScale = maxPercentage
-                il.Emit(OpCodes.Ldarg_2);
-                EmitLoadHdrpLeaf(il, assetLocal, dynResLocal, useFullFieldAddressChain, ref outerSettings, ref dynResMember, dynResType, ref maxPctMember);
-                il.Emit(OpCodes.Stind_R4);
-
-                // arg3: out int dynResEnabled = enabled ? 1 : 0
-                il.Emit(OpCodes.Ldarg_3);
-                EmitLoadHdrpLeaf(il, assetLocal, dynResLocal, useFullFieldAddressChain, ref outerSettings, ref dynResMember, dynResType, ref enabledMember);
-                il.Emit(OpCodes.Stind_I4);
-
-                il.Emit(OpCodes.Ldc_I4_1);
-                il.Emit(OpCodes.Ret);
-
-                il.MarkLabel(failLabel);
-                EmitFailReturn(il);
-                return (PipelineScaleReader)dm.CreateDelegate(typeof(PipelineScaleReader));
-            }
-            catch
-            {
-                return null;
-            }
-        }
-
-        static void EmitLoadHdrpLeaf(
-            ILGenerator il,
-            LocalBuilder assetLocal,
-            LocalBuilder dynResLocal,
-            bool useFullFieldAddressChain,
-            ref ResolvedMember outerSettings,
-            ref ResolvedMember dynResMember,
-            Type dynResType,
-            ref ResolvedMember leafMember)
-        {
-            if (useFullFieldAddressChain)
-            {
-                il.Emit(OpCodes.Ldloc, assetLocal);
-                if (outerSettings.Found)
-                    il.Emit(OpCodes.Ldflda, outerSettings.Field);
-                il.Emit(OpCodes.Ldflda, dynResMember.Field);
-                il.Emit(OpCodes.Ldfld, leafMember.Field);
-                return;
-            }
-
-            if (dynResType.IsValueType)
-                il.Emit(OpCodes.Ldloca, dynResLocal);
-            else
-                il.Emit(OpCodes.Ldloc, dynResLocal);
-            EmitReadFromInstance(il, dynResType, ref leafMember);
-        }
-
-        static void EmitReadFromInstance(ILGenerator il, Type containerType, ref ResolvedMember member)
-        {
-            if (member.GetMethod != null)
-            {
-                if (containerType.IsValueType)
-                    il.Emit(OpCodes.Call, member.GetMethod);
-                else
-                    il.Emit(member.GetMethod.IsVirtual ? OpCodes.Callvirt : OpCodes.Call, member.GetMethod);
-            }
-            else
-            {
-                il.Emit(OpCodes.Ldfld, member.Field);
-            }
-        }
-
-        static void EmitFailReturn(ILGenerator il)
-        {
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Ldc_R4, 0f);
-            il.Emit(OpCodes.Stind_R4);
-            il.Emit(OpCodes.Ldarg_2);
-            il.Emit(OpCodes.Ldc_R4, 0f);
-            il.Emit(OpCodes.Stind_R4);
-            il.Emit(OpCodes.Ldarg_3);
-            il.Emit(OpCodes.Ldc_I4_0);
-            il.Emit(OpCodes.Stind_I4);
-            il.Emit(OpCodes.Ldc_I4_0);
-            il.Emit(OpCodes.Ret);
-        }
-
-        static ResolvedMember ResolveFloatMember(Type type, string name)
-        {
-            ResolvedMember member = ResolveMember(type, name);
-            return member.Found && member.MemberType == typeof(float) ? member : default(ResolvedMember);
-        }
-
-        static ResolvedMember ResolveBoolMember(Type type, string name)
-        {
-            ResolvedMember member = ResolveMember(type, name);
-            return member.Found && member.MemberType == typeof(bool) ? member : default(ResolvedMember);
         }
     }
 }
