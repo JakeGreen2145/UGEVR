@@ -119,6 +119,7 @@ internal static class LinuxProton
     internal const string Usage = """
         UGEVR linux-proton prepare --exe PATH --workspace NEW_DIR --steam-app-id ID [--distribution-root PAYLOAD]
         UGEVR linux-proton inspect [--workspace DIR] [--exe PATH] [--steam-root DIR] [--runtime DIR] [--proton DIR] [--compat-data DIR] [--steam-app-id ID] [--vr-runtime openvr|openxr] [--openxr-loader PATH] [--openxr-runtime-json PATH] [--openvr-paths PATH] [--graphics-api d3d11|d3d12] [--proton-enable-nvapi true|false] [--vkd3d-config FLAGS] [--fex-tso-enabled true|false] [--host-arch x64|arm64] [--format yaml|json]
+        UGEVR linux-proton launch-options (--steam-app-id ID | --compat-data DIR) [inspect options] [--format text|json]
         UGEVR linux-proton run --workspace DIR [--steam-root DIR] [--runtime DIR] [--proton DIR] [--compat-data DIR] [--vr-runtime openvr|openxr] [--openxr-loader PATH] [--openxr-runtime-json PATH] [--graphics-api d3d11|d3d12] [--render-scale 0.5] [--game-preset NAME] [--proton-enable-nvapi true|false] [--vkd3d-config FLAGS] [--fex-tso-enabled true|false]
         """;
 
@@ -134,6 +135,11 @@ internal static class LinuxProton
         PropertyNamingPolicy = JsonNamingPolicy.SnakeCaseLower,
         WriteIndented = true
     };
+
+    sealed record SteamLaunchPlan(
+        string SteamRoot, string Proton, string Runtime, string CompatData,
+        string? OpenXrRuntimeJson, string? OpenXrLoader,
+        Dictionary<string, string?> Environment, string[] UnityArguments);
 
     internal static string ArchitectureName(Architecture arch) => arch switch
     {
@@ -691,8 +697,8 @@ internal static class LinuxProton
             return new(compat, prefix, Path.Exists(prefix), "reparse_point_refused", "unknown", null, false, false, false, false, false);
         }
 
-        if (File.Exists(prefix))
-            return new(compat, prefix, true, "invalid_file", "unknown", null, false, false, false, false, false);
+        if (File.Exists(compat) || File.Exists(prefix))
+            return new(compat, prefix, File.Exists(prefix), "invalid_file", "unknown", null, false, false, false, false, false);
 
         string? protonVersion = null;
         string versionFile = Path.Join(compat, "version");
@@ -1168,7 +1174,12 @@ internal static class LinuxProton
     internal static (object Report, int ExitCode) Inspect(
         Options options,
         LinuxProtonEnvironment? environment = null,
-        string commandName = "linux-proton inspect")
+        string commandName = "linux-proton inspect") =>
+        InspectCore(options, environment ?? LinuxProtonEnvironment.Current(), commandName, false, out _);
+
+    static (object Report, int ExitCode) InspectCore(
+        Options options, LinuxProtonEnvironment env, string commandName,
+        bool steamLaunch, out SteamLaunchPlan? plan)
     {
         options.Allow(
             "workspace", "exe", "steam-root", "runtime", "proton", "compat-data", "steam-app-id",
@@ -1176,7 +1187,7 @@ internal static class LinuxProton
             "graphics-api", "proton-enable-nvapi", "vkd3d-config", "fex-tso-enabled",
             "host-arch", "format");
 
-        var env = environment ?? LinuxProtonEnvironment.Current();
+        plan = null;
         Architecture hostArch = options.Has("host-arch")
             ? ParseHostArchitecture(options.Required("host-arch"))
             : env.HostArchitecture;
@@ -1296,6 +1307,12 @@ internal static class LinuxProton
             }
         }
 
+        if (steamLaunch && hostArch == Architecture.X64 && selectedProton is { HasArm64Binaries: true, HasX64Binaries: false })
+        {
+            blocking.Add("proton_architecture_mismatch");
+            nextSteps.Add("Select an x64 Proton installation.");
+        }
+
         if (selectedProton is { Family: "proton-legacy" })
             warnings.Add("proton_legacy_version");
 
@@ -1380,6 +1397,12 @@ internal static class LinuxProton
             }
         }
 
+        if (steamLaunch && hostArch == Architecture.X64 && selectedRuntime is { Kind: not "sniper" })
+        {
+            blocking.Add("runtime_requires_sniper");
+            nextSteps.Add("Select SteamLinuxRuntime_sniper on desktop Linux.");
+        }
+
         // Compatibility prefix check
         string? workspace = options.Has("workspace") ? Path.TrimEndingDirectorySeparator(Path.GetFullPath(options.Required("workspace"))) : null;
         string? appId = options.Has("steam-app-id") ? options.Required("steam-app-id") : null;
@@ -1394,6 +1417,11 @@ internal static class LinuxProton
             }
         }
 
+        if (steamLaunch && appId != null &&
+            (!uint.TryParse(appId, NumberStyles.None, CultureInfo.InvariantCulture, out uint steamAppId) ||
+             steamAppId == 0 || appId != steamAppId.ToString(CultureInfo.InvariantCulture)))
+            throw new ArgumentException("Use a positive decimal --steam-app-id.");
+
         CompatPrefixInfo? prefixInfo = null;
         string? compatPath = options.Has("compat-data")
             ? Path.GetFullPath(options.Required("compat-data"))
@@ -1403,6 +1431,11 @@ internal static class LinuxProton
                     ? Path.Join(steamRoot, "steamapps/compatdata", appId)
                     : null;
 
+        if (steamLaunch && compatPath == null)
+        {
+            blocking.Add("compat_data_required");
+            nextSteps.Add("Pass --steam-app-id ID or --compat-data DIR for the Steam game's Proton prefix.");
+        }
         if (compatPath != null)
         {
             prefixInfo = InspectCompatPrefix(compatPath);
@@ -1547,6 +1580,13 @@ internal static class LinuxProton
             }
         }
 
+        if (steamLaunch && blocking.Count == 0)
+        {
+            plan = CreateSteamLaunchPlan(env, steamRoot, selectedProton!.Path, selectedRuntime!.Path,
+                prefixInfo!.CompatDataPath, vrRuntime, openXrInfo, composedOverrides!, graphicsApi, nvapi,
+                vkd3dConfig, fexTso);
+        }
+
         var distinctBlocking = blocking.Distinct(StringComparer.Ordinal).ToArray();
         var distinctWarnings = warnings.Distinct(StringComparer.Ordinal).ToArray();
         var distinctNextSteps = nextSteps.Distinct(StringComparer.Ordinal).ToArray();
@@ -1678,6 +1718,168 @@ internal static class LinuxProton
         };
 
         return (report, ready ? 0 : 2);
+    }
+
+    static SteamLaunchPlan CreateSteamLaunchPlan(
+        LinuxProtonEnvironment env, string steamRoot, string proton, string runtime, string compatData,
+        string vrRuntime, OpenXrLinuxInfo openXr, string overrides, LinuxGraphicsApi graphicsApi,
+        bool? nvapi, string? vkd3dConfig, bool? fexTso)
+    {
+        var variables = new Dictionary<string, string?>
+        {
+            ["WINEPREFIX"] = null,
+            ["DOORSTOP_DISABLE"] = null,
+            ["PROTON_USE_WINED3D"] = null,
+            ["PROTON_ENABLE_NVAPI"] = nvapi == true ? "1" : null,
+            ["VKD3D_CONFIG"] = vkd3dConfig,
+            ["STEAM_FEX_TSOENABLED"] = fexTso is bool tso ? (tso ? "1" : "0") : null,
+            ["WINEDLLOVERRIDES"] = overrides,
+            ["STEAM_COMPAT_DATA_PATH"] = compatData
+        };
+        var unityArguments = new List<string> { UnityGraphicsArgument(graphicsApi) };
+        string? xrJson = null;
+        string? loader = null;
+        if (vrRuntime == "openxr")
+        {
+            xrJson = Path.GetFullPath(openXr.RuntimeJsonPath!);
+            loader = openXr.LoaderPath!;
+            const string mounts = "STEAM_COMPAT_MOUNTS";
+            const string readOnly = "PRESSURE_VESSEL_FILESYSTEMS_RO";
+            variables["XR_RUNTIME_JSON"] = xrJson;
+            variables[mounts] = env.GetEnv(mounts);
+            variables[readOnly] = env.GetEnv(readOnly);
+            AppendColonPath(variables, mounts, Path.GetDirectoryName(loader)!);
+            foreach (string path in new[] { xrJson, openXr.ResolvedRuntimeJsonPath!, openXr.LibraryPath! })
+                AppendColonPath(variables, readOnly, Path.GetDirectoryName(path)!);
+            unityArguments.Add("-ugevrOpenXR");
+            unityArguments.Add(OperatingSystem.IsWindows() ? loader : "Z:" + loader.Replace('/', '\\'));
+        }
+        return new(steamRoot, proton, runtime, compatData, xrJson, loader, variables, unityArguments.ToArray());
+    }
+
+    static string SteamShellQuote(string value)
+    {
+        // Steam expands its placeholder before the shell sees any quoting.
+        if (value.Any(char.IsControl) || value.Contains("%command%", StringComparison.Ordinal))
+            throw new ArgumentException("Steam Launch Options cannot contain control characters or a literal %command% in a path or value.");
+        return "'" + value.Replace("'", "'\"'\"'") + "'";
+    }
+
+    static string FormatSteamLaunchOptions(Options options, SteamLaunchPlan plan)
+    {
+        string wrapper = Path.Join(AppContext.BaseDirectory, "bin", "ugevr-proton-launch.sh");
+        if (File.Exists(wrapper))
+        {
+            var args = new List<string>
+            {
+                SteamShellQuote(wrapper),
+                "--steam-root", SteamShellQuote(plan.SteamRoot),
+                "--proton", SteamShellQuote(plan.Proton),
+                "--runtime", SteamShellQuote(plan.Runtime),
+                "--compat-data", SteamShellQuote(plan.CompatData)
+            };
+            foreach (string key in new[] { "workspace", "exe", "openvr-paths" })
+                if (options.Has(key))
+                    args.AddRange(["--" + key, SteamShellQuote(Path.GetFullPath(options.Required(key)))]);
+            foreach (string key in new[] { "graphics-api", "vr-runtime", "host-arch", "fex-tso-enabled", "proton-enable-nvapi", "vkd3d-config" })
+                if (options.Has(key))
+                    args.AddRange(["--" + key, SteamShellQuote(options.Required(key))]);
+            if (plan.OpenXrRuntimeJson != null)
+                args.AddRange(["--openxr-runtime-json", SteamShellQuote(plan.OpenXrRuntimeJson),
+                    "--openxr-loader", SteamShellQuote(plan.OpenXrLoader!)]);
+            return string.Join(' ', args) + " -- %command%";
+        }
+
+        var words = new List<string> { "env" };
+        foreach (var (key, value) in plan.Environment)
+            if (value == null)
+                words.AddRange(["-u", key]);
+        foreach (var (key, value) in plan.Environment)
+            if (value != null)
+                words.Add(key + "=" + SteamShellQuote(value));
+        words.Add("%command%");
+        words.AddRange(plan.UnityArguments.Select(SteamShellQuote));
+        return string.Join(' ', words);
+    }
+
+    internal static int RunLaunchOptionsCli(string[] args)
+    {
+        const string command = "linux-proton launch-options";
+        var options = new Options(args);
+        string format = options.Has("format") ? options.Required("format").ToLowerInvariant() : "text";
+        if (format is not ("text" or "json"))
+            throw new ArgumentException("Use --format text or json.");
+
+        try
+        {
+            var (report, exit) = InspectCore(options, LinuxProtonEnvironment.Current(), command, true, out var plan);
+            string? line = plan == null ? null : FormatSteamLaunchOptions(options, plan);
+            if (format == "json")
+                Console.WriteLine(JsonSerializer.Serialize(new { Ready = exit == 0, LaunchOptions = line, Preflight = report }, ReportJsonOptions));
+            else if (line != null)
+                Console.WriteLine(line);
+            else
+                WriteSteamLaunchFailure(report);
+            return exit;
+        }
+        catch (ArgumentException e)
+        {
+            if (format == "json")
+                Console.WriteLine(JsonSerializer.Serialize(new { Ready = false, LaunchOptions = (string?)null, Error = e.Message }, ReportJsonOptions));
+            else
+                Console.Error.WriteLine(e.Message);
+            return 2;
+        }
+    }
+
+    static void WriteSteamLaunchFailure(object report)
+    {
+        var json = JsonSerializer.SerializeToElement(report, ReportJsonOptions);
+        Console.Error.WriteLine("Steam launch preflight failed.");
+        foreach (var step in json.GetProperty("next_steps").EnumerateArray())
+            Console.Error.WriteLine(step.GetString());
+    }
+
+    internal static async Task<int> RunSteamLaunchCli(string[] args, CancellationToken cancellation)
+    {
+        int separator = 0;
+        while (separator < args.Length && args[separator] != "--")
+            separator += 2;
+        if (separator >= args.Length - 1)
+            throw new ArgumentException("Pass Steam's command after --.");
+        if (!OperatingSystem.IsLinux())
+            throw new InvalidOperationException("Run Steam Launch Options on Linux or SteamOS.");
+
+        var options = new Options(args[..separator]);
+        var env = LinuxProtonEnvironment.Current();
+        if (options.Has("host-arch") && ParseHostArchitecture(options.Required("host-arch")) != env.HostArchitecture)
+            throw new ArgumentException("Generate Steam Launch Options for this host architecture.");
+        var (report, exit) = InspectCore(options, env, "linux-proton steam-launch", true, out var plan);
+        if (plan == null)
+        {
+            WriteSteamLaunchFailure(report);
+            return exit;
+        }
+
+        if (env.GetEnv("STEAM_COMPAT_DATA_PATH") is { } steamPrefix &&
+            Path.TrimEndingDirectorySeparator(Path.GetFullPath(steamPrefix)) != plan.CompatData)
+        {
+            Console.Error.WriteLine("Steam selected a different compatdata directory. Regenerate Launch Options with --compat-data pointing to this game's Steam prefix.");
+            return 2;
+        }
+
+        var start = new ProcessStartInfo(args[separator + 1]) { UseShellExecute = false };
+        foreach (string argument in args[(separator + 2)..].Concat(plan.UnityArguments))
+            start.ArgumentList.Add(argument);
+        foreach (var (key, value) in plan.Environment)
+            if (value == null)
+                start.Environment.Remove(key);
+            else
+                start.Environment[key] = value;
+
+        using var child = Process.Start(start) ?? throw new InvalidOperationException("Could not start Steam's command.");
+        await child.WaitForExitAsync(cancellation);
+        return child.ExitCode;
     }
 
     internal static int RunInspectCli(string[] args, string commandName)
