@@ -5,7 +5,6 @@ using Ugevr;
 // No Unity, OpenVR runtime, real gamepad, shortcut or locomotion backend.
 namespace Ugevr
 {
-    internal enum GameplayRoute { Gamepad, Rewired }
     public sealed class ControllerIdentitySnapshot {}
     internal enum GameplayRoute { None, Gamepad, Rewired, Refused }
     internal class CameraShortcuts

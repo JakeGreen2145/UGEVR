@@ -134,6 +134,8 @@ public partial class Injector
         return true;
     }
 
+    partial void SuspendMotionFromPanel() { SuspendMotion(); }
+
     void SuspendMotion()
     {
         CloseFeedback();

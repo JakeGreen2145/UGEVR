@@ -164,10 +164,12 @@ public partial class Injector
     bool readingPanel, panelSuspended, panelRecoverySubmitted, panelEditingPlacement, menuPanelOpen;
     bool panelNavigation, panelWristGaze;
 
+    partial void SuspendMotionFromPanel();
+
     void OnApplicationFocus(bool focused)
     {
         if (focused) return;
-        SuspendMotion();
+        SuspendMotionFromPanel();
         ReleaseProductionPanelInput?.Invoke();
         panelMenu?.Disarm();
         panelAimHandoff?.Disarm();
@@ -301,7 +303,7 @@ public partial class Injector
         panelDistanceMeters = distanceMeters;
         panelScale = scale;
         panelReader = reader;
-        SuspendMotion();
+        SuspendMotionFromPanel();
         panelAimHandoff?.Disarm();
         return true;
     }

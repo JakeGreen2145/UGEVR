@@ -590,6 +590,18 @@ class AdaptationRoundTrip(unittest.TestCase):
                 "UnitsPerMeter": "1.25",
                 "RetainGamePitchAndRoll": "true",
             },
+            "Motion": {
+                "Aim": "right",
+                "AimTarget": "WeaponRoot/Rifle",
+                "Movement": "left",
+                "MoveSpeed": "3.5",
+                "Turn": "snap",
+                "SnapDegrees": "45",
+                "SmoothDegreesPerSecond": "150",
+                "Haptics": "true",
+                "Roomscale": "true",
+                "BlockingLayers": "3",
+            },
         }
         expected = {f"{section}_{key}": value for section, rows in settings.items() for key, value in rows.items()}
         metadata = author.cli("resolve", "--build-sha256", build)

@@ -238,6 +238,13 @@ internal static partial class Program
                 if (IsDisposed || token.IsCancellationRequested) return;
                 var storeGames = await Task.Run(() =>
                 {
+                    if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("UGEVR_STEAM_ROOT")))
+                    {
+                        var epicOverride = Environment.GetEnvironmentVariable("UGEVR_EPIC_MANIFESTS");
+                        return string.IsNullOrWhiteSpace(epicOverride)
+                            ? Array.Empty<StoreUnityGame>()
+                            : StoreGameDiscovery.DiscoverEpic(epicOverride);
+                    }
                     var manifests = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
                         "Epic", "EpicGamesLauncher", "Data", "Manifests");
                     return StoreGameDiscovery.DiscoverEpic(manifests)

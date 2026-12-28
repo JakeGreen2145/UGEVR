@@ -27,7 +27,7 @@ static class Contract
         RenderTexture left, right;
         public void BeginPair(RenderTexture l, RenderTexture r) { left = l; right = r; Draws = 0; }
         public void Draw(Camera source, Camera view, int index, HiddenAreaMeshPass mask,
-            D3D11VrsCamera vrs, SrpCoordinatorRuntimeHost host)
+            D3D11VrsCamera vrs, StereoFrameExecutor frame)
         {
             Check(index == Draws++ && source != view && view.targetTexture == (index == 0 ? left : right),
                 "SRP draws a single ordered pair");
