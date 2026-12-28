@@ -11,6 +11,7 @@ public partial class Injector
 {
     S.Live mono12;
     UnityD3D12Eyes eyes12;
+    UnityD3D12VrsCamera vrs12;
     static Injector retained12;
     RenderTexture syncTarget12;
     Texture2D syncPixel12;
@@ -88,6 +89,15 @@ public partial class Injector
         syncPixel12 = new Texture2D(1, 1, TextureFormat.RGBA32, false);
         mono12.Start(binding.Generation, compositorPtr, openXRRequested ? resolved.Route.PathToLoader : null,
             resolved.EyeTracked, warp);
+        if (resolved.Preset != FoveatedRenderingPreset.Off)
+        {
+            vrs12 = UnityD3D12VrsCamera.TryCreate(resolved.Preset, !resolved.Pipeline.IsBuiltIn,
+                resolved.ExtendedPasses, msg => Logger.LogWarning(msg));
+            if (vrs12 != null && openXRRequested)
+                vrs12.ConfigureOpenXrEyeGaze(resolved.EyeTracked, resolved.GazeThreshold, msg => Logger.LogInfo(msg));
+            eyes12.VrsCamera = vrs12;
+        }
+        resolved.ReportVrs(vrs12 != null, false, isD3D12: true);
         AcquireBackground();
         Logger.LogInfo("Selected " + RuntimeDiscovery.D3D12 + " " + resolved.RouteLabel + " generation=" + binding.Generation);
     }
@@ -379,6 +389,8 @@ public partial class Injector
                     System.Threading.Thread.Sleep(1);
                 }
             }
+            if (eyes12 != null) eyes12.VrsCamera = null;
+            if (vrs12 != null) { vrs12.Dispose(); vrs12 = null; }
             if (system != null) { OpenVR.Shutdown(); system = null; compositor = null; }
             mono12.Dispose();
             if (syncPixel12) Destroy(syncPixel12);

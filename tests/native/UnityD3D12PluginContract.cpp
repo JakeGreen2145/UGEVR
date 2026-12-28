@@ -88,6 +88,8 @@ int main() {
     auto drain = RESOLVE(UgevrD3D12Drain);
     auto available = RESOLVE(UgevrD3D12VrsAvailable);
     auto vrs = RESOLVE(UgevrD3D12VrsQueue);
+    auto vrsGaze = RESOLVE(UgevrD3D12VrsQueueGaze);
+    auto vrsStatus = RESOLVE(UgevrD3D12VrsStatus);
 #undef RESOLVE
     load(nullptr);
     load(&unity);
@@ -101,10 +103,14 @@ int main() {
     CHECK(gen && configured == 1 && registrations == 1 && status().eventId == reserved);
     CHECK(!poll(gen).callback && !copy(gen, nullptr).callback);
     VrsEye eye{0, 1024, 1024, 2, -0.8f, 0.8f, 0.8f, -0.8f};
-    CHECK(!available() && !vrs(&eye).callback && !recordingConfigured);
+    VrsEyeGaze gazeEye{eye, 0.7f, 0.4f, 0.02f, 1u, 1u, 0u};
+    uint32_t tileSize = 99u, etfrActive = 99u;
+    CHECK(!available() && !vrs(&eye).callback && !vrsGaze(&gazeEye).callback &&
+          vrsStatus(&tileSize, &etfrActive) == 0 && !tileSize && !etfrActive && !recordingConfigured);
     exposeV7 = false;
     deviceEvent(kUnityGfxDeviceEventAfterReset);
-    CHECK(!available() && !vrs(&eye).callback && !status().generation);
+    CHECK(!available() && !vrs(&eye).callback && !vrsGaze(&gazeEye).callback &&
+          vrsStatus(&tileSize, &etfrActive) == 0 && !status().generation);
     exposeV7 = true;
     Commands scene(device);
     frameFence = scene.fence.Get();
@@ -117,11 +123,17 @@ int main() {
     };
     deviceEvent(kUnityGfxDeviceEventAfterReset);
     gen = status().generation;
-    CHECK(gen && recordingConfigured == 1 && !vrs(nullptr).callback);
+    CHECK(gen && recordingConfigured == 1 && !vrs(nullptr).callback && !vrsGaze(nullptr).callback);
     D3D12_FEATURE_DATA_D3D12_OPTIONS6 caps{};
     const bool supported = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS6, &caps, sizeof(caps))) &&
         caps.VariableShadingRateTier >= D3D12_VARIABLE_SHADING_RATE_TIER_2 && caps.ShadingRateImageTileSize >= 4;
     CHECK(available() == supported);
+    tileSize = 99u;
+    etfrActive = 99u;
+    CHECK(vrsStatus(&tileSize, &etfrActive) == (supported ? 1 : 0));
+    CHECK(vrsStatus(nullptr, nullptr) == (supported ? 1 : 0));
+    if (supported) CHECK(tileSize == caps.ShadingRateImageTileSize && etfrActive == 0u);
+    else CHECK(tileSize == 0u && etfrActive == 0u);
     std::puts(supported ? "WARP Tier 2 recording enabled" : "WARP Tier 2 unavailable, event refused");
     auto bracket = vrs(&eye);
     if (supported) {
@@ -133,7 +145,21 @@ int main() {
         bracket.callback(bracket.eventId, reinterpret_cast<void*>(token + 2));
         Deliver(bracket); // stale
         CHECK(!drain(false));
-    } else CHECK(!bracket.callback);
+
+        // Verify ETFR gaze queue + status transitions and invalid-gaze FFR fallback.
+        auto gazeBracket = vrsGaze(&gazeEye);
+        CHECK(gazeBracket.callback && gazeBracket.eventId == reserved + 1);
+        Deliver(gazeBracket);
+        CHECK(vrsStatus(&tileSize, &etfrActive) == 1 && tileSize == caps.ShadingRateImageTileSize && etfrActive == 1u);
+        gazeBracket.callback(gazeBracket.eventId, reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(gazeBracket.token) + 2));
+
+        VrsEyeGaze fallbackEye{eye, 0.5f, 0.5f, 0.02f, 0u, 1u, 0u};
+        auto ffrBracket = vrsGaze(&fallbackEye);
+        CHECK(ffrBracket.callback && ffrBracket.eventId == reserved + 1);
+        Deliver(ffrBracket);
+        CHECK(vrsStatus(&tileSize, &etfrActive) == 1 && etfrActive == 0u);
+        ffrBracket.callback(ffrBracket.eventId, reinterpret_cast<void*>(reinterpret_cast<uintptr_t>(ffrBracket.token) + 2));
+    } else CHECK(!bracket.callback && !vrsGaze(&gazeEye).callback);
     scene.Run(direct);
     CHECK(drain(false));
     activeList = nullptr;

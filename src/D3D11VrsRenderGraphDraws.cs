@@ -460,6 +460,11 @@ namespace Ugevr
             matching = active == this && value;
         }
 
+        internal void SetExpectedCamera(Camera camera)
+        {
+            expectedCamera = camera;
+        }
+
         internal void End()
         {
             if (active == this) active = null;

@@ -20,6 +20,7 @@ namespace Ugevr
         readonly OpenXRSrpMotion motion = new OpenXRSrpMotion();
         readonly OpenXRSpaceWarp history = new OpenXRSpaceWarp();
         internal IOpenXRSrpEyes Pipeline;
+        internal UnityD3D12VrsCamera VrsCamera { get; set; }
         internal S.MonoInput Input;
         RenderTexture left, right;
         StereoHandles handles;
@@ -143,6 +144,7 @@ namespace Ugevr
 
         protected override void PreparePair(OpenXRStereo pair, float n, float f, RenderTexture l, RenderTexture r)
         {
+            if (VrsCamera != null) VrsCamera.PrepareOpenXrPair(pair);
             if (warp)
             {
                 delta = history.Sample(AppAnchor, origin, scale, tilt, token, Time.frameCount, Time.timeScale > 0 && Application.isFocused);
@@ -188,7 +190,11 @@ namespace Ugevr
             bool armed = warp && motion.Begin();
             try
             {
-                var rendered = Pipeline.Draw(selection.Current, eye, i, default(StereoDrawFeatures), frame, armed);
+                Camera rendered;
+                using (VrsCamera != null ? VrsCamera.BeginSrpEye(null, target, i, projection) : default(UnityD3D12VrsCamera.SrpEyeLease))
+                {
+                    rendered = Pipeline.Draw(selection.Current, eye, i, default(StereoDrawFeatures), frame, armed);
+                }
                 if (warp)
                 {
                     Observe(i, rendered, projection);
@@ -203,14 +209,23 @@ namespace Ugevr
 
         protected override void RenderEye(int i, RenderTexture target, Matrix4x4 projection)
         {
-            if (!warp) { eye.Render(); return; }
+            if (!warp)
+            {
+                if (VrsCamera != null) VrsCamera.Render(eye, i);
+                else eye.Render();
+                return;
+            }
             eye.depthTextureMode |= DepthTextureMode.Depth | DepthTextureMode.MotionVectors;
             eye.nonJitteredProjectionMatrix = projection;
             capture.Clear();
             capture.Blit(BuiltinRenderTextureType.MotionVectors, vectors[i]);
             capture.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
             eye.AddCommandBuffer(CameraEvent.BeforeImageEffects, capture);
-            try { eye.Render(); }
+            try
+            {
+                if (VrsCamera != null) VrsCamera.Render(eye, i);
+                else eye.Render();
+            }
             finally { eye.RemoveCommandBuffer(CameraEvent.BeforeImageEffects, capture); }
             Observe(i, eye, projection);
         }

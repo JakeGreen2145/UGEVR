@@ -134,12 +134,13 @@ namespace Ugevr
                 frameHdrpOwned ? "frame_hdrp_owned" : changed ? "pipeline_changed" : "hook_unavailable");
         }
 
-        internal void ReportVrs(bool available, bool adaptive)
+        internal void ReportVrs(bool available, bool adaptive, bool isD3D12 = false)
         {
             available &= Pipeline.Supported;
             Record(SessionFeature.Vrs, Preset != FoveatedRenderingPreset.Off, available,
                 Route.Name == SessionRoute.V5 ? "unity_v5_scene_command_list_unavailable" :
-                !Pipeline.Supported ? Pipeline.Refusal : "d3d11_host_unavailable");
+                !Pipeline.Supported ? Pipeline.Refusal :
+                isD3D12 ? "d3d12_vrs_unavailable" : "d3d11_host_unavailable");
             Record(SessionFeature.ExtendedVrs, ExtendedPasses, available,
                 !Pipeline.Supported ? Pipeline.Refusal : "vrs_unavailable");
             Record(SessionFeature.AdaptiveVrs, Adaptive, available && adaptive,

@@ -16,6 +16,7 @@ namespace Ugevr
         [ThreadStatic] static D3D11VrsSrpDraws active;
         readonly D3D11VrsRenderGraphDraws.PassTags passes;
         Camera expectedCamera;
+        Camera matchedCamera;
         Camera ignoredSiblingCamera;
         RenderTexture target;
         CommandBuffer begin, end;
@@ -51,6 +52,7 @@ namespace Ugevr
             Camera ignoredSibling = null, bool alreadyBegun = false, IntPtr data = default)
         {
             expectedCamera = scene;
+            matchedCamera = scene;
             ignoredSiblingCamera = ignoredSibling;
             target = eye;
             begin = enable;
@@ -71,6 +73,7 @@ namespace Ugevr
             if (active == this) active = null;
             begin = end = null;
             expectedCamera = null;
+            matchedCamera = null;
             ignoredSiblingCamera = null;
             target = null;
             matchDepth = nestedOtherDepth = 0;
@@ -85,8 +88,15 @@ namespace Ugevr
             }
             if (ignoredSiblingCamera != null && ReferenceEquals(camera, ignoredSiblingCamera))
                 return;
-            if (ReferenceEquals(camera, expectedCamera) && camera != null && camera.targetTexture == target)
+            bool cameraMatches = camera != null && camera.targetTexture == target &&
+                (matchedCamera != null ? ReferenceEquals(camera, matchedCamera) : matchDepth == 0);
+            if (cameraMatches)
             {
+                if (matchedCamera == null)
+                {
+                    matchedCamera = camera;
+                    if (renderGraph != null) renderGraph.SetExpectedCamera(camera);
+                }
                 ++matchDepth;
                 matching = nestedOtherDepth == 0;
             }
@@ -107,15 +117,20 @@ namespace Ugevr
         {
             if (active == this && matching)
                 D3D11VrsDrawScope.RestoreBeforeCamera(ref context);
-            if (nestedOtherDepth > 0 && !ReferenceEquals(camera, expectedCamera))
+            if (nestedOtherDepth > 0 && !ReferenceEquals(camera, matchedCamera))
             {
                 --nestedOtherDepth;
                 matching = active == this && matchDepth > 0 && nestedOtherDepth == 0;
             }
-            else if (ReferenceEquals(camera, expectedCamera) && matchDepth > 0)
+            else if (ReferenceEquals(camera, matchedCamera) && matchDepth > 0)
             {
                 --matchDepth;
                 matching = active == this && matchDepth > 0 && nestedOtherDepth == 0;
+                if (matchDepth == 0 && expectedCamera == null)
+                {
+                    matchedCamera = null;
+                    if (renderGraph != null) renderGraph.SetExpectedCamera(null);
+                }
             }
             else
             {

@@ -61,11 +61,14 @@ struct VrsTicket {
     uintptr_t token{};
     uint64_t generation{};
     VrsEye eye{};
+    ugevr::vrs::GazeSample gaze{};
+    bool eyeGazeActive{};
 };
 VrsTicket vrsTickets[32]{};
 uintptr_t lastVrsToken{};
 UnityRecording recording;
 bool vrsSupported{};
+ugevr::vrs::D3D12VrsCapabilities vrsCapabilities{};
 struct VrsSession {
     Microsoft::WRL::ComPtr<ID3D12Fence> fence;
     ugevr::vrs::D3D12VrsScene scene;
@@ -126,11 +129,13 @@ void UNITY_INTERFACE_API RenderVrs(int id, void* data) {
     const auto& eye = slot.eye;
     scene.Begin(list.Get(), token, eye.eye, eye.width, eye.height,
                 static_cast<ugevr::vrs::FoveationPreset>(eye.preset),
-                {eye.left, eye.right, eye.up, eye.down}, recording.fence->GetCompletedValue(), next);
+                {eye.left, eye.right, eye.up, eye.down}, recording.fence->GetCompletedValue(), next,
+                nullptr, slot.gaze, slot.eyeGazeActive);
 }
 
 void Invalidate(Result reason) {
     vrsSupported = false;
+    vrsCapabilities = {};
     recording = {};
     retiringVrs = vrsSession != nullptr;
     CollectVrs();
@@ -164,8 +169,10 @@ void UNITY_INTERFACE_API DeviceEvent(UnityGfxDeviceEventType event) {
     adapter.emplace(status.eventId);
     status.result = adapter->DeviceEvent(event, registry, ++lastGeneration);
     if (status.result == Result::Ready) status.generation = lastGeneration;
-    if (recording.Configure(registry, status.eventId + 1))
-        vrsSupported = ugevr::vrs::D3D12ShadingRateImageUploader::QueryCapabilities(recording.device.Get()).tier2Supported;
+    if (recording.Configure(registry, status.eventId + 1)) {
+        vrsCapabilities = ugevr::vrs::D3D12ShadingRateImageUploader::QueryCapabilities(recording.device.Get());
+        vrsSupported = vrsCapabilities.tier2Supported && vrsCapabilities.tileSize >= 4;
+    }
 }
 
 Result RenderOpenVR(int id) {
@@ -682,6 +689,23 @@ OpenVROutcome UNITY_INTERFACE_API UgevrD3D12Outcome() {
     return outcome;
 }
 
+namespace {
+RenderRequest QueueVrsLocked(const VrsEye& eye, const ugevr::vrs::GazeSample& gaze, bool eyeGazeActive) {
+    if (stopped || !vrsSupported || (retiringVrs && !CollectVrs()) ||
+        eye.eye > 1 || !eye.width || !eye.height ||
+        eye.width > ugevr::vrs::kMaxRenderTargetDimension || eye.height > ugevr::vrs::kMaxRenderTargetDimension ||
+        !eye.preset || eye.preset > 3 || lastVrsToken > UINTPTR_MAX - 7) return {};
+    const auto token = lastVrsToken + 4;
+    auto& slot = vrsTickets[(token >> 2) % std::size(vrsTickets)];
+    if (slot.token) return {};
+    if (!vrsSession) vrsSession = new (std::nothrow) VrsSession(recording);
+    if (!vrsSession) return {};
+    slot = {token, lastGeneration, eye, gaze, eyeGazeActive};
+    lastVrsToken = token;
+    return {RenderVrs, status.eventId + 1, reinterpret_cast<void*>(token)};
+}
+}
+
 bool UNITY_INTERFACE_API UgevrD3D12VrsAvailable() {
     std::lock_guard lock(mutex);
     return !stopped && vrsSupported && (!retiringVrs || CollectVrs());
@@ -689,18 +713,30 @@ bool UNITY_INTERFACE_API UgevrD3D12VrsAvailable() {
 
 RenderRequest UNITY_INTERFACE_API UgevrD3D12VrsQueue(const VrsEye* eye) {
     std::lock_guard lock(mutex);
-    if (!eye || stopped || !vrsSupported || (retiringVrs && !CollectVrs()) ||
-        eye->eye > 1 || !eye->width || !eye->height ||
-        eye->width > ugevr::vrs::kMaxRenderTargetDimension || eye->height > ugevr::vrs::kMaxRenderTargetDimension ||
-        !eye->preset || eye->preset > 3 || lastVrsToken > UINTPTR_MAX - 7) return {};
-    const auto token = lastVrsToken + 4;
-    auto& slot = vrsTickets[(token >> 2) % std::size(vrsTickets)];
-    if (slot.token) return {};
-    if (!vrsSession) vrsSession = new (std::nothrow) VrsSession(recording);
-    if (!vrsSession) return {};
-    slot = {token, lastGeneration, *eye};
-    lastVrsToken = token;
-    return {RenderVrs, status.eventId + 1, reinterpret_cast<void*>(token)};
+    return eye ? QueueVrsLocked(*eye, {}, false) : RenderRequest{};
+}
+
+RenderRequest UNITY_INTERFACE_API UgevrD3D12VrsQueueGaze(const VrsEyeGaze* eye) {
+    std::lock_guard lock(mutex);
+    if (!eye) return {};
+    const bool active = eye->eyeGazeActive != 0;
+    const auto gaze = active
+        ? ugevr::vrs::GazeSample::FromCenter(eye->centerX, eye->centerY, eye->dirtyThreshold, eye->gazeValid != 0)
+        : ugevr::vrs::GazeSample{};
+    return QueueVrsLocked(eye->base, gaze, active);
+}
+
+int UNITY_INTERFACE_API UgevrD3D12VrsStatus(uint32_t* tileSize, uint32_t* etfrActive) {
+    std::lock_guard lock(mutex);
+    if (tileSize) *tileSize = 0;
+    if (etfrActive) *etfrActive = 0;
+    if (stopped || !vrsSupported || (retiringVrs && !CollectVrs())) return 0;
+    if (tileSize) *tileSize = vrsCapabilities.tileSize;
+    if (etfrActive && vrsSession) {
+        const auto s = vrsSession->scene.Status();
+        *etfrActive = (s.eyeUsedEtfr[0] || s.eyeUsedEtfr[1]) ? 1u : 0u;
+    }
+    return 1;
 }
 
 PluginStatus UNITY_INTERFACE_API UgevrD3D12Status() {
