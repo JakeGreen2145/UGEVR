@@ -24,8 +24,8 @@ namespace Ugevr
         }
 
         public const string Description =
-            "Hardware foveated shading for D3D11 NVIDIA VRS or D3D12 Tier 2 where the renderer exposes scene commands. " +
-            "Conservative keeps the widest sharp region. Performance reduces more peripheral detail. Unity 2019 V5 can only probe D3D12 support. " +
+            "Hardware foveated shading for D3D11 (NVIDIA NVAPI or DXVK Vulkan FSR probe) or vendor-neutral D3D12 Tier 2 scene command-list hook (excluding V5 4x MSAA). " +
+            "Conservative keeps the widest sharp region. Performance reduces more peripheral detail. " +
             "UGEVR_D3D11_VRS or UGEVR_D3D12_VRS overrides the selected API (0 disables, 1 enables). Restart required.";
 
         public const string ExtendedPassesDescription =

@@ -76,6 +76,9 @@ public partial class Injector
         configuredVrQualityPresetRaw = Config.Bind("Rendering", "VrQualityPreset",
             UnifiedPerformancePreset.AutoSettingToken,
             "Reversible Built-in quality caps or SRP scale preset (Auto, Off, Quality, Balanced, Performance). Auto inherits from PerformancePreset. UGEVR_SRP_QUALITY_PRESET overrides this.").Value;
+        configuredBuiltInShadowReuseRaw = Config.Bind("Rendering", "BuiltInShadowReuse",
+            UnifiedPerformancePreset.AutoSettingToken,
+            "Fail-closed Built-in pipeline directional shadow reuse across stereo eyes (Auto, true, false). Auto inherits from PerformancePreset; explicit false opts out. Overridden by UGEVR_BUILTIN_SHADOW_REUSE=1/0.").Value;
     }
 
     HdrpVrPerformanceMode ResolveHdrpVrPerformanceMode(
@@ -188,5 +191,27 @@ public partial class Injector
         minScale = resolved.DynamicResolutionMinScale;
         qualityPreset = resolved.VrQualityPreset;
         builtInShadowReuse = resolved.BuiltInShadowReuse;
+    }
+
+    partial void PopulateSubRectAdmissionContext(bool nativeCasAvailable, ref SubRectAdmissionContext context)
+    {
+        object pipelineAsset = UnityPipelineAccess.GetPipeline != null ? UnityPipelineAccess.GetPipeline() : null;
+        Camera sceneCamera = Camera.main;
+        context.HasScreenSpacePostFx = DynamicResolutionUpscalerConfig.ProbeCameraHasScreenSpacePostFx(sceneCamera, pipelineAsset);
+        bool msaaVerified = false;
+        bool viewportVerified = false;
+        if (context.IsOpenVr && context.IsD3D11 && sceneCamera != null)
+        {
+            var currentTargets = targets != null ? targets.Current : null;
+            var currentEyes = currentTargets != null ? currentTargets.Eyes : null;
+            bool targetMsaaOk = currentEyes == null || currentEyes[0] == null || currentEyes[0].antiAliasing <= 1;
+            msaaVerified = targetMsaaOk && (!sceneCamera.allowMSAA || QualitySettings.antiAliasing <= 1);
+            bool fullRect = UnityValue.Same(sceneCamera.rect, new Rect(0f, 0f, 1f, 1f));
+            bool noOverlayCapture = !overlaySettings.CaptureBeforeUi && !overlaySettings.CaptureUncroppedUi && !captureOpaqueLeft;
+            bool notStacked = viewport == null || !viewport.Stacked;
+            viewportVerified = fullRect && noOverlayCapture && notStacked;
+        }
+        context.MsaaParityVerified = msaaVerified;
+        context.ViewportParityVerified = viewportVerified;
     }
 }

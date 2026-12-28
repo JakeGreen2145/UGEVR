@@ -121,7 +121,7 @@ namespace Ugevr
         {
             available &= Pipeline.Supported;
             Record(SessionFeature.Vrs, Preset != FoveatedRenderingPreset.Off, available,
-                Route.Name == SessionRoute.V5 ? "unity_v5_scene_command_list_unavailable" :
+                Route.Name == SessionRoute.V5 ? "d3d12_host_unavailable" :
                 !Pipeline.Supported ? Pipeline.Refusal : "d3d11_host_unavailable");
             Record(SessionFeature.ExtendedVrs, ExtendedPasses, available,
                 !Pipeline.Supported ? Pipeline.Refusal : "vrs_unavailable");

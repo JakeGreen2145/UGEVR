@@ -15,12 +15,13 @@ public partial class Injector
     float configuredSharpness;
     string configuredDynamicRaw;
     bool resolvedBuiltInShadowReuse;
-    internal bool PerformancePresetBuiltInShadowReuse => resolvedBuiltInShadowReuse;
+    internal bool PerformancePresetBuiltInShadowReuse { get { return resolvedBuiltInShadowReuse; } }
     bool performancePaused, resumePerformance, renderingPair, releaseEyesPending;
     partial void ResetOpenVrEyeTextureBounds();
 
     partial void ApplyUnifiedPerformancePreset(string rawDynamicRes, string rawMinScale, string rawQualityPreset,
         ref bool dynamicRes, ref float minScale, ref VrQualityPreset qualityPreset, ref bool builtInShadowReuse);
+    partial void PopulateSubRectAdmissionContext(bool nativeCasAvailable, ref SubRectAdmissionContext context);
 
     const string AutoPerformanceToken = "Auto";
 
@@ -129,31 +130,17 @@ public partial class Injector
 
     SubRectAdmissionContext BuildSubRectAdmissionContext(bool nativeCasAvailable)
     {
-        bool isOpenVr = !openXRRequested && (resolved == null || resolved.Route.Name == SessionRoute.OpenVr);
-        bool isD3d11 = UnityEngine.SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11;
-        object pipelineAsset = UnityPipelineAccess.GetPipeline != null ? UnityPipelineAccess.GetPipeline() : null;
-        UnityEngine.Camera sceneCamera = UnityEngine.Camera.main;
-        bool hasPostFx = DynamicResolutionUpscalerConfig.ProbeCameraHasScreenSpacePostFx(sceneCamera, pipelineAsset);
-        bool msaaVerified = false;
-        bool viewportVerified = false;
-        if (isOpenVr && isD3d11 && sceneCamera != null)
+        var context = new SubRectAdmissionContext
         {
-            bool targetMsaaOk = targets?.Current?.Eyes?[0] == null || targets.Current.Eyes[0].antiAliasing <= 1;
-            msaaVerified = targetMsaaOk && (!sceneCamera.allowMSAA || UnityEngine.QualitySettings.antiAliasing <= 1);
-            bool fullRect = UnityValue.Same(sceneCamera.rect, new UnityEngine.Rect(0f, 0f, 1f, 1f));
-            bool noOverlayCapture = !overlaySettings.CaptureBeforeUi && !overlaySettings.CaptureUncroppedUi && !captureOpaqueLeft;
-            bool notStacked = viewport == null || !viewport.Stacked;
-            viewportVerified = fullRect && noOverlayCapture && notStacked;
-        }
-        return new SubRectAdmissionContext
-        {
-            IsOpenVr = isOpenVr,
-            IsD3D11 = isD3d11,
+            IsOpenVr = !openXRRequested && (resolved == null || resolved.Route.Name == SessionRoute.OpenVr),
+            IsD3D11 = UnityEngine.SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11,
             NativeCasAvailable = nativeCasAvailable,
-            HasScreenSpacePostFx = hasPostFx,
-            MsaaParityVerified = msaaVerified,
-            ViewportParityVerified = viewportVerified
+            HasScreenSpacePostFx = true,
+            MsaaParityVerified = false,
+            ViewportParityVerified = false
         };
+        PopulateSubRectAdmissionContext(nativeCasAvailable, ref context);
+        return context;
     }
 
     static EyeTargetSet AllocateOpenXrTargets(EyeTargetSize size)
