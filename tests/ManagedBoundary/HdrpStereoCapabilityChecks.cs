@@ -181,6 +181,24 @@ internal static class HdrpStereoCapabilityChecks
         }
         assert(Math.Abs(clipCamera.nearClipPlane - 0.3f) < 1e-6f,
             "Ref-passed EyeNearClipScope restores original camera near clip plane without conflict");
+
+        // 13. Mismatched HUD capture (frames 6, 12, 18) vs stereo submission (odd frames 5, 7, 9, 11, 13, 19)
+        //     delivers every pending capture without stalling or redundant re-uploads, and hides when stale.
+        bool hide;
+        assert(!HdrpStereoCapability.ShouldPresentHudUpdate(5, -1, -1, 6, false, out hide) && hide,
+            "Undrawn HUD stays hidden before first capture");
+        assert(HdrpStereoCapability.ShouldPresentHudUpdate(7, 6, -1, 6, false, out hide) && !hide,
+            "Capture on frame 6 presents on next stereo submission at frame 7");
+        assert(!HdrpStereoCapability.ShouldPresentHudUpdate(9, 6, 6, 6, true, out hide) && !hide,
+            "Already-presented capture stays visible without re-uploading at frame 9");
+        assert(!HdrpStereoCapability.ShouldPresentHudUpdate(11, 6, 6, 6, true, out hide) && !hide,
+            "Already-presented capture stays visible without re-uploading at frame 11");
+        assert(HdrpStereoCapability.ShouldPresentHudUpdate(13, 12, 6, 6, true, out hide) && !hide,
+            "New capture on frame 12 presents on next stereo submission at frame 13");
+        assert(HdrpStereoCapability.ShouldPresentHudUpdate(19, 18, 12, 6, true, out hide) && !hide,
+            "New capture on frame 18 presents on next stereo submission at frame 19");
+        assert(!HdrpStereoCapability.ShouldPresentHudUpdate(26, 18, 18, 6, true, out hide) && hide,
+            "Stale capture beyond interval+2 hides cleanly");
     }
 
     static void ApplyNearClipByRef(ref EyeNearClipScope scope)

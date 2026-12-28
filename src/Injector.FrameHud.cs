@@ -33,6 +33,7 @@ public partial class Injector
         IntPtr hudPtr;
         ulong handle;
         int drawn=-1;
+        int presented=-1;
         readonly int interval;
         bool visible;
         Exception fault;
@@ -258,13 +259,10 @@ public partial class Injector
         {
             if(fault!=null) throw new InvalidOperationException("Frame HUD capture failed.",fault);
             if(hud==null || hudPtr==IntPtr.Zero) { Hide(); return; }
-            int age=drawn<0 ? int.MaxValue : unchecked(Time.frameCount-drawn);
-            if(age!=0)
-            {
-                if(interval>1 && visible && age>0 && age<interval+2) return;
-                Hide();
-                return;
-            }
+            bool shouldPresent=Ugevr.HdrpStereoCapability.ShouldPresentHudUpdate(
+                Time.frameCount,drawn,presented,interval,visible,out bool shouldHide);
+            if(shouldHide) { Hide(); return; }
+            if(!shouldPresent) return;
             if(handle==0)
             {
                 Check(overlay.CreateOverlay("ugevr.frame.hud."+Guid.NewGuid().ToString("N"),"UGEVR HUD",ref handle));
@@ -282,6 +280,7 @@ public partial class Injector
                 Check(overlay.SetOverlayTexture(handle,ref texture));
                 Check(overlay.ShowOverlay(handle));
                 visible=true;
+                presented=drawn;
             }
             else
             {
@@ -291,6 +290,7 @@ public partial class Injector
                 // Hand off subsequent HUD updates to the native render thread alongside eye Submit
                 // so the Unity main thread does not stall on OpenVR overlay synchronization.
                 SetHudOverlayTexture(handle,hudPtr);
+                presented=drawn;
             }
         }
 
@@ -299,6 +299,7 @@ public partial class Injector
             SetHudOverlayTexture(0,IntPtr.Zero);
             if(visible) overlay.HideOverlay(handle);
             visible=false;
+            presented=-1;
         }
 
         void DropTexture()

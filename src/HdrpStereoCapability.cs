@@ -54,6 +54,31 @@ namespace Ugevr
             return value;
         }
 
+        // Decides whether FrameHud.Present() should submit a newly drawn HUD texture,
+        // keep the existing visible overlay without re-uploading, or hide a stale overlay.
+        // Tracking presentedFrame separately from drawnFrame ensures mismatched capture
+        // and stereo-submission cadences (e.g., captures on even frames, submits on odd)
+        // never drop pending HUD updates.
+        internal static bool ShouldPresentHudUpdate(
+            int currentFrame, int drawnFrame, int presentedFrame, int interval, bool visible,
+            out bool shouldHide)
+        {
+            if (drawnFrame < 0)
+            {
+                shouldHide = true;
+                return false;
+            }
+            int age = unchecked(currentFrame - drawnFrame);
+            int staleLimit = interval > 1 ? interval + 2 : 1;
+            if (age < 0 || age >= staleLimit)
+            {
+                shouldHide = true;
+                return false;
+            }
+            shouldHide = false;
+            return !visible || presentedFrame != drawnFrame;
+        }
+
         internal static bool IsSceneShaderName(string name)
         {
             if (string.IsNullOrEmpty(name)) return false;
