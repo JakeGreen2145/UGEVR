@@ -45,6 +45,25 @@ namespace Ugevr
         public uint Buttons;
         public uint Reserved0;
         public uint Reserved1;
+
+        internal static NativeInputHandState FromConnectedHand(float x, float y, float trigger, float grip, uint buttons)
+        {
+            return new NativeInputHandState
+            {
+                Connected = 1u,
+                ThumbstickX = ClampAxis(x, -1f),
+                ThumbstickY = ClampAxis(y, -1f),
+                Trigger = ClampAxis(trigger, 0f),
+                Grip = ClampAxis(grip, 0f),
+                Buttons = buttons,
+            };
+        }
+
+        private static float ClampAxis(float value, float min)
+        {
+            if (float.IsNaN(value) || float.IsInfinity(value)) return 0f;
+            return value < min ? min : value > 1f ? 1f : value;
+        }
     }
 
     [StructLayout(LayoutKind.Sequential)]

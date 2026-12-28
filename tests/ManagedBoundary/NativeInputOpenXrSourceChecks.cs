@@ -40,25 +40,17 @@ static class NativeInputOpenXrSourceChecks
         xrSource.UpdateFromActionValues(
             true,
             1234567890L,
-            true, 0.75f, float.NaN, 1.4f, -0.2f, 1u,
-            true, -1.5f, 0.5f, 0.9f, 0.6f, 0u);
+            true, 0.5f, float.NaN, 1.4f, -0.2f, 2u,
+            true, -1.5f, 0.25f, 0.75f, 0.4f, 0u);
         assert(activeHost.Tick(0.011f, true, NativeInputSixDofFlags.None), "OpenXR host tick 1 succeeds");
         assert(transport.UpdateCalls == 1 && transport.BeginFrameCalls == 1, "Tick forwards controllers and advances Unity frame");
         assert(transport.LastPair.TimestampNs == 1234567890UL, "OpenXR display time forwarded");
-        assert(transport.LastPair.Left.Connected == 1u &&
-               Math.Abs(transport.LastPair.Left.ThumbstickX - 0.75f) < 1e-5f &&
-               transport.LastPair.Left.ThumbstickY == 0.0f &&
-               transport.LastPair.Left.Trigger == 1.0f &&
-               transport.LastPair.Left.Grip == 0.0f &&
-               transport.LastPair.Left.Buttons == (uint)NativeInputHandButtons.Primary,
-            "Left OpenXR hand sanitized and mapped accurately");
-        assert(transport.LastPair.Right.Connected == 1u &&
-               transport.LastPair.Right.ThumbstickX == -1.0f &&
-               Math.Abs(transport.LastPair.Right.ThumbstickY - 0.5f) < 1e-5f &&
-               Math.Abs(transport.LastPair.Right.Trigger - 0.9f) < 1e-5f &&
-               Math.Abs(transport.LastPair.Right.Grip - 0.6f) < 1e-5f &&
-               transport.LastPair.Right.Buttons == 0u,
-            "Right OpenXR hand sanitized and mapped accurately");
+        CheckNormalizedHands(assert, "OpenXr", transport.LastPair);
+
+        var openVr = new Valve.VR.VRControllerState_t();
+        openVr.rAxis0.y = float.NaN;
+        assert(!OpenVrNativeInputControllerSource.TryDecode(openVr, out var rejected) && rejected.Connected == 0,
+            "OpenVR rejects a missing stick reading before normalization can manufacture a centered stick");
 
         // Clearing OpenXR source on session loss/unfocus emits a neutral release once.
         xrSource.Clear();
@@ -66,6 +58,17 @@ static class NativeInputOpenXrSourceChecks
         assert(transport.UpdateCalls == 2 &&
                transport.LastPair.Left.Connected == 0u && transport.LastPair.Right.Connected == 0u,
             "Clear() sends neutral release");
+
+        var pair = transport.LastPair;
+        var header = (pair.StructSize, pair.AbiVersion);
+        xrSource.UpdateFromActionValues(true, 42, false, 1, 1, 1, 1, 1, true, 1, 1, 1, 1, 1);
+        assert(xrSource.TrySampleControllers(ref pair) && pair.Left.Connected == 0 &&
+               pair.Left.Trigger == 0 && pair.Left.Buttons == 0 && pair.Right.Connected == 1,
+               "A disconnected hand ignores stale actions without releasing the other hand");
+        xrSource.UpdateFromActionValues(false, 43, true, 1, 1, 1, 1, 1, true, 1, 1, 1, 1, 1);
+        assert(!xrSource.TrySampleControllers(ref pair) && pair.Left.Connected == 0 && pair.Right.Connected == 0 &&
+               pair.TimestampNs == 42 && header == (pair.StructSize, pair.AbiVersion),
+               "Invalid snapshot releases both hands and preserves ABI header and last sample time");
 
         // 3. Steady-state 0 B allocation check over 500 OpenXR snapshot updates + ticks.
         xrSource.UpdateFromActionValues(true, 2000000L, true, 0.2f, 0.4f, 0.5f, 0.1f, 0u, true, -0.3f, 0.1f, 0.8f, 0.0f, 1u);

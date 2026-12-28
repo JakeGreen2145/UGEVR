@@ -60,29 +60,14 @@ namespace Ugevr
             // An invalid stick is not evidence that the user returned it to center.
             if (float.IsNaN(state.rAxis0.x) || float.IsInfinity(state.rAxis0.x) ||
                 float.IsNaN(state.rAxis0.y) || float.IsInfinity(state.rAxis0.y)) return false;
-            hand.Connected = 1u;
-            hand.ThumbstickX = SanitizeAxis(state.rAxis0.x, -1.0f, 1.0f);
-            hand.ThumbstickY = SanitizeAxis(state.rAxis0.y, -1.0f, 1.0f);
-            hand.Trigger = SanitizeAxis(state.rAxis1.x, 0.0f, 1.0f);
-            hand.Grip = (state.ulButtonPressed & GripButtonMask) != 0UL
-                ? 1.0f
-                : SanitizeAxis(state.rAxis2.x, 0.0f, 1.0f);
-
             uint buttons = 0u;
             if ((state.ulButtonPressed & PrimaryButtonMask) != 0UL) buttons |= (uint)NativeInputHandButtons.Primary;
             if ((state.ulButtonPressed & SecondaryButtonMask) != 0UL) buttons |= (uint)NativeInputHandButtons.Secondary;
             if ((state.ulButtonPressed & ThumbstickClickMask) != 0UL) buttons |= (uint)NativeInputHandButtons.ThumbstickClick;
             if ((state.ulButtonPressed & MenuButtonMask) != 0UL) buttons |= (uint)NativeInputHandButtons.Menu;
-            hand.Buttons = buttons;
+            float grip = (state.ulButtonPressed & GripButtonMask) != 0UL ? 1f : state.rAxis2.x;
+            hand = NativeInputHandState.FromConnectedHand(state.rAxis0.x, state.rAxis0.y, state.rAxis1.x, grip, buttons);
             return true;
-        }
-
-        private static float SanitizeAxis(float value, float min, float max)
-        {
-            if (float.IsNaN(value) || float.IsInfinity(value)) return 0.0f;
-            if (value < min) return min;
-            if (value > max) return max;
-            return value;
         }
     }
 }

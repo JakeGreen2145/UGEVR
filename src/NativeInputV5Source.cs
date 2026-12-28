@@ -49,59 +49,37 @@ namespace Ugevr
             unavailable = false;
         }
 
-        public bool ProbeAvailable()
+        // No sample yet (0) still establishes that the mailbox is available.
+        public bool ProbeAvailable() => ReadActions(out _) >= 0;
+
+        private int ReadActions(out V5NativeActionSample sample)
         {
-            if (unavailable) return false;
+            sample = default(V5NativeActionSample);
+            if (unavailable) return -1;
             try
             {
-                V5NativeActionSample probe;
-                int status = transport.ReadActions(out probe);
-                if (status < 0)
-                {
-                    unavailable = true;
-                    return false;
-                }
-                return true;
+                int status = transport.ReadActions(out sample);
+                if (status >= 0) return status;
             }
-            catch (DllNotFoundException) { unavailable = true; return false; }
-            catch (EntryPointNotFoundException) { unavailable = true; return false; }
-            catch (BadImageFormatException) { unavailable = true; return false; }
+            catch (DllNotFoundException) { }
+            catch (EntryPointNotFoundException) { }
+            catch (BadImageFormatException) { }
+            unavailable = true;
+            return -1;
         }
 
         public bool TryReadSnapshot(out V5ControllerSnapshot snapshot)
         {
             snapshot = default(V5ControllerSnapshot);
-            if (unavailable) return false;
-            try
-            {
-                V5NativeActionSample sample;
-                int status = transport.ReadActions(out sample);
-                if (status < 0)
-                {
-                    unavailable = true;
-                    return false;
-                }
-                if (status == 0) return false;
+            if (ReadActions(out var sample) <= 0) return false;
 
-                snapshot.Valid = (sample.LeftConnected != 0u) || (sample.RightConnected != 0u);
-                snapshot.TimestampNs = sample.TimestampNs;
-                snapshot.Left.Connected = sample.LeftConnected != 0u;
-                snapshot.Left.ThumbstickX = sample.LeftX;
-                snapshot.Left.ThumbstickY = sample.LeftY;
-                snapshot.Left.Trigger = sample.LeftTrigger;
-                snapshot.Left.Squeeze = sample.LeftSqueeze;
-                snapshot.Left.Buttons = sample.LeftButtons;
-                snapshot.Right.Connected = sample.RightConnected != 0u;
-                snapshot.Right.ThumbstickX = sample.RightX;
-                snapshot.Right.ThumbstickY = sample.RightY;
-                snapshot.Right.Trigger = sample.RightTrigger;
-                snapshot.Right.Squeeze = sample.RightSqueeze;
-                snapshot.Right.Buttons = sample.RightButtons;
-                return snapshot.Valid;
-            }
-            catch (DllNotFoundException) { unavailable = true; return false; }
-            catch (EntryPointNotFoundException) { unavailable = true; return false; }
-            catch (BadImageFormatException) { unavailable = true; return false; }
+            snapshot.TimestampNs = sample.TimestampNs;
+            snapshot.Left = new OpenXrHandSnapshot(sample.LeftConnected != 0u, sample.LeftX, sample.LeftY,
+                sample.LeftTrigger, sample.LeftSqueeze, sample.LeftButtons);
+            snapshot.Right = new OpenXrHandSnapshot(sample.RightConnected != 0u, sample.RightX, sample.RightY,
+                sample.RightTrigger, sample.RightSqueeze, sample.RightButtons);
+            snapshot.Valid = snapshot.Left.Connected || snapshot.Right.Connected;
+            return snapshot.Valid;
         }
 
         private sealed class PInvokeTransport : IV5ActionMailboxTransport
@@ -149,9 +127,7 @@ namespace Ugevr
         {
             if (!routing.Enabled || !AllowsOpenVrInput(activeRoute) || openVrSource == null)
                 return null;
-            var bridge = new NativeInputCoordinatorBridge(true, customTransport);
-            var host = new NativeInputRuntimeHost(routing, bridge, openVrSource, logInfo, logWarning);
-            return host.Start() ? host : null;
+            return NativeInputRuntimeHost.TryStart(routing, openVrSource, customTransport, logInfo, logWarning);
         }
     }
 
@@ -204,13 +180,7 @@ namespace Ugevr
                 }
                 return null;
             }
-            var bridge = new NativeInputCoordinatorBridge(true, customTransport);
-            var host = new NativeInputRuntimeHost(routing, bridge, source, logInfo, logWarning);
-            if (!host.Start())
-            {
-                return null;
-            }
-            return host;
+            return NativeInputRuntimeHost.TryStart(routing, source, customTransport, logInfo, logWarning);
         }
 
         public void Clear()
@@ -220,38 +190,9 @@ namespace Ugevr
 
         public bool TrySampleControllers(ref NativeInputControllerPair pair)
         {
-            if (reader == null || !reader.TryReadSnapshot(out latest) ||
-                !latest.Valid || (!latest.Left.Connected && !latest.Right.Connected))
-            {
-                pair.Left = default(NativeInputHandState);
-                pair.Right = default(NativeInputHandState);
-                return false;
-            }
-
-            pair.TimestampNs = latest.TimestampNs;
-            CopyHand(ref latest.Left, out pair.Left);
-            CopyHand(ref latest.Right, out pair.Right);
-            return true;
-        }
-
-        private static void CopyHand(ref OpenXrHandSnapshot src, out NativeInputHandState dst)
-        {
-            dst = default(NativeInputHandState);
-            if (!src.Connected) return;
-            dst.Connected = 1u;
-            dst.ThumbstickX = SanitizeAxis(src.ThumbstickX, -1.0f, 1.0f);
-            dst.ThumbstickY = SanitizeAxis(src.ThumbstickY, -1.0f, 1.0f);
-            dst.Trigger = SanitizeAxis(src.Trigger, 0.0f, 1.0f);
-            dst.Grip = SanitizeAxis(src.Squeeze, 0.0f, 1.0f);
-            dst.Buttons = src.Buttons;
-        }
-
-        private static float SanitizeAxis(float value, float min, float max)
-        {
-            if (float.IsNaN(value) || float.IsInfinity(value)) return 0.0f;
-            if (value < min) return min;
-            if (value > max) return max;
-            return value;
+            bool valid = reader != null && reader.TryReadSnapshot(out latest) && latest.Valid;
+            return OpenXrHandSnapshot.TryCopyPair(ref pair, valid, latest.TimestampNs,
+                                                  ref latest.Left, ref latest.Right);
         }
     }
 }

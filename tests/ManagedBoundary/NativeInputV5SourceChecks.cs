@@ -96,19 +96,7 @@ static class NativeInputV5SourceChecks
         assert(transport.ActiveProfile == (uint)NativeInputRoutingProfile.HybridAll, "Hybrid profile active");
         assert(activeHost.Tick(0.011f, true, NativeInputSixDofFlags.None), "V5 host tick 1 succeeds");
         assert(transport.UpdateCalls == 1 && transport.BeginFrameCalls == 1, "Tick forwards V5 controllers and advances frame");
-        assert(transport.LastPair.Left.Connected == 1u &&
-               Math.Abs(transport.LastPair.Left.ThumbstickX - 0.5f) < 1e-5f &&
-               transport.LastPair.Left.ThumbstickY == 0.0f &&
-               transport.LastPair.Left.Trigger == 1.0f &&
-               transport.LastPair.Left.Grip == 0.0f &&
-               transport.LastPair.Left.Buttons == (uint)NativeInputHandButtons.Primary,
-            "Left V5 hand sanitized accurately");
-        assert(transport.LastPair.Right.Connected == 1u &&
-               transport.LastPair.Right.ThumbstickX == -1.0f &&
-               Math.Abs(transport.LastPair.Right.ThumbstickY - 0.25f) < 1e-5f &&
-               Math.Abs(transport.LastPair.Right.Trigger - 0.75f) < 1e-5f &&
-               Math.Abs(transport.LastPair.Right.Grip - 0.4f) < 1e-5f,
-            "Right V5 hand sanitized accurately");
+        CheckNormalizedHands(assert, "V5", transport.LastPair);
 
         // Disconnect sends neutral release once.
         reader.Available = false;
@@ -190,7 +178,10 @@ static class NativeInputV5SourceChecks
         liveMailbox.Sample.RightY = -0.4f;
         liveMailbox.Sample.RightButtons = (uint)NativeInputHandButtons.Primary;
         var liveReader = new V5TransportControllerSnapshotReader(liveMailbox);
-        assert(liveReader.ProbeAvailable(), "Live V5ReadActions export probes available");
+        liveMailbox.Status = 0;
+        assert(liveReader.ProbeAvailable() && !liveReader.TryReadSnapshot(out _),
+            "An unfocused V5 route remains available without publishing a sample");
+        liveMailbox.Status = 1;
 
         var liveV5Transport = new RecordingTransport();
         var liveV5Source = new NativeInputV5ControllerSource(liveReader);
