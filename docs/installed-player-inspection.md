@@ -111,7 +111,7 @@ The report exposes these fixed bounds:
 
 | Work | Limit |
 | --- | --- |
-| Artifact attempts, including absent fixed paths | 262 |
+| Artifact attempts, including absent fixed paths | 384 |
 | Entries in each enumerated directory | 1,024 |
 | File length | 128 MiB |
 | Total charged hash and parser reads | 512 MiB |

@@ -624,16 +624,16 @@ class Inspect(unittest.TestCase):
     def test_mono_inventory_capacity_with_fixed_loader_probes(self):
         self.mono()
         self.core('wrappers')
-        for i in range(213):write(self.data/'Managed'/f'a{i:03}.dll',native(dll=True))
+        for i in range(335):write(self.data/'Managed'/f'a{i:03}.dll',native(dll=True))
         report=self.cli()
         self.assertTrue(report['discovery_complete'])
         self.assertEqual(report['engine_adapter']['route'],'mono_candidate')
-        self.assertEqual(report['scope']['files_attempted'],262)
+        self.assertEqual(report['scope']['files_attempted'],384)
         write(self.data/'Managed'/'overflow.dll',native(dll=True))
         self.assertIn('artifact_count_exceeded', self.cli(expected=2)['issues'])
     def test_bounded_artifact_inventory_is_never_complete_subset(self):
-        for i in range(260):write(self.data/'Managed'/f'a{i:03}.dll',native(dll=True))
-        r=self.cli(expected=2);self.assertFalse(r['discovery_complete']);self.assertIn('artifact_count_exceeded',r['issues']);self.assertLessEqual(r['scope']['files_attempted'],262)
+        for i in range(390):write(self.data/'Managed'/f'a{i:03}.dll',native(dll=True))
+        r=self.cli(expected=2);self.assertFalse(r['discovery_complete']);self.assertIn('artifact_count_exceeded',r['issues']);self.assertLessEqual(r['scope']['files_attempted'],384)
         self.assertEqual(r['backend']['interpretation'],'unknown_incomplete_inventory')
     def test_directory_count_bound_and_no_implicit_other_data_selection(self):
         self.data.rmdir();(self.root/'Other_Data').mkdir();r=self.cli();self.assertIsNone(r['scope']['data_directory']);self.assertIn('Other_Data',r['scope']['adjacent_data_candidates'])

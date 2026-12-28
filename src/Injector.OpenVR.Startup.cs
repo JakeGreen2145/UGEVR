@@ -41,6 +41,8 @@ public partial class Injector
     string BindOpenVrSession()
     {
         session.Callbacks=callbacks;
+        if(session.Available && Environment.GetEnvironmentVariable("UGEVR_FRAME_STANDALONE")=="1")
+            tracking=new TrackingReacquisition(5,true);
         session.EnableCalibrationReporting();
         cameras=new CameraLifetime(renderActivity);
         hiddenArea=new HiddenAreaMeshPass(false, Config.Bind("Rendering","HiddenAreaMesh",true,

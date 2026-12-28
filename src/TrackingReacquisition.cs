@@ -11,14 +11,21 @@ namespace Ugevr
     {
         readonly double timeoutSeconds;
         double deadline;
+        // A standalone launch can precede putting on the headset. This grace
+        // ends permanently on a valid sample, a manual reset or an explicit retry.
+        public bool WaitingForFirstPose { get; private set; }
+        public const int FrameStartupSeconds = 60;
         public bool Recovering { get; private set; }
         public bool Paused { get; private set; }
 
-        public TrackingReacquisition(double timeoutSeconds)
+        public TrackingReacquisition(double timeoutSeconds) : this(timeoutSeconds, false) { }
+
+        public TrackingReacquisition(double timeoutSeconds, bool frameStartup)
         {
             if (Double.IsNaN(timeoutSeconds) || Double.IsInfinity(timeoutSeconds) || timeoutSeconds<=0)
                 throw new ArgumentOutOfRangeException("timeoutSeconds");
             this.timeoutSeconds=timeoutSeconds;
+            WaitingForFirstPose=frameStartup;
         }
 
         public PoseCallbackDisposition Observe(bool acknowledged,int waitError,NativePoseCallbackStatus bridgeStatus,double now)
@@ -36,7 +43,7 @@ namespace Ugevr
             if (!acknowledged) return PoseCallbackDisposition.AwaitCallback;
             if (bridgeStatus==NativePoseCallbackStatus.InvalidPose)
             {
-                if (!Recovering) { Recovering=true; deadline=now+timeoutSeconds; }
+                if (!Recovering) { Recovering=true; deadline=now+(WaitingForFirstPose ? FrameStartupSeconds : timeoutSeconds); }
                 return PoseCallbackDisposition.RetryPose;
             }
             // A valid native wait permits reading its pose, not rendering it.
@@ -56,6 +63,6 @@ namespace Ugevr
             if (Paused) throw new InvalidOperationException("Tracking is paused; explicitly retry before accepting a pose.");
             Reset();
         }
-        public void Reset() { Recovering=false; Paused=false; deadline=0; }
+        public void Reset() { Recovering=false; Paused=false; WaitingForFirstPose=false; deadline=0; }
     }
 }

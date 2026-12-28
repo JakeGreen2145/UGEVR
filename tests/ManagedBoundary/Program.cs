@@ -450,6 +450,18 @@ class Program
     }
     static void TrackingReacquisitionChecks()
     {
+        var standalone=new TrackingReacquisition(5,true);
+        standalone.Observe(true,0,NativePoseCallbackStatus.InvalidPose,0);
+        Assert(standalone.Observe(true,0,NativePoseCallbackStatus.Success,30)==PoseCallbackDisposition.ReadPose,
+            "Frame can acquire an initial pose after putting on the headset");
+        standalone.ConfirmValidPose();
+        standalone.Observe(true,0,NativePoseCallbackStatus.InvalidPose,31);
+        Assert(standalone.Observe(true,0,NativePoseCallbackStatus.Success,36)==PoseCallbackDisposition.PauseTracking,
+            "After acquisition Frame has the ordinary five-second deadline");
+        standalone=new TrackingReacquisition(5,true);
+        standalone.Observe(true,0,NativePoseCallbackStatus.InvalidPose,0);
+        Assert(standalone.Observe(true,0,NativePoseCallbackStatus.InvalidPose,60)==PoseCallbackDisposition.PauseTracking,
+            "Frame startup also has a bounded pause");
         var tracking=new TrackingReacquisition(5);
         Assert(tracking.Observe(false,101,NativePoseCallbackStatus.InvalidPose,0)==PoseCallbackDisposition.AwaitCallback,"Errors from an unacknowledged old frame are not classified as the current pose");
         Assert(tracking.Observe(true,0,NativePoseCallbackStatus.InvalidPose,10)==PoseCallbackDisposition.RetryPose,"Successful wait with invalid HMD starts fresh-pose reacquisition");

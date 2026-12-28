@@ -12,8 +12,8 @@ namespace UGEVR.Controller;
 
 internal sealed class InspectionBudget
 {
-    // Keep room for 214 managed DLLs alongside the 48 fixed artifact probes.
-    public const int MaximumFiles = 262, MaximumDirectoryEntries = 1024, MaximumOutput = 524288;
+    // Keep room for 336 managed DLLs alongside the 48 fixed artifact probes.
+    public const int MaximumFiles = 384, MaximumDirectoryEntries = 1024, MaximumOutput = 524288;
     public const long MaximumFileBytes = 134217728, MaximumTotalBytes = 536870912;
     readonly Stopwatch clock = Stopwatch.StartNew();
     public int Files;

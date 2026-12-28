@@ -30,6 +30,7 @@ internal static partial class Program
                 Console.WriteLine("UGEVR profile inspect-components|select-component|revoke-component --game-id ID --archive PATH.zip [--storage-root PATH] [--build-sha256 HASH (inspect/select)] [--component native|managed|lua (select/revoke)] [--expected-plan SHA256 (select)]");
                 Console.WriteLine("UGEVR profile inspect-lua-request|issue-lua-request --storage-root PATH --archive PATH.zip --game-id ID --build-sha256 HASH --profile-id GUID --host-id HASH [--expected-plan SHA256 (issue)]");
                 Console.WriteLine("UGEVR profile inspect-uevr|convert-uevr --uevr-config PATH.txt --game-id ID --build-sha256 HASH --profile-id GUID [--select-setting OpenXR_ResolutionScale] [--archive PATH.zip (required for selection or conversion)] [--expected-plan SHA256 (required for conversion)]");
+                Console.WriteLine(FrameUsage);
                 Console.WriteLine(OpenXRBindingCli.Usage);
                 Console.WriteLine("UGEVR selector save|load --storage-root PATH --game-id ID --build-sha256 HASH [--input PATH.yaml (save only)]");
                 Console.WriteLine("UGEVR attachment save|load|remove|save-calibration|load-calibration|resolve --storage-root PATH --game-id ID --build-sha256 HASH --selector-revision N [--rule-revision N --calibration-revision N (resolve)] [--expected-revision N (writes)] [--source Hmd|LeftAim|LeftGrip|RightAim|RightGrip (save and calibration)] [--offset-world X,Y,Z --rotation-xyzw X,Y,Z,W (save-calibration)]");
@@ -45,6 +46,7 @@ internal static partial class Program
                 Console.WriteLine("UGEVR wait-session --session-dir ABSOLUTE_PATH --exe ABSOLUTE_PATH [--expected-run-id GUID] [--expected-adapter-sha256 HASH] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 30]");
                 return 0;
             }
+            if (args[0] == "frame") return await Frame(args[1..]);
             if (args[0] == "profile" && args.Length > 1 && args[1] is "preview" or "apply")
                 return await ProfileCommand(new Options(args[2..]), args[1] == "apply");
             if (args[0] == "profile") return ProfileCli.Run(args.Skip(1).ToArray());
@@ -134,19 +136,7 @@ internal static partial class Program
             if (o.Has("render-preset"))
                 throw new ArgumentException("--game-preset already selects the rendering path. Remove --render-preset.");
             game.CheckTarget(o.Required("steam-app-id"), Path.GetFileName(executable), launch["executable_sha256"]);
-            launch["requested_game_preset"] = game.Name;
-            if (renderScale.Length == 0)
-            {
-                launch["requested_render_scale"] = game.Scale;
-                launch["render_scale_source"] = game.Name;
-            }
-            launch["requested_render_preset"] = game.Render;
-            launch["profile_game_id"] = "steam:" + game.SteamId;
-            foreach (var (key, value) in QuickSettingsTarget.TrackingDefaults(game))
-            {
-                launch["requested_Tracking_" + key] = value;
-                launch["Tracking_" + key + "_source"] = game.Name;
-            }
+            ApplyGamePreset(launch, game, renderScale);
         }
         if (o.Has("expected-profile-sha256") && (!o.Has("game-id") || !o.Has("storage-root") ||
             !ProfileStore.ValidHash(o.Required("expected-profile-sha256"))))
@@ -326,6 +316,7 @@ internal static partial class Program
             foreach (var argument in o.All("game-arg")) start.ArgumentList.Add(argument);
             start.Environment["UGEVR_SESSION_ID"] = session["run_id"];
             start.Environment["UGEVR_SESSION_DIRECTORY"] = directory;
+            start.Environment.Remove("UGEVR_FRAME_STANDALONE");
             var quickProfiles = QuickProfileOptions(o, directory, session);
             start.Environment.Remove("UGEVR_QUICK_PROFILE");
             if (quickProfiles != null) start.Environment["UGEVR_QUICK_PROFILE"] = "1";
@@ -338,43 +329,7 @@ internal static partial class Program
             start.Environment.Remove("UGEVR_SNAPSHOT_CAMERA");
             if (session.GetValueOrDefault("snapshot_camera") == "true")
                 start.Environment["UGEVR_SNAPSHOT_CAMERA"] = session["profile_game_id"] + "|" + session["executable_sha256"];
-            start.Environment.Remove("UGEVR_TRACKING_UNITS");
-            start.Environment.Remove("UGEVR_TRACKING_TILT");
-            start.Environment.Remove(Ugevr.CameraMotionSettings.EnvironmentKey);
-            start.Environment.Remove(Ugevr.CameraOffset.EnvironmentKey);
-            start.Environment.Remove(Ugevr.CameraOffset.SlotsKey);
-            if (session.ContainsKey("profile_game_id"))
-            {
-                start.Environment["UGEVR_TRACKING_UNITS"] = session["requested_Tracking_UnitsPerMeter"];
-                start.Environment["UGEVR_TRACKING_TILT"] = session["requested_Tracking_RetainGamePitchAndRoll"];
-                var motion = RequestedMotion(session);
-                if (motion != Ugevr.CameraMotionSettings.Default)
-                    start.Environment[Ugevr.CameraMotionSettings.EnvironmentKey] = motion;
-                start.Environment[Ugevr.CameraOffset.EnvironmentKey] = session["requested_camera_offset"];
-                start.Environment[Ugevr.CameraOffset.SlotsKey] = string.Join("|",
-                    Enumerable.Range(1,3).Select(n => session["requested_Tracking_CameraPreset" + n]));
-            }
-            start.Environment.Remove(Ugevr.EyeTargetSize.EnvironmentKey);
-            start.Environment.Remove(Ugevr.SpectatorSettings.EnvironmentKey);
-            if (session.GetValueOrDefault("requested_spectator_mode") is { Length: > 0 } spectator)
-                start.Environment[Ugevr.SpectatorSettings.EnvironmentKey] = Ugevr.SpectatorSettings.Validate(spectator);
-            start.Environment.Remove(Ugevr.SpectatorSettings.SuppressionEnvironmentKey);
-            if (session.GetValueOrDefault("requested_suppress_redundant_desktop_render") is { Length: > 0 } suppression)
-                start.Environment[Ugevr.SpectatorSettings.SuppressionEnvironmentKey] = Ugevr.SpectatorSettings.ValidateSuppression(suppression);
-            start.Environment.Remove(Ugevr.EyeClipLimit.EnvironmentKey);
-            if (session.GetValueOrDefault("requested_eye_near_clip_limit_meters") is { Length: > 0 } clip)
-                start.Environment[Ugevr.EyeClipLimit.EnvironmentKey] = Ugevr.EyeClipLimit.Validate(clip);
-            start.Environment.Remove(Ugevr.PoseCompletionBudget.EnvironmentKey);
-            if (session.GetValueOrDefault("requested_pose_completion_wait_ms") is { Length: > 0 } wait)
-                start.Environment[Ugevr.PoseCompletionBudget.EnvironmentKey] = Ugevr.PoseCompletionBudget.Validate(wait);
-            start.Environment.Remove(Ugevr.GamePreset.EnvironmentKey);
-            if (session.TryGetValue("requested_game_preset", out var gamePreset))
-                start.Environment[Ugevr.GamePreset.EnvironmentKey] = gamePreset;
-            start.Environment.Remove(Ugevr.RenderPreset.EnvironmentKey);
-            if (session.GetValueOrDefault("requested_render_preset") is { Length: > 0 } preset)
-                start.Environment[Ugevr.RenderPreset.EnvironmentKey] = preset;
-            if (session.GetValueOrDefault("requested_render_scale") is { Length: > 0 } scale)
-                start.Environment[Ugevr.EyeTargetSize.EnvironmentKey] = scale;
+            ApplyInjectorSettings(start, session);
             if (o.Has("steam-app-id")) { start.Environment["SteamAppId"] = o.Required("steam-app-id"); start.Environment["SteamGameId"] = o.Required("steam-app-id"); }
             Task stdout = Task.CompletedTask, stderr = Task.CompletedTask;
             if (session.ContainsKey("provider_executable"))
@@ -464,6 +419,64 @@ internal static partial class Program
         }
         return session["state"] == "failed" ? 3 : 0;
     }
+    private static void ApplyGamePreset(Dictionary<string, string> launch, Ugevr.GamePreset game, string renderScale)
+    {
+        launch["requested_game_preset"] = game.Name;
+        if (renderScale.Length == 0)
+        {
+            launch["requested_render_scale"] = game.Scale;
+            launch["render_scale_source"] = game.Name;
+        }
+        launch["requested_render_preset"] = game.Render;
+        launch["profile_game_id"] = "steam:" + game.SteamId;
+        foreach (var (key, value) in QuickSettingsTarget.TrackingDefaults(game))
+        {
+            launch["requested_Tracking_" + key] = value;
+            launch["Tracking_" + key + "_source"] = game.Name;
+        }
+    }
+
+    private static void ApplyInjectorSettings(ProcessStartInfo start, Dictionary<string, string> session)
+    {
+        start.Environment.Remove("UGEVR_TRACKING_UNITS");
+        start.Environment.Remove("UGEVR_TRACKING_TILT");
+        start.Environment.Remove(Ugevr.CameraMotionSettings.EnvironmentKey);
+        start.Environment.Remove(Ugevr.CameraOffset.EnvironmentKey);
+        start.Environment.Remove(Ugevr.CameraOffset.SlotsKey);
+        if (session.ContainsKey("profile_game_id"))
+        {
+            start.Environment["UGEVR_TRACKING_UNITS"] = session["requested_Tracking_UnitsPerMeter"];
+            start.Environment["UGEVR_TRACKING_TILT"] = session["requested_Tracking_RetainGamePitchAndRoll"];
+            var motion = RequestedMotion(session);
+            if (motion != Ugevr.CameraMotionSettings.Default)
+                start.Environment[Ugevr.CameraMotionSettings.EnvironmentKey] = motion;
+            start.Environment[Ugevr.CameraOffset.EnvironmentKey] = session["requested_camera_offset"];
+            start.Environment[Ugevr.CameraOffset.SlotsKey] = string.Join("|",
+                Enumerable.Range(1,3).Select(n => session["requested_Tracking_CameraPreset" + n]));
+        }
+        start.Environment.Remove(Ugevr.EyeTargetSize.EnvironmentKey);
+        start.Environment.Remove(Ugevr.SpectatorSettings.EnvironmentKey);
+        if (session.GetValueOrDefault("requested_spectator_mode") is { Length: > 0 } spectator)
+            start.Environment[Ugevr.SpectatorSettings.EnvironmentKey] = Ugevr.SpectatorSettings.Validate(spectator);
+        start.Environment.Remove(Ugevr.SpectatorSettings.SuppressionEnvironmentKey);
+        if (session.GetValueOrDefault("requested_suppress_redundant_desktop_render") is { Length: > 0 } suppression)
+            start.Environment[Ugevr.SpectatorSettings.SuppressionEnvironmentKey] = Ugevr.SpectatorSettings.ValidateSuppression(suppression);
+        start.Environment.Remove(Ugevr.EyeClipLimit.EnvironmentKey);
+        if (session.GetValueOrDefault("requested_eye_near_clip_limit_meters") is { Length: > 0 } clip)
+            start.Environment[Ugevr.EyeClipLimit.EnvironmentKey] = Ugevr.EyeClipLimit.Validate(clip);
+        start.Environment.Remove(Ugevr.PoseCompletionBudget.EnvironmentKey);
+        if (session.GetValueOrDefault("requested_pose_completion_wait_ms") is { Length: > 0 } wait)
+            start.Environment[Ugevr.PoseCompletionBudget.EnvironmentKey] = Ugevr.PoseCompletionBudget.Validate(wait);
+        start.Environment.Remove(Ugevr.GamePreset.EnvironmentKey);
+        if (session.TryGetValue("requested_game_preset", out var gamePreset))
+            start.Environment[Ugevr.GamePreset.EnvironmentKey] = gamePreset;
+        start.Environment.Remove(Ugevr.RenderPreset.EnvironmentKey);
+        if (session.GetValueOrDefault("requested_render_preset") is { Length: > 0 } preset)
+            start.Environment[Ugevr.RenderPreset.EnvironmentKey] = preset;
+        if (session.GetValueOrDefault("requested_render_scale") is { Length: > 0 } scale)
+            start.Environment[Ugevr.EyeTargetSize.EnvironmentKey] = scale;
+    }
+
     static string RequestedMotion(Dictionary<string,string> session) =>
         string.Join(",", Ugevr.CameraMotionSettings.Axes.Select(axis =>
             Ugevr.CameraMotionSettings.Validate(session.GetValueOrDefault("requested_Tracking_Base" + axis + "HalfLifeMs", "0"))));
