@@ -538,6 +538,7 @@ namespace Ugevr
                 {
                     if(eyes[0]==null || eyes[1]==null || eyes[0].enabled || eyes[1].enabled ||
                        eyes[0].targetTexture!=leftTarget || eyes[1].targetTexture!=rightTarget ||
+                       !leftTarget || !rightTarget || !leftTarget.IsCreated() || !rightTarget.IsCreated() ||
                        !ReferenceEquals(Select(),pipeline))
                         return SrpSingleContextOutcome.FailedMidPair;
                     if(taa)
@@ -548,6 +549,9 @@ namespace Ugevr
                 }
                 else if(outcome==SrpSingleContextOutcome.LeftEyeOnlyFallback)
                 {
+                    if(eyes[0]==null || eyes[0].enabled || eyes[0].targetTexture!=leftTarget ||
+                       !leftTarget || !leftTarget.IsCreated() || !ReferenceEquals(Select(),pipeline))
+                        return SrpSingleContextOutcome.FailedMidPair;
                     if(taa) temporal.Check(eyes[0],0);
                 }
                 return outcome;

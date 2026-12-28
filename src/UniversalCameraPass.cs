@@ -216,10 +216,19 @@ namespace Ugevr
                     scOnEye1End,
                     scBeforeArmEye0);
 
-                if(outcome==SrpSingleContextOutcome.CompletedBothEyes &&
-                   (!ReferenceEquals(Select(),pipeline) || !Eligible(selected,null) ||
-                    selected.targetTexture!=leftTarget || eye1.targetTexture!=rightTarget))
-                    return SrpSingleContextOutcome.FailedMidPair;
+                if(outcome==SrpSingleContextOutcome.CompletedBothEyes)
+                {
+                    if(!ReferenceEquals(Select(),pipeline) || !Eligible(selected,null) ||
+                       selected.targetTexture!=leftTarget || eye1.targetTexture!=rightTarget ||
+                       !leftTarget || !rightTarget || !leftTarget.IsCreated() || !rightTarget.IsCreated())
+                        return SrpSingleContextOutcome.FailedMidPair;
+                }
+                else if(outcome==SrpSingleContextOutcome.LeftEyeOnlyFallback)
+                {
+                    if(!ReferenceEquals(Select(),pipeline) || !Eligible(selected,null) ||
+                       selected.targetTexture!=leftTarget || !leftTarget || !leftTarget.IsCreated())
+                        return SrpSingleContextOutcome.FailedMidPair;
+                }
                 return outcome;
             }
             finally

@@ -48,7 +48,7 @@ namespace Ugevr
         long LeftCullCount { get; }
         long RightCullCount { get; }
         void SetLeftEyeRecordedCallback(Action callback);
-        void AuthorizeCameras(Camera left, Camera right);
+        void AuthorizeCameras(Camera left, Camera right, bool disableOcclusion);
         void ClearAuthorizedCameras();
         void OnCameraBegin(Camera camera);
         void OnCameraEnd();
@@ -434,12 +434,18 @@ namespace Ugevr
                 eye0 == null || eye1 == null || ReferenceEquals(eye0, eye1) || renderEye0 == null)
                 return SrpSingleContextOutcome.NotAttempted;
 
+            // Require an active cull notifier to prove per-eye execution (never rely on
+            // Begin/EndCameraRendering callbacks alone without cull interception).
+            var cullNotifier = host.SingleContextCullNotifier;
+            if (cullNotifier == null)
+                return SrpSingleContextOutcome.NotAttempted;
+
             if (activeBridge != null)
                 return SrpSingleContextOutcome.NotAttempted;
 
             activeBridge = bridge;
             activeHost = host;
-            activeCullNotifier = host.SingleContextCullNotifier;
+            activeCullNotifier = cullNotifier;
             activeEye0 = eye0;
             activeEye1 = eye1;
             activeFrameCount = frameCount;
@@ -479,15 +485,12 @@ namespace Ugevr
 
                 onBeforeArmEye0?.Invoke();
 
-                long cullSkipsBefore = activeCullNotifier != null ? activeCullNotifier.CullCallsSkipped : 0L;
-                long leftCullBefore = activeCullNotifier != null ? activeCullNotifier.LeftCullCount : 0L;
-                long rightCullBefore = activeCullNotifier != null ? activeCullNotifier.RightCullCount : 0L;
-                if (activeCullNotifier != null)
-                {
-                    activeCullNotifier.AuthorizeCameras(eye0, eye1);
-                    if (activeTwoPhase)
-                        activeCullNotifier.SetLeftEyeRecordedCallback(leftEyeCulledHandler);
-                }
+                long cullSkipsBefore = activeCullNotifier.CullCallsSkipped;
+                long leftCullBefore = activeCullNotifier.LeftCullCount;
+                long rightCullBefore = activeCullNotifier.RightCullCount;
+                activeCullNotifier.AuthorizeCameras(eye0, eye1, disableOcclusion);
+                if (activeTwoPhase)
+                    activeCullNotifier.SetLeftEyeRecordedCallback(leftEyeCulledHandler);
 
                 cameraEvents.Attach();
                 attached = true;
@@ -497,7 +500,7 @@ namespace Ugevr
                 if (!bridge.LastRenderExpanded)
                 {
                     CloseEye0PeripheralsSafe();
-                    bool leftCullVerified = activeCullNotifier == null || activeCullNotifier.LeftCullCount > leftCullBefore;
+                    bool leftCullVerified = activeCullNotifier.LeftCullCount > leftCullBefore;
                     bool leftRendered = sawEye0Begin && sawEye0End && leftCullVerified &&
                         !transitionFaulted && !bridge.LastRenderFaulted;
                     if (eye0Lease.Active)
@@ -521,10 +524,15 @@ namespace Ugevr
                     eye1Lease = default(SrpCoordinatorRuntimeHost.EyeLease);
                 }
 
-                bool eye1BeginVerified = sawEye1Begin ||
-                    (activeTwoPhase && activeCullNotifier != null && activeCullNotifier.CullCallsSkipped > cullSkipsBefore);
-                bool leftCullDone = activeCullNotifier == null || activeCullNotifier.LeftCullCount > leftCullBefore;
-                bool rightCullDone = activeCullNotifier == null || activeCullNotifier.RightCullCount > rightCullBefore;
+                // If right-eye reuse was bound optimistically but subsequently disarmed (e.g. procedural probe
+                // or post-bind Eye 1 mutation), revert the unconsumed SharedCullHits increment so telemetry stays exact.
+                bool rightCullSkipped = activeCullNotifier.CullCallsSkipped > cullSkipsBefore;
+                if (!rightCullSkipped)
+                    host.RevertUnconsumedRightEyeCullHit();
+
+                bool eye1BeginVerified = sawEye1Begin || (activeTwoPhase && rightCullSkipped);
+                bool leftCullDone = activeCullNotifier.LeftCullCount > leftCullBefore;
+                bool rightCullDone = activeCullNotifier.RightCullCount > rightCullBefore;
                 if (!transitionFaulted && sawEye0Begin && sawEye0End && leftCullDone &&
                     transitionedToEye1 && eye1BeginVerified && sawEye1End && rightCullDone &&
                     !bridge.LastRenderFaulted)

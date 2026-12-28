@@ -802,11 +802,81 @@ static class SrpSingleContextStereoChecks
                                 finally { backend.ExitSingleCamera(renderSingle); }
                             });
                         });
+                    SrpCoordinatorDiagnostics diagAfterProc;
+                    host.TryReadDiagnostics(out diagAfterProc);
                     assert(procOutcome == SrpSingleContextOutcome.CompletedBothEyes &&
                            urpCull.CullCallsSkipped == skipsBeforeProc &&
                            FakeScriptableRenderContext.NativeCullCalls == nativeBeforeProc + 3 &&
-                           procProbeId != procEye0Id && procEye1Id != procEye0Id,
-                        "URP procedural RenderSingleCamera without camera events cannot steal Eye 1 cull and disarms reuse");
+                           procProbeId != procEye0Id && procEye1Id != procEye0Id &&
+                           diagAfterProc.SharedCullHits == diag.SharedCullHits,
+                        "URP procedural RenderSingleCamera without camera events cannot steal Eye 1 cull, disarms reuse, and reverts SharedCullHits");
+                }
+
+                // Regression (R3 P1 #4 + P2): Eye 1 BeginCameraRendering callback mutating cullingMask or enabling
+                // useOcclusionCulling AFTER Eye 1 was bound at Eye 0's end MUST disarm TryReuse, run native cull,
+                // and revert SharedCullHits cleanly.
+                ++Time.frameCount;
+                SrpCoordinatorDiagnostics diagBeforeMut;
+                host.TryReadDiagnostics(out diagBeforeMut);
+                int nativeBeforeMut = FakeScriptableRenderContext.NativeCullCalls;
+                long skipsBeforeMut = urpCull.CullCallsSkipped;
+                int mutEye0Id = 0, mutEye1Id = 0;
+                using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                {
+                    var mutOutcome = session.Execute(
+                        host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                        renderEye0: () =>
+                        {
+                            var cams = new[] { eye0 };
+                            backend.InvokeRenderArray(renderMethod, ref cams, batch =>
+                            {
+                                var ctx = default(FakeScriptableRenderContext);
+                                backend.EnterSingleCamera(renderSingle, batch[0]);
+                                try
+                                {
+                                    FakeSrpRenderPipelineManager.RaiseBeginCamera(ctx, batch[0]);
+                                    var cp0 = new FakeScriptableCullingParameters { Stamp = 1 };
+                                    mutEye0Id = cullDel(ref ctx, ref cp0).Id;
+                                    FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
+                                }
+                                finally { backend.ExitSingleCamera(renderSingle); }
+
+                                backend.EnterSingleCamera(renderSingle, batch[1]);
+                                try
+                                {
+                                    FakeSrpRenderPipelineManager.RaiseBeginCamera(ctx, batch[1]);
+                                    // Simulate a game callback mutating Eye 1's cullingMask after binding!
+                                    batch[1].cullingMask = 0x1F;
+                                    var cp1 = new FakeScriptableCullingParameters { Stamp = 2 };
+                                    mutEye1Id = cullDel(ref ctx, ref cp1).Id;
+                                    FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[1]);
+                                }
+                                finally
+                                {
+                                    batch[1].cullingMask = 0x7F;
+                                    backend.ExitSingleCamera(renderSingle);
+                                }
+                            });
+                        });
+                    SrpCoordinatorDiagnostics diagAfterMut;
+                    host.TryReadDiagnostics(out diagAfterMut);
+                    assert(mutOutcome == SrpSingleContextOutcome.CompletedBothEyes &&
+                           urpCull.CullCallsSkipped == skipsBeforeMut &&
+                           FakeScriptableRenderContext.NativeCullCalls == nativeBeforeMut + 2 &&
+                           mutEye1Id != mutEye0Id &&
+                           diagAfterMut.SharedCullHits == diagBeforeMut.SharedCullHits,
+                        "Eye 1 post-bind cullingMask mutation disarms TryReuse, runs native cull, and reverts SharedCullHits");
+                }
+
+                // Regression (R3 P1 #1): shadow-only host without a cull notifier declines single-context (NotAttempted).
+                using (var noCullHost = SrpCoordinatorRuntimeHost.CreateForTargets(config, CreateFakeTargets()))
+                using (noCullHost.BeginPair(++Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                {
+                    var noCullRes = session.Execute(
+                        noCullHost, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                        renderEye0: () => { });
+                    assert(noCullRes == SrpSingleContextOutcome.NotAttempted,
+                        "Single-context session declines execution when no cull bridge notifier is present");
                 }
             }
             consumer.Dispose();

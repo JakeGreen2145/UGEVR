@@ -923,9 +923,9 @@ namespace Ugevr
             if (capture != null) capture.OnRecorded = callback;
         }
 
-        void ISrpSingleContextCullNotifier.AuthorizeCameras(Camera left, Camera right)
+        void ISrpSingleContextCullNotifier.AuthorizeCameras(Camera left, Camera right, bool disableOcclusion)
         {
-            capture?.AuthorizeCameras(left, right);
+            capture?.AuthorizeCameras(left, right, disableOcclusion);
         }
 
         void ISrpSingleContextCullNotifier.ClearAuthorizedCameras()

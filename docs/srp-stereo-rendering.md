@@ -312,11 +312,11 @@ against real Unity SRP assemblies on disk:
     `singleViewScript`, `eyeHdr`, `useEyeCullingMatrix`, `restoreBorrowedCameraCurrent`,
     or `pairCaptureEnabled`) are active in `OpenVrEyes`.
   * On HDRP 14 layouts carrying uncopyable pooled `DecalSystem.CullResult
-    decalCullResults`, `HdrpCullResultsBridge` continues
-    to fail closed (`cullBridgeReady=false`, never dropping decals or aliasing
-    pooled containers); `SrpSingleContextStereoBridge` still executes both eyes
-    in one `HDRenderPipeline.Render` context with native per-eye culling and
-    RenderGraph shadow reuse, honestly reporting `cullHits=0`.
+    decalCullResults`, `HdrpCullResultsBridge` continues to fail closed
+    (`cullBridgeReady=false`, never dropping decals or aliasing pooled
+    containers), and `SrpSingleContextStereoBridge` likewise declines
+    installation when no cull bridge is active so RenderGraph shadow reuse
+    runs on the standard two-pass path (`cullHits=0`).
   * If expansion does not occur on a frame, `SrpSingleContextEyeSession` returns
     `LeftEyeOnlyFallback` and falls back seamlessly to rendering Eye 1 via the
     standard per-eye `Camera.Render()` path.

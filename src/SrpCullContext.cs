@@ -23,6 +23,11 @@ namespace Ugevr
         protected bool hasCapture;
         protected Camera authorizedLeftCamera;
         protected Camera authorizedRightCamera;
+        protected int capturedCullingMask;
+        protected bool capturedOcclusion;
+        protected bool capturedOrthographic;
+        protected bool hasCapturedCameraState;
+        protected bool requireOcclusionDisabled;
         Camera currentCamera;
         internal Action OnRecorded;
 
@@ -35,16 +40,18 @@ namespace Ugevr
         public long LeftCullCount { get; protected set; }
         public long RightCullCount { get; protected set; }
 
-        public void AuthorizeCameras(Camera left, Camera right)
+        public void AuthorizeCameras(Camera left, Camera right, bool disableOcclusion = false)
         {
             authorizedLeftCamera = left;
             authorizedRightCamera = right;
+            requireOcclusionDisabled = disableOcclusion;
         }
 
         public void ClearAuthorizedCameras()
         {
             authorizedLeftCamera = null;
             authorizedRightCamera = null;
+            requireOcclusionDisabled = false;
             currentCamera = null;
             cameraDepth = 0;
         }
@@ -135,6 +142,7 @@ namespace Ugevr
         {
             RightEyeBound = false;
             hasCapture = false;
+            hasCapturedCameraState = false;
             ClearResults();
         }
 
@@ -237,6 +245,17 @@ namespace Ugevr
             }
             results = value;
             hasCapture = true;
+            if (effective != null)
+            {
+                capturedCullingMask = effective.cullingMask;
+                capturedOcclusion = effective.useOcclusionCulling;
+                capturedOrthographic = effective.orthographic;
+                hasCapturedCameraState = true;
+            }
+            else
+            {
+                hasCapturedCameraState = false;
+            }
             ++LeftCullCount;
             var callback = OnRecorded;
             if (callback != null)
@@ -263,6 +282,19 @@ namespace Ugevr
             if (!IsAuthorizedRight(effective))
             {
                 // Foreign camera attempted to cull while right-eye reuse was armed; disarm immediately.
+                ResetCapture();
+                value = default(T);
+                return false;
+            }
+            // Revalidate Eye 1 culling compatibility at consumption time so post-bind mutations
+            // (e.g. an Eye 1 BeginCameraRendering callback changing cullingMask or enabling occlusion)
+            // cannot bypass SharedStereoCulling invariants.
+            if (effective != null && hasCapturedCameraState &&
+                (effective.cullingMask != capturedCullingMask ||
+                 effective.orthographic != capturedOrthographic ||
+                 effective.useOcclusionCulling != capturedOcclusion ||
+                 (requireOcclusionDisabled && effective.useOcclusionCulling)))
+            {
                 ResetCapture();
                 value = default(T);
                 return false;

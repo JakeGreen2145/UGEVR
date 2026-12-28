@@ -1263,6 +1263,13 @@ namespace Ugevr
             FinishRestores("EndPair", failures);
         }
 
+        internal void RevertUnconsumedRightEyeCullHit()
+        {
+            if (!Active || !pairActive) return;
+            try { coordinator.CullSession.RevertRightEyeReuse(); }
+            catch { }
+        }
+
         internal bool TryCommitAndBindSingleContextRightEyeCull(Camera rightEyeCamera, int frameCount, bool disableOcclusion)
         {
             if (!Active || !pairActive || !eyeLeaseActive || activeEyeIndex != 0 || changingEye || !reuse.HooksCurrent)

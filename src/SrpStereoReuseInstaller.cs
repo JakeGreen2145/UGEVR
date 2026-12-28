@@ -280,7 +280,7 @@ namespace Ugevr
                             hdrpXrSystemTypeOverride, hdrpXrPassTypeOverride);
                 }
 
-                if (config.SingleContextStereo && (cull != null || shadows != null))
+                if (config.SingleContextStereo && cull != null)
                 {
                     singleContext = SrpSingleContextStereoBridge.TryInstallInternal(
                         asset, logWarning, hookBackendOverride,

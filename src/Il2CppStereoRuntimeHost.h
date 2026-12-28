@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 
 namespace ugevr::il2cpp {
 
@@ -161,7 +162,7 @@ private:
     void RefreshPoolDiagnostics() noexcept;
     void StopVrs() noexcept;
     void PrepareEyeEvents(const UgevrIl2CppPerformanceOptionsC& options, const Il2CppEyeTextureTarget& target,
-        const Il2CppMat4& projection, uint32_t eye, UgevrIl2CppEyeEventsC& events) noexcept;
+        uint32_t generation, const Il2CppMat4& projection, uint32_t eye, UgevrIl2CppEyeEventsC& events) noexcept;
 
     // Member declaration order preserves destructor dependency safety:
     // coordinator_ -> eyePool_ -> rtBridge_ (rtBridge_ outlives eyePool_).
@@ -171,7 +172,12 @@ private:
     Microsoft::WRL::ComPtr<ID3D11Device> vrsDevice_;
     uint32_t vrsOwner_ = 0;
     void* vrsCallback_ = nullptr;
-    std::atomic<int> d3d11ThreadSafety_{0}; // 0=Unknown, 1=SingleThreaded, 2=MultiThreaded
+    void* probedResource_[2]{};
+    uint32_t probedGeneration_[2]{};
+    uint64_t probeToken_[2]{};
+    std::shared_ptr<std::atomic<uint64_t>> d3d11ThreadSafety_[2]; // packed (token << 2) | safety (0=Unknown,1=ST,2=MT)
+    bool everProbedMultiThreaded_ = false;
+    bool everSawSingleThreaded_ = false;
     HiddenAreaMesh hiddenArea_[2];
 
     bool initialized_ = false;

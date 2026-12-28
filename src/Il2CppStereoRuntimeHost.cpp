@@ -9,43 +9,56 @@ extern "C" IMAGE_DOS_HEADER __ImageBase;
 namespace ugevr::il2cpp {
 namespace {
 
-constexpr int kProbeUnknown = 0;
-constexpr int kProbeSingleThreaded = 1;
-constexpr int kProbeMultiThreaded = 2;
-constexpr int kIl2CppD3D11ProbeEventId = 0x55474550;
+constexpr uint64_t kProbeUnknown = 0u;
+constexpr uint64_t kProbeSingleThreaded = 1u;
+constexpr uint64_t kProbeMultiThreaded = 2u;
+constexpr uint64_t kProbeStateMask = 3u;
+constexpr int kIl2CppD3D11ProbeEventBase = 0x55474550;
 
-struct D3D11RenderThreadProbe {
+constexpr uint64_t PackProbeState(uint64_t token, uint64_t state) noexcept {
+    return (token << 2) | (state & kProbeStateMask);
+}
+
+struct D3D11RenderThreadProbeSlot {
     std::mutex mutex;
     ID3D11Resource* resource = nullptr;
-    std::atomic<int>* targetState = nullptr;
+    uint64_t token = 0u;
+    std::shared_ptr<std::atomic<uint64_t>> targetState;
 };
 
-D3D11RenderThreadProbe& ProbeSlot() noexcept {
-    static D3D11RenderThreadProbe slot;
-    return slot;
+D3D11RenderThreadProbeSlot& ProbeSlot(uint32_t eye) noexcept {
+    static D3D11RenderThreadProbeSlot slots[2];
+    return slots[eye & 1u];
 }
 
 void __stdcall Il2CppD3D11ProbeEvent(int eventId) noexcept {
-    if (eventId != kIl2CppD3D11ProbeEventId) return;
+    const int eye = eventId - kIl2CppD3D11ProbeEventBase;
+    if (eye < 0 || eye > 1) return;
     ID3D11Resource* resource = nullptr;
-    std::atomic<int>* targetState = nullptr;
+    uint64_t token = 0u;
+    std::shared_ptr<std::atomic<uint64_t>> targetState;
     {
-        auto& slot = ProbeSlot();
+        auto& slot = ProbeSlot(static_cast<uint32_t>(eye));
         std::lock_guard lock(slot.mutex);
         resource = slot.resource;
-        targetState = slot.targetState;
+        token = slot.token;
+        targetState = std::move(slot.targetState);
         slot.resource = nullptr;
-        slot.targetState = nullptr;
+        slot.token = 0u;
     }
-    if (!resource || !targetState) return;
+    if (!resource || !targetState || token == 0u) return;
     // Runs strictly on Unity's graphics/render thread: safe even when the device
     // was created with D3D11_CREATE_DEVICE_SINGLETHREADED.
     Microsoft::WRL::ComPtr<ID3D11Device> device;
     resource->GetDevice(&device);
     if (!device) return;
-    const bool singleThreaded = (device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0;
+    const uint64_t result = (device->GetCreationFlags() & D3D11_CREATE_DEVICE_SINGLETHREADED) != 0
+        ? kProbeSingleThreaded
+        : kProbeMultiThreaded;
     device.Reset();
-    targetState->store(singleThreaded ? kProbeSingleThreaded : kProbeMultiThreaded, std::memory_order_release);
+    uint64_t expected = PackProbeState(token, kProbeUnknown);
+    (void)targetState->compare_exchange_strong(
+        expected, PackProbeState(token, result), std::memory_order_acq_rel);
 }
 
 bool PinModuleForRenderCallbacks() noexcept {
@@ -99,8 +112,9 @@ void Il2CppStereoRuntimeHost::StopVrs() noexcept {
 }
 
 void Il2CppStereoRuntimeHost::PrepareEyeEvents(const UgevrIl2CppPerformanceOptionsC& options,
-    const Il2CppEyeTextureTarget& target, const Il2CppMat4& projection, uint32_t eye,
+    const Il2CppEyeTextureTarget& target, uint32_t generation, const Il2CppMat4& projection, uint32_t eye,
     UgevrIl2CppEyeEventsC& events) noexcept {
+    if (eye >= 2u) return;
     const auto* xy = eye ? options.rightHiddenAreaXY : options.leftHiddenAreaXY;
     const auto count = eye ? options.rightHiddenAreaFloatCount : options.leftHiddenAreaFloatCount;
     const bool hasMesh = xy && count && count <= HiddenAreaMesh::Limit * 2 && count % 6 == 0;
@@ -131,21 +145,47 @@ void Il2CppStereoRuntimeHost::PrepareEyeEvents(const UgevrIl2CppPerformanceOptio
     const auto& m = projection.m;
     if (m[0] <= 0 || m[5] <= 0 || m[11] != -1.0f || m[15] != 0.0f) return;
 
-    // Never call ID3D11Resource::GetDevice or UgevrNv_Initialize on the Unity owner thread
-    // until Unity's render thread has confirmed the device is NOT D3D11_CREATE_DEVICE_SINGLETHREADED.
-    const int safety = d3d11ThreadSafety_.load(std::memory_order_acquire);
-    if (safety == kProbeSingleThreaded) return;
+    // Bind thread-safety proof to the exact (resource pointer, textureGeneration) pair.
+    // Any pool resize or steady-state pointer replacement invalidates the prior proof
+    // and re-probes on Unity's render thread before any owner-thread D3D11 access.
+    auto& safetyCell = d3d11ThreadSafety_[eye];
+    if (!safetyCell) return;
+    if (probedResource_[eye] != resource || probedGeneration_[eye] != generation) {
+        const uint64_t nextToken = ++probeToken_[eye];
+        {
+            auto& slot = ProbeSlot(eye);
+            std::lock_guard lock(slot.mutex);
+            if (slot.targetState == safetyCell) {
+                slot.resource = nullptr;
+                slot.token = 0u;
+                slot.targetState.reset();
+            }
+        }
+        safetyCell->store(PackProbeState(nextToken, kProbeUnknown), std::memory_order_release);
+        probedResource_[eye] = resource;
+        probedGeneration_[eye] = generation;
+    }
+
+    const uint64_t expectedToken = probeToken_[eye];
+    const uint64_t packed = safetyCell->load(std::memory_order_acquire);
+    const uint64_t safety = ((packed >> 2) == expectedToken) ? (packed & kProbeStateMask) : kProbeUnknown;
+    if (safety == kProbeSingleThreaded) {
+        everSawSingleThreaded_ = true;
+        return;
+    }
     if (safety == kProbeUnknown) {
         if (PinModuleForRenderCallbacks()) {
-            auto& slot = ProbeSlot();
+            auto& slot = ProbeSlot(eye);
             std::lock_guard lock(slot.mutex);
             slot.resource = resource;
-            slot.targetState = &d3d11ThreadSafety_;
+            slot.token = expectedToken;
+            slot.targetState = safetyCell;
             events.vrsCallback = reinterpret_cast<void*>(&Il2CppD3D11ProbeEvent);
-            events.vrsCleanupEvent = kIl2CppD3D11ProbeEventId;
+            events.vrsCleanupEvent = kIl2CppD3D11ProbeEventBase + static_cast<int>(eye);
         }
         return;
     }
+    everProbedMultiThreaded_ = true;
 
     Microsoft::WRL::ComPtr<ID3D11Device> device;
     resource->GetDevice(&device);
@@ -235,6 +275,17 @@ void Il2CppStereoRuntimeHost::RefreshPoolDiagnostics() noexcept {
 
 Il2CppStereoRuntimeHost::~Il2CppStereoRuntimeHost() noexcept {
     (void)Shutdown();
+    for (uint32_t eye = 0u; eye < 2u; ++eye) {
+        auto& safetyCell = d3d11ThreadSafety_[eye];
+        if (!safetyCell) continue;
+        auto& slot = ProbeSlot(eye);
+        std::lock_guard lock(slot.mutex);
+        if (slot.targetState == safetyCell) {
+            slot.resource = nullptr;
+            slot.token = 0u;
+            slot.targetState.reset();
+        }
+    }
 }
 
 Il2CppStereoHostStatus Il2CppStereoRuntimeHost::Initialize(
@@ -288,6 +339,18 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::Initialize(
         (void)eyePool_.Reset();
         rtBridge_.Reset();
         return MapCoordinatorStatus(coordStatus);
+    }
+
+    for (uint32_t eye = 0u; eye < 2u; ++eye) {
+        if (!d3d11ThreadSafety_[eye]) {
+            try { d3d11ThreadSafety_[eye] = std::make_shared<std::atomic<uint64_t>>(0u); }
+            catch (...) { d3d11ThreadSafety_[eye].reset(); }
+        }
+        if (d3d11ThreadSafety_[eye]) {
+            d3d11ThreadSafety_[eye]->store(0u, std::memory_order_release);
+        }
+        probedResource_[eye] = nullptr;
+        probedGeneration_[eye] = 0u;
     }
 
     initialized_ = true;
@@ -378,6 +441,7 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::RenderStereoFrame(
             if (!after) {
                 scope.events = {};
                 scope.host.PrepareEyeEvents(options, eye ? scope.pair.right : scope.pair.left,
+                    scope.pair.generation,
                     eye ? scope.frame.rightProjectionMatrix : scope.frame.leftProjectionMatrix, eye, scope.events);
             }
             if (scope.events.hiddenAreaCallback || scope.events.vrsCallback) {
@@ -456,16 +520,33 @@ Il2CppStereoHostStatus Il2CppStereoRuntimeHost::Shutdown() noexcept {
         return Il2CppStereoHostStatus::InFlightLeaseActive;
     }
 
-    {
-        auto& slot = ProbeSlot();
-        std::lock_guard lock(slot.mutex);
-        if (slot.targetState == &d3d11ThreadSafety_) {
-            slot.resource = nullptr;
-            slot.targetState = nullptr;
+    bool singleThreadedSeen = everSawSingleThreaded_;
+    bool multiThreadedProven = everProbedMultiThreaded_;
+    for (uint32_t eye = 0u; eye < 2u; ++eye) {
+        auto& safetyCell = d3d11ThreadSafety_[eye];
+        {
+            auto& slot = ProbeSlot(eye);
+            std::lock_guard lock(slot.mutex);
+            if (safetyCell && slot.targetState == safetyCell) {
+                slot.resource = nullptr;
+                slot.token = 0u;
+                slot.targetState.reset();
+            }
         }
+        if (safetyCell) {
+            const uint64_t prev = safetyCell->exchange(0u, std::memory_order_acq_rel);
+            const uint64_t st = ((prev >> 2) == probeToken_[eye] && probeToken_[eye] != 0u)
+                ? (prev & kProbeStateMask)
+                : kProbeUnknown;
+            if (st == kProbeSingleThreaded) singleThreadedSeen = true;
+            if (st == kProbeMultiThreaded) multiThreadedProven = true;
+        }
+        probedResource_[eye] = nullptr;
+        probedGeneration_[eye] = 0u;
     }
-    const int safety = d3d11ThreadSafety_.exchange(kProbeUnknown, std::memory_order_acq_rel);
-    if (safety == kProbeMultiThreaded) {
+    everProbedMultiThreaded_ = false;
+    everSawSingleThreaded_ = false;
+    if (multiThreadedProven && !singleThreadedSeen) {
         StopVrs();
         ResetHiddenAreaDepth();
     } else {
