@@ -172,4 +172,5 @@ Check(browser.Browse(new[] { deep }, out _) == LimitExceeded);
 while (child.Attached.Count < AuthoringBrowser.MaxComponents) child.Attached.Add(new Player());
 Check(browser.Browse(roots, out _) == LimitExceeded);
 Check(Player.SideEffects == 0 && root.transform.Children.Count == 1 && child.name == "A/B");
+InWorldChecks.Run();
 Console.WriteLine("Authoring boundary checks passed");

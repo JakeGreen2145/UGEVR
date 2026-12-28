@@ -11,6 +11,41 @@ namespace Ugevr
     // supply successful stdout from the pinned controller resolve command.
     public sealed class StoredVisualAttachment
     {
+        // Explicitly approved by a controller grip release. This session value
+        // has no authority to overwrite a reviewed profile snapshot.
+        internal struct EditorOffset
+        {
+            internal readonly InWorldAnchor Anchor;
+            internal readonly RigidPose Pose;
+            internal readonly double Scale;
+
+            internal EditorOffset(InWorldAnchor anchor, RigidPose pose, double scale)
+            {
+                Anchor = anchor;
+                Pose = pose;
+                Scale = scale;
+            }
+        }
+
+        internal sealed class EditorMount
+        {
+            internal AuthoringHandle Target { get; private set; }
+            internal EditorOffset Offset { get; private set; }
+
+            internal void Commit(AuthoringHandle target, EditorOffset offset)
+            {
+                if (target == null) throw new ArgumentNullException("target");
+                Target = target;
+                Offset = offset;
+            }
+
+            internal void Clear()
+            {
+                Target = null;
+                Offset = default(EditorOffset);
+            }
+        }
+
         static readonly Regex Field = new Regex(
             @"\A([a-z0-9_]+): ""((?:[^""\\\x00-\x1f]|\\(?:[""\\/bfnrt]|u[0-9a-fA-F]{4}))*)""\z");
         static readonly Regex Escape = new Regex(@"\\(u[0-9a-fA-F]{4}|.)");

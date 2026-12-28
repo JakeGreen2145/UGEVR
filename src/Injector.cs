@@ -1369,6 +1369,7 @@ public partial class Injector : BaseUnityPlugin
         bool desktopReady;
         var work = default(StereoFrameWork);
         using(var rectBuffer=captureHud?overlayRects.Begin():null)
+        using(BeginInWorldEditor(camera,anchor,head,captureHud))
         try
         {
         string captureError;
@@ -1649,6 +1650,7 @@ public partial class Injector : BaseUnityPlugin
 
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)
     {
+        if (editorBrowser != null) CancelInWorldGrab();
         SuspendMotion();
         RestoreDesktopSuppressionSafely();
         frameTimeTracker.ResetVrPairClock();

@@ -19,6 +19,7 @@ internal sealed class DesktopSavedPlan : TextBox
         ReadOnly = true;
         ScrollBars = ScrollBars.Vertical;
         AccessibleName = "Saved profile plan";
+        DesktopTheme.Style(this);
     }
 
     internal static bool Confirm(Form owner, string executable, string changes)
@@ -29,13 +30,17 @@ internal sealed class DesktopSavedPlan : TextBox
             FormBorderStyle = FormBorderStyle.FixedDialog, MaximizeBox = false, MinimizeBox = false,
             AutoSize = true, AutoSizeMode = AutoSizeMode.GrowAndShrink, Padding = new Padding(12)
         };
+        DesktopTheme.Apply(prompt);
         var content = new FlowLayoutPanel { AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
         content.Controls.Add(new Label { AutoSize = true, MaximumSize = new Size(520, 0), UseMnemonic = false,
             Text = $"Apply these saved changes to {executable} now?\n\n{changes}\n\nUnsaved edits are excluded." });
         var actions = new FlowLayoutPanel { AutoSize = true, WrapContents = false };
         var cancel = new Button { AutoSize = true, Text = "Cancel", DialogResult = DialogResult.Cancel };
         actions.Controls.Add(cancel);
-        actions.Controls.Add(new Button { AutoSize = true, Text = "Apply live", DialogResult = DialogResult.OK });
+        var apply = new Button { AutoSize = true, Text = "Apply live", DialogResult = DialogResult.OK };
+        DesktopTheme.Style(cancel);
+        DesktopTheme.Style(apply, primary: true);
+        actions.Controls.Add(apply);
         content.Controls.Add(actions);
         prompt.Controls.Add(content);
         prompt.CancelButton = cancel;
@@ -83,6 +88,7 @@ internal sealed class DesktopSavedPlan : TextBox
                 .Where(field => Get(field + "_apply") == requirement && Get(field + "_pending") == "true")
                 .OrderBy(field => field, StringComparer.Ordinal).ToArray();
             if (fields.Length == 0) continue;
+            lines.Add("");
             lines.Add(requirement == "live" ? "Live (applies immediately)" : "Requires game restart");
             string savedState = requirement == "restart" || Get("operation_result") == "restart_required"
                 ? "Saved for next launch" : "Saved for live apply";

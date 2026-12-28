@@ -225,6 +225,32 @@ host dismisses selection or changes scene. Old previews can neither confirm
 nor cancel a newer result. Cancellation leaves previously confirmed object
 handles subject to their usual lifetime and scope checks.
 
+### Point and mount in an OpenVR session
+
+Run `UGEVR live editor-enable --session-dir PATH --expected-run-id GUID`
+while the Mono injector is rendering an OpenVR session. Use the same
+session arguments with the other `editor-*` commands. The editor uses the
+active scene or the roots supplied by a registered authoring host.
+It excludes the camera's player hierarchy, the injector hierarchy and hidden
+helpers. The laser reaches up to 12 metres and checks up to 256 roots and
+4,096 hierarchy entries.
+
+- Choose an anchor with `editor-world`, `editor-left`, `editor-right` or
+  `editor-head`. The right controller operates the laser, except for
+  `editor-right`, which uses the left controller.
+- Use `editor-translate`, `editor-rotate` or `editor-scale` to choose a tool.
+  Aim at the target, hold grip, and move or turn the controller. In scale
+  mode, work along the controller's forward axis. Release grip to commit.
+- Use the controller's application menu button or `editor-cancel` to discard
+  a grab. `editor-status` reports the selected path and mounted object.
+  `editor-disable` clears the session mount and removes the laser and axes.
+
+The editor selects enabled renderer bounds and Canvas rectangles. A mount
+is limited to a visual-only mesh or a root Canvas with supported built-in
+UI components. The mount applies during stereo rendering, and the original
+Unity transform is restored afterward. Each session holds one mount. It
+expires when VR stops or the selected camera or scene changes.
+
 ## Limits and evidence
 
 Each call accepts 1 to 32 roots, at most 512 object visits, 32 path segments, 2,048 attached components total and 512 UTF-16 code units per name or type. Unity returns all components of one object in a single array. The processing limit applies after that allocation. Overflows discard the whole scan. Missing scripts, invalid or unloaded scenes, unavailable metadata and engine read exceptions refuse discovery with Unavailable. No stripped or IL2CPP/AOT support is assumed.

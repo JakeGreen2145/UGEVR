@@ -292,7 +292,11 @@ namespace Ugevr
                 {
                     bool pinned = extension=="lua-load" || extension=="lua-reload";
                     if (extension!="inspect" && extension!="attachment-save" && extension!="attachment-reload" &&
-                        extension!="attachment-detach" && !pinned && extension!="lua-disable" && extension!="lua-status")
+                        extension!="attachment-detach" && !pinned && extension!="lua-disable" && extension!="lua-status" &&
+                        extension!="editor-enable" && extension!="editor-disable" && extension!="editor-status" &&
+                        extension!="editor-cancel" && extension!="editor-world" && extension!="editor-left" &&
+                        extension!="editor-right" && extension!="editor-head" && extension!="editor-translate" &&
+                        extension!="editor-rotate" && extension!="editor-scale")
                         throw new FormatException("Unsupported session extension operation.");
                     if (!active || recenter!=null || camera!=null || units!=null || tilt!=null || panelPlacement!=null ||
                         (pinned ? !ValidExtensionApproval(approval) : approval!=null))

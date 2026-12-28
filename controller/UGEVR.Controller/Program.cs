@@ -31,6 +31,7 @@ internal static partial class Program
                 Console.WriteLine("UGEVR profile inspect-lua-request|issue-lua-request --storage-root PATH --archive PATH.zip --game-id ID --build-sha256 HASH --profile-id GUID --host-id HASH [--expected-plan SHA256 (issue)]");
                 Console.WriteLine("UGEVR profile inspect-uevr|convert-uevr --uevr-config PATH.txt --game-id ID --build-sha256 HASH --profile-id GUID [--select-setting OpenXR_ResolutionScale] [--archive PATH.zip (required for selection or conversion)] [--expected-plan SHA256 (required for conversion)]");
                 Console.WriteLine("UGEVR live inspect|attachment-save|attachment-reload|attachment-detach|lua-load|lua-reload|lua-disable|lua-status --session-dir PATH --expected-run-id GUID [--approved-sha256 HASH (Lua load or reload)] [--timeout-seconds 30]\nLive extensions require a registered cooperative Unity host.");
+                Console.WriteLine("UGEVR live editor-enable|editor-disable|editor-status|editor-cancel|editor-world|editor-left|editor-right|editor-head|editor-translate|editor-rotate|editor-scale --session-dir PATH --expected-run-id GUID [--timeout-seconds 30]\nOpenVR editor: aim and grip to select and drag. Release to commit for the session. Press the controller menu button to cancel.");
                 Console.WriteLine(FrameUsage);
                 Console.WriteLine(LinuxProton.Usage);
                 Console.WriteLine("UGEVR support-bundle --session-dir PATH --expected-run-id GUID --archive PATH.zip (local export)");
