@@ -72,6 +72,18 @@ static class NativeInputFixtures
         return p;
     }
 
+    internal static void CheckNormalizedHands(Action<bool, string> assert, string route, NativeInputControllerPair pair)
+    {
+        var left = pair.Left;
+        var right = pair.Right;
+        assert(left.Connected == 1 && left.ThumbstickX == 0.5f && left.ThumbstickY == 0f &&
+               left.Trigger == 1f && left.Grip == 0f && left.Buttons == (uint)NativeInputHandButtons.Primary,
+               route + " sanitizes nonfinite stick and out-of-range trigger and grip");
+        assert(right.Connected == 1 && right.ThumbstickX == -1f && right.ThumbstickY == 0.25f &&
+               right.Trigger == 0.75f && right.Grip == 0.4f && right.Buttons == 0,
+               route + " clamps stick and preserves analog input");
+    }
+
     internal sealed class RecordingTransport : INativeInputAbiTransport
     {
         public uint ActiveProfile;

@@ -63,43 +63,21 @@ public:
     [[nodiscard]] const FrameClassificationResult& LastResult(uint32_t eyeIndex = 0) const noexcept;
 
 private:
-    struct DepthCandidate {
+    struct DepthCandidate : DepthEvidence {
         TargetMetrics target{};
         DepthPrecision precision = DepthPrecision::Unknown;
-        uint32_t sceneDrawCalls = 0;
-        uint32_t totalDrawCalls = 0;
-        uint32_t colorBoundDrawCalls = 0;
-        uint32_t depthOnlyDrawCalls = 0;
         uint32_t clearCount = 0;
         float lastClearDepth = 0.0f;
-        bool hasClear = false;
-        uint32_t reverseVotes = 0;
-        uint32_t forwardVotes = 0;
-        uint32_t maxViewportWidth = 0;
-        uint32_t maxViewportHeight = 0;
     };
 
-    struct MotionCandidate {
+    struct MotionCandidate : MotionEvidence {
         TargetMetrics target{};
-        uint32_t drawCalls = 0;
-        uint32_t fullscreenPasses = 0;
-        uint32_t objectPasses = 0;
-        uint32_t singleRtvPasses = 0;
-        uint32_t mrtPasses = 0;
-        uint64_t pairedDepthResourceId = 0;
-        bool boundWithDepth = false;
-        bool dedicatedTwoChannel = false;
     };
 
     DepthCandidate* FindOrAddDepth(const TargetMetrics& target) noexcept;
     const DepthCandidate* FindDepth(uint64_t resourceId) const noexcept;
     MotionCandidate* FindOrAddMotion(const TargetMetrics& target) noexcept;
 
-    bool MatchesEyeResolution(uint32_t w, uint32_t h) const noexcept;
-    bool MatchesHalfEyeResolution(uint32_t w, uint32_t h) const noexcept;
-    bool IsLikelyShadowMap(const TargetMetrics& dsv, uint32_t rtvCount) const noexcept;
-    uint32_t ScoreDepth(const DepthCandidate& c) const noexcept;
-    uint32_t ScoreMotion(const MotionCandidate& c, uint64_t winningDepthId) const noexcept;
     DepthConvention ResolveConvention(const DepthCandidate& c) const noexcept;
 
     ClassifierConfig config_{};
@@ -123,8 +101,6 @@ private:
     TargetMetrics boundDsv_{};
     int32_t boundDepthIndex_ = kInvalidCandidateIndex;
     bool hasBoundDsv_ = false;
-    uint32_t boundViewportW_ = 0;
-    uint32_t boundViewportH_ = 0;
     DepthCompareOp currentDepthFunc_ = DepthCompareOp::Unknown;
 
     uint64_t previousWinningDepth_[2]{0, 0};

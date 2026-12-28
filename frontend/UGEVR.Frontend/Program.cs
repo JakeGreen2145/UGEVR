@@ -51,7 +51,7 @@ internal static partial class Program
         return (child.ExitCode, await output);
     }
 
-    static async Task<string?> Inspect(string path, List<string>? details = null, Action<string, string>? recordBuild = null)
+    static async Task<AdapterLaunch> Inspect(string path, List<string>? details = null, Action<string, string>? recordBuild = null)
     {
         void Line(string text)
         {
@@ -121,10 +121,7 @@ internal static partial class Program
             Line("Verify Mono player files before using this adapter.");
         if (loader != "no_known_artifacts_observed")
             Line("Review existing loader ownership before deployment. No files were replaced.");
-        if (!hasAdapter || adapter.GetProperty("route").GetString() != "mono_candidate" ||
-            !report.GetProperty("evidence_complete").GetBoolean()) return null;
-        var hash = adapter.GetProperty("inputs_sha256").GetString();
-        return hash is { Length: 64 } && hash.All(Uri.IsHexDigit) ? hash : null;
+        return AdapterLaunch.FromReport(report);
     }
 
     record Identity(string Run, string Path, string Pid, string Ticks);
@@ -506,6 +503,7 @@ internal static partial class Program
             string previous = Absolute("retry-session-dir");
             var view = await ReadStatus(previous, null);
             target = ShowStatus(view);
+            fingerprint = AdapterLaunch.ReceiptPin(view);
             preferences.Field("First failure", Display(view.GetValueOrDefault("failure_kind", "unspecified")));
             if (!Guid.TryParseExact(target.Run, "D", out _) ||
                 !string.Equals(target.Path, exe, StringComparison.OrdinalIgnoreCase) ||
@@ -521,16 +519,9 @@ internal static partial class Program
             if (options.Has("retry-session-dir"))
                 throw new ArgumentException("Use retry-launch to select a previous session.");
             preferences.Field("Executable", exe);
-            fingerprint = await Inspect(exe, details, approveDesktop == null ? null :
+            var inspected = await Inspect(exe, details, approveDesktop == null ? null :
                 (hash, loader) => (build, loaderState) = (hash, loader));
-            if (fingerprint == null)
-            {
-                const string message = "Launch requires a complete Mono candidate inspection.";
-                if (details == null) throw new InvalidOperationException(message);
-                var reason = details.Find(line => line.StartsWith("Adapter route: ", StringComparison.Ordinal));
-                var remedy = details.Find(line => line.StartsWith("Next step: ", StringComparison.Ordinal));
-                throw new LaunchPreflightRefusal($"{reason ?? message} {remedy ?? "Check the selected x64 Unity player and its files."}");
-            }
+            fingerprint = inspected.Pin ?? throw new LaunchPreflightRefusal(Display(inspected.Refusal));
             if (options.Has("expected-adapter-sha256") &&
                 !fingerprint.Equals(options.Required("expected-adapter-sha256"), StringComparison.OrdinalIgnoreCase))
                 throw new InvalidOperationException("Adapter inputs changed. Review the selected player.");
@@ -633,7 +624,7 @@ internal static partial class Program
             !string.Equals(result["executable"], exe, StringComparison.OrdinalIgnoreCase) ||
             result.GetValueOrDefault("retry_of_run_id") != target?.Run ||
             (target != null && result["run_id"] == target.Run) ||
-            (target == null && result.GetValueOrDefault("adapter_inputs_sha256") != fingerprint) ||
+            (fingerprint != null && AdapterLaunch.ReceiptPin(result) != fingerprint) ||
             (desktopApproval != null && (result.GetValueOrDefault("launch_profile_sha256") != desktopApproval.ProfileDigest ||
                 result.GetValueOrDefault("prepared_mode") != (prepared ? "true" : "false"))) ||
             (desktopApproval?.QuickSettings is { } approvedMenu &&

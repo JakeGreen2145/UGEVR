@@ -144,11 +144,7 @@ namespace Ugevr.Il2Cpp
 
         readonly NativeClientLifetime<UgevrIl2CppSceneStatus> lifetime;
 
-        readonly delegate* unmanaged[Cdecl]<uint> fnGetAbiVersion;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppSceneInitParamsNative*, int> fnInitialize;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppSceneSnapshotNative*, int> fnPollScene;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppSceneDiagnosticsNative*, int> fnReadDiagnostics;
-        readonly delegate* unmanaged[Cdecl]<int> fnShutdown;
+        readonly Il2CppSceneDiscoveryApi api;
 
         // Deterministic concurrency test seam invoked after ReadDiagnostics() admission
         // and before invoking the native export. Always null in production.
@@ -175,13 +171,8 @@ namespace Ugevr.Il2Cpp
             IntPtr handle = NativeLibrary.Load(dllPath);
             try
             {
-                fnGetAbiVersion = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(handle, "UgevrIl2CppScene_GetAbiVersion");
-                fnInitialize = (delegate* unmanaged[Cdecl]<UgevrIl2CppSceneInitParamsNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppScene_Initialize");
-                fnPollScene = (delegate* unmanaged[Cdecl]<UgevrIl2CppSceneSnapshotNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppScene_PollScene");
-                fnReadDiagnostics = (delegate* unmanaged[Cdecl]<UgevrIl2CppSceneDiagnosticsNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppScene_ReadDiagnostics");
-                fnShutdown = (delegate* unmanaged[Cdecl]<int>)NativeLibrary.GetExport(handle, "UgevrIl2CppScene_Shutdown");
-
-                uint ver = fnGetAbiVersion();
+                api = new Il2CppSceneDiscoveryApi(handle);
+                uint ver = api.GetAbiVersion();
                 if (ver != ExpectedAbiVersion)
                 {
                     throw new InvalidOperationException(
@@ -208,7 +199,7 @@ namespace Ugevr.Il2Cpp
             p.StructSize = (uint)sizeof(UgevrIl2CppSceneInitParamsNative);
             p.AbiVersion = ExpectedAbiVersion;
             p.GameAssemblyModule = gameAssemblyModule;
-            return (UgevrIl2CppSceneStatus)fnInitialize(&p);
+            return (UgevrIl2CppSceneStatus)api.Initialize(&p);
         }
 
         public UgevrIl2CppSceneStatus InitializeRaw(ref UgevrIl2CppSceneInitParamsNative rawParams)
@@ -217,7 +208,7 @@ namespace Ugevr.Il2Cpp
             if (!call.Admitted) return call.Rejection;
             fixed (UgevrIl2CppSceneInitParamsNative* p = &rawParams)
             {
-                return (UgevrIl2CppSceneStatus)fnInitialize(p);
+                return (UgevrIl2CppSceneStatus)api.Initialize(p);
             }
         }
 
@@ -239,7 +230,7 @@ namespace Ugevr.Il2Cpp
             UgevrIl2CppSceneStatus st;
             fixed (UgevrIl2CppSceneSnapshotNative* p = &snapshot)
             {
-                st = (UgevrIl2CppSceneStatus)fnPollScene(p);
+                st = (UgevrIl2CppSceneStatus)api.PollScene(p);
             }
             if (st != UgevrIl2CppSceneStatus.Ok)
             {
@@ -261,7 +252,7 @@ namespace Ugevr.Il2Cpp
             if (admittedHook != null) admittedHook();
             fixed (UgevrIl2CppSceneDiagnosticsNative* p = &diagnostics)
             {
-                return (UgevrIl2CppSceneStatus)fnReadDiagnostics(p);
+                return (UgevrIl2CppSceneStatus)api.ReadDiagnostics(p);
             }
         }
 
@@ -270,12 +261,12 @@ namespace Ugevr.Il2Cpp
             using (var call = lifetime.Enter(allowDuringShutdown: true))
             {
                 if (!call.Admitted) return call.Rejection;
-                var status = (UgevrIl2CppSceneStatus)fnShutdown();
+                var status = (UgevrIl2CppSceneStatus)api.Shutdown();
                 if (status != UgevrIl2CppSceneStatus.Ok || !IsDisposePending) return status;
                 UgevrIl2CppSceneDiagnosticsNative diag = default;
                 diag.StructSize = (uint)sizeof(UgevrIl2CppSceneDiagnosticsNative);
                 diag.AbiVersion = ExpectedAbiVersion;
-                var diagnosticsStatus = (UgevrIl2CppSceneStatus)fnReadDiagnostics(&diag);
+                var diagnosticsStatus = (UgevrIl2CppSceneStatus)api.ReadDiagnostics(&diag);
                 if (diagnosticsStatus != UgevrIl2CppSceneStatus.Ok ||
                     diag.Initialized != 0) return status;
             }

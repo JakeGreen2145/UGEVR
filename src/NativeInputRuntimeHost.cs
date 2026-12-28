@@ -43,6 +43,24 @@ namespace Ugevr
         }
     }
 
+    // Resolve once per host start. A runtime may supply its device after the
+    // input bridge starts, so late attachments must honor the same opt-ins.
+    internal readonly struct NativeInputSessionOptions
+    {
+        internal readonly bool Haptics, Poses, Profiles, Comfort, Pointer, WeaponMount, Height;
+
+        internal NativeInputSessionOptions(Func<string, string> read)
+        {
+            Haptics = read(NativeInputHapticsRouter.OptInEnvironmentKey) == "1";
+            Poses = read(NativeInputSixDofPoseProvider.OptInEnvironmentKey) == "1";
+            Profiles = read(NativeInputControllerBindingsProfile.OptInEnvironmentKey) == "1";
+            Comfort = read(NativeInputLocomotionComfortController.OptInEnvironmentKey) == "1";
+            Pointer = read(NativeInputPointerRayRouter.OptInEnvironmentKey) == "1";
+            WeaponMount = read(NativeInputWeaponMountController.OptInEnvironmentKey) == "1";
+            Height = read(NativeInputSeatedStandingHeightCalibrator.OptInEnvironmentKey) == "1";
+        }
+    }
+
     // Zero-allocation controller state sampler for NativeInputRuntimeHost.
     public interface INativeInputControllerSource
     {
@@ -414,6 +432,17 @@ namespace Ugevr
             hapticsRouter = router;
             hapticsQuiesced = false;
             return true;
+        }
+
+        internal static NativeInputRuntimeHost TryStart(NativeInputRoutingConfig routing,
+            INativeInputControllerSource source, INativeInputAbiTransport transport,
+            Action<string> logInfo, Action<string> logWarning,
+            NativeInputHapticsRouter haptics = null, NativeInputSixDofPoseProvider poses = null)
+        {
+            if (!routing.Enabled || source == null) return null;
+            var bridge = new NativeInputCoordinatorBridge(true, transport);
+            var host = new NativeInputRuntimeHost(routing, bridge, source, haptics, poses, logInfo, logWarning);
+            return host.Start() ? host : null;
         }
 
         public bool Start()

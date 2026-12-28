@@ -140,20 +140,7 @@ namespace Ugevr.Il2Cpp
 
         readonly NativeClientLifetime<UgevrIl2CppCIStatus> lifetime;
 
-        readonly delegate* unmanaged[Cdecl]<uint> fnGetAbiVersion;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppCIInitParamsNative*, int> fnInitialize;
-        readonly delegate* unmanaged[Cdecl]<int> fnShutdown;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppCIDiagnosticsNative*, int> fnReadDiagnostics;
-        readonly delegate* unmanaged[Cdecl]<IntPtr, UgevrIl2CppCICanvasInfoNative*, int> fnInspectCanvas;
-        readonly delegate* unmanaged[Cdecl]<IntPtr, IntPtr, float, int> fnConvertOverlayToCamera;
-        readonly delegate* unmanaged[Cdecl]<IntPtr, byte*, int> fnRestoreCanvas;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppCIRestoreSummaryNative*, int> fnRestoreAllCanvases;
-        readonly delegate* unmanaged[Cdecl]<byte*, float*, int> fnGetAxisRaw;
-        readonly delegate* unmanaged[Cdecl]<int, byte*, int> fnGetKeyInt;
-        readonly delegate* unmanaged[Cdecl]<int, byte*, int> fnGetMouseButton;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppCIVec3Native*, int> fnGetMousePosition;
-        readonly delegate* unmanaged[Cdecl]<int> fnResetInputAxes;
-        readonly delegate* unmanaged[Cdecl]<uint*, int> fnProbeJoystickCount;
+        readonly Il2CppCanvasInputApi api;
 
         // Deterministic concurrency test seam invoked after ReadDiagnostics() admission
         // and before invoking the native export. Always null in production.
@@ -172,22 +159,8 @@ namespace Ugevr.Il2Cpp
             IntPtr handle = NativeLibrary.Load(dllPath);
             try
             {
-                fnGetAbiVersion = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(handle, "UgevrIl2CppCI_GetAbiVersion");
-                fnInitialize = (delegate* unmanaged[Cdecl]<UgevrIl2CppCIInitParamsNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppCI_Initialize");
-                fnShutdown = (delegate* unmanaged[Cdecl]<int>)NativeLibrary.GetExport(handle, "UgevrIl2CppCI_Shutdown");
-                fnReadDiagnostics = (delegate* unmanaged[Cdecl]<UgevrIl2CppCIDiagnosticsNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppCI_ReadDiagnostics");
-                fnInspectCanvas = (delegate* unmanaged[Cdecl]<IntPtr, UgevrIl2CppCICanvasInfoNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppCI_InspectCanvas");
-                fnConvertOverlayToCamera = (delegate* unmanaged[Cdecl]<IntPtr, IntPtr, float, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppCI_ConvertOverlayToCamera");
-                fnRestoreCanvas = (delegate* unmanaged[Cdecl]<IntPtr, byte*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppCI_RestoreCanvas");
-                fnRestoreAllCanvases = (delegate* unmanaged[Cdecl]<UgevrIl2CppCIRestoreSummaryNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppCI_RestoreAllCanvases");
-                fnGetAxisRaw = (delegate* unmanaged[Cdecl]<byte*, float*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppCI_GetAxisRaw");
-                fnGetKeyInt = (delegate* unmanaged[Cdecl]<int, byte*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppCI_GetKeyInt");
-                fnGetMouseButton = (delegate* unmanaged[Cdecl]<int, byte*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppCI_GetMouseButton");
-                fnGetMousePosition = (delegate* unmanaged[Cdecl]<UgevrIl2CppCIVec3Native*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppCI_GetMousePosition");
-                fnResetInputAxes = (delegate* unmanaged[Cdecl]<int>)NativeLibrary.GetExport(handle, "UgevrIl2CppCI_ResetInputAxes");
-                fnProbeJoystickCount = (delegate* unmanaged[Cdecl]<uint*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppCI_ProbeJoystickCount");
-
-                uint ver = fnGetAbiVersion();
+                api = new Il2CppCanvasInputApi(handle);
+                uint ver = api.GetAbiVersion();
                 if (ver != ExpectedAbiVersion)
                 {
                     throw new InvalidOperationException(
@@ -219,7 +192,7 @@ namespace Ugevr.Il2Cpp
             p.GameAssemblyModule = gameAssemblyModule;
             p.MarshalObject = marshalObject;
             p.MarshalUser = marshalUser;
-            return (UgevrIl2CppCIStatus)fnInitialize(&p);
+            return (UgevrIl2CppCIStatus)api.Initialize(&p);
         }
 
         public UgevrIl2CppCIStatus InitializeRaw(ref UgevrIl2CppCIInitParamsNative rawParams)
@@ -228,7 +201,7 @@ namespace Ugevr.Il2Cpp
             if (!call.Admitted) return call.Rejection;
             fixed (UgevrIl2CppCIInitParamsNative* p = &rawParams)
             {
-                return (UgevrIl2CppCIStatus)fnInitialize(p);
+                return (UgevrIl2CppCIStatus)api.Initialize(p);
             }
         }
 
@@ -237,12 +210,12 @@ namespace Ugevr.Il2Cpp
             using (var call = lifetime.Enter(allowDuringShutdown: true))
             {
                 if (!call.Admitted) return call.Rejection;
-                var status = (UgevrIl2CppCIStatus)fnShutdown();
+                var status = (UgevrIl2CppCIStatus)api.Shutdown();
                 if (status != UgevrIl2CppCIStatus.Ok || !IsDisposePending) return status;
                 UgevrIl2CppCIDiagnosticsNative diag = default;
                 diag.StructSize = (uint)sizeof(UgevrIl2CppCIDiagnosticsNative);
                 diag.AbiVersion = ExpectedAbiVersion;
-                var diagnosticsStatus = (UgevrIl2CppCIStatus)fnReadDiagnostics(&diag);
+                var diagnosticsStatus = (UgevrIl2CppCIStatus)api.ReadDiagnostics(&diag);
                 if (diagnosticsStatus != UgevrIl2CppCIStatus.Ok ||
                     diag.Initialized != 0 ||
                     diag.AdaptedCanvasCount != 0) return status;
@@ -262,7 +235,7 @@ namespace Ugevr.Il2Cpp
             if (admittedHook != null) admittedHook();
             fixed (UgevrIl2CppCIDiagnosticsNative* p = &diagnostics)
             {
-                return (UgevrIl2CppCIStatus)fnReadDiagnostics(p);
+                return (UgevrIl2CppCIStatus)api.ReadDiagnostics(p);
             }
         }
 
@@ -276,7 +249,7 @@ namespace Ugevr.Il2Cpp
             if (!call.Admitted) return call.Rejection;
             fixed (UgevrIl2CppCICanvasInfoNative* p = &info)
             {
-                return (UgevrIl2CppCIStatus)fnInspectCanvas(canvasObject, p);
+                return (UgevrIl2CppCIStatus)api.InspectCanvas(canvasObject, p);
             }
         }
 
@@ -289,7 +262,7 @@ namespace Ugevr.Il2Cpp
                 return UgevrIl2CppCIStatus.InvalidArgument;
             using var call = lifetime.Enter();
             if (!call.Admitted) return call.Rejection;
-            return (UgevrIl2CppCIStatus)fnConvertOverlayToCamera(canvasObject, uiCameraObject, optionalPlaneDistance);
+            return (UgevrIl2CppCIStatus)api.ConvertOverlayToCamera(canvasObject, uiCameraObject, optionalPlaneDistance);
         }
 
         public UgevrIl2CppCIStatus RestoreCanvas(IntPtr canvasObject, out bool skippedDestroyedCamera)
@@ -299,7 +272,7 @@ namespace Ugevr.Il2Cpp
             using var call = lifetime.Enter(allowDuringShutdown: true);
             if (!call.Admitted) return call.Rejection;
             byte skipped = 0;
-            UgevrIl2CppCIStatus st = (UgevrIl2CppCIStatus)fnRestoreCanvas(canvasObject, &skipped);
+            UgevrIl2CppCIStatus st = (UgevrIl2CppCIStatus)api.RestoreCanvas(canvasObject, &skipped);
             skippedDestroyedCamera = (skipped != 0);
             return st;
         }
@@ -313,7 +286,7 @@ namespace Ugevr.Il2Cpp
             if (!call.Admitted) return call.Rejection;
             fixed (UgevrIl2CppCIRestoreSummaryNative* p = &summary)
             {
-                return (UgevrIl2CppCIStatus)fnRestoreAllCanvases(p);
+                return (UgevrIl2CppCIStatus)api.RestoreAllCanvases(p);
             }
         }
 
@@ -336,7 +309,7 @@ namespace Ugevr.Il2Cpp
             using var call = lifetime.Enter();
             if (!call.Admitted) return call.Rejection;
             float v = 0.0f;
-            UgevrIl2CppCIStatus st = (UgevrIl2CppCIStatus)fnGetAxisRaw(stackName, &v);
+            UgevrIl2CppCIStatus st = (UgevrIl2CppCIStatus)api.GetAxisRaw(stackName, &v);
             if (st == UgevrIl2CppCIStatus.Ok) value = v;
             return st;
         }
@@ -347,7 +320,7 @@ namespace Ugevr.Il2Cpp
             using var call = lifetime.Enter();
             if (!call.Admitted) return call.Rejection;
             byte raw = 0;
-            UgevrIl2CppCIStatus st = (UgevrIl2CppCIStatus)fnGetKeyInt(keyCode, &raw);
+            UgevrIl2CppCIStatus st = (UgevrIl2CppCIStatus)api.GetKeyInt(keyCode, &raw);
             if (st == UgevrIl2CppCIStatus.Ok) pressed = (raw != 0);
             return st;
         }
@@ -358,7 +331,7 @@ namespace Ugevr.Il2Cpp
             using var call = lifetime.Enter();
             if (!call.Admitted) return call.Rejection;
             byte raw = 0;
-            UgevrIl2CppCIStatus st = (UgevrIl2CppCIStatus)fnGetMouseButton(button, &raw);
+            UgevrIl2CppCIStatus st = (UgevrIl2CppCIStatus)api.GetMouseButton(button, &raw);
             if (st == UgevrIl2CppCIStatus.Ok) pressed = (raw != 0);
             return st;
         }
@@ -370,7 +343,7 @@ namespace Ugevr.Il2Cpp
             if (!call.Admitted) return call.Rejection;
             fixed (UgevrIl2CppCIVec3Native* p = &position)
             {
-                return (UgevrIl2CppCIStatus)fnGetMousePosition(p);
+                return (UgevrIl2CppCIStatus)api.GetMousePosition(p);
             }
         }
 
@@ -378,7 +351,7 @@ namespace Ugevr.Il2Cpp
         {
             using var call = lifetime.Enter();
             if (!call.Admitted) return call.Rejection;
-            return (UgevrIl2CppCIStatus)fnResetInputAxes();
+            return (UgevrIl2CppCIStatus)api.ResetInputAxes();
         }
 
         public UgevrIl2CppCIStatus ProbeJoystickCount(out uint count)
@@ -387,7 +360,7 @@ namespace Ugevr.Il2Cpp
             using var call = lifetime.Enter();
             if (!call.Admitted) return call.Rejection;
             uint c = 0u;
-            UgevrIl2CppCIStatus st = (UgevrIl2CppCIStatus)fnProbeJoystickCount(&c);
+            UgevrIl2CppCIStatus st = (UgevrIl2CppCIStatus)api.ProbeJoystickCount(&c);
             if (st == UgevrIl2CppCIStatus.Ok) count = c;
             return st;
         }

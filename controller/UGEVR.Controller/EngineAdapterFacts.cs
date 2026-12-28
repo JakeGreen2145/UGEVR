@@ -159,6 +159,9 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
     Il2CppPreflight? Il2Cpp,
     string AotImplementations = "unobserved", string NativeCallability = "unobserved")
 {
+    // Describe only fingerprints a complete inventory with a readable executable.
+    internal AdapterLaunch Launch => new(Route, InputsSha256, NextStep);
+
     private static readonly string[] Required = ["camera_render", "camera_main", "object_equality"];
 
     private static readonly string[] Scheduler = ["issue_plugin_event_and_data", "execute_command_buffer"];
@@ -337,7 +340,7 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
             (_, false, _) => ("unknown", "Verify the scripting backend and select a Mono player."),
             _ when managed.Sources.Length > 1 => ("ambiguous_core", "Resolve duplicate UnityEngine.CoreModule identities."),
             _ when managed.Missing.Length > 0 => ("mono_wrapper_gap", "Check the player CoreModule for missing signatures: " + string.Join(", ", managed.Missing)),
-            _ => ("mono_candidate", "Validate startup, recurring callbacks and stereo output on this exact build.")
+            _ => (AdapterLaunch.MonoCandidate, "Validate startup, recurring callbacks and stereo output on this exact build.")
         };
         // Relative paths and content only. Local configuration is not a binary dependency.
         string? fingerprint = null;

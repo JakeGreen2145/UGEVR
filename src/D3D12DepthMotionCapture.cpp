@@ -7,10 +7,6 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 
-constexpr bool IsFullscreenDraw(UINT vertexOrIndexCount, UINT instanceCount) noexcept {
-    return instanceCount <= 1 && (vertexOrIndexCount == 3 || vertexOrIndexCount == 4 || vertexOrIndexCount == 6);
-}
-
 bool ValidateAndComputeMipDims(const D3D12_RESOURCE_DESC& desc, SubresourceSlice& slice) noexcept {
     if (slice.arraySize == 0 || slice.arraySize > 2) return false;
     if (slice.mipSlice >= desc.MipLevels) return false;
@@ -143,77 +139,6 @@ void D3D12DepthMotionCapture::Reset() noexcept {
         prevWinningDepth_[i] = 0;
         prevWinningMotion_[i] = 0;
     }
-}
-
-uintptr_t D3D12DepthMotionCapture::EntryCookie(const ID3D12Resource* res, const SubresourceSlice& slice) noexcept {
-    const auto base = reinterpret_cast<uintptr_t>(res);
-    const uintptr_t mix = (static_cast<uintptr_t>(slice.mipSlice) << 16) ^
-                          (static_cast<uintptr_t>(slice.firstArraySlice) << 4) ^
-                          static_cast<uintptr_t>(slice.arraySize);
-    return base ^ (mix * 0x9E3779B9u);
-}
-
-bool D3D12DepthMotionCapture::IsDepthFormat(DXGI_FORMAT fmt) noexcept {
-    switch (fmt) {
-    case DXGI_FORMAT_R16_TYPELESS:
-    case DXGI_FORMAT_D16_UNORM:
-    case DXGI_FORMAT_R24G8_TYPELESS:
-    case DXGI_FORMAT_D24_UNORM_S8_UINT:
-    case DXGI_FORMAT_R32_TYPELESS:
-    case DXGI_FORMAT_D32_FLOAT:
-    case DXGI_FORMAT_R32G8X24_TYPELESS:
-    case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
-        return true;
-    default:
-        return false;
-    }
-}
-
-bool D3D12DepthMotionCapture::IsDedicatedTwoChannelMotion(DXGI_FORMAT fmt) noexcept {
-    switch (fmt) {
-    case DXGI_FORMAT_R16G16_FLOAT:
-    case DXGI_FORMAT_R32G32_FLOAT:
-    case DXGI_FORMAT_R16G16_SNORM:
-        return true;
-    default:
-        return false;
-    }
-}
-
-bool D3D12DepthMotionCapture::IsMotionFormat(DXGI_FORMAT fmt) noexcept {
-    return IsDedicatedTwoChannelMotion(fmt) || fmt == DXGI_FORMAT_R16G16B16A16_FLOAT;
-}
-
-bool D3D12DepthMotionCapture::IsSquarePowerOfTwo(uint64_t w, uint32_t h) noexcept {
-    return w > 0 && w == h && (w & (w - 1)) == 0;
-}
-
-bool D3D12DepthMotionCapture::MatchesEyeResolution(uint64_t w, uint32_t h) const noexcept {
-    if (w < config_.minSceneDimension || h < config_.minSceneDimension) return false;
-    if (config_.expectedWidth == 0 || config_.expectedHeight == 0) return true;
-    return w == config_.expectedWidth && h == config_.expectedHeight;
-}
-
-bool D3D12DepthMotionCapture::MatchesHalfEyeResolution(uint64_t w, uint32_t h) const noexcept {
-    if (!config_.allowHalfResMotionVectors) return false;
-    if (config_.expectedWidth == 0 || config_.expectedHeight == 0) return false;
-    const uint32_t halfW = (config_.expectedWidth + 1u) / 2u;
-    const uint32_t halfH = (config_.expectedHeight + 1u) / 2u;
-    return (w == halfW || w == config_.expectedWidth / 2u) &&
-           (h == halfH || h == config_.expectedHeight / 2u);
-}
-
-bool D3D12DepthMotionCapture::IsLikelyShadowMap(
-    const D3D12_RESOURCE_DESC& desc,
-    const SubresourceSlice& slice,
-    uint32_t rtvCount) const noexcept {
-    if (rtvCount != 0) return false;
-    if (desc.DepthOrArraySize >= 4 && slice.arraySize >= 4) return true;
-    if (config_.expectedWidth > 0 && config_.expectedHeight > 0 &&
-        slice.width == config_.expectedWidth && slice.height == config_.expectedHeight) {
-        return false;
-    }
-    return IsSquarePowerOfTwo(slice.width, slice.height);
 }
 
 void D3D12DepthMotionCapture::OnCreateRenderTargetView(
@@ -362,52 +287,26 @@ bool D3D12DepthMotionCapture::TryGetSubresourceState(
 
 int32_t D3D12DepthMotionCapture::FindOrAddDepthIndex(
     const DescriptorBinding& binding) noexcept {
-    if (!binding.resource) return kNoCandidate;
-    if (!IsDepthFormat(binding.desc.Format) && !IsDepthFormat(binding.viewFormat)) return kNoCandidate;
-    if (binding.slice.arraySize == 0 || binding.slice.arraySize > 2) return kNoCandidate;
-
-    for (size_t i = 0; i < depthCount_; ++i) {
-        if (depthEntries_[i].resource.Get() == binding.resource && depthEntries_[i].slice == binding.slice) {
-            depthEntries_[i].desc = binding.desc;
-            depthEntries_[i].viewFormat = binding.viewFormat;
-            return static_cast<int32_t>(i);
-        }
-    }
-    if (depthCount_ >= kMaxCandidates) return kNoCandidate;
-    const size_t idx = depthCount_++;
-    auto& slot = depthEntries_[idx];
-    slot = {};
-    slot.resource = binding.resource; // AddRef via ComPtr; released in EndEye/Reset.
-    slot.desc = binding.desc;
-    slot.slice = binding.slice;
-    slot.viewFormat = binding.viewFormat;
-    return static_cast<int32_t>(idx);
+    if (!depth::IsCaptureDepthFormat(binding.desc.Format) && !depth::IsCaptureDepthFormat(binding.viewFormat))
+        return kNoCandidate;
+    const auto index = depth::TrackTarget(depthEntries_, depthCount_, binding.resource, binding.desc, binding.slice);
+    if (index >= 0) depthEntries_[static_cast<size_t>(index)].viewFormat = binding.viewFormat;
+    return index;
 }
 
 int32_t D3D12DepthMotionCapture::FindOrAddMotionIndex(
     const RetainedBinding& binding) noexcept {
-    if (!binding.resource) return kNoCandidate;
-    const DXGI_FORMAT fmt = binding.viewFormat != DXGI_FORMAT_UNKNOWN ? binding.viewFormat : binding.desc.Format;
-    if (!IsMotionFormat(fmt)) return kNoCandidate;
-    if (binding.slice.arraySize == 0 || binding.slice.arraySize > 2) return kNoCandidate;
-
-    for (size_t i = 0; i < motionCount_; ++i) {
-        if (motionEntries_[i].resource.Get() == binding.resource.Get() && motionEntries_[i].slice == binding.slice) {
-            motionEntries_[i].desc = binding.desc;
-            motionEntries_[i].viewFormat = fmt;
-            return static_cast<int32_t>(i);
-        }
+    // View format is resolved and filtered at bind. Preserve the first format's
+    // classification across aliases while copying through the current view.
+    const auto before = motionCount_;
+    const auto index = depth::TrackTarget(motionEntries_, motionCount_, binding.resource.Get(), binding.desc, binding.slice);
+    if (index >= 0) {
+        auto& entry = motionEntries_[static_cast<size_t>(index)];
+        entry.viewFormat = binding.viewFormat;
+        if (motionCount_ != before)
+            entry.dedicatedTwoChannel = depth::IsDedicatedTwoChannelMotionFormat(binding.viewFormat);
     }
-    if (motionCount_ >= kMaxCandidates) return kNoCandidate;
-    const size_t idx = motionCount_++;
-    auto& slot = motionEntries_[idx];
-    slot = {};
-    slot.resource = binding.resource; // AddRef via ComPtr; released in EndEye/Reset.
-    slot.desc = binding.desc;
-    slot.slice = binding.slice;
-    slot.viewFormat = fmt;
-    slot.dedicatedTwoChannel = IsDedicatedTwoChannelMotion(fmt);
-    return static_cast<int32_t>(idx);
+    return index;
 }
 
 void D3D12DepthMotionCapture::OnOMSetRenderTargets(
@@ -435,7 +334,7 @@ void D3D12DepthMotionCapture::OnOMSetRenderTargets(
                 const DXGI_FORMAT fmt = it->second.viewFormat != DXGI_FORMAT_UNKNOWN
                     ? it->second.viewFormat
                     : it->second.desc.Format;
-                if (IsMotionFormat(fmt)) {
+                if (depth::IsMotionVectorFormat(fmt)) {
                     auto& dst = boundMotionRtvs_[boundMotionRtvCount_];
                     dst.resource = it->second.resource;
                     dst.desc = it->second.desc;
@@ -605,32 +504,24 @@ void D3D12DepthMotionCapture::OnClearDepthStencilView(
     if (entryIndex < 0) return;
     auto* entry = &depthEntries_[static_cast<size_t>(entryIndex)];
 
-    if (config_.captureDepth &&
-        !earlyDepthSnapshotted_ &&
-        entry->sceneDraws >= config_.minSceneDrawCalls &&
-        entry->colorBoundDraws > 0 &&
-        MatchesEyeResolution(entry->slice.width, entry->slice.height)) {
+    if (depth::ShouldCopyBeforeClear(config_, entry->slice, *entry, earlyDepthSnapshotted_)) {
         if (RecordSnapshotCopy(cmdList, entry->resource.Get(), entry->desc, entry->slice,
                                depthSnapshot_[eyeIndex_], depthSnapshotDesc_[eyeIndex_])) {
             earlyDepthSnapshotted_ = true;
             earlyDepthCookie_ = EntryCookie(entry->resource.Get(), entry->slice);
-            entry->snapshottedBeforeClear = true;
         }
     }
 
-    entry->clearCount++;
-    if (depth <= 0.01f) entry->reverseVotes += 2;
-    else if (depth >= 0.99f) entry->forwardVotes += 2;
+    entry->RecordClear(depth);
 }
 
 void D3D12DepthMotionCapture::OnDraw(UINT vertexOrIndexCount, UINT instanceCount) noexcept {
     if (!inEye_ || vertexOrIndexCount == 0 || instanceCount == 0) return;
-    const bool fullscreen = IsFullscreenDraw(vertexOrIndexCount, instanceCount);
+    const bool fullscreen = depth::IsFullscreenDraw(vertexOrIndexCount, instanceCount);
 
     if (boundDepthIndex_ >= 0) {
         auto& entry = depthEntries_[static_cast<size_t>(boundDepthIndex_)];
-        if (!fullscreen) entry.sceneDraws++;
-        if (boundRtvCount_ > 0) entry.colorBoundDraws++;
+        entry.RecordDraw(fullscreen, boundRtvCount_);
     }
 
     for (uint32_t i = 0; i < boundMotionRtvCount_; ++i) {
@@ -641,51 +532,9 @@ void D3D12DepthMotionCapture::OnDraw(UINT vertexOrIndexCount, UINT instanceCount
         }
         if (idx >= 0) {
             auto& motion = motionEntries_[static_cast<size_t>(idx)];
-            motion.draws++;
-            if (fullscreen) motion.fullscreenDraws++;
-            if (boundRtvCount_ == 1) motion.singleRtvDraws++;
-            else motion.mrtDraws++;
-            if (boundDepthCookie_) motion.pairedDepthCookie = boundDepthCookie_;
+            motion.RecordDraw(fullscreen, boundRtvCount_, boundDepthCookie_);
         }
     }
-}
-
-uint32_t D3D12DepthMotionCapture::ScoreDepth(const DepthEntry& e) const noexcept {
-    if (e.slice.width < config_.minSceneDimension || e.slice.height < config_.minSceneDimension)
-        return 0;
-    if (e.sceneDraws < config_.minSceneDrawCalls)
-        return 0;
-    if (e.colorBoundDraws == 0 && IsLikelyShadowMap(e.desc, e.slice, 0))
-        return 0;
-
-    uint32_t score = 0;
-    if (config_.expectedWidth > 0 && config_.expectedHeight > 0) {
-        score += (e.slice.width == config_.expectedWidth && e.slice.height == config_.expectedHeight) ? 1000u : 50u;
-    } else {
-        score += 400u;
-    }
-    if (e.colorBoundDraws > 0) score += 300u;
-    score += std::min<uint32_t>(e.sceneDraws * 5u, 400u);
-    if (EntryCookie(e.resource.Get(), e.slice) == prevWinningDepth_[eyeIndex_]) score += 150u;
-    return score;
-}
-
-uint32_t D3D12DepthMotionCapture::ScoreMotion(const MotionEntry& e, uintptr_t winningDepthCookie) const noexcept {
-    if (e.draws == 0) return 0;
-    const bool exactRes = MatchesEyeResolution(e.slice.width, e.slice.height);
-    const bool halfRes = MatchesHalfEyeResolution(e.slice.width, e.slice.height);
-    if (config_.expectedWidth > 0 && config_.expectedHeight > 0 && !exactRes && !halfRes)
-        return 0;
-    if (!e.dedicatedTwoChannel && (e.singleRtvDraws == 0 || e.mrtDraws > 0 || e.fullscreenDraws == 0))
-        return 0;
-
-    uint32_t score = exactRes ? 600u : 450u;
-    score += e.dedicatedTwoChannel ? 1000u : 100u;
-    if (e.singleRtvDraws > 0) score += 250u;
-    if (e.fullscreenDraws > 0) score += 200u;
-    if (winningDepthCookie && e.pairedDepthCookie == winningDepthCookie) score += 350u;
-    if (EntryCookie(e.resource.Get(), e.slice) == prevWinningMotion_[eyeIndex_]) score += 150u;
-    return score;
 }
 
 CapturedD3D12Snapshot D3D12DepthMotionCapture::EndEye(
@@ -707,15 +556,10 @@ CapturedD3D12Snapshot D3D12DepthMotionCapture::EndEye(
         return snapshot;
     }
 
-    const DepthEntry* bestDepth = nullptr;
-    uint32_t bestDepthScore = 0;
-    for (size_t i = 0; i < depthCount_; ++i) {
-        const uint32_t s = ScoreDepth(depthEntries_[i]);
-        if (s > bestDepthScore) {
-            bestDepthScore = s;
-            bestDepth = &depthEntries_[i];
-        }
-    }
+    const auto* bestDepth = depth::BestCandidate(depthEntries_, depthCount_, [&](const DepthEntry& e) {
+        const bool previous = EntryCookie(e.resource.Get(), e.slice) == prevWinningDepth_[eyeIndex_];
+        return depth::ScoreDepth(config_, e.slice, e, previous);
+    });
 
     uintptr_t winningDepthCookie = 0;
     if (config_.captureDepth && bestDepth) {
@@ -738,15 +582,10 @@ CapturedD3D12Snapshot D3D12DepthMotionCapture::EndEye(
         }
     }
 
-    const MotionEntry* bestMotion = nullptr;
-    uint32_t bestMotionScore = 0;
-    for (size_t i = 0; i < motionCount_; ++i) {
-        const uint32_t s = ScoreMotion(motionEntries_[i], winningDepthCookie);
-        if (s > bestMotionScore) {
-            bestMotionScore = s;
-            bestMotion = &motionEntries_[i];
-        }
-    }
+    const auto* bestMotion = depth::BestCandidate(motionEntries_, motionCount_, [&](const MotionEntry& e) {
+        const bool previous = EntryCookie(e.resource.Get(), e.slice) == prevWinningMotion_[eyeIndex_];
+        return depth::ScoreMotion(config_, e.slice, e, winningDepthCookie, previous);
+    });
 
     if (config_.captureMotionVectors && bestMotion) {
         if (RecordSnapshotCopy(cmdList, bestMotion->resource.Get(), bestMotion->desc, bestMotion->slice,

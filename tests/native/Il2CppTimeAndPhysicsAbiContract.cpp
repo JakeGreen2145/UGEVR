@@ -1,43 +1,17 @@
 #include "../../src/Il2CppTimeAndPhysicsAbi.h"
 
-#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <limits>
-#include <new>
 #include <thread>
 
 #ifndef WIN32_LEAN_AND_MEAN
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <Windows.h>
-
-#ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-namespace {
-std::atomic<bool> g_countAllocs{false};
-std::atomic<size_t> g_allocCount{0u};
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (g_countAllocs.load(std::memory_order_relaxed)) {
-        g_allocCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-    void* p = std::malloc(size == 0 ? 1u : size);
-    if (!p) throw std::bad_alloc();
-    return p;
-}
-void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
-    if (g_countAllocs.load(std::memory_order_relaxed)) {
-        g_allocCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-    return std::malloc(size == 0 ? 1u : size);
-}
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-void operator delete(void* p, const std::nothrow_t&) noexcept { std::free(p); }
-#endif
+#include "Il2CppAbiContract.h"
 
 namespace {
 
@@ -55,45 +29,6 @@ void Require(bool cond, const char* msg) {
 bool Near(float a, float b, float eps = 1e-4f) {
     return std::fabs(a - b) <= eps;
 }
-
-struct AbiFunctions {
-    uint32_t (__cdecl* GetAbiVersion)() = nullptr;
-    int32_t (__cdecl* Initialize)(const UgevrIl2CppTimeInitParams*) = nullptr;
-    int32_t (__cdecl* Shutdown)() = nullptr;
-    int32_t (__cdecl* ReadDiagnostics)(UgevrIl2CppTimeDiagnosticsC*) = nullptr;
-    int32_t (__cdecl* ReadTelemetry)(UgevrIl2CppTimeTelemetryC*) = nullptr;
-    int32_t (__cdecl* ApplyFixedDeltaTime)(float) = nullptr;
-    int32_t (__cdecl* ApplyRefreshRateHz)(float) = nullptr;
-    int32_t (__cdecl* RestoreFixedDeltaTime)() = nullptr;
-};
-
-#ifndef UGEVR_STATIC_ZERO_ALLOC_PROBE
-void LoadAbi(HMODULE dll, AbiFunctions& fn) {
-    fn.GetAbiVersion = reinterpret_cast<decltype(fn.GetAbiVersion)>(GetProcAddress(dll, "UgevrIl2CppTime_GetAbiVersion"));
-    fn.Initialize = reinterpret_cast<decltype(fn.Initialize)>(GetProcAddress(dll, "UgevrIl2CppTime_Initialize"));
-    fn.Shutdown = reinterpret_cast<decltype(fn.Shutdown)>(GetProcAddress(dll, "UgevrIl2CppTime_Shutdown"));
-    fn.ReadDiagnostics = reinterpret_cast<decltype(fn.ReadDiagnostics)>(GetProcAddress(dll, "UgevrIl2CppTime_ReadDiagnostics"));
-    fn.ReadTelemetry = reinterpret_cast<decltype(fn.ReadTelemetry)>(GetProcAddress(dll, "UgevrIl2CppTime_ReadTelemetry"));
-    fn.ApplyFixedDeltaTime = reinterpret_cast<decltype(fn.ApplyFixedDeltaTime)>(GetProcAddress(dll, "UgevrIl2CppTime_ApplyFixedDeltaTime"));
-    fn.ApplyRefreshRateHz = reinterpret_cast<decltype(fn.ApplyRefreshRateHz)>(GetProcAddress(dll, "UgevrIl2CppTime_ApplyRefreshRateHz"));
-    fn.RestoreFixedDeltaTime = reinterpret_cast<decltype(fn.RestoreFixedDeltaTime)>(GetProcAddress(dll, "UgevrIl2CppTime_RestoreFixedDeltaTime"));
-    Require(fn.GetAbiVersion && fn.Initialize && fn.Shutdown && fn.ReadDiagnostics &&
-            fn.ReadTelemetry && fn.ApplyFixedDeltaTime && fn.ApplyRefreshRateHz &&
-            fn.RestoreFixedDeltaTime,
-        "Missing expected UgevrIl2CppTime_* export");
-}
-#else
-void BindStaticAbi(AbiFunctions& fn) {
-    fn.GetAbiVersion = &UgevrIl2CppTime_GetAbiVersion;
-    fn.Initialize = &UgevrIl2CppTime_Initialize;
-    fn.Shutdown = &UgevrIl2CppTime_Shutdown;
-    fn.ReadDiagnostics = &UgevrIl2CppTime_ReadDiagnostics;
-    fn.ReadTelemetry = &UgevrIl2CppTime_ReadTelemetry;
-    fn.ApplyFixedDeltaTime = &UgevrIl2CppTime_ApplyFixedDeltaTime;
-    fn.ApplyRefreshRateHz = &UgevrIl2CppTime_ApplyRefreshRateHz;
-    fn.RestoreFixedDeltaTime = &UgevrIl2CppTime_RestoreFixedDeltaTime;
-}
-#endif
 
 struct MockControls {
     HMODULE mod = nullptr;
@@ -120,7 +55,7 @@ struct MockControls {
     }
 };
 
-AbiFunctions g_reenterAbi{};
+AbiExports g_reenterAbi{};
 bool g_reenterFired = false;
 bool g_reenterSawBusyDiag = false;
 bool g_reenterSawBusyShutdown = false;
@@ -147,7 +82,7 @@ void __cdecl ReentrancyHook() {
     g_reenterSawBusyRestore = (g_reenterAbi.RestoreFixedDeltaTime() == UgevrIl2CppTime_Busy);
 }
 
-void RunSuite(const AbiFunctions& abi, const wchar_t* mockDllPath, bool isUnity6000) {
+void RunSuite(const AbiExports& abi, const wchar_t* mockDllPath, bool isUnity6000) {
     MockControls mock;
     mock.Load(mockDllPath);
 
@@ -367,8 +302,8 @@ void TestOffThreadDllUnloadCustody(const wchar_t* abiDllPath, const wchar_t* moc
 
     HMODULE dll = LoadLibraryW(abiDllPath);
     Require(dll != nullptr, "LoadLibraryW UgevrIl2CppTimePhysics.dll failed");
-    AbiFunctions abi{};
-    LoadAbi(dll, abi);
+    AbiExports abi{};
+    Require(LoadAbiExports(dll, abi), "Missing ABI export");
 
     UgevrIl2CppTimeInitParams p{};
     p.structSize = sizeof(p);
@@ -395,8 +330,8 @@ int wmain(int argc, wchar_t** argv) {
         std::fprintf(stderr, "Usage: Il2CppTimeAndPhysicsAbiZeroAlloc.exe <mock2021.dll> <mock6000.dll>\n");
         return 2;
     }
-    AbiFunctions abi{};
-    BindStaticAbi(abi);
+    AbiExports abi{};
+    Require(LoadAbiExports(nullptr, abi), "Missing static ABI export");
     RunSuite(abi, argv[1], false);
     RunSuite(abi, argv[2], true);
     std::printf("Il2CppTimeAndPhysicsAbi 1000-frame 0-alloc probe passed (Direct 2018-2023 + Unity 6000 _Injected)\n");
@@ -408,8 +343,8 @@ int wmain(int argc, wchar_t** argv) {
     {
         HMODULE dll = LoadLibraryW(argv[1]);
         Require(dll != nullptr, "LoadLibraryW UgevrIl2CppTimePhysics.dll failed");
-        AbiFunctions abi{};
-        LoadAbi(dll, abi);
+        AbiExports abi{};
+        Require(LoadAbiExports(dll, abi), "Missing ABI export");
         RunSuite(abi, argv[2], false);
         RunSuite(abi, argv[3], true);
         FreeLibrary(dll);

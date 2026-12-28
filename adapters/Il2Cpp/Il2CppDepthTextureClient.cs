@@ -133,15 +133,7 @@ namespace Ugevr.Il2Cpp
 
         readonly NativeClientLifetime<UgevrIl2CppDepthStatus> lifetime;
 
-        readonly delegate* unmanaged[Cdecl]<uint> fnGetAbiVersion;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppDepthInitParamsNative*, int> fnInitialize;
-        readonly delegate* unmanaged[Cdecl]<int> fnShutdown;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppDepthDiagnosticsNative*, int> fnReadDiagnostics;
-        readonly delegate* unmanaged[Cdecl]<IntPtr, uint*, int> fnReadDepthTextureMode;
-        readonly delegate* unmanaged[Cdecl]<IntPtr, uint, byte, int> fnConfigureDepthTextureMode;
-        readonly delegate* unmanaged[Cdecl]<IntPtr, int> fnRestoreCamera;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppDepthRestoreSummaryNative*, int> fnRestoreAll;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppDepthGlobalSnapshotNative*, int> fnQueryGlobalTextures;
+        readonly Il2CppDepthTextureApi api;
 
         // Deterministic concurrency test seam invoked after ReadDiagnostics() admission
         // and before invoking the native export. Always null in production.
@@ -169,17 +161,8 @@ namespace Ugevr.Il2Cpp
             IntPtr handle = NativeLibrary.Load(dllPath);
             try
             {
-                fnGetAbiVersion = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(handle, "UgevrIl2CppDepth_GetAbiVersion");
-                fnInitialize = (delegate* unmanaged[Cdecl]<UgevrIl2CppDepthInitParamsNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppDepth_Initialize");
-                fnShutdown = (delegate* unmanaged[Cdecl]<int>)NativeLibrary.GetExport(handle, "UgevrIl2CppDepth_Shutdown");
-                fnReadDiagnostics = (delegate* unmanaged[Cdecl]<UgevrIl2CppDepthDiagnosticsNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppDepth_ReadDiagnostics");
-                fnReadDepthTextureMode = (delegate* unmanaged[Cdecl]<IntPtr, uint*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppDepth_ReadDepthTextureMode");
-                fnConfigureDepthTextureMode = (delegate* unmanaged[Cdecl]<IntPtr, uint, byte, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppDepth_ConfigureDepthTextureMode");
-                fnRestoreCamera = (delegate* unmanaged[Cdecl]<IntPtr, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppDepth_RestoreCamera");
-                fnRestoreAll = (delegate* unmanaged[Cdecl]<UgevrIl2CppDepthRestoreSummaryNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppDepth_RestoreAll");
-                fnQueryGlobalTextures = (delegate* unmanaged[Cdecl]<UgevrIl2CppDepthGlobalSnapshotNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppDepth_QueryGlobalTextures");
-
-                uint ver = fnGetAbiVersion();
+                api = new Il2CppDepthTextureApi(handle);
+                uint ver = api.GetAbiVersion();
                 if (ver != ExpectedAbiVersion)
                 {
                     throw new InvalidOperationException(
@@ -213,7 +196,7 @@ namespace Ugevr.Il2Cpp
             p.AbiOverride = (uint)abiOverride;
             p.MarshalObject = marshalObject;
             p.MarshalUser = marshalUser;
-            return (UgevrIl2CppDepthStatus)fnInitialize(&p);
+            return (UgevrIl2CppDepthStatus)api.Initialize(&p);
         }
 
         public UgevrIl2CppDepthStatus InitializeRaw(ref UgevrIl2CppDepthInitParamsNative rawParams)
@@ -222,7 +205,7 @@ namespace Ugevr.Il2Cpp
             if (!call.Admitted) return call.Rejection;
             fixed (UgevrIl2CppDepthInitParamsNative* p = &rawParams)
             {
-                return (UgevrIl2CppDepthStatus)fnInitialize(p);
+                return (UgevrIl2CppDepthStatus)api.Initialize(p);
             }
         }
 
@@ -231,12 +214,12 @@ namespace Ugevr.Il2Cpp
             using (var call = lifetime.Enter(allowDuringShutdown: true))
             {
                 if (!call.Admitted) return call.Rejection;
-                var status = (UgevrIl2CppDepthStatus)fnShutdown();
+                var status = (UgevrIl2CppDepthStatus)api.Shutdown();
                 if (status != UgevrIl2CppDepthStatus.Ok || !IsDisposePending) return status;
                 UgevrIl2CppDepthDiagnosticsNative diag = default;
                 diag.StructSize = (uint)sizeof(UgevrIl2CppDepthDiagnosticsNative);
                 diag.AbiVersion = ExpectedAbiVersion;
-                var diagnosticsStatus = (UgevrIl2CppDepthStatus)fnReadDiagnostics(&diag);
+                var diagnosticsStatus = (UgevrIl2CppDepthStatus)api.ReadDiagnostics(&diag);
                 if (diagnosticsStatus != UgevrIl2CppDepthStatus.Ok ||
                     diag.Initialized != 0 ||
                     diag.TrackedCameraCount != 0u) return status;
@@ -263,7 +246,7 @@ namespace Ugevr.Il2Cpp
             UgevrIl2CppDepthStatus st;
             fixed (UgevrIl2CppDepthDiagnosticsNative* p = &diagnostics)
             {
-                st = (UgevrIl2CppDepthStatus)fnReadDiagnostics(p);
+                st = (UgevrIl2CppDepthStatus)api.ReadDiagnostics(p);
             }
             if (st != UgevrIl2CppDepthStatus.Ok)
             {
@@ -291,7 +274,7 @@ namespace Ugevr.Il2Cpp
             UgevrIl2CppDepthStatus st;
             fixed (uint* p = &modeFlags)
             {
-                st = (UgevrIl2CppDepthStatus)fnReadDepthTextureMode(cameraObject, p);
+                st = (UgevrIl2CppDepthStatus)api.ReadDepthTextureMode(cameraObject, p);
             }
             if (st != UgevrIl2CppDepthStatus.Ok) modeFlags = 0u;
             return st;
@@ -305,7 +288,7 @@ namespace Ugevr.Il2Cpp
             if (cameraObject == IntPtr.Zero) return UgevrIl2CppDepthStatus.InvalidArgument;
             using var call = lifetime.Enter();
             if (!call.Admitted) return call.Rejection;
-            return (UgevrIl2CppDepthStatus)fnConfigureDepthTextureMode(
+            return (UgevrIl2CppDepthStatus)api.ConfigureDepthTextureMode(
                 cameraObject,
                 (uint)modeFlags,
                 replaceExisting ? (byte)1 : (byte)0);
@@ -316,7 +299,7 @@ namespace Ugevr.Il2Cpp
             if (cameraObject == IntPtr.Zero) return UgevrIl2CppDepthStatus.InvalidArgument;
             using var call = lifetime.Enter(allowDuringShutdown: true);
             if (!call.Admitted) return call.Rejection;
-            return (UgevrIl2CppDepthStatus)fnRestoreCamera(cameraObject);
+            return (UgevrIl2CppDepthStatus)api.RestoreCamera(cameraObject);
         }
 
         public UgevrIl2CppDepthStatus RestoreAllCameras(out UgevrIl2CppDepthRestoreSummaryNative summary)
@@ -328,7 +311,7 @@ namespace Ugevr.Il2Cpp
             if (!call.Admitted) return call.Rejection;
             fixed (UgevrIl2CppDepthRestoreSummaryNative* p = &summary)
             {
-                return (UgevrIl2CppDepthStatus)fnRestoreAll(p);
+                return (UgevrIl2CppDepthStatus)api.RestoreAll(p);
             }
         }
 
@@ -348,7 +331,7 @@ namespace Ugevr.Il2Cpp
             UgevrIl2CppDepthStatus st;
             fixed (UgevrIl2CppDepthGlobalSnapshotNative* p = &snapshot)
             {
-                st = (UgevrIl2CppDepthStatus)fnQueryGlobalTextures(p);
+                st = (UgevrIl2CppDepthStatus)api.QueryGlobalTextures(p);
             }
             if (st != UgevrIl2CppDepthStatus.Ok)
             {

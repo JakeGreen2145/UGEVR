@@ -18,6 +18,12 @@ For the managed runtime tests on Windows, restore the pinned SDK files and BepIn
 dotnet run --project tests/ManagedBoundary -c Release
 ```
 
+For IL2CPP client changes, edit the exported signatures in the native
+`src/Il2Cpp*Abi.h` headers. [Bindings.targets](adapters/Il2Cpp/Bindings.targets)
+calls Python 3.11+ during the managed build to generate the client bindings
+under `obj`. The same headers supply the DLL export checks. Run
+`./scripts/Test-Il2CppVrSessionOrchestrator.ps1` to exercise all seven modules.
+
 Run the relevant tests for the component you changed as well. The [contributor build](docs/contributor-build.md) lists the Windows and Unity tools needed for native and engine builds.
 
 For a pull request, describe the behavior that changed, how you tested it and any untested paths. Add a regression test for a bug where practical. For runtime changes, state the graphics API, runtime and test setup. If you cannot run a live test, explain what still needs verification. Every change needs independent review.

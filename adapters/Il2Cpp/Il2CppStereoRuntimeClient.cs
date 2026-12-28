@@ -244,13 +244,7 @@ namespace Ugevr.Il2Cpp
         // during Dispose() and on the final ExitCall() edge after DisposedBit is set.
         int callState;
 
-        readonly delegate* unmanaged[Cdecl]<uint> fnGetAbiVersion;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppInitParamsNative*, int> fnInitialize;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppSrpInfoNative*, int> fnPollSrp;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppFrameDescNative*, UgevrIl2CppSubmissionNative*, int> fnRenderStereoFrame;
-        readonly delegate* unmanaged[Cdecl]<ulong, int> fnRetireFrameLease;
-        readonly delegate* unmanaged[Cdecl]<int> fnShutdown;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppDiagnosticsNative*, int> fnReadDiagnostics;
+        readonly Il2CppStereoRuntimeApi api;
 
         // Deterministic concurrency test seam invoked after ReadDiagnostics() admission
         // and before invoking the native export. Always null in production.
@@ -268,15 +262,8 @@ namespace Ugevr.Il2Cpp
             IntPtr handle = NativeLibrary.Load(dllPath);
             try
             {
-                fnGetAbiVersion = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(handle, "UgevrIl2Cpp_GetAbiVersion");
-                fnInitialize = (delegate* unmanaged[Cdecl]<UgevrIl2CppInitParamsNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2Cpp_Initialize");
-                fnPollSrp = (delegate* unmanaged[Cdecl]<UgevrIl2CppSrpInfoNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2Cpp_PollSrp");
-                fnRenderStereoFrame = (delegate* unmanaged[Cdecl]<UgevrIl2CppFrameDescNative*, UgevrIl2CppSubmissionNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2Cpp_RenderStereoFrame");
-                fnRetireFrameLease = (delegate* unmanaged[Cdecl]<ulong, int>)NativeLibrary.GetExport(handle, "UgevrIl2Cpp_RetireFrameLease");
-                fnShutdown = (delegate* unmanaged[Cdecl]<int>)NativeLibrary.GetExport(handle, "UgevrIl2Cpp_Shutdown");
-                fnReadDiagnostics = (delegate* unmanaged[Cdecl]<UgevrIl2CppDiagnosticsNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2Cpp_ReadDiagnostics");
-
-                uint ver = fnGetAbiVersion();
+                api = new Il2CppStereoRuntimeApi(handle);
+                uint ver = api.GetAbiVersion();
                 if (ver != ExpectedAbiVersion)
                 {
                     throw new InvalidOperationException(
@@ -358,7 +345,7 @@ namespace Ugevr.Il2Cpp
                 p.MarshalObject = marshalObject;
                 p.MarshalUser = marshalUser;
                 p.CameraArrayDataOffset = cameraArrayDataOffset;
-                return (UgevrIl2CppAbiStatus)fnInitialize(&p);
+                return (UgevrIl2CppAbiStatus)api.Initialize(&p);
             }
             finally
             {
@@ -374,7 +361,7 @@ namespace Ugevr.Il2Cpp
             {
                 fixed (UgevrIl2CppInitParamsNative* p = &rawParams)
                 {
-                    return (UgevrIl2CppAbiStatus)fnInitialize(p);
+                    return (UgevrIl2CppAbiStatus)api.Initialize(p);
                 }
             }
             finally
@@ -393,7 +380,7 @@ namespace Ugevr.Il2Cpp
             {
                 fixed (UgevrIl2CppSrpInfoNative* p = &info)
                 {
-                    return (UgevrIl2CppAbiStatus)fnPollSrp(p);
+                    return (UgevrIl2CppAbiStatus)api.PollSrp(p);
                 }
             }
             finally
@@ -438,7 +425,7 @@ namespace Ugevr.Il2Cpp
                     fixed (UgevrIl2CppFrameDescNative* descPtr = &frameDesc)
                     fixed (UgevrIl2CppSubmissionNative* subPtr = &submission)
                     {
-                        return (UgevrIl2CppAbiStatus)fnRenderStereoFrame(descPtr, subPtr);
+                        return (UgevrIl2CppAbiStatus)api.RenderStereoFrame(descPtr, subPtr);
                     }
                 }
                 finally
@@ -457,7 +444,7 @@ namespace Ugevr.Il2Cpp
             if (!TryEnterCall(out Il2CppStereoRuntimeClient prev)) return UgevrIl2CppAbiStatus.NotInitialized;
             try
             {
-                return (UgevrIl2CppAbiStatus)fnRetireFrameLease(leaseToken);
+                return (UgevrIl2CppAbiStatus)api.RetireFrameLease(leaseToken);
             }
             finally
             {
@@ -470,7 +457,7 @@ namespace Ugevr.Il2Cpp
             if (!TryEnterCall(out Il2CppStereoRuntimeClient prev)) return UgevrIl2CppAbiStatus.NotInitialized;
             try
             {
-                return (UgevrIl2CppAbiStatus)fnShutdown();
+                return (UgevrIl2CppAbiStatus)api.Shutdown();
             }
             finally
             {
@@ -490,7 +477,7 @@ namespace Ugevr.Il2Cpp
                 if (admittedHook != null) admittedHook();
                 fixed (UgevrIl2CppDiagnosticsNative* p = &diagnostics)
                 {
-                    return (UgevrIl2CppAbiStatus)fnReadDiagnostics(p);
+                    return (UgevrIl2CppAbiStatus)api.ReadDiagnostics(p);
                 }
             }
             finally
@@ -532,11 +519,11 @@ namespace Ugevr.Il2Cpp
 
             // Attempt orderly shutdown; NEVER unload the native DLL if GPU leases remain active
             // or Shutdown() cannot complete cleanly (e.g. WrongThread / Busy / InFlightLeaseActive).
-            UgevrIl2CppAbiStatus shutStatus = (UgevrIl2CppAbiStatus)fnShutdown();
+            UgevrIl2CppAbiStatus shutStatus = (UgevrIl2CppAbiStatus)api.Shutdown();
             UgevrIl2CppDiagnosticsNative diag = default;
             diag.StructSize = (uint)sizeof(UgevrIl2CppDiagnosticsNative);
             diag.AbiVersion = ExpectedAbiVersion;
-            UgevrIl2CppAbiStatus diagStatus = (UgevrIl2CppAbiStatus)fnReadDiagnostics(&diag);
+            UgevrIl2CppAbiStatus diagStatus = (UgevrIl2CppAbiStatus)api.ReadDiagnostics(&diag);
 
             bool safeToUnload =
                 shutStatus == UgevrIl2CppAbiStatus.Ok &&

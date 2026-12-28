@@ -236,6 +236,15 @@ static class Contract
             origin.Center = new Position(20,0,0);
         };
         pump(Pass.Submitted,"LR13");
+        var originalHost = producer.CoordinatorHost = new SrpCoordinatorRuntimeHost();
+        var replacement = new SrpCoordinatorRuntimeHost();
+        Camera.during = c => producer.CoordinatorHost = replacement;
+        pump(Pass.Submitted,"LR13");
+        Check(originalHost.Trace == "[(0+)(1+)]" && replacement.Trace == "", "pair changed coordinator mid-render");
+        Camera.during = c => Camera.onPreRender(c);
+        pump(Pass.Skipped,"L23");
+        Check(replacement.Trace == "[(0)]", "duplicate render callback committed or leaked a lease");
+        producer.CoordinatorHost = null;
         // A callback rebinds the right target to the just-written left resource.
         // Never issue the second draw into the aliased texture.
         Camera.during = c => right.pointer = left.pointer;

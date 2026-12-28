@@ -1,4 +1,5 @@
 #include "../../src/NativeDepthMotionClassifier.h"
+#include "../../src/D3DDepthMotionCapture.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -58,6 +59,90 @@ void TestFormatClassification() {
     Check(!IsDedicatedTwoChannelMotionFormat(DXGI_FORMAT_R16G16B16A16_FLOAT), "RGBA16F is not dedicated 2ch");
     Check(DefaultMotionVectorEncoding(DXGI_FORMAT_R16G16B16A16_FLOAT) == MotionVectorEncoding::Unknown,
           "Unverified RGBA16F defaults to Unknown, not SpaceWarpRgba16F");
+}
+
+void TestCaptureRebinding() {
+    struct ResourceRef {
+        int* value = nullptr;
+        int* Get() const { return value; }
+        void operator=(int* p) { value = p; }
+    };
+    struct Entry : DepthEvidence {
+        ResourceRef resource;
+        int desc = 0;
+        SubresourceSlice slice;
+    };
+    std::array<Entry, 2> entries{};
+    size_t count = 0;
+    int image = 0, other = 0;
+    SubresourceSlice view{};
+    Check(TrackTarget(entries, count, &image, 1, view) == 0, "Track first image");
+    entries[0].RecordDraw(false, 1);
+    Check(TrackTarget(entries, count, &image, 2, view) == 0 && entries[0].sceneDraws == 1 &&
+          entries[0].desc == 2, "Rebinding preserves accumulated evidence and updates the descriptor");
+    view.firstArraySlice = 1;
+    Check(TrackTarget(entries, count, &image, 3, view) == 1 && !entries[1].sceneDraws,
+          "Stereo array slices accumulate evidence independently");
+    Check(TrackTarget(entries, count, &other, 4, view) == -1 && count == 2 &&
+          TrackTarget(entries, count, &image, 5, view) == 1, "Full table rejects new targets and retains matches");
+}
+
+void TestCaptureSelectionPolicy() {
+    DepthMotionCaptureConfig cfg{};
+    cfg.expectedWidth = 1601;
+    cfg.expectedHeight = 1441;
+    const SubresourceSlice eye{0, 0, 1, cfg.expectedWidth, cfg.expectedHeight};
+    const SubresourceSlice half{1, 0, 1, 800, 721};
+    Check(IsCaptureDepthFormat(DXGI_FORMAT_R24G8_TYPELESS) &&
+          !IsCaptureDepthFormat(DXGI_FORMAT_R24_UNORM_X8_TYPELESS), "Exclude shader-only aliases from DSV capture");
+
+    std::array<DepthEvidence, 2> sources{};
+    const auto choose = [&](bool previous) {
+        return BestCandidate(sources, sources.size(), [&](const DepthEvidence& e) {
+            return ScoreDepth(cfg, eye, e, previous && &e == &sources[1]);
+        });
+    };
+    Check(!choose(false), "Zero-score bindings do not win");
+    for (auto& source : sources) {
+        source.RecordDraw(false, 1);
+        source.RecordDraw(false, 1);
+    }
+    Check(choose(false) == &sources[0] && choose(true) == &sources[1],
+          "Keep the first equal binding unless the previous winner is known");
+    Check(ShouldCopyBeforeClear(cfg, eye, sources[0], false) &&
+          !ShouldCopyBeforeClear(cfg, eye, sources[0], true), "Copy scene depth once before an overlay clear");
+
+    MotionEvidence mv{};
+    mv.dedicatedTwoChannel = true;
+    mv.RecordDraw(true, 1, 7);
+    mv.RecordDraw(false, 1, 0);
+    const auto captureMotion = ScoreMotion(cfg, half, mv, 7, false);
+    Check(captureMotion > ScoreMotion(cfg, half, mv, 0, false),
+          "Odd half-eye dimensions qualify and a later unbound draw preserves depth pairing");
+    cfg.allowHalfResMotionVectors = false;
+    Check(!ScoreMotion(cfg, half, mv, 7, false), "Disable half-resolution motion");
+    mv.dedicatedTwoChannel = false;
+    mv.RecordDraw(true, 2, 7);
+    Check(!ScoreMotion(cfg, eye, mv, 7, true), "MRT disqualifies RGBA motion even after a fullscreen pass");
+
+    // The classifier receives two scene draws and one moving object pass.
+    ClassifierConfig metrics{};
+    metrics.expectedWidth = eye.width;
+    metrics.expectedHeight = eye.height;
+    DepthMotionClassifier classifier(metrics);
+    const auto depth = MakeTarget(7, eye.width, eye.height, DXGI_FORMAT_D32_FLOAT, BindDepthStencil);
+    const auto motion = MakeTarget(8, half.width, half.height, DXGI_FORMAT_R16G16_FLOAT, BindRenderTarget);
+    classifier.BeginFrame(1);
+    classifier.OnBindTargets(&motion, 1, &depth, eye.width, eye.height);
+    classifier.OnDraw(3);
+    classifier.OnDraw(600);
+    classifier.OnBindTargets(nullptr, 0, &depth, eye.width, eye.height);
+    classifier.OnDraw(600);
+    const auto result = classifier.EndFrame();
+    Check(result.depth.score == ScoreDepth(cfg, eye, sources[0], false) + 120,
+          "Classifier adds the D32 precision bonus to capture scoring");
+    Check(result.motionVectors.score == captureMotion + 10,
+          "Classifier adds one object pass to capture scoring");
 }
 
 void TestBuiltInForwardZAndUiPreClear() {
@@ -328,6 +413,8 @@ void TestCopySafetyMidFrame() {
 
 int main() {
     TestFormatClassification();
+    TestCaptureRebinding();
+    TestCaptureSelectionPolicy();
     TestBuiltInForwardZAndUiPreClear();
     TestUrpHdrpReverseZAndMotionVectors();
     TestCustomSrpHalfResMotionAndSinglePassStereo();

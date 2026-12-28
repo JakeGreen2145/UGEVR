@@ -9,54 +9,18 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <Windows.h>
+#include "Il2CppAbiContract.h"
 
-#include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <new>
 #include <thread>
-
-#ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-namespace {
-std::atomic<bool> g_trackAllocations{false};
-std::atomic<uint64_t> g_allocationCount{0u};
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (g_trackAllocations.load(std::memory_order_relaxed)) {
-        g_allocationCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-    void* p = std::malloc(size ? size : 1u);
-    if (!p) throw std::bad_alloc();
-    return p;
-}
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
-#endif
 
 namespace {
 
 constexpr uint32_t kStripAll = 1u << 0;
 constexpr uint32_t kRejectRestoreRenderMode = 1u << 1;
-
-struct AbiExports {
-    uint32_t (__cdecl* getAbiVersion)() = nullptr;
-    int32_t (__cdecl* initialize)(const UgevrIl2CppCIInitParams*) = nullptr;
-    int32_t (__cdecl* shutdown)() = nullptr;
-    int32_t (__cdecl* readDiagnostics)(UgevrIl2CppCIDiagnosticsC*) = nullptr;
-    int32_t (__cdecl* inspectCanvas)(void*, UgevrIl2CppCICanvasInfoC*) = nullptr;
-    int32_t (__cdecl* convertOverlayToCamera)(void*, void*, float) = nullptr;
-    int32_t (__cdecl* restoreCanvas)(void*, uint8_t*) = nullptr;
-    int32_t (__cdecl* restoreAllCanvases)(UgevrIl2CppCIRestoreSummaryC*) = nullptr;
-    int32_t (__cdecl* getAxisRaw)(const char*, float*) = nullptr;
-    int32_t (__cdecl* getKeyInt)(int32_t, uint8_t*) = nullptr;
-    int32_t (__cdecl* getMouseButton)(int32_t, uint8_t*) = nullptr;
-    int32_t (__cdecl* getMousePosition)(UgevrIl2CppCIVec3C*) = nullptr;
-    int32_t (__cdecl* resetInputAxes)() = nullptr;
-    int32_t (__cdecl* probeJoystickCount)(uint32_t*) = nullptr;
-};
 
 using ReentrancyHookFn = void(__cdecl*)();
 
@@ -74,50 +38,6 @@ struct MockExports {
     uint32_t (*gcHandleFreeCalls)() = nullptr;
     uint32_t (*resetAxesCalls)() = nullptr;
 };
-
-bool LoadAbiExports(HMODULE dll, AbiExports& out) {
-#ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-    (void)dll;
-    out.getAbiVersion = &UgevrIl2CppCI_GetAbiVersion;
-    out.initialize = &UgevrIl2CppCI_Initialize;
-    out.shutdown = &UgevrIl2CppCI_Shutdown;
-    out.readDiagnostics = &UgevrIl2CppCI_ReadDiagnostics;
-    out.inspectCanvas = &UgevrIl2CppCI_InspectCanvas;
-    out.convertOverlayToCamera = &UgevrIl2CppCI_ConvertOverlayToCamera;
-    out.restoreCanvas = &UgevrIl2CppCI_RestoreCanvas;
-    out.restoreAllCanvases = &UgevrIl2CppCI_RestoreAllCanvases;
-    out.getAxisRaw = &UgevrIl2CppCI_GetAxisRaw;
-    out.getKeyInt = &UgevrIl2CppCI_GetKeyInt;
-    out.getMouseButton = &UgevrIl2CppCI_GetMouseButton;
-    out.getMousePosition = &UgevrIl2CppCI_GetMousePosition;
-    out.resetInputAxes = &UgevrIl2CppCI_ResetInputAxes;
-    out.probeJoystickCount = &UgevrIl2CppCI_ProbeJoystickCount;
-    return true;
-#else
-    auto load = [dll](const char* name) -> void* {
-        return reinterpret_cast<void*>(GetProcAddress(dll, name));
-    };
-    out.getAbiVersion = reinterpret_cast<decltype(out.getAbiVersion)>(load("UgevrIl2CppCI_GetAbiVersion"));
-    out.initialize = reinterpret_cast<decltype(out.initialize)>(load("UgevrIl2CppCI_Initialize"));
-    out.shutdown = reinterpret_cast<decltype(out.shutdown)>(load("UgevrIl2CppCI_Shutdown"));
-    out.readDiagnostics = reinterpret_cast<decltype(out.readDiagnostics)>(load("UgevrIl2CppCI_ReadDiagnostics"));
-    out.inspectCanvas = reinterpret_cast<decltype(out.inspectCanvas)>(load("UgevrIl2CppCI_InspectCanvas"));
-    out.convertOverlayToCamera = reinterpret_cast<decltype(out.convertOverlayToCamera)>(load("UgevrIl2CppCI_ConvertOverlayToCamera"));
-    out.restoreCanvas = reinterpret_cast<decltype(out.restoreCanvas)>(load("UgevrIl2CppCI_RestoreCanvas"));
-    out.restoreAllCanvases = reinterpret_cast<decltype(out.restoreAllCanvases)>(load("UgevrIl2CppCI_RestoreAllCanvases"));
-    out.getAxisRaw = reinterpret_cast<decltype(out.getAxisRaw)>(load("UgevrIl2CppCI_GetAxisRaw"));
-    out.getKeyInt = reinterpret_cast<decltype(out.getKeyInt)>(load("UgevrIl2CppCI_GetKeyInt"));
-    out.getMouseButton = reinterpret_cast<decltype(out.getMouseButton)>(load("UgevrIl2CppCI_GetMouseButton"));
-    out.getMousePosition = reinterpret_cast<decltype(out.getMousePosition)>(load("UgevrIl2CppCI_GetMousePosition"));
-    out.resetInputAxes = reinterpret_cast<decltype(out.resetInputAxes)>(load("UgevrIl2CppCI_ResetInputAxes"));
-    out.probeJoystickCount = reinterpret_cast<decltype(out.probeJoystickCount)>(load("UgevrIl2CppCI_ProbeJoystickCount"));
-    return out.getAbiVersion && out.initialize && out.shutdown && out.readDiagnostics &&
-           out.inspectCanvas && out.convertOverlayToCamera && out.restoreCanvas &&
-           out.restoreAllCanvases && out.getAxisRaw && out.getKeyInt &&
-           out.getMouseButton && out.getMousePosition && out.resetInputAxes &&
-           out.probeJoystickCount;
-#endif
-}
 
 bool LoadMockExports(HMODULE mod, MockExports& out) {
     auto load = [mod](const char* name) -> void* {
@@ -153,11 +73,11 @@ void __cdecl ReentrancyCallback() {
     UgevrIl2CppCIDiagnosticsC diag{};
     diag.structSize = sizeof(diag);
     diag.abiVersion = UGEVR_IL2CPP_CANVAS_INPUT_ABI_VERSION;
-    g_reenterDiagBusy = (g_reenterAbi->readDiagnostics(&diag) == UgevrIl2CppCI_Busy);
-    g_reenterShutdownBusy = (g_reenterAbi->shutdown() == UgevrIl2CppCI_Busy);
+    g_reenterDiagBusy = (g_reenterAbi->ReadDiagnostics(&diag) == UgevrIl2CppCI_Busy);
+    g_reenterShutdownBusy = (g_reenterAbi->Shutdown() == UgevrIl2CppCI_Busy);
     uint8_t pressed = 0u;
-    g_reenterKeyBusy = (g_reenterAbi->getKeyInt(32, &pressed) == UgevrIl2CppCI_Busy);
-    g_reenterRestoreBusy = (g_reenterAbi->restoreAllCanvases(nullptr) == UgevrIl2CppCI_Busy);
+    g_reenterKeyBusy = (g_reenterAbi->GetKeyInt(32, &pressed) == UgevrIl2CppCI_Busy);
+    g_reenterRestoreBusy = (g_reenterAbi->RestoreAllCanvases(nullptr) == UgevrIl2CppCI_Busy);
 }
 
 int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, bool isUnity6000) {
@@ -174,13 +94,13 @@ int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, bool isUnity6
     mock.resetAll(0u);
 
     // 1. Version & struct-size mismatch refusal
-    if (abi.getAbiVersion() != UGEVR_IL2CPP_CANVAS_INPUT_ABI_VERSION) { rc = 12; goto cleanup; }
+    if (abi.GetAbiVersion() != UGEVR_IL2CPP_CANVAS_INPUT_ABI_VERSION) { rc = 12; goto cleanup; }
     {
         UgevrIl2CppCIInitParams badVer{sizeof(UgevrIl2CppCIInitParams), 99u, mockMod, nullptr, nullptr};
-        if (abi.initialize(&badVer) != UgevrIl2CppCI_AbiVersionMismatch) { rc = 13; goto cleanup; }
+        if (abi.Initialize(&badVer) != UgevrIl2CppCI_AbiVersionMismatch) { rc = 13; goto cleanup; }
 
         UgevrIl2CppCIInitParams badSz{16u, UGEVR_IL2CPP_CANVAS_INPUT_ABI_VERSION, mockMod, nullptr, nullptr};
-        if (abi.initialize(&badSz) != UgevrIl2CppCI_StructSizeMismatch) { rc = 14; goto cleanup; }
+        if (abi.Initialize(&badSz) != UgevrIl2CppCI_StructSizeMismatch) { rc = 14; goto cleanup; }
     }
 
     // 2. Clean Initialize
@@ -190,8 +110,8 @@ int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, bool isUnity6
         p.abiVersion = UGEVR_IL2CPP_CANVAS_INPUT_ABI_VERSION;
         p.gameAssemblyModule = mockMod;
         p.marshalObject = isUnity6000 ? mock.marshalNative : nullptr;
-        if (abi.initialize(&p) != UgevrIl2CppCI_Ok) { rc = 15; goto cleanup; }
-        if (abi.initialize(&p) != UgevrIl2CppCI_AlreadyInitialized) { rc = 16; goto cleanup; }
+        if (abi.Initialize(&p) != UgevrIl2CppCI_Ok) { rc = 15; goto cleanup; }
+        if (abi.Initialize(&p) != UgevrIl2CppCI_AlreadyInitialized) { rc = 16; goto cleanup; }
     }
 
     // 3. Canvas Inspect + ConvertOverlayToCamera + RestoreCanvas
@@ -199,24 +119,24 @@ int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, bool isUnity6
         UgevrIl2CppCICanvasInfoC info{};
         info.structSize = sizeof(info);
         info.abiVersion = UGEVR_IL2CPP_CANVAS_INPUT_ABI_VERSION;
-        if (abi.inspectCanvas(mock.getOverlayHud(), &info) != UgevrIl2CppCI_Ok ||
+        if (abi.InspectCanvas(mock.getOverlayHud(), &info) != UgevrIl2CppCI_Ok ||
             info.renderMode != 0 || info.isRootCanvas != 1u ||
             std::strcmp(info.name, "HUDCanvas") != 0) {
             rc = 20; goto cleanup;
         }
-        if (abi.convertOverlayToCamera(mock.getOverlayHud(), mock.getUiCam(), 2.5f) != UgevrIl2CppCI_Ok) {
+        if (abi.ConvertOverlayToCamera(mock.getOverlayHud(), mock.getUiCam(), 2.5f) != UgevrIl2CppCI_Ok) {
             rc = 21; goto cleanup;
         }
-        if (abi.inspectCanvas(mock.getOverlayHud(), &info) != UgevrIl2CppCI_Ok ||
+        if (abi.InspectCanvas(mock.getOverlayHud(), &info) != UgevrIl2CppCI_Ok ||
             info.renderMode != 1 || info.worldCameraManaged != mock.getUiCam() ||
             std::fabs(info.planeDistance - 2.5f) > 1e-3f || info.isCurrentlyAdapted != 1u) {
             rc = 22; goto cleanup;
         }
         uint8_t skippedCam = 1u;
-        if (abi.restoreCanvas(mock.getOverlayHud(), &skippedCam) != UgevrIl2CppCI_Ok || skippedCam != 0u) {
+        if (abi.RestoreCanvas(mock.getOverlayHud(), &skippedCam) != UgevrIl2CppCI_Ok || skippedCam != 0u) {
             rc = 23; goto cleanup;
         }
-        if (abi.inspectCanvas(mock.getOverlayHud(), &info) != UgevrIl2CppCI_Ok ||
+        if (abi.InspectCanvas(mock.getOverlayHud(), &info) != UgevrIl2CppCI_Ok ||
             info.renderMode != 0 || info.worldCameraManaged != nullptr ||
             std::fabs(info.planeDistance - 100.0f) > 1e-3f || info.isCurrentlyAdapted != 0u) {
             rc = 24; goto cleanup;
@@ -229,12 +149,12 @@ int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, bool isUnity6
         uint8_t key = 0u, btn = 0u;
         UgevrIl2CppCIVec3C mp{};
         uint32_t joys = 0u;
-        if (abi.getAxisRaw("Horizontal", &h) != UgevrIl2CppCI_Ok || std::fabs(h - 0.6f) > 1e-4f) { rc = 30; goto cleanup; }
-        if (abi.getAxisRaw("Vertical", &v) != UgevrIl2CppCI_Ok || std::fabs(v - (-0.4f)) > 1e-4f) { rc = 31; goto cleanup; }
-        if (abi.getKeyInt(32, &key) != UgevrIl2CppCI_Ok || key != 1u) { rc = 32; goto cleanup; }
-        if (abi.getMouseButton(0, &btn) != UgevrIl2CppCI_Ok || btn != 1u) { rc = 33; goto cleanup; }
-        if (abi.getMousePosition(&mp) != UgevrIl2CppCI_Ok || std::fabs(mp.x - 640.0f) > 1e-3f) { rc = 34; goto cleanup; }
-        if (abi.probeJoystickCount(&joys) != UgevrIl2CppCI_Ok || joys != 3u) { rc = 35; goto cleanup; }
+        if (abi.GetAxisRaw("Horizontal", &h) != UgevrIl2CppCI_Ok || std::fabs(h - 0.6f) > 1e-4f) { rc = 30; goto cleanup; }
+        if (abi.GetAxisRaw("Vertical", &v) != UgevrIl2CppCI_Ok || std::fabs(v - (-0.4f)) > 1e-4f) { rc = 31; goto cleanup; }
+        if (abi.GetKeyInt(32, &key) != UgevrIl2CppCI_Ok || key != 1u) { rc = 32; goto cleanup; }
+        if (abi.GetMouseButton(0, &btn) != UgevrIl2CppCI_Ok || btn != 1u) { rc = 33; goto cleanup; }
+        if (abi.GetMousePosition(&mp) != UgevrIl2CppCI_Ok || std::fabs(mp.x - 640.0f) > 1e-3f) { rc = 34; goto cleanup; }
+        if (abi.ProbeJoystickCount(&joys) != UgevrIl2CppCI_Ok || joys != 3u) { rc = 35; goto cleanup; }
 
         const uint32_t expectedStrAllocs = isUnity6000 ? 0u : 2u;
         if (mock.stringAllocCalls() != expectedStrAllocs) { rc = 36; goto cleanup; }
@@ -251,7 +171,7 @@ int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, bool isUnity6
         mock.setReentrancyHook(&ReentrancyCallback);
 
         float h = 0.0f;
-        const int32_t st = abi.getAxisRaw("Horizontal", &h);
+        const int32_t st = abi.GetAxisRaw("Horizontal", &h);
         mock.setReentrancyHook(nullptr);
         g_reenterAbi = nullptr;
 
@@ -273,19 +193,19 @@ int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, bool isUnity6
             uint8_t b = 0u;
             UgevrIl2CppCIVec3C mp{};
             uint32_t jc = 0u;
-            if (abi.inspectCanvas(mock.getOverlayHud(), &info) != UgevrIl2CppCI_WrongThread) { wtRc = 1; return; }
-            if (abi.convertOverlayToCamera(mock.getOverlayHud(), mock.getUiCam(), 1.0f) != UgevrIl2CppCI_WrongThread) { wtRc = 2; return; }
-            if (abi.restoreCanvas(mock.getOverlayHud(), nullptr) != UgevrIl2CppCI_WrongThread) { wtRc = 3; return; }
-            if (abi.restoreAllCanvases(&sum) != UgevrIl2CppCI_WrongThread) { wtRc = 4; return; }
-            if (abi.getAxisRaw("Horizontal", &f) != UgevrIl2CppCI_WrongThread) { wtRc = 5; return; }
-            if (abi.getKeyInt(32, &b) != UgevrIl2CppCI_WrongThread) { wtRc = 6; return; }
-            if (abi.getMouseButton(0, &b) != UgevrIl2CppCI_WrongThread) { wtRc = 7; return; }
-            if (abi.getMousePosition(&mp) != UgevrIl2CppCI_WrongThread) { wtRc = 8; return; }
-            if (abi.resetInputAxes() != UgevrIl2CppCI_WrongThread) { wtRc = 9; return; }
-            if (abi.probeJoystickCount(&jc) != UgevrIl2CppCI_WrongThread) { wtRc = 10; return; }
-            if (abi.shutdown() != UgevrIl2CppCI_WrongThread) { wtRc = 11; return; }
+            if (abi.InspectCanvas(mock.getOverlayHud(), &info) != UgevrIl2CppCI_WrongThread) { wtRc = 1; return; }
+            if (abi.ConvertOverlayToCamera(mock.getOverlayHud(), mock.getUiCam(), 1.0f) != UgevrIl2CppCI_WrongThread) { wtRc = 2; return; }
+            if (abi.RestoreCanvas(mock.getOverlayHud(), nullptr) != UgevrIl2CppCI_WrongThread) { wtRc = 3; return; }
+            if (abi.RestoreAllCanvases(&sum) != UgevrIl2CppCI_WrongThread) { wtRc = 4; return; }
+            if (abi.GetAxisRaw("Horizontal", &f) != UgevrIl2CppCI_WrongThread) { wtRc = 5; return; }
+            if (abi.GetKeyInt(32, &b) != UgevrIl2CppCI_WrongThread) { wtRc = 6; return; }
+            if (abi.GetMouseButton(0, &b) != UgevrIl2CppCI_WrongThread) { wtRc = 7; return; }
+            if (abi.GetMousePosition(&mp) != UgevrIl2CppCI_WrongThread) { wtRc = 8; return; }
+            if (abi.ResetInputAxes() != UgevrIl2CppCI_WrongThread) { wtRc = 9; return; }
+            if (abi.ProbeJoystickCount(&jc) != UgevrIl2CppCI_WrongThread) { wtRc = 10; return; }
+            if (abi.Shutdown() != UgevrIl2CppCI_WrongThread) { wtRc = 11; return; }
             // ReadDiagnostics uses shared reader lock and MUST succeed from another thread!
-            if (abi.readDiagnostics(&diag) != UgevrIl2CppCI_Ok || diag.initialized != 1u) { wtRc = 12; return; }
+            if (abi.ReadDiagnostics(&diag) != UgevrIl2CppCI_Ok || diag.initialized != 1u) { wtRc = 12; return; }
         });
         worker.join();
         if (wtRc.load() != 0) { rc = 45; goto cleanup; }
@@ -295,14 +215,14 @@ int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, bool isUnity6
     {
         const uint32_t strBefore = mock.stringAllocCalls();
 #ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-        g_allocationCount.store(0u, std::memory_order_relaxed);
-        g_trackAllocations.store(true, std::memory_order_release);
+        g_allocCount.store(0u, std::memory_order_relaxed);
+        g_countAllocs.store(true, std::memory_order_release);
         int* probe = new int(7);
         delete probe;
-        g_trackAllocations.store(false, std::memory_order_release);
-        if (g_allocationCount.load(std::memory_order_acquire) == 0u) { rc = 50; goto cleanup; }
-        g_allocationCount.store(0u, std::memory_order_relaxed);
-        g_trackAllocations.store(true, std::memory_order_release);
+        g_countAllocs.store(false, std::memory_order_release);
+        if (g_allocCount.load(std::memory_order_acquire) == 0u) { rc = 50; goto cleanup; }
+        g_allocCount.store(0u, std::memory_order_relaxed);
+        g_countAllocs.store(true, std::memory_order_release);
 #endif
         for (int i = 0; i < 1000; ++i) {
             UgevrIl2CppCICanvasInfoC info{sizeof(info), UGEVR_IL2CPP_CANVAS_INPUT_ABI_VERSION};
@@ -310,23 +230,23 @@ int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, bool isUnity6
             float h = 0.0f;
             uint8_t k = 0u, mb = 0u;
             UgevrIl2CppCIVec3C mp{};
-            if (abi.inspectCanvas(mock.getOverlayHud(), &info) != UgevrIl2CppCI_Ok ||
-                abi.getAxisRaw("Horizontal", &h) != UgevrIl2CppCI_Ok ||
-                abi.getKeyInt(32, &k) != UgevrIl2CppCI_Ok ||
-                abi.getMouseButton(0, &mb) != UgevrIl2CppCI_Ok ||
-                abi.getMousePosition(&mp) != UgevrIl2CppCI_Ok ||
-                abi.readDiagnostics(&diag) != UgevrIl2CppCI_Ok) {
+            if (abi.InspectCanvas(mock.getOverlayHud(), &info) != UgevrIl2CppCI_Ok ||
+                abi.GetAxisRaw("Horizontal", &h) != UgevrIl2CppCI_Ok ||
+                abi.GetKeyInt(32, &k) != UgevrIl2CppCI_Ok ||
+                abi.GetMouseButton(0, &mb) != UgevrIl2CppCI_Ok ||
+                abi.GetMousePosition(&mp) != UgevrIl2CppCI_Ok ||
+                abi.ReadDiagnostics(&diag) != UgevrIl2CppCI_Ok) {
 #ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-                g_trackAllocations.store(false, std::memory_order_release);
+                g_countAllocs.store(false, std::memory_order_release);
 #endif
                 rc = 51; goto cleanup;
             }
         }
 #ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-        g_trackAllocations.store(false, std::memory_order_release);
-        if (g_allocationCount.load(std::memory_order_acquire) != 0u) {
+        g_countAllocs.store(false, std::memory_order_release);
+        if (g_allocCount.load(std::memory_order_acquire) != 0u) {
             std::fprintf(stderr, "1000-frame C-ABI steady-state allocated %llu times\n",
-                         static_cast<unsigned long long>(g_allocationCount.load()));
+                         static_cast<unsigned long long>(g_allocCount.load()));
             rc = 52; goto cleanup;
         }
 #endif
@@ -335,43 +255,43 @@ int RunAbiSuite(const AbiExports& abi, const wchar_t* mockDllName, bool isUnity6
 
     // 8. ResetInputAxes + Failed-restore Shutdown() fail-closed retry
     {
-        if (abi.resetInputAxes() != UgevrIl2CppCI_Ok || mock.resetAxesCalls() != 1u) { rc = 60; goto cleanup; }
-        if (abi.convertOverlayToCamera(mock.getOverlayWithCam(), mock.getUiCam(), 3.0f) != UgevrIl2CppCI_Ok) {
+        if (abi.ResetInputAxes() != UgevrIl2CppCI_Ok || mock.resetAxesCalls() != 1u) { rc = 60; goto cleanup; }
+        if (abi.ConvertOverlayToCamera(mock.getOverlayWithCam(), mock.getUiCam(), 3.0f) != UgevrIl2CppCI_Ok) {
             rc = 61; goto cleanup;
         }
         mock.setFlags(kRejectRestoreRenderMode);
-        if (abi.shutdown() != UgevrIl2CppCI_MutationVerificationFailed) { rc = 62; goto cleanup; }
+        if (abi.Shutdown() != UgevrIl2CppCI_MutationVerificationFailed) { rc = 62; goto cleanup; }
 
         // While shuttingDown, new adaptations are rejected while diagnostics still show state intact
         UgevrIl2CppCIDiagnosticsC diag{sizeof(diag), UGEVR_IL2CPP_CANVAS_INPUT_ABI_VERSION};
-        if (abi.readDiagnostics(&diag) != UgevrIl2CppCI_Ok ||
+        if (abi.ReadDiagnostics(&diag) != UgevrIl2CppCI_Ok ||
             diag.initialized != 1u || diag.shuttingDown != 1u || diag.adaptedCanvasCount != 1u) {
             rc = 63; goto cleanup;
         }
-        if (abi.convertOverlayToCamera(mock.getOverlayHud(), mock.getUiCam(), 1.0f) != UgevrIl2CppCI_ShuttingDown) {
+        if (abi.ConvertOverlayToCamera(mock.getOverlayHud(), mock.getUiCam(), 1.0f) != UgevrIl2CppCI_ShuttingDown) {
             rc = 64; goto cleanup;
         }
         float shutAxis = 0.0f;
-        if (abi.getAxisRaw("NewAxisDuringShutdown", &shutAxis) != UgevrIl2CppCI_ShuttingDown) {
+        if (abi.GetAxisRaw("NewAxisDuringShutdown", &shutAxis) != UgevrIl2CppCI_ShuttingDown) {
             rc = 640; goto cleanup;
         }
 
         // Clear fault and retry Shutdown() -> restores MenuCanvas (including origCam) and releases all GC handles
         mock.setFlags(0u);
-        if (abi.shutdown() != UgevrIl2CppCI_Ok) { rc = 65; goto cleanup; }
+        if (abi.Shutdown() != UgevrIl2CppCI_Ok) { rc = 65; goto cleanup; }
         if (mock.activeGcHandles() != 0u) { rc = 66; goto cleanup; }
-        if (abi.readDiagnostics(&diag) != UgevrIl2CppCI_Ok || diag.initialized != 0u) { rc = 67; goto cleanup; }
+        if (abi.ReadDiagnostics(&diag) != UgevrIl2CppCI_Ok || diag.initialized != 0u) { rc = 67; goto cleanup; }
     }
 
     // 9. Stripped icalls fail-closed
     {
         mock.resetAll(kStripAll);
         UgevrIl2CppCIInitParams p{sizeof(p), UGEVR_IL2CPP_CANVAS_INPUT_ABI_VERSION, mockMod, nullptr, nullptr};
-        if (abi.initialize(&p) != UgevrIl2CppCI_MissingCapabilities) { rc = 70; goto cleanup; }
+        if (abi.Initialize(&p) != UgevrIl2CppCI_MissingCapabilities) { rc = 70; goto cleanup; }
     }
 
 cleanup:
-    (void)abi.shutdown();
+    (void)abi.Shutdown();
     FreeLibrary(mockMod);
     return rc;
 }
@@ -392,11 +312,11 @@ int TestOffThreadUnloadCustody() {
 
     mock.resetAll(0u);
     UgevrIl2CppCIInitParams p{sizeof(p), UGEVR_IL2CPP_CANVAS_INPUT_ABI_VERSION, mockMod, nullptr, nullptr};
-    if (abi.initialize(&p) != UgevrIl2CppCI_Ok) return 82;
+    if (abi.Initialize(&p) != UgevrIl2CppCI_Ok) return 82;
 
     float h = 0.0f;
-    if (abi.getAxisRaw("Horizontal", &h) != UgevrIl2CppCI_Ok ||
-        abi.convertOverlayToCamera(mock.getOverlayHud(), mock.getUiCam(), 1.0f) != UgevrIl2CppCI_Ok) {
+    if (abi.GetAxisRaw("Horizontal", &h) != UgevrIl2CppCI_Ok ||
+        abi.ConvertOverlayToCamera(mock.getOverlayHud(), mock.getUiCam(), 1.0f) != UgevrIl2CppCI_Ok) {
         return 83;
     }
 

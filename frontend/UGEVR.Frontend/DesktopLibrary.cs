@@ -162,9 +162,11 @@ internal static partial class Program
                 if (report.GetProperty("schema_version").GetInt32() != 1 ||
                     report.GetProperty("command").GetString() != "inspect")
                     throw new FormatException("Unexpected game inspection response.");
-                bool complete = report.GetProperty("evidence_complete").GetBoolean();
-                string summary = complete ? "File inspection complete. Runtime support is unverified." :
-                    "File inventory is incomplete. Check game files and permissions.";
+                var inspected = AdapterLaunch.FromReport(report);
+                string summary = !report.GetProperty("evidence_complete").GetBoolean()
+                    ? "File inventory is incomplete. Check game files and permissions."
+                    : inspected.Pin == null ? Display(inspected.Refusal)
+                    : "File inspection complete. Runtime support is unverified.";
                 selected = library.Select(path, add: true);
                 AddTile(selected).Focus();
                 ShowSelection(summary);

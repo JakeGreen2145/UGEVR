@@ -98,14 +98,7 @@ namespace Ugevr.Il2Cpp
 
         readonly NativeClientLifetime<UgevrIl2CppTimeStatus> lifetime;
 
-        readonly delegate* unmanaged[Cdecl]<uint> fnGetAbiVersion;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppTimeInitParamsNative*, int> fnInitialize;
-        readonly delegate* unmanaged[Cdecl]<int> fnShutdown;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppTimeDiagnosticsNative*, int> fnReadDiagnostics;
-        readonly delegate* unmanaged[Cdecl]<UgevrIl2CppTimeTelemetryNative*, int> fnReadTelemetry;
-        readonly delegate* unmanaged[Cdecl]<float, int> fnApplyFixedDeltaTime;
-        readonly delegate* unmanaged[Cdecl]<float, int> fnApplyRefreshRateHz;
-        readonly delegate* unmanaged[Cdecl]<int> fnRestoreFixedDeltaTime;
+        readonly Il2CppTimeAndPhysicsApi api;
 
         // Deterministic concurrency test seam invoked after ReadDiagnostics() admission
         // and before invoking the native export. Always null in production.
@@ -132,16 +125,8 @@ namespace Ugevr.Il2Cpp
             IntPtr handle = NativeLibrary.Load(dllPath);
             try
             {
-                fnGetAbiVersion = (delegate* unmanaged[Cdecl]<uint>)NativeLibrary.GetExport(handle, "UgevrIl2CppTime_GetAbiVersion");
-                fnInitialize = (delegate* unmanaged[Cdecl]<UgevrIl2CppTimeInitParamsNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppTime_Initialize");
-                fnShutdown = (delegate* unmanaged[Cdecl]<int>)NativeLibrary.GetExport(handle, "UgevrIl2CppTime_Shutdown");
-                fnReadDiagnostics = (delegate* unmanaged[Cdecl]<UgevrIl2CppTimeDiagnosticsNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppTime_ReadDiagnostics");
-                fnReadTelemetry = (delegate* unmanaged[Cdecl]<UgevrIl2CppTimeTelemetryNative*, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppTime_ReadTelemetry");
-                fnApplyFixedDeltaTime = (delegate* unmanaged[Cdecl]<float, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppTime_ApplyFixedDeltaTime");
-                fnApplyRefreshRateHz = (delegate* unmanaged[Cdecl]<float, int>)NativeLibrary.GetExport(handle, "UgevrIl2CppTime_ApplyRefreshRateHz");
-                fnRestoreFixedDeltaTime = (delegate* unmanaged[Cdecl]<int>)NativeLibrary.GetExport(handle, "UgevrIl2CppTime_RestoreFixedDeltaTime");
-
-                uint ver = fnGetAbiVersion();
+                api = new Il2CppTimeAndPhysicsApi(handle);
+                uint ver = api.GetAbiVersion();
                 if (ver != ExpectedAbiVersion)
                 {
                     throw new InvalidOperationException(
@@ -178,7 +163,7 @@ namespace Ugevr.Il2Cpp
             if (!call.Admitted) return call.Rejection;
             fixed (UgevrIl2CppTimeInitParamsNative* p = &rawParams)
             {
-                var status = (UgevrIl2CppTimeStatus)fnInitialize(p);
+                var status = (UgevrIl2CppTimeStatus)api.Initialize(p);
                 if (status == UgevrIl2CppTimeStatus.Ok) lifetime.SetOwnership(true);
                 return status;
             }
@@ -191,7 +176,7 @@ namespace Ugevr.Il2Cpp
                 if (!call.Admitted) return call.Rejection;
                 if (OwnsNativeSession)
                 {
-                    var status = (UgevrIl2CppTimeStatus)fnShutdown();
+                    var status = (UgevrIl2CppTimeStatus)api.Shutdown();
                     if (status != UgevrIl2CppTimeStatus.Ok) return status;
                     lifetime.SetOwnership(false);
                     if (!IsDisposePending) return status;
@@ -199,7 +184,7 @@ namespace Ugevr.Il2Cpp
                     UgevrIl2CppTimeDiagnosticsNative diag = default;
                     diag.StructSize = (uint)sizeof(UgevrIl2CppTimeDiagnosticsNative);
                     diag.AbiVersion = ExpectedAbiVersion;
-                    var diagnosticsStatus = (UgevrIl2CppTimeStatus)fnReadDiagnostics(&diag);
+                    var diagnosticsStatus = (UgevrIl2CppTimeStatus)api.ReadDiagnostics(&diag);
                     if (diagnosticsStatus != UgevrIl2CppTimeStatus.Ok ||
                         diag.Initialized != 0 || diag.OverrideActive != 0) return status;
                 }
@@ -226,7 +211,7 @@ namespace Ugevr.Il2Cpp
             UgevrIl2CppTimeStatus st;
             fixed (UgevrIl2CppTimeDiagnosticsNative* p = &diagnostics)
             {
-                st = (UgevrIl2CppTimeStatus)fnReadDiagnostics(p);
+                st = (UgevrIl2CppTimeStatus)api.ReadDiagnostics(p);
             }
             if (st != UgevrIl2CppTimeStatus.Ok)
             {
@@ -260,7 +245,7 @@ namespace Ugevr.Il2Cpp
             UgevrIl2CppTimeStatus st;
             fixed (UgevrIl2CppTimeTelemetryNative* p = &telemetry)
             {
-                st = (UgevrIl2CppTimeStatus)fnReadTelemetry(p);
+                st = (UgevrIl2CppTimeStatus)api.ReadTelemetry(p);
             }
             if (st != UgevrIl2CppTimeStatus.Ok)
             {
@@ -276,7 +261,7 @@ namespace Ugevr.Il2Cpp
             using var call = lifetime.Enter();
             if (!call.Admitted) return call.Rejection;
             if (!OwnsNativeSession) return UgevrIl2CppTimeStatus.NotInitialized;
-            return (UgevrIl2CppTimeStatus)fnApplyFixedDeltaTime(targetSeconds);
+            return (UgevrIl2CppTimeStatus)api.ApplyFixedDeltaTime(targetSeconds);
         }
 
         public UgevrIl2CppTimeStatus ApplyRefreshRateHz(float refreshHz)
@@ -284,7 +269,7 @@ namespace Ugevr.Il2Cpp
             using var call = lifetime.Enter();
             if (!call.Admitted) return call.Rejection;
             if (!OwnsNativeSession) return UgevrIl2CppTimeStatus.NotInitialized;
-            return (UgevrIl2CppTimeStatus)fnApplyRefreshRateHz(refreshHz);
+            return (UgevrIl2CppTimeStatus)api.ApplyRefreshRateHz(refreshHz);
         }
 
         public UgevrIl2CppTimeStatus RestoreFixedDeltaTime()
@@ -292,7 +277,7 @@ namespace Ugevr.Il2Cpp
             using var call = lifetime.Enter(allowDuringShutdown: true);
             if (!call.Admitted) return call.Rejection;
             if (!OwnsNativeSession) return UgevrIl2CppTimeStatus.NotInitialized;
-            return (UgevrIl2CppTimeStatus)fnRestoreFixedDeltaTime();
+            return (UgevrIl2CppTimeStatus)api.RestoreFixedDeltaTime();
         }
 
         public void Dispose()

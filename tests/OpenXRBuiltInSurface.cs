@@ -238,20 +238,32 @@ namespace Ugevr
 
     sealed class SrpCoordinatorRuntimeHost
     {
-        public bool Active { get { return false; } }
+        public bool ShadowBridgeReady { get { return false; } }
+        public bool Active { get { return true; } }
+        public string Trace = "";
         public struct PairLease : IDisposable
         {
-            public bool Active { get { return false; } }
-            public void Dispose() {}
+            internal SrpCoordinatorRuntimeHost Owner;
+            public bool Active { get { return Owner != null; } }
+            public void Dispose() { if (Active) Owner.Trace += "]"; }
         }
         public struct EyeLease : IDisposable
         {
-            public bool Active { get { return false; } }
-            public void CommitLeftEyeIfAuthorized() { throw new Exception(); }
-            public void Dispose() {}
+            internal SrpCoordinatorRuntimeHost Owner;
+            public bool Active { get { return Owner != null; } }
+            public void CommitLeftEyeIfAuthorized() { Owner.Trace += "+"; }
+            public void Dispose() { if (Active) Owner.Trace += ")"; }
         }
-        public PairLease BeginPair(params object[] args) { throw new Exception(); }
-        public EyeLease BeginEye(params object[] args) { throw new Exception(); }
+        public PairLease BeginPair(params object[] args)
+        {
+            Trace += "[";
+            return new PairLease { Owner = this };
+        }
+        public EyeLease BeginEye(int index, params object[] args)
+        {
+            Trace += "(" + index;
+            return new EyeLease { Owner = this };
+        }
     }
 
     static class ViewmodelPass { internal static bool BuiltIn = true; }

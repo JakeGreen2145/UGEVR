@@ -27,18 +27,7 @@ internal static partial class Program
         launch["previous_process_id"] = old["process_id"];
         launch["previous_process_start_utc_ticks"] = old["process_start_utc_ticks"];
         launch["previous_failure_kind"] = old.GetValueOrDefault("failure_kind", "");
-        return AdapterPin(old);
-    }
-
-    private static bool ValidFingerprint(string value) => value.Length == 64 && value.All(Uri.IsHexDigit);
-
-    private static string? AdapterPin(Dictionary<string,string> receipt)
-    {
-        if (!receipt.ContainsKey("adapter_route") && !receipt.ContainsKey("adapter_inputs_sha256")) return null;
-        if (receipt.GetValueOrDefault("adapter_route") != "mono_candidate" ||
-            !receipt.TryGetValue("adapter_inputs_sha256", out var hash) || !ValidFingerprint(hash))
-            throw new FormatException("Invalid session adapter identity.");
-        return hash;
+        return AdapterLaunch.ReceiptPin(old);
     }
 
     // Observe a controller-owned startup. Never launch, attach, enable or stop a process.
@@ -54,7 +43,7 @@ internal static partial class Program
         var timeout = Timeout(options);
         var waitForRender = options.Boolean("wait-for-render", false);
         string? expected = options.Has("expected-adapter-sha256") ? options.Required("expected-adapter-sha256") : null;
-        if (expected != null && !ValidFingerprint(expected)) throw new ArgumentException("Expected a SHA-256 adapter fingerprint.");
+        if (expected != null && !AdapterLaunch.ValidFingerprint(expected)) throw new ArgumentException("Expected a SHA-256 adapter fingerprint.");
         bool observedReceipt = false;
         string? run = options.Has("expected-run-id") ? options.Required("expected-run-id") : null;
         static bool ValidRun(string value) => Guid.TryParseExact(value, "D", out var id)
@@ -97,7 +86,7 @@ internal static partial class Program
                 if (!ValidRun(run) || view["run_id"] != run) return Refuse("run_mismatch");
                 if (!string.Equals(view["executable"], executable, StringComparison.OrdinalIgnoreCase))
                     return Refuse("executable_mismatch");
-                var pin = AdapterPin(view);
+                var pin = AdapterLaunch.ReceiptPin(view);
                 if ((observedReceipt || expected != null) && !string.Equals(expected, pin, StringComparison.OrdinalIgnoreCase))
                     return Refuse("adapter_mismatch");
                 expected = pin;

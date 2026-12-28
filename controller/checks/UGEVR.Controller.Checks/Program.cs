@@ -1064,6 +1064,18 @@ try
             var held = await Launch("good", "--retry-session-dir", incompleteReceipt, "--retry-run-id", oldId);
             Require(held.Code == 2 && !Directory.Exists(held.Directory), "reject retry with invalid " + key);
         }
+        var digest = new string('A', 64);
+        foreach (var (route, pin) in new[] { ("il2cpp_host_unavailable", digest), ("mono_candidate", digest[..63]),
+            ("mono_candidate", "z" + digest[1..]), ("mono_candidate", ""), ("", digest) })
+        {
+            var fields = UGEVR.Controller.FlatYaml.Parse(receipt);
+            if (route.Length > 0) fields["adapter_route"] = route;
+            if (pin.Length > 0) fields["adapter_inputs_sha256"] = pin;
+            UGEVR.Controller.FlatYaml.Write(Path.Combine(incompleteReceipt, "session.yaml"), fields);
+            var held = await Launch("good", "--retry-session-dir", incompleteReceipt, "--retry-run-id", oldId);
+            Require(held.Code == 2 && held.Output.Contains("Invalid session adapter identity") && !Directory.Exists(held.Directory),
+                "reject unsupported, malformed or partial adapter identity before retry");
+        }
         var next = Path.Combine(root, "new session");
         owned.Add(next);
         var observer = Cli("wait-session", "--session-dir", next, "--exe", ProviderChecks.AppHost,
