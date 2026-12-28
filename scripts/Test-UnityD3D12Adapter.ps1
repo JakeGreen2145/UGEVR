@@ -33,9 +33,10 @@ try {
     $env:LIB = $tools.Lib
     $flags = '/nologo','/EHsc','/std:c++17','/W4','/WX','/O2','/MD','/I.'
     $plugin = & "$PSScriptRoot\Get-UnityD3D12Sources.ps1"
-    & $tools.Compiler @flags /LD /FeUgevrUnityD3D12.dll @plugin
+    $plugin += "$repo\src\D3D12HiddenAreaDepth.cpp", "$repo\src\D3D12SpatialUpscaler.cpp"
+    & $tools.Compiler @flags /LD /FeUgevrUnityD3D12.dll @plugin /link /DELAYLOAD:D3DCOMPILER_47.dll
     if ($LASTEXITCODE -ne 0) { throw 'Unity plugin compilation failed.' }
-    $tests = 'Adapter','Plugin'
+    $tests = 'Adapter','Plugin','PerfParity'
     if ($IncludeScheduler) { $tests += 'Scheduler','SchedulerShutdown','SchedulerXR','SchedulerXRDestroy','SchedulerMonoVR','SchedulerMonoV5','SchedulerMonoV6','SchedulerMonoXR','SchedulerMonoFault','SchedulerMonoStop' }
     foreach ($test in $tests) {
         if ($test -eq 'Scheduler') {
@@ -48,6 +49,9 @@ try {
                 (Join-Path $repo 'src\UnityD3D12OpenXR.cs') (Join-Path $repo 'tests\UnityD3D12OpenXRContract.cs') `
                 (Join-Path $repo 'src\UnityD3D12Mono.cs') (Join-Path $repo 'tests\UnityD3D12MonoContract.cs') `
                 (Join-Path $repo 'src\UnityD3D12OpenVROwner.cs')
+        } elseif ($test -eq 'PerfParity') {
+            & $tools.Compiler @flags "/Fe$test.exe" /DUGEVR_TEST_PLUGIN d3d12.lib dxgi.lib UgevrUnityD3D12.lib `
+                (Join-Path $repo 'tests\native\D3D12PerfParityContract.cpp')
         } elseif ($test -notlike 'Scheduler*') {
             # The plugin contract must resolve the DLL exports, with no implementation linked in.
             $sources = @()

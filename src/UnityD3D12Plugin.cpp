@@ -4,11 +4,18 @@
 #include "UnityD3D12Producer.h"
 #include "UnityD3D12Mono.h"
 #include "D3D12FoveatedVrsBridge.h"
+#include "D3D12HiddenAreaDepth.h"
+#include "D3D12SpatialUpscaler.h"
 #include "OpenVRD3D12Pattern.h"
 #include "UnityD3D12FixtureAllocation.h"
+#include <delayimp.h>
 #include <new>
 #include <mutex>
 #include <wrl/client.h>
+
+// MonoWarp also uses D3DCompile. Its import must not prevent the plugin
+// from loading when shader compilation is unavailable.
+#pragma comment(lib, "delayimp.lib")
 
 using namespace ugevr::d3d12;
 #ifdef UGEVR_FIXTURE_SCENE
@@ -89,9 +96,91 @@ bool CollectVrs() {
     return true;
 }
 
-bool VrsIdle() {
+struct PassSession {
+    D3D12HiddenAreaDepth ham;
+    D3D12SpatialUpscaler cas;
+    bool casFailed{};
+    explicit PassSession(const UnityRecording& binding)
+        : ham(binding.device.Get(), binding.fence.Get()), cas(binding.device.Get(), binding.fence.Get()) {}
+};
+PassSession* passes{};
+bool retiringPasses{};
+uintptr_t lastPassToken{};
+struct PassTicket {
+    uintptr_t token{};
+    uint64_t generation{}, mesh{};
+    unsigned eye{}, leftFlags{}, rightFlags{};
+    bool reversed{};
+    float sharpness{};
+    Stereo pair{};
+    Microsoft::WRL::ComPtr<ID3D12Resource> resources[4];
+};
+PassTicket passTickets[32]{};
+
+unsigned QueuedPasses(bool depth) {
+    unsigned count = 0;
+    for (const auto& slot : passTickets)
+        if (slot.generation == lastGeneration && (slot.mesh != 0) == depth) ++count;
+    return count;
+}
+
+bool CollectPasses() {
+    if (!passes) return true;
+    const bool depthDone = passes->ham.Drained();
+    if (!passes->cas.Drained() || !depthDone) return false;
+    if (retiringPasses) {
+        delete passes;
+        passes = nullptr;
+        retiringPasses = false;
+    }
+    return true;
+}
+
+bool EnsurePasses() {
+    if (stopped || !recording.registry || !recording.device || !recording.fence ||
+        FAILED(recording.device->GetDeviceRemovedReason()) || recording.fence->GetCompletedValue() == UINT64_MAX ||
+        (retiringPasses && !CollectPasses())) return false;
+    if (!passes) passes = new (std::nothrow) PassSession(recording);
+    return passes != nullptr;
+}
+
+bool RecordingIdle() {
     for (const auto& slot : vrsTickets) if (slot.token) return false;
-    return CollectVrs();
+    for (const auto& slot : passTickets) if (slot.token) return false;
+    return CollectVrs() && CollectPasses();
+}
+
+void UNITY_INTERFACE_API RenderPass(int id, void* data) {
+    std::lock_guard lock(mutex);
+    const auto token = reinterpret_cast<uintptr_t>(data);
+    auto& slot = passTickets[token % std::size(passTickets)];
+    if (!token || slot.token != token || id != status.eventId + 1) return;
+    const PassTicket job = std::move(slot);
+    slot = {};
+    if (stopped || job.generation != lastGeneration || !passes || retiringPasses) return;
+    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList5> list;
+    uint64_t next{};
+    // Avoid applying a scene shading-rate image to a full-resolution pass.
+    const bool current = !vrsRestorePending && (!vrsSession || !vrsSession->scene.BoundTicket()) &&
+        recording.Current(list, next);
+    if (job.mesh) {
+        if (current && job.mesh == passes->ham.Generation(job.eye))
+            passes->ham.Record(list.Get(), job.eye, job.resources[0].Get(), job.reversed, next);
+    } else if (!current || !passes->cas.RecordPair(list.Get(), job.pair, job.sharpness,
+                                                   job.leftFlags, job.rightFlags, next)) {
+        passes->casFailed = true;
+    }
+}
+
+RenderRequest QueuePass(PassTicket&& job) {
+    if (lastPassToken == UINTPTR_MAX) return {};
+    const auto token = lastPassToken + 1;
+    auto& slot = passTickets[token % std::size(passTickets)];
+    if (slot.token) return {};
+    job.token = ++lastPassToken;
+    job.generation = lastGeneration;
+    slot = std::move(job);
+    return {RenderPass, status.eventId + 1, reinterpret_cast<void*>(token)};
 }
 
 void UNITY_INTERFACE_API RenderVrs(int id, void* data) {
@@ -130,6 +219,10 @@ void UNITY_INTERFACE_API RenderVrs(int id, void* data) {
 }
 
 void Invalidate(Result reason) {
+    retiringPasses = passes != nullptr;
+    CollectPasses();
+    // Keep callback identities through delivery, but discard unrecorded inputs.
+    for (auto& slot : passTickets) if (slot.token) slot = PassTicket{slot.token};
     vrsSupported = false;
     recording = {};
     retiringVrs = vrsSession != nullptr;
@@ -372,6 +465,15 @@ void UNITY_INTERFACE_API MonoFlush(int id, void* data) {
 }
 }
 
+static bool WarpCompilerReady() noexcept {
+    auto compiler = LoadLibraryExW(L"d3dcompiler_47.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
+    if (!compiler) return false;
+    const bool ready = GetProcAddress(compiler, "D3DCompile") &&
+        SUCCEEDED(__HrLoadAllImportsForDll("D3DCOMPILER_47.dll"));
+    FreeLibrary(compiler);
+    return ready;
+}
+
 extern "C" UNITY_INTERFACE_EXPORT void* UNITY_INTERFACE_API UgevrD3D12MonoOpen(
     uint64_t generation, ID3D12CommandQueue* queue, vr::IVRCompositor* compositor,
     PFN_xrGetInstanceProcAddr get, PFN_xrDestroyInstance destroy, int warp) {
@@ -387,7 +489,7 @@ extern "C" UNITY_INTERFACE_EXPORT void* UNITY_INTERFACE_API UgevrD3D12MonoOpen(
     m.generation = generation;
     m.queue = queue;
     m.compositor = compositor;
-    m.warp = warp != 0;
+    m.warp = warp != 0 && WarpCompilerReady();
     m.vrHost = {&m, MonoSession::Current, MonoSession::Joined, MonoSession::Retired};
     m.xrHost = {get, destroy, &m, MonoSession::Access, MonoSession::Joined};
     return compositor ? static_cast<void*>(&m.vrHost) : static_cast<void*>(&m.xrHost);
@@ -404,7 +506,7 @@ extern "C" UNITY_INTERFACE_EXPORT RenderRequest UNITY_INTERFACE_API UgevrD3D12Mo
         if (!m.compositor) return {};
         *flush = nullptr;
     } else {
-        if (input->depth[0] && (!xr || !xr->WarpAvailable())) return {};
+        if (input->depth[0] && (!m.warp || !xr || !xr->WarpAvailable())) return {};
         if (m.submitted || (m.compositor ? status.ownerPending :
             !xr || xr->report.phase != XRPhase::Predicted)) return {};
         m.input = *input;
@@ -680,6 +782,60 @@ OpenVROutcome UNITY_INTERFACE_API UgevrD3D12Outcome() {
     return outcome;
 }
 
+bool UNITY_INTERFACE_API UgevrD3D12HamUpload(unsigned eye, const float* xy, unsigned count, uint64_t generation) {
+    std::lock_guard lock(mutex);
+    return EnsurePasses() && passes->ham.Upload(eye, xy, count, generation);
+}
+
+RenderRequest UNITY_INTERFACE_API UgevrD3D12HamQueue(unsigned eye, ID3D12Resource* depth, bool reversedZ) {
+    std::lock_guard lock(mutex);
+    if (!EnsurePasses() || !passes->ham.Ready(eye, depth, reversedZ, QueuedPasses(true))) return {};
+    PassTicket job{};
+    job.eye = eye;
+    job.mesh = passes->ham.Generation(eye);
+    job.reversed = reversedZ;
+    job.resources[0] = depth;
+    return QueuePass(std::move(job));
+}
+
+void UNITY_INTERFACE_API UgevrD3D12HamClear() {
+    std::lock_guard lock(mutex);
+    if (!passes) return;
+    passes->ham.Clear();
+    for (auto& slot : passTickets) if (slot.mesh) slot = PassTicket{slot.token};
+}
+
+bool UNITY_INTERFACE_API UgevrD3D12CasIsAvailable() {
+    std::lock_guard lock(mutex);
+    return EnsurePasses() && !passes->casFailed && passes->cas.Initialize();
+}
+
+RenderRequest UNITY_INTERFACE_API UgevrD3D12CasQueuePair(const Stereo* pair, float sharpness,
+                                                        unsigned leftFlags, unsigned rightFlags) {
+    std::lock_guard lock(mutex);
+    if (!pair || !EnsurePasses() || passes->casFailed) return {};
+    if (!passes->cas.PreparePair(*pair, leftFlags, rightFlags, QueuedPasses(false))) return {};
+    PassTicket job{};
+    job.sharpness = sharpness;
+    job.leftFlags = leftFlags;
+    job.rightFlags = rightFlags;
+    job.pair = *pair;
+    job.resources[0] = pair->left.resource;
+    job.resources[1] = pair->right.resource;
+    job.resources[2] = pair->target.resource;
+    job.resources[3] = pair->secondTarget.resource;
+    return QueuePass(std::move(job));
+}
+
+bool UNITY_INTERFACE_API UgevrD3D12CancelPass(void* data) {
+    std::lock_guard lock(mutex);
+    const auto token = reinterpret_cast<uintptr_t>(data);
+    auto& slot = passTickets[token % std::size(passTickets)];
+    if (!token || slot.token != token) return false;
+    slot = {};
+    return true;
+}
+
 bool UNITY_INTERFACE_API UgevrD3D12VrsAvailable() {
     std::lock_guard lock(mutex);
     return !stopped && vrsSupported && (!retiringVrs || CollectVrs());
@@ -733,7 +889,7 @@ bool UNITY_INTERFACE_API UgevrD3D12Drain(bool stop) {
     }
     const bool producerDone = !producing && producer.Collect();
     status.retirementRequired = Transfer::Collect() != 0 || (!producing && !producerDone);
-    if (status.callbackOutstanding || status.inFlight || status.retirementRequired || !VrsIdle()) return false;
+    if (status.callbackOutstanding || status.inFlight || status.retirementRequired || !RecordingIdle()) return false;
     if (xr) {
         if (xr->report.phase != XRPhase::Closed ||
             !xr->host.joined(xr->host.context, reinterpret_cast<void*>(lastToken))) return false;
@@ -791,7 +947,7 @@ void UNITY_INTERFACE_API UnityPluginUnload() {
         std::lock_guard lock(mutex);
         stopped = true;
         Invalidate(Result::InvalidBinding);
-        safe = !mono && !status.ownerPending && !status.callbackOutstanding && !status.retirementRequired && VrsIdle();
+        safe = !mono && !status.ownerPending && !status.callbackOutstanding && !status.retirementRequired && RecordingIdle();
 #ifdef UGEVR_FIXTURE_SCENE
         safe = safe && !warmupsParked;
 #endif
