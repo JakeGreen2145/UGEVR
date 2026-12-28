@@ -8,6 +8,7 @@ public partial class Injector
     MotionSettings motion = new MotionSettings((key, fallback) => fallback);
     readonly MotionView motionView = new MotionView();
     Camera motionCamera;
+    int motionScene;
     long motionSelection;
     ulong motionGeneration;
     int motionFrame = -1, turnFrame = -1;
@@ -21,6 +22,8 @@ public partial class Injector
 #endif
     bool hasMotionAim;
     RigidPose motionAim;
+    RigidPose mountedPose;
+    readonly AutoHeldObjectDiscovery heldObjects = new AutoHeldObjectDiscovery();
     Transform motionTarget;
     bool motionMenu;
     int reservedFrame = -1;
@@ -139,17 +142,26 @@ public partial class Injector
     void SuspendMotion()
     {
         CloseFeedback();
+        heldObjects.Release();
+        motionTarget = null;
 #if !UGEVR_NO_PHYSICS
+        ClearWorldInteraction();
         rebaseMotion = true;
 #endif
         hasMotionAim = blockWorld = false;
         if (nativeInputHost != null && nativeInputHost.Active)
+        {
+            if (motion.Aim != "off") nativeInputHost.SetWeaponMountTarget(null);
             nativeInputHost.Tick(0, false, NativeInputSixDofFlags.None);
+        }
     }
 
     void ReleaseMotion()
     {
         SuspendMotion();
+#if !UGEVR_NO_PHYSICS
+        ReleaseMotionMarkers();
+#endif
         motionView.Recenter();
         motionCamera = null;
         motionTarget = null;
@@ -179,7 +191,8 @@ public partial class Injector
         motionFrame = Time.frameCount;
         var center = calibration.Center;
         var rotation = calibration.Rotation;
-        bool newOwner = motionCamera != camera || selection != motionSelection || epoch != motionGeneration;
+        int scene = camera.gameObject.scene.handle;
+        bool newOwner = motionCamera != camera || selection != motionSelection || epoch != motionGeneration || motionScene != scene;
         bool recentered = motionCenter.X != center.X || motionCenter.Z != center.Z;
         bool rotated = motionRotation.X != rotation.X || motionRotation.Y != rotation.Y ||
             motionRotation.Z != rotation.Z || motionRotation.W != rotation.W;
@@ -198,6 +211,7 @@ public partial class Injector
             }
 #endif
             motionCamera = camera;
+            motionScene = scene;
             motionSelection = selection;
             motionGeneration = epoch;
             motionScale = scale;
@@ -260,13 +274,22 @@ public partial class Injector
             if (current && input != null && motion.Aim != "off")
             {
                 hasMotionAim = input.Aim(host.LastSixDofSnapshot, result, calibration, scale, tilt, out motionAim);
-                if (motion.AimTarget == "adapter") motionTarget = WeaponMountTarget;
+                bool automatic = hasMotionAim && host.WeaponMountEnabled &&
+                    AutoHeldObjectDiscovery.Allowed(motion, WeaponMountTarget, editorBrowser != null || sessionAttachment?.Current != null);
+                var candidate = heldObjects.Select(camera, automatic, (float)scale, motionTime);
+                mountedPose = candidate ? heldObjects.Follow(motionAim, motionTime) : motionAim;
+                if (motion.AimTarget == "adapter") motionTarget = candidate ? candidate : WeaponMountTarget;
                 else if (hasMotionAim && motionTarget == null) motionTarget = camera.transform.Find(motion.AimTarget);
                 if (hasMotionAim && motionTarget && motionTarget != camera.transform && motionTarget.IsChildOf(camera.transform))
-                    host.ApplyWorldAim(motionTarget, motionAim);
+                    host.ApplyWorldAim(motionTarget, mountedPose);
                 else host.SetWeaponMountTarget(null);
             }
+            else heldObjects.Release();
 #if !UGEVR_NO_PHYSICS
+            if (current && hasMotionAim && input != null && editorBrowser == null &&
+                (motion.VisibleSurfaceSnapping || motion.HandBumpInteraction))
+                UpdateWorldInteraction(camera, host, result, calibration, (float)scale, tilt);
+            else ClearWorldInteraction();
             if (current && contact != null)
             {
                 var center = TrackingMath.ComposeEye(result, head, MotionView.Center, calibration, scale, tilt);
@@ -287,7 +310,7 @@ public partial class Injector
         try
         {
             if (motionTarget != camera.transform && motionTarget.IsChildOf(camera.transform) && MotionFocused)
-                nativeInputHost.ApplyWorldAim(motionTarget, motionAim);
+                nativeInputHost.ApplyWorldAim(motionTarget, mountedPose);
         }
         catch (Exception error) { RetireMotion(error); }
     }

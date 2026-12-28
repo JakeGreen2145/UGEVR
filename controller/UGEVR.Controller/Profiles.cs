@@ -43,6 +43,11 @@ public static class ProfileModel
         {
             ["Motion.Aim"] = Motion("Aim"),
             ["Motion.AimTarget"] = Motion("AimTarget"),
+            ["Motion.AutoHeldAttachment"] = Motion("AutoHeldAttachment"),
+            ["Motion.VisibleSurfaceSnapping"] = Motion("VisibleSurfaceSnapping"),
+            ["Motion.HandBumpInteraction"] = Motion("HandBumpInteraction"),
+            ["Motion.HandBumpHaptics"] = Motion("HandBumpHaptics"),
+            ["Motion.HandBumpAction"] = Motion("HandBumpAction"),
             ["Motion.Movement"] = Motion("Movement"),
             ["Motion.MoveSpeed"] = Motion("MoveSpeed"),
             ["Motion.Turn"] = Motion("Turn"),
