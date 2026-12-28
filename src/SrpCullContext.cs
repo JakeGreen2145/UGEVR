@@ -122,6 +122,7 @@ namespace Ugevr
         bool armed, attempted, verified;
         Matrix4x4 unionMatrix;
         int unionMask;
+        float unionFarClip;
         Camera currentCamera;
         internal Action OnRecorded;
 
@@ -164,6 +165,7 @@ namespace Ugevr
             armedGeneration = admittedGeneration;
             unionMatrix = camera.cullingMatrix;
             unionMask = camera.cullingMask;
+            unionFarClip = camera.farClipPlane;
             AllowOcclusionRemoval = occlusion;
             armed = armedGeneration == Admission.SceneGeneration;
             attempted = verified = false;
@@ -198,6 +200,7 @@ namespace Ugevr
 
         bool MatchesLeft(Camera left) => left != null && !left.orthographic &&
             left.useOcclusionCulling == AllowOcclusionRemoval && left.cullingMask == unionMask &&
+            left.farClipPlane == unionFarClip &&
             UnityValue.ExactFiniteMatrixEqual(left.cullingMatrix, unionMatrix);
 
         protected bool CanPublish(Camera left)
@@ -208,6 +211,7 @@ namespace Ugevr
         }
 
         internal readonly SrpCullLimits Limits = new SrpCullLimits();
+        internal float UnionFarClip => unionFarClip;
 
         internal bool MatchesUnion(Matrix4x4 matrix, uint mask, bool publish) =>
             mask == unchecked((uint)unionMask) && (!publish || UnityValue.ExactFiniteMatrixEqual(matrix, unionMatrix));

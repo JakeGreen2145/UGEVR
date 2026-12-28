@@ -220,12 +220,17 @@ namespace Ugevr
                     (!publish && !owner.CompatibleOrigin(limits.Origin, pos))) return "native_cull_origin";
                 if (height <= 0 || !(fov > 0 && fov < 180) ||
                     (!publish && (height != limits.Pixels || fov != limits.FieldOfView))) return "native_lod";
+                // Unity populates default GetLayerCullingDistance(i) with camera.farClipPlane (> 0).
+                // Only tighter custom per-layer distances depend on the culling origin separately
+                // from the frustum far plane already verified by CoversEye().
+                float farClip = owner.UnionFarClip;
                 for (int i = 0; i < limits.Distances.Length; ++i)
                 {
                     float d = distance(ref p, i);
                     if (!(d >= 0 && d < float.PositiveInfinity)) return "native_layer_distance";
                     if (publish) limits.Distances[i] = d;
-                    else if (d != limits.Distances[i] || (d > 0 && !UnityValue.Same(pos, limits.Origin)))
+                    else if (d != limits.Distances[i] ||
+                        (d > 0 && !(farClip > 0 && d >= farClip - 1e-3f) && !UnityValue.Same(pos, limits.Origin)))
                         return "native_layer_distance";
                 }
                 if (planes(ref p) != 6) return "native_plane_count";

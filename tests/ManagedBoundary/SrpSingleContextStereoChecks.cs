@@ -724,10 +724,15 @@ static class SrpSingleContextStereoChecks
             SrpNativeCull<FakeScriptableRenderContext, FakeScriptableCullingParameters, FakeCullingResults>.HdrpContext = owner;
             foreach (string mode in new[] { "stereo", "mask", "matrix", "planes", "orthographic", "unobserved",
                 "singlePlane", "invalidLights", "changedRight", "scene", "alreadyClear", "normal",
-                "unlimitedBoth", "unlimitedLeftCappedRight", "rightMask", "rightFlags",
+                "unlimitedBoth", "unlimitedLeftCappedRight", "defaultFarLayerDistance", "rightMask", "rightFlags",
                 "rightShadowCasters", "rightPlane", "rightLights", "rightUnlimitedWhenLeftCapped",
-                "rightShadows", "rightOutside", "rightLod", "rightLayer", "rightOrigin", "rightOrthographic", "rightReduced" })
+                "rightShadows", "rightOutside", "rightLod", "rightLayer", "rightTightLayerOffsetOrigin",
+                "rightOrigin", "rightOrthographic", "rightReduced" })
             {
+                left.farClipPlane = 100f;
+                right.farClipPlane = 100f;
+                left.transform.position = new Vector3(-0.032f, 0f, 0f);
+                right.transform.position = new Vector3(0.032f, 0f, 0f);
                 assert(owner.CanRemoveOcclusion(), "Eligible union parameters");
                 owner.ArmUnion(left, true);
                 owner.AuthorizeCameras(left, right);
@@ -745,6 +750,16 @@ static class SrpSingleContextStereoChecks
                     case "alreadyClear": cp.cullingOptions &= ~FakeOptions.OcclusionCull; break;
                     case "unlimitedBoth":
                     case "unlimitedLeftCappedRight": cp.maximumVisibleLights = -1; break;
+                    case "defaultFarLayerDistance":
+                        cp.LayerDistance = 100f;
+                        cp.origin = left.transform.position;
+                        cp.lodParameters = new FakeLod { cameraPixelHeight = 1024, fieldOfView = 90, cameraPosition = left.transform.position };
+                        break;
+                    case "rightTightLayerOffsetOrigin":
+                        cp.LayerDistance = 25f;
+                        cp.origin = left.transform.position;
+                        cp.lodParameters = new FakeLod { cameraPixelHeight = 1024, fieldOfView = 90, cameraPosition = left.transform.position };
+                        break;
                 }
                 var flags = cp.cullingOptions;
                 var result = mode == "unobserved" ? ctx.Cull(ref cp) :
@@ -754,7 +769,7 @@ static class SrpSingleContextStereoChecks
                 bool captured = owner.Capture(1, ref handle);
                 bool valid = mode.StartsWith("right", StringComparison.Ordinal) || mode == "normal" ||
                     mode == "alreadyClear" || mode == "changedRight" || mode == "scene" ||
-                    mode == "unlimitedBoth" || mode == "unlimitedLeftCappedRight";
+                    mode == "unlimitedBoth" || mode == "unlimitedLeftCappedRight" || mode == "defaultFarLayerDistance";
                 assert(captured == valid && cp.cullingOptions == flags &&
                     FakeScriptableRenderContext.LastOptions == (valid ? FakeOptions.NeedsLighting : flags),
                     "Only the verified union can be shared or have its options changed for " + mode);
@@ -768,6 +783,16 @@ static class SrpSingleContextStereoChecks
                     {
                         case "unlimitedBoth": incoming.maximumVisibleLights = -1; break;
                         case "unlimitedLeftCappedRight": incoming.maximumVisibleLights = 16; break;
+                        case "defaultFarLayerDistance":
+                            incoming.LayerDistance = 100f;
+                            incoming.origin = right.transform.position;
+                            incoming.lodParameters = new FakeLod { cameraPixelHeight = 1024, fieldOfView = 90, cameraPosition = right.transform.position };
+                            break;
+                        case "rightTightLayerOffsetOrigin":
+                            incoming.LayerDistance = 25f;
+                            incoming.origin = right.transform.position;
+                            incoming.lodParameters = new FakeLod { cameraPixelHeight = 1024, fieldOfView = 90, cameraPosition = right.transform.position };
+                            break;
                         case "rightMask": incoming.cullingMask = 3; break;
                         case "rightFlags": incoming.cullingOptions |= FakeOptions.ForceEvenIfCameraIsNotActive; break;
                         case "rightShadowCasters": incoming.cullingOptions |= FakeOptions.ShadowCasters; break;
@@ -787,7 +812,7 @@ static class SrpSingleContextStereoChecks
                         assert(owner.OcclusionReason.StartsWith("native_", StringComparison.Ordinal) && !owner.RightEyeBound,
                             "Native refusal disarms right eye with a diagnostic for " + mode);
                     assert(reused == (mode == "normal" || mode == "alreadyClear" || mode == "rightReduced" ||
-                        mode == "unlimitedBoth" || mode == "unlimitedLeftCappedRight") &&
+                        mode == "unlimitedBoth" || mode == "unlimitedLeftCappedRight" || mode == "defaultFarLayerDistance") &&
                         (!reused || reusedResult.Id == result.Id), "Recheck at consumption for " + mode);
                     right.useOcclusionCulling = true;
                 }
