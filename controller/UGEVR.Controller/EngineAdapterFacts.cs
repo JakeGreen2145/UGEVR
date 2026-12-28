@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Security.Cryptography;
 using System.Text.Json;
+using Ugevr.Il2Cpp;
 
 namespace UGEVR.Controller;
 
@@ -13,9 +14,6 @@ internal sealed record HostedCapability(string WrapperStatus, string Reason, str
 
     internal static HostedCapability Describe(InteropMethod[] rows)
     {
-        if (rows.Length == 0)
-            return new("unavailable", "core_wrapper_unavailable",
-                "Check the interop_wrapper_candidate artifact and supply the readable CoreModule interop for this build.", rows);
         bool allUnknown = true, hasGap = false, hasNonRuntimeInvoke = false;
         for (int i = 0; i < rows.Length; ++i)
         {
@@ -73,42 +71,29 @@ internal sealed record Il2CppNativeRuntimeReadiness(
     bool LiveRetailConfirmationRequired,
     string NextStep)
 {
-    static readonly string[] DirectIcallCoreExports = Ugevr.Il2Cpp.Il2CppModules.DirectIcallExports;
-
     internal static Il2CppNativeRuntimeReadiness Describe(
         bool exportPairObserved,
         int? metadataHeaderVersion,
         string[] exports,
         List<ArtifactFacts> files)
     {
-        var observedExports = new List<string>(DirectIcallCoreExports.Length);
-        var missingExports = new List<string>(DirectIcallCoreExports.Length);
-        for (int i = 0; i < DirectIcallCoreExports.Length; ++i)
-        {
-            string name = DirectIcallCoreExports[i];
-            if (Array.IndexOf(exports, name) >= 0) observedExports.Add(name);
-            else missingExports.Add(name);
-        }
-        bool directIcall = Array.IndexOf(exports, "il2cpp_resolve_icall") >= 0;
+        var required = Il2CppModules.DirectIcallExports;
+        var observedExports = new List<string>(required.Length);
+        var missingExports = new List<string>(required.Length);
+        foreach (string name in required)
+            (Array.IndexOf(exports, name) >= 0 ? observedExports : missingExports).Add(name);
 
         var shippedXr = new List<string>();
         var nativeRuntimeDlls = new List<string>();
         bool stereoDllObserved = false;
-        for (int i = 0; i < files.Count; ++i)
+        foreach (var a in files)
         {
-            var a = files[i];
-            if (a.State != "observed") continue;
-            if (a.Role == "shipped_xr_plugin_candidate" && a.Pe is { Managed: null, ImageKind: "dll" })
-            {
+            if (a.Role == "shipped_xr_plugin_candidate" && a.NativeDll != null)
                 shippedXr.Add(a.Path);
-            }
-            else if (a.Role == "il2cpp_native_runtime_candidate" &&
-                     a.Pe is { Managed: null, ImageKind: "dll", Machine: "x64" })
-            {
-                nativeRuntimeDlls.Add(a.Path);
-                if (a.Path.EndsWith("/" + PlayerInspection.Il2CppStereoRuntimeDllName, StringComparison.OrdinalIgnoreCase))
-                    stereoDllObserved = true;
-            }
+            if (a.Role != "il2cpp_native_runtime_candidate" || !a.IsNativeX64Dll) continue;
+            nativeRuntimeDlls.Add(a.Path);
+            if (a.Path.EndsWith("/" + PlayerInspection.Il2CppStereoRuntimeDllName, StringComparison.OrdinalIgnoreCase))
+                stereoDllObserved = true;
         }
         shippedXr.Sort(StringComparer.Ordinal);
         nativeRuntimeDlls.Sort(StringComparer.Ordinal);
@@ -155,7 +140,7 @@ internal sealed record Il2CppNativeRuntimeReadiness(
 
         return new(
             state,
-            directIcall,
+            observedExports.Contains(Il2CppModules.ResolveIcall),
             observedExports.ToArray(),
             missingExports.ToArray(),
             shippedXr.ToArray(),
@@ -208,9 +193,11 @@ internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataS
         int interopCount = 0;
         bool host = false, partialCandidate = false;
         List<string> unhollower = [];
-        for (int i = 0; i < files.Count; ++i)
+        var byPath = new Dictionary<string, ArtifactFacts>(ProbeFiles.Count, StringComparer.Ordinal);
+        foreach (var a in files)
         {
-            var a = files[i];
+            if (ProbeFiles.ContainsKey(a.Path) && !byPath.TryAdd(a.Path, a))
+                throw new InvalidOperationException("Sequence contains more than one matching element");
             if (a.Role == "il2cpp_native_candidate")
             {
                 if (native != null) throw new InvalidOperationException("Sequence contains more than one matching element");
@@ -241,15 +228,7 @@ internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataS
             !host && !legacyHost && !partial) return null;
         if (interopCount > 1) throw new InvalidOperationException("Sequence contains more than one matching element");
 
-        var byPath = new Dictionary<string, ArtifactFacts>(files.Count, StringComparer.Ordinal);
-        for (int i = 0; i < files.Count; ++i)
-        {
-            var a = files[i];
-            if (ProbeFiles.ContainsKey(a.Path) && !byPath.TryAdd(a.Path, a))
-                throw new InvalidOperationException("Sequence contains more than one matching element");
-        }
-        var exports = native is { State: "observed", Pe: { Managed: null, ImageKind: "dll" } }
-            ? native.Pe.RetainedExportNames : [];
+        var exports = native?.NativeDll?.RetainedExportNames ?? [];
         List<string> missing = [], unverified = [];
         foreach (var (path, hash) in ProbeFiles)
         {
@@ -258,8 +237,8 @@ internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataS
             else if (file?.State != "observed" || file.Sha256 != hash) unverified.Add(path);
         }
         var surface = interop?.Pe?.Managed?.Interop ?? InteropInspection.Unavailable();
-        bool exportPairObserved = Array.IndexOf(exports, "il2cpp_domain_get") >= 0 &&
-            Array.IndexOf(exports, "il2cpp_runtime_invoke") >= 0;
+        bool exportPairObserved = Array.IndexOf(exports, Il2CppModules.DomainGet) >= 0 &&
+            Array.IndexOf(exports, Il2CppModules.RuntimeInvoke) >= 0;
         var nativeReadiness = Il2CppNativeRuntimeReadiness.Describe(
             exportPairObserved, metadata?.Il2CppMetadataVersion, exports, files);
         return new(exportPairObserved,
