@@ -67,9 +67,8 @@ static class SrpVrsFoveationPolicyBridgeChecks
 
         var sink = new MockVrsTierSink();
         check(SrpVrsFoveationPolicyBridge.CreateForSink(defaultCfg, sink) == null &&
-              SrpVrsFoveationPolicyBridge.CreateForSink(envOnCfg, null) == null &&
-              SrpVrsFoveationPolicyBridge.CreateForUnity(defaultCfg, null) == null,
-            "Factory methods return null when disabled or sink/host is null");
+              SrpVrsFoveationPolicyBridge.CreateForSink(envOnCfg, null) == null,
+            "CreateForSink rejects a disabled policy or missing sink");
 
         var readyBridge = SrpVrsFoveationPolicyBridge.CreateForSink(envOnCfg, sink);
         check(readyBridge != null && readyBridge.Enabled && !readyBridge.HasAppliedTier,
@@ -221,8 +220,8 @@ static class SrpVrsFoveationPolicyBridgeChecks
         check(vrsHost != null && vrsHost.Active && transport.ActivePreset == 1u,
             "Production D3D12FoveatedVrsRuntimeHost started at Preset=1");
 
-        var prodBridge = SrpVrsFoveationPolicyBridge.CreateForUnity(envOnCfg, vrsHost);
-        check(prodBridge != null, "CreateForUnity created production VRS policy bridge");
+        var prodBridge = SrpVrsFoveationPolicyBridge.CreateForSink(envOnCfg, vrsHost);
+        check(prodBridge != null, "The D3D12 runtime host receives policy changes directly");
 
         var eyeInput = new D3D12VrsPrepareEyeInput
         {
@@ -322,7 +321,7 @@ static class SrpVrsFoveationPolicyBridgeChecks
         check(deviceRefCount == 1 && !deviceDestroyed,
             "Caller released its device ref; only native VRS uploader holds refCount=1");
 
-        var comBridge = SrpVrsFoveationPolicyBridge.CreateForUnity(envOnCfg, comHost);
+        var comBridge = SrpVrsFoveationPolicyBridge.CreateForSink(envOnCfg, comHost);
         check(comBridge.ApplyDecision(ref balancedDec) &&
               !deviceDestroyed &&
               deviceRefCount == 1 &&

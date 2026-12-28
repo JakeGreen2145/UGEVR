@@ -99,21 +99,6 @@ namespace Ugevr
         bool EyeTrackingActive { get; }
     }
 
-    // Preserve the public adapter for callers that construct it directly.
-    public sealed class D3D12VrsHostTierSink : IEyeTrackedVrsSink
-    {
-        public D3D12FoveatedVrsRuntimeHost VrsHost { get; }
-        public uint ActivePreset => VrsHost?.ActivePolicyPreset ?? 0u;
-        public SrpVrsTierApplyMode ApplyMode => SrpVrsTierApplyMode.PresetOnly;
-        public bool IsAvailable => VrsHost?.Active == true;
-        bool IEyeTrackedVrsSink.EyeTrackingActive => VrsHost?.EyeTrackingActive == true;
-
-        public D3D12VrsHostTierSink(D3D12FoveatedVrsRuntimeHost vrsHost) => VrsHost = vrsHost;
-
-        public bool TryApplyTier(SrpFoveationTier tier, float innerRadius, float middleRadius)
-            => VrsHost?.TryApplyPolicyTier((uint)tier) == true;
-    }
-
     public sealed class SrpVrsFoveationPolicyBridge
     {
         readonly SrpVrsPolicyBridgeConfig config;
@@ -135,13 +120,6 @@ namespace Ugevr
         // Sampling follows each stereo prediction, independently of tier changes.
         public bool EyeTrackingActive => sink is IEyeTrackedVrsSink tracked && tracked.EyeTrackingActive;
         public SrpFoveationTier AppliedTier => hasAppliedTier ? appliedTier : SrpFoveationTier.Disabled;
-
-        public static SrpVrsFoveationPolicyBridge CreateForUnity(
-            SrpVrsPolicyBridgeConfig config,
-            D3D12FoveatedVrsRuntimeHost vrsHost)
-        {
-            return CreateForSink(config, vrsHost);
-        }
 
         public static SrpVrsFoveationPolicyBridge CreateForSink(
             SrpVrsPolicyBridgeConfig config,
