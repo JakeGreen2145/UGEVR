@@ -132,6 +132,7 @@ namespace UnityEngine
         public static GraphicsDeviceType graphicsDeviceType { get { return GraphicsDeviceType.Direct3D11; } }
 #if UGEVR_OPENXR_DEPTH
         public static bool usesReversedZBuffer = true;
+        public static bool supportsMotionVectors = true;
 #endif
     }
     static class Graphics
@@ -153,10 +154,13 @@ namespace UnityEngine
         public static void ExecuteCommandBuffer(CommandBuffer buffer)
         {
 #if UGEVR_SRP_WARP_CONTRACT
-            if (buffer.ticket == 0 || buffer.target != cleared || !buffer.motion ||
-                buffer.ticket != (cleared.pointer.ToInt32() == 1 ? Time.frameCount : -Time.frameCount))
-                throw new Exception("Wrong motion/depth event");
-            ++captures;
+            if (buffer.name == "UGEVR OpenXR motion vectors")
+            {
+                if (buffer.ticket == 0 || buffer.target != cleared || !buffer.motion ||
+                    buffer.ticket != (cleared.pointer.ToInt32() == 1 ? Time.frameCount : -Time.frameCount))
+                    throw new Exception("Wrong motion/depth event");
+                ++captures;
+            }
 #elif UGEVR_OPENXR_DEPTH
             foreach (var command in buffer.work) command();
 #else
@@ -185,7 +189,7 @@ namespace UnityEngine
     public enum DepthTextureMode { Depth = 1, MotionVectors = 4 }
     public enum CameraEvent { BeforeImageEffects }
     public enum BuiltinRenderTextureType { MotionVectors, CameraTarget }
-    static class Application { public static bool isFocused = true; }
+    static partial class Application { public static bool isFocused = true; }
     static class Debug { public static void Log(string message) {} }
     static class Shader
     {
@@ -395,6 +399,11 @@ namespace Ugevr
 #if UGEVR_SRP_WARP_CONTRACT
     sealed partial class OpenXRD3D11Scheduler
     {
+        internal static double simulatedFrameMs = 0.0;
+        partial void OverrideWarpFrameTimingMs(ref double effectiveMs)
+        {
+            if (simulatedFrameMs > 0.0) effectiveMs = simulatedFrameMs;
+        }
         internal void BeginWarpFixture(Xr.Frame id, bool runtimeAvailable = true)
         {
             WarpActive = depthActive = runtimeAvailable;
@@ -416,7 +425,37 @@ namespace Ugevr
 #if UGEVR_SRP_WARP_CONTRACT
         const string Library = "unused";
         readonly IntPtr token = new IntPtr(1);
+        internal static bool mockWarpEnabled = false;
+        internal static bool mockWarpOutcomeAvailable = false;
+        internal static WarpFrameOutcome mockWarpOutcome = WarpFrameOutcome.None;
+        internal static ulong mockWarpGeneration = 0, mockWarpFrame = 0;
+        internal static bool mockBusyPostRead = false;
+        internal static WarpSample lastSubmittedWarp = default(WarpSample);
         bool Schedule(Issue issue, int ticket) { throw new NotSupportedException(); }
+        partial void MockWarpEnabled(ref bool handled, ref bool enabled)
+        {
+            if (!mockWarpEnabled) return;
+            handled = true;
+            enabled = true;
+        }
+        partial void MockWarpFrameOutcome(ref bool handled, ref bool available,
+            ref WarpFrameOutcome outcome, ref ulong generation, ref ulong frameNumber)
+        {
+            if (!mockWarpOutcomeAvailable) return;
+            handled = true;
+            available = true;
+            outcome = mockWarpOutcome;
+            generation = mockWarpGeneration;
+            frameNumber = mockWarpFrame;
+        }
+        partial void MockSubmitDepth(ref bool handled, ref bool submitted, Issue issue, Xr.Frame id,
+            IntPtr l, IntPtr r, WarpSample warpSample)
+        {
+            if (!mockWarpEnabled) return;
+            handled = true;
+            lastSubmittedWarp = warpSample;
+            submitted = Submit(issue, id, l, r, true, 0, 0);
+        }
 #endif
         internal delegate void Issue(IntPtr callback, int ticket, IntPtr data);
         internal enum Phase { Running, Failed, Drained, CleanupFailed }
@@ -513,6 +552,13 @@ namespace Ugevr
                 if (suppressPendingPublishOnce)
                 {
                     suppressPendingPublishOnce = false;
+#if UGEVR_SRP_WARP_CONTRACT
+                    if (mockBusyPostRead)
+                    {
+                        status = default(Status);
+                        return false;
+                    }
+#endif
                 }
                 else
                 {
@@ -680,14 +726,63 @@ static class AdaptiveSpaceWarpContract
         step(9.5, true); // break recovery streak
         for (int i = 0; i < Ugevr.OpenXrSpaceWarpAdaptiveController.DefaultDisengageConsecutiveFrames; ++i)
             step(5.0, true);
-        Check(!scheduler.WarpEngaged, "Sustained headroom disengages Built-in SpaceWarp");
-        step(5.0, true);
-        Check(Graphics.captures == 0, "Disengaged Built-in returns to 0 motion captures");
+        Check(!scheduler.WarpEngaged && scheduler.Continuity == 0, "Sustained headroom disengages Built-in SpaceWarp and clears continuity");
 
-        // Re-engage -> verify immediate fail-closed on stripped motion vectors, pause, teleport, and resize.
+        // P2 #14 regression: 200 dormant frames -> pressure returns -> re-engagement MUST stay Active
+        // (frame 1 establishes fresh baseline with Continuity == 1, frame 2+ sustains Continuity == 2, 0 B steady-state alloc).
+        long startDormant200 = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 200; ++i)
+        {
+            step(5.0, true);
+            if (Graphics.captures != 0 || scheduler.WarpEngaged) throw new Exception("Dormant capture during 200-frame recovery");
+        }
+        long dormant200Bytes = GC.GetAllocatedBytesForCurrentThread() - startDormant200;
+        Check(dormant200Bytes == 0, "P2 #14 200 dormant frames allocated " + dormant200Bytes + " B");
+
         for (int i = 0; i < Ugevr.OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
             step(11.0, true);
-        Check(scheduler.WarpEngaged, "Built-in re-engaged");
+        Check(scheduler.WarpEngaged, "Built-in Auto failed to re-engage after 200 dormant frames");
+        step(11.0, true);
+        Check(scheduler.WarpEngaged && Graphics.captures == 2 && scheduler.Continuity == 1,
+            "P2 #14 regression: first re-engaged frame failed to seed cleanly");
+        step(11.0, true);
+        Check(scheduler.WarpEngaged && Graphics.captures == 2 && scheduler.Continuity == 2,
+            "P2 #14 regression: second re-engaged frame failed to sustain continuous motion");
+        long startReengageSteady = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 100; ++i)
+        {
+            step(11.0, true);
+            if (!scheduler.WarpEngaged || Graphics.captures != 2 || scheduler.Continuity != 2)
+                throw new Exception("P2 #14 regression: re-engaged steady-state frame lost continuity");
+        }
+        long reengageBytes = GC.GetAllocatedBytesForCurrentThread() - startReengageSteady;
+        Check(reengageBytes == 0, "P2 #14 re-engaged steady-state allocated " + reengageBytes + " B");
+
+        // P1 #9 regression: native motion rejection during a successful color submission immediately
+        // disengages Auto, increments fallbackFrames once, clears continuity, and resets hysteresis.
+        long fallbacksBeforeNativeReject = scheduler.ReadSpaceWarpDiagnostics().FallbackFrames;
+        ulong rejectedFrame = prediction.Id.Number;
+        scheduler.ObserveNativeWarpOutcome(Ugevr.OpenXRD3D11Host.WarpFrameOutcome.Rejected, prediction.Id.Generation, rejectedFrame);
+        scheduler.ObserveNativeWarpOutcome(Ugevr.OpenXRD3D11Host.WarpFrameOutcome.Rejected, prediction.Id.Generation, rejectedFrame);
+        var afterNativeReject = scheduler.ReadSpaceWarpDiagnostics();
+        Check(!scheduler.WarpEngaged && scheduler.Continuity == 0 &&
+            afterNativeReject.State == Ugevr.OpenXrSpaceWarpState.Dormant &&
+            afterNativeReject.Reason == "native_motion_rejected" &&
+            afterNativeReject.FallbackFrames == fallbacksBeforeNativeReject + 1,
+            "P1 #9 regression: native motion rejection must immediately disengage Auto and count one fallback");
+        // Verify hysteresis reset: 19 pressure frames stay Dormant, 20th re-engages and seeds cleanly.
+        for (int i = 0; i < Ugevr.OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames - 1; ++i)
+        {
+            step(11.0, true);
+            Check(!scheduler.WarpEngaged && Graphics.captures == 0, "P1 #9 hysteresis reset keeps Auto Dormant");
+        }
+        step(11.0, true);
+        Check(scheduler.WarpEngaged, "P1 #9 re-engages on 20th pressure frame");
+        step(11.0, true);
+        Check(scheduler.WarpEngaged && Graphics.captures == 2 && scheduler.Continuity == 1,
+            "P1 #9 re-engagement after native rejection seeds cleanly without frame_gap");
+
+        // Verify immediate fail-closed on stripped motion vectors, pause, teleport, and resize.
         stripMotion = true;
         step(11.0, true);
         stripMotion = false;
@@ -717,8 +812,8 @@ static class AdaptiveSpaceWarpContract
         Check(!scheduler.WarpEngaged, "Resize immediately disengages Auto SpaceWarp");
 
         var diag = scheduler.ReadSpaceWarpDiagnostics();
-        Check(diag.Mode == Ugevr.OpenXrSpaceWarpMode.Auto && diag.Engagements == 5 &&
-            diag.Disengagements == 5 && diag.FallbackFrames == 4,
+        Check(diag.Mode == Ugevr.OpenXrSpaceWarpMode.Auto && diag.Engagements == 6 &&
+            diag.Disengagements == 6 && diag.FallbackFrames == 5,
             "Built-in telemetry mismatch: " + diag.FormatSummary());
 
         Ugevr.OpenXRD3D11Host.drained = true;
@@ -783,6 +878,36 @@ static class AdaptiveSpaceWarpContract
         }
         long activeBytes = GC.GetAllocatedBytesForCurrentThread() - startActive;
         Check(activeBytes == 0, kind + " Auto Active 1000 frames allocated " + activeBytes + " B");
+
+        // P2 #14 regression on SRP: headroom recovery -> 200 dormant frames -> re-engage stays cleanly Active.
+        for (int i = 0; i < Ugevr.OpenXrSpaceWarpAdaptiveController.DefaultDisengageConsecutiveFrames; ++i)
+            step(5.0, true);
+        Check(!scheduler.WarpEngaged && scheduler.Continuity == 0, kind + " headroom recovery disengages");
+        for (int i = 0; i < 200; ++i)
+        {
+            step(5.0, true);
+            Check(!scheduler.WarpEngaged && Graphics.captures == 0, kind + " dormant during 200 recovery frames");
+        }
+        for (int i = 0; i < Ugevr.OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+            step(11.0, true);
+        Check(scheduler.WarpEngaged, kind + " re-engaged after 200 dormant frames");
+        step(11.0, true);
+        Check(scheduler.WarpEngaged && Graphics.captures == 2 && scheduler.Continuity == 1,
+            kind + " P2 #14: first re-engaged frame seeds cleanly");
+        step(11.0, true);
+        Check(scheduler.WarpEngaged && Graphics.captures == 2 && scheduler.Continuity == 2,
+            kind + " P2 #14: second re-engaged frame sustains continuous motion");
+
+        // P1 #9 regression on SRP: native motion rejection disengages Auto and resets history.
+        long srpFallbacksBefore = scheduler.ReadSpaceWarpDiagnostics().FallbackFrames;
+        scheduler.ObserveNativeWarpOutcome(Ugevr.OpenXRD3D11Host.WarpFrameOutcome.Rejected,
+            prediction.Id.Generation, prediction.Id.Number);
+        Check(!scheduler.WarpEngaged && scheduler.Continuity == 0 &&
+            scheduler.ReadSpaceWarpDiagnostics().FallbackFrames == srpFallbacksBefore + 1,
+            kind + " P1 #9: native motion rejection immediately disengages Auto");
+        for (int i = 0; i < Ugevr.OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+            step(11.0, true);
+        Check(scheduler.WarpEngaged, kind + " re-engaged after native rejection");
 
         // Invalid SRP motion texture immediately disengages.
         pipeline.dropMotion = true;

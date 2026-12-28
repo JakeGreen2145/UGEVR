@@ -90,6 +90,11 @@ namespace Ugevr
         {
             scheduler.NotifyWarpFault(reason);
         }
+
+        internal void PollSpaceWarpOutcome()
+        {
+            scheduler.PollNativeWarpOutcome();
+        }
 #endif
 
         OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,

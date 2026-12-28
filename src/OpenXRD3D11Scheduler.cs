@@ -44,6 +44,8 @@ namespace Ugevr
         OpenXRD3D11Handoff.Frame lastPredictedFrame;
         long lastSubmittedTimestamp;
         long renderStartTicks;
+        ulong lastObservedWarpGeneration;
+        ulong lastObservedWarpFrame;
         int loggedWarpVersion = -1;
 
         internal bool DepthSubmissionRequired { get { return depthActive && depthSubmissionRequested; } }
@@ -76,7 +78,13 @@ namespace Ugevr
         {
             if (warpController == null) return;
             warpController.BeginFrame();
+            bool wasActive = warpController.State == OpenXrSpaceWarpState.Active;
             warpController.SetRuntimeAvailability(WarpActive, WarpActive ? null : "runtime_extension_unavailable");
+            if (wasActive && warpController.State != OpenXrSpaceWarpState.Active)
+            {
+                InvalidateWarp();
+                if (warp != null) warp.ResetHistory();
+            }
             if (lastPredictedFrame.Generation != 0 && lastPredictedFrame.Generation != prediction.Id.Generation)
                 warpController.ResetObservedRefreshPeriod();
             double periodMs;
@@ -85,8 +93,28 @@ namespace Ugevr
             lastPredictedFrame = prediction.Id;
             if (warpController.Mode == OpenXrSpaceWarpMode.Auto &&
                 (!(Time.timeScale > 0f) || !Application.isFocused))
-                warpController.FailClosed("vr_paused", warpController.State == OpenXrSpaceWarpState.Active);
+                NotifyWarpPause("vr_paused");
+            PollNativeWarpOutcome();
             LogSpaceWarpTransitionIfChanged();
+        }
+
+        internal void ObserveNativeWarpOutcome(Host.WarpFrameOutcome outcome, ulong generation, ulong frameNumber)
+        {
+            if (warpController == null || generation == 0 || frameNumber == 0) return;
+            if (generation == lastObservedWarpGeneration && frameNumber == lastObservedWarpFrame) return;
+            lastObservedWarpGeneration = generation;
+            lastObservedWarpFrame = frameNumber;
+            if (outcome == Host.WarpFrameOutcome.Rejected)
+                InvalidateWarpFrame("native_motion_rejected");
+        }
+
+        internal void PollNativeWarpOutcome()
+        {
+            if (warpController == null) return;
+            Host.WarpFrameOutcome outcome;
+            ulong generation, frameNumber;
+            if (host.TryReadWarpFrameOutcome(out outcome, out generation, out frameNumber))
+                ObserveNativeWarpOutcome(outcome, generation, frameNumber);
         }
 
         internal void SampleAdaptiveWarp(RigidPose anchor, TrackingOrigin origin, double scale, bool tilt, long selection)
@@ -133,10 +161,18 @@ namespace Ugevr
             InvalidateWarpFrame(reason ?? "submission_fault");
         }
 
+        partial void OverrideWarpFrameTimingMs(ref double effectiveMs);
+
         internal void ObserveWarpFrameTiming(double frameDurationMs, double refreshPeriodMs = 0.0)
         {
             if (warpController == null) return;
-            warpController.EvaluateFrame(frameDurationMs, refreshPeriodMs);
+            bool wasActive = warpController.State == OpenXrSpaceWarpState.Active;
+            var nextState = warpController.EvaluateFrame(frameDurationMs, refreshPeriodMs);
+            if (wasActive && nextState != OpenXrSpaceWarpState.Active)
+            {
+                InvalidateWarp();
+                if (warp != null) warp.ResetHistory();
+            }
             LogSpaceWarpTransitionIfChanged();
         }
 #endif
@@ -318,6 +354,9 @@ namespace Ugevr
                     throw new HostFailed(observed);
                 if (observed.Tick != issuedTick)
                     throw new InvalidOperationException("OpenXR tick owner changed.");
+#if UGEVR_OPENXR_DEPTH
+                PollNativeWarpOutcome();
+#endif
             }
             active = true;
             try
@@ -339,6 +378,7 @@ namespace Ugevr
                         lastSubmittedTimestamp = now;
                         double effectiveMs = OpenXrSpaceWarpAdaptiveController.CombineFrameTimingMs(
                             activeMs, pairMs, warpController.RefreshPeriodMs);
+                        OverrideWarpFrameTimingMs(ref effectiveMs);
                         ObserveWarpFrameTiming(effectiveMs);
                     }
                     else if (result == Pass.Skipped || result == Pass.Refused)

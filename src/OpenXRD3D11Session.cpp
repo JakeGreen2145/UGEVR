@@ -122,6 +122,9 @@ bool D3D11Session::StartFrames() {
     const auto result = frame->Initialize();
     status.warpEnabled = frame->WarpEnabled();
     status.warpSubmitted = false;
+    status.lastWarpOutcome = WarpOutcome::None;
+    status.lastWarpGeneration = 0;
+    status.lastWarpFrame = 0;
     if (result == XR_SUCCESS && !status.warpEnabled && binding.motion) {
         DestroyWarpTargets();
         if (status.destroyMotion != XR_SUCCESS || status.destroyWarpDepth != XR_SUCCESS)
@@ -138,6 +141,9 @@ bool D3D11Session::EndFrames() noexcept {
     if (status.warpEnabled) {
         DestroyWarpTargets();
         status.warpEnabled = false;
+        status.lastWarpOutcome = WarpOutcome::None;
+        status.lastWarpGeneration = 0;
+        status.lastWarpFrame = 0;
         if (status.destroyMotion != XR_SUCCESS || status.destroyWarpDepth != XR_SUCCESS)
             return Retire(Stage::Depth, XR_ERROR_RUNTIME_FAILURE);
     }
@@ -186,9 +192,27 @@ StereoReport D3D11Session::Run(uint64_t generation, uint64_t number, StereoSourc
     return Observe(frame->Finish(report.frame, &source));
 }
 
-StereoReport D3D11Session::Observe(StereoReport report) noexcept {
+StereoReport D3D11Session::Observe(StereoReport report, uint32_t requestedWarpContinuity) noexcept {
     const auto& p = report.protocol;
-    if (frame && p.outcome == Outcome::Submitted && frame->WarpSubmitted()) status.warpSubmitted = true;
+    if (frame && p.outcome == Outcome::Submitted) {
+        if (frame->WarpSubmitted()) status.warpSubmitted = true;
+        status.lastWarpGeneration = p.frame.generation;
+        status.lastWarpFrame = p.frame.number;
+        if (!frame->WarpEnabled() || requestedWarpContinuity == 0) {
+            status.lastWarpOutcome = WarpOutcome::None;
+        } else if (requestedWarpContinuity == 1) {
+            status.lastWarpOutcome = frame->seed ? WarpOutcome::Seeded : WarpOutcome::Rejected;
+        } else if (requestedWarpContinuity == 2) {
+            status.lastWarpOutcome = frame->converted ? WarpOutcome::Submitted : WarpOutcome::Rejected;
+        } else {
+            status.lastWarpOutcome = WarpOutcome::Rejected;
+        }
+    } else if (frame && requestedWarpContinuity != 0 &&
+               p.outcome != Outcome::Predicted && p.outcome != Outcome::Stale) {
+        status.lastWarpGeneration = p.frame.generation;
+        status.lastWarpFrame = p.frame.number;
+        status.lastWarpOutcome = WarpOutcome::Rejected;
+    }
     if (p.teardownRequired) {
         detail::SessionCore::FailFrame(*this, p, report.transfer == TransferResult::DeviceLost);
     } else if (frame && localChange && p.outcome == Outcome::Skipped && p.frame.displayTime >= localChange) {
