@@ -121,6 +121,10 @@ namespace Ugevr
             }
         }
 
+        SrpOcclusionAdmission layoutAdmission;
+        internal SrpOcclusionAdmission LayoutAdmission => Consumer?.Context.Admission ??
+            (layoutAdmission ?? (layoutAdmission = new SrpOcclusionAdmission()));
+
         internal bool CullBound => UnityConsumer != null && UnityConsumer.HasBoundRightEye;
         internal bool ShadowBound
         {
@@ -150,7 +154,8 @@ namespace Ugevr
             bool occlusion = cull && !disableOcclusion && camera.useOcclusionCulling;
             // Admission is provisional. The hook must verify the actual native
             // parameters before Record can publish a handle for this pair.
-            conservative = occlusion && UnityConsumer != null && UnityConsumer.Context.CanRemoveOcclusion();
+            bool admitted = UnityConsumer != null && UnityConsumer.Context.AdmitUnion(occlusion);
+            conservative = occlusion && admitted;
             var frame = new StereoFrameDescriptor(frameCount, cull ? camera.cullingMask : 0, occlusion,
                 left, leftFrustum, right, rightFrustum, shadowDistance, ClampCascades(count), conservative);
             plan = coordinator.BeginStereoFrame(frame, cull, useShadows && ShadowReady);
@@ -479,6 +484,7 @@ namespace Ugevr
 
         public void Dispose()
         {
+            layoutAdmission?.Dispose();
             if (!ownsHandoff) return;
             try { Handoff?.Dispose(); } catch { }
             Consumer?.ReleaseCapturedCullResults();

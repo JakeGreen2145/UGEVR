@@ -163,11 +163,17 @@ namespace Ugevr
         internal bool LayoutOwned { get; private set; }
         public SrpXrLayoutStereoMode XrLayoutMode => XrLayout?.Mode ?? SrpXrLayoutStereoMode.FallbackSingleContext;
 
-        internal bool TryOwnLayout(Camera camera)
+        long layoutGeneration;
+        internal bool LayoutAdmitted => LayoutOwned && config.AllowSharedLayout &&
+            layoutGeneration == reuse.LayoutAdmission.SceneGeneration;
+
+        internal bool TryOwnLayout(Camera camera, Camera right = null)
         {
-            if (!Active || !pairActive || eyeLeaseActive || changingEye || changingPair || LayoutOwned ||
+            if (!config.AllowSharedLayout || !Active || !pairActive || eyeLeaseActive || changingEye || changingPair || LayoutOwned ||
                 !camera || reuse.CullBound || reuse.ShadowBound || lastCameraClassification.OverlayCount > 0)
                 return false;
+            bool occlusion = camera.useOcclusionCulling || (right && right.useOcclusionCulling);
+            if (!reuse.LayoutAdmission.Admit(occlusion, out layoutGeneration)) return false;
             LayoutOwned = true;
             return true;
         }
@@ -176,6 +182,11 @@ namespace Ugevr
 
         internal void AttachLayout(object asset, IXrLayoutRenderer renderer, ISrpHookBackend backend = null)
         {
+            if (!config.AllowSharedLayout)
+            {
+                renderer.Dispose();
+                return;
+            }
             if (XrLayout != null || !Active) throw new InvalidOperationException("xr_layout_already_owned");
             XrLayout = new SrpXrLayoutStereoAdapter(this, asset, renderer, logWarning, backend);
         }
@@ -318,12 +329,12 @@ namespace Ugevr
             var host = new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner,
                 hdrpScanner, legacyScanner, reuse, logWarning, logInfo, 120, stack);
 #if !NETCOREAPP
-            if (config.SingleContextStereo)
+            if (config.AllowSharedLayout)
             {
                 try
                 {
                     var asset = UnityPipelineAccess.Read(UnityPipelineAccess.GetPipeline);
-                    var renderer = HdrpXrLayout.TryCreateCoordinated(asset, logInfo);
+                    var renderer = HdrpXrLayout.TryCreateCoordinated(asset, host, logInfo);
                     if (renderer != null)
                         host.AttachLayout(asset, renderer);
                 }
@@ -973,6 +984,9 @@ namespace Ugevr
         internal void RevertUnconsumedRightEyeCullHit()
         {
             if (!Active || !pairActive) return;
+            var context = reuse.SingleContextCull;
+            leftCullFallback = context?.NativeLeftRefusal ?? leftCullFallback;
+            rightCullFallback = context?.NativeRightRefusal ?? rightCullFallback;
             try { coordinator.CullSession.RevertRightEyeReuse(); }
             catch { }
         }

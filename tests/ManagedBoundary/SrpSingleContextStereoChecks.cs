@@ -222,11 +222,25 @@ static class SrpSingleContextStereoChecks
 
     // ---- Shared fake Unity SRP types ----
     [Flags]
-    enum FakeOptions { OcclusionCull = 2, NeedsLighting = 4, Stereo = 16 }
+    enum FakeOptions { OcclusionCull = 2, NeedsLighting = 4, Stereo = 16, ShadowCasters = 64, ForceEvenIfCameraIsNotActive = 128 }
 
     delegate FakeCullingResults SceneCull(ref FakeScriptableRenderContext ctx,
         ref FakeScriptableCullingParameters parameters, Camera camera);
     static SceneCull hdrpSceneCull;
+
+    struct FakePlane
+    {
+        public Vector3 normal { get; set; }
+        public float distance { get; set; }
+    }
+
+    struct FakeLod
+    {
+        public bool isOrthographic { get; set; }
+        public int cameraPixelHeight { get; set; }
+        public float fieldOfView { get; set; }
+        public Vector3 cameraPosition { get; set; }
+    }
 
     struct FakeScriptableCullingParameters
     {
@@ -236,10 +250,34 @@ static class SrpSingleContextStereoChecks
         public int cullingPlaneCount { get; set; }
         public bool isOrthographic { get; set; }
 
+        public Vector3 origin { get; set; }
+        public int maximumVisibleLights { get; set; }
+        public float shadowDistance { get; set; }
+        public FakeLod lodParameters { get; set; }
+        public bool MutatePlane;
+        public float LayerDistance;
+        public float GetLayerCullingDistance(int index) => index == 3 ? LayerDistance : 0;
+        public FakePlane GetCullingPlane(int index)
+        {
+            var m = cullingMatrix;
+            int row = index / 2;
+            float sign = index % 2 == 0 ? 1 : -1;
+            var v = new Vector3(m[3, 0] + sign * m[row, 0], m[3, 1] + sign * m[row, 1],
+                m[3, 2] + sign * m[row, 2]);
+            float scale = 1f / (float)Math.Sqrt(v.sqrMagnitude);
+            return new FakePlane
+            {
+                normal = v * scale,
+                distance = (m[3, 3] + sign * m[row, 3]) * scale - (MutatePlane && index == 3 ? 1 : 0)
+            };
+        }
+
         internal static FakeScriptableCullingParameters From(Camera camera) => new FakeScriptableCullingParameters
         {
             cullingMatrix = camera.cullingMatrix, cullingMask = unchecked((uint)camera.cullingMask),
             cullingPlaneCount = 6, isOrthographic = camera.orthographic,
+            maximumVisibleLights = 128, shadowDistance = 50,
+            lodParameters = new FakeLod { cameraPixelHeight = 1024, fieldOfView = 90 },
             cullingOptions = FakeOptions.NeedsLighting | (camera.useOcclusionCulling ? FakeOptions.OcclusionCull : 0)
         };
 
@@ -605,6 +643,16 @@ static class SrpSingleContextStereoChecks
         }
     }
 
+    static Matrix4x4 RightEyeMatrix()
+    {
+        var view = new Matrix4x4();
+        view[0, 0] = view[1, 1] = view[3, 3] = 1;
+        view[2, 2] = -1;
+        view[0, 3] = -.032f;
+        view[1, 3] = -1.6f;
+        return Matrix4x4.Frustum(-.8f, .8f, -.8f, .8f, .1f, 100f) * view;
+    }
+
     static RigidPose LeftPose => new RigidPose(new Position(-0.032, 1.6, 0.0), Orientation.Identity);
     static RigidPose RightPose => new RigidPose(new Position(0.032, 1.6, 0.0), Orientation.Identity);
     static EyeFrustum SymFrustum => new EyeFrustum(-0.8, 0.8, -0.8, 0.8, 0.1, 100.0);
@@ -656,6 +704,8 @@ static class SrpSingleContextStereoChecks
             "Occlusion kill switch and malformed overrides preserve per-eye culling");
         var left = new Camera { useOcclusionCulling = true, cullingMask = 7 };
         var right = new Camera { useOcclusionCulling = true, cullingMask = 7 };
+        left.cullingMatrix = Matrix4x4.Frustum(-.2f, .2f, -.2f, .2f, .1f, 100);
+        right.cullingMatrix = Matrix4x4.Frustum(-.1f, .1f, -.1f, .1f, .2f, 80);
         var ctx = default(FakeScriptableRenderContext);
         var owner = new SrpCullContext<FakeCullingResults> { HasParameterGuard = true };
         int observers = UnityEngine.SceneManagement.SceneManager.LoadObservers;
@@ -664,7 +714,9 @@ static class SrpSingleContextStereoChecks
         {
             SrpNativeCull<FakeScriptableRenderContext, FakeScriptableCullingParameters, FakeCullingResults>.HdrpContext = owner;
             foreach (string mode in new[] { "stereo", "mask", "matrix", "planes", "orthographic", "unobserved",
-                "changedRight", "scene", "alreadyClear", "normal" })
+                "singlePlane", "changedRight", "scene", "alreadyClear", "normal", "rightMask", "rightFlags",
+                "rightShadowCasters", "rightPlane", "rightLights", "rightShadows", "rightOutside", "rightLod",
+                "rightLayer", "rightOrigin", "rightOrthographic", "rightReduced" })
             {
                 assert(owner.CanRemoveOcclusion(), "Eligible union parameters");
                 owner.ArmUnion(left, true);
@@ -677,6 +729,7 @@ static class SrpSingleContextStereoChecks
                     case "mask": cp.cullingMask = 3; break;
                     case "matrix": cp.cullingMatrix = new Matrix4x4 { Marker = 456 }; break;
                     case "planes": cp.cullingPlaneCount = 7; break;
+                    case "singlePlane": cp.MutatePlane = true; break;
                     case "orthographic": cp.isOrthographic = true; break;
                     case "alreadyClear": cp.cullingOptions &= ~FakeOptions.OcclusionCull; break;
                 }
@@ -686,7 +739,7 @@ static class SrpSingleContextStereoChecks
                         ref ctx, ref cp, left);
                 owner.Record(result, left);
                 bool captured = owner.Capture(1, ref handle);
-                bool valid = mode == "normal" || mode == "alreadyClear" || mode == "changedRight" || mode == "scene";
+                bool valid = mode.StartsWith("right", StringComparison.Ordinal) || mode == "normal" || mode == "alreadyClear" || mode == "changedRight" || mode == "scene";
                 assert(captured == valid && cp.cullingOptions == flags &&
                     FakeScriptableRenderContext.LastOptions == (valid ? FakeOptions.NeedsLighting : flags),
                     "Only the verified union can be shared or have its options changed for " + mode);
@@ -695,8 +748,27 @@ static class SrpSingleContextStereoChecks
                     assert(owner.Bind(1, handle), "Verified union binds");
                     if (mode == "changedRight") right.useOcclusionCulling = false;
                     if (mode == "scene") UnityEngine.SceneManagement.SceneManager.Load(default);
-                    bool reused = owner.TryReuse(out var reusedResult, right);
-                    assert(reused == (mode == "normal" || mode == "alreadyClear") &&
+                    var incoming = FakeScriptableCullingParameters.From(right);
+                    switch (mode)
+                    {
+                        case "rightMask": incoming.cullingMask = 3; break;
+                        case "rightFlags": incoming.cullingOptions |= FakeOptions.ForceEvenIfCameraIsNotActive; break;
+                        case "rightShadowCasters": incoming.cullingOptions |= FakeOptions.ShadowCasters; break;
+                        case "rightPlane": incoming.MutatePlane = true; break;
+                        case "rightLights": ++incoming.maximumVisibleLights; break;
+                        case "rightShadows": ++incoming.shadowDistance; break;
+                        case "rightOutside": incoming.cullingMatrix = Matrix4x4.Frustum(-1, 1, -1, 1, .1f, 80); break;
+                        case "rightLod": incoming.lodParameters = new FakeLod { cameraPixelHeight = 4096, fieldOfView = 90 }; break;
+                        case "rightLayer": incoming.LayerDistance = 10; break;
+                        case "rightOrigin": incoming.origin = new Vector3(1, 2, 3); break;
+                        case "rightOrthographic": incoming.isOrthographic = true; break;
+                        case "rightReduced": --incoming.maximumVisibleLights; --incoming.shadowDistance; break;
+                    }
+                    bool reused = owner.TryReuse(ref incoming, out var reusedResult, right);
+                    if (!reused && mode.StartsWith("right", StringComparison.Ordinal))
+                        assert(owner.OcclusionReason.StartsWith("native_", StringComparison.Ordinal) && !owner.RightEyeBound,
+                            "Native refusal disarms right eye with a diagnostic for " + mode);
+                    assert(reused == (mode == "normal" || mode == "alreadyClear" || mode == "rightReduced") &&
                         (!reused || reusedResult.Id == result.Id), "Recheck at consumption for " + mode);
                     right.useOcclusionCulling = true;
                 }
@@ -964,6 +1036,7 @@ static class SrpSingleContextStereoChecks
 
                 var eye0 = new Camera { name = "URP_Eye0", cullingMask = 0x7F, useOcclusionCulling = false };
                 var eye1 = new Camera { name = "URP_Eye1", cullingMask = 0x7F, useOcclusionCulling = false };
+                eye1.cullingMatrix = RightEyeMatrix();
                 var events = new List<string>();
                 int eye0CullId = 0, eye1CullId = 0;
 
@@ -1090,57 +1163,61 @@ static class SrpSingleContextStereoChecks
                 // Regression (R3 P1 #4 + P2): Eye 1 BeginCameraRendering callback mutating cullingMask or enabling
                 // useOcclusionCulling AFTER Eye 1 was bound at Eye 0's end MUST disarm TryReuse, run native cull,
                 // and revert SharedCullHits cleanly.
-                ++Time.frameCount;
-                SrpCoordinatorDiagnostics diagBeforeMut;
-                host.TryReadDiagnostics(out diagBeforeMut);
-                int nativeBeforeMut = FakeScriptableRenderContext.NativeCullCalls;
-                long skipsBeforeMut = urpCull.CullCallsSkipped;
-                int mutEye0Id = 0, mutEye1Id = 0;
-                using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                foreach (bool nativeOnly in new[] { false, true })
                 {
-                    var mutOutcome = session.Execute(
-                        host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
-                        renderEye0: () =>
-                        {
-                            var cams = new[] { eye0 };
-                            backend.InvokeRenderArray(renderMethod, ref cams, batch =>
+                    ++Time.frameCount;
+                    SrpCoordinatorDiagnostics diagBeforeMut;
+                    host.TryReadDiagnostics(out diagBeforeMut);
+                    int nativeBeforeMut = FakeScriptableRenderContext.NativeCullCalls;
+                    long skipsBeforeMut = urpCull.CullCallsSkipped;
+                    int mutEye0Id = 0, mutEye1Id = 0;
+                    using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                    {
+                        var mutOutcome = session.Execute(
+                            host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                            renderEye0: () =>
                             {
-                                var ctx = default(FakeScriptableRenderContext);
-                                backend.EnterSingleCamera(renderSingle, batch[0]);
-                                try
+                                var cams = new[] { eye0 };
+                                backend.InvokeRenderArray(renderMethod, ref cams, batch =>
                                 {
-                                    FakeSrpRenderPipelineManager.RaiseBeginCamera(ctx, batch[0]);
-                                    var cp0 = FakeScriptableCullingParameters.From(batch[0]);
-                                    mutEye0Id = cullDel(ref ctx, ref cp0).Id;
-                                    FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
-                                }
-                                finally { backend.ExitSingleCamera(renderSingle); }
+                                    var ctx = default(FakeScriptableRenderContext);
+                                    backend.EnterSingleCamera(renderSingle, batch[0]);
+                                    try
+                                    {
+                                        FakeSrpRenderPipelineManager.RaiseBeginCamera(ctx, batch[0]);
+                                        var cp0 = FakeScriptableCullingParameters.From(batch[0]);
+                                        mutEye0Id = cullDel(ref ctx, ref cp0).Id;
+                                        FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
+                                    }
+                                    finally { backend.ExitSingleCamera(renderSingle); }
 
-                                backend.EnterSingleCamera(renderSingle, batch[1]);
-                                try
-                                {
-                                    FakeSrpRenderPipelineManager.RaiseBeginCamera(ctx, batch[1]);
-                                    // Simulate a game callback mutating Eye 1's cullingMask after binding!
-                                    batch[1].cullingMask = 0x1F;
-                                    var cp1 = FakeScriptableCullingParameters.From(batch[1]);
-                                    mutEye1Id = cullDel(ref ctx, ref cp1).Id;
-                                    FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[1]);
-                                }
-                                finally
-                                {
-                                    batch[1].cullingMask = 0x7F;
-                                    backend.ExitSingleCamera(renderSingle);
-                                }
+                                    backend.EnterSingleCamera(renderSingle, batch[1]);
+                                    try
+                                    {
+                                        FakeSrpRenderPipelineManager.RaiseBeginCamera(ctx, batch[1]);
+                                        if (!nativeOnly) batch[1].cullingMask = 0x1F;
+                                        var cp1 = FakeScriptableCullingParameters.From(batch[1]);
+                                        if (nativeOnly) ++cp1.maximumVisibleLights;
+                                        mutEye1Id = cullDel(ref ctx, ref cp1).Id;
+                                        FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[1]);
+                                    }
+                                    finally
+                                    {
+                                        batch[1].cullingMask = 0x7F;
+                                        backend.ExitSingleCamera(renderSingle);
+                                    }
+                                });
                             });
-                        });
-                    SrpCoordinatorDiagnostics diagAfterMut;
-                    host.TryReadDiagnostics(out diagAfterMut);
-                    assert(mutOutcome == SrpSingleContextOutcome.CompletedBothEyes &&
-                           urpCull.CullCallsSkipped == skipsBeforeMut &&
-                           FakeScriptableRenderContext.NativeCullCalls == nativeBeforeMut + 2 &&
-                           mutEye1Id != mutEye0Id &&
-                           diagAfterMut.SharedCullHits == diagBeforeMut.SharedCullHits,
-                        "Eye 1 post-bind cullingMask mutation disarms TryReuse, runs native cull, and reverts SharedCullHits");
+                        SrpCoordinatorDiagnostics diagAfterMut;
+                        host.TryReadDiagnostics(out diagAfterMut);
+                        assert(mutOutcome == SrpSingleContextOutcome.CompletedBothEyes &&
+                               urpCull.CullCallsSkipped == skipsBeforeMut &&
+                               FakeScriptableRenderContext.NativeCullCalls == nativeBeforeMut + 2 &&
+                               mutEye1Id != mutEye0Id &&
+                               (!nativeOnly || diagAfterMut.RightCullFallback == "native_light_limit") &&
+                               diagAfterMut.SharedCullHits == diagBeforeMut.SharedCullHits,
+                            "Eye 1 camera or native parameter mutation disarms TryReuse, runs native cull, and reverts SharedCullHits");
+                    }
                 }
 
                 // Regression (R4 P1 #3): Both eyes enabling useOcclusionCulling in begin-render callbacks
@@ -1332,6 +1409,7 @@ static class SrpSingleContextStereoChecks
             {
                 var eye0 = new Camera { name = "URP14_Eye0", cullingMask = 0xFF, useOcclusionCulling = false };
                 var eye1 = new Camera { name = "URP14_Eye1", cullingMask = 0xFF, useOcclusionCulling = false };
+                eye1.cullingMatrix = RightEyeMatrix();
                 var unityScratchList = new List<Camera>(1);
 
                 using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
@@ -1427,29 +1505,35 @@ static class SrpSingleContextStereoChecks
 
                 var res0 = default(FakeHdrp7CullingResults);
                 var res1 = default(FakeHdrp7CullingResults);
+                eye1.cullingMatrix = RightEyeMatrix();
+                bool changeShadowDistance = false;
+                void RenderPair()
+                {
+                    var cams = new[] { eye0 };
+                    backend.InvokeRenderArray(renderMethod, ref cams, batch =>
+                    {
+                        assert(batch.Length == 2, "HDRP 7 expanded [eye0] to [eye0, eye1]");
+                        var ctx = default(FakeScriptableRenderContext);
+                        var cp = FakeScriptableCullingParameters.From(batch[0]);
+
+                        // HDRP Phase 1: Cull ALL cameras back-to-back BEFORE Phase 2 executes.
+                        bool ok0 = tryCullDel(batch[0], hd0, ctx, sky, cp, asset, ref res0);
+                        cp = FakeScriptableCullingParameters.From(batch[1]);
+                        if (changeShadowDistance) ++cp.shadowDistance;
+                        bool ok1 = tryCullDel(batch[1], hd1, ctx, sky, cp, asset, ref res1);
+                        assert(ok0 && ok1, "Both HDRP 7 TryCull calls succeeded");
+
+                        // HDRP Phase 2: ExecuteRenderRequest(eye0) -> EndCameraRendering(eye0) -> Execute(eye1) -> End(eye1)
+                        FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
+                        FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[1]);
+                    });
+                }
+
                 using (injectorHost.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
                 {
                     var outcome = session.Execute(
                         injectorHost, injectorHost.SingleContextBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
-                        renderEye0: () =>
-                        {
-                            var cams = new[] { eye0 };
-                            backend.InvokeRenderArray(renderMethod, ref cams, batch =>
-                            {
-                                assert(batch.Length == 2, "HDRP 7 expanded [eye0] to [eye0, eye1]");
-                                var ctx = default(FakeScriptableRenderContext);
-                                var cp = FakeScriptableCullingParameters.From(batch[0]);
-
-                                // HDRP Phase 1: Cull ALL cameras back-to-back BEFORE Phase 2 executes.
-                                bool ok0 = tryCullDel(batch[0], hd0, ctx, sky, cp, asset, ref res0);
-                                bool ok1 = tryCullDel(batch[1], hd1, ctx, sky, cp, asset, ref res1);
-                                assert(ok0 && ok1, "Both HDRP 7 TryCull calls succeeded");
-
-                                // HDRP Phase 2: ExecuteRenderRequest(eye0) -> EndCameraRendering(eye0) -> Execute(eye1) -> End(eye1)
-                                FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
-                                FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[1]);
-                            });
-                        });
+                        renderEye0: RenderPair);
                     assert(outcome == SrpSingleContextOutcome.CompletedBothEyes, "HDRP 7 two-phase single-context pair completed");
                 }
 
@@ -1466,6 +1550,19 @@ static class SrpSingleContextStereoChecks
                 injectorHost.TryReadDiagnostics(out diag);
                 assert(diag.SharedCullHits == 1 && diag.SharedCullFallbacks == 0,
                     "HDRP 7 two-phase handoff records exact cullHits=1 (no double-count), actual=" + diag.SharedCullHits);
+
+                changeShadowDistance = true;
+                using (injectorHost.BeginPair(++Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                {
+                    var outcome = session.Execute(injectorHost, injectorHost.SingleContextBridge,
+                        eye0, eye1, Time.frameCount, 0f, 0, false, true, RenderPair);
+                    injectorHost.TryReadDiagnostics(out diag);
+                    assert(outcome == SrpSingleContextOutcome.CompletedBothEyes &&
+                        FakeHdrp7Pipeline.NativeTryCullCalls == 3 && FakeScriptableRenderContext.NativeCullCalls == 3 &&
+                        res0.cullingResults.Id != res1.cullingResults.Id && diag.SharedCullHits == 1 &&
+                        diag.RightCullFallback == "native_shadow_distance",
+                        "HDRP invokes native TryCull for a longer Eye 1 shadow distance");
+                }
             }
         }
     }
@@ -2110,14 +2207,15 @@ static class SrpSingleContextStereoChecks
                     backend.Get(renderSingle).CullInterceptor;
                 var eye0 = new Camera { name = "AllocUrp0", cullingMask = 0xFF, useOcclusionCulling = true };
                 var eye1 = new Camera { name = "AllocUrp1", cullingMask = 0xFF, useOcclusionCulling = true };
+                eye1.cullingMatrix = RightEyeMatrix();
                 var singleEyeInput = new[] { eye0 };
 
                 Action<Camera[]> renderBody = batch =>
                 {
                     var ctx = default(FakeScriptableRenderContext);
-                    var cp = FakeScriptableCullingParameters.From(batch[0]);
                     for (int i = 0; i < batch.Length; ++i)
                     {
+                        var cp = FakeScriptableCullingParameters.From(batch[i]);
                         backend.EnterSingleCamera(renderSingle, batch[i]);
                         try
                         {

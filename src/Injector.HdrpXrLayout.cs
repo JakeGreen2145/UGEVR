@@ -19,13 +19,14 @@ namespace Ugevr
         readonly SrpHookSet hooks;
         readonly string diagnostic;
         readonly bool coordinated, universal;
+        readonly SrpCoordinatorRuntimeHost host;
+        readonly SrpOcclusionAdmission frameAdmission;
         readonly XrLayoutBindings bindings;
         readonly Func<bool> displayActive;
-        bool ended;
         Exception registrationError;
         internal bool SinglePass { get; private set; }
         public SrpXrLayoutStereoMode Mode => !Ready ? SrpXrLayoutStereoMode.FallbackSingleContext :
-            SrpSinglePassStereoCapabilityDetector.SliceDecision(SinglePass && rightEyeSliceVerified).Mode;
+            SrpSinglePassStereoCapabilityDetector.SliceDecision(SinglePass && slicesVerified).Mode;
 
         [DllImport("UnityVRRenderBridge.dll", EntryPoint = "UgevrReadHiddenAreaMesh", CallingConvention = CallingConvention.Cdecl)]
         static extern int ReadOpenVrHiddenArea(int eye, IntPtr pairs, int capacity, out int count, out ulong generation);
@@ -47,9 +48,7 @@ namespace Ugevr
         bool maxViewsApplied;
         bool savedSinglePassAllowed;
         bool singlePassAllowedSaved;
-        int spiRenderedFrames;
-        int rightEyeBlankStreak;
-        bool rightEyeSliceVerified;
+        bool slicesVerified;
         RenderTexture sliceProbeRt;
         Texture2D sliceProbeTex;
         bool patched;
@@ -78,7 +77,7 @@ namespace Ugevr
             if (!input.IsUnity6 || !input.IsHdrp || !input.IsD3D11)
                 return input;
 
-            return ProbeShaders(pipeline, input, false);
+            return HdrpStereoCapability.FrameProbe(ProbeShaders(pipeline, input, false));
         }
 
         static HdrpStereoProbeInput ProbeShaders(object pipeline, HdrpStereoProbeInput input, bool universal)
@@ -194,9 +193,9 @@ namespace Ugevr
             return null;
         }
 
-        internal static HdrpXrLayout TryCreateCoordinated(object asset, Action<string> log)
+        internal static HdrpXrLayout TryCreateCoordinated(object asset, SrpCoordinatorRuntimeHost host, Action<string> log)
         {
-            if (asset == null || installed != null || !UnityPipelineAccess.IsCurrent(asset)) return null;
+            if (!host.Config.AllowSharedLayout || asset == null || installed != null || !UnityPipelineAccess.IsCurrent(asset)) return null;
             var request = SrpSinglePassStereoCapabilityDetector.ReadRequest();
             var kind = SrpPipelineClassifier.ClassifyAsset(asset);
             bool universal = kind == RenderPipelineKind.Universal;
@@ -222,13 +221,16 @@ namespace Ugevr
                 }
                 try
                 {
-                    result = new HdrpXrLayout(keywords, false, log, "SRP_XRLAYOUT", asset, true, universal);
+                    result = new HdrpXrLayout(keywords, false, log, "SRP_XRLAYOUT", asset, host, universal);
                     decision = Decide(true, arrays && (!keywords || result.SinglePass), keywords);
                 }
                 catch (Exception ex)
                 {
-                    decision = Decide(false, false, false);
-                    log?.Invoke("SRP_XRLAYOUT binding=" + (ex.InnerException ?? ex).Message);
+                    string reason = (ex.InnerException ?? ex).Message;
+                    decision = reason == "urp_xr_display_unavailable"
+                        ? new XrLayoutDecision(SrpXrLayoutStereoMode.FallbackSingleContext, reason)
+                        : Decide(false, false, false);
+                    log?.Invoke("SRP_XRLAYOUT binding=" + reason);
                 }
             }
             log?.Invoke("SRP_XRLAYOUT pipeline=" + kind + " requested=" + request +
@@ -237,11 +239,13 @@ namespace Ugevr
         }
 
         HdrpXrLayout(bool singlePass, bool useOcclusionMesh, Action<string> log, string diagnostic, object pipeline,
-            bool coordinated = false, bool universal = false)
+            SrpCoordinatorRuntimeHost host = null, bool universal = false)
         {
             if (installed != null) throw new InvalidOperationException("xr_layout_already_owned");
             this.pipeline = pipeline;
-            this.coordinated = coordinated;
+            this.host = host;
+            coordinated = host != null;
+            if (!coordinated) frameAdmission = new SrpOcclusionAdmission();
             this.universal = universal;
             this.diagnostic = diagnostic;
             this.useOcclusionMesh = useOcclusionMesh;
@@ -277,16 +281,10 @@ namespace Ugevr
             try
             {
                 Patch(bindings.AddCamera, nameof(OnAddCamera));
-                Patch(bindings.HdrGetter, nameof(OnIsHdrDisplayOutputActive));
-                if (coordinated)
+                foreach (var start in bindings.Starts) Patch(start, nameof(OnStartSinglePass));
+                hooks.Patch(bindings.EndLayout, postfix: Callback(nameof(OnEndLayout)));
+                if (!coordinated)
                 {
-                    Patch(bindings.TargetGetter, nameof(OnTarget));
-                    hooks.Patch(bindings.EndLayout, postfix: Callback(nameof(OnEndLayout)));
-                }
-                else
-                {
-                    Patch(typeof(ScriptableRenderContext).GetMethod("DrawUIOverlay", anyInst, null, new[] { typeof(Camera) }, null),
-                        nameof(OnDrawUiOverlay));
                     var hp = asm.GetType("UnityEngine.Rendering.HighDefinition.HDRenderPipeline", false);
                     if (hp != null)
                         foreach (var method in hp.GetMethods(anyInst))
@@ -303,7 +301,7 @@ namespace Ugevr
         static MethodInfo Callback(string name) => typeof(HdrpXrLayout).GetMethod(name, BindingFlags.Static | BindingFlags.NonPublic);
         void Patch(MethodInfo target, string name)
         {
-            if (target != null) hooks.Patch(target, prefix: Callback(name));
+            hooks.Patch(XrLayoutBindings.RequireHook(target), prefix: Callback(name));
         }
 
         // The pipeline owns NewLayout/EndLayout. Only replace AddCamera on its
@@ -311,9 +309,16 @@ namespace Ugevr
         static bool OnAddCamera(object __instance, Camera __0)
         {
             if (active == null || !ReferenceEquals(__0, active.activeCamera)) return true;
+            active.bindings.Scope.Enter();
             try
             {
                 if (active.coordinated && active.displayActive()) return true;
+                var read = active.bindings.ViewportScale;
+                if (read != null && !XrLayoutBindings.ViewportAvailable(read))
+                {
+                    active.registrationError = new InvalidOperationException("urp_xr_display_unavailable");
+                    return true;
+                }
                 if (active.registrationError == null) active.passes.Register(__instance);
             }
             catch (Exception error)
@@ -325,21 +330,9 @@ namespace Ugevr
         }
 
         void RegisterPass(object layout, object pass) => bindings.Register(layout, activeCamera, pass);
-        static void OnTarget(object __instance) => active?.passes.ObserveTarget(__instance);
-        static void OnEndLayout()
-        {
-            if (active != null && active.passes.Consumed) active.ended = true;
-        }
-
-        static bool OnDrawUiOverlay(Camera camera) => active == null || !ReferenceEquals(camera, active.activeCamera);
+        static void OnStartSinglePass(object __instance) => active?.passes.ObserveStart(__instance);
+        static void OnEndLayout() => active?.bindings.Scope.OnEnd();
         static bool OnRenderScreenSpaceOverlayUI() => active == null;
-
-        static bool OnIsHdrDisplayOutputActive(ref bool __result)
-        {
-            if (active == null) return true;
-            __result = false;
-            return false;
-        }
 
         void EnsureTarget(RenderTexture eye)
         {
@@ -369,7 +362,7 @@ namespace Ugevr
                 // XRPass.InitBase selects all slices on the supplied texture.
                 stereoArrayRti = new RenderTargetIdentifier(rt);
                 stereoArray = rt;
-                rightEyeSliceVerified = false;
+                slicesVerified = false;
             }
             catch
             {
@@ -490,10 +483,12 @@ namespace Ugevr
 
         public bool Draw(Camera camera, ref SrpEyeView left, ref SrpEyeView right)
         {
+            if (bindings.ViewportScale != null && !XrLayoutBindings.ViewportAvailable(bindings.ViewportScale))
+                throw new InvalidOperationException("urp_xr_display_unavailable");
             if (displayActive()) throw new InvalidOperationException("xr_display_owned");
             try
             {
-                if (SinglePass && !rightEyeSliceVerified)
+                if (SinglePass && !slicesVerified)
                 {
                     try { EnsureTarget(left.Target); }
                     catch (InvalidOperationException) { Downgrade("array_target_unavailable"); }
@@ -552,6 +547,9 @@ namespace Ugevr
             if (active != null || !UnityPipelineAccess.IsCurrent(pipeline)) return false;
             try
             {
+                long frameGeneration = 0;
+                if (coordinated ? !host.LayoutAdmitted :
+                    !frameAdmission.Admit(camera.useOcclusionCulling, out frameGeneration)) return false;
                 if (SinglePass) PrepareArray(leftEye);
                 var leftView = coordinated ? preparedLeft : ComputeWorldToCameraMatrix(leftPos, leftRot);
                 var rightView = coordinated ? preparedRight : ComputeWorldToCameraMatrix(rightPos, rightRot);
@@ -562,6 +560,7 @@ namespace Ugevr
                     unionViewBuf, unionProjBuf,
                     out Matrix4x4 unionView, out Matrix4x4 unionProj);
 
+                if (coordinated ? !host.LayoutAdmitted : frameGeneration != frameAdmission.SceneGeneration) return false;
                 camera.worldToCameraMatrix = unionView;
                 camera.projectionMatrix = unionProj;
                 // Single-viewpoint occlusion culling can discard objects visible around an occluder
@@ -592,15 +591,15 @@ namespace Ugevr
                         leftProj, leftView, occ0, rightProj, rightView, occ1);
 
                     registrationError = null;
-                    ended = false;
-                    active = this;
-                    activeCamera = camera;
                     try
                     {
+                        active = this;
+                        activeCamera = camera;
                         if (measurePair) GL.IssuePluginEvent(timingEvent, 9);
                         camera.Render();
                         if (registrationError != null) throw new InvalidOperationException("xr_registration_failed", registrationError);
-                        if (!passes.Complete || (coordinated && !ended))
+                        if (!passes.Consumed || !bindings.Scope.Ended ||
+                            (coordinated ? !host.LayoutAdmitted : frameGeneration != frameAdmission.SceneGeneration))
                             throw new InvalidOperationException("xr_incomplete_layout");
                         if (!UnityPipelineAccess.IsCurrent(pipeline)) return false;
                         if (measurePair)
@@ -615,12 +614,16 @@ namespace Ugevr
                     }
                     finally
                     {
-                        active = null;
-                        activeCamera = null;
+                        try { bindings.Scope.Dispose(); }
+                        finally
+                        {
+                            active = null;
+                            activeCamera = null;
+                        }
                     }
                 }
 
-                if (SinglePass && !VerifyRightEyeSliceRendered(leftEye, rightEye)) return false;
+                if (SinglePass && !VerifySlices(leftEye, rightEye)) return false;
                 if (!loggedActive)
                 {
                     loggedActive = true;
@@ -642,16 +645,10 @@ namespace Ugevr
             }
         }
 
-        // Fail-closed runtime verification that compiled STEREO_INSTANCING_ON variants actually
-        // rasterize slice 1. Checks every SPI frame starting on frame 1 until verified:
-        // - If left rendered content while right is blank/uniform, immediately fails closed BEFORE
-        //   submitting so the caller promotes Multi-Pass XRLayout on the same frame (0 blank submits).
-        // - If both eyes remain blank/uniform for 3 frames or the probe faults, fails closed to Multi-Pass.
-        // - Once right-eye rendering is proven once, probe resources are disposed (0 steady-state cost).
-        bool VerifyRightEyeSliceRendered(RenderTexture leftEye, RenderTexture rightEye)
+        // Both routes withhold the trial draw until both eyes prove disparity.
+        bool VerifySlices(RenderTexture leftEye, RenderTexture rightEye)
         {
-            if (rightEyeSliceVerified) return true;
-            ++spiRenderedFrames;
+            if (slicesVerified) return true;
             try
             {
                 if (sliceProbeRt == null)
@@ -663,53 +660,23 @@ namespace Ugevr
                 if (sliceProbeTex == null)
                     sliceProbeTex = new Texture2D(8, 8, TextureFormat.RGBA32, false);
 
-                bool leftHasContent = SampleHasRenderedContent(leftEye, out var leftPixels);
-                bool rightHasContent = SampleHasRenderedContent(rightEye, out var rightPixels);
-                if (leftHasContent && rightHasContent &&
-                    !SrpSinglePassStereoCapabilityDetector.DistinctSlices(leftPixels, rightPixels))
-                {
-                    if (!coordinated)
-                    {
-                        faulted = true;
-                        log?.Invoke("HDRP_SPI_FALLBACK reason=duplicate_eye_slices");
-                    }
-                    return false;
-                }
-                if (coordinated && (!leftHasContent || !rightHasContent)) return false;
-                if (rightHasContent)
-                {
-                    rightEyeSliceVerified = true;
-                    DisposeSliceProbe();
-                    if (!coordinated) log?.Invoke("HDRP_SPI_RIGHT_EYE_VERIFIED frames=" + spiRenderedFrames);
-                    return true;
-                }
-                if (leftHasContent)
-                {
-                    faulted = true;
-                    DisposeSliceProbe();
-                    log?.Invoke("HDRP_SPI_FALLBACK reason=right_eye_slice_unrendered");
-                    return false;
-                }
-                ++rightEyeBlankStreak;
-                if (rightEyeBlankStreak >= 3)
-                {
-                    faulted = true;
-                    DisposeSliceProbe();
-                    log?.Invoke("HDRP_SPI_FALLBACK reason=spi_unverified_uniform_eyes");
-                    return false;
-                }
-                return true;
+                slicesVerified = SrpSinglePassStereoCapabilityDetector.DistinctSlices(
+                    Sample(leftEye), Sample(rightEye));
             }
-            catch (Exception ex)
+            catch { slicesVerified = false; }
+            finally { DisposeSliceProbe(); }
+
+            if (!slicesVerified && !coordinated)
             {
+                // The Frame owner releases a faulted renderer and retries
+                // multipass on this same pair if that route was admitted.
                 faulted = true;
-                DisposeSliceProbe();
-                log?.Invoke("HDRP_SPI_FALLBACK reason=slice_probe_failed:" + ex.Message);
-                return false;
+                log?.Invoke("HDRP_SPI_FALLBACK reason=stereo_slices_unverified");
             }
+            return slicesVerified;
         }
 
-        bool SampleHasRenderedContent(RenderTexture source, out Color32[] pixels)
+        Color32[] Sample(RenderTexture source)
         {
             var prevActive = RenderTexture.active;
             try
@@ -717,19 +684,7 @@ namespace Ugevr
                 Graphics.Blit(source, sliceProbeRt);
                 RenderTexture.active = sliceProbeRt;
                 sliceProbeTex.ReadPixels(new Rect(0, 0, 8, 8), 0, 0, false);
-                pixels = sliceProbeTex.GetPixels32();
-                byte minR = 255, maxR = 0, minG = 255, maxG = 0, minB = 255, maxB = 0;
-                bool nonBlack = false;
-                for (int i = 0; i < pixels.Length; ++i)
-                {
-                    var p = pixels[i];
-                    if (p.r > 3 || p.g > 3 || p.b > 3) nonBlack = true;
-                    if (p.r < minR) minR = p.r; if (p.r > maxR) maxR = p.r;
-                    if (p.g < minG) minG = p.g; if (p.g > maxG) maxG = p.g;
-                    if (p.b < minB) minB = p.b; if (p.b > maxB) maxB = p.b;
-                }
-                bool hasVariance = (maxR - minR) >= 4 || (maxG - minG) >= 4 || (maxB - minB) >= 4;
-                return nonBlack && hasVariance;
+                return sliceProbeTex.GetPixels32();
             }
             finally
             {
@@ -768,6 +723,7 @@ namespace Ugevr
 
         public void Dispose()
         {
+            frameAdmission?.Dispose();
             hooks?.Dispose();
             if (ReferenceEquals(installed, this)) installed = null;
             patched = false;

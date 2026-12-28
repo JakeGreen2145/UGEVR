@@ -17,7 +17,7 @@ namespace Ugevr
         bool registering;
         int consumed;
 
-        internal void ObserveTarget(object pass)
+        internal void ObserveStart(object pass)
         {
             for (int i = 0; i < transferred; ++i)
                 if (ReferenceEquals(passes[i], pass)) consumed |= 1 << i;
@@ -96,13 +96,74 @@ namespace Ugevr
         }
     }
 
+    // AddCamera runs after the pipeline has acquired its layout. Only close a
+    // borrowed layout if the pipeline failed to reach its own EndLayout.
+    internal sealed class XrLayoutScope : IDisposable
+    {
+        readonly Action end;
+        bool open;
+        internal bool Ended { get; private set; }
+        internal XrLayoutScope(Action end) { this.end = end; }
+        internal void Enter() { open = true; Ended = false; }
+        internal void OnEnd()
+        {
+            if (open) Ended = true;
+            open = false;
+        }
+
+        public void Dispose()
+        {
+            if (!open) return;
+            open = false;
+            end();
+        }
+    }
+
     // Keep the SRP package types out of the plugin's static references. Close the
     // generic builder once so even the large culling struct never crosses a box.
     internal abstract class XrLayoutBindings
     {
         protected const BindingFlags Instance = BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Instance;
         protected const BindingFlags Static = BindingFlags.NonPublic | BindingFlags.Public | BindingFlags.Static;
-        internal MethodInfo AddCamera, TargetGetter, EndLayout, HdrGetter;
+        internal MethodInfo AddCamera, EndLayout;
+        internal MethodInfo[] Starts;
+        internal XrLayoutScope Scope;
+        internal Func<float> ViewportScale;
+
+        internal static bool ViewportAvailable(Func<float> read)
+        {
+            try
+            {
+                float scale = read();
+                return scale > 0 && scale < float.PositiveInfinity;
+            }
+            catch { return false; }
+        }
+
+        internal static MethodInfo RequireHook(MethodInfo method)
+        {
+            if (method == null || method.ReturnType != typeof(void) || method.ContainsGenericParameters ||
+                !method.DeclaringType.IsClass || method.IsAbstract || method.GetMethodBody() == null)
+                throw new InvalidOperationException("xr_unsafe_patch_target");
+            return method;
+        }
+
+        static MethodInfo[] FindStarts(Type pass)
+        {
+            var starts = new System.Collections.Generic.List<MethodInfo>();
+            foreach (var method in pass.GetMethods(Instance))
+            {
+                if (method.Name != "StartSinglePass" || method.ReturnType != typeof(void)) continue;
+                var args = method.GetParameters();
+                if (args.Length != 1) continue;
+                string name = args[0].ParameterType.FullName;
+                if (name == "UnityEngine.Rendering.CommandBuffer" || name == "UnityEngine.Rendering.RasterCommandBuffer")
+                    starts.Add(RequireHook(method));
+            }
+            if (starts.Count == 0) throw new MissingMethodException(pass.FullName, "StartSinglePass");
+            return starts.ToArray();
+        }
+
         internal abstract void Register(object layout, Camera camera, object pass);
         internal abstract void Release(object pass);
         internal abstract void Cull(Camera camera, Matrix4x4 view, Matrix4x4 projection, float separation,
@@ -128,17 +189,24 @@ namespace Ugevr
             Require(system, "NewLayout", Static, layout);
             var end = Require(system, "EndLayout", Static, typeof(void));
             var add = Require(layout, "AddCamera", Instance, typeof(void), typeof(Camera), typeof(bool));
-            var target = Require(pass, "get_renderTarget", Instance, typeof(RenderTargetIdentifier));
+            var starts = FindStarts(pass);
             var factory = Require(universalPass ?? pass, universalPass == null ? "CreateDefault" : "Create",
                 Static, pass, info);
             var builder = typeof(Builder<,,,,>).MakeGenericType(layout, pass, info, view, cull);
             var result = (XrLayoutBindings)Activator.CreateInstance(builder, system, factory);
-            result.AddCamera = add;
-            result.TargetGetter = target;
-            result.EndLayout = end;
-            result.HdrGetter = pass.GetProperty("isHDRDisplayOutputActive", Instance)?.GetGetMethod(true);
-            if (result.HdrGetter != null && result.HdrGetter.ReturnType != typeof(bool))
-                throw new InvalidOperationException("xr_hdr_signature");
+            result.AddCamera = RequireHook(add);
+            result.Starts = starts;
+            result.EndLayout = RequireHook(end);
+            result.Scope = new XrLayoutScope((Action)Delegate.CreateDelegate(typeof(Action), end));
+            if (universalPass != null)
+            {
+                var read = system.GetMethod("GetRenderViewportScale", Static, null, Type.EmptyTypes, null);
+                if (read == null || read.ReturnType != typeof(float) || read.ContainsGenericParameters)
+                    throw new InvalidOperationException("urp_xr_display_unavailable");
+                result.ViewportScale = (Func<float>)Delegate.CreateDelegate(typeof(Func<float>), read);
+                if (!ViewportAvailable(result.ViewportScale))
+                    throw new InvalidOperationException("urp_xr_display_unavailable");
+            }
             return result;
         }
 
@@ -283,8 +351,12 @@ namespace Ugevr
                 stereoProjection(ref shared, projection);
                 separation(ref shared, ipd);
                 if (stripShadows) distance(ref shared, 0);
-                if (stripShadows || stripProbes)
-                    options(ref shared, getOptions(ref shared) & ~(stripShadows ? 64 : 0) & ~(stripProbes ? 8 : 0));
+                // Camera settings alone cannot prove that the native copy
+                // actually disabled single-viewpoint occlusion.
+                const int occlusionCull = 2, shadowCasters = 64, reflectionProbes = 8;
+                int strip = occlusionCull | (stripShadows ? shadowCasters : 0) | (stripProbes ? reflectionProbes : 0);
+                options(ref shared, getOptions(ref shared) & ~strip);
+                if ((getOptions(ref shared) & strip) != 0) throw new InvalidOperationException("xr_cull_options");
             }
 
             internal override object Create(RenderTexture texture, RenderTargetIdentifier id, int eye, bool last)

@@ -74,7 +74,13 @@ static class SrpSinglePassStereoCapabilityChecks
         shaders.InspectedSceneShaders = 2;
         shaders.StereoInstancingSceneShaders = 1;
         check(!Detector.CanProbeSlices(RenderPipelineKind.HighDefinition, shaders), "Mixed stripped and instanced scene shaders");
+        shaders.IsHdrp = shaders.IsUnity6 = shaders.IsD3D11 = shaders.Supports2DArray = true;
+        shaders.MultiPassRequested = shaders.SpiRequested = true;
+        check(HdrpStereoCapability.Evaluate(HdrpStereoCapability.FrameProbe(shaders)).Route ==
+            HdrpStereoRoute.MultiPassXrLayout, "Frame refuses partial shader support");
         shaders.StereoInstancingSceneShaders = 2;
+        check(HdrpStereoCapability.Evaluate(HdrpStereoCapability.FrameProbe(shaders)).SpiAdmitted,
+            "Frame admits a complete shader set for a private trial");
         check(Detector.CanProbeSlices(RenderPipelineKind.HighDefinition, shaders), "All scene shaders eligible for slice trial");
         shaders.XrMaxViews = 1;
         check(!Detector.CanProbeSlices(RenderPipelineKind.HighDefinition, shaders) &&
@@ -88,6 +94,14 @@ static class SrpSinglePassStereoCapabilityChecks
         other[1].b = other[2].b = other[3].b = 32;
         check(Detector.DistinctSlices(pixels, other), "Multiple differing samples");
 
+        var blank = new Color32[64];
+        check(!Detector.DistinctSlices(blank, other) && !Detector.DistinctSlices(other, blank),
+            "Neither a blank left nor a blank right can verify SPI");
+        for (int i = 0; i < pixels.Length; ++i) pixels[i].r = 95;
+        for (int i = 0; i < 2; ++i)
+            check(!Detector.DistinctSlices(pixels, blank), "Uniform frames never authorize a submission");
+
+        CheckLayoutSafety(check);
         foreach (bool spi in new[] { false, true })
         foreach (bool universal in new[] { false, true })
         {
@@ -156,6 +170,7 @@ static class SrpSinglePassStereoCapabilityChecks
         internal int viewCount { get; private set; }
         internal bool enabled => viewCount > 0;
         internal RenderTargetIdentifier renderTarget => default;
+        internal void StartSinglePass(CommandBuffer command) { }
         internal bool Universal;
         internal static Pass<T, V> CreateDefault(T info)
         {
@@ -202,7 +217,55 @@ static class SrpSinglePassStereoCapabilityChecks
             layout.First = layout.Last = null;
             return layout;
         }
-        internal static void EndLayout() { }
+        internal static int Ends;
+        internal static object s_Display = new object();
+        internal static float GetRenderViewportScale() { s_Display.GetType(); return 1; }
+        internal static void EndLayout() { ++Ends; }
+    }
+
+    static void CheckLayoutSafety(Action<bool, string> check)
+    {
+        var bindings = Bind<Info17, View8>(true);
+        foreach (var hook in new[] { bindings.AddCamera, bindings.Starts[0], bindings.EndLayout })
+            check(hook.ReturnType == typeof(void) && hook.DeclaringType.IsClass &&
+                hook.Name != "get_renderTarget", "Only class or static void XR hooks are admitted");
+        bool refused = false;
+        try
+        {
+            XrLayoutBindings.RequireHook(typeof(Pass<Info17, View8>).GetMethod("get_renderTarget",
+                BindingFlags.NonPublic | BindingFlags.Instance));
+        }
+        catch (InvalidOperationException) { refused = true; }
+        check(refused, "Cannot register a struct-returning XR target getter");
+        SystemFixture<Info17, View8>.s_Display = null;
+        try
+        {
+            refused = false;
+            try { Bind<Info17, View8>(true); }
+            catch (InvalidOperationException e) { refused = e.Message == "urp_xr_display_unavailable"; }
+            check(refused, "Missing URP display refuses synthetic passes before layout creation");
+            int before = SystemFixture<Info17, View8>.Ends;
+            try
+            {
+                using (bindings.Scope)
+                {
+                    bindings.Scope.Enter();
+                    bindings.ViewportScale();
+                }
+            }
+            catch (NullReferenceException) { }
+            check(SystemFixture<Info17, View8>.Ends == before + 1 && !bindings.Scope.Ended,
+                "Lost URP display closes an abandoned layout without crediting a completed draw");
+            using (bindings.Scope)
+            {
+                bindings.Scope.Enter();
+                SystemFixture<Info17, View8>.EndLayout();
+                bindings.Scope.OnEnd();
+            }
+            check(SystemFixture<Info17, View8>.Ends == before + 2 && bindings.Scope.Ended,
+                "Pipeline-owned EndLayout runs exactly once");
+        }
+        finally { SystemFixture<Info17, View8>.s_Display = new object(); }
     }
 
     static XrLayoutBindings Bind<T, V>(bool universal) =>
@@ -229,9 +292,9 @@ static class SrpSinglePassStereoCapabilityChecks
                 passes.Build(bindings, left, right, array, new RenderTargetIdentifier(array),
                     default, default, null, default, default, null);
                 passes.Register(layout);
-                passes.ObserveTarget(layout.First);
+                passes.ObserveStart(layout.First);
                 if (passes.Consumed != spi) throw new Exception("Incomplete target accounting");
-                passes.ObserveTarget(layout.Last);
+                passes.ObserveStart(layout.Last);
                 if (!passes.Consumed) throw new Exception("Missing pair");
                 SystemFixture<T, V>.EndLayout();
             }
@@ -253,7 +316,7 @@ static class SrpSinglePassStereoCapabilityChecks
             var info = (Info14)boxed;
             check(info.renderTarget.Texture == target && info.renderTargetDesc.width == 96 && info.multipassId == eye &&
                 info.cullingPassId == 0 && info.cullingParameters.Stamp == 1 &&
-                info.cullingParameters.stereoSeparationDistance == .064f && (int)info.cullingParameters.cullingOptions == 55,
+                info.cullingParameters.stereoSeparationDistance == .064f && (int)info.cullingParameters.cullingOptions == 53,
                 "Separate targets share one culling snapshot");
         }
         Validate(pair.First.Info, 0, spi ? array : left);
@@ -331,6 +394,14 @@ static class SrpSinglePassStereoCapabilityChecks
         {
             var asset = new MockUniversalRenderPipelineAsset();
             GraphicsSettings.currentRenderPipeline = asset;
+            var shadows = new SrpCoordinatorConfig(true, false, false, true);
+            using (var onlyShadows = SrpCoordinatorRuntimeHost.CreateForUnity(shadows))
+            {
+                var blocked = new Renderer();
+                onlyShadows.AttachLayout(asset, blocked, blocked);
+                check(shadows.SingleContextStereo && !shadows.SharedStereoCulling && onlyShadows.XrLayout == null &&
+                    blocked.Patches == 0 && blocked.Disposals == 1, "Shadow reuse alone cannot authorize XRLayout");
+            }
             var config = new SrpCoordinatorConfig(true, false, true, false);
             using var reuse = withReuse ? SrpStereoReuseInstaller.TryInstall(config, false,
                 hookBackendOverride: new ReuseHooks(), urpPipelineTypeOverride: typeof(Pipeline),
