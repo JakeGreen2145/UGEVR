@@ -1,6 +1,6 @@
 #pragma once
 
-#include <array>
+#include "D3DDepthMotionCapture.h"
 #include <cstdint>
 #include <d3d12.h>
 #include <unordered_map>
@@ -9,29 +9,8 @@
 
 namespace ugevr::d3d12 {
 
-struct DepthMotionCaptureConfig {
-    uint32_t expectedWidth = 0;
-    uint32_t expectedHeight = 0;
-    uint32_t minSceneDimension = 16;
-    uint32_t minSceneDrawCalls = 2;
-    bool captureDepth = true;
-    bool captureMotionVectors = true;
-    bool allowHalfResMotionVectors = true;
-};
-
-struct SubresourceSlice {
-    UINT mipSlice = 0;
-    UINT firstArraySlice = 0;
-    UINT arraySize = 1;
-    UINT width = 0;
-    UINT height = 0;
-
-    bool operator==(const SubresourceSlice& other) const noexcept {
-        return mipSlice == other.mipSlice &&
-               firstArraySlice == other.firstArraySlice &&
-               arraySize == other.arraySize;
-    }
-};
+using depth::DepthMotionCaptureConfig;
+using depth::SubresourceSlice;
 
 struct CapturedD3D12Snapshot {
     Microsoft::WRL::ComPtr<ID3D12Resource> depthResource;
@@ -126,42 +105,10 @@ private:
         DXGI_FORMAT viewFormat = DXGI_FORMAT_UNKNOWN;
     };
 
-    struct DepthEntry {
-        Microsoft::WRL::ComPtr<ID3D12Resource> resource; // Retained for current eye; released in EndEye/Reset.
-        D3D12_RESOURCE_DESC desc{};
-        SubresourceSlice slice{};
-        DXGI_FORMAT viewFormat = DXGI_FORMAT_UNKNOWN;
-        uint32_t sceneDraws = 0;
-        uint32_t colorBoundDraws = 0;
-        uint32_t clearCount = 0;
-        uint32_t reverseVotes = 0;
-        uint32_t forwardVotes = 0;
-        bool snapshottedBeforeClear = false;
-    };
-
-    struct MotionEntry {
-        Microsoft::WRL::ComPtr<ID3D12Resource> resource; // Retained for current eye; released in EndEye/Reset.
-        D3D12_RESOURCE_DESC desc{};
-        SubresourceSlice slice{};
-        DXGI_FORMAT viewFormat = DXGI_FORMAT_UNKNOWN;
-        uint32_t draws = 0;
-        uint32_t fullscreenDraws = 0;
-        uint32_t singleRtvDraws = 0;
-        uint32_t mrtDraws = 0;
-        uintptr_t pairedDepthCookie = 0;
-        bool dedicatedTwoChannel = false;
-    };
-
-    static bool IsDepthFormat(DXGI_FORMAT fmt) noexcept;
-    static bool IsMotionFormat(DXGI_FORMAT fmt) noexcept;
-    static bool IsDedicatedTwoChannelMotion(DXGI_FORMAT fmt) noexcept;
-    static bool IsSquarePowerOfTwo(uint64_t w, uint32_t h) noexcept;
-    static uintptr_t EntryCookie(const ID3D12Resource* res, const SubresourceSlice& slice) noexcept;
+    struct DepthEntry : RetainedBinding, depth::DepthEvidence {};
+    struct MotionEntry : RetainedBinding, depth::MotionEvidence {};
 
     void ClearEyeState() noexcept;
-    bool MatchesEyeResolution(uint64_t w, uint32_t h) const noexcept;
-    bool MatchesHalfEyeResolution(uint64_t w, uint32_t h) const noexcept;
-    bool IsLikelyShadowMap(const D3D12_RESOURCE_DESC& desc, const SubresourceSlice& slice, uint32_t rtvCount) const noexcept;
 
     static constexpr int32_t kUnresolvedCandidate = -2;
     static constexpr int32_t kNoCandidate = -1;
@@ -258,9 +205,6 @@ private:
         const SubresourceSlice& slice,
         Microsoft::WRL::ComPtr<ID3D12Resource>& cache,
         D3D12_RESOURCE_DESC& cacheDesc) noexcept;
-
-    uint32_t ScoreDepth(const DepthEntry& e) const noexcept;
-    uint32_t ScoreMotion(const MotionEntry& e, uintptr_t winningDepthCookie) const noexcept;
 
     Microsoft::WRL::ComPtr<ID3D12Device> device_;
     DepthMotionCaptureConfig config_{};

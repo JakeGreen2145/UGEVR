@@ -2,7 +2,7 @@
 
 #include <cmath>
 #include <cstdint>
-#include <dxgiformat.h>
+#include "NativeDepthMotionPolicy.h"
 #include <limits>
 #include "../vendor/openxr/openxr.h"
 
@@ -18,14 +18,6 @@ enum class DepthConvention : uint32_t {
     Unknown = 0,
     ForwardZeroToOne = 1,
     ReversedOneToZero = 2,
-};
-
-enum class DepthPrecision : uint32_t {
-    Unknown = 0,
-    D16Unorm = 1,
-    D24UnormS8 = 2,
-    D32Float = 3,
-    D32FloatS8 = 4,
 };
 
 enum class MotionVectorEncoding : uint32_t {
@@ -134,31 +126,6 @@ static_assert(sizeof(TargetMetrics) == 40, "TargetMetrics ABI size");
 static_assert(sizeof(DepthCalibration) == 24, "DepthCalibration ABI size");
 static_assert(sizeof(SpaceWarpPoseDelta) == 32, "SpaceWarpPoseDelta ABI size");
 
-inline constexpr DepthPrecision ClassifyDepthFormat(DXGI_FORMAT format) noexcept {
-    switch (format) {
-    case DXGI_FORMAT_R16_TYPELESS:
-    case DXGI_FORMAT_D16_UNORM:
-        return DepthPrecision::D16Unorm;
-    case DXGI_FORMAT_R24G8_TYPELESS:
-    case DXGI_FORMAT_D24_UNORM_S8_UINT:
-    case DXGI_FORMAT_R24_UNORM_X8_TYPELESS:
-        return DepthPrecision::D24UnormS8;
-    case DXGI_FORMAT_R32_TYPELESS:
-    case DXGI_FORMAT_D32_FLOAT:
-        return DepthPrecision::D32Float;
-    case DXGI_FORMAT_R32G8X24_TYPELESS:
-    case DXGI_FORMAT_D32_FLOAT_S8X24_UINT:
-    case DXGI_FORMAT_R32_FLOAT_X8X24_TYPELESS:
-        return DepthPrecision::D32FloatS8;
-    default:
-        return DepthPrecision::Unknown;
-    }
-}
-
-inline constexpr bool IsDepthFormat(DXGI_FORMAT format) noexcept {
-    return ClassifyDepthFormat(format) != DepthPrecision::Unknown;
-}
-
 inline constexpr bool IsTypelessDepthFormat(DXGI_FORMAT format) noexcept {
     switch (format) {
     case DXGI_FORMAT_R16_TYPELESS:
@@ -213,29 +180,6 @@ inline constexpr DXGI_FORMAT DepthTypelessStorageFormat(DXGI_FORMAT format) noex
         return DXGI_FORMAT_R32G8X24_TYPELESS;
     default:
         return DXGI_FORMAT_UNKNOWN;
-    }
-}
-
-inline constexpr bool IsMotionVectorFormat(DXGI_FORMAT format) noexcept {
-    switch (format) {
-    case DXGI_FORMAT_R16G16_FLOAT:
-    case DXGI_FORMAT_R32G32_FLOAT:
-    case DXGI_FORMAT_R16G16_SNORM:
-    case DXGI_FORMAT_R16G16B16A16_FLOAT:
-        return true;
-    default:
-        return false;
-    }
-}
-
-inline constexpr bool IsDedicatedTwoChannelMotionFormat(DXGI_FORMAT format) noexcept {
-    switch (format) {
-    case DXGI_FORMAT_R16G16_FLOAT:
-    case DXGI_FORMAT_R32G32_FLOAT:
-    case DXGI_FORMAT_R16G16_SNORM:
-        return true;
-    default:
-        return false;
     }
 }
 
