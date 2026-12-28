@@ -74,18 +74,14 @@ static class NativeInputOpenXrSourceChecks
         // 3. Steady-state 0 B allocation check over 500 OpenXR snapshot updates + ticks.
         xrSource.UpdateFromActionValues(true, 2000000L, true, 0.2f, 0.4f, 0.5f, 0.1f, 0u, true, -0.3f, 0.1f, 0.8f, 0.0f, 1u);
         activeHost.Tick(0.011f, true, NativeInputSixDofFlags.None); // warm
-        long beforeBytes = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 500; i++)
+        CheckNoAllocations(assert, 500, i =>
         {
             xrSource.UpdateFromActionValues(
                 true, 2000000L + i * 11111111L,
                 true, 0.2f, 0.4f, 0.5f, 0.1f, 0u,
                 true, -0.3f, 0.1f, 0.8f, 0.0f, 1u);
             activeHost.Tick(0.011f, true, NativeInputSixDofFlags.None);
-        }
-        long allocatedBytes = GC.GetTotalAllocatedBytes(true) - beforeBytes;
-        assert(allocatedBytes == 0L,
-            "OpenXrNativeInputControllerSource + NativeInputRuntimeHost allocates 0 B in steady state (got " + allocatedBytes + ")");
+        });
 
         // 4. Clean teardown resets native coordinator once.
         activeHost.Shutdown("openxr_stop");

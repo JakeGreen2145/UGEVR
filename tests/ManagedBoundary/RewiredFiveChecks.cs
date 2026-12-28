@@ -69,7 +69,8 @@ static partial class RewiredFiveChecks
         public string CleanupStatus {get {return Added?"owned_active":"owned_resources_removed";}}
         public bool NeedsCleanup {get {return Added;}}
         public int AppliedUpdates {get {return Sets;}}
-        public void Add() {++Adds;Added=true;if(ThrowAdd) throw new InvalidOperationException();}
+        public Action OnAdd;
+        public void Add() {++Adds;Added=true;OnAdd?.Invoke();if(ThrowAdd) throw new InvalidOperationException();}
         public void SetDesired(double x,double y,double t,double e) {throw new Exception("Legacy setter must not receive paired state.");}
         public void SetDesired(RewiredFiveValues value,double expires) {++Sets;Values=value;Expires=expires;if(ThrowSet) throw new InvalidOperationException();}
         public void Remove() {++Removes;if(!Preserve) Added=false;}
@@ -287,6 +288,13 @@ static partial class RewiredFiveChecks
     }
     public static void Run(Action<bool,string> check)
     {
+        var interrupted=new Backend();
+        var opening=new RewiredFiveInputDiagnostic(()=>interrupted,5,.2,"refuse");
+        interrupted.OnAdd=()=>opening.Cancel("focus_lost",.02);
+        Admit(opening);
+        check(opening.Complete && opening.Status=="complete" && opening.Reason=="focus_lost" &&
+              interrupted.Removes==1 && interrupted.Sets==1 && interrupted.Expires==.02,
+              "Cancellation during Add removes once and never publishes a fresh feed after cleanup");
         CheckTrackingRecovery(check);
         CheckExpiredSourceRecovery(check);
         CheckSameGenerationRecovery(check);

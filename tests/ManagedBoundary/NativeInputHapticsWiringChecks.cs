@@ -5,65 +5,37 @@ using Valve.VR;
 
 static class NativeInputHapticsWiringChecks
 {
-    private sealed class FakeOpenVrOutput : IOpenVrHapticsOutput
+    static void CheckPlayback(Action<bool, string> assert, string route, NativeInputRuntimeHost host,
+        RecordingTransport transport, HapticsOutput output)
     {
-        public bool Available = true;
-        public bool FailNextStop;
-        public int Pulses;
-        public int Stops;
-
-        public bool IsAvailable { get { return Available; } }
-
-        public bool TriggerPulse(bool rightHand, ushort durationMicroseconds, float amplitude, float frequencyHz)
+        assert(host != null && host.Active && host.HapticsEnabled, route + " starts with wired haptics");
+        assert(host.Tick(0.011f, true, NativeInputSixDofFlags.None) && output.Pulses == 2,
+            route + " warmup emits left and right pulses");
+        string tickMessage = route + " steady-state tick succeeds";
+        CheckNoAllocations(assert, 200, i =>
         {
-            Pulses++;
-            return true;
-        }
+            transport.Sequence++;
+            assert(host.Tick(0.011f, true, NativeInputSixDofFlags.None), tickMessage);
+        });
+        assert(output.Pulses == 402,
+            route + " emits both pulses on every tick");
 
-        public bool StopPulse(bool rightHand)
-        {
-            Stops++;
-            if (FailNextStop && rightHand)
-            {
-                FailNextStop = false;
-                return false;
-            }
-            return true;
-        }
-    }
-
-    private sealed class FakeOpenXrOutput : IOpenXrHapticsOutput
-    {
-        public bool Available = true;
-        public bool FailNextStop;
-        public int Pulses;
-        public int Stops;
-
-        public bool IsAvailable { get { return Available; } }
-
-        public bool ApplyHapticFeedback(bool rightHand, float amplitude, long durationNs, float frequencyHz)
-        {
-            Pulses++;
-            return true;
-        }
-
-        public bool StopHapticFeedback(bool rightHand)
-        {
-            Stops++;
-            if (FailNextStop && rightHand)
-            {
-                FailNextStop = false;
-                return false;
-            }
-            return true;
-        }
+        string warning = null;
+        Action<string> warn = message => warning = message;
+        output.ReturnFalseOnRightStop = true;
+        assert(!NativeInputHapticsWiring.TryShutdownHost(ref host, "component_disabled", warn) &&
+            host != null && !host.Active && transport.ResetCalls == 1 &&
+            warning != null && warning.Contains("NATIVE_INPUT_HAPTICS_STOP_RETRY_PENDING"),
+            route + " failed stop resets the bridge and retains the host for retry");
+        assert(NativeInputHapticsWiring.TryShutdownHost(ref host, "game_lifecycle_end", warn) &&
+            host == null && output.Stops == 4, route + " retry stops both hands and clears the host");
     }
 
     public static void Run(Action<bool, string> assert)
     {
         // 1. Disabled opt-in returns null with 0 B allocations for both OpenVR and OpenXR.
-        var vrOut = new FakeOpenVrOutput();
-        var xrOut = new FakeOpenXrOutput();
+        var vrOut = new HapticsOutput();
+        var xrOut = new HapticsOutput();
         long disabledBefore = GC.GetTotalAllocatedBytes(true);
         assert(NativeInputHapticsWiring.TryCreateOpenVrRouter(false, vrOut, null, null) == null,
             "Disabled OpenVR haptics wiring returns null");
@@ -85,11 +57,11 @@ static class NativeInputHapticsWiringChecks
             lastWarn != null && lastWarn.Contains("missing_openvr_system"),
             "OpenVR haptics wiring fails closed when CVRSystem is null");
 
-        vrOut.Available = false;
+        vrOut.IsAvailable = false;
         assert(NativeInputHapticsWiring.TryCreateOpenVrRouter(true, vrOut, info, warn) == null &&
             lastWarn != null && lastWarn.Contains("missing_openvr_haptics_output"),
             "OpenVR haptics wiring fails closed when output is unavailable");
-        vrOut.Available = true;
+        vrOut.IsAvailable = true;
 
         assert(NativeInputHapticsWiring.TryCreateOpenXrRouter(true, false, xrOut, info, warn) == null &&
             lastWarn != null && lastWarn.Contains("missing_openxr_action_route"),
@@ -108,34 +80,8 @@ static class NativeInputHapticsWiringChecks
         var vrBridge = new NativeInputCoordinatorBridge(true, vrTransport);
         var vrConfig = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
         var vrHost = new NativeInputRuntimeHost(vrConfig, vrBridge, new FakeControllerSource(), vrRouter, null, null);
-        assert(vrHost.Start() && vrHost.Active && vrHost.HapticsEnabled,
-            "OpenVR NativeInputRuntimeHost starts with wired haptics router");
-
-        // Warmup tick + 200 steady-state ticks with 0 B allocation.
-        assert(vrHost.Tick(0.011f, true, NativeInputSixDofFlags.None), "OpenVR warmup tick succeeds");
-        assert(vrOut.Pulses == 2, "OpenVR warmup tick emitted left+right pulses");
-        long vrSteadyBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 200; i++)
-        {
-            vrTransport.Sequence++;
-            assert(vrHost.Tick(0.011f, true, NativeInputSixDofFlags.None), "OpenVR steady-state tick succeeds");
-        }
-        long vrSteadyAlloc = GC.GetTotalAllocatedBytes(true) - vrSteadyBefore;
-        assert(vrSteadyAlloc == 0L && vrOut.Pulses == 402,
-            "OpenVR wired host steady-state haptics ticks allocate 0 B (got " + vrSteadyAlloc + ")");
-
-        // Failed stop during TryShutdownHost retains host for retry without throwing!
-        vrOut.FailNextStop = true;
-        lastWarn = null;
-        bool firstShutdownOk = NativeInputHapticsWiring.TryShutdownHost(ref vrHost, "component_disabled", warn);
-        assert(!firstShutdownOk && vrHost != null && !vrHost.Active && vrTransport.ResetCalls == 1 &&
-            lastWarn != null && lastWarn.Contains("NATIVE_INPUT_HAPTICS_STOP_RETRY_PENDING"),
-            "TryShutdownHost catches unconfirmed StopAll failure, resets native bridge, and retains host for retry");
-
-        // Second TryShutdownHost succeeds and clears host reference.
-        bool secondShutdownOk = NativeInputHapticsWiring.TryShutdownHost(ref vrHost, "game_lifecycle_end", warn);
-        assert(secondShutdownOk && vrHost == null && vrOut.Stops == 4,
-            "Retry TryShutdownHost confirms StopAll on both hands and clears host reference");
+        assert(vrHost.Start(), "OpenVR host starts");
+        CheckPlayback(assert, "OpenVR", vrHost, vrTransport, vrOut);
 
         // 4. OpenXR active wiring through OpenXrNativeInputControllerSource.TryStartHost + 0 B steady-state.
         var xrRouter = NativeInputHapticsWiring.TryCreateOpenXrRouter(true, true, xrOut, info, warn);
@@ -147,30 +93,11 @@ static class NativeInputHapticsWiringChecks
         xrSource.UpdateFromActionValues(true, 1000L, true, 0f, 0f, 0f, 0f, 0u, true, 0f, 0f, 0f, 0f, 0u);
         var xrHost = OpenXrNativeInputControllerSource.TryStartHost(
             vrConfig, true, xrSource, xrTransport, xrRouter, null, null);
-        assert(xrHost != null && xrHost.Active && xrHost.HapticsEnabled,
-            "OpenXrNativeInputControllerSource.TryStartHost starts host with wired OpenXR haptics router");
-
-        assert(xrHost.Tick(0.011f, true, NativeInputSixDofFlags.None), "OpenXR warmup tick succeeds");
-        assert(xrOut.Pulses == 2, "OpenXR warmup tick emitted left+right pulses");
-        long xrSteadyBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 200; i++)
-        {
-            xrTransport.Sequence++;
-            assert(xrHost.Tick(0.011f, true, NativeInputSixDofFlags.None), "OpenXR steady-state tick succeeds");
-        }
-        long xrSteadyAlloc = GC.GetTotalAllocatedBytes(true) - xrSteadyBefore;
-        assert(xrSteadyAlloc == 0L && xrOut.Pulses == 402,
-            "OpenXR wired host steady-state haptics ticks allocate 0 B (got " + xrSteadyAlloc + ")");
-
-        xrOut.FailNextStop = true;
-        assert(!NativeInputHapticsWiring.TryShutdownHost(ref xrHost, "openxr_stop", warn) && xrHost != null,
-            "OpenXR TryShutdownHost retains host when StopAll is unconfirmed");
-        assert(NativeInputHapticsWiring.TryShutdownHost(ref xrHost, "openxr_resume_retry", warn) && xrHost == null,
-            "OpenXR TryShutdownHost retries cleanly and clears host once confirmed");
+        CheckPlayback(assert, "OpenXR", xrHost, xrTransport, xrOut);
 
         // 5. Startup-order regression: host starts at Awake() BEFORE OpenVR.Init(), then
         // OpenVR becomes ready and TryAttachOpenVrRouter binds haptics onto the active host.
-        var lateVrOut = new FakeOpenVrOutput();
+        var lateVrOut = new HapticsOutput();
         var lateTransport = RecordingTransport.WithHaptics(.6f, .4f);
         var lateBridge = new NativeInputCoordinatorBridge(true, lateTransport);
         var lateHost = new NativeInputRuntimeHost(vrConfig, lateBridge, new FakeControllerSource(), null, null, null);

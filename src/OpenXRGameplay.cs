@@ -33,7 +33,6 @@ namespace Ugevr
         readonly Func<IOwnedDualGamepad> factory;
         readonly bool swapped;
         OpenVrDualGamepadDiagnostic mapper;
-        IOwnedDualGamepad pad;
         ulong generation, number;
         long time;
         uint profile;
@@ -96,7 +95,7 @@ namespace Ugevr
                 pair.Right = temporary;
             }
             if (mapper == null)
-                mapper = new OpenVrDualGamepadDiagnostic(() => pad = factory(), 0, moveDeadzone, lookDeadzone, "refuse",
+                mapper = new OpenVrDualGamepadDiagnostic(factory, 0, moveDeadzone, lookDeadzone, "refuse",
                     triggerConfirm:true, sessionInput:true, triggerCancel:true, analog:true, rightConfirm:false) { SingleRelease = true };
             var sample = new LegacyPairSample {
                 Available = mapper.Started || (pair.Left.Trigger <= .02f && pair.Left.Squeeze <= .02f &&
@@ -105,7 +104,7 @@ namespace Ugevr
                 Right = Hand(pair.Right, true, swapped, profile, (uint)number)
             };
             mapper.Tick(true, true, generation, sample, time * 1e-9);
-            if (mapper.Complete || mapper.Status == "releasing") {
+            if (mapper.Complete || mapper.ending) {
                 Refusal = mapper.Reason;
                 Current = null;
                 draining = !mapper.Complete;
@@ -130,10 +129,9 @@ namespace Ugevr
             if (!draining) return true;
             mapper.Tick(false, false, generation, new LegacyPairSample(), now);
             if (!mapper.Complete) return false;
-            if (!mapper.ReleaseObserved || pad == null || !pad.CleanupConfirmed)
+            if (!mapper.ReleaseObserved || !mapper.CleanupConfirmed)
                 Refusal = "unconfirmed_release";
             mapper = null;
-            pad = null;
             draining = false;
             return true;
         }

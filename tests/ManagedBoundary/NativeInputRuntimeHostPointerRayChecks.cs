@@ -4,60 +4,20 @@ using static NativeInputFixtures;
 
 static class NativeInputRuntimeHostPointerRayChecks
 {
-    private sealed class FakeSixDofPoseSource : ISixDofPoseSource
-    {
-        public NativeInputSixDofSnapshot Snapshot;
-        public Action OnSample;
-
-        public bool IsAvailable { get { return true; } }
-
-        public bool TrySampleRawSnapshot(out NativeInputSixDofSnapshot rawSnapshot)
-        {
-            if (OnSample != null) OnSample();
-            rawSnapshot = Snapshot;
-            return rawSnapshot.Valid;
-        }
-    }
-
-    private static NativeInputSixDofSnapshot MakeValidSnapshot(float rightX, float rightY, float rightZ)
-    {
-        var snap = new NativeInputSixDofSnapshot();
-        snap.Valid = true;
-        snap.TimestampNs = 1000UL;
-        snap.Hmd = new NativeInputHandPose
-        {
-            IsTracked = true,
-            PoseValid = true,
-            Position = new NativeInputVec3(0.0f, 1.6f, 0.0f),
-            Rotation = NativeInputQuat.Identity,
-            TimestampNs = 1000UL,
-        };
-        snap.LeftHand = new NativeInputHandPose
-        {
-            IsTracked = true,
-            PoseValid = true,
-            Position = new NativeInputVec3(-0.3f, 1.1f, 0.2f),
-            Rotation = NativeInputQuat.Identity,
-            TimestampNs = 1000UL,
-        };
-        snap.RightHand = new NativeInputHandPose
-        {
-            IsTracked = true,
-            PoseValid = true,
-            Position = new NativeInputVec3(rightX, rightY, rightZ),
-            Rotation = NativeInputQuat.Identity,
-            TimestampNs = 1000UL,
-        };
-        return snap;
-    }
-
     public static void Run(Action<bool, string> assert)
     {
         var routing = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
         var transport = new RecordingTransport();
         var bridge = new NativeInputCoordinatorBridge(true, transport);
         var ctrlSource = new FakeControllerSource();
-        var poseSource = new FakeSixDofPoseSource { Snapshot = MakeValidSnapshot(0.3f, 1.2f, 0.4f) };
+        var poseSource = new FakePoseSource();
+        poseSource.Next = new NativeInputSixDofSnapshot
+        {
+            Valid = true, TimestampNs = 1000,
+            Hmd = MakePose(0, 1.6f, 0, 1000),
+            LeftHand = MakePose(-0.3f, 1.1f, 0.2f, 1000),
+            RightHand = MakePose(0.3f, 1.2f, 0.4f, 1000)
+        };
         var sixDof = new NativeInputSixDofPoseProvider(true, poseSource);
 
         // 1. Disabled by default: null router, 0 B alloc across ticks, disabled router refused.
@@ -72,15 +32,10 @@ static class NativeInputRuntimeHostPointerRayChecks
             "AttachPointerRayRouter must refuse disabled router");
 
         disabledHost.Tick(0.011f, true, NativeInputSixDofFlags.None);
-        long disBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 400; i++)
-        {
-            disabledHost.Tick(0.011f, true, NativeInputSixDofFlags.None);
-        }
-        long disAlloc = GC.GetTotalAllocatedBytes(true) - disBefore;
-        assert(disAlloc == 0L && !disabledHost.LastPointerRayState.Valid &&
+        CheckNoAllocations(assert, 400, i => disabledHost.Tick(0.011f, true, NativeInputSixDofFlags.None));
+        assert(!disabledHost.LastPointerRayState.Valid &&
             disabledHost.PointerRayDiagnostics.FramesStepped == 0,
-            "Disabled pointer ray host allocates 0 B (got " + disAlloc + ")");
+            "Disabled pointer ray host stays inactive");
         disabledHost.Shutdown("done");
 
         // 2. Active host: attach -> duplicate attach refused -> press/hold/release hysteresis ->
@@ -141,15 +96,13 @@ static class NativeInputRuntimeHostPointerRayChecks
         // 1,000 steady-state 0 B ticks
         ctrlSource.RightTrigger = 0.0f;
         host.Tick(0.011f, true, NativeInputSixDofFlags.None);
-        long ssBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 1000; i++)
+        CheckNoAllocations(assert, 1000, i =>
         {
             ctrlSource.RightTrigger = (i % 40) < 20 ? 0.85f : 0.15f;
             host.Tick(0.011f, true, NativeInputSixDofFlags.None);
-        }
-        long ssAlloc = GC.GetTotalAllocatedBytes(true) - ssBefore;
-        assert(ssAlloc == 0L && host.LastPointerRayState.Valid,
-            "1,000 steady-state pointer ray host ticks allocate 0 B (got " + ssAlloc + ")");
+        });
+        assert(host.LastPointerRayState.Valid,
+            "1,000 steady-state pointer ray host ticks stay active");
 
         // ApplyProfileSwitch(Disabled) resets pointer ray, clears press latch, and preserves JustReleased
         ctrlSource.RightTrigger = 0.90f;

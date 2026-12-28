@@ -13,16 +13,14 @@ static class NativeInputLocomotionComfortControllerChecks
         assert(!disabled.Enabled, "Disabled comfort controller reports Enabled=false");
         NativeInputComfortOutput output;
         NativeInputComfortDiagnostics diag;
-        long disBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 200; i++)
+        CheckNoAllocations(assert, 200, i =>
         {
             assert(!disabled.Step(0.011f, true, 0.5f, 0.5f, 0.9f, out output) && !output.Valid,
                 "Disabled comfort controller returns false");
-        }
-        long disAlloc = GC.GetTotalAllocatedBytes(true) - disBefore;
+        });
         disabled.ReadDiagnostics(out diag);
-        assert(disAlloc == 0L && diag.FramesStepped == 0UL,
-            "Disabled comfort controller allocates 0 B and steps 0 frames (got " + disAlloc + ")");
+        assert(diag.FramesStepped == 0UL,
+            "Disabled comfort controller steps 0 frames");
 
         // 2. Snap-turn hysteresis latch + cooldown.
         var snapCfg = NativeInputLocomotionComfortConfig.DefaultSnapTurn();
@@ -143,16 +141,12 @@ static class NativeInputLocomotionComfortControllerChecks
             "Reset clears vignette, snap latch, and diagnostics with zero carryover");
 
         // 7. 1,200 steady-state frames allocate 0 B.
-        long steadyBefore = GC.GetTotalAllocatedBytes(true);
-        for (int i = 0; i < 1200; i++)
+        CheckNoAllocations(assert, 1200, i =>
         {
             float turn = (i & 31) < 16 ? 0.85f : 0.0f;
             float moveY = (i & 15) < 8 ? 0.8f : 0.0f;
             assert(snap.Step(0.011f, true, 0f, moveY, turn, out output) && output.Valid,
                 "Steady-state comfort step succeeds");
-        }
-        long steadyAlloc = GC.GetTotalAllocatedBytes(true) - steadyBefore;
-        assert(steadyAlloc == 0L,
-            "1200 steady-state comfort frames allocate 0 B (got " + steadyAlloc + ")");
+        });
     }
 }

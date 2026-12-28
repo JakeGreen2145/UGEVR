@@ -5,9 +5,35 @@ using Valve.VR;
 
 namespace Ugevr
 {
+    // A stick after radial filtering, with the grip and aim from the same sample.
+    internal struct ControllerStick
+    {
+        internal double X,Y;
+        internal readonly ulong Pressed;
+        internal readonly HmdVector3_t Forward;
+
+        internal ControllerStick(double x,double y,double radius,ulong pressed,HmdVector3_t forward)
+        {
+            ControllerInput.Map(x,y,radius,out X,out Y);
+            Pressed=pressed;
+            Forward=forward;
+        }
+    }
+
     // Shared by owned gamepads and Rewired, including OpenXR action samples.
     internal static class ControllerInput
     {
+        internal static void Route(ref ControllerStick move,ref ControllerStick look,bool reserved,
+            MotionSticks motion,MovementConversion movement,ulong generation,double now)
+        {
+            // Motion must release its captured center even when a menu owns this sample.
+            if(motion!=null)
+                motion.Apply(now,reserved,move.Pressed,move.Forward,look.Pressed,look.Forward,
+                    ref move.X,ref move.Y,ref look.X,ref look.Y);
+            if(reserved) move.X=move.Y=look.X=look.Y=0;
+            else if(movement!=null) movement.Apply(generation,now,ref move.X,ref move.Y);
+        }
+
         // Equal packets and forward progress through uint wrap are both valid.
         internal static bool Regressed(uint previous,uint current)
         {
@@ -38,6 +64,7 @@ namespace Ugevr
         public int Axis0Type;
         public double X,Y,Trigger;
         internal HmdVector3_t Forward;
+        internal ControllerStick Stick(double radius) {return new ControllerStick(X,Y,radius,Pressed,Forward);}
 
         internal bool ValidStick(ETrackedControllerRole role)
         {
