@@ -153,6 +153,13 @@ static class D3D11NvapiVrsChecks
             FoveatedRenderingConfig.SessionPassScope = FoveatedVrsPassScope.FullExtended;
             check(FoveatedRenderingConfig.ResolveCameraPassScope(false) == FoveatedVrsPassScope.OpaqueOnly,
                 "ResolveCameraPassScope never upgrades extendedPasses=false to FullExtended");
+            var safePerfSession = new ResolvedSession(new SessionRoute(new[] { "game" }), SrpCoordinatorConfig.Disabled,
+                Preset.Performance, false, FoveatedRenderingConfig.DefaultDirtyThreshold, false,
+                _ => null, null, null, FoveatedVrsPassScope.SafeExtended);
+            check(safePerfSession.Preset == Preset.Performance &&
+                safePerfSession.VrsPassScope == FoveatedVrsPassScope.SafeExtended &&
+                !safePerfSession.ExtendedPasses,
+                "ResolvedSession preserves explicit SafeExtended passScope even when foveation preset is Performance");
         }
         finally
         {

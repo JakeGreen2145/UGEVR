@@ -648,8 +648,9 @@ namespace Ugevr
             }
             else if (!string.IsNullOrEmpty(rawSrpDynRes) && TrimIfNeeded(rawSrpDynRes).Length > 0)
             {
-                // Preserve VrPerformanceConfig.Resolve fallback behavior for invalid UGEVR_SRP_DYNAMIC_RESOLUTION.
-                resolvedDynamicRes = baseDynamicRes;
+                // Malformed nonempty UGEVR_SRP_DYNAMIC_RESOLUTION fails closed to false
+                // rather than inheriting Auto=true.
+                resolvedDynamicRes = false;
             }
             else
             {

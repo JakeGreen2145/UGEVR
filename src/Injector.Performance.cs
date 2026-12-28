@@ -20,7 +20,8 @@ public partial class Injector
     partial void ResetOpenVrEyeTextureBounds();
 
     partial void ApplyUnifiedPerformancePreset(string rawDynamicRes, string rawMinScale, string rawQualityPreset,
-        ref bool dynamicRes, ref float minScale, ref VrQualityPreset qualityPreset, ref bool builtInShadowReuse);
+        ref bool dynamicRes, ref float minScale, ref VrQualityPreset qualityPreset, ref bool builtInShadowReuse,
+        ref DynamicResolutionUpscaler presetUpscaler);
     partial void PopulateSubRectAdmissionContext(bool nativeCasAvailable, ref SubRectAdmissionContext context);
 
     const string AutoPerformanceToken = "Auto";
@@ -91,8 +92,9 @@ public partial class Injector
         float minScale = ParseDynamicMinScaleSetting(rawMinScale);
         VrQualityPreset quality = ParseVrQualityPresetSetting(rawQuality);
         bool builtInShadowReuse = false;
+        var presetUpscaler = DynamicResolutionUpscaler.Auto;
         ApplyUnifiedPerformancePreset(configuredDynamicRaw, rawMinScale, rawQuality,
-            ref effectiveDynamic, ref minScale, ref quality, ref builtInShadowReuse);
+            ref effectiveDynamic, ref minScale, ref quality, ref builtInShadowReuse, ref presetUpscaler);
         resolvedBuiltInShadowReuse = builtInShadowReuse;
         var options = resolved.Performance(effectiveDynamic, minScale, maxScale, quality, targetHz);
         if (!options.Enabled) return;
@@ -100,7 +102,11 @@ public partial class Injector
         performanceRefreshHz = 0;
         if (options.Dynamic.Enabled)
         {
-            var requestedUpscaler = DynamicResolutionUpscalerConfig.ResolveMode(configuredUpscaler);
+            var effectiveConfiguredUpscaler = configuredUpscaler == DynamicResolutionUpscaler.Auto &&
+                presetUpscaler != DynamicResolutionUpscaler.Auto
+                ? presetUpscaler
+                : configuredUpscaler;
+            var requestedUpscaler = DynamicResolutionUpscalerConfig.ResolveMode(effectiveConfiguredUpscaler);
             bool predicted = openXRRequested;
 #if UGEVR_MONO_D3D12
             if (mono12 != null)

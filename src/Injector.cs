@@ -288,7 +288,14 @@ public partial class Injector : BaseUnityPlugin
         var preset = ResolveUnifiedPerformancePreset(emitLog: false);
         var shadowConfig = new BuiltInShadowReuseConfig(preset.BuiltInShadowReuse, false);
         if (!shadowConfig.Enabled) return;
-        builtInShadowReuse = new BuiltInShadowReuse(shadowConfig, logInfo: Logger.LogInfo);
+        var shadowInstance = new BuiltInShadowReuse(shadowConfig, logInfo: Logger.LogInfo);
+        if (!shadowInstance.IsBackendReady)
+        {
+            shadowInstance.Dispose();
+            Logger.LogInfo("BUILTIN_SHADOW_REUSE_UNAVAILABLE reason=source_attachment_unverified");
+            return;
+        }
+        builtInShadowReuse = shadowInstance;
         Logger.LogInfo("BUILTIN_SHADOW_REUSE_ENABLED");
     }
 

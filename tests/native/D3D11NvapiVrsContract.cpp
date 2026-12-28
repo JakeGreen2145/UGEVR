@@ -107,12 +107,19 @@ struct FakeVkState {
 
 FakeVkState* gFakeVk{};
 
+constexpr uint32_t kExpectedVkFsrFeaturesSType = 1000226003u;
+constexpr uint32_t kExpectedVkFsrPropertiesSType = 1000226002u;
+static_assert(kVkStructureTypePhysicalDeviceFragmentShadingRateFeaturesKHR == kExpectedVkFsrFeaturesSType,
+              "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_FEATURES_KHR must match Khronos spec 1000226003");
+static_assert(kVkStructureTypePhysicalDeviceFragmentShadingRatePropertiesKHR == kExpectedVkFsrPropertiesSType,
+              "VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FRAGMENT_SHADING_RATE_PROPERTIES_KHR must match Khronos spec 1000226002");
+
 void WINAPI FakeVkGetPhysicalDeviceFeatures2(VkPhysicalDevice physDev, VkPhysicalDeviceFeatures2* out) {
     assert(gFakeVk && physDev == gFakeVk->physDev);
     assert(out && out->sType == kVkStructureTypePhysicalDeviceFeatures2);
     ++gFakeVk->features2Calls;
     auto* next = static_cast<VkPhysicalDeviceFragmentShadingRateFeaturesKHR*>(out->pNext);
-    if (next && next->sType == kVkStructureTypePhysicalDeviceFragmentShadingRateFeaturesKHR) {
+    if (next && next->sType == kExpectedVkFsrFeaturesSType) {
         next->pipelineFragmentShadingRate = gFakeVk->pipelineFsr;
         next->primitiveFragmentShadingRate = 0;
         next->attachmentFragmentShadingRate = gFakeVk->attachmentFsr;
@@ -124,7 +131,7 @@ void WINAPI FakeVkGetPhysicalDeviceProperties2(VkPhysicalDevice physDev, VkPhysi
     assert(out && out->sType == kVkStructureTypePhysicalDeviceProperties2);
     ++gFakeVk->properties2Calls;
     auto* next = static_cast<VkPhysicalDeviceFragmentShadingRatePropertiesKHR*>(out->pNext);
-    if (next && next->sType == kVkStructureTypePhysicalDeviceFragmentShadingRatePropertiesKHR) {
+    if (next && next->sType == kExpectedVkFsrPropertiesSType) {
         next->minFragmentShadingRateAttachmentTexelSize = gFakeVk->minTexel;
         next->maxFragmentShadingRateAttachmentTexelSize = gFakeVk->maxTexel;
         next->maxFragmentShadingRateAttachmentTexelSizeAspectRatio = 2;

@@ -40,11 +40,12 @@ namespace Ugevr
         readonly string warpOverride, portalMode, portalLock, portalWidth, portalHeight, portalDistance;
         internal readonly FoveatedRenderingPreset Preset;
         internal readonly bool EyeTracked, ExtendedPasses, Adaptive;
+        internal readonly FoveatedVrsPassScope VrsPassScope;
         internal readonly float GazeThreshold;
 
         internal ResolvedSession(SessionRoute route, SrpCoordinatorConfig srp, FoveatedRenderingPreset configured, bool eyeTracked,
             float gazeThreshold, bool extended, Func<string, string> read = null, Action<string> log = null,
-            bool? extendedOverride = null)
+            bool? extendedOverride = null, FoveatedVrsPassScope? passScope = null)
             : this(route, log, RuntimeSettings.Read("UGEVR_SESSION_ID", read),
                 RuntimeSettings.Read("UGEVR_SESSION_DIRECTORY", read), read)
         {
@@ -82,7 +83,11 @@ namespace Ugevr
             Preset = FoveatedRenderingConfig.Resolve(configured, v5, read);
             EyeTracked = route.Name == SessionRoute.OpenXr && eyeTracked && Preset != FoveatedRenderingPreset.Off;
             GazeThreshold = gazeThreshold;
-            ExtendedPasses = !v5 && FoveatedRenderingConfig.ResolveExtendedPasses(extended, Preset, extendedOverride, read);
+            bool fallbackExtended = !v5 && FoveatedRenderingConfig.ResolveExtendedPasses(extended, Preset, extendedOverride, read);
+            VrsPassScope = (!v5 && Preset != FoveatedRenderingPreset.Off)
+                ? (passScope ?? (fallbackExtended ? FoveatedVrsPassScope.FullExtended : FoveatedVrsPassScope.OpaqueOnly))
+                : FoveatedVrsPassScope.OpaqueOnly;
+            ExtendedPasses = VrsPassScope == FoveatedVrsPassScope.FullExtended;
             Adaptive = !v5 && Preset != FoveatedRenderingPreset.Off && SrpVrsPolicyWiring.IsEnabled(configured, read);
         }
 

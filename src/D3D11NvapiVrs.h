@@ -54,7 +54,7 @@ using VkImageLayout = int32_t;
 
 constexpr uint32_t kVkStructureTypePhysicalDeviceFeatures2 = 1000059000u;
 constexpr uint32_t kVkStructureTypePhysicalDeviceProperties2 = 1000059001u;
-constexpr uint32_t kVkStructureTypePhysicalDeviceFragmentShadingRateFeaturesKHR = 1000226001u;
+constexpr uint32_t kVkStructureTypePhysicalDeviceFragmentShadingRateFeaturesKHR = 1000226003u;
 constexpr uint32_t kVkStructureTypePhysicalDeviceFragmentShadingRatePropertiesKHR = 1000226002u;
 
 enum VkFragmentShadingRateCombinerOpKHR : int32_t {

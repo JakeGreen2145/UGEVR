@@ -180,7 +180,8 @@ public partial class Injector
     }
 
     partial void ApplyUnifiedPerformancePreset(string rawDynamicRes, string rawMinScale, string rawQualityPreset,
-        ref bool dynamicRes, ref float minScale, ref VrQualityPreset qualityPreset, ref bool builtInShadowReuse)
+        ref bool dynamicRes, ref float minScale, ref VrQualityPreset qualityPreset, ref bool builtInShadowReuse,
+        ref DynamicResolutionUpscaler presetUpscaler)
     {
         dynamicPerformanceSettingsBound = true;
         configuredDynamicResolutionRaw = rawDynamicRes;
@@ -191,6 +192,7 @@ public partial class Injector
         minScale = resolved.DynamicResolutionMinScale;
         qualityPreset = resolved.VrQualityPreset;
         builtInShadowReuse = resolved.BuiltInShadowReuse;
+        presetUpscaler = resolved.DynamicResolutionUpscaler;
     }
 
     partial void PopulateSubRectAdmissionContext(bool nativeCasAvailable, ref SubRectAdmissionContext context)
@@ -199,19 +201,17 @@ public partial class Injector
         Camera sceneCamera = Camera.main;
         context.HasScreenSpacePostFx = DynamicResolutionUpscalerConfig.ProbeCameraHasScreenSpacePostFx(sceneCamera, pipelineAsset);
         bool msaaVerified = false;
-        bool viewportVerified = false;
         if (context.IsOpenVr && context.IsD3D11 && sceneCamera != null)
         {
             var currentTargets = targets != null ? targets.Current : null;
             var currentEyes = currentTargets != null ? currentTargets.Eyes : null;
             bool targetMsaaOk = currentEyes == null || currentEyes[0] == null || currentEyes[0].antiAliasing <= 1;
             msaaVerified = targetMsaaOk && (!sceneCamera.allowMSAA || QualitySettings.antiAliasing <= 1);
-            bool fullRect = UnityValue.Same(sceneCamera.rect, new Rect(0f, 0f, 1f, 1f));
-            bool noOverlayCapture = !overlaySettings.CaptureBeforeUi && !overlaySettings.CaptureUncroppedUi && !captureOpaqueLeft;
-            bool notStacked = viewport == null || !viewport.Stacked;
-            viewportVerified = fullRect && noOverlayCapture && notStacked;
         }
         context.MsaaParityVerified = msaaVerified;
-        context.ViewportParityVerified = viewportVerified;
+        // Unity documents that Camera.targetTexture ignores Camera.rect/pixelRect and
+        // renders into the entire target texture; keep SubRect viewport parity unverified
+        // until an actual GPU viewport path and matching compositor bounds are verified.
+        context.ViewportParityVerified = false;
     }
 }

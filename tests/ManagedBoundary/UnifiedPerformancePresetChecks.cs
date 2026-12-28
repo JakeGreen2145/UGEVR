@@ -544,6 +544,12 @@ static class UnifiedPerformancePresetChecks
         check(dynResCanonicalWins.DynamicResolution,
             "Canonical UGEVR_SRP_DYNAMIC_RESOLUTION takes precedence over UGEVR_DYNRES_ENABLED");
 
+        var dynResCanonicalInvalid = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: true),
+            Env((SrpStereoDynamicResolutionConfig.EnvEnableDynamicResolution, "bogus")));
+        check(!dynResCanonicalInvalid.DynamicResolution,
+            "Invalid UGEVR_SRP_DYNAMIC_RESOLUTION fails closed to false under Auto");
+
         // 6. UGEVR_D3D12_VRS=1 enables VRS on D3D12 under Auto (and activates SafeExtended scope).
         var d3d12VrsEnv = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: false, isD3d12: true),

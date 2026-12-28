@@ -67,7 +67,8 @@ public partial class Injector
             ? FoveatedRenderingPreset.Off
             : preset.FoveatedRendering;
         var options = new ResolvedSession(route, srpConfig, foveatedRendering, eyeTracked, gazeDirtyThreshold,
-            preset.FoveatedAlphaAndPostFx, log: message => Logger.LogInfo(message), extendedOverride: extendedOverride);
+            preset.FoveatedAlphaAndPostFx, log: message => Logger.LogInfo(message), extendedOverride: extendedOverride,
+            passScope: preset.VrsPassScope);
         frameTimeMetricsPath = options.MetricsPath;
         return options;
     }
@@ -351,6 +352,8 @@ public partial class Injector
     void OnApplicationPause(bool paused)
     {
         if (paused) RestoreStereoCamera();
+        try { builtInShadowReuse?.InvalidateActiveCapture(); }
+        catch(Exception error) { Logger.LogError(error); }
         try { desktopSuppression?.SetPaused(paused); }
         catch(Exception error) { Logger.LogError(error); }
         PausePerformance(paused);
