@@ -1336,7 +1336,12 @@ namespace Ugevr
                 }
                 catch (Exception ex)
                 {
-                    failures = new RestoreFailure { Feature = feature, Error = ex, Previous = failures };
+                    // Pipeline and renderer errors are primary even though the inner
+                    // feature scopes unwind first. Keep their typed rollback errors.
+                    if (feature == EyeFeature.Reuse || feature == EyeFeature.Pipeline)
+                        failures = new RestoreFailure { Feature = feature, Error = failures?.Combine(ex) ?? ex };
+                    else
+                        failures = new RestoreFailure { Feature = feature, Error = ex, Previous = failures };
                     // Dispose callbacks can inspect failures from earlier scopes.
                     if (disposed)
                     {

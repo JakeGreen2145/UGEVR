@@ -370,7 +370,7 @@ static class SrpDynamicResolutionGuardChecks
         }
     }
 
-    sealed class ThrowingRestoreShadowSink : ISrpShadowCascadeSink
+    internal sealed class ThrowingRestoreShadowSink : ISrpShadowCascadeSink
     {
         public void BeginUpdate() { }
         public void SetShadowDistance(float shadowDistance) { }
