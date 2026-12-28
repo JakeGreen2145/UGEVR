@@ -119,6 +119,10 @@ try {
     Assert (@(Get-ChildItem -LiteralPath $game -Force).Count -eq 1 -and [IO.File]::ReadAllText((Join-Path $game 'save.fixture')) -eq 'preserved') 'Extracted deployment did not restore the fixture.'
 
     $frontend=Join-Path $extracted 'controller/UGEVR.Frontend.exe'
+    $frontendRuntime=Get-Content -Raw -LiteralPath (Join-Path $extracted 'controller/UGEVR.Frontend.runtimeconfig.json') | ConvertFrom-Json
+    Assert ($frontendRuntime.runtimeOptions.frameworks.name -contains 'Microsoft.WindowsDesktop.App') 'The packaged frontend must include the desktop library.'
+    & dotnet run --project (Join-Path $repo 'tests/DesktopLaunchVerification') -c Release -- (Join-Path $extracted 'controller')
+    Assert ($LASTEXITCODE -eq 0) 'The desktop launcher refused its own package.'
     & (Join-Path $repo 'tests/Test-Frontend.ps1') -FrontendPath $frontend
     & (Join-Path $repo 'tests/Test-FrontendPreferences.ps1') -FrontendPath $frontend
     & (Join-Path $repo 'tests/Test-FrontendSelection.ps1') -FrontendPath $frontend

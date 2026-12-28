@@ -28,6 +28,8 @@ internal static partial class Program
         void AddSessionBar(Panel footer)
         {
             var line = new FlowLayoutPanel { Dock = DockStyle.Bottom, AutoSize = true, Padding = new Padding(16, 0, 16, 4) };
+            connection.MaximumSize = new System.Drawing.Size(ClientSize.Width - 48, 0);
+            ClientSizeChanged += (_, _) => connection.MaximumSize = new System.Drawing.Size(Math.Max(1, ClientSize.Width - 48), 0);
             line.Controls.Add(connection);
             line.Controls.Add(toggleVr);
             footer.Controls.Add(line);
@@ -63,6 +65,11 @@ internal static partial class Program
                 await foreach (var (directory, saved) in DesktopSessionDiscovery.Find(root, game,
                     () => IsDisposed || selected != game))
                 {
+                    if (saved.GetValueOrDefault("cleanup_complete") == "true")
+                    {
+                        ShowConnection(DesktopSessionDiscovery.RecoveryMessage(directory));
+                        return;
+                    }
                     var view = await ReadStatus(directory, Identify(saved));
                     if (IsDisposed || selected != game) return;
                     if (view.GetValueOrDefault("cleanup_complete") != "true") candidates.Add((directory, view));

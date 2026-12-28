@@ -30,18 +30,20 @@ The first baseline requires this one `UnityVRInjector.dll` and one native bridge
 | Directory or file | Purpose |
 | --- | --- |
 | `payload/` | Game deployment files only: pinned loader, BepInEx core, configured `HideManagerGameObject = true`, one injector DLL, native bridge and OpenVR runtime DLL |
-| `controller/` | Framework-dependent Windows x64 session controller and [console frontend](console-frontend.md) |
+| `controller/` | Framework-dependent Windows x64 session controller and [desktop library and console frontend](console-frontend.md) |
 | `scripts/Deploy-Session.ps1` | Reversible per-launch deployment |
 | `scripts/Manage-Installation.ps1` | Optional [persistent installation](persistent-installation.md), update, rollback and removal |
 | `scripts/Deployment-Receipt.ps1` | Shared path, receipt and restoration helpers required alongside both scripts |
 | `distribution.yaml` | Version, source revision and dirty flag, build/dependency identities, source-file hashes and shipped-file hashes |
 | `docs/`, `README.txt`, `THIRD_PARTY_NOTICES.md`, `vendor/` | Operating contracts, provenance and preserved BepInEx/OpenVR licenses and installed .NET host notices |
 
-Normal operation needs Windows x64, the .NET 10 x64 runtime, PowerShell 7 accessible as `pwsh.exe`, and the Visual C++ runtime required by the native `/MD` build. Game injection currently needs a compatible Windows x64 Mono Unity build, D3D11 and a configured OpenVR runtime. The controller is framework-dependent; the package does not contain a .NET runtime. The game uses its own Mono runtime, not the controller's .NET runtime.
+Normal operation needs Windows x64, the .NET 10 x64 Desktop Runtime, PowerShell 7 accessible as `pwsh.exe`, and the Visual C++ runtime required by the native `/MD` build. Game injection currently needs a compatible Windows x64 Mono Unity build, D3D11 and a configured OpenVR runtime. The controller is framework-dependent; the package does not contain a .NET runtime. The game uses its own Mono runtime, not the controller's .NET runtime.
 
 No Frame Testbench executable, dependency or code is included. It remains an external testing integration. Game assemblies, game executables/assets, generated interop, development captures, runtime settings, personal paths and PDBs are excluded. The manifest identifies UGEVR as MIT licensed. The [packaged notices](../THIRD_PARTY_NOTICES.md) include the copyright and permission notice. Dependencies retain their own licenses.
 
 ## Extracted session operation
+
+Open `controller/UGEVR.Frontend.exe` to review and launch a compatible Mono game from the [desktop library](console-frontend.md#windows-desktop-library). Keep the extracted package in place through game exit and cleanup. The same executable accepts the console commands.
 
 The following examples use generic paths. Choose a fresh session directory outside the game directory. Run `status`, `disable`, `configure` and `stop` against that directory afterward.
 

@@ -51,7 +51,7 @@ if(-not (Test-Path -LiteralPath (Join-Path $repo 'src/bin/Release/net35/UnityVRI
 & dotnet publish $controllerProject -c Release -r win-x64 --self-contained false -o $published -p:DebugType=None -p:DebugSymbols=false "-p:PathMap=$repo=/_/ugevr"
 if($LASTEXITCODE -ne 0) { throw 'Controller publish failed.' }
 $frontend = Join-Path $stage 'frontend'
-& dotnet publish (Join-Path $repo 'frontend/UGEVR.Frontend/UGEVR.Frontend.csproj') -c Release -r win-x64 --self-contained false -o $frontend -p:DebugType=None -p:DebugSymbols=false "-p:PathMap=$repo=/_/ugevr"
+& dotnet publish (Join-Path $repo 'frontend/UGEVR.Frontend/UGEVR.Frontend.csproj') -c Release -r win-x64 --self-contained false -o $frontend -p:UgevrDesktop=true -p:DisableWinExeOutputInference=true -p:DebugType=None -p:DebugSymbols=false "-p:PathMap=$repo=/_/ugevr"
 if($LASTEXITCODE -ne 0) { throw 'Frontend publish failed.' }
 if((& git -C $repo rev-parse HEAD).Trim() -ne $revision) { throw 'Source revision changed during the build. Retry from a stable checkout.' }
 foreach($source in $sourceEntries) {
@@ -105,9 +105,9 @@ if ($IncludeOpenXRHost) {
 $instructions=@(
     'UGEVR development distribution','',
     'Status: experimental S1. Physical gameplay is unvalidated.',
-    'Requirements: Windows x64, .NET 10 runtime, PowerShell 7 on PATH, compatible',
+    'Requirements: Windows x64, .NET 10 Desktop Runtime, PowerShell 7 on PATH, compatible',
     'Mono Unity game, Visual C++ runtime, D3D11 and a configured OpenVR runtime.','',
-    'Use controller/UGEVR.Frontend.exe for inspection, status and recovery.',
+    'Open controller/UGEVR.Frontend.exe for the game library and per-launch setup.',
     'Optional installation is described in docs/persistent-installation.md.',
     'Use controller/UGEVR.Controller.exe. Pass payload/ as --distribution-root and',
     'scripts/Deploy-Session.ps1 as --deployment-script. The controller, docs and',
