@@ -303,6 +303,18 @@ namespace Ugevr
                 EyeIndex = eyeIndex;
             }
 
+            internal SrpOverlayStackStereoCoordinator.EyeScope TrackOverlay(
+                Camera camera, Camera child, ViewmodelPass.Eye eye)
+            {
+                if (!Active || (owner != null && owner.overlayStackStereoCoordinator == null)) return default;
+                if (owner == null || !owner.IsCurrentEye(generation, camera) || owner.activeOverlayStereoScope.Active)
+                    throw new InvalidOperationException("Expected the current URP eye for overlay rendering.");
+                var scope = owner.overlayStackStereoCoordinator.TrackAligned(camera, child, eye);
+                if (!owner.KeepOverlay(scope, generation, camera))
+                    throw new InvalidOperationException("The URP overlay no longer matches this eye.");
+                return scope;
+            }
+
             public void CommitLeftEyeIfAuthorized()
             {
                 if (owner != null && EyeIndex == 0)
@@ -497,16 +509,15 @@ namespace Ugevr
         public Exception LastFaultException { get; private set; }
 
         internal static SrpCoordinatorRuntimeHost CreateForInjector(SrpCoordinatorConfig config,
-            Action<string> logWarning = null, Action<string> logInfo = null, bool stacked = false)
+            Action<string> logWarning = null, Action<string> logInfo = null, bool stacked = false,
+            SrpCameraStackClassifier stack = null)
         {
             if (!config.Enabled) return null;
             // After a stack Render returns the last cull and shader globals may
             // belong to the overlay. Never pass those to the next base camera.
             var hooks = stacked || (!config.SharedStereoCulling && !config.StereoShadowReuse)
                 ? null : SrpRendererHooks.CurrentHooks;
-            var host = CreateForUnity(config, logWarning, logInfo,
-                shadowGlobalBridge: hooks?.Globals, shadowPassSuppressor: hooks?.Shadows,
-                cullResultsBridge: hooks?.Cull);
+            var host = CreateRuntime(config, logWarning, logInfo, 120, hooks?.Globals, hooks?.Shadows, hooks?.Cull, stack);
             host.reuse.Hooks = hooks;
             return host;
         }
@@ -518,7 +529,14 @@ namespace Ugevr
             int checkpointIntervalPairs = 120,
             ISrpShadowGlobalBridge shadowGlobalBridge = null,
             ISrpShadowPassSuppressor shadowPassSuppressor = null,
-            ISrpCullResultsBridge cullResultsBridge = null)
+            ISrpCullResultsBridge cullResultsBridge = null) =>
+            CreateRuntime(config, logWarning, logInfo, checkpointIntervalPairs, shadowGlobalBridge,
+                shadowPassSuppressor, cullResultsBridge, null);
+
+        static SrpCoordinatorRuntimeHost CreateRuntime(SrpCoordinatorConfig config,
+            Action<string> logWarning, Action<string> logInfo, int checkpointIntervalPairs,
+            ISrpShadowGlobalBridge shadowGlobalBridge, ISrpShadowPassSuppressor shadowPassSuppressor,
+            ISrpCullResultsBridge cullResultsBridge, SrpCameraStackClassifier stack)
         {
             if (!config.Enabled) return null;
             var chokepoint = SrpDispatchChokepoint.CreateForUnity();
@@ -528,7 +546,7 @@ namespace Ugevr
             var legacyScanner = config.NeutralizePostFx ? SrpLegacyPostProcessScanner.CreateForUnity() : null;
             var reuse = SrpStereoReuse.ForUnity(config, chokepoint, shadowGlobalBridge, shadowPassSuppressor, cullResultsBridge);
             return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner,
-                hdrpScanner, legacyScanner, reuse, logWarning, logInfo, checkpointIntervalPairs);
+                hdrpScanner, legacyScanner, reuse, logWarning, logInfo, checkpointIntervalPairs, stack);
         }
 
         public static SrpCoordinatorRuntimeHost CreateForTargets(
@@ -1154,19 +1172,20 @@ namespace Ugevr
                     applyWorldToCameraMatrix,
                     eyeWorldToCamera,
                     viewRestoreMode);
-                if (scope.Overflowed)
-                {
-                    ++cameraStackOverflows;
-                    return false;
-                }
-                return scope.Active && KeepFeature(EyeFeature.OverlayStereo, ref activeOverlayStereoScope,
-                    scope, IsCurrentEye(generation, baseCamera) && !activeOverlayStereoScope.Active);
+                return KeepOverlay(scope, generation, baseCamera);
             }
             catch (Exception ex)
             {
                 RecordEyeFailure("BeginEyeOverlayStereo", ex, EyeFeature.OverlayStereo);
                 return false;
             }
+        }
+
+        bool KeepOverlay(SrpOverlayStackStereoCoordinator.EyeScope scope, long generation, Camera camera)
+        {
+            if (scope.Overflowed) ++cameraStackOverflows;
+            return scope.Active && KeepFeature(EyeFeature.OverlayStereo, ref activeOverlayStereoScope,
+                scope, IsCurrentEye(generation, camera) && !activeOverlayStereoScope.Active);
         }
 
         // Classifies a camera (WorldBase / Overlay / OffscreenTarget / Inactive) against the

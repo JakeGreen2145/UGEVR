@@ -1,6 +1,5 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
 using UnityEngine;
 
 namespace Ugevr
@@ -53,13 +52,14 @@ namespace Ugevr
     {
         public const int MaxCachedCameras = 16;
 
-        const string UrpCameraDataTypeName =
+        internal const string UrpCameraDataTypeName =
             "UnityEngine.Rendering.Universal.UniversalAdditionalCameraData, Unity.RenderPipelines.Universal.Runtime";
 
         readonly SrpCameraComponentCache cache;
         readonly Func<object, int> getRenderTypeInt;
         readonly Func<object, IList> getCameraStack;
-        readonly int overlayRenderTypeValue;
+        readonly int baseRenderTypeValue, overlayRenderTypeValue;
+        internal bool HasNamedRoles { get; }
         readonly bool urpBound;
 
         long totalClassifications;
@@ -100,7 +100,14 @@ namespace Ugevr
                     return value.Value;
                 };
                 if (renderTypeEnumType.IsEnum && Enum.IsDefined(renderTypeEnumType, "Overlay"))
+                {
                     overlayRenderTypeValue = Convert.ToInt32(Enum.Parse(renderTypeEnumType, "Overlay"));
+                    if (Enum.IsDefined(renderTypeEnumType, "Base"))
+                    {
+                        baseRenderTypeValue = Convert.ToInt32(Enum.Parse(renderTypeEnumType, "Base"));
+                        HasNamedRoles = baseRenderTypeValue != overlayRenderTypeValue;
+                    }
+                }
 
                 getCameraStack = SrpReflection.BindList(urpAdditionalCameraDataType, "cameraStack", false);
                 urpBound = getCameraStack != null;
@@ -158,14 +165,14 @@ namespace Ugevr
                     int renderType = getRenderTypeInt(urpData);
                     if (renderType == overlayRenderTypeValue)
                     {
-                        int stackIndex = (!ReferenceEquals(stackBaseCamera, null) && stackBaseCamera != null)
-                            ? FindOverlayStackIndex(stackBaseCamera, camera)
-                            : -1;
+                        int stackIndex = -1;
+                        if (TryBaseStack(stackBaseCamera, out var stack))
+                            Scan(stack, null, camera, out stackIndex);
                         return new SrpCameraClassification(
                             SrpCameraRole.Overlay, pipelineKind, id, depth, stackIndex, 0, true);
                     }
 
-                    int overlayCount = CountActiveStackOverlays(urpData);
+                    int overlayCount = Scan(getCameraStack(urpData), null, null, out _);
                     return new SrpCameraClassification(
                         SrpCameraRole.WorldBase, pipelineKind, id, depth, -1, overlayCount, true);
                 }
@@ -182,12 +189,7 @@ namespace Ugevr
         // `count` reports the full required count of eligible overlays.
         public bool TryReadOverlayStack(Camera baseCamera, Camera[] destination, out int count)
         {
-            int written;
-            int required;
-            bool truncated;
-            bool ok = TryReadOverlayStack(baseCamera, destination, out written, out required, out truncated);
-            count = ok ? written : required;
-            return ok;
+            return TryReadOverlayStack(baseCamera, destination, out _, out count, out _);
         }
 
         // Zero-alloc copy with explicit overflow diagnostics (`writtenCount`, `requiredCount`, `truncated`).
@@ -203,123 +205,59 @@ namespace Ugevr
             writtenCount = 0;
             requiredCount = 0;
             truncated = false;
-            if (!urpBound || ReferenceEquals(baseCamera, null) || baseCamera == null || !baseCamera.enabled || destination == null)
-                return false;
+            if (destination == null || baseCamera == null || !baseCamera.enabled ||
+                !TryBaseStack(baseCamera, out var stack)) return false;
+            requiredCount = Scan(stack, destination, null, out _);
+            writtenCount = Math.Min(requiredCount, destination.Length);
+            truncated = requiredCount > writtenCount;
+            return !truncated;
+        }
 
-            object urpData = LookupUrpDataCached(baseCamera, baseCamera.GetInstanceID());
-            if (urpData == null || getRenderTypeInt(urpData) == overlayRenderTypeValue)
-                return false;
+        // Rendering requires exact raw membership, including disabled entries.
+        // A failed lookup must propagate instead of admitting a camera as data-free.
+        internal bool MatchesStack(Camera camera, Camera child, out object data, out object extra)
+        {
+            extra = null;
+            data = cache.Get(camera);
+            if (data == null) return ReferenceEquals(child, null);
+            if (getRenderTypeInt(data) != baseRenderTypeValue) return false;
+            var stack = getCameraStack(data);
+            if (stack == null) return false;
+            if (ReferenceEquals(child, null)) return stack.Count == 0;
+            if (child == null || stack.Count != 1 || !ReferenceEquals(stack[0], child)) return false;
+            extra = cache.Get(child);
+            return extra != null && getRenderTypeInt(extra) == overlayRenderTypeValue;
+        }
 
-            IList stack = getCameraStack(urpData);
-            if (stack == null)
-                return true;
-
-            int destLen = destination.Length;
-            var typedList = stack as List<Camera>;
-            if (typedList != null)
-            {
-                int stackCount = typedList.Count;
-                for (int i = 0; i < stackCount; ++i)
-                {
-                    var overlay = typedList[i];
-                    if (!ReferenceEquals(overlay, null) && overlay != null && overlay.enabled)
-                    {
-                        if (writtenCount < destLen)
-                            destination[writtenCount++] = overlay;
-                        ++requiredCount;
-                    }
-                }
-            }
-            else
-            {
-                int stackCount = stack.Count;
-                for (int i = 0; i < stackCount; ++i)
-                {
-                    var overlay = stack[i] as Camera;
-                    if (!ReferenceEquals(overlay, null) && overlay != null && overlay.enabled)
-                    {
-                        if (writtenCount < destLen)
-                            destination[writtenCount++] = overlay;
-                        ++requiredCount;
-                    }
-                }
-            }
-
-            if (requiredCount > destLen)
-            {
-                truncated = true;
-                return false;
-            }
+        bool TryBaseStack(Camera camera, out IList stack)
+        {
+            stack = null;
+            if (!urpBound || camera == null) return false;
+            var data = LookupUrpDataCached(camera, camera.GetInstanceID());
+            if (data == null || getRenderTypeInt(data) == overlayRenderTypeValue) return false;
+            stack = getCameraStack(data);
             return true;
         }
 
-        int FindOverlayStackIndex(Camera baseCamera, Camera targetOverlay)
+        // The index, count and bounded copy must agree on which cameras are active.
+        static int Scan(IList stack, Camera[] destination, Camera find, out int index)
         {
-            if (ReferenceEquals(baseCamera, null) || baseCamera == null ||
-                ReferenceEquals(targetOverlay, null) || targetOverlay == null || !urpBound)
-                return -1;
-            object baseData = LookupUrpDataCached(baseCamera, baseCamera.GetInstanceID());
-            if (baseData == null || getRenderTypeInt(baseData) == overlayRenderTypeValue)
-                return -1;
-            IList stack = getCameraStack(baseData);
-            if (stack == null) return -1;
-
-            int activeIdx = 0;
-            var typedList = stack as List<Camera>;
-            if (typedList != null)
+            index = -1;
+            int active = 0;
+            int count = stack?.Count ?? 0;
+            for (int i = 0; i < count; ++i)
             {
-                int stackCount = typedList.Count;
-                for (int i = 0; i < stackCount; ++i)
+                var camera = stack[i] as Camera;
+                if (camera == null || !camera.enabled) continue;
+                if (ReferenceEquals(camera, find))
                 {
-                    var entry = typedList[i];
-                    if (ReferenceEquals(entry, null) || entry == null || !entry.enabled) continue;
-                    if (ReferenceEquals(entry, targetOverlay))
-                        return activeIdx;
-                    ++activeIdx;
+                    index = active;
+                    break;
                 }
+                if (destination != null && active < destination.Length) destination[active] = camera;
+                ++active;
             }
-            else
-            {
-                int stackCount = stack.Count;
-                for (int i = 0; i < stackCount; ++i)
-                {
-                    var entry = stack[i] as Camera;
-                    if (ReferenceEquals(entry, null) || entry == null || !entry.enabled) continue;
-                    if (ReferenceEquals(entry, targetOverlay))
-                        return activeIdx;
-                    ++activeIdx;
-                }
-            }
-            return -1;
-        }
-
-        int CountActiveStackOverlays(object baseUrpData)
-        {
-            IList stack = getCameraStack(baseUrpData);
-            if (stack == null) return 0;
-            int activeCount = 0;
-            var typedList = stack as List<Camera>;
-            if (typedList != null)
-            {
-                int n = typedList.Count;
-                for (int i = 0; i < n; ++i)
-                {
-                    var overlay = typedList[i];
-                    if (!ReferenceEquals(overlay, null) && overlay != null && overlay.enabled)
-                        ++activeCount;
-                }
-            }
-            else
-            {
-                int n = stack.Count;
-                for (int i = 0; i < n; ++i)
-                {
-                    var overlay = stack[i] as Camera;
-                    if (!ReferenceEquals(overlay, null) && overlay != null && overlay.enabled)
-                        ++activeCount;
-                }
-            }
-            return activeCount;
+            return active;
         }
 
         object LookupUrpDataCached(Camera camera, int instanceId)

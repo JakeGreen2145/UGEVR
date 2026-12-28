@@ -109,8 +109,28 @@ internal static class DesktopRenderSuppressionChecks
             "V5 stop restores the desktop and preserves a foreign cap");
     }
 
-    // Replace only Unity package bindings. Exercise the same eligibility
-    // checks and camera cache used by the two production passes.
+    enum CameraRole { Base, Overlay }
+
+    sealed class UrpData : Component
+    {
+        public CameraRole renderType { get; set; }
+        public bool renderPostProcessing => false;
+        public bool clearDepth => true;
+        public System.Collections.Generic.List<Camera> cameraStack { get; } = new();
+    }
+
+    static class PipelineEvents
+    {
+        public static event Action<ScriptableRenderContext, Camera> beginCameraRendering, endCameraRendering;
+        public static void Draw(Camera camera)
+        {
+            beginCameraRendering?.Invoke(default, camera);
+            endCameraRendering?.Invoke(default, camera);
+        }
+    }
+
+    sealed class UniversalRenderPipelineAsset { }
+
     static void Set(object pass,string field,object value)
     {
         pass.GetType().GetField(field,BindingFlags.Instance|BindingFlags.NonPublic).SetValue(pass,value);
@@ -121,7 +141,7 @@ internal static class DesktopRenderSuppressionChecks
         var previous=GraphicsSettings.currentRenderPipeline;
         try
         {
-            var pipeline=GraphicsSettings.currentRenderPipeline=new object();
+            var pipeline=GraphicsSettings.currentRenderPipeline=new UniversalRenderPipelineAsset();
             var scene=Live();
             var overlay=Live();
             overlay.depth=1;
@@ -129,19 +149,79 @@ internal static class DesktopRenderSuppressionChecks
             overlay.cullingMask=32;
             overlay.transform.parent=scene.transform;
             overlay.transform.localRotation=new Quaternion(0,0,0,1);
-            var stack=new System.Collections.Generic.List<Camera> {overlay};
-            var urp=(UniversalCameraPass)RuntimeHelpers.GetUninitializedObject(typeof(UniversalCameraPass));
-            var data=new Component();
-            var extra=new Component();
-            Set(urp,"cachedBaseCamera",scene);
-            Set(urp,"cachedBaseData",data);
-            Set(urp,"cachedOverlayCamera",overlay);
-            Set(urp,"cachedOverlayData",extra);
-            Set(urp,"isBaseRenderType",(Func<object,bool>)(d=>ReferenceEquals(d,data)));
-            Set(urp,"isOverlayRenderType",(Func<object,bool>)(d=>ReferenceEquals(d,extra)));
-            Set(urp,"getStack",(Func<object,object>)(_=>stack));
-            Set(urp,"getPost",(Func<object,bool>)(_=>false));
-            Set(urp,"getClearDepth",(Func<object,bool>)(_=>true));
+            var data = new UrpData();
+            var stack = data.cameraStack;
+            stack.Add(overlay);
+            scene.AttachedComponents = new Component[] { data };
+            overlay.AttachedComponents = new Component[] { new UrpData { renderType = CameraRole.Overlay } };
+            var urp = new UniversalCameraPass(typeof(UrpData).AssemblyQualifiedName,
+                pipeline.GetType().FullName, typeof(PipelineEvents));
+            var config = new SrpCoordinatorConfig(true, false, false, false, enableOverlayStackStereo: true);
+            var bindings = new SrpBindingTargets { GraphicsSettingsType = typeof(GraphicsSettings), CameraType = typeof(Camera) };
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(config, bindings,
+                cameraStackClassifier: urp.Stack))
+            {
+                var target = new RenderTexture();
+                var projection = new Matrix4x4 { Marker = 81 };
+                var desktop = overlay.rect;
+                overlay.projectionMatrix = new Matrix4x4 { Marker = 63 };
+                overlay.cullingMatrix = new Matrix4x4 { Marker = 42 };
+                scene.rect = new Rect(0, 0, 1, 1);
+                var lease = default(SrpCoordinatorRuntimeHost.EyeLease);
+                bool cancel = false;
+                scene.RenderAction = () =>
+                {
+                    if (overlay.targetTexture != target || !overlay.AutomaticCulling || overlay.projectionMatrix.Marker != 81 ||
+                        overlay.worldToCameraMatrix.Marker != scene.worldToCameraMatrix.Marker || !host.HasActiveOverlayStackStereo)
+                        throw new Exception("URP drew an unprepared child");
+                    PipelineEvents.Draw(scene);
+                    if (cancel)
+                    {
+                        lease.Dispose();
+                        if (!Restored()) throw new Exception("Eye teardown left an overlay borrowed");
+                    }
+                    PipelineEvents.Draw(overlay);
+                };
+                void Render(int frame)
+                {
+                    using var pair = host.BeginPair(frame, scene, default, default, default, default, 0, 0, false);
+                    scene.targetTexture = target;
+                    lease = host.BeginEye(0, scene, frame, 0, 0, 0, false, false);
+                    try { urp.RenderStack(scene, null, pipeline, overlay, projection, lease); }
+                    finally { lease.Dispose(); scene.targetTexture = null; }
+                }
+                bool Restored() => !host.HasActiveOverlayStackStereo && overlay.targetTexture == null &&
+                    overlay.AutomaticView && overlay.projectionMatrix.Marker == 63 && overlay.cullingMatrix.Marker == 42 &&
+                    UnityValue.Same(overlay.rect, desktop);
+                for (int frame = 1; frame <= 10; ++frame) Render(frame);
+                long start = GC.GetAllocatedBytesForCurrentThread();
+                for (int frame = 11; frame <= 1010; ++frame) Render(frame);
+                long allocated = GC.GetAllocatedBytesForCurrentThread() - start;
+                check(allocated == 0 && host.OverlayStereoScopesApplied == 1010 && Restored(),
+                    "URP aligned child borrows once per eye, restores desktop state and allocated " + allocated + " bytes");
+                cancel = true;
+                bool rejected = false;
+                try { Render(1011); } catch (InvalidOperationException) { rejected = true; }
+                check(rejected && Restored(), "Revoking the URP eye inside a callback restores the child and rejects the draw");
+                scene.RenderAction = () => { PipelineEvents.Draw(scene); PipelineEvents.Draw(overlay); };
+                scene.targetTexture = target;
+                urp.RenderStack(scene, null, pipeline, overlay, projection);
+                check(Restored(), "URP stack works without the opt-in coordinator");
+                overlay.ProjectionSetter = matrix =>
+                {
+                    if (matrix.Marker == 81) scene.worldToCameraMatrix = new Matrix4x4 { Marker = 91 };
+                };
+                rejected = false;
+                try { urp.RenderStack(scene, null, pipeline, overlay, projection); }
+                catch (InvalidOperationException) { rejected = true; }
+                check(rejected && Restored(), "Reject a base view changed while applying the child projection");
+                overlay.ProjectionSetter = null;
+                scene.ResetWorldToCameraMatrix();
+                scene.targetTexture = null;
+                scene.RenderAction = null;
+                overlay.ResetProjectionMatrix();
+                overlay.ResetCullingMatrix();
+            }
             var scope=new DesktopRenderSuppression();
             void Borrow(ISrpDesktopPass pass,Camera child=null,ulong session=1)
             {

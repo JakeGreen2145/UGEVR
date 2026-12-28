@@ -230,7 +230,7 @@ public partial class Injector
                         var child = owner.viewport.Viewmodel;
                         if (child == null) throw new InvalidOperationException("Selected URP overlay disappeared.");
                         owner.universal.RenderStack(camera, eyeView, pairPipeline, child,
-                            EyeCameraProjection.Projection(optics[i], child.nearClipPlane, child.farClipPlane));
+                            EyeCameraProjection.Projection(optics[i], child.nearClipPlane, child.farClipPlane), srpEye);
                     }
                     else if (owner.universal != null) owner.universal.Render(camera, eyeView, pairPipeline);
                     else if (i == 0 && separateUi && captureAdmission.CaptureBeforeUi && owner.captureOpaqueLeft)

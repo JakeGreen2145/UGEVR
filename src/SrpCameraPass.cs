@@ -25,7 +25,7 @@ namespace Ugevr
         int phase;
         bool changed;
 
-        protected SrpCameraPass(string name, string cameraData, string assetType)
+        protected SrpCameraPass(string name, string cameraData, string assetType, Type manager = null)
         {
             if (Application.unityVersion != "2019.4.31f1")
                 throw new InvalidOperationException("The " + name + " 7 camera route requires Unity 2019.4.31f1.");
@@ -34,7 +34,7 @@ namespace Ugevr
             getCurrentPipeline = SrpReflection.BindPipelineGetter(typeof(UnityEngine.Rendering.GraphicsSettings), allowLegacy: false)
                 ?? throw new InvalidOperationException("Missing current render pipeline.");
             additional = Type.GetType(cameraData, true);
-            events = BindCameraEvents(null, camera => Observe(camera, 0), camera => Observe(camera, 1), true)
+            events = BindCameraEvents(manager, camera => Observe(camera, 0), camera => Observe(camera, 1), true)
                 ?? throw new InvalidOperationException("Missing or incompatible " + name + " camera event.");
         }
 

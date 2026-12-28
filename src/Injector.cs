@@ -297,7 +297,7 @@ public partial class Injector : BaseUnityPlugin
                     msg => Logger.LogWarning(msg));
                 srpCoordinator = SrpCoordinatorRuntimeHost.CreateForInjector(
                     srpConfig,
-                    Logger.LogWarning, Logger.LogInfo, isStacked);
+                    Logger.LogWarning, Logger.LogInfo, isStacked, universal?.Stack);
                 Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx=" + srpConfig.NeutralizePostFx +
                     " sharedCulling=" + srpConfig.SharedStereoCulling +
                     " shadowReuse=" + srpConfig.StereoShadowReuse +
