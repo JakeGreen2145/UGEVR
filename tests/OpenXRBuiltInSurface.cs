@@ -63,7 +63,14 @@ namespace UnityEngine.Rendering
 namespace UnityEngine
 {
     enum ColorSpace { Gamma, Linear, Uninitialized }
-    public struct Color { public float r,g,b,a; }
+    public struct Color { public float r,g,b,a; public static Color clear { get { return default(Color); } } }
+    static class GL
+    {
+        internal static void Clear(bool depth, bool color, Color value, float z)
+        {
+            throw new InvalidOperationException("Built-in eyes must never execute the SRP depth clear.");
+        }
+    }
     enum ShadowQuality { Disable }
     static class Time { internal static int frameCount = 1; internal static float timeScale = 1; }
     static class QualitySettings
