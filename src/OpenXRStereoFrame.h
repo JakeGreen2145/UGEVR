@@ -36,7 +36,7 @@ struct Swapchain final : ImageAdapter {
     XrSwapchain handle;
     std::optional<uint32_t> index;
 
-    Swapchain(const Dispatch& api, XrSwapchain chain) noexcept : xr(api), handle(chain) {}
+    Swapchain(const Dispatch& frameDispatch, XrSwapchain chain) noexcept : xr(frameDispatch), handle(chain) {}
 
     int32_t Acquire(uint32_t& value) noexcept override {
         XrSwapchainImageAcquireInfo info{XR_TYPE_SWAPCHAIN_IMAGE_ACQUIRE_INFO};
@@ -98,8 +98,8 @@ public:
     }
 
 protected:
-    StereoFrame(Dispatch api, Binding binding, uint64_t generation) noexcept
-        : xr(api), owner(binding), loop(*this, generation), color(xr, owner.color) {}
+    StereoFrame(Dispatch frameDispatch, Binding binding, uint64_t generation) noexcept
+        : xr(frameDispatch), owner(binding), loop(*this, generation), color(xr, owner.color) {}
 
     XrResult Enumerate(XrSwapchain chain, XrStructureType type, std::vector<Image>& table) const {
         uint32_t count = 0;

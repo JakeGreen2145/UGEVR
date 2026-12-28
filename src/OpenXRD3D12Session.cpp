@@ -190,8 +190,12 @@ XrResult D3D12Session::SampleInput(const Frame& frame) noexcept {
     if (!resources || !resources->input || status.state != XR_SESSION_STATE_FOCUSED)
         return XR_SESSION_NOT_FOCUSED;
     const auto result = resources->input->Sample(frame);
-    if (result == XR_SUCCESS || result == XR_SESSION_NOT_FOCUSED || !resources->frame) return result;
-    // All producers must retire a failed prediction exactly once.
+    if (result != XR_SUCCESS && result != XR_SESSION_NOT_FOCUSED) FailInput(frame, result);
+    return result;
+}
+
+void D3D12Session::FailInput(const Frame& frame, XrResult result) noexcept {
+    if (!resources || !resources->frame) return;
     if (result == XR_ERROR_INSTANCE_LOST || result == XR_ERROR_SESSION_LOST ||
         result == XR_ERROR_SESSION_NOT_RUNNING || result == XR_ERROR_HANDLE_INVALID) {
         resources->frame->AbandonPrediction();
@@ -199,7 +203,6 @@ XrResult D3D12Session::SampleInput(const Frame& frame) noexcept {
         (void)Finish(frame, nullptr);
     }
     if (!status.stopped) (void)Retire(Stage::Frame, result);
-    return result;
 }
 
 bool D3D12Session::RequestExit(PFN_xrRequestExitSession request) noexcept {
