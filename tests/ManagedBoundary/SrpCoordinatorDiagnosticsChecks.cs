@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Ugevr;
 using UnityEngine;
+using static SrpPairFixture;
 
 static class SrpCoordinatorDiagnosticsChecks
 {
@@ -47,11 +48,6 @@ static class SrpCoordinatorDiagnosticsChecks
         }
     }
 
-    sealed class MockCullConsumer : ISrpRightEyeCullConsumer
-    {
-        public bool ConsumeCullToken(ulong cullToken) => cullToken != 0;
-    }
-
     sealed class MockShadowHandoff : ISrpShadowMapHandoff
     {
         public bool HasCapturedShadowMaps { get; private set; }
@@ -68,25 +64,12 @@ static class SrpCoordinatorDiagnosticsChecks
         public static void Reset() { onPreRender = null; onPostRender = null; }
     }
 
-    sealed class MockUniversalRenderPipelineAsset { }
-    sealed class MockHDRenderPipelineAsset { }
-
     public static void Run(Action<bool, string> check)
     {
         var prevPipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
         try
         {
-            var targets = new SrpBindingTargets
-            {
-                GraphicsSettingsType = typeof(UnityEngine.Rendering.GraphicsSettings),
-                RenderPipelineManagerType = typeof(MockPollingOnlySrpManager),
-                CameraType = typeof(MockBuiltInCamera)
-            };
-
-            var leftPose = new RigidPose(new Position(-0.032, 1.6, 0), Orientation.Identity);
-            var rightPose = new RigidPose(new Position(+0.032, 1.6, 0), Orientation.Identity);
-            var leftF = EyeProjection.FromOpenVrRaw(-1.05, 0.88, -0.95, 0.98, 0.05, 250.0);
-            var rightF = EyeProjection.FromOpenVrRaw(-0.88, 1.05, -0.95, 0.98, 0.05, 250.0);
+            var targets = Bindings(typeof(MockPollingOnlySrpManager), typeof(MockBuiltInCamera));
 
             // 1. URP full diagnostics: Volume + RendererFeature + wired cull & shadow reuse + 0 B read allocs
             UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUniversalRenderPipelineAsset();
@@ -104,14 +87,14 @@ static class SrpCoordinatorDiagnosticsChecks
 
             var shadowSink = new UnityShadowCascadeSink(typeof(MockUrpCameraData), "renderShadows");
             shadowSink.Bind(urpData, new MockShadowHandoff());
-            var cullConsumer = new MockCullConsumer();
+            var cullConsumer = new MockRightEyeCullConsumer();
 
             var fullCfg = new SrpCoordinatorConfig(true, true, true, true);
             SrpCoordinatorRuntimeHost disposedHostRef;
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(fullCfg, targets, null, volScanner, null, featScanner))
             {
                 disposedHostRef = host;
-                using (var pair = host.BeginPair(1, urpCam, leftPose, leftF, rightPose, rightF, 80f, 4, false, cullConsumer))
+                using (var pair = BeginPair(host, 1, urpCam, cullConsumer))
                 {
                     using (var l = host.BeginEye(0, urpCam, 1, 80f, 4, 0xABCDUL, true, false, shadowSink))
                     {
@@ -178,7 +161,7 @@ static class SrpCoordinatorDiagnosticsChecks
                 var config = new SrpCoordinatorConfig(true, broad, false, false, enablePostFxSafetyGuard: true);
                 using var host = SrpCoordinatorRuntimeHost.CreateForTargets(config, targets, volumeScanner: scanner);
                 if (broad) host.PostFx.EnabledHazards = PostFxHazardKind.Vignette;
-                using (host.BeginPair(1, urpCam, leftPose, leftF, rightPose, rightF, 0, 0, false))
+                using (BeginPair(host, 1, urpCam, shadows: false))
                 {
                     for (int index = 0; index < 2; ++index)
                     {
@@ -192,13 +175,13 @@ static class SrpCoordinatorDiagnosticsChecks
                 }
                 long before = GC.GetAllocatedBytesForCurrentThread();
                 for (int i = 2; i < 102; ++i)
-                using (host.BeginPair(i, urpCam, leftPose, leftF, rightPose, rightF, 0, 0, false))
+                using (BeginPair(host, i, urpCam, shadows: false))
                 using (host.BeginEye(0, urpCam, i, 0, 0, 0, false, false)) { }
                 check(GC.GetAllocatedBytesForCurrentThread() == before && scans == 1 && host.PostFxScopesApplied == 102,
                     "Cached safety profiles allocate nothing across steady pairs");
                 host.InvalidatePostFxScan();
                 if (broad) host.PostFx.Catalog.AllowName(nameof(MockMotionBlur));
-                using (host.BeginPair(102, urpCam, leftPose, leftF, rightPose, rightF, 0, 0, false))
+                using (BeginPair(host, 102, urpCam, shadows: false))
                 using (host.BeginEye(0, urpCam, 102, 0, 0, 0, false, false))
                     check(scans == 2 && !vignette.active && blur.active == broad,
                         "Rescan respects the general policy's explicit allowlist");
@@ -206,7 +189,7 @@ static class SrpCoordinatorDiagnosticsChecks
 
             // Right-eye suppression owns a snapshot even though only the left eye updates cascades.
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(fullCfg, targets))
-            using (host.BeginPair(2, urpCam, leftPose, leftF, rightPose, rightF, 80f, 4, false, cullConsumer))
+            using (BeginPair(host, 2, urpCam, cullConsumer))
             {
                 using (var left = host.BeginEye(0, urpCam, 2, 80f, 4, 0xABCDUL, true, false, shadowSink))
                     left.CommitLeftEyeIfAuthorized();
@@ -233,7 +216,7 @@ static class SrpCoordinatorDiagnosticsChecks
 
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(postOnlyCfg, targets))
             {
-                using (var pair = host.BeginPair(5, builtInCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var pair = BeginPair(host, 5, builtInCam))
                 using (var l = host.BeginEye(0, builtInCam, 5, 80f, 4, 0UL, true, false)) { }
 
                 SrpCoordinatorDiagnostics faultDiag;
@@ -259,46 +242,19 @@ static class SrpCoordinatorDiagnosticsChecks
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(
                 postOnlyCfg, targets, null, null, null, null, msg => checkpointLogs.Add(msg), checkpointIntervalPairs: 3))
             {
-                for (int p = 1; p <= 6; ++p)
-                {
-                    using (var pair = host.BeginPair(p, cleanBuiltInCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
-                    {
-                        using (var l = host.BeginEye(0, cleanBuiltInCam, p, 80f, 4, 0UL, true, false)) { l.CommitLeftEyeIfAuthorized(); }
-                        using (var r = host.BeginEye(1, cleanBuiltInCam, p, 80f, 4, 0UL, true, false)) { }
-                    }
-                }
+                for (int p = 1; p <= 6; ++p) RenderPair(host, cleanBuiltInCam, p);
                 check(checkpointLogs.Count == 3,
                     "Built-in route emitted exactly 3 periodic checkpoints across 6 pairs (pairs 1, 3, 6), got " + checkpointLogs.Count);
                 check(checkpointLogs[0].Contains("pipeline=BuiltIn") && checkpointLogs[0].Contains("pairs=1") &&
                       checkpointLogs[1].Contains("pairs=3") && checkpointLogs[2].Contains("pairs=6"),
                     "Built-in checkpoints carry exact pair counts without duplicates");
-
-                // Verify 0 B allocation on non-checkpoint pairs (interval=10000 so no log fires during loop)
             }
 
+            // The first pair logs, subsequent pairs stay in the same checkpoint window.
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(
                 postOnlyCfg, targets, null, null, null, null, msg => checkpointLogs.Add(msg), checkpointIntervalPairs: 10000))
             {
-                // Warm up pair 1 (logs once) + pairs 2..10
-                for (int p = 1; p <= 10; ++p)
-                {
-                    using (var pair = host.BeginPair(p, cleanBuiltInCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
-                    {
-                        using (var l = host.BeginEye(0, cleanBuiltInCam, p, 80f, 4, 0UL, true, false)) { l.CommitLeftEyeIfAuthorized(); }
-                        using (var r = host.BeginEye(1, cleanBuiltInCam, p, 80f, 4, 0UL, true, false)) { }
-                    }
-                }
-                long before = GC.GetAllocatedBytesForCurrentThread();
-                for (int p = 11; p <= 110; ++p)
-                {
-                    using (var pair = host.BeginPair(p, cleanBuiltInCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
-                    {
-                        using (var l = host.BeginEye(0, cleanBuiltInCam, p, 80f, 4, 0UL, true, false)) { l.CommitLeftEyeIfAuthorized(); }
-                        using (var r = host.BeginEye(1, cleanBuiltInCam, p, 80f, 4, 0UL, true, false)) { }
-                    }
-                }
-                long after = GC.GetAllocatedBytesForCurrentThread();
-                check(after == before, "Expected 0 B allocated on non-checkpoint Built-in pairs, got " + (after - before));
+                CheckSteadyPairs(check, host, cleanBuiltInCam, start: 1, count: 100);
             }
         }
         finally
