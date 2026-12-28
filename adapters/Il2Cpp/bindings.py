@@ -231,7 +231,79 @@ def client_binding(source, client, status, init, diagnostics):
 """
 
 
+def session_bindings():
+    """Implement the session's typed partial methods. C# checks both signatures."""
+    source = Path(__file__).with_name("Il2CppVrSessionOrchestrator.cs").read_text(encoding="utf-8")
+    source = re.sub(r"//[^\n]*|/\*.*?\*/", "", source, flags=re.S)
+    init, = re.findall(r"struct Il2CppVrSessionInitResult\s*\{([^}]*)\}", source)
+    modules = dict(re.findall(r"public (UgevrIl2Cpp\w+Status) (\w+)Status;", init))
+    lines = ["public sealed partial class Il2CppVrSessionOrchestrator", "{"]
+    for status, module in modules.items():
+        # Native status numbers differ across DLLs, even for common failures.
+        names = ["Ok", "NotInitialized", "AlreadyInitialized", "ShuttingDown",
+                 "WrongThread", "InvalidArgument", "InvalidValue", "Busy"]
+        if module == "Stereo":
+            names.append("InFlightLeaseActive")
+        lines += [f"    static Il2CppVrSessionStatus MapStatus({status} value) => value switch", "    {"]
+        lines.extend(f"        {status}.{key} => Il2CppVrSessionStatus.{key}," for key in names)
+        lines += ["        _ => Il2CppVrSessionStatus.SubsystemFailed", "    };"]
+
+    aliases = {
+        "RestoreAllMounts": "RestoreAll",
+        "QueryGlobalDepthTextures": "QueryGlobalTextures",
+        "RestoreDepthCamera": "RestoreCamera",
+        "RestoreAllDepthCameras": "RestoreAllCameras",
+        "DiscoverActiveAudioListener": "DiscoverActiveListener",
+        "ReadAudioListenerPose": "ReadListenerPose",
+        "SyncActiveAudioListenerPose": "SyncActiveListenerPose",
+        "SyncAudioListenerPose": "SyncListenerPose",
+        "RestoreAudioListener": "RestoreListener",
+        "RestoreAllAudioListeners": "RestoreAllListeners",
+        "ReadTimeTelemetry": "ReadTelemetry",
+    }
+    # Only inspection and restoration may enter a draining subsystem.
+    during_drain = {
+        "InspectCanvas", "RestoreCanvas", "RestoreAllCanvases",
+        "ReadWorldPose", "ReadLocalPose", "RestoreMount",
+        "RestoreAllMounts", "ReadDepthTextureMode", "RestoreDepthCamera",
+        "RestoreAllDepthCameras", "ReadAudioListenerPose", "RestoreAudioListener",
+        "RestoreAllAudioListeners", "ReadTimeTelemetry", "RestoreFixedDeltaTime",
+    }
+    pattern = r"public partial Il2CppVrSessionStatus (\w+)\(([^)]*)\);"
+    routes = re.findall(pattern, source)
+    unused = (aliases.keys() | during_drain) - {name for name, _ in routes}
+    if unused:
+        raise ValueError(f"Unknown session routes: {sorted(unused)}")
+    for name, params in routes:
+        # Defaults belong to the partial declaration, never the implementation.
+        signature = ", ".join(" ".join(p.partition("=")[0].split()) for p in params.split(","))
+        arguments, outputs = [], []
+        (status, result), = re.findall(r"out (UgevrIl2Cpp\w+Status) (\w+)\b", signature)
+        module = modules[status]
+        target = module[0].lower() + module[1:]
+        for param in signature.split(", "):
+            kind, arg = param.rsplit(" ", 1)
+            modifier = kind.partition(" ")[0] if " " in kind else ""
+            value = f"{modifier} {arg}".strip()
+            if modifier == "out":
+                outputs.append(value)
+            if arg != result:
+                arguments.append(value)
+        allow = ", allowWhileDraining: true" if name in during_drain else ""
+        lines.append(f"""
+    public partial Il2CppVrSessionStatus {name}({signature})
+    {{
+        using var call = BeginCall(Il2CppVrSubsystemMask.{module}{allow});
+        if (!call.Admitted) return call.Reject({", ".join(outputs)});
+        {result} = {target}.{aliases.get(name, name)}({", ".join(arguments)});
+        return MapStatus({result});
+    }}""")
+    return "\n".join(lines) + "\n}\n"
+
+
 def bindings(client):
+    if client == "Il2CppVrSessionOrchestrator":
+        return session_bindings()
     if client == "Il2CppIcallBridge":
         return icall_bindings()
     module = client.removesuffix("Client")
