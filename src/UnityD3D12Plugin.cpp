@@ -68,6 +68,7 @@ struct VrsTicket {
     uintptr_t token{};
     uint64_t generation{};
     VrsEye eye{};
+    ugevr::vrs::GazeSample gaze{};
 };
 VrsTicket vrsTickets[32]{};
 uintptr_t lastVrsToken{};
@@ -105,7 +106,7 @@ struct PassSession {
         Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
         Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list;
         uint64_t fenceValue{};
-    } casSlots[4]{};
+    } casSlots[8]{};
     bool casFailed{};
     explicit PassSession(const UnityRecording& binding)
         : ham(binding.device.Get(), binding.fence.Get()),
@@ -226,9 +227,12 @@ void UNITY_INTERFACE_API RenderPass(int id, void* data) {
                     if (ok) {
                         cmd->fenceValue = receipt;
                         passes->cas.AdvanceRetire(nextFence, receipt);
+                    } else {
+                        passes->cas.DiscardRetire(nextFence);
                     }
                 } else {
                     cmd->list->Close();
+                    passes->cas.DiscardRetire(nextFence);
                 }
             }
         }
@@ -282,7 +286,8 @@ void UNITY_INTERFACE_API RenderVrs(int id, void* data) {
     const auto& eye = slot.eye;
     scene.Begin(list.Get(), token, eye.eye, eye.width, eye.height,
                 static_cast<ugevr::vrs::FoveationPreset>(eye.preset),
-                {eye.left, eye.right, eye.up, eye.down}, recording.fence->GetCompletedValue(), next);
+                {eye.left, eye.right, eye.up, eye.down}, recording.fence->GetCompletedValue(), next,
+                nullptr, slot.gaze);
 }
 
 void Invalidate(Result reason) {
@@ -877,15 +882,28 @@ bool UNITY_INTERFACE_API UgevrD3D12CasIsAvailable() {
     return EnsurePasses() && !passes->casFailed && passes->cas.Initialize();
 }
 
+bool UNITY_INTERFACE_API UgevrD3D12CasFailed() {
+    std::lock_guard lock(mutex);
+    return passes != nullptr && passes->casFailed;
+}
+
 RenderRequest UNITY_INTERFACE_API UgevrD3D12CasQueuePair(const Stereo* pair, float sharpness,
                                                         unsigned leftFlags, unsigned rightFlags) {
     std::lock_guard lock(mutex);
     if (!pair || !EnsurePasses() || passes->casFailed) return {};
     if ((leftFlags & ~7u) || (rightFlags & ~3u)) return {};
-    if ((leftFlags & kCasUnityStateTracked) &&
-        !(recording.v7 && recording.v7->ExecuteCommandList) &&
-        !(recording.v6 && recording.v6->ExecuteCommandList)) return {};
-    if (!passes->cas.PreparePair(*pair, leftFlags & 3u, rightFlags & 3u, QueuedPasses(false))) return {};
+    const unsigned queued = QueuedPasses(false);
+    if (leftFlags & kCasUnityStateTracked) {
+        if (!(recording.v7 && recording.v7->ExecuteCommandList) &&
+            !(recording.v6 && recording.v6->ExecuteCommandList)) return {};
+        const uint64_t completed = passes->fence ? passes->fence->GetCompletedValue() : UINT64_MAX;
+        if (completed == UINT64_MAX) return {};
+        unsigned freeSlots = 0;
+        for (const auto& candidate : passes->casSlots)
+            if (candidate.fenceValue <= completed) ++freeSlots;
+        if (freeSlots <= queued) return {};
+    }
+    if (!passes->cas.PreparePair(*pair, leftFlags & 3u, rightFlags & 3u, queued)) return {};
     PassTicket job{};
     job.sharpness = sharpness;
     job.leftFlags = leftFlags;
@@ -912,8 +930,7 @@ bool UNITY_INTERFACE_API UgevrD3D12VrsAvailable() {
     return !stopped && vrsSupported && (!retiringVrs || CollectVrs());
 }
 
-RenderRequest UNITY_INTERFACE_API UgevrD3D12VrsQueue(const VrsEye* eye) {
-    std::lock_guard lock(mutex);
+static RenderRequest QueueVrsEyeLocked(const VrsEye* eye, const ugevr::vrs::GazeSample& gaze) {
     if (!eye || stopped || !vrsSupported || (retiringVrs && !CollectVrs()) ||
         eye->eye > 1 || !eye->width || !eye->height ||
         eye->width > ugevr::vrs::kMaxRenderTargetDimension || eye->height > ugevr::vrs::kMaxRenderTargetDimension ||
@@ -923,9 +940,21 @@ RenderRequest UNITY_INTERFACE_API UgevrD3D12VrsQueue(const VrsEye* eye) {
     if (slot.token) return {};
     if (!vrsSession) vrsSession = new (std::nothrow) VrsSession(recording);
     if (!vrsSession) return {};
-    slot = {token, lastGeneration, *eye};
+    slot = {token, lastGeneration, *eye, gaze};
     lastVrsToken = token;
     return {RenderVrs, status.eventId + 1, reinterpret_cast<void*>(token)};
+}
+
+RenderRequest UNITY_INTERFACE_API UgevrD3D12VrsQueue(const VrsEye* eye) {
+    std::lock_guard lock(mutex);
+    return QueueVrsEyeLocked(eye, {});
+}
+
+RenderRequest UNITY_INTERFACE_API UgevrD3D12VrsQueueGaze(
+    const VrsEye* eye, float centerX, float centerY, float dirtyThreshold, bool tracked) {
+    std::lock_guard lock(mutex);
+    const auto gaze = ugevr::vrs::GazeSample::FromCenter(centerX, centerY, dirtyThreshold, tracked);
+    return QueueVrsEyeLocked(eye, gaze);
 }
 
 PluginStatus UNITY_INTERFACE_API UgevrD3D12Status() {

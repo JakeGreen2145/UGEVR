@@ -446,40 +446,52 @@ namespace Ugevr
             return true;
         }
 
-        void RenderEyeWithNativeHam(int i, RenderTexture target)
+        void RenderBuiltInEye(int i, RenderTexture target, Matrix4x4 projection, ID3D12VrsEyeBracket vrs, bool attachMotion)
         {
-            if (!NativeHam || !target)
-            {
-                eye.Render();
-                return;
-            }
-            IntPtr depth = target.GetNativeDepthBufferPtr();
-            if (depth == IntPtr.Zero)
-            {
-                eye.Render();
-                return;
-            }
-            if (hamCommands[i] == null)
-                hamCommands[i] = new CommandBuffer { name = "UGEVR D3D12 HAM" };
-            IntPtr hamTicket;
-            if (!S.HamQueue(hamCommands[i], (uint)i, depth, SystemInfo.usesReversedZBuffer, out hamTicket))
-            {
-                eye.Render();
-                return;
-            }
+            IntPtr hamTicket = IntPtr.Zero;
             CameraEvent hamEvent = eye.actualRenderingPath == RenderingPath.DeferredShading
                 ? CameraEvent.BeforeGBuffer
                 : CameraEvent.BeforeForwardOpaque;
+            bool hamAttached = false;
+            bool vrsActive = false;
+            bool motionAttached = false;
             bool rendered = false;
-            eye.AddCommandBuffer(hamEvent, hamCommands[i]);
             try
             {
+                // Attach native HAM BEFORE VRS on the same CameraEvent so HAM runs
+                // while VRS is unbound, then VRS binds right before opaque geometry draws.
+                if (NativeHam && target)
+                {
+                    IntPtr depth = target.GetNativeDepthBufferPtr();
+                    if (depth != IntPtr.Zero)
+                    {
+                        if (hamCommands[i] == null)
+                            hamCommands[i] = new CommandBuffer { name = "UGEVR D3D12 HAM" };
+                        if (S.HamQueue(hamCommands[i], (uint)i, depth, SystemInfo.usesReversedZBuffer, out hamTicket))
+                        {
+                            eye.AddCommandBuffer(hamEvent, hamCommands[i]);
+                            hamAttached = true;
+                        }
+                    }
+                }
+                if (vrs != null)
+                {
+                    vrs.BeginBuiltInEye(eye, i, projection);
+                    vrsActive = true;
+                }
+                if (attachMotion)
+                {
+                    eye.AddCommandBuffer(CameraEvent.BeforeImageEffects, capture);
+                    motionAttached = true;
+                }
                 eye.Render();
                 rendered = true;
             }
             finally
             {
-                eye.RemoveCommandBuffer(hamEvent, hamCommands[i]);
+                if (motionAttached) eye.RemoveCommandBuffer(CameraEvent.BeforeImageEffects, capture);
+                if (vrsActive) vrs.EndBuiltInEye();
+                if (hamAttached) eye.RemoveCommandBuffer(hamEvent, hamCommands[i]);
                 if (!rendered && hamTicket != IntPtr.Zero) S.CancelPass(hamTicket);
             }
         }
@@ -489,9 +501,7 @@ namespace Ugevr
             var vrs = VrsCamera;
             if (!warp)
             {
-                if (vrs != null) vrs.BeginBuiltInEye(eye, i, projection);
-                try { RenderEyeWithNativeHam(i, target); }
-                finally { if (vrs != null) vrs.EndBuiltInEye(); }
+                RenderBuiltInEye(i, target, projection, vrs, false);
                 return;
             }
             eye.depthTextureMode |= DepthTextureMode.Depth | DepthTextureMode.MotionVectors;
@@ -499,14 +509,7 @@ namespace Ugevr
             capture.Clear();
             capture.Blit(BuiltinRenderTextureType.MotionVectors, vectors[i]);
             capture.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
-            if (vrs != null) vrs.BeginBuiltInEye(eye, i, projection);
-            try
-            {
-                eye.AddCommandBuffer(CameraEvent.BeforeImageEffects, capture);
-                try { RenderEyeWithNativeHam(i, target); }
-                finally { eye.RemoveCommandBuffer(CameraEvent.BeforeImageEffects, capture); }
-            }
-            finally { if (vrs != null) vrs.EndBuiltInEye(); }
+            RenderBuiltInEye(i, target, projection, vrs, true);
             Observe(i, eye, projection);
         }
 

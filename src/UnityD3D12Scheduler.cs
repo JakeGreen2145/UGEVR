@@ -127,6 +127,9 @@ namespace Ugevr
         [return: MarshalAs(UnmanagedType.I1)]
         static extern bool UgevrD3D12CasIsAvailable();
         [DllImport(Library, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.I1)]
+        static extern bool UgevrD3D12CasFailed();
+        [DllImport(Library, ExactSpelling = true)]
         static extern Request UgevrD3D12CasQueuePair(ref Stereo pair, float sharpness, uint leftFlags, uint rightFlags);
         [DllImport(Library, ExactSpelling = true)]
         [return: MarshalAs(UnmanagedType.I1)]
@@ -154,6 +157,7 @@ namespace Ugevr
             {
                 RequireIssuer();
                 Bind();
+                commands.Clear();
                 var request = UgevrD3D12HamQueue(eye, depth, reversedZ);
                 if (!RecordPass(commands, request)) return false;
                 ticket = request.Token;
@@ -186,6 +190,13 @@ namespace Ugevr
         {
             if (stopping || IntPtr.Size != 8) return false;
             try { RequireIssuer(); Bind(); return UgevrD3D12CasIsAvailable(); }
+            catch (Exception) { return false; }
+        }
+
+        internal static bool CasFailed()
+        {
+            if (stopping || IntPtr.Size != 8) return false;
+            try { RequireIssuer(); return UgevrD3D12CasFailed(); }
             catch (Exception) { return false; }
         }
 

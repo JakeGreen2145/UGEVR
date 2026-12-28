@@ -234,8 +234,10 @@ public partial class Injector
             {
                 if (owner.disableOcclusionCulling) camera.useOcclusionCulling = false;
                 camera.targetTexture = target;
-                if (subRectActive && subRectWidth > 0 && subRectHeight > 0)
-                    camera.pixelRect = new Rect(0f, 0f, subRectWidth, subRectHeight);
+                if (subRectActive && subRectWidth > 0 && subRectHeight > 0 && target.width > 0 && target.height > 0)
+                    camera.rect = new Rect(0f, 0f,
+                        Math.Min(1f, (float)subRectWidth / target.width),
+                        Math.Min(1f, (float)subRectHeight / target.height));
                 else
                     camera.rect = new Rect(0, 0, 1, 1);
             }

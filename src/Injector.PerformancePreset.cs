@@ -132,5 +132,8 @@ public partial class Injector
             targetAntiAliasing,
             QualitySettings.antiAliasing,
             vrsActive);
+        // Fail closed in production until actual GPU-rendered sub-rect viewport bounds
+        // are independently verified on the target Unity version and render path.
+        context.ViewportParityVerified = false;
     }
 }

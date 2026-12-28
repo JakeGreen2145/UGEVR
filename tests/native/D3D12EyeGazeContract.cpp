@@ -47,10 +47,33 @@ static void CheckSceneEvents(ID3D12Device* device, ID3D12CommandQueue* queue) {
     CHECK(!scene.Restore(list.Get(), 4, &sink) && !scene.Drained(0) && !scene.Drained(UINT64_MAX));
     commands.Run(queue);
     CHECK(scene.Drained(commands.fence->GetCompletedValue()));
+    // Verify ETFR gaze flows through D3D12VrsScene::Begin into PrepareEye and falls back cleanly to FFR.
+    {
+        Commands etfrCmd(device);
+        ComPtr<ID3D12GraphicsCommandList5> etfrList;
+        OK(etfrCmd.list.As(&etfrList));
+        const auto tracked = GazeSample::FromCenter(0.25f, 0.75f, 0.005f, true);
+        CHECK(scene.Begin(etfrList.Get(), 12, 0, 1024, 1024, FoveationPreset::Balanced,
+                          {-0.8f, 0.8f, 0.8f, -0.8f}, 1, 2, &sink, tracked));
+        CHECK(scene.EyeUsedEtfr(0));
+        CHECK(scene.Restore(etfrList.Get(), 12, &sink));
+        etfrCmd.Run(queue);
+        CHECK(scene.Drained(2));
+
+        Commands ffrCmd(device);
+        ComPtr<ID3D12GraphicsCommandList5> ffrList;
+        OK(ffrCmd.list.As(&ffrList));
+        CHECK(scene.Begin(ffrList.Get(), 16, 0, 1024, 1024, FoveationPreset::Balanced,
+                          {-0.8f, 0.8f, 0.8f, -0.8f}, 2, 3, &sink, {}));
+        CHECK(!scene.EyeUsedEtfr(0));
+        CHECK(scene.Restore(ffrList.Get(), 16, &sink));
+        ffrCmd.Run(queue);
+        CHECK(scene.Drained(3));
+    }
     caps.tier2Supported = false;
     D3D12VrsScene unsupported(device, &caps);
     CHECK(!unsupported.Begin(list.Get(), 8, 0, 1024, 1024, FoveationPreset::Balanced,
-                             {-0.8f, 0.8f, 0.8f, -0.8f}, 1, 2, &sink) && trace.calls == 8);
+                             {-0.8f, 0.8f, 0.8f, -0.8f}, 1, 2, &sink) && trace.calls == 16);
 }
 
 static ComPtr<ID3DBlob> Shader(const char* source, const char* profile) {

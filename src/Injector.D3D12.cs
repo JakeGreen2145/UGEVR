@@ -157,14 +157,21 @@ public partial class Injector
             }
         }
 
-        if (!nativeUploaded && !resolved.Pipeline.IsBuiltIn)
+        if (!nativeUploaded)
         {
-            hiddenArea12 = new HiddenAreaMeshPass(openXRRequested, true,
-                msg => Logger.LogInfo(msg), resolved.Pipeline.Kind)
+            if (openXRRequested)
             {
-                ReportAvailability = resolved.ReportHiddenArea
-            };
-            eyes12.HiddenArea = hiddenArea12;
+                resolved.ReportHiddenArea("openxr_d3d12_no_mesh_source");
+            }
+            else if (!resolved.Pipeline.IsBuiltIn)
+            {
+                hiddenArea12 = new HiddenAreaMeshPass(false, true,
+                    msg => Logger.LogInfo(msg), resolved.Pipeline.Kind)
+                {
+                    ReportAvailability = resolved.ReportHiddenArea
+                };
+                eyes12.HiddenArea = hiddenArea12;
+            }
         }
     }
 
@@ -176,11 +183,14 @@ public partial class Injector
         if (vertexCount <= 0 || vertexCount > 65532) return false;
         var xy = new float[vertexCount * 2];
         System.Runtime.InteropServices.Marshal.Copy(mesh.pVertexData, xy, 0, xy.Length);
-        for (int i = 0; i < xy.Length; ++i)
+        for (int i = 0; i < xy.Length; i += 2)
         {
-            float ndc = 2f * xy[i] - 1f;
-            if (Single.IsNaN(ndc) || Single.IsInfinity(ndc)) return false;
-            xy[i] = ndc;
+            // OpenVR unit view coordinates are Y-up; D3D12 OpenVR submission uses inverted V bounds (1 -> 0).
+            float x = 2f * xy[i] - 1f;
+            float y = 2f * (1f - xy[i + 1]) - 1f;
+            if (Single.IsNaN(x) || Single.IsInfinity(x) || Single.IsNaN(y) || Single.IsInfinity(y)) return false;
+            xy[i] = x;
+            xy[i + 1] = y;
         }
         return S.HamUpload(eyeIndex, xy, 1ul);
     }
@@ -320,6 +330,13 @@ public partial class Injector
         }
         mono12.Prepare(eyes12.Input);
         Ready12();
+        if (S.CasFailed())
+        {
+            Logger.LogWarning("D3D12_CAS_RENDER_FAILED action=skip_frame_fallback_bilinear");
+            RefreshDynamicAdmission();
+            runtimePacing?.Suspend();
+            return false;
+        }
         return callbacks.Running;
     }
 

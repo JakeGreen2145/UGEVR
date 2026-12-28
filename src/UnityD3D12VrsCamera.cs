@@ -19,6 +19,10 @@ namespace Ugevr
         static extern bool UgevrD3D12VrsAvailable();
         [DllImport(Library, ExactSpelling = true)]
         static extern UnityD3D12Scheduler.Request UgevrD3D12VrsQueue(ref D3D12VrsSceneEye eye);
+        [DllImport(Library, ExactSpelling = true)]
+        static extern UnityD3D12Scheduler.Request UgevrD3D12VrsQueueGaze(
+            ref D3D12VrsSceneEye eye, float centerX, float centerY, float dirtyThreshold,
+            [MarshalAs(UnmanagedType.I1)] bool tracked);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl, ExactSpelling = true)]
         static extern int UgevrReadOpenXrGaze(out OpenXrGazeSample sample);
 
@@ -243,7 +247,25 @@ namespace Ugevr
             };
             try
             {
-                if (hook == null) request = UgevrD3D12VrsQueue(ref eye);
+                if (hook == null)
+                {
+                    if (eyeGazeEnabled && !gazeUnavailable)
+                    {
+                        var gaze = index == 0 ? leftGaze : rightGaze;
+                        try
+                        {
+                            request = UgevrD3D12VrsQueueGaze(ref eye, gaze.X, gaze.Y, gazeThreshold, gaze.Tracking);
+                        }
+                        catch (EntryPointNotFoundException)
+                        {
+                            request = UgevrD3D12VrsQueue(ref eye);
+                        }
+                    }
+                    else
+                    {
+                        request = UgevrD3D12VrsQueue(ref eye);
+                    }
+                }
                 else
                 {
                     request = hookedEvent;

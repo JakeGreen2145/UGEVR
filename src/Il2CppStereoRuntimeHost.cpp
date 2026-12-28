@@ -312,6 +312,9 @@ bool Il2CppStereoRuntimeHost::Upscale(const Il2CppEyeTextureDesc& native,
     target->lease = sub.leaseToken;
     sub.leftNativeTexturePtr = target->eyes[0].Get();
     sub.rightNativeTexturePtr = target->eyes[1].Get();
+    // Depth attachments remain at the scaled render extent; never expose mismatched depth dimensions.
+    sub.leftNativeDepthBufferPtr = nullptr;
+    sub.rightNativeDepthBufferPtr = nullptr;
     sub.width = native.width;
     sub.height = native.height;
     return true;

@@ -38,6 +38,11 @@ public:
         for (auto& flight : flights)
             if (flight.retire == previous) flight.retire = receipt;
     }
+    void DiscardRetire(uint64_t target) noexcept {
+        if (!target) return;
+        for (auto& flight : flights)
+            if (flight.retire == target) flight = {};
+    }
 };
 
 class D3D12SpatialUpscaler final : public RasterPass {
