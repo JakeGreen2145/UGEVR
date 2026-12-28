@@ -224,123 +224,113 @@ static class SrpHarmonyReuseHooksChecks
 
     sealed class FakeShadowTexture
     {
-        public readonly string Name;
         public int Stamp;
-        public int Width;
-        public int Height;
-        public bool Released;
-
-        public FakeShadowTexture(string name, int width, int height, int stamp)
+        public int width { get; }
+        public int height { get; }
+        public static bool FailCreate;
+        public static int Released;
+        public FakeShadowTexture(int width, int height, int depth)
         {
-            Name = name;
-            Width = width;
-            Height = height;
-            Stamp = stamp;
+            this.width = width;
+            this.height = height;
+        }
+        public FakeShadowTexture(string name, int width, int height, int stamp) : this(width, height, 24) => Stamp = stamp;
+        public bool Create() => !FailCreate;
+        public void Release() => ++Released;
+    }
+
+    // Match Unity's field order so a raw row-major copy would transpose this matrix.
+#pragma warning disable CS0649 // Populated by the Unity field adapter.
+    struct ShaderMatrix
+    {
+        public float m00, m10, m20, m30, m01, m11, m21, m31, m02, m12, m22, m32, m03, m13, m23, m33;
+    }
+
+#pragma warning restore CS0649
+    struct ShaderVector
+    {
+        public float x, y, z, w;
+        public ShaderVector(float x, float y, float z, float w)
+        { this.x = x; this.y = y; this.z = z; this.w = w; }
+    }
+
+    // Simulate only Unity's static API. All hook cases use the product bridge.
+    static class ShadowShader
+    {
+        static readonly Dictionary<string, int> ids = new();
+        static readonly Dictionary<int, FakeShadowTexture> textures = new();
+        static readonly Dictionary<int, ShaderVector> vectors = new();
+        internal static readonly List<ShaderMatrix> Matrices = new();
+
+        internal static UnityShaderShadowGlobalBridge Bind()
+        {
+            ids.Clear();
+            textures.Clear();
+            vectors.Clear();
+            Matrices.Clear();
+            return new UnityShaderShadowGlobalBridge(typeof(ShadowShader), typeof(ShadowShader),
+                typeof(FakeShadowTexture), typeof(FakeShadowTexture), typeof(ShaderMatrix), typeof(ShaderVector));
+        }
+
+        public static int PropertyToID(string name) => ids.TryGetValue(name, out int id) ? id : ids[name] = ids.Count + 1;
+        public static FakeShadowTexture GetGlobalTexture(int id) => textures.GetValueOrDefault(id);
+        public static Action BeforeTextureWrite;
+        public static void SetGlobalTexture(int id, FakeShadowTexture texture)
+        {
+            var before = BeforeTextureWrite;
+            BeforeTextureWrite = null;
+            before?.Invoke();
+            textures[id] = texture;
+        }
+        public static void CopyTexture(FakeShadowTexture source, FakeShadowTexture target) => target.Stamp = source.Stamp;
+        public static ShaderVector GetGlobalVector(int id) => vectors.GetValueOrDefault(id);
+        public static void SetGlobalVector(int id, ShaderVector value) => vectors[id] = value;
+        public static void GetGlobalMatrixArray(int id, List<ShaderMatrix> output) => output.AddRange(Matrices);
+        public static void SetGlobalMatrixArray(int id, List<ShaderMatrix> input)
+        {
+            Matrices.Clear();
+            Matrices.AddRange(input);
         }
     }
 
-    sealed class FakeShadowGlobalBridge : ISrpShadowGlobalBridge
+    static void CheckShadowBridge(Action<bool, string> check)
     {
-        readonly Dictionary<string, int> ids = new Dictionary<string, int>();
-        readonly Dictionary<int, object> textures = new Dictionary<int, object>();
-        readonly Dictionary<int, ShadowMatrix4x4[]> matrices = new Dictionary<int, ShadowMatrix4x4[]>();
-        readonly Dictionary<int, int> matrixCounts = new Dictionary<int, int>();
-        readonly Dictionary<int, ShadowVector4> vectors = new Dictionary<int, ShadowVector4>();
-        int nextId = 1;
-
-        public bool IsValid { get; set; } = true;
-        public int CopyCount { get; private set; }
-        public int ReleaseCount { get; private set; }
-
-        public int PropertyToId(string propertyName)
+        var bridge = ShadowShader.Bind();
+        var source = new FakeShadowTexture(512, 512, 24);
+        int texture = bridge.PropertyToId("_MainLightShadowmapTexture");
+        bridge.SetGlobalTexture(texture, source);
+        using var handoff = new UnitySrpShadowMapHandoff(bridge);
+        var matrices = new[] { new ShadowMatrix4x4(1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16) };
+        int id = bridge.PropertyToId("_MainLightWorldToShadow");
+        bridge.SetGlobalMatrixArray(id, matrices, 1);
+        var value = ShadowShader.Matrices[0];
+        check(value.m03 == 4 && value.m30 == 13 && value.m12 == 7, "Unity matrix fields keep row/column semantics");
+        var result = new ShadowMatrix4x4[1];
+        check(bridge.TryReadGlobalMatrixArray(id, result, out var count) && count == 1 && result[0].Equals(matrices[0]),
+            "All shadow matrix fields survive the Unity API round trip");
+        check(handoff.CaptureLeftEyeShadows(1), "Capture shadow before oversized replacement");
+        while (ShadowShader.Matrices.Count <= UnitySrpShadowMapHandoff.MaxShadowMatrices)
+            ShadowShader.Matrices.Add(value);
+        check(!handoff.BindCapturedShadowsForRightEye() && ReferenceEquals(bridge.GetGlobalTexture(texture), source),
+            "Never bind when the prior shadow matrices cannot be fully restored");
+        check(!handoff.CaptureLeftEyeShadows(1) && !handoff.HasCapturedShadowMaps,
+            "Oversized matrix arrays invalidate the old capture");
+        bridge.SetGlobalMatrixArray(id, matrices, 1);
+        int released = FakeShadowTexture.Released;
+        bridge.SetGlobalTexture(texture, new FakeShadowTexture(1024, 1024, 24));
+        FakeShadowTexture.FailCreate = true;
+        try
         {
-            int id;
-            if (!ids.TryGetValue(propertyName, out id))
-            {
-                id = nextId++;
-                ids[propertyName] = id;
-            }
-            return id;
+            check(!handoff.CaptureLeftEyeShadows(1) && FakeShadowTexture.Released == released + 2,
+                "A failed resize releases the old and failed targets without publishing a copy");
         }
-
-        public object GetGlobalTexture(int propertyId)
-        {
-            object tex;
-            return textures.TryGetValue(propertyId, out tex) ? tex : null;
-        }
-
-        public void SetGlobalTexture(int propertyId, object texture)
-        {
-            textures[propertyId] = texture;
-        }
-
-        public bool CopyShadowTexture(object sourceTexture, ref object capturedTarget)
-        {
-            var src = sourceTexture as FakeShadowTexture;
-            if (src == null) return false;
-            var dst = capturedTarget as FakeShadowTexture;
-            if (dst == null || dst.Width != src.Width || dst.Height != src.Height)
-            {
-                if (dst != null) dst.Released = true;
-                dst = new FakeShadowTexture("retained_" + src.Name, src.Width, src.Height, src.Stamp);
-                capturedTarget = dst;
-            }
-            else
-            {
-                dst.Stamp = src.Stamp;
-            }
-            ++CopyCount;
-            return true;
-        }
-
-        public void ReleaseShadowTexture(ref object capturedTarget)
-        {
-            var dst = capturedTarget as FakeShadowTexture;
-            if (dst != null)
-            {
-                dst.Released = true;
-                ++ReleaseCount;
-            }
-            capturedTarget = null;
-        }
-
-        public bool TryReadGlobalMatrixArray(int propertyId, ShadowMatrix4x4[] destination, out int count)
-        {
-            ShadowMatrix4x4[] src;
-            int srcCount;
-            if (!matrices.TryGetValue(propertyId, out src) || !matrixCounts.TryGetValue(propertyId, out srcCount))
-            {
-                count = 0;
-                return false;
-            }
-            int n = srcCount < destination.Length ? srcCount : destination.Length;
-            for (int i = 0; i < n; ++i) destination[i] = src[i];
-            count = n;
-            return true;
-        }
-
-        public void SetGlobalMatrixArray(int propertyId, ShadowMatrix4x4[] src, int count)
-        {
-            ShadowMatrix4x4[] dst;
-            if (!matrices.TryGetValue(propertyId, out dst) || dst.Length < count)
-            {
-                dst = new ShadowMatrix4x4[UnitySrpShadowMapHandoff.MaxShadowMatrices];
-                matrices[propertyId] = dst;
-            }
-            for (int i = 0; i < count; ++i) dst[i] = src[i];
-            matrixCounts[propertyId] = count;
-        }
-
-        public ShadowVector4 GetGlobalVector(int propertyId)
-        {
-            ShadowVector4 v;
-            return vectors.TryGetValue(propertyId, out v) ? v : default(ShadowVector4);
-        }
-
-        public void SetGlobalVector(int propertyId, ShadowVector4 value)
-        {
-            vectors[propertyId] = value;
-        }
+        finally { FakeShadowTexture.FailCreate = false; }
+        check(handoff.CaptureLeftEyeShadows(1), "A valid shadow capture recovers after failed target creation");
+        var prior = bridge.GetGlobalTexture(texture);
+        ShadowShader.BeforeTextureWrite = handoff.ReleaseCapturedShadows;
+        check(!handoff.BindCapturedShadowsForRightEye() && !handoff.HasBoundRightEye &&
+            !handoff.HasCapturedShadowMaps && ReferenceEquals(prior, bridge.GetGlobalTexture(texture)),
+            "Revocation inside a shader setter restores prior globals after that setter returns");
     }
 
     // --- Realistic Fake URP 7 Types (matching REA-verified Unity.RenderPipelines.Universal.Runtime.dll) ---
@@ -377,7 +367,7 @@ static class SrpHarmonyReuseHooksChecks
 
     struct FakeShadowData
     {
-        public FakeShadowGlobalBridge Bridge;
+        public ISrpShadowGlobalBridge Bridge;
         public int TexPropId;
         public int MatPropId;
     }
@@ -452,7 +442,7 @@ static class SrpHarmonyReuseHooksChecks
             CurrentLightData = new FakeLightData { mainLightIndex = 0, visibleLights = new FakeNativeArray<FakeVisibleLight>(defaultVisibleLights) };
         }
 
-        public void RenderTest(FakeShadowGlobalBridge bridge, int texPropId, int matPropId)
+        public void RenderTest(ISrpShadowGlobalBridge bridge, int texPropId, int matPropId)
         {
             var ctx = default(FakeScriptableRenderContext);
             var cull = default(FakeCullingResults);
@@ -467,11 +457,9 @@ static class SrpHarmonyReuseHooksChecks
             ref FakeLightData lightData,
             ref FakeShadowData shadowData)
         {
-            var hook = activeBackend != null ? activeBackend.Get(RenderMethod) : null;
-            if (hook != null && hook.PrefixInstanceRefLightData != null)
-                hook.PrefixInstanceRefLightData(this, ref lightData);
-            else if (hook != null && hook.PrefixInstance != null)
-                hook.PrefixInstance(this);
+            var hook = activeBackend?.Get(RenderMethod);
+            if (hook?.PrefixInstanceRefLightData != null) hook.PrefixInstanceRefLightData(this, ref lightData);
+            else hook?.PrefixInstance?.Invoke(this);
             Exception caught = null;
             try
             {
@@ -489,13 +477,12 @@ static class SrpHarmonyReuseHooksChecks
             }
             finally
             {
-                if (hook != null && hook.FinalizerInstanceEx != null)
-                    hook.FinalizerInstanceEx(this, caught);
+                hook?.FinalizerInstanceEx?.Invoke(this, caught);
             }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
-        void SetupMainLightShadowReceiverConstants(FakeShadowGlobalBridge bridge, int texPropId, int matPropId)
+        void SetupMainLightShadowReceiverConstants(ISrpShadowGlobalBridge bridge, int texPropId, int matPropId)
         {
             if (ThrowInReceiverConstants)
                 throw new InvalidOperationException("Simulated receiver constants exception");
@@ -536,9 +523,8 @@ static class SrpHarmonyReuseHooksChecks
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void RenderAdditionalShadowmapAtlas()
         {
-            var hook = activeBackend != null ? activeBackend.Get(RenderMethod) : null;
-            if (hook != null && hook.PrefixInstance != null)
-                hook.PrefixInstance(this);
+            var hook = activeBackend?.Get(RenderMethod);
+            hook?.PrefixInstance?.Invoke(this);
             Exception caught = null;
             try
             {
@@ -556,8 +542,7 @@ static class SrpHarmonyReuseHooksChecks
             }
             finally
             {
-                if (hook != null && hook.FinalizerInstanceEx != null)
-                    hook.FinalizerInstanceEx(this, caught);
+                hook?.FinalizerInstanceEx?.Invoke(this, caught);
             }
         }
 
@@ -586,7 +571,7 @@ static class SrpHarmonyReuseHooksChecks
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void Render(FakeScriptableRenderContext context, Camera[] cameras)
         {
-            var hook = activeBackend != null ? activeBackend.Get(RenderMethod) : null;
+            var hook = activeBackend?.Get(RenderMethod);
             if (hook != null && hook.PrefixVoid != null)
                 hook.PrefixVoid();
             Exception caught = null;
@@ -607,8 +592,7 @@ static class SrpHarmonyReuseHooksChecks
             }
             finally
             {
-                if (hook != null && hook.FinalizerEx != null)
-                    hook.FinalizerEx(caught);
+                hook?.FinalizerEx?.Invoke(caught);
             }
         }
 
@@ -616,7 +600,7 @@ static class SrpHarmonyReuseHooksChecks
         public void RenderSingleCamera(FakeScriptableRenderContext context, CameraData cameraData, bool anyPostProcessing)
         {
             var p = new FakeScriptableCullingParameters { CullingMask = cameraData.camera != null ? cameraData.camera.cullingMask : -1 };
-            var hook = activeBackend != null ? activeBackend.Get(RenderSingleMethod) : null;
+            var hook = activeBackend?.Get(RenderSingleMethod);
             FakeCullingResults res;
             if (hook != null && hook.CullInterceptor is UrpCullCallInterceptor<FakeScriptableRenderContext, FakeScriptableCullingParameters, FakeCullingResults>.CullDelegate intercept)
                 res = intercept(ref context, ref p);
@@ -651,7 +635,7 @@ static class SrpHarmonyReuseHooksChecks
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static void SetLayoutOverride(Action<FakeModernXRLayout, Camera> action)
         {
-            var hook = activeBackend != null ? activeBackend.Get(SetLayoutOverrideMethod) : null;
+            var hook = activeBackend?.Get(SetLayoutOverrideMethod);
             if (hook != null && hook.PrefixBoolArg0 != null && !hook.PrefixBoolArg0(action))
                 return;
             CurrentOverride = action;
@@ -686,7 +670,7 @@ static class SrpHarmonyReuseHooksChecks
         [MethodImpl(MethodImplOptions.NoInlining)]
         internal static void SetCustomLayout(CustomLayout cb)
         {
-            var hook = activeBackend != null ? activeBackend.Get(SetCustomLayoutMethod) : null;
+            var hook = activeBackend?.Get(SetCustomLayoutMethod);
             if (hook != null && ((hook.PrefixBoolArg0 != null && !hook.PrefixBoolArg0(cb)) ||
                                  (hook.PrefixBoolInstance != null && !hook.PrefixBoolInstance(cb))))
                 return;
@@ -782,7 +766,7 @@ static class SrpHarmonyReuseHooksChecks
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void RenderShadows(FakeScriptableRenderContext ctx, FakeCommandBuffer cmd, FakeCullingResults cull, FakeHDCamera hdCamera)
         {
-            var hook = activeBackend != null ? activeBackend.Get(RenderShadowsMethod) : null;
+            var hook = activeBackend?.Get(RenderShadowsMethod);
             bool runOriginal = true;
             if (hook != null && hook.PrefixBoolInstanceCullArg != null)
                 runOriginal = hook.PrefixBoolInstanceCullArg(this, cull, hdCamera);
@@ -794,18 +778,15 @@ static class SrpHarmonyReuseHooksChecks
                 ++m_CascadeAtlas.DrawCount;
                 ++m_Atlas.DrawCount;
             }
-            if (hook != null && hook.PostfixInstanceCullArgRunOriginal != null)
-                hook.PostfixInstanceCullArgRunOriginal(this, cull, hdCamera, runOriginal);
-            else if (hook != null && hook.PostfixInstanceCullArg != null)
-                hook.PostfixInstanceCullArg(this, cull, hdCamera);
-            else if (hook != null && hook.PostfixInstanceArg != null)
-                hook.PostfixInstanceArg(this, hdCamera);
+            if (hook?.PostfixInstanceCullArgRunOriginal != null) hook.PostfixInstanceCullArgRunOriginal(this, cull, hdCamera, runOriginal);
+            else if (hook?.PostfixInstanceCullArg != null) hook.PostfixInstanceCullArg(this, cull, hdCamera);
+            else hook?.PostfixInstanceArg?.Invoke(this, hdCamera);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void SyncData()
         {
-            var hook = activeBackend != null ? activeBackend.Get(SyncDataMethod) : null;
+            var hook = activeBackend?.Get(SyncDataMethod);
             if (hook != null && hook.PrefixBoolInstance != null && !hook.PrefixBoolInstance(this))
                 return;
             ++SyncDataCalls;
@@ -855,7 +836,7 @@ static class SrpHarmonyReuseHooksChecks
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void RenderShadowMaps(FakeScriptableRenderContext ctx, FakeCommandBuffer cmd, FakeCullingResults cull, FakeHDCamera hdCamera)
         {
-            var hook = activeBackend != null ? activeBackend.Get(RenderShadowMapsMethod) : null;
+            var hook = activeBackend?.Get(RenderShadowMapsMethod);
             Exception caught = null;
             try
             {
@@ -870,8 +851,7 @@ static class SrpHarmonyReuseHooksChecks
             }
             finally
             {
-                if (hook != null && hook.FinalizerEx != null)
-                    hook.FinalizerEx(caught);
+                hook?.FinalizerEx?.Invoke(caught);
             }
         }
 
@@ -896,7 +876,7 @@ static class SrpHarmonyReuseHooksChecks
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void Render(FakeScriptableRenderContext context, Camera[] cameras)
         {
-            var hook = activeBackend != null ? activeBackend.Get(RenderMethod) : null;
+            var hook = activeBackend?.Get(RenderMethod);
             if (hook != null && hook.PrefixVoid != null)
                 hook.PrefixVoid();
             Exception caught = null;
@@ -932,8 +912,7 @@ static class SrpHarmonyReuseHooksChecks
             }
             finally
             {
-                if (hook != null && hook.FinalizerEx != null)
-                    hook.FinalizerEx(caught);
+                hook?.FinalizerEx?.Invoke(caught);
             }
         }
 
@@ -1039,20 +1018,8 @@ static class SrpHarmonyReuseHooksChecks
         }
     }
 
-    sealed class FakeCamRelHDShadowManager
+    abstract class BufferedShadowManager
     {
-        static readonly MethodInfo RenderShadowsMethod = typeof(FakeCamRelHDShadowManager).GetMethod("RenderShadows");
-        static readonly MethodInfo SyncDataMethod = typeof(FakeCamRelHDShadowManager).GetMethod("SyncData");
-
-        public int m_ShadowRequestCount = 4;
-        public int m_CascadeCount = 3;
-        public FakeHDShadowRequest[] m_ShadowRequests = new[]
-        {
-            new FakeHDShadowRequest { lightIndex = 0, shadowIndex = 0, shadowMapType = FakeHDShadowMapType.CascadedDirectional },
-            new FakeHDShadowRequest { lightIndex = 0, shadowIndex = 1, shadowMapType = FakeHDShadowMapType.CascadedDirectional },
-            new FakeHDShadowRequest { lightIndex = 0, shadowIndex = 2, shadowMapType = FakeHDShadowMapType.CascadedDirectional },
-            new FakeHDShadowRequest { lightIndex = 0, shadowIndex = 3, shadowMapType = FakeHDShadowMapType.CascadedDirectional }
-        };
         public List<FakeHDShadowData> m_ShadowDatas = new List<FakeHDShadowData>(4)
         {
             default(FakeHDShadowData), default(FakeHDShadowData), default(FakeHDShadowData), default(FakeHDShadowData)
@@ -1061,14 +1028,6 @@ static class SrpHarmonyReuseHooksChecks
         public FakeCamRelHDDirectionalShadowData[] m_CachedDirectionalShadowData = new FakeCamRelHDDirectionalShadowData[1];
         public FakeTypedComputeBuffer m_ShadowDataBuffer = new FakeTypedComputeBuffer();
         public FakeTypedComputeBuffer m_DirectionalShadowDataBuffer = new FakeTypedComputeBuffer();
-        public FakeHDShadowAtlas m_CascadeAtlas = new FakeHDShadowAtlas();
-        public FakeHDShadowAtlas m_Atlas = new FakeHDShadowAtlas();
-
-        public int RenderShadowsCalls;
-        public int SyncDataCalls;
-        public int BindResourcesCalls;
-        public bool ThrowInSyncData;
-        public bool ExternalPrefixSkipsRenderShadows;
 
         public unsafe void SetCascadeSphere(int cascadeIndex, float cx, float cy, float cz, float radius)
         {
@@ -1082,10 +1041,41 @@ static class SrpHarmonyReuseHooksChecks
             }
         }
 
+        protected void Upload()
+        {
+            m_ShadowDataBuffer.SetData(m_ShadowDatas);
+            m_CachedDirectionalShadowData[0] = m_DirectionalShadowData;
+            m_DirectionalShadowDataBuffer.SetData(m_CachedDirectionalShadowData);
+        }
+    }
+
+    sealed class FakeCamRelHDShadowManager : BufferedShadowManager
+    {
+        static readonly MethodInfo RenderShadowsMethod = typeof(FakeCamRelHDShadowManager).GetMethod("RenderShadows");
+        static readonly MethodInfo SyncDataMethod = typeof(FakeCamRelHDShadowManager).GetMethod("SyncData");
+
+        public int m_ShadowRequestCount = 4;
+        public int m_CascadeCount = 3;
+        public FakeHDShadowRequest[] m_ShadowRequests = new[]
+        {
+            new FakeHDShadowRequest { lightIndex = 0, shadowIndex = 0, shadowMapType = FakeHDShadowMapType.CascadedDirectional },
+            new FakeHDShadowRequest { lightIndex = 0, shadowIndex = 1, shadowMapType = FakeHDShadowMapType.CascadedDirectional },
+            new FakeHDShadowRequest { lightIndex = 0, shadowIndex = 2, shadowMapType = FakeHDShadowMapType.CascadedDirectional },
+            new FakeHDShadowRequest { lightIndex = 0, shadowIndex = 3, shadowMapType = FakeHDShadowMapType.CascadedDirectional }
+        };
+        public FakeHDShadowAtlas m_CascadeAtlas = new FakeHDShadowAtlas();
+        public FakeHDShadowAtlas m_Atlas = new FakeHDShadowAtlas();
+
+        public int RenderShadowsCalls;
+        public int SyncDataCalls;
+        public int BindResourcesCalls;
+        public bool ThrowInSyncData;
+        public bool ExternalPrefixSkipsRenderShadows;
+
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void RenderShadows(FakeScriptableRenderContext ctx, FakeCommandBuffer cmd, FakeCullingResults cull, FakeCamRelHDCamera hdCamera)
         {
-            var hook = activeBackend != null ? activeBackend.Get(RenderShadowsMethod) : null;
+            var hook = activeBackend?.Get(RenderShadowsMethod);
             bool runOriginal = !ExternalPrefixSkipsRenderShadows;
             if (runOriginal && hook != null && hook.PrefixBoolInstanceCullArg != null)
                 runOriginal = hook.PrefixBoolInstanceCullArg(this, cull, hdCamera);
@@ -1095,26 +1085,21 @@ static class SrpHarmonyReuseHooksChecks
                 ++m_CascadeAtlas.DrawCount;
                 ++m_Atlas.DrawCount;
             }
-            if (hook != null && hook.PostfixInstanceCullArgRunOriginal != null)
-                hook.PostfixInstanceCullArgRunOriginal(this, cull, hdCamera, runOriginal);
-            else if (hook != null && hook.PostfixInstanceCullArg != null)
-                hook.PostfixInstanceCullArg(this, cull, hdCamera);
+            if (hook?.PostfixInstanceCullArgRunOriginal != null) hook.PostfixInstanceCullArgRunOriginal(this, cull, hdCamera, runOriginal);
+            else hook?.PostfixInstanceCullArg?.Invoke(this, cull, hdCamera);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void SyncData()
         {
-            var hook = activeBackend != null ? activeBackend.Get(SyncDataMethod) : null;
+            var hook = activeBackend?.Get(SyncDataMethod);
             if (hook != null && hook.PrefixBoolInstance != null && !hook.PrefixBoolInstance(this))
                 return;
             if (ThrowInSyncData)
                 throw new InvalidOperationException("Simulated camera-relative SyncData exception");
             ++SyncDataCalls;
-            m_ShadowDataBuffer.SetData(m_ShadowDatas);
-            m_CachedDirectionalShadowData[0] = m_DirectionalShadowData;
-            m_DirectionalShadowDataBuffer.SetData(m_CachedDirectionalShadowData);
-            if (hook != null && hook.PostfixInstance != null)
-                hook.PostfixInstance(this);
+            Upload();
+            hook?.PostfixInstance?.Invoke(this);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1140,7 +1125,7 @@ static class SrpHarmonyReuseHooksChecks
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void RenderShadowMaps(FakeScriptableRenderContext ctx, FakeCommandBuffer cmd, FakeCullingResults cull, FakeCamRelHDCamera hdCamera)
         {
-            var hook = activeBackend != null ? activeBackend.Get(RenderShadowMapsMethod) : null;
+            var hook = activeBackend?.Get(RenderShadowMapsMethod);
             Exception caught = null;
             try
             {
@@ -1155,8 +1140,7 @@ static class SrpHarmonyReuseHooksChecks
             }
             finally
             {
-                if (hook != null && hook.FinalizerEx != null)
-                    hook.FinalizerEx(caught);
+                hook?.FinalizerEx?.Invoke(caught);
             }
         }
 
@@ -1357,8 +1341,7 @@ static class SrpHarmonyReuseHooksChecks
                             typed(passData, ctx);
                     }
                     // Harmony runs Postfixes whenever no exception was thrown, passing __runOriginal.
-                    if (hook != null && hook.PostfixArg0RunOriginal != null)
-                        hook.PostfixArg0RunOriginal(data, runOriginal);
+                    hook?.PostfixArg0RunOriginal?.Invoke(data, runOriginal);
                 }
                 catch (Exception ex)
                 {
@@ -1368,8 +1351,7 @@ static class SrpHarmonyReuseHooksChecks
                 }
                 finally
                 {
-                    if (hook != null && hook.FinalizerInstanceEx != null)
-                        hook.FinalizerInstanceEx(data, caught);
+                    hook?.FinalizerInstanceEx?.Invoke(data, caught);
                 }
             }
             finally
@@ -1442,16 +1424,15 @@ static class SrpHarmonyReuseHooksChecks
                 ++data.ownerAtlas.DrawCount;
             });
 
-            var hook = activeBackend != null ? activeBackend.Get(RenderShadowMapsMethod) : null;
-            if (hook != null && hook.PostfixInstance != null)
-                hook.PostfixInstance(this);
+            var hook = activeBackend?.Get(RenderShadowMapsMethod);
+            hook?.PostfixInstance?.Invoke(this);
             return handle;
         }
     }
 
     sealed class FakeHdrp14DynamicShadowAtlas : FakeHdrp14ShadowAtlas { }
 
-    sealed class FakeHdrp14ShadowManager
+    sealed class FakeHdrp14ShadowManager : BufferedShadowManager
     {
         static readonly MethodInfo PrepareGpuMethod = typeof(FakeHdrp14ShadowManager).GetMethod("PrepareGPUShadowDatas");
         static readonly MethodInfo RenderShadowsMethod = typeof(FakeHdrp14ShadowManager).GetMethod("RenderShadows");
@@ -1465,14 +1446,6 @@ static class SrpHarmonyReuseHooksChecks
             new FakeHdrp14ShadowRequest { lightIndex = 0, shadowIndex = 2, shadowMapType = FakeHDShadowMapType.CascadedDirectional },
             new FakeHdrp14ShadowRequest { lightIndex = 0, shadowIndex = 3, shadowMapType = FakeHDShadowMapType.CascadedDirectional }
         };
-        public List<FakeHDShadowData> m_ShadowDatas = new List<FakeHDShadowData>(4)
-        {
-            default(FakeHDShadowData), default(FakeHDShadowData), default(FakeHDShadowData), default(FakeHDShadowData)
-        };
-        public FakeCamRelHDDirectionalShadowData m_DirectionalShadowData = default(FakeCamRelHDDirectionalShadowData);
-        public FakeCamRelHDDirectionalShadowData[] m_CachedDirectionalShadowData = new FakeCamRelHDDirectionalShadowData[1];
-        public FakeTypedComputeBuffer m_ShadowDataBuffer = new FakeTypedComputeBuffer();
-        public FakeTypedComputeBuffer m_DirectionalShadowDataBuffer = new FakeTypedComputeBuffer();
         public FakeHdrp14DynamicShadowAtlas m_CascadeAtlas = new FakeHdrp14DynamicShadowAtlas();
         public FakeHdrp14DynamicShadowAtlas m_Atlas = new FakeHdrp14DynamicShadowAtlas();
 
@@ -1486,29 +1459,14 @@ static class SrpHarmonyReuseHooksChecks
                 m_CascadeAtlas.Requests.Add(m_ShadowRequests[i]);
         }
 
-        public unsafe void SetCascadeSphere(int cascadeIndex, float cx, float cy, float cz, float radius)
-        {
-            fixed (float* p = m_DirectionalShadowData.sphereCascades)
-            {
-                int o = cascadeIndex * 4;
-                p[o + 0] = cx;
-                p[o + 1] = cy;
-                p[o + 2] = cz;
-                p[o + 3] = radius * radius;
-            }
-        }
-
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void PrepareGPUShadowDatas(FakeCullingResults cullResults, FakeHdrp14Camera camera)
         {
             ++PrepareGpuCalls;
-            m_ShadowDataBuffer.SetData(m_ShadowDatas);
-            m_CachedDirectionalShadowData[0] = m_DirectionalShadowData;
-            m_DirectionalShadowDataBuffer.SetData(m_CachedDirectionalShadowData);
+            Upload();
 
-            var hook = activeBackend != null ? activeBackend.Get(PrepareGpuMethod) : null;
-            if (hook != null && hook.PostfixInstanceCullArg != null)
-                hook.PostfixInstanceCullArg(this, cullResults, camera);
+            var hook = activeBackend?.Get(PrepareGpuMethod);
+            hook?.PostfixInstanceCullArg?.Invoke(this, cullResults, camera);
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
@@ -1525,17 +1483,15 @@ static class SrpHarmonyReuseHooksChecks
             FakeCullingResults cullResults,
             ref FakeHdrp14ShadowResult result)
         {
-            var hook = activeBackend != null ? activeBackend.Get(RenderShadowsMethod) : null;
-            if (hook != null && hook.PrefixInstanceArg != null)
-                hook.PrefixInstanceArg(this, hdCamera);
+            var hook = activeBackend?.Get(RenderShadowsMethod);
+            hook?.PrefixInstanceArg?.Invoke(this, hdCamera);
 
             ++RenderShadowsCalls;
             var frameSettings = new FakeHdrp14FrameSettings { ShadowsEnabled = true };
             if (m_ShadowRequestCount > 0 && m_CascadeAtlas.Requests.Count > 0)
                 result.directionalShadowResult = m_CascadeAtlas.RenderShadowMaps(renderGraph, cullResults, in globalCB, frameSettings, "Directional Light Shadows rendering");
 
-            if (hook != null && hook.PostfixInstanceArg != null)
-                hook.PostfixInstanceArg(this, hdCamera);
+            hook?.PostfixInstanceArg?.Invoke(this, hdCamera);
         }
     }
 
@@ -1584,7 +1540,7 @@ static class SrpHarmonyReuseHooksChecks
         [MethodImpl(MethodImplOptions.NoInlining)]
         public void Render(FakeScriptableRenderContext renderContext, List<Camera> cameras)
         {
-            var hook = activeBackend != null ? activeBackend.Get(RenderListMethod) : null;
+            var hook = activeBackend?.Get(RenderListMethod);
             if (hook != null && hook.PrefixVoid != null)
                 hook.PrefixVoid();
             Exception caught = null;
@@ -1629,15 +1585,14 @@ static class SrpHarmonyReuseHooksChecks
             }
             finally
             {
-                if (hook != null && hook.FinalizerEx != null)
-                    hook.FinalizerEx(caught);
+                hook?.FinalizerEx?.Invoke(caught);
             }
         }
 
         [MethodImpl(MethodImplOptions.NoInlining)]
         bool PrepareAndCullCamera(Camera camera, FakeHdrp14Camera hdCamera, FakeScriptableRenderContext renderContext, ref FakeHdrp14CullingResults results)
         {
-            var hook = activeBackend != null ? activeBackend.Get(PrepareAndCullMethod) : null;
+            var hook = activeBackend?.Get(PrepareAndCullMethod);
             var intercept = hook != null
                 ? hook.CullInterceptor as HdrpTryCullInterceptor<FakeHdrp14Camera, FakeScriptableRenderContext, FakeHdrp14SkyManager, FakeScriptableCullingParameters, FakeHDRenderPipelineAsset, FakeHdrp14CullingResults>.TryCullDelegate
                 : null;
@@ -1661,7 +1616,7 @@ static class SrpHarmonyReuseHooksChecks
             FakeCullingResults cullResults,
             FakeCommandBuffer cmd)
         {
-            var hook = activeBackend != null ? activeBackend.Get(ExecuteRgMethod) : null;
+            var hook = activeBackend?.Get(ExecuteRgMethod);
             Exception caught = null;
             try
             {
@@ -1682,8 +1637,7 @@ static class SrpHarmonyReuseHooksChecks
             }
             finally
             {
-                if (hook != null && hook.FinalizerEx != null)
-                    hook.FinalizerEx(caught);
+                hook?.FinalizerEx?.Invoke(caught);
             }
         }
 
@@ -1783,6 +1737,7 @@ static class SrpHarmonyReuseHooksChecks
         activeBackend = new TestSrpHookBackend();
         try
         {
+            CheckShadowBridge(check);
             CheckCullHandleLifetime(check);
             RunUrpEndToEndChecks(check);
             RunHdrpEndToEndChecks(check);
@@ -1920,6 +1875,23 @@ static class SrpHarmonyReuseHooksChecks
         finally { setCallback(null); }
     }
 
+    static SrpStereoReuseInstaller InstallHdrp(SrpCoordinatorConfig config, ISrpShadowGlobalBridge globals,
+        Type pipeline, Type manager, Type camera, Type shader = null, Type xr = null, Type pass = null) =>
+        SrpStereoReuseInstaller.TryInstallInternal(config, true, false, shadowGlobalBridgeOverride: globals,
+            hookBackendOverride: activeBackend, hdrpPipelineTypeOverride: pipeline, hdrpShadowManagerTypeOverride: manager,
+            hdrpCameraTypeOverride: camera, hdrpShaderConfigTypeOverride: shader,
+            hdrpXrSystemTypeOverride: xr, hdrpXrPassTypeOverride: pass);
+
+    static SrpStereoReuseInstaller InstallUrp(SrpCoordinatorConfig config, ISrpShadowGlobalBridge globals,
+        Type pipeline, Type main, Type renderPipelineManager = null, Type urpAdditionalLightsPass = null,
+        Type modernXrSystem = null, Type modernXrPass = null, bool stacked = false, Action<string> log = null) =>
+        SrpStereoReuseInstaller.TryInstallInternal(config, true, stacked, log, shadowGlobalBridgeOverride: globals,
+            hookBackendOverride: activeBackend, urpMainLightPassTypeOverride: main, urpPipelineTypeOverride: pipeline,
+            urpAdditionalLightsPassTypeOverride: urpAdditionalLightsPass, renderPipelineManagerTypeOverride: renderPipelineManager,
+            scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext), cullingResultsTypeOverride: typeof(FakeCullingResults),
+            cullingParametersTypeOverride: typeof(FakeScriptableCullingParameters), cameraTypeOverride: typeof(FakeSrpCameraApi),
+            modernXrSystemTypeOverride: modernXrSystem, modernXrPassTypeOverride: modernXrPass);
+
     static void RunUrpEndToEndChecks(Action<bool, string> check)
     {
         var urpAsset = new FakeUniversalRenderPipelineAsset();
@@ -1931,30 +1903,16 @@ static class SrpHarmonyReuseHooksChecks
         check(!capture.End(8) && !capture.Suppress(camera),
             "Rejecting a mismatched pair generation also invalidates the captured atlas");
 
-        var globalBridge = new FakeShadowGlobalBridge();
+        var globalBridge = ShadowShader.Bind();
         int mainTexId = globalBridge.PropertyToId("_MainLightShadowmapTexture");
         int mainMatId = globalBridge.PropertyToId("_MainLightWorldToShadow");
 
         var cfg = new SrpCoordinatorConfig(true, false, true, true);
-        using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
-            cfg,
-            true,
-            false,
-            null,
-            null,
-            null,
-            globalBridge,
-            activeBackend,
-            renderPipelineManagerTypeOverride: typeof(MockPollingOnlySrpManager),
-            urpMainLightPassTypeOverride: typeof(FakeMainLightShadowCasterPass),
-            urpAdditionalLightsPassTypeOverride: typeof(FakeAdditionalLightsShadowCasterPass),
-            urpPipelineTypeOverride: typeof(FakeUniversalRenderPipeline),
-            scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
-            cullingResultsTypeOverride: typeof(FakeCullingResults),
-            cullingParametersTypeOverride: typeof(FakeScriptableCullingParameters),
-            cameraTypeOverride: typeof(FakeSrpCameraApi),
-            modernXrSystemTypeOverride: typeof(FakeModernXRSystem),
-            modernXrPassTypeOverride: typeof(FakeModernXRPass)))
+        using (var installer = InstallUrp(cfg, globalBridge, typeof(FakeUniversalRenderPipeline), typeof(FakeMainLightShadowCasterPass),
+            renderPipelineManager: typeof(MockPollingOnlySrpManager),
+            urpAdditionalLightsPass: typeof(FakeAdditionalLightsShadowCasterPass),
+            modernXrSystem: typeof(FakeModernXRSystem),
+            modernXrPass: typeof(FakeModernXRPass)))
         {
             check(installer != null && installer.IsActive && installer.CullInstalled && installer.ShadowInstalled,
                 "URP installer activates both shadow and cull hooks");
@@ -2267,47 +2225,25 @@ static class SrpHarmonyReuseHooksChecks
         var hdrpAsset = new FakeHDRenderPipelineAsset();
         UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = hdrpAsset;
 
-        var globalBridge = new FakeShadowGlobalBridge();
+        var globalBridge = ShadowShader.Bind();
         int atlasPropId = globalBridge.PropertyToId("_ShadowmapAtlas");
         globalBridge.SetGlobalTexture(atlasPropId, new FakeShadowTexture("hdrp_atlas", 4096, 4096, 55));
 
         var cfg = new SrpCoordinatorConfig(true, false, true, true);
         // Camera-relative HDRP missing required mainViewConstants / m_ShadowDatas fields MUST fail closed!
-        using (var camRelInstaller = SrpStereoReuseInstaller.TryInstallInternal(
-            new SrpCoordinatorConfig(true, false, false, true),
-            true,
-            false,
-            null,
-            null,
-            null,
-            globalBridge,
-            activeBackend,
-            hdrpPipelineTypeOverride: typeof(FakeHDRenderPipeline),
-            hdrpShadowManagerTypeOverride: typeof(FakeHDShadowManager),
-            hdrpCameraTypeOverride: typeof(FakeHDCamera),
-            hdrpXrSystemTypeOverride: typeof(FakeHdrpXRSystem),
-            hdrpXrPassTypeOverride: typeof(FakeHdrpXRPass),
-            hdrpShaderConfigTypeOverride: typeof(FakeHdrpCameraRelativeShaderConfig)))
+        using (var camRelInstaller = InstallHdrp(new SrpCoordinatorConfig(true, false, false, true), globalBridge,
+            typeof(FakeHDRenderPipeline),
+            typeof(FakeHDShadowManager), typeof(FakeHDCamera), typeof(FakeHdrpCameraRelativeShaderConfig),
+            typeof(FakeHdrpXRSystem), typeof(FakeHdrpXRPass)))
         {
             check(camRelInstaller == null && activeBackend.ActivePatchCount == 0,
                 "Camera-relative HDRP lacking mainViewConstants / m_ShadowDatas fails closed for shadow reuse");
         }
 
-        using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
-            cfg,
-            true,
-            false,
-            null,
-            null,
-            null,
-            globalBridge,
-            activeBackend,
-            hdrpPipelineTypeOverride: typeof(FakeHDRenderPipeline),
-            hdrpShadowManagerTypeOverride: typeof(FakeHDShadowManager),
-            hdrpCameraTypeOverride: typeof(FakeHDCamera),
-            hdrpXrSystemTypeOverride: typeof(FakeHdrpXRSystem),
-            hdrpXrPassTypeOverride: typeof(FakeHdrpXRPass),
-            hdrpShaderConfigTypeOverride: typeof(FakeHdrpShaderConfig)))
+        using (var installer = InstallHdrp(cfg, globalBridge,
+            typeof(FakeHDRenderPipeline),
+            typeof(FakeHDShadowManager), typeof(FakeHDCamera), typeof(FakeHdrpShaderConfig),
+            typeof(FakeHdrpXRSystem), typeof(FakeHdrpXRPass)))
         {
             check(installer != null && installer.IsActive && installer.CullInstalled && installer.ShadowInstalled,
                 "HDRP installer activates both shadow and cull hooks");
@@ -2778,23 +2714,13 @@ static class SrpHarmonyReuseHooksChecks
     {
         var hdrpAsset = new FakeHDRenderPipelineAsset();
         UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = hdrpAsset;
-        var globalBridge = new FakeShadowGlobalBridge();
+        var globalBridge = ShadowShader.Bind();
         globalBridge.SetGlobalTexture(globalBridge.PropertyToId("_ShadowmapAtlas"), new FakeShadowTexture("hdrp_camrel_atlas", 4096, 4096, 56));
         var cfg = new SrpCoordinatorConfig(true, false, false, true);
 
-        using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
-            cfg,
-            true,
-            false,
-            null,
-            null,
-            null,
-            globalBridge,
-            activeBackend,
-            hdrpPipelineTypeOverride: typeof(FakeCamRelHDRenderPipeline),
-            hdrpShadowManagerTypeOverride: typeof(FakeCamRelHDShadowManager),
-            hdrpCameraTypeOverride: typeof(FakeCamRelHDCamera),
-            hdrpShaderConfigTypeOverride: typeof(FakeHdrpCameraRelativeShaderConfig)))
+        using (var installer = InstallHdrp(cfg, globalBridge,
+            typeof(FakeCamRelHDRenderPipeline),
+            typeof(FakeCamRelHDShadowManager), typeof(FakeCamRelHDCamera), typeof(FakeHdrpCameraRelativeShaderConfig)))
         {
             check(installer != null && installer.IsActive && installer.ShadowInstalled,
                 "Camera-relative HDRP 7 installer activates shadow reuse cleanly");
@@ -2992,24 +2918,14 @@ static class SrpHarmonyReuseHooksChecks
     {
         var hdrpAsset = new FakeHDRenderPipelineAsset();
         UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = hdrpAsset;
-        var globalBridge = new FakeShadowGlobalBridge();
+        var globalBridge = ShadowShader.Bind();
         globalBridge.SetGlobalTexture(globalBridge.PropertyToId("_ShadowmapAtlas"), new FakeShadowTexture("hdrp14_rg_atlas", 2048, 2048, 77));
         var cfg = new SrpCoordinatorConfig(true, false, true, true);
 
         // 1. Broken HDRP 14 RenderGraph missing RenderShadowMaps lambda fails closed with 0 leaked patches!
-        using (var broken = SrpStereoReuseInstaller.TryInstallInternal(
-            new SrpCoordinatorConfig(true, false, false, true),
-            true,
-            false,
-            null,
-            null,
-            null,
-            globalBridge,
-            activeBackend,
-            hdrpPipelineTypeOverride: typeof(FakeHdrp14RenderPipeline),
-            hdrpShadowManagerTypeOverride: typeof(BrokenHdrp14ShadowManager),
-            hdrpCameraTypeOverride: typeof(FakeHdrp14Camera),
-            hdrpShaderConfigTypeOverride: typeof(FakeHdrpCameraRelativeShaderConfig)))
+        using (var broken = InstallHdrp(new SrpCoordinatorConfig(true, false, false, true), globalBridge,
+            typeof(FakeHdrp14RenderPipeline),
+            typeof(BrokenHdrp14ShadowManager), typeof(FakeHdrp14Camera), typeof(FakeHdrpCameraRelativeShaderConfig)))
         {
             check(broken == null && activeBackend.ActivePatchCount == 0,
                 "HDRP 14 RenderGraph without matching RenderShadowMaps RenderFunc lambda fails closed with 0 leaked patches");
@@ -3043,21 +2959,10 @@ static class SrpHarmonyReuseHooksChecks
 
         // 1c. Pooled class HDCullingResults containing uncopyable DecalSystem.CullResult refuses cull reuse
         //     (never dropping decals or aliasing) while RenderGraph shadow reuse still installs independently!
-        using (var withDecals = SrpStereoReuseInstaller.TryInstallInternal(
-            cfg,
-            true,
-            false,
-            null,
-            null,
-            null,
-            globalBridge,
-            activeBackend,
-            hdrpPipelineTypeOverride: typeof(FakeHdrp14RenderPipelineWithDecals),
-            hdrpShadowManagerTypeOverride: typeof(FakeHdrp14ShadowManager),
-            hdrpCameraTypeOverride: typeof(FakeHdrp14Camera),
-            hdrpXrSystemTypeOverride: typeof(FakeModernXRSystem),
-            hdrpXrPassTypeOverride: typeof(FakeModernXRPass),
-            hdrpShaderConfigTypeOverride: typeof(FakeHdrpCameraRelativeShaderConfig)))
+        using (var withDecals = InstallHdrp(cfg, globalBridge,
+            typeof(FakeHdrp14RenderPipelineWithDecals),
+            typeof(FakeHdrp14ShadowManager), typeof(FakeHdrp14Camera), typeof(FakeHdrpCameraRelativeShaderConfig),
+            typeof(FakeModernXRSystem), typeof(FakeModernXRPass)))
         {
             check(withDecals != null && !withDecals.CullInstalled && withDecals.ShadowInstalled,
                 "Pooled HDRP 14 HDCullingResults with uncopyable decalCullResults fails closed for culling while keeping RenderGraph shadow reuse active");
@@ -3066,21 +2971,10 @@ static class SrpHarmonyReuseHooksChecks
             "Disposing HDRP 14 installer with failed-closed decal culling leaves 0 leaked patches");
 
         // 2. Full HDRP 14 (Lethal Company IL contract): RenderGraph camera-relative shadow reuse + PrepareAndCullCamera class culling!
-        using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
-            cfg,
-            true,
-            false,
-            null,
-            null,
-            null,
-            globalBridge,
-            activeBackend,
-            hdrpPipelineTypeOverride: typeof(FakeHdrp14RenderPipeline),
-            hdrpShadowManagerTypeOverride: typeof(FakeHdrp14ShadowManager),
-            hdrpCameraTypeOverride: typeof(FakeHdrp14Camera),
-            hdrpXrSystemTypeOverride: typeof(FakeModernXRSystem),
-            hdrpXrPassTypeOverride: typeof(FakeModernXRPass),
-            hdrpShaderConfigTypeOverride: typeof(FakeHdrpCameraRelativeShaderConfig)))
+        using (var installer = InstallHdrp(cfg, globalBridge,
+            typeof(FakeHdrp14RenderPipeline),
+            typeof(FakeHdrp14ShadowManager), typeof(FakeHdrp14Camera), typeof(FakeHdrpCameraRelativeShaderConfig),
+            typeof(FakeModernXRSystem), typeof(FakeModernXRPass)))
         {
             check(installer != null && installer.IsActive && installer.ShadowInstalled && installer.CullInstalled,
                 "HDRP 14 installer activates BOTH RenderGraph shadow reuse and PrepareAndCullCamera cull bridge");
@@ -3422,27 +3316,13 @@ static class SrpHarmonyReuseHooksChecks
 
     static void RunFailClosedAndLifecycleChecks(Action<bool, string> check)
     {
-        var globalBridge = new FakeShadowGlobalBridge();
+        var globalBridge = ShadowShader.Bind();
         var cfg = new SrpCoordinatorConfig(true, false, true, true);
 
         // 1. Incompatible / missing signatures fail closed cleanly without throwing
         var urpAsset = new FakeUniversalRenderPipelineAsset();
         UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = urpAsset;
-        using (var badUrp = SrpStereoReuseInstaller.TryInstallInternal(
-            cfg,
-            true,
-            false,
-            null,
-            null,
-            null,
-            globalBridge,
-            activeBackend,
-            urpMainLightPassTypeOverride: typeof(IncompatibleMainLightPass),
-            urpPipelineTypeOverride: typeof(IncompatibleHdrpPipeline),
-            scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
-            cullingResultsTypeOverride: typeof(FakeCullingResults),
-            cullingParametersTypeOverride: typeof(FakeScriptableCullingParameters),
-            cameraTypeOverride: typeof(FakeSrpCameraApi)))
+        using (var badUrp = InstallUrp(cfg, globalBridge, typeof(IncompatibleHdrpPipeline), typeof(IncompatibleMainLightPass)))
         {
             check(badUrp == null && activeBackend.ActivePatchCount == 0,
                 "Incompatible URP signatures fail closed and return null without throwing or leaking patches");
@@ -3453,20 +3333,10 @@ static class SrpHarmonyReuseHooksChecks
 
         var hdrpAsset = new FakeHDRenderPipelineAsset();
         UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = hdrpAsset;
-        using (var badHdrp = SrpStereoReuseInstaller.TryInstallInternal(
-            cfg,
-            true,
-            false,
-            null,
-            null,
-            null,
-            globalBridge,
-            activeBackend,
-            hdrpPipelineTypeOverride: typeof(IncompatibleHdrpPipeline),
-            hdrpShadowManagerTypeOverride: typeof(IncompatibleMainLightPass),
-            hdrpCameraTypeOverride: typeof(IncompatibleMainLightPass),
-            hdrpXrSystemTypeOverride: typeof(IncompatibleMainLightPass),
-            hdrpXrPassTypeOverride: typeof(IncompatibleMainLightPass)))
+        using (var badHdrp = InstallHdrp(cfg, globalBridge,
+            typeof(IncompatibleHdrpPipeline),
+            typeof(IncompatibleMainLightPass), typeof(IncompatibleMainLightPass),
+            xr: typeof(IncompatibleMainLightPass), pass: typeof(IncompatibleMainLightPass)))
         {
             check(badHdrp == null && activeBackend.ActivePatchCount == 0,
                 "Incompatible HDRP signatures fail closed and return null without throwing or leaking patches");
@@ -3485,15 +3355,9 @@ static class SrpHarmonyReuseHooksChecks
 
         // 3. Stacked URP refuses reuse installation
         UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = urpAsset;
-        check(SrpStereoReuseInstaller.TryInstallInternal(
-            cfg, true, true, null, null, null, globalBridge, activeBackend,
-            renderPipelineManagerTypeOverride: typeof(MockPollingOnlySrpManager),
-            urpMainLightPassTypeOverride: typeof(FakeMainLightShadowCasterPass),
-            urpPipelineTypeOverride: typeof(FakeUniversalRenderPipeline),
-            scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
-            cullingResultsTypeOverride: typeof(FakeCullingResults),
-            cullingParametersTypeOverride: typeof(FakeScriptableCullingParameters),
-            cameraTypeOverride: typeof(FakeSrpCameraApi)) == null,
+        check(InstallUrp(cfg, globalBridge, typeof(FakeUniversalRenderPipeline), typeof(FakeMainLightShadowCasterPass),
+            stacked: true,
+            renderPipelineManager: typeof(MockPollingOnlySrpManager)) == null,
             "Stacked URP refuses automatic stereo reuse installation");
 
         activeBackend.FailAfterRegistration = true;
@@ -3503,27 +3367,14 @@ static class SrpHarmonyReuseHooksChecks
             check(!activeBackend.FailAfterRegistration && failed == null && activeBackend.ActivePatchCount == 0,
                 "Rollback removes a patch even when the backend throws after registration");
 
-        var failedInstaller = SrpStereoReuseInstaller.TryInstallInternal(
-            cfg, true, false, _ => throw new InvalidOperationException("log failure"), null, null, globalBridge, activeBackend,
-            urpMainLightPassTypeOverride: typeof(FakeMainLightShadowCasterPass),
-            urpPipelineTypeOverride: typeof(FakeUniversalRenderPipeline),
-            scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
-            cullingResultsTypeOverride: typeof(FakeCullingResults),
-            cullingParametersTypeOverride: typeof(FakeScriptableCullingParameters),
-            cameraTypeOverride: typeof(FakeSrpCameraApi));
+        var failedInstaller = InstallUrp(cfg, globalBridge, typeof(FakeUniversalRenderPipeline), typeof(FakeMainLightShadowCasterPass),
+            log: _ => throw new InvalidOperationException("log failure"));
         check(failedInstaller == null && SrpRendererHooks.CurrentHooks == null && activeBackend.ActivePatchCount == 0,
             "Installer rolls back registration and Harmony patches after a late failure");
 
         // 4. Pipeline asset swap triggers clean disposal & unpatch
-        var swappedInstaller = SrpStereoReuseInstaller.TryInstallInternal(
-            cfg, true, false, null, null, null, globalBridge, activeBackend,
-            renderPipelineManagerTypeOverride: typeof(MockPollingOnlySrpManager),
-            urpMainLightPassTypeOverride: typeof(FakeMainLightShadowCasterPass),
-            urpPipelineTypeOverride: typeof(FakeUniversalRenderPipeline),
-            scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
-            cullingResultsTypeOverride: typeof(FakeCullingResults),
-            cullingParametersTypeOverride: typeof(FakeScriptableCullingParameters),
-            cameraTypeOverride: typeof(FakeSrpCameraApi));
+        var swappedInstaller = InstallUrp(cfg, globalBridge, typeof(FakeUniversalRenderPipeline), typeof(FakeMainLightShadowCasterPass),
+            renderPipelineManager: typeof(MockPollingOnlySrpManager));
         check(swappedInstaller != null && swappedInstaller.IsActive && activeBackend.ActivePatchCount > 0,
             "URP installer active prior to pipeline asset swap");
 
