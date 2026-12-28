@@ -63,6 +63,7 @@ internal sealed record HostedCapabilities(HostedCapability RenderTargets, Hosted
 }
 
 internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataState, int? MetadataHeaderVersion, bool PartialInterop,
+    string[] UnhollowerFiles,
     string[] MissingLoaderFiles, string[] UnverifiedLoaderFiles, InteropMethod[] InteropMethods,
     HostedCapabilities HostedCapabilities)
 {
@@ -73,6 +74,12 @@ internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataS
     public bool LaunchSupported => false;
     internal bool Candidate => ExportPairObserved && MetadataHeaderVersion.HasValue;
     internal const string Host = "BepInEx/core/BepInEx.Unity.IL2CPP.dll";
+    internal const string LegacyHost = "BepInEx/core/BepInEx.IL2CPP.dll";
+    internal static readonly string[] UnhollowerPaths =
+    [
+        LegacyHost, "BepInEx/core/UnhollowerBaseLib.dll", "BepInEx/core/UnhollowerRuntimeLib.dll",
+        "BepInEx/unhollowed/UnityEngine.CoreModule.dll", "BepInEx/unhollowed/Il2Cppmscorlib.dll"
+    ];
     static readonly Dictionary<string, string> ProbeFiles = new()
     {
         [Host] = "e46b8d51d34f09317897ad0797302055e193c5fdad7dd2cac8710c41c28a76b7",
@@ -90,6 +97,7 @@ internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataS
         ArtifactFacts? native = null, metadata = null, interop = null;
         int interopCount = 0;
         bool host = false, partialCandidate = false;
+        List<string> unhollower = [];
         for (int i = 0; i < files.Count; ++i)
         {
             var a = files[i];
@@ -111,14 +119,16 @@ internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataS
             if (a.State != "absent")
             {
                 if (a.Path == Host) host = true;
-                if (a.Role == "interop_wrapper_candidate" ||
+                if (a.Role == "unhollower_candidate") unhollower.Add(a.Path);
+                if (a.Role == "interop_wrapper_candidate" || a.Path == "BepInEx/interop/Il2Cppmscorlib.dll" ||
                     a.Path.StartsWith("BepInEx/core/Il2CppInterop.", StringComparison.Ordinal))
                     partialCandidate = true;
             }
         }
-        bool partial = !host && partialCandidate;
+        bool legacyHost = unhollower.Contains(LegacyHost);
+        bool partial = (!host && partialCandidate) || (!legacyHost && unhollower.Count != 0);
         if (native is null or { State: "absent" } && metadata is null or { State: "absent" } &&
-            !host && !partial) return null;
+            !host && !legacyHost && !partial) return null;
         if (interopCount > 1) throw new InvalidOperationException("Sequence contains more than one matching element");
 
         var byPath = new Dictionary<string, ArtifactFacts>(files.Count, StringComparer.Ordinal);
@@ -128,7 +138,8 @@ internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataS
             if (ProbeFiles.ContainsKey(a.Path) && !byPath.TryAdd(a.Path, a))
                 throw new InvalidOperationException("Sequence contains more than one matching element");
         }
-        var exports = native?.Pe?.RetainedExportNames ?? [];
+        var exports = native is { State: "observed", Pe: { Managed: null, ImageKind: "dll" } }
+            ? native.Pe.RetainedExportNames : [];
         List<string> missing = [], unverified = [];
         foreach (var (path, hash) in ProbeFiles)
         {
@@ -138,7 +149,7 @@ internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataS
         }
         var surface = interop?.Pe?.Managed?.Interop ?? InteropInspection.Unavailable();
         return new(Array.IndexOf(exports, "il2cpp_domain_get") >= 0 && Array.IndexOf(exports, "il2cpp_runtime_invoke") >= 0,
-            metadata?.State ?? "not_inspected", metadata?.Il2CppMetadataVersion, partial,
+            metadata?.State ?? "not_inspected", metadata?.Il2CppMetadataVersion, partial, unhollower.ToArray(),
             missing.ToArray(), unverified.ToArray(), surface.Methods, HostedCapabilities.Describe(surface));
     }
 }
@@ -314,7 +325,9 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
             (_, _, { ExportPairObserved: true, MetadataHeaderVersion: null }) =>
                 ("il2cpp_metadata_unavailable", $"Metadata {il2cpp.MetadataState}. Verify the matching <game>_Data/il2cpp_data/Metadata/global-metadata.dat from this build and inspect again. IL2CPP launch remains unsupported."),
             (_, _, { MetadataHeaderVersion: not null, ExportPairObserved: false }) =>
-                ("il2cpp_exports_unavailable", "Verify the matching GameAssembly.dll and its il2cpp_domain_get and il2cpp_runtime_invoke exports. Metadata alone cannot establish launch support."),
+                ("il2cpp_exports_unavailable", "Verify the matching native GameAssembly.dll and its il2cpp_domain_get and il2cpp_runtime_invoke exports. Metadata alone cannot establish launch support."),
+            (_, _, { Candidate: true, UnhollowerFiles.Length: > 0 }) => ("il2cpp_host_unavailable",
+                "IL2CPP launch is unsupported. Unhollower files belong to a different loader family from the diagnostic-only hosted chart. Leave the existing installation intact and select a validated x64 Mono build."),
             (_, _, { Candidate: true }) => ("il2cpp_host_unavailable",
                 $"IL2CPP launch is unsupported. Select a validated x64 Mono build. {il2cpp.DiagnosticLoader} is diagnostic-only for {il2cpp.DiagnosticPlayer}. Do not replace the installed loader."),
             (_, _, not null) => ("il2cpp_unconfirmed", "Verify GameAssembly.dll and global-metadata.dat belong to this player. Select a validated x64 Mono build for launch."),

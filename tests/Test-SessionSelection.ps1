@@ -22,7 +22,15 @@ function Write-Fixture($Name, $Fields) {
         "$($entry.Key): " + (ConvertTo-Json -Compress -InputObject $entry.Value)
     }
     Set-Content -LiteralPath "$folder/fixture.tmp" -Value $lines -Encoding utf8NoBOM
-    [IO.File]::Move("$folder/fixture.tmp", "$folder/$Name.yaml", $true)
+    # wait-session may still have the previous receipt open on Windows.
+    # Keep publication atomic and bound the retry as in Test-Frontend.ps1.
+    for ($attempt = 0; ; $attempt++) {
+        try { [IO.File]::Move("$folder/fixture.tmp", "$folder/$Name.yaml", $true); break }
+        catch [IO.IOException], [UnauthorizedAccessException] {
+            if ($attempt -ge 9) { throw }
+            Start-Sleep -Milliseconds 20
+        }
+    }
 }
 function Get-FixtureSnapshot {
     $items = foreach ($item in Get-ChildItem -LiteralPath $folder -Force | Sort-Object Name) {

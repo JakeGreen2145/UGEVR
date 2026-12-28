@@ -4,6 +4,25 @@ using static NativeInputFixtures;
 
 static class NativeInputRuntimeHostComfortChecks
 {
+    private sealed class FakeStickControllerSource : INativeInputControllerSource
+    {
+        public float LeftX = 0.0f;
+        public float LeftY = 0.0f;
+        public float RightX = 0.0f;
+        public bool MissingRight;
+
+        public bool TrySampleControllers(ref NativeInputControllerPair pair)
+        {
+            pair.Left.Connected = 1u;
+            pair.Left.ThumbstickX = LeftX;
+            pair.Left.ThumbstickY = LeftY;
+            var state = new Valve.VR.VRControllerState_t();
+            state.rAxis0.x = RightX;
+            OpenVrNativeInputControllerSource.TryDecode(state, out pair.Right);
+            if (MissingRight) pair.Right = default;
+            return true;
+        }
+    }
     private sealed class ReentrantShutdownPoseSource : ISixDofPoseSource
     {
         public Action OnSample;
@@ -68,6 +87,40 @@ static class NativeInputRuntimeHostComfortChecks
             !comfort.SnapLatched &&
             host.LastComfortOutput.VignetteIntensity < vigBeforeLoss,
             "Focus loss clears snap latch and decays vignette");
+        assert(!host.StepComfort(0, 0, 1, .05f) && !comfort.SnapLatched,
+            "Explicit turn input cannot bypass focus loss");
+
+        assert(host.Tick(.05f, true, NativeInputSixDofFlags.None) && !host.LastComfortOutput.SnapTurnTriggered,
+            "A held turn cannot repeat immediately on refocus");
+        ctrlSource.RightX = .2f;
+        host.Tick(.05f, true, NativeInputSixDofFlags.None);
+        ctrlSource.RightX = -.95f;
+        assert(host.Tick(.05f, true, NativeInputSixDofFlags.UiPointerActive) &&
+            host.LastComfortOutput.YawDeltaDegrees == 0 && !host.StepComfort(0, 0, 1, .05f),
+            "A menu pointer suppresses both sampled and explicit comfort turns");
+        ctrlSource.MissingRight = true;
+        ctrlSource.RightX = 0;
+        host.Tick(.05f, true, NativeInputSixDofFlags.None);
+        ctrlSource.MissingRight = false;
+        foreach (float invalid in new[] { float.NaN, float.PositiveInfinity, float.NegativeInfinity })
+        {
+            ctrlSource.RightX = invalid;
+            host.Tick(.05f, true, NativeInputSixDofFlags.None);
+            ctrlSource.RightX = -.95f;
+            assert(host.Tick(.05f, true, NativeInputSixDofFlags.None) && !host.LastComfortOutput.SnapTurnTriggered,
+                "Invalid OpenVR stick readings cannot rearm a held turn");
+        }
+        ctrlSource.RightX = -.95f;
+        assert(host.Tick(.05f, true, NativeInputSixDofFlags.None) && !host.LastComfortOutput.SnapTurnTriggered,
+            "Menu release requires real centering even across right hand loss");
+        assert(!host.StepComfort(0, 0, 0, .05f) && !host.StepComfort(0, 0, -1, .05f) &&
+            host.LastComfortOutput.YawDeltaDegrees == 0,
+            "An explicit zero cannot stand in for a centered controller sample after capture");
+        ctrlSource.RightX = snapCfg.SnapReleaseThreshold;
+        host.Tick(.05f, true, NativeInputSixDofFlags.None);
+        ctrlSource.RightX = -.95f;
+        assert(host.Tick(.05f, true, NativeInputSixDofFlags.None) && host.LastComfortOutput.YawDeltaDegrees == -45,
+            "Returning through calibrated snap release restores turning");
 
         // 3. Smooth-turn via StepComfort() + 1,000 steady-state 0 B ticks.
         comfort.UpdateConfig(NativeInputLocomotionComfortConfig.DefaultSmoothTurn());

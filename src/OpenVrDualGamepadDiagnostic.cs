@@ -34,6 +34,9 @@ namespace Ugevr
             }
         }
         internal MovementConversion Movement;
+        internal MotionSticks Motion;
+        internal Func<LegacyPairSample, bool, double, bool> ReservePanelInput { get; set; }
+        internal Action ReleasePanelInput { get; set; }
         bool Expired(double now) {return !sessionInput && now-start>=duration;}
         readonly bool preferOwned;
         IOwnedDualGamepad pad;
@@ -174,7 +177,9 @@ namespace Ugevr
             resumeConsumed=true;
             // Keep the original deadline and identity, but no queued values or device references.
             return new OpenVrDualGamepadDiagnostic(factory,duration,deadzone,lookDeadzone,preferOwned?"prefer-owned":"refuse",triggerConfirm,sessionInput,triggerCancel,analog,rightConfirm)
-                {ResumeCount=ResumeCount+1,RepeatResume=RepeatResume,start=this.start,lastTick=now,source=this.source,Movement=this.Movement,Shortcuts=Shortcuts==null?null:Shortcuts.Fresh()};
+                {ResumeCount=ResumeCount+1,RepeatResume=RepeatResume,start=this.start,lastTick=now,source=this.source,Movement=this.Movement,
+                    ReservePanelInput=ReservePanelInput,ReleasePanelInput=ReleasePanelInput,
+                    Motion=Motion?.Fresh(),Shortcuts=Shortcuts==null?null:Shortcuts.Fresh()};
         }
         static void Map(double inputX,double inputY,double deadzone,out double x,out double y)
         {double magnitude=Math.Sqrt(inputX*inputX+inputY*inputY);x=y=0;if(magnitude<=deadzone) return;double scale=Math.Min(1,(magnitude-deadzone)/(1-deadzone))/magnitude;x=inputX*scale;y=inputY*scale;}
@@ -259,18 +264,31 @@ namespace Ugevr
                 bool south=analog ? (input.Left.Pressed & (1UL<<(int)EVRButtonId.k_EButton_A))!=0 :
                     triggerConfirm && (input.Right.Pressed & (1UL<<(int)EVRButtonId.k_EButton_Axis1))!=0;
                 bool pause=false;
-                if(rightConfirm && ConsumeMenuGesture(input,now,out south,out pause))
+                // The validated, exclusive gamepad is the only source for this menu.
+                // Suppress both hands before interpreting any gameplay or shortcut chord.
+                bool reserved=sessionInput && analog && ReservePanelInput!=null && ReservePanelInput(input,Neutral(input),now);
+                if(reserved)
+                {
+                    button=south=east=false;trigger=0;
+                    gesture=MenuGesture.Ready;
+                }
+                else if(rightConfirm && ConsumeMenuGesture(input,now,out south,out pause))
                 {
                     button=east=false;trigger=0;
-                    moveX=moveY=lookX=lookY=0;
+                    reserved=true;
                 }
                 else if(sessionInput && Shortcuts!=null && Shortcuts.Consume(input.Right.Pressed,input.Left.X,input.Left.Y,
                     input.Right.X,input.Right.Y,Neutral(input),input.Left.Pressed==0 && (Shortcuts.UsesRightTrigger || trigger==0),now,trigger))
                 {
                     button=south=east=false;trigger=0;
-                    moveX=moveY=lookX=lookY=0;
+                    reserved=true;
                 }
-                if(sessionInput && Movement!=null) Movement.Apply(generation,now,ref moveX,ref moveY);
+                // A captured grip must lose its center even if the menu closes in this sample.
+                if(sessionInput && Motion!=null)
+                    Motion.Apply(now,reserved,input.Left.Pressed,input.Left.Forward,input.Right.Pressed,input.Right.Forward,
+                        ref moveX,ref moveY,ref lookX,ref lookY);
+                if(reserved) moveX=moveY=lookX=lookY=0;
+                else if(sessionInput && Movement!=null) Movement.Apply(generation,now,ref moveX,ref moveY);
                 if(button==lastButton && south==lastSouth && east==lastEast && pause==lastPause && trigger==lastTrigger && moveX==lastMoveX && moveY==lastMoveY && lookX==lastLookX && lookY==lastLookY) return;
                 lastButton=button;lastMoveX=moveX;lastMoveY=moveY;lastLookX=lookX;lastLookY=lookY;
                 lastSouth=south;lastEast=east;lastPause=pause;lastTrigger=trigger;
@@ -280,7 +298,13 @@ namespace Ugevr
         }
         void End(string reason,double now,bool immediate)
         {
-            if(finished) return;if(!ending) {ending=true;Reason=reason;Status="releasing";releaseDeadline=now+2;}
+            if(finished) return;
+            if(!ending)
+            {
+                ending=true;Reason=reason;Status="releasing";releaseDeadline=now+2;
+                // Panel cleanup must never prevent neutral release and device removal.
+                try { ReleasePanelInput?.Invoke(); } catch { }
+            }
             if(pad==null || !pad.NeedsCleanup) {Finish();return;}if(!pad.HasOwnedDevice) {Remove();return;}
             try {if(!pad.ReadDual().Pad.Current) immediate=true;}catch {immediate=true;}
             // Even a queued neutral event can make this pad current again.

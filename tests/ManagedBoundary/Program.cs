@@ -79,6 +79,7 @@ class Program
         {
             GamepadBindingChecks.CheckMovement(Assert);
             RewiredFiveChecks.CheckMovement(Assert);
+            RewiredFiveChecks.CheckMotionSticks(Assert);
             RewiredFiveChecks.Run(Assert);
             Console.WriteLine("Movement and paired Rewired checks passed: " + checks);
             return;
@@ -228,6 +229,7 @@ class Program
         Assert(OuterCloudGuard.AlreadyDestroyed(cloud),"A destroyed cloud wrapper is distinct from an unassigned reference");
         GamepadBindingChecks.CheckMovement(Assert);
         RewiredFiveChecks.CheckMovement(Assert);
+        RewiredFiveChecks.CheckMotionSticks(Assert);
         Console.WriteLine($"Managed boundary suite passed in {suite.ElapsedMilliseconds} ms ({checks} assertions)");
     }
 

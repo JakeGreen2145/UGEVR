@@ -1,6 +1,11 @@
 using System.Diagnostics;
 using System.Text.Json;
 
+// The packaged desktop launches a selected player without test-only game arguments.
+if (args.Length == 0 && Path.GetFileName(Environment.ProcessPath) == "Example.exe" &&
+    Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY") != null)
+    args = ["child", "desktop"];
+
 if (args is [var executable, "child", "provider-fixture", var scenario] && Path.IsPathFullyQualified(executable))
     return ProviderChecks.Provide(executable, scenario);
 
@@ -16,7 +21,8 @@ if (args.FirstOrDefault() == "child")
     if (mode == "profile")
         File.WriteAllText(Path.Combine(directory, "child-quick-profile.txt"),
             (Environment.GetEnvironmentVariable("UGEVR_QUICK_PROFILE") ?? "") + "|" +
-            (Environment.GetEnvironmentVariable("UGEVR_FIREWATCH_QUICK_SETTINGS") ?? ""));
+            (Environment.GetEnvironmentVariable("UGEVR_FIREWATCH_QUICK_SETTINGS") ?? "") + "|" +
+            (Environment.GetEnvironmentVariable("UGEVR_OUTER_WILDS_QUICK_SETTINGS") ?? ""));
     var handoff = mode == "provider-fixture";
     if (handoff) ProviderChecks.RecordPlayer(directory, run);
     var limit = DateTime.UtcNow.AddSeconds(handoff ? 15 : mode == "natural" ? 3 : 90);
@@ -52,6 +58,7 @@ if (args.FirstOrDefault() == "child")
         _ => preset
     };
     if (mode == "scale-mismatch") scale = "1";
+    if (mode == "desktop") scale ??= "1";
     if (scale != null && mode != "legacy-scale")
         producer.EyeTarget = new Ugevr.EyeTargetSize(2101, 1602, scale, 4096);
     if (initializationFailed) producer.InitializationError = "OpenVR initialization failed: 216";
@@ -62,7 +69,7 @@ if (args.FirstOrDefault() == "child")
     if (mode == "command-warning") producer.LastError = "command: recenter requires a valid head sample";
     bool enabled = true;
     // Profile scenarios need an ordinary idle heartbeat, not a replacement on every poll.
-    bool profileHeartbeat = mode is "frontend-profile" or "noack";
+    bool profileHeartbeat = mode is "frontend-profile" or "noack" or "desktop";
     if (profileHeartbeat)
     {
         string statusPath = Path.Combine(directory, "injector-status.yaml");
@@ -81,10 +88,15 @@ if (args.FirstOrDefault() == "child")
             catch (FileNotFoundException) { return null; }
         }, body => UGEVR.Controller.FlatYaml.AtomicText(statusPath, body));
     }
-    ulong submitted = mode == "zero-pairs" ? 0UL : 8UL;
+    ulong submitted = mode is "zero-pairs" or "desktop" ? 0UL : 8UL;
     while (DateTime.UtcNow < limit)
     {
-        if ((handoff || mode == "frontend-profile") && File.Exists(Path.Combine(directory, "fixture-exit"))) break;
+        if ((handoff || mode is "frontend-profile" or "desktop") && File.Exists(Path.Combine(directory, "fixture-exit"))) break;
+        if (mode == "desktop")
+        {
+            if (File.Exists(Path.Combine(directory, "..", "fixture-abort"))) break;
+            if (File.Exists(Path.Combine(directory, "fixture-render"))) submitted++;
+        }
         long priorAck = producer.AcknowledgedRevision;
         var command = producer.Poll(DateTime.UtcNow);
         if (mode == "waiting-pose" && command is { Enabled: true, Recenter: not null })
@@ -220,7 +232,7 @@ async Task CheckQuickProfile()
             "--expected-revision", revision]);
     Require((await Save("Tracking.RetainGamePitchAndRoll", "false", "0")).Code == 0 &&
         (await Save("Tracking.CameraPreset1", "25,0,0", "1")).Code == 0, "prepare Quick Settings profile and loaded slot");
-    foreach (var key in new[] { "Input.EnableFirewatchQuickSettings", "Input.RewiredDiagnosticProfile" })
+    foreach (var key in new[] { "Input.EnableFirewatchQuickSettings", "Input.EnableOuterWildsQuickSettings", "Input.RewiredDiagnosticProfile" })
         Require((await Save(key, "true", "2")).Code != 0, "stored profile refuses non-profile input key " + key);
     var withoutPreset = await Launch("profile", [..profile, "--firewatch-quick-settings", "true"]);
     Require(withoutPreset.Code == 2 && !Directory.Exists(withoutPreset.Directory),
@@ -230,18 +242,34 @@ async Task CheckQuickProfile()
     Require(wrongBuild.Code == 2 && !Directory.Exists(wrongBuild.Directory),
         "Firewatch opt-in keeps exact target validation before player start");
 
+    string[] outerProfile = ["--storage-root", profile[1], "--game-id", "steam:753640", "--outer-wilds-quick-settings", "true"];
+    var outerWithoutPreset = await Launch("profile", outerProfile);
+    Require(outerWithoutPreset.Code == 2 && !Directory.Exists(outerWithoutPreset.Directory), "Outer Wilds requires a preset");
+    foreach (string preset in new[] { "outer-wilds-v1", "outer-wilds-right-confirm-v1" })
+    {
+        var wrongOuter = await Launch("profile", [..outerProfile, "--game-preset", preset, "--steam-app-id", "753640"]);
+        Require(wrongOuter.Code == 2 && !Directory.Exists(wrongOuter.Directory), "Outer Wilds requires the exact build");
+    }
+
+    const string outerFlag = "UGEVR_OUTER_WILDS_QUICK_SETTINGS";
+    var inheritedOuter = Environment.GetEnvironmentVariable(outerFlag);
     const string firewatchFlag = "UGEVR_FIREWATCH_QUICK_SETTINGS";
     var inherited = Environment.GetEnvironmentVariable(firewatchFlag);
     (string Directory, int Code, string Output) launched;
     try
     {
         Environment.SetEnvironmentVariable(firewatchFlag, "1");
+        Environment.SetEnvironmentVariable(outerFlag, "1");
         launched = await Launch("profile", [..profile, "--wait-for-render", "true", "--render-scale", "auto"]);
     }
-    finally { Environment.SetEnvironmentVariable(firewatchFlag, inherited); }
+    finally
+    {
+        Environment.SetEnvironmentVariable(firewatchFlag, inherited);
+        Environment.SetEnvironmentVariable(outerFlag, inheritedOuter);
+    }
     Require(launched.Code == 0, "launch Quick Settings synthetic child: " + launched.Code);
-    Require(File.ReadAllText(Path.Combine(launched.Directory, "child-quick-profile.txt")) == "1|",
-        "stored Firewatch profile admits Quick Profile without overlay but scrubs inherited Firewatch opt-in");
+    Require(File.ReadAllText(Path.Combine(launched.Directory, "child-quick-profile.txt")) == "1||",
+        "stored Firewatch profile admits Quick Profile without overlay but scrubs both inherited menu opt-ins");
     var run = JsonSerializer.Deserialize<string>(launched.Output.Split('\n')
         .Single(line => line.StartsWith("run_id: ", StringComparison.Ordinal))["run_id: ".Length..]);
     async Task<string[]> Request(string action, string digest)

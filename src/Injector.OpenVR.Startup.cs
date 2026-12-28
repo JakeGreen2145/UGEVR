@@ -121,6 +121,7 @@ public partial class Injector
              Config.Bind("Input","EnableFirewatchQuickSettings",false,
                 "Allow the owned Firewatch VR input route to open Quick Settings with right stick click and select with right trigger.").Value))
         {
+            ProductionPanelThread=System.Threading.Thread.CurrentThread;
             firewatchPanelReservation=ReserveFirewatchPanelInput;
             ReleaseProductionPanelInput=ReleaseFirewatchPanelInput;
         }
@@ -191,6 +192,16 @@ public partial class Injector
         }
         if(game!=null && (compatibility.UsesRewired?rewiredFiveDiagnostic==null:gamepadBinding==null || gamepadBinding.Dual==null))
             throw new InvalidOperationException("Game preset paired input binding unavailable.");
+        if(GamePreset.AllowsOuterQuickSettings(game,session.QuickProfiles!=null) && gameplayGamepad &&
+            (Environment.GetEnvironmentVariable(GamePreset.OuterQuickSettingsEnvironmentKey)=="1" ||
+             Config.Bind("Input","EnableOuterWildsQuickSettings",false,
+                "Use the owned Outer Wilds pair for Quick Settings. Click the right stick to open, move it to navigate and pull the right trigger to select.").Value))
+        {
+            ProductionPanelThread=System.Threading.Thread.CurrentThread;
+            gamepadBinding.Dual.ReservePanelInput=ReserveOuterPanelInput;
+            gamepadBinding.Dual.ReleasePanelInput=ReleaseProductionPanelInput=ReleaseOuterPanelInput;
+        }
+        BindMotionSticks(game,route);
         BindInputResume(route, compatibility);
     }
 

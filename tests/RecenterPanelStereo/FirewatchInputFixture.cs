@@ -1,5 +1,17 @@
 namespace Ugevr
 {
+    public struct LegacyHandSample
+    {
+        public uint Index;
+        public ulong Pressed;
+        public double X, Y, Trigger;
+    }
+
+    public struct LegacyPairSample
+    {
+        public LegacyHandSample Left, Right;
+    }
+
     public struct RewiredPanelTestHand
     {
         public uint Index;
@@ -17,5 +29,5 @@ namespace Ugevr
 
 namespace Valve.VR
 {
-    public enum EVRButtonId { k_EButton_Axis0 = 32 }
+    public enum EVRButtonId { k_EButton_Axis0 = 32, k_EButton_Axis1 = 33 }
 }

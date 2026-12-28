@@ -578,6 +578,14 @@ internal static partial class Program
         DesktopLaunchApproval? desktopApproval = null;
         if (approveDesktop == null)
         {
+            bool outerMenu = options.Boolean("outer-wilds-quick-settings", false);
+            if (outerMenu || options.Boolean("firewatch-quick-settings", false))
+            {
+                Console.WriteLine(outerMenu
+                    ? "Outer Wilds Quick Settings uses the paired Unity Input System gamepad. Navigate with the right stick."
+                    : "Firewatch Quick Settings uses paired Rewired input. Aim with the right controller.");
+                Console.WriteLine("Click the right stick to toggle and pull the right trigger to select. Paired gameplay input stays neutral until close and release. Save Profile writes acknowledged changes to the stored game profile.");
+            }
             Console.WriteLine($"Type {confirmation} to launch once. Enter cancels.");
             approved = Console.ReadLine() == confirmation;
         }
@@ -598,12 +606,13 @@ internal static partial class Program
         if (desktopApproval is { } review)
         {
             arguments = [.. arguments, "--expected-profile-sha256", review.ProfileDigest];
-            if (review.FirewatchQuickSettings)
+            if (review.QuickSettings is { } menu)
             {
                 if (options.Has("session-config") || options.Has("provider-exe") || options.Has("game-preset") ||
-                    options.Has("steam-app-id") || options.Has("firewatch-quick-settings"))
-                    throw new InvalidOperationException("The selected launch is ineligible for Firewatch Quick Settings.");
-                arguments = [.. arguments, .. DesktopLaunchReview.FirewatchQuickSettingsArguments(exe, build, options.Required("game-id"))];
+                    options.Has("steam-app-id") || options.Has("firewatch-quick-settings") || options.Has("outer-wilds-quick-settings") ||
+                    menu != QuickSettingsTarget.Match(exe, build, options.Required("game-id")))
+                    throw new InvalidOperationException("The selected launch is ineligible for Quick Settings.");
+                arguments = [.. arguments, .. menu.Arguments()];
             }
         }
         var (exit, text) = provider == null
@@ -627,7 +636,8 @@ internal static partial class Program
             (target == null && result.GetValueOrDefault("adapter_inputs_sha256") != fingerprint) ||
             (desktopApproval != null && (result.GetValueOrDefault("launch_profile_sha256") != desktopApproval.ProfileDigest ||
                 result.GetValueOrDefault("prepared_mode") != (prepared ? "true" : "false"))) ||
-            (desktopApproval?.FirewatchQuickSettings == true && result.GetValueOrDefault("requested_firewatch_quick_settings") != "true") ||
+            (desktopApproval?.QuickSettings is { } approvedMenu &&
+                (result.GetValueOrDefault(approvedMenu.Receipt) != "true" || result.GetValueOrDefault("requested_game_preset") != approvedMenu.Preset)) ||
             (provider != null && (!provider.Matches(result) || (exit == 0 && !HasProviderOwnership(result)))))
             throw new IOException("Unconfirmed launch identity. Inspect the new session before another attempt.");
         Console.WriteLine("New launch result");

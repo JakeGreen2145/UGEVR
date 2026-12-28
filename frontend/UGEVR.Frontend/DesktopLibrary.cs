@@ -22,7 +22,7 @@ internal static partial class Program
     {
         readonly FlowLayoutPanel games = new() { Dock = DockStyle.Fill, AutoScroll = true, Padding = new Padding(16) };
         readonly Button add = new() { Text = "Add game", AutoSize = true, BackColor = Color.FromArgb(255, 164, 104), ForeColor = Color.Black };
-        readonly Label status = new() { AutoSize = true, MaximumSize = new Size(740, 0), Padding = new Padding(16, 8, 16, 8) };
+        readonly Label status = new() { Dock = DockStyle.Top, AutoSize = true, MaximumSize = new Size(740, 0), Padding = new Padding(16, 8, 16, 8), UseMnemonic = false };
         readonly Button largerText = new() { Text = "&Larger text", AutoSize = true };
         readonly Button resetText = new() { Text = "&Reset text size", AutoSize = true };
         Font? largerFont;
@@ -35,6 +35,7 @@ internal static partial class Program
         readonly Dictionary<LibraryGame, string> firstPreflightRefusals = new();
         LibraryGame? selected;
         string? sessionDirectory;
+        string? unconfirmedDirectory;
         bool busy;
 
         readonly Dictionary<string, Button> tiles = new(StringComparer.OrdinalIgnoreCase);
@@ -42,7 +43,9 @@ internal static partial class Program
         readonly CancellationTokenSource libraryLifetime = new();
 
         internal DesktopLibrary() : this(
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR"), Launch) { }
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR")) { }
+
+        internal DesktopLibrary(string dataRoot) : this(dataRoot, Launch) { }
 
         internal DesktopLibrary(string dataRoot,
             Func<string[], bool, ApproveDesktopLaunch?, Task<int>> launchGame)
@@ -327,7 +330,9 @@ internal static partial class Program
                     bool steam = discovered.TryGetValue(game.Executable, out var match);
                     selected = library.Select(game.Executable, add: steam, discoveredGameId: match?.GameId);
                     ShowSelection();
-                    if (!firstPreflightRefusals.ContainsKey(selected))
+                    if (observedSession?.Game == selected)
+                        await RefreshSession();
+                    else if (!firstPreflightRefusals.ContainsKey(selected))
                         await LaunchSelected();
                 }
                 catch (Exception error) when (IsLibraryError(error))
@@ -353,7 +358,9 @@ internal static partial class Program
             RefreshLaunchActions();
             if (selected != null)
                 status.Text = Display(selected.Executable) + Environment.NewLine +
-                    (summary ?? "Launch in VR checks whether the game needs temporary setup.") +
+                    (summary ?? (observedSession?.Game == selected
+                        ? "Check the session bar before launching again."
+                        : "Launch in VR checks whether the game needs temporary setup.")) +
                     (firstPreflightRefusals.TryGetValue(selected, out var first)
                         ? Environment.NewLine + "First preflight refusal: " + first : "");
         }
@@ -374,6 +381,7 @@ internal static partial class Program
             bool canAct = selected != null && !busy;
             bool canRetry = selected != null && sessionDirectory == null && firstPreflightRefusals.ContainsKey(selected);
             profiles.Enabled = edit.Enabled = canAct;
+            canAct &= observedSession?.Game != selected;
             retryPreflight.Visible = canRetry;
             retryPreflight.Enabled = canAct && canRetry;
             launch.Enabled = canAct && !canRetry;
@@ -444,16 +452,16 @@ internal static partial class Program
                 }
                 reviewPlan.Click += async (_, _) =>
                 {
-                    reviewPlan.Enabled = false;
-                    plan.ShowUnavailable("Reviewing saved settings against the selected session...");
+                    save.Enabled = reviewPlan.Enabled = false;
+                    plan.ShowMessage("Reviewing saved settings against the selected session...");
                     try
                     {
                         if (trackingDirectory is not { } directory || trackingView is not { } start)
                             throw new IOException("A verified running VR session is required.");
                         var identity = Identify(start);
                         var revision = RequireActive(start, "Review saved plan");
-                        var (exit, text) = await Query("profile", "preview", "--session-dir", directory,
-                            "--storage-root", store.Root, "--game-id", game.GameId);
+                        string[] selection = ["--session-dir", directory, "--storage-root", store.Root, "--game-id", game.GameId];
+                        var (exit, text) = await Query(["profile", "preview", .. selection]);
                         if (dialog.IsDisposed || IsDisposed || selected != game) return;
                         var preview = FlatYaml.Parse(text);
                         if (exit != 0)
@@ -463,13 +471,23 @@ internal static partial class Program
                         if (trackingDirectory != directory || RequireActive(current, "Review saved plan") != revision ||
                             !DesktopLaunchReview.Matches(resolved, ReadSaved()))
                             throw new IOException("The saved plan or session changed. Reopen the editor and review again.");
-                        plan.ShowResult(preview, current, resolved, DateTime.UtcNow);
+                        bool ConfirmApply(string changes) => DesktopSavedPlan.Confirm(dialog, Display(game.Executable), changes);
+                        if (!plan.ShowResult(preview, current, resolved, DateTime.UtcNow, ConfirmApply)) return;
+                        if (dialog.IsDisposed || IsDisposed || selected != game) return;
+                        if (trackingDirectory != directory || !DesktopLaunchReview.Matches(resolved, ReadSaved()))
+                            throw new IOException("The saved plan or session changed. Reopen the editor and review again.");
+                        plan.ShowMessage("Waiting for the injector to acknowledge the saved changes...");
+                        var acknowledged = await ApplyReviewedProfile(selection, directory, identity, revision, preview["plan_sha256"]);
+                        if (dialog.IsDisposed || IsDisposed) return;
+                        plan.ShowMessage(acknowledged == null
+                            ? "Command pending. Check session status before another review."
+                            : $"Injector acknowledged the saved changes at revision {acknowledged}.");
                     }
                     catch (Exception error) when (IsLibraryError(error))
                     {
-                        if (!dialog.IsDisposed) plan.ShowUnavailable("Saved plan unavailable. " + Display(error.Message));
+                        if (!dialog.IsDisposed) plan.ShowMessage("Saved plan unavailable. " + Display(error.Message));
                     }
-                    finally { if (!dialog.IsDisposed) reviewPlan.Enabled = true; }
+                    finally { if (!dialog.IsDisposed) save.Enabled = reviewPlan.Enabled = true; }
                 };
                 string? savedSummary = null;
                 save.Click += (_, _) =>
@@ -511,9 +529,10 @@ internal static partial class Program
 
         async Task LaunchSelected()
         {
-            if (selected is not { } game || busy) return;
+            if (selected is not { } game || busy || observedSession?.Game == game) return;
             busy = true;
             add.Enabled = false;
+            ShowConnection("Checking for an existing session…");
             ShowSelection("Checking the game and its VR setup…");
             try
             {
@@ -548,7 +567,7 @@ internal static partial class Program
                     if (firstPreflightRefusals.TryGetValue(game, out var first))
                         diagnostics = ["First preflight refusal: " + first, .. diagnostics];
                     using var review = new DesktopLaunchDialog(executable, resolved, diagnostics,
-                        DesktopLaunchReview.OffersFirewatchQuickSettings(game, build, resolved),
+                        DesktopLaunchReview.OfferQuickSettings(game, build, resolved),
                         ReferenceEquals(Font, largerFont) ? Font : null, deploy: deployment != null);
                     if (review.ShowDialog(this) != DialogResult.OK || selected != game) return null;
                     if (!DesktopLaunchReview.Matches(resolved, DesktopLaunchReview.Resolve(profilesRoot, game, build)))
@@ -560,12 +579,20 @@ internal static partial class Program
                     }
                     ProfileStore.CheckPath(profilesRoot);
                     Directory.CreateDirectory(profilesRoot);
-                    sessionDirectory = directory;
-                    return new DesktopLaunchApproval(resolved.LaunchDigest(game.GameId, build), review.FirewatchQuickSettings);
+                    sessionDirectory = unconfirmedDirectory = directory;
+                    ShowConnection("Starting the game and waiting for VR rendering…");
+                    return new DesktopLaunchApproval(resolved.LaunchDigest(game.GameId, build), review.QuickSettings);
                 });
                 if (IsDisposed) return;
-                var outcome = result == 0 ? "Launch confirmed. See the session bar for live status." : result == 2 && sessionDirectory == null
-                    ? "Launch cancelled." : $"Launch did not confirm rendering. Check session {directory}.";
+                if (sessionDirectory == directory) observedSession = (game, directory, null);
+                if (result == 0) unconfirmedDirectory = null;
+                var outcome = result switch
+                {
+                    0 => "Exit the game normally when finished. Wait for cleanup before launching again.",
+                    2 when sessionDirectory == null => "Launch cancelled.",
+                    4 => $"VR startup timed out. The game may be running. Check session {directory}.",
+                    _ => $"Launch did not confirm rendering. Check session {directory}."
+                };
                 if (result == 3 && sessionDirectory != null)
                 {
                     var failure = await ReadStatus(directory, null);
@@ -601,6 +628,7 @@ internal static partial class Program
                 busy = false;
                 if (!IsDisposed) add.Enabled = true;
                 if (!IsDisposed) RefreshLaunchActions();
+                await RefreshSession();
             }
         }
     }

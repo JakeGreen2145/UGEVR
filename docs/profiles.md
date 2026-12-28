@@ -22,6 +22,10 @@ Use `status` or the desktop session view to inspect the live origin, source, las
 
 ## Review and apply saved changes
 
+In the desktop library, open **Edit profile** for the running game and choose **Review saved plan**. Saving a value closes the editor, so reopen it to review the new plan. For live changes, the confirmation shows each current value and its saved replacement. Unsaved edits are excluded. Cancel leaves the session unchanged. If any change requires a restart, the entire plan waits for the next launch.
+
+After approval, look for the injector acknowledgment and revision. If the command is pending or times out, check session status before trying again. If Quick Settings or another editor changed the profile during review, reopen the editor and review the new values.
+
 Use a session launched with an explicit store and game ID on a controller that supports preview. Supply the same session overlay path if one was used. In PowerShell 7, review the YAML before running the second command.
 
 ```powershell

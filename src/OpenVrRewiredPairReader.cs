@@ -13,6 +13,7 @@ namespace Ugevr
         public string Identity,Model,Signature;
         public ulong Pressed;
         public RigidPose Aim;
+        internal HmdVector3_t Forward;
         public double X,Y,Trigger;
     }
     public struct RewiredPairSample
@@ -91,6 +92,7 @@ namespace Ugevr
             if(!Finite(state.rAxis0.x) || !Finite(state.rAxis0.y) || Math.Abs(state.rAxis0.x)>1 || Math.Abs(state.rAxis0.y)>1) return false;
             if(hand.Role==ETrackedControllerRole.RightHand && (!Finite(state.rAxis1.x) || state.rAxis1.x<0 || state.rAxis1.x>1)) return false;
             if(includeAim && pose.eTrackingResult==ETrackingResult.Running_OK) hand.Aim=StereoOptics.Pose(pose.mDeviceToAbsoluteTracking);
+            hand.Forward=OpenVrLegacyPairReader.TrackedForward(pose);
             hand.Packet=state.unPacketNum;hand.Pressed=state.ulButtonPressed;hand.X=state.rAxis0.x;hand.Y=state.rAxis0.y;hand.Trigger=hand.Role==ETrackedControllerRole.RightHand?state.rAxis1.x:0;return true;
         }
         static bool Repeat(CVRSystem system,RewiredHandSample expected,string profile)

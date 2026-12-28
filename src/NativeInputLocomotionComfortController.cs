@@ -113,6 +113,12 @@ namespace Ugevr
         public float CurrentVignetteIntensity { get { return currentVignette; } }
         public bool SnapLatched { get { return snapLatched; } }
 
+        internal bool TurnCentered(float turnX)
+        {
+            return Math.Abs(turnX) <= (config.TurnMode == NativeInputTurnMode.Snap
+                ? config.SnapReleaseThreshold : config.TurnDeadzone);
+        }
+
         public void UpdateConfig(NativeInputLocomotionComfortConfig nextConfig)
         {
             config = SanitizeConfig(nextConfig);
