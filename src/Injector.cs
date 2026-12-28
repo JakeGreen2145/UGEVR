@@ -1337,7 +1337,7 @@ public partial class Injector : BaseUnityPlugin
         DesktopLayoutFlush desktopFlush=null;
         bool hudAllowed = displayTransitions.CapturesHud(overlaySettings.CaptureOverlayCanvases);
         bool displayHud = frameHud == null && hudAllowed;
-        bool captureHud = displayHud && builtInFrameHud == null;
+        bool captureHud = displayHud && !BuiltInFrameHudEligible();
         if(captureHud && overlaySettings.FlushDesktopLayoutBeforeBorrow)
             desktopFlush=DesktopLayoutFlush.BeforeCameraSelection(true,captureLayoutInputs,layoutInputRootRectIds,SelectCamera,out camera);
         else camera=SelectCamera();
@@ -1632,7 +1632,7 @@ public partial class Injector : BaseUnityPlugin
         if(measurePair) pairTiming.Restored=Stopwatch.GetTimestamp();
         if (builtInFrameHud != null)
         {
-            if (capture.Enabled || !displayTransitions.CapturesHud(overlaySettings.CaptureOverlayCanvases))
+            if (!BuiltInFrameHudEligible() || capture.Enabled || !displayTransitions.CapturesHud(overlaySettings.CaptureOverlayCanvases))
                 builtInFrameHud.Hide();
             else
             {

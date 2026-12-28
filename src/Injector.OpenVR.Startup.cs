@@ -66,6 +66,9 @@ public partial class Injector
         if(frameHud==null && resolved.FrameArm64 && session.Available && ViewmodelPass.BuiltIn &&
             overlaySettings.CaptureOverlayCanvases && !overlaySettings.CaptureScreenCameraCanvases &&
             overlaySettings.PanelClipping == UiPanelClipping.None &&
+            String.IsNullOrEmpty(overlaySettings.FullViewCanvas) &&
+            !overlaySettings.FlushDesktopLayoutBeforeBorrow &&
+            overlayOpacity == 1f && (overlayPlacement == null || !overlayPlacement.Fixed) &&
             !captureNativeUiState && !overlaySettings.CaptureBeforeUi && !overlaySettings.CaptureUncroppedUi &&
             Config.Bind("UI","BuiltInFrameCompositorHud",true,"Built-in RP on Steam Frame. Render ScreenSpaceOverlay UI once every N frames into a head-relative OpenVR compositor overlay to eliminate per-eye HUD cost and sharpen text. Restart required.").Value)
         {

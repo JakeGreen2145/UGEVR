@@ -7,6 +7,11 @@ public partial class Injector
 {
     BuiltInFrameHud builtInFrameHud;
 
+    bool BuiltInFrameHudEligible() =>
+        builtInFrameHud != null &&
+        (quickHudPlacement ?? overlayPlacement)?.Fixed != true &&
+        overlayOpacity == 1f;
+
     // Built-in RP compositor overlay HUD for Steam Frame standalone.
     // Captures active ScreenSpaceOverlay canvases once every N frames into a single
     // RenderTexture via OverlayCanvasScope (DepthSlice) and hands it to SteamVR's
@@ -28,6 +33,8 @@ public partial class Injector
         int presented = -1;
         bool visible;
         bool loggedReady;
+        float appliedPlaneMeters = -1f;
+        float appliedWidthMeters = -1f;
 
         public BuiltInFrameHud(Injector owner, int interval = 6)
         {
@@ -121,6 +128,7 @@ public partial class Injector
                     hudCamera.rect = new Rect(0f, 0f, 1f, 1f);
                     hudCamera.targetTexture = hud;
                     hudCamera.Render();
+                    overlays.ValidateInactiveCanvases("after Built-in Frame HUD render");
                     drawn = currentFrame;
 
                     if (!loggedReady)
@@ -143,6 +151,8 @@ public partial class Injector
                     {
                         overlays.Dispose();
                         overlays.RebuildRestoredGeometry();
+                        try { overlays.ValidateInactiveCanvases("after desktop restoration"); }
+                        catch (InvalidOperationException inactiveError) { owner.Logger.LogError(inactiveError.Message); }
                     }
                 }
                 if (overlays != null && overlays.RestorationConflicts > 0)
@@ -195,19 +205,32 @@ public partial class Injector
             bool shouldPresent = HdrpStereoCapability.ShouldPresentHudUpdate(
                 currentFrame, drawn, presented, interval, visible, out bool shouldHide);
             if (shouldHide) { Hide(); return; }
-            if (!shouldPresent) return;
+            if (!shouldPresent && !visible) return;
 
+            float planeMeters = (float)owner.overlaySettings.OverlayPlaneMeters;
+            float widthMeters = (float)owner.overlaySettings.OverlayWidthMeters;
             if (handle == 0)
             {
                 Check(overlay.CreateOverlay("ugevr.frame.builtin.hud." + Guid.NewGuid().ToString("N"), "UGEVR HUD", ref handle));
-                var m = new HmdMatrix34_t { m0 = 1, m5 = 1, m10 = 1, m11 = -1.6f };
-                Check(overlay.SetOverlayTransformTrackedDeviceRelative(handle, 0, ref m));
-                Check(overlay.SetOverlayWidthInMeters(handle, 1.85f));
                 // Built-in Camera.Render targets D3D11 bottom-up relative to OpenVR overlay UVs.
                 var bounds = new VRTextureBounds_t { uMin = 0, uMax = 1, vMin = 1, vMax = 0 };
                 Check(overlay.SetOverlayTextureBounds(handle, ref bounds));
                 Check(overlay.SetOverlayFlag(handle, VROverlayFlags.IsPremultiplied, true));
+                appliedPlaneMeters = -1f;
+                appliedWidthMeters = -1f;
             }
+            if (appliedPlaneMeters != planeMeters)
+            {
+                var m = new HmdMatrix34_t { m0 = 1, m5 = 1, m10 = 1, m11 = -planeMeters };
+                Check(overlay.SetOverlayTransformTrackedDeviceRelative(handle, 0, ref m));
+                appliedPlaneMeters = planeMeters;
+            }
+            if (appliedWidthMeters != widthMeters)
+            {
+                Check(overlay.SetOverlayWidthInMeters(handle, widthMeters));
+                appliedWidthMeters = widthMeters;
+            }
+            if (!shouldPresent) return;
             if (!visible)
             {
                 var texture = new Texture_t { handle = hudPtr, eType = ETextureType.DirectX, eColorSpace = EColorSpace.Gamma };
