@@ -25,11 +25,11 @@ namespace Ugevr
                 if (hud != null) UiOwner.PlaceOpenXrHud(hud, pair,
                     MotionAnchor ?? Injector.CameraAnchor(selection.Current), origin, UiSelection);
             }
-            catch (InvalidOperationException error) when (UiOwner.TryRefuseAutomaticOpenXrHud(error))
+            catch (InvalidOperationException error) when (!(error is ScreenUiChangedException) &&
+                UiOwner.TryRefuseAutomaticOpenXrHud(error))
             {
-                if (hud != null) { try { hud.Dispose(); } catch { } hud = null; }
-                hudLease?.Dispose();
-                hudLease = null;
+                hudAutomaticRefused = true;
+                throw new ScreenUiChangedException();
             }
         }
 

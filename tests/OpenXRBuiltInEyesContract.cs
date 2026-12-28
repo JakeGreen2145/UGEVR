@@ -10,8 +10,18 @@ namespace Ugevr
     internal sealed partial class OpenXRBuiltInEyes
     {
         internal bool RejectNextRestoreHud;
+        internal bool ThrowOnBeginHud;
         internal bool ThrowOnBeforeHudEye;
         internal int RestoreHudCalls;
+
+        partial void BeginHud(OpenXRStereo pair)
+        {
+            if (ThrowOnBeginHud)
+            {
+                ThrowOnBeginHud = false;
+                throw new ScreenUiChangedException();
+            }
+        }
 
         partial void BeforeHudEye(int index)
         {
@@ -638,9 +648,12 @@ static partial class Contract
         producer.RejectNextRestoreHud = true;
         pump(Pass.Skipped, "LR23");
         Check(producer.RestoreHudCalls == restoresBefore + 1, "RestoreHud rejection skips pair submission");
+        producer.ThrowOnBeginHud = true;
+        pump(Pass.Skipped, "23");
+        Check(producer.RestoreHudCalls == restoresBefore + 2, "BeginHud refusal runs RestoreHud and skips pair");
         producer.ThrowOnBeforeHudEye = true;
         pump(Pass.Skipped, "23");
-        Check(producer.RestoreHudCalls == restoresBefore + 2, "BeforeHudEye refusal runs RestoreHud and skips pair");
+        Check(producer.RestoreHudCalls == restoresBefore + 3, "BeforeHudEye refusal runs RestoreHud and skips pair");
         Camera.during = c => { if (c.targetTexture == right) throw new ApplicationException("right"); };
         Graphics.trace = "";
         try { producer.Pump(token); throw new Exception("failure swallowed"); }

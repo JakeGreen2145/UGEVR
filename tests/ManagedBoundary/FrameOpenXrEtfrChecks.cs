@@ -273,11 +273,19 @@ static class FrameOpenXrEtfrChecks
               d3d12Vrs.Contains("probedGeneration = pair.Id.Generation;"),
             "UnityD3D12VrsCamera resets and re-probes gaze state on OpenXR session generation change");
 
-        // 3. OpenXR Built-in automatic HUD refuses validation/restoration failures and rejects the affected pair.
+        // 3. OpenXR Built-in automatic HUD refuses setup/validation/restoration failures and rejects the affected pair.
         string openXrUi = File.ReadAllText(Path.Combine(srcRoot, "Injector.OpenXR.Ui.cs"));
+        int beginHudStart = openXrUi.IndexOf("partial void BeginHud(", StringComparison.Ordinal);
+        int beforeHudStart = openXrUi.IndexOf("partial void BeforeHudEye(", StringComparison.Ordinal);
+        check(beginHudStart > 0 && beforeHudStart > beginHudStart,
+            "Injector.OpenXR.Ui locates BeginHud body");
+        string beginHudBody = openXrUi.Substring(beginHudStart, beforeHudStart - beginHudStart);
         check(openXrUi.Contains("bool hudAutomaticRefused;") &&
               openXrUi.Contains("partial void RestoreHud(ref bool rejected)") &&
-              openXrUi.Contains("UiOwner.TryRefuseAutomaticOpenXrHud(error)"),
-            "Injector.OpenXR.Ui handles automatic HUD validation/restoration failures with pair rejection");
+              openXrUi.Contains("UiOwner.TryRefuseAutomaticOpenXrHud(error)") &&
+              beginHudBody.Contains("hudAutomaticRefused = true;") &&
+              beginHudBody.Contains("throw new ScreenUiChangedException();") &&
+              !beginHudBody.Contains("hud = null;"),
+            "Injector.OpenXR.Ui preserves scope for restoration and rejects pair on automatic HUD setup failure");
     }
 }

@@ -733,6 +733,18 @@ try
     Refuses(() => Host.StageFrameD3D12Plugin(stageConflict, "Sample.exe"),
         "StageFrameD3D12Plugin refuses case-insensitive destination collision");
 
+    string stageParentConflict = Directory.CreateDirectory(Path.Join(lpRoot, "stage-parent-conflict")).FullName;
+    Directory.CreateDirectory(Path.Join(stageParentConflict, "Sample_Data", "plugins", "x86_64"));
+    File.WriteAllBytes(Path.Join(stageParentConflict, "UgevrUnityD3D12.dll"), MinimalPeImage(x64: true, isDll: true));
+    Refuses(() => Host.StageFrameD3D12Plugin(stageParentConflict, "Sample.exe"),
+        "StageFrameD3D12Plugin refuses case-insensitive Plugins parent-directory collision");
+
+    string stageArchConflict = Directory.CreateDirectory(Path.Join(lpRoot, "stage-arch-conflict")).FullName;
+    Directory.CreateDirectory(Path.Join(stageArchConflict, "Sample_Data", "Plugins", "X86_64"));
+    File.WriteAllBytes(Path.Join(stageArchConflict, "UgevrUnityD3D12.dll"), MinimalPeImage(x64: true, isDll: true));
+    Refuses(() => Host.StageFrameD3D12Plugin(stageArchConflict, "Sample.exe"),
+        "StageFrameD3D12Plugin refuses case-insensitive x86_64 parent-directory collision");
+
     string stageNoData = Directory.CreateDirectory(Path.Join(lpRoot, "stage-nodata")).FullName;
     string strayRootDll = Path.Join(stageNoData, "UgevrUnityD3D12.dll");
     File.WriteAllBytes(strayRootDll, MinimalPeImage(x64: true, isDll: true));

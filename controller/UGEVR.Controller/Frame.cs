@@ -111,6 +111,24 @@ internal static partial class Program
         }
     }
 
+    static string? FindCaseInsensitiveEntry(string parentDir, string expectedName, bool requireExactDirectory)
+    {
+        string? match = null;
+        foreach (string entry in Directory.EnumerateFileSystemEntries(parentDir))
+        {
+            if (!string.Equals(Path.GetFileName(entry), expectedName, StringComparison.OrdinalIgnoreCase)) continue;
+            if (match != null)
+                throw new IOException($"Conflicting Windows filename: {Path.Join(parentDir, expectedName)}");
+            match = entry;
+        }
+        if (match == null) return null;
+        RejectReparsePoints(match);
+        if (!requireExactDirectory || !Directory.Exists(match) ||
+            !string.Equals(Path.GetFileName(match), expectedName, StringComparison.Ordinal))
+            throw new IOException($"Conflicting Windows filename: {match}");
+        return match;
+    }
+
     // Unity loads native rendering plugins from <Game>_Data/Plugins/x86_64/.
     // Move the payload's UgevrUnityD3D12.dll there so only one instance exists
     // on disk; a duplicate copy in the game root breaks P/Invoke device state.
@@ -125,18 +143,14 @@ internal static partial class Program
             return null;
         }
         RejectReparsePoints(dataDir);
-        string pluginsParent = Path.Join(dataDir, "Plugins");
-        string pluginsDir = Path.Join(pluginsParent, "x86_64");
-        if (Path.Exists(pluginsParent)) RejectReparsePoints(pluginsParent);
-        if (Path.Exists(pluginsDir))
+        string? existingPlugins = FindCaseInsensitiveEntry(dataDir, "Plugins", requireExactDirectory: true);
+        if (existingPlugins != null)
         {
-            RejectReparsePoints(pluginsDir);
-            if (!Directory.Exists(pluginsDir))
-                throw new IOException($"Conflicting file at Unity plugin directory: {pluginsDir}");
-            if (Directory.EnumerateFileSystemEntries(pluginsDir).Any(entry =>
-                string.Equals(Path.GetFileName(entry), "UgevrUnityD3D12.dll", StringComparison.OrdinalIgnoreCase)))
-                throw new IOException($"Conflicting Windows filename: {Path.Join(pluginsDir, "UgevrUnityD3D12.dll")}");
+            string? existingArch = FindCaseInsensitiveEntry(existingPlugins, "x86_64", requireExactDirectory: true);
+            if (existingArch != null)
+                FindCaseInsensitiveEntry(existingArch, "UgevrUnityD3D12.dll", requireExactDirectory: false);
         }
+        string pluginsDir = Path.Join(dataDir, "Plugins", "x86_64");
         Directory.CreateDirectory(pluginsDir);
         string d3d12PluginDest = Path.Join(pluginsDir, "UgevrUnityD3D12.dll");
         File.Move(d3d12CopiedRoot, d3d12PluginDest);
