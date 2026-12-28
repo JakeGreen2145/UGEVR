@@ -58,6 +58,9 @@ public:
     Status Begin(uint32_t eye, uint32_t width, uint32_t height, FoveationPreset,
         const XrFovf&, const GazeSample&) noexcept;
     Status End() noexcept;
+    bool IsDirty() const noexcept { return dirty; }
+    bool IsDeviceRemoved() const noexcept;
+    bool TryShutdown() noexcept;
     void Shutdown() noexcept;
 private:
     struct Eye {

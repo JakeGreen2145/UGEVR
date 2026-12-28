@@ -147,6 +147,16 @@ namespace Ugevr
         void RestoreRightEyeShadows();
     }
 
+    // Optional left-eye capture gate implemented by renderer-owned suppressors so only the exact
+    // authorized left-eye camera render within the active stereo pair may populate a reusable
+    // shadow snapshot, and any intervening desktop/reflection/probe pass invalidates it.
+    public interface ISrpLeftEyeShadowCaptureGate
+    {
+        void BeginLeftEyeShadowCapture(Camera leftEyeCamera, int frameCount, long pairGeneration);
+        bool EndLeftEyeShadowCapture(long pairGeneration);
+        void InvalidateShadowCapture();
+    }
+
     // Low-level GPU/global-shader bridge for shadow-map snapshot and right-eye rebinding.
     // Implementations must keep steady-state capture/bind/release paths allocation-free.
     public interface ISrpShadowGlobalBridge

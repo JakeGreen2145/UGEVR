@@ -17,13 +17,19 @@ uint32_t sequence{}, owner{};
 int current{};
 D3D11NvapiVrs* renderer{};
 Status fault{};
+bool restorePending{};
 
 void Release() noexcept {
+    if (renderer && !renderer->TryShutdown()) {
+        restorePending = true;
+        return;
+    }
     delete renderer;
     renderer = nullptr;
     for (auto& slot : slots) slot = {};
     owner = 0;
     current = 0;
+    restorePending = false;
 }
 
 void __stdcall Render(int event) noexcept {
@@ -31,29 +37,65 @@ void __stdcall Render(int event) noexcept {
     if (!renderer || event <= 0) return;
     const int ticket = event & ~3;
     auto& slot = slots[(ticket >> 2) % capacity];
-    if (!ticket || slot.ticket != ticket) return;
+    if (!ticket || slot.ticket != ticket) {
+        if (restorePending) {
+            const Status retry = renderer->End();
+            if (retry == Status::Ok || renderer->IsDeviceRemoved()) {
+                restorePending = false;
+                current = 0;
+                if (!owner) Release();
+            }
+        }
+        return;
+    }
     const auto& e = slot.input;
     switch (event & 3) {
     case 0: { // begin opaque draws
+        if (restorePending) {
+            const Status retry = renderer->End();
+            if (retry == Status::Ok || renderer->IsDeviceRemoved()) {
+                restorePending = false;
+                current = 0;
+                if (!owner) Release();
+            }
+            return;
+        }
         if (!owner || fault != Status::Ok || current) return;
         GazeSample gaze{};
         gaze.valid = e.gazeValid != 0;
         gaze.pose.orientation = {e.x, e.y, e.z, e.w};
         fault = renderer->Begin(e.eye, e.width, e.height, static_cast<FoveationPreset>(e.preset),
             {e.left, e.right, e.up, e.down}, gaze);
-        if (fault == Status::Ok) current = ticket;
-        else renderer->Shutdown();
+        if (fault == Status::Ok) {
+            current = ticket;
+        } else if (renderer->IsDirty() && !renderer->IsDeviceRemoved()) {
+            // Preserve live context/driver ownership so upcoming End/Retire events retry 1x1 restore.
+            restorePending = true;
+            current = ticket;
+        } else {
+            renderer->TryShutdown();
+        }
         break;
     }
     case 1: // end opaque draws
     case 2: // unconditional retirement after Camera.Render, including exceptions
-        if (current == ticket) {
-            fault = renderer->End();
-            if (fault != Status::Ok) renderer->Shutdown();
-            current = 0;
+        if (current == ticket || restorePending) {
+            const Status endStatus = renderer->End();
+            if (endStatus == Status::Ok) {
+                restorePending = false;
+                current = 0;
+            } else if (renderer->IsDeviceRemoved()) {
+                fault = Status::DeviceLost;
+                restorePending = false;
+                current = 0;
+                renderer->TryShutdown();
+            } else {
+                fault = endStatus;
+                restorePending = true;
+            }
         }
         if ((event & 3) == 2) slot = {};
-        if (!owner && !current) Release();
+        if (!owner && !current && !restorePending) Release();
         break;
     }
 }
@@ -97,7 +139,7 @@ int32_t __cdecl UgevrNv_QueueEye(uint32_t token, const UgevrNvEye* e, int* ticke
         return int(Status::InvalidInput);
     std::lock_guard lock(guard);
     if (owner != token) return int(Status::Unavailable);
-    if (fault != Status::Ok) return int(fault);
+    if (fault != Status::Ok || restorePending) return int(restorePending ? Status::RestoreFailed : fault);
     for (unsigned i = 0; i < capacity; ++i) {
         const auto id = ++sequence & 0x1fffffffu;
         auto& slot = slots[id % capacity];
@@ -113,7 +155,7 @@ void __cdecl UgevrNv_Shutdown(uint32_t token) noexcept {
     std::lock_guard lock(guard);
     if (!token || owner != token) return;
     // Never mutate the immediate context from the Unity main thread. If
-    // currently bound, the already queued end/retire event owns final cleanup.
+    // currently bound or awaiting 1x1 restore, the already queued end/retire event owns final cleanup.
     owner = 0;
-    if (!current) Release();
+    if (!current && !restorePending) Release();
 }

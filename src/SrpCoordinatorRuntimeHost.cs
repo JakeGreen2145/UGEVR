@@ -347,7 +347,8 @@ namespace Ugevr
                         if (unityShadowSink != null)
                             shadowCaptureOk = unityShadowSink.CommitLeftEyeCapture();
                         else if (directShadowHandoff != null)
-                            shadowCaptureOk = directShadowHandoff.CaptureLeftEyeShadows(shadowCascadeCount);
+                            shadowCaptureOk = owner.EndLeftEyeShadowCaptureGateIfActive() &&
+                                              directShadowHandoff.CaptureLeftEyeShadows(shadowCascadeCount);
                         else
                             shadowCaptureOk = true;
                     }
@@ -461,6 +462,12 @@ namespace Ugevr
         ulong lastCommittedCullToken;
         UnitySrpShadowMapHandoff activeShadowHandoff;
         bool rightEyeShadowsSuppressed;
+        bool directShadowUnionCullingApplied;
+        bool leftEyeShadowCaptureGateActive;
+        SrpStereoFramePlan currentFramePlan;
+        readonly float[] shadowUnionViewScratch = new float[16];
+        readonly float[] shadowUnionProjScratch = new float[16];
+        readonly float[] shadowUnionCullScratch = new float[16];
 
         public SrpCoordinatorConfig Config => config;
         public SrpStereoPipelineCoordinator Coordinator => coordinator;
@@ -1105,7 +1112,10 @@ namespace Ugevr
                     rightFrustum,
                     shadowDistance,
                     clampedCascades);
-                coordinator.BeginStereoFrame(frame, activeRightEyeCullConsumer != null);
+                currentFramePlan = coordinator.BeginStereoFrame(
+                    frame,
+                    activeRightEyeCullConsumer != null,
+                    config.StereoShadowReuse && ShadowBridgeReady);
                 if (activeRightEyeCullConsumer == null)
                     coordinator.CullSession.Invalidate();
                 pairActive = true;
@@ -1202,6 +1212,28 @@ namespace Ugevr
                     sink = cullingSink;
                 }
 
+                // Direct shadow handoff (without a pipeline cascade sink) requires verified stereo
+                // union frustum coverage on Eye 0 so URP/HDRP shadow cascades enclose both eyes.
+                // Fail closed to per-eye shadow rendering if stereo coverage cannot be applied.
+                bool directShadowNeedsUnion = eyeIndex == 0 && shadowPathWired && directHandoff != null;
+                bool occlusionBlocksDirectShadowUnion = !disableOcclusionCulling && camera.useOcclusionCulling;
+                if (directShadowNeedsUnion &&
+                    (currentFramePlan.PlannedCascadeCount <= 0 ||
+                     currentFramePlan.UnionFrustum.UnionVolume <= 0 ||
+                     occlusionBlocksDirectShadowUnion))
+                {
+                    shadowPathWired = false;
+                    directHandoff = null;
+                    activeShadowHandoff = null;
+                    shadowState = new ShadowStateFingerprint(
+                        frameCount,
+                        cullingMask,
+                        clampedCascades,
+                        shadowDistance,
+                        effectiveLightHash,
+                        false);
+                }
+
                 var scope = coordinator.BeginEye(
                     eyeIndex,
                     camera,
@@ -1211,6 +1243,46 @@ namespace Ugevr
                     shadowState,
                     sink,
                     shadowPathWired ? shadowSink : null);
+
+                if (eyeIndex == 0 && shadowPathWired && directHandoff != null &&
+                    scope.ShadowDecision.Action == ShadowEyeAction.RenderAndCapture)
+                {
+                    bool stereoCoverageApplied = cullPathWired &&
+                                                 scope.CullDecision.Action == StereoCullAction.ExecuteUnionCull &&
+                                                 cullingSink.HasActiveSnapshot;
+                    if (!stereoCoverageApplied && !cullPathWired && !cullingSink.HasActiveSnapshot)
+                    {
+                        try
+                        {
+                            cullingSink.Bind(camera);
+                            cullingSink.BeginUpdate();
+                            currentFramePlan.UnionFrustum.WriteCullingMatrix(
+                                shadowUnionCullScratch, shadowUnionViewScratch, shadowUnionProjScratch);
+                            cullingSink.SetCullingMatrix(shadowUnionCullScratch);
+                            directShadowUnionCullingApplied = true;
+                            stereoCoverageApplied = true;
+                        }
+                        catch
+                        {
+                            if (cullingSink.HasActiveSnapshot)
+                                try { cullingSink.Restore(); } catch { }
+                            directShadowUnionCullingApplied = false;
+                            stereoCoverageApplied = false;
+                        }
+                    }
+
+                    if (!stereoCoverageApplied)
+                    {
+                        shadowPathWired = false;
+                        directHandoff = null;
+                        activeShadowHandoff = null;
+                    }
+                    else if (hostShadowPassSuppressor is ISrpLeftEyeShadowCaptureGate captureGate)
+                    {
+                        captureGate.BeginLeftEyeShadowCapture(camera, frameCount, pairGeneration);
+                        leftEyeShadowCaptureGateActive = true;
+                    }
+                }
 
                 if (eyeIndex == 1 && cullPathWired &&
                     scope.CullDecision.Action == StereoCullAction.ReuseLeftEyeCull)
@@ -1918,6 +1990,21 @@ namespace Ugevr
             {
                 try
                 {
+                    if (eyeIndex == 0)
+                    {
+                        if (leftEyeShadowCaptureGateActive)
+                        {
+                            leftEyeShadowCaptureGateActive = false;
+                            if (hostShadowPassSuppressor is ISrpLeftEyeShadowCaptureGate gate)
+                                gate.InvalidateShadowCapture();
+                        }
+                        if (directShadowUnionCullingApplied)
+                        {
+                            directShadowUnionCullingApplied = false;
+                            if (cullingSink.HasActiveSnapshot)
+                                cullingSink.Restore();
+                        }
+                    }
                     if (eyeIndex == 1)
                     {
                         if (unityShadowSink != null)
@@ -2031,6 +2118,16 @@ namespace Ugevr
             {
                 try { coordinator.Dispose(); } catch { }
             }
+        }
+
+        bool EndLeftEyeShadowCaptureGateIfActive()
+        {
+            if (!(hostShadowPassSuppressor is ISrpLeftEyeShadowCaptureGate gate))
+                return true;
+            if (!leftEyeShadowCaptureGateActive)
+                return false;
+            leftEyeShadowCaptureGateActive = false;
+            return gate.EndLeftEyeShadowCapture(pairGeneration);
         }
 
         void CommitLeftEyeIfAuthorized(StereoCullAction cullAction, ShadowEyeAction shadowAction, bool recordHandoffCapture, int cameraCullingMask)
@@ -2272,6 +2369,18 @@ namespace Ugevr
             }
             bool shouldRestoreShadows = rightEyeShadowsSuppressed;
             rightEyeShadowsSuppressed = false;
+            leftEyeShadowCaptureGateActive = false;
+            if (directShadowUnionCullingApplied)
+            {
+                directShadowUnionCullingApplied = false;
+                try { if (cullingSink.HasActiveSnapshot) cullingSink.Restore(); }
+                catch { }
+            }
+            if (hostShadowPassSuppressor is ISrpLeftEyeShadowCaptureGate captureGate)
+            {
+                try { captureGate.InvalidateShadowCapture(); }
+                catch { }
+            }
             if (hostShadowPassSuppressor != null)
             {
                 if (!shouldRestoreShadows)

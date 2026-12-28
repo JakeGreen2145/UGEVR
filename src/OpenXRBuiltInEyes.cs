@@ -36,6 +36,7 @@ namespace Ugevr
         internal bool Calibrated { get { return origin.Initialized; } }
         internal Scheduler.Pass? LastPass { get; private set; }
         internal long SubmittedSelection { get; private set; }
+        internal Camera SubmittedCamera { get; private set; }
         internal ulong Submitted { get; private set; }
         internal OpenXRD3D11Handoff.Frame LastScheduled { get; private set; }
         internal ulong Skipped { get; private set; }
@@ -154,6 +155,7 @@ namespace Ugevr
                 if (pass == Scheduler.Pass.Submitted)
                 {
                     SubmittedSelection = pumpToken;
+                    SubmittedCamera = candidate;
                     LastScheduled = pumpScheduled;
                     ++Submitted;
                 }

@@ -49,6 +49,7 @@ namespace Ugevr
         readonly VrPerformanceConfig config;
         readonly Func<object> pipeline;
         readonly Action<string> log;
+        readonly bool explicitEyeTargets;
         WeakReference asset;
         BuiltInQualityPresetAdapter builtIn;
         SrpRenderScaleSink sink;
@@ -63,11 +64,13 @@ namespace Ugevr
         internal SrpStereoDynamicResolutionDiagnostics Scale => scale != null ? scale.ReadDiagnostics() : default;
         internal SrpStereoQualityRecommendation Recommendation => controller != null ? controller.GetRecommendation() : default;
 
-        internal VrPerformancePresetHost(VrPerformanceConfig config, Func<object> pipeline, Action<string> log = null)
+        internal VrPerformancePresetHost(VrPerformanceConfig config, Func<object> pipeline, Action<string> log = null,
+            bool explicitEyeTargets = false)
         {
             this.config = config;
             this.pipeline = pipeline;
             this.log = log;
+            this.explicitEyeTargets = explicitEyeTargets;
         }
 
         // OpenXR exposes predicted display timestamps in ns through both managed
@@ -105,10 +108,11 @@ namespace Ugevr
                     return;
                 }
 
-                // Check even during deadband/cooldown. Restore once and stop
-                // controlling the asset on an unexpected change.
+                // Check even during deadband/cooldown. On an unexpected external edit,
+                // relinquish ownership so the game's new value is preserved rather than overwritten.
                 if (scale.HasBaseline && (!sink.TryReadScale(out float live) || live != scale.AppliedScale))
                 {
+                    scale.RelinquishOwnership();
                     Stop("scale_changed");
                     return;
                 }
@@ -143,6 +147,14 @@ namespace Ugevr
             if (kind != RenderPipelineKind.Universal && kind != RenderPipelineKind.HighDefinition)
             {
                 Stop("unsupported_pipeline");
+                return false;
+            }
+            // URP builds color target descriptors directly from camera.targetTexture when explicit
+            // eye RenderTextures are assigned, so mutating asset.renderScale would only degrade
+            // desktop rendering without resizing either VR eye.
+            if (kind == RenderPipelineKind.Universal && explicitEyeTargets)
+            {
+                Stop("explicit_eye_targets_ignore_asset_scale");
                 return false;
             }
             asset = new WeakReference(current);

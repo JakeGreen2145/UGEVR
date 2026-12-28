@@ -26,7 +26,7 @@ public partial class Injector
         readPerformanceRefresh = options.TargetHz == 0 && !openXRRequested;
         performanceRefreshHz = 0;
         performancePresets = new VrPerformancePresetHost(options, UnityPipelineAccess.GetPipeline,
-            message => Logger.LogInfo(message));
+            message => Logger.LogInfo(message), explicitEyeTargets: true);
         if (srpCoordinator != null) srpCoordinator.PerformancePresets = performancePresets;
     }
 

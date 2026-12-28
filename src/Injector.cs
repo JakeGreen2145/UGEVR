@@ -292,8 +292,9 @@ public partial class Injector : BaseUnityPlugin
     void InitializeSrpCoordinator()
     {
         if (srpCoordinator != null) return;
-        bool enableSrpStereoReuse = Config.Bind("Rendering", "EnableSrpStereoReuse", false,
-            "Opt-in automatic URP/HDRP Harmony stereo reuse hooks (shadow pass suppression & single-context shared culling). Overridden by UGEVR_SRP_STEREO_REUSE=1.").Value;
+        bool enableSrpStereoReuse = SrpStereoReuseInstaller.ResolveReuseEnabled(
+            Config.Bind("Rendering", "EnableSrpStereoReuse", false,
+                "Opt-in automatic URP/HDRP Harmony stereo reuse hooks (shadow pass suppression & single-context shared culling). Overridden by UGEVR_SRP_STEREO_REUSE=1/0.").Value);
         var srpConfig = SrpCoordinatorConfig.Resolve(
             Config.Bind("Rendering", "EnableSrpCoordinator", false,
                 "Opt-in unified SRP stereo coordinator (dispatch chokepoint, Post-FX neutralization, shared culling, shadow reuse). Off by default.").Value,
@@ -316,6 +317,7 @@ public partial class Injector : BaseUnityPlugin
                 srpConfig,
                 msg => Logger.LogWarning(msg),
                 msg => Logger.LogInfo(msg), isStacked);
+            if (highDefinition != null) highDefinition.CoordinatorHost = srpCoordinator;
             Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx=" + srpConfig.NeutralizePostFx +
                 " sharedCulling=" + srpConfig.SharedStereoCulling +
                 " shadowReuse=" + srpConfig.StereoShadowReuse +
@@ -1609,7 +1611,10 @@ public partial class Injector : BaseUnityPlugin
             {
                 ++generation; frameId=0; phase=0; skippedSkewedPairs=0; active=true; tracking.Reset(); ClearTrackingDiagnostic(); AcquireBackground();
                 frameTimeTracker.ResetVrPairClock();
-                InitializePerformancePresets();
+                InitializeSrpCoordinator();
+                InitializeOpenVrVrsHost();
+                InitializeOpenVrVrsPolicyWiring();
+                if (highDefinition != null) highDefinition.CoordinatorHost = srpCoordinator;
                 if(allowDualResume && gamepadBinding!=null) gamepadBinding.RequestDualResume();
                 if(allowRewiredResume && rewiredFiveDiagnostic!=null)
                 {
@@ -1688,7 +1693,11 @@ public partial class Injector : BaseUnityPlugin
         ResetDisplayTransitions();
         if (!active || quitting) ClosePoseHost();
         if(highDefinition!=null) { highDefinition.CoordinatorHost=null; highDefinition.Dispose(); }
-        if(!active || quitting) DisposeSrpCoordinator();
+        if(!active || quitting)
+        {
+            DisposeSrpCoordinator();
+            ShutdownOpenVrVrsHost(quitting ? "quitting" : "vr_disabled");
+        }
         if(outerTaa!=null)
         {
             try { outerTaa.Dispose(); }
@@ -1718,6 +1727,7 @@ public partial class Injector : BaseUnityPlugin
                     {
                         if(!targets.Complete(acknowledged,AllocateTargets))
                             throw new InvalidOperationException("Eye target drain generation mismatch.");
+                        if (highDefinition != null) highDefinition.CoordinatorHost = srpCoordinator;
                         session.EyeTarget=targets.Size;
                         ++generation; frameId=0; skippedSkewedPairs=0; mirrorQueued=false;
                         Logger.LogInfo("VR_TARGET_REPLACED generation="+generation+" resolution="+targets.Size.Width+"x"+targets.Size.Height);

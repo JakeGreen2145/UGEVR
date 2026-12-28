@@ -62,7 +62,7 @@ namespace Ugevr
                 if (srp)
                 {
                     if (draws == null) draws = new D3D11VrsSrpDraws();
-                    draws.Begin(target, begin, end);
+                    draws.Begin(scene, target, begin, end);
                 }
                 else
                 {
@@ -92,8 +92,8 @@ namespace Ugevr
                 if (draws != null) draws.End();
                 if (camera)
                 {
-                    camera.RemoveCommandBuffer(before, begin);
-                    camera.RemoveCommandBuffer(after, end);
+                    try { camera.RemoveCommandBuffer(before, begin); }
+                    finally { camera.RemoveCommandBuffer(after, end); }
                 }
             }
             finally

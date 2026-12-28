@@ -103,9 +103,14 @@ void CheckEvents(ID3D11Device* device, const Dispatch& api) {
     assert(!enabled && !bound);
     assert(UgevrNv_QueueEye(token, &input, &first) == 0);
     render(first);
+    // Regression: restore failure on a live device keeps renderer/context alive
+    // (restorePending) and recovers cleanly on the subsequent retirement event.
+    failRestore = true;
     UgevrNv_Shutdown(token);
     assert(UgevrNv_QueueEye(token, &input, &second) == int(Status::Unavailable));
     render(first + 1);
+    assert(enabled && loads != unloads);
+    render(first + 2);
     assert(!enabled && !bound && loads == unloads);
     uint32_t next{};
     assert(InitializeForContract(target.Get(), &next, &render, api) == 0 && next != token);

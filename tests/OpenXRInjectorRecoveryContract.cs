@@ -180,6 +180,20 @@ public partial class Injector : UnityEngine.Object
             Host.available = false;
             PumpOpenXR();
             Check(first.Submitted == 4 && source.cullingMask == 15, "no desktop suppression without pair");
+            // Regression: native xrEndFrame failure (EndFailed) after Pass.Submitted must NOT
+            // suppress desktop rendering or increment observedPairs.
+            int pairsBeforeFailedEnd = observedPairs;
+            Host.available = true;
+            Host.submitOutcome = Host.Outcome.EndFailed;
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(first.Submitted == 5 && observedPairs == pairsBeforeFailedEnd && source.cullingMask == 15,
+                "unconfirmed/failed xrEndFrame must not suppress desktop or record VR pair");
+            Host.submitOutcome = Host.Outcome.Submitted;
+            ++Host.sample.Id.Number;
+            PumpOpenXR();
+            Check(first.Submitted == 6 && observedPairs == pairsBeforeFailedEnd + 1 && source.cullingMask == 0,
+                "confirmed xrEndFrame restores desktop suppression and pair observation");
             StopOpenXR();
             Check(Application.targetFrameRate == 75 && QualitySettings.vSyncCount == 2, "foreign cap lost");
             return;

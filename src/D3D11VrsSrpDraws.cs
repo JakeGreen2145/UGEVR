@@ -17,8 +17,10 @@ namespace Ugevr
             new ShaderTagId("UniversalForward"), new ShaderTagId("LightweightForward"),
             new ShaderTagId("Forward"), new ShaderTagId("ForwardOnly"), new ShaderTagId("GBuffer")
         };
+        Camera expectedCamera;
         RenderTexture target;
         CommandBuffer begin, end;
+        int matchDepth, nestedOtherDepth;
         bool matching, inside;
 
         internal D3D11VrsSrpDraws()
@@ -43,24 +45,63 @@ namespace Ugevr
             catch { Dispose(); throw; }
         }
 
-        internal void Begin(RenderTexture eye, CommandBuffer enable, CommandBuffer restore)
+        internal void Begin(Camera scene, RenderTexture eye, CommandBuffer enable, CommandBuffer restore)
         {
+            expectedCamera = scene;
             target = eye;
             begin = enable;
             end = restore;
+            matchDepth = nestedOtherDepth = 0;
+            matching = inside = false;
             active = this;
         }
         internal void End()
         {
             active = null;
+            expectedCamera = null;
             target = null;
+            matchDepth = nestedOtherDepth = 0;
             matching = inside = false;
         }
         void CameraBegin(ScriptableRenderContext context, Camera camera)
         {
-            matching = active == this && camera && camera.targetTexture == target;
+            if (active != this)
+            {
+                matching = false;
+                return;
+            }
+            if (ReferenceEquals(camera, expectedCamera) && camera != null && camera.targetTexture == target)
+            {
+                ++matchDepth;
+                matching = nestedOtherDepth == 0;
+            }
+            else if (matchDepth > 0)
+            {
+                ++nestedOtherDepth;
+                matching = false;
+            }
+            else
+            {
+                matching = false;
+            }
         }
-        void CameraEnd(ScriptableRenderContext context, Camera camera) { matching = false; }
+        void CameraEnd(ScriptableRenderContext context, Camera camera)
+        {
+            if (nestedOtherDepth > 0 && !ReferenceEquals(camera, expectedCamera))
+            {
+                --nestedOtherDepth;
+                matching = active == this && matchDepth > 0 && nestedOtherDepth == 0;
+            }
+            else if (ReferenceEquals(camera, expectedCamera) && matchDepth > 0)
+            {
+                --matchDepth;
+                matching = active == this && matchDepth > 0 && nestedOtherDepth == 0;
+            }
+            else
+            {
+                matching = false;
+            }
+        }
 
         static void Before(ref ScriptableRenderContext __instance, ref DrawingSettings __1,
             ref FilteringSettings __2, out bool __state)

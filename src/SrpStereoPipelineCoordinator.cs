@@ -255,9 +255,9 @@ namespace Ugevr
         }
 
         public SrpStereoFramePlan BeginStereoFrame(StereoFrameDescriptor frame)
-            => BeginStereoFrame(frame, true);
+            => BeginStereoFrame(frame, true, true);
 
-        internal SrpStereoFramePlan BeginStereoFrame(StereoFrameDescriptor frame, bool hasCullConsumer)
+        internal SrpStereoFramePlan BeginStereoFrame(StereoFrameDescriptor frame, bool hasCullConsumer, bool hasShadowBridge = false)
         {
             if (disposed) throw new ObjectDisposedException("SrpStereoPipelineCoordinator");
             if (frameActive || eyeActive)
@@ -267,7 +267,8 @@ namespace Ugevr
             framePipelineChangeSnapshot = chokepoint.PipelineChangeCount;
 
             StereoUnionFrustum union = default(StereoUnionFrustum);
-            if (options.EnableSharedStereoCulling && hasCullConsumer)
+            bool buildUnionForCull = options.EnableSharedStereoCulling && hasCullConsumer;
+            if (buildUnionForCull || (options.EnableStereoShadowReuse && hasShadowBridge))
             {
                 union = StereoUnionFrustumBuilder.Build(
                     frame.LeftPose,
@@ -275,12 +276,15 @@ namespace Ugevr
                     frame.RightPose,
                     frame.RightFrustum,
                     options.UnionFrustumSafetyMarginRadians);
-                cullSession.BeginStereoPair(
-                    frame.FrameCount,
-                    frame.CullingMask,
-                    frame.UseOcclusionCulling,
-                    union,
-                    frame.ConservativeTwoEyeOcclusionProven);
+                if (buildUnionForCull)
+                {
+                    cullSession.BeginStereoPair(
+                        frame.FrameCount,
+                        frame.CullingMask,
+                        frame.UseOcclusionCulling,
+                        union,
+                        frame.ConservativeTwoEyeOcclusionProven);
+                }
             }
 
             plannedCascadeCount = 0;

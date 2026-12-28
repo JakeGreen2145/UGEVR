@@ -7,7 +7,8 @@ using Host = Ugevr.OpenXRD3D11Host;
 public partial class Injector
 {
     OpenXRBuiltInOwner openXR;
-    bool openXRRequested, pumpingXR, stopXR, drainingXR, restartedXR;
+    bool openXRRequested, pumpingXR, stopXR, drainingXR, restartedXR, openXrFrameWorkPending;
+    ulong confirmedOpenXrGeneration, confirmedOpenXrFrame;
     static OpenXRBuiltInOwner retainedXR;
     partial void SelectPairedActions(string loader);
     partial void StartPairedActions();
@@ -128,37 +129,37 @@ public partial class Injector
                 var camera = SelectCamera();
                 try
                 {
+                    bool confirmedPrior = ConfirmOpenXrSubmission(status, camera);
+                    if (!confirmedPrior && openXrFrameWorkPending)
+                    {
+                        openXrFrameWorkPending = false;
+                        if (openXrVrsPolicyWiring != null) openXrVrsPolicyWiring.CancelStereoFrameWork();
+                    }
                     if (!stopXR && openXrVrsPolicyWiring != null) openXrVrsPolicyWiring.BeginStereoFrameWork();
                     var pass = openXR.Pump(camera);
-                    if (pass == OpenXRD3D11Scheduler.Pass.Submitted) ObserveVrPair(openXR.LastScheduled.DisplayTime);
+                    if (pass == OpenXRD3D11Scheduler.Pass.Submitted)
+                        openXrFrameWorkPending = true;
+                    else if (openXrVrsPolicyWiring != null)
+                        openXrVrsPolicyWiring.CancelStereoFrameWork();
                     if (!stopXR) DeliverPairedActions(pass);
                     if (!stopXR) TickOpenXrNativeInputHost();
                     if (!stopXR && openXrDepthHost != null) openXrDepthHost.Tick();
-                    if (!stopXR && openXrVrsPolicyWiring != null)
-                    {
-                        if (pass == OpenXRD3D11Scheduler.Pass.Submitted)
-                            openXrVrsPolicyWiring.CompleteStereoFrameWork();
-                        else
-                            openXrVrsPolicyWiring.CancelStereoFrameWork();
-                        openXrVrsPolicyWiring.Tick();
-                    }
                     if (pass == OpenXRD3D11Scheduler.Pass.Submitted && !stopXR)
                     {
                         if (runtimePacing != null) runtimePacing.OnValidPose();
                         PublishOpenXRPose();
-                        if (!stopXR && desktopSuppression != null && ViewmodelPass.BuiltIn &&
-                            CameraLifetime.DesktopCandidate(camera) && ReferenceEquals(camera, SelectCamera()))
-                        {
-                            desktopSuppression.AfterPair(camera, openXR.SubmittedSelection, openXR.LastScheduled.Generation);
-                            desktopSuppression.BeforeDesktop(camera, false);
-                        }
+                        Host.Status postStatus;
+                        if (openXR.Read(out postStatus, false) && postStatus.State != Host.Phase.Failed)
+                            ConfirmOpenXrSubmission(postStatus, camera);
                     }
                     else if (!stopXR && pass != OpenXRD3D11Scheduler.Pass.Pending && runtimePacing != null)
                         runtimePacing.Suspend();
+                    if (!stopXR && openXrVrsPolicyWiring != null) openXrVrsPolicyWiring.Tick();
                     return;
                 }
                 catch (OpenXRD3D11Scheduler.HostFailed failure)
                 {
+                    openXrFrameWorkPending = false;
                     if (openXrVrsPolicyWiring != null) openXrVrsPolicyWiring.CancelStereoFrameWork();
                     status = failure.Snapshot;
                 }
@@ -177,6 +178,34 @@ public partial class Injector
         }
     }
 
+    bool ConfirmOpenXrSubmission(Host.Status status, Camera currentCamera)
+    {
+        if (openXR == null || status.State == Host.Phase.Failed || status.LastOutcome != Host.Outcome.Submitted)
+            return false;
+        var scheduled = openXR.LastScheduled;
+        if (scheduled.Generation == 0 || scheduled.Number == 0 ||
+            status.Generation != scheduled.Generation || status.Finished != scheduled.Number)
+            return false;
+        if (confirmedOpenXrGeneration == status.Generation && confirmedOpenXrFrame == status.Finished)
+            return false;
+        confirmedOpenXrGeneration = status.Generation;
+        confirmedOpenXrFrame = status.Finished;
+        ObserveVrPair(scheduled.DisplayTime);
+        if (openXrFrameWorkPending)
+        {
+            openXrFrameWorkPending = false;
+            if (!stopXR && openXrVrsPolicyWiring != null) openXrVrsPolicyWiring.CompleteStereoFrameWork();
+        }
+        if (!stopXR && desktopSuppression != null && ViewmodelPass.BuiltIn &&
+            currentCamera != null && ReferenceEquals(currentCamera, openXR.SubmittedCamera) &&
+            CameraLifetime.DesktopCandidate(currentCamera) && ReferenceEquals(currentCamera, SelectCamera()))
+        {
+            desktopSuppression.AfterPair(currentCamera, openXR.SubmittedSelection, status.Generation);
+            desktopSuppression.BeforeDesktop(currentCamera, false);
+        }
+        return true;
+    }
+
     // Separate method so the lambda capturing `status` does not hoist a closure
     // display class allocation to the entry of PumpOpenXR() on every frame.
     void ReplaceOpenXR(Host.Status status)
@@ -184,6 +213,9 @@ public partial class Injector
         if (stopXR || restartedXR || !SessionLost(status))
             throw new InvalidOperationException("OpenXR restart refused. Restart the player. " + status);
         restartedXR = true;
+        openXrFrameWorkPending = false;
+        confirmedOpenXrGeneration = 0;
+        confirmedOpenXrFrame = 0;
         DisposePerformancePresets();
         RestoreDesktopSuppressionSafely();
         ReleasePacing();
@@ -206,6 +238,9 @@ public partial class Injector
 
     void StopOpenXR()
     {
+        openXrFrameWorkPending = false;
+        confirmedOpenXrGeneration = 0;
+        confirmedOpenXrFrame = 0;
         DisposePerformancePresets();
         FlushFrameTimeBaseline(System.Diagnostics.Stopwatch.GetTimestamp(), true);
         frameTimeTracker.ResetVrPairClock();

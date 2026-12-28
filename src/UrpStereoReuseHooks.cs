@@ -20,7 +20,7 @@ namespace Ugevr
     // retained shadowmap texture, cascade slices, and split spheres. Never touches
     // UniversalAdditionalCameraData.renderShadows (which would disable sampling).
     // Fails closed and unpatches cleanly on any signature mismatch, pipeline swap, exception, or Dispose().
-    public sealed class UrpShadowPassSuppressor : ISrpShadowPassSuppressor, IDisposable
+    public sealed class UrpShadowPassSuppressor : ISrpShadowPassSuppressor, ISrpLeftEyeShadowCaptureGate, IDisposable
     {
         const string MainLightShadowmapProperty = "_MainLightShadowmapTexture";
         const string AdditionalLightsShadowmapProperty = "_AdditionalLightsShadowmapTexture";
@@ -94,6 +94,13 @@ namespace Ugevr
         int cameraStackDepth;
         readonly Action removeBeginCameraEvent;
         readonly Action removeEndCameraEvent;
+
+        Camera leftEyeCaptureCamera;
+        int leftEyeCaptureFrame = -1;
+        long leftEyeCapturePairGen;
+        bool leftEyeCaptureActive;
+        long capturedPairGen;
+        int capturedFrame = -1;
 
         Camera suppressedCamera;
         int suppressedFrame = -1;
@@ -346,6 +353,40 @@ namespace Ugevr
             }
         }
 
+        public void BeginLeftEyeShadowCapture(Camera leftEyeCamera, int frameCount, long pairGeneration)
+        {
+            InvalidateShadowCapture();
+            if (!IsReady || leftEyeCamera == null || pairGeneration <= 0) return;
+            leftEyeCaptureCamera = leftEyeCamera;
+            int unityFrame = SafeFrameCount();
+            leftEyeCaptureFrame = unityFrame >= 0 ? unityFrame : frameCount;
+            leftEyeCapturePairGen = pairGeneration;
+            leftEyeCaptureActive = true;
+        }
+
+        public bool EndLeftEyeShadowCapture(long pairGeneration)
+        {
+            leftEyeCaptureActive = false;
+            leftEyeCaptureCamera = null;
+            leftEyeCaptureFrame = -1;
+            leftEyeCapturePairGen = 0;
+            return IsReady && hasEye0MainSnapshot && pairGeneration > 0 && capturedPairGen == pairGeneration;
+        }
+
+        public void InvalidateShadowCapture()
+        {
+            leftEyeCaptureActive = false;
+            leftEyeCaptureCamera = null;
+            leftEyeCaptureFrame = -1;
+            leftEyeCapturePairGen = 0;
+            capturedPairGen = 0;
+            capturedFrame = -1;
+            hasEye0MainSnapshot = false;
+            hasEye0AdditionalSnapshot = false;
+            capturedMainPass = null;
+            capturedAdditionalPass = null;
+        }
+
         public bool SuppressRightEyeShadows(Camera rightEyeCamera)
         {
             if (!IsReady || rightEyeCamera == null) return false;
@@ -354,8 +395,15 @@ namespace Ugevr
                 RestoreRightEyeShadows();
                 return false;
             }
+            int frame = SafeFrameCount();
+            if (!hasEye0MainSnapshot || capturedPairGen <= 0 ||
+                (frame >= 0 && capturedFrame >= 0 && capturedFrame != frame))
+            {
+                RestoreRightEyeShadows();
+                return false;
+            }
             suppressedCamera = rightEyeCamera;
-            suppressedFrame = SafeFrameCount();
+            suppressedFrame = frame;
             suppressed = true;
             mainLightSkipActive = false;
             additionalLightSkipActive = false;
@@ -369,6 +417,7 @@ namespace Ugevr
             suppressedFrame = -1;
             mainLightSkipActive = false;
             additionalLightSkipActive = false;
+            InvalidateShadowCapture();
         }
 
         // Exposed for deterministic unit testing and optional external camera tracking.
@@ -418,6 +467,24 @@ namespace Ugevr
             if (UnityPipelineAccess.GetPipeline == null) return true;
             try { return ReferenceEquals(pipelineAsset, UnityPipelineAccess.GetPipeline()); }
             catch { return false; }
+        }
+
+        bool IsAuthorizedLeftEyeCaptureActive()
+        {
+            if (!leftEyeCaptureActive || leftEyeCaptureCamera == null || leftEyeCapturePairGen <= 0)
+                return false;
+            if (!IsPipelineAssetStillCurrent())
+                return false;
+            int frame = SafeFrameCount();
+            if (leftEyeCaptureFrame >= 0 && frame >= 0 && frame != leftEyeCaptureFrame)
+                return false;
+            if (cameraStackDepth > 0)
+            {
+                int topIdx = cameraStackDepth - 1;
+                if (topIdx >= cameraStack.Length || !ReferenceEquals(cameraStack[topIdx], leftEyeCaptureCamera))
+                    return false;
+            }
+            return true;
         }
 
         bool IsTargetRightEyeActive()
@@ -557,9 +624,20 @@ namespace Ugevr
                 return __exception;
             }
 
-            // Left-eye / non-suppressed path: capture pass cascade slices & split spheres for Right-eye reuse.
-            if (__exception != null || !inst.IsReady || inst.suppressed)
+            // Left-eye / non-suppressed path: only capture inside an authorized left-eye bracket.
+            // Any intervening desktop, probe, or foreign camera shadow pass invalidates prior captures.
+            if (!inst.IsReady || inst.suppressed)
                 return __exception;
+            if (__exception != null || !inst.IsAuthorizedLeftEyeCaptureActive())
+            {
+                inst.hasEye0MainSnapshot = false;
+                inst.hasEye0AdditionalSnapshot = false;
+                inst.capturedMainPass = null;
+                inst.capturedAdditionalPass = null;
+                inst.capturedPairGen = 0;
+                inst.capturedFrame = -1;
+                return __exception;
+            }
 
             try
             {
@@ -582,16 +660,22 @@ namespace Ugevr
                     inst.capturedMainCascadeCount = cascades;
                     inst.capturedMainWidth = w;
                     inst.capturedMainHeight = h;
+                    inst.capturedPairGen = inst.leftEyeCapturePairGen;
+                    inst.capturedFrame = SafeFrameCount();
                     inst.hasEye0MainSnapshot = true;
                 }
                 else
                 {
                     inst.hasEye0MainSnapshot = false;
+                    inst.capturedPairGen = 0;
+                    inst.capturedFrame = -1;
                 }
             }
             catch
             {
                 inst.hasEye0MainSnapshot = false;
+                inst.capturedPairGen = 0;
+                inst.capturedFrame = -1;
             }
 
             return __exception;
@@ -681,8 +765,14 @@ namespace Ugevr
                 return __exception;
             }
 
-            if (__exception != null || !inst.IsReady || inst.suppressed)
+            if (!inst.IsReady || inst.suppressed)
                 return __exception;
+            if (__exception != null || !inst.IsAuthorizedLeftEyeCaptureActive())
+            {
+                inst.hasEye0AdditionalSnapshot = false;
+                inst.capturedAdditionalPass = null;
+                return __exception;
+            }
 
             try
             {

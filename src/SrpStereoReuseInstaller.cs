@@ -91,16 +91,9 @@ namespace Ugevr
             this.logInfo = logInfo;
         }
 
-        // Resolves whether automatic SRP stereo reuse hooks are requested via config or environment.
-        // UGEVR_SRP_STEREO_REUSE overrides configEnableStereoReuse; individual reuse flags on config
-        // also request the matching hooks when EnableSrpCoordinator is active.
-        public static bool IsReuseRequested(
-            SrpCoordinatorConfig config,
-            bool configEnableStereoReuse,
-            Func<string, string> getEnv = null)
+        // Resolves UGEVR_SRP_STEREO_REUSE precedence once: explicit env override wins over config.
+        public static bool ResolveReuseEnabled(bool configEnableStereoReuse, Func<string, string> getEnv = null)
         {
-            if (!config.Enabled) return false;
-            if (config.SharedStereoCulling || config.StereoShadowReuse) return true;
             Func<string, string> env = getEnv ?? Environment.GetEnvironmentVariable;
             string raw = env(SrpCoordinatorConfig.EnvStereoReuse);
             if (!string.IsNullOrEmpty(raw))
@@ -116,6 +109,18 @@ namespace Ugevr
                     return false;
             }
             return configEnableStereoReuse;
+        }
+
+        // Resolves whether automatic SRP stereo reuse hooks are requested via config or environment.
+        // UGEVR_SRP_STEREO_REUSE=0 overrides configEnableStereoReuse unless individual flags remain active.
+        public static bool IsReuseRequested(
+            SrpCoordinatorConfig config,
+            bool configEnableStereoReuse,
+            Func<string, string> getEnv = null)
+        {
+            if (!config.Enabled) return false;
+            if (config.SharedStereoCulling || config.StereoShadowReuse) return true;
+            return ResolveReuseEnabled(configEnableStereoReuse, getEnv);
         }
 
         public static SrpStereoReuseInstaller TryInstall(

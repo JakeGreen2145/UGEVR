@@ -136,6 +136,8 @@ namespace UnityEngine
         public static Matrix4x4 identity => default;
         public float Marker;
         public float[] Elements;
+        float m00, m10, m20, m30, m01, m11, m21, m31, m02, m12, m22, m32, m03, m13, m23, m33;
+        bool hasInline;
         public static Matrix4x4 Frustum(float left,float right,float bottom,float top,float near,float far)
         {
             var m=new Matrix4x4();
@@ -147,22 +149,55 @@ namespace UnityEngine
         }
         public static Matrix4x4 operator *(Matrix4x4 a, Matrix4x4 b)
         {
-            var result = new Matrix4x4 { Elements = new float[16] };
+            var result = new Matrix4x4();
             for(int col=0;col<4;col++)
                 for(int row=0;row<4;row++)
+                {
+                    float sum=0;
                     for(int k=0;k<4;k++)
-                        result.Elements[row+4*col]+=a[row,k]*b[k,col];
+                        sum+=a[row,k]*b[k,col];
+                    result[row,col]=sum;
+                }
             return result;
         }
-        public float this[int i] { get { return Elements==null?(i==0?Marker:0):Elements[i]; } }
+        public float this[int i]
+        {
+            get
+            {
+                if (Elements!=null) return Elements[i];
+                if (!hasInline) return i==0?Marker:0;
+                switch(i)
+                {
+                    case 0: return m00; case 1: return m10; case 2: return m20; case 3: return m30;
+                    case 4: return m01; case 5: return m11; case 6: return m21; case 7: return m31;
+                    case 8: return m02; case 9: return m12; case 10: return m22; case 11: return m32;
+                    case 12: return m03; case 13: return m13; case 14: return m23; case 15: return m33;
+                    default: throw new System.IndexOutOfRangeException();
+                }
+            }
+        }
         public float this[int row,int column]
         {
             get { return this[row+4*column]; }
             set
             {
-                // A write to a Unity matrix copy cannot mutate the saved matrix.
-                Elements=Elements==null?new float[16]:(float[])Elements.Clone();
-                Elements[row+4*column]=value;
+                if (Elements!=null)
+                {
+                    // A write to a Unity matrix copy cannot mutate the saved matrix.
+                    Elements=(float[])Elements.Clone();
+                    Elements[row+4*column]=value;
+                    return;
+                }
+                if (!hasInline && Marker!=0) { m00=Marker; Marker=0; }
+                hasInline=true;
+                switch(row+4*column)
+                {
+                    case 0: m00=value; break; case 1: m10=value; break; case 2: m20=value; break; case 3: m30=value; break;
+                    case 4: m01=value; break; case 5: m11=value; break; case 6: m21=value; break; case 7: m31=value; break;
+                    case 8: m02=value; break; case 9: m12=value; break; case 10: m22=value; break; case 11: m32=value; break;
+                    case 12: m03=value; break; case 13: m13=value; break; case 14: m23=value; break; case 15: m33=value; break;
+                    default: throw new System.IndexOutOfRangeException();
+                }
             }
         }
     }

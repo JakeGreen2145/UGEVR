@@ -1004,6 +1004,101 @@ static class SrpHarmonyReuseHooksChecks
                     check(!urpSuppressor.IsSuppressed, "URP shadow suppressor restored after Right-eye EndEye");
                 }
 
+                // 1b. Left-eye ownership & intervening desktop/probe invalidation + stereo union coverage checks
+                check(!urpSuppressor.SuppressRightEyeShadows(rightCam),
+                    "URP SuppressRightEyeShadows fails closed when no authorized Left-eye capture occurred");
+
+                int drawsBeforeIntervening = FakeShadowUtils.MainSliceDraws;
+                using (var pair = host.BeginPair(101, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    using (var eye0 = host.BeginEye(0, leftCam, 101, 80f, 4, lightHash, true, true))
+                    {
+                        urpSuppressor.NotifyCameraRenderBegin(leftCam);
+                        mainPass.m_MainLightShadowmapTexture = leftMainTex;
+                        mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                        urpSuppressor.NotifyCameraRenderEnd(leftCam);
+                        eye0.CommitLeftEyeIfAuthorized();
+                    }
+
+                    // Intervening desktop/probe shadow render between Eye 0 and Eye 1 invalidates the Left-eye snapshot!
+                    urpSuppressor.NotifyCameraRenderBegin(probeCam);
+                    mainPass.m_MainLightShadowmapTexture = rightMainTex;
+                    mainPass.RenderMainLightCascadeShadowmap(null, mainTexId, mainMatId);
+                    urpSuppressor.NotifyCameraRenderEnd(probeCam);
+
+                    using (var eye1 = host.BeginEye(1, rightCam, 101, 80f, 4, lightHash, true, true))
+                    {
+                        check(!urpSuppressor.IsSuppressed && !host.HasActiveShadowHandoff,
+                            "Intervening non-eye shadow render invalidates Left-eye snapshot and prevents stale Right-eye suppression");
+                    }
+                }
+                check(FakeShadowUtils.MainSliceDraws == drawsBeforeIntervening + 8,
+                    "Intervening probe render executed normally without poisoning snapshot");
+
+                // Host faulted from right-eye suppressor refusal above; verify fresh host refuses direct shadow
+                // reuse when useOcclusionCulling=true and disableOcclusionCulling=false, and applies union
+                // cullingMatrix on Eye 0 when shadow-only reuse runs with occlusion disabled.
+                using (var shadowHost = SrpCoordinatorRuntimeHost.CreateForInjector(new SrpCoordinatorConfig(true, false, false, true)))
+                {
+                    var occCam = new Camera { name = "OccEye", enabled = true, cullingMask = 0xFF, nearClipPlane = 0.05f, farClipPlane = 200f, useOcclusionCulling = true };
+                    using (var pair = shadowHost.BeginPair(102, occCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                    {
+                        using (var eye0 = shadowHost.BeginEye(0, occCam, 102, 80f, 4, lightHash, true, false))
+                        {
+                            urpSuppressor.NotifyCameraRenderBegin(occCam);
+                            mainPass.m_MainLightShadowmapTexture = leftMainTex;
+                            mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                            urpSuppressor.NotifyCameraRenderEnd(occCam);
+                            eye0.CommitLeftEyeIfAuthorized();
+                        }
+                        using (var eye1 = shadowHost.BeginEye(1, rightCam, 102, 80f, 4, lightHash, true, false))
+                        {
+                            check(!shadowHost.HasActiveShadowHandoff && !urpSuppressor.IsSuppressed,
+                                "URP direct shadow reuse fails closed when useOcclusionCulling=true blocks stereo union coverage");
+                        }
+                    }
+
+                    int writesBefore = leftCam.CullingWrites;
+                    using (var pair = shadowHost.BeginPair(103, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                    {
+                        using (var eye0 = shadowHost.BeginEye(0, leftCam, 103, 80f, 4, lightHash, true, true))
+                        {
+                            check(leftCam.CullingWrites > writesBefore && !leftCam.AutomaticCulling,
+                                "URP direct shadow-only Eye 0 applies stereo union cullingMatrix for two-eye shadow coverage");
+                            urpSuppressor.NotifyCameraRenderBegin(leftCam);
+                            mainPass.m_MainLightShadowmapTexture = leftMainTex;
+                            mainPass.RenderMainLightCascadeShadowmap(globalBridge, mainTexId, mainMatId);
+                            urpSuppressor.NotifyCameraRenderEnd(leftCam);
+                            eye0.CommitLeftEyeIfAuthorized();
+                        }
+                        check(leftCam.AutomaticCulling,
+                            "URP direct shadow-only Eye 0 restores Camera.cullingMatrix on EndEye");
+                        using (var eye1 = shadowHost.BeginEye(1, rightCam, 103, 80f, 4, lightHash, true, true))
+                        {
+                            check(shadowHost.HasActiveShadowHandoff && urpSuppressor.IsSuppressed,
+                                "URP direct shadow-only Eye 1 reuses Left-eye shadows after verified stereo union coverage");
+                        }
+                    }
+                }
+            }
+
+            // Fresh host for URP culling and 0 B allocation checks (previous host faulted on intervening-render refusal).
+            using (var host = SrpCoordinatorRuntimeHost.CreateForInjector(cfg))
+            {
+                var leftCam = new Camera { name = "LeftEye", enabled = true, cullingMask = 0xFF, nearClipPlane = 0.05f, farClipPlane = 200f, useOcclusionCulling = false };
+                var rightCam = new Camera { name = "RightEye", enabled = true, cullingMask = 0xFF, nearClipPlane = 0.05f, farClipPlane = 200f, useOcclusionCulling = false };
+                var leftPose = new RigidPose(new Position(-0.032, 1.6, 0), Orientation.Identity);
+                var rightPose = new RigidPose(new Position(+0.032, 1.6, 0), Orientation.Identity);
+                var leftF = EyeProjection.FromOpenVrRaw(-1.0, 0.9, -0.95, 0.95, 0.05, 200.0);
+                var rightF = EyeProjection.FromOpenVrRaw(-0.9, 1.0, -0.95, 0.95, 0.05, 200.0);
+                var mainPass = new FakeMainLightShadowCasterPass();
+                var addPass = new FakeAdditionalLightsShadowCasterPass();
+                var leftMainTex = new FakeShadowTexture("eye0_main", 2048, 2048, 100);
+                var rightMainTex = new FakeShadowTexture("eye1_main_blank", 2048, 2048, 200);
+                var leftAddTex = new FakeShadowTexture("eye0_add", 1024, 1024, 300);
+                var rightAddTex = new FakeShadowTexture("eye1_add_blank", 1024, 1024, 400);
+                const ulong lightHash = 0x1122334455667788UL;
+
                 // 2. URP Single-Context Shared Culling vs Cross-Camera.Render() Safety Enforcement
                 var urp = new FakeUniversalRenderPipeline();
                 var ctx = default(FakeScriptableRenderContext);
@@ -1266,6 +1361,30 @@ static class SrpHarmonyReuseHooksChecks
                         "HDRP RenderShadowMaps Finalizer cleared SyncData suppression after exception");
                 }
 
+                // 1b. HDRP left-eye ownership & intervening non-eye shadow render invalidation
+                check(!hdrpSuppressor.SuppressRightEyeShadows(rightCam),
+                    "HDRP SuppressRightEyeShadows fails closed when no authorized Left-eye capture occurred");
+                using (var ownershipHost = SrpCoordinatorRuntimeHost.CreateForInjector(new SrpCoordinatorConfig(true, false, false, true)))
+                {
+                    var desktopCam = new Camera { name = "Desktop", enabled = true, cullingMask = 0x7F };
+                    var desktopHdCam = new FakeHDCamera { camera = desktopCam };
+                    using (var pair = ownershipHost.BeginPair(101, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                    {
+                        using (var eye0 = ownershipHost.BeginEye(0, leftCam, 101, 80f, 4, lightHash, true, true))
+                        {
+                            hdrp.RenderShadowMaps(ctx, cmd, dummyCull, leftHdCam);
+                            eye0.CommitLeftEyeIfAuthorized();
+                        }
+                        // Intervening desktop shadow render invalidates HDRP's Left-eye snapshot!
+                        hdrp.RenderShadowMaps(ctx, cmd, dummyCull, desktopHdCam);
+                        using (var eye1 = ownershipHost.BeginEye(1, rightCam, 101, 80f, 4, lightHash, true, true))
+                        {
+                            check(!hdrpSuppressor.IsSuppressed && !ownershipHost.HasActiveShadowHandoff,
+                                "HDRP intervening non-eye shadow render invalidates snapshot and prevents stale Right-eye suppression");
+                        }
+                    }
+                }
+
                 // 2. HDRP Single-Context TryCull Reuse vs Cross-Render Safety
                 FakeHDRenderPipeline.TotalTryCullCalls = 0;
                 using (var pair = host.BeginPair(2, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
@@ -1482,8 +1601,16 @@ static class SrpHarmonyReuseHooksChecks
                 "Host immediately drops ShadowBridgeReady and CullBridgeReady after pipeline swap");
         }
 
-        // 5. Env override resolution check
+        // 5. Env override resolution check (UGEVR_SRP_STEREO_REUSE=0 takes authoritative precedence)
         var disabledReuseCfg = new SrpCoordinatorConfig(true, true, false, false);
+        check(!SrpStereoReuseInstaller.ResolveReuseEnabled(false, _ => null),
+            "ResolveReuseEnabled stays false when config and env are off");
+        check(SrpStereoReuseInstaller.ResolveReuseEnabled(true, _ => null),
+            "ResolveReuseEnabled honors config=true when env is unset");
+        check(SrpStereoReuseInstaller.ResolveReuseEnabled(false, k => k == SrpCoordinatorConfig.EnvStereoReuse ? "1" : null),
+            "ResolveReuseEnabled honors UGEVR_SRP_STEREO_REUSE=1 over config=false");
+        check(!SrpStereoReuseInstaller.ResolveReuseEnabled(true, k => k == SrpCoordinatorConfig.EnvStereoReuse ? "0" : null),
+            "ResolveReuseEnabled honors UGEVR_SRP_STEREO_REUSE=0 over config=true");
         check(!SrpStereoReuseInstaller.IsReuseRequested(disabledReuseCfg, false, _ => null),
             "Reuse stays off by default when config and env are off");
         check(SrpStereoReuseInstaller.IsReuseRequested(disabledReuseCfg, true, _ => null),

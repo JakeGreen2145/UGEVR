@@ -192,8 +192,31 @@ Status D3D11NvapiVrs::End() noexcept {
     return dirty ? Status::RestoreFailed : Status::Ok;
 }
 
+bool D3D11NvapiVrs::IsDeviceRemoved() const noexcept {
+    return !device || FAILED(device->GetDeviceRemovedReason());
+}
+
+bool D3D11NvapiVrs::TryShutdown() noexcept {
+    if (dirty && End() != Status::Ok && !IsDeviceRemoved())
+        End();
+    if (dirty && !IsDeviceRemoved())
+        return false;
+    dirty = false;
+    for (auto& eye : eyes) eye = {};
+    plan = {};
+    context.Reset();
+    device.Reset();
+    if (initialized) api.unload();
+    initialized = false;
+    api = {};
+    if (module) FreeLibrary(module);
+    module = nullptr;
+    return true;
+}
+
 void D3D11NvapiVrs::Shutdown() noexcept {
-    if (End() != Status::Ok) End();
+    if (TryShutdown()) return;
+    // Process/object destruction fallback only: best-effort cleanup when caller destroys the instance.
     dirty = false;
     for (auto& eye : eyes) eye = {};
     plan = {};

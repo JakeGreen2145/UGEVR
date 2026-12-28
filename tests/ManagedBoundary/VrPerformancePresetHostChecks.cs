@@ -132,11 +132,18 @@ static class VrPerformancePresetHostChecks
             host.CompletedPair(11);
             a.Scale = .81f;
             host.CompletedPair(11);
-            check(a.Scale == 1.19f && !host.Dirty, "Unexpected SRP change restores original and stops feedback");
+            check(a.Scale == .81f && !host.Dirty, "Unexpected SRP change relinquishes ownership and preserves game edit");
             a.Scale = .77f;
             host.CompletedPair(11);
         }
         check(a.Scale == .77f, "Relinquished SRP asset stays untouched");
+        a.Scale = 1.0f;
+        using (var host = new VrPerformancePresetHost(options, () => a, explicitEyeTargets: true))
+        {
+            host.CompletedPair(30);
+            check(a.Scale == 1.0f && !host.Dirty, "Explicit eye target URP route refuses asset renderScale mutation");
+        }
+        a.Scale = .77f;
         using (var host = new VrPerformancePresetHost(options, () => a))
         {
             host.CompletedPair(11);

@@ -20,7 +20,7 @@ namespace Ugevr
     // while PrepareShadowGlobalParameters + PushShadowGlobalParams -> BindResources(cmd) +
     // _DirectionalShadowIndex STILL execute natively!
     // Fails closed if shadow request count, cascade count, buffers, or atlases change or are missing.
-    public sealed class HdrpShadowPassSuppressor : ISrpShadowPassSuppressor, IDisposable
+    public sealed class HdrpShadowPassSuppressor : ISrpShadowPassSuppressor, ISrpLeftEyeShadowCaptureGate, IDisposable
     {
         static HdrpShadowPassSuppressor activeInstance;
         static object skipNextSyncDataForManager;
@@ -47,6 +47,12 @@ namespace Ugevr
         int capturedCascadeCount;
         int capturedShadowRequestCount;
         bool hasEye0ShadowCapture;
+        Camera leftEyeCaptureCamera;
+        int leftEyeCaptureFrame = -1;
+        long leftEyeCapturePairGen;
+        bool leftEyeCaptureActive;
+        long capturedPairGen;
+        int capturedFrame = -1;
 
         Camera suppressedCamera;
         int suppressedFrame = -1;
@@ -207,6 +213,38 @@ namespace Ugevr
             }
         }
 
+        public void BeginLeftEyeShadowCapture(Camera leftEyeCamera, int frameCount, long pairGeneration)
+        {
+            InvalidateShadowCapture();
+            if (!IsReady || leftEyeCamera == null || pairGeneration <= 0) return;
+            leftEyeCaptureCamera = leftEyeCamera;
+            int unityFrame = SafeFrameCount();
+            leftEyeCaptureFrame = unityFrame >= 0 ? unityFrame : frameCount;
+            leftEyeCapturePairGen = pairGeneration;
+            leftEyeCaptureActive = true;
+        }
+
+        public bool EndLeftEyeShadowCapture(long pairGeneration)
+        {
+            leftEyeCaptureActive = false;
+            leftEyeCaptureCamera = null;
+            leftEyeCaptureFrame = -1;
+            leftEyeCapturePairGen = 0;
+            return IsReady && hasEye0ShadowCapture && pairGeneration > 0 && capturedPairGen == pairGeneration;
+        }
+
+        public void InvalidateShadowCapture()
+        {
+            leftEyeCaptureActive = false;
+            leftEyeCaptureCamera = null;
+            leftEyeCaptureFrame = -1;
+            leftEyeCapturePairGen = 0;
+            capturedPairGen = 0;
+            capturedFrame = -1;
+            capturedShadowManager = null;
+            hasEye0ShadowCapture = false;
+        }
+
         public bool SuppressRightEyeShadows(Camera rightEyeCamera)
         {
             if (!IsReady || rightEyeCamera == null) return false;
@@ -215,8 +253,15 @@ namespace Ugevr
                 RestoreRightEyeShadows();
                 return false;
             }
+            int frame = SafeFrameCount();
+            if (!hasEye0ShadowCapture || capturedPairGen <= 0 ||
+                (frame >= 0 && capturedFrame >= 0 && capturedFrame != frame))
+            {
+                RestoreRightEyeShadows();
+                return false;
+            }
             suppressedCamera = rightEyeCamera;
-            suppressedFrame = SafeFrameCount();
+            suppressedFrame = frame;
             suppressed = true;
             skipNextSyncDataForManager = null;
             return true;
@@ -228,6 +273,7 @@ namespace Ugevr
             suppressedCamera = null;
             suppressedFrame = -1;
             skipNextSyncDataForManager = null;
+            InvalidateShadowCapture();
         }
 
         public void Dispose()
@@ -321,6 +367,29 @@ namespace Ugevr
             if (inst == null || !inst.IsReady || __instance == null) return;
             if (inst.suppressed) return;
 
+            int frame = SafeFrameCount();
+            Camera renderingCam = null;
+            if (__3 != null)
+            {
+                try { renderingCam = inst.getHdCamera(__3); }
+                catch { renderingCam = null; }
+            }
+
+            bool authorized = inst.leftEyeCaptureActive &&
+                              inst.leftEyeCapturePairGen > 0 &&
+                              inst.IsPipelineAssetStillCurrent() &&
+                              ReferenceEquals(renderingCam, inst.leftEyeCaptureCamera) &&
+                              (inst.leftEyeCaptureFrame < 0 || frame < 0 || frame == inst.leftEyeCaptureFrame);
+            if (!authorized)
+            {
+                // Any intervening desktop, reflection, or probe shadow pass invalidates prior captures.
+                inst.hasEye0ShadowCapture = false;
+                inst.capturedShadowManager = null;
+                inst.capturedPairGen = 0;
+                inst.capturedFrame = -1;
+                return;
+            }
+
             try
             {
                 int requests = inst.getShadowRequestCount(__instance);
@@ -334,16 +403,22 @@ namespace Ugevr
                     inst.capturedShadowManager = __instance;
                     inst.capturedShadowRequestCount = requests;
                     inst.capturedCascadeCount = cascades;
+                    inst.capturedPairGen = inst.leftEyeCapturePairGen;
+                    inst.capturedFrame = frame;
                     inst.hasEye0ShadowCapture = true;
                 }
                 else
                 {
                     inst.hasEye0ShadowCapture = false;
+                    inst.capturedPairGen = 0;
+                    inst.capturedFrame = -1;
                 }
             }
             catch
             {
                 inst.hasEye0ShadowCapture = false;
+                inst.capturedPairGen = 0;
+                inst.capturedFrame = -1;
             }
         }
 

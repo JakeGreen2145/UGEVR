@@ -262,18 +262,24 @@ namespace Ugevr
         internal delegate void Issue(IntPtr callback, int ticket, IntPtr data);
         internal enum Phase { Running, Failed, Drained }
         internal enum Restart { None, Session, Device, Instance, Exit }
+        internal enum Outcome { Inactive, Stale, WaitFailed, BeginFailed, Skipped, ViewsUnavailable,
+            AcquireFailed, ImageWaitFailed, Timeout, WriteFailed, ReleaseFailed,
+            EndFailed, LossPending, Submitted, Predicted }
         internal struct Status
         {
             internal Phase State;
             internal Restart RequiredRestart;
-            internal ulong Generation;
+            internal Outcome LastOutcome;
+            internal ulong Generation, Finished;
             internal uint LoaderError;
             internal int Tick, SessionState, Stage, Failure, DestroyColor, DestroySpace, DestroySession, DestroyInstance;
         }
         internal static Status snapshot = new Status {
-            RequiredRestart = Restart.None, Generation = 0, LoaderError = 0, SessionState = 0,
-            Stage = 0, Failure = int.MinValue, DestroyColor = 0, DestroySpace = 0, DestroySession = 0
+            RequiredRestart = Restart.None, LastOutcome = Outcome.Inactive, Generation = 0, Finished = 0,
+            LoaderError = 0, SessionState = 0,
+            Stage = 0, Failure = int.MinValue, DestroyColor = 0, DestroySpace = 0, DestroySession = 0, DestroyInstance = 0
         };
+        internal static Outcome submitOutcome = Outcome.Submitted;
         internal static Action creating = delegate {};
         internal static Action reading = delegate {};
         internal static int live, created;
@@ -305,6 +311,9 @@ namespace Ugevr
                 id.DisplayTime != sample.Id.DisplayTime || l.ToInt32()!=offset+1 || r.ToInt32()!=offset+2)
                 throw new Exception("wrong prediction or pointers");
             issue(IntPtr.Zero, 1, IntPtr.Zero);
+            snapshot.Generation = id.Generation;
+            snapshot.Finished = submitOutcome == Outcome.Submitted ? id.Number : 0;
+            snapshot.LastOutcome = submitOutcome;
             return true;
         }
         internal void WaitTick(int expected) {}
@@ -315,6 +324,7 @@ namespace Ugevr
             status.Tick = lagTick && tick > 0 ? tick - 1 : tick;
             status.DestroyInstance = destroyInstance;
             status.State = drained ? Phase.Drained : failed ? Phase.Failed : Phase.Running;
+            if (drained || failed) status.Generation = 0;
             return true;
         }
         internal bool Stop(Issue issue) { issue(IntPtr.Zero, 0, IntPtr.Zero); return true; }
