@@ -283,12 +283,25 @@ static class VrPerformancePresetHostChecks
             host.Quality.StepUpCount > 0 && host.Quality.ValidSamples == 1220 && host.Scale.ApplyCount == asset.Writes,
             "Slow pairs reach configured floor and fast pairs recover to ceiling");
 
-        using (var coordinator = SrpCoordinatorRuntimeHost.CreateForUnity(new SrpCoordinatorConfig(true, false, false, false)))
+        using (var coordinator = SrpCoordinatorRuntimeHost.CreateForUnity(new SrpCoordinatorConfig(true, false, false, false,
+            enableQualityPresetController: true, enableFoveationPolicyAdapter: true)))
         {
             coordinator.PerformancePresets = host;
+            coordinator.TryRecordStereoFrameTimeMs(20, out var work);
             check(coordinator.TryReadDiagnostics(out var d) && d.PerformancePairSamples == 1220 &&
                 d.RenderScaleChanges == asset.Writes && d.LastRecommendedRenderScale == asset.Scale &&
                 SrpCoordinatorDiagnostics.FormatLine(d).Contains("performancePairs=1220"), "Live coordinator diagnostics");
+            check(work.Headroom == SrpStereoHeadroomState.OverBudget &&
+                coordinator.CurrentFoveationDecision.LastHeadroom == work.Headroom &&
+                coordinator.QualityPresetController.ReadDiagnostics().ValidSamples == 1 &&
+                host.Quality.ValidSamples == 1220, "Active work and completed-pair timing stay independent");
+            check(d.LastHeadroomState == SrpStereoHeadroomState.Optimal && coordinator.LastHeadroomState == d.LastHeadroomState &&
+                coordinator.LastRecommendedRenderScale == d.LastRecommendedRenderScale &&
+                coordinator.LastRecommendedMaxMsaaSamples == d.LastRecommendedMaxMsaaSamples &&
+                coordinator.LastQualityPreset == d.LastQualityPreset, "Live quality agrees with the cadence snapshot");
+            host.Dispose();
+            check(coordinator.TryReadDiagnostics(out d) && d.LastHeadroomState == work.Headroom &&
+                coordinator.LastHeadroomState == work.Headroom, "Stopped scale control no longer masks the active policy");
         }
         check(!host.Dirty, "Coordinator shutdown restores scale");
 
