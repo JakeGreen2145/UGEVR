@@ -17,7 +17,7 @@ try {
     if ($LASTEXITCODE) { throw 'WARP fixture compilation failed.' }
     & $tools.Compiler @options /Feopenxr_loader.dll UgevrTestFixture.lib "$repo\tests\native\OpenXRTestLoader.cpp"
     if ($LASTEXITCODE) { throw 'Scripted loader compilation failed.' }
-    $sources = 'OpenXRStartup','OpenXRBuiltInEyes','OpenXRD3D11Scheduler','OpenXRD3D11Host','OpenXRD3D11Depth',
+    $sources = 'UnityValue','OpenXRStartup','OpenXRBuiltInEyes','OpenXRD3D11Scheduler','OpenXRD3D11Host','OpenXRD3D11Depth',
         'OpenXRD3D11Handoff','OpenXRStereo','CameraOffset','TrackingMath','EyeProjection','EngineCallbacks',
         'CameraLifetime','RenderActivity','EyeClipLimit','EyeNearClipScope' | ForEach-Object { Join-Path $repo "src\$_.cs" }
     $sources += "$repo\tests\OpenXRBuiltInSurface.cs","$repo\tests\OpenXRDepthContract.cs"

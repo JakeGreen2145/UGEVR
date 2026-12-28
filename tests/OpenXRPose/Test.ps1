@@ -21,7 +21,7 @@ try {
     if ($LASTEXITCODE) { throw 'SDK build failed' }
     Copy-Item sdk/managed/bin/Release/net35/UGEVR.Pose.dll $out
     & $csc /nologo /warnaserror /target:library /platform:x64 "/out:$out\Owner.dll" `
-        src\Injector.OpenXR.cs src\Injector.Pose.cs src\OpenVrPoseHost.cs src\OpenXRStartup.cs `
+        src\RuntimePacing.cs src\DesktopRenderSuppression.cs src\Injector.OpenXR.cs src\Injector.Pose.cs src\OpenVrPoseHost.cs src\OpenXRStartup.cs `
         src\UnityValue.cs src\OpenXRBuiltInEyes.cs src\OpenXRD3D11Scheduler.cs src\OpenXRD3D11Handoff.cs src\OpenXRStereo.cs `
         src\CameraOffset.cs src\TrackingMath.cs src\EyeProjection.cs src\EngineCallbacks.cs src\CameraLifetime.cs `
         src\RenderActivity.cs tests\OpenXRBuiltInSurface.cs tests\OpenXRInjectorRecoveryContract.cs "$PSScriptRoot\Owner.cs"

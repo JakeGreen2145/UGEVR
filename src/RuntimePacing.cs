@@ -13,16 +13,17 @@ namespace Ugevr
 
         internal static bool Requested(string[] args)
         {
-            bool requested=false, openXR=false;
+            bool requested=false, unsupportedXR=false;
             for(int i=1; i<args.Length; ++i)
             {
-                if(args[i].StartsWith("-ugevrOpenXR",StringComparison.OrdinalIgnoreCase)) openXR=true;
+                if(args[i].StartsWith("-ugevrOpenXR",StringComparison.OrdinalIgnoreCase) &&
+                   !String.Equals(args[i],"-ugevrOpenXR",StringComparison.OrdinalIgnoreCase)) unsupportedXR=true;
                 if(!args[i].StartsWith(Option,StringComparison.OrdinalIgnoreCase)) continue;
                 if(requested || !String.Equals(args[i],Option,StringComparison.OrdinalIgnoreCase))
                     throw new ArgumentException("Use "+Option+" once without a value.");
                 requested=true;
             }
-            if(requested && openXR) throw new NotSupportedException(Option+" requires OpenVR.");
+            if(requested && unsupportedXR) throw new NotSupportedException(Option+" requires OpenVR or OpenXR D3D11.");
             return requested;
         }
 

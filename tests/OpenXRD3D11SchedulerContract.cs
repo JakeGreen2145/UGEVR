@@ -1,4 +1,5 @@
 using System;
+using System.Threading;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using UnityEngine;
@@ -19,7 +20,7 @@ namespace UnityEngine.Rendering
         internal bool executed = false;
         internal static int live;
         public CommandBuffer() { ++live; }
-        public void Clear() { work.Clear(); }
+        public void Clear() { work.Clear(); executed = false; }
         public void Dispose() { work = null; --live; }
 #if !NoEventData
         public void IssuePluginEventAndData(IntPtr callback, int ticket, IntPtr data)
@@ -67,7 +68,7 @@ namespace UnityEngine
 #endif
         internal static void Run(string expected, Action beforeTick = null)
         {
-            if (CommandBuffer.live != 0) throw new Exception("buffer leaked");
+            if (CommandBuffer.live != 1) throw new Exception("buffer leaked");
             for (int i = 0; i < pending.Length; ++i)
             {
                 if (i == pending.Length - 1 && beforeTick != null) beforeTick();
@@ -154,6 +155,55 @@ class SchedulerContract
         Verify(status.State == Host.Phase.Failed ? "I" : "sABSI", 0, copied);
     }
 
+    // Hold back each trailing tick until the producer starts its next pass.
+    // The render thread remains the same throughout the lifetime of the host.
+    static void Cadence(Texture device)
+    {
+        var scheduler = new Scheduler(Loader, device, 28);
+        Check(scheduler.Pump(Record) == Scheduler.Pass.Tick);
+        Graphics.Run("-1 ");
+        Verify("CPPWL", 0, 1);
+        Check(scheduler.Pump(Record) == Scheduler.Pass.Submitted);
+        for (int i = 1; i <= 12; ++i)
+        {
+            var work = Graphics.pending;
+            Graphics.pending = null;
+            work[0]();
+            // Alternate between arriving before completion and between events.
+            if (i % 2 == 0) work[1]();
+            var pass = Scheduler.Pass.Pending;
+            using (var started = new ManualResetEvent(false))
+            {
+                var producer = new Thread(() => {
+                    started.Set();
+                    pass = scheduler.Pump(Record);
+                });
+                producer.Start();
+                started.WaitOne();
+                // Sleep(1) can round to an entire Windows timer quantum.
+                var delay = System.Diagnostics.Stopwatch.StartNew();
+                while (delay.ElapsedTicks < System.Diagnostics.Stopwatch.Frequency / 2000)
+                    Thread.SpinWait(16);
+                if (i % 2 != 0) work[1]();
+                work[2]();
+                producer.Join();
+            }
+            if (pass != Scheduler.Pass.Submitted || Graphics.order != "LR " + i + " -" + (i+1) + " ")
+                throw new Exception("Late pass " + i + ": " + pass + ", events " + Graphics.order);
+            Graphics.order = "";
+            Verify("AwREPWL", 1, 1);
+        }
+        Graphics.Run("LR 13 -14 ");
+        Verify("AwREPWL", 0, 1);
+        Host.Status status;
+        Check(scheduler.Read(out status) && status.Tick == 14 && status.Abandoned == 0);
+        Check(!scheduler.TryDrain());
+        Graphics.Run("0 ");
+        Check(scheduler.TryDrain());
+        if (CommandBuffer.live != 0) throw new Exception("Live buffers " + CommandBuffer.live);
+        Verify("sABSI", 0, 1);
+    }
+
     static void Main()
     {
 #if NoEventData || NoExecute
@@ -225,10 +275,11 @@ class SchedulerContract
         try { s.Pump(null); throw new Exception("execute error swallowed"); }
         catch (ApplicationException e) { Check(e.Message == "execute"); }
         Graphics.fail = false;
-        Check(CommandBuffer.live == 0 && !s.TryDrain());
+        Check(CommandBuffer.live == 1 && !s.TryDrain());
         Graphics.Run("0 ");
         Check(s.TryDrain());
         Verify("", 0, 1);
+        Cadence(device);
         Format(ColorSpace.Linear, 29, 28, 28, 27);
         Format(ColorSpace.Linear, 29, 0, 29, 29);
         Format(ColorSpace.Linear, 29, 0, 0, 29, allowFallback: false);
@@ -250,6 +301,7 @@ class SchedulerContract
         Format(ColorSpace.Linear, 29, 0, 29, 87);
         Format(ColorSpace.Linear, 29, 0, 29, 27, noRightView: true);
         Format(ColorSpace.Linear, 29, 0, 29, 27, changeScene: true);
+        Check(CommandBuffer.live == 0);
         Finish();
         Console.WriteLine("Scheduler passed with delayed commands, scripted host and CPU WARP.");
 #endif

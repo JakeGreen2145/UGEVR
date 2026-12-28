@@ -675,7 +675,7 @@ public partial class Injector : BaseUnityPlugin
         }
         catch(Exception error) { Logger.LogError(error); return; }
         frameTimeMetricsPath = Environment.GetEnvironmentVariable(FrameTimeTracker.MetricsPathEnvironmentKey);
-        if(TryOpenXR()) return;
+        if(TryOpenXR(requestPacing)) return;
         if(!callbacks.StartInjector())
         {
             Logger.LogWarning("UGEVR duplicate startup refused. Keep one injector installation and restart the player.");
@@ -1269,6 +1269,15 @@ public partial class Injector : BaseUnityPlugin
 
     void Update()
     {
+        if(openXRRequested)
+        {
+            if(!stopXR && openXR!=null)
+            {
+                try { desktopSuppression?.BeforeUpdate(); }
+                catch(Exception error) { Logger.LogError(error); StopOpenXR(); }
+            }
+            return;
+        }
         if(!callbacks.Update()) return;
         try
         {
