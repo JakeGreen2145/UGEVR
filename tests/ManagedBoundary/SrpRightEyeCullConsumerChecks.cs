@@ -393,13 +393,19 @@ static class SrpRightEyeCullConsumerChecks
                     "Bind/restore callbacks without captureCallback leave CullHandoffsCaptured/Applied/SharedCullHits at 0 and HasActiveCullReuse false");
             }
 
-            // 6. Opt-in CreateForUnity() with valid UnitySrpCullResultsBridge:
+            // 6. Opt-in CreateForInjector() with valid UnitySrpCullResultsBridge:
             //    Left eye automatically captures on CommitLeftEyeIfAuthorized, Right eye binds & reports diagnostics,
             //    EndEye restores cleanly, and 1,000 steady-state pairs allocate 0 B (using a 0-alloc culling sink check).
             restoreCallbacks = 0;
             rightEyeBoundFlag = false;
-            using (var prodHost = SrpCoordinatorRuntimeHost.CreateForUnity(optInCfg, null, null, 120, null, null, prodCullBridge))
+            var asset = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+            using (var stock = SrpCoordinatorRuntimeHost.CreateForInjector(optInCfg))
+                check(!stock.CullBridgeReady, "Stock camera events cannot bind CullingResults");
+            using (var registration = new SrpRendererHooks(asset, prodCullBridge, null, null))
+            using (var prodHost = SrpCoordinatorRuntimeHost.CreateForInjector(optInCfg))
             {
+                using (var stacked = SrpCoordinatorRuntimeHost.CreateForInjector(optInCfg, stacked:true))
+                    check(!stacked.CullBridgeReady, "Stacked URP cannot borrow the last overlay cull");
                 check(prodHost != null && prodHost.RightEyeCullConsumer != null && prodHost.RightEyeCullConsumer.IsReady,
                     "CreateForUnity() activates production UnitySrpRightEyeCullConsumer when EnableCullReuse is true");
 
@@ -449,6 +455,15 @@ static class SrpRightEyeCullConsumerChecks
                 long afterProd = GC.GetAllocatedBytesForCurrentThread();
                 check(afterProd == beforeProd,
                     "Expected 0 B allocated across 1,000 production UnitySrpCullResultsBridge cycles, got " + (afterProd - beforeProd));
+                using (var pair = prodHost.BeginPair(2, cam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    using (var left = prodHost.BeginEye(0, cam, 2, 80f, 4, 0UL, true, true))
+                        left.CommitLeftEyeIfAuthorized();
+                    registration.Dispose();
+                    using (var right = prodHost.BeginEye(1, cam, 2, 80f, 4, 0UL, true, true))
+                        check(right.Active && !prodHost.CullBridgeReady && !prodHost.HasActiveCullReuse &&
+                            !prodConsumer.HasCapturedCullResults, "Unregistration between eyes falls back to a normal right eye");
+                }
             }
 
             // 7. Host-wired fault rollback: Right-eye bind refusal rolls back via restoreCallback,

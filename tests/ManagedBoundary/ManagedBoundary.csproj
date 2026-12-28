@@ -17,6 +17,8 @@
     <Compile Include="../../src/RenderActivity.cs" Link="RenderActivity.cs" />
     <Compile Include="../../src/FrameTimeTracker.cs" Link="FrameTimeTracker.cs" />
     <Compile Include="../../src/CameraLifetime.cs" Link="CameraLifetime.cs" />
+    <Compile Include="../../src/UniversalCameraPass.cs" Link="UniversalCameraPass.cs" />
+    <Compile Include="../../src/HighDefinitionCameraPass.cs" Link="HighDefinitionCameraPass.cs" />
     <Compile Include="../../src/DesktopRenderSuppression.cs" Link="DesktopRenderSuppression.cs" />
     <Compile Include="../../src/SpectatorOutput.cs" Link="SpectatorOutput.cs" />
     <Compile Include="../../src/CameraLifetime.Calibration.cs" Link="CameraLifetime.Calibration.cs" />

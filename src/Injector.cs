@@ -300,10 +300,10 @@ public partial class Injector : BaseUnityPlugin
                 "Requires a shadow handoff and generation-only suppressor.").Value);
         if (srpConfig.Enabled)
         {
-            srpCoordinator = SrpCoordinatorRuntimeHost.CreateForUnity(
+            srpCoordinator = SrpCoordinatorRuntimeHost.CreateForInjector(
                 srpConfig,
                 msg => Logger.LogWarning(msg),
-                msg => Logger.LogInfo(msg));
+                msg => Logger.LogInfo(msg), viewport!=null && viewport.Stacked);
             Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx=" + srpConfig.NeutralizePostFx +
                 " sharedCulling=" + srpConfig.SharedStereoCulling +
                 " shadowReuse=" + srpConfig.StereoShadowReuse +
@@ -690,7 +690,7 @@ public partial class Injector : BaseUnityPlugin
             session.EnableCalibrationReporting();
             cameras=new CameraLifetime(renderActivity);
             if(Config.Bind("Rendering","SuppressRedundantDesktopRender",false,
-                "Skip primary Built-in scene draws after stereo pairs. Set Spectator.Eye to Left or Right for a live desktop image. Restart required.").Value)
+                "Skip primary Built-in, URP 7 or HDRP 7 scene draws after stereo pairs. Set Spectator.Eye to Left or Right for a live desktop image. Restart required.").Value)
             {
                 desktopSuppression=new DesktopRenderSuppression();
                 cameras.Releasing+=desktopSuppression.Restore;
@@ -1771,7 +1771,7 @@ public partial class Injector : BaseUnityPlugin
             {
                 try
                 {
-                    if(!ViewmodelPass.BuiltIn || !active || draining || quitting) desktopSuppression.Restore();
+                    if(!active || draining || quitting) desktopSuppression.Restore();
                     else desktopSuppression.BeforeDesktop(SelectCamera(),displayTransitions!=null && displayTransitions.Flat);
                 }
                 catch(Exception error) { Fail(error); }
@@ -1996,6 +1996,7 @@ public partial class Injector : BaseUnityPlugin
         CameraPoseCaptureRequest poseRequest=null;
         CameraRestorationPoseRecord cameraPoseDetails=null;
         GuardedCameraFailureRecord guardedFailure=guardedFailureDiagnostics!=null && cameraTransformRestoration==CameraTransformRestoration.GuardedLocal?guardedFailureDiagnostics.Begin(frameId,generation,rendered+1):null;
+        object pairPipeline=null;
         using(var rectBuffer=captureHud?overlayRects.Begin():null)
         try
         {
@@ -2074,7 +2075,7 @@ public partial class Injector : BaseUnityPlugin
             optics=new StereoOptics(system);
             for(int side=0;side<2;++side)
                 actualEyes[side]=TrackingMath.ComposeEye(anchor,head,optics[side].EyeToHead,origin,unitsPerMeter,retainGameTilt);
-            var pairPipeline=highDefinition!=null?highDefinition.Select():universal==null?null:universal.Select();
+            pairPipeline=highDefinition!=null?highDefinition.SelectPair(eyes[0],eyes[1]):universal==null?null:universal.Select();
             var srpPair=default(SrpCoordinatorRuntimeHost.PairLease);
             if(srpCoordinator!=null && srpCoordinator.Active)
             {
@@ -2454,7 +2455,8 @@ public partial class Injector : BaseUnityPlugin
         }
         if(desktopSuppression!=null && active && !quitting && !draining && !desktopFailed &&
             cameras.Valid(selection))
-            desktopSuppression.AfterPair(camera,selection,generation);
+            desktopSuppression.AfterPair(camera,selection,generation,
+                (ISrpDesktopPass)universal ?? highDefinition,pairPipeline,universal!=null?viewport.Viewmodel:null);
     }
 
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)

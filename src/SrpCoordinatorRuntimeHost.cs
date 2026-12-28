@@ -140,6 +140,44 @@ namespace Ugevr
         }
     }
 
+    // Installed on the Unity main thread before Injector initialization by a
+    // renderer integration. Camera events alone expose neither the result of
+    // context.Cull nor a way to omit only the shadow caster pass.
+    public sealed class SrpRendererHooks : IDisposable
+    {
+        static SrpRendererHooks installed;
+        readonly object asset;
+        internal readonly ISrpCullResultsBridge Cull;
+        internal readonly ISrpShadowGlobalBridge Globals;
+        internal readonly ISrpShadowPassSuppressor Shadows;
+
+        public SrpRendererHooks(object pipelineAsset, ISrpCullResultsBridge cull,
+            ISrpShadowGlobalBridge globals, ISrpShadowPassSuppressor shadows)
+        {
+            var kind = SrpPipelineClassifier.ClassifyAsset(pipelineAsset);
+            if (kind != RenderPipelineKind.Universal && kind != RenderPipelineKind.HighDefinition)
+                throw new ArgumentException("Expected a URP or HDRP asset.");
+            if ((globals == null) != (shadows == null))
+                throw new ArgumentException("Shadow hooks require both atlas access and generation-only suppression.");
+            if (installed != null) throw new InvalidOperationException("SRP hooks already installed.");
+            asset = pipelineAsset;
+            Cull = cull;
+            Globals = globals;
+            Shadows = shadows;
+            installed = this;
+        }
+
+        internal bool Current => ReferenceEquals(installed, this) && UnityPipelineAccess.GetPipeline != null &&
+            ReferenceEquals(asset, UnityPipelineAccess.GetPipeline());
+
+        internal static SrpRendererHooks CurrentHooks => installed != null && installed.Current ? installed : null;
+
+        public void Dispose()
+        {
+            if (ReferenceEquals(installed, this)) installed = null;
+        }
+    }
+
     // Explicit consumer contract for right-eye stereo culling handoff (e.g. SRP
     // ScriptableRenderContext reusing Left eye's CullingResults). Shared stereo culling
     // stays inactive unless a real right-eye consumer is wired.
@@ -300,7 +338,7 @@ namespace Ugevr
             public void CommitLeftEyeIfAuthorized()
             {
                 if (!Active || owner == null || EyeIndex != 0) return;
-                if (!owner.IsCurrentEyeLease(generation)) return;
+                if (!owner.IsCurrentEyeLease(generation) || !owner.HooksCurrent) return;
                 bool shadowCaptureOk = false;
                 if (hasShadowSink && scope.ShadowDecision.Action == ShadowEyeAction.RenderAndCapture)
                 {
@@ -543,8 +581,10 @@ namespace Ugevr
             foveationPolicyAdapter != null && Active ? foveationPolicyAdapter.Aggressiveness : SrpFoveationAggressiveness.Off;
         public SrpLightFingerprintProvider LightFingerprintProvider => lightFingerprintProvider;
         // Injector supplies no per-call consumers. Only prepare inputs for installed bridges.
-        public bool CullBridgeReady => hostRightEyeCullConsumer != null && hostRightEyeCullConsumer.IsReady;
-        public bool ShadowBridgeReady => hostShadowMapHandoff != null && hostShadowMapHandoff.IsReady &&
+        SrpRendererHooks rendererHooks;
+        bool HooksCurrent => rendererHooks == null || rendererHooks.Current;
+        public bool CullBridgeReady => HooksCurrent && hostRightEyeCullConsumer != null && hostRightEyeCullConsumer.IsReady;
+        public bool ShadowBridgeReady => HooksCurrent && hostShadowMapHandoff != null && hostShadowMapHandoff.IsReady &&
             hostShadowPassSuppressor != null && hostShadowPassSuppressor.IsReady;
         public UnitySrpShadowMapHandoff ShadowMapHandoff => hostShadowMapHandoff;
         public ISrpShadowPassSuppressor ShadowPassSuppressor => hostShadowPassSuppressor;
@@ -623,6 +663,21 @@ namespace Ugevr
         public string LastFaultMessage { get; private set; }
         public Exception LastFaultException { get; private set; }
 
+        internal static SrpCoordinatorRuntimeHost CreateForInjector(SrpCoordinatorConfig config,
+            Action<string> logWarning = null, Action<string> logInfo = null, bool stacked = false)
+        {
+            if (!config.Enabled) return null;
+            // After a stack Render returns the last cull and shader globals may
+            // belong to the overlay. Never pass those to the next base camera.
+            var hooks = stacked || (!config.SharedStereoCulling && !config.StereoShadowReuse)
+                ? null : SrpRendererHooks.CurrentHooks;
+            var host = CreateForUnity(config, logWarning, logInfo,
+                shadowGlobalBridge: hooks?.Globals, shadowPassSuppressor: hooks?.Shadows,
+                cullResultsBridge: hooks?.Cull);
+            host.rendererHooks = hooks;
+            return host;
+        }
+
         public static SrpCoordinatorRuntimeHost CreateForUnity(
             SrpCoordinatorConfig config,
             Action<string> logWarning = null,
@@ -666,7 +721,8 @@ namespace Ugevr
             bool ownsCullConsumer = false;
             if (config.SharedStereoCulling)
             {
-                var cullBridge = cullResultsBridge ?? UnitySrpCullResultsBridge.CreateForUnity();
+                // Reflection without renderer callbacks can never supply a result.
+                var cullBridge = cullResultsBridge;
                 if (cullBridge != null && cullBridge.IsValid)
                 {
                     cullConsumer = new UnitySrpRightEyeCullConsumer(cullBridge);
@@ -1016,6 +1072,11 @@ namespace Ugevr
             SrpDynamicResolutionGuard.Scope dynResScope = default(SrpDynamicResolutionGuard.Scope);
             try
             {
+                if (!HooksCurrent && activeUnityCullConsumer != null)
+                {
+                    coordinator.CullSession.Invalidate();
+                    ReleaseActiveCullCapture();
+                }
                 EnsureEyeHdrpFrameSettingsScanned(eyeIndex, camera);
                 EnsureEyeLegacyPostProcessScanned(eyeIndex, camera);
                 if (dynamicResolutionGuard != null)
@@ -1028,9 +1089,7 @@ namespace Ugevr
                 // UnitySrpShadowMapHandoff paired with a ready ISrpShadowPassSuppressor proving
                 // Right-eye shadow rendering will be suppressed (fail-closed otherwise!).
                 var unityShadowSink = shadowSink as UnityShadowCascadeSink;
-                var directHandoff = shadowSink == null &&
-                                    hostShadowMapHandoff != null && hostShadowMapHandoff.IsReady &&
-                                    hostShadowPassSuppressor != null && hostShadowPassSuppressor.IsReady
+                var directHandoff = shadowSink == null && ShadowBridgeReady
                     ? hostShadowMapHandoff
                     : null;
                 bool sinkReady = (shadowSink != null && (unityShadowSink == null || unityShadowSink.IsWiredForReuse)) ||

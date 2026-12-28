@@ -7,7 +7,7 @@ namespace Ugevr
 {
     // HDRP 7 keys its HDCamera history by Camera and XR multipass id.
     // Never render the desktop camera into either history.
-    internal sealed class HighDefinitionCameraPass : IDisposable
+    internal sealed class HighDefinitionCameraPass : IDisposable, ISrpDesktopPass
     {
         static readonly object BoxedTrue = true;
         readonly Func<object> getCurrentPipeline;
@@ -169,7 +169,19 @@ namespace Ugevr
             return Delegate.CreateDelegate(hook.EventHandlerType,this,method.MakeGenericMethod(args[0].ParameterType));
         }
 
-        public object Select()
+        public object SelectPair(RenderTexture left,RenderTexture right)
+        {
+            var pipeline=Select();
+            // A replacement of only the right target between pairs must
+            // retire both histories before the left eye starts rendering.
+            if((!ReferenceEquals(targets[0],null) && targets[0]!=left) ||
+               (!ReferenceEquals(targets[1],null) && targets[1]!=right) ||
+               (ResetHistoryOnFrameGap && temporal!=null && temporal.RequiresFreshCameras()))
+                Dispose();
+            return pipeline;
+        }
+
+        object Select()
         {
             var pipeline=getCurrentPipeline();
             if(pipeline==null)
@@ -279,13 +291,25 @@ namespace Ugevr
                 return lookup(camera,0);
             }
 
+            bool Gap(int eye)
+            {
+                return written[eye]!=null && unchecked(Time.frameCount-lastFrame[eye])!=1;
+            }
+
+            // Some HDRP variants lack a writable reset flag. Recreate both
+            // private cameras on an actual gap instead of rejecting an eye.
+            public bool RequiresFreshCameras()
+            {
+                return (reset==null || reset.IsStatic || reset.IsInitOnly || reset.FieldType!=typeof(bool)) &&
+                    (Gap(0) || Gap(1));
+            }
+
             // Object motion only describes the immediately preceding Unity
             // tick. A retained eye may have missed that tick while waiting
             // for pose or submission. Reset only the private HDRP histories.
             public void Prepare(Camera camera,int eye)
             {
-                if(reset==null) throw new InvalidOperationException("HDRP post-process reset unavailable.");
-                if(written[eye]!=null && unchecked(Time.frameCount-lastFrame[eye])!=1)
+                if(Gap(eye))
                 {
                     var hd=LookupCamera(camera);
                     if(setReset!=null) setReset(hd);
@@ -311,6 +335,15 @@ namespace Ugevr
                 written[eye]=after;
                 read[eye]=before;
             }
+        }
+
+        public bool CanSuppressDesktop(Camera source,Camera overlay,object pipeline)
+        {
+            return ReferenceEquals(overlay,null) && ReferenceEquals(rendering,null) &&
+                ReferenceEquals(asset,pipeline) && ReferenceEquals(owner,source) &&
+                ownerAdditional!=null && !getCustom(ownerAdditional) &&
+                eyes[0]!=null && eyes[1]!=null && !eyes[0].enabled && !eyes[1].enabled &&
+                source!=eyes[0] && source!=eyes[1];
         }
 
         Camera Create(int eye)
@@ -396,8 +429,11 @@ namespace Ugevr
                 if(taa && ResetHistoryOnFrameGap) temporal.Prepare(camera,eye);
                 phase=0; changed=false; evidence=sample;
                 var host=CoordinatorHost;
-                using(var srpEye=(host!=null && host.Active && host.Coordinator.IsFrameActive)
-                    ? host.BeginEye(eye,camera,Time.frameCount,QualitySettings.shadowDistance,QualitySettings.shadowCascades,0UL,QualitySettings.shadows!=ShadowQuality.Disable,false)
+                bool coordinated=host!=null && host.Active && host.Coordinator.IsFrameActive;
+                bool shadows=coordinated && host.ShadowBridgeReady;
+                using(var srpEye=coordinated
+                    ? host.BeginEye(eye,camera,Time.frameCount,shadows?QualitySettings.shadowDistance:0,
+                        shadows?QualitySettings.shadowCascades:0,0UL,shadows && QualitySettings.shadows!=ShadowQuality.Disable,false)
                     : default(SrpCoordinatorRuntimeHost.EyeLease))
                 {
                     addBegin();
@@ -408,11 +444,11 @@ namespace Ugevr
                         finally { removeEnd(); }
                     }
                     finally { removeBegin(); }
+                    if(changed || phase!=2 || !Matches(camera))
+                        throw new InvalidOperationException("HDRP eye camera callbacks missing, nested or changed during render.");
+                    if(taa) temporal.Check(camera,eye);
                     if(srpEye.Active) srpEye.CommitLeftEyeIfAuthorized();
                 }
-                if(changed || phase!=2 || !Matches(camera))
-                    throw new InvalidOperationException("HDRP eye camera callbacks missing, nested or changed during render.");
-                if(taa) temporal.Check(camera,eye);
             }
             catch { Dispose(); throw; }
             finally
