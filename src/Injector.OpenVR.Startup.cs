@@ -12,11 +12,9 @@ public partial class Injector
     // but must never write those overrides back into the game's configuration.
     void ConfigureOpenVr(bool requestPacing, bool disableEyeHdr)
     {
-        string runId = Environment.GetEnvironmentVariable("UGEVR_SESSION_ID");
-        string directory = Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY");
         int processId;
         using (var process = Process.GetCurrentProcess()) processId = process.Id;
-        session = new InjectorSession(runId, directory, processId);
+        session = new InjectorSession(launchId, launchDirectory, processId);
         BindMotionSettings();
         string launchScale = BindOpenVrSession();
         bool captureGuardedFailures, captureCameraRestorationPose;
@@ -27,7 +25,7 @@ public partial class Injector
         genericQuickSettings = game == null && (Environment.GetEnvironmentVariable(GamePreset.QuickSettingsEnvironmentKey) == "1" ||
             Config.Bind("Input", "EnableQuickSettings", false, "Open Quick Settings with F10 or left stick click + right menu.").Value);
         string preset = BindRenderSettings(game, compatibility, launchScale);
-        InitializeCaptureServices(directory, runId, processId, game, compatibility,
+        InitializeCaptureServices(launchDirectory, launchId, processId, game, compatibility,
             captureGuardedFailures, captureCameraRestorationPose);
         BindKeyboard();
         BindGameCompatibility(game);
@@ -42,25 +40,20 @@ public partial class Injector
     string BindOpenVrSession()
     {
         session.Callbacks=callbacks;
-        if(session.Available && Environment.GetEnvironmentVariable("UGEVR_FRAME_STANDALONE")=="1")
+        if(session.StartupValue("UGEVR_FRAME_STANDALONE")=="1")
             tracking=new TrackingReacquisition(5,true);
         session.EnableCalibrationReporting();
         cameras=new CameraLifetime(renderActivity);
         if (motion.Enabled) cameras.Releasing += SuspendMotion;
-        hiddenArea=new HiddenAreaMeshPass(false, Config.Bind("Rendering","HiddenAreaMesh",true,
-            "Pre-fill depth in lens-hidden regions when the headset supplies an occlusion mesh. Restart required.").Value);
-        desktopSuppression=DesktopRenderSuppression.Bind((section,key,fallback,description)=>
-            Config.Bind(section,key,fallback,description).Value,session.ApplyStartupDesktopSuppression());
+        hiddenArea=BindHiddenArea(false);
+        BindDesktopSuppression(session.ApplyStartupDesktopSuppression());
         if(desktopSuppression!=null)
             cameras.Releasing+=desktopSuppression.Restore;
-        viewport=CameraViewport.Parse(Config.Bind("Rendering","CameraViewport","",
-            "Optional exact display,x,y,width,height in normalized desktop coordinates. Empty uses automatic selection. Restart required.").Value,
-            Config.Bind("Rendering","CameraStack","",
-            "Optional scene,viewmodel camera names. Requires CameraViewport and a depth-only child. Restart required.").Value);
+        viewport=BindViewport();
         session.UseBackgroundFiles();
         if(session.Available) Application.logMessageReceived+=OnUnityLog;
         origin.Offset=session.AppliedCamera;
-        string launchScale=session.Available?Environment.GetEnvironmentVariable(EyeTargetSize.EnvironmentKey):null;
+        string launchScale=session.StartupValue(EyeTargetSize.EnvironmentKey);
         renderScale=EyeTargetSize.ValidateScale(launchScale ?? Config.Bind("Rendering","RenderScale","auto",
             "Per-axis multiplier of the runtime recommendation (0.25 to 2). 1 uses native recommendation. auto retains the 1400-pixel cap. Restart required.").Value);
         if (IntPtr.Size!=8 || SystemInfo.graphicsDeviceType.ToString()!="Direct3D11")
@@ -118,7 +111,7 @@ public partial class Injector
         float rewiredDeadzone=Config.Bind("Input","RewiredStickDeadzone",0.2f,"Explicit radial stick deadzone .1...8. The trigger remains an analog axis for the game's ordinary threshold logic.").Value;
         bool rewiredReadback=Config.Bind("Input","CaptureRewiredActionReadback",false,"Optional bounded fixed public Rewired readbacks at most once per second during the owned input window: enabled state, owned raw axes, system-player raw actions and last-active reference agreement. No names or hardware identity are logged; action aggregation is not game consumption.").Value;
         string gameplayProfile=Config.Bind("Input","GameplayInputProfile","none","Explicit session-long paired input profile. Select a supported dual-stick gamepad or five-channel Rewired profile with both input diagnostic switches off. Stops on focus loss, disable or source failure.").Value;
-        string gameName=session.Available?Environment.GetEnvironmentVariable(GamePreset.EnvironmentKey):null;
+        string gameName=session.StartupValue(GamePreset.EnvironmentKey);
         game=String.IsNullOrEmpty(gameName)?null:GamePreset.Parse(gameName);
         compatibility=game==null?null:new GameCompatibility(game);
         if(GamePreset.AllowsFirewatchQuickSettings(game,session.QuickProfiles!=null) &&
@@ -249,11 +242,11 @@ public partial class Injector
             throw new InvalidOperationException("CameraShortcutsUseRightTrigger requires CameraShortcuts.");
         if(cameraShortcuts)
         {
-            string slots=Environment.GetEnvironmentVariable(CameraOffset.SlotsKey);
-            if (rightTriggerShortcuts && (!session.Available || slots==null || !dual ||
+            string slots=session.StartupValue(CameraOffset.SlotsKey);
+            if (rightTriggerShortcuts && (slots==null || !dual ||
                 !gamepadBinding.Dual.SupportsRightTriggerShortcuts))
                 throw new InvalidOperationException("RT CameraShortcuts requires saved viewpoints and generic paired analog gameplay without menu-trigger Confirm.");
-            if(session.Available && slots!=null && (dual || five))
+            if(slots!=null && (dual || five))
             {
                 cameraSlots=CameraOffset.ReadSlots(slots);
                 var shortcuts=new CameraShortcuts(AdjustCamera,RequestShortcutRecenter,rightTriggerShortcuts);
@@ -287,7 +280,7 @@ public partial class Injector
         eyeNearClipLimitMeters=Config.Bind("Rendering","EyeNearClipLimitMeters",0f,"Optional upper limit for the eye near clip in meters. Zero keeps the game's plane. Smaller distances can reduce depth precision.").Value;
         eyeNearClipLimitMeters=EyeClipLimit.Select(session.Available,game!=null,eyeNearClipLimitMeters,
             out session.EyeNearClipLimitMeters);
-        string preset=session.Available?Environment.GetEnvironmentVariable(RenderPreset.EnvironmentKey):null;
+        string preset=session.StartupValue(RenderPreset.EnvironmentKey);
         lightweightUi=Config.Bind("UI","LightweightOverlayCamera",false,"Experimental: omit scene depth textures, HDR and MSAA on the private after-effects UI camera. Custom shaders may depend on these settings.").Value;
         bool profileTracking=session.ApplyStartupTracking(ref unitsPerMeter,ref retainGameTilt);
         if(profileTracking && session.BaseMotion!=null)
@@ -503,26 +496,23 @@ public partial class Injector
 
     void BindSpectatorAndPacing(bool requestPacing)
     {
-        session.ApplyStartupSpectator();
         if (session.SpectatorMode != null)
             SpectatorSettings.Decode(session.SpectatorMode, out profileEye, out profileOrientation);
         poseCompletionWaitMs=session.ApplyStartupPoseWait(poseCompletionWaitMs);
         steadyStatePose=Config.Bind("Rendering","SteadyStatePose",true,
             "On successful OpenVR submission, wait for the next pose on the render thread. Disable to use separate pose callbacks.").Value;
-        bool autoPacing=Config.Bind("Rendering","RuntimePacing",true,
-            "Release desktop VSync and frame cap during steady-state OpenVR tracking. The explicit runtime pacing switch overrides this setting.").Value;
-        if(RuntimePacing.Enabled(requestPacing,steadyStatePose,autoPacing))
-        {
-            runtimePacing=new RuntimePacing(poseCompletionWaitMs,
-                ()=>Application.targetFrameRate, value=>Application.targetFrameRate=value,
-                ()=>QualitySettings.vSyncCount, value=>QualitySettings.vSyncCount=value,
-                SyncNativePresentPacing);
+        BindRuntimePacing(requestPacing,steadyStatePose,poseCompletionWaitMs,SyncNativePresentPacing);
+        if(runtimePacing!=null)
             Logger.LogWarning("Runtime pacing enabled. A valid OpenVR pose releases the desktop frame cap and VSync. GPU load and tearing may increase.");
-        }
-        else
-        {
-            SyncNativePresentPacing(false);
-        }
+        else SyncNativePresentPacing(false);
+    }
+
+    CameraViewport BindViewport()
+    {
+        return CameraViewport.Parse(Config.Bind("Rendering","CameraViewport","",
+            "Optional exact display,x,y,width,height in normalized desktop coordinates. Empty uses automatic selection. Restart required.").Value,
+            Config.Bind("Rendering","CameraStack","",
+            "Optional scene,viewmodel camera names. Requires CameraViewport and a depth-only child. Restart required.").Value);
     }
 
     void BindCameraPasses()

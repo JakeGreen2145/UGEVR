@@ -14,7 +14,7 @@ public partial class Injector
     ulong framePairs;
     bool frameRendering;
 
-    partial void SelectFrameRuntime(string loader)
+    partial void SelectFrameRuntime(string loader, string directory)
     {
         if (Environment.GetEnvironmentVariable("UGEVR_FRAME_STANDALONE") != "1") return;
         string requested = Environment.GetEnvironmentVariable("UGEVR_FRAME_RUNTIME") ?? "openvr";
@@ -22,7 +22,6 @@ public partial class Injector
         if (requested != "openxr" || loader == null)
             throw new InvalidOperationException("Frame runtime does not match the explicit OpenXR loader selection.");
         string id = Environment.GetEnvironmentVariable("UGEVR_FRAME_OPENXR_ID");
-        string directory = Environment.GetEnvironmentVariable("UGEVR_SESSION_DIRECTORY");
         if (String.IsNullOrEmpty(id) || String.IsNullOrEmpty(directory))
             throw new InvalidOperationException("Missing Frame OpenXR reporting identity.");
         using (var process = System.Diagnostics.Process.GetCurrentProcess())
@@ -54,16 +53,14 @@ public partial class Injector
         }
     }
 
-    partial void BindOpenXrPipeline(ref IOpenXRSrpEyes pipeline, ref float near, ref float far)
+    partial void BindOpenXrPipeline(string[] args, ref IOpenXRSrpEyes pipeline, ref float near, ref float far)
     {
         string report;
         near = EyeClipLimit.Select(false, false, Config.Bind("Rendering", "EyeNearClipLimitMeters", 0f,
             "Optional upper limit for the eye near clip in meters. Zero keeps the game's plane.").Value, out report);
         far = eyeFarClip == null ? 0 : eyeFarClip.Meters;
         if (ViewmodelPass.BuiltIn) return;
-        viewport = CameraViewport.Parse(Config.Bind("Rendering", "CameraViewport", "",
-            "Exact display,x,y,width,height for a single SRP scene camera.").Value,
-            Config.Bind("Rendering", "CameraStack", "", "Optional camera stack.").Value);
+        viewport = BindViewport();
         if (viewport == null || viewport.Stacked)
             throw new NotSupportedException("OpenXR SRP requires one CameraViewport without a stack.");
         BindCameraPasses();
@@ -71,7 +68,7 @@ public partial class Injector
             throw new NotSupportedException("Select the matching URP or HDRP camera pass for OpenXR.");
         // These pipelines may resolve only color from an intermediate target.
         // Never describe a private D24 attachment as scene depth without proof.
-        if (Array.Exists(Environment.GetCommandLineArgs(),
+        if (Array.Exists(args,
             arg => String.Equals(arg, "-ugevrDepth", StringComparison.OrdinalIgnoreCase)))
             throw new NotSupportedException("OpenXR matched depth requires a verified Built-in D24 eye target.");
         pipeline = new OpenXrSrpEyes(universal, highDefinition);
