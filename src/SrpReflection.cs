@@ -1,4 +1,5 @@
 using System;
+using System.Collections;
 using System.Reflection;
 using System.Reflection.Emit;
 
@@ -115,6 +116,8 @@ namespace Ugevr
             typeof(SrpReflection).GetMethod("BindStaticEventOpGeneric", BindingFlags.Static | BindingFlags.NonPublic);
         static readonly MethodInfo StaticObjectGetterMethod =
             typeof(SrpReflection).GetMethod("BindStaticObjectGetterGeneric", BindingFlags.Static | BindingFlags.NonPublic);
+        static readonly MethodInfo BoolSetterMethod =
+            typeof(SrpReflection).GetMethod(nameof(BindBoolSetterGeneric), BindingFlags.Static | BindingFlags.NonPublic);
         static readonly MethodInfo GetterMethod =
             typeof(SrpReflection).GetMethod("BindGetterGeneric", BindingFlags.Static | BindingFlags.NonPublic);
         static readonly MethodInfo ObjectGetterMethod =
@@ -187,6 +190,71 @@ namespace Ugevr
             return delegate { return typed(); };
         }
 
+        internal static Func<object, bool> BindEnabled(Type type) =>
+            BindMemberGetter<bool>(type, "isActiveAndEnabled") ?? BindMemberGetter<bool>(type, "enabled");
+
+        internal static Func<object, object> BindObjectMember(Type type, string name, bool includeNonPublic) =>
+            BindObjectMember(type, name, includeNonPublic, out _);
+
+        internal static Func<object, object> BindObjectMember(Type type, string name, bool includeNonPublic, out Type resultType)
+        {
+            var flags = BindingFlags.Instance | BindingFlags.Public |
+                (includeNonPublic ? BindingFlags.NonPublic : 0);
+            var prop = type.GetProperty(name, flags);
+            if (prop != null && !prop.PropertyType.IsValueType && prop.GetIndexParameters().Length == 0 &&
+                prop.GetGetMethod(includeNonPublic) != null)
+            {
+                resultType = prop.PropertyType;
+                return BindObjectGetter(prop.DeclaringType, prop, includeNonPublic);
+            }
+            var field = type.GetField(name, flags);
+            resultType = field?.FieldType;
+            return field != null && !resultType.IsValueType ? BindFieldGetter<object>(field) : null;
+        }
+
+        internal static Func<object, IList> BindList(Type type, string name, bool includeNonPublic)
+        {
+            var get = BindObjectMember(type, name, includeNonPublic, out var memberType);
+            if (get == null || !typeof(IList).IsAssignableFrom(memberType)) return null;
+            return target => (IList)get(target);
+        }
+
+        internal static bool BindBoolMember(Type type, string name,
+            out Func<object, bool> getter, out Action<object, bool> setter,
+            bool compiledOnly = false, bool nonPublic = false, bool fieldFirst = false)
+        {
+            getter = null;
+            setter = null;
+            const BindingFlags instance = BindingFlags.Instance | BindingFlags.Public;
+            var flags = nonPublic ? instance | BindingFlags.NonPublic : instance;
+            var field = type.GetField(name, flags);
+            if (!fieldFirst || field?.FieldType != typeof(bool))
+            {
+                var prop = type.GetProperty(name, flags);
+                if (prop?.PropertyType == typeof(bool) && prop.GetIndexParameters().Length == 0 &&
+                    prop.GetGetMethod(nonPublic) != null && prop.GetSetMethod(nonPublic) != null)
+                {
+                    getter = BindGetter<bool>(prop.DeclaringType, prop, nonPublic);
+                    setter = BindBoolSetter(prop.GetSetMethod(nonPublic));
+                    return true;
+                }
+            }
+            if (field?.FieldType != typeof(bool) || field.IsInitOnly) return false;
+            getter = BindFieldGetter<bool>(field, !compiledOnly);
+            setter = compiledOnly ? BindSetter<bool>(field) : BindBoolFieldSetter(field);
+            return true;
+        }
+
+        internal static Action<object, bool> BindBoolSetter(MethodInfo setter) =>
+            (Action<object, bool>)BoolSetterMethod.MakeGenericMethod(setter.DeclaringType)
+                .Invoke(null, new object[] { setter });
+
+        static Action<object, bool> BindBoolSetterGeneric<T>(MethodInfo setter)
+        {
+            var typed = (Action<T, bool>)Delegate.CreateDelegate(typeof(Action<T, bool>), setter);
+            return (target, value) => typed((T)target, value);
+        }
+
         internal static Func<object, T> BindMemberGetter<T>(Type type, string name, bool allowFallback = true)
         {
             const BindingFlags flags = BindingFlags.Public | BindingFlags.Instance;
@@ -251,9 +319,9 @@ namespace Ugevr
             catch { return (target, value) => field.SetValue(target, value ? BoxedTrue : BoxedFalse); }
         }
 
-        internal static Func<object, TResult> BindGetter<TResult>(Type instanceType, PropertyInfo property)
+        internal static Func<object, TResult> BindGetter<TResult>(Type instanceType, PropertyInfo property, bool nonPublic = false)
         {
-            var getter = property.GetGetMethod(false);
+            var getter = property.GetGetMethod(nonPublic);
             if (getter == null || getter.IsStatic || getter.ReturnType != typeof(TResult))
                 throw new InvalidOperationException("Incompatible SRP property getter: " + property.Name);
             var binder = GetterMethod.MakeGenericMethod(instanceType, typeof(TResult));
@@ -266,9 +334,9 @@ namespace Ugevr
             return delegate(object target) { return typed((TInstance)target); };
         }
 
-        internal static Func<object, object> BindObjectGetter(Type instanceType, PropertyInfo property)
+        internal static Func<object, object> BindObjectGetter(Type instanceType, PropertyInfo property, bool nonPublic = false)
         {
-            var getter = property.GetGetMethod(false);
+            var getter = property.GetGetMethod(nonPublic);
             if (getter == null || getter.IsStatic || getter.ReturnType.IsValueType)
                 throw new InvalidOperationException("Incompatible SRP object property getter: " + property.Name);
             var binder = ObjectGetterMethod.MakeGenericMethod(instanceType, getter.ReturnType);

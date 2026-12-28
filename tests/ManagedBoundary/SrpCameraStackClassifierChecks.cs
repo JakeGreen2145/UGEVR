@@ -13,7 +13,7 @@ static class SrpCameraStackClassifierChecks
         Overlay = 1
     }
 
-    sealed class MockUniversalAdditionalCameraData
+    sealed class MockUniversalAdditionalCameraData : Component
     {
         public MockCameraRenderType renderType { get; set; }
         public List<Camera> cameraStack { get; } = new List<Camera>();
@@ -66,6 +66,21 @@ static class SrpCameraStackClassifierChecks
 
         var weaponData = new MockUniversalAdditionalCameraData { renderType = MockCameraRenderType.Overlay };
         var hudData = new MockUniversalAdditionalCameraData { renderType = MockCameraRenderType.Overlay };
+
+        var automatic = new SrpCameraStackClassifier(typeof(MockUniversalAdditionalCameraData));
+        var first = new Camera { enabled = true, InstanceIdOverride = 7, AttachedComponents = new Component[] { baseData } };
+        var second = new Camera { enabled = true, InstanceIdOverride = 7, AttachedComponents = new Component[] { weaponData } };
+        check(automatic.Classify(first, RenderPipelineKind.Universal).IsBaseWithStack &&
+            automatic.Classify(second, RenderPipelineKind.Universal).Role == SrpCameraRole.Overlay,
+            "A reused camera ID never inherits the previous camera's component");
+        weaponData.Destroyed = true;
+        second.AttachedComponents = new Component[0];
+        check(!automatic.Classify(second, RenderPipelineKind.Universal).HasUrpCameraData,
+            "A destroyed component is evicted");
+        second.AttachedComponents = new Component[] { baseData };
+        check(automatic.Classify(second, RenderPipelineKind.Universal).IsBaseWithStack,
+            "Missing data is resolved when a component appears");
+        weaponData = new MockUniversalAdditionalCameraData { renderType = MockCameraRenderType.Overlay };
 
         int lookupCalls = 0;
         var urpClassifier = new SrpCameraStackClassifier(

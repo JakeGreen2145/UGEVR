@@ -1,8 +1,6 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
 using System.Globalization;
-using System.Reflection.Emit;
 using System.Text;
 
 namespace Ugevr
@@ -136,7 +134,6 @@ namespace Ugevr
         {
             public object Component;
             public Action<object, bool> SetActive;
-            public bool PriorActive;
             public bool Mutated;
         }
 
@@ -251,39 +248,22 @@ namespace Ugevr
                 typeCache.Misses);
         }
 
-        public StereoPostFxScope BeginScope(object[] components, int count)
+        internal bool Matches(object component)
         {
-            if (!config.Enabled || lifetime.Busy || scanning || savedEntries == null ||
-                config.Mask == SrpPostFxSafetyMask.None || components == null || count <= 0)
-                return default(StereoPostFxScope);
-
-            int limit = count > components.Length ? components.Length : count;
-            return BeginScopeCore(components, null, null, limit);
+            if (!Enabled || SrpGuardBindings.IsNullOrDestroyed(component)) return false;
+            ref var binding = ref typeCache.Get(component.GetType());
+            return binding.GetActive != null && (binding.Category & config.Mask) != 0;
         }
 
-        public StereoPostFxScope BeginScope(IList components)
+        public StereoPostFxScope BeginScope(object[] components, int count) => BeginScope((IList)components, count);
+
+        public StereoPostFxScope BeginScope(IList components) => BeginScope(components, int.MaxValue);
+
+        internal StereoPostFxScope BeginScope(IList components, int count)
         {
-            if (!config.Enabled || lifetime.Busy || scanning || savedEntries == null ||
-                config.Mask == SrpPostFxSafetyMask.None || components == null)
-                return default(StereoPostFxScope);
+            if (!Enabled || lifetime.Busy || scanning || config.Mask == SrpPostFxSafetyMask.None ||
+                components == null || count <= 0) return default;
 
-            var array = components as object[];
-            if (array != null)
-                return array.Length > 0 ? BeginScopeCore(array, null, null, array.Length) : default(StereoPostFxScope);
-
-            var objList = components as List<object>;
-            if (objList != null)
-                return objList.Count > 0 ? BeginScopeCore(null, objList, null, objList.Count) : default(StereoPostFxScope);
-
-            int count = components.Count;
-            if (count <= 0)
-                return default(StereoPostFxScope);
-
-            return BeginScopeCore(null, null, components, count);
-        }
-
-        StereoPostFxScope BeginScopeCore(object[] arraySource, List<object> objListSource, IList listSource, int count)
-        {
             // Pass 1: record eligible active matching components before mutating anything.
             // Guarded against reentry; clears all staged entries if preflight throws so zero
             // Unity component references are ever retained on failure.
@@ -295,11 +275,11 @@ namespace Ugevr
             scanning = true;
             try
             {
+                count = Math.Min(count, components.Count);
+                var array = components as object[];
                 for (int i = 0; i < count; ++i)
                 {
-                    object comp = arraySource != null
-                        ? arraySource[i]
-                        : (objListSource != null ? objListSource[i] : listSource[i]);
+                    object comp = array != null ? array[i] : components[i];
                     if (SrpGuardBindings.IsNullOrDestroyed(comp))
                     {
                         ++destroyedSkipped;
@@ -327,7 +307,6 @@ namespace Ugevr
                         ref SavedComponentEntry entry = ref savedEntries[recorded++];
                         entry.Component = comp;
                         entry.SetActive = binding.SetActive;
-                        entry.PriorActive = true;
                         entry.Mutated = false;
                     }
                 }
@@ -396,7 +375,7 @@ namespace Ugevr
 
                 try
                 {
-                    entry.SetActive(entry.Component, entry.PriorActive);
+                    entry.SetActive(entry.Component, true);
                 }
                 catch (Exception ex)
                 {
@@ -430,7 +409,7 @@ namespace Ugevr
             Action<object, bool> setter = null;
 
             if (category != SrpPostFxSafetyMask.None && !componentType.IsValueType)
-                SrpGuardBindings.BindBoolMember(componentType, "active", out getter, out setter);
+                SrpReflection.BindBoolMember(componentType, "active", out getter, out setter, compiledOnly: true);
 
             return new ComponentTypeBinding
             {

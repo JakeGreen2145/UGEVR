@@ -1,6 +1,5 @@
 using System;
 using System.Collections;
-using System.Collections.Generic;
 using System.Reflection;
 using UnityEngine;
 
@@ -41,11 +40,10 @@ namespace Ugevr
         const string UrpCameraDataTypeName =
             "UnityEngine.Rendering.Universal.UniversalAdditionalCameraData, Unity.RenderPipelines.Universal.Runtime";
 
-        readonly Type additionalCameraDataType;
         readonly Func<Camera, object> getCameraData;
         readonly Func<object, object> getScriptableRenderer;
-        readonly Dictionary<Type, Func<object, IList>> rendererFeaturesCache =
-            new Dictionary<Type, Func<object, IList>>();
+        readonly SrpBindingCache<Func<object, IList>> renderers =
+            new SrpBindingCache<Func<object, IList>>(4, BindFeaturesMember);
 
         public bool IsBindingValid => getCameraData != null && getScriptableRenderer != null;
 
@@ -59,27 +57,11 @@ namespace Ugevr
             Type additionalCameraDataType,
             Func<Camera, object> cameraDataLookup = null)
         {
-            this.additionalCameraDataType = additionalCameraDataType;
             if (additionalCameraDataType == null) return;
 
-            getCameraData = cameraDataLookup ?? BindUnityGetComponent(additionalCameraDataType);
+            getCameraData = cameraDataLookup ?? SrpGuardBindings.CameraComponent(additionalCameraDataType);
 
-            var rendererProp = additionalCameraDataType.GetProperty(
-                "scriptableRenderer",
-                BindingFlags.Instance | BindingFlags.Public);
-            if (rendererProp != null && !rendererProp.PropertyType.IsValueType && rendererProp.CanRead)
-            {
-                getScriptableRenderer = SrpReflection.BindObjectGetter(rendererProp.DeclaringType, rendererProp);
-            }
-        }
-
-        static Func<Camera, object> BindUnityGetComponent(Type componentType)
-        {
-            var method = typeof(Camera).GetMethod("GetComponent", new[] { typeof(Type) });
-            if (method == null || method.IsStatic) return null;
-            var typed = (Func<Camera, Type, Component>)Delegate.CreateDelegate(
-                typeof(Func<Camera, Type, Component>), method);
-            return cam => cam != null ? typed(cam, componentType) : null;
+            getScriptableRenderer = SrpReflection.BindObjectMember(additionalCameraDataType, "scriptableRenderer", false);
         }
 
         // Inspects the camera's active ScriptableRenderer and registers all VR-hazardous
@@ -104,7 +86,7 @@ namespace Ugevr
                     return new SrpRendererFeatureScanSummary(0, 0, 0, true);
 
                 ++renderersInspected;
-                var getFeatures = GetOrBindFeaturesAccessor(renderer.GetType());
+                var getFeatures = renderers.Get(renderer.GetType());
                 if (getFeatures == null)
                     return new SrpRendererFeatureScanSummary(renderersInspected, 0, 0, false);
 
@@ -137,46 +119,26 @@ namespace Ugevr
             }
         }
 
-        Func<object, IList> GetOrBindFeaturesAccessor(Type rendererType)
-        {
-            Func<object, IList> cached;
-            if (rendererFeaturesCache.TryGetValue(rendererType, out cached))
-                return cached;
-
-            Func<object, IList> bound = BindFeaturesMember(rendererType);
-            rendererFeaturesCache[rendererType] = bound;
-            return bound;
-        }
-
         static Func<object, IList> BindFeaturesMember(Type rendererType)
         {
             // Walk hierarchy so protected/private m_RendererFeatures on base ScriptableRenderer is found.
             for (Type cur = rendererType; cur != null && cur != typeof(object); cur = cur.BaseType)
             {
-                var prop = cur.GetProperty(
-                    "rendererFeatures",
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
-                if (prop != null && !prop.PropertyType.IsValueType && prop.CanRead)
+                const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public |
+                    BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
+                var prop = cur.GetProperty("rendererFeatures", flags);
+                if (prop?.GetGetMethod(true) != null && !prop.PropertyType.IsValueType)
                 {
-                    var getter = prop.GetGetMethod(true);
-                    if (getter != null && !getter.IsStatic)
-                    {
-                        if (getter.IsPublic)
-                        {
-                            var fast = SrpReflection.BindObjectGetter(cur, prop);
-                            return target => fast(target) as IList;
-                        }
-                        return target => getter.Invoke(target, null) as IList;
-                    }
+                    var get = SrpReflection.BindObjectGetter(cur, prop, true);
+                    return target => get(target) as IList;
                 }
-
-                var field = cur.GetField(
-                    "m_RendererFeatures",
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly);
+                var field = cur.GetField("m_RendererFeatures", flags);
                 if (field != null && !field.FieldType.IsValueType)
-                    return target => field.GetValue(target) as IList;
+                {
+                    var get = SrpReflection.BindFieldGetter<object>(field);
+                    return target => get(target) as IList;
+                }
             }
-
             return null;
         }
     }

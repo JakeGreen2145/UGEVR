@@ -148,7 +148,7 @@ namespace Ugevr
             this.getActivePipelineAsset = getActivePipelineAsset;
 
             if (cameraType != null)
-                SrpGuardBindings.BindBoolMember(cameraType, "allowDynamicResolution", out getAllowDynamicResolution, out setAllowDynamicResolution);
+                SrpReflection.BindBoolMember(cameraType, "allowDynamicResolution", out getAllowDynamicResolution, out setAllowDynamicResolution, compiledOnly: true);
 
             if (urpAssetType != null && getActivePipelineAsset != null)
                 getUrpRenderScale = SrpReflection.BindMemberGetter<float>(urpAssetType, "renderScale", false);
