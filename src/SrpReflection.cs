@@ -128,6 +128,19 @@ namespace Ugevr
         static readonly MethodInfo CopyMethod =
             typeof(SrpReflection).GetMethod("BindCopyGeneric", BindingFlags.Static | BindingFlags.NonPublic);
 
+        internal static MethodInfo FindSingleMethodByName(Type type, string name, BindingFlags flags)
+        {
+            MethodInfo found = null;
+            var methods = type.GetMethods(flags);
+            for (int i = 0; i < methods.Length; ++i)
+            {
+                if (methods[i].Name != name) continue;
+                if (found != null) return null;
+                found = methods[i];
+            }
+            return found;
+        }
+
         internal static void BindStaticEvent(EventInfo hook, Delegate handler, out Action add, out Action remove)
         {
             var addMethod = hook.GetAddMethod();

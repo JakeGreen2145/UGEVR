@@ -31,13 +31,11 @@ namespace Ugevr
         static int transpiledMainSliceCalls;
         static int transpiledMainReceiverCalls;
 
-        readonly ISrpHookBackend hookBackend;
-        readonly object pipelineAsset;
+        readonly SrpHookSet hooks;
+        readonly SrpShadowCapture capture;
         readonly ISrpShadowGlobalBridge shadowBridge;
         readonly int mainShadowMapPropId;
 
-        readonly MethodInfo mainRenderMethod;
-        readonly bool mainPassPatched;
         readonly Func<object, object> getMainTex;
         readonly Action<object, object> setMainTex;
         readonly Type mainTexFieldType;
@@ -48,7 +46,6 @@ namespace Ugevr
         readonly Func<object, int> getMainHeight;
 
         // Preallocated buffers for 0 B steady-state snapshot & restore.
-        object capturedMainPass;
         Array capturedMainSlices;
         Array savedRightMainSlices;
         Vector4[] capturedMainSplitDistances;
@@ -56,9 +53,7 @@ namespace Ugevr
         int capturedMainCascadeCount;
         int capturedMainWidth;
         int capturedMainHeight;
-        int capturedMainLightId;
         int currentCallMainLightId;
-        bool hasEye0MainSnapshot;
         bool mainSwapActive;
         object savedRightMainTex;
 
@@ -67,36 +62,20 @@ namespace Ugevr
         int cameraStackDepth;
         readonly SrpEventPair cameraEvents;
 
-        Camera leftEyeCaptureCamera;
-        int leftEyeCaptureFrame = -1;
-        long leftEyeCapturePairGen;
-        int expectedLightInstanceId;
-        bool leftEyeCaptureActive;
-        readonly float[] expectedUnionCullingMatrix = new float[16];
-        bool hasExpectedUnionCullingMatrix;
-        readonly StereoShadowCascade[] expectedPlannedCascades = new StereoShadowCascade[StereoShadowCascadePlanner.MaxCascades];
-        int expectedPlannedCascadeCount;
-        long capturedPairGen;
-        int capturedFrame = -1;
-
-        Camera suppressedCamera;
-        int suppressedFrame = -1;
-        bool suppressed;
         bool ready;
         bool disposed;
 
         long mainLightPassesSkipped;
         long mainLightSlicesSkipped;
-        long fallbackCount;
 
         public bool IsReady => !disposed && ready && ReferenceEquals(activeInstance, this);
-        public bool IsSuppressed => !disposed && suppressed && suppressedCamera != null;
+        public bool IsSuppressed => !disposed && capture.Right != null;
         public bool HasAdditionalLightsHook => false;
         public long MainLightPassesSkipped => mainLightPassesSkipped;
         public long MainLightSlicesSkipped => mainLightSlicesSkipped;
         public long AdditionalLightPassesSkipped => 0;
         public long AdditionalLightSlicesSkipped => 0;
-        public long FallbackCount => fallbackCount;
+        public long FallbackCount => capture.Fallbacks;
 
         public static UrpShadowPassSuppressor TryInstall(
             object pipelineAsset,
@@ -171,15 +150,15 @@ namespace Ugevr
             Type mainLightPassType,
             Type renderPipelineManagerTypeOverride)
         {
-            this.pipelineAsset = pipelineAsset;
+            capture = new SrpShadowCapture(pipelineAsset);
             shadowBridge = shadowGlobalBridge;
             mainShadowMapPropId = shadowGlobalBridge.PropertyToId(MainLightShadowmapProperty);
             if (mainShadowMapPropId < 0) return;
 
             const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
 
-            mainRenderMethod = FindSingleMethodByName(mainLightPassType, "RenderMainLightCascadeShadowmap", instAny);
-            var mainReceiverMethod = FindSingleMethodByName(mainLightPassType, "SetupMainLightShadowReceiverConstants", instAny);
+            var mainRenderMethod = SrpReflection.FindSingleMethodByName(mainLightPassType, "RenderMainLightCascadeShadowmap", instAny);
+            var mainReceiverMethod = SrpReflection.FindSingleMethodByName(mainLightPassType, "SetupMainLightShadowReceiverConstants", instAny);
             if (mainRenderMethod == null || mainReceiverMethod == null || mainRenderMethod.ReturnType != typeof(void))
                 return;
 
@@ -201,18 +180,15 @@ namespace Ugevr
                 return;
 
             mainTexFieldType = mainTexField.FieldType;
-            getMainTex = CompileFieldGetter<object>(mainLightPassType, mainTexField);
+            getMainTex = SrpReflection.BindFieldGetter<object>(mainTexField, false);
             setMainTex = CompileFieldSetter(mainLightPassType, mainTexField);
-            getMainSlices = CompileFieldGetter<Array>(mainLightPassType, mainSlicesField);
-            getMainSplitDistances = CompileFieldGetter<Vector4[]>(mainLightPassType, mainSplitField);
-            getMainCascadeCount = CompileFieldGetter<int>(mainLightPassType, mainCascadeCountField);
-            getMainWidth = CompileFieldGetter<int>(mainLightPassType, mainWidthField);
-            getMainHeight = CompileFieldGetter<int>(mainLightPassType, mainHeightField);
+            getMainSlices = SrpReflection.BindFieldGetter<Array>(mainSlicesField, false);
+            getMainSplitDistances = SrpReflection.BindFieldGetter<Vector4[]>(mainSplitField, false);
+            getMainCascadeCount = SrpReflection.BindFieldGetter<int>(mainCascadeCountField, false);
+            getMainWidth = SrpReflection.BindFieldGetter<int>(mainWidthField, false);
+            getMainHeight = SrpReflection.BindFieldGetter<int>(mainHeightField, false);
 
-            if (getMainTex == null || setMainTex == null || getMainSlices == null ||
-                getMainSplitDistances == null || getMainCascadeCount == null ||
-                getMainWidth == null || getMainHeight == null)
-                return;
+            if (setMainTex == null) return;
 
             var mainParams = mainRenderMethod.GetParameters();
             if (mainParams == null || mainParams.Length < 3)
@@ -224,7 +200,7 @@ namespace Ugevr
             if (mainPrefix == null)
                 return;
 
-            hookBackend = hookBackendOverride ?? new HarmonySrpHookBackend("dev.ugevr.srp.urp.shadow." + Guid.NewGuid().ToString("N"));
+            hooks = new SrpHookSet(hookBackendOverride, "urp.shadow");
             activeInstance = this;
 
             try
@@ -235,37 +211,19 @@ namespace Ugevr
                 var mainTranspiler = typeof(UrpShadowPassSuppressor).GetMethod("TranspileRenderMainLight", BindingFlags.Static | BindingFlags.NonPublic);
                 var mainFinalizer = typeof(UrpShadowPassSuppressor).GetMethod("AfterRenderMainLight", BindingFlags.Static | BindingFlags.NonPublic);
 
-                hookBackend.Patch(mainRenderMethod, mainPrefix, null, mainTranspiler, mainFinalizer);
-                mainPassPatched = true;
+                hooks.Patch(mainRenderMethod, mainPrefix, null, mainTranspiler, mainFinalizer);
 
-                if (transpiledMainSliceCalls <= 0 || transpiledMainReceiverCalls <= 0)
-                {
-                    UnpatchAllSafe();
-                    activeInstance = null;
-                    return;
-                }
-
-                // AdditionalLightsShadowCasterPass is intentionally NOT suppressed: URP's
-                // m_AdditionalShadowCastingLightIndices are indices into each eye's independently
-                // culled visibleLights list and do not establish stable light identity across eyes.
-                // Fail closed by leaving additional-light shadow passes to render independently.
+                if (transpiledMainSliceCalls <= 0 || transpiledMainReceiverCalls <= 0) return;
 
                 // Suppression requires positive camera identity from both callbacks.
                 cameraEvents = SrpCameraPass.BindCameraEvents(renderPipelineManagerTypeOverride,
                     NotifyCameraRenderBegin, NotifyCameraRenderEnd, false)?.Attach();
-                if (cameraEvents == null)
-                {
-                    UnpatchAllSafe();
-                    activeInstance = null;
-                    return;
-                }
-                ready = true;
+                ready = cameraEvents != null;
             }
             catch
             {
-                UnpatchAllSafe();
-                activeInstance = null;
-                ready = false;
+                Dispose();
+                throw;
             }
         }
 
@@ -278,98 +236,29 @@ namespace Ugevr
             int plannedCascadeCount,
             int expectedLightInstanceId = 0)
         {
-            InvalidateShadowCapture();
-            if (!IsReady || leftEyeCamera == null || pairGeneration <= 0 ||
-                expectedCullingMatrix == null || expectedCullingMatrix.Length < 16 ||
-                plannedCascades == null || plannedCascadeCount <= 0 ||
-                plannedCascadeCount > expectedPlannedCascades.Length ||
-                plannedCascades.Length < plannedCascadeCount)
-                return;
-            Array.Copy(expectedCullingMatrix, 0, expectedUnionCullingMatrix, 0, 16);
-            hasExpectedUnionCullingMatrix = true;
-            for (int c = 0; c < plannedCascadeCount; ++c)
-                expectedPlannedCascades[c] = plannedCascades[c];
-            expectedPlannedCascadeCount = plannedCascadeCount;
-            leftEyeCaptureCamera = leftEyeCamera;
-            int unityFrame = SafeFrameCount();
-            leftEyeCaptureFrame = unityFrame >= 0 ? unityFrame : frameCount;
-            leftEyeCapturePairGen = pairGeneration;
-            this.expectedLightInstanceId = expectedLightInstanceId;
-            leftEyeCaptureActive = true;
+            if (!IsReady) return;
+            currentCallMainLightId = 0;
+            capture.Begin(leftEyeCamera, frameCount, pairGeneration, expectedCullingMatrix,
+                plannedCascades, plannedCascadeCount, expectedLightInstanceId);
         }
 
-        public bool EndLeftEyeShadowCapture(long pairGeneration)
-        {
-            leftEyeCaptureActive = false;
-            leftEyeCaptureCamera = null;
-            leftEyeCaptureFrame = -1;
-            leftEyeCapturePairGen = 0;
-            expectedLightInstanceId = 0;
-            hasExpectedUnionCullingMatrix = false;
-            expectedPlannedCascadeCount = 0;
-            return IsReady && hasEye0MainSnapshot && pairGeneration > 0 && capturedPairGen == pairGeneration;
-        }
+        public bool EndLeftEyeShadowCapture(long pairGeneration) => IsReady && capture.End(pairGeneration);
 
         public void InvalidateShadowCapture()
         {
-            leftEyeCaptureActive = false;
-            leftEyeCaptureCamera = null;
-            leftEyeCaptureFrame = -1;
-            leftEyeCapturePairGen = 0;
-            expectedLightInstanceId = 0;
-            hasExpectedUnionCullingMatrix = false;
-            expectedPlannedCascadeCount = 0;
-            capturedPairGen = 0;
-            capturedFrame = -1;
-            capturedMainLightId = 0;
+            capture.Reset();
             currentCallMainLightId = 0;
-            hasEye0MainSnapshot = false;
-            capturedMainPass = null;
-        }
-
-        void InvalidateSuppressionAfterNativeRender(bool incrementFallback)
-        {
-            suppressed = false;
-            suppressedCamera = null;
-            suppressedFrame = -1;
-            mainLightSkipActive = false;
-            hasEye0MainSnapshot = false;
-            capturedMainPass = null;
-            capturedPairGen = 0;
-            capturedFrame = -1;
-            capturedMainLightId = 0;
-            currentCallMainLightId = 0;
-            if (incrementFallback)
-                ++fallbackCount;
         }
 
         public bool SuppressRightEyeShadows(Camera rightEyeCamera)
         {
             if (!IsReady || rightEyeCamera == null) return false;
-            if (!UnityPipelineAccess.IsCurrent(pipelineAsset))
-            {
-                RestoreRightEyeShadows();
-                return false;
-            }
-            int frame = SafeFrameCount();
-            if (!hasEye0MainSnapshot || capturedPairGen <= 0 ||
-                (frame >= 0 && capturedFrame >= 0 && capturedFrame != frame))
-            {
-                RestoreRightEyeShadows();
-                return false;
-            }
-            suppressedCamera = rightEyeCamera;
-            suppressedFrame = frame;
-            suppressed = true;
             mainLightSkipActive = false;
-            return true;
+            return capture.Suppress(rightEyeCamera);
         }
 
         public void RestoreRightEyeShadows()
         {
-            suppressed = false;
-            suppressedCamera = null;
-            suppressedFrame = -1;
             mainLightSkipActive = false;
             InvalidateShadowCapture();
         }
@@ -397,46 +286,16 @@ namespace Ugevr
             ready = false;
             RestoreRightEyeShadows();
             try { cameraEvents?.Dispose(); } catch { }
-            UnpatchAllSafe();
-            capturedMainPass = null;
-            hasEye0MainSnapshot = false;
+            hooks?.Dispose();
             if (ReferenceEquals(activeInstance, this))
                 activeInstance = null;
         }
 
-        bool IsAuthorizedLeftEyeCaptureActive()
-        {
-            if (!leftEyeCaptureActive || leftEyeCaptureCamera == null || leftEyeCapturePairGen <= 0)
-                return false;
-            if (!UnityPipelineAccess.IsCurrent(pipelineAsset))
-                return false;
-            int frame = SafeFrameCount();
-            if (leftEyeCaptureFrame >= 0 && frame >= 0 && frame != leftEyeCaptureFrame)
-                return false;
-            // Require positive camera identification on the active render stack (never fail open).
-            if (cameraStackDepth <= 0 || cameraStackDepth > cameraStack.Length)
-                return false;
-            return ReferenceEquals(cameraStack[cameraStackDepth - 1], leftEyeCaptureCamera);
-        }
+        // Nested probes must not consume or replace another camera's capture.
+        Camera CurrentCamera => cameraStackDepth > 0 && cameraStackDepth <= cameraStack.Length
+            ? cameraStack[cameraStackDepth - 1] : null;
 
-        bool IsTargetRightEyeActive()
-        {
-            if (!suppressed || suppressedCamera == null) return false;
-            if (!UnityPipelineAccess.IsCurrent(pipelineAsset)) return false;
-            int frame = SafeFrameCount();
-            if (suppressedFrame >= 0 && frame >= 0 && frame != suppressedFrame)
-                return false;
-            // Require positive camera identification on the active render stack (never fail open).
-            if (cameraStackDepth <= 0 || cameraStackDepth > cameraStack.Length)
-                return false;
-            return ReferenceEquals(cameraStack[cameraStackDepth - 1], suppressedCamera);
-        }
-
-        static int SafeFrameCount()
-        {
-            try { return Time.frameCount; }
-            catch { return -1; }
-        }
+        bool IsTargetRightEyeActive() => capture.IsCurrentRight && ReferenceEquals(CurrentCamera, capture.Right);
 
         static bool ShouldSkipMainLightShadowSlice()
         {
@@ -459,17 +318,17 @@ namespace Ugevr
                 // A nested reflection probe or foreign camera rendering shadows during the
                 // Right-eye suppression window can overwrite global shadow textures/uniforms.
                 // Disarm suppression immediately so the Right eye renders its own shadows safely.
-                if (inst.suppressed)
-                    inst.InvalidateSuppressionAfterNativeRender(true);
-                else if (inst.IsAuthorizedLeftEyeCaptureActive())
+                if (inst.capture.Suppressed)
+                    inst.capture.Discard(true);
+                else if (inst.capture.Authorizes(inst.CurrentCamera))
                     inst.currentCallMainLightId = selectedLightId;
                 return;
             }
 
-            if (!inst.hasEye0MainSnapshot || !ReferenceEquals(__instance, inst.capturedMainPass) ||
-                selectedLightId == 0 || selectedLightId != inst.capturedMainLightId)
+            if (!inst.capture.Owns(__instance) ||
+                selectedLightId == 0 || selectedLightId != inst.capture.Light)
             {
-                ++inst.fallbackCount;
+                ++inst.capture.Fallbacks;
                 return;
             }
 
@@ -481,14 +340,14 @@ namespace Ugevr
                 if (curCascades <= 0 || curCascades != inst.capturedMainCascadeCount ||
                     curW != inst.capturedMainWidth || curH != inst.capturedMainHeight)
                 {
-                    ++inst.fallbackCount;
+                    ++inst.capture.Fallbacks;
                     return;
                 }
 
                 object retainedTex = inst.shadowBridge.GetGlobalTexture(inst.mainShadowMapPropId);
                 if (retainedTex == null || !inst.mainTexFieldType.IsInstanceOfType(retainedTex))
                 {
-                    ++inst.fallbackCount;
+                    ++inst.capture.Fallbacks;
                     return;
                 }
 
@@ -496,10 +355,11 @@ namespace Ugevr
                 Vector4[] curSplits = inst.getMainSplitDistances(__instance);
                 if (curSlices == null || curSplits == null ||
                     inst.capturedMainSlices == null || inst.capturedMainSplitDistances == null ||
-                    curSlices.Length < curCascades || inst.capturedMainSlices.Length < curCascades ||
-                    curSplits.Length < curCascades || inst.capturedMainSplitDistances.Length < curCascades)
+                    curSlices.Length < curCascades || inst.capturedMainSlices.Length < curSlices.Length ||
+                    curSlices.GetType() != inst.capturedMainSlices.GetType() ||
+                    curSplits.Length < curCascades || inst.capturedMainSplitDistances.Length < curSplits.Length)
                 {
-                    ++inst.fallbackCount;
+                    ++inst.capture.Fallbacks;
                     return;
                 }
 
@@ -524,7 +384,7 @@ namespace Ugevr
             {
                 mainLightSkipActive = false;
                 inst.mainSwapActive = false;
-                ++inst.fallbackCount;
+                ++inst.capture.Fallbacks;
             }
         }
 
@@ -562,21 +422,15 @@ namespace Ugevr
             // overwrites global shadow textures/uniforms and invalidates prior captures/suppression.
             if (!inst.IsReady)
                 return __exception;
-            if (inst.suppressed)
+            if (inst.capture.Suppressed)
             {
-                inst.InvalidateSuppressionAfterNativeRender(!inst.IsTargetRightEyeActive());
+                inst.capture.Discard(!inst.IsTargetRightEyeActive());
                 return __exception;
             }
-            if (__exception != null || !inst.IsAuthorizedLeftEyeCaptureActive() ||
-                !inst.hasExpectedUnionCullingMatrix || inst.expectedPlannedCascadeCount <= 0 ||
-                callLightId == 0 ||
-                (inst.expectedLightInstanceId != 0 && callLightId != inst.expectedLightInstanceId))
+            if (__exception != null || !inst.capture.Authorizes(inst.CurrentCamera) ||
+                !inst.capture.MatchesLight(callLightId))
             {
-                inst.hasEye0MainSnapshot = false;
-                inst.capturedMainPass = null;
-                inst.capturedPairGen = 0;
-                inst.capturedFrame = -1;
-                inst.capturedMainLightId = 0;
+                inst.capture.Discard();
                 return __exception;
             }
 
@@ -590,10 +444,7 @@ namespace Ugevr
                 bool coverageVerified =
                     cascades > 0 && w > 0 && h > 0 && slices != null && splits != null &&
                     slices.Length >= cascades && splits.Length >= cascades &&
-                    StereoShadowCoverageVerifier.VerifyUnionCullingMatrix(
-                        inst.leftEyeCaptureCamera, inst.expectedUnionCullingMatrix) &&
-                    StereoShadowCoverageVerifier.VerifyCascadeSpheresEnclosePlanned(
-                        splits, cascades, false, inst.expectedPlannedCascades, inst.expectedPlannedCascadeCount);
+                    inst.capture.CoversUnion() && inst.capture.CoversCascades(splits, cascades, false);
                 if (coverageVerified)
                 {
                     if (inst.capturedMainSlices == null || inst.capturedMainSlices.Length < slices.Length)
@@ -603,31 +454,14 @@ namespace Ugevr
 
                     Array.Copy(slices, 0, inst.capturedMainSlices, 0, slices.Length);
                     Array.Copy(splits, 0, inst.capturedMainSplitDistances, 0, splits.Length);
-                    inst.capturedMainPass = __instance;
                     inst.capturedMainCascadeCount = cascades;
                     inst.capturedMainWidth = w;
                     inst.capturedMainHeight = h;
-                    inst.capturedMainLightId = callLightId;
-                    inst.capturedPairGen = inst.leftEyeCapturePairGen;
-                    inst.capturedFrame = SafeFrameCount();
-                    inst.hasEye0MainSnapshot = true;
+                    inst.capture.Record(__instance, callLightId);
                 }
-                else
-                {
-                    inst.hasEye0MainSnapshot = false;
-                    inst.capturedPairGen = 0;
-                    inst.capturedFrame = -1;
-                    inst.capturedMainLightId = 0;
-                    ++inst.fallbackCount;
-                }
+                else inst.capture.Discard(true);
             }
-            catch
-            {
-                inst.hasEye0MainSnapshot = false;
-                inst.capturedPairGen = 0;
-                inst.capturedFrame = -1;
-                inst.capturedMainLightId = 0;
-            }
+            catch { inst.capture.Discard(); }
 
             return __exception;
         }
@@ -710,17 +544,6 @@ namespace Ugevr
             return output;
         }
 
-        void UnpatchAllSafe()
-        {
-            if (hookBackend == null) return;
-            try
-            {
-                if (mainPassPatched && mainRenderMethod != null)
-                    hookBackend.Unpatch(mainRenderMethod);
-            }
-            catch { }
-        }
-
         static MethodInfo BindUrpLightDataPrefix(Type lightDataType, bool byRef)
         {
             if (lightDataType == null) return null;
@@ -744,50 +567,6 @@ namespace Ugevr
             return typeof(UrpMainLightHookHelper<TLightData>).GetMethod(
                 byRef ? "BeforeRenderMainLightByRef" : "BeforeRenderMainLightByVal",
                 BindingFlags.Static | BindingFlags.Public);
-        }
-
-        internal static MethodInfo FindSingleMethodByName(Type type, string name, BindingFlags flags)
-        {
-            MethodInfo found = null;
-            var methods = type.GetMethods(flags);
-            for (int i = 0; i < methods.Length; ++i)
-            {
-                if (methods[i].Name != name) continue;
-                if (found != null) return null;
-                found = methods[i];
-            }
-            return found;
-        }
-
-        internal static Func<object, TResult> CompileFieldGetter<TResult>(Type ownerType, FieldInfo field)
-        {
-            if (ownerType == null || field == null || field.IsStatic) return null;
-            try
-            {
-                var dm = new DynamicMethod(
-                    "Ugevr_Get_" + ownerType.Name + "_" + field.Name,
-                    typeof(TResult),
-                    new[] { typeof(object) },
-                    typeof(UrpShadowPassSuppressor).Module,
-                    true);
-                var il = dm.GetILGenerator();
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, ownerType);
-                il.Emit(OpCodes.Ldfld, field);
-                if (!typeof(TResult).IsAssignableFrom(field.FieldType))
-                {
-                    if (field.FieldType.IsValueType && !typeof(TResult).IsValueType)
-                        il.Emit(OpCodes.Box, field.FieldType);
-                    else
-                        il.Emit(OpCodes.Castclass, typeof(TResult));
-                }
-                il.Emit(OpCodes.Ret);
-                return (Func<object, TResult>)dm.CreateDelegate(typeof(Func<object, TResult>));
-            }
-            catch
-            {
-                return null;
-            }
         }
 
         internal static Action<object, object> CompileFieldSetter(Type ownerType, FieldInfo field)
@@ -886,12 +665,8 @@ namespace Ugevr
     {
         static UrpCullResultsBridge activeInstance;
 
-        readonly ISrpHookBackend hookBackend;
+        readonly SrpHookSet hooks;
         readonly object pipelineAsset;
-        readonly MethodInfo renderMethod;
-        readonly MethodInfo renderSingleCameraMethod;
-        readonly bool renderMethodPatched;
-        readonly bool renderSingleCameraPatched;
         readonly SrpCullHook hook;
         SrpCullContext capture => hook.Context;
 
@@ -1033,8 +808,8 @@ namespace Ugevr
                 (tryGetSingle == null && tryGetStereo == null))
                 return;
 
-            renderMethod = FindUrpRenderMethod(urpType, contextType);
-            renderSingleCameraMethod = FindUrpRenderSingleCameraMethod(urpType, contextType, any);
+            var renderMethod = SrpCullHook.FindRenderMethod(urpType, contextType);
+            var renderSingleCameraMethod = FindUrpRenderSingleCameraMethod(urpType, contextType, any);
             if (renderMethod == null || renderSingleCameraMethod == null)
                 return;
 
@@ -1050,19 +825,17 @@ namespace Ugevr
             if (originalCullDelegate == null)
                 return;
 
-            hookBackend = hookBackendOverride ?? new HarmonySrpHookBackend("dev.ugevr.srp.urp.cull." + Guid.NewGuid().ToString("N"));
+            hooks = new SrpHookSet(hookBackendOverride, "urp.cull");
             activeInstance = this;
             try
             {
                 hook = new SrpCullHook(interceptorType, cullMethod, originalCullDelegate);
                 var renderPrefix = typeof(UrpCullResultsBridge).GetMethod("BeforeUrpRender", BindingFlags.Static | BindingFlags.NonPublic);
                 var renderFinalizer = typeof(UrpCullResultsBridge).GetMethod("AfterUrpRender", BindingFlags.Static | BindingFlags.NonPublic);
-                hookBackend.Patch(renderMethod, renderPrefix, null, null, renderFinalizer);
-                renderMethodPatched = true;
+                hooks.Patch(renderMethod, renderPrefix, finalizer: renderFinalizer);
 
                 var cullTranspiler = typeof(UrpCullResultsBridge).GetMethod("TranspileRenderSingleCameraCull", BindingFlags.Static | BindingFlags.NonPublic);
-                hookBackend.Patch(renderSingleCameraMethod, null, null, cullTranspiler, null);
-                renderSingleCameraPatched = true;
+                hooks.Patch(renderSingleCameraMethod, transpiler: cullTranspiler);
 
                 if (!hook.Matched) return;
 
@@ -1097,7 +870,7 @@ namespace Ugevr
             valid = false;
             try { hook?.Dispose(); } catch { }
             ClearModernXrLayoutOverride();
-            UnpatchAllSafe();
+            hooks?.Dispose();
             if (ReferenceEquals(activeInstance, this))
                 activeInstance = null;
         }
@@ -1117,40 +890,6 @@ namespace Ugevr
 
         static IEnumerable<CodeInstruction> TranspileRenderSingleCameraCull(IEnumerable<CodeInstruction> instructions)
             => activeInstance?.hook.Rewrite(instructions) ?? instructions;
-
-        void UnpatchAllSafe()
-        {
-            if (hookBackend == null) return;
-            try
-            {
-                if (renderMethodPatched && renderMethod != null)
-                    hookBackend.Unpatch(renderMethod);
-            }
-            catch { }
-            try
-            {
-                if (renderSingleCameraPatched && renderSingleCameraMethod != null)
-                    hookBackend.Unpatch(renderSingleCameraMethod);
-            }
-            catch { }
-        }
-
-        static MethodInfo FindUrpRenderMethod(Type urpType, Type contextType)
-        {
-            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
-            var methods = urpType.GetMethods(flags);
-            for (int i = 0; i < methods.Length; ++i)
-            {
-                var m = methods[i];
-                if (m.Name != "Render" || m.ReturnType != typeof(void)) continue;
-                var ps = m.GetParameters();
-                if (ps.Length == 2 && ps[0].ParameterType == contextType &&
-                    (ps[1].ParameterType == typeof(Camera[]) ||
-                     (ps[1].ParameterType.IsGenericType && ps[1].ParameterType.GetGenericTypeDefinition() == typeof(List<>))))
-                    return m;
-            }
-            return null;
-        }
 
         static MethodInfo FindUrpRenderSingleCameraMethod(Type urpType, Type contextType, BindingFlags flags)
         {
