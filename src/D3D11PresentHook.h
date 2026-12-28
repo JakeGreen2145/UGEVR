@@ -1,0 +1,603 @@
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <windows.h>
+#include <d3d11.h>
+#include <dxgi1_2.h>
+
+// Fail-closed D3D11 IDXGISwapChain::Present (vtable slot 8) hook.
+//
+// Invariants:
+// 1. Always forward to origPresent(swapChain, syncInterval, flags) — NEVER skip
+//    Present and NEVER substitute DXGI_PRESENT_TEST (Unity 6000.3 waits with
+//    INFINITE timeout on DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT).
+// 2. Only override pacing / fire PostPresentHandoff when active, non-reentrant,
+//    on the exact Unity render thread, and for a swapchain owned by the active
+//    VR ID3D11Device.
+// 3. Only add DXGI_PRESENT_ALLOW_TEARING (0x200) when syncInterval == 0,
+//    (flags & DXGI_PRESENT_TEST) == 0, IDXGISwapChain1::GetDesc1 succeeds with
+//    a flip-model SwapEffect and DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING (0x800),
+//    and GetFullscreenState succeeds with fullscreen == FALSE.
+// 4. Fire PostPresentHandoff strictly AFTER origPresent returns, at most once
+//    per non-prefetched submit, and never on DXGI_PRESENT_TEST.
+// 5. Patching is minimal (single vtable slot via VirtualProtect + atomic CAS),
+//    reversible on drain/disable, and preserves downstream/upstream hook chains.
+
+namespace ugevr {
+
+enum PresentHookStatus : int {
+    PresentHookInstallFailed = -2,
+    PresentHookDisabled = -1,
+    PresentHookInactive = 0,
+    PresentHookActive = 1
+};
+
+class D3D11PresentHook {
+public:
+    using PresentFn = HRESULT (STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
+    using PostPresentHandoffFn = void (*)();
+
+    static constexpr size_t kPresentVtableIndex = 8;
+    static constexpr size_t kMaxSlots = 8;
+    static constexpr UINT kDxgiPresentTest = 0x00000001u;
+    static constexpr UINT kDxgiPresentAllowTearing = 0x00000200u;
+    static constexpr UINT kDxgiSwapChainFlagAllowTearing = 0x00000800u;
+
+    struct Metrics {
+        uint64_t presentCalls{};
+        uint64_t pacedPresentCalls{};
+        uint64_t allowTearingPresentCalls{};
+        uint64_t postPresentHandoffCalls{};
+    };
+
+    static D3D11PresentHook& Instance() {
+        static D3D11PresentHook instance;
+        return instance;
+    }
+
+    ~D3D11PresentHook() {
+        Uninstall();
+    }
+
+    void SetPostPresentHandoffCallback(PostPresentHandoffFn fn) {
+        handoffFn_.store(fn, std::memory_order_release);
+    }
+
+    int SetEnabled(bool enabled) {
+        std::lock_guard<std::mutex> lock(hookMutex_);
+        enabled_.store(enabled, std::memory_order_release);
+        if (!enabled) {
+            pendingPostPresentHandoff_.store(false, std::memory_order_release);
+            active_.store(false, std::memory_order_release);
+            targetDevice_.store(nullptr, std::memory_order_release);
+            targetThread_.store(0, std::memory_order_release);
+            UninstallLocked();
+            installFailed_.store(false, std::memory_order_release);
+            return PresentHookDisabled;
+        }
+        installFailed_.store(false, std::memory_order_release);
+        return installedCount_ > 0 && active_.load(std::memory_order_acquire)
+            ? PresentHookActive
+            : PresentHookInactive;
+    }
+
+    int GetStatus() const {
+        if (!enabled_.load(std::memory_order_acquire)) return PresentHookDisabled;
+        if (installFailed_.load(std::memory_order_acquire)) return PresentHookInstallFailed;
+        return active_.load(std::memory_order_acquire) && installedAtomic_.load(std::memory_order_acquire)
+            ? PresentHookActive
+            : PresentHookInactive;
+    }
+
+    void ClearPendingHandoff() {
+        pendingPostPresentHandoff_.store(false, std::memory_order_release);
+    }
+
+    void QueuePostPresentHandoff() {
+        if (!enabled_.load(std::memory_order_acquire) ||
+            !active_.load(std::memory_order_acquire) ||
+            !installedAtomic_.load(std::memory_order_acquire)) {
+            return;
+        }
+        pendingPostPresentHandoff_.store(true, std::memory_order_release);
+    }
+
+    bool NeedsInstall(bool autoDiscover) const {
+        return autoDiscover &&
+            enabled_.load(std::memory_order_acquire) &&
+            !installedAtomic_.load(std::memory_order_acquire) &&
+            !installFailed_.load(std::memory_order_acquire);
+    }
+
+    void ActivateIfInstalled(ID3D11Device* device, DWORD threadId) {
+        if (!device || !threadId || !enabled_.load(std::memory_order_acquire)) return;
+        targetDevice_.store(static_cast<void*>(device), std::memory_order_release);
+        targetThread_.store(threadId, std::memory_order_release);
+        if (installedAtomic_.load(std::memory_order_acquire)) {
+            active_.store(true, std::memory_order_release);
+        }
+    }
+
+    // Called outside stateMutex on the Unity render thread when a valid D3D11
+    // device is known. Fast path is lock-free when already installed.
+    bool EnsureInstalledAndActive(ID3D11Device* device, DWORD threadId, bool autoDiscover) {
+        if (!device || !threadId || !enabled_.load(std::memory_order_acquire)) return false;
+        targetDevice_.store(static_cast<void*>(device), std::memory_order_release);
+        targetThread_.store(threadId, std::memory_order_release);
+        if (installedAtomic_.load(std::memory_order_acquire)) {
+            active_.store(true, std::memory_order_release);
+            return true;
+        }
+        if (!autoDiscover) {
+            // A test or external caller may install explicitly on a swapchain.
+            active_.store(installedAtomic_.load(std::memory_order_acquire), std::memory_order_release);
+            return installedAtomic_.load(std::memory_order_acquire);
+        }
+        if (installFailed_.load(std::memory_order_acquire)) return false;
+
+        std::lock_guard<std::mutex> lock(hookMutex_);
+        if (!enabled_.load(std::memory_order_acquire)) return false;
+        if (installedCount_ > 0) {
+            active_.store(true, std::memory_order_release);
+            return true;
+        }
+        if (installFailed_.load(std::memory_order_acquire)) return false;
+        const bool ok = DiscoverAndInstallLocked();
+        if (!ok) {
+            installFailed_.store(true, std::memory_order_release);
+            active_.store(false, std::memory_order_release);
+            return false;
+        }
+        active_.store(true, std::memory_order_release);
+        return true;
+    }
+
+    bool InstallOnSwapChain(IDXGISwapChain* swapChain) {
+        if (!swapChain) return false;
+        void** vtable = *reinterpret_cast<void***>(swapChain);
+        if (!vtable) return false;
+        std::lock_guard<std::mutex> lock(hookMutex_);
+        if (!enabled_.load(std::memory_order_acquire)) return false;
+        const bool ok = PatchVtableLocked(vtable);
+        if (ok) {
+            installFailed_.store(false, std::memory_order_release);
+            if (targetDevice_.load(std::memory_order_acquire) != nullptr &&
+                targetThread_.load(std::memory_order_acquire) != 0) {
+                active_.store(true, std::memory_order_release);
+            }
+        }
+        return ok;
+    }
+
+    bool InstallViaDummySwapChain() {
+        std::lock_guard<std::mutex> lock(hookMutex_);
+        if (!enabled_.load(std::memory_order_acquire)) return false;
+        const bool ok = DiscoverAndInstallLocked();
+        if (!ok) installFailed_.store(true, std::memory_order_release);
+        else installFailed_.store(false, std::memory_order_release);
+        return ok;
+    }
+
+    void OnDrain() {
+        pendingPostPresentHandoff_.store(false, std::memory_order_release);
+        active_.store(false, std::memory_order_release);
+        targetDevice_.store(nullptr, std::memory_order_release);
+        targetThread_.store(0, std::memory_order_release);
+        std::lock_guard<std::mutex> lock(hookMutex_);
+        UninstallLocked();
+        installFailed_.store(false, std::memory_order_release);
+    }
+
+    void Uninstall() {
+        pendingPostPresentHandoff_.store(false, std::memory_order_release);
+        active_.store(false, std::memory_order_release);
+        std::lock_guard<std::mutex> lock(hookMutex_);
+        UninstallLocked();
+    }
+
+    Metrics ReadMetrics() const {
+        Metrics m{};
+        m.presentCalls = presentCalls_.load(std::memory_order_relaxed);
+        m.pacedPresentCalls = pacedPresentCalls_.load(std::memory_order_relaxed);
+        m.allowTearingPresentCalls = allowTearingPresentCalls_.load(std::memory_order_relaxed);
+        m.postPresentHandoffCalls = postPresentHandoffCalls_.load(std::memory_order_relaxed);
+        return m;
+    }
+
+    void ResetMetrics() {
+        presentCalls_.store(0, std::memory_order_relaxed);
+        pacedPresentCalls_.store(0, std::memory_order_relaxed);
+        allowTearingPresentCalls_.store(0, std::memory_order_relaxed);
+        postPresentHandoffCalls_.store(0, std::memory_order_relaxed);
+    }
+
+    static bool SwapChainSupportsWindowedTearing(IDXGISwapChain* swapChain) {
+        if (!swapChain) return false;
+        IDXGISwapChain1* swapChain1 = nullptr;
+        if (FAILED(swapChain->QueryInterface(__uuidof(IDXGISwapChain1), reinterpret_cast<void**>(&swapChain1))) ||
+            !swapChain1) {
+            return false;
+        }
+        DXGI_SWAP_CHAIN_DESC1 desc1{};
+        const HRESULT descHr = swapChain1->GetDesc1(&desc1);
+        swapChain1->Release();
+        if (FAILED(descHr)) return false;
+
+        const bool isFlipModel =
+            desc1.SwapEffect == DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL ||
+            desc1.SwapEffect == DXGI_SWAP_EFFECT_FLIP_DISCARD;
+        if (!isFlipModel || (desc1.Flags & kDxgiSwapChainFlagAllowTearing) == 0) {
+            return false;
+        }
+
+        BOOL fullscreen = TRUE;
+        if (FAILED(swapChain->GetFullscreenState(&fullscreen, nullptr))) {
+            return false;
+        }
+        return fullscreen == FALSE;
+    }
+
+private:
+    struct VtableSlot {
+        void** slotAddr = nullptr;
+        std::atomic<PresentFn> origPresent{nullptr};
+        PresentFn detourFn = nullptr;
+        bool patched = false;
+        bool chainedExternally = false;
+    };
+
+    D3D11PresentHook() {
+        slots_[0].detourFn = &DetourPresent<0>;
+        slots_[1].detourFn = &DetourPresent<1>;
+        slots_[2].detourFn = &DetourPresent<2>;
+        slots_[3].detourFn = &DetourPresent<3>;
+        slots_[4].detourFn = &DetourPresent<4>;
+        slots_[5].detourFn = &DetourPresent<5>;
+        slots_[6].detourFn = &DetourPresent<6>;
+        slots_[7].detourFn = &DetourPresent<7>;
+    }
+
+    D3D11PresentHook(const D3D11PresentHook&) = delete;
+    D3D11PresentHook& operator=(const D3D11PresentHook&) = delete;
+
+    static int& ReentrancyDepth() {
+        static thread_local int depth = 0;
+        return depth;
+    }
+
+    template <size_t Index>
+    static HRESULT STDMETHODCALLTYPE DetourPresent(IDXGISwapChain* swapChain, UINT syncInterval, UINT flags) {
+        return Instance().HandlePresent(Index, swapChain, syncInterval, flags);
+    }
+
+    HRESULT HandlePresent(size_t slotIndex, IDXGISwapChain* swapChain, UINT syncInterval, UINT flags) {
+        const PresentFn orig = slots_[slotIndex].origPresent.load(std::memory_order_acquire);
+        if (!orig) return E_FAIL;
+
+        presentCalls_.fetch_add(1, std::memory_order_relaxed);
+
+        // Lock-free fast-path rejection when inactive, disabled, wrong thread, or re-entrant.
+        int& depth = ReentrancyDepth();
+        if (depth > 0 ||
+            !enabled_.load(std::memory_order_acquire) ||
+            !active_.load(std::memory_order_acquire) ||
+            targetThread_.load(std::memory_order_acquire) != GetCurrentThreadId()) {
+            return orig(swapChain, syncInterval, flags);
+        }
+
+        void* expectedDevice = targetDevice_.load(std::memory_order_acquire);
+        if (!expectedDevice || !swapChain) {
+            return orig(swapChain, syncInterval, flags);
+        }
+
+        // Verify this swapchain belongs to our active VR D3D11 device.
+        ID3D11Device* scDevice = nullptr;
+        const HRESULT devHr = swapChain->GetDevice(__uuidof(ID3D11Device), reinterpret_cast<void**>(&scDevice));
+        const bool deviceMatches = SUCCEEDED(devHr) && scDevice != nullptr && static_cast<void*>(scDevice) == expectedDevice;
+        if (scDevice) scDevice->Release();
+        if (!deviceMatches) {
+            return orig(swapChain, syncInterval, flags);
+        }
+
+        // Active, matching render thread, matching VR D3D11 device, non-reentrant.
+        struct ReentrancyGuard {
+            int& ref;
+            explicit ReentrancyGuard(int& value) : ref(value) { ++ref; }
+            ~ReentrancyGuard() { --ref; }
+        } guard(depth);
+
+        const UINT effectiveSyncInterval = 0;
+        UINT effectiveFlags = flags;
+        bool addedAllowTearing = false;
+        const bool isPresentTest = (effectiveFlags & kDxgiPresentTest) != 0;
+
+        if (effectiveSyncInterval == 0 && !isPresentTest && (effectiveFlags & kDxgiPresentAllowTearing) == 0) {
+            if (SwapChainSupportsWindowedTearing(swapChain)) {
+                effectiveFlags |= kDxgiPresentAllowTearing;
+                addedAllowTearing = true;
+            }
+        }
+
+        pacedPresentCalls_.fetch_add(1, std::memory_order_relaxed);
+        if ((effectiveFlags & kDxgiPresentAllowTearing) != 0) {
+            allowTearingPresentCalls_.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        // CRITICAL ANTI-DEADLOCK INVARIANT: Always invoke origPresent.
+        HRESULT hr = orig(swapChain, effectiveSyncInterval, effectiveFlags);
+        if (hr == DXGI_ERROR_INVALID_CALL && addedAllowTearing) {
+            // Fail-closed retry without ALLOW_TEARING if DXGI rejected tearing
+            // (e.g., transient fullscreen-optimization promotion).
+            hr = orig(swapChain, effectiveSyncInterval, flags);
+        }
+
+        // Invoke PostPresentHandoff strictly AFTER origPresent returns, never on DXGI_PRESENT_TEST.
+        if (!isPresentTest && pendingPostPresentHandoff_.exchange(false, std::memory_order_acq_rel)) {
+            if (PostPresentHandoffFn cb = handoffFn_.load(std::memory_order_acquire)) {
+                postPresentHandoffCalls_.fetch_add(1, std::memory_order_relaxed);
+                cb();
+            }
+        }
+        return hr;
+    }
+
+    static bool IsReadableCommitted(void* address) {
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (VirtualQuery(address, &mbi, sizeof(mbi)) != sizeof(mbi)) return false;
+        if (mbi.State != MEM_COMMIT) return false;
+        const DWORD protect = mbi.Protect & 0xFFu;
+        return protect != PAGE_NOACCESS && (mbi.Protect & PAGE_GUARD) == 0;
+    }
+
+    bool PatchVtableLocked(void** vtable) {
+        if (!vtable) return false;
+        void** vtableSlot = &vtable[kPresentVtableIndex];
+        if (!IsReadableCommitted(vtableSlot)) return false;
+
+        // Check if this vtable slot already has an assigned hook slot.
+        VtableSlot* targetSlot = nullptr;
+        for (size_t i = 0; i < kMaxSlots; ++i) {
+            if (slots_[i].slotAddr == vtableSlot) {
+                targetSlot = &slots_[i];
+                break;
+            }
+        }
+        if (!targetSlot) {
+            for (size_t i = 0; i < kMaxSlots; ++i) {
+                if (slots_[i].slotAddr == nullptr) {
+                    targetSlot = &slots_[i];
+                    break;
+                }
+            }
+        }
+        if (!targetSlot) return false;
+
+        if (targetSlot->patched) return true;
+
+        // If a third-party hook chained on top of our detour prior to an earlier
+        // Uninstall(), inspect the current slot before touching it so we never
+        // create a recursive cycle.
+        if (targetSlot->chainedExternally) {
+            void* cur = *vtableSlot;
+            if (cur == reinterpret_cast<void*>(targetSlot->detourFn)) {
+                targetSlot->chainedExternally = false;
+                targetSlot->patched = true;
+                RecountInstalledLocked();
+                return true;
+            }
+            if (cur == reinterpret_cast<void*>(targetSlot->origPresent.load(std::memory_order_acquire))) {
+                targetSlot->chainedExternally = false;
+            } else {
+                targetSlot->patched = true;
+                RecountInstalledLocked();
+                return true;
+            }
+        }
+
+        void* current = *vtableSlot;
+        if (!current) return false;
+
+        // Never double-hook if the vtable entry already points to one of our detours.
+        for (size_t i = 0; i < kMaxSlots; ++i) {
+            if (current == reinterpret_cast<void*>(slots_[i].detourFn)) {
+                slots_[i].patched = true;
+                if (!slots_[i].slotAddr) slots_[i].slotAddr = vtableSlot;
+                RecountInstalledLocked();
+                return true;
+            }
+        }
+
+        // Publish original pointer BEFORE making the detour reachable in the vtable.
+        targetSlot->origPresent.store(reinterpret_cast<PresentFn>(current), std::memory_order_release);
+        targetSlot->slotAddr = vtableSlot;
+
+        DWORD oldProtect = 0;
+        if (!VirtualProtect(vtableSlot, sizeof(void*), PAGE_READWRITE, &oldProtect)) {
+            return false;
+        }
+        void* prev = InterlockedCompareExchangePointer(
+            vtableSlot,
+            reinterpret_cast<void*>(targetSlot->detourFn),
+            current);
+        DWORD restoreProtect = 0;
+        VirtualProtect(vtableSlot, sizeof(void*), oldProtect, &restoreProtect);
+
+        if (prev != current) {
+            return false;
+        }
+        targetSlot->patched = true;
+        RecountInstalledLocked();
+        return true;
+    }
+
+    void UninstallLocked() {
+        for (size_t i = 0; i < kMaxSlots; ++i) {
+            VtableSlot& slot = slots_[i];
+            if (!slot.patched || !slot.slotAddr) continue;
+            const PresentFn orig = slot.origPresent.load(std::memory_order_acquire);
+            if (!orig) {
+                slot.patched = false;
+                continue;
+            }
+            if (!IsReadableCommitted(slot.slotAddr)) {
+                slot.patched = false;
+                continue;
+            }
+            DWORD oldProtect = 0;
+            if (!VirtualProtect(slot.slotAddr, sizeof(void*), PAGE_READWRITE, &oldProtect)) {
+                slot.patched = false;
+                slot.chainedExternally = true;
+                continue;
+            }
+            void* prev = InterlockedCompareExchangePointer(
+                slot.slotAddr,
+                reinterpret_cast<void*>(orig),
+                reinterpret_cast<void*>(slot.detourFn));
+            DWORD restoreProtect = 0;
+            VirtualProtect(slot.slotAddr, sizeof(void*), oldProtect, &restoreProtect);
+
+            slot.patched = false;
+            // If another hook chained on top of us, prev != detourFn and the CAS
+            // safely left their hook intact; remember we remain in their chain.
+            slot.chainedExternally = (prev != reinterpret_cast<void*>(slot.detourFn));
+        }
+        RecountInstalledLocked();
+    }
+
+    void RecountInstalledLocked() {
+        size_t count = 0;
+        for (size_t i = 0; i < kMaxSlots; ++i) {
+            if (slots_[i].patched) ++count;
+        }
+        installedCount_ = count;
+        installedAtomic_.store(installedCount_ > 0, std::memory_order_release);
+    }
+
+    // Discovers IDXGISwapChain's vtable(s) using a short-lived hidden dummy
+    // window and an isolated temporary D3D11 WARP (or hardware fallback) device.
+    // Never touches the game's ID3D11Device or IDXGIFactory.
+    bool DiscoverAndInstallLocked() {
+        using CreateWindowExWFn = HWND (WINAPI*)(
+            DWORD, LPCWSTR, LPCWSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
+        using DestroyWindowFn = BOOL (WINAPI*)(HWND);
+        using CreateDeviceAndSwapChainFn = HRESULT (WINAPI*)(
+            IDXGIAdapter*, D3D_DRIVER_TYPE, HMODULE, UINT, const D3D_FEATURE_LEVEL*, UINT, UINT,
+            const DXGI_SWAP_CHAIN_DESC*, IDXGISwapChain**, ID3D11Device**, D3D_FEATURE_LEVEL*, ID3D11DeviceContext**);
+
+        HMODULE user32 = GetModuleHandleW(L"user32.dll");
+        HMODULE d3d11 = GetModuleHandleW(L"d3d11.dll");
+        if (!user32 || !d3d11) return false;
+
+        auto createWindowExW = reinterpret_cast<CreateWindowExWFn>(GetProcAddress(user32, "CreateWindowExW"));
+        auto destroyWindow = reinterpret_cast<DestroyWindowFn>(GetProcAddress(user32, "DestroyWindow"));
+        auto createDeviceAndSwapChain = reinterpret_cast<CreateDeviceAndSwapChainFn>(
+            GetProcAddress(d3d11, "D3D11CreateDeviceAndSwapChain"));
+        if (!createWindowExW || !destroyWindow || !createDeviceAndSwapChain) return false;
+
+        HWND hwnd = createWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, nullptr, nullptr);
+        if (!hwnd) return false;
+        struct WindowGuard {
+            HWND handle;
+            DestroyWindowFn destroy;
+            ~WindowGuard() { if (handle && destroy) destroy(handle); }
+        } windowGuard{hwnd, destroyWindow};
+
+        DXGI_SWAP_CHAIN_DESC desc{};
+        desc.BufferCount = 1;
+        desc.BufferDesc.Width = 2;
+        desc.BufferDesc.Height = 2;
+        desc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.OutputWindow = hwnd;
+        desc.SampleDesc.Count = 1;
+        desc.Windowed = TRUE;
+        desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+
+        IDXGISwapChain* dummySwapChain = nullptr;
+        ID3D11Device* dummyDevice = nullptr;
+        ID3D11DeviceContext* dummyContext = nullptr;
+
+        HRESULT hr = createDeviceAndSwapChain(
+            nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+            &desc, &dummySwapChain, &dummyDevice, nullptr, &dummyContext);
+        if (FAILED(hr) || !dummySwapChain || !dummyDevice) {
+            if (dummySwapChain) { dummySwapChain->Release(); dummySwapChain = nullptr; }
+            if (dummyContext) { dummyContext->Release(); dummyContext = nullptr; }
+            if (dummyDevice) { dummyDevice->Release(); dummyDevice = nullptr; }
+            hr = createDeviceAndSwapChain(
+                nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, nullptr, 0, D3D11_SDK_VERSION,
+                &desc, &dummySwapChain, &dummyDevice, nullptr, &dummyContext);
+        }
+        if (FAILED(hr) || !dummySwapChain || !dummyDevice) {
+            if (dummySwapChain) dummySwapChain->Release();
+            if (dummyContext) dummyContext->Release();
+            if (dummyDevice) dummyDevice->Release();
+            return false;
+        }
+
+        void** bltVtable = *reinterpret_cast<void***>(dummySwapChain);
+        bool hookedAny = PatchVtableLocked(bltVtable);
+        // Release the blt swapchain before creating a flip swapchain on the same
+        // dummy HWND so DXGI never rejects two live swapchains on one window.
+        dummySwapChain->Release();
+        dummySwapChain = nullptr;
+
+        // Also check flip-model swapchain vtable on the isolated dummy device in
+        // case a DXGI wrapper uses a distinct vtable for CreateSwapChainForHwnd.
+        IDXGIDevice* dxgiDevice = nullptr;
+        if (SUCCEEDED(dummyDevice->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&dxgiDevice))) && dxgiDevice) {
+            IDXGIAdapter* adapter = nullptr;
+            if (SUCCEEDED(dxgiDevice->GetAdapter(&adapter)) && adapter) {
+                IDXGIFactory2* factory2 = nullptr;
+                if (SUCCEEDED(adapter->GetParent(__uuidof(IDXGIFactory2), reinterpret_cast<void**>(&factory2))) && factory2) {
+                    DXGI_SWAP_CHAIN_DESC1 desc1{};
+                    desc1.Width = 2;
+                    desc1.Height = 2;
+                    desc1.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+                    desc1.SampleDesc.Count = 1;
+                    desc1.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+                    desc1.BufferCount = 2;
+                    desc1.SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD;
+                    IDXGISwapChain1* dummyFlip = nullptr;
+                    if (SUCCEEDED(factory2->CreateSwapChainForHwnd(dummyDevice, hwnd, &desc1, nullptr, nullptr, &dummyFlip)) &&
+                        dummyFlip) {
+                        void** flipVtable = *reinterpret_cast<void***>(dummyFlip);
+                        if (flipVtable && flipVtable != bltVtable) {
+                            hookedAny = PatchVtableLocked(flipVtable) || hookedAny;
+                        }
+                        dummyFlip->Release();
+                    }
+                    factory2->Release();
+                }
+                adapter->Release();
+            }
+            dxgiDevice->Release();
+        }
+
+        if (dummyContext) dummyContext->Release();
+        dummyDevice->Release();
+        return hookedAny;
+    }
+
+    mutable std::mutex hookMutex_;
+    VtableSlot slots_[kMaxSlots]{};
+    size_t installedCount_{0};
+
+    std::atomic<bool> enabled_{true};
+    std::atomic<bool> active_{false};
+    std::atomic<bool> installedAtomic_{false};
+    std::atomic<bool> installFailed_{false};
+    std::atomic<bool> pendingPostPresentHandoff_{false};
+    std::atomic<void*> targetDevice_{nullptr};
+    std::atomic<DWORD> targetThread_{0};
+    std::atomic<PostPresentHandoffFn> handoffFn_{nullptr};
+
+    std::atomic<uint64_t> presentCalls_{0};
+    std::atomic<uint64_t> pacedPresentCalls_{0};
+    std::atomic<uint64_t> allowTearingPresentCalls_{0};
+    std::atomic<uint64_t> postPresentHandoffCalls_{0};
+};
+
+} // namespace ugevr

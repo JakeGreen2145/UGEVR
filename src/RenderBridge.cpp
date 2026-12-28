@@ -14,6 +14,7 @@
 #include "../vendor/openvr.h"
 #include "NativeFrameContract.h"
 #include "EyeGpuTiming.h"
+#include "D3D11PresentHook.h"
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
 #include <memory>
 #include "../diagnostics/UnityIl2CppOpenVr/FixtureMirrorMatch.h"
@@ -146,7 +147,9 @@ EXPORT uint64_t ReadEyeGpuTiming(uint64_t generation,double* ms,unsigned length)
 // boundary is replaced, so no SteamVR process or global configuration is touched.
 static int testWaitError{}, testLeftError{}, testRightError{};
 static bool testRuntimeAvailable=true, testPoseValid=true;
-static std::atomic<uint64_t> testWaitCalls{0}, testSubmitCalls{0};
+static std::atomic<uint64_t> testWaitCalls{0}, testSubmitCalls{0}, testPostPresentHandoffCalls{0};
+static std::atomic<void (__cdecl*)(void*)> testPostPresentHandoffCallback{nullptr};
+static std::atomic<void*> testPostPresentHandoffContext{nullptr};
 static HANDLE testWaitEntered=CreateEvent(nullptr,TRUE,FALSE,nullptr);
 static HANDLE testWaitRelease=CreateEvent(nullptr,TRUE,TRUE,nullptr);
 EXPORT void TestBlockNextWait() { ResetEvent(testWaitEntered); ResetEvent(testWaitRelease); }
@@ -158,6 +161,69 @@ EXPORT void TestConfigureRuntime(int available, int waitError, int validPose, in
     testLeftError=left; testRightError=right;
 }
 EXPORT uint64_t TestGetRuntimeCalls(int submit) { return submit ? testSubmitCalls.load() : testWaitCalls.load(); }
+EXPORT void TestSetPostPresentHandoffCallback(void (__cdecl* callback)(void*), void* context) {
+    testPostPresentHandoffContext.store(context, std::memory_order_release);
+    testPostPresentHandoffCallback.store(callback, std::memory_order_release);
+}
+EXPORT uint64_t TestGetPostPresentHandoffCalls() { return testPostPresentHandoffCalls.load(std::memory_order_acquire); }
+EXPORT void TestResetPostPresentHandoffCalls() { testPostPresentHandoffCalls.store(0, std::memory_order_release); }
+#endif
+
+static void InvokeRuntimePostPresentHandoff() {
+#ifdef UGEVR_NATIVE_CONTRACT_TEST
+    testPostPresentHandoffCalls.fetch_add(1, std::memory_order_acq_rel);
+    if (auto cb = testPostPresentHandoffCallback.load(std::memory_order_acquire)) {
+        cb(testPostPresentHandoffContext.load(std::memory_order_acquire));
+    }
+#elif !defined(UGEVR_IL2CPP_OPENVR_FIXTURE)
+    if (auto* compositor = vr::VRCompositor()) {
+        compositor->PostPresentHandoff();
+    }
+#endif
+}
+
+static ugevr::D3D11PresentHook& PresentHook() {
+    auto& hook = ugevr::D3D11PresentHook::Instance();
+    static const bool initialized = [&]() {
+        hook.SetPostPresentHandoffCallback(&InvokeRuntimePostPresentHandoff);
+#ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
+        hook.SetEnabled(false);
+#endif
+        return true;
+    }();
+    (void)initialized;
+    return hook;
+}
+
+#if defined(UGEVR_NATIVE_CONTRACT_TEST) || defined(UGEVR_IL2CPP_OPENVR_FIXTURE)
+static constexpr bool PresentHookAutoDiscover = false;
+#else
+static constexpr bool PresentHookAutoDiscover = true;
+#endif
+
+EXPORT int SetPresentHookEnabled(int enabled) {
+#ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
+    (void)enabled;
+    return ugevr::PresentHookDisabled;
+#else
+    return PresentHook().SetEnabled(enabled != 0);
+#endif
+}
+
+EXPORT int GetPresentHookStatus() {
+    return PresentHook().GetStatus();
+}
+
+#ifdef UGEVR_NATIVE_CONTRACT_TEST
+EXPORT int TestInstallPresentHookOnSwapChain(void* swapChain) {
+    return PresentHook().InstallOnSwapChain(static_cast<IDXGISwapChain*>(swapChain)) ? 1 : 0;
+}
+EXPORT int TestInstallDummyPresentHook() {
+    return PresentHook().InstallViaDummySwapChain() ? 1 : 0;
+}
+EXPORT void TestUninstallPresentHook() {
+    PresentHook().Uninstall();
+}
 #endif
 
 struct Runtime {
@@ -708,6 +774,7 @@ static void __stdcall RenderEvent(int eventId) {
 #endif
     ReleaseRetired();
     if(eventId==3) {
+        PresentHook().OnDrain();
         handoff={};
         eyeTiming.Drain();
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
@@ -754,10 +821,15 @@ static void __stdcall RenderEvent(int eventId) {
     }
     if(eventId==0) {
         poseReady=false;
+        PresentHook().ClearPendingHandoff();
         if(lastWaitGeneration==diag.generation && lastWaitFrame>=diag.frame) { Reject(BridgeDuplicateFrame); return; }
         ID3D11Device* device=nullptr;
         if(!ValidTextures(&device)) { Reject(BridgeInvalidTextures); return; }
-        auto removed=device->GetDeviceRemovedReason(); device->Release();
+        struct DeviceGuard {
+            ID3D11Device* ptr;
+            ~DeviceGuard() { if(ptr) ptr->Release(); }
+        } deviceGuard{device};
+        auto removed=device->GetDeviceRemovedReason();
         if(FAILED(removed)) { Reject(BridgeDeviceRemoved); return; }
         const uint64_t generation=diag.generation, frame=diag.frame, revision=diag.textureRevision;
         lastWaitGeneration=generation; lastWaitFrame=frame;
@@ -785,6 +857,17 @@ static void __stdcall RenderEvent(int eventId) {
         waitedGeneration=generation; waitedFrame=frame; waitedRevision=revision;
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
         for(unsigned i=0;i<12;++i) fixturePose[i]=hmdPose.mDeviceToAbsoluteTracking.m[i/4][i%4];
+#else
+        if(PresentHook().NeedsInstall(PresentHookAutoDiscover)) {
+            lock.unlock();
+            PresentHook().EnsureInstalledAndActive(device, thread, PresentHookAutoDiscover);
+            lock.lock();
+            if(generation!=diag.generation || frame!=diag.frame || revision!=diag.textureRevision || !requestedValid) {
+                Reject(BridgeStaleFrame); return;
+            }
+        } else {
+            PresentHook().ActivateIfInstalled(device, thread);
+        }
 #endif
         poseReady=true; diag.status=BridgeOk; return;
     }
@@ -837,15 +920,20 @@ static void __stdcall RenderEvent(int eventId) {
     // Setters retain replaced references in retired until this render callback
     // returns. Releasing the mutex keeps status/stop polling responsive even if
     // a foreign runtime Submit blocks. There is no safe forced DLL unload.
+    PresentHook().ClearPendingHandoff();
     lock.unlock();
+#ifndef UGEVR_IL2CPP_OPENVR_FIXTURE
+    PresentHook().EnsureInstalledAndActive(device, thread, PresentHookAutoDiscover);
+#endif
     context->Flush(); renderStage=2;
     int leftResult=runtime.Submit(vr::Eye_Left,left); renderStage=3;
     int rightResult=runtime.Submit(vr::Eye_Right,right); renderStage=4;
 #if defined(UGEVR_IL2CPP_OPENVR_FIXTURE) && !defined(UGEVR_NATIVE_CONTRACT_TEST)
     const uint32_t submitPresent=!leftResult && !rightResult ? FixturePresent(*runtime.compositor,false) : 0;
 #endif
-    // Desktop Present has not run. The next WaitGetPoses does implicit handoff;
-    // PostPresentHandoff must not be called before Present.
+    // Desktop Present has not run yet. Non-prefetched submits queue
+    // PostPresentHandoff to run on the D3D11 Present hook strictly after
+    // origPresent returns; prefetched submits invoke WaitGetPoses below.
     context->Flush(); context->Release(); device->Release(); renderStage=5;
     lock.lock();
     diag.leftSubmitError=leftResult; diag.rightSubmitError=rightResult;
@@ -859,7 +947,13 @@ static void __stdcall RenderEvent(int eventId) {
     if(eyeTiming.Complete() && eyeTiming.generation==generation && eyeTiming.frame==frame &&
        eyeTiming.revision==revision && diag.status==BridgeOk) eyeTiming.submitted=true;
 #ifndef UGEVR_IL2CPP_OPENVR_FIXTURE
-    if(!prefetch || diag.status!=BridgeOk) return;
+    if(!prefetch) {
+        if(diag.status==BridgeOk) PresentHook().QueuePostPresentHandoff();
+        else PresentHook().ClearPendingHandoff();
+        return;
+    }
+    PresentHook().ClearPendingHandoff();
+    if(diag.status!=BridgeOk) return;
     // Publish the submit separately. The next wait cannot overwrite its status.
     completion.PublishSubmit();
     if(eyeTiming.next) eyeTiming.Collect();
