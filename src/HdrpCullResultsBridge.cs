@@ -54,7 +54,7 @@ namespace Ugevr
                 if (copy != null && (typeof(THdCullResults).IsValueType || !ReferenceEquals(cullingResults, null)) &&
                     capture.Generation == capturedGeneration &&
                     SrpContextEquality<TContext>.AreEqual(ref renderContext, ref capturedContext) &&
-                    capture.TryReuse(out var reused, camera))
+                    capture.TryReuse(ref cullingParams, out var reused, camera))
                 {
                     if (!typeof(THdCullResults).IsValueType && ReferenceEquals(reused, cullingResults))
                         throw new InvalidOperationException("HDRP supplied the same pooled results for both eyes.");

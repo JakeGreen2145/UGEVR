@@ -31,7 +31,7 @@ namespace Ugevr
         // Advertise paired camera support there without patching Render a second
         // time. Only the legacy bridge can expand the pipeline's camera list.
         public RenderPipelineKind PipelineKind { get; }
-        public bool IsValid => !disposed && renderer != null && UnityPipelineAccess.IsCurrent(asset);
+        public bool IsValid => host.Config.AllowSharedLayout && !disposed && renderer != null && UnityPipelineAccess.IsCurrent(asset);
         public bool IsExpanding => drawing;
         public bool IsArmed => false;
         public bool UsesCameraList => false;
@@ -65,7 +65,9 @@ namespace Ugevr
                 hooks = new SrpHookSet(backend, "xrlayout");
                 var target = typeof(SrpSingleContextEyeSession).GetMethod("ExecuteCameras", BindingFlags.Instance | BindingFlags.NonPublic);
                 var prefix = typeof(SrpXrLayoutStereoAdapter).GetMethod(nameof(BeforeCameras), BindingFlags.Static | BindingFlags.NonPublic);
-                if (target == null || prefix == null) throw new MissingMethodException("ExecuteCameras");
+                if (target == null || prefix == null || !target.DeclaringType.IsClass ||
+                    target.ReturnType != typeof(SrpSingleContextOutcome) || !target.ReturnType.IsEnum)
+                    throw new MissingMethodException("ExecuteCameras");
                 hooks.Patch(target, prefix: prefix);
             }
             catch { Dispose(); throw; }
@@ -106,7 +108,7 @@ namespace Ugevr
             Camera predictedLeft = null, Camera predictedRight = null, bool privateLeft = false)
         {
             if (disposed || drawing || renderer == null || !UnityPipelineAccess.IsCurrent(asset) ||
-                !host.TryOwnLayout(left)) return false;
+                !host.TryOwnLayout(left, right)) return false;
             drawing = true;
             try
             {
@@ -133,6 +135,7 @@ namespace Ugevr
                 var fov = left.fieldOfView;
                 float near = left.nearClipPlane, far = left.farClipPlane;
                 bool complete;
+                if (!host.LayoutAdmitted) return false;
                 try { complete = renderer.Draw(left, ref a, ref b); }
                 finally
                 {
@@ -148,7 +151,7 @@ namespace Ugevr
                         left.projectionMatrix = a.Projection;
                     }
                 }
-                if (complete && !disposed && host.Active && UnityPipelineAccess.IsCurrent(asset) &&
+                if (complete && !disposed && host.LayoutAdmitted && host.Active && UnityPipelineAccess.IsCurrent(asset) &&
                     Matches(left, ref a) && Matches(right, ref b) && left.nearClipPlane == near &&
                     left.farClipPlane == far && right.nearClipPlane == near && right.farClipPlane == far &&
                     (ReferenceEquals(predictedLeft, null) || (Matches(predictedLeft, ref a) && Matches(predictedRight, ref b))))

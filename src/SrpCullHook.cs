@@ -54,27 +54,115 @@ namespace Ugevr
         public abstract void Dispose();
     }
 
-    // Inspect the final Cull arguments, after renderer features and HDRP callbacks.
-    // Unity's XR subsystem supplies its own culling pass. A manual camera pair
-    // cannot infer binocular visibility from Stereo, the apex or an IPD alone.
-    internal static class SrpNativeCull<TContext, TParams, TResult>
-        where TContext : struct where TParams : struct where TResult : struct
+    // Stored on the render context, never on a static generic interceptor.
+    internal sealed class SrpCullLimits
+    {
+        internal readonly CullingPlane[] Union = new CullingPlane[6], Eye = new CullingPlane[6];
+        internal readonly float[] Distances = new float[32];
+        internal int Flags, Lights, Pixels;
+        internal float Shadows, FieldOfView;
+        internal Vector3 Origin;
+
+        // Unity orders left/right, bottom/top and near/far. Intersect one
+        // plane from each pair to recover each corner without a matrix inverse.
+        internal bool CoversEye()
+        {
+            for (int i = 0; i < 8; ++i)
+            {
+                var a = Eye[i & 1];
+                var b = Eye[2 + ((i >> 1) & 1)];
+                var c = Eye[4 + (i >> 2)];
+                Position bc = Cross(b, c);
+                double det = a.Nx * bc.X + a.Ny * bc.Y + a.Nz * bc.Z;
+                if (!(Math.Abs(det) > 1e-10)) return false;
+                var point = (bc * a.Distance + Cross(c, a) * b.Distance + Cross(a, b) * c.Distance) * (-1 / det);
+                for (int j = 0; j < 6; ++j)
+                    if (!(Eye[j].SignedDistance(point) >= -1e-4 && Union[j].SignedDistance(point) >= -1e-4))
+                        return false;
+            }
+            return true;
+        }
+
+        static Position Cross(CullingPlane a, CullingPlane b) => new Position(
+            a.Ny * b.Nz - a.Nz * b.Ny, a.Nz * b.Nx - a.Nx * b.Nz, a.Nx * b.Ny - a.Ny * b.Nx);
+
+        internal static bool MatchesPlane(Matrix4x4 m, int index, CullingPlane plane)
+        {
+            int row = index / 2;
+            double sign = (index & 1) == 0 ? 1 : -1;
+            double x = m[3, 0] + sign * m[row, 0], y = m[3, 1] + sign * m[row, 1];
+            double z = m[3, 2] + sign * m[row, 2], d = m[3, 3] + sign * m[row, 3];
+            double length = Math.Sqrt(x*x + y*y + z*z);
+            return length > 1e-12 && Math.Abs(x / length - plane.Nx) <= 1e-5 &&
+                Math.Abs(y / length - plane.Ny) <= 1e-5 && Math.Abs(z / length - plane.Nz) <= 1e-5 &&
+                Math.Abs(d / length - plane.Distance) <= 1e-4;
+        }
+    }
+
+    // Bind accessors once. Plane and LODParameters are Unity value types and
+    // are read directly into IL locals, without boxing or detouring accessors.
+    internal static class SrpNativeParameters<TParams> where TParams : struct
     {
         delegate T Read<T>(ref TParams parameters);
+        delegate T ReadIndex<T>(ref TParams parameters, int index);
         delegate void WriteOptions(ref TParams parameters, int options);
-        delegate TResult CullDelegate(ref TContext context, ref TParams parameters);
-        static readonly MethodInfo native = typeof(TContext).GetMethod("Cull", new[] { typeof(TParams).MakeByRefType() });
-        static readonly CullDelegate cull = SrpReflection.TryCompile<CullDelegate>("Ugevr_NativeCull", il =>
-        {
-            il.Emit(OpCodes.Ldarg_0);
-            il.Emit(OpCodes.Ldarg_1);
-            il.Emit(OpCodes.Call, native);
-        });
+        const int OcclusionCull = 1 << 1, Stereo = 1 << 4;
         static readonly Read<int> options = Getter<int>("cullingOptions");
         static readonly Read<Matrix4x4> matrix = Getter<Matrix4x4>("cullingMatrix");
         static readonly Read<uint> mask = Getter<uint>("cullingMask");
         static readonly Read<int> planes = Getter<int>("cullingPlaneCount");
         static readonly Read<bool> orthographic = Getter<bool>("isOrthographic");
+        static readonly Read<int> lights = Getter<int>("maximumVisibleLights");
+        static readonly Read<float> shadows = Getter<float>("shadowDistance");
+        static readonly Read<Vector3> origin = Getter<Vector3>("origin");
+        static readonly Read<int> pixels = Lod<int>("cameraPixelHeight");
+        static readonly Read<float> fieldOfView = Lod<float>("fieldOfView");
+        static readonly Read<Vector3> lodPosition = Lod<Vector3>("cameraPosition");
+        static readonly Read<bool> lodOrtho = Lod<bool>("isOrthographic");
+        static readonly ReadIndex<float> distance = SrpReflection.TryCompile<ReadIndex<float>>("Ugevr_LayerDistance", il =>
+        {
+            var method = typeof(TParams).GetMethod("GetLayerCullingDistance", new[] { typeof(int) });
+            if (method.IsStatic || method.ReturnType != typeof(float)) throw new InvalidOperationException();
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, method);
+        });
+        static readonly ReadIndex<CullingPlane> plane = SrpReflection.TryCompile<ReadIndex<CullingPlane>>("Ugevr_ReadPlane", il =>
+        {
+            var method = typeof(TParams).GetMethod("GetCullingPlane", new[] { typeof(int) });
+            var type = method.ReturnType;
+            if (method.IsStatic || !type.IsValueType) throw new InvalidOperationException();
+            var value = il.DeclareLocal(type);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, method);
+            il.Emit(OpCodes.Stloc, value);
+            Load<Vector3>(il, value, "normal");
+            Load<float>(il, value, "distance");
+            il.Emit(OpCodes.Call, typeof(SrpNativeParameters<TParams>).GetMethod(nameof(ToPlane)));
+        });
+
+        public static CullingPlane ToPlane(Vector3 normal, float d) => new CullingPlane(normal.x, normal.y, normal.z, d);
+
+        static void Load<T>(ILGenerator il, LocalBuilder local, string name)
+        {
+            var getter = local.LocalType.GetProperty(name).GetGetMethod();
+            if (getter.IsStatic || getter.ReturnType != typeof(T)) throw new InvalidOperationException();
+            il.Emit(OpCodes.Ldloca, local);
+            il.Emit(OpCodes.Call, getter);
+        }
+
+        static Read<T> Lod<T>(string name) => SrpReflection.TryCompile<Read<T>>("Ugevr_Lod_" + name, il =>
+        {
+            var method = typeof(TParams).GetProperty("lodParameters").GetGetMethod();
+            if (method.IsStatic || !method.ReturnType.IsValueType) throw new InvalidOperationException();
+            var value = il.DeclareLocal(method.ReturnType);
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Call, method);
+            il.Emit(OpCodes.Stloc, value);
+            Load<T>(il, value, name);
+        });
+
         static readonly WriteOptions write = SrpReflection.TryCompile<WriteOptions>("Ugevr_WriteCullOptions", il =>
         {
             il.Emit(OpCodes.Ldarg_0);
@@ -82,15 +170,14 @@ namespace Ugevr
             il.Emit(OpCodes.Call, typeof(TParams).GetProperty("cullingOptions").GetSetMethod());
         });
 
-        const int OcclusionCull = 1 << 1, Stereo = 1 << 4;
-        public static SrpCullContext HdrpContext = null;
-        public static bool Ready => cull != null && options != null && write != null &&
-            matrix != null && mask != null && planes != null && orthographic != null;
+        internal static bool Ready => options != null && write != null && matrix != null && mask != null &&
+            planes != null && orthographic != null && plane != null && lights != null && shadows != null &&
+            origin != null && distance != null && pixels != null && fieldOfView != null && lodPosition != null && lodOrtho != null;
 
         static Read<T> Getter<T>(string name)
         {
             var property = typeof(TParams).GetProperty(name);
-            if (property == null) return null;
+            if (property?.GetGetMethod() == null || property.GetGetMethod().IsStatic) return null;
             var type = property.PropertyType;
             if (name == "cullingOptions")
             {
@@ -106,6 +193,81 @@ namespace Ugevr
             });
         }
 
+        internal static string Check(SrpCullContext owner, ref TParams p, bool publish, out bool requested)
+        {
+            requested = false;
+            if (!Ready) return "native_parameters_unavailable";
+            try
+            {
+                var limits = owner.Limits;
+                int flags = options(ref p);
+                requested = (flags & OcclusionCull) != 0;
+                if ((flags & Stereo) != 0 || (requested && !owner.AllowOcclusionRemoval) ||
+                    (!publish && (flags & ~OcclusionCull) != limits.Flags)) return "native_culling_options";
+                if (orthographic(ref p) || lodOrtho(ref p)) return "native_orthographic";
+                var m = matrix(ref p);
+                if (!owner.MatchesUnion(m, mask(ref p), publish)) return "native_matrix_or_mask";
+                int max = lights(ref p), height = pixels(ref p);
+                float shadow = shadows(ref p), fov = fieldOfView(ref p);
+                var pos = origin(ref p);
+                if (max < 0 || (!publish && max > limits.Lights)) return "native_light_limit";
+                if (!(shadow >= 0 && shadow < float.PositiveInfinity) || (!publish && shadow > limits.Shadows))
+                    return "native_shadow_distance";
+                if (!(Math.Abs(pos.x) < float.PositiveInfinity && Math.Abs(pos.y) < float.PositiveInfinity &&
+                      Math.Abs(pos.z) < float.PositiveInfinity) || !UnityValue.Same(pos, lodPosition(ref p)) ||
+                    (!publish && !owner.CompatibleOrigin(limits.Origin, pos))) return "native_cull_origin";
+                if (height <= 0 || !(fov > 0 && fov < 180) ||
+                    (!publish && (height != limits.Pixels || fov != limits.FieldOfView))) return "native_lod";
+                for (int i = 0; i < limits.Distances.Length; ++i)
+                {
+                    float d = distance(ref p, i);
+                    if (!(d >= 0 && d < float.PositiveInfinity)) return "native_layer_distance";
+                    if (publish) limits.Distances[i] = d;
+                    else if (d != limits.Distances[i] || (d > 0 && !UnityValue.Same(pos, limits.Origin)))
+                        return "native_layer_distance";
+                }
+                if (planes(ref p) != 6) return "native_plane_count";
+                var target = publish ? limits.Union : limits.Eye;
+                for (int i = 0; i < target.Length; ++i)
+                {
+                    target[i] = plane(ref p, i);
+                    if (!SrpCullLimits.MatchesPlane(m, i, target[i])) return "native_culling_plane";
+                }
+                if (!publish) return limits.CoversEye() ? null : "native_eye_outside_union";
+                limits.Flags = flags & ~OcclusionCull;
+                limits.Lights = max;
+                limits.Shadows = shadow;
+                limits.Pixels = height;
+                limits.FieldOfView = fov;
+                limits.Origin = pos;
+                if (requested)
+                {
+                    write(ref p, limits.Flags);
+                    if (options(ref p) != limits.Flags) return "native_occlusion_write";
+                }
+                return null;
+            }
+            catch { return "native_parameters_unavailable"; }
+        }
+    }
+
+    // Inspect the final Cull arguments, after renderer features and HDRP callbacks.
+    // Unity's XR subsystem supplies its own culling pass. A manual camera pair
+    // cannot infer binocular visibility from Stereo, the apex or an IPD alone.
+    internal static class SrpNativeCull<TContext, TParams, TResult>
+        where TContext : struct where TParams : struct where TResult : struct
+    {
+        delegate TResult CullDelegate(ref TContext context, ref TParams parameters);
+        static readonly MethodInfo native = typeof(TContext).GetMethod("Cull", new[] { typeof(TParams).MakeByRefType() });
+        static readonly CullDelegate cull = SrpReflection.TryCompile<CullDelegate>("Ugevr_NativeCull", il =>
+        {
+            il.Emit(OpCodes.Ldarg_0);
+            il.Emit(OpCodes.Ldarg_1);
+            il.Emit(OpCodes.Call, native);
+        });
+        public static SrpCullContext HdrpContext = null;
+        public static bool Ready => cull != null && SrpNativeParameters<TParams>.Ready;
+
         public static TResult Urp(ref TContext context, ref TParams parameters) =>
             Invoke(UrpCullCallInterceptor<TContext, TParams, TResult>.ActiveContext, null, ref context, ref parameters);
 
@@ -119,31 +281,14 @@ namespace Ugevr
 
             // Keep the caller's parameters intact even if native Cull throws.
             TParams local = parameters;
-            bool safe = false, requested = false;
-            try
+            string refusal = SrpNativeParameters<TParams>.Check(owner, ref local, true, out bool requested);
+            if (refusal != null)
             {
-                int flags = options(ref local);
-                requested = (flags & OcclusionCull) != 0;
-                if ((flags & Stereo) == 0 && planes(ref local) == 6 && !orthographic(ref local) &&
-                    owner.MatchesUnion(matrix(ref local), mask(ref local)))
-                {
-                    if (!requested)
-                        safe = true;
-                    else if (owner.AllowOcclusionRemoval)
-                    {
-                        write(ref local, flags & ~OcclusionCull);
-                        safe = options(ref local) == (flags & ~OcclusionCull);
-                    }
-                }
-            }
-            catch { safe = false; }
-            if (!safe)
-            {
-                owner.NoteCullOptions(false, requested);
+                owner.RefuseNative(refusal);
                 return cull(ref context, ref parameters);
             }
             TResult result = cull(ref context, ref local);
-            owner.NoteCullOptions(true, requested);
+            owner.NoteCullOptions(requested);
             return result;
         }
 
@@ -238,9 +383,12 @@ namespace Ugevr
             var prefix = bridge.GetMethod("BeforeRender", flags);
             var finalizer = bridge.GetMethod("AfterRender", flags);
             var rewrite = bridge.GetMethod("TranspileCull", flags);
-            if (prefix == null || finalizer == null || rewrite == null) return;
+            if (prefix == null || finalizer == null || rewrite == null ||
+                !render.DeclaringType.IsClass || render.ReturnType != typeof(void) ||
+                (inner != null && (!inner.DeclaringType.IsClass || inner.ReturnType != typeof(void)))) return;
             if (hdrpContext != null)
             {
+                if (!target.IsStatic || !target.DeclaringType.IsClass || target.ReturnType != typeof(bool)) return;
                 hdrpContext.SetValue(null, Context);
                 patches.Patch(target, transpiler: guard.GetMethod("RewriteHdrp"));
             }

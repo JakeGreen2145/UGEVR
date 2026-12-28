@@ -121,7 +121,8 @@ namespace Ugevr
 
             var mainRenderMethod = SrpReflection.FindSingleMethodByName(mainLightPassType, "RenderMainLightCascadeShadowmap", instAny);
             var mainReceiverMethod = SrpReflection.FindSingleMethodByName(mainLightPassType, "SetupMainLightShadowReceiverConstants", instAny);
-            if (mainRenderMethod == null || mainReceiverMethod == null || mainRenderMethod.ReturnType != typeof(void))
+            if (mainRenderMethod == null || mainReceiverMethod == null || !mainRenderMethod.DeclaringType.IsClass ||
+                mainRenderMethod.ReturnType != typeof(void))
                 return;
 
             var mainTexField = mainLightPassType.GetField("m_MainLightShadowmapTexture", instAny);
@@ -593,7 +594,7 @@ namespace Ugevr
                 if (capture.Generation == capturedGeneration &&
                     SrpContextEquality<TContext>.AreEqual(ref context, ref capturedContext))
                 {
-                    if (capture.TryReuse(out var reused)) return reused;
+                    if (capture.TryReuse(ref parameters, out var reused)) return reused;
                 }
                 else
                 {

@@ -203,9 +203,22 @@ namespace Ugevr
             shaders.DefaultShaderSupportsStereoInstancing && shaders.InspectedSceneShaders > 0 &&
             shaders.StereoInstancingSceneShaders == shaders.InspectedSceneShaders;
 
+        static bool Populated(UnityEngine.Color32[] pixels)
+        {
+            int minR = 255, minG = 255, minB = 255, maxR = 0, maxG = 0, maxB = 0;
+            foreach (var pixel in pixels)
+            {
+                minR = Math.Min(minR, pixel.r); maxR = Math.Max(maxR, pixel.r);
+                minG = Math.Min(minG, pixel.g); maxG = Math.Max(maxG, pixel.g);
+                minB = Math.Min(minB, pixel.b); maxB = Math.Max(maxB, pixel.b);
+            }
+            return maxR - minR >= 4 || maxG - minG >= 4 || maxB - minB >= 4;
+        }
+
         internal static bool DistinctSlices(UnityEngine.Color32[] left, UnityEngine.Color32[] right)
         {
-            if (left == null || right == null || left.Length != right.Length) return false;
+            if (left == null || right == null || left.Length != right.Length ||
+                !Populated(left) || !Populated(right)) return false;
             int different = 0;
             for (int i = 0; i < left.Length; ++i)
             {
