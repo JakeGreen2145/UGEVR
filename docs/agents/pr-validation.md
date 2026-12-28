@@ -2,6 +2,10 @@
 
 Keep validation fast, deterministic, and script-driven. Never spend agent turns on manual manifest cross-checks or multi-agent ceremony.
 
+## Resource classification and exclusive queue
+
+Run self-contained checks on the implementation machine. Only GPU work or work that actually occupies a shared resource needs exclusive execution. Use the queue for that portion of a mixed change. A runtime source path alone does not require a live test.
+
 ## The 4-step pipeline
 
 ### Step 1: Implement (coding lane)

@@ -34,7 +34,7 @@ identities, and omissions. It has no PDBs, original private provenance, game
 or Unity files, SDK apphosts, persistent installation tools, or runtime
 evidence. Candidate files are screened for private paths. The pinned, unmodified
 BepInEx and OpenVR binaries may still contain their upstream build paths. Keep the separate private-symbols directory and the build workspace
-private. The project license remains undeclared.
+private. The packaged [notices](../THIRD_PARTY_NOTICES.md) include the [MIT license](../LICENSE) for UGEVR and describe separate dependency terms.
 
 ## Verify and consume
 

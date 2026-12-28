@@ -39,7 +39,7 @@ The first baseline requires this one `UnityVRInjector.dll` and one native bridge
 
 Normal operation needs Windows x64, the .NET 10 x64 runtime, PowerShell 7 accessible as `pwsh.exe`, and the Visual C++ runtime required by the native `/MD` build. Game injection currently needs a compatible Windows x64 Mono Unity build, D3D11 and a configured OpenVR runtime. The controller is framework-dependent; the package does not contain a .NET runtime. The game uses its own Mono runtime, not the controller's .NET runtime.
 
-No Frame Testbench executable, dependency or code is included. It remains an external testing integration. Game assemblies, game executables/assets, generated interop, development captures, runtime settings, personal paths and PDBs are excluded. The package preserves dependency licenses and reports the current absence of a declared UGEVR project license rather than assigning one.
+No Frame Testbench executable, dependency or code is included. It remains an external testing integration. Game assemblies, game executables/assets, generated interop, development captures, runtime settings, personal paths and PDBs are excluded. The manifest identifies UGEVR as MIT licensed. The [packaged notices](../THIRD_PARTY_NOTICES.md) include the copyright and permission notice. Dependencies retain their own licenses.
 
 ## Extracted session operation
 

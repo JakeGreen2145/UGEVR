@@ -11,7 +11,7 @@ from unittest.mock import patch
 from zipfile import ZipFile
 
 from diagnostics.release_candidate import (BEPINEX, COMMITTED, FRONTEND, LOADER_FILES, PUBLIC, ROOT,
-                                           encoded, loader_payload, pack, toolchain, verify)
+                                           encoded, loader_payload, pack, project_license, toolchain, verify)
 
 
 def digest(data):
@@ -138,6 +138,9 @@ if (Get-ChildItem -LiteralPath $env:TEMP -Force) { throw "Successful refusal tes
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
         self.assertIn("missing module refusal and modified private copy refusal", run.stdout)
 
+    def test_legacy_notices_do_not_inherit_project_license(self):
+        self.assertEqual(project_license(b"# Third-party notices\n"), "not-declared")
+
     def test_loader_pin_refused(self):
         with self.assertRaisesRegex(ValueError, "BepInEx archive digest mismatch"):
             loader_payload(self.loader)
@@ -149,6 +152,9 @@ if (Get-ChildItem -LiteralPath $env:TEMP -Force) { throw "Successful refusal tes
         with ZipFile(archive) as bundle:
             names = set(bundle.namelist())
             self.assertTrue(set(COMMITTED.values()) <= names)
+            self.assertEqual(json.loads(bundle.read("distribution.yaml"))["project_license"], "MIT")
+            notice = bundle.read("THIRD_PARTY_NOTICES.md").decode("utf-8").splitlines()
+            self.assertIn("Copyright (c) 2026 Jake Green", notice)
             self.assertFalse(any(name.endswith(".pdb") for name in names))
             self.assertNotIn("controller/UGEVR.Controller.exe", names)
         with self.assertRaisesRegex(ValueError, "trusted pin"):

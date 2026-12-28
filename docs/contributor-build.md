@@ -90,8 +90,7 @@ inputs, and the check scope against retained provenance. Reuse trusted exact-sou
 artifacts for matching inputs under current gates. Automate repeatable checks
 and rerun the checks affected by changed inputs or required by the current gate.
 Share a short summary of new results and references to retained evidence.
-For agent assignments and evidence reuse, see the
-[workflow guidance](agents/pr-validation.md#agent-assignments-and-check-reuse).
+See [PR checks and review](agents/pr-validation.md) for the contribution workflow.
 
 ## Include the offline Lua SDK example
 

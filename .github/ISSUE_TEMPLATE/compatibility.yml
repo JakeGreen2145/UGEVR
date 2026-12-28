@@ -1,0 +1,27 @@
+name: Game compatibility report
+description: Describe a reproducible problem with a Unity game, headset or VR runtime.
+body:
+  - type: input
+    id: game
+    attributes:
+      label: Game and build
+      placeholder: Game title, store and version
+    validations:
+      required: true
+  - type: textarea
+    id: setup
+    attributes:
+      label: Setup
+      description: Include the UGEVR revision, GPU, headset or simulator, VR runtime and graphics API. Add the Unity version, Mono or IL2CPP, and rendering pipeline if known.
+  - type: textarea
+    id: repro
+    attributes:
+      label: Steps and result
+      description: Where did the first problem occur? What did you expect and what happened?
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Relevant diagnostics
+      description: Include only short, redacted excerpts. Omit personal paths, credentials, saves and game files. For FPS reports, identify what was counted.
