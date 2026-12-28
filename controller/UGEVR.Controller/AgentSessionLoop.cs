@@ -48,6 +48,8 @@ internal sealed class AgentSessionLoop(AgentTools tools, IAgentModelClient model
             position.TryGetInt64(out long at) && at >= 0 ? at : 0;
         string? lastId = AgentTools.Text(saved, "run_id") == session.Run ? AgentTools.Text(saved, "id") : null;
         files.UpdateState("idle", "");
+        using var voiceStop = CancellationTokenSource.CreateLinkedTokenSource(token);
+        var voiceTask = Task.Run(() => new AgentVoiceBridge(session.Directory).MonitorAsync(voiceStop.Token), voiceStop.Token);
         try
         {
             while (true)
@@ -70,7 +72,12 @@ internal sealed class AgentSessionLoop(AgentTools tools, IAgentModelClient model
                 offset = page.Next;
             }
         }
-        finally { SetIdle(session); }
+        finally
+        {
+            voiceStop.Cancel();
+            try { await voiceTask; } catch (OperationCanceledException) { }
+            SetIdle(session);
+        }
     }
 
     internal async Task ProcessMessageAsync(AgentSession session, JsonElement row, CancellationToken token)
