@@ -2395,7 +2395,13 @@ public partial class Injector : BaseUnityPlugin
     {
         RestoreDesktopSuppressionSafely();
         frameTimeTracker.ResetVrPairClock();
-        if(openXRRequested) { StopOpenXR(); return; }
+        if(openXRRequested)
+        {
+            StopOpenXR();
+            if(!FrameTimeTracker.DrainAsyncWrites(2000))
+                Logger.LogWarning("Frame time async write pending at OpenXR shutdown.");
+            return;
+        }
         DisposeSrpCoordinator();
         ShutdownOpenVrVrsHost("game_lifecycle_end");
         FlushFrameTimeBaseline(Stopwatch.GetTimestamp(), true);
@@ -2430,6 +2436,8 @@ public partial class Injector : BaseUnityPlugin
         Publish(true);
         if(session!=null && session.Files!=null && !session.Files.Flush(2000))
             Logger.LogWarning("Final session status write unconfirmed.");
+        if(!FrameTimeTracker.DrainAsyncWrites(2000))
+            Logger.LogWarning("Frame time async write pending at shutdown.");
         string captureError;
         if(!captureWriter.Ready(out captureError,2000)) Logger.LogWarning("CAPTURE_WRITE_PENDING at shutdown");
         else if(captureError!=null) Logger.LogWarning("CAPTURE_WRITE_FAILED "+captureError);

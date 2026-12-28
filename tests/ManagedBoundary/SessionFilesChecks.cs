@@ -36,9 +36,51 @@ static class SessionFilesChecks
         }
         finally { release.Set(); }
         check(files.Flush(5000) && String.Join(",",writes)=="first,final","Latest complete status wins after slow write");
-        check(SpinWait.SpinUntil(() => {files.Poll(false,out var value); return value=="command";},5000)
-              && reads==1,"Only one read during stall");
+        check(!files.Poll(false,out var commandAfterFlush) && commandAfterFlush=="command" && reads==1,
+              "Flush also waits for in-flight background read");
         check(!files.Poll(false,out var consumed) && consumed==null,"Read result consumed once");
+
+        // Verify Flush waits for a read-only in-flight poll with no pending writes.
+        using var readOnlyStarted=new ManualResetEventSlim();
+        using var readOnlyRelease=new ManualResetEventSlim();
+        var readOnlyFiles=new SessionFiles(() =>
+        {
+            readOnlyStarted.Set();
+            if(!readOnlyRelease.Wait(5000)) throw new TimeoutException();
+            return "late-command";
+        }, _ => {});
+        try
+        {
+            check(readOnlyFiles.Poll(true,out var pending) && pending==null && readOnlyStarted.Wait(5000),
+                "Read-only background poll started");
+            check(!readOnlyFiles.Flush(1),"Flush reports pending while background read is still active");
+        }
+        finally { readOnlyRelease.Set(); }
+        check(readOnlyFiles.Flush(5000),"Flush completes once background read exits");
+        check(!readOnlyFiles.Poll(false,out var lateValue) && lateValue=="late-command",
+            "Completed background read is available immediately after Flush");
+
+        // Stress rapid Publish/Flush across consecutive idle worker exits to ensure
+        // an exiting worker never clobbers a newly queued writer's ownership or overlaps writes.
+        int activeWriters=0, maxConcurrentWriters=0, completedWrites=0;
+        var rapidFiles=new SessionFiles(() => null, _ =>
+        {
+            int current=Interlocked.Increment(ref activeWriters);
+            int observed;
+            do { observed=Volatile.Read(ref maxConcurrentWriters); }
+            while(current>observed && Interlocked.CompareExchange(ref maxConcurrentWriters,current,observed)!=observed);
+            Thread.SpinWait(500);
+            Interlocked.Increment(ref completedWrites);
+            Interlocked.Decrement(ref activeWriters);
+        });
+        for(int i=0;i<64;++i)
+        {
+            check(rapidFiles.Publish("burst-"+i)==null,"Rapid publish "+i+" queues cleanly");
+            check(rapidFiles.Flush(5000),"Rapid flush "+i+" waits for completion");
+            check(Volatile.Read(ref activeWriters)==0,"No active writer remains after Flush "+i);
+        }
+        check(maxConcurrentWriters==1 && completedWrites==64,
+            "Single-ordered-writer invariant holds across 64 idle exits (maxConcurrent="+maxConcurrentWriters+" completed="+completedWrites+")");
 
         var dir=Directory.CreateTempSubdirectory();
         try
