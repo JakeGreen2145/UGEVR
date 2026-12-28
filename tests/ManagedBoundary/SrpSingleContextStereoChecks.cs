@@ -5,6 +5,7 @@ using System.Reflection.Emit;
 using HarmonyLib;
 using Ugevr;
 using UnityEngine;
+using static SrpPairFixture;
 
 static class SrpSingleContextStereoChecks
 {
@@ -580,8 +581,6 @@ static class SrpSingleContextStereoChecks
         }
     }
 
-    static RigidPose LeftPose => new RigidPose(new Position(-0.032, 1.6, 0.0), Orientation.Identity);
-    static RigidPose RightPose => new RigidPose(new Position(0.032, 1.6, 0.0), Orientation.Identity);
     static EyeFrustum SymFrustum => new EyeFrustum(-0.8, 0.8, -0.8, 0.8, 0.1, 100.0);
 
     static SrpBindingTargets CreateFakeTargets() => new SrpBindingTargets
@@ -844,12 +843,11 @@ static class SrpSingleContextStereoChecks
         assert(!pair.Run(host) && pair.Attempts == 0 && renders == 4, "OpenXR rejects target parity before single-context rendering");
         pair.Right.targetTexture.width = 128;
         for (int i = 0; i < 5; ++i) pair.Run(host);
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 500; ++i)
+        NoAllocations.OnCurrentThread(assert, 500, _ =>
+        {
             if (!pair.Run(host) || pair.Outcome != SrpSingleContextOutcome.CompletedBothEyes)
                 throw new Exception("OpenXR failed to recover after invalid pair");
-        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
-        assert(bytes == 0, "OpenXR 500 warmed single-context pairs allocate 0 B (actual=" + bytes + ")");
+        });
     }
 
     static void TestUrpArraySingleContextCullHit(Action<bool, string> assert)
@@ -2005,6 +2003,35 @@ static class SrpSingleContextStereoChecks
         }
     }
 
+    static void CheckWarmedPairs(Action<bool, string> assert, SrpCoordinatorRuntimeHost host,
+        SrpSingleContextEyeSession session, SrpCullBridge cull, Camera eye0, Camera eye1)
+    {
+        const int count = 500;
+        var bridge = host.SingleContextBridge;
+        eye0.targetTexture = new RenderTexture { width = 64, height = 64 };
+        eye1.targetTexture = new RenderTexture { width = 64, height = 64 };
+        var left = new SrpEyeView(eye0, eye0.targetTexture, eye0.projectionMatrix, null);
+        var right = new SrpEyeView(eye1, eye1.targetTexture, eye1.projectionMatrix, null);
+        eye0.enabled = eye1.enabled = false;
+        void Tick(int index)
+        {
+            ++Time.frameCount;
+            using var frame = new StereoFrameExecutor(host, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, true, true);
+            var outcome = session.ExecuteCameras(frame, bridge, eye0, eye1, ref left, ref right,
+                null, privateLeft: bridge.PipelineKind == RenderPipelineKind.HighDefinition);
+            if (outcome != SrpSingleContextOutcome.CompletedBothEyes)
+                throw new Exception($"{bridge.PipelineKind} pair failed at iteration {index}: {outcome}");
+        }
+
+        for (int i = 0; i < 5; ++i) Tick(i);
+        long skipped = cull.CullCallsSkipped;
+        long expanded = bridge.PairsExpanded;
+        long completed = bridge.PairsCompleted;
+        NoAllocations.OnCurrentThread(assert, count, Tick);
+        assert(cull.CullCallsSkipped - skipped == count && bridge.PairsExpanded - expanded == count &&
+            bridge.PairsCompleted - completed == count, $"{bridge.PipelineKind} shared a cull and completed all {count} pairs");
+    }
+
     static void TestZeroSteadyStateAllocation500Pairs(Action<bool, string> assert)
     {
         // A. URP Camera[] — 500 warmed pairs with 0 B steady-state allocations.
@@ -2026,8 +2053,6 @@ static class SrpSingleContextStereoChecks
             using (var host = SrpCoordinatorRuntimeHost.CreateForUnity(config, installer))
             using (var session = SrpSingleContextEyeSession.TryCreate(typeof(FakeSrpRenderPipelineManager)))
             {
-                var urpCull = installer.CullBridge as UrpCullResultsBridge;
-                var scBridge = host.SingleContextBridge;
                 var cullDel = (UrpCullCallInterceptor<FakeScriptableRenderContext, FakeScriptableCullingParameters, FakeCullingResults>.CullDelegate)
                     backend.Get(renderSingle).CullInterceptor;
                 var eye0 = new Camera { name = "AllocUrp0", cullingMask = 0xFF, useOcclusionCulling = false };
@@ -2050,49 +2075,13 @@ static class SrpSingleContextStereoChecks
                         finally { backend.ExitSingleCamera(renderSingle); }
                     }
                 };
-                eye0.targetTexture = new RenderTexture { width = 64, height = 64 };
-                eye1.targetTexture = new RenderTexture { width = 64, height = 64 };
-                var left = new SrpEyeView(eye0, eye0.targetTexture, eye0.projectionMatrix, null);
-                var right = new SrpEyeView(eye1, eye1.targetTexture, eye1.projectionMatrix, null);
-                eye0.enabled = eye1.enabled = false;
                 eye0.RenderAction = () =>
                 {
                     var arg = singleEyeInput;
                     backend.InvokeRenderArray(renderMethod, ref arg, renderBody);
                 };
 
-                // Warm up (5 pairs)
-                for (int w = 0; w < 5; ++w)
-                {
-                    ++Time.frameCount;
-                    using (var frame = new StereoFrameExecutor(host, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, true, true))
-                        session.ExecuteCameras(frame, scBridge, eye0, eye1, ref left, ref right,
-                            null, privateLeft: scBridge.PipelineKind == RenderPipelineKind.HighDefinition);
-                }
-
-                long hitsBefore = urpCull.CullCallsSkipped;
-                long expandedBefore = scBridge.PairsExpanded;
-                long completedBefore = scBridge.PairsCompleted;
-
-                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 0; i < 500; ++i)
-                {
-                    ++Time.frameCount;
-                    using (var frame = new StereoFrameExecutor(host, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, true, true))
-                    {
-                        var outcome = session.ExecuteCameras(frame, scBridge, eye0, eye1, ref left, ref right,
-                            null, privateLeft: scBridge.PipelineKind == RenderPipelineKind.HighDefinition);
-                        if (outcome != SrpSingleContextOutcome.CompletedBothEyes)
-                            throw new Exception("URP pair failed at iteration " + i + ": " + outcome);
-                    }
-                }
-                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-
-                assert(allocDelta == 0, "URP single-context 500 warmed pairs allocate 0 B steady-state (actual=" + allocDelta + " B)");
-                assert(urpCull.CullCallsSkipped - hitsBefore == 500 &&
-                       scBridge.PairsExpanded - expandedBefore == 500 &&
-                       scBridge.PairsCompleted - completedBefore == 500,
-                    "URP 500 warmed pairs achieved 500/500 cull skips and single-context completions");
+                CheckWarmedPairs(assert, host, session, installer.CullBridge, eye0, eye1);
             }
         }
 
@@ -2113,8 +2102,6 @@ static class SrpSingleContextStereoChecks
             using (var host = SrpCoordinatorRuntimeHost.CreateForUnity(config, installer))
             using (var session = SrpSingleContextEyeSession.TryCreate(typeof(FakeSrpRenderPipelineManager)))
             {
-                var hdrpCull = installer.CullBridge as HdrpCullResultsBridge;
-                var scBridge = host.SingleContextBridge;
                 var tryCullDel = (HdrpTryCullInterceptor<FakeHdCamera, FakeScriptableRenderContext, FakeSkyManager,
                     FakeScriptableCullingParameters, FakeHDRenderPipelineAsset, FakeHdrp14CleanCullingResults>.TryCullDelegate)
                     backend.Get(prepMethod).CullInterceptor;
@@ -2138,49 +2125,13 @@ static class SrpSingleContextStereoChecks
                     pool0.decalCullResults.Clear();
                     pool1.decalCullResults.Clear();
                 };
-                eye0.targetTexture = new RenderTexture { width = 64, height = 64 };
-                eye1.targetTexture = new RenderTexture { width = 64, height = 64 };
-                var left = new SrpEyeView(eye0, eye0.targetTexture, eye0.projectionMatrix, null);
-                var right = new SrpEyeView(eye1, eye1.targetTexture, eye1.projectionMatrix, null);
-                eye0.enabled = eye1.enabled = false;
                 eye0.RenderAction = () =>
                 {
                     var arg = unityList;
                     backend.InvokeRenderList(renderListMethod, ref arg, renderBody);
                 };
 
-                // Warm up (5 pairs)
-                for (int w = 0; w < 5; ++w)
-                {
-                    ++Time.frameCount;
-                    using (var frame = new StereoFrameExecutor(host, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, true, true))
-                        session.ExecuteCameras(frame, scBridge, eye0, eye1, ref left, ref right,
-                            null, privateLeft: scBridge.PipelineKind == RenderPipelineKind.HighDefinition);
-                }
-
-                long hitsBefore = hdrpCull.CullCallsSkipped;
-                long expandedBefore = scBridge.PairsExpanded;
-                long completedBefore = scBridge.PairsCompleted;
-
-                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 0; i < 500; ++i)
-                {
-                    ++Time.frameCount;
-                    using (var frame = new StereoFrameExecutor(host, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, true, true))
-                    {
-                        var outcome = session.ExecuteCameras(frame, scBridge, eye0, eye1, ref left, ref right,
-                            null, privateLeft: scBridge.PipelineKind == RenderPipelineKind.HighDefinition);
-                        if (outcome != SrpSingleContextOutcome.CompletedBothEyes)
-                            throw new Exception("HDRP pair failed at iteration " + i + ": " + outcome);
-                    }
-                }
-                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-
-                assert(allocDelta == 0, "HDRP List<Camera> single-context 500 warmed pairs allocate 0 B steady-state (actual=" + allocDelta + " B)");
-                assert(hdrpCull.CullCallsSkipped - hitsBefore == 500 &&
-                       scBridge.PairsExpanded - expandedBefore == 500 &&
-                       scBridge.PairsCompleted - completedBefore == 500,
-                    "HDRP 500 warmed pairs achieved 500/500 cull skips and single-context completions");
+                CheckWarmedPairs(assert, host, session, installer.CullBridge, eye0, eye1);
             }
         }
     }
