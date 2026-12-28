@@ -66,7 +66,7 @@ bool D3D12Instance::CreateSession(ID3D12Device* device, ID3D12CommandQueue* queu
     auto& session = state->session.emplace(state->api, counter);
     return session.Create(state->instance, state->system, device, queue,
                           state->status.width, state->status.height, format,
-                          state->depthEnabled, state->spaceWarpEnabled, flightSlots);
+                          state->status.depthEnabled, state->status.spaceWarpEnabled, flightSlots);
 }
 
 bool D3D12Instance::AttachProjection(std::shared_ptr<D3D12ProjectionProducer> producer) noexcept {

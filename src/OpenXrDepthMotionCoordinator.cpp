@@ -108,11 +108,7 @@ bool OpenXrDepthMotionCoordinator::InitializeD3D12(
 
 void OpenXrDepthMotionCoordinator::DetachProjectionLayers(
     std::array<XrCompositionLayerProjectionView, 2>& views) noexcept {
-    if (views[0].next == nullptr && views[1].next == nullptr) {
-        return;
-    }
-    OpenXrProjectionExtensions::AttachInput disabled{};
-    (void)projectionExtensions_.AttachToViews(views, disabled);
+    projectionExtensions_.Detach(views);
 }
 
 bool OpenXrDepthMotionCoordinator::EmitD3D12ProjectionLayers(
@@ -132,21 +128,9 @@ bool OpenXrDepthMotionCoordinator::EmitD3D12ProjectionLayers(
         return false;
     }
 
-    OpenXrProjectionExtensions::AttachInput input{};
-    input.depthSwapchain = ext.depthSwapchain;
-    input.motionSwapchain = ext.motionSwapchain;
-    input.depthRect = ext.depthRect;
-    input.motionRect = ext.motionRect;
-    input.enableDepthLayer = depthActive_ && ext.enableDepthLayer && ext.depthImageReleasedForFrame;
-    input.enableSpaceWarp = spaceWarpActive_ && input.enableDepthLayer &&
-                            ext.enableSpaceWarp && ext.motionImageReleasedForFrame;
-    input.depth[0] = ext.depth[0];
-    input.depth[1] = ext.depth[1];
-    input.motion[0] = ext.motion[0];
-    input.motion[1] = ext.motion[1];
-    input.appSpaceDelta = ext.appSpaceDelta;
-
-    outResult = projectionExtensions_.AttachToViews(views, input);
+    ext.enableDepthLayer &= ext.depthImageReleasedForFrame;
+    ext.enableSpaceWarp &= spaceWarpActive_ && ext.enableDepthLayer && ext.motionImageReleasedForFrame;
+    outResult = projectionExtensions_.AttachToViews(views, ext);
     return outResult.depthAttached;
 }
 

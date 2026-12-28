@@ -193,12 +193,7 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
 }
 
 void D3D11Frame::ChainExtensions(const Frame&, detail::Projection& projection) noexcept {
-    if (!owner.depth) return;
-    for (uint32_t i = 0; i < 2; ++i) {
-        projection.depth[i] = {XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR, nullptr,
-            {owner.depth, {{0, 0}, extent}, i}, 0, 1, nearZ, farZ};
-    }
-    projection.Attach(true);
+    if (owner.depth) projection.extensions.AttachCopiedDepth(projection.pair, owner.depth, nearZ, farZ);
 }
 
 }

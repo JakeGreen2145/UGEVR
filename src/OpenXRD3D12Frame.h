@@ -1,7 +1,6 @@
 #pragma once
 #include "OpenXRStereoFrame.h"
 #include "D3D12Transfer.h"
-#include "NativeDepthMotionContract.h"
 #ifndef XR_USE_GRAPHICS_API_D3D12
 #define XR_USE_GRAPHICS_API_D3D12
 #endif
@@ -23,22 +22,13 @@ struct D3D12RunningStereo {
     unsigned flightSlots = 1;
 };
 
-struct D3D12ProjectionExtensions {
+struct D3D12ProjectionExtensions : OpenXrProjectionExtensions::AttachInput {
     // Explicit session ownership and current-frame swapchain image release
     // attestation; EndFrame refuses pNext attachment on any mismatch.
     XrSession ownerSession = XR_NULL_HANDLE;
     XrTime frameDisplayTime = 0;
     bool depthImageReleasedForFrame = false;
     bool motionImageReleasedForFrame = false;
-    bool enableDepthLayer = false;
-    bool enableSpaceWarp = false;
-    XrSwapchain depthSwapchain = XR_NULL_HANDLE;
-    XrSwapchain motionSwapchain = XR_NULL_HANDLE;
-    XrRect2Di depthRect{};
-    XrRect2Di motionRect{};
-    ugevr::depth::DepthCaptureDescriptor depth[2]{};
-    ugevr::depth::MotionVectorCaptureDescriptor motion[2]{};
-    ugevr::depth::SpaceWarpPoseDelta appSpaceDelta{};
 };
 
 struct D3D12Eyes {

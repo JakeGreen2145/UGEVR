@@ -70,9 +70,7 @@ struct InstanceCore {
     PFN_xrEnumerateViewConfigurationViews views{};
     typename Graphics::Dispatch api{};
     bool requestDepth = false;
-    bool depthEnabled = false;
     bool requestSpaceWarp = false;
-    bool spaceWarpEnabled = false;
     bool requestVisibilityMask = false;
     bool requestEyeGaze = false;
     PFN_xrGetVisibilityMaskKHR getVisibilityMask{};
@@ -191,41 +189,30 @@ struct InstanceCore {
         PFN_xrCreateInstance create{};
         if (!bind(extensions, "xrEnumerateInstanceExtensionProperties") ||
             !bind(create, "xrCreateInstance")) return false;
-        const char* enabledNames[5]{};
-        bool gaze = false;
-        bool visibilityMask = false;
-        bool graphicsFound = false;
-        depthEnabled = false;
-        spaceWarpEnabled = false;
-        auto result = Require(XrExtensionProperties{XR_TYPE_EXTENSION_PROPERTIES},
+        std::vector<XrExtensionProperties> offered;
+        auto result = ReadList(XrExtensionProperties{XR_TYPE_EXTENSION_PROPERTIES},
             [&](uint32_t n, uint32_t* count, XrExtensionProperties* out) {
                 return extensions(nullptr, n, count, out);
-            }, [&](const auto& p) {
-                if (std::strncmp(p.extensionName, Graphics::extension, XR_MAX_EXTENSION_NAME_SIZE) == 0)
-                    graphicsFound = true;
-                if (requestDepth && std::strncmp(p.extensionName, XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME, XR_MAX_EXTENSION_NAME_SIZE) == 0)
-                    depthEnabled = true;
-                if (requestSpaceWarp && std::strncmp(p.extensionName, XR_FB_SPACE_WARP_EXTENSION_NAME, XR_MAX_EXTENSION_NAME_SIZE) == 0)
-                    spaceWarpEnabled = true;
-                if (requestVisibilityMask && std::strncmp(p.extensionName, XR_KHR_VISIBILITY_MASK_EXTENSION_NAME, XR_MAX_EXTENSION_NAME_SIZE) == 0)
-                    visibilityMask = true;
-                if (requestEyeGaze && std::strncmp(p.extensionName, XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME, XR_MAX_EXTENSION_NAME_SIZE) == 0)
-                    gaze = true;
-                return (!requestEyeGaze || gaze) && graphicsFound && (!requestDepth || depthEnabled) && (!requestSpaceWarp || spaceWarpEnabled) &&
-                    (!requestVisibilityMask || visibilityMask);
-            }, XR_ERROR_EXTENSION_NOT_PRESENT);
-        // Depth, SpaceWarp, visibility masks and eye gaze are optional.
-        if (result == XR_ERROR_EXTENSION_NOT_PRESENT && graphicsFound) result = XR_SUCCESS;
+            }, offered, XR_ERROR_EXTENSION_NOT_PRESENT);
         if (result != XR_SUCCESS) return Fail("xrEnumerateInstanceExtensionProperties", result);
 
+        const char* enabledNames[5]{};
         uint32_t enabledCount = 0;
-        enabledNames[enabledCount++] = Graphics::extension;
-        if (depthEnabled) enabledNames[enabledCount++] = XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME;
-        if (spaceWarpEnabled) enabledNames[enabledCount++] = XR_FB_SPACE_WARP_EXTENSION_NAME;
-        if (visibilityMask) enabledNames[enabledCount++] = XR_KHR_VISIBILITY_MASK_EXTENSION_NAME;
-        if (gaze) enabledNames[enabledCount++] = XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME;
-        status.depthEnabled = depthEnabled;
-        status.spaceWarpEnabled = spaceWarpEnabled;
+        auto enable = [&](const char* name) {
+            for (const auto& entry : offered) {
+                if (std::strncmp(entry.extensionName, name, XR_MAX_EXTENSION_NAME_SIZE) != 0) continue;
+                enabledNames[enabledCount++] = name;
+                return true;
+            }
+            return false;
+        };
+        if (!enable(Graphics::extension))
+            return Fail("xrEnumerateInstanceExtensionProperties", XR_ERROR_EXTENSION_NOT_PRESENT);
+        status.depthEnabled = requestDepth && enable(XR_KHR_COMPOSITION_LAYER_DEPTH_EXTENSION_NAME);
+        status.spaceWarpEnabled = requestSpaceWarp && enable(XR_FB_SPACE_WARP_EXTENSION_NAME);
+        // Optional retries below remove entries from the end in reverse order.
+        bool visibilityMask = requestVisibilityMask && enable(XR_KHR_VISIBILITY_MASK_EXTENSION_NAME);
+        bool gaze = requestEyeGaze && enable(XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME);
 
         XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO};
         info.applicationInfo = {"UGEVR", 1, "", 0, XR_API_VERSION_1_0};
