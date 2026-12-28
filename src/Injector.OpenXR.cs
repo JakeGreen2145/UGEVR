@@ -83,9 +83,9 @@ public partial class Injector
         BindStandalonePresentation(launch.RequestPacing);
 #if UGEVR_OPENXR_DEPTH
         bool warp = OpenXRSpaceWarp.Enabled(Config.Bind("Rendering", "OpenXrSpaceWarp", false,
-            "Experimental OpenXR Application SpaceWarp for Built-in D3D11. Restart required.").Value,
+            "Experimental OpenXR Application SpaceWarp for Built-in, URP and HDRP on D3D11. Restart required.").Value,
             Environment.GetEnvironmentVariable("UGEVR_OPENXR_SPACE_WARP"));
-        if (warp && (pipeline != null || !SystemInfo.supportsMotionVectors))
+        if (warp && (!OpenXRBuiltInOwner.SupportsWarp(pipeline) || !SystemInfo.supportsMotionVectors))
         {
             Logger.LogInfo("OPENXR_SPACE_WARP unavailable on this pipeline or device");
             warp = false;

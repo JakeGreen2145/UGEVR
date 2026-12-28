@@ -10,6 +10,8 @@ namespace Ugevr
         readonly Func<object, bool> getPost, getClearDepth;
         readonly ViewmodelPass.Eye viewmodel = new ViewmodelPass.Eye();
         SrpSecondaryEyeCamera secondaryEye;
+        Action<object, object> copyMotionSettings;
+        bool triedMotionSettings;
         SrpSingleContextEyeSession singleContextSession;
         readonly Action scRenderEye0, scBeforeArmEye0, scOnEye0End, scOnEye1Begin, scOnEye1End;
         readonly Action<int, Camera> scOnEyeBegin;
@@ -78,8 +80,37 @@ namespace Ugevr
         protected override void Prepare(Camera source, object pipeline, int eye)
         {
             rendering = source;
+            if (MotionView && ReferenceEquals(overlay, null) && PrepareMotionView(source, MotionView))
+                rendering = MotionView;
             if (!ReferenceEquals(overlay, null) && !Eligible(source, overlay))
                 throw new InvalidOperationException("URP 7 requires the selected base and exact overlay membership without post-processing.");
+        }
+
+        // Keep each predicted camera's own previous VP and renderer history.
+        // Copy only settings, never the desktop stack or temporal state. If
+        // isolation is unavailable, render normally and report the borrowed
+        // camera so the caller rejects motion for the pair.
+        bool PrepareMotionView(Camera source, Camera camera)
+        {
+            if (camera == source || camera.enabled) return false;
+            try
+            {
+                if (!Stack.MatchesStack(source, null, out var data, out _) ||
+                    (data != null && getPost(data)) ||
+                    !Stack.MatchesStack(camera, null, out var destination, out _)) return false;
+                if (data == null) return destination == null;
+                if (!triedMotionSettings)
+                {
+                    triedMotionSettings = true;
+                    copyMotionSettings = SrpSecondaryEyeCamera.CompileUrpFieldCopier(additional);
+                }
+                if (copyMotionSettings == null) return false;
+                if (destination == null) destination = camera.gameObject.AddComponent(additional);
+                if (destination == null || ReferenceEquals(destination, data)) return false;
+                copyMotionSettings(data, destination);
+                return Eligible(camera, null);
+            }
+            catch (Exception) { return false; }
         }
 
         protected override void DrawPrepared(EyeView sample, int eye, SrpCoordinatorRuntimeHost.EyeLease lease,

@@ -110,6 +110,7 @@ public partial class Injector
         }
 
         public bool Current { get { return UnityPipelineAccess.IsCurrent(asset); } }
+        public RenderPipelineKind Kind { get { return pass.Pipeline; } }
 
         public void BeginPair(RenderTexture left, RenderTexture right)
         {
@@ -117,10 +118,11 @@ public partial class Injector
                 throw new InvalidOperationException("OpenXR render pipeline changed.");
         }
 
-        public void Draw(Camera source, Camera view, int index, StereoDrawFeatures features, StereoFrameExecutor frame)
+        public Camera Draw(Camera source, Camera view, int index, StereoDrawFeatures features, StereoFrameExecutor frame,
+            bool requestMotion)
         {
-            // URP needs the original AdditionalCameraData. HDRP copies it to
-            // its two private history cameras. Both validate SRP begin/end.
+            // Return the camera whose begin/end callbacks the pass verified.
+            // HDRP's history camera can differ from the predicted view.
             using (restore.Begin(source, null, CameraTransformRestoration.World, null, false))
             using (var near = new EyeNearClipScope(source, view.nearClipPlane, 1))
             {
@@ -138,7 +140,8 @@ public partial class Injector
                     source.targetTexture = view.targetTexture;
                     source.worldToCameraMatrix = view.worldToCameraMatrix;
                     source.projectionMatrix = view.projectionMatrix;
-                    pass.RenderEye(source, null, asset, index, frame, features, view.projectionMatrix, predicted: view);
+                    return pass.RenderEye(source, null, asset, index, frame, features, view.projectionMatrix,
+                        predicted: view, requestMotion: requestMotion);
                 }
                 finally
                 {

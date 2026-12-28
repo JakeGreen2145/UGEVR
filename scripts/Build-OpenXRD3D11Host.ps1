@@ -43,7 +43,7 @@ try {
         }
     }
     foreach ($name in 'Event','Create','Tick','Take','Queue','QueueWithDepth','QueueWithSrpDepth','Stop','Read','Release',
-        'CreateWithSpaceWarp','SpaceWarpEvent','SpaceWarpState','QueueWithSpaceWarp') {
+        'CreateWithSpaceWarp','SpaceWarpEvent','SpaceWarpState','QueueWithSpaceWarp','QueueWithSrpSpaceWarp') {
         if (!($exports -match ("\sUgevrXr11" + $name + "\s*$"))) { throw "Missing host export UgevrXr11$name" }
     }
     foreach ($name in 'UgevrXr11EnableEyeGaze','UgevrOpenXrGazeAvailable','UgevrReadOpenXrGaze') {

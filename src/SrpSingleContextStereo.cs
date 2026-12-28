@@ -1012,7 +1012,7 @@ namespace Ugevr
             lastSourceAdditional = null;
         }
 
-        static Action<object, object> CompileUrpFieldCopier(Type additionalType)
+        internal static Action<object, object> CompileUrpFieldCopier(Type additionalType)
         {
             const BindingFlags instAny = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
             // Safe scalar/value/reference settings on UniversalAdditionalCameraData across URP 7-17.

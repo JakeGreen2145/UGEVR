@@ -21,6 +21,7 @@ namespace Ugevr
         // OpenXR can render a different camera (HDRP history) from the
         // predicted view. Check the actual rendering camera at both callbacks.
         Camera expectedView;
+        protected Camera MotionView { get; private set; }
         EyeView evidence;
         int phase;
         bool changed;
@@ -72,11 +73,12 @@ namespace Ugevr
         public abstract bool CanSuppressDesktop(Camera source, Camera child, object pipeline);
         public virtual void Dispose() { }
 
-        // URP borrows the source while HDRP prepares a private history camera.
+        // URP normally borrows the source. For motion, both pipelines prepare
+        // private cameras to isolate previous view-projection matrices.
         // Enter the coordinator only after copying any per-camera pipeline data.
-        internal void RenderEye(Camera source, EyeView sample, object pipeline, int eye, StereoFrameExecutor frame,
+        internal Camera RenderEye(Camera source, EyeView sample, object pipeline, int eye, StereoFrameExecutor frame,
             StereoDrawFeatures features, Matrix4x4 stableProjection, Camera child = null, Matrix4x4 childProjection = default,
-            Camera predicted = null)
+            Camera predicted = null, bool requestMotion = false)
         {
             if (!ReferenceEquals(rendering, null))
             {
@@ -89,11 +91,17 @@ namespace Ugevr
                 if (!source || !source.targetTexture || !ReferenceEquals(Select(), pipeline))
                     throw new InvalidOperationException(name + " source, target or pipeline changed.");
                 expectedView = predicted;
+                MotionView = requestMotion ? predicted : null;
                 target = source.targetTexture;
                 overlay = child;
                 view = source.worldToCameraMatrix;
                 projection = source.projectionMatrix;
                 Prepare(source, pipeline, eye);
+                if (MotionView && rendering != source)
+                {
+                    rendering.depthTextureMode |= DepthTextureMode.Depth | DepthTextureMode.MotionVectors;
+                    rendering.nonJitteredProjectionMatrix = projection;
+                }
                 asset = pipeline;
                 if (!(stableProjection[0, 0] > 0 && stableProjection[1, 1] > 0)) stableProjection = projection;
                 using (var lease = frame.BeginEye(eye, rendering, preparedCamera: !ReferenceEquals(rendering, source)))
@@ -102,6 +110,7 @@ namespace Ugevr
                         DrawPrepared(sample, eye, lease, childProjection);
                     lease.CommitLeftEyeIfAuthorized();
                 }
+                return rendering;
             }
             catch { Dispose(); throw; }
             finally
@@ -109,11 +118,11 @@ namespace Ugevr
                 try
                 {
                     if (ReferenceEquals(rendering, source)) asset = null;
-                    else if (rendering) rendering.targetTexture = null;
+                    else if (rendering && rendering != expectedView) rendering.targetTexture = null;
                 }
                 finally
                 {
-                    rendering = overlay = expectedView = null;
+                    rendering = overlay = expectedView = MotionView = null;
                     target = null;
                     evidence = null;
                 }

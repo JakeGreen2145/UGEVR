@@ -1,5 +1,6 @@
 #include "../../src/OpenXRD3D11Handoff.h"
 #include "OpenXRSessionFixture.h"
+#include <limits>
 
 namespace negotiation {
 constexpr auto graphicsExtension = XR_KHR_D3D11_ENABLE_EXTENSION_NAME;
@@ -14,6 +15,7 @@ auto depthChain = reinterpret_cast<XrSwapchain>(uintptr_t{6});
 auto khr = reinterpret_cast<XrSwapchain>(uintptr_t{7});
 bool advertised = true, refuse = false, useKhr = false, failDepth = false;
 bool expected = false, reversed = true, badIndex = false;
+bool expectDepth = false;
 uint32_t width = 6;
 XrTime timeNs = 1;
 unsigned created, destroyed, acquired, released, attached;
@@ -179,7 +181,7 @@ void Setup() {
         auto layer = reinterpret_cast<const XrCompositionLayerProjection*>(info->layers[0]);
         for (unsigned i = 0; i < 2; ++i) {
             auto next = layer->views[i].next;
-            if (useKhr) {
+            if (expectDepth) {
                 auto d = static_cast<const XrCompositionLayerDepthInfoKHR*>(next);
                 Check(d && d->type == XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR && d->subImage.swapchain == khr,
                       "independent KHR depth");
@@ -256,7 +258,75 @@ void ConversionFailure(Warp& gpu, Texture* mv, Eyes eyes) {
     frame.Stop();
 }
 
+void Srp(Warp& gpu, D3D11Handoff& host, uint64_t generation, uint64_t& number, Texture* left, Texture* right) {
+    auto desc = Color(1, DXGI_FORMAT_D32_FLOAT);
+    desc.BindFlags = D3D11_BIND_DEPTH_STENCIL;
+    ComPtr<Texture> depth[2];
+    ComPtr<ID3D11DepthStencilView> dsv[2];
+    for (unsigned i = 0; i < 2; ++i) {
+        float samples[91]{};
+        samples[17] = i ? .25f : .5f;
+        D3D11_SUBRESOURCE_DATA data{samples, 52, 0};
+        Check(SUCCEEDED(device->CreateTexture2D(&desc, &data, &depth[i])) &&
+            SUCCEEDED(device->CreateDepthStencilView(depth[i].Get(), nullptr, &dsv[i])), "resolved SRP eye");
+    }
+    auto vectors = Make(Color(1, DXGI_FORMAT_R32G32_FLOAT));
+    auto half = Make(Color(1, DXGI_FORMAT_R16G16_FLOAT));
+    auto ms = Color(1, DXGI_FORMAT_R32G32_FLOAT);
+    ms.SampleDesc.Count = 4;
+    auto multi = Make(ms);
+    auto reduced = Color(1, DXGI_FORMAT_R32G32_FLOAT);
+    --reduced.Height;
+    auto narrow = Make(reduced);
+    enum Case { Good, Missing, Swapped, Duplicate, Late, Cut, Paused, Teleport, WrongFormat, Mixed,
+        Multisampled, Small, InvalidClip, Unresolved };
+    auto submit = [&](Case test, bool attach = false) {
+        expected = attach;
+        expectDepth = useKhr && test != InvalidClip && test != Unresolved;
+        Prediction p{};
+        (void)host.Predict(generation, ++number);
+        Check(host.Take(p), "SRP prediction");
+        if (test == Unresolved) gpu.context->ClearDepthStencilView(dsv[1].Get(), D3D11_CLEAR_DEPTH, 1, 0);
+        for (unsigned i = 0; i < 2; ++i) {
+            if (i && test == Missing) continue;
+            Texture* input = vectors.Get();
+            if (i && test == WrongFormat) input = left;
+            if (i && test == Mixed) input = half.Get();
+            if (i && test == Multisampled) input = multi.Get();
+            if (i && test == Small) input = narrow.Get();
+            ComPtr<ID3D11RenderTargetView> view;
+            Check(SUCCEEDED(device->CreateRenderTargetView(input, nullptr, &view)), "SRP motion RTV");
+            const float uv[] = {i ? -.125f : .125f, .0625f, 0, 0};
+            gpu.context->ClearRenderTargetView(view.Get(), uv);
+            auto* z = input == multi.Get() || input == narrow.Get() ? nullptr : dsv[test == Swapped ? 1-i : i].Get();
+            gpu.context->OMSetRenderTargets(1, view.GetAddressOf(), z);
+            host.CaptureMotion(i && test == Late ? number - 1 : number, i);
+            if (i && test == Duplicate) host.CaptureMotion(number, i);
+            gpu.context->OMSetRenderTargets(0, nullptr, nullptr);
+        }
+        const float farClip = test == InvalidClip ? std::numeric_limits<float>::infinity() : 20.f;
+        Eyes pair{left, right, EyeEncoding::Typed, {depth[0].Get(), depth[1].Get(), .1f, farClip, unsigned(reversed), true},
+            {{{0, 0, 0, 1}, {0, 0, test == Teleport ? 2.f : -.1f}}, test == Paused ? 0u : test == Cut ? 1u : 2u}};
+        auto before = acquired;
+        Check(host.Complete(host.Queue(p.frame, pair)) && host.Last().protocol.outcome == Outcome::Submitted &&
+            !host.Last().protocol.teardownRequired && acquired == released &&
+            acquired - before == 1u + unsigned(useKhr) + (attach ? 2u : 0u), "SRP fallback and image balance");
+    };
+    submit(Good);
+    submit(Good, true);
+    for (auto fault : {Missing, Swapped, Duplicate, Late, WrongFormat, Mixed, Multisampled, Small, Paused, InvalidClip}) {
+        submit(fault);
+        submit(Good); // A failed eye must invalidate both previous depth histories.
+    }
+    submit(Cut);
+    submit(Teleport);
+    submit(Good, true);
+    submit(Unresolved);
+    expectDepth = useKhr;
+}
+
 void Exercise(Warp& gpu, uint64_t& generation) {
+    expectDepth = useKhr;
     D3D11Handoff host(generation, useKhr, true);
     Check(host.Open(Resolve, negotiation::DestroyInstance) && host.CreateSession(device, rgba), "startup");
     Queue(XrEventDataSessionStateChanged{XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED, nullptr, session, XR_SESSION_STATE_READY});
@@ -337,6 +407,7 @@ void Exercise(Warp& gpu, uint64_t& generation) {
         submit(true);
         if (!useKhr) ConversionFailure(gpu, mv.Get(), {l.Get(), r.Get(), EyeEncoding::Typed,
             {dl.Get(), dr.Get(), .1f, 20, unsigned(reversed)}, {{{0, 0, 0, 1}, {}}, 2}});
+        Srp(gpu, host, generation, number, l.Get(), r.Get());
         Check(References(l.Get()) == 1 && References(dl.Get()) == 1 && References(mv.Get()) == 1, "borrowed inputs");
     }
     Queue(XrEventDataSessionStateChanged{XR_TYPE_EVENT_DATA_SESSION_STATE_CHANGED, nullptr, session, XR_SESSION_STATE_STOPPING});
@@ -378,7 +449,7 @@ int main() {
     width = 6; failDepth = true; Exercise(gpu, generation);
     failDepth = false; Exercise(gpu, generation);
     width = 8; useKhr = true; Exercise(gpu, generation);
-    Check(attached == 12, "both eyes across resize");
+    Check(attached == 20, "both eyes across resize, with and without KHR depth");
     gpu.context->ClearState();
     gpu.context->Flush();
     adapter.Reset();

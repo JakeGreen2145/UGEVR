@@ -440,6 +440,13 @@ HOST_API int UgevrXr11QueueWithSpaceWarp(void* token, const Frame* id, ID3D11Tex
     return QueueDepth(token, id, left, right, depthLeft, depthRight, nearMeters, farMeters, reversed, false, warp);
 }
 
+HOST_API int UgevrXr11QueueWithSrpSpaceWarp(void* token, const Frame* id, ID3D11Texture2D* left,
+    ID3D11Texture2D* right, IUnknown* depthLeft, IUnknown* depthRight,
+    float nearMeters, float farMeters, uint32_t reversed, const WarpSample* warp) noexcept {
+    if (!warp) return 0;
+    return QueueDepth(token, id, left, right, depthLeft, depthRight, nearMeters, farMeters, reversed, true, warp);
+}
+
 HOST_API int UgevrXr11Stop(void* token) noexcept {
     std::lock_guard lock(gate);
     auto h = Find(token);

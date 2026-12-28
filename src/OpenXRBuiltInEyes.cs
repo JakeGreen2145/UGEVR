@@ -13,8 +13,10 @@ namespace Ugevr
     internal interface IOpenXRSrpEyes : IDisposable
     {
         bool Current { get; }
+        RenderPipelineKind Kind { get; }
         void BeginPair(RenderTexture left, RenderTexture right);
-        void Draw(Camera source, Camera view, int index, StereoDrawFeatures features, StereoFrameExecutor frame);
+        Camera Draw(Camera source, Camera view, int index, StereoDrawFeatures features, StereoFrameExecutor frame,
+            bool requestMotion);
     }
 
     // The controlled player owns the route reservation and drives this on the Unity thread.
@@ -74,7 +76,7 @@ namespace Ugevr
             if (!(unitsPerMeter > 0) || Double.IsInfinity(unitsPerMeter))
                 throw new ArgumentOutOfRangeException("unitsPerMeter");
             srp = pipeline;
-            requestWarp = spaceWarp && pipeline == null;
+            requestWarp = spaceWarp && SupportsWarp(pipeline);
             exclusive = ownsExclusiveRoute;
             RequireRoute();
             scale = unitsPerMeter;
@@ -111,6 +113,12 @@ namespace Ugevr
                 if (previous == null) EngineCallbacks.Release(reservation);
                 throw;
             }
+        }
+
+        internal static bool SupportsWarp(IOpenXRSrpEyes pipeline)
+        {
+            return pipeline == null || pipeline.Kind == RenderPipelineKind.Universal ||
+                pipeline.Kind == RenderPipelineKind.HighDefinition;
         }
 
         void RequireRoute()
@@ -471,6 +479,7 @@ namespace Ugevr
             {
                 scheduler.SampleWarp(AppAnchor, origin, scale, retainTilt, activeSelectionToken);
                 if (capture == null) capture = new CommandBuffer { name = "UGEVR OpenXR motion vectors" };
+                if (Pipeline != null && srpMotion == null) srpMotion = new OpenXRSrpMotion();
             }
 #endif
             if (Pipeline != null) Pipeline.BeginPair(drawLeft, drawRight);
@@ -481,6 +490,7 @@ namespace Ugevr
         // A color blit cannot populate the leased D24 attachments.
         protected override bool CanScale { get { return !scheduler.DepthActive; } }
         CommandBuffer capture;
+        OpenXRSrpMotion srpMotion;
         protected override bool SeparateEyes { get { return scheduler.WarpActive; } }
         protected override bool ViewCurrent() { return scheduler.DepthClipsMatch(eye); }
 #endif
@@ -492,8 +502,22 @@ namespace Ugevr
             if (Pipeline == null) return false;
 #if UGEVR_OPENXR_DEPTH
             scheduler.PrepareSrpDepth(target);
+            if (scheduler.WarpActive)
+            {
+                var source = selection.Current;
+                var projection = eye.projectionMatrix;
+                bool armed = srpMotion.Begin();
+                try
+                {
+                    var rendered = Pipeline.Draw(source, eye, index, DrawFeatures, frame, armed);
+                    if (!armed || !srpMotion.Capture(scheduler, capture, index, source, rendered, target, projection))
+                        scheduler.InvalidateWarp();
+                }
+                finally { srpMotion.Restore(); }
+                return true;
+            }
 #endif
-            Pipeline.Draw(selection.Current, eye, index, DrawFeatures, frame);
+            Pipeline.Draw(selection.Current, eye, index, DrawFeatures, frame, false);
             return true;
         }
 

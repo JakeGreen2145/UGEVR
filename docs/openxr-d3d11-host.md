@@ -76,7 +76,9 @@ To request shared culling and shadow generation, enable both
 `EnableSrpCoordinator` and `EnableSrpStereoReuse`. Missing or incompatible
 hooks leave per-eye rendering in place. With matched depth enabled,
 the host verifies the resolved depth of each eye before projection.
-A color-only resolve or unverified attachment stops that generation.
+With depth alone, a color-only resolve or unverified attachment stops
+that generation. When Application SpaceWarp is active, the host can
+keep color and omit the unverified depth and motion layers for that pair.
 
 ### Optional matched depth
 
@@ -90,7 +92,10 @@ enabled depth or continued with color only. See the
 ### Experimental Application SpaceWarp
 
 Set `OpenXrSpaceWarp = true` in the BepInEx `[Rendering]` section and
-restart the standalone Mono Built-in D3D11 player. It defaults to false.
+restart the standalone Mono D3D11 player. It defaults to false. Built-in
+and the [supported URP and HDRP camera passes](#experimental-srp-cameras)
+can request it. SRP also needs a motion pass that publishes compatible
+vectors for each eye. The camera flags alone cannot create that pass.
 `UGEVR_OPENXR_SPACE_WARP=1` or `true` enables it for the process.
 `0`, `false` or any other nonempty value disables it. The managed injector
 and host DLL must come from the same build.

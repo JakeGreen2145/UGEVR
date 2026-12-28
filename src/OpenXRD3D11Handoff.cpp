@@ -76,9 +76,10 @@ int D3D11Handoff::Queue(const Frame& id, Eyes eyes) noexcept {
     const auto& z = eyes.depth;
     if (eyes.left && (instance.Session()->depthEnabled || instance.Session()->warpEnabled)) {
         if (!z.left || !z.right || z.left == z.right ||
-            z.left == eyes.left || z.left == eyes.right || z.right == eyes.left || z.right == eyes.right ||
-            !(z.nearMeters > 0 && z.farMeters > z.nearMeters && std::isfinite(z.farMeters)) ||
-            z.reversed > 1) return 0;
+            z.left == eyes.left || z.left == eyes.right || z.right == eyes.left || z.right == eyes.right) return 0;
+        const bool calibrated = z.nearMeters > 0 && z.farMeters > z.nearMeters &&
+            std::isfinite(z.farMeters) && z.reversed <= 1;
+        if (!calibrated && !(z.verifyResolved && instance.Session()->warpEnabled)) return 0;
     } else if (z.left || z.right) return 0;
     left = eyes.left;
     right = eyes.right;

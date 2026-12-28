@@ -27,22 +27,35 @@ XrResult D3D11Frame::WarpImages(XrSwapchain chain, std::vector<XrSwapchainImageD
     return XR_SUCCESS;
 }
 
-// Called inside the eye's command buffer while BuiltinRenderTextureType.MotionVectors
-// is bound. Unity may recycle that texture immediately after this event.
+// Called with the eye's motion RTV bound. SRP also binds the resolved
+// eye DSV. Unity may recycle the motion texture immediately after this event.
 void D3D11Frame::CaptureMotion(const Frame& frame, unsigned eye) noexcept {
     if (!WarpEnabled() || eye > 1) return;
     if (captured.number != frame.number || captured.generation != frame.generation) {
         seen = valid = 0;
         captured = frame;
     }
+    // Only one left event followed by one right event is admissible.
+    if (seen != eye) {
+        seen = 3;
+        valid = 0;
+        return;
+    }
     const unsigned bit = 1u << eye;
-    valid &= ~bit;
-    if (seen & bit) return;
     seen |= bit;
     auto* context = immediateContext.Context();
     ComPtr<ID3D11RenderTargetView> rtv;
-    context->OMGetRenderTargets(1, &rtv, nullptr);
+    ComPtr<ID3D11DepthStencilView> dsv;
+    context->OMGetRenderTargets(1, &rtv, &dsv);
     if (!rtv) return;
+    capturedDepth[eye] = 0;
+    if (dsv) {
+        ComPtr<ID3D11Resource> depthResource;
+        ComPtr<ID3D11Texture2D> depthTexture;
+        dsv->GetResource(&depthResource);
+        if (SUCCEEDED(depthResource.As(&depthTexture)))
+            capturedDepth[eye] = reinterpret_cast<uintptr_t>(depthTexture.Get());
+    }
     D3D11_RENDER_TARGET_VIEW_DESC view{};
     rtv->GetDesc(&view);
     if (view.ViewDimension != D3D11_RTV_DIMENSION_TEXTURE2D || view.Texture2D.MipSlice ||
@@ -56,7 +69,8 @@ void D3D11Frame::CaptureMotion(const Frame& frame, unsigned eye) noexcept {
     const auto typeless = view.Format == DXGI_FORMAT_R16G16_FLOAT ?
         DXGI_FORMAT_R16G16_TYPELESS : DXGI_FORMAT_R32G32_TYPELESS;
     if ((d.Format != view.Format && d.Format != typeless) || d.Width != owner.width || d.Height != owner.height ||
-        d.ArraySize != 1 || d.MipLevels != 1 || d.SampleDesc.Count != 1 || d.SampleDesc.Quality) return;
+        d.ArraySize != 1 || d.MipLevels != 1 || d.SampleDesc.Count != 1 || d.SampleDesc.Quality ||
+        d.Usage != D3D11_USAGE_DEFAULT || d.CPUAccessFlags || !(d.BindFlags & D3D11_BIND_RENDER_TARGET)) return;
     if (vectors[eye]) vectors[eye]->GetDesc(&cached);
     if (cached.Format != view.Format) {
         vectors[eye].Reset();
@@ -84,6 +98,7 @@ void D3D11Frame::PrepareWarp(const Frame& frame, const Eyes& eyes) noexcept {
     current[1] = z.right;
     DXGI_FORMAT format = DXGI_FORMAT_UNKNOWN, mv = DXGI_FORMAT_UNKNOWN;
     for (unsigned i = 0; i < 2; ++i) {
+        if (z.verifyResolved && capturedDepth[i] != reinterpret_cast<uintptr_t>(current[i])) return;
         VerifiedD3D11Target target;
         if (!target.TryVerify(owner.device, current[i])) return;
         auto d = target.Desc();
@@ -91,7 +106,8 @@ void D3D11Frame::PrepareWarp(const Frame& frame, const Eyes& eyes) noexcept {
         vectors[i]->GetDesc(&motionDesc);
         if (d.Width != owner.width || d.Height != owner.height || d.ArraySize != 1 || d.MipLevels != 1 ||
             d.SampleDesc.Count != 1 || d.SampleDesc.Quality || d.Usage != D3D11_USAGE_DEFAULT ||
-            !(d.BindFlags & D3D11_BIND_DEPTH_STENCIL) || depth::DepthSrvFormat(d.Format) == DXGI_FORMAT_UNKNOWN ||
+            !(d.BindFlags & D3D11_BIND_DEPTH_STENCIL) || d.CPUAccessFlags ||
+            depth::DepthSrvFormat(d.Format) == DXGI_FORMAT_UNKNOWN ||
             (i && (d.Format != format || motionDesc.Format != mv))) return;
         format = d.Format;
         mv = motionDesc.Format;

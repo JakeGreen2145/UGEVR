@@ -116,6 +116,8 @@ internal static class DesktopRenderSuppressionChecks
 
     sealed class UrpData : Component
     {
+        public bool m_RenderShadows = true;
+        public object motionHistory = new object();
         public CameraRole renderType { get; set; }
         public bool renderPostProcessing => false;
         public bool clearDepth => true;
@@ -251,6 +253,49 @@ internal static class DesktopRenderSuppressionChecks
                 overlay.cullingMask==32 && overlay.clearFlags==CameraClearFlags.Depth && stack[0]==overlay,
                 "URP restores only the base after missed end of frame and cannot replay a borrow");
             stack.Clear();
+            var privateViews = new[] { Live(), Live() };
+            var privateData = new[] { new UrpData(), new UrpData() };
+            var motionTargets = new[] { new RenderTexture(), new RenderTexture() };
+            for (int i = 0; i < 2; ++i)
+            {
+                privateViews[i].enabled = false;
+                privateViews[i].AttachedComponents = new Component[] { privateData[i] };
+            }
+            void MotionPair(SrpCameraPass pass)
+            {
+                for (int i = 0; i < 2; ++i)
+                {
+                    scene.targetTexture = motionTargets[i];
+                    var view = privateViews[i];
+                    view.CopyFrom(scene);
+                    var actual = pass.RenderEye(scene, null, pipeline, i, default, default, scene.projectionMatrix,
+                        predicted: view, requestMotion: true);
+                    if (actual == scene || actual.enabled || (pass == urp && actual != view) ||
+                        (actual.depthTextureMode & DepthTextureMode.MotionVectors) == 0 ||
+                        !UnityValue.ExactFiniteMatrixEqual(actual.nonJitteredProjectionMatrix, scene.projectionMatrix))
+                        throw new Exception("Motion requested on wrong camera");
+                }
+                scene.targetTexture = null;
+            }
+            void MeasureMotion(SrpCameraPass pass)
+            {
+                Camera.PipelineRender = PipelineEvents.Draw;
+                try
+                {
+                    for (int i = 0; i < 20; ++i) MotionPair(pass);
+                    long before = GC.GetAllocatedBytesForCurrentThread();
+                    for (int i = 0; i < 1000; ++i) MotionPair(pass);
+                    long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+                    check(bytes == 0, pass.Pipeline + " motion camera pairs allocated " + bytes + " bytes");
+                }
+                finally { Camera.PipelineRender = null; }
+            }
+            data.m_RenderShadows = false;
+            MeasureMotion(urp);
+            check(!privateData[0].m_RenderShadows && !privateData[1].m_RenderShadows &&
+                privateData[0].motionHistory != privateData[1].motionHistory &&
+                privateData[0].motionHistory != data.motionHistory && scene.depthTextureMode == DepthTextureMode.None,
+                "URP copies settings while preserving separate eye histories and desktop flags");
             Borrow(urp,overlay);
             check(scene.enabled && scene.cullingMask==27 && !scope.Pending,"URP rejects changed stack");
             Borrow(urp);
@@ -268,6 +313,10 @@ internal static class DesktopRenderSuppressionChecks
             var hdData = new HdData();
             scene.AttachedComponents = new Component[] { hdData };
             var eyes = (Camera[])typeof(HighDefinitionCameraPass).GetField("eyes", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(hd);
+            MeasureMotion(hd);
+            check(eyes[0] && eyes[1] && eyes[0] != eyes[1] && eyes[0] != scene && eyes[1] != scene,
+                "HDRP motion uses both private history cameras");
+            hd.Dispose();
             var left = new RenderTexture();
             var right = new RenderTexture();
             var predicted = Live();

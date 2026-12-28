@@ -58,19 +58,104 @@ static class Contract
     sealed class SrpEyes : IOpenXRSrpEyes
     {
         public bool Current { get; set; }
+        public RenderPipelineKind Kind { get; set; }
         public int Draws;
         public bool Swap;
         public bool Released;
         internal RenderTexture left, right;
         public void BeginPair(RenderTexture l, RenderTexture r) { left = l; right = r; Draws = 0; }
-        public void Draw(Camera source, Camera view, int index, StereoDrawFeatures features, StereoFrameExecutor frame)
+#if UGEVR_SRP_WARP_CONTRACT
+        internal readonly RenderTexture vectors = new RenderTexture { format = RenderTextureFormat.RGHalf };
+        internal readonly Camera[] cameras = new Camera[2];
+        internal bool missing, swapped, borrowed;
+#endif
+        public Camera Draw(Camera source, Camera view, int index, StereoDrawFeatures features, StereoFrameExecutor frame,
+            bool requestMotion)
         {
             Check(index == Draws++ && source != view && view.targetTexture == (index == 0 ? left : right),
                 "SRP draws a single ordered pair");
             if (Swap) Current = false;
+#if UGEVR_SRP_WARP_CONTRACT
+            if (requestMotion)
+            {
+                Check(!Shader.GetGlobalTexture(0) && !Shader.GetGlobalTexture(1), "stale globals at render");
+                if (!cameras[index]) cameras[index] = view;
+                Check(cameras[index] == view && cameras[1-index] != view, "persistent isolated cameras");
+                view.depthTextureMode = DepthTextureMode.Depth | DepthTextureMode.MotionVectors;
+                view.nonJitteredProjectionMatrix = view.projectionMatrix;
+                if (!missing || index == 0)
+                    Shader.SetGlobalTexture(Kind == RenderPipelineKind.Universal ? 0 : 1, vectors);
+                if (swapped) return cameras[1-index];
+                if (borrowed) return source;
+            }
+#endif
+            return view;
         }
         public void Dispose() { Released = true; }
     }
+
+#if UGEVR_SRP_WARP_CONTRACT
+    static void SrpWarp(RenderPipelineKind kind, Camera source, Xr.Prediction prediction)
+    {
+        var pipeline = new SrpEyes { Current = true };
+        Check(!OpenXRBuiltInOwner.SupportsWarp(pipeline), "unknown SRP admitted");
+        pipeline.Kind = kind;
+        Check(OpenXRBuiltInOwner.SupportsWarp(pipeline), "known SRP rejected");
+        var selection = new CameraLifetime(new RenderActivity());
+        var token = selection.Select(source);
+        var scheduler = new OpenXRD3D11Scheduler("test", new Texture(), 28, spaceWarp: true);
+        var origin = new TrackingOrigin();
+        origin.RecenterPosition(new Position(1,0,0));
+        var producer = new OpenXRBuiltInEyes(scheduler, selection, origin, 1, true,
+            new RenderTexture { pointer = new IntPtr(1) }, new RenderTexture { pointer = new IntPtr(2) });
+        producer.Pipeline = pipeline;
+        var stale = new RenderTexture { format = RenderTextureFormat.RGFloat };
+        Shader.SetGlobalTexture(0, stale);
+        Shader.SetGlobalTexture(1, stale);
+        Action<int, uint> render = delegate(int captures, uint continuity) {
+            prediction.Id.Number = (ulong)++Time.frameCount;
+            scheduler.BeginWarpFixture(prediction.Id);
+            Check(producer.Render(token, prediction, new OpenXRStereo(prediction)) && pipeline.Draws == 2,
+                "optional motion failure dropped color");
+            Check(Graphics.captures == captures && scheduler.Continuity == continuity, "motion admission");
+            Check(Shader.GetGlobalTexture(0) == stale && Shader.GetGlobalTexture(1) == stale, "global restore");
+        };
+        render(2, 1);
+        for (int i = 0; i < 20; ++i) render(2, 2);
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; ++i) render(2, 2);
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        Check(bytes == 0, "SRP eye allocations " + bytes);
+        pipeline.missing = true;
+        render(1, 0);
+        pipeline.missing = false;
+        pipeline.swapped = true;
+        render(0, 0);
+        pipeline.swapped = false;
+        pipeline.borrowed = true;
+        render(0, 0);
+        pipeline.borrowed = false;
+        pipeline.vectors.antiAliasing = 4;
+        render(0, 0);
+        pipeline.vectors.antiAliasing = 1;
+        pipeline.vectors.width++;
+        render(0, 0);
+        pipeline.vectors.width--;
+        pipeline.vectors.format = RenderTextureFormat.ARGB32;
+        render(0, 0);
+        pipeline.vectors.format = RenderTextureFormat.RGFloat;
+        Time.timeScale = 0;
+        render(2, 0);
+        Time.timeScale = 1;
+        render(2, 1);
+        ++Time.frameCount;
+        render(2, 1);
+        Host.drained = true;
+        Check(producer.TryDrain(), "SRP drain");
+        selection.Dispose();
+        Console.WriteLine(kind + " SpaceWarp 1000 steady-state eye pairs allocated " + bytes + " B");
+    }
+#endif
 
 #if UGEVR_V5_MONO
     sealed class V5Transport : IV5StereoTransport
@@ -336,6 +421,14 @@ static class Contract
         source.transform.position = new Vector3(10,0,0);
         source.projectionMatrix.l = 9;
         source.cullingMask = 23;
+#if UGEVR_SRP_WARP_CONTRACT
+        if (args.Length == 1 && args[0] == "srp-warp")
+        {
+            SrpWarp(RenderPipelineKind.Universal, source, Host.sample);
+            SrpWarp(RenderPipelineKind.HighDefinition, source, Host.sample);
+            return;
+        }
+#endif
         var selection = new CameraLifetime(new RenderActivity());
         long token = selection.Select(source);
         var active = RenderTexture.active = new RenderTexture();

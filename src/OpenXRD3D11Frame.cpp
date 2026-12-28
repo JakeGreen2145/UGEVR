@@ -84,8 +84,9 @@ bool D3D11Frame::Resolved(ID3D11Texture2D* texture, D3D11_TEXTURE2D_DESC desc, b
         D3D11_TEXTURE2D_DESC existing{};
         readback->GetDesc(&existing);
         if (existing.Format != desc.Format || existing.Width != desc.Width || existing.Height != desc.Height)
-            return false;
-    } else {
+            readback.Reset();
+    }
+    if (!readback) {
         desc.Usage = D3D11_USAGE_STAGING;
         desc.BindFlags = desc.MiscFlags = 0;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -127,10 +128,10 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
     auto eyes = source->Render(frame, views);
     D3D11_TEXTURE2D_DESC depthSource{};
     bool floating = false;
-    if (owner.depth) {
+    submitDepth = owner.depth != XR_NULL_HANDLE;
+    const bool optionalSrp = WarpEnabled() && eyes.depth.verifyResolved;
+    auto verifyDepth = [&]() {
         const auto& z = eyes.depth;
-        transfer = TransferResult::DepthIndex;
-        if (!depth.index || *depth.index >= depthImages.size()) return false;
         transfer = TransferResult::DepthLayout;
         // A color-only flip would misregister depth and motion.
         if (eyes.orientation != EyeOrientation::TopDown) return false;
@@ -168,6 +169,18 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
             transfer = TransferResult::DepthUnverified;
             return false;
         }
+        return true;
+    };
+    if (submitDepth && (!depth.index || *depth.index >= depthImages.size())) {
+        transfer = TransferResult::DepthIndex;
+        return false;
+    }
+    // A warp-only session still needs the same resolved SRP attachments.
+    // An invalid optional source must never publish stale KHR depth either.
+    if ((submitDepth || (optionalSrp && eyes.warp.continuity && valid == 3)) && !verifyDepth()) {
+        if (!optionalSrp) return false;
+        submitDepth = false;
+        eyes.warp = {};
     }
     if (Aliases(images, eyes.left, eyes.right)) {
         transfer = TransferResult::AliasedTexture;
@@ -177,7 +190,7 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
         eyes.left, eyes.right, target, eyes.encoding,
         owner.format, &conversion, owner.runtimeSharedColorCopy, eyes.orientation);
     if (transfer != TransferResult::CopiesIssued) return false;
-    if (owner.depth) {
+    if (submitDepth) {
         const auto& z = eyes.depth;
         auto* destination = depthImages[*depth.index].texture;
         ID3D11DeviceContext* context = immediateContext.Context();
@@ -215,7 +228,7 @@ void D3D11Frame::ChainExtensions(const Frame& frame, detail::Projection& project
     }
     current[0] = current[1] = nullptr;
     projection.extensions.AttachCopied(
-        projection.pair, owner.depth, nearZ, farZ,
+        projection.pair, submitDepth ? owner.depth : XR_NULL_HANDLE, nearZ, farZ,
         converted, owner.motion, owner.warpDepth, owner.warpExtent, delta, warpNear, warpFar);
 }
 
