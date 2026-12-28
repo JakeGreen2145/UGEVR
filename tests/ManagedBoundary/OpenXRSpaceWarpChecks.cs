@@ -1,0 +1,426 @@
+using System;
+using System.Collections.Generic;
+using Ugevr;
+
+static class OpenXRSpaceWarpChecks
+{
+    public static void Run(Action<bool, string> assert)
+    {
+        CheckModeAndEnvParsing(assert);
+        CheckResolvedSessionAdmission(assert);
+        CheckDisplayPeriodInferenceAndTimingMerge(assert);
+        CheckUnavailableRuntime(assert);
+        CheckAutoDormantAt90FpsAndWarmup(assert);
+        CheckAutoHysteresisLifecycle(assert);
+        CheckAutoEmaEngagement(assert);
+        CheckFailClosedEventsAndDiscontinuities(assert);
+        CheckAlwaysAndOffModes(assert);
+        CheckZeroAllocationsSteadyState(assert);
+    }
+
+    static void CheckModeAndEnvParsing(Action<bool, string> assert)
+    {
+        assert(OpenXRSpaceWarp.DefaultConfigValue == "Auto", "Default config token is Auto");
+        assert(OpenXRSpaceWarp.ResolveMode(null, null) == OpenXrSpaceWarpMode.Auto, "Null config defaults to Auto");
+        assert(OpenXRSpaceWarp.ResolveMode("", null) == OpenXrSpaceWarpMode.Auto, "Empty config defaults to Auto");
+        assert(OpenXRSpaceWarp.ResolveMode("Auto", null) == OpenXrSpaceWarpMode.Auto, "Auto config parses");
+        assert(OpenXRSpaceWarp.ResolveMode("  aUtO  ", null) == OpenXrSpaceWarpMode.Auto, "Auto config is case-insensitive and trimmed");
+
+        foreach (string token in new[] { "true", "TRUE", "1", "on", "ON", "always", " Always " })
+        {
+            assert(OpenXRSpaceWarp.ResolveMode(token, null) == OpenXrSpaceWarpMode.Always, "Config token " + token + " -> Always");
+            assert(OpenXRSpaceWarp.ResolveMode("false", token) == OpenXrSpaceWarpMode.Always, "Env token " + token + " overrides false -> Always");
+        }
+
+        foreach (string token in new[] { "false", "FALSE", "0", "off", "OFF", " Off " })
+        {
+            assert(OpenXRSpaceWarp.ResolveMode(token, null) == OpenXrSpaceWarpMode.Off, "Config token " + token + " -> Off");
+            assert(OpenXRSpaceWarp.ResolveMode("Auto", token) == OpenXrSpaceWarpMode.Off, "Env token " + token + " overrides Auto -> Off");
+            assert(OpenXRSpaceWarp.ResolveMode("true", token) == OpenXrSpaceWarpMode.Off, "Env token " + token + " overrides true -> Off");
+        }
+
+        assert(OpenXRSpaceWarp.ResolveMode("false", "auto") == OpenXrSpaceWarpMode.Auto, "Env auto overrides false");
+        assert(OpenXRSpaceWarp.ResolveMode("true", "AUTO") == OpenXrSpaceWarpMode.Auto, "Env AUTO overrides true");
+
+        // Fail-closed on invalid config or env values.
+        foreach (string invalid in new[] { "invalid", "yes", "no", "2", "-1", "   ", "enabled" })
+        {
+            assert(OpenXRSpaceWarp.ResolveMode(invalid, null) == OpenXrSpaceWarpMode.Off, "Invalid config " + invalid + " fails closed to Off");
+            assert(OpenXRSpaceWarp.ResolveMode("Auto", invalid) == OpenXrSpaceWarpMode.Off, "Invalid env " + invalid + " overrides Auto and fails closed to Off");
+            assert(OpenXRSpaceWarp.ResolveMode("true", invalid) == OpenXrSpaceWarpMode.Off, "Invalid env " + invalid + " overrides true and fails closed to Off");
+        }
+
+        // Backward-compatible bool API.
+        assert(!OpenXRSpaceWarp.Enabled(false, null), "Legacy Enabled(false, null) == false");
+        assert(OpenXRSpaceWarp.Enabled(true, null), "Legacy Enabled(true, null) == true");
+        assert(OpenXRSpaceWarp.Enabled(false, "1"), "Legacy Enabled(false, 1) == true");
+        assert(OpenXRSpaceWarp.Enabled(false, "auto"), "Legacy Enabled(false, auto) == true");
+        assert(!OpenXRSpaceWarp.Enabled(true, "0"), "Legacy Enabled(true, 0) == false");
+        assert(!OpenXRSpaceWarp.Enabled(true, "unknown"), "Legacy Enabled(true, unknown) fails closed");
+    }
+
+    static void CheckResolvedSessionAdmission(Action<bool, string> assert)
+    {
+        var env = new Dictionary<string, string>();
+        var xrRoute = new SessionRoute(new[] { "game", "-ugevrOpenXR", @"C:\xr\openxr_loader.dll" });
+        var vrRoute = new SessionRoute(new[] { "game" });
+        ResolvedSession Resolve(SessionRoute route) => new ResolvedSession(route, SrpCoordinatorConfig.Disabled,
+            FoveatedRenderingPreset.Off, false, .01f, false, key => env.TryGetValue(key, out string v) ? v : null);
+
+        var xrAuto = Resolve(xrRoute);
+        assert(xrAuto.ResolveSpaceWarp("Auto", true, true) == OpenXrSpaceWarpMode.Auto &&
+            xrAuto.SpaceWarpConfiguredMode == OpenXrSpaceWarpMode.Auto &&
+            xrAuto.SpaceWarpUnavailableReason == null &&
+            xrAuto.Summary().Contains("SpaceWarp=enabled"),
+            "Eligible OpenXR Auto session admits SpaceWarp");
+
+        var xrNoMv = Resolve(xrRoute);
+        assert(xrNoMv.ResolveSpaceWarp("Auto", true, false) == OpenXrSpaceWarpMode.Off &&
+            xrNoMv.SpaceWarpConfiguredMode == OpenXrSpaceWarpMode.Auto &&
+            xrNoMv.SpaceWarpUnavailableReason == "motion_vectors_unsupported" &&
+            xrNoMv.Summary().Contains("SpaceWarp=motion_vectors_unsupported"),
+            "Missing motion vectors marks Auto session unavailable with structured reason");
+
+        var xrBadPipe = Resolve(xrRoute);
+        assert(xrBadPipe.ResolveSpaceWarp("Auto", false, true) == OpenXrSpaceWarpMode.Off &&
+            xrBadPipe.SpaceWarpConfiguredMode == OpenXrSpaceWarpMode.Auto &&
+            xrBadPipe.SpaceWarpUnavailableReason == "unsupported_pipeline" &&
+            xrBadPipe.Summary().Contains("SpaceWarp=unsupported_pipeline"),
+            "Unsupported pipeline marks Auto session unavailable with structured reason");
+
+        var vrAuto = Resolve(vrRoute);
+        assert(vrAuto.ResolveSpaceWarp("Auto", true, true) == OpenXrSpaceWarpMode.Off &&
+            vrAuto.SpaceWarpUnavailableReason == "unsupported_route" &&
+            vrAuto.Summary().Contains("SpaceWarp=unsupported_route"),
+            "OpenVR route refuses SpaceWarp with unsupported_route");
+
+        env[OpenXRSpaceWarp.EnvironmentKey] = "bogus";
+        var xrInvalidEnv = Resolve(xrRoute);
+        assert(xrInvalidEnv.ResolveSpaceWarp("Auto", true, true) == OpenXrSpaceWarpMode.Off &&
+            xrInvalidEnv.SpaceWarpConfiguredMode == OpenXrSpaceWarpMode.Off &&
+            xrInvalidEnv.SpaceWarpUnavailableReason == "disabled_by_config" &&
+            xrInvalidEnv.Summary().Contains("SpaceWarp=off"),
+            "Invalid UGEVR_OPENXR_SPACE_WARP fails closed to Off");
+
+        env[OpenXRSpaceWarp.EnvironmentKey] = "always";
+        var xrForced = Resolve(xrRoute);
+        env[OpenXRSpaceWarp.EnvironmentKey] = "0";
+        assert(xrForced.ResolveSpaceWarp("false", true, true) == OpenXrSpaceWarpMode.Always &&
+            xrForced.SpaceWarpUnavailableReason == null,
+            "Launch env override is captured at session startup and admits Always");
+
+        var xrOff = Resolve(xrRoute);
+        assert(xrOff.ResolveSpaceWarp("true", true, true) == OpenXrSpaceWarpMode.Off &&
+            xrOff.SpaceWarpUnavailableReason == "disabled_by_config",
+            "Env 0 overrides true config to Off");
+    }
+
+    static void CheckDisplayPeriodInferenceAndTimingMerge(Action<bool, string> assert)
+    {
+        double p120 = 1000.0 / 120.0;
+        double pDropped = 1000.0 / 60.0;
+
+        var controller = new OpenXrSpaceWarpAdaptiveController(OpenXrSpaceWarpMode.Auto);
+        assert(Math.Abs(controller.RefreshPeriodMs - (1000.0 / 90.0)) < 1e-6, "Defaults safely to 90 Hz (11.11 ms)");
+        assert(controller.ObserveDisplayPeriodMs(p120) && Math.Abs(controller.RefreshPeriodMs - p120) < 1e-4,
+            "Adopts observed 120 Hz period");
+        assert(!controller.ObserveDisplayPeriodMs(pDropped) && Math.Abs(controller.RefreshPeriodMs - p120) < 1e-4,
+            "Dropped 2x display interval does not overwrite faster headset refresh period");
+        assert(!controller.ObserveDisplayPeriodMs(1.0) && !controller.ObserveDisplayPeriodMs(100.0) &&
+            !controller.ObserveDisplayPeriodMs(double.NaN),
+            "Out-of-range and NaN refresh periods rejected");
+        controller.ResetObservedRefreshPeriod();
+        assert(controller.ObserveDisplayPeriodMs(1000.0 / 72.0) &&
+            Math.Abs(controller.RefreshPeriodMs - (1000.0 / 72.0)) < 1e-4,
+            "Generation reset allows adopting a slower headset refresh period");
+        assert(controller.UpdateRefreshRateHz(144.0) &&
+            Math.Abs(controller.RefreshPeriodMs - (1000.0 / 144.0)) < 1e-4,
+            "Explicit refresh rate update sets period");
+
+        double period90 = 1000.0 / 90.0;
+        assert(Math.Abs(OpenXrSpaceWarpAdaptiveController.CombineFrameTimingMs(5.0, period90, period90) - 5.0) < 1e-6,
+            "Paced 90 FPS frame uses active stereo render work instead of VSync wall period");
+        assert(Math.Abs(OpenXrSpaceWarpAdaptiveController.CombineFrameTimingMs(4.0, 22.22, period90) - 22.22) < 1e-6,
+            "Async GPU stall exceeding refresh cadence promotes completed-pair duration");
+    }
+
+    static void CheckUnavailableRuntime(Action<bool, string> assert)
+    {
+        var c = new OpenXrSpaceWarpAdaptiveController(OpenXrSpaceWarpMode.Auto);
+        c.SetRuntimeAvailability(false, "runtime_extension_unavailable");
+        assert(c.State == OpenXrSpaceWarpState.Unavailable && !c.IsEngaged &&
+            c.Reason == "runtime_extension_unavailable",
+            "Missing XR_FB_space_warp keeps Auto permanently Unavailable");
+        for (int i = 0; i < 200; ++i)
+        {
+            c.BeginFrame();
+            c.EvaluateFrame(22.0);
+        }
+        var d = c.ReadDiagnostics();
+        assert(d.State == OpenXrSpaceWarpState.Unavailable && d.Engagements == 0 && d.Disengagements == 0 &&
+            d.FallbackFrames == 0 && d.FormatSummary() ==
+            "mode=Auto state=Unavailable reason=runtime_extension_unavailable engagements=0 disengagements=0 fallbackFrames=0",
+            "Unavailable Auto session stays dormant with structured telemetry: " + d.FormatSummary());
+    }
+
+    static void CheckAutoDormantAt90FpsAndWarmup(Action<bool, string> assert)
+    {
+        var c = new OpenXrSpaceWarpAdaptiveController(OpenXrSpaceWarpMode.Auto);
+        c.SetRuntimeAvailability(true);
+        assert(c.State == OpenXrSpaceWarpState.Dormant && !c.IsEngaged && c.Reason == "warmup",
+            "Eligible Auto starts Dormant in warmup");
+
+        // Loading spikes during warmup must not trigger engagement or poison post-warmup EMA.
+        for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultWarmupFrames; ++i)
+        {
+            c.BeginFrame();
+            c.EvaluateFrame(50.0);
+            assert(c.State == OpenXrSpaceWarpState.Dormant && !c.IsEngaged, "Warmup absorbs startup/loading spikes");
+        }
+        assert(c.Reason == "headroom_ok", "Warmup completion reports headroom_ok");
+
+        // Steady 90 FPS with comfortable GPU headroom (~6.5 ms vs 11.11 ms budget) stays 100% Dormant.
+        for (int i = 0; i < 500; ++i)
+        {
+            c.BeginFrame();
+            c.EvaluateFrame(6.5);
+            assert(c.State == OpenXrSpaceWarpState.Dormant && !c.IsEngaged, "Cruising at 90 FPS stays Dormant");
+        }
+        var d = c.ReadDiagnostics();
+        assert(d.Engagements == 0 && d.Disengagements == 0 && d.FallbackFrames == 0,
+            "Zero engagements during healthy 90 FPS operation");
+    }
+
+    static void CheckAutoHysteresisLifecycle(Action<bool, string> assert)
+    {
+        double period90 = OpenXrSpaceWarpAdaptiveController.DefaultRefreshPeriodMs; // 11.111 ms
+        var c = new OpenXrSpaceWarpAdaptiveController(OpenXrSpaceWarpMode.Auto);
+        c.SetRuntimeAvailability(true);
+        for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultWarmupFrames; ++i)
+        {
+            c.BeginFrame();
+            c.EvaluateFrame(6.0, period90);
+        }
+
+        // 19 consecutive frames > 92% (10.5 ms = 94.5%) must stay Dormant.
+        for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames - 1; ++i)
+        {
+            c.BeginFrame();
+            c.EvaluateFrame(10.5, period90);
+            assert(!c.IsEngaged && c.State == OpenXrSpaceWarpState.Dormant, "Below consecutive engage threshold stays Dormant");
+        }
+        // 20th consecutive frame engages!
+        c.BeginFrame();
+        c.EvaluateFrame(10.5, period90);
+        assert(c.IsEngaged && c.State == OpenXrSpaceWarpState.Active && c.Reason == "sustained_frame_pressure",
+            "20th consecutive over-budget frame engages Auto SpaceWarp");
+
+        // Minimum dwell/cooldown (180 frames) prevents thrashing even if frame time immediately drops.
+        for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultMinDwellFrames - 1; ++i)
+        {
+            c.BeginFrame();
+            c.EvaluateFrame(5.0, period90); // 45% < 72%
+            assert(c.IsEngaged && c.State == OpenXrSpaceWarpState.Active, "Minimum dwell prevents premature disengage at frame " + i);
+        }
+        // On frame 180 of Active (with 180 >= 120 consecutive recovered frames), disengage cleanly!
+        c.BeginFrame();
+        c.EvaluateFrame(5.0, period90);
+        assert(!c.IsEngaged && c.State == OpenXrSpaceWarpState.Dormant && c.Reason == "headroom_recovered",
+            "Disengages cleanly once dwell expires and recovery streak is satisfied");
+
+        // Re-engage, stay under pressure past dwell, verify brief dips do NOT disengage.
+        for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+        {
+            c.BeginFrame();
+            c.EvaluateFrame(11.0, period90);
+        }
+        assert(c.IsEngaged, "Second engagement succeeds");
+        for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultMinDwellFrames + 20; ++i)
+        {
+            c.BeginFrame();
+            c.EvaluateFrame(10.8, period90);
+        }
+        // Brief dip of 60 recovered frames interrupted by one 85% frame (9.4 ms).
+        for (int i = 0; i < 60; ++i) { c.BeginFrame(); c.EvaluateFrame(5.5, period90); }
+        c.BeginFrame(); c.EvaluateFrame(9.4, period90);
+        assert(c.IsEngaged, "Brief headroom dip does not disengage SpaceWarp");
+
+        // Sustained recovery: 119 frames < 72% (7.0 ms = 63%) stays Active, 120th disengages.
+        for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultDisengageConsecutiveFrames - 1; ++i)
+        {
+            c.BeginFrame();
+            c.EvaluateFrame(7.0, period90);
+            assert(c.IsEngaged, "Recovery streak below M=120 stays Active");
+        }
+        c.BeginFrame();
+        c.EvaluateFrame(7.0, period90);
+        assert(!c.IsEngaged && c.State == OpenXrSpaceWarpState.Dormant, "120th recovered frame disengages");
+        var d = c.ReadDiagnostics();
+        assert(d.Engagements == 2 && d.Disengagements == 2 && d.FallbackFrames == 0,
+            "Diagnostics accurately track engagements and disengagements: " + d.FormatSummary());
+    }
+
+    static void CheckAutoEmaEngagement(Action<bool, string> assert)
+    {
+        double period90 = OpenXrSpaceWarpAdaptiveController.DefaultRefreshPeriodMs;
+        var c = new OpenXrSpaceWarpAdaptiveController(OpenXrSpaceWarpMode.Auto, warmupFrames: 0);
+        c.SetRuntimeAvailability(true);
+
+        // Intermittent heavy frames (never 20 consecutive > 92% because every 10th frame is 88%),
+        // yet rolling EMA exceeds 95% over 30 frames -> EMA trigger must engage.
+        bool engagedByEma = false;
+        for (int i = 0; i < 60; ++i)
+        {
+            c.BeginFrame();
+            double ms = (i % 10 == 9) ? period90 * 0.88 : period90 * 1.15;
+            c.EvaluateFrame(ms, period90);
+            if (c.IsEngaged)
+            {
+                engagedByEma = c.Reason == "ema_frame_pressure";
+                break;
+            }
+        }
+        assert(engagedByEma, "Rolling EMA > 95% engages even when consecutive streak is interrupted");
+    }
+
+    static void CheckFailClosedEventsAndDiscontinuities(Action<bool, string> assert)
+    {
+        double period90 = OpenXrSpaceWarpAdaptiveController.DefaultRefreshPeriodMs;
+        var c = new OpenXrSpaceWarpAdaptiveController(OpenXrSpaceWarpMode.Auto, warmupFrames: 0);
+        c.SetRuntimeAvailability(true);
+
+        foreach (string reason in new[] { "motion_vector_invalid", "camera_cut", "camera_teleport", "target_resize", "vr_paused", "submission_fault" })
+        {
+            for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+            {
+                c.BeginFrame();
+                c.EvaluateFrame(12.0, period90);
+            }
+            assert(c.IsEngaged, "Engaged prior to fail-closed " + reason);
+            long beforeFallbacks = c.ReadDiagnostics().FallbackFrames;
+            c.BeginFrame();
+            c.FailClosed(reason);
+            c.FailClosed(reason); // duplicate within same frame must count only once
+            var d = c.ReadDiagnostics();
+            assert(!c.IsEngaged && c.State == OpenXrSpaceWarpState.Dormant && c.Reason == reason &&
+                d.FallbackFrames == beforeFallbacks + 1,
+                "FailClosed(" + reason + ") immediately disengages and counts one fallback frame");
+
+            // Hysteresis must be reset: 19 pressure frames must NOT immediately re-engage.
+            for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames - 1; ++i)
+            {
+                c.BeginFrame();
+                c.EvaluateFrame(12.0, period90);
+                assert(!c.IsEngaged, "Hysteresis reset after " + reason + " prevents immediate re-engage");
+            }
+            // Clear partial streak before next loop iteration.
+            c.BeginFrame();
+            c.EvaluateFrame(5.0, period90);
+        }
+
+        // OpenXRSpaceWarp pose discontinuity / teleport detection.
+        var warp = new OpenXRSpaceWarp();
+        var origin = new TrackingOrigin();
+        var p0 = new RigidPose(new Position(0, 0, 0), Orientation.Identity);
+        var p1 = new RigidPose(new Position(0.1, 0, 0), Orientation.Identity);
+        var pTeleport = new RigidPose(new Position(10.0, 0, 0), Orientation.Identity);
+        var pTurn120 = new RigidPose(new Position(10.0, 0, 0), Orientation.Yaw(Math.PI * 2.0 / 3.0));
+
+        assert(warp.Sample(p0, origin, 1.0, true, 1, 1, true).Continuity == 1 && !warp.LastSampleWasDiscontinuity,
+            "Initial sample seeds without discontinuity");
+        assert(warp.Sample(p1, origin, 1.0, true, 1, 2, true).Continuity == 2 && !warp.LastSampleWasDiscontinuity,
+            "Small step produces continuous warp sample");
+        assert(warp.Sample(pTeleport, origin, 1.0, true, 1, 3, true).Continuity == 1 &&
+            warp.LastSampleWasDiscontinuity && warp.LastDiscontinuityReason == "camera_teleport",
+            "Large translation jump flags camera_teleport");
+        assert(warp.Sample(pTurn120, origin, 1.0, true, 1, 4, true).Continuity == 1 &&
+            warp.LastSampleWasDiscontinuity && warp.LastDiscontinuityReason == "camera_teleport",
+            "Large snap rotation flags camera_teleport");
+        assert(warp.Sample(pTurn120, origin, 1.0, true, 2, 5, true).Continuity == 1 &&
+            warp.LastSampleWasDiscontinuity && warp.LastDiscontinuityReason == "camera_cut",
+            "Camera switch flags camera_cut");
+        assert(warp.Sample(pTurn120, origin, 1.0, true, 2, 6, false).Continuity == 0 &&
+            warp.LastSampleWasDiscontinuity && warp.LastDiscontinuityReason == "vr_paused",
+            "Pause flags vr_paused and returns Continuity=0");
+    }
+
+    static void CheckAlwaysAndOffModes(Action<bool, string> assert)
+    {
+        var always = new OpenXrSpaceWarpAdaptiveController(OpenXrSpaceWarpMode.Always);
+        always.SetRuntimeAvailability(true);
+        assert(always.State == OpenXrSpaceWarpState.Active && always.IsEngaged && always.Reason == "forced_always",
+            "Always engages immediately once runtime is ready");
+        for (int i = 0; i < 400; ++i)
+        {
+            always.BeginFrame();
+            always.EvaluateFrame(3.0);
+            assert(always.IsEngaged, "Always remains engaged even with abundant headroom");
+        }
+        always.BeginFrame();
+        always.FailClosed("motion_vector_invalid");
+        assert(!always.IsEngaged && always.ReadDiagnostics().FallbackFrames == 1,
+            "Always suppresses only the invalid frame and records fallback");
+        always.BeginFrame();
+        assert(always.IsEngaged && always.State == OpenXrSpaceWarpState.Active,
+            "Always resumes on the next valid frame");
+
+        var off = new OpenXrSpaceWarpAdaptiveController(OpenXrSpaceWarpMode.Off);
+        off.SetRuntimeAvailability(true);
+        for (int i = 0; i < 100; ++i)
+        {
+            off.BeginFrame();
+            off.EvaluateFrame(25.0);
+            assert(!off.IsEngaged && off.State == OpenXrSpaceWarpState.Unavailable,
+                "Off stays permanently disabled under any load");
+        }
+        assert(off.ReadDiagnostics().Engagements == 0, "Off records zero engagements");
+    }
+
+    static void CheckZeroAllocationsSteadyState(Action<bool, string> assert)
+    {
+        double period90 = OpenXrSpaceWarpAdaptiveController.DefaultRefreshPeriodMs;
+        var dormant = new OpenXrSpaceWarpAdaptiveController(OpenXrSpaceWarpMode.Auto, warmupFrames: 0);
+        dormant.SetRuntimeAvailability(true);
+        dormant.BeginFrame();
+        dormant.EvaluateFrame(6.0, period90);
+
+        NoAllocations.OnCurrentThread(assert, 1000, _ =>
+        {
+            dormant.BeginFrame();
+            dormant.EvaluateFrame(6.0, period90);
+            var d = dormant.ReadDiagnostics();
+            if (d.State != OpenXrSpaceWarpState.Dormant || dormant.IsEngaged)
+                throw new Exception("Unexpected state in dormant allocation check");
+        });
+
+        var cycling = new OpenXrSpaceWarpAdaptiveController(OpenXrSpaceWarpMode.Auto, warmupFrames: 0);
+        cycling.SetRuntimeAvailability(true);
+        // Prime JIT for both engage and disengage paths before measuring.
+        for (int i = 0; i < 20; ++i) { cycling.BeginFrame(); cycling.EvaluateFrame(12.0, period90); }
+        for (int i = 0; i < 180; ++i) { cycling.BeginFrame(); cycling.EvaluateFrame(5.0, period90); }
+        assert(!cycling.IsEngaged && cycling.ReadDiagnostics().Engagements == 1 && cycling.ReadDiagnostics().Disengagements == 1,
+            "Cycling controller primed cleanly");
+
+        NoAllocations.OnCurrentThread(assert, 1000, i =>
+        {
+            cycling.BeginFrame();
+            // Alternate sustained pressure and sustained headroom to cross Dormant <-> Active multiple times with 0 B allocated.
+            double ms = (i % 250) < 50 ? 12.0 : 5.0;
+            cycling.EvaluateFrame(ms, period90);
+            _ = cycling.IsEngaged;
+            _ = cycling.ReadDiagnostics();
+        });
+        assert(cycling.ReadDiagnostics().Engagements >= 4 && cycling.ReadDiagnostics().Disengagements >= 4,
+            "Zero-allocation loop exercised multiple Dormant <-> Active transitions");
+
+        var warp = new OpenXRSpaceWarp();
+        var origin = new TrackingOrigin();
+        var pose = new RigidPose(new Position(1, 2, 3), Orientation.Identity);
+        warp.Sample(pose, origin, 1.0, true, 1, 1, true);
+        NoAllocations.OnCurrentThread(assert, 1000, i =>
+        {
+            var s = warp.Sample(pose, origin, 1.0, true, 1, i + 2, true);
+            if (s.Continuity != 2) throw new Exception("Expected continuous sample");
+        });
+    }
+}

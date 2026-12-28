@@ -38,6 +38,108 @@ namespace Ugevr
         int issuedTick;
         int subRectWidth, subRectHeight;
         Host.Status finalStatus;
+#if UGEVR_OPENXR_DEPTH
+        readonly bool depthSubmissionRequested;
+        OpenXrSpaceWarpAdaptiveController warpController;
+        OpenXRD3D11Handoff.Frame lastPredictedFrame;
+        long lastSubmittedTimestamp;
+        long renderStartTicks;
+        int loggedWarpVersion = -1;
+
+        internal bool DepthSubmissionRequired { get { return depthActive && depthSubmissionRequested; } }
+        internal bool WarpEngaged { get { return WarpActive && warpController != null && warpController.IsEngaged; } }
+        internal OpenXrSpaceWarpAdaptiveController SpaceWarpController { get { return warpController; } }
+
+        internal OpenXrSpaceWarpDiagnostics ReadSpaceWarpDiagnostics()
+        {
+            return warpController != null ? warpController.ReadDiagnostics() : default(OpenXrSpaceWarpDiagnostics);
+        }
+
+        void LogSpaceWarpTransitionIfChanged()
+        {
+            if (warpController == null || warpController.StateVersion == loggedWarpVersion) return;
+            loggedWarpVersion = warpController.StateVersion;
+            Debug.Log("OPENXR_SPACE_WARP_ADAPTIVE " + warpController.ReadDiagnostics().FormatSummary());
+        }
+
+        void ConfigureSpaceWarp(OpenXrSpaceWarpMode mode, string unavailableReason)
+        {
+            string effectiveReason = unavailableReason;
+            if (mode != OpenXrSpaceWarpMode.Off && String.IsNullOrEmpty(effectiveReason) &&
+                host != null && host.DepthCheck != null && host.DepthCheck.Adjusted)
+                effectiveReason = "depth_range_adjusted";
+            warpController = new OpenXrSpaceWarpAdaptiveController(mode, effectiveReason);
+            loggedWarpVersion = -1;
+        }
+
+        void BeginAdaptiveWarp(Prediction prediction)
+        {
+            if (warpController == null) return;
+            warpController.BeginFrame();
+            warpController.SetRuntimeAvailability(WarpActive, WarpActive ? null : "runtime_extension_unavailable");
+            if (lastPredictedFrame.Generation != 0 && lastPredictedFrame.Generation != prediction.Id.Generation)
+                warpController.ResetObservedRefreshPeriod();
+            double periodMs;
+            if (OpenXRD3D11Handoff.TryComputeDisplayPeriodMs(lastPredictedFrame, prediction.Id, out periodMs))
+                warpController.ObserveDisplayPeriodMs(periodMs);
+            lastPredictedFrame = prediction.Id;
+            if (warpController.Mode == OpenXrSpaceWarpMode.Auto &&
+                (!(Time.timeScale > 0f) || !Application.isFocused))
+                warpController.FailClosed("vr_paused", warpController.State == OpenXrSpaceWarpState.Active);
+            LogSpaceWarpTransitionIfChanged();
+        }
+
+        internal void SampleAdaptiveWarp(RigidPose anchor, TrackingOrigin origin, double scale, bool tilt, long selection)
+        {
+            SampleWarp(anchor, origin, scale, tilt, selection);
+            if (warpController == null || warp == null) return;
+            if (sample.Continuity == 0)
+            {
+                string failReason = warp.LastDiscontinuityReason ?? "vr_paused";
+                if (warpController.Mode == OpenXrSpaceWarpMode.Auto)
+                    InvalidateWarpFrame(failReason);
+                else
+                    warpController.RecordFallbackOnly(failReason);
+                return;
+            }
+            if (warp.LastSampleWasDiscontinuity && warpController.Mode == OpenXrSpaceWarpMode.Auto)
+                InvalidateWarpFrame(warp.LastDiscontinuityReason ?? "camera_cut");
+        }
+
+        internal void InvalidateWarpFrame(string reason)
+        {
+            InvalidateWarp();
+            if (warpController == null) return;
+            warpController.FailClosed(reason, true);
+            if (!warpController.IsEngaged && warp != null) warp.ResetHistory();
+            LogSpaceWarpTransitionIfChanged();
+        }
+
+        internal void NotifyWarpPause(string reason)
+        {
+            if (warpController == null || warpController.Mode != OpenXrSpaceWarpMode.Auto) return;
+            bool wasActive = warpController.State == OpenXrSpaceWarpState.Active;
+            warpController.FailClosed(reason ?? "vr_paused", wasActive);
+            if (wasActive)
+            {
+                InvalidateWarp();
+                if (warp != null) warp.ResetHistory();
+            }
+            LogSpaceWarpTransitionIfChanged();
+        }
+
+        internal void NotifyWarpFault(string reason)
+        {
+            InvalidateWarpFrame(reason ?? "submission_fault");
+        }
+
+        internal void ObserveWarpFrameTiming(double frameDurationMs, double refreshPeriodMs = 0.0)
+        {
+            if (warpController == null) return;
+            warpController.EvaluateFrame(frameDurationMs, refreshPeriodMs);
+            LogSpaceWarpTransitionIfChanged();
+        }
+#endif
 
         internal void SetSubRect(int width, int height)
         {
@@ -61,6 +163,16 @@ namespace Ugevr
             , DepthSettings? depth = null
 #endif
             , bool spaceWarp = false)
+#if UGEVR_OPENXR_DEPTH
+            : this(trustedLoader, deviceTexture, dxgiFormat, allowSrgbFallback, depth,
+                spaceWarp ? OpenXrSpaceWarpMode.Always : OpenXrSpaceWarpMode.Off, null)
+        {
+        }
+
+        internal OpenXRD3D11Scheduler(string trustedLoader, Texture deviceTexture, int dxgiFormat,
+            bool allowSrgbFallback, DepthSettings? depth, OpenXrSpaceWarpMode spaceWarpMode,
+            string spaceWarpUnavailableReason = null)
+#endif
         {
             // Resolve both entry points before reserving the module's only host slot.
             record = (RecordEvent)Bind(typeof(CommandBuffer), "IssuePluginEventAndData", false,
@@ -78,12 +190,19 @@ namespace Ugevr
                 var activeSpace = QualitySettings.activeColorSpace;
                 if (activeSpace == ColorSpace.Linear || activeSpace == ColorSpace.Gamma) scene = activeSpace;
             }
+#if UGEVR_OPENXR_DEPTH
+            depthSubmissionRequested = depth.HasValue && depth.Value.Requested;
+            bool requestHostWarp = spaceWarpMode != OpenXrSpaceWarpMode.Off && String.IsNullOrEmpty(spaceWarpUnavailableReason);
+#endif
             host = new Host(trustedLoader, bootstrap.GetNativeTexturePtr(), dxgiFormat,
                 scene == ColorSpace.Linear, scene == ColorSpace.Gamma
 #if UGEVR_OPENXR_DEPTH
                 , depth
-#endif
+                , requestHostWarp);
+            ConfigureSpaceWarp(spaceWarpMode, spaceWarpUnavailableReason);
+#else
                 , spaceWarp);
+#endif
         }
 
         internal bool Read(out Host.Status status)
@@ -137,6 +256,8 @@ namespace Ugevr
             {
 #if UGEVR_OPENXR_DEPTH
                 BeginDepth(prediction);
+                BeginAdaptiveWarp(prediction);
+                renderStartTicks = System.Diagnostics.Stopwatch.GetTimestamp();
 #endif
                 if (render != null && render(commands, prediction, out left, out right))
                 {
@@ -146,6 +267,9 @@ namespace Ugevr
             }
             catch
             {
+#if UGEVR_OPENXR_DEPTH
+                InvalidateWarpFrame("render_exception");
+#endif
                 commands.Clear();
                 host.Skip(issue, prediction.Id);
                 TickAndExecute(commands, issue);
@@ -154,6 +278,9 @@ namespace Ugevr
 
             if (l == IntPtr.Zero || r == IntPtr.Zero || l == r)
             {
+#if UGEVR_OPENXR_DEPTH
+                NotifyWarpPause("frame_skipped");
+#endif
                 commands.Clear();
                 return host.Skip(issue, prediction.Id) ? Pass.Skipped : Pass.Refused;
             }
@@ -171,6 +298,9 @@ namespace Ugevr
 #endif
             if (validScene &&
                 host.Submit(issue, prediction.Id, l, r, linearRGBA8, subRectWidth, subRectHeight)) return Pass.Submitted;
+#if UGEVR_OPENXR_DEPTH
+            InvalidateWarpFrame("submission_refused");
+#endif
             commands.Clear();
             return Pass.Refused;
         }
@@ -199,6 +329,23 @@ namespace Ugevr
                 {
                     var result = RecordFrame(reusableCommands, issueDelegate, render);
                     TickAndExecute(reusableCommands, issueDelegate);
+#if UGEVR_OPENXR_DEPTH
+                    if (result == Pass.Submitted && warpController != null)
+                    {
+                        long now = System.Diagnostics.Stopwatch.GetTimestamp();
+                        double ticksToMs = 1000.0 / System.Diagnostics.Stopwatch.Frequency;
+                        double activeMs = renderStartTicks > 0 && now > renderStartTicks ? (now - renderStartTicks) * ticksToMs : 0.0;
+                        double pairMs = lastSubmittedTimestamp > 0 && now > lastSubmittedTimestamp ? (now - lastSubmittedTimestamp) * ticksToMs : 0.0;
+                        lastSubmittedTimestamp = now;
+                        double effectiveMs = OpenXrSpaceWarpAdaptiveController.CombineFrameTimingMs(
+                            activeMs, pairMs, warpController.RefreshPeriodMs);
+                        ObserveWarpFrameTiming(effectiveMs);
+                    }
+                    else if (result == Pass.Skipped || result == Pass.Refused)
+                    {
+                        lastSubmittedTimestamp = 0;
+                    }
+#endif
                     return result;
                 }
                 finally { activeCommands = null; }

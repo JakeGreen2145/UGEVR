@@ -71,5 +71,21 @@ namespace Ugevr
         {
             return Queue(host, ref id, IntPtr.Zero, IntPtr.Zero);
         }
+
+        // Infer display refresh period from consecutive OpenXR predicted display timestamps (ns).
+        // Returns false across generation changes, frame gaps, or out-of-range intervals (outside 45-240 Hz).
+        internal static bool TryComputeDisplayPeriodMs(Frame previous, Frame current, out double periodMs)
+        {
+            periodMs = 0.0;
+            if (previous.Generation == 0 || previous.Generation != current.Generation ||
+                current.Number != previous.Number + 1 ||
+                previous.DisplayTime <= 0 || current.DisplayTime <= previous.DisplayTime)
+                return false;
+            double ms = (current.DisplayTime - previous.DisplayTime) * 1e-6;
+            if (ms < (1000.0 / 240.0) || ms > (1000.0 / 45.0))
+                return false;
+            periodMs = ms;
+            return true;
+        }
     }
 }

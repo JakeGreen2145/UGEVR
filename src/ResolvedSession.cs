@@ -179,11 +179,33 @@ namespace Ugevr
                 !builtIn ? "requires_builtin" : stacked ? "camera_stack" : "shader_unavailable");
         }
 
+        internal OpenXrSpaceWarpMode SpaceWarpConfiguredMode { get; private set; }
+        internal OpenXrSpaceWarpMode SpaceWarpMode { get; private set; }
+        internal string SpaceWarpUnavailableReason { get; private set; }
+
         internal bool SpaceWarp(bool configured, bool builtin, bool motionVectors)
         {
             bool requested = OpenXRSpaceWarp.Enabled(configured, warpOverride);
             return Record(SessionFeature.SpaceWarp, requested, Route.Name == SessionRoute.OpenXr && builtin && motionVectors,
                 Route.Name != SessionRoute.OpenXr ? "unsupported_route" : !builtin ? "requires_builtin" : "missing_motion_vectors");
+        }
+
+        internal OpenXrSpaceWarpMode ResolveSpaceWarp(string configured, bool supportedPipeline, bool motionVectors)
+        {
+            var requestedMode = OpenXRSpaceWarp.ResolveMode(configured, warpOverride);
+            SpaceWarpConfiguredMode = requestedMode;
+            bool requested = requestedMode != OpenXrSpaceWarpMode.Off;
+            bool eligible = Route.Name == SessionRoute.OpenXr && supportedPipeline && motionVectors;
+            string refusal = !requested ? "disabled_by_config" :
+                Route.Name != SessionRoute.OpenXr ? "unsupported_route" :
+                !supportedPipeline ? "unsupported_pipeline" :
+                !motionVectors ? "motion_vectors_unsupported" : null;
+            bool admitted = Record(SessionFeature.SpaceWarp, requested, eligible,
+                Route.Name != SessionRoute.OpenXr ? "unsupported_route" :
+                !supportedPipeline ? "unsupported_pipeline" : "motion_vectors_unsupported");
+            SpaceWarpMode = admitted ? requestedMode : OpenXrSpaceWarpMode.Off;
+            SpaceWarpUnavailableReason = admitted ? null : refusal;
+            return SpaceWarpMode;
         }
 
         internal NativeInputRoutingConfig Routing(string configured, bool motion)
