@@ -105,8 +105,6 @@ namespace Ugevr.Il2Cpp
             ulong cameraArrayDataOffset = 0ul)
         {
             if (gameAssemblyModule == IntPtr.Zero) return UgevrIl2CppAbiStatus.InvalidArgument;
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
             byte* versionPtr = null;
             byte* stackBuf = stackalloc byte[64];
             if (!string.IsNullOrEmpty(unityVersionOverride))
@@ -132,19 +130,12 @@ namespace Ugevr.Il2Cpp
             p.MarshalObject = marshalObject;
             p.MarshalUser = marshalUser;
             p.CameraArrayDataOffset = cameraArrayDataOffset;
-            return (UgevrIl2CppAbiStatus)api.Initialize(&p);
+            return InitializeRaw(ref p);
         }
 
         // Raw InitParams overload for explicit ABI/struct-size contract testing.
-        public UgevrIl2CppAbiStatus InitializeRaw(ref UgevrIl2CppInitParamsNative rawParams)
-        {
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
-            fixed (UgevrIl2CppInitParamsNative* p = &rawParams)
-            {
-                return (UgevrIl2CppAbiStatus)api.Initialize(p);
-            }
-        }
+        public UgevrIl2CppAbiStatus InitializeRaw(ref UgevrIl2CppInitParamsNative rawParams) =>
+            lifetime.Initialize(api, ref rawParams);
 
         public UgevrIl2CppAbiStatus PollSrp(out UgevrIl2CppSrpInfoNative info)
         {
@@ -205,32 +196,19 @@ namespace Ugevr.Il2Cpp
 
         public UgevrIl2CppAbiStatus RetireFrameLease(ulong leaseToken)
         {
-            using var call = lifetime.Enter();
+            using var call = lifetime.EnterLibrary();
             if (!call.Admitted) return call.Rejection;
-            return (UgevrIl2CppAbiStatus)api.RetireFrameLease(leaseToken);
+            if (!lifetime.OwnsSession && !lifetime.CanRecover) return UgevrIl2CppAbiStatus.NotInitialized;
+            var status = (UgevrIl2CppAbiStatus)api.RetireFrameLease(leaseToken);
+            if (status == UgevrIl2CppAbiStatus.Ok && !lifetime.OwnsSession) lifetime.FinishRecovery(keepSession: true);
+            return status;
         }
 
-        public UgevrIl2CppAbiStatus Shutdown()
-        {
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
-            return api.Stop();
-        }
+        public UgevrIl2CppAbiStatus Shutdown() => lifetime.Shutdown(api, allowRecovery: true);
 
         public UgevrIl2CppAbiStatus ReadDiagnostics(out UgevrIl2CppDiagnosticsNative diagnostics) =>
             lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);
 
-        public void Dispose() => lifetime.ClosePermanently(CanRelease);
-
-        bool CanRelease()
-        {
-            var shutStatus = api.Stop();
-            var diag = api.EmptyDiagnostics;
-            var diagStatus = api.Query(ref diag);
-            return shutStatus == UgevrIl2CppAbiStatus.Ok &&
-                diagStatus == UgevrIl2CppAbiStatus.Ok &&
-                diag.HasOutstandingLeases == 0 &&
-                diag.Initialized == 0;
-        }
+        public void Dispose() => lifetime.ClosePermanently(api);
     }
 }

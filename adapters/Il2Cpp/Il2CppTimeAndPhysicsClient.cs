@@ -45,7 +45,7 @@ namespace Ugevr.Il2Cpp
             lifetime = NativeClientLifetime<UgevrIl2CppTimeStatus>.Load(
                 dllPath, Il2CppModules.TimePhysicsDllFileName, ExpectedAbiVersion,
                 static handle => new Il2CppTimeAndPhysicsApi(handle), out api,
-                UgevrIl2CppTimeStatus.NotInitialized, UgevrIl2CppTimeStatus.ShuttingDown, UgevrIl2CppTimeStatus.Busy, sharedCallbackLock: true);
+                UgevrIl2CppTimeStatus.NotInitialized, UgevrIl2CppTimeStatus.ShuttingDown, UgevrIl2CppTimeStatus.Busy);
         }
 
         public UgevrIl2CppTimeStatus Initialize(
@@ -61,21 +61,10 @@ namespace Ugevr.Il2Cpp
             return InitializeRaw(ref p);
         }
 
-        public UgevrIl2CppTimeStatus InitializeRaw(ref UgevrIl2CppTimeInitParamsNative rawParams)
-        {
-            using var call = lifetime.Enter();
-            if (!call.Admitted) return call.Rejection;
-            fixed (UgevrIl2CppTimeInitParamsNative* p = &rawParams)
-            {
-                var status = (UgevrIl2CppTimeStatus)api.Initialize(p);
-                if (status == UgevrIl2CppTimeStatus.Ok) lifetime.SetOwnership(true);
-                return status;
-            }
-        }
+        public UgevrIl2CppTimeStatus InitializeRaw(ref UgevrIl2CppTimeInitParamsNative rawParams) =>
+            lifetime.Initialize(api, ref rawParams);
 
-        public UgevrIl2CppTimeStatus Shutdown() =>
-            lifetime.Shutdown(api, static (UgevrIl2CppTimeDiagnosticsNative diag) =>
-                diag.Initialized == 0 && diag.OverrideActive == 0, requireOwner: true);
+        public UgevrIl2CppTimeStatus Shutdown() => lifetime.Shutdown(api);
 
         public UgevrIl2CppTimeStatus ReadDiagnostics(out UgevrIl2CppTimeDiagnosticsNative diagnostics) =>
             lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);
@@ -93,13 +82,6 @@ namespace Ugevr.Il2Cpp
             Unsafe.SkipInit(out telemetry);
             telemetry.StructSize = (uint)sizeof(UgevrIl2CppTimeTelemetryNative);
             telemetry.AbiVersion = ExpectedAbiVersion;
-            if (!OwnsNativeSession)
-            {
-                telemetry = default;
-                telemetry.StructSize = (uint)sizeof(UgevrIl2CppTimeTelemetryNative);
-                telemetry.AbiVersion = ExpectedAbiVersion;
-                return UgevrIl2CppTimeStatus.NotInitialized;
-            }
             UgevrIl2CppTimeStatus st;
             fixed (UgevrIl2CppTimeTelemetryNative* p = &telemetry)
             {
@@ -118,7 +100,6 @@ namespace Ugevr.Il2Cpp
         {
             using var call = lifetime.Enter();
             if (!call.Admitted) return call.Rejection;
-            if (!OwnsNativeSession) return UgevrIl2CppTimeStatus.NotInitialized;
             return (UgevrIl2CppTimeStatus)api.ApplyFixedDeltaTime(targetSeconds);
         }
 
@@ -126,7 +107,6 @@ namespace Ugevr.Il2Cpp
         {
             using var call = lifetime.Enter();
             if (!call.Admitted) return call.Rejection;
-            if (!OwnsNativeSession) return UgevrIl2CppTimeStatus.NotInitialized;
             return (UgevrIl2CppTimeStatus)api.ApplyRefreshRateHz(refreshHz);
         }
 
@@ -134,7 +114,6 @@ namespace Ugevr.Il2Cpp
         {
             using var call = lifetime.Enter(allowDuringShutdown: true);
             if (!call.Admitted) return call.Rejection;
-            if (!OwnsNativeSession) return UgevrIl2CppTimeStatus.NotInitialized;
             return (UgevrIl2CppTimeStatus)api.RestoreFixedDeltaTime();
         }
 
