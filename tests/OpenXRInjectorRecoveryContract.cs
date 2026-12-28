@@ -53,7 +53,8 @@ public partial class Injector : UnityEngine.Object
     void InitializeOpenXrDepthMotionHost() {}
     void InitializeOpenXrVrsHost() {}
     void InitializeOpenXrVrsPolicyWiring() {}
-    void TickOpenXrNativeInputHost() {}
+    int inputTicks;
+    void TickOpenXrNativeInputHost() { ++inputTicks; }
     void ShutdownOpenXrDepthMotionHost(string reason) {}
     void ShutdownOpenXrVrsHost(string reason) {}
     void ShutdownNativeInputHost(string reason) {}
@@ -254,6 +255,13 @@ public partial class Injector : UnityEngine.Object
                 (c.targetTexture == textures[4] || c.targetTexture == textures[5]), "stale stereo state");
             PumpOpenXR();
             Check(openXR.Submitted == 1 && openXR.Calibrated && textures.Count == 6, "fresh pair");
+        // Regression: when WaitTick times out (status.Tick < issuedTick -> ReadForPump returns false),
+        // PumpOpenXR must still tick the native input host so focus-loss neutralization runs.
+        int beforeLagInputTicks = inputTicks;
+        Host.lagTick = true;
+        PumpOpenXR();
+        Host.lagTick = false;
+        Check(inputTicks == beforeLagInputTicks + 1 && openXR.Submitted == 1, "wait timeout still ticks OpenXR native input host");
             Texture2D.flush = () => Host.drained = true;
             Host.failed = true;
             PumpOpenXR();

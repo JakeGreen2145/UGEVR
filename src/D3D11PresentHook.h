@@ -14,15 +14,19 @@
 //    Present and NEVER substitute DXGI_PRESENT_TEST (Unity 6000.3 waits with
 //    INFINITE timeout on DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT).
 // 2. Only override pacing / fire PostPresentHandoff when active, non-reentrant,
-//    on the exact Unity render thread, and for a swapchain owned by the active
-//    VR ID3D11Device.
-// 3. Only add DXGI_PRESENT_ALLOW_TEARING (0x200) when syncInterval == 0,
-//    (flags & DXGI_PRESENT_TEST) == 0, IDXGISwapChain1::GetDesc1 succeeds with
-//    a flip-model SwapEffect and DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING (0x800),
-//    and GetFullscreenState succeeds with fullscreen == FALSE.
-// 4. Fire PostPresentHandoff strictly AFTER origPresent returns, at most once
-//    per non-prefetched submit, and never on DXGI_PRESENT_TEST.
+//    on the exact Unity render thread, for a swapchain owned by the active
+//    VR ID3D11Device, and matching the verified companion swapchain/window.
+// 3. Only force SyncInterval=0 / ALLOW_TEARING when managed RuntimePacing owns
+//    desktop pacing (`pacingOverrideEnabled_`). Only add DXGI_PRESENT_ALLOW_TEARING
+//    (0x200) when syncInterval == 0, (flags & DXGI_PRESENT_TEST) == 0,
+//    IDXGISwapChain1::GetDesc1 succeeds with a flip-model SwapEffect and
+//    DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING (0x800), and GetFullscreenState succeeds
+//    with fullscreen == FALSE.
+// 4. Fire PostPresentHandoff strictly AFTER a SUCCEEDED origPresent returns, at
+//    most once per non-prefetched submit, and never on DXGI_PRESENT_TEST or
+//    failed Present calls.
 // 5. Patching is minimal (single vtable slot via VirtualProtect + atomic CAS),
+//    dummy discovery only patches pinned MEM_IMAGE vtables (never heap vtables),
 //    reversible on drain/disable, and preserves downstream/upstream hook chains.
 
 namespace ugevr {
@@ -70,9 +74,12 @@ public:
         enabled_.store(enabled, std::memory_order_release);
         if (!enabled) {
             pendingPostPresentHandoff_.store(false, std::memory_order_release);
+            pacingOverrideEnabled_.store(false, std::memory_order_release);
             active_.store(false, std::memory_order_release);
             targetDevice_.store(nullptr, std::memory_order_release);
             targetThread_.store(0, std::memory_order_release);
+            targetSwapChain_.store(nullptr, std::memory_order_release);
+            companionWindow_.store(nullptr, std::memory_order_release);
             UninstallLocked();
             installFailed_.store(false, std::memory_order_release);
             return PresentHookDisabled;
@@ -81,6 +88,28 @@ public:
         return installedCount_ > 0 && active_.load(std::memory_order_acquire)
             ? PresentHookActive
             : PresentHookInactive;
+    }
+
+    int SetPacingOverrideEnabled(bool enabled) {
+        if (!enabled_.load(std::memory_order_acquire)) {
+            pacingOverrideEnabled_.store(false, std::memory_order_release);
+            return 0;
+        }
+        pacingOverrideEnabled_.store(enabled, std::memory_order_release);
+        return enabled ? 1 : 0;
+    }
+
+    bool IsPacingOverrideEnabled() const {
+        return enabled_.load(std::memory_order_acquire) &&
+            pacingOverrideEnabled_.load(std::memory_order_acquire);
+    }
+
+    void SetTargetSwapChain(IDXGISwapChain* swapChain) {
+        targetSwapChain_.store(static_cast<void*>(swapChain), std::memory_order_release);
+    }
+
+    void SetCompanionWindow(HWND hwnd) {
+        companionWindow_.store(hwnd, std::memory_order_release);
     }
 
     int GetStatus() const {
@@ -115,6 +144,7 @@ public:
         if (!device || !threadId || !enabled_.load(std::memory_order_acquire)) return;
         targetDevice_.store(static_cast<void*>(device), std::memory_order_release);
         targetThread_.store(threadId, std::memory_order_release);
+        EnsureCompanionWindowResolved();
         if (installedAtomic_.load(std::memory_order_acquire)) {
             active_.store(true, std::memory_order_release);
         }
@@ -126,6 +156,7 @@ public:
         if (!device || !threadId || !enabled_.load(std::memory_order_acquire)) return false;
         targetDevice_.store(static_cast<void*>(device), std::memory_order_release);
         targetThread_.store(threadId, std::memory_order_release);
+        EnsureCompanionWindowResolved();
         if (installedAtomic_.load(std::memory_order_acquire)) {
             active_.store(true, std::memory_order_release);
             return true;
@@ -160,8 +191,9 @@ public:
         if (!vtable) return false;
         std::lock_guard<std::mutex> lock(hookMutex_);
         if (!enabled_.load(std::memory_order_acquire)) return false;
-        const bool ok = PatchVtableLocked(vtable);
+        const bool ok = PatchVtableLocked(vtable, false);
         if (ok) {
+            targetSwapChain_.store(static_cast<void*>(swapChain), std::memory_order_release);
             installFailed_.store(false, std::memory_order_release);
             if (targetDevice_.load(std::memory_order_acquire) != nullptr &&
                 targetThread_.load(std::memory_order_acquire) != 0) {
@@ -169,6 +201,13 @@ public:
             }
         }
         return ok;
+    }
+
+    bool InstallImageBackedVtable(void** vtable) {
+        if (!vtable) return false;
+        std::lock_guard<std::mutex> lock(hookMutex_);
+        if (!enabled_.load(std::memory_order_acquire)) return false;
+        return PatchVtableLocked(vtable, true);
     }
 
     bool InstallViaDummySwapChain() {
@@ -182,9 +221,12 @@ public:
 
     void OnDrain() {
         pendingPostPresentHandoff_.store(false, std::memory_order_release);
+        pacingOverrideEnabled_.store(false, std::memory_order_release);
         active_.store(false, std::memory_order_release);
         targetDevice_.store(nullptr, std::memory_order_release);
         targetThread_.store(0, std::memory_order_release);
+        targetSwapChain_.store(nullptr, std::memory_order_release);
+        companionWindow_.store(nullptr, std::memory_order_release);
         std::lock_guard<std::mutex> lock(hookMutex_);
         UninstallLocked();
         installFailed_.store(false, std::memory_order_release);
@@ -242,10 +284,13 @@ public:
 private:
     struct VtableSlot {
         void** slotAddr = nullptr;
+        void* allocationBase = nullptr;
+        HMODULE pinnedModule = nullptr;
         std::atomic<PresentFn> origPresent{nullptr};
         PresentFn detourFn = nullptr;
         bool patched = false;
         bool chainedExternally = false;
+        bool imageBacked = false;
     };
 
     D3D11PresentHook() {
@@ -301,28 +346,37 @@ private:
             return orig(swapChain, syncInterval, flags);
         }
 
-        // Active, matching render thread, matching VR D3D11 device, non-reentrant.
+        // Verify companion swapchain identity so auxiliary same-device swapchains
+        // cannot be paced or prematurely consume PostPresentHandoff.
+        if (!MatchesCompanionSwapChain(swapChain)) {
+            return orig(swapChain, syncInterval, flags);
+        }
+
+        // Active, matching render thread, matching VR D3D11 device, verified companion swapchain, non-reentrant.
         struct ReentrancyGuard {
             int& ref;
             explicit ReentrancyGuard(int& value) : ref(value) { ++ref; }
             ~ReentrancyGuard() { --ref; }
         } guard(depth);
 
-        const UINT effectiveSyncInterval = 0;
+        const bool pace = pacingOverrideEnabled_.load(std::memory_order_acquire);
+        const UINT effectiveSyncInterval = pace ? 0 : syncInterval;
         UINT effectiveFlags = flags;
         bool addedAllowTearing = false;
         const bool isPresentTest = (effectiveFlags & kDxgiPresentTest) != 0;
 
-        if (effectiveSyncInterval == 0 && !isPresentTest && (effectiveFlags & kDxgiPresentAllowTearing) == 0) {
+        if (pace && effectiveSyncInterval == 0 && !isPresentTest && (effectiveFlags & kDxgiPresentAllowTearing) == 0) {
             if (SwapChainSupportsWindowedTearing(swapChain)) {
                 effectiveFlags |= kDxgiPresentAllowTearing;
                 addedAllowTearing = true;
             }
         }
 
-        pacedPresentCalls_.fetch_add(1, std::memory_order_relaxed);
-        if ((effectiveFlags & kDxgiPresentAllowTearing) != 0) {
-            allowTearingPresentCalls_.fetch_add(1, std::memory_order_relaxed);
+        if (pace) {
+            pacedPresentCalls_.fetch_add(1, std::memory_order_relaxed);
+            if ((effectiveFlags & kDxgiPresentAllowTearing) != 0) {
+                allowTearingPresentCalls_.fetch_add(1, std::memory_order_relaxed);
+            }
         }
 
         // CRITICAL ANTI-DEADLOCK INVARIANT: Always invoke origPresent.
@@ -333,8 +387,9 @@ private:
             hr = orig(swapChain, effectiveSyncInterval, flags);
         }
 
-        // Invoke PostPresentHandoff strictly AFTER origPresent returns, never on DXGI_PRESENT_TEST.
-        if (!isPresentTest && pendingPostPresentHandoff_.exchange(false, std::memory_order_acq_rel)) {
+        // Invoke PostPresentHandoff strictly AFTER a successful origPresent returns,
+        // never on DXGI_PRESENT_TEST or failed Present (e.g., WAS_STILL_DRAWING / DEVICE_REMOVED).
+        if (SUCCEEDED(hr) && !isPresentTest && pendingPostPresentHandoff_.exchange(false, std::memory_order_acq_rel)) {
             if (PostPresentHandoffFn cb = handoffFn_.load(std::memory_order_acquire)) {
                 postPresentHandoffCalls_.fetch_add(1, std::memory_order_relaxed);
                 cb();
@@ -343,18 +398,132 @@ private:
         return hr;
     }
 
-    static bool IsReadableCommitted(void* address) {
-        MEMORY_BASIC_INFORMATION mbi{};
-        if (VirtualQuery(address, &mbi, sizeof(mbi)) != sizeof(mbi)) return false;
-        if (mbi.State != MEM_COMMIT) return false;
-        const DWORD protect = mbi.Protect & 0xFFu;
-        return protect != PAGE_NOACCESS && (mbi.Protect & PAGE_GUARD) == 0;
+    struct CompanionWindowSearch {
+        DWORD pid;
+        HWND unityWindow;
+        HWND fallbackWindow;
+        using GetWindowThreadProcessIdFn = DWORD (WINAPI*)(HWND, LPDWORD);
+        using GetClassNameWFn = int (WINAPI*)(HWND, LPWSTR, int);
+        using IsWindowVisibleFn = BOOL (WINAPI*)(HWND);
+        using GetWindowFn = HWND (WINAPI*)(HWND, UINT);
+        GetWindowThreadProcessIdFn getWindowThreadProcessId;
+        GetClassNameWFn getClassNameW;
+        IsWindowVisibleFn isWindowVisible;
+        GetWindowFn getWindow;
+    };
+
+    static BOOL CALLBACK EnumCompanionWindowProc(HWND hwnd, LPARAM lParam) {
+        auto* ctx = reinterpret_cast<CompanionWindowSearch*>(lParam);
+        if (!ctx) return FALSE;
+        DWORD winPid = 0;
+        ctx->getWindowThreadProcessId(hwnd, &winPid);
+        if (winPid != ctx->pid) return TRUE;
+        wchar_t className[64]{};
+        const int len = ctx->getClassNameW(hwnd, className, 64);
+        if (len > 0 && wcscmp(className, L"UnityWndClass") == 0) {
+            ctx->unityWindow = hwnd;
+            return FALSE;
+        }
+        if (!ctx->fallbackWindow && ctx->isWindowVisible(hwnd) && ctx->getWindow(hwnd, GW_OWNER) == nullptr) {
+            if (len <= 0 || _wcsicmp(className, L"STATIC") != 0) {
+                ctx->fallbackWindow = hwnd;
+            }
+        }
+        return TRUE;
     }
 
-    bool PatchVtableLocked(void** vtable) {
+    static HWND ResolveCompanionWindow() {
+        HMODULE user32 = GetModuleHandleW(L"user32.dll");
+        if (!user32) return nullptr;
+        using EnumWindowsFn = BOOL (WINAPI*)(WNDENUMPROC, LPARAM);
+        auto enumWindows = reinterpret_cast<EnumWindowsFn>(GetProcAddress(user32, "EnumWindows"));
+        auto getWinPid = reinterpret_cast<CompanionWindowSearch::GetWindowThreadProcessIdFn>(
+            GetProcAddress(user32, "GetWindowThreadProcessId"));
+        auto getClassNameW = reinterpret_cast<CompanionWindowSearch::GetClassNameWFn>(
+            GetProcAddress(user32, "GetClassNameW"));
+        auto isWindowVisible = reinterpret_cast<CompanionWindowSearch::IsWindowVisibleFn>(
+            GetProcAddress(user32, "IsWindowVisible"));
+        auto getWindow = reinterpret_cast<CompanionWindowSearch::GetWindowFn>(
+            GetProcAddress(user32, "GetWindow"));
+        if (!enumWindows || !getWinPid || !getClassNameW || !isWindowVisible || !getWindow) {
+            return nullptr;
+        }
+        CompanionWindowSearch search{
+            GetCurrentProcessId(), nullptr, nullptr, getWinPid, getClassNameW, isWindowVisible, getWindow
+        };
+        enumWindows(&EnumCompanionWindowProc, reinterpret_cast<LPARAM>(&search));
+        return search.unityWindow ? search.unityWindow : search.fallbackWindow;
+    }
+
+    static bool IsLiveWindow(HWND hwnd) {
+        if (!hwnd) return false;
+        HMODULE user32 = GetModuleHandleW(L"user32.dll");
+        if (!user32) return true;
+        using IsWindowFn = BOOL (WINAPI*)(HWND);
+        auto isWindow = reinterpret_cast<IsWindowFn>(GetProcAddress(user32, "IsWindow"));
+        return !isWindow || isWindow(hwnd) != FALSE;
+    }
+
+    void EnsureCompanionWindowResolved() {
+        if (targetSwapChain_.load(std::memory_order_acquire) != nullptr) return;
+        HWND current = companionWindow_.load(std::memory_order_acquire);
+        if (current) return;
+        HWND resolved = ResolveCompanionWindow();
+        if (resolved) {
+            companionWindow_.store(resolved, std::memory_order_release);
+        }
+    }
+
+    bool MatchesCompanionSwapChain(IDXGISwapChain* swapChain) {
+        void* expectedSwapChain = targetSwapChain_.load(std::memory_order_acquire);
+        if (expectedSwapChain) {
+            return static_cast<void*>(swapChain) == expectedSwapChain;
+        }
+        HWND expectedHwnd = companionWindow_.load(std::memory_order_acquire);
+        if (!expectedHwnd) {
+            expectedHwnd = ResolveCompanionWindow();
+            if (expectedHwnd) {
+                companionWindow_.store(expectedHwnd, std::memory_order_release);
+            }
+        }
+        if (!expectedHwnd) {
+            return false;
+        }
+        DXGI_SWAP_CHAIN_DESC scDesc{};
+        if (FAILED(swapChain->GetDesc(&scDesc)) || !scDesc.OutputWindow) {
+            return false;
+        }
+        if (scDesc.OutputWindow == expectedHwnd) {
+            return true;
+        }
+        // If Unity recreated its companion window (e.g., display mode switch),
+        // refresh only when the previously recorded HWND is no longer live.
+        if (!IsLiveWindow(expectedHwnd)) {
+            HWND refreshed = ResolveCompanionWindow();
+            companionWindow_.store(refreshed, std::memory_order_release);
+            return refreshed != nullptr && scDesc.OutputWindow == refreshed;
+        }
+        return false;
+    }
+
+    static bool QueryVtableMemory(void* address, MEMORY_BASIC_INFORMATION* mbi) {
+        if (!address || !mbi) return false;
+        if (VirtualQuery(address, mbi, sizeof(*mbi)) != sizeof(*mbi)) return false;
+        if (mbi->State != MEM_COMMIT) return false;
+        const DWORD protect = mbi->Protect & 0xFFu;
+        return protect != PAGE_NOACCESS && (mbi->Protect & PAGE_GUARD) == 0;
+    }
+
+    bool PatchVtableLocked(void** vtable, bool requireImageBacked) {
         if (!vtable) return false;
         void** vtableSlot = &vtable[kPresentVtableIndex];
-        if (!IsReadableCommitted(vtableSlot)) return false;
+        MEMORY_BASIC_INFORMATION mbi{};
+        if (!QueryVtableMemory(vtableSlot, &mbi)) return false;
+        const bool isImage = (mbi.Type == MEM_IMAGE);
+        if (requireImageBacked && !isImage) {
+            // Never patch a per-instance heap/private vtable from a temporary dummy swapchain.
+            return false;
+        }
 
         // Check if this vtable slot already has an assigned hook slot.
         VtableSlot* targetSlot = nullptr;
@@ -376,6 +545,21 @@ private:
 
         if (targetSlot->patched) return true;
 
+        HMODULE pinnedMod = nullptr;
+        if (isImage) {
+            if (!GetModuleHandleExW(
+                    GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
+                    reinterpret_cast<LPCWSTR>(vtableSlot),
+                    &pinnedMod)) {
+                if (requireImageBacked) return false;
+                pinnedMod = nullptr;
+            }
+        }
+        struct PinGuard {
+            HMODULE mod;
+            ~PinGuard() { if (mod) FreeLibrary(mod); }
+        } pinGuard{pinnedMod};
+
         // If a third-party hook chained on top of our detour prior to an earlier
         // Uninstall(), inspect the current slot before touching it so we never
         // create a recursive cycle.
@@ -384,6 +568,9 @@ private:
             if (cur == reinterpret_cast<void*>(targetSlot->detourFn)) {
                 targetSlot->chainedExternally = false;
                 targetSlot->patched = true;
+                targetSlot->allocationBase = mbi.AllocationBase;
+                targetSlot->imageBacked = isImage;
+                if (!targetSlot->pinnedModule) { targetSlot->pinnedModule = pinGuard.mod; pinGuard.mod = nullptr; }
                 RecountInstalledLocked();
                 return true;
             }
@@ -391,6 +578,9 @@ private:
                 targetSlot->chainedExternally = false;
             } else {
                 targetSlot->patched = true;
+                targetSlot->allocationBase = mbi.AllocationBase;
+                targetSlot->imageBacked = isImage;
+                if (!targetSlot->pinnedModule) { targetSlot->pinnedModule = pinGuard.mod; pinGuard.mod = nullptr; }
                 RecountInstalledLocked();
                 return true;
             }
@@ -404,6 +594,9 @@ private:
             if (current == reinterpret_cast<void*>(slots_[i].detourFn)) {
                 slots_[i].patched = true;
                 if (!slots_[i].slotAddr) slots_[i].slotAddr = vtableSlot;
+                slots_[i].allocationBase = mbi.AllocationBase;
+                slots_[i].imageBacked = isImage;
+                if (!slots_[i].pinnedModule) { slots_[i].pinnedModule = pinGuard.mod; pinGuard.mod = nullptr; }
                 RecountInstalledLocked();
                 return true;
             }
@@ -412,6 +605,8 @@ private:
         // Publish original pointer BEFORE making the detour reachable in the vtable.
         targetSlot->origPresent.store(reinterpret_cast<PresentFn>(current), std::memory_order_release);
         targetSlot->slotAddr = vtableSlot;
+        targetSlot->allocationBase = mbi.AllocationBase;
+        targetSlot->imageBacked = isImage;
 
         DWORD oldProtect = 0;
         if (!VirtualProtect(vtableSlot, sizeof(void*), PAGE_READWRITE, &oldProtect)) {
@@ -428,6 +623,7 @@ private:
             return false;
         }
         targetSlot->patched = true;
+        if (!targetSlot->pinnedModule) { targetSlot->pinnedModule = pinGuard.mod; pinGuard.mod = nullptr; }
         RecountInstalledLocked();
         return true;
     }
@@ -435,20 +631,32 @@ private:
     void UninstallLocked() {
         for (size_t i = 0; i < kMaxSlots; ++i) {
             VtableSlot& slot = slots_[i];
-            if (!slot.patched || !slot.slotAddr) continue;
+            if (!slot.patched || !slot.slotAddr) {
+                if (!slot.patched && slot.pinnedModule) {
+                    FreeLibrary(slot.pinnedModule);
+                    slot.pinnedModule = nullptr;
+                }
+                continue;
+            }
             const PresentFn orig = slot.origPresent.load(std::memory_order_acquire);
             if (!orig) {
                 slot.patched = false;
+                if (slot.pinnedModule) { FreeLibrary(slot.pinnedModule); slot.pinnedModule = nullptr; }
                 continue;
             }
-            if (!IsReadableCommitted(slot.slotAddr)) {
+            MEMORY_BASIC_INFORMATION mbi{};
+            if (!QueryVtableMemory(slot.slotAddr, &mbi) ||
+                (slot.allocationBase && mbi.AllocationBase != slot.allocationBase) ||
+                (slot.imageBacked && mbi.Type != MEM_IMAGE)) {
                 slot.patched = false;
+                if (slot.pinnedModule) { FreeLibrary(slot.pinnedModule); slot.pinnedModule = nullptr; }
                 continue;
             }
             DWORD oldProtect = 0;
             if (!VirtualProtect(slot.slotAddr, sizeof(void*), PAGE_READWRITE, &oldProtect)) {
                 slot.patched = false;
                 slot.chainedExternally = true;
+                if (slot.pinnedModule) { FreeLibrary(slot.pinnedModule); slot.pinnedModule = nullptr; }
                 continue;
             }
             void* prev = InterlockedCompareExchangePointer(
@@ -462,6 +670,10 @@ private:
             // If another hook chained on top of us, prev != detourFn and the CAS
             // safely left their hook intact; remember we remain in their chain.
             slot.chainedExternally = (prev != reinterpret_cast<void*>(slot.detourFn));
+            if (slot.pinnedModule) {
+                FreeLibrary(slot.pinnedModule);
+                slot.pinnedModule = nullptr;
+            }
         }
         RecountInstalledLocked();
     }
@@ -538,7 +750,7 @@ private:
         }
 
         void** bltVtable = *reinterpret_cast<void***>(dummySwapChain);
-        bool hookedAny = PatchVtableLocked(bltVtable);
+        bool hookedAny = PatchVtableLocked(bltVtable, true);
         // Release the blt swapchain before creating a flip swapchain on the same
         // dummy HWND so DXGI never rejects two live swapchains on one window.
         dummySwapChain->Release();
@@ -565,7 +777,7 @@ private:
                         dummyFlip) {
                         void** flipVtable = *reinterpret_cast<void***>(dummyFlip);
                         if (flipVtable && flipVtable != bltVtable) {
-                            hookedAny = PatchVtableLocked(flipVtable) || hookedAny;
+                            hookedAny = PatchVtableLocked(flipVtable, true) || hookedAny;
                         }
                         dummyFlip->Release();
                     }
@@ -586,12 +798,15 @@ private:
     size_t installedCount_{0};
 
     std::atomic<bool> enabled_{true};
+    std::atomic<bool> pacingOverrideEnabled_{false};
     std::atomic<bool> active_{false};
     std::atomic<bool> installedAtomic_{false};
     std::atomic<bool> installFailed_{false};
     std::atomic<bool> pendingPostPresentHandoff_{false};
     std::atomic<void*> targetDevice_{nullptr};
     std::atomic<DWORD> targetThread_{0};
+    std::atomic<void*> targetSwapChain_{nullptr};
+    std::atomic<HWND> companionWindow_{nullptr};
     std::atomic<PostPresentHandoffFn> handoffFn_{nullptr};
 
     std::atomic<uint64_t> presentCalls_{0};

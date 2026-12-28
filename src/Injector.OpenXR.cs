@@ -113,7 +113,17 @@ public partial class Injector
             if (stopXR) return;
             ExistingXr.RequireInactive();
             Host.Status status;
-            if (!openXR.Read(out status, true)) return;
+            if (!openXR.Read(out status, true))
+            {
+                // Keep paired-action validation and focus-loss input neutralization
+                // running even when the previous render tick wait times out.
+                if (!stopXR) DeliverPairedActions(OpenXRD3D11Scheduler.Pass.Pending);
+                if (!stopXR) TickOpenXrNativeInputHost();
+                if (!stopXR && openXrDepthHost != null) openXrDepthHost.Tick();
+                if (!stopXR && openXrVrsPolicyWiring != null) openXrVrsPolicyWiring.Tick();
+                if (!stopXR && openXrVrsHost != null) openXrVrsHost.Tick();
+                return;
+            }
             if (status.State != Host.Phase.Failed)
             {
                 var camera = SelectCamera();

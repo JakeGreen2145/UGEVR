@@ -110,5 +110,28 @@ static class RuntimePacingChecks
         refuseRestore=false;
         pacing.Disable();
         check(sync==2 && cap==60,"Keep the original until a later lifecycle cleanup succeeds");
+
+        // Native pacing ownership callback mirrors acquisition, foreign-edit yield, suspension, failure rollback, and disable.
+        var ownershipEvents=new System.Collections.Generic.List<bool>();
+        cap=60; sync=1; fault=false; refuseRestore=false;
+        var nativePacing=new RuntimePacing(0,
+            ()=>cap, value=>{cap=value;},
+            ()=>sync, value=>{sync=value; if(fault && value==0) throw new InvalidOperationException();},
+            owned=>ownershipEvents.Add(owned));
+        check(!nativePacing.Active && ownershipEvents.Count==0,"Native pacing starts unowned");
+        nativePacing.OnValidPose();
+        check(nativePacing.Active && ownershipEvents.Count==1 && ownershipEvents[0],"Valid pose enables native pacing ownership");
+        nativePacing.Suspend();
+        check(!nativePacing.Active && ownershipEvents.Count==2 && !ownershipEvents[1],"Suspend releases native pacing ownership");
+        nativePacing.OnValidPose();
+        sync=2;
+        check(nativePacing.Observe() && !nativePacing.Active && !ownershipEvents[ownershipEvents.Count-1],
+              "Foreign VSync edit immediately releases native pacing ownership");
+        nativePacing.Disable();
+        cap=60; sync=1; fault=true;
+        bool nativeFaulted=false;
+        try { nativePacing.OnValidPose(); } catch(InvalidOperationException) { nativeFaulted=true; }
+        check(nativeFaulted && !nativePacing.Active && !ownershipEvents[ownershipEvents.Count-1],
+              "Failed acquisition rolls back native pacing ownership");
     }
 }

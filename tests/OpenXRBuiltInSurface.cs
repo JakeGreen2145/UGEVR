@@ -265,7 +265,7 @@ namespace Ugevr
         int tick;
         internal static Xr.Prediction sample;
         internal static int takes;
-        internal static bool available, drained, failed, refuseRelease;
+        internal static bool available, drained, failed, refuseRelease, lagTick = false;
         internal static string loaderPath;
         internal OpenXRD3D11Host(string loader, IntPtr device, int format, bool linearScene, bool gammaScene)
         {
@@ -295,7 +295,7 @@ namespace Ugevr
         {
             reading();
             status = snapshot;
-            status.Tick = tick;
+            status.Tick = lagTick && tick > 0 ? tick - 1 : tick;
             status.DestroyInstance = destroyInstance;
             status.State = drained ? Phase.Drained : failed ? Phase.Failed : Phase.Running;
             return true;

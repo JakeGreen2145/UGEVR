@@ -152,9 +152,24 @@ static std::atomic<void (__cdecl*)(void*)> testPostPresentHandoffCallback{nullpt
 static std::atomic<void*> testPostPresentHandoffContext{nullptr};
 static HANDLE testWaitEntered=CreateEvent(nullptr,TRUE,FALSE,nullptr);
 static HANDLE testWaitRelease=CreateEvent(nullptr,TRUE,TRUE,nullptr);
+static std::atomic<bool> testDelayHookInstall{false};
+static HANDLE testHookInstallEntered=CreateEvent(nullptr,TRUE,FALSE,nullptr);
+static HANDLE testHookInstallRelease=CreateEvent(nullptr,TRUE,TRUE,nullptr);
 EXPORT void TestBlockNextWait() { ResetEvent(testWaitEntered); ResetEvent(testWaitRelease); }
 EXPORT int TestWaitForBlockedWait(int timeout) { return WaitForSingleObject(testWaitEntered,timeout)==WAIT_OBJECT_0; }
 EXPORT void TestUnblockWait() { SetEvent(testWaitRelease); }
+EXPORT void TestBlockNextPresentHookInstall() {
+    testDelayHookInstall.store(true, std::memory_order_release);
+    ResetEvent(testHookInstallEntered);
+    ResetEvent(testHookInstallRelease);
+}
+EXPORT int TestWaitForBlockedPresentHookInstall(int timeout) {
+    return WaitForSingleObject(testHookInstallEntered,timeout)==WAIT_OBJECT_0;
+}
+EXPORT void TestUnblockPresentHookInstall() {
+    testDelayHookInstall.store(false, std::memory_order_release);
+    SetEvent(testHookInstallRelease);
+}
 EXPORT void TestConfigureRuntime(int available, int waitError, int validPose, int left, int right) {
     std::lock_guard<std::mutex> lock(stateMutex);
     testRuntimeAvailable=available!=0; testWaitError=waitError; testPoseValid=validPose!=0;
@@ -210,6 +225,19 @@ EXPORT int SetPresentHookEnabled(int enabled) {
 #endif
 }
 
+EXPORT int SetPresentHookPacingEnabled(int enabled) {
+#ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
+    (void)enabled;
+    return 0;
+#else
+    return PresentHook().SetPacingOverrideEnabled(enabled != 0);
+#endif
+}
+
+EXPORT int GetPresentHookPacingEnabled() {
+    return PresentHook().IsPacingOverrideEnabled() ? 1 : 0;
+}
+
 EXPORT int GetPresentHookStatus() {
     return PresentHook().GetStatus();
 }
@@ -217,6 +245,15 @@ EXPORT int GetPresentHookStatus() {
 #ifdef UGEVR_NATIVE_CONTRACT_TEST
 EXPORT int TestInstallPresentHookOnSwapChain(void* swapChain) {
     return PresentHook().InstallOnSwapChain(static_cast<IDXGISwapChain*>(swapChain)) ? 1 : 0;
+}
+EXPORT int TestInstallImageBackedVtable(void** vtable) {
+    return PresentHook().InstallImageBackedVtable(vtable) ? 1 : 0;
+}
+EXPORT void TestSetPresentHookTargetSwapChain(void* swapChain) {
+    PresentHook().SetTargetSwapChain(static_cast<IDXGISwapChain*>(swapChain));
+}
+EXPORT void TestSetPresentHookCompanionWindow(void* hwnd) {
+    PresentHook().SetCompanionWindow(static_cast<HWND>(hwnd));
 }
 EXPORT int TestInstallDummyPresentHook() {
     return PresentHook().InstallViaDummySwapChain() ? 1 : 0;
@@ -849,17 +886,28 @@ static void __stdcall RenderEvent(int eventId) {
             lock.unlock(); error=runtime.Wait(&hmdPose); lock.lock();
         }
         diag.poseWaitError=error;
-        diag.completedPoseGeneration=generation; diag.completedPoseFrame=frame;
         renderStage=11;
         if(generation!=diag.generation || frame!=diag.frame || revision!=diag.textureRevision || !requestedValid) { Reject(BridgeStaleFrame); return; }
         const int status=PoseStatus(error,hmdPose);
         if(status!=BridgeOk) { Reject(status); return; }
-        waitedGeneration=generation; waitedFrame=frame; waitedRevision=revision;
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
+        waitedGeneration=generation; waitedFrame=frame; waitedRevision=revision;
         for(unsigned i=0;i<12;++i) fixturePose[i]=hmdPose.mDeviceToAbsoluteTracking.m[i/4][i%4];
 #else
-        if(PresentHook().NeedsInstall(PresentHookAutoDiscover)) {
+        const bool delayInstall=
+#ifdef UGEVR_NATIVE_CONTRACT_TEST
+            testDelayHookInstall.exchange(false, std::memory_order_acq_rel);
+#else
+            false;
+#endif
+        if(PresentHook().NeedsInstall(PresentHookAutoDiscover) || delayInstall) {
             lock.unlock();
+#ifdef UGEVR_NATIVE_CONTRACT_TEST
+            if(delayInstall) {
+                SetEvent(testHookInstallEntered);
+                WaitForSingleObject(testHookInstallRelease, INFINITE);
+            }
+#endif
             PresentHook().EnsureInstalledAndActive(device, thread, PresentHookAutoDiscover);
             lock.lock();
             if(generation!=diag.generation || frame!=diag.frame || revision!=diag.textureRevision || !requestedValid) {
@@ -868,6 +916,7 @@ static void __stdcall RenderEvent(int eventId) {
         } else {
             PresentHook().ActivateIfInstalled(device, thread);
         }
+        waitedGeneration=generation; waitedFrame=frame; waitedRevision=revision;
 #endif
         poseReady=true; diag.status=BridgeOk; return;
     }

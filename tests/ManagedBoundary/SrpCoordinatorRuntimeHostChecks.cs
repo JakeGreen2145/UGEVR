@@ -445,10 +445,62 @@ static class SrpCoordinatorRuntimeHostChecks
                 if (reentrantHost != null)
                     reentrantHost.Dispose();
             }
+
+            // 10. Regression: EyeNearClipScope effective near plane keeps union culling aligned with near-field eyes.
+            var clipCam = new Camera { nearClipPlane = 0.3f, farClipPlane = 100f };
+            using (var nearScope = new EyeNearClipScope(clipCam, 0.05, 1.0))
+            {
+                check(Math.Abs(nearScope.EffectiveNear - 0.05f) < 1e-5f,
+                    "EyeNearClipScope exposes effective clamped near plane before Apply()");
+                var nearLeft = new EyeFrustum(-0.05, 0.05, -0.05, 0.05, nearScope.EffectiveNear, clipCam.farClipPlane);
+                var nearRight = new EyeFrustum(-0.05, 0.05, -0.05, 0.05, nearScope.EffectiveNear, clipCam.farClipPlane);
+                var union = StereoUnionFrustumBuilder.Build(leftPose, nearLeft, rightPose, nearRight);
+                var nearPoint = new Position(0, 0, 0.1);
+                check(union.NearPlane.SignedDistance(nearPoint) >= 0.0,
+                    "Union frustum built from EyeNearClipScope.EffectiveNear encloses near-field geometry at z=0.1");
+            }
+
+            // 11. Regression: Throwing external renderer hooks never throw out of readiness getters or abort Dispose().
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUniversalRenderPipelineAsset();
+            var throwingSuppressor = new ThrowingShadowSuppressor();
+            var throwingHost = SrpCoordinatorRuntimeHost.CreateForTargets(
+                new SrpCoordinatorConfig(true, false, false, true),
+                CreateTargets(),
+                null,
+                shadowPassSuppressor: throwingSuppressor);
+            check(!throwingHost.ShadowBridgeReady,
+                "ShadowBridgeReady catches external suppressor IsReady exceptions and returns false");
+            bool disposeThrew = false;
+            try { throwingHost.Dispose(); }
+            catch { disposeThrew = true; }
+            check(!disposeThrew && !throwingHost.Active,
+                "Dispose isolates throwing renderer hooks and still completes coordinator teardown");
+
+            var lateThrowingSuppressor = new ThrowingShadowSuppressor { ThrowOnReady = false, ThrowOnSuppressed = true };
+            var lateThrowingHost = SrpCoordinatorRuntimeHost.CreateForTargets(
+                new SrpCoordinatorConfig(true, false, false, true),
+                CreateTargets(),
+                null,
+                shadowPassSuppressor: lateThrowingSuppressor);
+            bool lateDisposeThrew = false;
+            try { lateThrowingHost.Dispose(); }
+            catch { lateDisposeThrew = true; }
+            check(!lateDisposeThrew && !lateThrowingHost.Active,
+                "Dispose isolates throwing IsSuppressed getter and still completes teardown");
         }
         finally
         {
             UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = prevPipeline;
         }
+    }
+
+    sealed class ThrowingShadowSuppressor : ISrpShadowPassSuppressor
+    {
+        public bool ThrowOnReady = true;
+        public bool ThrowOnSuppressed = true;
+        public bool IsReady { get { if (ThrowOnReady) throw new InvalidOperationException("hook IsReady boom"); return true; } }
+        public bool IsSuppressed { get { if (ThrowOnSuppressed) throw new InvalidOperationException("hook IsSuppressed boom"); return true; } }
+        public bool SuppressRightEyeShadows(UnityEngine.Camera rightEyeCamera) { throw new InvalidOperationException("hook Suppress boom"); }
+        public void RestoreRightEyeShadows() { throw new InvalidOperationException("hook Restore boom"); }
     }
 }

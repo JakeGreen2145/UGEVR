@@ -125,6 +125,7 @@ class MockSwapChain final : public IDXGISwapChain1 {
     std::atomic<ULONG> refCount_{1};
 public:
     ID3D11Device* ownerDevice{};
+    HWND outputWindow{};
     bool exposeSwapChain1{true};
     HRESULT getDesc1Hr{S_OK};
     DXGI_SWAP_CHAIN_DESC1 desc1{};
@@ -206,7 +207,21 @@ public:
         if (pFullscreen) *pFullscreen = fullscreen;
         return S_OK;
     }
-    HRESULT STDMETHODCALLTYPE GetDesc(DXGI_SWAP_CHAIN_DESC*) override { return E_NOTIMPL; }
+    HRESULT STDMETHODCALLTYPE GetDesc(DXGI_SWAP_CHAIN_DESC* pDesc) override {
+        if (!pDesc) return E_POINTER;
+        ZeroMemory(pDesc, sizeof(*pDesc));
+        pDesc->BufferDesc.Width = desc1.Width;
+        pDesc->BufferDesc.Height = desc1.Height;
+        pDesc->BufferDesc.Format = desc1.Format;
+        pDesc->SampleDesc = desc1.SampleDesc;
+        pDesc->BufferUsage = desc1.BufferUsage;
+        pDesc->BufferCount = desc1.BufferCount;
+        pDesc->OutputWindow = outputWindow;
+        pDesc->Windowed = fullscreen == FALSE;
+        pDesc->SwapEffect = desc1.SwapEffect;
+        pDesc->Flags = desc1.Flags;
+        return S_OK;
+    }
     HRESULT STDMETHODCALLTYPE ResizeBuffers(UINT, UINT, UINT, DXGI_FORMAT, UINT) override { return E_NOTIMPL; }
     HRESULT STDMETHODCALLTYPE ResizeTarget(const DXGI_MODE_DESC*) override { return E_NOTIMPL; }
     HRESULT STDMETHODCALLTYPE GetContainingOutput(IDXGIOutput**) override { return E_NOTIMPL; }
@@ -260,13 +275,23 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
     auto configure = Load<void (*)(int, int, int, int, int)>(dll, "TestConfigureRuntime");
     auto claim = Load<int (__cdecl*)(uint64_t, uint64_t, int)>(dll, "ClaimNextPose");
     auto setEnabled = Load<int (*)(int)>(dll, "SetPresentHookEnabled");
+    auto setPacingEnabled = Load<int (*)(int)>(dll, "SetPresentHookPacingEnabled");
+    auto getPacingEnabled = Load<int (*)()>(dll, "GetPresentHookPacingEnabled");
     auto hookStatus = Load<int (*)()>(dll, "GetPresentHookStatus");
     auto installOnSc = Load<int (*)(void*)>(dll, "TestInstallPresentHookOnSwapChain");
+    auto installImageVtable = Load<int (*)(void**)>(dll, "TestInstallImageBackedVtable");
+    auto setTargetSc = Load<void (*)(void*)>(dll, "TestSetPresentHookTargetSwapChain");
+    auto setCompanionHwnd = Load<void (*)(void*)>(dll, "TestSetPresentHookCompanionWindow");
     auto installDummy = Load<int (*)()>(dll, "TestInstallDummyPresentHook");
     auto uninstall = Load<void (*)()>(dll, "TestUninstallPresentHook");
     auto setHandoffCb = Load<void (*)(void (__cdecl*)(void*), void*)>(dll, "TestSetPostPresentHandoffCallback");
     auto handoffCalls = Load<uint64_t (*)()>(dll, "TestGetPostPresentHandoffCalls");
     auto resetHandoff = Load<void (*)()>(dll, "TestResetPostPresentHandoffCalls");
+    auto waitPose = Load<int (__cdecl*)(uint64_t, uint64_t, int)>(dll, "WaitForPoseCompletion");
+    auto bridgeStatus = Load<int (*)()>(dll, "GetBridgeStatus");
+    auto blockInstall = Load<void (*)()>(dll, "TestBlockNextPresentHookInstall");
+    auto waitInstallBlocked = Load<int (*)(int)>(dll, "TestWaitForBlockedPresentHookInstall");
+    auto unblockInstall = Load<void (*)()>(dll, "TestUnblockPresentHookInstall");
 
     ID3D11Device* otherDevice = nullptr;
     ID3D11DeviceContext* otherContext = nullptr;
@@ -278,15 +303,31 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
     setHandoffCb(&RecordHandoffEvent, &events);
     resetHandoff();
 
+    using CreateWindowExWFn = HWND (WINAPI*)(DWORD, LPCWSTR, LPCWSTR, DWORD, int, int, int, int, HWND, HMENU, HINSTANCE, LPVOID);
+    using DestroyWindowFn = BOOL (WINAPI*)(HWND);
+    HMODULE user32 = LoadLibraryW(L"user32.dll");
+    Check(user32 != nullptr, "load user32.dll for test HWNDs");
+    auto createWindowExW = reinterpret_cast<CreateWindowExWFn>(GetProcAddress(user32, "CreateWindowExW"));
+    auto destroyWindow = reinterpret_cast<DestroyWindowFn>(GetProcAddress(user32, "DestroyWindow"));
+    Check(createWindowExW != nullptr && destroyWindow != nullptr, "resolve user32 window functions");
+    HWND mainTestHwnd = createWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, nullptr, nullptr);
+    HWND auxTestHwnd = createWindowExW(0, L"STATIC", L"", WS_POPUP, 0, 0, 1, 1, nullptr, nullptr, nullptr, nullptr);
+    Check(mainTestHwnd != nullptr && auxTestHwnd != nullptr && mainTestHwnd != auxTestHwnd,
+          "create distinct test HWNDs for companion swapchain filtering");
     MockSwapChain mock(device);
+    MockSwapChain auxSameDeviceMock(device);
     MockSwapChain otherMock(otherDevice);
+    mock.outputWindow = mainTestHwnd;
+    auxSameDeviceMock.outputWindow = auxTestHwnd;
     mock.eventLog = &events;
+    auxSameDeviceMock.eventLog = &events;
     otherMock.eventLog = &events;
 
     void** vtable = *reinterpret_cast<void***>(&mock);
     void* origSlot = vtable[8];
 
     Check(hookStatus() == 0, "present hook inactive before install");
+    Check(getPacingEnabled() == 0, "present hook pacing override defaults to disabled until managed ownership");
     Check(installOnSc(static_cast<IDXGISwapChain*>(&mock)) == 1, "install present hook on mock swapchain");
     Check(vtable[8] != origSlot, "vtable slot 8 patched");
 
@@ -300,10 +341,26 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
     configure(1, 0, 1, 0, 0);
     set(left, right);
 
+    // 0. Default unowned pacing: non-prefetched event 1 still delivers PostPresentHandoff
+    //    strictly after origPresent, while leaving desktop syncInterval and flags unmodified.
+    frame(18, 1); event(0); event(1);
+    Check(hookStatus() == 1 && getPacingEnabled() == 0, "present hook active with pacing unowned");
+    mock.calls.clear(); events.clear();
+    Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "unowned pacing present");
+    Check(mock.calls.size() == 1 && mock.calls[0].syncInterval == 1 && mock.calls[0].flags == 0,
+          "unowned pacing preserves game SyncInterval and flags");
+    Check(events.size() == 3 && events[0] == "present:begin" && events[1] == "present:end" && events[2] == "handoff",
+          "unowned pacing still runs PostPresentHandoff strictly after origPresent");
+    Check(handoffCalls() == 1, "exactly one PostPresentHandoff with unowned pacing");
+    resetHandoff();
+
+    // Grant managed pacing ownership for the pacing override matrix.
+    Check(setPacingEnabled(1) == 1 && getPacingEnabled() == 1, "managed pacing ownership enables native pacing override");
+
     // 1. Non-prefetched event 1 + flip + ALLOW_TEARING + windowed:
     //    always-forwards origPresent, SyncInterval -> 0, ALLOW_TEARING added,
     //    PostPresentHandoff fired strictly AFTER origPresent returns.
-    frame(18, 1); event(0); event(1);
+    frame(18, 2); event(0); event(1);
     Check(hookStatus() == 1, "present hook active after submit");
     mock.calls.clear(); events.clear();
     Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "active flip tearing present");
@@ -324,7 +381,7 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
     // 2. Unity 2019 Firewatch case: blt DISCARD without DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING.
     mock.desc1.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
     mock.desc1.Flags = 0;
-    frame(18, 2); event(0); event(1);
+    frame(18, 3); event(0); event(1);
     mock.calls.clear(); events.clear();
     Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "firewatch blt present");
     Check(mock.calls.size() == 1 && mock.calls[0].syncInterval == 0 && mock.calls[0].flags == 0,
@@ -381,7 +438,7 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
     mock.getDesc1Hr = S_OK;
 
     // 8. DXGI_PRESENT_TEST: still forwards origPresent, no ALLOW_TEARING, does NOT consume PostPresentHandoff.
-    frame(18, 3); event(0); event(1);
+    frame(18, 4); event(0); event(1);
     const uint64_t handoffsBeforeTest = handoffCalls();
     mock.calls.clear(); events.clear();
     Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, DXGI_PRESENT_TEST) == S_OK, "DXGI_PRESENT_TEST forwarded");
@@ -396,7 +453,7 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
           "pending PostPresentHandoff delivered after real present");
 
     // 9. DXGI_ERROR_INVALID_CALL fail-closed fallback retries without ALLOW_TEARING.
-    frame(18, 4); event(0); event(1);
+    frame(18, 5); event(0); event(1);
     mock.failAllowTearingOnce = true;
     mock.calls.clear(); events.clear();
     const uint64_t handoffsBeforeFallback = handoffCalls();
@@ -410,7 +467,7 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
 
     // 10. Prefetched event 6 (SubmitAndWaitForNextPose) does NOT invoke PostPresentHandoff,
     //     but still overrides SyncInterval -> 0 + safe ALLOW_TEARING.
-    frame(18, 5); event(0); event(SubmitAndWaitForNextPose);
+    frame(18, 6); event(0); event(SubmitAndWaitForNextPose);
     const uint64_t handoffsBeforePrefetch = handoffCalls();
     mock.calls.clear();
     Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "prefetched submit present");
@@ -420,7 +477,7 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
           "prefetched event 6 paces Present without redundant PostPresentHandoff");
 
     // 11. Failed event 1 does NOT queue PostPresentHandoff.
-    Check(claim(18, 6, 0) == 1, "claim prefetched pose");
+    Check(claim(18, 7, 0) == 1, "claim prefetched pose");
     configure(1, 0, 1, 0, 104);
     event(1);
     mock.calls.clear();
@@ -429,8 +486,8 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
     configure(1, 0, 1, 0, 0);
 
     // 12. Next event 0 clears unconsumed pending PostPresentHandoff.
-    frame(18, 7); event(0); event(1);
-    frame(18, 8); event(0);
+    frame(18, 8); event(0); event(1);
+    frame(18, 9); event(0);
     mock.calls.clear();
     Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "present after event 0 cleared stale handoff");
     Check(handoffCalls() == handoffsBeforePrefetch, "event 0 clears stale pending PostPresentHandoff");
@@ -456,7 +513,7 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
           "matching render thread and device receives queued handoff");
 
     // 14. Re-entrancy inside origPresent passes nested call untouched without premature handoff.
-    frame(18, 9); event(0); event(1);
+    frame(18, 10); event(0); event(1);
     mock.triggerReentrancy = true;
     mock.calls.clear(); events.clear();
     const uint64_t handoffsBeforeReentrant = handoffCalls();
@@ -470,11 +527,66 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
           events[2] == "present:end" && events[3] == "present:end" && events[4] == "handoff",
           "reentrant Present is guarded and fires PostPresentHandoff only after outer return");
 
-    // 15. Drain (event 3) clears pending handoff, deactivates, and atomically restores vtable slot 8.
-    frame(18, 10); event(0); event(1);
+    // 14b. Same-device auxiliary swapchain (same render thread & ID3D11Device) is NOT paced
+    //      and does NOT consume PostPresentHandoff — both under explicit targetSwapChain and companion HWND modes.
+    frame(18, 11); event(0); event(1);
+    const uint64_t handoffsBeforeAux = handoffCalls();
+    auxSameDeviceMock.calls.clear(); mock.calls.clear(); events.clear();
+    Check(static_cast<IDXGISwapChain*>(&auxSameDeviceMock)->Present(1, 0) == S_OK, "same-device aux present");
+    Check(auxSameDeviceMock.calls.size() == 1 && auxSameDeviceMock.calls[0].syncInterval == 1 &&
+          auxSameDeviceMock.calls[0].flags == 0 && handoffCalls() == handoffsBeforeAux,
+          "same-device auxiliary swapchain passes through unmodified and preserves pending handoff");
+    Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "companion swapchain consumes handoff");
+    Check(mock.calls.size() == 1 && mock.calls[0].syncInterval == 0 && handoffCalls() == handoffsBeforeAux + 1,
+          "companion swapchain receives queued handoff after aux swapchain");
+
+    // Verify companion-HWND matching when targetSwapChain is cleared (auto-discovery mode).
+    setTargetSc(nullptr);
+    setCompanionHwnd(mock.outputWindow);
+    frame(18, 12); event(0); event(1);
+    auxSameDeviceMock.calls.clear(); mock.calls.clear();
+    Check(static_cast<IDXGISwapChain*>(&auxSameDeviceMock)->Present(1, 0) == S_OK, "hwnd-filtered aux present");
+    Check(auxSameDeviceMock.calls.size() == 1 && auxSameDeviceMock.calls[0].syncInterval == 1 &&
+          auxSameDeviceMock.calls[0].flags == 0 && handoffCalls() == handoffsBeforeAux + 1,
+          "auxiliary HWND swapchain is bypassed under companion-window filtering");
+    Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "hwnd-filtered companion present");
+    Check(mock.calls.size() == 1 && mock.calls[0].syncInterval == 0 && handoffCalls() == handoffsBeforeAux + 2,
+          "matching companion HWND swapchain is paced and receives handoff");
+    setTargetSc(static_cast<IDXGISwapChain*>(&mock));
+    setCompanionHwnd(nullptr);
+
+    // 14c. Failed Present (DXGI_ERROR_WAS_STILL_DRAWING / DXGI_ERROR_DEVICE_REMOVED) never invokes PostPresentHandoff.
+    frame(18, 13); event(0); event(1);
+    const uint64_t handoffsBeforeFailedPresent = handoffCalls();
+    mock.presentHr = DXGI_ERROR_WAS_STILL_DRAWING;
+    mock.calls.clear(); events.clear();
+    Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == DXGI_ERROR_WAS_STILL_DRAWING, "still-drawing present");
+    Check(handoffCalls() == handoffsBeforeFailedPresent,
+          "DXGI_ERROR_WAS_STILL_DRAWING does not invoke PostPresentHandoff");
+    mock.presentHr = DXGI_ERROR_DEVICE_REMOVED;
+    Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == DXGI_ERROR_DEVICE_REMOVED, "device-removed present");
+    Check(handoffCalls() == handoffsBeforeFailedPresent,
+          "DXGI_ERROR_DEVICE_REMOVED does not invoke PostPresentHandoff");
+    mock.presentHr = S_OK;
+    Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "recovered present delivers handoff");
+    Check(handoffCalls() == handoffsBeforeFailedPresent + 1,
+          "subsequent S_OK Present delivers preserved PostPresentHandoff");
+
+    // 14d. Reversible pacing release leaves PostPresentHandoff working while restoring desktop syncInterval.
+    frame(18, 14); event(0); event(1);
+    Check(setPacingEnabled(0) == 0 && getPacingEnabled() == 0, "release managed pacing ownership");
+    mock.calls.clear();
+    Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "present after pacing release");
+    Check(mock.calls.size() == 1 && mock.calls[0].syncInterval == 1 && mock.calls[0].flags == 0 &&
+          handoffCalls() == handoffsBeforeFailedPresent + 2,
+          "releasing pacing restores desktop syncInterval while keeping handoff independent");
+    Check(setPacingEnabled(1) == 1, "re-enable pacing for drain test");
+
+    // 15. Drain (event 3) clears pending handoff, pacing override, deactivates, and atomically restores vtable slot 8.
+    frame(18, 15); event(0); event(1);
     const uint64_t handoffsBeforeDrain = handoffCalls();
     event(3);
-    Check(hookStatus() == 0, "drain deactivates present hook");
+    Check(hookStatus() == 0 && getPacingEnabled() == 0, "drain deactivates present hook and pacing override");
     Check(vtable[8] == origSlot, "drain restores vtable slot 8");
     mock.calls.clear();
     Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "post-drain present");
@@ -514,6 +626,7 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
     Check(vtable[8] == reinterpret_cast<void*>(&ThirdPartyChainedPresent),
           "reinstall does not overwrite external hook or form cycle");
     frame(21, 1); set(left, right); event(0); event(1);
+    Check(setPacingEnabled(1) == 1, "re-enable pacing after re-activation");
     mock.calls.clear(); events.clear();
     Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "re-activated chained present");
     Check(gThirdPartyCalls == 2 && mock.calls.size() == 1 &&
@@ -528,11 +641,37 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
     uninstall();
     Check(vtable[8] == origSlot, "vtable restored after third-party unhooked");
 
-    // 18. Real DXGI dummy swapchain discovery and clean restoration.
+    // 18. Heap-allocated (MEM_PRIVATE) vtable is rejected by image-backed discovery;
+    //     real DXGI dummy swapchain discovery (MEM_IMAGE) succeeds and restores cleanly.
+    std::vector<void*> heapVtable(16, reinterpret_cast<void*>(&ThirdPartyChainedPresent));
+    Check(installImageVtable(heapVtable.data()) == 0,
+          "image-backed vtable discovery refuses per-instance heap/private vtables");
     Check(installDummy() == 1, "dummy DXGI swapchain vtable discovery succeeds");
     uninstall();
 
+    // 19. Delayed hook installation during event 0 must NOT publish pose completion early.
+    frame(22, 1); set(left, right);
+    blockInstall();
+    bool sawEarlyCompletion = false;
+    int concurrentStatus = BridgeNotReady;
+    bool finalWaitOk = false;
+    std::thread poseWaiter([&] {
+        Check(waitInstallBlocked(2000) == 1, "event 0 entered delayed hook install window");
+        sawEarlyCompletion = waitPose(22, 1, 5) != 0;
+        unblockInstall();
+        finalWaitOk = waitPose(22, 1, 15) == 1;
+        concurrentStatus = bridgeStatus();
+    });
+    event(0);
+    poseWaiter.join();
+    Check(!sawEarlyCompletion && finalWaitOk && concurrentStatus == BridgeOk,
+          "WaitForPoseCompletion never observes premature status before hook install finishes");
+    event(3);
+
     setHandoffCb(nullptr, nullptr);
+    destroyWindow(auxTestHwnd);
+    destroyWindow(mainTestHwnd);
+    FreeLibrary(user32);
     left->Release();
     right->Release();
     otherContext->Release();
@@ -553,7 +692,9 @@ int main(int argc,char** argv) {
         Load<WaitPose>(shipping,"ClaimNextPose");
         auto shippingHookStatus=Load<int (*)()>(shipping,"GetPresentHookStatus");
         Load<int (*)(int)>(shipping,"SetPresentHookEnabled");
-        Check(shippingHookStatus()==0,"shipping present hook inactive before VR frames");
+        Load<int (*)(int)>(shipping,"SetPresentHookPacingEnabled");
+        auto shippingHookPacing=Load<int (*)()>(shipping,"GetPresentHookPacingEnabled");
+        Check(shippingHookStatus()==0 && shippingHookPacing()==0,"shipping present hook inactive and pacing disabled before VR frames");
         FreeLibrary(shipping);
         HMODULE dll=LoadLibraryA(argv[1]); Check(dll!=nullptr,"load test DLL");
         auto waitPose=Load<WaitPose>(dll,"WaitForPoseCompletion");
