@@ -640,29 +640,9 @@ namespace Ugevr
     {
         static HdrpShadowPassSuppressor activeInstance;
         readonly SrpShadowCapture capture;
-        readonly ISrpHookBackend hookBackend;
+        readonly SrpHookSet hooks;
         readonly bool isRenderGraphMode;
         readonly bool isCameraRelative;
-
-        // HDRP 7 non-RenderGraph patched methods
-        readonly MethodInfo renderShadowMapsMethod;
-        readonly MethodInfo renderShadowsMethod;
-        readonly MethodInfo syncDataMethod;
-        readonly bool renderShadowsPatched;
-        readonly bool syncDataPatched;
-        readonly bool renderShadowMapsPatched;
-
-        // HDRP 14 RenderGraph patched methods
-        readonly MethodInfo rgExecuteMethod;
-        readonly MethodInfo rgPrepareGpuShadowDatasMethod;
-        readonly MethodInfo rgRenderShadowsMethod;
-        readonly MethodInfo rgAtlasRenderShadowMapsMethod;
-        readonly MethodInfo rgAtlasRenderShadowMapsFuncMethod;
-        readonly bool rgExecutePatched;
-        readonly bool rgPrepareGpuPatched;
-        readonly bool rgRenderShadowsPatched;
-        readonly bool rgAtlasRenderShadowMapsPatched;
-        readonly bool rgAtlasRenderFuncPatched;
 
         readonly Func<object, Camera> getHdCamera;
         readonly Func<object, Vector3> getHdCameraWorldPos;
@@ -789,14 +769,7 @@ namespace Ugevr
             Type hdShaderConfigTypeOverride = null)
         {
             if (pipelineAsset == null) return null;
-            if (activeInstance != null)
-            {
-                if (logWarning != null)
-                    logWarning("HDRP shadow suppressor already installed; refusing duplicate install.");
-                return null;
-            }
-
-            try
+            return SrpHookSet.TryInstall(activeInstance, "HDRP shadow suppressor", logWarning, () =>
             {
                 var asm = pipelineAsset.GetType().Assembly;
                 Type hdrpType = hdRenderPipelineTypeOverride ??
@@ -810,21 +783,9 @@ namespace Ugevr
                 if (hdrpType == null || mgrType == null || hdCamType == null || shaderConfigType == null)
                     return null;
 
-                var suppressor = new HdrpShadowPassSuppressor(
+                return new HdrpShadowPassSuppressor(
                     pipelineAsset, hookBackendOverride, hdrpType, mgrType, hdCamType, shaderConfigType);
-                if (!suppressor.IsReady)
-                {
-                    suppressor.Dispose();
-                    return null;
-                }
-                return suppressor;
-            }
-            catch (Exception ex)
-            {
-                if (logWarning != null)
-                    logWarning("HDRP shadow suppressor failed closed during install: " + ex.Message);
-                return null;
-            }
+            }, result => result.IsReady);
         }
 
         HdrpShadowPassSuppressor(
@@ -879,9 +840,9 @@ namespace Ugevr
                 return;
 
             // Try non-RenderGraph HDRP 7 path first.
-            renderShadowMapsMethod = FindFourArgShadowMethod(hdrpType, "RenderShadowMaps", hdCamType, instAny);
-            renderShadowsMethod = FindFourArgShadowMethod(mgrType, "RenderShadows", hdCamType, instAny);
-            syncDataMethod = mgrType.GetMethod("SyncData", instAny, null, Type.EmptyTypes, null);
+            var renderShadowMapsMethod = FindFourArgShadowMethod(hdrpType, "RenderShadowMaps", hdCamType, instAny);
+            var renderShadowsMethod = FindFourArgShadowMethod(mgrType, "RenderShadows", hdCamType, instAny);
+            var syncDataMethod = mgrType.GetMethod("SyncData", instAny, null, Type.EmptyTypes, null);
             var bindResourcesMethod = FindSingleArgMethod(mgrType, "BindResources", instAny);
             var prepareParams = SrpReflection.FindSingleMethodByName(hdrpType, "PrepareShadowGlobalParameters", instAny);
             var pushParams = SrpReflection.FindSingleMethodByName(
@@ -914,7 +875,7 @@ namespace Ugevr
                 if (!BindHdrpCullingResultsHooks(cullResultsType, cullResultsByRef, out beforeRender, out afterRender))
                     return;
 
-                hookBackend = hookBackendOverride ?? new HarmonySrpHookBackend("dev.ugevr.srp.hdrp.shadow." + Guid.NewGuid().ToString("N"));
+                hooks = new SrpHookSet(hookBackendOverride, "hdrp.shadow");
                 activeInstance = this;
 
                 try
@@ -925,20 +886,16 @@ namespace Ugevr
                         : null;
                     var afterShadowMaps = typeof(HdrpShadowPassSuppressor).GetMethod("AfterRenderShadowMaps", BindingFlags.Static | BindingFlags.NonPublic);
 
-                    hookBackend.Patch(renderShadowsMethod, beforeRender, afterRender, null, null);
-                    renderShadowsPatched = true;
-                    hookBackend.Patch(syncDataMethod, beforeSync, afterSync, null, null);
-                    syncDataPatched = true;
-                    hookBackend.Patch(renderShadowMapsMethod, null, null, null, afterShadowMaps);
-                    renderShadowMapsPatched = true;
+                    hooks.Patch(renderShadowsMethod, beforeRender, afterRender);
+                    hooks.Patch(syncDataMethod, beforeSync, afterSync);
+                    hooks.Patch(renderShadowMapsMethod, finalizer: afterShadowMaps);
 
                     ready = true;
                 }
                 catch
                 {
-                    UnpatchAllSafe();
-                    activeInstance = null;
-                    ready = false;
+                    Dispose();
+                    throw;
                 }
                 return;
             }
@@ -951,8 +908,8 @@ namespace Ugevr
             bufferAdapter = HdrpShadowBufferAdapter.TryCreate(mgrType, true);
             if (bufferAdapter == null) return;
 
-            rgExecuteMethod = FindExecuteWithRenderGraphMethod(hdrpType, instAny);
-            rgPrepareGpuShadowDatasMethod = FindPrepareGpuShadowDatasMethod(mgrType, hdCamType, instAny);
+            var rgExecuteMethod = FindExecuteWithRenderGraphMethod(hdrpType, instAny);
+            var rgPrepareGpuShadowDatasMethod = FindPrepareGpuShadowDatasMethod(mgrType, hdCamType, instAny);
             var pushGlobalMethod = FindSingleArgMethod(mgrType, "PushGlobalParameters", instAny);
             if (rgExecuteMethod == null || rgPrepareGpuShadowDatasMethod == null || pushGlobalMethod == null)
                 return;
@@ -964,11 +921,11 @@ namespace Ugevr
             if (rgCullType == null || !rgCullType.IsValueType)
                 return;
 
-            rgRenderShadowsMethod = FindRenderGraphRenderShadowsMethod(mgrType, hdCamType, rgCullType, instAny);
+            var rgRenderShadowsMethod = FindRenderGraphRenderShadowsMethod(mgrType, hdCamType, rgCullType, instAny);
             if (rgRenderShadowsMethod == null) return;
 
             // Walk HDShadowAtlas hierarchy (HDDynamicShadowAtlas : HDShadowAtlas) for RenderShadowMaps + shared/blur metadata.
-            Type atlasDeclType = FindAtlasRenderShadowMapsMethod(cascadeAtlasField.FieldType, rgCullType, out rgAtlasRenderShadowMapsMethod);
+            Type atlasDeclType = FindAtlasRenderShadowMapsMethod(cascadeAtlasField.FieldType, rgCullType, out var rgAtlasRenderShadowMapsMethod);
             if (atlasDeclType == null || rgAtlasRenderShadowMapsMethod == null)
                 return;
 
@@ -986,7 +943,7 @@ namespace Ugevr
 
             // Dynamically discover the RenderGraph RenderFunc<RenderShadowMapsPassData> lambda via IL ldftn scan.
             FieldInfo passDataShadowReqsField = null;
-            rgAtlasRenderShadowMapsFuncMethod = HdrpMethodBodyScanner.FindUniqueLdftnTarget(
+            var rgAtlasRenderShadowMapsFuncMethod = HdrpMethodBodyScanner.FindUniqueLdftnTarget(
                 rgAtlasRenderShadowMapsMethod,
                 candidate =>
                 {
@@ -1013,7 +970,7 @@ namespace Ugevr
             if (!BindHdrpPrepareGpuHook(rgCullType, rgCullByRef, out afterPrepareGpu))
                 return;
 
-            hookBackend = hookBackendOverride ?? new HarmonySrpHookBackend("dev.ugevr.srp.hdrp.rgshadow." + Guid.NewGuid().ToString("N"));
+            hooks = new SrpHookSet(hookBackendOverride, "hdrp.rgshadow");
             activeInstance = this;
 
             try
@@ -1026,24 +983,18 @@ namespace Ugevr
                 var finalizeAtlasRenderFunc = typeof(HdrpShadowPassSuppressor).GetMethod("FinalizeAtlasRenderShadowMapsFunc", BindingFlags.Static | BindingFlags.NonPublic);
                 var afterExecuteRg = typeof(HdrpShadowPassSuppressor).GetMethod("AfterExecuteWithRenderGraph", BindingFlags.Static | BindingFlags.NonPublic);
 
-                hookBackend.Patch(rgPrepareGpuShadowDatasMethod, null, afterPrepareGpu, null, null);
-                rgPrepareGpuPatched = true;
-                hookBackend.Patch(rgRenderShadowsMethod, beforeRenderRg, afterRenderRg, null, null);
-                rgRenderShadowsPatched = true;
-                hookBackend.Patch(rgAtlasRenderShadowMapsMethod, null, afterAtlasRenderMaps, null, null);
-                rgAtlasRenderShadowMapsPatched = true;
-                hookBackend.Patch(rgAtlasRenderShadowMapsFuncMethod, beforeAtlasRenderFunc, afterAtlasRenderFunc, null, finalizeAtlasRenderFunc);
-                rgAtlasRenderFuncPatched = true;
-                hookBackend.Patch(rgExecuteMethod, null, null, null, afterExecuteRg);
-                rgExecutePatched = true;
+                hooks.Patch(rgPrepareGpuShadowDatasMethod, postfix: afterPrepareGpu);
+                hooks.Patch(rgRenderShadowsMethod, beforeRenderRg, afterRenderRg);
+                hooks.Patch(rgAtlasRenderShadowMapsMethod, postfix: afterAtlasRenderMaps);
+                hooks.Patch(rgAtlasRenderShadowMapsFuncMethod, beforeAtlasRenderFunc, afterAtlasRenderFunc, finalizer: finalizeAtlasRenderFunc);
+                hooks.Patch(rgExecuteMethod, finalizer: afterExecuteRg);
 
                 ready = true;
             }
             catch
             {
-                UnpatchAllSafe();
-                activeInstance = null;
-                ready = false;
+                Dispose();
+                throw;
             }
         }
 
@@ -1106,9 +1057,12 @@ namespace Ugevr
             if (disposed) return;
             disposed = true;
             ready = false;
-            RestoreRightEyeShadows();
-            UnpatchAllSafe();
-            if (ReferenceEquals(activeInstance, this)) activeInstance = null;
+            try { RestoreRightEyeShadows(); }
+            finally
+            {
+                hooks?.Dispose();
+                if (ReferenceEquals(activeInstance, this)) activeInstance = null;
+            }
         }
 
         Camera CameraOf(object hdCamera)
@@ -1441,26 +1395,6 @@ namespace Ugevr
             if (inst != null && (inst.graph != GraphStage.Idle || __exception != null))
                 inst.Discard(inst.graph != GraphStage.Idle || inst.capture.Generation != 0);
             return __exception;
-        }
-
-        void UnpatchAllSafe()
-        {
-            if (hookBackend == null) return;
-            TryUnpatch(renderShadowsPatched, renderShadowsMethod);
-            TryUnpatch(syncDataPatched, syncDataMethod);
-            TryUnpatch(renderShadowMapsPatched, renderShadowMapsMethod);
-            TryUnpatch(rgPrepareGpuPatched, rgPrepareGpuShadowDatasMethod);
-            TryUnpatch(rgRenderShadowsPatched, rgRenderShadowsMethod);
-            TryUnpatch(rgAtlasRenderShadowMapsPatched, rgAtlasRenderShadowMapsMethod);
-            TryUnpatch(rgAtlasRenderFuncPatched, rgAtlasRenderShadowMapsFuncMethod);
-            TryUnpatch(rgExecutePatched, rgExecuteMethod);
-        }
-
-        void TryUnpatch(bool patched, MethodInfo method)
-        {
-            if (!patched || method == null) return;
-            try { hookBackend.Unpatch(method); }
-            catch { }
         }
 
         static bool IsFinite(Vector3 v)
@@ -2072,14 +2006,7 @@ namespace Ugevr
             Type xrPassTypeOverride = null)
         {
             if (pipelineAsset == null) return null;
-            if (activeInstance != null)
-            {
-                if (logWarning != null)
-                    logWarning("HDRP cull bridge already installed; refusing duplicate install.");
-                return null;
-            }
-
-            try
+            return SrpHookSet.TryInstall(activeInstance, "HDRP cull bridge", logWarning, () =>
             {
                 var asm = pipelineAsset.GetType().Assembly;
                 Type hdrpType = hdRenderPipelineTypeOverride ??
@@ -2096,20 +2023,8 @@ namespace Ugevr
                 if (hdrpType == null || hdCamType == null || xrSystemType == null || xrPassType == null)
                     return null;
 
-                var bridge = new HdrpCullResultsBridge(pipelineAsset, hookBackendOverride, hdrpType, hdCamType, xrSystemType, xrPassType);
-                if (!bridge.IsValid)
-                {
-                    bridge.Dispose();
-                    return null;
-                }
-                return bridge;
-            }
-            catch (Exception ex)
-            {
-                if (logWarning != null)
-                    logWarning("HDRP cull bridge failed closed during install: " + ex.Message);
-                return null;
-            }
+                return new HdrpCullResultsBridge(pipelineAsset, hookBackendOverride, hdrpType, hdCamType, xrSystemType, xrPassType);
+            }, result => result.IsValid);
         }
 
         HdrpCullResultsBridge(

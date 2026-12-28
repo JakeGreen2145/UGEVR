@@ -106,14 +106,7 @@ namespace Ugevr
         {
             if (pipelineAsset == null || shadowGlobalBridge == null || !shadowGlobalBridge.IsValid)
                 return null;
-            if (activeInstance != null)
-            {
-                if (logWarning != null)
-                    logWarning("URP shadow suppressor already installed; refusing duplicate install.");
-                return null;
-            }
-
-            try
+            return SrpHookSet.TryInstall(activeInstance, "URP shadow suppressor", logWarning, () =>
             {
                 var asm = pipelineAsset.GetType().Assembly;
                 Type mainType = mainLightPassTypeOverride ??
@@ -121,26 +114,13 @@ namespace Ugevr
                 if (mainType == null)
                     return null;
 
-                var instance = new UrpShadowPassSuppressor(
+                return new UrpShadowPassSuppressor(
                     pipelineAsset,
                     shadowGlobalBridge,
                     hookBackendOverride,
                     mainType,
                     renderPipelineManagerTypeOverride);
-
-                if (!instance.IsReady)
-                {
-                    instance.Dispose();
-                    return null;
-                }
-                return instance;
-            }
-            catch (Exception ex)
-            {
-                if (logWarning != null)
-                    logWarning("URP shadow suppressor failed closed during install: " + ex.Message);
-                return null;
-            }
+            }, result => result.IsReady);
         }
 
         UrpShadowPassSuppressor(
@@ -284,11 +264,13 @@ namespace Ugevr
             if (disposed) return;
             disposed = true;
             ready = false;
-            RestoreRightEyeShadows();
-            try { cameraEvents?.Dispose(); } catch { }
-            hooks?.Dispose();
-            if (ReferenceEquals(activeInstance, this))
-                activeInstance = null;
+            try { RestoreRightEyeShadows(); }
+            finally
+            {
+                try { cameraEvents?.Dispose(); } catch { }
+                hooks?.Dispose();
+                if (ReferenceEquals(activeInstance, this)) activeInstance = null;
+            }
         }
 
         // Nested probes must not consume or replace another camera's capture.
@@ -690,14 +672,7 @@ namespace Ugevr
             Type modernXrPassTypeOverride = null)
         {
             if (pipelineAsset == null) return null;
-            if (activeInstance != null)
-            {
-                if (logWarning != null)
-                    logWarning("URP cull bridge already installed; refusing duplicate install.");
-                return null;
-            }
-
-            try
+            return SrpHookSet.TryInstall(activeInstance, "URP cull bridge", logWarning, () =>
             {
                 var urpAsm = pipelineAsset.GetType().Assembly;
                 Type urpType = universalRenderPipelineTypeOverride ??
@@ -724,7 +699,7 @@ namespace Ugevr
                 Type xrPassType = modernXrPassTypeOverride ??
                                   UnityPipelineAccess.FindLoadedType("UnityEngine.Experimental.Rendering.XRPass");
 
-                var bridge = new UrpCullResultsBridge(
+                return new UrpCullResultsBridge(
                     pipelineAsset,
                     hookBackendOverride,
                     urpType,
@@ -734,20 +709,7 @@ namespace Ugevr
                     camType,
                     xrSystemType,
                     xrPassType);
-
-                if (!bridge.IsValid)
-                {
-                    bridge.Dispose();
-                    return null;
-                }
-                return bridge;
-            }
-            catch (Exception ex)
-            {
-                if (logWarning != null)
-                    logWarning("URP cull bridge failed closed during install: " + ex.Message);
-                return null;
-            }
+            }, result => result.IsValid);
         }
 
         UrpCullResultsBridge(
