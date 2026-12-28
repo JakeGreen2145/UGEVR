@@ -236,6 +236,10 @@ private:
     using VoidCallFn = void (*)(void*);
     using GetPtrFn = void* (*)(void*);
 
+    template<class Result, class Fn>
+    Il2CppRuntimeStatus ReadProperty(const Il2CppRenderTextureHandle& handle,
+        Il2CppClass* requiredClass, Fn getter, Result* output) const noexcept;
+
     Il2CppRuntimeStatus ValidateAndResolveTarget(
         const Il2CppRenderTextureHandle& handle,
         Il2CppClass* requiredClass,

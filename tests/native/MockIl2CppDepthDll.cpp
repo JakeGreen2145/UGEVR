@@ -15,6 +15,10 @@
 
 #define MOCK_EXPORT extern "C" __declspec(dllexport)
 
+#define MOCK_HANDLE_CAPACITY 128u
+#define MOCK_REUSE_FIRST_HANDLE
+#include "MockIl2CppHandles.h"
+
 namespace {
 
 struct MockDomain { int id; };
@@ -98,10 +102,6 @@ constexpr size_t kMaxExtraCams = 40u;
 MockNativeCamera g_extraNativeCams[kMaxExtraCams]{};
 MockUnityObject g_extraCamObjs[kMaxExtraCams]{};
 
-constexpr size_t kMaxGcSlots = 128u;
-MockUnityObject* g_gcSlots[kMaxGcSlots]{};
-std::atomic<uint32_t> g_activeGcHandles{0u};
-std::atomic<uint32_t> g_freeGcHandleCalls{0u};
 std::atomic<uint32_t> g_stringNewCalls{0u};
 std::atomic<uint32_t> g_propertyToIdCalls{0u};
 
@@ -251,29 +251,6 @@ MOCK_EXPORT MockField* il2cpp_class_get_field_from_name(MockClass* c, const char
 MOCK_EXPORT size_t il2cpp_field_get_offset(MockField* f) { return f ? f->offset : 0u; }
 MOCK_EXPORT MockClass* il2cpp_object_get_class(MockUnityObject* o) { return o ? o->klass : nullptr; }
 
-MOCK_EXPORT uint32_t il2cpp_gchandle_new(MockUnityObject* obj, bool) {
-    for (size_t i = 0u; i < kMaxGcSlots; ++i) {
-        if (g_gcSlots[i] == nullptr) {
-            g_gcSlots[i] = obj;
-            g_activeGcHandles.fetch_add(1u, std::memory_order_relaxed);
-            return static_cast<uint32_t>(i + 1u);
-        }
-    }
-    return 0u;
-}
-MOCK_EXPORT MockUnityObject* il2cpp_gchandle_get_target(uint32_t h) {
-    if (h == 0u || h > kMaxGcSlots) return nullptr;
-    return g_gcSlots[h - 1u];
-}
-MOCK_EXPORT void il2cpp_gchandle_free(uint32_t h) {
-    g_freeGcHandleCalls.fetch_add(1u, std::memory_order_relaxed);
-    if (h == 0u || h > kMaxGcSlots) return;
-    if (g_gcSlots[h - 1u] != nullptr) {
-        g_gcSlots[h - 1u] = nullptr;
-        g_activeGcHandles.fetch_sub(1u, std::memory_order_relaxed);
-    }
-}
-
 MOCK_EXPORT MockIl2CppString* il2cpp_string_new(const char* utf8) {
     g_stringNewCalls.fetch_add(1u, std::memory_order_relaxed);
     if (!utf8) return nullptr;
@@ -335,9 +312,9 @@ MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
 MOCK_EXPORT void MockResetState(uint32_t flags) {
     g_flags = flags;
     g_reentrancyHook = nullptr;
-    std::memset(g_gcSlots, 0, sizeof(g_gcSlots));
+    std::memset(g_gcHandles, 0, sizeof(g_gcHandles));
     g_activeGcHandles.store(0u, std::memory_order_relaxed);
-    g_freeGcHandleCalls.store(0u, std::memory_order_relaxed);
+    g_gcHandleFreeCalls.store(0u, std::memory_order_relaxed);
     g_stringNewCalls.store(0u, std::memory_order_relaxed);
     g_propertyToIdCalls.store(0u, std::memory_order_relaxed);
     g_stringCursor = 0u;
@@ -370,8 +347,7 @@ MOCK_EXPORT void MockDestroyMainCamera() { g_camMain.cachedPtr = nullptr; }
 MOCK_EXPORT void MockReplaceMainCameraNativePtr() { g_camMain.cachedPtr = &g_nativeCamReplacement; }
 MOCK_EXPORT int32_t MockGetReplacementCameraMode() { return g_nativeCamReplacement.depthTextureMode; }
 MOCK_EXPORT uint32_t MockGetReplacementSetterCalls() { return g_nativeCamReplacement.setterCalls; }
-MOCK_EXPORT uint32_t MockActiveGcHandles() { return g_activeGcHandles.load(std::memory_order_relaxed); }
-MOCK_EXPORT uint32_t MockFreeGcHandleCalls() { return g_freeGcHandleCalls.load(std::memory_order_relaxed); }
+MOCK_EXPORT uint32_t MockFreeGcHandleCalls() { return MockGcHandleFreeCalls(); }
 MOCK_EXPORT uint32_t MockStringNewCalls() { return g_stringNewCalls.load(std::memory_order_relaxed); }
 MOCK_EXPORT uint32_t MockPropertyToIdCalls() { return g_propertyToIdCalls.load(std::memory_order_relaxed); }
 MOCK_EXPORT void* MockMarshalNativeToManaged(void* nativePtr, void*) {

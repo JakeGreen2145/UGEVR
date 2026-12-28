@@ -2,11 +2,8 @@
 #include "Il2CppBridgeSupport.h"
 
 namespace ugevr::il2cpp {
-namespace {
 
 static_assert(sizeof(void*) == 8u, "Il2CppRenderTextureBridge targets Windows x64 IL2CPP.");
-
-} // namespace
 
 const char* Il2CppRenderTextureBridge::SlotName(Il2CppRenderTextureIcallSlot slot) noexcept {
     switch (slot) {
@@ -216,36 +213,30 @@ Il2CppRuntimeStatus Il2CppRenderTextureBridge::ValidateTexture(
     return ValidateAndResolveTarget(handle, targetClass, &target, outNativeObjectPtr);
 }
 
+template<class Result, class Fn>
+Il2CppRuntimeStatus Il2CppRenderTextureBridge::ReadProperty(
+    const Il2CppRenderTextureHandle& handle, Il2CppClass* requiredClass, Fn getter, Result* output) const noexcept {
+    if (!output) return Il2CppRuntimeStatus::InvalidArgument;
+    *output = {};
+    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
+    if (!getter) return Il2CppRuntimeStatus::MissingExport;
+
+    void* target = nullptr;
+    const auto status = ValidateAndResolveTarget(handle, requiredClass, &target, nullptr);
+    if (status == Il2CppRuntimeStatus::Ok) *output = static_cast<Result>(getter(target));
+    return status;
+}
+
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetWidth(
     const Il2CppRenderTextureHandle& handle,
     int32_t* outWidth) const noexcept {
-    if (!outWidth) return Il2CppRuntimeStatus::InvalidArgument;
-    *outWidth = 0;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!getWidth_) return Il2CppRuntimeStatus::MissingExport;
-
-    void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outWidth = getWidth_(target);
-    return Il2CppRuntimeStatus::Ok;
+    return ReadProperty(handle, renderTextureClass_, getWidth_, outWidth);
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetHeight(
     const Il2CppRenderTextureHandle& handle,
     int32_t* outHeight) const noexcept {
-    if (!outHeight) return Il2CppRuntimeStatus::InvalidArgument;
-    *outHeight = 0;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!getHeight_) return Il2CppRuntimeStatus::MissingExport;
-
-    void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outHeight = getHeight_(target);
-    return Il2CppRuntimeStatus::Ok;
+    return ReadProperty(handle, renderTextureClass_, getHeight_, outHeight);
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetDimensions(
@@ -286,81 +277,31 @@ Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetGraphicsFormat(
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetLegacyFormat(
     const Il2CppRenderTextureHandle& handle,
     int32_t* outLegacyFormat) const noexcept {
-    if (!outLegacyFormat) return Il2CppRuntimeStatus::InvalidArgument;
-    *outLegacyFormat = 0;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!getLegacyFormat_) return Il2CppRuntimeStatus::MissingExport;
-
-    void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outLegacyFormat = getLegacyFormat_(target);
-    return Il2CppRuntimeStatus::Ok;
+    return ReadProperty(handle, renderTextureClass_, getLegacyFormat_, outLegacyFormat);
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetDepthStencilFormat(
     const Il2CppRenderTextureHandle& handle,
     int32_t* outDepthStencilFormat) const noexcept {
-    if (!outDepthStencilFormat) return Il2CppRuntimeStatus::InvalidArgument;
-    *outDepthStencilFormat = 0;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!getDepthStencilFormat_) return Il2CppRuntimeStatus::MissingExport;
-
-    void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outDepthStencilFormat = getDepthStencilFormat_(target);
-    return Il2CppRuntimeStatus::Ok;
+    return ReadProperty(handle, renderTextureClass_, getDepthStencilFormat_, outDepthStencilFormat);
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetAntiAliasing(
     const Il2CppRenderTextureHandle& handle,
     int32_t* outAntiAliasing) const noexcept {
-    if (!outAntiAliasing) return Il2CppRuntimeStatus::InvalidArgument;
-    *outAntiAliasing = 0;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!getAntiAliasing_) return Il2CppRuntimeStatus::MissingExport;
-
-    void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outAntiAliasing = getAntiAliasing_(target);
-    return Il2CppRuntimeStatus::Ok;
+    return ReadProperty(handle, renderTextureClass_, getAntiAliasing_, outAntiAliasing);
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetSrgb(
     const Il2CppRenderTextureHandle& handle,
     bool* outSrgb) const noexcept {
-    if (!outSrgb) return Il2CppRuntimeStatus::InvalidArgument;
-    *outSrgb = false;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!getSrgb_) return Il2CppRuntimeStatus::MissingExport;
-
-    void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outSrgb = (getSrgb_(target) != 0u);
-    return Il2CppRuntimeStatus::Ok;
+    return ReadProperty(handle, renderTextureClass_, getSrgb_, outSrgb);
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::Create(
     const Il2CppRenderTextureHandle& handle,
     bool* outCreated) const noexcept {
-    if (!outCreated) return Il2CppRuntimeStatus::InvalidArgument;
-    *outCreated = false;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!create_) return Il2CppRuntimeStatus::MissingExport;
-
-    void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outCreated = (create_(target) != 0u);
-    return Il2CppRuntimeStatus::Ok;
+    return ReadProperty(handle, renderTextureClass_, create_, outCreated);
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::Release(
@@ -379,49 +320,19 @@ Il2CppRuntimeStatus Il2CppRenderTextureBridge::Release(
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::IsCreated(
     const Il2CppRenderTextureHandle& handle,
     bool* outIsCreated) const noexcept {
-    if (!outIsCreated) return Il2CppRuntimeStatus::InvalidArgument;
-    *outIsCreated = false;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!isCreated_) return Il2CppRuntimeStatus::MissingExport;
-
-    void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outIsCreated = (isCreated_(target) != 0u);
-    return Il2CppRuntimeStatus::Ok;
+    return ReadProperty(handle, renderTextureClass_, isCreated_, outIsCreated);
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetNativeTexturePtr(
     const Il2CppRenderTextureHandle& handle,
     void** outNativeTexturePtr) const noexcept {
-    if (!outNativeTexturePtr) return Il2CppRuntimeStatus::InvalidArgument;
-    *outNativeTexturePtr = nullptr;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!getNativeTexturePtr_) return Il2CppRuntimeStatus::MissingExport;
-
-    void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, nativeTextureRequiredClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outNativeTexturePtr = getNativeTexturePtr_(target);
-    return Il2CppRuntimeStatus::Ok;
+    return ReadProperty(handle, nativeTextureRequiredClass_, getNativeTexturePtr_, outNativeTexturePtr);
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::GetNativeDepthBufferPtr(
     const Il2CppRenderTextureHandle& handle,
     void** outNativeDepthPtr) const noexcept {
-    if (!outNativeDepthPtr) return Il2CppRuntimeStatus::InvalidArgument;
-    *outNativeDepthPtr = nullptr;
-    if (!initialized_) return Il2CppRuntimeStatus::NotInitialized;
-    if (!getNativeDepthBufferPtr_) return Il2CppRuntimeStatus::MissingExport;
-
-    void* target = nullptr;
-    const Il2CppRuntimeStatus s = ValidateAndResolveTarget(handle, renderTextureClass_, &target, nullptr);
-    if (s != Il2CppRuntimeStatus::Ok) return s;
-
-    *outNativeDepthPtr = getNativeDepthBufferPtr_(target);
-    return Il2CppRuntimeStatus::Ok;
+    return ReadProperty(handle, renderTextureClass_, getNativeDepthBufferPtr_, outNativeDepthPtr);
 }
 
 Il2CppRuntimeStatus Il2CppRenderTextureBridge::EnsureCreatedAndGetNativeTexturePtr(
@@ -473,54 +384,28 @@ Il2CppRuntimeStatus Il2CppRenderTextureBridge::InspectImpl(
     outInfo->managedObject = handle.managedObject;
     outInfo->nativeObjectPtr = nativeObjPtr;
 
-    if (isCreated_) {
-        outInfo->isCreated = (isCreated_(target) != 0u);
-        outInfo->hasIsCreated = true;
-    }
-    if (stopIfUncreated && (!outInfo->hasIsCreated || !outInfo->isCreated)) {
-        return Il2CppRuntimeStatus::Ok;
-    }
+    auto capture = [target](auto getter, auto& output) {
+        if (!getter) return false;
+        output = getter(target);
+        return true;
+    };
+    outInfo->hasIsCreated = capture(isCreated_, outInfo->isCreated);
+    if (stopIfUncreated && !outInfo->isCreated) return Il2CppRuntimeStatus::Ok;
 
-    if (getWidth_) {
-        outInfo->width = getWidth_(target);
-        outInfo->hasWidth = true;
-    }
-    if (getHeight_) {
-        outInfo->height = getHeight_(target);
-        outInfo->hasHeight = true;
-    }
+    outInfo->hasWidth = capture(getWidth_, outInfo->width);
+    outInfo->hasHeight = capture(getHeight_, outInfo->height);
     if (getColorFormat_) {
         outInfo->graphicsFormat = getColorFormat_(target, 1u);
         outInfo->hasGraphicsFormat = true;
-    } else if (getGraphicsFormat_) {
-        outInfo->graphicsFormat = getGraphicsFormat_(target);
-        outInfo->hasGraphicsFormat = true;
+    } else {
+        outInfo->hasGraphicsFormat = capture(getGraphicsFormat_, outInfo->graphicsFormat);
     }
-    if (getLegacyFormat_) {
-        outInfo->legacyFormat = getLegacyFormat_(target);
-        outInfo->hasLegacyFormat = true;
-    }
-    if (getDepthStencilFormat_) {
-        outInfo->depthStencilFormat = getDepthStencilFormat_(target);
-        outInfo->hasDepthStencilFormat = true;
-    }
-    if (getAntiAliasing_) {
-        outInfo->antiAliasing = getAntiAliasing_(target);
-        outInfo->hasAntiAliasing = true;
-    }
-    if (getSrgb_) {
-        outInfo->srgb = (getSrgb_(target) != 0u);
-        outInfo->hasSrgb = true;
-    }
-    if (getNativeTexturePtr_) {
-        outInfo->nativeTexturePtr = getNativeTexturePtr_(target);
-        outInfo->hasNativeTexturePtr = true;
-    }
-    if (getNativeDepthBufferPtr_) {
-        outInfo->nativeDepthBufferPtr = getNativeDepthBufferPtr_(target);
-        outInfo->hasNativeDepthBufferPtr = true;
-    }
-
+    outInfo->hasLegacyFormat = capture(getLegacyFormat_, outInfo->legacyFormat);
+    outInfo->hasDepthStencilFormat = capture(getDepthStencilFormat_, outInfo->depthStencilFormat);
+    outInfo->hasAntiAliasing = capture(getAntiAliasing_, outInfo->antiAliasing);
+    outInfo->hasSrgb = capture(getSrgb_, outInfo->srgb);
+    outInfo->hasNativeTexturePtr = capture(getNativeTexturePtr_, outInfo->nativeTexturePtr);
+    outInfo->hasNativeDepthBufferPtr = capture(getNativeDepthBufferPtr_, outInfo->nativeDepthBufferPtr);
     return Il2CppRuntimeStatus::Ok;
 }
 

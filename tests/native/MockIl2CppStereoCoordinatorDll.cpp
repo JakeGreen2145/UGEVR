@@ -13,6 +13,10 @@
 
 #include "MockIl2CppDomain.h"
 
+#include "MockIl2CppIcalls.h"
+#define MOCK_HANDLE_CAPACITY 63u
+#include "MockIl2CppHandles.h"
+
 namespace {
 
 struct MockVec3 { float x, y, z; };
@@ -141,8 +145,6 @@ MockManagedObject g_offscreenCamObj{&g_cameraClass, nullptr, &g_offscreenCamNati
 MockManagedObject g_inactiveCamObj{&g_cameraClass, nullptr, &g_inactiveCamNative};
 
 MockCameraArray g_scratchArray{};
-void* g_gcHandleTargets[64]{};
-uint32_t g_nextGcHandle = 1u;
 
 uint32_t g_flags = 0u;
 uint32_t g_destroyedIcallCount = 0u;
@@ -570,43 +572,10 @@ MOCK_EXPORT uint32_t il2cpp_array_length(void* arr) {
     return arr ? static_cast<uint32_t>(static_cast<MockCameraArray*>(arr)->maxLength) : 0u;
 }
 
-MOCK_EXPORT uint32_t il2cpp_gchandle_new(void* obj, bool) {
-    if (!obj) return 0u;
-    for (uint32_t attempt = 0u; attempt < 63u; ++attempt) {
-        const uint32_t slot = ((g_nextGcHandle - 1u + attempt) % 63u) + 1u;
-        if (g_gcHandleTargets[slot] == nullptr) {
-            g_gcHandleTargets[slot] = obj;
-            g_nextGcHandle = (slot % 63u) + 1u;
-            return slot;
-        }
-    }
-    return 0u;
-}
-
-MOCK_EXPORT void* il2cpp_gchandle_get_target(uint32_t h) {
-    return (h > 0u && h < 64u) ? g_gcHandleTargets[h] : nullptr;
-}
-
-MOCK_EXPORT void il2cpp_gchandle_free(uint32_t h) {
-    if (h > 0u && h < 64u) g_gcHandleTargets[h] = nullptr;
-}
-
 MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     if (!name) return nullptr;
 
-#ifdef MOCK_UNITY_6000
-    constexpr const char* kSuffix = "_Injected";
-#else
-    constexpr const char* kSuffix = "";
-#endif
-
-    auto matches = [name, kSuffix](const char* baseName) noexcept -> bool {
-        const size_t baseLen = std::strlen(baseName);
-        const size_t sufLen = std::strlen(kSuffix);
-        return std::strncmp(name, baseName, baseLen) == 0 &&
-               std::strcmp(name + baseLen, kSuffix) == 0 &&
-               std::strlen(name) == baseLen + sufLen;
-    };
+    auto matches = MockIcallMatcher(name);
 
     // Always-available version + discovery + hierarchy icalls
     if (std::strcmp(name, "UnityEngine.Application::get_unityVersion") == 0) {

@@ -15,6 +15,9 @@
 #define MOCK_IL2CPP_UI_MODULE
 #include "MockIl2CppDomain.h"
 
+#include "MockIl2CppIcalls.h"
+#include "MockIl2CppHandles.h"
+
 namespace {
 
 struct MockVec3 { float x, y, z; };
@@ -66,11 +69,6 @@ constexpr uint32_t kMaxStrings = 128u;
 MockIl2CppString g_stringPool[kMaxStrings]{};
 uint32_t g_nextStringIdx = 0u;
 std::atomic<uint32_t> g_stringAllocCalls{0u};
-
-void* g_gcHandles[128]{};
-uint32_t g_nextGcSlot = 1u;
-std::atomic<uint32_t> g_activeGcHandles{0u};
-std::atomic<uint32_t> g_gcHandleFreeCalls{0u};
 
 uint32_t g_flags = 0u;
 float g_axisH = 0.6f;
@@ -231,43 +229,9 @@ MOCK_EXPORT const wchar_t* il2cpp_string_chars(void* s) { return s ? static_cast
 MOCK_EXPORT int32_t il2cpp_string_length(void* s) { return s ? static_cast<MockIl2CppString*>(s)->length : 0; }
 MOCK_EXPORT uint32_t il2cpp_array_length(void* a) { return a ? static_cast<MockArray*>(a)->length : 0u; }
 
-MOCK_EXPORT uint32_t il2cpp_gchandle_new(void* obj, bool) {
-    if (!obj) return 0u;
-    for (uint32_t a = 0u; a < 127u; ++a) {
-        const uint32_t slot = ((g_nextGcSlot - 1u + a) % 127u) + 1u;
-        if (g_gcHandles[slot] == nullptr) {
-            g_gcHandles[slot] = obj;
-            g_nextGcSlot = (slot % 127u) + 1u;
-            g_activeGcHandles.fetch_add(1u, std::memory_order_relaxed);
-            return slot;
-        }
-    }
-    return 0u;
-}
-MOCK_EXPORT void* il2cpp_gchandle_get_target(uint32_t h) { return (h > 0u && h < 128u) ? g_gcHandles[h] : nullptr; }
-MOCK_EXPORT void il2cpp_gchandle_free(uint32_t h) {
-    g_gcHandleFreeCalls.fetch_add(1u, std::memory_order_relaxed);
-    if (h > 0u && h < 128u && g_gcHandles[h] != nullptr) {
-        g_gcHandles[h] = nullptr;
-        uint32_t cur = g_activeGcHandles.load(std::memory_order_relaxed);
-        while (cur > 0u && !g_activeGcHandles.compare_exchange_weak(cur, cur - 1u, std::memory_order_relaxed)) {}
-    }
-}
-
 MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     if (!name || (g_flags & kStripAll)) return nullptr;
-#ifdef MOCK_UNITY_6000
-    constexpr const char* kSuffix = "_Injected";
-#else
-    constexpr const char* kSuffix = "";
-#endif
-    auto matches = [name, kSuffix](const char* baseName) noexcept -> bool {
-        const size_t baseLen = std::strlen(baseName);
-        const size_t sufLen = std::strlen(kSuffix);
-        return std::strncmp(name, baseName, baseLen) == 0 &&
-               std::strcmp(name + baseLen, kSuffix) == 0 &&
-               std::strlen(name) == baseLen + sufLen;
-    };
+    auto matches = MockIcallMatcher(name);
 
     if (matches("UnityEngine.Canvas::get_renderMode")) return reinterpret_cast<void*>(&Icall_GetRenderMode);
     if (matches("UnityEngine.Canvas::set_renderMode")) return reinterpret_cast<void*>(&Icall_SetRenderMode);
@@ -334,6 +298,4 @@ MOCK_EXPORT void* MockGetOverlayWithCam() { return &g_overlayWithCamObj; }
 MOCK_EXPORT void* MockGetUiCam() { return &g_uiCamObj; }
 MOCK_EXPORT void* MockGetOrigCam() { return &g_origCamObj; }
 MOCK_EXPORT uint32_t MockStringAllocCalls() { return g_stringAllocCalls.load(std::memory_order_relaxed); }
-MOCK_EXPORT uint32_t MockActiveGcHandles() { return g_activeGcHandles.load(std::memory_order_relaxed); }
-MOCK_EXPORT uint32_t MockGcHandleFreeCalls() { return g_gcHandleFreeCalls.load(std::memory_order_relaxed); }
 MOCK_EXPORT uint32_t MockResetAxesCalls() { return g_resetAxesCalls; }

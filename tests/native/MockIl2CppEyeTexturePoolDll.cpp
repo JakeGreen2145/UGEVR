@@ -13,6 +13,9 @@
 
 #include "MockIl2CppDomain.h"
 
+#include "MockIl2CppIcalls.h"
+#include "MockIl2CppHandles.h"
+
 namespace {
 
 struct MockNativeRenderTexture {
@@ -47,10 +50,6 @@ constexpr uint32_t kPoolCap = 64u;
 MockManagedObject g_managedPool[kPoolCap]{};
 MockNativeRenderTexture g_nativePool[kPoolCap]{};
 uint32_t g_nextObjIndex = 0u;
-
-void* g_gcHandles[128]{};
-uint32_t g_nextGcSlot = 1u;
-uint32_t g_activeGcHandles = 0u;
 
 uint32_t g_flags = 0u;
 uint32_t g_createAttemptCount = 0u;
@@ -265,47 +264,10 @@ MOCK_EXPORT void* il2cpp_object_new(void* klass) {
     return &obj;
 }
 
-MOCK_EXPORT uint32_t il2cpp_gchandle_new(void* obj, bool) {
-    if (!obj) return 0u;
-    for (uint32_t attempt = 0u; attempt < 127u; ++attempt) {
-        const uint32_t slot = ((g_nextGcSlot - 1u + attempt) % 127u) + 1u;
-        if (g_gcHandles[slot] == nullptr) {
-            g_gcHandles[slot] = obj;
-            g_nextGcSlot = (slot % 127u) + 1u;
-            ++g_activeGcHandles;
-            return slot;
-        }
-    }
-    return 0u;
-}
-
-MOCK_EXPORT void* il2cpp_gchandle_get_target(uint32_t h) {
-    return (h > 0u && h < 128u) ? g_gcHandles[h] : nullptr;
-}
-
-MOCK_EXPORT void il2cpp_gchandle_free(uint32_t h) {
-    if (h > 0u && h < 128u && g_gcHandles[h] != nullptr) {
-        g_gcHandles[h] = nullptr;
-        if (g_activeGcHandles > 0u) --g_activeGcHandles;
-    }
-}
-
 MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     if (!name) return nullptr;
 
-#ifdef MOCK_UNITY_6000
-    constexpr const char* kSuffix = "_Injected";
-#else
-    constexpr const char* kSuffix = "";
-#endif
-
-    auto matches = [name, kSuffix](const char* baseName) noexcept -> bool {
-        const size_t baseLen = std::strlen(baseName);
-        const size_t sufLen = std::strlen(kSuffix);
-        return std::strncmp(name, baseName, baseLen) == 0 &&
-               std::strcmp(name + baseLen, kSuffix) == 0 &&
-               std::strlen(name) == baseLen + sufLen;
-    };
+    auto matches = MockIcallMatcher(name);
 
     if (!(g_flags & kStripInternalCreate) &&
         std::strcmp(name, "UnityEngine.RenderTexture::Internal_Create") == 0) {
@@ -399,7 +361,6 @@ MOCK_EXPORT void MockExternalReleaseGpuResource(void* managedObj) {
     }
 }
 
-MOCK_EXPORT uint32_t MockActiveGcHandles() { return g_activeGcHandles; }
 MOCK_EXPORT uint32_t MockLiveGpuResources() { return g_liveGpuResourceCount; }
 MOCK_EXPORT uint32_t MockLiveNativeObjects() { return g_liveNativeObjectCount; }
 MOCK_EXPORT uint32_t MockReleaseCalls() { return g_releaseCallCount; }
