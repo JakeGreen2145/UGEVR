@@ -8,6 +8,12 @@ namespace Ugevr
         bool CanSuppressDesktop(Camera source,Camera overlay,object pipeline);
     }
 
+    internal interface IDesktopOverride
+    {
+        void BeforeDesktop(Camera camera);
+        void Restore();
+    }
+
     // One completed stereo pair buys at most one automatic desktop pass.
     // Delay writes until LateUpdate so ordinary game updates see their own
     // state. Redirecting targetTexture could overwrite a submitted eye and
@@ -22,6 +28,7 @@ namespace Ugevr
         long selection;
         ulong generation;
         bool yielded, paused;
+        public IDesktopOverride Override { get; set; }
 
         internal static DesktopRenderSuppression Bind(Func<string,string,bool,string,bool> read, bool? profile=null)
         {
@@ -42,6 +49,7 @@ namespace Ugevr
         // write into another frame, but leave an unused pair armed.
         public void BeforeUpdate()
         {
+            Override?.Restore();
             if(!ReferenceEquals(owned,null)) Restore();
         }
 
@@ -79,6 +87,7 @@ namespace Ugevr
                 !CameraLifetime.DesktopCandidate(camera)) return;
             if(pass==null)
             {
+                if(Override!=null) { Override.BeforeDesktop(camera); return; }
                 if(!ViewmodelPass.BuiltIn || pipeline!=null) return;
             }
             else
@@ -109,6 +118,7 @@ namespace Ugevr
         public void Restore()
         {
             Cancel();
+            Override?.Restore();
             var camera=owned;
             owned=null;
             if(ReferenceEquals(camera,null) || camera==null) return;

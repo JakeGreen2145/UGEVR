@@ -24,6 +24,16 @@ If discovery is ambiguous, pass `--steam-root`, `--proton` and `--runtime` direc
 
 The default per-axis scale is 0.5. Adjust with `--render-scale`. Game input is opt-in. For the recognized Firewatch build, add `--game-preset firewatch-v1` to enable its paired input settings. Exit through the game. The controller waits for Proton and reports whether it observed active stereo. Each run records player.log and injector-status.yaml in a fresh sessions directory. Exit 3 means it could not verify rendering or the heartbeat failed validation. Stereo submission alone does not verify lens output or comfort.
 
+## Screen UI on Unity 6 HDRP
+
+For a D3D11 game such as Escape Simulator 2, try the experimental compositor HUD. After the first run, exit the game and edit `game/BepInEx/config/dev.codex.unityvrinjector.cfg` in the prepared workspace. Set `FrameCompositorHud = true` under the existing `[UI]` section and restart. This option defaults to false and requires a standalone Frame session with Unity 6 HDRP.
+
+The injector draws the screen overlay once at the game's desktop resolution and shows it on a head-relative SteamVR panel. The two eyes still render the 3D world separately. The panel replaces canvas borrowing and has no separate pointer input. Use the game's usual controls. OpenVR compositor captures include the panel, while raw eye textures omit it.
+
+With `SuppressRedundantDesktopRender = true` under `[Rendering]`, the injector can also skip the selected HDRP camera's next automatic desktop draw after a successful stereo pair. The desktop image may freeze. Set this option to false if the game depends on that draw. To restore the original UI path, turn off `FrameCompositorHud` and restart.
+
+For Escape Simulator 2, start with 1280×720, fixed 100% internal resolution, automatic quality reduction off and `--render-scale 0.45`. Turn off temporal anti-aliasing, motion blur, screen space reflections, ambient occlusion, shadows, bloom and volumetric effects. Increase the eye scale for sharper world detail. Check `FRAME_HUD` and `FRAME_TIME_BASELINE` in the session log after the scene has settled. Compare `vr_pairs_fps` over at least 512 pairs in the same scene, excluding loading screens.
+
 ## Package on the coding machine
 
 Build the standard Mono development distribution using PowerShell 7, then run the bundler with Python 3.12 and the .NET 10 SDK.

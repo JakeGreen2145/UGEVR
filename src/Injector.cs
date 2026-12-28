@@ -764,6 +764,12 @@ public partial class Injector : BaseUnityPlugin
             targets=new EyeTargetRecovery<TargetSet>(size,AllocateTargets(size));
             nextSizeCheck=Time.realtimeSinceStartup+1;
             session.EyeTarget=size;
+            if(session.Available && Environment.GetEnvironmentVariable("UGEVR_FRAME_STANDALONE")=="1" &&
+                Config.Bind("UI","FrameCompositorHud",false,"Unity 6 HDRP on Steam Frame. Draw the screen UI once at desktop resolution in a head-relative OpenVR overlay. Restart required.").Value)
+            {
+                frameHud=new FrameHud(this);
+                if(desktopSuppression!=null) desktopSuppression.Override=frameHud;
+            }
             runtimeReady=true;
             AttachOpenVrHapticsRouter(system);
             AttachOpenVrSixDofProvider(system);
@@ -1186,6 +1192,7 @@ public partial class Injector : BaseUnityPlugin
 
     void BeginDrain()
     {
+        frameHud?.Hide();
         if(hiddenArea!=null) hiddenArea.Dispose();
         RestoreDesktopSuppressionSafely();
         frameTimeTracker.ResetVrPairClock();
@@ -1422,7 +1429,7 @@ public partial class Injector : BaseUnityPlugin
         if (!TryReadPose(out head)) return;
         Camera camera;
         DesktopLayoutFlush desktopFlush=null;
-        bool captureHud=displayTransitions==null?overlaySettings.CaptureOverlayCanvases:displayTransitions.CapturesHud(overlaySettings.CaptureOverlayCanvases);
+        bool captureHud=frameHud==null && (displayTransitions==null?overlaySettings.CaptureOverlayCanvases:displayTransitions.CapturesHud(overlaySettings.CaptureOverlayCanvases));
         if(captureHud && overlaySettings.FlushDesktopLayoutBeforeBorrow)
             desktopFlush=DesktopLayoutFlush.BeforeCameraSelection(true,captureLayoutInputs,layoutInputRootRectIds,SelectCamera,out camera);
         else camera=SelectCamera();
@@ -1430,6 +1437,7 @@ public partial class Injector : BaseUnityPlugin
         if(panelSample.HasValue) CommitPanelSample(selection,head);
         if (selection==0)
         {
+            frameHud?.Hide();
             ResetPanel();
             if(runtimePacing!=null) runtimePacing.Suspend();
             if(highDefinition!=null) highDefinition.Dispose();
@@ -1921,6 +1929,8 @@ public partial class Injector : BaseUnityPlugin
         if (overlays!=null && overlays.UnexpectedGeometryChanges>0 && ReportDue()) Report("UI_RENDER_STATE_CHANGED count="+overlays.UnexpectedGeometryChanges+"; inspect appliedEyes/afterRenderEyes before claiming UI stereo correctness.");
         if(measurePair) pairTiming.Restored=Stopwatch.GetTimestamp();
         if (!WaitedTargetsCurrent()) return;
+        // Fetch the HUD texture after synchronizing both eyes to avoid an extra render-thread wait.
+        frameHud?.Present();
         DrawPanel(optics,head);
         SetEyeTextures(waitedLeft,waitedRight);
         if(measurePair) pairTiming.Submitted=Stopwatch.GetTimestamp();
@@ -2031,6 +2041,7 @@ public partial class Injector : BaseUnityPlugin
 
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)
     {
+        frameHud?.Hide();
         RestoreDesktopSuppressionSafely();
         frameTimeTracker.ResetVrPairClock();
         if(runtimePacing!=null) runtimePacing.Suspend();
@@ -2393,6 +2404,13 @@ public partial class Injector : BaseUnityPlugin
 
     void StopOwnedWork()
     {
+        if (frameHud!=null)
+        {
+            if(desktopSuppression!=null) desktopSuppression.Override=null;
+            try { frameHud.Dispose(); }
+            catch(Exception error) { Logger.LogError("Frame HUD cleanup failed: "+error); }
+            frameHud=null;
+        }
         RestoreDesktopSuppressionSafely();
         frameTimeTracker.ResetVrPairClock();
         if(openXRRequested) { StopOpenXR(); return; }
