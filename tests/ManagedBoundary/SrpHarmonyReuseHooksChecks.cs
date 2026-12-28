@@ -1018,6 +1018,7 @@ static class SrpHarmonyReuseHooksChecks
             null,
             globalBridge,
             activeBackend,
+            renderPipelineManagerTypeOverride: typeof(MockPollingOnlySrpManager),
             urpMainLightPassTypeOverride: typeof(FakeMainLightShadowCasterPass),
             urpAdditionalLightsPassTypeOverride: typeof(FakeAdditionalLightsShadowCasterPass),
             urpPipelineTypeOverride: typeof(FakeUniversalRenderPipeline),
@@ -1091,7 +1092,7 @@ static class SrpHarmonyReuseHooksChecks
                 {
                     using (var eye0 = host.BeginEye(0, leftCam, 1, 80f, 4, lightHash, true, true))
                     {
-                        urpSuppressor.NotifyCameraRenderBegin(leftCam);
+                        MockPollingOnlySrpManager.FireCameraBegin(leftCam);
                         mainPass.m_MainLightShadowmapTexture = leftMainTex;
                         mainPass.m_CascadeSlices[0] = new FakeShadowSliceData { SliceId = 0, TransformTag = 42.5f };
                         PopulateUrpUnionSpheres(host, mainPass);
@@ -1101,7 +1102,7 @@ static class SrpHarmonyReuseHooksChecks
                         addPass.m_AdditionalLightsShadowmapTexture = leftAddTex;
                         addPass.m_AdditionalLightsShadowSlices[0] = new FakeShadowSliceData { SliceId = 0, TransformTag = 99.5f };
                         addPass.RenderAdditionalShadowmapAtlas();
-                        urpSuppressor.NotifyCameraRenderEnd(leftCam);
+                        MockPollingOnlySrpManager.FireCameraEnd(leftCam);
 
                         eye0.CommitLeftEyeIfAuthorized();
                     }
@@ -1116,7 +1117,7 @@ static class SrpHarmonyReuseHooksChecks
                             "URP Eye 1 activates shadow handoff and suppressor");
 
                         // Actual Right eye: skip ALL shadow caster draws while STILL executing receiver constants with Left-eye atlas & matrices!
-                        urpSuppressor.NotifyCameraRenderBegin(rightCam);
+                        MockPollingOnlySrpManager.FireCameraBegin(rightCam);
                         mainPass.m_MainLightShadowmapTexture = rightMainTex;
                         mainPass.m_CascadeSlices[0] = new FakeShadowSliceData { SliceId = 0, TransformTag = 999f };
                         mainPass.m_CascadeSplitDistances[0] = new Vector4 { x = 9f, y = 9f, z = 9f, w = 99f };
@@ -1125,7 +1126,7 @@ static class SrpHarmonyReuseHooksChecks
                         addPass.m_AdditionalLightsShadowmapTexture = rightAddTex;
                         addPass.m_AdditionalLightsShadowSlices[0] = new FakeShadowSliceData { SliceId = 0, TransformTag = 888f };
                         addPass.RenderAdditionalShadowmapAtlas();
-                        urpSuppressor.NotifyCameraRenderEnd(rightCam);
+                        MockPollingOnlySrpManager.FireCameraEnd(rightCam);
 
                         check(FakeShadowUtils.MainSliceDraws == 4,
                             "URP Eye 1 skipped all 4 main-light shadow caster slice draws");
@@ -1148,12 +1149,12 @@ static class SrpHarmonyReuseHooksChecks
                         // Mid-eye exception inside SetupMainLightShadowReceiverConstants still restores texture/state cleanly!
                         mainPass.ThrowInReceiverConstants = true;
                         bool threw = false;
-                        urpSuppressor.NotifyCameraRenderBegin(rightCam);
+                        MockPollingOnlySrpManager.FireCameraBegin(rightCam);
                         try { mainPass.RenderTest(globalBridge, mainTexId, mainMatId); }
                         catch (InvalidOperationException) { threw = true; }
                         finally
                         {
-                            urpSuppressor.NotifyCameraRenderEnd(rightCam);
+                            MockPollingOnlySrpManager.FireCameraEnd(rightCam);
                             mainPass.ThrowInReceiverConstants = false;
                         }
                         check(threw && ReferenceEquals(mainPass.m_MainLightShadowmapTexture, rightMainTex),
@@ -1162,17 +1163,17 @@ static class SrpHarmonyReuseHooksChecks
                         // Changed cascade count between Eye 0 and Eye 1 fails closed AND disarms suppression
                         // so subsequent passes cannot skip against overwritten global shadow maps!
                         mainPass.m_ShadowCasterCascadesCount = 2;
-                        urpSuppressor.NotifyCameraRenderBegin(rightCam);
+                        MockPollingOnlySrpManager.FireCameraBegin(rightCam);
                         mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
-                        urpSuppressor.NotifyCameraRenderEnd(rightCam);
+                        MockPollingOnlySrpManager.FireCameraEnd(rightCam);
                         check(FakeShadowUtils.MainSliceDraws == 6 && urpSuppressor.FallbackCount >= 1 && !urpSuppressor.IsSuppressed,
                             "Changed cascade count on Eye 1 fails closed to normal shadow caster draw and disarms suppression");
                         mainPass.m_ShadowCasterCascadesCount = 4;
 
                         // Restoring cascade count after a same-camera fallback MUST NOT skip against overwritten globals!
-                        urpSuppressor.NotifyCameraRenderBegin(rightCam);
+                        MockPollingOnlySrpManager.FireCameraBegin(rightCam);
                         mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
-                        urpSuppressor.NotifyCameraRenderEnd(rightCam);
+                        MockPollingOnlySrpManager.FireCameraEnd(rightCam);
                         check(FakeShadowUtils.MainSliceDraws == 10,
                             "URP same-camera fallback permanently disarmed pair suppression instead of reusing overwritten globals");
 
@@ -1180,10 +1181,10 @@ static class SrpHarmonyReuseHooksChecks
                         int addDrawsBeforeReorder = FakeShadowUtils.AdditionalSliceDraws;
                         addPass.m_AdditionalShadowCastingLightIndices[0] = 2;
                         addPass.m_AdditionalShadowCastingLightIndices[1] = 1;
-                        urpSuppressor.NotifyCameraRenderBegin(rightCam);
+                        MockPollingOnlySrpManager.FireCameraBegin(rightCam);
                         addPass.m_AdditionalLightsShadowmapTexture = rightAddTex;
                         addPass.RenderAdditionalShadowmapAtlas();
-                        urpSuppressor.NotifyCameraRenderEnd(rightCam);
+                        MockPollingOnlySrpManager.FireCameraEnd(rightCam);
                         check(FakeShadowUtils.AdditionalSliceDraws == addDrawsBeforeReorder + 2 &&
                               ReferenceEquals(addPass.LastBoundTexture, rightAddTex),
                             "URP AdditionalLights with reordered light indices fails closed and renders independently");
@@ -1204,11 +1205,11 @@ static class SrpHarmonyReuseHooksChecks
                         mainPass.CurrentLightData = new FakeLightData { mainLightIndex = 0, visibleLights = eye0Lights };
                         using (var eye0 = host.BeginEye(0, leftCam, 4, 80f, 4, lightHash, true, true))
                         {
-                            urpSuppressor.NotifyCameraRenderBegin(leftCam);
+                            MockPollingOnlySrpManager.FireCameraBegin(leftCam);
                             mainPass.m_MainLightShadowmapTexture = leftMainTex;
                             PopulateUrpUnionSpheres(host, mainPass);
                             mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
-                            urpSuppressor.NotifyCameraRenderEnd(leftCam);
+                            MockPollingOnlySrpManager.FireCameraEnd(leftCam);
                             eye0.CommitLeftEyeIfAuthorized();
                         }
                         using (var eye1 = host.BeginEye(1, rightCam, 4, 80f, 4, lightHash, true, true))
@@ -1216,10 +1217,10 @@ static class SrpHarmonyReuseHooksChecks
                             check(urpSuppressor.IsSuppressed, "URP Eye 1 is freshly armed prior to different directional light test");
                             int drawsBeforeDiffLight = FakeShadowUtils.MainSliceDraws;
                             mainPass.CurrentLightData = new FakeLightData { mainLightIndex = 0, visibleLights = eye1DifferentLights };
-                            urpSuppressor.NotifyCameraRenderBegin(rightCam);
+                            MockPollingOnlySrpManager.FireCameraBegin(rightCam);
                             mainPass.m_MainLightShadowmapTexture = rightMainTex;
                             mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
-                            urpSuppressor.NotifyCameraRenderEnd(rightCam);
+                            MockPollingOnlySrpManager.FireCameraEnd(rightCam);
                             check(FakeShadowUtils.MainSliceDraws == drawsBeforeDiffLight + 4 &&
                                   ReferenceEquals(mainPass.LastBoundTexture, rightMainTex) &&
                                   !urpSuppressor.IsSuppressed,
@@ -1239,11 +1240,11 @@ static class SrpHarmonyReuseHooksChecks
                 {
                     using (var eye0 = host.BeginEye(0, leftCam, 2, 80f, 4, lightHash, true, true))
                     {
-                        urpSuppressor.NotifyCameraRenderBegin(leftCam);
+                        MockPollingOnlySrpManager.FireCameraBegin(leftCam);
                         mainPass.m_MainLightShadowmapTexture = leftMainTex;
                         PopulateUrpUnionSpheres(host, mainPass);
                         mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
-                        urpSuppressor.NotifyCameraRenderEnd(leftCam);
+                        MockPollingOnlySrpManager.FireCameraEnd(leftCam);
                         eye0.CommitLeftEyeIfAuthorized();
                     }
                     using (var eye1 = host.BeginEye(1, rightCam, 2, 80f, 4, lightHash, true, true))
@@ -1251,33 +1252,33 @@ static class SrpHarmonyReuseHooksChecks
                         check(urpSuppressor.IsSuppressed, "URP Eye 1 is actively armed prior to nested probe");
                         int drawsBeforeProbe = FakeShadowUtils.MainSliceDraws;
                         var probeShadowTex = new FakeShadowTexture("probe_main", 2048, 2048, 777);
-                        urpSuppressor.NotifyCameraRenderBegin(probeCam);
+                        MockPollingOnlySrpManager.FireCameraBegin(probeCam);
                         mainPass.m_MainLightShadowmapTexture = probeShadowTex;
                         mainPass.m_CascadeSlices[0] = new FakeShadowSliceData { SliceId = 0, TransformTag = 777f };
                         mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
-                        urpSuppressor.NotifyCameraRenderEnd(probeCam);
+                        MockPollingOnlySrpManager.FireCameraEnd(probeCam);
                         check(FakeShadowUtils.MainSliceDraws == drawsBeforeProbe + 4 && !urpSuppressor.IsSuppressed,
                             "Nested URP probe shadow render during armed Eye 1 renders normally and disarms Right-eye suppression");
 
-                        urpSuppressor.NotifyCameraRenderBegin(rightCam);
+                        MockPollingOnlySrpManager.FireCameraBegin(rightCam);
                         mainPass.m_MainLightShadowmapTexture = rightMainTex;
                         mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
-                        urpSuppressor.NotifyCameraRenderEnd(rightCam);
+                        MockPollingOnlySrpManager.FireCameraEnd(rightCam);
                         check(FakeShadowUtils.MainSliceDraws == drawsBeforeProbe + 8 && ReferenceEquals(mainPass.LastBoundTexture, rightMainTex),
                             "URP Right eye after nested probe overwrite renders its own full shadow maps instead of sampling probe globals");
                     }
                 }
 
-                // Untracked camera (empty camera stack -> no NotifyCameraRenderBegin) MUST NOT skip slices or bind Eye 0 texture!
+                // Untracked camera (empty camera stack) MUST NOT skip slices or bind Eye 0 texture!
                 using (var pair = host.BeginPair(3, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
                 {
                     using (var eye0 = host.BeginEye(0, leftCam, 3, 80f, 4, lightHash, true, true))
                     {
-                        urpSuppressor.NotifyCameraRenderBegin(leftCam);
+                        MockPollingOnlySrpManager.FireCameraBegin(leftCam);
                         mainPass.m_MainLightShadowmapTexture = leftMainTex;
                         PopulateUrpUnionSpheres(host, mainPass);
                         mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
-                        urpSuppressor.NotifyCameraRenderEnd(leftCam);
+                        MockPollingOnlySrpManager.FireCameraEnd(leftCam);
                         eye0.CommitLeftEyeIfAuthorized();
                     }
                     using (var eye1 = host.BeginEye(1, rightCam, 3, 80f, 4, lightHash, true, true))
@@ -1303,19 +1304,19 @@ static class SrpHarmonyReuseHooksChecks
                 {
                     using (var eye0 = host.BeginEye(0, leftCam, 101, 80f, 4, lightHash, true, true))
                     {
-                        urpSuppressor.NotifyCameraRenderBegin(leftCam);
+                        MockPollingOnlySrpManager.FireCameraBegin(leftCam);
                         mainPass.m_MainLightShadowmapTexture = leftMainTex;
                         PopulateUrpUnionSpheres(host, mainPass);
                         mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
-                        urpSuppressor.NotifyCameraRenderEnd(leftCam);
+                        MockPollingOnlySrpManager.FireCameraEnd(leftCam);
                         eye0.CommitLeftEyeIfAuthorized();
                     }
 
                     // Intervening desktop/probe shadow render between Eye 0 and Eye 1 invalidates the Left-eye snapshot!
-                    urpSuppressor.NotifyCameraRenderBegin(probeCam);
+                    MockPollingOnlySrpManager.FireCameraBegin(probeCam);
                     mainPass.m_MainLightShadowmapTexture = rightMainTex;
                     mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
-                    urpSuppressor.NotifyCameraRenderEnd(probeCam);
+                    MockPollingOnlySrpManager.FireCameraEnd(probeCam);
 
                     using (var eye1 = host.BeginEye(1, rightCam, 101, 80f, 4, lightHash, true, true))
                     {
@@ -1338,11 +1339,11 @@ static class SrpHarmonyReuseHooksChecks
                     {
                         using (var eye0 = shadowHost.BeginEye(0, occCam, 102, 80f, 4, lightHash, true, false))
                         {
-                            urpSuppressor.NotifyCameraRenderBegin(occCam);
+                            MockPollingOnlySrpManager.FireCameraBegin(occCam);
                             mainPass.m_MainLightShadowmapTexture = leftMainTex;
                             PopulateUrpUnionSpheres(shadowHost, mainPass);
                             mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
-                            urpSuppressor.NotifyCameraRenderEnd(occCam);
+                            MockPollingOnlySrpManager.FireCameraEnd(occCam);
                             eye0.CommitLeftEyeIfAuthorized();
                         }
                         using (var eye1 = shadowHost.BeginEye(1, rightCam, 102, 80f, 4, lightHash, true, false))
@@ -1358,11 +1359,11 @@ static class SrpHarmonyReuseHooksChecks
                         using (var eye0 = shadowHost.BeginEye(0, leftCam, 103, 80f, 4, lightHash, true, true))
                         {
                             leftCam.ResetCullingMatrix(); // simulated callback clobbering union matrix
-                            urpSuppressor.NotifyCameraRenderBegin(leftCam);
+                            MockPollingOnlySrpManager.FireCameraBegin(leftCam);
                             mainPass.m_MainLightShadowmapTexture = leftMainTex;
                             PopulateUrpUnionSpheres(shadowHost, mainPass);
                             mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
-                            urpSuppressor.NotifyCameraRenderEnd(leftCam);
+                            MockPollingOnlySrpManager.FireCameraEnd(leftCam);
                             eye0.CommitLeftEyeIfAuthorized();
                         }
                         using (var eye1 = shadowHost.BeginEye(1, rightCam, 103, 80f, 4, lightHash, true, true))
@@ -1377,11 +1378,11 @@ static class SrpHarmonyReuseHooksChecks
                     {
                         using (var eye0 = shadowHost.BeginEye(0, leftCam, 104, 80f, 4, lightHash, true, true))
                         {
-                            urpSuppressor.NotifyCameraRenderBegin(leftCam);
+                            MockPollingOnlySrpManager.FireCameraBegin(leftCam);
                             mainPass.m_MainLightShadowmapTexture = leftMainTex;
                             PopulateUrpUnionSpheres(shadowHost, mainPass, radiusScale: 0.5f);
                             mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
-                            urpSuppressor.NotifyCameraRenderEnd(leftCam);
+                            MockPollingOnlySrpManager.FireCameraEnd(leftCam);
                             eye0.CommitLeftEyeIfAuthorized();
                         }
                         using (var eye1 = shadowHost.BeginEye(1, rightCam, 104, 80f, 4, lightHash, true, true))
@@ -1399,11 +1400,11 @@ static class SrpHarmonyReuseHooksChecks
                         {
                             check(leftCam.CullingWrites > writesBefore && !leftCam.AutomaticCulling,
                                 "URP direct shadow-only Eye 0 applies stereo union cullingMatrix for two-eye shadow coverage");
-                            urpSuppressor.NotifyCameraRenderBegin(leftCam);
+                            MockPollingOnlySrpManager.FireCameraBegin(leftCam);
                             mainPass.m_MainLightShadowmapTexture = leftMainTex;
                             PopulateUrpUnionSpheres(shadowHost, mainPass);
                             mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
-                            urpSuppressor.NotifyCameraRenderEnd(leftCam);
+                            MockPollingOnlySrpManager.FireCameraEnd(leftCam);
                             eye0.CommitLeftEyeIfAuthorized();
                         }
                         check(leftCam.AutomaticCulling,
@@ -1502,22 +1503,22 @@ static class SrpHarmonyReuseHooksChecks
                         {
                             using (var e0 = shadowHost.BeginEye(0, leftCam, f, 80f, 4, lightHash, true, true))
                             {
-                                urpSuppressor.NotifyCameraRenderBegin(leftCam);
+                                MockPollingOnlySrpManager.FireCameraBegin(leftCam);
                                 mainPass.m_MainLightShadowmapTexture = leftMainTex;
                                 mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
                                 addPass.m_AdditionalLightsShadowmapTexture = leftAddTex;
                                 addPass.RenderAdditionalShadowmapAtlas();
-                                urpSuppressor.NotifyCameraRenderEnd(leftCam);
+                                MockPollingOnlySrpManager.FireCameraEnd(leftCam);
                                 e0.CommitLeftEyeIfAuthorized();
                             }
                             using (var e1 = shadowHost.BeginEye(1, rightCam, f, 80f, 4, lightHash, true, true))
                             {
-                                urpSuppressor.NotifyCameraRenderBegin(rightCam);
+                                MockPollingOnlySrpManager.FireCameraBegin(rightCam);
                                 mainPass.m_MainLightShadowmapTexture = rightMainTex;
                                 mainPass.RenderTest(globalBridge, mainTexId, mainMatId);
                                 addPass.m_AdditionalLightsShadowmapTexture = rightAddTex;
                                 addPass.RenderAdditionalShadowmapAtlas();
-                                urpSuppressor.NotifyCameraRenderEnd(rightCam);
+                                MockPollingOnlySrpManager.FireCameraEnd(rightCam);
                             }
                         }
                     };
@@ -1560,6 +1561,7 @@ static class SrpHarmonyReuseHooksChecks
             }
         }
 
+        check(!MockPollingOnlySrpManager.HasSubscribers, "URP disposal removes camera callbacks");
         // Verify unpatch after Dispose: subsequent URP calls execute normally with zero interception
         var postDisposeMain = new FakeMainLightShadowCasterPass();
         postDisposeMain.m_MainLightShadowmapTexture = new FakeShadowTexture("after_dispose", 512, 512, 1);
@@ -2149,6 +2151,7 @@ static class SrpHarmonyReuseHooksChecks
         UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = urpAsset;
         check(SrpStereoReuseInstaller.TryInstallInternal(
             cfg, true, true, null, null, null, globalBridge, activeBackend,
+            renderPipelineManagerTypeOverride: typeof(MockPollingOnlySrpManager),
             urpMainLightPassTypeOverride: typeof(FakeMainLightShadowCasterPass),
             urpPipelineTypeOverride: typeof(FakeUniversalRenderPipeline),
             scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
@@ -2160,6 +2163,7 @@ static class SrpHarmonyReuseHooksChecks
         // 4. Pipeline asset swap triggers clean disposal & unpatch
         var swappedInstaller = SrpStereoReuseInstaller.TryInstallInternal(
             cfg, true, false, null, null, null, globalBridge, activeBackend,
+            renderPipelineManagerTypeOverride: typeof(MockPollingOnlySrpManager),
             urpMainLightPassTypeOverride: typeof(FakeMainLightShadowCasterPass),
             urpPipelineTypeOverride: typeof(FakeUniversalRenderPipeline),
             scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
@@ -2176,7 +2180,7 @@ static class SrpHarmonyReuseHooksChecks
 
             UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new FakeUniversalRenderPipelineAsset();
             check(!swappedInstaller.ValidateOrDisposeOnPipelineSwap() && !swappedInstaller.IsActive &&
-                  activeBackend.ActivePatchCount == 0,
+                  activeBackend.ActivePatchCount == 0 && !MockPollingOnlySrpManager.HasSubscribers,
                 "ValidateOrDisposeOnPipelineSwap disposes and unpatches cleanly on asset swap");
             check(!host.ShadowBridgeReady && !host.CullBridgeReady,
                 "Host immediately drops ShadowBridgeReady and CullBridgeReady after pipeline swap");

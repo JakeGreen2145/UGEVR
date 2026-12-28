@@ -7,13 +7,10 @@ namespace Ugevr
 {
     // HDRP 7 keys its HDCamera history by Camera and XR multipass id.
     // Never render the desktop camera into either history.
-    internal sealed class HighDefinitionCameraPass : IDisposable, ISrpDesktopPass
+    internal sealed class HighDefinitionCameraPass : SrpCameraPass, IDisposable, ISrpDesktopPass
     {
         static readonly object BoxedTrue = true;
-        readonly Func<object> getCurrentPipeline;
         readonly Func<object,bool> getCustom;
-        readonly Action addBegin,removeBegin,addEnd,removeEnd;
-        readonly Type additional;
         readonly Action<object,object> copyTo;
         readonly FieldInfo persistent,dynamicResolution,passthrough,antialiasing;
         readonly object taaMode,noneMode;
@@ -23,32 +20,17 @@ namespace Ugevr
         readonly Camera[] eyes=new Camera[2];
         readonly Component[] eyeAdditional=new Component[2];
         readonly RenderTexture[] targets=new RenderTexture[2];
-        Camera owner,rendering;
+        Camera owner;
         Component ownerAdditional;
-        Type cachedPipelineAssetType;
         TemporalHistory temporal;
         bool usingTaa;
         public bool ResetHistoryOnFrameGap { get; set; }
         public SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
-        object asset;
-        Matrix4x4 view,projection;
-        EyeView evidence;
-        int phase,index;
-        bool changed;
 
-        public HighDefinitionCameraPass()
+        public HighDefinitionCameraPass() : base("HDRP",
+            "UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData, Unity.RenderPipelines.HighDefinition.Runtime",
+            "UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset")
         {
-            if(Application.unityVersion!="2019.4.31f1")
-                throw new InvalidOperationException("The HDRP 7 camera route requires Unity 2019.4.31f1.");
-            var current=typeof(UnityEngine.Rendering.GraphicsSettings).GetProperty("currentRenderPipeline");
-            var manager=typeof(Camera).Assembly.GetType("UnityEngine.Rendering.RenderPipelineManager",true);
-            var begin=manager.GetEvent("beginCameraRendering");
-            var end=manager.GetEvent("endCameraRendering");
-            var onBegin=Bind(begin,"Begin");
-            var onEnd=Bind(end,"End");
-            SrpReflection.BindStaticEvent(begin,onBegin,out addBegin,out removeBegin);
-            SrpReflection.BindStaticEvent(end,onEnd,out addEnd,out removeEnd);
-            additional=Type.GetType("UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData, Unity.RenderPipelines.HighDefinition.Runtime",true);
             var copy=additional.GetMethod("CopyTo",new[]{additional});
             persistent=Field("hasPersistentHistory");
             dynamicResolution=Field("allowDynamicResolution");
@@ -60,9 +42,8 @@ namespace Ugevr
             // HDAdditionalCameraData.CopyTo omits these settings in 7.7.1.
             extra=new[]{Field("taaSharpenStrength"),Field("stopNaNs"),Field("SMAAQuality"),Field("flipYMode"),
                         Field("invertFaceCulling"),Field("probeLayerMask")};
-            if(current==null || copy==null || custom==null)
+            if(copy==null || custom==null)
                 throw new InvalidOperationException("Missing HDRP camera or pipeline settings.");
-            getCurrentPipeline=SrpReflection.BindStaticObjectGetter(current);
             copyTo=SrpReflection.BindSameTypeAction(additional,copy);
             getCustom=SrpReflection.BindGetter<bool>(additional,custom);
             checkCameraData=TryBindCheckCameraData(additional,dynamicResolution,passthrough,antialiasing,taaMode,noneMode);
@@ -158,20 +139,9 @@ namespace Ugevr
             return additional.GetField(name) ?? throw new MissingFieldException(additional.FullName,name);
         }
 
-        Delegate Bind(EventInfo hook,string name)
-        {
-            if(hook==null) throw new InvalidOperationException("Missing HDRP camera event: "+name);
-            var args=hook.EventHandlerType.GetMethod("Invoke").GetParameters();
-            if(args.Length!=2 || args[0].ParameterType.FullName!="UnityEngine.Rendering.ScriptableRenderContext" ||
-               args[1].ParameterType!=typeof(Camera))
-                throw new InvalidOperationException("Unsupported HDRP camera callback.");
-            var method=GetType().GetMethod(name,BindingFlags.Instance|BindingFlags.NonPublic);
-            return Delegate.CreateDelegate(hook.EventHandlerType,this,method.MakeGenericMethod(args[0].ParameterType));
-        }
-
         public object SelectPair(RenderTexture left,RenderTexture right)
         {
-            var pipeline=Select();
+            var pipeline=SelectPipeline();
             // A replacement of only the right target between pairs must
             // retire both histories before the left eye starts rendering.
             if((!ReferenceEquals(targets[0],null) && targets[0]!=left) ||
@@ -181,43 +151,9 @@ namespace Ugevr
             return pipeline;
         }
 
-        object Select()
-        {
-            var pipeline=getCurrentPipeline();
-            if(pipeline==null)
-                throw new InvalidOperationException("Expected an active High Definition Render Pipeline asset.");
-            var pipelineType=pipeline.GetType();
-            if(!ReferenceEquals(pipelineType, cachedPipelineAssetType))
-            {
-                if(pipelineType.Assembly!=additional.Assembly ||
-                   pipelineType.FullName!="UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset")
-                    throw new InvalidOperationException("Expected an active High Definition Render Pipeline asset.");
-                cachedPipelineAssetType=pipelineType;
-            }
-            return pipeline;
-        }
+        protected override bool MatchesPass() => !rendering.enabled;
 
-        void Begin<T>(T context,Camera camera) { Observe(camera,0); }
-        void End<T>(T context,Camera camera) { Observe(camera,1); }
-
-        bool Matches(Camera camera)
-        {
-            if(camera==null || camera!=rendering || camera.enabled || camera.targetTexture!=targets[index] ||
-               !ReferenceEquals(getCurrentPipeline(),asset)) return false;
-            return UnityValue.ExactFiniteMatrixEqual(camera.worldToCameraMatrix, view) &&
-                   UnityValue.ExactFiniteMatrixEqual(camera.projectionMatrix, projection);
-        }
-
-        void Observe(Camera camera,int expected)
-        {
-            try
-            {
-                if(phase!=expected || !Matches(camera)) { changed=true; return; }
-                ++phase;
-                if(expected==0 && evidence!=null) evidence.RecordEye(camera);
-            }
-            catch(Exception) { changed=true; }
-        }
+        protected override void ObserveBegin(Camera camera,EyeView sample) => sample?.RecordEye(camera);
 
         // Bind only when the selected game camera actually requests TAA.
         sealed class TemporalHistory
@@ -362,10 +298,10 @@ namespace Ugevr
 
         public void Render(Camera source,EyeView sample,object pipeline,int eye,HiddenAreaMeshPass hiddenArea=null,D3D11VrsCamera vrs=null,Matrix4x4 vrsProjection=default(Matrix4x4))
         {
-            if(!ReferenceEquals(rendering,null)) { changed=true; throw new InvalidOperationException("Recursive HDRP render."); }
+            RequireIdle();
             try
             {
-                if(source==null || source.targetTexture==null || !ReferenceEquals(Select(),pipeline))
+                if(source==null || source.targetTexture==null || !ReferenceEquals(SelectPipeline(),pipeline))
                     throw new InvalidOperationException("HDRP source, target or pipeline changed.");
                 var data=(owner==source && ownerAdditional!=null)?ownerAdditional:source.GetComponent(additional);
                 if(data==null || getCustom(data))
@@ -396,7 +332,6 @@ namespace Ugevr
                 owner=source;
                 ownerAdditional=data;
                 asset=pipeline;
-                index=eye;
                 targets[eye]=source.targetTexture;
                 if(eyes[eye]==null) eyes[eye]=Create(eye);
                 var camera=rendering=eyes[eye];
@@ -427,7 +362,6 @@ namespace Ugevr
                     persistent.SetValue(hd,BoxedTrue);
                 }
                 if(taa && ResetHistoryOnFrameGap) temporal.Prepare(camera,eye);
-                phase=0; changed=false; evidence=sample;
                 var host=CoordinatorHost;
                 bool coordinated=host!=null && host.Active && host.Coordinator.IsFrameActive;
                 bool shadows=coordinated && host.ShadowBridgeReady;
@@ -435,24 +369,16 @@ namespace Ugevr
                     ? StereoFrameExecutor.BeginEye(host,eye,camera,shadows,false)
                     : default(SrpCoordinatorRuntimeHost.EyeLease))
                 {
-                    addBegin();
-                    try
+                    using(ObserveRender(sample, targets[eye]))
                     {
-                        addEnd();
-                        try
-                        {
-                            var activeVrsProjection = vrsProjection[0, 0] > 0 && vrsProjection[1, 1] > 0 ? vrsProjection : projection;
-                            using(hiddenArea==null?default(HiddenAreaMeshPass.Scope):
-                                hiddenArea.Begin(camera,targets[eye],eye,HiddenAreaMeshPass.Pipeline.HighDefinition))
-                            using(vrs==null?default(D3D11VrsCamera.Lease):
-                                vrs.Begin(camera,eye,activeVrsProjection))
-                                camera.Render();
-                        }
-                        finally { removeEnd(); }
+                        var activeVrsProjection = vrsProjection[0, 0] > 0 && vrsProjection[1, 1] > 0 ? vrsProjection : projection;
+                        using(hiddenArea==null?default(HiddenAreaMeshPass.Scope):
+                            hiddenArea.Begin(camera,targets[eye],eye,HiddenAreaMeshPass.Pipeline.HighDefinition))
+                        using(vrs==null?default(D3D11VrsCamera.Lease):
+                            vrs.Begin(camera,eye,activeVrsProjection))
+                            camera.Render();
                     }
-                    finally { removeBegin(); }
-                    if(changed || phase!=2 || !Matches(camera))
-                        throw new InvalidOperationException("HDRP eye camera callbacks missing, nested or changed during render.");
+                    VerifyRender();
                     if(taa) temporal.Check(camera,eye);
                     if(srpEye.Active) srpEye.CommitLeftEyeIfAuthorized();
                 }
@@ -460,8 +386,8 @@ namespace Ugevr
             catch { Dispose(); throw; }
             finally
             {
-                if(rendering!=null) rendering.targetTexture=null;
-                rendering=null; evidence=null;
+                try { if(rendering!=null) rendering.targetTexture=null; }
+                finally { ReleaseRender(); }
             }
         }
 
