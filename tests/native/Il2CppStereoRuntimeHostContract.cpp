@@ -1,6 +1,7 @@
 // Native contract tests for Il2CppStereoRuntimeHost composing Il2CppRuntimeApi,
 // Il2CppRenderTextureBridge, Il2CppEyeTexturePool, and Il2CppStereoCoordinator across
 // Unity 2018-2023 direct and Unity 6000 _Injected marshalled ABIs.
+#include "MockIl2CppStereoFlags.h"
 #include "../../src/Il2CppStereoRuntimeHost.h"
 
 #include <atomic>
@@ -34,11 +35,7 @@ namespace {
 
 using namespace ugevr::il2cpp;
 
-constexpr uint32_t kStripCoreStereo = 1u << 0;
-constexpr uint32_t kStripRtInternalCreate = 1u << 1;
-constexpr uint32_t kDestroyCameraOnFirstRender = 1u << 2;
-constexpr uint32_t kNoPrimaryCamera = 1u << 3;
-constexpr uint32_t kStripCameraRenderOnly = 1u << 4;
+using namespace stereo_mock;
 
 struct FailingRenderContext {
     uint32_t queuedGpuWorkCount = 0u;
@@ -452,11 +449,11 @@ int main() {
         std::fprintf(stderr, "TestUninitializedHost failed: %d\n", rc);
         return rc;
     }
-    if (const int rc = RunAbiSuite("MockIl2CppStereoHost2021.dll", false)) {
+    if (const int rc = RunAbiSuite("MockIl2CppStereo2021.dll", false)) {
         std::fprintf(stderr, "Direct2018To2023 suite failed: %d\n", rc);
         return rc;
     }
-    if (const int rc = RunAbiSuite("MockIl2CppStereoHost6000.dll", true)) {
+    if (const int rc = RunAbiSuite("MockIl2CppStereo6000.dll", true)) {
         std::fprintf(stderr, "Marshalled6000 suite failed: %d\n", rc);
         return rc;
     }

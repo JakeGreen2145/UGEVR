@@ -10,7 +10,7 @@ $repo = Split-Path $PSScriptRoot -Parent
 $tools = & "$PSScriptRoot\Resolve-BuildTools.ps1" -CompilerRoot $CompilerRoot -SdkRoot $SdkRoot -SdkVersion $SdkVersion
 $abi = [ordered]@{
     StereoRuntime = @{
-        Runtime = 'StereoRuntime'; Mock = 'StereoAbi'; MockSource = 'StereoAbi'
+        Runtime = 'StereoRuntime'; Mock = 'Stereo'; MockSource = 'Stereo'
         Defines = '/DUGEVR_IL2CPP_STEREO_ABI_EXPORTS','/DUGEVR_IL2CPP_ICALL_NO_GLOBAL_EXPORTS'
         Sources = 'RuntimeApi','RenderTextureBridge','EyeTexturePool','CameraDiscovery','TransformHierarchy','IcallBridge','SrpDiscovery','StereoCoordinator','StereoRuntimeHost','StereoRuntimeAbi'
         Prefix = 'UgevrIl2Cpp_'
