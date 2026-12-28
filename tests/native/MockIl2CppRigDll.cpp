@@ -14,6 +14,8 @@
 
 #include "MockIl2CppDomain.h"
 
+#include "MockIl2CppHandles.h"
+
 namespace {
 
 struct MockVec3 { float x, y, z; };
@@ -52,10 +54,6 @@ MockManagedObject g_extraObj[kMaxExtraMounts]{};
 MockManagedObject g_wrongTypeObj{&g_cameraClass, nullptr, &g_rigRootNative};
 MockManagedObject g_destroyedObj{&g_transformClass, nullptr, nullptr};
 
-void* g_gcHandles[128]{};
-uint32_t g_nextGcSlot = 1u;
-std::atomic<uint32_t> g_activeGcHandles{0u};
-std::atomic<uint32_t> g_gcHandleFreeCalls{0u};
 std::atomic<uint32_t> g_totalIcallCalls{0u};
 std::atomic<uint32_t> g_setPoseCalls{0u};
 std::atomic<uint32_t> g_deadIcallCalls{0u};
@@ -179,29 +177,6 @@ MOCK_EXPORT void* il2cpp_class_from_name(const void* img, const char* ns, const 
     return nullptr;
 }
 
-MOCK_EXPORT uint32_t il2cpp_gchandle_new(void* obj, bool) {
-    if (!obj) return 0u;
-    for (uint32_t a = 0u; a < 127u; ++a) {
-        const uint32_t slot = ((g_nextGcSlot - 1u + a) % 127u) + 1u;
-        if (g_gcHandles[slot] == nullptr) {
-            g_gcHandles[slot] = obj;
-            g_nextGcSlot = (slot % 127u) + 1u;
-            g_activeGcHandles.fetch_add(1u, std::memory_order_relaxed);
-            return slot;
-        }
-    }
-    return 0u;
-}
-MOCK_EXPORT void* il2cpp_gchandle_get_target(uint32_t h) { return (h > 0u && h < 128u) ? g_gcHandles[h] : nullptr; }
-MOCK_EXPORT void il2cpp_gchandle_free(uint32_t h) {
-    g_gcHandleFreeCalls.fetch_add(1u, std::memory_order_relaxed);
-    if (h > 0u && h < 128u && g_gcHandles[h] != nullptr) {
-        g_gcHandles[h] = nullptr;
-        uint32_t cur = g_activeGcHandles.load(std::memory_order_relaxed);
-        while (cur > 0u && !g_activeGcHandles.compare_exchange_weak(cur, cur - 1u, std::memory_order_relaxed)) {}
-    }
-}
-
 MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     if (g_reentrancyHook) g_reentrancyHook();
     if (!name || (g_flags & kStripAll)) return nullptr;
@@ -267,8 +242,6 @@ MOCK_EXPORT void* MockGetRightHand() { return &g_rightHandObj; }
 MOCK_EXPORT void* MockGetExtraMount(uint32_t idx) { return (idx < kMaxExtraMounts) ? &g_extraObj[idx] : nullptr; }
 MOCK_EXPORT void* MockGetWrongType() { return &g_wrongTypeObj; }
 MOCK_EXPORT void* MockGetDestroyed() { return &g_destroyedObj; }
-MOCK_EXPORT uint32_t MockActiveGcHandles() { return g_activeGcHandles.load(std::memory_order_relaxed); }
-MOCK_EXPORT uint32_t MockGcHandleFreeCalls() { return g_gcHandleFreeCalls.load(std::memory_order_relaxed); }
 MOCK_EXPORT uint32_t MockTotalIcallCalls() { return g_totalIcallCalls.load(std::memory_order_relaxed); }
 MOCK_EXPORT uint32_t MockSetPoseCalls() { return g_setPoseCalls.load(std::memory_order_relaxed); }
 MOCK_EXPORT uint32_t MockDeadIcallCalls() { return g_deadIcallCalls.load(std::memory_order_relaxed); }

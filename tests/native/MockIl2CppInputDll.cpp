@@ -15,6 +15,8 @@
 
 #define MOCK_EXPORT extern "C" __declspec(dllexport)
 
+#include "MockIl2CppHandles.h"
+
 namespace {
 
 struct MockVec3 { float x, y, z; };
@@ -43,11 +45,6 @@ constexpr uint32_t kMaxStrings = 128u;
 MockIl2CppString g_stringPool[kMaxStrings]{};
 uint32_t g_nextStringIdx = 0u;
 uint32_t g_stringAllocCalls = 0u;
-
-void* g_gcHandles[128]{};
-uint32_t g_nextGcSlot = 1u;
-uint32_t g_activeGcHandles = 0u;
-std::atomic<uint32_t> g_gcHandleFreeCalls{0u};
 
 uint32_t g_flags = 0u;
 float g_axisHorizontal = 0.0f;
@@ -156,32 +153,6 @@ MOCK_EXPORT uint32_t il2cpp_array_length(void* arr) {
     return arr ? static_cast<MockArray*>(arr)->length : 0u;
 }
 
-MOCK_EXPORT uint32_t il2cpp_gchandle_new(void* obj, bool) {
-    if (!obj) return 0u;
-    for (uint32_t a = 0u; a < 127u; ++a) {
-        const uint32_t slot = ((g_nextGcSlot - 1u + a) % 127u) + 1u;
-        if (g_gcHandles[slot] == nullptr) {
-            g_gcHandles[slot] = obj;
-            g_nextGcSlot = (slot % 127u) + 1u;
-            ++g_activeGcHandles;
-            return slot;
-        }
-    }
-    return 0u;
-}
-
-MOCK_EXPORT void* il2cpp_gchandle_get_target(uint32_t h) {
-    return (h > 0u && h < 128u) ? g_gcHandles[h] : nullptr;
-}
-
-MOCK_EXPORT void il2cpp_gchandle_free(uint32_t h) {
-    g_gcHandleFreeCalls.fetch_add(1u, std::memory_order_relaxed);
-    if (h > 0u && h < 128u && g_gcHandles[h] != nullptr) {
-        g_gcHandles[h] = nullptr;
-        if (g_activeGcHandles > 0u) --g_activeGcHandles;
-    }
-}
-
 MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     if (!name || (g_flags & kStripAll)) return nullptr;
 
@@ -236,7 +207,5 @@ MOCK_EXPORT void MockResetState(uint32_t flags) {
 MOCK_EXPORT void MockSetFlags(uint32_t flags) { g_flags = flags; }
 MOCK_EXPORT void MockSetAxes(float h, float v) { g_axisHorizontal = h; g_axisVertical = v; }
 MOCK_EXPORT uint32_t MockStringAllocCalls() { return g_stringAllocCalls; }
-MOCK_EXPORT uint32_t MockActiveGcHandles() { return g_activeGcHandles; }
 MOCK_EXPORT uint32_t MockResetAxesCalls() { return g_resetAxesCalls; }
 MOCK_EXPORT uint32_t MockTotalIcallCalls() { return g_totalIcallCalls.load(std::memory_order_relaxed); }
-MOCK_EXPORT uint32_t MockGcHandleFreeCalls() { return g_gcHandleFreeCalls.load(std::memory_order_relaxed); }

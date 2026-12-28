@@ -15,6 +15,9 @@
 #define MOCK_IL2CPP_UI_MODULE
 #include "MockIl2CppDomain.h"
 
+#include "MockIl2CppIcalls.h"
+#include "MockIl2CppHandles.h"
+
 namespace {
 
 struct MockIl2CppString {
@@ -72,10 +75,6 @@ MockManagedObject g_nestedChildObj{&g_canvasClass, nullptr, &g_nestedChildNative
 MockManagedObject g_worldSpaceObj{&g_canvasClass, nullptr, &g_worldSpaceNative};
 MockManagedObject g_destroyedCanvasObj{&g_canvasClass, nullptr, nullptr};
 MockManagedObject g_plainObj{&g_plainClass, nullptr, &g_uiCam1Native};
-
-void* g_gcHandles[128]{};
-uint32_t g_nextGcSlot = 1u;
-uint32_t g_activeGcHandles = 0u;
 
 uint32_t g_flags = 0u;
 uint32_t g_deadIcallCount = 0u;
@@ -230,41 +229,9 @@ MOCK_EXPORT void* il2cpp_class_from_name(const void* img, const char* ns, const 
 MOCK_EXPORT const wchar_t* il2cpp_string_chars(void* s) { return s ? static_cast<MockIl2CppString*>(s)->chars : nullptr; }
 MOCK_EXPORT int32_t il2cpp_string_length(void* s) { return s ? static_cast<MockIl2CppString*>(s)->length : 0; }
 
-MOCK_EXPORT uint32_t il2cpp_gchandle_new(void* obj, bool) {
-    if (!obj) return 0u;
-    for (uint32_t a = 0u; a < 127u; ++a) {
-        const uint32_t slot = ((g_nextGcSlot - 1u + a) % 127u) + 1u;
-        if (g_gcHandles[slot] == nullptr) {
-            g_gcHandles[slot] = obj;
-            g_nextGcSlot = (slot % 127u) + 1u;
-            ++g_activeGcHandles;
-            return slot;
-        }
-    }
-    return 0u;
-}
-MOCK_EXPORT void* il2cpp_gchandle_get_target(uint32_t h) { return (h > 0u && h < 128u) ? g_gcHandles[h] : nullptr; }
-MOCK_EXPORT void il2cpp_gchandle_free(uint32_t h) {
-    if (h > 0u && h < 128u && g_gcHandles[h] != nullptr) {
-        g_gcHandles[h] = nullptr;
-        if (g_activeGcHandles > 0u) --g_activeGcHandles;
-    }
-}
-
 MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     if (!name || (g_flags & kStripAll)) return nullptr;
-#ifdef MOCK_UNITY_6000
-    constexpr const char* kSuffix = "_Injected";
-#else
-    constexpr const char* kSuffix = "";
-#endif
-    auto matches = [name, kSuffix](const char* baseName) noexcept -> bool {
-        const size_t baseLen = std::strlen(baseName);
-        const size_t sufLen = std::strlen(kSuffix);
-        return std::strncmp(name, baseName, baseLen) == 0 &&
-               std::strcmp(name + baseLen, kSuffix) == 0 &&
-               std::strlen(name) == baseLen + sufLen;
-    };
+    auto matches = MockIcallMatcher(name);
 
     if (matches("UnityEngine.Canvas::get_renderMode")) return reinterpret_cast<void*>(&Icall_GetRenderMode);
     if (matches("UnityEngine.Canvas::get_worldCamera")) return reinterpret_cast<void*>(&Icall_GetWorldCamera);
@@ -333,5 +300,4 @@ MOCK_EXPORT void* MockGetPlainObject() { return &g_plainObj; }
 MOCK_EXPORT void* MockGetUiCam1() { return &g_uiCam1Obj; }
 MOCK_EXPORT void* MockGetUiCam2() { return &g_uiCam2Obj; }
 MOCK_EXPORT void* MockGetOrigCam() { return &g_origCamObj; }
-MOCK_EXPORT uint32_t MockActiveGcHandles() { return g_activeGcHandles; }
 MOCK_EXPORT uint32_t MockDeadIcallCount() { return g_deadIcallCount; }

@@ -46,7 +46,7 @@ enum Il2CppResolutionSource : uint8_t {
 
 enum Il2CppSymbolId : uint32_t {
     Il2CppSymApplicationGetUnityVersion = 0,
-#define UGEVR_ICALL(name, field, rule, args, ...) Il2CppSym##name,
+#define UGEVR_ICALL(name, field, dispatch, rule, args, ...) Il2CppSym##name,
 #include "Il2CppIcallMethods.h"
 #undef UGEVR_ICALL
     Il2CppSymCount
@@ -128,7 +128,7 @@ struct Il2CppFallbackTable {
     uint32_t size;
     uint32_t reserved;
     void* user;
-#define UGEVR_ICALL(name, field, rule, args, ...) Il2CppStatus(__cdecl* field)(void* user, __VA_ARGS__);
+#define UGEVR_ICALL(name, field, dispatch, rule, args, ...) Il2CppStatus(__cdecl* field)(void* user, __VA_ARGS__);
 #include "Il2CppIcallMethods.h"
 #undef UGEVR_ICALL
 };
@@ -187,7 +187,7 @@ public:
     Il2CppStatus Drain();
     Il2CppStatus ReadDiagnostics(Il2CppBridgeDiagnostics* outDiagnostics) const;
 
-#define UGEVR_ICALL(name, field, rule, args, ...) Il2CppStatus name(__VA_ARGS__) const;
+#define UGEVR_ICALL(name, field, dispatch, rule, args, ...) Il2CppStatus name(__VA_ARGS__) const;
 #include "Il2CppIcallMethods.h"
 #undef UGEVR_ICALL
 
@@ -195,14 +195,23 @@ private:
     Il2CppStatus CheckActiveMainThread() const;
     Il2CppStatus PrepareTargetSelf(void* managedObj, void** outNativeSelf) const;
     Il2CppStatus FinishReturnedObject(void* rawReturn, void** outManagedObj) const;
-    Il2CppStatus ReadManagedObject(Il2CppSymbolId id, void* target, void** result,
-        Il2CppStatus(__cdecl* fallback)(void*, void*, void**)) const;
     template<class T>
-    Il2CppStatus ReadScalar(Il2CppSymbolId id, void* target, T* result,
-        Il2CppStatus(__cdecl* fallback)(void*, void*, T*)) const;
+    Il2CppStatus ReadValue(Il2CppSymbolId id, Il2CppStatus(__cdecl* fallback)(void*, void*, T*),
+        void* target, T* result) const;
     template<class... Args>
-    Il2CppStatus InvokeCheckedVoid(Il2CppSymbolId id, void* target,
-        Il2CppStatus(__cdecl* fallback)(void*, void*, Args...), Args... args) const;
+    Il2CppStatus InvokeVoid(Il2CppSymbolId id, Il2CppStatus(__cdecl* fallback)(void*, void*, Args...),
+        void* target, Args... args) const;
+    template<class T>
+    Il2CppStatus InvokeStruct(Il2CppSymbolId id, Il2CppStatus(__cdecl* fallback)(void*, void*, T*),
+        void* target, T* value) const;
+    Il2CppStatus ReadStaticObject(Il2CppSymbolId id, decltype(Il2CppFallbackTable::cameraGetMain) fallback,
+        void** result) const;
+    Il2CppStatus SetTarget(Il2CppSymbolId id, decltype(Il2CppFallbackTable::cameraSetTargetTexture) fallback,
+        void* camera, void* texture) const;
+    Il2CppStatus SetFov(Il2CppSymbolId id, decltype(Il2CppFallbackTable::cameraSetFieldOfView) fallback,
+        void* camera, float fov) const;
+    Il2CppStatus SetEnabled(Il2CppSymbolId id, decltype(Il2CppFallbackTable::behaviourSetEnabled) fallback,
+        void* behaviour, uint8_t enabled) const;
     bool HasFallback(Il2CppSymbolId id) const;
     void ResolveSymbols();
     uint64_t ComputeCapabilities() const;
@@ -239,6 +248,6 @@ UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppBindExports(
 UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppDrain();
 UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppReadDiagnostics(Il2CppBridgeDiagnostics* outDiagnostics, uint32_t size);
 
-#define UGEVR_ICALL(name, field, rule, args, ...) UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2Cpp##name(__VA_ARGS__);
+#define UGEVR_ICALL(name, field, dispatch, rule, args, ...) UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2Cpp##name(__VA_ARGS__);
 #include "Il2CppIcallMethods.h"
 #undef UGEVR_ICALL

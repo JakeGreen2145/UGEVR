@@ -14,6 +14,9 @@
 
 #include "MockIl2CppDomain.h"
 
+#include "MockIl2CppIcalls.h"
+#include "MockIl2CppHandles.h"
+
 namespace {
 
 struct MockVec3 { float x, y, z; };
@@ -126,12 +129,6 @@ uint32_t g_nextRtIndex = 0u;
 MockNativeCamera g_mainCamNative{};
 MockManagedObject g_mainCamObj{&g_cameraClass, nullptr, &g_mainCamNative};
 MockCameraArray g_scratchArray{};
-
-// GC handle table
-void* g_gcHandles[128]{};
-uint32_t g_nextGcSlot = 1u;
-uint32_t g_activeGcHandles = 0u;
-uint32_t g_rtGcHandles = 0u; // tracks RenderTexture GC handles separately from discovery scratch array
 
 uint32_t g_flags = 0u;
 uint32_t g_releaseCalls = 0u;
@@ -391,44 +388,9 @@ MOCK_EXPORT void* il2cpp_object_new(void* k) {
     obj = {&g_renderTextureClass, nullptr, nullptr};
     return &obj;
 }
-MOCK_EXPORT uint32_t il2cpp_gchandle_new(void* obj, bool) {
-    if (!obj) return 0u;
-    for (uint32_t a = 0u; a < 127u; ++a) {
-        const uint32_t slot = ((g_nextGcSlot - 1u + a) % 127u) + 1u;
-        if (g_gcHandles[slot] == nullptr) {
-            g_gcHandles[slot] = obj;
-            g_nextGcSlot = (slot % 127u) + 1u;
-            ++g_activeGcHandles;
-            if (obj >= &g_rtManagedPool[0] && obj < &g_rtManagedPool[kRtPoolCap]) ++g_rtGcHandles;
-            return slot;
-        }
-    }
-    return 0u;
-}
-MOCK_EXPORT void* il2cpp_gchandle_get_target(uint32_t h) { return (h > 0u && h < 128u) ? g_gcHandles[h] : nullptr; }
-MOCK_EXPORT void il2cpp_gchandle_free(uint32_t h) {
-    if (h > 0u && h < 128u && g_gcHandles[h] != nullptr) {
-        void* obj = g_gcHandles[h];
-        g_gcHandles[h] = nullptr;
-        if (g_activeGcHandles > 0u) --g_activeGcHandles;
-        if (obj >= &g_rtManagedPool[0] && obj < &g_rtManagedPool[kRtPoolCap] && g_rtGcHandles > 0u) --g_rtGcHandles;
-    }
-}
-
 MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     if (!name) return nullptr;
-#ifdef MOCK_UNITY_6000
-    constexpr const char* kSuffix = "_Injected";
-#else
-    constexpr const char* kSuffix = "";
-#endif
-    auto matches = [name, kSuffix](const char* baseName) noexcept -> bool {
-        const size_t baseLen = std::strlen(baseName);
-        const size_t sufLen = std::strlen(kSuffix);
-        return std::strncmp(name, baseName, baseLen) == 0 &&
-               std::strcmp(name + baseLen, kSuffix) == 0 &&
-               std::strlen(name) == baseLen + sufLen;
-    };
+    auto matches = MockIcallMatcher(name);
 
     if (std::strcmp(name, "UnityEngine.Application::get_unityVersion") == 0) return reinterpret_cast<void*>(&Icall_ApplicationGetUnityVersion);
     if (matches("UnityEngine.Rendering.GraphicsSettings::get_INTERNAL_currentRenderPipeline")) return reinterpret_cast<void*>(&Icall_GraphicsCurrentPipeline);
@@ -549,6 +511,13 @@ MOCK_EXPORT uint32_t MockReleaseCalls() { return g_releaseCalls; }
 MOCK_EXPORT uint32_t MockDestroyImmediateCalls() { return g_destroyImmediateCalls; }
 MOCK_EXPORT uint32_t MockLiveGpuResources() { return g_liveGpuResources; }
 MOCK_EXPORT uint32_t MockLiveNativeRts() { return g_liveNativeRts; }
-MOCK_EXPORT uint32_t MockRtGcHandles() { return g_rtGcHandles; }
+// Count only texture wrappers, excluding the discovery scratch array.
+MOCK_EXPORT uint32_t MockRtGcHandles() {
+    uint32_t count = 0;
+    for (auto* obj : g_gcHandles) {
+        if (obj >= g_rtManagedPool && obj < g_rtManagedPool + kRtPoolCap) ++count;
+    }
+    return count;
+}
 MOCK_EXPORT uint32_t MockRenderCalls() { return g_mainCamNative.renderCalls; }
 MOCK_EXPORT uint32_t MockDeadIcallCount() { return g_deadIcallCount; }

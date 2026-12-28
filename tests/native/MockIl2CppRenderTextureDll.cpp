@@ -13,6 +13,8 @@
 
 #include "MockIl2CppDomain.h"
 
+#include "MockIl2CppIcalls.h"
+
 namespace {
 
 struct MockNativeTexture {
@@ -215,19 +217,7 @@ MOCK_EXPORT void* il2cpp_class_from_name(const void* image, const char* ns, cons
 MOCK_EXPORT void* il2cpp_resolve_icall(const char* name) {
     if (!name || (g_stripFlags & kStripAll)) return nullptr;
 
-#ifdef MOCK_UNITY_6000
-    constexpr const char* kSuffix = "_Injected";
-#else
-    constexpr const char* kSuffix = "";
-#endif
-
-    auto matches = [name, kSuffix](const char* baseName) noexcept -> bool {
-        const size_t baseLen = std::strlen(baseName);
-        const size_t sufLen = std::strlen(kSuffix);
-        return std::strncmp(name, baseName, baseLen) == 0 &&
-               std::strcmp(name + baseLen, kSuffix) == 0 &&
-               std::strlen(name) == baseLen + sufLen;
-    };
+    auto matches = MockIcallMatcher(name);
 
     if (!(g_stripFlags & kStripCreateRelease)) {
         if (matches("UnityEngine.RenderTexture::Create")) return reinterpret_cast<void*>(&Icall_Create);
