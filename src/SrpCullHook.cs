@@ -266,7 +266,23 @@ namespace Ugevr
             il.Emit(OpCodes.Call, native);
         });
         public static SrpCullContext HdrpContext = null;
+        public static MethodInfo BeginCameraTarget = null;
+        public static Action<TContext, Camera> BeginCameraAction = null;
+        public static bool BeginCameraRewritten = false;
+        [ThreadStatic] static Camera suppressBeginCamera;
         public static bool Ready => cull != null && SrpNativeParameters<TParams>.Ready;
+
+        public static void SetSuppressBeginCamera(Camera camera) => suppressBeginCamera = camera;
+
+        public static void InvokeBeginCamera(TContext context, Camera camera)
+        {
+            if (ReferenceEquals(suppressBeginCamera, camera))
+            {
+                suppressBeginCamera = null;
+                return;
+            }
+            BeginCameraAction?.Invoke(context, camera);
+        }
 
         public static TResult Urp(ref TContext context, ref TParams parameters) =>
             Invoke(UrpCullCallInterceptor<TContext, TParams, TResult>.ActiveContext, null, ref context, ref parameters);
@@ -294,18 +310,43 @@ namespace Ugevr
 
         // HDRP TryCull receives its parameters by value and can change them before
         // calling Cull. Rewrite only a unique scene call in that static method.
+        // When TryCull invokes BeginCameraRendering before Cull (HDRP 14), rewrite
+        // that unique call too so reuse validation can run after the callback without
+        // firing BeginCameraRendering twice on fallback.
         public static IEnumerable<CodeInstruction> RewriteHdrp(IEnumerable<CodeInstruction> instructions)
         {
             var code = new List<CodeInstruction>(instructions);
+            BeginCameraRewritten = false;
             int index = -1;
+            int beginIndex = -1;
+            var beginTarget = BeginCameraTarget;
             for (int i = 0; i < code.Count; ++i)
             {
-                if (code[i].opcode != OpCodes.Call || !Equals(code[i].operand, native)) continue;
-                if (index >= 0 || code[i].blocks.Count != 0) return code;
-                index = i;
+                if (code[i].opcode == OpCodes.Call && Equals(code[i].operand, native))
+                {
+                    if (index >= 0 || code[i].blocks.Count != 0) return code;
+                    index = i;
+                }
+                else if (beginTarget != null &&
+                         (code[i].opcode == OpCodes.Call || code[i].opcode == OpCodes.Callvirt) &&
+                         Equals(code[i].operand, beginTarget))
+                {
+                    if (beginIndex >= 0 || code[i].blocks.Count != 0) return code;
+                    beginIndex = i;
+                }
             }
             if (index >= 0)
             {
+                if (beginTarget != null)
+                {
+                    if (beginIndex < 0 || beginIndex >= index) return code;
+                    code[beginIndex] = new CodeInstruction(code[beginIndex])
+                    {
+                        opcode = OpCodes.Call,
+                        operand = typeof(SrpNativeCull<TContext, TParams, TResult>).GetMethod(nameof(InvokeBeginCamera))
+                    };
+                    BeginCameraRewritten = true;
+                }
                 code[index] = new CodeInstruction(code[index]) { opcode = OpCodes.Ldarg_0, operand = null };
                 code.Insert(index + 1, new CodeInstruction(OpCodes.Call,
                     typeof(SrpNativeCull<TContext, TParams, TResult>).GetMethod(nameof(Hdrp))));
@@ -322,6 +363,9 @@ namespace Ugevr
         readonly FieldInfo activeContext;
         readonly Type guard;
         readonly FieldInfo hdrpContext;
+        readonly MethodInfo beginCameraTarget;
+        readonly Delegate beginCameraAction;
+        internal readonly Action<Camera> SuppressBeginCamera;
         internal readonly SrpCullContext Context;
         readonly SrpHookSet patches;
         readonly object pipeline;
@@ -350,11 +394,14 @@ namespace Ugevr
         }
 
         internal SrpCullHook(object pipeline, SrpHookSet patches,
-            Type interceptor, MethodInfo target, Delegate original)
+            Type interceptor, MethodInfo target, Delegate original,
+            MethodInfo beginCameraTarget = null, Delegate beginCameraAction = null)
         {
             this.pipeline = pipeline;
             this.patches = patches;
             this.target = target;
+            this.beginCameraTarget = beginCameraTarget;
+            this.beginCameraAction = beginCameraAction;
             replacement = interceptor.GetMethod("Intercept");
             activeContext = interceptor.GetField("ActiveContext");
             Context = (SrpCullContext)Activator.CreateInstance(activeContext.FieldType);
@@ -366,7 +413,12 @@ namespace Ugevr
             guard = typeof(SrpNativeCull<,,>).MakeGenericType(context, parameters, native.ReturnType);
             if ((bool)guard.GetProperty("Ready").GetValue(null, null))
             {
-                if (hdrp) hdrpContext = guard.GetField("HdrpContext");
+                if (hdrp)
+                {
+                    hdrpContext = guard.GetField("HdrpContext");
+                    SuppressBeginCamera = (Action<Camera>)Delegate.CreateDelegate(
+                        typeof(Action<Camera>), guard.GetMethod("SetSuppressBeginCamera"));
+                }
                 else original = Delegate.CreateDelegate(original.GetType(), guard.GetMethod("Urp"));
                 Context.HasParameterGuard = true;
             }
@@ -390,7 +442,17 @@ namespace Ugevr
             {
                 if (!target.IsStatic || !target.DeclaringType.IsClass || target.ReturnType != typeof(bool)) return;
                 hdrpContext.SetValue(null, Context);
+                guard.GetField("BeginCameraTarget").SetValue(null, beginCameraTarget);
+                guard.GetField("BeginCameraAction").SetValue(null, beginCameraAction);
+                guard.GetField("BeginCameraRewritten").SetValue(null, false);
                 patches.Patch(target, transpiler: guard.GetMethod("RewriteHdrp"));
+                if (beginCameraTarget != null && !(bool)guard.GetField("BeginCameraRewritten").GetValue(null))
+                    return;
+            }
+            else if (beginCameraTarget != null)
+            {
+                // Cannot validate Eye 1 after TryCull's BeginCameraRendering without a native guard.
+                return;
             }
             patches.Patch(render, prefix, finalizer: finalizer, transpiler: inner == null ? rewrite : null);
             if (inner != null) patches.Patch(inner, prefix: innerPrefix, transpiler: rewrite, finalizer: innerFinalizer);
@@ -433,7 +495,12 @@ namespace Ugevr
             {
                 // A detour already on the stack can still call the original.
                 if (hdrpContext != null && ReferenceEquals(hdrpContext.GetValue(null), Context))
+                {
                     hdrpContext.SetValue(null, null);
+                    guard.GetField("BeginCameraTarget").SetValue(null, null);
+                    guard.GetField("BeginCameraAction").SetValue(null, null);
+                    guard.GetField("BeginCameraRewritten").SetValue(null, false);
+                }
                 if (ReferenceEquals(activeContext.GetValue(null), Context))
                     activeContext.SetValue(null, null);
             }

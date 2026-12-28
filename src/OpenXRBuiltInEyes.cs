@@ -575,6 +575,7 @@ namespace Ugevr
                 return SrpSingleContextOutcome.FailedMidPair;
             if (scheduler.DepthSubmissionRequired)
             {
+                frame.RequireEyeDepthTargets = true;
                 scheduler.PrepareSrpDepth(leftView.targetTexture);
                 scheduler.PrepareSrpDepth(rightView.targetTexture);
             }

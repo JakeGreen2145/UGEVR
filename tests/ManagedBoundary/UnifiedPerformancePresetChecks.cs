@@ -562,6 +562,20 @@ static class UnifiedPerformancePresetChecks
         check(!dynResCanonicalInvalid.DynamicResolution,
             "Invalid UGEVR_SRP_DYNAMIC_RESOLUTION fails closed to false under Auto");
 
+        var dynResCanonicalWhitespace = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: true),
+            Env(
+                (SrpStereoDynamicResolutionConfig.EnvEnableDynamicResolution, "   "),
+                (UnifiedPerformancePreset.DynResEnabledEnvironmentKey, "1")));
+        check(!dynResCanonicalWhitespace.DynamicResolution,
+            "Whitespace-only UGEVR_SRP_DYNAMIC_RESOLUTION fails closed to false under Auto and blocks alias fallback");
+
+        var dynResAliasWhitespace = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: true),
+            Env((UnifiedPerformancePreset.DynResEnabledEnvironmentKey, "\t  ")));
+        check(!dynResAliasWhitespace.DynamicResolution,
+            "Whitespace-only UGEVR_DYNRES_ENABLED fails closed to false under Auto");
+
         // 6. UGEVR_D3D12_VRS=1 enables VRS on D3D12 under Auto (and activates SafeExtended scope).
         var d3d12VrsEnv = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: false, isD3d12: true),

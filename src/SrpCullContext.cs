@@ -358,6 +358,7 @@ namespace Ugevr
             ReferenceEquals(authorizedLeftCamera, null) || ReferenceEquals(camera, authorizedLeftCamera);
         protected bool IsAuthorizedRight(Camera camera) =>
             ReferenceEquals(authorizedRightCamera, null) || ReferenceEquals(camera, authorizedRightCamera);
+        internal bool IsAuthorizedRightCamera(Camera camera) => IsAuthorizedRight(ResolveCamera(camera));
 
         protected abstract void ClearResults();
 

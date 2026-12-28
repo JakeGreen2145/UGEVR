@@ -646,16 +646,16 @@ namespace Ugevr
             {
                 resolvedDynamicRes = parsedSrpDynRes.Value;
             }
-            else if (!string.IsNullOrEmpty(rawSrpDynRes) && TrimIfNeeded(rawSrpDynRes).Length > 0)
+            else if (!string.IsNullOrEmpty(rawSrpDynRes))
             {
-                // Malformed nonempty UGEVR_SRP_DYNAMIC_RESOLUTION fails closed to false
-                // rather than inheriting Auto=true.
+                // Any nonempty malformed value (including whitespace-only) fails closed to false
+                // rather than inheriting Auto=true or falling through to the alias.
                 resolvedDynamicRes = false;
             }
             else
             {
                 string rawDynResAlias = RuntimeSettings.Read(DynResEnabledEnvironmentKey, getEnv);
-                if (!string.IsNullOrEmpty(rawDynResAlias) && TrimIfNeeded(rawDynResAlias).Length > 0)
+                if (!string.IsNullOrEmpty(rawDynResAlias))
                     resolvedDynamicRes = RuntimeSettings.ParseFlag(rawDynResAlias) == true;
                 else
                     resolvedDynamicRes = baseDynamicRes;

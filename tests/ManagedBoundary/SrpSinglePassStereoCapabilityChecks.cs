@@ -335,7 +335,7 @@ static class SrpSinglePassStereoCapabilityChecks
         internal SrpCoordinatorRuntimeHost Host;
         internal int Draws, Patches, Disposals;
         internal bool Throw, Incomplete, Exclusive;
-        public Mode Mode => Mode.MultiPassSharedCull;
+        public Mode Mode { get; set; } = Mode.MultiPassSharedCull;
         public bool Draw(Camera camera, ref SrpEyeView left, ref SrpEyeView right)
         {
             ++Draws;
@@ -432,6 +432,16 @@ static class SrpSinglePassStereoCapabilityChecks
                     false, null, null, ref outcome) && fake.Draws == 1 && !host.LayoutOwned,
                     "Unsupported viewport retains original render path");
                 left.rect = new Rect(0, 0, 1, 1);
+                var depthFrame = frame;
+                depthFrame.RequireEyeDepthTargets = true;
+                fake.Mode = Mode.SinglePassInstanced;
+                check(SrpXrLayoutStereoAdapter.BeforeCameras(depthFrame, bridge, left, right, ref a, ref b,
+                    false, null, null, ref outcome) && fake.Draws == 1 && !host.LayoutOwned,
+                    "OpenXR explicit depth submission excludes depthless coordinated SPI");
+                fake.Mode = Mode.MultiPassSharedCull;
+                check(!SrpXrLayoutStereoAdapter.BeforeCameras(depthFrame, bridge, left, right, ref a, ref b,
+                    false, null, null, ref outcome) && fake.Draws == 2 && !host.LayoutOwned,
+                    "OpenXR explicit depth submission keeps direct-target coordinated multipass eligible");
                 check(adapter.TryDraw(left, right, ref a, ref b) && fake.Exclusive && fake.Patches == 1 &&
                     !host.LayoutOwned && left.targetTexture == a.Target && left.useOcclusionCulling && left.rect.width == 1,
                     "Exclusive draw restores borrowed camera and host");

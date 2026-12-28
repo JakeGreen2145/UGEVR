@@ -227,13 +227,14 @@ namespace Ugevr
                 if (activeSpace == ColorSpace.Linear || activeSpace == ColorSpace.Gamma) scene = activeSpace;
             }
 #if UGEVR_OPENXR_DEPTH
-            depthSubmissionRequested = depth.HasValue && depth.Value.Requested;
+            var resolvedDepth = depth ?? new DepthSettings(Environment.GetCommandLineArgs());
+            depthSubmissionRequested = dxgiFormat == 28 && resolvedDepth.Requested;
             bool requestHostWarp = spaceWarpMode != OpenXrSpaceWarpMode.Off && String.IsNullOrEmpty(spaceWarpUnavailableReason);
 #endif
             host = new Host(trustedLoader, bootstrap.GetNativeTexturePtr(), dxgiFormat,
                 scene == ColorSpace.Linear, scene == ColorSpace.Gamma
 #if UGEVR_OPENXR_DEPTH
-                , depth
+                , resolvedDepth
                 , requestHostWarp);
             ConfigureSpaceWarp(spaceWarpMode, spaceWarpUnavailableReason);
 #else

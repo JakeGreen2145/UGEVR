@@ -86,6 +86,8 @@ static class SrpSingleContextStereoChecks
                 {
                     if (instr.opcode == OpCodes.Call && instr.operand is MethodInfo scene && scene.Name == "Hdrp")
                         hdrpSceneCull = (SceneCull)Delegate.CreateDelegate(typeof(SceneCull), scene);
+                    if (instr.opcode == OpCodes.Call && instr.operand is MethodInfo beginCam && beginCam.Name == "InvokeBeginCamera")
+                        hdrpBeginCamera = (Action<FakeScriptableRenderContext, Camera>)Delegate.CreateDelegate(typeof(Action<FakeScriptableRenderContext, Camera>), beginCam);
                     if (instr.opcode == OpCodes.Call && instr.operand is MethodInfo mi && mi.Name == "Intercept")
                     {
                         var delType = mi.DeclaringType.GetNestedType("CullDelegate") ??
@@ -106,7 +108,11 @@ static class SrpSingleContextStereoChecks
         public void Unpatch(MethodInfo target)
         {
             if (target == null) return;
-            if (target.Name == "TryCull") hdrpSceneCull = null;
+            if (target.Name == "TryCull")
+            {
+                hdrpSceneCull = null;
+                hdrpBeginCamera = null;
+            }
             MethodHooks h;
             if (map.TryGetValue(target, out h))
             {
@@ -227,6 +233,7 @@ static class SrpSingleContextStereoChecks
     delegate FakeCullingResults SceneCull(ref FakeScriptableRenderContext ctx,
         ref FakeScriptableCullingParameters parameters, Camera camera);
     static SceneCull hdrpSceneCull;
+    static Action<FakeScriptableRenderContext, Camera> hdrpBeginCamera;
 
     struct FakePlane
     {
@@ -454,7 +461,8 @@ static class SrpSingleContextStereoChecks
             ref FakeHdrp7CullingResults results)
         {
             ++NativeTryCullCalls;
-            FakeSrpRenderPipelineManager.BeginCameraRendering(ctx, camera);
+            if (hdrpBeginCamera == null) FakeSrpRenderPipelineManager.BeginCameraRendering(ctx, camera);
+            else hdrpBeginCamera(ctx, camera);
             results = new FakeHdrp7CullingResults
             {
                 cullingResults = hdrpSceneCull == null ? ctx.Cull(ref cullingParams) : hdrpSceneCull(ref ctx, ref cullingParams, camera)
@@ -541,7 +549,8 @@ static class SrpSingleContextStereoChecks
             ref FakeHdrp14CleanCullingResults results)
         {
             ++NativeTryCullCalls;
-            FakeSrpRenderPipelineManager.BeginCameraRendering(ctx, camera);
+            if (hdrpBeginCamera == null) FakeSrpRenderPipelineManager.BeginCameraRendering(ctx, camera);
+            else hdrpBeginCamera(ctx, camera);
             results.cullingResults = hdrpSceneCull == null ? ctx.Cull(ref cullingParams) : hdrpSceneCull(ref ctx, ref cullingParams, camera);
             results.visibleLights.Clear();
             results.visibleLights.Add(73);
@@ -1671,6 +1680,63 @@ static class SrpSingleContextStereoChecks
                 assert(diag.SingleContextPairs == 1 && diag.SingleContextFallbacks == 0 &&
                     SrpCoordinatorDiagnostics.FormatLine(diag).Contains("singleContextPairs=1 singleContextFallbacks=0 leftCullFallback=none rightCullFallback=none"),
                     "HDRP 14 reports completed camera pairs separately from reuse decisions");
+
+                // Regression (Wave 4 R2 P1): Eye 1 BeginCameraRendering callback mutating cullingMask
+                // or useOcclusionCulling MUST refuse HDRP 14 reuse and run native TryCull while firing
+                // BeginCameraRendering exactly once for Eye 1.
+                int beforeMutationTryCulls = FakeHdrp14CleanPipeline.NativeTryCullCalls;
+                long beforeMutationSkips = hdrpCull.CullCallsSkipped;
+                int mutatedEye0Begins = 0, mutatedEye1Begins = 0;
+                Action<FakeScriptableRenderContext, Camera> mutatingBegin = (c, cam) =>
+                {
+                    if (ReferenceEquals(cam, eye0)) ++mutatedEye0Begins;
+                    else if (ReferenceEquals(cam, eye1))
+                    {
+                        ++mutatedEye1Begins;
+                        cam.cullingMask = 0x0F;
+                    }
+                };
+                FakeSrpRenderPipelineManager.beginCameraRendering += mutatingBegin;
+                try
+                {
+                    eye0.cullingMask = 0xFF;
+                    eye1.cullingMask = 0xFF;
+                    using (host.BeginPair(Time.frameCount + 1, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                    {
+                        var outcome = session.Execute(
+                            host, host.SingleContextBridge, eye0, eye1, Time.frameCount + 1, 0f, 0, false, true,
+                            renderEye0: () =>
+                            {
+                                scratchList.Clear();
+                                scratchList.Add(eye0);
+                                var arg = scratchList;
+                                backend.InvokeRenderList(renderListMethod, ref arg, batch =>
+                                {
+                                    var ctx = default(FakeScriptableRenderContext);
+                                    var cp0 = FakeScriptableCullingParameters.From(batch[0]);
+                                    var cp1 = FakeScriptableCullingParameters.From(batch[1]);
+                                    tryCullDel(batch[0], hd0, ctx, sky, cp0, asset, ref pool0);
+                                    tryCullDel(batch[1], hd1, ctx, sky, cp1, asset, ref pool1);
+                                    FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
+                                    FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[1]);
+                                });
+                            });
+                        assert(outcome == SrpSingleContextOutcome.CompletedBothEyes,
+                            "HDRP 14 Eye 1 callback mutation falls back cleanly to native TryCull");
+                    }
+                    assert(mutatedEye0Begins == 1 && mutatedEye1Begins == 1,
+                        "HDRP 14 Eye 1 callback mutation fires BeginCameraRendering exactly once per eye");
+                    assert(FakeHdrp14CleanPipeline.NativeTryCullCalls == beforeMutationTryCulls + 2 &&
+                        hdrpCull.CullCallsSkipped == beforeMutationSkips,
+                        "HDRP 14 refuses reuse and runs native TryCull when BeginCameraRendering mutates Eye 1");
+                }
+                finally
+                {
+                    FakeSrpRenderPipelineManager.beginCameraRendering -= mutatingBegin;
+                    eye1.cullingMask = 0xFF;
+                    pool0.decalCullResults.Clear();
+                    pool1.decalCullResults.Clear();
+                }
 
                 var version = Application.unityVersion;
                 var previousRender = Camera.PipelineRender;

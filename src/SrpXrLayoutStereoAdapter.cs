@@ -79,7 +79,8 @@ namespace Ugevr
         {
             var adapter = frame.Host?.XrLayout;
             if (adapter == null || !frame.LayoutPairCurrent || !frame.SingleContextReady || bridge == null ||
-                !ReferenceEquals(frame.Host.SingleContextBridge, bridge) || bridge.IsArmed || bridge.IsExpanding)
+                !ReferenceEquals(frame.Host.SingleContextBridge, bridge) || bridge.IsArmed || bridge.IsExpanding ||
+                (frame.RequireEyeDepthTargets && adapter.Mode == SrpXrLayoutStereoMode.SinglePassInstanced))
                 return true;
             if (!adapter.TryDraw(left, right, ref leftView, ref rightView, predictedLeft, predictedRight, privateLeft))
             {

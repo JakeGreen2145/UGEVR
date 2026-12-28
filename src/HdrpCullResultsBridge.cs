@@ -32,6 +32,7 @@ namespace Ugevr
         public static SrpCullContext<THdCullResults> ActiveContext;
         public static HdrpCopyResults<THdCullResults> CopyReused;
         public static Action<TContext, Camera> BeginCameraRendering;
+        public static Action<Camera> SuppressBeginCamera;
         public static Action<TSkyManager, THdCamera> UpdateSkySettings;
 #pragma warning restore 0649
 
@@ -48,26 +49,49 @@ namespace Ugevr
             ref THdCullResults cullingResults)
         {
             var capture = ActiveContext;
+            bool ranBeginCamera = false;
             if (capture != null && capture.RightEyeBound)
             {
                 var copy = CopyReused;
                 if (copy != null && (typeof(THdCullResults).IsValueType || !ReferenceEquals(cullingResults, null)) &&
                     capture.Generation == capturedGeneration &&
-                    SrpContextEquality<TContext>.AreEqual(ref renderContext, ref capturedContext) &&
-                    capture.TryReuse(ref cullingParams, out var reused, camera))
+                    SrpContextEquality<TContext>.AreEqual(ref renderContext, ref capturedContext))
                 {
-                    if (!typeof(THdCullResults).IsValueType && ReferenceEquals(reused, cullingResults))
-                        throw new InvalidOperationException("HDRP supplied the same pooled results for both eyes.");
-                    copy(reused, ref cullingResults);
-                    BeginCameraRendering?.Invoke(renderContext, camera);
-                    if (UpdateSkySettings != null && !ReferenceEquals(skyManager, null))
-                        UpdateSkySettings(skyManager, hdCamera);
-                    return true;
+                    // On HDRP 14, BeginCameraRendering runs inside TryCull before native culling.
+                    // Invoke it BEFORE Eye 1 validation so subscriber mutations (cullingMask,
+                    // useOcclusionCulling, clip/scene changes) are caught; suppress the duplicate
+                    // callback inside Original(TryCull) if reuse is subsequently refused.
+                    if (BeginCameraRendering != null && capture.IsAuthorizedRightCamera(camera))
+                    {
+                        BeginCameraRendering(renderContext, camera);
+                        ranBeginCamera = true;
+                    }
+                    if (capture.TryReuse(ref cullingParams, out var reused, camera))
+                    {
+                        if (!typeof(THdCullResults).IsValueType && ReferenceEquals(reused, cullingResults))
+                            throw new InvalidOperationException("HDRP supplied the same pooled results for both eyes.");
+                        copy(reused, ref cullingResults);
+                        if (!ranBeginCamera) BeginCameraRendering?.Invoke(renderContext, camera);
+                        if (UpdateSkySettings != null && !ReferenceEquals(skyManager, null))
+                            UpdateSkySettings(skyManager, hdCamera);
+                        return true;
+                    }
                 }
                 capture.Invalidate();
             }
 
-            bool ok = Original(camera, hdCamera, renderContext, skyManager, cullingParams, hdrp, ref cullingResults);
+            bool ok;
+            if (ranBeginCamera)
+            {
+                var suppress = SuppressBeginCamera;
+                suppress?.Invoke(camera);
+                try { ok = Original(camera, hdCamera, renderContext, skyManager, cullingParams, hdrp, ref cullingResults); }
+                finally { suppress?.Invoke(null); }
+            }
+            else
+            {
+                ok = Original(camera, hdCamera, renderContext, skyManager, cullingParams, hdrp, ref cullingResults);
+            }
             if (ok && capture != null && (typeof(THdCullResults).IsValueType || !ReferenceEquals(cullingResults, null)))
             {
                 if (capture.CanRecord(camera))
@@ -154,8 +178,9 @@ namespace Ugevr
                 return;
             var copyReusedDelegate = CompileCullResultsCopier(hdCullResultsType);
             if (copyReusedDelegate == null) return;
+            MethodInfo beginCameraTarget;
             Delegate beginCameraDelegate;
-            if (!TryCompileTryCullBeginCameraRendering(tryCullMethod, contextType, out beginCameraDelegate))
+            if (!TryCompileTryCullBeginCameraRendering(tryCullMethod, contextType, out beginCameraTarget, out beginCameraDelegate))
                 return;
             Delegate updateSkyDelegate = CompileOptionalUpdateSkySettings(skyMgrType, hdCamType);
 
@@ -168,12 +193,14 @@ namespace Ugevr
             if (originalTryCullDelegate == null) return;
 
             var hooks = new SrpHookSet(hookBackendOverride, "hdrp.cull");
-            hook = new SrpCullHook(pipelineAsset, hooks, interceptorType, tryCullMethod, originalTryCullDelegate);
+            hook = new SrpCullHook(pipelineAsset, hooks, interceptorType, tryCullMethod, originalTryCullDelegate,
+                beginCameraTarget, beginCameraDelegate);
             activeInstance = this;
             try
             {
                 interceptorType.GetField("CopyReused").SetValue(null, copyReusedDelegate);
                 interceptorType.GetField("BeginCameraRendering").SetValue(null, beginCameraDelegate);
+                interceptorType.GetField("SuppressBeginCamera").SetValue(null, hook.SuppressBeginCamera);
                 interceptorType.GetField("UpdateSkySettings").SetValue(null, updateSkyDelegate);
                 var innerMethod = ReferenceEquals(tryCullCallerMethod, renderMethod) ? null : tryCullCallerMethod;
                 hook.Install(typeof(HdrpCullResultsBridge), renderMethod, innerMethod);
@@ -195,6 +222,7 @@ namespace Ugevr
                 {
                     interceptorType.GetField("CopyReused")?.SetValue(null, null);
                     interceptorType.GetField("BeginCameraRendering")?.SetValue(null, null);
+                    interceptorType.GetField("SuppressBeginCamera")?.SetValue(null, null);
                     interceptorType.GetField("UpdateSkySettings")?.SetValue(null, null);
                 }
             }
@@ -469,15 +497,17 @@ namespace Ugevr
         // whereas HDRP 7 invokes it in Render before calling TryCull. Inspect TryCull's IL: if it
         // invokes BeginCameraRendering, bind that exact static callback so Eye 1 cull reuse preserves
         // balanced Begin/EndCameraRendering for all subscribers, and fail closed if it cannot be bound.
-        static bool TryCompileTryCullBeginCameraRendering(MethodInfo tryCullMethod, Type contextType, out Delegate callback)
+        static bool TryCompileTryCullBeginCameraRendering(MethodInfo tryCullMethod, Type contextType,
+            out MethodInfo target, out Delegate callback)
         {
+            target = null;
             callback = null;
             bool callsAnyBegin = HdrpMethodBodyScanner.ContainsCallMatching(tryCullMethod, m =>
                 m != null && m.Name.IndexOf("BeginCameraRendering", StringComparison.Ordinal) >= 0);
             if (!callsAnyBegin)
                 return true;
 
-            var target = HdrpMethodBodyScanner.FindUniqueCallTarget(tryCullMethod, m =>
+            target = HdrpMethodBodyScanner.FindUniqueCallTarget(tryCullMethod, m =>
             {
                 if (m == null || !m.IsStatic || m.ReturnType != typeof(void)) return false;
                 if (m.Name != "BeginCameraRendering") return false;
@@ -491,10 +521,12 @@ namespace Ugevr
             {
                 var actionType = typeof(Action<,>).MakeGenericType(contextType, typeof(Camera));
                 callback = Delegate.CreateDelegate(actionType, target, false);
+                if (callback == null) target = null;
                 return callback != null;
             }
             catch
             {
+                target = null;
                 callback = null;
                 return false;
             }
