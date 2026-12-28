@@ -39,11 +39,7 @@ public partial class Injector
             SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11;
         string modeRaw = Preference("FoveatedRendering", "Mode",
             "auto, Off, Conservative, Balanced or Performance. " + FoveatedRenderingConfig.Description);
-        string legacyFoveationRaw = Config.Bind("Rendering", "FoveatedRendering",
-            UnifiedPerformancePreset.AutoSettingToken,
-            "Auto (inherit from PerformancePreset), Off, Conservative, Balanced, or Performance. " +
-            FoveatedRenderingConfig.Description).Value;
-        configuredFoveatedRenderingRaw = !RuntimeAutoDetect.Auto(modeRaw) ? modeRaw : legacyFoveationRaw;
+        configuredFoveatedRenderingRaw = modeRaw;
         configuredFoveatedAlphaAndPostFxRaw = Config.Bind("Rendering", "FoveatedAlphaAndPostFx",
             UnifiedPerformancePreset.AutoSettingToken,
             "Auto (inherit from PerformancePreset), true, or false. " +
@@ -51,29 +47,18 @@ public partial class Injector
         BindPerformancePresetSettings();
         BindSrpCoordinatorSettings();
         string Setting(string key, string help) => Preference("Rendering", key, "auto, true or false. " + help);
-        configuredEnableSrpCoordinatorRaw = UnifiedPerformancePreset.MergeConfigAlias(
-            configuredEnableSrpCoordinatorRaw,
-            Setting("SrpUnifiedCoordinator", "Coordinate URP/HDRP stereo draws."));
-        configuredEnableSrpStereoReuseRaw = UnifiedPerformancePreset.MergeConfigAlias(
-            configuredEnableSrpStereoReuseRaw,
-            Setting("SrpStereoReuse", "UGEVR_SRP_STEREO_REUSE=0 disables both reuse paths."));
         bool eyeTracked = RuntimeAutoDetect.Enabled(Preference("FoveatedRendering", "EyeTracked",
             "auto, true or false. Use OpenXR gaze with active foveation, otherwise use centered fixed shading."), true);
         float gazeDirtyThreshold = Config.Bind("FoveatedRendering", "DirtyThreshold", FoveatedRenderingConfig.DefaultDirtyThreshold,
             "Minimum UV distance from the last shading-rate image center before updating it (0 to 0.1).").Value;
         bool? extendedOverride;
-        var preset = ResolveUnifiedPerformancePreset(emitLog: false, out extendedOverride);
+        suppressAutoSrp = gamePreset;
         srpSelection = new RuntimeAutoDetect.Srp(RuntimeAutoDetect.Detect(UnityPipelineAccess.GetPipeline), gamePreset || !d3d11,
             Setting("UseUniversalCameraPass", "Select the URP stereo route."),
             Setting("UseHighDefinitionCameraPass", "Select the HDRP stereo route."),
             configuredEnableSrpCoordinatorRaw, configuredEnableSrpStereoReuseRaw);
-        var srpConfig = UnifiedPerformancePreset.ResolveSrpCoordinatorConfig(
-            preset,
-            suppressAutoSrp: gamePreset,
-            effectiveCoordRaw: configuredEnableSrpCoordinatorRaw,
-            effectiveReuseRaw: configuredEnableSrpStereoReuseRaw,
-            effectiveCullRaw: configuredSrpSharedStereoCullingRaw,
-            effectiveShadowRaw: configuredSrpStereoShadowReuseRaw);
+        var preset = ResolveUnifiedPerformancePreset(emitLog: false, out extendedOverride);
+        var srpConfig = preset.Srp;
         var foveatedRendering = gamePreset && RuntimeAutoDetect.Auto(configuredFoveatedRenderingRaw)
             ? FoveatedRenderingPreset.Off
             : preset.FoveatedRendering;

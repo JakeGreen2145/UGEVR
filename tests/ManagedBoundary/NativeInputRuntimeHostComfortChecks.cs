@@ -31,7 +31,7 @@ static class NativeInputRuntimeHostComfortChecks
         var ctrlSource = new FakeStickControllerSource();
 
         // 1. Default OFF (null comfort controller): 0 B alloc and zero comfort calls.
-        var hostDisabled = new NativeInputRuntimeHost(config, bridge, ctrlSource, null, null);
+        var hostDisabled = new NativeInputRuntimeHost(config, bridge, ctrlSource);
         assert(hostDisabled.Start() && !hostDisabled.ComfortEnabled && hostDisabled.ComfortController == null,
             "Host defaults to ComfortEnabled=false with null controller");
         var disabledComfort = new NativeInputLocomotionComfortController(false, NativeInputLocomotionComfortConfig.DefaultSnapTurn());
@@ -52,7 +52,7 @@ static class NativeInputRuntimeHostComfortChecks
         var snapCfg = NativeInputLocomotionComfortConfig.DefaultSnapTurn();
         snapCfg.SnapAngleDegrees = 45.0f;
         var comfort = new NativeInputLocomotionComfortController(true, snapCfg);
-        var host = new NativeInputRuntimeHost(config, bridge, ctrlSource, null, null);
+        var host = new NativeInputRuntimeHost(config, bridge, ctrlSource);
         assert(host.Start() && host.AttachComfortController(comfort) && host.ComfortEnabled,
             "Host attaches active comfort controller");
         assert(!host.AttachComfortController(comfort), "Duplicate AttachComfortController is a safe no-op");
@@ -141,7 +141,8 @@ static class NativeInputRuntimeHostComfortChecks
         var reentrantComfort = new NativeInputLocomotionComfortController(true, NativeInputLocomotionComfortConfig.DefaultSnapTurn());
         NativeInputRuntimeHost reentrantHost = null;
         reentrantPoseSource.OnSample = () => { if (reentrantHost != null) reentrantHost.Shutdown("reentrant_during_tick"); };
-        reentrantHost = new NativeInputRuntimeHost(config, bridge, ctrlSource, null, reentrantSixDof, null, null, null);
+        reentrantHost = new NativeInputRuntimeHost(config, bridge, ctrlSource,
+            optionalSixDofProvider: reentrantSixDof);
         assert(reentrantHost.Start() && reentrantHost.AttachComfortController(reentrantComfort),
             "Reentrant comfort host starts and attaches comfort controller");
         reentrantHost.Tick(0.05f, true, NativeInputSixDofFlags.None);

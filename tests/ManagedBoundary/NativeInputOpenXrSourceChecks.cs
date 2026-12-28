@@ -22,20 +22,16 @@ static class NativeInputOpenXrSourceChecks
             requested = true;
             throw new DllNotFoundException(library);
         });
-        NativeInputRuntimeHost Start(string profile) => OpenXrNativeInputControllerSource.TryStartHost(
-            NativeInputRoutingConfig.Resolve(profile, null), true, xrSource, null, null, null);
+        NativeInputRuntimeHost Start(string profile) => NativeInputRuntimeHost.TryStart(
+            SessionRoute.OpenXr, NativeInputRoutingConfig.Resolve(profile, null), xrSource, null, null, null, hasActions: true);
         assert(Start("disabled") == null && !requested, "Disabled routing skips native input");
         assert(Start("gamepad") == null && requested, "Missing OpenXR host cannot fall back to OpenVR");
         probing = false;
 
         // 2. Enabled host forwards OpenXR action snapshots, sanitizes non-finite/out-of-range axes, and releases on Clear().
         var activeConfig = NativeInputRoutingConfig.Resolve("gamepad", null);
-        var activeHost = new NativeInputRuntimeHost(
-            activeConfig,
-            new NativeInputCoordinatorBridge(true, transport),
-            xrSource,
-            infos.Add,
-            warns.Add);
+        var activeHost = new NativeInputRuntimeHost(activeConfig, new NativeInputCoordinatorBridge(true, transport), xrSource,
+            infoLogger: infos.Add, warningLogger: warns.Add);
         assert(activeHost.Start() && activeHost.Active, "Enabled OpenXR input host starts cleanly");
 
         xrSource.UpdateFromActionValues(
@@ -94,30 +90,33 @@ static class NativeInputOpenXrSourceChecks
         var gatedInfos = new List<string>();
         var gatedWarns = new List<string>();
         var gatedSource = new OpenXrNativeInputControllerSource();
-        var refused = OpenXrNativeInputControllerSource.TryStartHost(
-            NativeInputRoutingConfig.Resolve("kbm", null),
-            false,
-            gatedSource,
-            gatedTransport,
-            gatedInfos.Add,
-            gatedWarns.Add);
-        assert(refused == null, "TryStartHost refuses when OpenXR action route is missing");
+        var refused = NativeInputRuntimeHost.TryStart(
+            SessionRoute.OpenXr, NativeInputRoutingConfig.Resolve("kbm", null),
+            gatedSource, gatedTransport, gatedInfos.Add, gatedWarns.Add, hasActions: false);
+        assert(refused == null, "TryStart refuses when OpenXR action route is missing");
         assert(gatedInfos.Count == 0 && gatedWarns.Count == 1 &&
                gatedWarns[0].Contains("NATIVE_INPUT_DISABLED reason=missing_openxr_action_route"),
             "Missing OpenXR action route emits clear refusal diagnostic without NATIVE_INPUT_ENABLED");
         assert(gatedTransport.SetProfileCalls == 0 && gatedTransport.UpdateCalls == 0 && gatedTransport.ResetCalls == 0,
             "Refused startup performs zero native calls");
 
-        // With paired OpenXR action route present, TryStartHost activates cleanly.
-        var started = OpenXrNativeInputControllerSource.TryStartHost(
-            NativeInputRoutingConfig.Resolve("kbm", null),
-            true,
-            gatedSource,
-            gatedTransport,
-            gatedInfos.Add,
-            gatedWarns.Add);
+        var routing = NativeInputRoutingConfig.Resolve("kbm", null);
+        assert(NativeInputRuntimeHost.TryStart(SessionRoute.OpenVr, routing, gatedSource, gatedTransport, null, null) == null &&
+            NativeInputRuntimeHost.TryStart(SessionRoute.OpenXr, routing, new FakeControllerSource(), gatedTransport,
+                null, null, hasActions: true) == null && gatedTransport.SetProfileCalls == 0,
+            "Mismatched controller sources never claim a native bridge");
+        var mailbox = new RecordingTransport();
+        var v5 = NativeInputRuntimeHost.TryStart(SessionRoute.V5, routing, gatedSource, mailbox, null, null);
+        assert(v5?.Active == true && mailbox.SetProfileCalls == 1, "V5 may acquire input before enabling its action mailbox");
+        assert(NativeInputRuntimeHost.TryRelease(ref v5, "v5_stop", null) && v5 == null && mailbox.ResetCalls == 1,
+            "V5 mailbox uses common release");
+
+        // With paired OpenXR action route present, TryStart activates cleanly.
+        var started = NativeInputRuntimeHost.TryStart(
+            SessionRoute.OpenXr, NativeInputRoutingConfig.Resolve("kbm", null),
+            gatedSource, gatedTransport, gatedInfos.Add, gatedWarns.Add, hasActions: true);
         assert(started != null && started.Active && gatedTransport.SetProfileCalls == 1,
-            "TryStartHost activates when OpenXR action route is present");
+            "TryStart activates when OpenXR action route is present");
         started.Shutdown("openxr_stop");
         assert(gatedTransport.ResetCalls == 1, "Started host resets on shutdown");
     }

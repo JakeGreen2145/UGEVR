@@ -21,7 +21,6 @@ namespace Ugevr
 
     public readonly struct SrpPostFxSafetyGuardConfig
     {
-        public const string EnvEnablePostFxGuard = "UGEVR_SRP_POSTFX_GUARD";
         public const int DefaultMaxComponents = 32;
         public const int MaxAllowedComponents = 128;
 
@@ -43,16 +42,6 @@ namespace Ugevr
 
         public static SrpPostFxSafetyGuardConfig Disabled =>
             new SrpPostFxSafetyGuardConfig(false, SrpPostFxSafetyMask.DefaultVrComfort, DefaultMaxComponents);
-
-        public static SrpPostFxSafetyGuardConfig Resolve(
-            bool configEnabled = false,
-            Func<string, string> getEnv = null,
-            SrpPostFxSafetyMask mask = SrpPostFxSafetyMask.DefaultVrComfort,
-            int maxComponents = DefaultMaxComponents)
-        {
-            bool enabled = RuntimeSettings.Flag(EnvEnablePostFxGuard, configEnabled, getEnv);
-            return new SrpPostFxSafetyGuardConfig(enabled, mask, maxComponents);
-        }
     }
 
     public readonly struct SrpPostFxSafetyDiagnostics

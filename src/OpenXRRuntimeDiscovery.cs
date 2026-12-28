@@ -107,7 +107,7 @@ namespace Ugevr
             }
             if (!required && ActiveManifest(Environment.GetEnvironmentVariable("XR_RUNTIME_JSON"), ReadRegistry) == null)
                 return null;
-            var loader = explicitLoader ?? FindLoader(root, Environment.SystemDirectory,
+            var loader = explicitLoader ?? FindLoader(root, Environment.GetFolderPath(Environment.SpecialFolder.System),
                 Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles),
                 Environment.GetEnvironmentVariable("ProgramFiles(x86)"));
             if (loader != null && OpenXRStartup.ValidPath(loader) && File.Exists(loader)) return loader;

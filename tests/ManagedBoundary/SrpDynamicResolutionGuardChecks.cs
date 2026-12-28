@@ -194,19 +194,15 @@ static class SrpDynamicResolutionGuardChecks
         // 9. SrpCoordinatorRuntimeHost integration: opt-in flag, eye-scope suppress/restore,
         //    stale-lease guard, Dispose restore, fault & double-throw SrpDynamicResolutionRollbackException,
         //    diagnostics, and 0 B steady-state allocations.
-        var defaultCfg = SrpCoordinatorConfig.Resolve(true, false, false, false, _ => null);
+        var defaultCfg = new SrpCoordinatorConfig(true, false, false, false);
         check(defaultCfg.Enabled && !defaultCfg.EnableDynamicResolutionGuard,
             "EnableDynamicResolutionGuard defaults to false when UGEVR_SRP_LOCK_DYNAMIC_RES is unset");
 
-        var envOnCfg = SrpCoordinatorConfig.Resolve(
-            true, false, false, false,
-            k => k == SrpCoordinatorConfig.EnvLockDynamicRes ? "1" : null);
+        var envOnCfg = new SrpCoordinatorConfig(true, false, false, false, environment: new SrpEnvironment(k => k == SrpCoordinatorConfig.EnvLockDynamicRes ? "1" : null));
         check(envOnCfg.Enabled && envOnCfg.EnableDynamicResolutionGuard,
             "UGEVR_SRP_LOCK_DYNAMIC_RES=1 enables EnableDynamicResolutionGuard");
 
-        var disabledHostCfg = SrpCoordinatorConfig.Resolve(
-            false, false, false, false,
-            k => k == SrpCoordinatorConfig.EnvLockDynamicRes ? "1" : null);
+        var disabledHostCfg = new SrpCoordinatorConfig(false, false, false, false, environment: new SrpEnvironment(k => k == SrpCoordinatorConfig.EnvLockDynamicRes ? "1" : null));
         check(!disabledHostCfg.Enabled && !disabledHostCfg.EnableDynamicResolutionGuard,
             "EnableDynamicResolutionGuard stays false when coordinator is disabled");
 

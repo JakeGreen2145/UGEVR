@@ -29,22 +29,6 @@ namespace Ugevr
         void RecordFallback();
     }
 
-    // Internal notification seam implemented by HdrpCullResultsBridge so HDRP's two-phase
-    // Render loop (TryCull(eye0) -> TryCull(eye1) -> Execute(eye0) -> Execute(eye1))
-    // can commit Eye 0's live CullingResults and bind Eye 1 immediately after TryCull(eye0)
-    // and BEFORE TryCull(eye1) executes.
-    internal interface ISrpSingleContextCullNotifier
-    {
-        long CullCallsSkipped { get; }
-        long LeftCullCount { get; }
-        long RightCullCount { get; }
-        void SetLeftEyeRecordedCallback(Action callback);
-        void AuthorizeCameras(Camera left, Camera right, bool disableOcclusion);
-        void ClearAuthorizedCameras();
-        void OnCameraBegin(Camera camera);
-        void OnCameraEnd();
-    }
-
     // REA-verified Harmony Prefix + Finalizer bridge on:
     //   - UniversalRenderPipeline.Render(ScriptableRenderContext, Camera[])        (URP 7)
     //   - UniversalRenderPipeline.Render(ScriptableRenderContext, List<Camera>)    (URP 12-17)
@@ -92,21 +76,7 @@ namespace Ugevr
         public long PairsCompleted => pairsCompleted;
         public long Fallbacks => fallbacks;
 
-        public static SrpSingleContextStereoBridge TryInstall(
-            object pipelineAsset,
-            Action<string> logWarning = null,
-            Type pipelineTypeOverride = null,
-            Type scriptableRenderContextTypeOverride = null)
-        {
-            return TryInstallInternal(
-                pipelineAsset,
-                logWarning,
-                null,
-                pipelineTypeOverride,
-                scriptableRenderContextTypeOverride);
-        }
-
-        internal static SrpSingleContextStereoBridge TryInstallInternal(
+        internal static SrpSingleContextStereoBridge TryInstall(
             object pipelineAsset,
             Action<string> logWarning = null,
             ISrpHookBackend hookBackendOverride = null,
@@ -353,7 +323,7 @@ namespace Ugevr
         // Per-pair transient state (zero heap allocations; always cleared in finally).
         ISrpSingleContextStereoBridge activeBridge;
         SrpCoordinatorRuntimeHost activeHost;
-        ISrpSingleContextCullNotifier activeCullNotifier;
+        SrpCullContext activeCull;
         Camera activeEye0;
         Camera activeEye1;
         Camera predictedEye0, predictedEye1;
@@ -507,10 +477,10 @@ namespace Ugevr
                 eye0 == null || eye1 == null || ReferenceEquals(eye0, eye1) || renderEye0 == null)
                 return SrpSingleContextOutcome.NotAttempted;
 
-            // Require an active cull notifier to prove per-eye execution (never rely on
+            // Require an active cull context to prove per-eye execution (never rely on
             // Begin/EndCameraRendering callbacks alone without cull interception).
-            var cullNotifier = host.SingleContextCullNotifier;
-            if (cullNotifier == null)
+            var cullContext = host.SingleContextCull;
+            if (cullContext == null)
                 return SrpSingleContextOutcome.NotAttempted;
 
             if (activeBridge != null)
@@ -518,7 +488,7 @@ namespace Ugevr
 
             activeBridge = bridge;
             activeHost = host;
-            activeCullNotifier = cullNotifier;
+            activeCull = cullContext;
             activeEye0 = eye0;
             activeEye1 = eye1;
             predictedEye0 = predictedLeft;
@@ -585,13 +555,13 @@ namespace Ugevr
                         eye1ExpectedView, eye1ExpectedProj, eye1ExpectedRect)))
                     return SrpSingleContextOutcome.FailedMidPair;
 
-                cullSkipsBefore = activeCullNotifier.CullCallsSkipped;
+                cullSkipsBefore = activeCull.CullCallsSkipped;
                 reconcileCullHit = true;
-                long leftCullBefore = activeCullNotifier.LeftCullCount;
-                long rightCullBefore = activeCullNotifier.RightCullCount;
-                activeCullNotifier.AuthorizeCameras(eye0, eye1, disableOcclusion);
+                long leftCullBefore = activeCull.LeftCullCount;
+                long rightCullBefore = activeCull.RightCullCount;
+                activeCull.AuthorizeCameras(eye0, eye1, disableOcclusion);
                 if (activeTwoPhase)
-                    activeCullNotifier.SetLeftEyeRecordedCallback(leftEyeCulledHandler);
+                    activeCull.OnRecorded = leftEyeCulledHandler;
 
                 cameraEvents.Attach();
                 attached = true;
@@ -601,7 +571,7 @@ namespace Ugevr
                 if (!bridge.LastRenderExpanded)
                 {
                     CloseEye0PeripheralsSafe();
-                    bool leftCullVerified = activeCullNotifier.LeftCullCount > leftCullBefore;
+                    bool leftCullVerified = activeCull.LeftCullCount > leftCullBefore;
                     bool leftStateIntact = MatchesExpectedEye(
                         eye0, eye0ExpectedTarget, eye0ExpectedNear, eye0ExpectedFar,
                         eye0ExpectedView, eye0ExpectedProj, eye0ExpectedRect);
@@ -630,14 +600,14 @@ namespace Ugevr
 
                 // If right-eye reuse was bound optimistically but subsequently disarmed (e.g. procedural probe
                 // or post-bind Eye 1 mutation), revert the unconsumed SharedCullHits increment so telemetry stays exact.
-                bool rightCullSkipped = activeCullNotifier.CullCallsSkipped > cullSkipsBefore;
+                bool rightCullSkipped = activeCull.CullCallsSkipped > cullSkipsBefore;
                 reconcileCullHit = false;
                 if (!rightCullSkipped)
                     host.RevertUnconsumedRightEyeCullHit();
 
                 bool eye1BeginVerified = sawEye1Begin;
-                bool leftCullDone = activeCullNotifier.LeftCullCount > leftCullBefore;
-                bool rightCullDone = activeCullNotifier.RightCullCount > rightCullBefore;
+                bool leftCullDone = activeCull.LeftCullCount > leftCullBefore;
+                bool rightCullDone = activeCull.RightCullCount > rightCullBefore;
                 bool eyesIntact =
                     MatchesExpectedEye(eye0, eye0ExpectedTarget, eye0ExpectedNear, eye0ExpectedFar,
                         eye0ExpectedView, eye0ExpectedProj, eye0ExpectedRect) &&
@@ -666,15 +636,15 @@ namespace Ugevr
                 {
                     try { cameraEvents.Dispose(); } catch { }
                 }
-                if (reconcileCullHit && activeCullNotifier != null && activeHost != null &&
-                    activeCullNotifier.CullCallsSkipped == cullSkipsBefore)
+                if (reconcileCullHit && activeCull != null && activeHost != null &&
+                    activeCull.CullCallsSkipped == cullSkipsBefore)
                 {
                     try { activeHost.RevertUnconsumedRightEyeCullHit(); } catch { }
                 }
-                if (activeCullNotifier != null)
+                if (activeCull != null)
                 {
-                    try { activeCullNotifier.SetLeftEyeRecordedCallback(null); } catch { }
-                    try { activeCullNotifier.ClearAuthorizedCameras(); } catch { }
+                    activeCull.OnRecorded = null;
+                    activeCull.ClearAuthorizedCameras();
                 }
                 if (armed)
                 {
@@ -695,7 +665,7 @@ namespace Ugevr
 
                 activeBridge = null;
                 activeHost = null;
-                activeCullNotifier = null;
+                activeCull = null;
                 activeEye0 = null;
                 activeEye1 = null;
                 predictedEye0 = predictedEye1 = null;
@@ -762,7 +732,7 @@ namespace Ugevr
             if (camera == null) return;
             try
             {
-                activeCullNotifier?.OnCameraBegin(camera);
+                activeCull?.NotifyTwoPhaseCameraBegin(camera);
                 if (ReferenceEquals(camera, activeEye0))
                 {
                     if (sawEye0Begin || !MatchesExpectedEye(
@@ -799,7 +769,6 @@ namespace Ugevr
             if (camera == null) return;
             try
             {
-                activeCullNotifier?.OnCameraEnd();
                 if (ReferenceEquals(camera, activeEye0))
                 {
                     if (!sawEye0Begin || sawEye0End)

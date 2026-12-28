@@ -9,7 +9,7 @@ static class NativeInputRuntimeHostChecks
     {
         var transport = new RecordingTransport();
         var config = NativeInputRoutingConfig.Resolve("gamepad", null);
-        NativeInputRuntimeHost Start() => NativeInputRuntimeHost.TryStart(config, new FakeControllerSource(),
+        NativeInputRuntimeHost Start() => NativeInputRuntimeHost.TryStart(SessionRoute.OpenVr, config, new FakeControllerSource(),
             transport, null, null, feedback);
         const NativeInputSixDofFlags menu = NativeInputSixDofFlags.UiPointerActive;
         feedback?.SetSixDofPreset(NativeInputSixDofPreset.RightHandWeapon);
@@ -75,7 +75,8 @@ static class NativeInputRuntimeHostChecks
         var infos = new List<string>();
         var warns = new List<string>();
         var disabledBridge = new NativeInputCoordinatorBridge(false, transport);
-        var disabledHost = new NativeInputRuntimeHost(resolvedDefault, disabledBridge, source, infos.Add, warns.Add);
+        var disabledHost = new NativeInputRuntimeHost(resolvedDefault, disabledBridge, source,
+            infoLogger: infos.Add, warningLogger: warns.Add);
         assert(!disabledHost.Start(), "Disabled host Start returns false");
         assert(!disabledHost.Active, "Disabled host is inactive");
         assert(!disabledHost.Tick(0.016f, true, NativeInputSixDofFlags.None), "Disabled host Tick returns false");
@@ -87,12 +88,8 @@ static class NativeInputRuntimeHostChecks
 
         // 3. Enabled host activates routing, ticks live controllers + frame advance, handles pause & shutdown cleanly.
         var activeBridge = new NativeInputCoordinatorBridge(true, transport);
-        var activeHost = new NativeInputRuntimeHost(
-            NativeInputRoutingConfig.Resolve("kbm", null),
-            activeBridge,
-            source,
-            infos.Add,
-            warns.Add);
+        var activeHost = new NativeInputRuntimeHost(NativeInputRoutingConfig.Resolve("kbm", null), activeBridge, source,
+            infoLogger: infos.Add, warningLogger: warns.Add);
         assert(activeHost.Start(), "Enabled host starts cleanly");
         assert(activeHost.Active && transport.Profile == (uint)NativeInputRoutingProfile.KeyboardMouseOnly,
             "Enabled host sets requested routing profile");
@@ -145,12 +142,8 @@ static class NativeInputRuntimeHostChecks
         var faultInfos = new List<string>();
         var faultWarns = new List<string>();
         var faultBridge = new NativeInputCoordinatorBridge(true, faultTransport);
-        var faultHost = new NativeInputRuntimeHost(
-            NativeInputRoutingConfig.Resolve("gamepad", null),
-            faultBridge,
-            source,
-            faultInfos.Add,
-            faultWarns.Add);
+        var faultHost = new NativeInputRuntimeHost(NativeInputRoutingConfig.Resolve("gamepad", null), faultBridge, source,
+            infoLogger: faultInfos.Add, warningLogger: faultWarns.Add);
         assert(faultHost.Start(), "Fault test host starts");
         faultTransport.ThrowOnCall = true;
         assert(!faultHost.Tick(0.016f, true, NativeInputSixDofFlags.None), "Faulted tick returns false");
@@ -166,7 +159,7 @@ static class NativeInputRuntimeHostChecks
         {
             var calls = new RecordingTransport();
             var lines = new List<string>();
-            var host = NativeInputRuntimeHost.TryStart(resolvedEnvOverride, source, calls, lines.Add, null);
+            var host = NativeInputRuntimeHost.TryStart(SessionRoute.OpenVr, resolvedEnvOverride, source, calls, lines.Add, null);
             if (reason == "source_shutdown") source.OnSample = () => host.Shutdown(reason);
             else if (reason == "controller_source_exception") source.OnSample = () => throw new InvalidOperationException();
             else calls.ReturnStatus = -3;
@@ -182,12 +175,8 @@ static class NativeInputRuntimeHostChecks
         var partialInfos = new List<string>();
         var partialWarns = new List<string>();
         var partialBridge = new NativeInputCoordinatorBridge(true, partialTransport);
-        var partialHost = new NativeInputRuntimeHost(
-            NativeInputRoutingConfig.Resolve("kbm", null),
-            partialBridge,
-            source,
-            partialInfos.Add,
-            partialWarns.Add);
+        var partialHost = new NativeInputRuntimeHost(NativeInputRoutingConfig.Resolve("kbm", null), partialBridge, source,
+            infoLogger: partialInfos.Add, warningLogger: partialWarns.Add);
         assert(partialHost.Start(), "Partial-export host starts");
         assert(partialTransport.Profile == (uint)NativeInputRoutingProfile.KeyboardMouseOnly,
             "Routing profile active before shutdown");

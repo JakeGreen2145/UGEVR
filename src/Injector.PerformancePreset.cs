@@ -41,17 +41,17 @@ public partial class Injector
     {
         if (srpSettingsBound) return;
         srpSettingsBound = true;
-        configuredEnableSrpStereoReuseRaw = Config.Bind("Rendering", "EnableSrpStereoReuse",
+        configuredEnableSrpStereoReuseRaw = Config.Bind("Rendering", "SrpStereoReuse",
             UnifiedPerformancePreset.AutoSettingToken,
             "URP/HDRP culling and shadow reuse (Auto, true, false). Auto inherits from PerformancePreset; explicit true/false overrides. UGEVR_SRP_STEREO_REUSE=0 disables both.").Value;
         configuredSrpSingleContextStereoRaw = Config.Bind("Rendering", "SrpSingleContextStereo",
             UnifiedPerformancePreset.AutoSettingToken,
             "Render both URP/HDRP stereo eyes inside one ScriptableRenderContext (Auto, true, false). Auto inherits from PerformancePreset; explicit true/false overrides. Overridden by UGEVR_SRP_SINGLE_CONTEXT_STEREO=1/0.").Value;
-        configuredEnableSrpCoordinatorRaw = Config.Bind("Rendering", "EnableSrpCoordinator",
+        configuredEnableSrpCoordinatorRaw = Config.Bind("Rendering", "SrpUnifiedCoordinator",
             UnifiedPerformancePreset.AutoSettingToken,
             "Unified SRP stereo coordinator (Auto, true, false). Auto inherits from PerformancePreset; explicit false opts out.").Value;
         configuredSrpNeutralizePostFx = Config.Bind("Rendering", "SrpNeutralizePostFx", true,
-            "Neutralize VR-breaking full-screen post-FX while EnableSrpCoordinator is active.").Value;
+            "Neutralize VR-breaking full-screen post-FX while SrpUnifiedCoordinator is active.").Value;
         configuredSrpSharedStereoCullingRaw = Config.Bind("Rendering", "SrpSharedStereoCulling",
             UnifiedPerformancePreset.AutoSettingToken,
             "Shared SRP stereo culling (Auto, true, false). Auto inherits from PerformancePreset; explicit true/false overrides.").Value;
@@ -142,6 +142,8 @@ public partial class Injector
             defaultHdrpMode: hdrpDefault);
     }
 
+    bool suppressAutoSrp;
+
     UnifiedPerformancePreset ResolveUnifiedPerformancePreset(bool emitLog)
     {
         bool? unused;
@@ -153,6 +155,8 @@ public partial class Injector
         BindSrpCoordinatorSettings();
         BindDynamicPerformanceSettings();
         var input = BuildUnifiedPerformancePresetInput();
+        input.SuppressAutoSrp = suppressAutoSrp;
+        input.EnvironmentOverrides = srpSelection.Environment;
         extendedVrsOverride = input.FoveatedAlphaAndPostFxOverride;
         resolvedPerformancePreset = UnifiedPerformancePreset.Resolve(input);
         performancePresetResolved = true;

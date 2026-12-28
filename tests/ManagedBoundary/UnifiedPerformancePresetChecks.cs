@@ -612,9 +612,9 @@ static class UnifiedPerformancePresetChecks
               !migratedWave2.DynamicResolution,
             "Migrated pre-Wave-3 .cfg explicit Off/false entries are preserved without silent opt-in");
 
-        // R6 merge regression checks: PerformancePreset=Custom and SrpUnifiedCoordinator/SrpStereoReuse alias opt-outs.
-        string customCoordRaw = UnifiedPerformancePreset.MergeConfigAlias("Auto", "auto");
-        string customReuseRaw = UnifiedPerformancePreset.MergeConfigAlias("Auto", "auto");
+        // R6 merge regression checks: PerformancePreset=Custom and SrpUnifiedCoordinator/SrpStereoReuse opt-outs.
+        string customCoordRaw = "auto";
+        string customReuseRaw = "auto";
         var customUrpPreset = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePreset.BuildFromConfigStrings(
                 VrPerformanceProfile.Custom, RenderPipelineKind.Universal,
@@ -627,64 +627,47 @@ static class UnifiedPerformancePresetChecks
                 rawVrQualityPreset: "Auto", rawHdrpVrPerformanceMode: "Auto",
                 defaultHdrpMode: HdrpVrPerformanceMode.Off),
             NoEnv);
-        var customUrpSrp = UnifiedPerformancePreset.ResolveSrpCoordinatorConfig(
-            customUrpPreset, suppressAutoSrp: false,
-            effectiveCoordRaw: customCoordRaw, effectiveReuseRaw: customReuseRaw,
-            effectiveCullRaw: "Auto", effectiveShadowRaw: "Auto", getEnv: NoEnv);
+        var customUrpSrp = customUrpPreset.Srp;
         check(!customUrpSrp.Enabled && !customUrpSrp.SharedStereoCulling && !customUrpSrp.StereoShadowReuse,
             "PerformancePreset=Custom with Auto SRP keys keeps SRP coordinator and reuse disabled on D3D11 URP");
 
-        string aliasCoordOff = UnifiedPerformancePreset.MergeConfigAlias("Auto", "false");
-        var autoAliasCoordOffPreset = UnifiedPerformancePreset.Resolve(
+        string coordOff = "false";
+        var autoCoordOffPreset = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePreset.BuildFromConfigStrings(
                 VrPerformanceProfile.Auto, RenderPipelineKind.HighDefinition,
                 isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false, frameHdrpStereoRouteActive: false,
                 rawFoveatedRendering: "Auto", rawFoveatedAlphaAndPostFx: "Auto",
-                rawEnableSrpCoordinator: aliasCoordOff, rawEnableSrpStereoReuse: "Auto",
+                rawEnableSrpCoordinator: coordOff, rawEnableSrpStereoReuse: "Auto",
                 rawSrpSharedStereoCulling: "Auto", rawSrpStereoShadowReuse: "Auto",
                 rawSrpSingleContextStereo: "Auto", configuredSrpNeutralizePostFx: true,
                 rawDynamicResolution: "Auto", rawDynamicResolutionMinScale: "Auto",
                 rawVrQualityPreset: "Auto", rawHdrpVrPerformanceMode: "Auto",
                 defaultHdrpMode: HdrpVrPerformanceMode.Off),
             NoEnv);
-        var autoAliasCoordOffSrp = UnifiedPerformancePreset.ResolveSrpCoordinatorConfig(
-            autoAliasCoordOffPreset, suppressAutoSrp: false,
-            effectiveCoordRaw: aliasCoordOff, effectiveReuseRaw: "Auto",
-            effectiveCullRaw: "Auto", effectiveShadowRaw: "Auto", getEnv: NoEnv);
-        check(!autoAliasCoordOffSrp.Enabled && !autoAliasCoordOffSrp.SharedStereoCulling && !autoAliasCoordOffSrp.StereoShadowReuse,
-            "Auto preset respects explicit SrpUnifiedCoordinator=false alias opt-out");
+        var autoCoordOffSrp = autoCoordOffPreset.Srp;
+        check(!autoCoordOffSrp.Enabled && !autoCoordOffSrp.SharedStereoCulling && !autoCoordOffSrp.StereoShadowReuse,
+            "Auto preset respects explicit SrpUnifiedCoordinator=false opt-out");
 
-        string aliasReuseOff = UnifiedPerformancePreset.MergeConfigAlias("Auto", "false");
-        var autoAliasReuseOffPreset = UnifiedPerformancePreset.Resolve(
+        string reuseOff = "false";
+        var autoReuseOffPreset = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePreset.BuildFromConfigStrings(
                 VrPerformanceProfile.Auto, RenderPipelineKind.HighDefinition,
                 isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false, frameHdrpStereoRouteActive: false,
                 rawFoveatedRendering: "Auto", rawFoveatedAlphaAndPostFx: "Auto",
-                rawEnableSrpCoordinator: "Auto", rawEnableSrpStereoReuse: aliasReuseOff,
+                rawEnableSrpCoordinator: "Auto", rawEnableSrpStereoReuse: reuseOff,
                 rawSrpSharedStereoCulling: "Auto", rawSrpStereoShadowReuse: "Auto",
                 rawSrpSingleContextStereo: "Auto", configuredSrpNeutralizePostFx: true,
                 rawDynamicResolution: "Auto", rawDynamicResolutionMinScale: "Auto",
                 rawVrQualityPreset: "Auto", rawHdrpVrPerformanceMode: "Auto",
                 defaultHdrpMode: HdrpVrPerformanceMode.Off),
             NoEnv);
-        var autoAliasReuseOffSrp = UnifiedPerformancePreset.ResolveSrpCoordinatorConfig(
-            autoAliasReuseOffPreset, suppressAutoSrp: false,
-            effectiveCoordRaw: "Auto", effectiveReuseRaw: aliasReuseOff,
-            effectiveCullRaw: "Auto", effectiveShadowRaw: "Auto", getEnv: NoEnv);
-        check(autoAliasReuseOffSrp.Enabled && !autoAliasReuseOffSrp.SharedStereoCulling && !autoAliasReuseOffSrp.StereoShadowReuse,
-            "Auto preset respects explicit SrpStereoReuse=false alias opt-out while keeping coordinator active");
+        var autoReuseOffSrp = autoReuseOffPreset.Srp;
+        check(autoReuseOffSrp.Enabled && !autoReuseOffSrp.SharedStereoCulling && !autoReuseOffSrp.StereoShadowReuse,
+            "Auto preset respects explicit SrpStereoReuse=false opt-out while keeping coordinator active");
 
-        string primaryOffBeatsAliasOn = UnifiedPerformancePreset.MergeConfigAlias("false", "true");
-        check(primaryOffBeatsAliasOn == "false",
-            "Explicit primary EnableSrpCoordinator=false wins over SrpUnifiedCoordinator=true alias");
-
-        var gamePresetSuppressed = UnifiedPerformancePreset.ResolveSrpCoordinatorConfig(
-            UnifiedPerformancePreset.Resolve(
-                UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.HighDefinition, isD3d11: true),
-                NoEnv),
-            suppressAutoSrp: true,
-            effectiveCoordRaw: "Auto", effectiveReuseRaw: "Auto",
-            effectiveCullRaw: "Auto", effectiveShadowRaw: "Auto", getEnv: NoEnv);
+        var gameInput = UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.HighDefinition, isD3d11: true);
+        gameInput.SuppressAutoSrp = true;
+        var gamePresetSuppressed = UnifiedPerformancePreset.Resolve(gameInput, NoEnv).Srp;
         check(!gamePresetSuppressed.Enabled && !gamePresetSuppressed.SharedStereoCulling && !gamePresetSuppressed.StereoShadowReuse,
             "GamePreset suppression keeps Auto SRP disabled when not explicitly opted in");
     }

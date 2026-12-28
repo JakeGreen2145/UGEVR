@@ -22,7 +22,8 @@ static class NativeInputRuntimeHostSixDofChecks
             Valid = true,
         };
         var disabledProvider = new NativeInputSixDofPoseProvider(false, poseSource);
-        var hostDisabled = new NativeInputRuntimeHost(config, bridge, controllerSource, null, disabledProvider, null, null);
+        var hostDisabled = new NativeInputRuntimeHost(config, bridge, controllerSource,
+            optionalSixDofProvider: disabledProvider);
         assert(hostDisabled.Start() && hostDisabled.Active && !hostDisabled.SixDofEnabled,
             "Host with disabled 6DOF provider reports SixDofEnabled=false");
         assert(hostDisabled.Tick(0.011f, true, NativeInputSixDofFlags.None), "Warmup tick with disabled 6DOF succeeds");
@@ -37,7 +38,9 @@ static class NativeInputRuntimeHostSixDofChecks
         // 2. Active 6DOF host: 1,000 steady-state ticks allocate 0 B.
         var activeProvider = new NativeInputSixDofPoseProvider(true, poseSource);
         string lastWarn = null;
-        var host = new NativeInputRuntimeHost(config, bridge, controllerSource, null, activeProvider, null, m => { lastWarn = m; });
+        var host = new NativeInputRuntimeHost(config, bridge, controllerSource,
+            optionalSixDofProvider: activeProvider,
+            warningLogger: m => { lastWarn = m; });
         assert(host.Start() && host.Active && host.SixDofEnabled && !host.SixDofQuiesced,
             "Active 6DOF host starts with SixDofEnabled=true");
         assert(host.Tick(0.011f, true, NativeInputSixDofFlags.None) && host.LastSixDofSnapshot.Valid &&
@@ -85,15 +88,15 @@ static class NativeInputRuntimeHostSixDofChecks
 
         // 5. Disable and Dispose clear LastSixDofSnapshot cleanly.
         poseSource.ThrowOnSample = false;
-        var host2 = new NativeInputRuntimeHost(config, bridge, controllerSource, null,
-            new NativeInputSixDofPoseProvider(true, poseSource), null, null);
+        var host2 = new NativeInputRuntimeHost(config, bridge, controllerSource,
+            optionalSixDofProvider: new NativeInputSixDofPoseProvider(true, poseSource));
         assert(host2.Start() && host2.Tick(0.011f, true, NativeInputSixDofFlags.None) && host2.LastSixDofSnapshot.Valid,
             "Second host populates LastSixDofSnapshot before Disable");
         assert(host2.ApplyProfileSwitch(NativeInputRoutingProfile.Disabled) && !host2.LastSixDofSnapshot.Valid,
             "ApplyProfileSwitch(Disabled) clears LastSixDofSnapshot");
 
-        var host3 = new NativeInputRuntimeHost(config, bridge, controllerSource, null,
-            new NativeInputSixDofPoseProvider(true, poseSource), null, null);
+        var host3 = new NativeInputRuntimeHost(config, bridge, controllerSource,
+            optionalSixDofProvider: new NativeInputSixDofPoseProvider(true, poseSource));
         assert(host3.Start() && host3.Tick(0.011f, true, NativeInputSixDofFlags.None) && host3.LastSixDofSnapshot.Valid,
             "Third host populates LastSixDofSnapshot before Dispose");
         host3.Dispose();
@@ -103,8 +106,8 @@ static class NativeInputRuntimeHostSixDofChecks
         // 6. Re-entrant Shutdown() during Sample() must NOT publish the returned pose.
         NativeInputRuntimeHost host4 = null;
         poseSource.OnSample = () => { if (host4 != null) host4.Shutdown("reentrant_during_sample"); };
-        host4 = new NativeInputRuntimeHost(config, bridge, controllerSource, null,
-            new NativeInputSixDofPoseProvider(true, poseSource), null, null);
+        host4 = new NativeInputRuntimeHost(config, bridge, controllerSource,
+            optionalSixDofProvider: new NativeInputSixDofPoseProvider(true, poseSource));
         assert(host4.Start() && host4.Active, "Fourth host starts before re-entrant shutdown test");
         host4.Tick(0.011f, true, NativeInputSixDofFlags.None);
         poseSource.OnSample = null;
@@ -122,8 +125,8 @@ static class NativeInputRuntimeHostSixDofChecks
             RightHand = MakePose(float.NegativeInfinity, 1.1f, 0.4f, 987654321UL),
             Valid = true,
         };
-        var host5 = new NativeInputRuntimeHost(config, bridge, controllerSource, null,
-            new NativeInputSixDofPoseProvider(true, rejectedSource), null, null);
+        var host5 = new NativeInputRuntimeHost(config, bridge, controllerSource,
+            optionalSixDofProvider: new NativeInputSixDofPoseProvider(true, rejectedSource));
         assert(host5.Start() && host5.Tick(0.011f, true, NativeInputSixDofFlags.None),
             "Host tick with rejected first 6DOF sample completes cleanly");
         assert(!host5.LastSixDofSnapshot.Valid && host5.LastSixDofSnapshot.TimestampNs == 0UL,

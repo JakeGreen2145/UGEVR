@@ -160,6 +160,7 @@ namespace Ugevr
         Camera activeEyeCamera;
         int activeEyeIndex = -1;
         StereoCullAction activeEyeCullAction;
+        string leftCullFallback, rightCullFallback;
 
         public SrpCoordinatorConfig Config => config;
         public SrpStereoPipelineCoordinator Coordinator => coordinator;
@@ -245,11 +246,10 @@ namespace Ugevr
         public bool ShadowBridgeReady => reuse.ShadowReady;
         public bool SingleContextStereoReady => Active && config.SingleContextStereo && reuse.SingleContextReady;
         public ISrpSingleContextStereoBridge SingleContextBridge => SingleContextStereoReady ? reuse.SingleContextBridge : null;
-        internal ISrpSingleContextCullNotifier SingleContextCullNotifier => Active ? reuse.SingleContextCullNotifier : null;
+        internal SrpCullContext SingleContextCull => Active ? reuse.SingleContextCull : null;
         public UnitySrpShadowMapHandoff ShadowMapHandoff => reuse.Handoff;
         public ISrpShadowPassSuppressor ShadowPassSuppressor => reuse.Suppressor;
         public bool HasActiveShadowHandoff => Active && coordinator.IsEyeActive && reuse.ShadowBound;
-        public UnitySrpRightEyeCullConsumer RightEyeCullConsumer => reuse.Consumer;
         public bool HasActiveCullReuse => Active && coordinator.IsEyeActive && reuse.CullBound;
         public SrpVolumeScanSummary LastVolumeScan => targets?.Volume ?? default;
         public SrpRendererFeatureScanSummary LastRendererFeatureScan => targets?.RendererFeature ?? default;
@@ -279,35 +279,9 @@ namespace Ugevr
         public string LastFaultMessage { get; private set; }
         public Exception LastFaultException { get; private set; }
 
-        internal static SrpCoordinatorRuntimeHost CreateForInjector(SrpCoordinatorConfig config,
-            Action<string> logWarning = null, Action<string> logInfo = null, bool stacked = false,
-            SrpCameraStackClassifier stack = null)
-        {
-            if (!config.Enabled) return null;
-            // After a stack Render returns the last cull and shader globals may
-            // belong to the overlay. Never pass those to the next base camera.
-            var hooks = stacked || (!config.SharedStereoCulling && !config.StereoShadowReuse)
-                ? null : SrpRendererHooks.CurrentHooks;
-            var host = CreateRuntime(config, logWarning, logInfo, 120, hooks?.Globals, hooks?.Shadows, hooks?.Cull, stack);
-            host.reuse.Hooks = hooks;
-            return host;
-        }
-
-        public static SrpCoordinatorRuntimeHost CreateForUnity(
-            SrpCoordinatorConfig config,
-            Action<string> logWarning = null,
-            Action<string> logInfo = null,
-            int checkpointIntervalPairs = 120,
-            ISrpShadowGlobalBridge shadowGlobalBridge = null,
-            ISrpShadowPassSuppressor shadowPassSuppressor = null,
-            ISrpCullResultsBridge cullResultsBridge = null) =>
-            CreateRuntime(config, logWarning, logInfo, checkpointIntervalPairs, shadowGlobalBridge,
-                shadowPassSuppressor, cullResultsBridge, null);
-
-        static SrpCoordinatorRuntimeHost CreateRuntime(SrpCoordinatorConfig config,
-            Action<string> logWarning, Action<string> logInfo, int checkpointIntervalPairs,
-            ISrpShadowGlobalBridge shadowGlobalBridge, ISrpShadowPassSuppressor shadowPassSuppressor,
-            ISrpCullResultsBridge cullResultsBridge, SrpCameraStackClassifier stack)
+        internal static SrpCoordinatorRuntimeHost CreateForUnity(SrpCoordinatorConfig config,
+            SrpStereoReuseInstaller hooks = null, Action<string> logWarning = null,
+            Action<string> logInfo = null, SrpCameraStackClassifier stack = null)
         {
             if (!config.Enabled) return null;
             var chokepoint = SrpDispatchChokepoint.CreateForUnity();
@@ -315,12 +289,12 @@ namespace Ugevr
             var featureScanner = config.NeutralizePostFx ? SrpRendererFeatureScanner.CreateForUnity() : null;
             var hdrpScanner = config.NeutralizePostFx ? SrpHdrpFrameSettingsScanner.CreateForUnity() : null;
             var legacyScanner = config.NeutralizePostFx ? SrpLegacyPostProcessScanner.CreateForUnity() : null;
-            var reuse = SrpStereoReuse.ForUnity(config, chokepoint, shadowGlobalBridge, shadowPassSuppressor, cullResultsBridge);
+            var reuse = SrpStereoReuse.ForUnity(config, chokepoint, hooks?.Globals, hooks?.Shadows, hooks);
             return new SrpCoordinatorRuntimeHost(config, chokepoint, scanner, featureScanner,
-                hdrpScanner, legacyScanner, reuse, logWarning, logInfo, checkpointIntervalPairs, stack);
+                hdrpScanner, legacyScanner, reuse, logWarning, logInfo, 120, stack);
         }
 
-        public static SrpCoordinatorRuntimeHost CreateForTargets(
+        internal static SrpCoordinatorRuntimeHost CreateForTargets(
             SrpCoordinatorConfig config,
             SrpBindingTargets targets,
             Action<string> logWarning = null,
@@ -333,7 +307,7 @@ namespace Ugevr
             SrpLegacyPostProcessScanner legacyPostProcessScanner = null,
             UnitySrpShadowMapHandoff shadowMapHandoff = null,
             ISrpShadowPassSuppressor shadowPassSuppressor = null,
-            UnitySrpRightEyeCullConsumer rightEyeCullConsumer = null,
+            SrpCullBridge rightEyeCullConsumer = null,
             SrpCameraStackClassifier cameraStackClassifier = null,
             SrpDynamicResolutionGuard dynamicResolutionGuard = null,
             SrpOverlayStackStereoCoordinator overlayStackStereoCoordinator = null,
@@ -557,6 +531,12 @@ namespace Ugevr
             activeEyeCamera = eye.Camera;
             activeEyeIndex = eye.Index;
             activeEyeCullAction = scope.CullDecision.Action;
+            if (eye.Index == 0)
+            {
+                leftCullFallback = scope.CullDecision.FallbackReason;
+                rightCullFallback = null;
+            }
+            else rightCullFallback = scope.CullDecision.FallbackReason;
             eyeLeaseActive = true;
             eyeLeaseGeneration = eye.Generation;
             return true;
@@ -609,7 +589,6 @@ namespace Ugevr
                 };
                 foreach (var begin in eyeSteps)
                     if (!begin(in eye)) return default;
-                if (eyeIndex == 0) reuse.SnapshotCullMask(camera);
                 return new EyeLease(this, pipeline.Scope.CullDecision.CullToken, eye.Generation, eyeIndex);
             }
             catch (Exception ex)
@@ -643,6 +622,7 @@ namespace Ugevr
             var choke = coordinator.Chokepoint;
             var cull = coordinator.CullSession;
             var shadow = coordinator.ShadowController;
+            var bridge = reuse.SingleContextBridge;
 
             return new SrpCoordinatorDiagnostics(
                 choke.Descriptor.Kind,
@@ -705,7 +685,9 @@ namespace Ugevr
                 LastFoveationTier,
                 LastFoveationAggressiveness,
                 performance != null ? performance.PairSamples : 0,
-                performance != null ? performance.Scale.ApplyCount : 0);
+                performance != null ? performance.Scale.ApplyCount : 0,
+                bridge?.PairsCompleted ?? 0, bridge?.Fallbacks ?? 0,
+                leftCullFallback, rightCullFallback);
         }
 
         public bool TryRecordStereoFrameTimeMs(float frameTimeMs, out SrpStereoQualityRecommendation recommendation) =>

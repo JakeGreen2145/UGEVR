@@ -3,15 +3,13 @@
 In the injector's BepInEx configuration, choose a preset and restart the player.
 
 ```ini
-[Rendering]
-FoveatedRendering = Balanced
-
 [FoveatedRendering]
+Mode = Balanced
 EyeTracked = true
 DirtyThreshold = 0.005
 ```
 
-The per-key default for `FoveatedRendering` is `Off`, while `Rendering.PerformancePreset` defaults to `Auto`, which enables `Balanced` opaque-only VRS automatically on capable desktop D3D11 adapters (staying `Off` on non-D3D11 and ARM64 Steam Frame sessions). Set `PerformancePreset = Custom` (or `UGEVR_PERFORMANCE_PRESET=Custom`) for full manual per-key control, or choose `Quality` (`Conservative`, opaque-only), `Balanced` (`Balanced`, opaque-only), or `Performance` (`Performance`, extended transparent and post-processing passes via `FoveatedAlphaAndPostFx`). Explicit edits to `FoveatedRendering` or `FoveatedAlphaAndPostFx` override the unified preset.
+The per-key default for `FoveatedRendering.Mode` is `Off`, while `Rendering.PerformancePreset` defaults to `Auto`, which enables `Balanced` opaque-only VRS automatically on capable desktop D3D11 adapters (staying `Off` on non-D3D11 and ARM64 Steam Frame sessions). Set `PerformancePreset = Custom` (or `UGEVR_PERFORMANCE_PRESET=Custom`) for full manual per-key control, or choose `Quality` (`Conservative`, opaque-only), `Balanced` (`Balanced`, opaque-only), or `Performance` (`Performance`, extended transparent and post-processing passes via `FoveatedAlphaAndPostFx`). Explicit edits to `FoveatedRendering.Mode` or `FoveatedAlphaAndPostFx` override the unified preset.
 
 `Conservative` preserves the largest full-resolution area, `Balanced` reduces the center radius, and `Performance` uses the smallest center. With a preset enabled, the OpenXR D3D11 host requests `XR_EXT_eye_gaze_interaction` if the runtime advertises it. Set `EyeTracked = false` to skip the request and use fixed foveation (FFR) at the midpoint of each texture. OpenVR also uses FFR.
 

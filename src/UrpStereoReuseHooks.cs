@@ -77,25 +77,7 @@ namespace Ugevr
         public long AdditionalLightSlicesSkipped => 0;
         public long FallbackCount => capture.Fallbacks;
 
-        public static UrpShadowPassSuppressor TryInstall(
-            object pipelineAsset,
-            ISrpShadowGlobalBridge shadowGlobalBridge,
-            Action<string> logWarning = null,
-            Type mainLightPassTypeOverride = null,
-            Type additionalLightsPassTypeOverride = null,
-            Type renderPipelineManagerTypeOverride = null)
-        {
-            return TryInstallInternal(
-                pipelineAsset,
-                shadowGlobalBridge,
-                logWarning,
-                null,
-                mainLightPassTypeOverride,
-                additionalLightsPassTypeOverride,
-                renderPipelineManagerTypeOverride);
-        }
-
-        internal static UrpShadowPassSuppressor TryInstallInternal(
+        internal static UrpShadowPassSuppressor TryInstall(
             object pipelineAsset,
             ISrpShadowGlobalBridge shadowGlobalBridge,
             Action<string> logWarning = null,
@@ -669,58 +651,15 @@ namespace Ugevr
         }
     }
 
-    // REA-verified URP shared stereo culling bridge implementing ISrpCullResultsBridge.
-    // Supports:
-    //   1. Harmony interception of ScriptableRenderContext.Cull inside UniversalRenderPipeline.RenderSingleCamera,
-    //      STRICTLY bounded to a single live UniversalRenderPipeline.Render(context, ...) ScriptableRenderContext
-    //      lifetime (immediately invalidating native CullingResults on Render exit so cross-Camera.Render() stale
-    //      reuse is always refused!).
-    //   2. SRP Core 14+/17+ UnityEngine.Experimental.Rendering.XRSystem.SetLayoutOverride / XRPass multi-pass
-    //      shared culling capability probing & lifecycle management where present.
-    public sealed class UrpCullResultsBridge : ISrpCullResultsBridge, ISrpSingleContextCullNotifier, IDisposable
+    // RenderSingleCamera performs the cull. Only the outer Render owns its results.
+    internal sealed class UrpCullResultsBridge : SrpCullBridge
     {
         static UrpCullResultsBridge activeInstance;
 
-        readonly SrpXrLayout layout;
-        readonly SrpCullHook hook;
         readonly Type singleCameraTrackerType;
-        SrpCullContext capture => hook.Context;
 
-        public bool IsValid => ReferenceEquals(activeInstance, this) && hook != null && hook.Valid;
-        public bool IsInRenderContext => IsValid && capture.InRender;
-        public bool IsRightEyeBound => IsValid && capture.RightEyeBound;
-        public bool HasModernXrLayoutOverride => layout != null;
-        public bool HasActiveModernXrLayoutOverride => IsValid && layout != null && layout.Active;
-        public long CullCallsSkipped => capture.CullCallsSkipped;
-        public long LeftCullCount => capture.LeftCullCount;
-        public long RightCullCount => capture.RightCullCount;
-        public long CrossContextRefusals => capture.CrossContextRefusals;
-
-        public static UrpCullResultsBridge TryInstall(
-            object pipelineAsset,
-            Action<string> logWarning = null,
-            Type universalRenderPipelineTypeOverride = null,
-            Type scriptableRenderContextTypeOverride = null,
-            Type cullingResultsTypeOverride = null,
-            Type cullingParametersTypeOverride = null,
-            Type cameraTypeOverride = null,
-            Type modernXrSystemTypeOverride = null,
-            Type modernXrPassTypeOverride = null)
-        {
-            return TryInstallInternal(
-                pipelineAsset,
-                logWarning,
-                null,
-                universalRenderPipelineTypeOverride,
-                scriptableRenderContextTypeOverride,
-                cullingResultsTypeOverride,
-                cullingParametersTypeOverride,
-                cameraTypeOverride,
-                modernXrSystemTypeOverride,
-                modernXrPassTypeOverride);
-        }
-
-        internal static UrpCullResultsBridge TryInstallInternal(
+        public override bool IsValid => ReferenceEquals(activeInstance, this) && hook != null && hook.Valid;
+        internal static UrpCullResultsBridge TryInstall(
             object pipelineAsset,
             Action<string> logWarning = null,
             ISrpHookBackend hookBackendOverride = null,
@@ -728,9 +667,7 @@ namespace Ugevr
             Type scriptableRenderContextTypeOverride = null,
             Type cullingResultsTypeOverride = null,
             Type cullingParametersTypeOverride = null,
-            Type cameraTypeOverride = null,
-            Type modernXrSystemTypeOverride = null,
-            Type modernXrPassTypeOverride = null)
+            Type cameraTypeOverride = null)
         {
             if (pipelineAsset == null) return null;
             return SrpHookSet.TryInstall(activeInstance, "URP cull bridge", logWarning, () =>
@@ -755,11 +692,6 @@ namespace Ugevr
                 if (contextType == null || resultsType == null || paramsType == null || camType == null)
                     return null;
 
-                Type xrSystemType = modernXrSystemTypeOverride ??
-                                    UnityPipelineAccess.FindLoadedType("UnityEngine.Experimental.Rendering.XRSystem");
-                Type xrPassType = modernXrPassTypeOverride ??
-                                  UnityPipelineAccess.FindLoadedType("UnityEngine.Experimental.Rendering.XRPass");
-
                 return new UrpCullResultsBridge(
                     pipelineAsset,
                     hookBackendOverride,
@@ -767,9 +699,7 @@ namespace Ugevr
                     contextType,
                     resultsType,
                     paramsType,
-                    camType,
-                    xrSystemType,
-                    xrPassType);
+                    camType);
             }, result => result.IsValid);
         }
 
@@ -780,9 +710,7 @@ namespace Ugevr
             Type contextType,
             Type resultsType,
             Type paramsType,
-            Type cameraType,
-            Type modernXrSystemType,
-            Type modernXrPassType)
+            Type cameraType)
         {
             if (!contextType.IsValueType || !resultsType.IsValueType || !paramsType.IsValueType)
                 return;
@@ -817,11 +745,6 @@ namespace Ugevr
             if (innerPrefix == null || innerFinalizer == null)
                 return;
 
-            // Probe SRP Core 14+/17+ XRSystem.SetLayoutOverride + XRPass multi-pass shared culling surface.
-            if (modernXrSystemType != null && modernXrPassType != null &&
-                modernXrPassType.GetMethod("AssignCullingParams", pubInst | BindingFlags.NonPublic) != null)
-                layout = SrpXrLayout.Bind(modernXrSystemType, modernXrPassType, pubInst, allowCustom: false);
-
             // Bind closed generic interceptor + compiled original Cull delegate (0 B steady-state).
             var interceptorType = typeof(UrpCullCallInterceptor<,,>).MakeGenericType(contextType, paramsType, resultsType);
             var delegateType = interceptorType.GetNestedType("CullDelegate").MakeGenericType(contextType, paramsType, resultsType);
@@ -830,7 +753,7 @@ namespace Ugevr
                 return;
 
             var hooks = new SrpHookSet(hookBackendOverride, "urp.cull");
-            hook = new SrpCullHook(pipelineAsset, layout, hooks, interceptorType, cullMethod, originalCullDelegate);
+            hook = new SrpCullHook(pipelineAsset, hooks, interceptorType, cullMethod, originalCullDelegate);
             singleCameraTrackerType = trackerType;
             trackerType.GetField("ReadCamera").SetValue(null, readCamDelegate);
             trackerType.GetField("ActiveContext").SetValue(null, hook.Context);
@@ -846,46 +769,7 @@ namespace Ugevr
             }
         }
 
-        public bool TryCaptureLeftEyeCull(ulong cullToken, int cullingMask, ref object capturedHandle)
-            => IsValid && hook.Capture(cullToken, ref capturedHandle);
-
-        public bool TryBindRightEyeCull(ulong cullToken, object capturedHandle)
-            => IsValid && hook.Bind(cullToken, capturedHandle);
-
-        public void RestoreRightEyeCull() => capture.Restore();
-
-        public void ReleaseCullHandle(ref object capturedHandle) => capture.Release(ref capturedHandle);
-
-        void ISrpSingleContextCullNotifier.SetLeftEyeRecordedCallback(Action callback)
-        {
-            if (capture != null) capture.OnRecorded = callback;
-        }
-
-        void ISrpSingleContextCullNotifier.AuthorizeCameras(Camera left, Camera right, bool disableOcclusion)
-        {
-            capture?.AuthorizeCameras(left, right, disableOcclusion);
-        }
-
-        void ISrpSingleContextCullNotifier.ClearAuthorizedCameras()
-        {
-            capture?.ClearAuthorizedCameras();
-        }
-
-        void ISrpSingleContextCullNotifier.OnCameraBegin(Camera camera)
-        {
-            // RenderSingleCamera Prefix/Finalizer owns cameraDepth & currentCamera directly from CameraData.camera;
-            // only check for foreign camera events here without double-counting cameraDepth.
-            capture?.NotifyTwoPhaseCameraBegin(camera);
-        }
-
-        void ISrpSingleContextCullNotifier.OnCameraEnd() { }
-
-        public bool TrySetModernXrLayoutOverride(Delegate layoutOverride) =>
-            IsValid && layout != null && layout.TrySet(layoutOverride);
-
-        public void ClearModernXrLayoutOverride() => layout?.Clear();
-
-        public void Dispose()
+        public override void Dispose()
         {
             if (!ReferenceEquals(activeInstance, this)) return;
             activeInstance = null;
@@ -894,18 +778,18 @@ namespace Ugevr
                 try
                 {
                     var f = singleCameraTrackerType.GetField("ActiveContext");
-                    if (f != null && ReferenceEquals(f.GetValue(null), capture)) f.SetValue(null, null);
+                    if (f != null && ReferenceEquals(f.GetValue(null), Context)) f.SetValue(null, null);
                 }
                 catch { }
             }
-            hook.Dispose();
+            ReleaseHook();
         }
 
         static void BeforeRender() => activeInstance?.hook.BeginRender();
 
         static Exception AfterRender(Exception __exception)
         {
-            activeInstance?.capture.EndRender();
+            activeInstance?.Context.EndRender();
             return __exception;
         }
 

@@ -21,7 +21,8 @@ static class NativeInputRuntimeHostPointerRayChecks
         var sixDof = new NativeInputSixDofPoseProvider(true, poseSource);
 
         // 1. Disabled by default: null router, 0 B alloc across ticks, disabled router refused.
-        var disabledHost = new NativeInputRuntimeHost(routing, bridge, ctrlSource, null, sixDof, null, null);
+        var disabledHost = new NativeInputRuntimeHost(routing, bridge, ctrlSource,
+            optionalSixDofProvider: sixDof);
         assert(disabledHost.Start() && disabledHost.Active, "Host starts cleanly without pointer ray");
         assert(disabledHost.PointerRayRouter == null && !disabledHost.PointerRayEnabled &&
             !disabledHost.LastPointerRayState.Valid,
@@ -40,7 +41,8 @@ static class NativeInputRuntimeHostPointerRayChecks
 
         // 2. Active host: attach -> duplicate attach refused -> press/hold/release hysteresis ->
         // focus-loss auto-release -> 1,000 steady-state 0 B ticks -> ApplyProfileSwitch(Disabled) reset.
-        var host = new NativeInputRuntimeHost(routing, bridge, ctrlSource, null, sixDof, null, null);
+        var host = new NativeInputRuntimeHost(routing, bridge, ctrlSource,
+            optionalSixDofProvider: sixDof);
         assert(host.Start() && host.Active, "Active host starts cleanly");
 
         var ptrCfg = NativeInputPointerRayConfig.DefaultRightHand();
@@ -115,7 +117,8 @@ static class NativeInputRuntimeHostPointerRayChecks
             "ApplyProfileSwitch(Disabled) resets pointer ray and preserves JustReleased=true for UI consumer");
 
         // 3. Reentrant Shutdown() during 6DOF sampling must NOT republish a valid pointer ray.
-        var reentrantHost = new NativeInputRuntimeHost(routing, bridge, ctrlSource, null, sixDof, null, null);
+        var reentrantHost = new NativeInputRuntimeHost(routing, bridge, ctrlSource,
+            optionalSixDofProvider: sixDof);
         assert(reentrantHost.Start() && reentrantHost.Active, "Reentrant host starts cleanly");
         var reentrantRouter = new NativeInputPointerRayRouter(true, ptrCfg);
         assert(reentrantHost.AttachPointerRayRouter(reentrantRouter), "Attach pointer ray on reentrant host");
@@ -139,7 +142,8 @@ static class NativeInputRuntimeHostPointerRayChecks
             "Reentrant Shutdown() during 6DOF sampling must leave LastPointerRayState.Valid == false and preserve JustReleased=true");
 
         // 4. Clean Dispose() resets pressed pointer ray and preserves JustReleased=true.
-        var disposeHost = new NativeInputRuntimeHost(routing, bridge, ctrlSource, null, sixDof, null, null);
+        var disposeHost = new NativeInputRuntimeHost(routing, bridge, ctrlSource,
+            optionalSixDofProvider: sixDof);
         assert(disposeHost.Start() && disposeHost.Active, "Dispose host starts cleanly");
         var disposeRouter = new NativeInputPointerRayRouter(true, ptrCfg);
         assert(disposeHost.AttachPointerRayRouter(disposeRouter), "Attach pointer ray on dispose host");
@@ -155,7 +159,8 @@ static class NativeInputRuntimeHostPointerRayChecks
 
         // 5. Press -> ApplyProfileSwitch(Disabled) -> Dispose() / TryShutdown() retry must preserve
         // the terminal JustReleased without counting a second release transition.
-        var retryHost = new NativeInputRuntimeHost(routing, bridge, ctrlSource, null, sixDof, null, null);
+        var retryHost = new NativeInputRuntimeHost(routing, bridge, ctrlSource,
+            optionalSixDofProvider: sixDof);
         assert(retryHost.Start() && retryHost.Active, "Retry teardown host starts cleanly");
         var retryRouter = new NativeInputPointerRayRouter(true, ptrCfg);
         assert(retryHost.AttachPointerRayRouter(retryRouter), "Attach pointer ray on retry teardown host");
@@ -175,7 +180,8 @@ static class NativeInputRuntimeHostPointerRayChecks
 
         // 6. Press -> normal release during Tick() -> Shutdown() must NOT leave Valid=true ray published,
         // while preserving JustReleased and Hand on the invalid terminal state.
-        var normalRelHost = new NativeInputRuntimeHost(routing, bridge, ctrlSource, null, sixDof, null, null);
+        var normalRelHost = new NativeInputRuntimeHost(routing, bridge, ctrlSource,
+            optionalSixDofProvider: sixDof);
         assert(normalRelHost.Start() && normalRelHost.Active, "Normal-release host starts cleanly");
         var normalRelRouter = new NativeInputPointerRayRouter(true, ptrCfg);
         assert(normalRelHost.AttachPointerRayRouter(normalRelRouter), "Attach pointer ray on normal-release host");

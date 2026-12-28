@@ -139,7 +139,7 @@ static class ResolvedSessionChecks
         assert(ReferenceEquals(first, decisions.Summary()) && logs.Count == 1 &&
             first.Contains("Pacing=steady_pose_required"), "Repeated decisions reuse the cached heartbeat");
         var requests = new NativeInputSessionOptions(key => "1");
-        using (var host = NativeInputRuntimeHost.TryStart(NativeInputRoutingConfig.Resolve("gamepad", null),
+        using (var host = NativeInputRuntimeHost.TryStart(SessionRoute.OpenVr, NativeInputRoutingConfig.Resolve("gamepad", null),
             new FakeControllerSource(), new RecordingTransport(), null, null, new NativeInputHapticsRouter(true, null)))
         {
             decisions.Input(InputAdmission.Enabled, requests, host);

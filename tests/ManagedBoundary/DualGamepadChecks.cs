@@ -181,7 +181,7 @@ static partial class DualGamepadChecks
             runtime.Fault = "";
             var transport = new NativeInputFixtures.RecordingTransport();
             var routing = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
-            using (var host = NativeInputRuntimeHost.TryStart(routing, source, transport, null, null,
+            using (var host = NativeInputRuntimeHost.TryStart(SessionRoute.OpenVr, routing, source, transport, null, null,
                        poses: new NativeInputSixDofPoseProvider(true, adapter)))
             {
                 check(source.ResolveRoles() && !source.ResolveRoles() && host.Tick(.01f, true, 0) &&

@@ -34,7 +34,6 @@ namespace Ugevr
 
     public readonly struct SrpStereoProjectionParityConfig
     {
-        public const string EnvEnableProjectionParityGuard = "UGEVR_SRP_PROJECTION_PARITY_GUARD";
         public const float DefaultClipPlaneEpsilon = 1e-3f;
         public const float DefaultMinBaselineMeters = 0.02f;
         public const float DefaultMaxBaselineMeters = 0.20f;
@@ -69,23 +68,6 @@ namespace Ugevr
         }
 
         public static SrpStereoProjectionParityConfig Disabled => new SrpStereoProjectionParityConfig(false);
-
-        public static SrpStereoProjectionParityConfig Resolve(
-            bool configEnabled = false,
-            float clipPlaneEpsilon = DefaultClipPlaneEpsilon,
-            float minBaselineMeters = DefaultMinBaselineMeters,
-            float maxBaselineMeters = DefaultMaxBaselineMeters,
-            float minDeterminantAbs = DefaultMinDeterminantAbs,
-            Func<string, string> getEnv = null)
-        {
-            bool enabled = RuntimeSettings.Flag(EnvEnableProjectionParityGuard, configEnabled, getEnv);
-            return new SrpStereoProjectionParityConfig(
-                enabled,
-                clipPlaneEpsilon,
-                minBaselineMeters,
-                maxBaselineMeters,
-                minDeterminantAbs);
-        }
     }
 
     public readonly struct SrpStereoProjectionParityResult

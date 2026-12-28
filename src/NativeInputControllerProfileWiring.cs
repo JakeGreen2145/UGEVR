@@ -1,6 +1,4 @@
 using System;
-using System.Text;
-using Valve.VR;
 
 namespace Ugevr
 {
@@ -19,36 +17,6 @@ namespace Ugevr
     {
         public const string ProfilePathEnvironmentKey = "UGEVR_NATIVE_INPUT_PROFILE_PATH";
 
-        public static bool TryResolveAndBindFromDetector(
-            ref NativeInputControllerProfileState state,
-            ref NativeInputControllerBindingsProfile catalog,
-            bool optInEnabled,
-            string route,
-            string explicitProfilePath,
-            Func<string> detectProfilePath,
-            Action<string> logInfo,
-            Action<string> logWarning)
-        {
-            if (!optInEnabled)
-            {
-                state = default(NativeInputControllerProfileState);
-                return false;
-            }
-
-            string path = !string.IsNullOrEmpty(explicitProfilePath)
-                ? explicitProfilePath
-                : (detectProfilePath != null ? detectProfilePath() : null);
-
-            return TryResolveAndBind(
-                ref state,
-                ref catalog,
-                true,
-                route,
-                path,
-                logInfo,
-                logWarning);
-        }
-
         public static bool TryResolveAndBind(
             ref NativeInputControllerProfileState state,
             ref NativeInputControllerBindingsProfile catalog,
@@ -56,7 +24,8 @@ namespace Ugevr
             string route,
             string interactionProfilePath,
             Action<string> logInfo,
-            Action<string> logWarning)
+            Action<string> logWarning,
+            Func<string> detectProfilePath = null)
         {
             if (!optInEnabled)
             {
@@ -81,7 +50,7 @@ namespace Ugevr
                 return false;
             }
 
-            string effectivePath = interactionProfilePath;
+            string effectivePath = string.IsNullOrEmpty(interactionProfilePath) ? detectProfilePath?.Invoke() : interactionProfilePath;
             if (string.IsNullOrEmpty(effectivePath))
             {
                 effectivePath = RuntimeSettings.Read(ProfilePathEnvironmentKey);
@@ -166,42 +135,12 @@ namespace Ugevr
                 : NativeInputLocomotionComfortConfig.DefaultSnapTurn();
         }
 
-        public static string TryReadOpenVrControllerType(CVRSystem vrSystem, NativeInputMountHand hand)
-        {
-            if (vrSystem == null) return null;
-            ETrackedControllerRole role = hand == NativeInputMountHand.Left
-                ? ETrackedControllerRole.LeftHand
-                : ETrackedControllerRole.RightHand;
-            return TryReadRoleControllerType(vrSystem, role);
-        }
-
-        public static string TryReadOpenVrRightHandControllerType(CVRSystem vrSystem)
-        {
-            return TryReadOpenVrControllerType(vrSystem, NativeInputMountHand.Right);
-        }
-
         public static void Reset(
             ref NativeInputControllerProfileState state,
             ref NativeInputControllerBindingsProfile catalog)
         {
             state = default(NativeInputControllerProfileState);
             catalog = null;
-        }
-
-        private static string TryReadRoleControllerType(CVRSystem vrSystem, ETrackedControllerRole role)
-        {
-            uint index = vrSystem.GetTrackedDeviceIndexForControllerRole(role);
-            if (index == OpenVR.k_unTrackedDeviceIndexInvalid) return null;
-            var err = ETrackedPropertyError.TrackedProp_Success;
-            var sb = new StringBuilder(128);
-            uint len = vrSystem.GetStringTrackedDeviceProperty(
-                index,
-                ETrackedDeviceProperty.Prop_ControllerType_String,
-                sb,
-                (uint)sb.Capacity,
-                ref err);
-            if (err != ETrackedPropertyError.TrackedProp_Success || len <= 1u) return null;
-            return sb.ToString();
         }
     }
 }

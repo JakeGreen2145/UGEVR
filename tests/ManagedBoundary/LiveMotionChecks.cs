@@ -48,9 +48,11 @@ static class LiveMotionChecks
         mount.RestoreLocalBaseline = true;
         var host = new NativeInputRuntimeHost(
             new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst },
-            new NativeInputCoordinatorBridge(true, bridge), source, new NativeInputHapticsRouter(true, output),
-            new NativeInputSixDofPoseProvider(true, xr),
-            new NativeInputWeaponMountController(true, mount), null, null);
+            new NativeInputCoordinatorBridge(true, bridge),
+            source,
+            optionalHapticsRouter: new NativeInputHapticsRouter(true, output),
+            optionalSixDofProvider: new NativeInputSixDofPoseProvider(true, xr),
+            optionalWeaponMountController: new NativeInputWeaponMountController(true, mount));
         var cfg = NativeInputLocomotionComfortConfig.DefaultSnapTurn();
         cfg.SnapAngleDegrees = 45;
         host.Motion = new MotionInput(Settings("head"));

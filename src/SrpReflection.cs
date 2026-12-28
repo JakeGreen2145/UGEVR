@@ -62,52 +62,6 @@ namespace Ugevr
         }
     }
 
-    // The callback shape belongs to the installed pipeline. Bind once, then
-    // retain its owner through setup, explicit release and pipeline swaps.
-    internal sealed class SrpXrLayout
-    {
-        internal readonly MethodInfo Setter;
-        readonly Type callbackType;
-        Delegate callback;
-        internal bool Active => callback != null;
-        internal bool Mutating { get; private set; }
-
-        SrpXrLayout(MethodInfo setter)
-        {
-            Setter = setter;
-            callbackType = setter.GetParameters()[0].ParameterType;
-        }
-
-        internal static SrpXrLayout Bind(Type system, Type pass, BindingFlags flags, bool allowCustom)
-        {
-            if (pass.GetProperty("multipassId", flags)?.PropertyType != typeof(int) ||
-                pass.GetProperty("cullingPassId", flags)?.PropertyType != typeof(int)) return null;
-            const BindingFlags stat = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
-            var setter = allowCustom ? system.GetMethod("SetCustomLayout", stat) : null;
-            if (setter?.GetParameters().Length != 1)
-                setter = system.GetMethod("SetLayoutOverride", stat);
-            return setter?.GetParameters().Length == 1 ? new SrpXrLayout(setter) : null;
-        }
-
-        internal bool TrySet(Delegate layout) => callbackType.IsInstanceOfType(layout) && Update(layout);
-
-        internal void Clear()
-        {
-            if (Active) Update(null);
-        }
-
-        bool Update(Delegate layout)
-        {
-            // HDRP patches this setter to reject external SetupFrame(null)
-            // resets. An explicit release must pass through the same patch.
-            Mutating = true;
-            callback = layout;
-            try { Setter.Invoke(null, new object[] { layout }); return true; }
-            catch { callback = null; return false; }
-            finally { Mutating = false; }
-        }
-    }
-
     // Binds runtime-discovered SRP events/properties/methods to closed delegates once
     // at startup so per-eye HDRP/URP rendering avoids reflection invoke and bool boxing.
     internal static class SrpReflection

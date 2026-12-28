@@ -13,12 +13,8 @@ namespace Ugevr
         // friendly boolean spellings and fallback to a configured value.
         internal static bool OptIn(string key, Func<string, string> read = null) => Read(key, read) == "1";
 
-        internal static bool Flag(string key, bool fallback, Func<string, string> read, string alias = null)
-        {
-            string raw = Read(key, read);
-            if (string.IsNullOrEmpty(raw) && alias != null) raw = Read(alias, read);
-            return ParseFlag(raw) ?? fallback;
-        }
+        internal static bool Flag(string key, bool fallback, Func<string, string> read)
+            => ParseFlag(Read(key, read)) ?? fallback;
 
         internal static bool? ParseFlag(string raw)
         {

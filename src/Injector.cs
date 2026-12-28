@@ -231,7 +231,6 @@ public partial class Injector : BaseUnityPlugin
     SrpSecondaryEyeCamera srpSecondaryEye;
     RenderPipelineKind srpSecondaryEyeKind;
     NativeInputRuntimeHost nativeInputHost;
-    NativeInputPointerRayState terminalPointerRayState;
     NativeInputControllerBindingsProfile controllerProfileCatalog;
     NativeInputControllerProfileState controllerProfileState;
     OpenVrNativeInputControllerSource openVrInputSource;
@@ -256,16 +255,14 @@ public partial class Injector : BaseUnityPlugin
             bool isStacked = viewport!=null && viewport.Stacked;
             try
             {
-                srpStereoReuse = SrpStereoReuseInstaller.TryInstallInternal(
+                srpStereoReuse = SrpStereoReuseInstaller.TryInstall(
                     srpConfig,
-                    configEnableStereoReuse: false,
                     stacked: isStacked,
                     hdrpFrameStereoActive: frameHdrpOwned,
                     logInfo: Logger.LogInfo,
                     logWarning: Logger.LogWarning);
-                srpCoordinator = SrpCoordinatorRuntimeHost.CreateForInjector(
-                    srpConfig,
-                    Logger.LogWarning, Logger.LogInfo, isStacked, srpCamera?.Stack);
+                srpCoordinator = SrpCoordinatorRuntimeHost.CreateForUnity(
+                    srpConfig, srpStereoReuse, Logger.LogWarning, Logger.LogInfo, srpCamera?.Stack);
             }
             catch (Exception error)
             {
@@ -471,11 +468,8 @@ public partial class Injector : BaseUnityPlugin
         NativeInputHapticsRouter haptics, NativeInputSixDofPoseProvider poses,
         bool hasActions = true, Func<bool> enableActions = null)
     {
-        var xr = source as OpenXrNativeInputControllerSource;
-        nativeInputHost = resolved.Route.Name == SessionRoute.OpenXr
-            ? OpenXrNativeInputControllerSource.TryStartHost(routing, hasActions, xr, null,
-                haptics, poses, Logger.LogInfo, Logger.LogWarning)
-            : NativeInputRuntimeHost.TryStart(routing, source, null, Logger.LogInfo, Logger.LogWarning, haptics, poses);
+        nativeInputHost = NativeInputRuntimeHost.TryStart(resolved.Route.Name, routing, source, null,
+            Logger.LogInfo, Logger.LogWarning, haptics, poses, hasActions);
         if (nativeInputHost == null)
         {
             resolved.Input(hasActions ? InputAdmission.NoBridge : InputAdmission.NoActions, inputOptions);
@@ -488,20 +482,14 @@ public partial class Injector : BaseUnityPlugin
             return;
         }
         openVrInputSource = source as OpenVrNativeInputControllerSource;
-        openXrInputSource = xr;
-        AttachInputControllers(resolved.RouteLabel, openVrInputSource == null ? null : system);
-        resolved.Input(InputAdmission.Enabled, inputOptions, nativeInputHost, ControllerProfilesEnabled);
-    }
-
-    void AttachInputControllers(string route, CVRSystem vrSystem)
-    {
-        terminalPointerRayState = default(NativeInputPointerRayState);
+        openXrInputSource = source as OpenXrNativeInputControllerSource;
+        var route = resolved.RouteLabel;
         if (motion.Controls && nativeInputHost.Active)
         {
             nativeInputHost.Motion = new MotionInput(motion);
             nativeInputHost.OwnedGamepadFeedback = motion.Haptics && gameplayGamepad && gamepadBinding?.Dual != null;
         }
-        ResolveControllerProfile(route, vrSystem);
+        ResolveControllerProfile(null);
         if (inputOptions.Comfort)
         {
             NativeInputComfortWiring.TryAttachComfortController(nativeInputHost, true, route, MotionComfort(),
@@ -533,56 +521,29 @@ public partial class Injector : BaseUnityPlugin
             NativeInputPointerRayWiring.TryAttachPointerRayRouter(nativeInputHost, true, route, pointer,
                 Logger.LogInfo, Logger.LogWarning);
         }
+        ReportActiveInput();
     }
 
     internal Transform WeaponMountTarget { get; set; }
-    internal string ControllerProfilePath { get; set; }
+    bool HasActiveInput => nativeInputHost?.Active == true;
 
-    internal bool ControllerProfilesEnabled
-    {
-        get { return nativeInputHost != null && nativeInputHost.Active && controllerProfileState.Enabled; }
-    }
+    void ReportActiveInput() => resolved.Input(InputAdmission.Enabled, inputOptions,
+        nativeInputHost, HasActiveInput && controllerProfileState.Enabled);
 
-    internal NativeInputControllerFamily ActiveControllerProfileFamily
+    void ResolveControllerProfile(string path)
     {
-        get { return ControllerProfilesEnabled ? controllerProfileState.ActiveFamily : NativeInputControllerFamily.Unknown; }
-    }
-
-    void ResolveControllerProfile(string route, CVRSystem vrSystem)
-    {
-        if (nativeInputHost == null || !nativeInputHost.Active) return;
-        if (!inputOptions.Profiles) return;
-        string effectivePath = !string.IsNullOrEmpty(ControllerProfilePath)
-            ? ControllerProfilePath
-            : (vrSystem != null ? NativeInputControllerProfileWiring.TryReadOpenVrRightHandControllerType(vrSystem) : null);
+        if (!HasActiveInput || !inputOptions.Profiles) return;
         if (NativeInputControllerProfileWiring.TryResolveAndBind(
-                ref controllerProfileState,
-                ref controllerProfileCatalog,
-                true,
-                route,
-                effectivePath,
-                Logger.LogInfo, Logger.LogWarning) &&
-            nativeInputHost.ComfortController != null)
-        {
-            nativeInputHost.ComfortController.UpdateConfig(MotionComfort());
-        }
+                ref controllerProfileState, ref controllerProfileCatalog, true, resolved.RouteLabel,
+                path, Logger.LogInfo, Logger.LogWarning, openVrInputSource == null ? null : new Func<string>(openVrInputSource.DetectProfile)))
+            nativeInputHost.ComfortController?.UpdateConfig(MotionComfort());
     }
-
-    bool HasActiveInput => nativeInputHost != null && nativeInputHost.Active;
-    internal bool TryRecenterPlayspace() => HasActiveInput && nativeInputHost.TryRecenterPlayspace();
-    internal bool TryRecalibrateHeight() => HasActiveInput && nativeInputHost.TryRecalibrateHeight();
-    internal bool SetStandingMode(bool standing) => HasActiveInput && nativeInputHost.SetStandingMode(standing);
-    internal bool ComfortEnabled => HasActiveInput && nativeInputHost.ComfortEnabled;
-    internal NativeInputComfortOutput LastComfortOutput => ComfortEnabled ? nativeInputHost.LastComfortOutput : default;
-    internal bool PointerRayEnabled => HasActiveInput && nativeInputHost.PointerRayEnabled;
-    internal NativeInputPointerRayState LastPointerRayState =>
-        NativeInputPointerRayWiring.ReadPointerRayState(nativeInputHost, ref terminalPointerRayState);
 
     void TickNativeInputHost()
     {
         if (waitForControllers && active && runtimeReady && !draining && !quitting && OpenVrControllersPresent())
             InitializeNativeInputHost();
-        if (nativeInputHost == null || !nativeInputHost.Active) return;
+        if (!HasActiveInput) return;
         bool vrActiveAndFocused = !quitting && active && runtimeReady && !draining &&
             !tracking.Recovering && !tracking.Paused && Application.isFocused &&
             (!automaticInput || (!motionMenu && panelReader == null));
@@ -598,11 +559,9 @@ public partial class Injector : BaseUnityPlugin
         ReleaseMotion();
         openVrInputSource = null;
         openXrInputSource = null;
-        NativeInputRuntimeHost.TryRelease(ref nativeInputHost, ref terminalPointerRayState, reason, Logger.LogWarning);
+        NativeInputRuntimeHost.TryRelease(ref nativeInputHost, reason, Logger.LogWarning);
         if (!HasActiveInput)
-        {
             NativeInputControllerProfileWiring.Reset(ref controllerProfileState, ref controllerProfileCatalog);
-        }
     }
 
     SpectatorEye DesktopSource { get { return session.SpectatorMode == null ? desktopEye.Value : profileEye; } }
@@ -923,7 +882,6 @@ public partial class Injector : BaseUnityPlugin
         rewiredStartCamera=null;
         Logger.LogInfo("REWIRED_DIAGNOSTIC start camera matched after stable submissions");
     }
-    bool HasCompetingPanelInput() => nativeInputHost != null && nativeInputHost.Active;
 
     void TickRewiredFiveDiagnostic()
     {

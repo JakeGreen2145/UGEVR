@@ -165,7 +165,7 @@ per simulated second. This does not measure actual player cadence.
 
 ### VR quality and dynamic resolution
 
-Set `DynamicResolution = true` in the Mono injector's BepInEx `[Rendering]` section for adaptive eye rendering on OpenVR and OpenXR D3D11 (Built-in, URP or HDRP) or V5 Mono (Built-in). This works independently of `EnableSrpCoordinator`. Keep Unity's own HDRP camera dynamic resolution off. The defaults are `DynamicResolution = false` and `VrQualityPreset = Off`. Restart after editing the config file. In-memory switch changes take effect between pairs.
+Set `DynamicResolution = true` in the Mono injector's BepInEx `[Rendering]` section for adaptive eye rendering on OpenVR and OpenXR D3D11 (Built-in, URP or HDRP) or V5 Mono (Built-in). This works independently of `SrpUnifiedCoordinator`. Keep Unity's own HDRP camera dynamic resolution off. The defaults are `DynamicResolution = false` and `VrQualityPreset = Off`. Restart after editing the config file. In-memory switch changes take effect between pairs.
 
 The injector uses the launch `RenderScale` (including the `auto` cap) as 1.0. `DynamicResolutionMinScale` defaults to 0.7 (range 0.5–1) and `DynamicResolutionMaxScale` to 1 (range 0.5–1.5). Presets can narrow that interval. The controller smooths the time between completed stereo pairs, including runtime waits. It requests 0.05 steps after 60 over-budget pairs or 90 pairs with headroom, with at least 60 samples between changes. `TargetFrameRateHz` sets the timing budget (45–240, default 0 for automatic detection with a 90 Hz fallback). It leaves headset refresh unchanged.
 

@@ -55,12 +55,12 @@ Precedence is deterministic:
 ## Renderer integration
 
 Under the default `Rendering.PerformancePreset = Auto` (as well as `Quality`,
-`Balanced`, and `Performance`), `EnableSrpCoordinator`, `EnableSrpStereoReuse`,
+`Balanced`, and `Performance`), `SrpUnifiedCoordinator`, `SrpStereoReuse`,
 and `SrpSingleContextStereo` are enabled automatically on supported URP and
 HDRP pipelines unless Steam Frame's `HdrpSinglePassStereo` or
 `HdrpSharedStereoCull` route is active (preventing double Harmony patching on
 Unity 6 HDRP). Under `PerformancePreset = Custom`, enable
-`Rendering.EnableSrpCoordinator` and `Rendering.EnableSrpStereoReuse`
+`Rendering.SrpUnifiedCoordinator` and `Rendering.SrpStereoReuse`
 (or set `UGEVR_SRP_STEREO_REUSE=1` with the coordinator enabled) to request
 both reuse paths. `UGEVR_SRP_STEREO_REUSE=0` disables both. With reuse enabled,
 set `UGEVR_SRP_SHARED_CULLING=0` or `UGEVR_SRP_SHADOW_REUSE=0` to opt out
@@ -77,15 +77,10 @@ On compatible Mono URP and HDRP players, check `cullBridgeReady`,
 installed for the active pipeline asset. All three stay `false` with only stock
 camera events, including Built-in, Custom SRP and stacked URP.
 
-External renderer integrations can still construct one `Ugevr.SrpRendererHooks`
-on the Unity main thread before Injector initialization; `SrpStereoReuseInstaller`
-defers when external hooks are already installed. Pass the exact active pipeline
-asset, an optional `ISrpCullResultsBridge`, and an optional pair of
-`ISrpShadowGlobalBridge` and `ISrpShadowPassSuppressor`. Keep the registration
-alive for the host lifetime, then dispose it. Reinitialize the host to adopt
-new hooks. A different asset or a disposed registration disables reuse and
-triggers automatic unpatching on pipeline swap. Configured URP stacks always
-use per-eye rendering because the final camera can be the overlay.
+The injector passes the installed culling and shadow hooks directly to the
+coordinator for the current pipeline asset. A pipeline change invalidates reuse
+and removes those hooks. Configured URP stacks use per-eye rendering because the
+final camera can be the overlay. Culling hooks never set or clear XR layouts.
 
 * `beginCameraRendering` and `endCameraRendering` receive a context and camera.
   Neither exposes the pipeline's local `CullingResults` nor replaces its
@@ -165,10 +160,6 @@ against real Unity SRP assemblies on disk:
     `UniversalRenderPipeline.RenderSingleCamera` at its
     `ScriptableRenderContext.Cull(ref ScriptableCullingParameters)` call site
     into a zero-allocation generic interceptor (`UrpCullCallInterceptor<,,>`).
-  * Also probes SRP Core 14+/17+ `UnityEngine.Experimental.Rendering.XRSystem.SetLayoutOverride`
-    and `XRPass` (`multipassId`, `cullingPassId`, `AssignCullingParams`) where
-    present (`HasModernXrLayoutOverride == true` on SRP Core 14+/17+, `false`
-    on SRP Core 7 where `XRSystem` is absent).
   * Strictly refuses cross-`Camera.Render()` stale native `CullingResults`
     reuse: as soon as `UniversalRenderPipeline.Render` exits, any captured
     `CullingResults` is invalidated and `TryCaptureLeftEyeCull` /
@@ -270,10 +261,9 @@ The [pair validator](../src/SrpPairValidation.cs) checks eye targets, viewports 
   * Verifies `HDRenderPipeline.Render(ScriptableRenderContext, List<Camera>)`
     (preferred on HDRP 14, falling back to `Render(ScriptableRenderContext, Camera[])`
     on HDRP 7), `HDRenderPipeline.TryCull(..., ref HDCullingResults)` (both
-    HDRP 7 `struct` and HDRP 14 pooled `class`), `XRSystem.SetCustomLayout` +
-    `SetupFrame` (HDRP 7) or `XRSystem.SetLayoutOverride` (SRP Core 14+),
-    `XRPass` (`multipassId`, `cullingPassId`, `cullingParams`,
-    `singlePassEnabled`), and `HDCamera` (`camera`, `xr`).
+    HDRP 7 `struct` and HDRP 14 pooled `class`) and the `HDCamera` parameter.
+    The cull bridge operates on the cameras in the current render context.
+    Only the HDRP stereo renderer manages XR layout.
   * Scans method bodies via `HdrpMethodBodyScanner` to locate the exact
     `TryCull` call site: `HDRenderPipeline.Render` on HDRP 7, or
     `HDRenderPipeline.PrepareAndCullCamera` on HDRP 14.
@@ -283,15 +273,10 @@ The [pair validator](../src/SrpPairValidation.cs) checks eye targets, viewports 
     reference-type `HDCullingResults` layouts, strictly validates every field:
     copies unmanaged/`CullingResults` value fields and deep-copies single-`List<T>`
     probe wrappers (such as `HDProbeCullingResults.m_VisibleProbes`) into Eye 1's
-    own pooled container without aliasing, and fails closed (`TryInstall` returns
-    `null`) when uncopyable pooled reference fields (such as
-    `DecalSystem.CullResult decalCullResults`) are present rather than dropping
-    decals or aliasing pooled containers. Invokes
+    own pooled container. On recognized HDRP decal layouts, the bridge rents
+    independent right-eye sets and copies the visible decal indices. Unknown
+    fields or pool contracts prevent installation. Invokes
     `SkyManager.UpdateCurrentSkySettings(hdCamera)` when present.
-  * Patches `XRSystem.SetCustomLayout` / `XRSystem.SetLayoutOverride` so
-    external `null` resets (such as HDRP 7 `SetupFrame` `IL_0049` or SRP Core 14
-    `Initialize`) cannot wipe an actively installed UGEVR multi-pass layout
-    callback, while `ClearCustomXrLayout()` and `Dispose()` always clear it cleanly.
 
 ### Single-Context SRP Stereo (`src/SrpSingleContextStereo.cs`)
 * **Batch expansion (`SrpSingleContextStereoBridge`):**
@@ -326,8 +311,7 @@ The [pair validator](../src/SrpPairValidation.cs) checks eye targets, viewports 
     `TryCull` calls in Phase 1 (with `BeginCameraRendering` invoked inside
     `TryCull`) BEFORE executing Phase 2 (`ExecuteRenderRequest` +
     `EndCameraRendering` for each camera). Therefore `SrpSingleContextEyeSession`
-    hooks `SrpCullContext.OnRecorded` (via `ISrpSingleContextCullNotifier` on
-    `HdrpCullResultsBridge`) to commit Eye 0's live `HDCullingResults` and
+    uses `SrpCullContext.OnRecorded` to commit Eye 0's live `HDCullingResults` and
     pre-bind Eye 1 immediately after `TryCull(eye0)` and BEFORE `TryCull(eye1)`,
     while leaving Eye 0's union `cullingMatrix` and shadow capture intact through
     Phase 2 `ExecuteRenderRequest(eye0)` until `EndCameraRendering(eye0)`
@@ -335,19 +319,22 @@ The [pair validator](../src/SrpPairValidation.cs) checks eye targets, viewports 
     faults before Eye 1 begins, `ReleasePair` reverts the pre-bound
     `SharedCullHits` count cleanly.
 * **Fail-closed boundaries:**
-  * Disabled when `EnableSrpCoordinator` or `EnableSrpStereoReuse` is off, when
+  * Disabled when `SrpUnifiedCoordinator` or `SrpStereoReuse` is off, when
     `SrpSingleContextStereo = false` / `UGEVR_SRP_SINGLE_CONTEXT_STEREO=0`, on
     stacked URP (`cameraStack.Count > 0`), on HDRP cameras with
     `hasCustomRender == true`, on Built-in/Custom SRP, or when incompatible
     per-eye adapters (`overlays`, `rootEye`, `jitter`, `taa`, `eyeShadows`,
     `singleViewScript`, `eyeHdr`, `useEyeCullingMatrix`, `restoreBorrowedCameraCurrent`,
     or `pairCaptureEnabled`) are active in `OpenVrEyes`.
-  * On HDRP 14 layouts carrying uncopyable pooled `DecalSystem.CullResult
-    decalCullResults`, `HdrpCullResultsBridge` continues to fail closed
-    (`cullBridgeReady=false`, never dropping decals or aliasing pooled
-    containers), and `SrpSingleContextStereoBridge` likewise declines
-    installation when no cull bridge is active so RenderGraph shadow reuse
-    runs on the standard two-pass path (`cullHits=0`).
+  * A completed single-context pair can still run two culls. In
+    `SRP_COORDINATOR_STATS`, compare `singleContextPairs` with `cullHits`.
+    `leftCullFallback=OcclusionCullingActive` means one eye's occlusion
+    results could hide objects visible to the other. No union result is
+    available for the right eye in this case.
+  * On OpenVR, `Rendering.DisableOcclusionCulling = true` disables occlusion
+    during eye rendering and allows eligible cameras to share a union cull.
+    This can increase geometry work in occluded scenes. Measure in gameplay
+    before opting in. The default preserves the camera's occlusion setting.
   * If expansion does not occur on a frame, `SrpSingleContextEyeSession` returns
     `LeftEyeOnlyFallback` and falls back seamlessly to rendering Eye 1 via the
     standard per-eye `Camera.Render()` path.
@@ -355,16 +342,14 @@ The [pair validator](../src/SrpPairValidation.cs) checks eye targets, viewports 
 ### Version matrix and honest boundaries
 * **Mono (BepInEx + HarmonyX 2.9):** Supported directly via `0Harmony.dll`.
   * **URP 7–12 (`RenderTexture` shadow maps):** Shadow suppression and
-    single-context culling hooks bind cleanly; SRP Core 14+ `XRSystem` layout
-    override is inactive on URP 7 (`HasModernXrLayoutOverride == false`).
-  * **URP 14–17 (SRP Core 14+/17+):** `XRSystem.SetLayoutOverride` / `XRPass`
-    surface is detected (`HasModernXrLayoutOverride == true`); shadow passes
+    single-context culling hooks bind independently of XR layout support.
+  * **URP 14?17 (SRP Core 14+/17+):** Shadow passes
     using `RTHandle` / RenderGraph that do not expose compatible
     `RenderMainLightCascadeShadowmap` + `RenderShadowSlice` + `Texture` fields
     fail closed cleanly to normal per-eye shadows.
   * **HDRP 7 (non-RenderGraph `RenderShadowMaps`):** Shadow suppression (both
-    world-space and camera-relative) and single-context `TryCull` +
-    `XRSystem.SetCustomLayout` guard bind cleanly.
+    world-space and camera-relative) and single-context `TryCull`
+    bind independently of XR layout support.
   * **HDRP 14 (RenderGraph shadow passes, HDRP 14.0.12 verified):**
     RenderGraph shadow caster callback suppression (world-space and
     camera-relative, requiring persistent shared `m_CascadeAtlas` with

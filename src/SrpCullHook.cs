@@ -7,6 +7,53 @@ using UnityEngine;
 
 namespace Ugevr
 {
+    // Both pipelines authorize the same camera pair and release the same
+    // context-bound handle. The adapters only install their native call sites.
+    internal abstract class SrpCullBridge : ISrpRightEyeCullConsumer, IDisposable
+    {
+        protected SrpCullHook hook;
+        internal SrpCullContext Context => hook.Context;
+        public abstract bool IsValid { get; }
+        internal bool IsInRenderContext => IsValid && Context.InRender;
+        internal bool IsRightEyeBound => IsValid && Context.RightEyeBound;
+        internal long CullCallsSkipped => Context.CullCallsSkipped;
+        internal long CrossContextRefusals => Context.CrossContextRefusals;
+
+        object handle;
+        ulong token;
+        internal bool HasBoundRightEye => IsValid && Context.RightEyeBound;
+
+        internal bool CaptureLeftEyeCullResults(ulong next)
+        {
+            ReleaseCapturedCullResults();
+            if (!IsValid || !hook.Capture(next, ref handle)) return false;
+            token = next;
+            return true;
+        }
+
+        public bool ConsumeCullToken(ulong requested)
+        {
+            if (requested == 0 || requested != token || !IsValid) return false;
+            token = 0;
+            return hook.Bind(requested, handle);
+        }
+
+        internal void ReleaseCapturedCullResults()
+        {
+            if (hook != null) Context.Restore();
+            token = 0;
+        }
+
+        protected void ReleaseHook()
+        {
+            ReleaseCapturedCullResults();
+            Context.Release(ref handle);
+            hook.Dispose();
+        }
+
+        public abstract void Dispose();
+    }
+
     // Harmony may rebuild the method when another mod patches it. Keep the
     // call mapping alive for exactly as long as our pipeline hook is installed.
     internal sealed class SrpCullHook : IDisposable
@@ -16,7 +63,6 @@ namespace Ugevr
         internal readonly SrpCullContext Context;
         readonly SrpHookSet patches;
         readonly object pipeline;
-        readonly SrpXrLayout layout;
         bool matched;
         internal bool Valid { get; private set; }
 
@@ -41,11 +87,10 @@ namespace Ugevr
             return arrayOverload;
         }
 
-        internal SrpCullHook(object pipeline, SrpXrLayout layout, SrpHookSet patches,
+        internal SrpCullHook(object pipeline, SrpHookSet patches,
             Type interceptor, MethodInfo target, Delegate original)
         {
             this.pipeline = pipeline;
-            this.layout = layout;
             this.patches = patches;
             this.target = target;
             replacement = interceptor.GetMethod("Intercept");
@@ -109,7 +154,6 @@ namespace Ugevr
                     activeContext.SetValue(null, null);
             }
             catch { }
-            layout?.Clear();
             patches.Dispose();
         }
     }

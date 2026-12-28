@@ -32,8 +32,6 @@ namespace Ugevr
 
     public readonly struct SrpSinglePassStereoProbeConfig
     {
-        public const string EnvEnableSpiProbe = "UGEVR_SRP_SPI_PROBE";
-
         public readonly bool Enabled;
 
         public SrpSinglePassStereoProbeConfig(bool enabled)
@@ -42,14 +40,6 @@ namespace Ugevr
         }
 
         public static SrpSinglePassStereoProbeConfig Disabled => new SrpSinglePassStereoProbeConfig(false);
-
-        public static SrpSinglePassStereoProbeConfig Resolve(
-            bool configEnabled = false,
-            Func<string, string> getEnv = null)
-        {
-            bool enabled = RuntimeSettings.Flag(EnvEnableSpiProbe, configEnabled, getEnv);
-            return new SrpSinglePassStereoProbeConfig(enabled);
-        }
     }
 
     public readonly struct SrpSinglePassCapabilitySnapshot

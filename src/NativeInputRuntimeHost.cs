@@ -43,8 +43,7 @@ namespace Ugevr
         }
     }
 
-    // Resolve once per host start. A runtime may supply its device after the
-    // input bridge starts, so late attachments must honor the same opt-ins.
+    // The runtime supplies pose and feedback adapters when acquiring the host.
     internal readonly struct NativeInputSessionOptions
     {
         internal readonly bool Haptics, Poses, Profiles, Comfort, Pointer, WeaponMount, Height;
@@ -76,8 +75,8 @@ namespace Ugevr
         private readonly NativeInputRoutingConfig config;
         private readonly NativeInputCoordinatorBridge bridge;
         private readonly INativeInputControllerSource source;
-        private NativeInputHapticsRouter hapticsRouter;
-        private NativeInputSixDofPoseProvider sixDofProvider;
+        private readonly NativeInputHapticsRouter hapticsRouter;
+        private readonly NativeInputSixDofPoseProvider sixDofProvider;
         private NativeInputWeaponMountController weaponMountController;
         private NativeInputSeatedStandingHeightCalibrator heightCalibrator;
         private NativeInputLocomotionComfortController comfortController;
@@ -109,58 +108,12 @@ namespace Ugevr
             NativeInputRoutingConfig routingConfig,
             NativeInputCoordinatorBridge coordinatorBridge,
             INativeInputControllerSource controllerSource,
-            Action<string> infoLogger,
-            Action<string> warningLogger)
-            : this(routingConfig, coordinatorBridge, controllerSource, null, null, null, infoLogger, warningLogger)
-        {
-        }
-
-        public NativeInputRuntimeHost(
-            NativeInputRoutingConfig routingConfig,
-            NativeInputCoordinatorBridge coordinatorBridge,
-            INativeInputControllerSource controllerSource,
-            NativeInputHapticsRouter optionalHapticsRouter,
-            Action<string> infoLogger,
-            Action<string> warningLogger)
-            : this(routingConfig, coordinatorBridge, controllerSource, optionalHapticsRouter, null, null, infoLogger, warningLogger)
-        {
-        }
-
-        public NativeInputRuntimeHost(
-            NativeInputRoutingConfig routingConfig,
-            NativeInputCoordinatorBridge coordinatorBridge,
-            INativeInputControllerSource controllerSource,
-            NativeInputHapticsRouter optionalHapticsRouter,
-            NativeInputSixDofPoseProvider optionalSixDofProvider,
-            Action<string> infoLogger,
-            Action<string> warningLogger)
-            : this(routingConfig, coordinatorBridge, controllerSource, optionalHapticsRouter, optionalSixDofProvider, null, infoLogger, warningLogger)
-        {
-        }
-
-        public NativeInputRuntimeHost(
-            NativeInputRoutingConfig routingConfig,
-            NativeInputCoordinatorBridge coordinatorBridge,
-            INativeInputControllerSource controllerSource,
-            NativeInputHapticsRouter optionalHapticsRouter,
-            NativeInputSixDofPoseProvider optionalSixDofProvider,
-            NativeInputWeaponMountController optionalWeaponMountController,
-            Action<string> infoLogger,
-            Action<string> warningLogger)
-            : this(routingConfig, coordinatorBridge, controllerSource, optionalHapticsRouter, optionalSixDofProvider, optionalWeaponMountController, null, infoLogger, warningLogger)
-        {
-        }
-
-        public NativeInputRuntimeHost(
-            NativeInputRoutingConfig routingConfig,
-            NativeInputCoordinatorBridge coordinatorBridge,
-            INativeInputControllerSource controllerSource,
-            NativeInputHapticsRouter optionalHapticsRouter,
-            NativeInputSixDofPoseProvider optionalSixDofProvider,
-            NativeInputWeaponMountController optionalWeaponMountController,
-            NativeInputSeatedStandingHeightCalibrator optionalHeightCalibrator,
-            Action<string> infoLogger,
-            Action<string> warningLogger)
+            NativeInputHapticsRouter optionalHapticsRouter = null,
+            NativeInputSixDofPoseProvider optionalSixDofProvider = null,
+            NativeInputWeaponMountController optionalWeaponMountController = null,
+            NativeInputSeatedStandingHeightCalibrator optionalHeightCalibrator = null,
+            Action<string> infoLogger = null,
+            Action<string> warningLogger = null)
         {
             config = routingConfig;
             bridge = coordinatorBridge;
@@ -210,7 +163,6 @@ namespace Ugevr
         public NativeInputHapticsRouter HapticsRouter { get { return hapticsRouter; } }
         public bool HapticsEnabled { get { return hapticsRouter != null && hapticsRouter.Enabled && !hapticsQuiesced; } }
         public bool HapticsQuiesced { get { return hapticsQuiesced; } }
-        public NativeInputSixDofPoseProvider SixDofProvider { get { return sixDofProvider; } }
         public bool SixDofEnabled { get { return sixDofProvider != null && sixDofProvider.Enabled && !sixDofQuiesced; } }
         public bool SixDofQuiesced { get { return sixDofQuiesced; } }
         public NativeInputWeaponMountController WeaponMountController { get { return weaponMountController; } }
@@ -364,15 +316,6 @@ namespace Ugevr
             return true;
         }
 
-        // Late-binds an opt-in 6DOF pose provider after runtime init (e.g. after OpenVR.Init()
-        // succeeds following Awake()). Never replaces an already-attached provider.
-        public bool AttachSixDofProvider(NativeInputSixDofPoseProvider provider)
-        {
-            if (!TryAttach(ref sixDofProvider, provider, provider?.Enabled == true)) return false;
-            sixDofQuiesced = false;
-            lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
-            return true;
-        }
         public NativeInputSixDofSnapshot LastSixDofSnapshot { get { return lastSixDofSnapshot; } }
         public NativeInputSixDofDiagnostics SixDofDiagnostics
         {
@@ -384,23 +327,30 @@ namespace Ugevr
             }
         }
 
-        // Late-binds an opt-in haptics router after runtime init (e.g. after OpenVR.Init()
-        // succeeds following Awake()). Never replaces an already-attached router.
-        public bool AttachHapticsRouter(NativeInputHapticsRouter router)
-        {
-            if (!TryAttach(ref hapticsRouter, router, router?.Enabled == true)) return false;
-            hapticsQuiesced = false;
-            return true;
-        }
-
-        internal static NativeInputRuntimeHost TryStart(NativeInputRoutingConfig routing,
+        // Only standalone OpenXR uses the OpenXR ABI. V5 reads action snapshots
+        // too, but starts its mailbox after acquiring the regular input bridge.
+        internal static NativeInputRuntimeHost TryStart(string route, NativeInputRoutingConfig routing,
             INativeInputControllerSource source, INativeInputAbiTransport transport,
             Action<string> logInfo, Action<string> logWarning,
-            NativeInputHapticsRouter haptics = null, NativeInputSixDofPoseProvider poses = null)
+            NativeInputHapticsRouter haptics = null, NativeInputSixDofPoseProvider poses = null,
+            bool hasActions = false)
         {
-            if (!routing.Enabled || source == null) return null;
+            if (!routing.Enabled) return null;
+            bool xrSource = source is OpenXrNativeInputControllerSource;
+            if (route == SessionRoute.OpenXr)
+            {
+                if (!hasActions || !xrSource)
+                {
+                    logWarning?.Invoke("NATIVE_INPUT_DISABLED reason=missing_openxr_action_route profile=" + routing.Profile);
+                    return null;
+                }
+                if (transport == null) transport = NativeInputCoordinatorBridge.OpenXr;
+            }
+            else if (source == null || (xrSource ? route != SessionRoute.V5 : route != SessionRoute.OpenVr))
+                return null;
+
             var bridge = new NativeInputCoordinatorBridge(true, transport);
-            var host = new NativeInputRuntimeHost(routing, bridge, source, haptics, poses, logInfo, logWarning);
+            var host = new NativeInputRuntimeHost(routing, bridge, source, haptics, poses, infoLogger: logInfo, warningLogger: logWarning);
             return host.Start() ? host : null;
         }
 
@@ -700,13 +650,10 @@ namespace Ugevr
             return !WeaponMountRestorePending;
         }
 
-        internal static bool TryRelease(ref NativeInputRuntimeHost host,
-            ref NativeInputPointerRayState terminal, string reason, Action<string> warn)
+        internal static bool TryRelease(ref NativeInputRuntimeHost host, string reason, Action<string> warn)
         {
             if (host == null) return true;
             bool done = host.TryShutdown(reason);
-            if (host.PointerRayEnabled && (host.lastPointerRayState.JustReleased || !terminal.JustReleased))
-                terminal = host.lastPointerRayState;
             if (done) host = null;
             else warn?.Invoke("NATIVE_INPUT_HAPTICS_STOP_RETRY_PENDING reason=" + (reason ?? "unspecified") +
                 " weaponMountRestorePending=" + host.WeaponMountRestorePending);

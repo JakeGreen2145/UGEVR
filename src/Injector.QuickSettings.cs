@@ -26,7 +26,7 @@ public partial class Injector
             quickKeyboard = ControlledPanelNavigation.None;
             return;
         }
-        var pair = HasCompetingPanelInput() || gameplayGamepad
+        var pair = HasActiveInput || gameplayGamepad
             ? default(LegacyPairSample) : OpenVrLegacyPairReader.ReadSafely(system, requireTrigger: true);
         bool toggle = KeyPressed(KeyCode.F10, "f10");
         quickController = ControlledPanelNavigation.None;
@@ -102,7 +102,7 @@ public partial class Injector
     enum QuickSetting { Recenter, WorldScale, Tilt, Turning, HudDistance, HudWidth, HudPlacement, Profiles, Exit }
     bool quickNavigationArmed;
     NativeInputLocomotionComfortController QuickComfort =>
-        nativeInputHost != null && nativeInputHost.Active ? nativeInputHost.ComfortController : null;
+        HasActiveInput ? nativeInputHost.ComfortController : null;
 
     Action saveQuickTracking = null;
     Action<RigidPose> recenterQuickTracking = null;

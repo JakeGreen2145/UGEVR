@@ -7,24 +7,24 @@ namespace Ugevr
     // A capture may outlive the left eye, but never the pair or its renderer hooks.
     internal sealed class SrpStereoReuse : IDisposable
     {
-        readonly bool useCulling, useShadows, ownsBridges;
+        readonly bool useCulling, useShadows, ownsHandoff;
         internal readonly SrpLightFingerprintProvider Lights;
         internal readonly UnitySrpShadowMapHandoff Handoff;
         internal readonly ISrpShadowPassSuppressor Suppressor;
-        internal readonly UnitySrpRightEyeCullConsumer Consumer;
+        readonly SrpCullBridge Consumer;
         internal readonly UnityCameraCullingSink Culling = new UnityCameraCullingSink();
-        internal SrpRendererHooks Hooks;
+        readonly SrpStereoReuseInstaller Hooks;
 
         readonly float[] view, projection, matrix;
         readonly StereoShadowCascade[] cascades;
         SrpStereoFramePlan plan;
         ISrpRightEyeCullConsumer activeConsumer;
-        UnitySrpRightEyeCullConsumer UnityConsumer => activeConsumer as UnitySrpRightEyeCullConsumer;
+        SrpCullBridge UnityConsumer => activeConsumer as SrpCullBridge;
         UnityShadowCascadeSink capturedSink, eyeSink;
         bool direct, suppressed, appliedUnion, gateActive, shadowWired;
         bool leftCullCommitted, preboundRightEyeCull, hasPreboundRightEyeDecision, rightEyeBegan;
         StereoCullDecision preboundRightEyeDecision;
-        int cascadeCount, cullingMask;
+        int cascadeCount;
 
         internal ulong LastCullToken;
         internal long ShadowsCaptured { get; private set; }
@@ -34,11 +34,12 @@ namespace Ugevr
 
         internal SrpStereoReuse(SrpCoordinatorConfig config, SrpLightFingerprintProvider lights,
             UnitySrpShadowMapHandoff handoff, ISrpShadowPassSuppressor suppressor,
-            UnitySrpRightEyeCullConsumer consumer, bool ownsBridges = false)
+            SrpCullBridge consumer, SrpStereoReuseInstaller hooks = null, bool ownsHandoff = false)
         {
             useCulling = config.SharedStereoCulling;
             useShadows = config.StereoShadowReuse;
-            this.ownsBridges = ownsBridges;
+            Hooks = hooks;
+            this.ownsHandoff = ownsHandoff;
             Lights = lights;
             if (useCulling && Ready(consumer)) Consumer = consumer;
             if (!useShadows) return;
@@ -52,7 +53,7 @@ namespace Ugevr
         }
 
         internal static SrpStereoReuse ForUnity(SrpCoordinatorConfig config, SrpDispatchChokepoint chokepoint,
-            ISrpShadowGlobalBridge globals, ISrpShadowPassSuppressor suppressor, ISrpCullResultsBridge cull)
+            ISrpShadowGlobalBridge globals, ISrpShadowPassSuppressor suppressor, SrpStereoReuseInstaller hooks)
         {
             var lights = config.StereoShadowReuse ? SrpLightFingerprintProvider.CreateForUnity() : null;
             UnitySrpShadowMapHandoff handoff = null;
@@ -76,13 +77,7 @@ namespace Ugevr
                 }
                 catch { }
             }
-            UnitySrpRightEyeCullConsumer consumer = null;
-            if (config.SharedStereoCulling && cull != null)
-            {
-                try { if (cull.IsValid) consumer = new UnitySrpRightEyeCullConsumer(cull); }
-                catch { }
-            }
-            return new SrpStereoReuse(config, lights, handoff, suppressor, consumer, ownsBridges: true);
+            return new SrpStereoReuse(config, lights, handoff, suppressor, hooks?.CullBridge, hooks, ownsHandoff: true);
         }
 
         internal bool HooksCurrent
@@ -94,9 +89,9 @@ namespace Ugevr
             }
         }
 
-        static bool Ready(UnitySrpRightEyeCullConsumer consumer)
+        static bool Ready(SrpCullBridge consumer)
         {
-            try { return consumer != null && consumer.IsReady; }
+            try { return consumer != null && consumer.IsValid; }
             catch { return false; }
         }
 
@@ -111,14 +106,12 @@ namespace Ugevr
         {
             get
             {
-                try { return HooksCurrent && Hooks?.SingleContext != null && Hooks.SingleContext.IsValid; }
+                try { return HooksCurrent && Hooks?.SingleContextInstalled == true; }
                 catch { return false; }
             }
         }
-        internal ISrpSingleContextStereoBridge SingleContextBridge => SingleContextReady ? Hooks.SingleContext : null;
-        internal ISrpSingleContextCullNotifier SingleContextCullNotifier =>
-            (HooksCurrent ? Hooks?.Cull as ISrpSingleContextCullNotifier : null) ??
-            (UnityConsumer?.Bridge as ISrpSingleContextCullNotifier);
+        internal ISrpSingleContextStereoBridge SingleContextBridge => SingleContextReady ? Hooks.SingleContextBridge : null;
+        internal SrpCullContext SingleContextCull => CullReady ? Consumer.Context : null;
         internal bool ShadowReady
         {
             get
@@ -189,7 +182,7 @@ namespace Ugevr
             shadowWired &= lightHash != 0;
             if (shadowWired && eyeSink != null) capturedSink = eyeSink;
 
-            cullingMask = cull || shadowWired ? camera.cullingMask : 0;
+            int cullingMask = cull || shadowWired ? camera.cullingMask : 0;
             if (cull) Culling.Bind(camera);
             // Direct shadow capture needs a widened, unoccluded left frustum.
             if (eye == 0 && direct && shadowWired && (plan.PlannedCascadeCount <= 0 ||
@@ -299,11 +292,6 @@ namespace Ugevr
             }
         }
 
-        internal void SnapshotCullMask(Camera camera)
-        {
-            if (UnityConsumer != null) cullingMask = camera.cullingMask;
-        }
-
         internal bool CaptureShadows(long pair)
         {
             if (!shadowWired) return false;
@@ -328,24 +316,7 @@ namespace Ugevr
                 eye0Action != StereoCullAction.ExecuteUnionCull || rightEyeCamera == null)
                 return false;
 
-            ulong token = coordinator.CommitLeftEyeUnionCull();
-            leftCullCommitted = true;
-
-            if (UnityConsumer == null)
-            {
-                LastCullToken = token;
-            }
-            else if (UnityConsumer.CaptureLeftEyeCullResults(token, cullingMask))
-            {
-                LastCullToken = token;
-                ++CullsCaptured;
-            }
-            else
-            {
-                LastCullToken = 0;
-                coordinator.CullSession.Invalidate();
-                return false;
-            }
+            if (!CommitCull(coordinator)) return false;
 
             bool rightOcclusion = !disableOcclusion && rightEyeCamera.useOcclusionCulling;
             var rightDecision = coordinator.CullSession.AcquireForEye(1, frameCount, rightEyeCamera.cullingMask, rightOcclusion);
@@ -380,24 +351,27 @@ namespace Ugevr
             }
         }
 
+        // HDRP can consume the result before the left camera finishes. Other
+        // pipelines commit at eye completion. Both paths publish the same token.
+        bool CommitCull(SrpStereoPipelineCoordinator coordinator)
+        {
+            leftCullCommitted = true;
+            LastCullToken = coordinator.CommitLeftEyeUnionCull();
+            if (UnityConsumer == null) return true;
+            if (UnityConsumer.CaptureLeftEyeCullResults(LastCullToken))
+            {
+                ++CullsCaptured;
+                return true;
+            }
+            LastCullToken = 0;
+            coordinator.CullSession.Invalidate();
+            return false;
+        }
+
         internal void Commit(SrpStereoPipelineCoordinator coordinator, StereoCullAction action, bool shadows)
         {
             if (!leftCullCommitted && activeConsumer != null && action == StereoCullAction.ExecuteUnionCull)
-            {
-                ulong token = coordinator.CommitLeftEyeUnionCull();
-                leftCullCommitted = true;
-                if (UnityConsumer == null) LastCullToken = token;
-                else if (UnityConsumer.CaptureLeftEyeCullResults(token, cullingMask))
-                {
-                    LastCullToken = token;
-                    ++CullsCaptured;
-                }
-                else
-                {
-                    LastCullToken = 0;
-                    coordinator.CullSession.Invalidate();
-                }
-            }
+                CommitCull(coordinator);
             if (!shadows) return;
             coordinator.CommitLeftEyeShadowCapture();
             if (direct || eyeSink != null) ++ShadowsCaptured;
@@ -494,9 +468,9 @@ namespace Ugevr
 
         public void Dispose()
         {
-            if (!ownsBridges) return;
+            if (!ownsHandoff) return;
             try { Handoff?.Dispose(); } catch { }
-            try { Consumer?.Dispose(); } catch { }
+            Consumer?.ReleaseCapturedCullResults();
         }
     }
 }

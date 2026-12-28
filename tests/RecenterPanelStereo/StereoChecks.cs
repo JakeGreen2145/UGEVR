@@ -37,7 +37,7 @@ public partial class Injector
     }
 
     bool competing;
-    bool HasCompetingPanelInput() => competing;
+    bool HasActiveInput => competing;
 
     void CheckQuickProfileInput()
     {

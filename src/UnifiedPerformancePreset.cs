@@ -25,6 +25,8 @@ namespace Ugevr
         // Baseline configured values (used directly when resolved profile is Custom).
         public FoveatedRenderingPreset ConfiguredFoveatedRendering;
         public bool ConfiguredFoveatedAlphaAndPostFx;
+        internal SrpEnvironment? EnvironmentOverrides;
+        internal bool SuppressAutoSrp;
         public bool ConfiguredEnableSrpCoordinator;
         public bool ConfiguredEnableSrpStereoReuse;
         public bool ConfiguredSrpSharedStereoCulling;
@@ -112,12 +114,13 @@ namespace Ugevr
         public readonly bool InvalidEnvironmentPreset;
         public readonly FoveatedRenderingPreset FoveatedRendering;
         public readonly bool FoveatedAlphaAndPostFx;
-        public readonly bool EnableSrpCoordinator;
-        public readonly bool EnableSrpStereoReuse;
-        public readonly bool SrpSharedStereoCulling;
-        public readonly bool SrpStereoShadowReuse;
-        public readonly bool SrpSingleContextStereo;
-        public readonly bool SrpNeutralizePostFx;
+        public readonly SrpCoordinatorConfig Srp;
+        public bool EnableSrpCoordinator => Srp.Enabled;
+        public bool EnableSrpStereoReuse => Srp.SharedStereoCulling || Srp.StereoShadowReuse;
+        public bool SrpSharedStereoCulling => Srp.SharedStereoCulling;
+        public bool SrpStereoShadowReuse => Srp.StereoShadowReuse;
+        public bool SrpSingleContextStereo => Srp.SingleContextStereo;
+        public bool SrpNeutralizePostFx => Srp.NeutralizePostFx;
         public readonly bool DynamicResolution;
         public readonly float DynamicResolutionMinScale;
         public readonly VrQualityPreset VrQualityPreset;
@@ -130,12 +133,7 @@ namespace Ugevr
             bool invalidEnvironmentPreset,
             FoveatedRenderingPreset foveatedRendering,
             bool foveatedAlphaAndPostFx,
-            bool enableSrpCoordinator,
-            bool enableSrpStereoReuse,
-            bool srpSharedStereoCulling,
-            bool srpStereoShadowReuse,
-            bool srpSingleContextStereo,
-            bool srpNeutralizePostFx,
+            SrpCoordinatorConfig srp,
             bool dynamicResolution,
             float dynamicResolutionMinScale,
             VrQualityPreset vrQualityPreset,
@@ -147,12 +145,7 @@ namespace Ugevr
             InvalidEnvironmentPreset = invalidEnvironmentPreset;
             FoveatedRendering = foveatedRendering;
             FoveatedAlphaAndPostFx = foveatedAlphaAndPostFx;
-            EnableSrpCoordinator = enableSrpCoordinator;
-            EnableSrpStereoReuse = enableSrpStereoReuse;
-            SrpSharedStereoCulling = srpSharedStereoCulling;
-            SrpStereoShadowReuse = srpStereoShadowReuse;
-            SrpSingleContextStereo = srpSingleContextStereo;
-            SrpNeutralizePostFx = srpNeutralizePostFx;
+            Srp = srp;
             DynamicResolution = dynamicResolution;
             DynamicResolutionMinScale = dynamicResolutionMinScale;
             VrQualityPreset = vrQualityPreset;
@@ -247,46 +240,6 @@ namespace Ugevr
             // Fail closed on unrecognized explicit config values rather than silently enabling via preset.
             configuredValue = false;
             return false;
-        }
-
-        // Preserve explicit primary keys (EnableSrpCoordinator / EnableSrpStereoReuse) over
-        // secondary aliases (SrpUnifiedCoordinator / SrpStereoReuse), while allowing an explicit
-        // alias opt-out/opt-in to take precedence over an Auto preset.
-        public static string MergeConfigAlias(string primaryRaw, string aliasRaw)
-        {
-            bool unused;
-            return ParseTriStateBool(primaryRaw, false, out unused).HasValue ? primaryRaw : aliasRaw;
-        }
-
-        public static SrpCoordinatorConfig ResolveSrpCoordinatorConfig(
-            UnifiedPerformancePreset preset,
-            bool suppressAutoSrp,
-            string effectiveCoordRaw,
-            string effectiveReuseRaw,
-            string effectiveCullRaw,
-            string effectiveShadowRaw,
-            Func<string, string> getEnv = null)
-        {
-            if (preset.FrameHdrpStereoRouteActive)
-                return SrpCoordinatorConfig.Disabled;
-
-            bool unused;
-            bool coordExplicit = ParseTriStateBool(effectiveCoordRaw, false, out unused).HasValue;
-            bool reuseExplicit = ParseTriStateBool(effectiveReuseRaw, false, out unused).HasValue;
-            bool cullExplicit = ParseTriStateBool(effectiveCullRaw, false, out unused).HasValue;
-            bool shadowExplicit = ParseTriStateBool(effectiveShadowRaw, false, out unused).HasValue;
-
-            bool enableCoord = suppressAutoSrp && !coordExplicit ? false : preset.EnableSrpCoordinator;
-            bool enableCull = suppressAutoSrp && !reuseExplicit && !cullExplicit ? false : preset.SrpSharedStereoCulling;
-            bool enableShadow = suppressAutoSrp && !reuseExplicit && !shadowExplicit ? false : preset.SrpStereoShadowReuse;
-
-            return SrpCoordinatorConfig.Resolve(
-                enableCoord,
-                preset.SrpNeutralizePostFx,
-                enableCull,
-                enableShadow,
-                getEnv: getEnv,
-                configSingleContextStereo: preset.SrpSingleContextStereo);
         }
 
         public static FoveatedRenderingPreset? ParseFoveatedRenderingSetting(string raw, out FoveatedRenderingPreset configuredValue)
@@ -574,22 +527,10 @@ namespace Ugevr
 
             // --- SRP Coordinator + Stereo Reuse + Single-Context Stereo ---
             // Never double-patch Harmony hooks when Steam Frame's HdrpSinglePassStereo or HdrpSharedStereoCull is active.
-            bool srpCoordinatorEnabled;
-            bool srpSharedCulling;
-            bool srpShadowReuse;
-            bool srpSingleContext;
-            bool srpNeutralizePostFx;
-            if (frameHdrpRouteActive)
+            var srp = SrpCoordinatorConfig.Disabled;
+            if (!frameHdrpRouteActive)
             {
-                srpCoordinatorEnabled = false;
-                srpSharedCulling = false;
-                srpShadowReuse = false;
-                srpSingleContext = false;
-                srpNeutralizePostFx = false;
-            }
-            else
-            {
-                bool presetEnablesSrp = profile != VrPerformanceProfile.Custom && isSupportedSrp;
+                bool presetEnablesSrp = !input.SuppressAutoSrp && profile != VrPerformanceProfile.Custom && isSupportedSrp;
                 bool baseSrpCoordinator = presetEnablesSrp ? true : input.ConfiguredEnableSrpCoordinator;
                 bool baseSrpReuse = presetEnablesSrp ? true : input.ConfiguredEnableSrpStereoReuse;
                 bool baseSrpSharedCulling = presetEnablesSrp ? true : (baseSrpReuse || input.ConfiguredSrpSharedStereoCulling);
@@ -611,21 +552,14 @@ namespace Ugevr
                 if (input.SrpSingleContextStereoOverride.HasValue)
                     baseSrpSingleContext = input.SrpSingleContextStereoOverride.Value;
 
-                var srpResolved = SrpCoordinatorConfig.Resolve(
+                srp = new SrpCoordinatorConfig(
                     baseSrpCoordinator,
                     input.ConfiguredSrpNeutralizePostFx,
                     baseSrpSharedCulling,
                     baseSrpShadowReuse,
-                    getEnv: getEnv,
-                    configSingleContextStereo: baseSrpSingleContext);
-
-                srpCoordinatorEnabled = srpResolved.Enabled;
-                srpSharedCulling = srpResolved.SharedStereoCulling;
-                srpShadowReuse = srpResolved.StereoShadowReuse;
-                srpSingleContext = srpResolved.SingleContextStereo;
-                srpNeutralizePostFx = srpResolved.NeutralizePostFx;
+                    singleContextStereo: baseSrpSingleContext,
+                    environment: input.EnvironmentOverrides ?? new SrpEnvironment(getEnv ?? Environment.GetEnvironmentVariable));
             }
-            bool srpReuseEnabled = srpCoordinatorEnabled && (srpSharedCulling || srpShadowReuse);
 
             // --- Dynamic Resolution & VR Quality Preset ---
             bool baseDynamicRes;
@@ -770,12 +704,7 @@ namespace Ugevr
                 invalidEnvPreset,
                 resolvedFfr,
                 resolvedFfrExtended,
-                srpCoordinatorEnabled,
-                srpReuseEnabled,
-                srpSharedCulling,
-                srpShadowReuse,
-                srpSingleContext,
-                srpNeutralizePostFx,
+                srp,
                 resolvedDynamicRes,
                 resolvedMinScale,
                 resolvedVrQuality,

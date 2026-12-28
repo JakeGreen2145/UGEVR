@@ -19,10 +19,9 @@ static class NativeInputRuntimeHostHeightCalibrationChecks
 
         // 1. Disabled calibrator: 0 B alloc and zero calibration calls.
         var disabledCal = new NativeInputSeatedStandingHeightCalibrator(false, NativeInputHeightCalibratorConfig.DefaultStanding());
-        var hostDisabled = new NativeInputRuntimeHost(
-            config, bridge, ctrlSource, null,
-            new NativeInputSixDofPoseProvider(true, xrAdapter),
-            null, disabledCal, null, null);
+        var hostDisabled = new NativeInputRuntimeHost(config, bridge, ctrlSource,
+            optionalSixDofProvider: new NativeInputSixDofPoseProvider(true, xrAdapter),
+            optionalHeightCalibrator: disabledCal);
         assert(hostDisabled.Start() && !hostDisabled.HeightCalibrationEnabled,
             "Host with disabled height calibrator reports HeightCalibrationEnabled=false");
         assert(!hostDisabled.TryRecenterPlayspace() && !hostDisabled.TryRecalibrateHeight() && !hostDisabled.SetStandingMode(false),
@@ -38,10 +37,8 @@ static class NativeInputRuntimeHostHeightCalibrationChecks
 
         // 2. Active calibrator: TryRecenterPlayspace + TryRecalibrateHeight + SetStandingMode(Seated/Standing).
         var activeCal = new NativeInputSeatedStandingHeightCalibrator(true, NativeInputHeightCalibratorConfig.DefaultStanding());
-        var host = new NativeInputRuntimeHost(
-            config, bridge, ctrlSource, null,
-            new NativeInputSixDofPoseProvider(true, xrAdapter),
-            null, null, null, null);
+        var host = new NativeInputRuntimeHost(config, bridge, ctrlSource,
+            optionalSixDofProvider: new NativeInputSixDofPoseProvider(true, xrAdapter));
         assert(host.Start() && host.AttachHeightCalibrator(activeCal) && host.HeightCalibrationEnabled,
             "Host starts and attaches active height calibrator");
         assert(!host.AttachHeightCalibrator(activeCal), "Duplicate AttachHeightCalibrator is a safe no-op");

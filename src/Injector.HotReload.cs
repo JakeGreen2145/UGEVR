@@ -144,7 +144,7 @@ public partial class Injector
                 !overlaySettings.CopyPanelOnly && overlaySettings.PanelClipping==UiPanelClipping.None)
                 values["Rendering_OverlayFollow"]=(quickHudPlacement ?? overlayPlacement)?.Fixed==true ? "fixed" : "head";
         }
-        if (motionFault || nativeInputHost==null || !nativeInputHost.Active) return;
+        if (motionFault || !HasActiveInput) return;
         if (motion.Movement!="off" && nativeInputHost.Motion!=null) values["Motion_Movement"]=motion.Movement;
         var comfort=QuickComfort;
         if (comfort==null || !comfort.Enabled) return;
@@ -206,7 +206,7 @@ public partial class Injector
             // A standalone comfort controller must never acquire motion routing.
             var adapter=nativeInputHost.Motion==null ? null : new MotionInput(next);
             SuspendMotion();
-            if (nativeInputHost==null || !nativeInputHost.Active)
+            if (!HasActiveInput)
                 throw new InvalidOperationException("Input adapter stopped while releasing the prior sample.");
             if (comfort!=null) { comfort.Reset(); comfort.UpdateConfig(config); }
             nativeInputHost.Motion=adapter;

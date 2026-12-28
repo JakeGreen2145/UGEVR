@@ -31,8 +31,6 @@ namespace Ugevr
 
     public readonly struct SrpMsaaAndHdrTargetGuardConfig
     {
-        public const string EnvEnableMsaaGuard = "UGEVR_SRP_MSAA_GUARD";
-
         public readonly bool Enabled;
 
         public SrpMsaaAndHdrTargetGuardConfig(bool enabled)
@@ -41,14 +39,6 @@ namespace Ugevr
         }
 
         public static SrpMsaaAndHdrTargetGuardConfig Disabled => new SrpMsaaAndHdrTargetGuardConfig(false);
-
-        public static SrpMsaaAndHdrTargetGuardConfig Resolve(
-            bool configEnabled = false,
-            Func<string, string> getEnv = null)
-        {
-            bool enabled = RuntimeSettings.Flag(EnvEnableMsaaGuard, configEnabled, getEnv);
-            return new SrpMsaaAndHdrTargetGuardConfig(enabled);
-        }
     }
 
     public readonly struct SrpMsaaAndHdrCheckResult
