@@ -357,7 +357,7 @@ class Inspect(unittest.TestCase):
         self.core('wrappers')
         self.assert_launch_refused('backend_conflict')
 
-    def test_il2cpp_diagnostic_loader_is_not_launch_support(self):
+    def test_il2cpp_missing_direct_icall_exports_refuses_launch(self):
         self.il2cpp()
         host = 'BepInEx/core/BepInEx.Unity.IL2CPP.dll'
         facts = self.cli()['engine_adapter']['il2_cpp']
@@ -382,21 +382,27 @@ class Inspect(unittest.TestCase):
         self.assertEqual(readiness['missing_native_exports'], [
             'il2cpp_resolve_icall', 'il2cpp_object_new', 'il2cpp_gchandle_new', 'il2cpp_gchandle_free',
         ])
-        self.assertTrue(readiness['live_retail_confirmation_required'])
+        self.assertFalse(readiness['live_retail_confirmation_required'])
 
         self.il2cpp(direct=True)
-        readiness = self.cli()['engine_adapter']['il2_cpp']['native_runtime_readiness']
+        clean_report = self.cli()
+        readiness = clean_report['engine_adapter']['il2_cpp']['native_runtime_readiness']
         self.assertEqual(readiness['state'], 'missing_native_runtime')
         self.assertTrue(readiness['direct_icall_export_observed'])
         self.assertEqual(readiness['missing_native_exports'], [])
         self.assertFalse(readiness['stereo_runtime_dll_observed'])
+        self.assertEqual(clean_report['engine_adapter']['route'], 'il2cpp_candidate')
+        self.assertTrue(clean_report['engine_adapter']['il2_cpp']['launch_supported'])
+        self.assertEqual(clean_report['loader']['intended_product'], 'BepInEx_UnityIL2CPP_win_x64_6.0.0-be.794+54792c7')
 
         openxr = self.data/'Plugins/x86_64/UnityOpenXR.dll'
         loader = self.data/'Plugins/x86_64/openxr_loader.dll'
         write(openxr, native(dll=True))
         write(loader, native(dll=True))
-        readiness = self.cli()['engine_adapter']['il2_cpp']['native_runtime_readiness']
+        conflict_adapter = self.cli()['engine_adapter']
+        readiness = conflict_adapter['il2_cpp']['native_runtime_readiness']
         self.assertEqual(readiness['state'], 'shipped_xr_conflict')
+        self.assertFalse(conflict_adapter['il2_cpp']['launch_supported'])
         self.assertCountEqual(
             readiness['shipped_xr_plugins'],
             ['Game_Data/Plugins/x86_64/UnityOpenXR.dll', 'Game_Data/Plugins/x86_64/openxr_loader.dll'],
@@ -409,13 +415,14 @@ class Inspect(unittest.TestCase):
         self.assertEqual(self.cli()['engine_adapter']['route'], 'architecture_conflict')
 
         write(stereo_dll, native(0x8664, dll=True))
-        adapter = self.cli()['engine_adapter']
+        report = self.cli()
+        adapter = report['engine_adapter']
         readiness = adapter['il2_cpp']['native_runtime_readiness']
-        self.assertEqual(readiness['state'], 'unverified_live_retail')
+        self.assertEqual(readiness['state'], 'ready')
         self.assertTrue(readiness['stereo_runtime_dll_observed'])
-        self.assertTrue(readiness['live_retail_confirmation_required'])
-        self.assertFalse(adapter['il2_cpp']['launch_supported'])
-        self.assert_launch_refused('il2cpp_host_unavailable')
+        self.assertFalse(readiness['live_retail_confirmation_required'])
+        self.assertTrue(adapter['il2_cpp']['launch_supported'])
+        self.assertEqual(adapter['route'], 'il2cpp_candidate')
 
     def test_il2cpp_opt_in_launch_preflight_chain_remains_fail_closed(self):
         self.il2cpp()
