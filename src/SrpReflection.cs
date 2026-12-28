@@ -3,6 +3,109 @@ using System.Reflection;
 
 namespace Ugevr
 {
+    // Bind once, then attach and detach the exact same delegate pair. The
+    // second accessor may throw after registering its handler.
+    internal sealed class SrpEventPair : IDisposable
+    {
+        readonly Action addBegin, removeBegin, addEnd, removeEnd;
+        bool attached;
+
+        internal SrpEventPair(Action addBegin, Action removeBegin, Action addEnd, Action removeEnd)
+        {
+            this.addBegin = addBegin;
+            this.removeBegin = removeBegin;
+            this.addEnd = addEnd;
+            this.removeEnd = removeEnd;
+        }
+
+        internal static SrpEventPair Bind(Type manager, string suffix, Func<EventInfo, bool, Delegate> bind)
+        {
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.Public;
+            var begin = manager.GetEvent("begin" + suffix, flags);
+            var end = manager.GetEvent("end" + suffix, flags);
+            if (begin == null || end == null) return null;
+            var before = bind(begin, true);
+            var after = bind(end, false);
+            if (before == null || after == null) return null;
+            SrpReflection.BindStaticEvent(begin, before, out var addBegin, out var removeBegin);
+            SrpReflection.BindStaticEvent(end, after, out var addEnd, out var removeEnd);
+            return new SrpEventPair(addBegin, removeBegin, addEnd, removeEnd);
+        }
+
+        internal SrpEventPair Attach()
+        {
+            if (attached) return this;
+            try
+            {
+                addBegin();
+                addEnd();
+                attached = true;
+                return this;
+            }
+            catch
+            {
+                // Preserve the installation error even if cleanup also fails.
+                try { removeEnd(); } catch { }
+                try { removeBegin(); } catch { }
+                throw;
+            }
+        }
+
+        public void Dispose()
+        {
+            if (!attached) return;
+            attached = false;
+            try { removeEnd(); }
+            finally { removeBegin(); }
+        }
+    }
+
+    // The callback shape belongs to the installed pipeline. Bind once, then
+    // retain its owner through setup, explicit release and pipeline swaps.
+    internal sealed class SrpXrLayout
+    {
+        internal readonly MethodInfo Setter;
+        readonly Type callbackType;
+        Delegate callback;
+        internal bool Active => callback != null;
+        internal bool Mutating { get; private set; }
+
+        SrpXrLayout(MethodInfo setter)
+        {
+            Setter = setter;
+            callbackType = setter.GetParameters()[0].ParameterType;
+        }
+
+        internal static SrpXrLayout Bind(Type system, Type pass, BindingFlags flags, bool allowCustom)
+        {
+            if (pass.GetProperty("multipassId", flags)?.PropertyType != typeof(int) ||
+                pass.GetProperty("cullingPassId", flags)?.PropertyType != typeof(int)) return null;
+            const BindingFlags stat = BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic;
+            var setter = allowCustom ? system.GetMethod("SetCustomLayout", stat) : null;
+            if (setter?.GetParameters().Length != 1)
+                setter = system.GetMethod("SetLayoutOverride", stat);
+            return setter?.GetParameters().Length == 1 ? new SrpXrLayout(setter) : null;
+        }
+
+        internal bool TrySet(Delegate layout) => callbackType.IsInstanceOfType(layout) && Update(layout);
+
+        internal void Clear()
+        {
+            if (Active) Update(null);
+        }
+
+        bool Update(Delegate layout)
+        {
+            // HDRP patches this setter to reject external SetupFrame(null)
+            // resets. An explicit release must pass through the same patch.
+            Mutating = true;
+            callback = layout;
+            try { Setter.Invoke(null, new object[] { layout }); return true; }
+            catch { callback = null; return false; }
+            finally { Mutating = false; }
+        }
+    }
+
     // Binds runtime-discovered SRP events/properties/methods to closed delegates once
     // at startup so per-eye HDRP/URP rendering avoids reflection invoke and bool boxing.
     internal static class SrpReflection
@@ -41,6 +144,17 @@ namespace Ugevr
             var typedAccessor = (Action<THandler>)Delegate.CreateDelegate(typeof(Action<THandler>), accessor);
             var typedHandler = (THandler)(object)handler;
             return delegate { typedAccessor(typedHandler); };
+        }
+
+        internal static Func<object> BindPipelineGetter(Type graphics, bool allowLegacy)
+        {
+            if (graphics == null) return null;
+            const BindingFlags flags = BindingFlags.Static | BindingFlags.Public;
+            var property = graphics.GetProperty("currentRenderPipeline", flags);
+            if (property == null && allowLegacy)
+                property = graphics.GetProperty("renderPipelineAsset", flags);
+            var getter = property?.GetGetMethod(false);
+            return getter == null || getter.ReturnType.IsValueType ? null : BindStaticObjectGetter(property);
         }
 
         internal static Func<object> BindStaticObjectGetter(PropertyInfo property)

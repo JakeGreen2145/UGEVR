@@ -73,15 +73,6 @@ static class SrpCoordinatorRuntimeHostChecks
         }
     }
 
-    static class MockPollingOnlySrpManager
-    {
-        public struct Context { }
-        public static event Action<Context, Camera> beginCameraRendering;
-        public static event Action<Context, Camera> endCameraRendering;
-        public static void FireCameraBegin(Camera cam) => beginCameraRendering?.Invoke(default(Context), cam);
-        public static void FireCameraEnd(Camera cam) => endCameraRendering?.Invoke(default(Context), cam);
-    }
-
     sealed class MockUrpAsset { }
     sealed class MockUniversalRenderPipelineAsset { }
     sealed class MockHDRenderPipelineAsset { }

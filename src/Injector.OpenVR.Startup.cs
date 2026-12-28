@@ -32,9 +32,7 @@ public partial class Injector
         BindCameraPasses();
         InitializeSrpCoordinator();
         InitializeNativeInputHost();
-        InitializeOpenVrVrsHost();
-        InitializeOpenVrVrsPolicyWiring();
-        if (highDefinition != null) highDefinition.CoordinatorHost = srpCoordinator;
+        StartD3D11Vrs();
         BindEyeOverrides(game != null || preset != null, disableEyeHdr);
     }
 

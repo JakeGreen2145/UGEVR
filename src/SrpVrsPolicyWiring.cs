@@ -65,7 +65,7 @@ namespace Ugevr
     // to either VRS backend via SrpVrsFoveationPolicyBridge.
     // Default OFF (UGEVR_SRP_DYNAMIC_VRS=1): returns null with 0 B alloc when disabled.
     // Fails closed with explicit diagnostics if SRP coordinator, foveation policy, or VRS is inactive.
-    public sealed class SrpVrsPolicyWiring : IDisposable
+    public sealed class SrpVrsPolicyWiring : IDisposable, IStereoWorkTiming
     {
         public const string EnvEnableDynamicVrs = "UGEVR_SRP_DYNAMIC_VRS";
         static readonly Func<long> DefaultTimestampProvider = Stopwatch.GetTimestamp;

@@ -1094,15 +1094,11 @@ namespace Ugevr
         readonly ISrpHookBackend hookBackend;
         readonly object pipelineAsset;
         readonly MethodInfo renderMethod;
-        readonly MethodInfo setCustomLayoutMethod;
+        readonly SrpXrLayout layout;
         readonly bool renderPatched;
         readonly bool setCustomLayoutPatched;
         readonly SrpCullHook hook;
         SrpCullContext capture => hook.Context;
-        readonly bool hasXrCustomLayoutSupport;
-
-        Delegate activeCustomLayout;
-        bool internalLayoutMutation;
 
         bool valid;
         bool disposed;
@@ -1112,8 +1108,8 @@ namespace Ugevr
         public bool IsValid => !disposed && valid && ReferenceEquals(activeInstance, this);
         public bool IsInRenderContext => IsValid && capture.InRender;
         public bool IsRightEyeBound => IsValid && capture.RightEyeBound;
-        public bool HasXrCustomLayoutSupport => hasXrCustomLayoutSupport;
-        public bool HasActiveCustomLayout => !disposed && activeCustomLayout != null;
+        public bool HasXrCustomLayoutSupport => layout != null;
+        public bool HasActiveCustomLayout => !disposed && layout != null && layout.Active;
         public long CullCallsSkipped => capture.CullCallsSkipped;
         public long CrossContextRefusals => capture.CrossContextRefusals;
         public long SetupFrameWipesBlocked => setupFrameWipesBlocked;
@@ -1200,40 +1196,21 @@ namespace Ugevr
             const BindingFlags instAny = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Instance;
             const BindingFlags statAny = BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.Static;
 
-            var multipassProp = xrPassType.GetProperty("multipassId", instAny);
-            var cullingPassProp = xrPassType.GetProperty("cullingPassId", instAny);
             var cullingParamsProp = xrPassType.GetProperty("cullingParams", instAny);
             var singlePassProp = xrPassType.GetProperty("singlePassEnabled", instAny);
             var hdCamXrProp = hdCamType.GetProperty("xr", instAny);
             var hdCamGetter = HdrpShadowPassSuppressor.BindCameraAccessor(hdCamType);
 
-            if (multipassProp == null || multipassProp.PropertyType != typeof(int) ||
-                cullingPassProp == null || cullingPassProp.PropertyType != typeof(int) ||
-                cullingParamsProp == null ||
+            if (cullingParamsProp == null ||
                 singlePassProp == null || singlePassProp.PropertyType != typeof(bool) ||
                 hdCamXrProp == null || hdCamXrProp.PropertyType != xrPassType ||
                 hdCamGetter == null)
                 return;
 
             // Verify XRSystem custom layout API (HDRP 7 SetCustomLayout + SetupFrame, or SRP Core 14+ SetLayoutOverride).
-            var setCustom = xrSystemType.GetMethod("SetCustomLayout", statAny);
-            var setupFrame = FindSetupFrameMethod(xrSystemType, instAny);
-            var setOverride = xrSystemType.GetMethod("SetLayoutOverride", statAny);
-
-            if (setCustom != null && setCustom.GetParameters().Length == 1 && setupFrame != null)
-            {
-                setCustomLayoutMethod = setCustom;
-                hasXrCustomLayoutSupport = true;
-            }
-            else if (setOverride != null && setOverride.GetParameters().Length == 1)
-            {
-                setCustomLayoutMethod = setOverride;
-                hasXrCustomLayoutSupport = true;
-            }
-            else
-            {
-                return;
-            }
+            layout = SrpXrLayout.Bind(xrSystemType, xrPassType, instAny,
+                allowCustom: FindSetupFrameMethod(xrSystemType, instAny) != null);
+            if (layout == null) return;
 
             // Locate HDRenderPipeline.TryCull (7-arg static bool method ending in ref HDCullingResults).
             var tryCullMethod = FindTryCullMethod(hdrpType, hdCamType, statAny);
@@ -1278,7 +1255,7 @@ namespace Ugevr
                 // Patch XRSystem.SetCustomLayout so HDRP 7's SetupFrame SetCustomLayout(null) cannot wipe
                 // an actively installed UGEVR multi-pass layout callback.
                 var layoutPrefix = typeof(HdrpCullResultsBridge).GetMethod("BeforeSetCustomLayout", BindingFlags.Static | BindingFlags.NonPublic);
-                hookBackend.Patch(setCustomLayoutMethod, layoutPrefix, null, null, null);
+                hookBackend.Patch(layout.Setter, layoutPrefix, null, null, null);
                 setCustomLayoutPatched = true;
 
                 valid = true;
@@ -1292,49 +1269,9 @@ namespace Ugevr
 
         // Installs a custom XRSystem multi-pass layout callback (e.g. multipassId=0/1 sharing cullingPassId=0,
         // singlePassEnabled=false) protected from HDRP 7's SetupFrame SetCustomLayout(null) reset.
-        public bool TrySetCustomXrLayout(Delegate layoutCallback)
-        {
-            if (!IsValid || !hasXrCustomLayoutSupport || setCustomLayoutMethod == null || layoutCallback == null)
-                return false;
-            var expectedType = setCustomLayoutMethod.GetParameters()[0].ParameterType;
-            if (!expectedType.IsInstanceOfType(layoutCallback))
-                return false;
-            try
-            {
-                internalLayoutMutation = true;
-                activeCustomLayout = layoutCallback;
-                setCustomLayoutMethod.Invoke(null, new object[] { layoutCallback });
-                return true;
-            }
-            catch
-            {
-                activeCustomLayout = null;
-                return false;
-            }
-            finally
-            {
-                internalLayoutMutation = false;
-            }
-        }
+        public bool TrySetCustomXrLayout(Delegate layoutCallback) => IsValid && layout.TrySet(layoutCallback);
 
-        public void ClearCustomXrLayout()
-        {
-            if (activeCustomLayout == null || setCustomLayoutMethod == null) return;
-            try
-            {
-                internalLayoutMutation = true;
-                activeCustomLayout = null;
-                setCustomLayoutMethod.Invoke(null, new object[] { null });
-            }
-            catch
-            {
-                activeCustomLayout = null;
-            }
-            finally
-            {
-                internalLayoutMutation = false;
-            }
-        }
+        public void ClearCustomXrLayout() => layout?.Clear();
 
         public bool TryCaptureLeftEyeCull(ulong cullToken, int cullingMask, ref object capturedHandle)
             => IsValid && UnityPipelineAccess.IsCurrent(pipelineAsset) && capture.Capture(cullToken, ref capturedHandle);
@@ -1361,11 +1298,11 @@ namespace Ugevr
         static bool BeforeSetCustomLayout(object __0)
         {
             var inst = activeInstance;
-            if (inst == null || inst.disposed || inst.internalLayoutMutation)
+            if (inst == null || inst.disposed || inst.layout.Mutating)
                 return true;
             // HDRP 7's XRSystem.SetupFrame calls SetCustomLayout(null) unconditionally when
             // testModeEnabled==false. Protect our actively installed custom stereo layout!
-            if (__0 == null && inst.activeCustomLayout != null)
+            if (__0 == null && inst.layout.Active)
             {
                 ++inst.setupFrameWipesBlocked;
                 return false;
@@ -1400,8 +1337,8 @@ namespace Ugevr
             catch { }
             try
             {
-                if (setCustomLayoutPatched && setCustomLayoutMethod != null)
-                    hookBackend.Unpatch(setCustomLayoutMethod);
+                if (setCustomLayoutPatched)
+                    hookBackend.Unpatch(layout.Setter);
             }
             catch { }
         }

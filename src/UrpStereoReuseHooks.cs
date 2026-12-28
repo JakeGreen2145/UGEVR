@@ -65,8 +65,7 @@ namespace Ugevr
         // Active camera guard (prevents suppressing nested reflection/probe cameras during Eye 1).
         readonly Camera[] cameraStack = new Camera[8];
         int cameraStackDepth;
-        readonly Action removeBeginCameraEvent;
-        readonly Action removeEndCameraEvent;
+        readonly SrpEventPair cameraEvents;
 
         Camera leftEyeCaptureCamera;
         int leftEyeCaptureFrame = -1;
@@ -251,17 +250,11 @@ namespace Ugevr
                 // culled visibleLights list and do not establish stable light identity across eyes.
                 // Fail closed by leaving additional-light shadow passes to render independently.
 
-                // Subscribe to RenderPipelineManager camera begin/end for positive camera identity.
-                // Fail closed in production when camera event subscription is unavailable (unit tests
-                // with hookBackendOverride drive NotifyCameraRenderBegin/End explicitly and still require
-                // cameraStackDepth > 0 on every capture/suppression check).
-                TryBindCameraEvents(renderPipelineManagerTypeOverride, out removeBeginCameraEvent, out removeEndCameraEvent);
-                if (hookBackendOverride == null && (removeBeginCameraEvent == null || removeEndCameraEvent == null))
+                // Suppression requires positive camera identity from both callbacks.
+                cameraEvents = SrpCameraPass.BindCameraEvents(renderPipelineManagerTypeOverride,
+                    NotifyCameraRenderBegin, NotifyCameraRenderEnd, false)?.Attach();
+                if (cameraEvents == null)
                 {
-                    try { if (removeBeginCameraEvent != null) removeBeginCameraEvent(); } catch { }
-                    try { if (removeEndCameraEvent != null) removeEndCameraEvent(); } catch { }
-                    removeBeginCameraEvent = null;
-                    removeEndCameraEvent = null;
                     UnpatchAllSafe();
                     activeInstance = null;
                     return;
@@ -382,14 +375,14 @@ namespace Ugevr
         }
 
         // Exposed for deterministic unit testing and optional external camera tracking.
-        internal void NotifyCameraRenderBegin(Camera camera)
+        void NotifyCameraRenderBegin(Camera camera)
         {
             if (cameraStackDepth < cameraStack.Length)
                 cameraStack[cameraStackDepth] = camera;
             ++cameraStackDepth;
         }
 
-        internal void NotifyCameraRenderEnd(Camera camera)
+        void NotifyCameraRenderEnd(Camera camera)
         {
             if (cameraStackDepth <= 0) return;
             --cameraStackDepth;
@@ -403,8 +396,7 @@ namespace Ugevr
             disposed = true;
             ready = false;
             RestoreRightEyeShadows();
-            try { if (removeBeginCameraEvent != null) removeBeginCameraEvent(); } catch { }
-            try { if (removeEndCameraEvent != null) removeEndCameraEvent(); } catch { }
+            try { cameraEvents?.Dispose(); } catch { }
             UnpatchAllSafe();
             capturedMainPass = null;
             hasEye0MainSnapshot = false;
@@ -718,59 +710,6 @@ namespace Ugevr
             return output;
         }
 
-        void TryBindCameraEvents(Type managerOverride, out Action removeBegin, out Action removeEnd)
-        {
-            removeBegin = null;
-            removeEnd = null;
-            try
-            {
-                Type manager = managerOverride ??
-                               typeof(Camera).Assembly.GetType("UnityEngine.Rendering.RenderPipelineManager", false);
-                if (manager == null) return;
-                EventInfo beginEv = manager.GetEvent("beginCameraRendering");
-                EventInfo endEv = manager.GetEvent("endCameraRendering");
-                if (beginEv == null || endEv == null) return;
-
-                Delegate onBegin = BindCameraEventDelegate(beginEv, "OnBeginCameraRendering");
-                Delegate onEnd = BindCameraEventDelegate(endEv, "OnEndCameraRendering");
-                if (onBegin == null || onEnd == null) return;
-
-                Action addBegin, addEnd;
-                SrpReflection.BindStaticEvent(beginEv, onBegin, out addBegin, out removeBegin);
-                SrpReflection.BindStaticEvent(endEv, onEnd, out addEnd, out removeEnd);
-                addBegin();
-                addEnd();
-            }
-            catch
-            {
-                if (removeBegin != null) { try { removeBegin(); } catch { } }
-                if (removeEnd != null) { try { removeEnd(); } catch { } }
-                removeBegin = null;
-                removeEnd = null;
-            }
-        }
-
-        Delegate BindCameraEventDelegate(EventInfo ev, string handlerName)
-        {
-            var invoke = ev.EventHandlerType.GetMethod("Invoke");
-            if (invoke == null) return null;
-            var args = invoke.GetParameters();
-            if (args.Length != 2 || args[1].ParameterType != typeof(Camera))
-                return null;
-            var method = typeof(UrpShadowPassSuppressor).GetMethod(handlerName, BindingFlags.Instance | BindingFlags.NonPublic);
-            return Delegate.CreateDelegate(ev.EventHandlerType, this, method.MakeGenericMethod(args[0].ParameterType));
-        }
-
-        void OnBeginCameraRendering<TContext>(TContext context, Camera camera)
-        {
-            NotifyCameraRenderBegin(camera);
-        }
-
-        void OnEndCameraRendering<TContext>(TContext context, Camera camera)
-        {
-            NotifyCameraRenderEnd(camera);
-        }
-
         void UnpatchAllSafe()
         {
             if (hookBackend == null) return;
@@ -957,9 +896,7 @@ namespace Ugevr
         SrpCullContext capture => hook.Context;
 
         // Optional SRP Core 14+/17+ XRSystem.SetLayoutOverride reflection surface.
-        readonly MethodInfo modernXrSetLayoutOverrideMethod;
-        readonly bool hasModernXrLayoutOverride;
-        Delegate activeModernXrLayoutOverride;
+        readonly SrpXrLayout layout;
 
         bool valid;
         bool disposed;
@@ -967,8 +904,8 @@ namespace Ugevr
         public bool IsValid => !disposed && valid && ReferenceEquals(activeInstance, this);
         public bool IsInRenderContext => IsValid && capture.InRender;
         public bool IsRightEyeBound => IsValid && capture.RightEyeBound;
-        public bool HasModernXrLayoutOverride => hasModernXrLayoutOverride;
-        public bool HasActiveModernXrLayoutOverride => !disposed && activeModernXrLayoutOverride != null;
+        public bool HasModernXrLayoutOverride => layout != null;
+        public bool HasActiveModernXrLayoutOverride => !disposed && layout != null && layout.Active;
         public long CullCallsSkipped => capture.CullCallsSkipped;
         public long CrossContextRefusals => capture.CrossContextRefusals;
 
@@ -1102,25 +1039,9 @@ namespace Ugevr
                 return;
 
             // Probe SRP Core 14+/17+ XRSystem.SetLayoutOverride + XRPass multi-pass shared culling surface.
-            if (modernXrSystemType != null && modernXrPassType != null)
-            {
-                var setOverride = modernXrSystemType.GetMethod(
-                    "SetLayoutOverride",
-                    BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                var passMultipass = modernXrPassType.GetProperty("multipassId", pubInst);
-                var passCulling = modernXrPassType.GetProperty("cullingPassId", pubInst);
-                var assignCulling = modernXrPassType.GetMethod(
-                    "AssignCullingParams",
-                    BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
-                if (setOverride != null && setOverride.GetParameters().Length == 1 &&
-                    passMultipass != null && passMultipass.PropertyType == typeof(int) &&
-                    passCulling != null && passCulling.PropertyType == typeof(int) &&
-                    assignCulling != null)
-                {
-                    modernXrSetLayoutOverrideMethod = setOverride;
-                    hasModernXrLayoutOverride = true;
-                }
-            }
+            if (modernXrSystemType != null && modernXrPassType != null &&
+                modernXrPassType.GetMethod("AssignCullingParams", pubInst | BindingFlags.NonPublic) != null)
+                layout = SrpXrLayout.Bind(modernXrSystemType, modernXrPassType, pubInst, allowCustom: false);
 
             // Bind closed generic interceptor + compiled original Cull delegate (0 B steady-state).
             var interceptorType = typeof(UrpCullCallInterceptor<,,>).MakeGenericType(contextType, paramsType, resultsType);
@@ -1164,39 +1085,10 @@ namespace Ugevr
 
         public void ReleaseCullHandle(ref object capturedHandle) => capture.Release(ref capturedHandle);
 
-        public bool TrySetModernXrLayoutOverride(Delegate layoutOverride)
-        {
-            if (!IsValid || !hasModernXrLayoutOverride || modernXrSetLayoutOverrideMethod == null || layoutOverride == null)
-                return false;
-            var expectedType = modernXrSetLayoutOverrideMethod.GetParameters()[0].ParameterType;
-            if (!expectedType.IsInstanceOfType(layoutOverride))
-                return false;
-            try
-            {
-                modernXrSetLayoutOverrideMethod.Invoke(null, new object[] { layoutOverride });
-                activeModernXrLayoutOverride = layoutOverride;
-                return true;
-            }
-            catch
-            {
-                activeModernXrLayoutOverride = null;
-                return false;
-            }
-        }
+        public bool TrySetModernXrLayoutOverride(Delegate layoutOverride) =>
+            IsValid && layout != null && layout.TrySet(layoutOverride);
 
-        public void ClearModernXrLayoutOverride()
-        {
-            if (activeModernXrLayoutOverride == null || modernXrSetLayoutOverrideMethod == null) return;
-            try
-            {
-                activeModernXrLayoutOverride = null;
-                modernXrSetLayoutOverrideMethod.Invoke(null, new object[] { null });
-            }
-            catch
-            {
-                activeModernXrLayoutOverride = null;
-            }
-        }
+        public void ClearModernXrLayoutOverride() => layout?.Clear();
 
         public void Dispose()
         {

@@ -58,15 +58,6 @@ static class SrpCoordinatorDiagnosticsChecks
         public void ReleaseCapturedShadows() { HasCapturedShadowMaps = false; }
     }
 
-    static class MockSrpManager
-    {
-        public struct Context { }
-        public static event Action<Context, Camera> beginCameraRendering;
-        public static event Action<Context, Camera> endCameraRendering;
-        public static void FireBegin(Camera c) => beginCameraRendering?.Invoke(default(Context), c);
-        public static void FireEnd(Camera c) => endCameraRendering?.Invoke(default(Context), c);
-    }
-
     sealed class MockBuiltInCamera
     {
         public delegate void CameraCallback(Camera c);
@@ -86,7 +77,7 @@ static class SrpCoordinatorDiagnosticsChecks
             var targets = new SrpBindingTargets
             {
                 GraphicsSettingsType = typeof(UnityEngine.Rendering.GraphicsSettings),
-                RenderPipelineManagerType = typeof(MockSrpManager),
+                RenderPipelineManagerType = typeof(MockPollingOnlySrpManager),
                 CameraType = typeof(MockBuiltInCamera)
             };
 
@@ -122,14 +113,14 @@ static class SrpCoordinatorDiagnosticsChecks
                 {
                     using (var l = host.BeginEye(0, urpCam, 1, 80f, 4, 0xABCDUL, true, false, shadowSink))
                     {
-                        MockSrpManager.FireBegin(urpCam);
+                        MockPollingOnlySrpManager.FireCameraBegin(urpCam);
                         l.CommitLeftEyeIfAuthorized();
-                        MockSrpManager.FireEnd(urpCam);
+                        MockPollingOnlySrpManager.FireCameraEnd(urpCam);
                     }
                     using (var r = host.BeginEye(1, urpCam, 1, 80f, 4, 0xABCDUL, true, false, shadowSink))
                     {
-                        MockSrpManager.FireBegin(urpCam);
-                        MockSrpManager.FireEnd(urpCam);
+                        MockPollingOnlySrpManager.FireCameraBegin(urpCam);
+                        MockPollingOnlySrpManager.FireCameraEnd(urpCam);
                     }
                 }
 

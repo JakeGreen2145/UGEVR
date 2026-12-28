@@ -8,8 +8,6 @@ public partial class Injector
     internal IOpenXrHapticsOutput OpenXrHapticsOutput { get; set; }
     internal ISixDofPoseSource OpenXrSixDofPoseFeed { get; set; }
     OpenXrDepthMotionRuntimeHost openXrDepthHost;
-    D3D11VrsCamera openXrVrsHost;
-    SrpVrsPolicyWiring openXrVrsPolicyWiring;
 
     void InitializeOpenXrNativeInputHost()
     {
@@ -83,27 +81,5 @@ public partial class Injector
         {
             openXrDepthHost = null;
         }
-    }
-
-    void InitializeOpenXrVrsHost()
-    {
-        if (openXrVrsHost != null) return;
-        openXrVrsHost = CreateD3D11VrsCamera(false);
-        openXR.VrsCamera = openXrVrsHost;
-    }
-
-    void InitializeOpenXrVrsPolicyWiring()
-    {
-        if (openXrVrsPolicyWiring != null) return;
-        openXrVrsPolicyWiring = CreateVrsPolicy(openXrVrsHost, "openxr");
-    }
-
-    void ShutdownOpenXrVrsHost(string reason)
-    {
-        ShutdownVrsPolicy(ref openXrVrsPolicyWiring);
-        if (openXrVrsHost == null) return;
-        if (openXR != null) openXR.VrsCamera = null;
-        openXrVrsHost.Dispose();
-        openXrVrsHost = null;
     }
 }

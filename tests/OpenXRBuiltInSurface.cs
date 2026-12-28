@@ -241,6 +241,7 @@ namespace Ugevr
         public bool ShadowBridgeReady { get { return false; } }
         public bool Active { get { return true; } }
         public string Trace = "";
+        public bool DisableOcclusion;
         public struct PairLease : IDisposable
         {
             internal SrpCoordinatorRuntimeHost Owner;
@@ -261,6 +262,7 @@ namespace Ugevr
         }
         public EyeLease BeginEye(int index, params object[] args)
         {
+            DisableOcclusion = (bool)args[args.Length - 1];
             Trace += "(" + index;
             return new EyeLease { Owner = this };
         }

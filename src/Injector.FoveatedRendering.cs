@@ -6,6 +6,32 @@ public partial class Injector
 {
     FoveatedRenderingPreset foveatedRendering;
 
+    // The injector admits a single runtime route. Its D3D11 camera and
+    // adaptive policy are acquired together and released before a handoff.
+    D3D11VrsCamera vrsCamera;
+    SrpVrsPolicyWiring vrsPolicy;
+
+    void StartD3D11Vrs()
+    {
+        if (openXRRequested && openXR == null) return;
+        if (vrsCamera == null)
+            vrsCamera = CreateD3D11VrsCamera(!openXRRequested && (universal != null || highDefinition != null));
+        if (openXR != null) openXR.VrsCamera = vrsCamera;
+        if (vrsPolicy == null)
+            vrsPolicy = CreateVrsPolicy(vrsCamera, openXRRequested ? "openxr" : "openvr");
+    }
+
+    void StopD3D11Vrs()
+    {
+        var policy = vrsPolicy;
+        var camera = vrsCamera;
+        vrsPolicy = null;
+        vrsCamera = null;
+        if (openXR != null) openXR.VrsCamera = null;
+        try { if (policy != null) policy.Dispose(); }
+        finally { if (camera != null) camera.Dispose(); }
+    }
+
     D3D11VrsCamera CreateD3D11VrsCamera(bool srp)
     {
         var preset = FoveatedRenderingConfig.Resolve(foveatedRendering, false);

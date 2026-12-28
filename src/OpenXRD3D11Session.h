@@ -1,6 +1,6 @@
 #pragma once
 #include "OpenXRD3D11Frame.h"
-#include "OpenXRSessionInput.h"
+#include "OpenXRSession.h"
 #include "OpenXRHiddenAreaMesh.h"
 #include <memory>
 #include <wrl/client.h>
@@ -21,10 +21,6 @@ struct SessionDispatch {
     PFN_xrDestroySession destroy;
     Dispatch frames;
 };
-
-enum class Restart { None, Session, Device, Instance, Exit };
-enum class Stage { None, Configuration, Requirements, Device, Session, Space, Color,
-                   Poll, EventsLost, State, Begin, Images, End, ReferenceChange, Frame, Formats, Depth };
 
 struct SessionStatus {
     XrSessionState state = XR_SESSION_STATE_UNKNOWN;
@@ -66,7 +62,11 @@ private:
     Report Predict(uint64_t, uint64_t, std::array<XrView, 2>&) noexcept;
     std::unique_ptr<SessionInput> input;
     StereoReport Observe(StereoReport) noexcept;
-    void Transition(XrSessionState);
+    friend struct detail::SessionEvents;
+    bool StartFrames();
+    bool EndFrames() noexcept;
+    bool ReferenceChange(XrTime time);
+    void MaskChanged(uint32_t eye) noexcept { masks[eye].dirty = true; }
     void Invalidate() noexcept;
     void Close() noexcept;
     bool Retire(Stage, std::optional<XrResult> = {}, Restart = Restart::Session) noexcept;

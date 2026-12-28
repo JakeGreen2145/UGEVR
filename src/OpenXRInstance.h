@@ -29,29 +29,28 @@ T Function(U raw) {
     return result;
 }
 
-template<class T, class Enumerate, class Matches>
-XrResult Require(T initial, Enumerate enumerate, Matches matches, XrResult unsupported) {
+template<class T, class Enumerate>
+XrResult ReadList(T initial, Enumerate enumerate, std::vector<T>& values, XrResult unsupported) {
     uint32_t count = 0;
     auto result = enumerate(0, &count, nullptr);
     if (result != XR_SUCCESS) return result;
     if (!count) return unsupported;
     if (count > 65536) return XR_ERROR_LIMIT_REACHED;
-    std::vector<T> values(count, initial);
+    values.assign(count, initial);
     const auto capacity = count;
     result = enumerate(capacity, &count, values.data());
     if (result != XR_SUCCESS) return result;
     if (count > capacity) return XR_ERROR_RUNTIME_FAILURE;
-    return std::any_of(values.begin(), values.begin() + count, matches) ? XR_SUCCESS : unsupported;
+    values.resize(count);
+    return XR_SUCCESS;
 }
 
-inline XrResult RequireFormat(PFN_xrEnumerateSwapchainFormats enumerate, XrSession session, int64_t format) {
-    try {
-        return Require(int64_t{}, [&](uint32_t n, uint32_t* count, int64_t* out) {
-            return enumerate(session, n, count, out);
-        }, [format](int64_t value) { return value == format; }, XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED);
-    } catch (const std::bad_alloc&) {
-        return XR_ERROR_OUT_OF_MEMORY;
-    }
+template<class T, class Enumerate, class Matches>
+XrResult Require(T initial, Enumerate enumerate, Matches matches, XrResult unsupported) {
+    std::vector<T> values;
+    const auto result = ReadList(initial, enumerate, values, unsupported);
+    if (result != XR_SUCCESS) return result;
+    return std::any_of(values.begin(), values.end(), matches) ? XR_SUCCESS : unsupported;
 }
 
 // Each graphics backend supplies its typed dispatch and extension contract.
