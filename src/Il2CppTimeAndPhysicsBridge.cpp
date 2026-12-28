@@ -64,12 +64,6 @@ Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::Initialize(
     hasSavedOriginalFixedDeltaTime_ = false;
     savedOriginalFixedDeltaTime_ = 0.0f;
     lastAppliedFixedDeltaTime_ = 0.0f;
-    getDeltaTime_ = nullptr;
-    getUnscaledDeltaTime_ = nullptr;
-    getFixedDeltaTime_ = nullptr;
-    setFixedDeltaTime_ = nullptr;
-    getTimeScale_ = nullptr;
-    getFrameCount_ = nullptr;
 
     HMODULE mod = runtimeApi.Module();
     auto resolveIcall = reinterpret_cast<ResolveIcallFn>(GetProcAddress(mod, "il2cpp_resolve_icall"));
@@ -79,85 +73,15 @@ Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::Initialize(
         return Il2CppTimeStatus::MissingExport;
     }
 
-    // Probe Unity 6000 _Injected variants and standard static UnityEngine.Time icalls.
-    auto getDelta6000 = ResolveSingle<GetFloatFn>(resolveIcall, "UnityEngine.Time::get_deltaTime_Injected");
-    auto getUnscaled6000 = ResolveSingle<GetFloatFn>(resolveIcall, "UnityEngine.Time::get_unscaledDeltaTime_Injected");
-    auto getFixed6000 = ResolveSingle<GetFloatFn>(resolveIcall, "UnityEngine.Time::get_fixedDeltaTime_Injected");
-    auto setFixed6000 = ResolveSingle<SetFloatFn>(resolveIcall, "UnityEngine.Time::set_fixedDeltaTime_Injected");
-    auto getTimeScale6000 = ResolveSingle<GetFloatFn>(resolveIcall, "UnityEngine.Time::get_timeScale_Injected");
-    auto getFrameCount6000 = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.Time::get_frameCount_Injected");
-
-    auto getDeltaDirect = ResolveSingle<GetFloatFn>(resolveIcall, "UnityEngine.Time::get_deltaTime");
-    auto getUnscaledDirect = ResolveSingle<GetFloatFn>(resolveIcall, "UnityEngine.Time::get_unscaledDeltaTime");
-    auto getFixedDirect = ResolveSingle<GetFloatFn>(resolveIcall, "UnityEngine.Time::get_fixedDeltaTime");
-    auto setFixedDirect = ResolveSingle<SetFloatFn>(resolveIcall, "UnityEngine.Time::set_fixedDeltaTime");
-    auto getTimeScaleDirect = ResolveSingle<GetFloatFn>(resolveIcall, "UnityEngine.Time::get_timeScale");
-    auto getFrameCountDirect = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.Time::get_frameCount");
-
-    const uint32_t injectedHits =
-        (getDelta6000 ? 1u : 0u) +
-        (getUnscaled6000 ? 1u : 0u) +
-        (getFixed6000 ? 1u : 0u) +
-        (setFixed6000 ? 1u : 0u) +
-        (getTimeScale6000 ? 1u : 0u) +
-        (getFrameCount6000 ? 1u : 0u);
-
-    const uint32_t directHits =
-        (getDeltaDirect ? 1u : 0u) +
-        (getUnscaledDirect ? 1u : 0u) +
-        (getFixedDirect ? 1u : 0u) +
-        (setFixedDirect ? 1u : 0u) +
-        (getTimeScaleDirect ? 1u : 0u) +
-        (getFrameCountDirect ? 1u : 0u);
-
-    Il2CppTimeAbiMode selectedMode = abiOverride;
-    if (selectedMode == Il2CppTimeAbiMode::Unknown) {
-        if (injectedHits > 0u) {
-            selectedMode = Il2CppTimeAbiMode::Marshalled6000;
-        } else if (directHits > 0u) {
-            selectedMode = Il2CppTimeAbiMode::Direct2018To2023;
-        }
-    }
-
-    if (selectedMode == Il2CppTimeAbiMode::Unknown) {
-        api_ = nullptr;
-        return Il2CppTimeStatus::MissingExport;
-    }
-
-    diagnostics_.abiMode = selectedMode;
-    if (selectedMode == Il2CppTimeAbiMode::Marshalled6000) {
-        // On Unity 6000, prefer _Injected variants when exported and fall back to standard
-        // static primitive Time icalls where Unity 6000 retains the unsuffixed static symbol.
-        getDeltaTime_ = getDelta6000 ? getDelta6000 : getDeltaDirect;
-        getUnscaledDeltaTime_ = getUnscaled6000 ? getUnscaled6000 : getUnscaledDirect;
-        getFixedDeltaTime_ = getFixed6000 ? getFixed6000 : getFixedDirect;
-        setFixedDeltaTime_ = setFixed6000 ? setFixed6000 : setFixedDirect;
-        getTimeScale_ = getTimeScale6000 ? getTimeScale6000 : getTimeScaleDirect;
-        getFrameCount_ = getFrameCount6000 ? getFrameCount6000 : getFrameCountDirect;
-    } else {
-        getDeltaTime_ = getDeltaDirect;
-        getUnscaledDeltaTime_ = getUnscaledDirect;
-        getFixedDeltaTime_ = getFixedDirect;
-        setFixedDeltaTime_ = setFixedDirect;
-        getTimeScale_ = getTimeScaleDirect;
-        getFrameCount_ = getFrameCountDirect;
-    }
-
-    diagnostics_.hasGetDeltaTime = (getDeltaTime_ != nullptr);
-    diagnostics_.hasGetUnscaledDeltaTime = (getUnscaledDeltaTime_ != nullptr);
-    diagnostics_.hasGetFixedDeltaTime = (getFixedDeltaTime_ != nullptr);
-    diagnostics_.hasSetFixedDeltaTime = (setFixedDeltaTime_ != nullptr);
-    diagnostics_.hasGetTimeScale = (getTimeScale_ != nullptr);
-    diagnostics_.hasGetFrameCount = (getFrameCount_ != nullptr);
-
-    uint32_t count = 0u;
-    if (diagnostics_.hasGetDeltaTime) ++count;
-    if (diagnostics_.hasGetUnscaledDeltaTime) ++count;
-    if (diagnostics_.hasGetFixedDeltaTime) ++count;
-    if (diagnostics_.hasSetFixedDeltaTime) ++count;
-    if (diagnostics_.hasGetTimeScale) ++count;
-    if (diagnostics_.hasGetFrameCount) ++count;
-    diagnostics_.resolvedIcallCount = count;
+    StaticIcalls calls(resolveIcall, abiOverride);
+    diagnostics_.hasGetDeltaTime = calls.Bind(getDeltaTime_, "UnityEngine.Time::get_deltaTime");
+    diagnostics_.hasGetUnscaledDeltaTime = calls.Bind(getUnscaledDeltaTime_, "UnityEngine.Time::get_unscaledDeltaTime");
+    diagnostics_.hasGetFixedDeltaTime = calls.Bind(getFixedDeltaTime_, "UnityEngine.Time::get_fixedDeltaTime");
+    diagnostics_.hasSetFixedDeltaTime = calls.Bind(setFixedDeltaTime_, "UnityEngine.Time::set_fixedDeltaTime");
+    diagnostics_.hasGetTimeScale = calls.Bind(getTimeScale_, "UnityEngine.Time::get_timeScale");
+    diagnostics_.hasGetFrameCount = calls.Bind(getFrameCount_, "UnityEngine.Time::get_frameCount");
+    diagnostics_.abiMode = calls.selected;
+    diagnostics_.resolvedIcallCount = calls.count;
 
     diagnostics_.supportsTelemetry =
         diagnostics_.hasGetDeltaTime ||
@@ -213,61 +137,20 @@ Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::Reset() noexcept {
 
 Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::ReadTelemetry(Il2CppTimeTelemetry* outTelemetry) noexcept {
     if (!outTelemetry) return Il2CppTimeStatus::InvalidArgument;
-    if (!initialized_) {
-        *outTelemetry = {};
-        return Il2CppTimeStatus::NotInitialized;
-    }
-    if (!IsOwnerThread()) {
-        *outTelemetry = {};
-        return Il2CppTimeStatus::WrongThread;
-    }
-    if (!diagnostics_.supportsTelemetry) {
-        *outTelemetry = {};
-        return Il2CppTimeStatus::MissingExport;
-    }
+    *outTelemetry = {};
+    if (!initialized_) return Il2CppTimeStatus::NotInitialized;
+    if (!IsOwnerThread()) return Il2CppTimeStatus::WrongThread;
+    if (!diagnostics_.supportsTelemetry) return Il2CppTimeStatus::MissingExport;
 
     Il2CppTimeTelemetry snap{};
-    if (getDeltaTime_) {
-        if (!SehRead(&snap.deltaTime, getDeltaTime_)) {
-            *outTelemetry = {};
-            diagnostics_.readFaults++;
-            return Il2CppTimeStatus::ReadFault;
-        }
-        snap.hasDeltaTime = true;
+    if (!ReadOptional(getDeltaTime_, snap.deltaTime, snap.hasDeltaTime) ||
+        !ReadOptional(getUnscaledDeltaTime_, snap.unscaledDeltaTime, snap.hasUnscaledDeltaTime) ||
+        !ReadOptional(getFixedDeltaTime_, snap.fixedDeltaTime, snap.hasFixedDeltaTime) ||
+        !ReadOptional(getTimeScale_, snap.timeScale, snap.hasTimeScale) ||
+        !ReadOptional(getFrameCount_, snap.frameCount, snap.hasFrameCount)) {
+        ++diagnostics_.readFaults;
+        return Il2CppTimeStatus::ReadFault;
     }
-    if (getUnscaledDeltaTime_) {
-        if (!SehRead(&snap.unscaledDeltaTime, getUnscaledDeltaTime_)) {
-            *outTelemetry = {};
-            diagnostics_.readFaults++;
-            return Il2CppTimeStatus::ReadFault;
-        }
-        snap.hasUnscaledDeltaTime = true;
-    }
-    if (getFixedDeltaTime_) {
-        if (!SehRead(&snap.fixedDeltaTime, getFixedDeltaTime_)) {
-            *outTelemetry = {};
-            diagnostics_.readFaults++;
-            return Il2CppTimeStatus::ReadFault;
-        }
-        snap.hasFixedDeltaTime = true;
-    }
-    if (getTimeScale_) {
-        if (!SehRead(&snap.timeScale, getTimeScale_)) {
-            *outTelemetry = {};
-            diagnostics_.readFaults++;
-            return Il2CppTimeStatus::ReadFault;
-        }
-        snap.hasTimeScale = true;
-    }
-    if (getFrameCount_) {
-        if (!SehRead(&snap.frameCount, getFrameCount_)) {
-            *outTelemetry = {};
-            diagnostics_.readFaults++;
-            return Il2CppTimeStatus::ReadFault;
-        }
-        snap.hasFrameCount = true;
-    }
-
     *outTelemetry = snap;
     diagnostics_.totalTelemetryReads++;
     return Il2CppTimeStatus::Ok;

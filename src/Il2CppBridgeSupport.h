@@ -1,6 +1,7 @@
 #pragma once
 
 #include "Il2CppRuntimeApi.h"
+#include <cstring>
 
 namespace ugevr::il2cpp {
 
@@ -10,6 +11,39 @@ FnPtr ResolveSingle(void* (*resolver)(const char*), const char* name) noexcept {
     void* fn = resolver(name);
     return fn ? reinterpret_cast<FnPtr>(fn) : nullptr;
 }
+
+// Static primitive calls have the same signature in both Unity ABIs.
+// Unity 6000 may still expose individual methods without the injected suffix.
+template<class Mode>
+class StaticIcalls {
+    void* (*resolve)(const char*);
+    Mode requested;
+
+public:
+    Mode selected;
+    uint32_t count = 0;
+
+    StaticIcalls(void* (*resolver)(const char*), Mode mode) noexcept
+        : resolve(resolver), requested(mode), selected(mode) {}
+
+    template<class Fn, size_t N>
+    bool Bind(Fn& target, const char (&name)[N]) noexcept {
+        target = nullptr;
+        if (requested != Mode::Direct2018To2023) {
+            constexpr char suffix[] = "_Injected";
+            char injected[N - 1 + sizeof(suffix)];
+            std::memcpy(injected, name, N - 1);
+            std::memcpy(injected + N - 1, suffix, sizeof(suffix));
+            target = ResolveSingle<Fn>(resolve, injected);
+            if (target) selected = Mode::Marshalled6000;
+        }
+        if (!target) target = ResolveSingle<Fn>(resolve, name);
+        if (!target) return false;
+        if (selected == Mode::Unknown) selected = Mode::Direct2018To2023;
+        ++count;
+        return true;
+    }
+};
 
 inline int SehFilter(unsigned long code) noexcept {
     return (code == EXCEPTION_ACCESS_VIOLATION ||
@@ -32,6 +66,12 @@ bool SehRead(T* output, T (*fn)(Params...), Args... args) noexcept {
         *output = {};
         return false;
     }
+}
+
+template <typename T>
+bool ReadOptional(T (*getter)(), T& value, bool& present) noexcept {
+    present = getter != nullptr;
+    return !present || SehRead(&value, getter);
 }
 
 template <typename... Params, typename... Args>

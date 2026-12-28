@@ -43,14 +43,6 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::Initialize(
 
     diagnostics_ = {};
     api_ = &runtimeApi;
-    getQualityLevel_ = nullptr;
-    getVSyncCount_ = nullptr;
-    setVSyncCount_ = nullptr;
-    getAntiAliasing_ = nullptr;
-    setAntiAliasing_ = nullptr;
-    getShadowDistance_ = nullptr;
-    getTargetFrameRate_ = nullptr;
-    setTargetFrameRate_ = nullptr;
 
     HMODULE mod = runtimeApi.Module();
     auto resolveIcall = reinterpret_cast<ResolveIcallFn>(GetProcAddress(mod, "il2cpp_resolve_icall"));
@@ -60,96 +52,17 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::Initialize(
         return Il2CppQualityStatus::MissingExport;
     }
 
-    // Probe Unity 6000 _Injected variants and standard Unity 2018-2023 direct icalls.
-    auto getQualityLevel6000 = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.QualitySettings::GetQualityLevel_Injected");
-    auto getVSync6000 = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.QualitySettings::get_vSyncCount_Injected");
-    auto setVSync6000 = ResolveSingle<SetIntFn>(resolveIcall, "UnityEngine.QualitySettings::set_vSyncCount_Injected");
-    auto getAa6000 = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.QualitySettings::get_antiAliasing_Injected");
-    auto setAa6000 = ResolveSingle<SetIntFn>(resolveIcall, "UnityEngine.QualitySettings::set_antiAliasing_Injected");
-    auto getShadow6000 = ResolveSingle<GetFloatFn>(resolveIcall, "UnityEngine.QualitySettings::get_shadowDistance_Injected");
-    auto getFps6000 = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.Application::get_targetFrameRate_Injected");
-    auto setFps6000 = ResolveSingle<SetIntFn>(resolveIcall, "UnityEngine.Application::set_targetFrameRate_Injected");
-
-    auto getQualityLevelDirect = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.QualitySettings::GetQualityLevel");
-    auto getVSyncDirect = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.QualitySettings::get_vSyncCount");
-    auto setVSyncDirect = ResolveSingle<SetIntFn>(resolveIcall, "UnityEngine.QualitySettings::set_vSyncCount");
-    auto getAaDirect = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.QualitySettings::get_antiAliasing");
-    auto setAaDirect = ResolveSingle<SetIntFn>(resolveIcall, "UnityEngine.QualitySettings::set_antiAliasing");
-    auto getShadowDirect = ResolveSingle<GetFloatFn>(resolveIcall, "UnityEngine.QualitySettings::get_shadowDistance");
-    auto getFpsDirect = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.Application::get_targetFrameRate");
-    auto setFpsDirect = ResolveSingle<SetIntFn>(resolveIcall, "UnityEngine.Application::set_targetFrameRate");
-
-    const uint32_t injectedHits =
-        (getQualityLevel6000 ? 1u : 0u) +
-        (getVSync6000 ? 1u : 0u) +
-        (setVSync6000 ? 1u : 0u) +
-        (getAa6000 ? 1u : 0u) +
-        (setAa6000 ? 1u : 0u) +
-        (getShadow6000 ? 1u : 0u) +
-        (getFps6000 ? 1u : 0u) +
-        (setFps6000 ? 1u : 0u);
-
-    const uint32_t directHits =
-        (getQualityLevelDirect ? 1u : 0u) +
-        (getVSyncDirect ? 1u : 0u) +
-        (setVSyncDirect ? 1u : 0u) +
-        (getAaDirect ? 1u : 0u) +
-        (setAaDirect ? 1u : 0u) +
-        (getShadowDirect ? 1u : 0u) +
-        (getFpsDirect ? 1u : 0u) +
-        (setFpsDirect ? 1u : 0u);
-
-    Il2CppQualityAbiMode selectedMode = abiOverride;
-    if (selectedMode == Il2CppQualityAbiMode::Unknown) {
-        if (injectedHits > 0u) {
-            selectedMode = Il2CppQualityAbiMode::Marshalled6000;
-        } else if (directHits > 0u) {
-            selectedMode = Il2CppQualityAbiMode::Direct2018To2023;
-        } else {
-            api_ = nullptr;
-            return Il2CppQualityStatus::MissingExport;
-        }
-    }
-
-    if (selectedMode == Il2CppQualityAbiMode::Marshalled6000) {
-        getQualityLevel_ = getQualityLevel6000 ? getQualityLevel6000 : getQualityLevelDirect;
-        getVSyncCount_ = getVSync6000 ? getVSync6000 : getVSyncDirect;
-        setVSyncCount_ = setVSync6000 ? setVSync6000 : setVSyncDirect;
-        getAntiAliasing_ = getAa6000 ? getAa6000 : getAaDirect;
-        setAntiAliasing_ = setAa6000 ? setAa6000 : setAaDirect;
-        getShadowDistance_ = getShadow6000 ? getShadow6000 : getShadowDirect;
-        getTargetFrameRate_ = getFps6000 ? getFps6000 : getFpsDirect;
-        setTargetFrameRate_ = setFps6000 ? setFps6000 : setFpsDirect;
-    } else {
-        getQualityLevel_ = getQualityLevelDirect;
-        getVSyncCount_ = getVSyncDirect;
-        setVSyncCount_ = setVSyncDirect;
-        getAntiAliasing_ = getAaDirect;
-        setAntiAliasing_ = setAaDirect;
-        getShadowDistance_ = getShadowDirect;
-        getTargetFrameRate_ = getFpsDirect;
-        setTargetFrameRate_ = setFpsDirect;
-    }
-
-    diagnostics_.abiMode = selectedMode;
-    diagnostics_.hasGetQualityLevel = (getQualityLevel_ != nullptr);
-    diagnostics_.hasGetVSyncCount = (getVSyncCount_ != nullptr);
-    diagnostics_.hasSetVSyncCount = (setVSyncCount_ != nullptr);
-    diagnostics_.hasGetAntiAliasing = (getAntiAliasing_ != nullptr);
-    diagnostics_.hasSetAntiAliasing = (setAntiAliasing_ != nullptr);
-    diagnostics_.hasGetShadowDistance = (getShadowDistance_ != nullptr);
-    diagnostics_.hasGetTargetFrameRate = (getTargetFrameRate_ != nullptr);
-    diagnostics_.hasSetTargetFrameRate = (setTargetFrameRate_ != nullptr);
-
-    diagnostics_.resolvedIcallCount =
-        (diagnostics_.hasGetQualityLevel ? 1u : 0u) +
-        (diagnostics_.hasGetVSyncCount ? 1u : 0u) +
-        (diagnostics_.hasSetVSyncCount ? 1u : 0u) +
-        (diagnostics_.hasGetAntiAliasing ? 1u : 0u) +
-        (diagnostics_.hasSetAntiAliasing ? 1u : 0u) +
-        (diagnostics_.hasGetShadowDistance ? 1u : 0u) +
-        (diagnostics_.hasGetTargetFrameRate ? 1u : 0u) +
-        (diagnostics_.hasSetTargetFrameRate ? 1u : 0u);
+    StaticIcalls calls(resolveIcall, abiOverride);
+    diagnostics_.hasGetQualityLevel = calls.Bind(getQualityLevel_, "UnityEngine.QualitySettings::GetQualityLevel");
+    diagnostics_.hasGetVSyncCount = calls.Bind(getVSyncCount_, "UnityEngine.QualitySettings::get_vSyncCount");
+    diagnostics_.hasSetVSyncCount = calls.Bind(setVSyncCount_, "UnityEngine.QualitySettings::set_vSyncCount");
+    diagnostics_.hasGetAntiAliasing = calls.Bind(getAntiAliasing_, "UnityEngine.QualitySettings::get_antiAliasing");
+    diagnostics_.hasSetAntiAliasing = calls.Bind(setAntiAliasing_, "UnityEngine.QualitySettings::set_antiAliasing");
+    diagnostics_.hasGetShadowDistance = calls.Bind(getShadowDistance_, "UnityEngine.QualitySettings::get_shadowDistance");
+    diagnostics_.hasGetTargetFrameRate = calls.Bind(getTargetFrameRate_, "UnityEngine.Application::get_targetFrameRate");
+    diagnostics_.hasSetTargetFrameRate = calls.Bind(setTargetFrameRate_, "UnityEngine.Application::set_targetFrameRate");
+    diagnostics_.abiMode = calls.selected;
+    diagnostics_.resolvedIcallCount = calls.count;
 
     diagnostics_.supportsTelemetry =
         diagnostics_.hasGetQualityLevel ||
@@ -217,42 +130,14 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::ReadTelemetry(
     if (!diagnostics_.supportsTelemetry) return Il2CppQualityStatus::MissingExport;
 
     Il2CppQualityTelemetry snap{};
-    if (getQualityLevel_) {
-        if (!SehRead(&snap.qualityLevel, getQualityLevel_)) {
-            diagnostics_.readFaults++;
-            return Il2CppQualityStatus::ReadFault;
-        }
-        snap.hasQualityLevel = true;
+    if (!ReadOptional(getQualityLevel_, snap.qualityLevel, snap.hasQualityLevel) ||
+        !ReadOptional(getVSyncCount_, snap.vSyncCount, snap.hasVSyncCount) ||
+        !ReadOptional(getAntiAliasing_, snap.antiAliasing, snap.hasAntiAliasing) ||
+        !ReadOptional(getTargetFrameRate_, snap.targetFrameRate, snap.hasTargetFrameRate) ||
+        !ReadOptional(getShadowDistance_, snap.shadowDistance, snap.hasShadowDistance)) {
+        ++diagnostics_.readFaults;
+        return Il2CppQualityStatus::ReadFault;
     }
-    if (getVSyncCount_) {
-        if (!SehRead(&snap.vSyncCount, getVSyncCount_)) {
-            diagnostics_.readFaults++;
-            return Il2CppQualityStatus::ReadFault;
-        }
-        snap.hasVSyncCount = true;
-    }
-    if (getAntiAliasing_) {
-        if (!SehRead(&snap.antiAliasing, getAntiAliasing_)) {
-            diagnostics_.readFaults++;
-            return Il2CppQualityStatus::ReadFault;
-        }
-        snap.hasAntiAliasing = true;
-    }
-    if (getTargetFrameRate_) {
-        if (!SehRead(&snap.targetFrameRate, getTargetFrameRate_)) {
-            diagnostics_.readFaults++;
-            return Il2CppQualityStatus::ReadFault;
-        }
-        snap.hasTargetFrameRate = true;
-    }
-    if (getShadowDistance_) {
-        if (!SehRead(&snap.shadowDistance, getShadowDistance_)) {
-            diagnostics_.readFaults++;
-            return Il2CppQualityStatus::ReadFault;
-        }
-        snap.hasShadowDistance = true;
-    }
-
     *outTelemetry = snap;
     diagnostics_.totalTelemetryReads++;
     return Il2CppQualityStatus::Ok;
