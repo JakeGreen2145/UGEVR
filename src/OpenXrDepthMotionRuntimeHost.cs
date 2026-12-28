@@ -44,35 +44,21 @@ namespace Ugevr
         private readonly bool sessionMode;
         private readonly Action<string> logInfo;
         private readonly Action<string> logWarning;
-        private IntPtr retainedD3D12SubmitQueue;
-        private IDisposable retainedD3D12SubmitQueueLease;
-        private OpenXrDepthSubmitDiagnostics lastDiagnostics;
-        private bool active;
-        private bool draining;
-        private bool stopped;
-        private bool faultLogged;
+        DepthSubmitQueue coordinatorQueue;
+        OpenXrDepthSubmitDiagnostics lastDiagnostics;
+        GpuFeatureLifetime lifetime;
 
-        private OpenXrDepthMotionRuntimeHost(
-            OpenXrDepthMotionBridge activeBridge,
-            OpenXrDepthBackendApi api,
-            bool isSessionMode,
-            IntPtr d3d12SubmitQueue,
-            IDisposable d3d12SubmitQueueLease,
-            Action<string> infoLogger,
-            Action<string> warningLogger)
+        OpenXrDepthMotionRuntimeHost(OpenXrDepthMotionBridge bridge, in OpenXrDepthMotionPrerequisites options,
+            bool session, Action<string> info, Action<string> warn)
         {
-            bridge = activeBridge;
-            backendApi = api;
-            sessionMode = isSessionMode;
-            // In sessionMode, OpenXrDepthMotionBridge owns and disposes the D3D12 queue lease.
-            retainedD3D12SubmitQueue = (!isSessionMode && api == OpenXrDepthBackendApi.D3D12) ? d3d12SubmitQueue : IntPtr.Zero;
-            retainedD3D12SubmitQueueLease = (!isSessionMode && api == OpenXrDepthBackendApi.D3D12) ? d3d12SubmitQueueLease : null;
-            logInfo = infoLogger;
-            logWarning = warningLogger;
-            active = true;
-            draining = false;
-            stopped = false;
-            faultLogged = false;
+            this.bridge = bridge;
+            backendApi = options.BackendApi;
+            sessionMode = session;
+            // Session binds transfer custody to the bridge instead.
+            if (!session && backendApi == OpenXrDepthBackendApi.D3D12)
+                coordinatorQueue.Replace(options.D3D12SubmitQueue, options.D3D12SubmitQueueLease);
+            logInfo = info;
+            logWarning = warn;
         }
 
         // Zero-cost when disabled (0 B alloc, 0 P/Invokes).
@@ -89,407 +75,163 @@ namespace Ugevr
             return probe.TryDiscoverExtensions(xrExtensionProperties, propertyCount, out support);
         }
 
-        public static OpenXrDepthMotionRuntimeHost TryStart(
-            bool optInEnabled,
-            OpenXrDepthMotionPrerequisites prerequisites,
-            IOpenXrDepthMotionAbiTransport customTransport,
-            Action<string> logInfo,
-            Action<string> logWarning)
+        public static OpenXrDepthMotionRuntimeHost TryStart(bool optInEnabled,
+            OpenXrDepthMotionPrerequisites prerequisites, IOpenXrDepthMotionAbiTransport customTransport,
+            Action<string> logInfo, Action<string> logWarning) =>
+            optInEnabled ? Start(prerequisites, false, customTransport, logInfo, logWarning) : null;
+
+        public static OpenXrDepthMotionRuntimeHost TryStartSession(bool optInEnabled,
+            OpenXrDepthMotionPrerequisites prerequisites, IOpenXrDepthMotionAbiTransport customTransport,
+            Action<string> logInfo, Action<string> logWarning) =>
+            optInEnabled ? Start(prerequisites, true, customTransport, logInfo, logWarning) : null;
+
+        static string MissingRequirement(in OpenXrDepthMotionPrerequisites options, bool session)
         {
-            if (!optInEnabled) return null;
-            if (!ValidateCommonPrerequisites(prerequisites, logWarning)) return null;
+            if (!options.DepthExtensionEnabled) return "missing_depth_extension";
+            bool d3d12 = options.BackendApi == OpenXrDepthBackendApi.D3D12;
+            if (!d3d12 && options.BackendApi != OpenXrDepthBackendApi.D3D11) return "unsupported_backend";
+            if (options.NativeDevice == IntPtr.Zero) return "missing_native_device";
+            if (d3d12 && options.D3D12SubmitQueue == IntPtr.Zero) return "missing_d3d12_submit_queue";
+            if (d3d12 && options.D3D12SubmitQueueLease == null) return "missing_d3d12_submit_queue_lease";
+            if (session && options.XrSession == 0) return "missing_xr_session";
+            if (session && options.DepthSwapchain == 0) return "missing_depth_swapchain";
+            return null;
+        }
 
-            var bridge = new OpenXrDepthMotionBridge(true, customTransport);
-            var cfg = new OpenXrDepthSubmitConfig
+        static OpenXrDepthMotionRuntimeHost Start(in OpenXrDepthMotionPrerequisites options, bool session,
+            IOpenXrDepthMotionAbiTransport transport, Action<string> info, Action<string> warn)
+        {
+            var missing = MissingRequirement(options, session);
+            if (missing != null)
             {
-                Enabled = 1u,
-                DepthExtensionEnabled = 1u,
-                SpaceWarpExtensionEnabled = prerequisites.SpaceWarpExtensionEnabled ? 1u : 0u,
-                ExpectedWidth = prerequisites.ExpectedWidth,
-                ExpectedHeight = prerequisites.ExpectedHeight,
-                MinSceneDrawCalls = prerequisites.MinSceneDrawCalls,
-            };
+                GpuFeatureLifetime.SafeLog(warn, "OPENXR_DEPTH_SUBMIT_DISABLED reason=" + missing + " backend=" + options.BackendApi);
+                return null;
+            }
 
-            bool ok = prerequisites.BackendApi == OpenXrDepthBackendApi.D3D11
-                ? bridge.InitializeD3D11(prerequisites.NativeDevice, ref cfg)
-                : bridge.InitializeD3D12(prerequisites.NativeDevice, ref cfg);
-
+            bool spaceWarp = options.SpaceWarpExtensionEnabled && (!session || options.MotionSwapchain != 0);
+            var bridge = new OpenXrDepthMotionBridge(true, transport);
+            bool d3d11 = options.BackendApi == OpenXrDepthBackendApi.D3D11;
+            bool ok;
+            if (session)
+            {
+                var binding = new OpenXrDepthSessionBinding
+                {
+                    OptInEnabled = 1, DepthExtensionEnabled = 1, SpaceWarpExtensionEnabled = spaceWarp ? 1u : 0u,
+                    ExpectedWidth = options.ExpectedWidth, ExpectedHeight = options.ExpectedHeight,
+                    MinSceneDrawCalls = options.MinSceneDrawCalls, XrSession = options.XrSession,
+                    DepthSwapchain = options.DepthSwapchain, MotionSwapchain = spaceWarp ? options.MotionSwapchain : 0
+                };
+                ok = d3d11 ? bridge.SessionBindD3D11(options.NativeDevice, ref binding)
+                    : bridge.SessionBindD3D12(options.NativeDevice, options.D3D12SubmitQueue, options.D3D12SubmitQueueLease, ref binding);
+            }
+            else
+            {
+                var config = new OpenXrDepthSubmitConfig
+                {
+                    Enabled = 1, DepthExtensionEnabled = 1, SpaceWarpExtensionEnabled = spaceWarp ? 1u : 0u,
+                    ExpectedWidth = options.ExpectedWidth, ExpectedHeight = options.ExpectedHeight,
+                    MinSceneDrawCalls = options.MinSceneDrawCalls
+                };
+                ok = d3d11 ? bridge.InitializeD3D11(options.NativeDevice, ref config)
+                    : bridge.InitializeD3D12(options.NativeDevice, ref config);
+            }
             if (!ok)
             {
-                if (logWarning != null)
-                {
-                    logWarning("OPENXR_DEPTH_SUBMIT_DISABLED reason=" + MapFailureReason(bridge.LastStatus) +
-                        " backend=" + prerequisites.BackendApi +
-                        " status=" + bridge.LastStatus);
-                }
+                GpuFeatureLifetime.SafeLog(warn, "OPENXR_DEPTH_SUBMIT_DISABLED reason=" + MapFailureReason(bridge.LastStatus) +
+                    " backend=" + options.BackendApi + " status=" + bridge.LastStatus);
                 return null;
             }
 
-            if (logInfo != null)
-            {
-                logInfo("OPENXR_DEPTH_SUBMIT_ENABLED backend=" + prerequisites.BackendApi +
-                    " depth=1 spaceWarp=" + (prerequisites.SpaceWarpExtensionEnabled ? "1" : "0"));
-            }
-
-            return new OpenXrDepthMotionRuntimeHost(
-                bridge,
-                prerequisites.BackendApi,
-                false,
-                prerequisites.D3D12SubmitQueue,
-                prerequisites.D3D12SubmitQueueLease,
-                logInfo,
-                logWarning);
+            var host = new OpenXrDepthMotionRuntimeHost(bridge, options, session, info, warn);
+            GpuFeatureLifetime.SafeLog(info, (session ? "OPENXR_DEPTH_SUBMIT_SESSION_ENABLED" : "OPENXR_DEPTH_SUBMIT_ENABLED") +
+                " backend=" + options.BackendApi + " depth=1 spaceWarp=" + (spaceWarp ? "1" : "0"));
+            return host;
         }
 
-        // Starts the session-provider path (UgevrDepth_SessionBindD3D11 / SessionBindD3D12).
-        // Zero-cost when disabled (0 B alloc, 0 P/Invokes). Fails closed on any missing
-        // OpenXR extension, device, session, swapchain, or D3D12 submit queue + custody lease.
-        public static OpenXrDepthMotionRuntimeHost TryStartSession(
-            bool optInEnabled,
-            OpenXrDepthMotionPrerequisites prerequisites,
-            IOpenXrDepthMotionAbiTransport customTransport,
-            Action<string> logInfo,
-            Action<string> logWarning)
+        public bool Active => lifetime.Active;
+        public bool Draining => lifetime.Draining;
+        public bool Stopped => lifetime.Stopped;
+        public bool SessionMode => sessionMode;
+        public int LastStatus => bridge.LastStatus;
+        public OpenXrDepthBackendApi BackendApi => backendApi;
+        public IntPtr RetainedD3D12SubmitQueue => sessionMode ? bridge.RetainedSessionD3D12Queue : coordinatorQueue.Pointer;
+        public bool HasRetainedD3D12QueueLease => sessionMode ? bridge.HasRetainedSessionD3D12QueueLease : coordinatorQueue.Retained;
+        public OpenXrDepthSubmitDiagnostics LastDiagnostics => lastDiagnostics;
+
+        // Reused projection views need stale provider-owned nodes detached
+        // even after the host stops accepting frame work.
+        bool CanAssemble(OpenXrDepthBackendApi api, IntPtr views)
         {
-            if (!optInEnabled) return null;
-            if (!ValidateCommonPrerequisites(prerequisites, logWarning)) return null;
-
-            if (prerequisites.XrSession == 0UL)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("OPENXR_DEPTH_SUBMIT_DISABLED reason=missing_xr_session backend=" +
-                        prerequisites.BackendApi);
-                }
-                return null;
-            }
-
-            if (prerequisites.DepthSwapchain == 0UL)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("OPENXR_DEPTH_SUBMIT_DISABLED reason=missing_depth_swapchain backend=" +
-                        prerequisites.BackendApi);
-                }
-                return null;
-            }
-
-            bool spaceWarpEnabled = prerequisites.SpaceWarpExtensionEnabled && prerequisites.MotionSwapchain != 0UL;
-            var bridge = new OpenXrDepthMotionBridge(true, customTransport);
-            var binding = new OpenXrDepthSessionBinding
-            {
-                OptInEnabled = 1u,
-                DepthExtensionEnabled = 1u,
-                SpaceWarpExtensionEnabled = spaceWarpEnabled ? 1u : 0u,
-                ExpectedWidth = prerequisites.ExpectedWidth,
-                ExpectedHeight = prerequisites.ExpectedHeight,
-                MinSceneDrawCalls = prerequisites.MinSceneDrawCalls,
-                XrSession = prerequisites.XrSession,
-                DepthSwapchain = prerequisites.DepthSwapchain,
-                MotionSwapchain = spaceWarpEnabled ? prerequisites.MotionSwapchain : 0UL,
-            };
-
-            bool ok = prerequisites.BackendApi == OpenXrDepthBackendApi.D3D11
-                ? bridge.SessionBindD3D11(prerequisites.NativeDevice, ref binding)
-                : bridge.SessionBindD3D12(
-                    prerequisites.NativeDevice,
-                    prerequisites.D3D12SubmitQueue,
-                    prerequisites.D3D12SubmitQueueLease,
-                    ref binding);
-
-            if (!ok)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("OPENXR_DEPTH_SUBMIT_DISABLED reason=" + MapFailureReason(bridge.LastStatus) +
-                        " backend=" + prerequisites.BackendApi +
-                        " status=" + bridge.LastStatus);
-                }
-                return null;
-            }
-
-            if (logInfo != null)
-            {
-                logInfo("OPENXR_DEPTH_SUBMIT_SESSION_ENABLED backend=" + prerequisites.BackendApi +
-                    " depth=1 spaceWarp=" + (spaceWarpEnabled ? "1" : "0"));
-            }
-
-            return new OpenXrDepthMotionRuntimeHost(
-                bridge,
-                prerequisites.BackendApi,
-                true,
-                prerequisites.D3D12SubmitQueue,
-                prerequisites.D3D12SubmitQueueLease,
-                logInfo,
-                logWarning);
+            if (!sessionMode || backendApi != api) return false;
+            if (Active) return true;
+            if (api == OpenXrDepthBackendApi.D3D11) bridge.TryDetachSessionD3D11Layers(views);
+            else bridge.TryDetachSessionD3D12Layers(views);
+            return false;
         }
 
-        private static bool ValidateCommonPrerequisites(
-            OpenXrDepthMotionPrerequisites prerequisites,
-            Action<string> logWarning)
-        {
-            if (!prerequisites.DepthExtensionEnabled)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("OPENXR_DEPTH_SUBMIT_DISABLED reason=missing_depth_extension backend=" +
-                        prerequisites.BackendApi);
-                }
-                return false;
-            }
-
-            if (prerequisites.BackendApi != OpenXrDepthBackendApi.D3D11 &&
-                prerequisites.BackendApi != OpenXrDepthBackendApi.D3D12)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("OPENXR_DEPTH_SUBMIT_DISABLED reason=unsupported_backend backend=" +
-                        prerequisites.BackendApi);
-                }
-                return false;
-            }
-
-            if (prerequisites.NativeDevice == IntPtr.Zero)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("OPENXR_DEPTH_SUBMIT_DISABLED reason=missing_native_device backend=" +
-                        prerequisites.BackendApi);
-                }
-                return false;
-            }
-
-            if (prerequisites.BackendApi == OpenXrDepthBackendApi.D3D12 &&
-                prerequisites.D3D12SubmitQueue == IntPtr.Zero)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("OPENXR_DEPTH_SUBMIT_DISABLED reason=missing_d3d12_submit_queue backend=" +
-                        prerequisites.BackendApi);
-                }
-                return false;
-            }
-
-            if (prerequisites.BackendApi == OpenXrDepthBackendApi.D3D12 &&
-                prerequisites.D3D12SubmitQueueLease == null)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("OPENXR_DEPTH_SUBMIT_DISABLED reason=missing_d3d12_submit_queue_lease backend=" +
-                        prerequisites.BackendApi);
-                }
-                return false;
-            }
-
-            return true;
-        }
-
-        public bool Active { get { return active; } }
-        public bool Draining { get { return draining; } }
-        public bool Stopped { get { return stopped; } }
-        public bool SessionMode { get { return sessionMode; } }
-        public int LastStatus { get { return bridge.LastStatus; } }
-        public OpenXrDepthBackendApi BackendApi { get { return backendApi; } }
-        public IntPtr RetainedD3D12SubmitQueue
-        {
-            get { return sessionMode ? bridge.RetainedSessionD3D12Queue : retainedD3D12SubmitQueue; }
-        }
-        public bool HasRetainedD3D12QueueLease
-        {
-            get { return sessionMode ? bridge.HasRetainedSessionD3D12QueueLease : (retainedD3D12SubmitQueueLease != null); }
-        }
-        public OpenXrDepthSubmitDiagnostics LastDiagnostics { get { return lastDiagnostics; } }
-
-        // Zero-allocation steady-state D3D11 projection-layer assembly.
-        // On inactive or draining frames with valid reused projectionViews2,
-        // invokes detach-only cleanup so any stale provider-owned nodes are unlinked.
-        public bool TryAssembleD3D11Layers(
-            ref OpenXrDepthD3D11AssembleInput input,
-            IntPtr projectionViews2,
+        public bool TryAssembleD3D11Layers(ref OpenXrDepthD3D11AssembleInput input, IntPtr projectionViews2,
             out OpenXrDepthAttachResult result)
         {
-            if (!sessionMode || backendApi != OpenXrDepthBackendApi.D3D11)
-            {
-                result = default(OpenXrDepthAttachResult);
-                return false;
-            }
-            if (!active || draining)
-            {
-                result = default(OpenXrDepthAttachResult);
-                if (projectionViews2 != IntPtr.Zero)
-                    bridge.TryDetachSessionD3D11Layers(projectionViews2);
-                return false;
-            }
-            return bridge.TrySessionAssembleD3D11Layers(ref input, projectionViews2, out result);
+            result = default;
+            return CanAssemble(OpenXrDepthBackendApi.D3D11, projectionViews2) &&
+                bridge.TrySessionAssembleD3D11Layers(ref input, projectionViews2, out result);
         }
 
-        // Zero-allocation steady-state D3D12 projection-layer assembly.
-        // On inactive or draining frames with valid reused projectionViews2,
-        // invokes detach-only cleanup so any stale provider-owned nodes are unlinked.
-        public bool TryAssembleD3D12Layers(
-            ulong activeSession,
-            ulong frameGeneration,
-            ulong frameNumber,
-            long displayTime,
-            IntPtr projectionViews2,
-            out OpenXrDepthAttachResult result)
+        public bool TryAssembleD3D12Layers(ulong activeSession, ulong frameGeneration, ulong frameNumber,
+            long displayTime, IntPtr projectionViews2, out OpenXrDepthAttachResult result)
         {
-            if (!sessionMode || backendApi != OpenXrDepthBackendApi.D3D12)
-            {
-                result = default(OpenXrDepthAttachResult);
-                return false;
-            }
-            if (!active || draining)
-            {
-                result = default(OpenXrDepthAttachResult);
-                if (projectionViews2 != IntPtr.Zero)
-                    bridge.TryDetachSessionD3D12Layers(projectionViews2);
-                return false;
-            }
-            return bridge.TrySessionAssembleD3D12Layers(
-                activeSession, frameGeneration, frameNumber, displayTime, projectionViews2, out result);
+            result = default;
+            return CanAssemble(OpenXrDepthBackendApi.D3D12, projectionViews2) &&
+                bridge.TrySessionAssembleD3D12Layers(activeSession, frameGeneration, frameNumber, displayTime, projectionViews2, out result);
         }
 
-        // Zero-allocation steady-state tick when active or inactive.
         public bool Tick()
         {
-            if (!active || draining) return false;
-            bool ok = sessionMode
-                ? bridge.TrySessionReadDiagnostics(out lastDiagnostics)
-                : bridge.TryReadDiagnostics(out lastDiagnostics);
-            if (ok) return true;
-
-            if (!bridge.Available)
-            {
-                active = false;
-                if (!faultLogged)
-                {
-                    faultLogged = true;
-                    if (logWarning != null)
-                    {
-                        logWarning("OPENXR_DEPTH_SUBMIT_FAULT reason=bridge_unavailable backend=" +
-                            backendApi + " status=" + bridge.LastStatus);
-                    }
-                }
-            }
+            if (!Active) return false;
+            if (bridge.ReadDiagnostics(sessionMode, out lastDiagnostics)) return true;
+            if (!bridge.Available && lifetime.Fault() && logWarning != null)
+                GpuFeatureLifetime.SafeLog(logWarning, "OPENXR_DEPTH_SUBMIT_FAULT reason=bridge_unavailable backend=" +
+                    backendApi + " status=" + LastStatus);
             return false;
         }
 
-        // Retryable shutdown using the retained D3D12 submit queue (or IntPtr.Zero for D3D11).
-        public bool TryShutdown(uint timeoutMs, string reason)
-        {
-            return TryShutdown(RetainedD3D12SubmitQueue, timeoutMs, reason);
-        }
+        public bool TryShutdown(uint timeoutMs, string reason) => TryShutdown(IntPtr.Zero, timeoutMs, reason);
 
-        // Retryable shutdown. Quiesces active polling immediately; for D3D12,
-        // always resolves to the retained submit queue (never passing IntPtr.Zero)
-        // and clears the retained queue + lease only after proven drain completion.
         public bool TryShutdown(IntPtr d3d12SubmitQueue, uint timeoutMs, string reason)
         {
-            if (stopped) return true;
-            active = false;
-
-            IntPtr effectiveQueue = IntPtr.Zero;
-            if (backendApi == OpenXrDepthBackendApi.D3D12)
+            if (!lifetime.BeginShutdown()) return Stopped;
+            bool released = false;
+            try
             {
-                effectiveQueue = d3d12SubmitQueue != IntPtr.Zero ? d3d12SubmitQueue : RetainedD3D12SubmitQueue;
-                if (effectiveQueue == IntPtr.Zero)
+                IntPtr queue = IntPtr.Zero;
+                if (backendApi == OpenXrDepthBackendApi.D3D12)
+                    queue = d3d12SubmitQueue != IntPtr.Zero ? d3d12SubmitQueue : RetainedD3D12SubmitQueue;
+
+                reason = reason ?? "shutdown";
+                bool missing = backendApi == OpenXrDepthBackendApi.D3D12 && queue == IntPtr.Zero;
+                if (missing || !bridge.Shutdown(sessionMode, queue, timeoutMs, true, out var idle))
                 {
-                    draining = true;
-                    if (logWarning != null)
-                    {
-                        logWarning("OPENXR_DEPTH_SUBMIT_DRAIN_INCOMPLETE reason=" + (reason ?? "shutdown") +
-                            " backend=" + backendApi +
-                            " status=" + OpenXrDepthMotionBridge.StatusDrainIncomplete);
-                    }
+                    GpuFeatureLifetime.SafeLog(logWarning, "OPENXR_DEPTH_SUBMIT_DRAIN_INCOMPLETE reason=" + reason +
+                        " backend=" + backendApi + " status=" + (missing ? OpenXrDepthMotionBridge.StatusDrainIncomplete : LastStatus));
                     return false;
                 }
-            }
 
-            if (sessionMode)
-            {
-                if (bridge.TrySessionShutdown(effectiveQueue, timeoutMs))
+                released = true;
+                if (sessionMode) bridge.ReleaseSessionQueue();
+                else coordinatorQueue.Replace();
+                if (idle.HasValue && !sessionMode)
                 {
-                    draining = false;
-                    stopped = true;
-                    if (logInfo != null)
-                    {
-                        logInfo("OPENXR_DEPTH_SUBMIT_STOPPED reason=" + (reason ?? "shutdown") +
-                            " backend=" + backendApi +
-                            " frames=" + lastDiagnostics.FramesPrepared +
-                            " depth=" + lastDiagnostics.DepthSubmissions +
-                            " spaceWarp=" + lastDiagnostics.SpaceWarpSubmissions);
-                    }
-                    return true;
+                    lastDiagnostics = idle.Value;
+                    GpuFeatureLifetime.SafeLog(logInfo, "OPENXR_DEPTH_SUBMIT_STOPPED_CONFIRMED_IDLE reason=" + reason +
+                        " backend=" + backendApi + " status=" + LastStatus);
                 }
-
-                draining = true;
-                if (logWarning != null)
-                {
-                    logWarning("OPENXR_DEPTH_SUBMIT_DRAIN_INCOMPLETE reason=" + (reason ?? "shutdown") +
-                        " backend=" + backendApi +
-                        " status=" + bridge.LastStatus);
-                }
-                return false;
-            }
-
-            if (bridge.TryShutdown(effectiveQueue, timeoutMs))
-            {
-                draining = false;
-                stopped = true;
-                ReleaseRetainedQueueLease();
-                if (logInfo != null)
-                {
-                    logInfo("OPENXR_DEPTH_SUBMIT_STOPPED reason=" + (reason ?? "shutdown") +
-                        " backend=" + backendApi +
-                        " frames=" + lastDiagnostics.FramesPrepared +
-                        " depth=" + lastDiagnostics.DepthSubmissions +
-                        " spaceWarp=" + lastDiagnostics.SpaceWarpSubmissions);
-                }
+                else
+                    GpuFeatureLifetime.SafeLog(logInfo, "OPENXR_DEPTH_SUBMIT_STOPPED reason=" + reason +
+                        " backend=" + backendApi + " frames=" + lastDiagnostics.FramesPrepared +
+                        " depth=" + lastDiagnostics.DepthSubmissions + " spaceWarp=" + lastDiagnostics.SpaceWarpSubmissions);
                 return true;
             }
-
-            // Preserve queue custody and retry state on ANY failed shutdown unless
-            // native diagnostics explicitly confirm zero pending/quarantined work
-            // and an inactive backend.
-            OpenXrDepthSubmitDiagnostics confirmDiag;
-            if (bridge.TryReadDiagnostics(out confirmDiag) &&
-                confirmDiag.Active == 0u &&
-                confirmDiag.HasUnprovenGpuWork == 0u &&
-                confirmDiag.InFlightCopyResources == 0UL)
-            {
-                lastDiagnostics = confirmDiag;
-                draining = false;
-                stopped = true;
-                ReleaseRetainedQueueLease();
-                if (logInfo != null)
-                {
-                    logInfo("OPENXR_DEPTH_SUBMIT_STOPPED_CONFIRMED_IDLE reason=" + (reason ?? "shutdown") +
-                        " backend=" + backendApi +
-                        " status=" + bridge.LastStatus);
-                }
-                return true;
-            }
-
-            draining = true;
-            if (logWarning != null)
-            {
-                logWarning("OPENXR_DEPTH_SUBMIT_DRAIN_INCOMPLETE reason=" + (reason ?? "shutdown") +
-                    " backend=" + backendApi +
-                    " status=" + bridge.LastStatus);
-            }
-            return false;
-        }
-
-        private void ReleaseRetainedQueueLease()
-        {
-            retainedD3D12SubmitQueue = IntPtr.Zero;
-            IDisposable lease = retainedD3D12SubmitQueueLease;
-            retainedD3D12SubmitQueueLease = null;
-            if (lease != null)
-            {
-                lease.Dispose();
-            }
+            finally { lifetime.FinishShutdown(released); }
         }
 
         private static string MapFailureReason(int status)
