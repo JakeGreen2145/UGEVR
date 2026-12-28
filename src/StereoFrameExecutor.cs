@@ -1,8 +1,31 @@
-using System;
-using UnityEngine;
-
 namespace Ugevr
 {
+    // Unity cameras and direct IL2CPP targets use the same admission points.
+    // Keep both the owner and mutable pass on the stack across callbacks.
+    internal interface IStereoPair<T>
+    {
+        bool Ready(ref T state);
+        bool Draw(ref T state, int index);
+    }
+
+    internal static class StereoPair
+    {
+        internal static bool Execute<TOwner, T>(ref TOwner owner, ref T state)
+            where TOwner : struct, IStereoPair<T>
+        {
+            return owner.Ready(ref state) &&
+                owner.Draw(ref state, 0) && owner.Ready(ref state) &&
+                owner.Draw(ref state, 1) && owner.Ready(ref state);
+        }
+    }
+}
+
+#if !UGEVR_DIRECT_IL2CPP
+namespace Ugevr
+{
+    using System;
+    using UnityEngine;
+
     internal interface IStereoWorkTiming
     {
         void BeginStereoFrameWork();
@@ -127,19 +150,25 @@ namespace Ugevr
             if (left == right) return false;
             bool accepted = true;
             CheckTargets(left, right, ref accepted);
-            // Both target validation and route preparation can run game code.
-            if (!accepted || !Ready(ref pass, left, right)) return false;
-            for (int index = 0; index < 2; ++index)
-            {
-                if (!pass.Draw(index, index == 0 ? left : right, this)) return false;
-                if (!Ready(ref pass, left, right)) return false;
-            }
-            return true;
+            if (!accepted) return false;
+            var targets = new UnityPair<T> { frame = this, left = left, right = right };
+            return StereoPair.Execute(ref targets, ref pass);
         }
 
-        bool Ready<T>(ref T pass, RenderTexture left, RenderTexture right) where T : struct, IStereoEyePass
+        struct UnityPair<T> : IStereoPair<T> where T : struct, IStereoEyePass
         {
-            return pass.Current && left && right && left.IsCreated() && right.IsCreated() && PairCurrent();
+            internal StereoFrameExecutor frame;
+            internal RenderTexture left, right;
+
+            public bool Ready(ref T pass)
+            {
+                return pass.Current && left && right && left.IsCreated() && right.IsCreated() && frame.PairCurrent();
+            }
+
+            public bool Draw(ref T pass, int index)
+            {
+                return pass.Draw(index, index == 0 ? left : right, frame);
+            }
         }
 
         internal SrpCoordinatorRuntimeHost.EyeLease BeginEye(int index, Camera camera, bool preparedCamera = false)
@@ -154,3 +183,4 @@ namespace Ugevr
         public void Dispose() { pair.Dispose(); }
     }
 }
+#endif

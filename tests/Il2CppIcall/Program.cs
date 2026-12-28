@@ -70,6 +70,8 @@ static class Program
         public bool StripCameraRender;
         public bool StripSetProjectionMatrix;
         public int FailRenderOnCallNumber;
+        public int ReplaceLeftAfter = -1;
+        public bool ReplaceLeftOnCreate, ReplaceLeftOnRestore;
         public Il2CppStatus FailResetProjectionStatus = Il2CppStatus.Ok;
         public float NativeFov = 70f;
         public Il2CppVec3 Pos = new Il2CppVec3(1f, 2f, 3f);
@@ -109,7 +111,13 @@ static class Program
         public Il2CppStatus ComponentGetTransform(IntPtr component, out IntPtr transform) { transform = (IntPtr)0x200; return Il2CppStatus.Ok; }
         public Il2CppStatus CameraGetMain(out IntPtr camera) { camera = (IntPtr)0x100; return Il2CppStatus.Ok; }
         public Il2CppStatus CameraGetTargetTexture(IntPtr camera, out IntPtr texture) { texture = CurrentTargetTexture; return Il2CppStatus.Ok; }
-        public Il2CppStatus CameraSetTargetTexture(IntPtr camera, IntPtr texture) { CurrentTargetTexture = texture; SetTargetCount++; return Il2CppStatus.Ok; }
+        public Il2CppStatus CameraSetTargetTexture(IntPtr camera, IntPtr texture)
+        {
+            CurrentTargetTexture = texture;
+            SetTargetCount++;
+            if (ReplaceLeftOnRestore && texture == (IntPtr)0xBEEF) ReplaceLeftAfter = 0;
+            return Il2CppStatus.Ok;
+        }
         unsafe Il2CppMat4 ComputeAutoView()
         {
             var m = MakeDiagMatrix(1f, 1f, 1f, 1f);
@@ -192,6 +200,7 @@ static class Program
         public Il2CppStatus RenderTextureCreate(IntPtr renderTexture, out bool created)
         {
             if (renderTexture == (IntPtr)0x302) RightRtCreated = true;
+            if (ReplaceLeftOnCreate) ReplaceLeftAfter = 0;
             created = true;
             return Il2CppStatus.Ok;
         }
@@ -207,7 +216,8 @@ static class Program
         }
         public Il2CppStatus TextureGetNativeTexturePtr(IntPtr texture, out IntPtr nativePtr)
         {
-            nativePtr = texture == (IntPtr)0x302 ? (IntPtr)0x6666 : (IntPtr)0x5555;
+            bool replaced = ReplaceLeftAfter >= 0 && RenderCount >= ReplaceLeftAfter;
+            nativePtr = texture == (IntPtr)0x302 || replaced ? (IntPtr)0x6666 : (IntPtr)0x5555;
             return Il2CppStatus.Ok;
         }
         public Il2CppStatus TextureGetWidth(IntPtr texture, out int width)
@@ -353,6 +363,23 @@ static class Program
             Check(outProjUnspec.Status == Il2CppStatus.InvalidArgument && outProjUnspec.RestoredCleanly &&
                   transport.SetTargetCount == 0 && transport.RenderCount == 0,
                 "Unspecified projection restore mode must fail closed before mutation");
+        }
+
+        // Target wrappers stay distinct even when the underlying textures alias.
+        foreach (var (transport, after) in new[] {
+            (new StubTransport { ReplaceLeftAfter = 0 }, 0),
+            (new StubTransport { ReplaceLeftOnCreate = true }, 0),
+            (new StubTransport { ReplaceLeftAfter = 1 }, 1),
+            (new StubTransport { ReplaceLeftAfter = 2 }, 2),
+            (new StubTransport { ReplaceLeftOnRestore = true }, 2)
+        })
+        {
+            transport.CurrentTargetTexture = (IntPtr)0xBEEF;
+            using var client = new Il2CppIcallClient(transport);
+            var outcome = new Il2CppStereoEyeDriver(client).RenderStereoPair(Request());
+            Check(outcome.Status != Il2CppStatus.Ok && outcome.RestoredCleanly &&
+                  transport.RenderCount == after && transport.CurrentTargetTexture == (IntPtr)0xBEEF &&
+                  (after > 0 || transport.SetTargetCount == 0), "stale direct stereo targets advanced");
         }
 
         // 1. Automatic camera (ResetToAutomatic / ResetToAutomatic): renders both eyes, resets both explicit flags,
