@@ -198,7 +198,15 @@ namespace Ugevr
         long releaseCount;
         long faultCount;
 
-        public bool IsReady => !disposed && bridge != null && bridge.IsValid && shadowMapPropId >= 0;
+        public bool IsReady
+        {
+            get
+            {
+                if (disposed || bridge == null || shadowMapPropId < 0) return false;
+                try { return bridge.IsValid; }
+                catch { return false; }
+            }
+        }
         public bool HasCapturedShadowMaps => !disposed && hasCapturedShadowMaps && capturedTexture != null;
         public bool HasBoundRightEye => !disposed && hasBoundRightEye;
         public int CapturedCascadeCount => capturedCascadeCount;
@@ -236,15 +244,25 @@ namespace Ugevr
 
         public bool CaptureLeftEyeShadows(int cascadeCount)
         {
-            if (!IsReady || cascadeCount <= 0 || cascadeCount > StereoShadowCascadePlanner.MaxCascades)
+            try
             {
+                if (!IsReady || cascadeCount <= 0 || cascadeCount > StereoShadowCascadePlanner.MaxCascades)
+                {
+                    hasCapturedShadowMaps = false;
+                    capturedCascadeCount = 0;
+                    return false;
+                }
+
+                if (hasBoundRightEye || hasPriorSnapshot)
+                    ReleaseCapturedShadows();
+            }
+            catch
+            {
+                ++faultCount;
                 hasCapturedShadowMaps = false;
                 capturedCascadeCount = 0;
                 return false;
             }
-
-            if (hasBoundRightEye || hasPriorSnapshot)
-                ReleaseCapturedShadows();
 
             try
             {

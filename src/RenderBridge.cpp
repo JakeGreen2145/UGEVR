@@ -255,6 +255,9 @@ EXPORT void TestSetPresentHookTargetSwapChain(void* swapChain) {
 EXPORT void TestSetPresentHookCompanionWindow(void* hwnd) {
     PresentHook().SetCompanionWindow(static_cast<HWND>(hwnd));
 }
+EXPORT int TestIsPresentHookSelfPinned() {
+    return PresentHook().IsSelfPinnedForExternalChain() ? 1 : 0;
+}
 EXPORT int TestInstallDummyPresentHook() {
     return PresentHook().InstallViaDummySwapChain() ? 1 : 0;
 }

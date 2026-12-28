@@ -485,8 +485,36 @@ static class SrpCoordinatorRuntimeHostChecks
             bool lateDisposeThrew = false;
             try { lateThrowingHost.Dispose(); }
             catch { lateDisposeThrew = true; }
-            check(!lateDisposeThrew && !lateThrowingHost.Active,
-                "Dispose isolates throwing IsSuppressed getter and still completes teardown");
+            check(!lateDisposeThrew && !lateThrowingHost.Active && lateThrowingSuppressor.RestoreCalls == 1,
+                "Dispose isolates throwing IsSuppressed getter, still attempts RestoreRightEyeShadows, and completes teardown");
+
+            // 12. Regression: Throwing external shadow bridge during CreateForUnity and left-eye capture fails closed without escaping.
+            var initThrowingBridge = new ThrowingShadowGlobalBridge { ThrowOnPropertyToId = true };
+            var okSuppressor = new ThrowingShadowSuppressor { ThrowOnReady = false, ThrowOnSuppressed = false, ThrowOnRestore = false };
+            bool createThrew = false;
+            SrpCoordinatorRuntimeHost safeInitHost = null;
+            try
+            {
+                safeInitHost = SrpCoordinatorRuntimeHost.CreateForUnity(
+                    new SrpCoordinatorConfig(true, false, false, true),
+                    shadowGlobalBridge: initThrowingBridge,
+                    shadowPassSuppressor: okSuppressor);
+            }
+            catch { createThrew = true; }
+            check(!createThrew && safeInitHost != null && !safeInitHost.ShadowBridgeReady,
+                "CreateForUnity catches throwing external shadow bridge constructor and fails closed");
+            if (safeInitHost != null) safeInitHost.Dispose();
+
+            var lateBridge = new ThrowingShadowGlobalBridge();
+            var lateHandoff = new UnitySrpShadowMapHandoff(lateBridge, SrpShadowPropertyProfile.Urp);
+            lateBridge.ThrowOnIsValid = true;
+            bool captureThrew = false;
+            bool captured = false;
+            try { captured = lateHandoff.CaptureLeftEyeShadows(4); }
+            catch { captureThrew = true; }
+            check(!captureThrew && !captured && !lateHandoff.IsReady,
+                "UnitySrpShadowMapHandoff catches late throwing bridge.IsValid during IsReady and CaptureLeftEyeShadows");
+            lateHandoff.Dispose();
         }
         finally
         {
@@ -498,9 +526,31 @@ static class SrpCoordinatorRuntimeHostChecks
     {
         public bool ThrowOnReady = true;
         public bool ThrowOnSuppressed = true;
+        public bool ThrowOnRestore = true;
+        public int RestoreCalls;
         public bool IsReady { get { if (ThrowOnReady) throw new InvalidOperationException("hook IsReady boom"); return true; } }
         public bool IsSuppressed { get { if (ThrowOnSuppressed) throw new InvalidOperationException("hook IsSuppressed boom"); return true; } }
-        public bool SuppressRightEyeShadows(UnityEngine.Camera rightEyeCamera) { throw new InvalidOperationException("hook Suppress boom"); }
-        public void RestoreRightEyeShadows() { throw new InvalidOperationException("hook Restore boom"); }
+        public bool SuppressRightEyeShadows(UnityEngine.Camera rightEyeCamera) { return true; }
+        public void RestoreRightEyeShadows()
+        {
+            ++RestoreCalls;
+            if (ThrowOnRestore) throw new InvalidOperationException("hook Restore boom");
+        }
+    }
+
+    sealed class ThrowingShadowGlobalBridge : ISrpShadowGlobalBridge
+    {
+        public bool ThrowOnIsValid;
+        public bool ThrowOnPropertyToId;
+        public bool IsValid { get { if (ThrowOnIsValid) throw new InvalidOperationException("bridge IsValid boom"); return true; } }
+        public int PropertyToId(string name) { if (ThrowOnPropertyToId) throw new InvalidOperationException("bridge PropertyToId boom"); return 1; }
+        public object GetGlobalTexture(int propertyId) => null;
+        public void SetGlobalTexture(int propertyId, object texture) { }
+        public bool CopyShadowTexture(object sourceTexture, ref object capturedTarget) => false;
+        public void ReleaseShadowTexture(ref object capturedTarget) { capturedTarget = null; }
+        public bool TryReadGlobalMatrixArray(int propertyId, ShadowMatrix4x4[] destination, out int count) { count = 0; return false; }
+        public void SetGlobalMatrixArray(int propertyId, ShadowMatrix4x4[] matrices, int count) { }
+        public ShadowVector4 GetGlobalVector(int propertyId) => default(ShadowVector4);
+        public void SetGlobalVector(int propertyId, ShadowVector4 value) { }
     }
 }

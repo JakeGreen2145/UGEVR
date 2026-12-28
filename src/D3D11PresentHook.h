@@ -104,6 +104,10 @@ public:
             pacingOverrideEnabled_.load(std::memory_order_acquire);
     }
 
+    bool IsSelfPinnedForExternalChain() const {
+        return selfPinned_.load(std::memory_order_acquire);
+    }
+
     void SetTargetSwapChain(IDXGISwapChain* swapChain) {
         targetSwapChain_.store(static_cast<void*>(swapChain), std::memory_order_release);
     }
@@ -401,7 +405,9 @@ private:
     struct CompanionWindowSearch {
         DWORD pid;
         HWND unityWindow;
+        int unityCount;
         HWND fallbackWindow;
+        int fallbackCount;
         using GetWindowThreadProcessIdFn = DWORD (WINAPI*)(HWND, LPDWORD);
         using GetClassNameWFn = int (WINAPI*)(HWND, LPWSTR, int);
         using IsWindowVisibleFn = BOOL (WINAPI*)(HWND);
@@ -421,12 +427,16 @@ private:
         wchar_t className[64]{};
         const int len = ctx->getClassNameW(hwnd, className, 64);
         if (len > 0 && wcscmp(className, L"UnityWndClass") == 0) {
-            ctx->unityWindow = hwnd;
-            return FALSE;
+            ++ctx->unityCount;
+            if (ctx->unityCount == 1) ctx->unityWindow = hwnd;
+            else ctx->unityWindow = nullptr;
+            return TRUE;
         }
-        if (!ctx->fallbackWindow && ctx->isWindowVisible(hwnd) && ctx->getWindow(hwnd, GW_OWNER) == nullptr) {
+        if (ctx->isWindowVisible(hwnd) && ctx->getWindow(hwnd, GW_OWNER) == nullptr) {
             if (len <= 0 || _wcsicmp(className, L"STATIC") != 0) {
-                ctx->fallbackWindow = hwnd;
+                ++ctx->fallbackCount;
+                if (ctx->fallbackCount == 1) ctx->fallbackWindow = hwnd;
+                else ctx->fallbackWindow = nullptr;
             }
         }
         return TRUE;
@@ -449,10 +459,14 @@ private:
             return nullptr;
         }
         CompanionWindowSearch search{
-            GetCurrentProcessId(), nullptr, nullptr, getWinPid, getClassNameW, isWindowVisible, getWindow
+            GetCurrentProcessId(), nullptr, 0, nullptr, 0, getWinPid, getClassNameW, isWindowVisible, getWindow
         };
         enumWindows(&EnumCompanionWindowProc, reinterpret_cast<LPARAM>(&search));
-        return search.unityWindow ? search.unityWindow : search.fallbackWindow;
+        // Fail closed on multi-window ambiguity so an auxiliary swapchain can never
+        // be misidentified as Unity's companion window.
+        if (search.unityCount == 1) return search.unityWindow;
+        if (search.unityCount > 1) return nullptr;
+        return search.fallbackCount == 1 ? search.fallbackWindow : nullptr;
     }
 
     static bool IsLiveWindow(HWND hwnd) {
@@ -628,6 +642,17 @@ private:
         return true;
     }
 
+    void PinSelfModuleLocked() {
+        if (selfPinned_.load(std::memory_order_acquire)) return;
+        HMODULE selfMod = nullptr;
+        if (GetModuleHandleExW(
+                GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
+                reinterpret_cast<LPCWSTR>(&D3D11PresentHook::DetourPresent<0>),
+                &selfMod)) {
+            selfPinned_.store(true, std::memory_order_release);
+        }
+    }
+
     void UninstallLocked() {
         for (size_t i = 0; i < kMaxSlots; ++i) {
             VtableSlot& slot = slots_[i];
@@ -656,6 +681,7 @@ private:
             if (!VirtualProtect(slot.slotAddr, sizeof(void*), PAGE_READWRITE, &oldProtect)) {
                 slot.patched = false;
                 slot.chainedExternally = true;
+                PinSelfModuleLocked();
                 if (slot.pinnedModule) { FreeLibrary(slot.pinnedModule); slot.pinnedModule = nullptr; }
                 continue;
             }
@@ -668,8 +694,12 @@ private:
 
             slot.patched = false;
             // If another hook chained on top of us, prev != detourFn and the CAS
-            // safely left their hook intact; remember we remain in their chain.
+            // safely left their hook intact; pin our bridge DLL so their retained
+            // jump target can never become unmapped.
             slot.chainedExternally = (prev != reinterpret_cast<void*>(slot.detourFn));
+            if (slot.chainedExternally) {
+                PinSelfModuleLocked();
+            }
             if (slot.pinnedModule) {
                 FreeLibrary(slot.pinnedModule);
                 slot.pinnedModule = nullptr;
@@ -802,6 +832,7 @@ private:
     std::atomic<bool> active_{false};
     std::atomic<bool> installedAtomic_{false};
     std::atomic<bool> installFailed_{false};
+    std::atomic<bool> selfPinned_{false};
     std::atomic<bool> pendingPostPresentHandoff_{false};
     std::atomic<void*> targetDevice_{nullptr};
     std::atomic<DWORD> targetThread_{0};

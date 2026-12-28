@@ -282,6 +282,7 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
     auto installImageVtable = Load<int (*)(void**)>(dll, "TestInstallImageBackedVtable");
     auto setTargetSc = Load<void (*)(void*)>(dll, "TestSetPresentHookTargetSwapChain");
     auto setCompanionHwnd = Load<void (*)(void*)>(dll, "TestSetPresentHookCompanionWindow");
+    auto isSelfPinned = Load<int (*)()>(dll, "TestIsPresentHookSelfPinned");
     auto installDummy = Load<int (*)()>(dll, "TestInstallDummyPresentHook");
     auto uninstall = Load<void (*)()>(dll, "TestUninstallPresentHook");
     auto setHandoffCb = Load<void (*)(void (__cdecl*)(void*), void*)>(dll, "TestSetPostPresentHandoffCallback");
@@ -540,23 +541,42 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
     Check(mock.calls.size() == 1 && mock.calls[0].syncInterval == 0 && handoffCalls() == handoffsBeforeAux + 1,
           "companion swapchain receives queued handoff after aux swapchain");
 
-    // Verify companion-HWND matching when targetSwapChain is cleared (auto-discovery mode).
+    // Verify actual production companion-window auto-discovery (targetSwapChain == nullptr, companionWindow == nullptr):
+    // 1) A single visible unowned non-STATIC window is uniquely discovered.
+    // 2) Two visible unowned non-STATIC windows are rejected (fail-closed) as ambiguous.
+    HWND autoMainHwnd = createWindowExW(0, L"BUTTON", L"", WS_POPUP | WS_VISIBLE, -32000, -32000, 8, 8, nullptr, nullptr, nullptr, nullptr);
+    Check(autoMainHwnd != nullptr, "create single visible unowned window for production discovery");
+    mock.outputWindow = autoMainHwnd;
     setTargetSc(nullptr);
-    setCompanionHwnd(mock.outputWindow);
+    setCompanionHwnd(nullptr);
     frame(18, 12); event(0); event(1);
     auxSameDeviceMock.calls.clear(); mock.calls.clear();
-    Check(static_cast<IDXGISwapChain*>(&auxSameDeviceMock)->Present(1, 0) == S_OK, "hwnd-filtered aux present");
+    Check(static_cast<IDXGISwapChain*>(&auxSameDeviceMock)->Present(1, 0) == S_OK, "auto-discovered aux present");
     Check(auxSameDeviceMock.calls.size() == 1 && auxSameDeviceMock.calls[0].syncInterval == 1 &&
           auxSameDeviceMock.calls[0].flags == 0 && handoffCalls() == handoffsBeforeAux + 1,
-          "auxiliary HWND swapchain is bypassed under companion-window filtering");
-    Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "hwnd-filtered companion present");
+          "auxiliary HWND swapchain is bypassed under production companion-window discovery");
+    Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "auto-discovered companion present");
     Check(mock.calls.size() == 1 && mock.calls[0].syncInterval == 0 && handoffCalls() == handoffsBeforeAux + 2,
-          "matching companion HWND swapchain is paced and receives handoff");
+          "production discovery uniquely matches single visible unowned companion window");
+
+    // Create a second visible unowned window so discovery becomes ambiguous and must fail closed.
+    HWND autoAmbiguousHwnd = createWindowExW(0, L"BUTTON", L"", WS_POPUP | WS_VISIBLE, -32000, -32000, 8, 8, nullptr, nullptr, nullptr, nullptr);
+    Check(autoAmbiguousHwnd != nullptr, "create second visible unowned window for ambiguity check");
+    setCompanionHwnd(nullptr);
+    frame(18, 13); event(0); event(1);
+    mock.calls.clear(); auxSameDeviceMock.calls.clear();
+    Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "ambiguous multi-window present");
+    Check(mock.calls.size() == 1 && mock.calls[0].syncInterval == 1 && mock.calls[0].flags == 0 &&
+          handoffCalls() == handoffsBeforeAux + 2,
+          "ambiguous multi-window discovery fails closed without pacing or consuming handoff");
+    destroyWindow(autoAmbiguousHwnd);
+    destroyWindow(autoMainHwnd);
+    mock.outputWindow = mainTestHwnd;
     setTargetSc(static_cast<IDXGISwapChain*>(&mock));
     setCompanionHwnd(nullptr);
 
     // 14c. Failed Present (DXGI_ERROR_WAS_STILL_DRAWING / DXGI_ERROR_DEVICE_REMOVED) never invokes PostPresentHandoff.
-    frame(18, 13); event(0); event(1);
+    frame(18, 14); event(0); event(1);
     const uint64_t handoffsBeforeFailedPresent = handoffCalls();
     mock.presentHr = DXGI_ERROR_WAS_STILL_DRAWING;
     mock.calls.clear(); events.clear();
@@ -573,7 +593,7 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
           "subsequent S_OK Present delivers preserved PostPresentHandoff");
 
     // 14d. Reversible pacing release leaves PostPresentHandoff working while restoring desktop syncInterval.
-    frame(18, 14); event(0); event(1);
+    frame(18, 15); event(0); event(1);
     Check(setPacingEnabled(0) == 0 && getPacingEnabled() == 0, "release managed pacing ownership");
     mock.calls.clear();
     Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "present after pacing release");
@@ -583,7 +603,7 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
     Check(setPacingEnabled(1) == 1, "re-enable pacing for drain test");
 
     // 15. Drain (event 3) clears pending handoff, pacing override, deactivates, and atomically restores vtable slot 8.
-    frame(18, 15); event(0); event(1);
+    frame(18, 16); event(0); event(1);
     const uint64_t handoffsBeforeDrain = handoffCalls();
     event(3);
     Check(hookStatus() == 0 && getPacingEnabled() == 0, "drain deactivates present hook and pacing override");
@@ -615,6 +635,8 @@ static void CheckD3D11PresentHook(HMODULE dll, ID3D11Device* device) {
     event(3); // Drain while third-party hook sits above us.
     Check(vtable[8] == reinterpret_cast<void*>(&ThirdPartyChainedPresent),
           "CAS uninstall preserves third-party hook sitting on top");
+    Check(isSelfPinned() == 1,
+          "externally chained detour pins bridge DLL to guarantee detour lifetime");
     mock.calls.clear();
     Check(static_cast<IDXGISwapChain*>(&mock)->Present(1, 0) == S_OK, "chained passthrough after drain");
     Check(gThirdPartyCalls == 1 && mock.calls.size() == 1 &&

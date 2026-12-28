@@ -342,12 +342,20 @@ namespace Ugevr
                 bool shadowCaptureOk = false;
                 if (hasShadowSink && scope.ShadowDecision.Action == ShadowEyeAction.RenderAndCapture)
                 {
-                    if (unityShadowSink != null)
-                        shadowCaptureOk = unityShadowSink.CommitLeftEyeCapture();
-                    else if (directShadowHandoff != null)
-                        shadowCaptureOk = directShadowHandoff.CaptureLeftEyeShadows(shadowCascadeCount);
-                    else
-                        shadowCaptureOk = true;
+                    try
+                    {
+                        if (unityShadowSink != null)
+                            shadowCaptureOk = unityShadowSink.CommitLeftEyeCapture();
+                        else if (directShadowHandoff != null)
+                            shadowCaptureOk = directShadowHandoff.CaptureLeftEyeShadows(shadowCascadeCount);
+                        else
+                            shadowCaptureOk = true;
+                    }
+                    catch (Exception ex)
+                    {
+                        owner.TripFault("CommitLeftEyeCapture", ex);
+                        return;
+                    }
                 }
                 owner.CommitLeftEyeIfAuthorized(
                     hasCullingSink ? scope.CullDecision.Action : StereoCullAction.FallbackPerEyeCull,
@@ -452,6 +460,7 @@ namespace Ugevr
         UnityShadowCascadeSink activeUnityShadowSink;
         ulong lastCommittedCullToken;
         UnitySrpShadowMapHandoff activeShadowHandoff;
+        bool rightEyeShadowsSuppressed;
 
         public SrpCoordinatorConfig Config => config;
         public SrpStereoPipelineCoordinator Coordinator => coordinator;
@@ -748,8 +757,16 @@ namespace Ugevr
                         var profile = chokepoint.Descriptor.Kind == RenderPipelineKind.HighDefinition
                             ? SrpShadowPropertyProfile.Hdrp
                             : SrpShadowPropertyProfile.Urp;
-                        shadowHandoff = new UnitySrpShadowMapHandoff(bridge, profile);
-                        ownsHandoff = true;
+                        try
+                        {
+                            shadowHandoff = new UnitySrpShadowMapHandoff(bridge, profile);
+                            ownsHandoff = true;
+                        }
+                        catch
+                        {
+                            shadowHandoff = null;
+                            ownsHandoff = false;
+                        }
                     }
                 }
             }
@@ -767,8 +784,16 @@ namespace Ugevr
                 }
                 if (cullBridgeValid)
                 {
-                    cullConsumer = new UnitySrpRightEyeCullConsumer(cullBridge);
-                    ownsCullConsumer = true;
+                    try
+                    {
+                        cullConsumer = new UnitySrpRightEyeCullConsumer(cullBridge);
+                        ownsCullConsumer = true;
+                    }
+                    catch
+                    {
+                        cullConsumer = null;
+                        ownsCullConsumer = false;
+                    }
                 }
             }
             var stackClassifier = SrpCameraStackClassifier.CreateForUnity();
@@ -1237,13 +1262,20 @@ namespace Ugevr
                         bool suppressed = false;
                         try
                         {
-                            suppressed = hostShadowPassSuppressor != null &&
-                                         hostShadowPassSuppressor.SuppressRightEyeShadows(camera);
+                            if (hostShadowPassSuppressor != null)
+                            {
+                                rightEyeShadowsSuppressed = true;
+                                suppressed = hostShadowPassSuppressor.SuppressRightEyeShadows(camera);
+                            }
                         }
                         catch
                         {
+                            rightEyeShadowsSuppressed = false;
                             if (hostShadowPassSuppressor != null)
-                                hostShadowPassSuppressor.RestoreRightEyeShadows();
+                            {
+                                try { hostShadowPassSuppressor.RestoreRightEyeShadows(); }
+                                catch { }
+                            }
                             coordinator.ShadowController.RevertRightEyeReuse();
                             directHandoff.ReleaseCapturedShadows();
                             activeShadowHandoff = null;
@@ -1252,8 +1284,12 @@ namespace Ugevr
                         }
                         if (!suppressed)
                         {
+                            rightEyeShadowsSuppressed = false;
                             if (hostShadowPassSuppressor != null)
-                                hostShadowPassSuppressor.RestoreRightEyeShadows();
+                            {
+                                try { hostShadowPassSuppressor.RestoreRightEyeShadows(); }
+                                catch { }
+                            }
                             coordinator.ShadowController.RevertRightEyeReuse();
                             directHandoff.ReleaseCapturedShadows();
                             activeShadowHandoff = null;
@@ -1268,8 +1304,12 @@ namespace Ugevr
                         }
                         catch
                         {
+                            rightEyeShadowsSuppressed = false;
                             if (hostShadowPassSuppressor != null)
-                                hostShadowPassSuppressor.RestoreRightEyeShadows();
+                            {
+                                try { hostShadowPassSuppressor.RestoreRightEyeShadows(); }
+                                catch { }
+                            }
                             coordinator.ShadowController.RevertRightEyeReuse();
                             directHandoff.ReleaseCapturedShadows();
                             activeShadowHandoff = null;
@@ -1278,8 +1318,12 @@ namespace Ugevr
                         }
                         if (!bound)
                         {
+                            rightEyeShadowsSuppressed = false;
                             if (hostShadowPassSuppressor != null)
-                                hostShadowPassSuppressor.RestoreRightEyeShadows();
+                            {
+                                try { hostShadowPassSuppressor.RestoreRightEyeShadows(); }
+                                catch { }
+                            }
                             coordinator.ShadowController.RevertRightEyeReuse();
                             directHandoff.ReleaseCapturedShadows();
                             activeShadowHandoff = null;
@@ -1870,6 +1914,7 @@ namespace Ugevr
                         }
                         if (directShadowHandoff != null)
                         {
+                            rightEyeShadowsSuppressed = false;
                             if (hostShadowPassSuppressor != null)
                                 hostShadowPassSuppressor.RestoreRightEyeShadows();
                             directShadowHandoff.ReleaseCapturedShadows();
@@ -2210,14 +2255,20 @@ namespace Ugevr
                 try { sink.ReleaseCapturedShadows(); }
                 catch { }
             }
+            bool shouldRestoreShadows = rightEyeShadowsSuppressed;
+            rightEyeShadowsSuppressed = false;
             if (hostShadowPassSuppressor != null)
             {
-                try
+                if (!shouldRestoreShadows)
                 {
-                    if (hostShadowPassSuppressor.IsSuppressed)
-                        hostShadowPassSuppressor.RestoreRightEyeShadows();
+                    try { shouldRestoreShadows = hostShadowPassSuppressor.IsSuppressed; }
+                    catch { shouldRestoreShadows = true; }
                 }
-                catch { }
+                if (shouldRestoreShadows)
+                {
+                    try { hostShadowPassSuppressor.RestoreRightEyeShadows(); }
+                    catch { }
+                }
             }
             var handoff = activeShadowHandoff;
             activeShadowHandoff = null;
