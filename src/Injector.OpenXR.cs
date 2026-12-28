@@ -66,6 +66,13 @@ public partial class Injector
             bool standalone = route.Name != SessionRoute.OpenVr;
             Action<bool> retire = standalone ? new Action<bool>(RetireOpenXR) : RetireOpenVr;
             Func<bool> drain = standalone ? new Func<bool>(DrainOpenXR) : null;
+#if UGEVR_MONO_D3D12
+            if (SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D12)
+            {
+                retire = RetireD3D12;
+                drain = DrainD3D12;
+            }
+#endif
             if (!callbacks.BeginSession(retire, drain, delegate {
                 resolved = ResolveSession(route);
 #if !UGEVR_V5_MONO
@@ -97,6 +104,10 @@ public partial class Injector
         }
         catch (Exception error)
         {
+#if UGEVR_MONO_D3D12
+            if (mono12 != null) FailD3D12(error, true);
+            else
+#endif
             if (openXRRequested) FailStandalone(error, true);
             else Fail(error, true);
         }

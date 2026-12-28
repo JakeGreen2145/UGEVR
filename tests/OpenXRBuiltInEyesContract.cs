@@ -5,7 +5,7 @@ using Host = Ugevr.OpenXRD3D11Host;
 using Xr = Ugevr.OpenXRD3D11Handoff;
 using Pass = Ugevr.OpenXRD3D11Scheduler.Pass;
 
-static class Contract
+static partial class Contract
 {
     static void Check(bool ok, string message) { if (!ok) throw new Exception(message); }
     static void Near(float actual, double expected)
@@ -478,6 +478,9 @@ static class Contract
 #if UGEVR_SRP_WARP_CONTRACT
         if (args.Length == 1 && args[0] == "srp-warp")
         {
+#if UGEVR_MONO_D3D12
+            MonoEyes(source, Host.sample);
+#endif
             SrpWarp(RenderPipelineKind.Universal, source, Host.sample);
             SrpWarp(RenderPipelineKind.HighDefinition, source, Host.sample);
             return;

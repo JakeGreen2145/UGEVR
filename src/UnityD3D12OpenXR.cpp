@@ -229,13 +229,14 @@ void XRState::RenderStep(UnityAdapter* adapter, int id, const Stereo& pair, uint
     if (step == XRStep::Start || step == XRStep::StartSteam || step == XRStep::StartSteamSrp) {
         try {
             sessionQueue = queue;
-            instance.emplace(counter, openxr::D3D12Instance::IsDepthHandoffEnvEnabled(), requestEyeGaze);
+            instance.emplace(counter, monoWarp.value_or(openxr::D3D12Instance::IsDepthHandoffEnvEnabled()),
+                             requestEyeGaze, monoWarp.value_or(false));
             if (!instance->Open(host.get, host.destroy) ||
                 !instance->CreateSession(adapter->Device(), queue, steam ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R8G8B8A8_UNORM,
                                          steam ? 2u : 1u))
                 return Stop();
             if (!steam && instance->Status().depthEnabled && instance->Status().spaceWarpEnabled &&
-                ResolveDepthMotionSubmitEnabledFromEnv()) {
+                monoWarp.value_or(ResolveDepthMotionSubmitEnabledFromEnv())) {
                 warp = std::make_shared<LiveSpaceWarp>(adapter->Device(), queue,
                     instance->Status().width, instance->Status().height);
                 if (!instance->AttachProjection(warp)) return Stop();

@@ -79,6 +79,15 @@ namespace Ugevr
         protected virtual bool SeparateEyes { get { return false; } }
         protected RigidPose AppAnchor { get; private set; }
         readonly Camera.CameraCallback onPreRenderCheck;
+        bool observing;
+        // A live producer can keep one subscription across draws. Combining
+        // delegates for each eye allocates whenever the game has listeners.
+        protected void ObserveDraws()
+        {
+            if (observing) return;
+            Camera.onPreRender += onPreRenderCheck;
+            observing = true;
+        }
         RenderTexture drawTarget;
         Matrix4x4 drawWorldToCamera, drawCulling, drawProjection;
         float drawNear, drawFar;
@@ -93,6 +102,11 @@ namespace Ugevr
 
         protected void DestroyEye()
         {
+            if (observing)
+            {
+                Camera.onPreRender -= onPreRenderCheck;
+                observing = false;
+            }
             if (owner) UnityEngine.Object.Destroy(owner);
             if (rightOwner) UnityEngine.Object.Destroy(rightOwner);
             owner = rightOwner = null;
@@ -362,7 +376,7 @@ namespace Ugevr
 
         void OnPreRenderCheck(Camera camera)
         {
-            if (camera == eye) drawObserved = drawObserved == 0 && DrawUnchanged() ? 1 : -1;
+            if (drawTarget && camera == eye) drawObserved = drawObserved == 0 && DrawUnchanged() ? 1 : -1;
         }
 
         bool Draw(int index, RenderTexture target, ref View view, StereoFrameExecutor frame)
@@ -387,9 +401,9 @@ namespace Ugevr
 
         bool IStereoCameraDraw<RenderTexture>.Render(int index, RenderTexture target, SrpCoordinatorRuntimeHost.EyeLease lease)
         {
-            Camera.onPreRender += onPreRenderCheck;
+            if (!observing) Camera.onPreRender += onPreRenderCheck;
             try { RenderEye(index, target, drawProjection); }
-            finally { Camera.onPreRender -= onPreRenderCheck; }
+            finally { if (!observing) Camera.onPreRender -= onPreRenderCheck; }
             return drawObserved == 1 && (!lease.Active || DrawUnchanged());
         }
     }

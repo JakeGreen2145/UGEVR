@@ -35,8 +35,11 @@ public partial class Injector
     ResolvedSession ResolveSession(SessionRoute route)
     {
         bool gamePreset = route.Name == SessionRoute.OpenVr && !String.IsNullOrEmpty(RuntimeSettings.Read(GamePreset.EnvironmentKey));
-        bool d3d11 = route.Name != SessionRoute.V5 &&
+        bool stereoApi = route.Name != SessionRoute.V5 &&
             SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11;
+#if UGEVR_MONO_D3D12
+        stereoApi |= SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D12;
+#endif
         string modeRaw = Preference("FoveatedRendering", "Mode",
             "auto, Off, Conservative, Balanced or Performance. " + FoveatedRenderingConfig.Description);
         configuredFoveatedRenderingRaw = modeRaw;
@@ -53,7 +56,7 @@ public partial class Injector
             "Minimum UV distance from the last shading-rate image center before updating it (0 to 0.1).").Value;
         bool? extendedOverride;
         suppressAutoSrp = gamePreset;
-        srpSelection = new RuntimeAutoDetect.Srp(RuntimeAutoDetect.Detect(UnityPipelineAccess.GetPipeline), gamePreset || !d3d11,
+        srpSelection = new RuntimeAutoDetect.Srp(RuntimeAutoDetect.Detect(UnityPipelineAccess.GetPipeline), gamePreset || !stereoApi,
             Setting("UseUniversalCameraPass", "Select the URP stereo route."),
             Setting("UseHighDefinitionCameraPass", "Select the HDRP stereo route."),
             configuredEnableSrpCoordinatorRaw, configuredEnableSrpStereoReuseRaw);
@@ -176,6 +179,9 @@ public partial class Injector
 
     void Update()
     {
+#if UGEVR_MONO_D3D12
+        if (mono12 != null) { callbacks.Update(); return; }
+#endif
         if (!callbacks.Update() || !callbacks.EnterWork()) return;
         try
         {
@@ -213,6 +219,9 @@ public partial class Injector
 
     void LateUpdate()
     {
+#if UGEVR_MONO_D3D12
+        if (mono12 != null) { PumpD3D12(); return; }
+#endif
         D3D11VrsCamera.PumpPendingCleanup();
         if (callbacks.Running)
         {
@@ -377,6 +386,10 @@ public partial class Injector
     {
         RestoreDesktopSuppressionSafely();
         SetDesktopLoop(false);
+#if UGEVR_MONO_D3D12
+        if (mono12 != null) { if (!callbacks.Stop()) callbacks.RetryDrain(); }
+        else
+#endif
         if (openXRRequested) StopOpenXR();
         else StopOpenVr(false);
     }
@@ -396,6 +409,10 @@ public partial class Injector
     {
         RestoreDesktopSuppressionSafely();
         SetDesktopLoop(false);
+#if UGEVR_MONO_D3D12
+        if (mono12 != null) { if (!callbacks.Stop()) callbacks.RetryDrain(); }
+        else
+#endif
         if (openXRRequested) StopOpenXR();
         else StopOpenVr(true);
         if (!FrameTimeTracker.DrainAsyncWrites(2000))
