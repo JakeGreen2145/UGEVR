@@ -1,7 +1,7 @@
 using System;
-using System.Threading;
 using Ugevr.Il2Cpp;
 using Ugevr.Il2CppTests;
+using static Ugevr.Il2CppTests.ClientContract;
 
 namespace Ugevr.Il2CppAudioListenerTests
 {
@@ -10,11 +10,6 @@ namespace Ugevr.Il2CppAudioListenerTests
         const uint kStripAll = 1u << 0;
         const uint kRejectRestoreWriteOnly = 1u << 3;
         const uint kStripIsActiveAndEnabled = 1u << 7;
-
-        static void Require(bool condition, string message)
-        {
-            if (!condition) throw new InvalidOperationException("ASSERT FAILED: " + message);
-        }
 
         static bool Near(float a, float b) => MathF.Abs(a - b) <= 1e-3f;
 
@@ -41,21 +36,11 @@ namespace Ugevr.Il2CppAudioListenerTests
             mock.ResetState(0u);
             using (var client = new Il2CppAudioListenerClient(runtimeDllPath))
             {
-                Require(client.LoadedAbiVersion == Il2CppAudioListenerClient.ExpectedAbiVersion, $"{label}: ABI mismatch");
-
-                UgevrIl2CppAudioInitParamsNative badVer = default;
-                badVer.StructSize = (uint)sizeof(UgevrIl2CppAudioInitParamsNative);
-                badVer.AbiVersion = 99u;
-                badVer.GameAssemblyModule = mock.Handle;
-                Require(client.InitializeRaw(ref badVer) == UgevrIl2CppAudioStatus.AbiVersionMismatch,
-                    $"{label}: expected AbiVersionMismatch");
-
-                UgevrIl2CppAudioInitParamsNative badSz = default;
-                badSz.StructSize = 16u;
-                badSz.AbiVersion = Il2CppAudioListenerClient.ExpectedAbiVersion;
-                badSz.GameAssemblyModule = mock.Handle;
-                Require(client.InitializeRaw(ref badSz) == UgevrIl2CppAudioStatus.StructSizeMismatch,
-                    $"{label}: expected StructSizeMismatch");
+                CheckHeaders(label, client.LoadedAbiVersion, Il2CppAudioListenerClient.ExpectedAbiVersion, 16u,
+                    client.InitializeRaw, (size, version) => new UgevrIl2CppAudioInitParamsNative
+                    {
+                        StructSize = size, AbiVersion = version, GameAssemblyModule = mock.Handle
+                    }, UgevrIl2CppAudioStatus.AbiVersionMismatch, UgevrIl2CppAudioStatus.StructSizeMismatch);
 
                 Require(client.Initialize(mock.Handle, UgevrIl2CppAudioAbiMode.Auto, marshalFn) == UgevrIl2CppAudioStatus.Ok,
                     $"{label}: Initialize failed");
@@ -94,32 +79,15 @@ namespace Ugevr.Il2CppAudioListenerTests
                     $"{label}: ReadListenerPose mismatch");
 
                 // Wrong-thread refusal + concurrent ReadDiagnostics.
-                UgevrIl2CppAudioStatus wtDisc = UgevrIl2CppAudioStatus.Ok;
-                UgevrIl2CppAudioStatus wtRead = UgevrIl2CppAudioStatus.Ok;
-                UgevrIl2CppAudioStatus wtSync = UgevrIl2CppAudioStatus.Ok;
-                UgevrIl2CppAudioStatus wtShut = UgevrIl2CppAudioStatus.Ok;
-                UgevrIl2CppAudioStatus bgDiagSt = UgevrIl2CppAudioStatus.Busy;
-                UgevrIl2CppAudioDiagnosticsNative bgDiag = default;
-                var bg = new Thread(() =>
-                {
-                    wtDisc = client.DiscoverActiveListener(out _);
-                    wtRead = client.ReadListenerPose(activeListener, out _);
-                    wtSync = client.SyncActiveListenerPose(in hmdPose);
-                    wtShut = client.Shutdown();
-                    bgDiagSt = client.ReadDiagnostics(out bgDiag);
-                });
-                bg.Start();
-                bg.Join();
-                Require(wtDisc == UgevrIl2CppAudioStatus.WrongThread &&
-                        wtRead == UgevrIl2CppAudioStatus.WrongThread &&
-                        wtSync == UgevrIl2CppAudioStatus.WrongThread &&
-                        wtShut == UgevrIl2CppAudioStatus.WrongThread,
-                    $"{label}: wrong-thread refusal failed");
-                Require(bgDiagSt == UgevrIl2CppAudioStatus.Ok && bgDiag.Initialized == 1 &&
+                CheckWorker(label, UgevrIl2CppAudioStatus.WrongThread,
+                    () => client.ReadDiagnostics(out var bgDiag) == UgevrIl2CppAudioStatus.Ok && bgDiag.Initialized == 1 &&
                         bgDiag.TrackedListenerCount == 1u &&
                         bgDiag.AbiMode == (isUnity6000 ? 2u : 1u) &&
                         bgDiag.SupportsDiscovery == 1 && bgDiag.SupportsReversibleSync == 1,
-                    $"{label}: concurrent ReadDiagnostics mismatch");
+                    () => client.DiscoverActiveListener(out _),
+                    () => client.ReadListenerPose(activeListener, out _),
+                    () => client.SyncActiveListenerPose(in hmdPose),
+                    client.Shutdown);
 
                 // 1,000-frame steady-state 0 B managed allocation check across Discover + SyncActive + Read + ReadDiagnostics.
                 for (int w = 0; w < 5; w++)
@@ -335,26 +303,6 @@ namespace Ugevr.Il2CppAudioListenerTests
             Console.WriteLine($"Il2CppAudioListenerClient live P/Invoke suite passed ({label}, 1000-frame 0 B allocs)");
         }
 
-        static int Main(string[] args)
-        {
-            if (args.Length < 3)
-            {
-                Console.Error.WriteLine("Usage: Il2CppAudioListener.exe <runtimeDll> <mock2021Dll> <mock6000Dll>");
-                return 2;
-            }
-
-            try
-            {
-                RunSuite(args[0], args[1], isUnity6000: false);
-                RunSuite(args[0], args[2], isUnity6000: true);
-                Console.WriteLine("All Il2CppAudioListenerClient live C#->C++ tests passed (Direct 2018-2023 + Unity 6000 _Injected)");
-                return 0;
-            }
-            catch (Exception ex)
-            {
-                Console.Error.WriteLine(ex.ToString());
-                return 1;
-            }
-        }
+        static int Main(string[] args) => RunBoth(args, "Il2CppAudioListener", RunSuite);
     }
 }

@@ -37,12 +37,14 @@ public partial class Injector
 
     HiddenAreaMeshPass BindHiddenArea()
     {
-        var pipeline = srpCamera == null ? RenderPipelineKind.BuiltIn : srpCamera.Pipeline;
         bool requested = Config.Bind("Rendering", "HiddenAreaMesh", true,
             "Pre-fill depth in lens-hidden regions when the runtime supplies an occlusion mesh. Restart required.").Value;
         resolved.BindHiddenArea(requested);
-        return new HiddenAreaMeshPass(openXRRequested, requested,
-            message => Logger.LogInfo(message), pipeline);
+        return new HiddenAreaMeshPass(openXRRequested, resolved.HiddenArea,
+            message => Logger.LogInfo(message), resolved.Pipeline.Kind)
+        {
+            ReportAvailability = resolved.ReportHiddenArea
+        };
     }
 
     void BindDesktopSuppression(bool? profile = null)

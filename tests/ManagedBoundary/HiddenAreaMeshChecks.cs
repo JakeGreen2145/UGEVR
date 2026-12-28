@@ -93,6 +93,19 @@ static class HiddenAreaMeshChecks
 
     internal static void Run(Action<bool,string> check)
     {
+        var passes = new HiddenAreaSrp.DepthPasses();
+        var forward = new object();
+        var deferred = new object();
+        passes.Track(forward, true);
+        passes.Track(deferred, true);
+        check(!passes.Take(new object()) && passes.Take(deferred) && !passes.Take(deferred),
+            "Only matching depth passes execute once, independent of order");
+        passes.Track(forward, false);
+        check(!passes.Take(forward), "A pooled pass reassigned to another camera loses eye ownership");
+        passes.Track(forward, true);
+        passes = default;
+        check(!passes.Take(forward), "Culled depth passes expire with the eye");
+
         var runtime = new Runtime();
         var target = new RenderTexture();
         var camera = new Camera { targetTexture = target };
@@ -167,6 +180,19 @@ static class HiddenAreaMeshChecks
             check(camera.Clean && current.Disposed && current.Mesh.Destroyed && current.Material.Destroyed &&
                 current.Material.shader.Destroyed, "teardown while attached");
         }
+        using (pass.Begin(camera, target, 0))
+        {
+            bool refused = false;
+            try { pass.RebindPipeline(RenderPipelineKind.HighDefinition, true); }
+            catch (InvalidOperationException) { refused = true; }
+            check(refused && !camera.Clean, "Pipeline changes cannot interrupt an active mask lease");
+        }
+        pass.RebindPipeline(RenderPipelineKind.CustomSrp, false);
+        int queries = runtime.Queries;
+        using (pass.Begin(camera, target, 0)) check(camera.Clean && runtime.Queries == queries, "Unsupported pipeline suspends mask reads");
+        pass.RebindPipeline(RenderPipelineKind.BuiltIn, true);
+        using (pass.Begin(camera, target, 0)) check(!camera.Clean, "Mask resumes on the replacement pipeline");
+        pass.Dispose();
         camera.ThrowOnGBuffer = true;
         using (pass.Begin(camera, target, 0)) check(camera.Clean, "partial attachment rolls back");
         pass.Dispose();

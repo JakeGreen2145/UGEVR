@@ -22,8 +22,9 @@ namespace Ugevr
 
         internal readonly D3D11NvapiVrsRuntimeHost Host;
         readonly Action<string> warn;
-        readonly bool srp;
-        readonly bool extendedBuiltIn;
+        bool srp, suspended;
+        readonly bool extendedRequested;
+        bool extendedBuiltIn { get { return !srp && !suspended && extendedRequested; } }
         CommandBuffer begin, end;
         ID3D11VrsSrpDraws draws;
         Camera camera;
@@ -40,8 +41,20 @@ namespace Ugevr
         {
             Host = host;
             srp = useSrp;
-            extendedBuiltIn = !useSrp && extendedBuiltInPasses;
+            extendedRequested = extendedBuiltInPasses;
             warn = warning;
+        }
+
+        // Never tear down the native host just to change Unity draw callbacks.
+        // Its queued render-thread cleanup can outlive this frame.
+        internal void RebindPipeline(bool useSrp, bool supported)
+        {
+            if (ticket != 0) throw new InvalidOperationException("Cannot replace an active VRS eye.");
+            suspended = !supported;
+            srp = useSrp;
+            var previous = draws;
+            draws = null;
+            if (previous != null) previous.Dispose();
         }
 
         internal readonly struct Lease : IDisposable
@@ -57,7 +70,7 @@ namespace Ugevr
 
         internal Lease Begin(Camera scene, int index, Matrix4x4 projection, Camera ignoredSibling = null, bool alreadyBegun = false)
         {
-            if (disposed || ticket != 0 || !Host.IsAvailable) return default(Lease);
+            if (disposed || suspended || ticket != 0 || !Host.IsAvailable) return default(Lease);
             try
             {
                 var target = scene.targetTexture;

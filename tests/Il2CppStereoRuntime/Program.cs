@@ -4,6 +4,7 @@ using System.Runtime.InteropServices;
 using System.Threading;
 using Ugevr.Il2Cpp;
 using Ugevr.Il2CppTests;
+using static Ugevr.Il2CppTests.ClientContract;
 
 namespace Ugevr.Il2CppStereoRuntimeTests
 {
@@ -55,11 +56,6 @@ namespace Ugevr.Il2CppStereoRuntimeTests
             return desc;
         }
 
-        static void Require(bool condition, string message)
-        {
-            if (!condition) throw new InvalidOperationException("ASSERT FAILED: " + message);
-        }
-
         static void RunAbiSuite(string runtimeDllPath, string mockDllPath, bool isUnity6000)
         {
             string label = isUnity6000 ? "Unity6000_Injected" : "Direct2018To2023";
@@ -70,21 +66,11 @@ namespace Ugevr.Il2CppStereoRuntimeTests
             mock.ResetAll(0u);
             using (var client = new Il2CppStereoRuntimeClient(runtimeDllPath))
             {
-                Require(client.LoadedAbiVersion == Il2CppStereoRuntimeClient.ExpectedAbiVersion, $"{label}: ABI version mismatch");
-
-                // Bad ABI version -> AbiVersionMismatch
-                UgevrIl2CppInitParamsNative badVer = default;
-                badVer.StructSize = (uint)sizeof(UgevrIl2CppInitParamsNative);
-                badVer.AbiVersion = 99u;
-                badVer.GameAssemblyModule = mock.Handle;
-                Require(client.InitializeRaw(ref badVer) == UgevrIl2CppAbiStatus.AbiVersionMismatch, $"{label}: expected AbiVersionMismatch");
-
-                // Bad struct size -> StructSizeMismatch
-                UgevrIl2CppInitParamsNative badSize = default;
-                badSize.StructSize = 16u;
-                badSize.AbiVersion = Il2CppStereoRuntimeClient.ExpectedAbiVersion;
-                badSize.GameAssemblyModule = mock.Handle;
-                Require(client.InitializeRaw(ref badSize) == UgevrIl2CppAbiStatus.StructSizeMismatch, $"{label}: expected StructSizeMismatch");
+                CheckHeaders(label, client.LoadedAbiVersion, Il2CppStereoRuntimeClient.ExpectedAbiVersion, 16u,
+                    client.InitializeRaw, (size, version) => new UgevrIl2CppInitParamsNative
+                    {
+                        StructSize = size, AbiVersion = version, GameAssemblyModule = mock.Handle
+                    }, UgevrIl2CppAbiStatus.AbiVersionMismatch, UgevrIl2CppAbiStatus.StructSizeMismatch);
 
                 // Clean Initialize
                 UgevrIl2CppAbiStatus initSt = client.Initialize(
@@ -386,20 +372,14 @@ namespace Ugevr.Il2CppStereoRuntimeTests
                 Require(session.RetireFrameLease(resHdrp.LeaseToken) == UgevrIl2CppAbiStatus.Ok, $"{label}: retire HDRP failed");
 
                 // Wrong-thread refusal on mutating/Unity methods, concurrent ReadDiagnostics allowed
-                int wrongThreadRc = 0;
-                var worker = new Thread(() =>
-                {
-                    Il2CppStereoSessionFrameRequest wReq = StereoMockDll.MakeFrameRequest(1280, 720);
-                    if (session.RenderStereoFrame(in wReq, out _) != UgevrIl2CppAbiStatus.WrongThread) { wrongThreadRc = 1; return; }
-                    if (session.PollSrp(out _, out _) != UgevrIl2CppAbiStatus.WrongThread) { wrongThreadRc = 2; return; }
-                    if (session.RetireFrameLease(1ul) != UgevrIl2CppAbiStatus.WrongThread) { wrongThreadRc = 3; return; }
-                    if (session.Shutdown() != UgevrIl2CppAbiStatus.WrongThread) { wrongThreadRc = 4; return; }
-                    if (session.ReadDiagnostics(out Il2CppStereoSessionDiagnostics wDiag) != UgevrIl2CppAbiStatus.Ok ||
-                        !wDiag.Initialized || !wDiag.HasNativeDiagnostics) { wrongThreadRc = 5; return; }
-                });
-                worker.Start();
-                Require(worker.Join(TimeSpan.FromSeconds(5)) && wrongThreadRc == 0,
-                    $"{label}: wrong-thread guard failed (rc={wrongThreadRc})");
+                Il2CppStereoSessionFrameRequest wReq = StereoMockDll.MakeFrameRequest(1280, 720);
+                CheckWorker(label, UgevrIl2CppAbiStatus.WrongThread,
+                    () => session.ReadDiagnostics(out Il2CppStereoSessionDiagnostics wDiag) == UgevrIl2CppAbiStatus.Ok &&
+                          wDiag.Initialized && wDiag.HasNativeDiagnostics,
+                    () => session.RenderStereoFrame(in wReq, out _),
+                    () => session.PollSrp(out _, out _),
+                    () => session.RetireFrameLease(1ul),
+                    session.Shutdown);
 
                 // 1,000-frame steady-state 0 B managed allocation check
                 for (int w = 0; w < 2; w++)
@@ -495,26 +475,15 @@ namespace Ugevr.Il2CppStereoRuntimeTests
             }
         }
 
-        static int Main(string[] args)
+        static void CheckLayout()
         {
-            if (args.Length != 3)
-            {
-                Console.Error.WriteLine("Usage: Il2CppStereoRuntime <UgevrIl2CppStereoRuntime.dll> <Mock2021.dll> <Mock6000.dll>");
-                return 2;
-            }
-
             Require(sizeof(StereoFallbackTableNative) == 336, $"StereoFallbackTableNative size {sizeof(StereoFallbackTableNative)} != 336");
             Require(sizeof(UgevrIl2CppInitParamsNative) == 64, $"UgevrIl2CppInitParamsNative size {sizeof(UgevrIl2CppInitParamsNative)} != 64");
             Require(sizeof(UgevrIl2CppPerformanceOptionsNative) == 64, "Performance options ABI size mismatch");
             Require(sizeof(UgevrIl2CppEyeEventsNative) == 40, "Eye events ABI size mismatch");
-
-            RunAbiSuite(args[0], args[1], isUnity6000: false);
-            RunAbiSuite(args[0], args[2], isUnity6000: true);
-            RunSessionAdapterSuite(args[0], args[1], isUnity6000: false);
-            RunSessionAdapterSuite(args[0], args[2], isUnity6000: true);
-
-            Console.WriteLine("Il2CppStereoRuntimeClient + Il2CppStereoSessionAdapter live C#->C++ P/Invoke tests passed (Direct 2018-2023 + Unity 6000 _Injected, 1000-frame 0 B alloc)");
-            return 0;
         }
+
+        static int Main(string[] args) =>
+            RunBoth(args, "Il2CppStereoRuntime", RunAbiSuite, RunSessionAdapterSuite, CheckLayout);
     }
 }

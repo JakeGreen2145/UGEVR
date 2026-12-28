@@ -9,18 +9,49 @@ public partial class Injector
     D3D11VrsCamera vrsCamera;
     SrpVrsPolicyWiring vrsPolicy;
 
+    // Called before any frame work or eye leases are opened. A quality
+    // override can replace the asset without changing the adapter or its kind.
+    void RefreshPipelineServices()
+    {
+        if (!resolved.RefreshPipeline(UnityPipelineAccess.GetPipeline)) return;
+        var pipeline = resolved.Pipeline;
+        if (!openXRRequested)
+        {
+            RestoreStereoCamera();
+            blurUnavailable = false;
+            InitializeFrameStereoRoutes();
+        }
+        var mask = openXRRequested ? openXR?.HiddenArea : hiddenArea;
+        mask?.RebindPipeline(pipeline.Kind, resolved.HiddenArea);
+        if (vrsPolicy != null)
+        {
+            var previous = vrsPolicy;
+            vrsPolicy = null;
+            previous.Dispose();
+        }
+        vrsCamera?.RebindPipeline(!pipeline.IsBuiltIn, pipeline.Supported);
+        StartD3D11Vrs();
+    }
+
     void StartD3D11Vrs()
     {
         if (openXRRequested && openXR == null) return;
-        bool srp = srpCamera != null;
+        var pipeline = resolved.Pipeline;
+        if (!pipeline.Supported)
+        {
+            resolved.ReportVrs(false, false);
+            return;
+        }
         if (vrsCamera == null && resolved.Preset != FoveatedRenderingPreset.Off)
         {
             var host = D3D11NvapiVrsRuntimeHost.TryStart(resolved.Preset,
                 SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11, msg => Logger.LogWarning(msg));
             if (host != null)
-                vrsCamera = new D3D11VrsCamera(host, srp, msg => Logger.LogWarning(msg), resolved.ExtendedPasses);
+                vrsCamera = new D3D11VrsCamera(host, !pipeline.IsBuiltIn, msg => Logger.LogWarning(msg), resolved.ExtendedPasses);
         }
-        if (openXR != null)
+        // Gaze negotiation is legal only while the native host is Created.
+        // A pipeline swap retains the same camera and its negotiated gaze.
+        if (openXR != null && !ReferenceEquals(openXR.VrsCamera, vrsCamera))
         {
             openXR.VrsCamera = vrsCamera;
             if (vrsCamera != null) openXR.ConfigureEyeGaze(resolved.EyeTracked, resolved.GazeThreshold, msg => Logger.LogInfo(msg));
@@ -28,7 +59,7 @@ public partial class Injector
         if (vrsPolicy == null && vrsCamera != null && resolved.Adaptive)
             vrsPolicy = SrpVrsPolicyWiring.TryCreateForSink(true, srpCoordinator, vrsCamera.Host,
                 resolved.RouteLabel, msg => Logger.LogInfo(msg), msg => Logger.LogWarning(msg));
-        resolved.ReportVrs(vrsCamera != null, srp, vrsPolicy != null && vrsPolicy.Active);
+        resolved.ReportVrs(vrsCamera != null && vrsCamera.Host.IsAvailable, vrsPolicy != null && vrsPolicy.Active);
     }
 
     void StopD3D11Vrs()

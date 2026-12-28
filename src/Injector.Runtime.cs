@@ -271,6 +271,7 @@ public partial class Injector
 
     void OnApplicationPause(bool paused)
     {
+        if (paused) RestoreStereoCamera();
         try { desktopSuppression?.SetPaused(paused); }
         catch(Exception error) { Logger.LogError(error); }
         PausePerformance(paused);

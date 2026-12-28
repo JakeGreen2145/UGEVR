@@ -5,6 +5,51 @@ using static NativeInputFixtures;
 
 static class ResolvedSessionChecks
 {
+    sealed class HDRenderPipelineAsset { }
+    sealed class UniversalRenderPipelineAsset { }
+
+    static void PipelineChanges(ResolvedSession session, Action<bool, string> assert)
+    {
+        object asset = new HDRenderPipelineAsset();
+        Func<object> read = () => asset;
+        session.BindHiddenArea(true);
+        assert(session.RefreshPipeline(read) && session.Pipeline.Kind == RenderPipelineKind.HighDefinition &&
+            ReferenceEquals(session.Pipeline.Asset, asset) && session.HiddenArea && !session.Pipeline.IsBuiltIn,
+            "Classify the live HDRP asset without a configured camera adapter");
+        session.ReportVrs(true, true);
+        assert(session.Summary().Contains("ExtendedVrs=requires_builtin"), "Extended VRS excludes the SRP route");
+        var before = GC.GetAllocatedBytesForCurrentThread();
+        bool changed = false;
+        for (int i = 0; i < 10000; ++i) changed |= session.RefreshPipeline(read);
+        assert(!changed && GC.GetAllocatedBytesForCurrentThread() == before, "Steady pipeline checks allocate nothing");
+        asset = new HDRenderPipelineAsset();
+        assert(session.RefreshPipeline(read) && ReferenceEquals(session.Pipeline.Asset, asset),
+            "Same-kind quality overrides retire the previous asset");
+        asset = new UniversalRenderPipelineAsset();
+        assert(session.RefreshPipeline(read) && session.Pipeline.Kind == RenderPipelineKind.Universal && session.HiddenArea,
+            "URP selects SRP draw callbacks");
+        asset = new object();
+        assert(session.RefreshPipeline(read) && session.Pipeline.Available && !session.Pipeline.Supported &&
+            !session.HiddenArea && session.Summary().Contains("HiddenArea=unsupported_pipeline"),
+            "A custom pipeline refuses unsupported hooks");
+        assert(session.RefreshPipeline(() => throw new InvalidOperationException()) &&
+            !session.Pipeline.Available && !session.Pipeline.IsBuiltIn && !session.HiddenArea,
+            "A failed getter does not turn on Built-in callbacks");
+        session.ReportVrs(true, true);
+        assert(session.Summary().Contains("Vrs=pipeline_unavailable") && !session.RefreshPipeline(null),
+            "An unavailable asset suppresses VRS even when the native device is present");
+        asset = null;
+        assert(session.RefreshPipeline(read) && session.Pipeline.IsBuiltIn && session.HiddenArea,
+            "A successful null read restores Built-in feature requests");
+        session.ReportHiddenArea("no_mesh");
+        assert(session.Summary().Contains("HiddenArea=no_mesh") && session.HiddenArea,
+            "A missing runtime mask updates diagnostics without losing the request");
+        session.ReportHiddenArea(null);
+        assert(session.Summary().Contains("HiddenArea=enabled"), "A later mask can recover");
+        session.ReportVrs(true, false);
+        assert(session.Summary().Contains("ExtendedVrs=enabled"), "Extended VRS resumes on Built-in");
+    }
+
     public static void Run(Action<bool, string> assert)
     {
         var values = new Dictionary<string, string> {
@@ -80,6 +125,10 @@ static class ResolvedSessionChecks
             "Frame settings share the session occlusion decision and clamp HUD interval and LOD");
         assert(new ResolvedSession.FrameSettings(false, 0, false, false, HdrpVrPerformanceMode.Off, float.NaN).LodBias == 0,
             "Invalid HDRP LOD overrides use profile defaults");
+
+        foreach (var target in new[] { vr.Route, xr.Route })
+            PipelineChanges(new ResolvedSession(target, SrpCoordinatorConfig.Disabled, FoveatedRenderingPreset.Performance,
+                false, 0, true, key => null), assert);
 
         var logs = new List<string>();
         var decisions = new ResolvedSession(route, logs.Add);
