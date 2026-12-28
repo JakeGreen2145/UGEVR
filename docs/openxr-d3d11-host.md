@@ -87,6 +87,26 @@ it and offers D24 UNORM with S8. The first prediction logs whether the host
 enabled depth or continued with color only. See the
 [depth contract and validation procedure](openxr-d3d11-depth.md).
 
+### Experimental Application SpaceWarp
+
+Set `OpenXrSpaceWarp = true` in the BepInEx `[Rendering]` section and
+restart the standalone Mono Built-in D3D11 player. It defaults to false.
+`UGEVR_OPENXR_SPACE_WARP=1` or `true` enables it for the process.
+`0`, `false` or any other nonempty value disables it. The managed injector
+and host DLL must come from the same build.
+
+Search the player log for `OPENXR_SPACE_WARP`. The first prediction
+reports availability. A ready session still needs a continuous pair of
+verified captures. The first successful stereo submission reports acceptance
+by `xrEndFrame`. Only runtime telemetry can establish whether extrapolation
+actually ran. No frame rate or pacing change is requested.
+
+Quest Link, Virtual Desktop and Steam Link have **no live verification**
+here. The active OpenXR runtime must advertise `XR_FB_space_warp` and
+supply usable D3D11 formats and dimensions. If unavailable, ordinary
+stereo and independently requested KHR depth remain available.
+See [capture, calibration and offline coverage](openxr-d3d11-depth.md#application-spacewarp).
+
 ### Checking a runtime's color formats
 
 Deploy the managed injector and native DLL from the same build. The Built-in

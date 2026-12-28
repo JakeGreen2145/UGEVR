@@ -3,6 +3,7 @@ using System;
 using System.Globalization;
 using System.Runtime.InteropServices;
 using UnityEngine;
+using UnityEngine.Rendering;
 using Host = Ugevr.OpenXRD3D11Host;
 using Frame = Ugevr.OpenXRD3D11Handoff.Frame;
 using Prediction = Ugevr.OpenXRD3D11Handoff.Prediction;
@@ -16,6 +17,7 @@ namespace Ugevr
         readonly DepthSettings settings;
         internal float SubmittedNear { get { return settings.SubmittedNear; } }
         internal float SubmittedFar { get { return settings.SubmittedFar; } }
+        internal bool Adjusted { get { return settings.Near != settings.SubmittedNear || settings.Far != settings.SubmittedFar; } }
         double boundUnits;
         ulong generation;
         IntPtr left, right, leftDepth, rightDepth;
@@ -72,6 +74,32 @@ namespace Ugevr
         [DllImport(Library)] static extern int UgevrXr11QueueWithSrpDepth(IntPtr token, ref Frame id,
             IntPtr left, IntPtr right, IntPtr depthLeft, IntPtr depthRight, float nearMeters, float farMeters, int reversed);
 
+        readonly IntPtr warpCallback;
+        int reportedWarp = -1;
+        [DllImport(Library, ExactSpelling = true, CharSet = CharSet.Unicode)]
+        static extern IntPtr UgevrXr11CreateWithSpaceWarp(string path, IntPtr texture, int linear, int gamma, int depth);
+        [DllImport(Library)] static extern IntPtr UgevrXr11SpaceWarpEvent();
+        [DllImport(Library)] static extern int UgevrXr11SpaceWarpState(IntPtr token);
+        [DllImport(Library)] static extern int UgevrXr11QueueWithSpaceWarp(IntPtr token, ref Frame id,
+            IntPtr left, IntPtr right, IntPtr depthLeft, IntPtr depthRight, float nearMeters, float farMeters,
+            int reversed, ref WarpSample sample);
+
+        internal bool WarpEnabled()
+        {
+            if (warpCallback == IntPtr.Zero) return false;
+            int state = UgevrXr11SpaceWarpState(token);
+            if (state != reportedWarp)
+            {
+                Debug.Log("OPENXR_SPACE_WARP " + (state == 0 ? "unavailable" :
+                    state == 1 ? "ready, awaiting verified stereo motion" : "first stereo submission accepted"));
+                reportedWarp = state;
+            }
+            return state > 0;
+        }
+
+        internal IntPtr WarpCallback { get { return warpCallback; } }
+        internal IntPtr WarpToken { get { return token; } }
+
         void ReportDepthWrite(Status status)
         {
             if (!depthRequested || !depthReported || refusalReported ||
@@ -124,8 +152,12 @@ namespace Ugevr
         }
 
         internal bool SubmitDepth(Issue issue, Frame id, IntPtr left, IntPtr right,
-            IntPtr depthLeft, IntPtr depthRight, float nearMeters, float farMeters, bool reversed, bool verifySrp)
+            IntPtr depthLeft, IntPtr depthRight, float nearMeters, float farMeters, bool reversed,
+            bool verifySrp, bool warpActive, WarpSample sample)
         {
+            if (warpActive && !verifySrp)
+                return Schedule(issue, UgevrXr11QueueWithSpaceWarp(token, ref id, left, right,
+                    depthLeft, depthRight, nearMeters, farMeters, reversed ? 1 : 0, ref sample));
             if (verifySrp)
                 return Schedule(issue, UgevrXr11QueueWithSrpDepth(token, ref id, left, right,
                     depthLeft, depthRight, nearMeters, farMeters, reversed ? 1 : 0));
@@ -143,9 +175,30 @@ namespace Ugevr
         IntPtr depthLeft, depthRight, colorLeft, colorRight;
         float nearMeters, farMeters, nearUnits, farUnits;
 
+        OpenXRSpaceWarp warp;
+        WarpSample sample;
+        internal bool WarpActive { get; private set; }
+
+        internal void SampleWarp(RigidPose anchor, TrackingOrigin origin, double scale, bool tilt, long selection)
+        {
+            if (warp == null) warp = new OpenXRSpaceWarp();
+            sample = warp.Sample(anchor, origin, scale, tilt, selection, Time.frameCount,
+                Time.timeScale > 0 && Application.isFocused);
+        }
+
+        internal void RecordWarp(CommandBuffer commands, int eye)
+        {
+            int tick = checked((int)depthFrame.Number);
+            record(commands, host.WarpCallback, eye == 0 ? tick : -tick, host.WarpToken);
+        }
+
+        internal void InvalidateWarp() { sample = default(WarpSample); }
+
         void BeginDepth(Prediction prediction)
         {
-            depthActive = host.DepthEnabled();
+            WarpActive = host.WarpEnabled();
+            sample = default(WarpSample);
+            depthActive = host.DepthEnabled() || WarpActive;
             depthBound = false;
             depthFrame = prediction.Id;
         }
@@ -222,7 +275,7 @@ namespace Ugevr
         {
             if (!depthBound || !id.Equals(depthFrame) || l != colorLeft || r != colorRight) return false;
             CheckDepth(left, right);
-            return host.SubmitDepth(issue, id, l, r, depthLeft, depthRight, nearMeters, farMeters, reversed, verifySrp);
+            return host.SubmitDepth(issue, id, l, r, depthLeft, depthRight, nearMeters, farMeters, reversed, verifySrp, WarpActive, sample);
         }
     }
 }

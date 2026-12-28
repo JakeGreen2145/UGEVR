@@ -15,6 +15,7 @@ struct InstanceStatus {
     std::optional<XrResult> failure, destroyInstance;
     DWORD loaderError = ERROR_SUCCESS;
     uint32_t width = 0, height = 0;
+    XrExtent2Di warpExtent{};
     bool ready = false, stopped = false;
     bool depthEnabled = false, spaceWarpEnabled = false, eyeGazeSupported = false;
 };
@@ -172,7 +173,6 @@ struct InstanceCore {
         if (visibilityMask) enabledNames[enabledCount++] = XR_KHR_VISIBILITY_MASK_EXTENSION_NAME;
         if (gaze) enabledNames[enabledCount++] = XR_EXT_EYE_GAZE_INTERACTION_EXTENSION_NAME;
         status.depthEnabled = depthEnabled;
-        status.spaceWarpEnabled = spaceWarpEnabled;
 
         XrInstanceCreateInfo info{XR_TYPE_INSTANCE_CREATE_INFO};
         info.applicationInfo = {"UGEVR", 1, "", 0, XR_API_VERSION_1_0};
@@ -188,6 +188,12 @@ struct InstanceCore {
         }
         if (visibilityMask && result == XR_ERROR_EXTENSION_NOT_PRESENT) {
             visibilityMask = false;
+            --info.enabledExtensionCount;
+            handle = XR_NULL_HANDLE;
+            result = create(&info, &handle);
+        }
+        if (spaceWarpEnabled && result == XR_ERROR_EXTENSION_NOT_PRESENT) {
+            spaceWarpEnabled = false;
             --info.enabledExtensionCount;
             handle = XR_NULL_HANDLE;
             result = create(&info, &handle);
@@ -222,6 +228,21 @@ struct InstanceCore {
                 Function<PFN_xrGetSystemProperties>(raw)(instance, system, &properties) == XR_SUCCESS &&
                 eyes.supportsEyeGazeInteraction == XR_TRUE;
         }
+        // Optional even when advertised. Never invent a fallback resolution.
+        if (spaceWarpEnabled) {
+            PFN_xrVoidFunction raw{};
+            XrSystemSpaceWarpPropertiesFB warp{XR_TYPE_SYSTEM_SPACE_WARP_PROPERTIES_FB};
+            XrSystemProperties properties{XR_TYPE_SYSTEM_PROPERTIES, &warp};
+            if (get(instance, "xrGetSystemProperties", &raw) == XR_SUCCESS && raw &&
+                Function<PFN_xrGetSystemProperties>(raw)(instance, system, &properties) == XR_SUCCESS &&
+                warp.recommendedMotionVectorImageRectWidth && warp.recommendedMotionVectorImageRectHeight &&
+                warp.recommendedMotionVectorImageRectWidth <= Graphics::limit &&
+                warp.recommendedMotionVectorImageRectHeight <= Graphics::limit) {
+                status.warpExtent = {static_cast<int32_t>(warp.recommendedMotionVectorImageRectWidth),
+                                     static_cast<int32_t>(warp.recommendedMotionVectorImageRectHeight)};
+            } else spaceWarpEnabled = false;
+        }
+        status.spaceWarpEnabled = spaceWarpEnabled;
 
         constexpr auto stereo = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
         result = Require(XrViewConfigurationType{},

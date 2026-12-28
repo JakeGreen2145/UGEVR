@@ -73,7 +73,7 @@ public:
                               uint32_t height, DXGI_FORMAT,
                               bool depthExtensionEnabled = false,
                               bool spaceWarpExtensionEnabled = false,
-                              unsigned flightSlots = 1);
+                              unsigned flightSlots = 1, XrExtent2Di warpExtent = {});
     [[nodiscard]] bool AttachProjection(std::shared_ptr<D3D12ProjectionProducer>) noexcept;
     [[nodiscard]] bool AttachInput(std::unique_ptr<SessionInput>) noexcept;
     [[nodiscard]] XrResult SampleInput(const Frame&) noexcept;

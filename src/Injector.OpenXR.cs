@@ -76,10 +76,22 @@ public partial class Injector
         float near = 0, far = 0;
         BindOpenXrPipeline(ref pipeline, ref near, ref far);
         BindStandalonePresentation(launch.RequestPacing);
-        openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, launch.Depth)
+#if UGEVR_OPENXR_DEPTH
+        bool warp = OpenXRSpaceWarp.Enabled(Config.Bind("Rendering", "OpenXrSpaceWarp", false,
+            "Experimental OpenXR Application SpaceWarp for Built-in D3D11. Restart required.").Value,
+            Environment.GetEnvironmentVariable("UGEVR_OPENXR_SPACE_WARP"));
+        if (warp && (pipeline != null || !SystemInfo.supportsMotionVectors))
         {
-            CoordinatorHost = srpCoordinator, NearLimitMeters = near, FarLimitMeters = far
-        };
+            Logger.LogInfo("OPENXR_SPACE_WARP unavailable on this pipeline or device");
+            warp = false;
+        }
+        openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, launch.Depth, warp);
+#else
+        openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, launch.Depth);
+#endif
+        openXR.CoordinatorHost = srpCoordinator;
+        openXR.NearLimitMeters = near;
+        openXR.FarLimitMeters = far;
         openXR.HiddenArea = BindHiddenArea(true);
         StartOpenXRServices();
         Logger.LogInfo("OpenXR D3D11 selected. Pipeline=" + (pipeline == null ? "Built-in" : "SRP") + ".");

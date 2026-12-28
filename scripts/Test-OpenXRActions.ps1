@@ -11,7 +11,7 @@ try {
     $um=$tools.Include.Split(';') | Where-Object { (Split-Path $_ -Leaf) -eq 'um' }
     $env:INCLUDE=$tools.Include+';'+(Join-Path (Split-Path $um -Parent) 'winrt')
     $env:LIB=$tools.Lib
-    $native='OpenXRFrame','OpenXRD3D11Transfer','OpenXRD3D11Frame','OpenXRD3D11Session' |
+    $native='OpenXRFrame','OpenXRD3D11Transfer','OpenXRD3D11SpaceWarp','OpenXrDepthSpaceWarpHandoff','OpenXRD3D11Frame','OpenXRD3D11Session' |
         ForEach-Object { "$repo\src\$_.cpp" }
     $native += & "$PSScriptRoot\Get-OpenXRInputSources.ps1"
     & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /O2 /MD /LD /FeActionFixture.dll d3d11.lib @native "$repo\tests\native\OpenXRActionsContract.cpp"

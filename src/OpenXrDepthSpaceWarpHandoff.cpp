@@ -42,18 +42,18 @@ float4 VS(uint id : SV_VertexID) : SV_Position {
     return float4(id == 1 ? 3.0 : -1.0, id == 2 ? -3.0 : 1.0, 0.0, 1.0);
 }
 
-float4 PS(float4 pos : SV_Position) : SV_Target {
+float4 PS(float4 pos : SV_Position, out float currZ : SV_Depth) : SV_Target {
     float2 uv = pos.xy * float2(invWidth, invHeight);
     float2 mv = motionTex.SampleLevel(pointClamp, uv, 0) * signMul;
     float dx = mv.x * scaleX;
     float dy = mv.y * scaleY;
+    currZ = currDepthTex.SampleLevel(pointClamp, uv, 0);
     float dz = 0.0;
     if (hasPrevDepth > 0.5) {
         float2 prevUv = uv - mv;
         // Reject out-of-bounds reprojection instead of clamping to an unrelated border pixel.
         bool inBounds = (prevUv.x >= 0.0 && prevUv.x <= 1.0 && prevUv.y >= 0.0 && prevUv.y <= 1.0);
         if (inBounds) {
-            float currZ = currDepthTex.SampleLevel(pointClamp, uv, 0);
             float prevZ = prevDepthTex.SampleLevel(pointClamp, prevUv, 0);
             float rawDz = currZ - prevZ;
             // Reject disocclusion / former-occluder depth discontinuities.
@@ -108,7 +108,12 @@ bool D3D11SpaceWarpMotionConverter::Initialize(ID3D11Device* device) noexcept {
     sampDesc.AddressW = D3D11_TEXTURE_ADDRESS_CLAMP;
     sampDesc.MaxLOD = D3D11_FLOAT32_MAX;
 
-    if (FAILED(device->CreateBuffer(&cbDesc, nullptr, &paramsCb_)) ||
+    D3D11_DEPTH_STENCIL_DESC depth{};
+    depth.DepthEnable = TRUE;
+    depth.DepthWriteMask = D3D11_DEPTH_WRITE_MASK_ALL;
+    depth.DepthFunc = D3D11_COMPARISON_ALWAYS;
+    if (FAILED(device->CreateDepthStencilState(&depth, &writeDepth_)) ||
+        FAILED(device->CreateBuffer(&cbDesc, nullptr, &paramsCb_)) ||
         FAILED(device->CreateSamplerState(&sampDesc, &pointClamp_)) ||
         FAILED(device->CreateDeferredContext(0, &deferred_))) {
         Reset();
@@ -122,6 +127,7 @@ void D3D11SpaceWarpMotionConverter::Reset() noexcept {
     ps_.Reset();
     paramsCb_.Reset();
     pointClamp_.Reset();
+    writeDepth_.Reset();
     deferred_.Reset();
     currDepthScratch_.Reset();
     currDepthSrv_.Reset();
@@ -191,7 +197,9 @@ bool D3D11SpaceWarpMotionConverter::Convert(
     UINT destArraySlice,
     const SpaceWarpConvertOptions& options,
     ugevr::depth::MotionVectorCaptureDescriptor& outDescriptor,
-    bool& outFrameSkip) noexcept {
+    bool& outFrameSkip,
+    ID3D11Texture2D* destDepth,
+    DXGI_FORMAT depthFormat) noexcept {
     outDescriptor = {};
     outFrameSkip = true;
     if (!device || !immediateContext || !motionSrc || !currDepth || !destRgba16f) return false;
@@ -220,7 +228,10 @@ bool D3D11SpaceWarpMotionConverter::Convert(
     if (ugevr::depth::DepthTypelessStorageFormat(currDesc.Format) == DXGI_FORMAT_UNKNOWN ||
         ugevr::depth::DepthSrvFormat(currDesc.Format) == DXGI_FORMAT_UNKNOWN) return false;
     if (mvDesc.ArraySize != 1 || currDesc.ArraySize != 1) return false;
-    if (dstDesc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT || destArraySlice >= dstDesc.ArraySize) return false;
+    if (mvDesc.Width != currDesc.Width || mvDesc.Height != currDesc.Height ||
+        mvDesc.MipLevels != 1 || currDesc.MipLevels != 1 || dstDesc.MipLevels != 1) return false;
+    if ((dstDesc.Format != DXGI_FORMAT_R16G16B16A16_FLOAT && dstDesc.Format != DXGI_FORMAT_R16G16B16A16_TYPELESS) ||
+        destArraySlice >= dstDesc.ArraySize) return false;
     if (mvDesc.SampleDesc.Count != 1 || currDesc.SampleDesc.Count != 1 || dstDesc.SampleDesc.Count != 1) return false;
     if (!(mvDesc.BindFlags & D3D11_BIND_SHADER_RESOURCE) || !(dstDesc.BindFlags & D3D11_BIND_RENDER_TARGET))
         return false;
@@ -229,7 +240,8 @@ bool D3D11SpaceWarpMotionConverter::Convert(
     if (options.hasVerifiedSameSurfaceDepthHistory && prevDepth) {
         D3D11_TEXTURE2D_DESC prevDesc{};
         prevDepth->GetDesc(&prevDesc);
-        if (prevDesc.Format == currDesc.Format && prevDesc.Width == currDesc.Width &&
+        if (prevDepth != currDepth && prevDesc.ArraySize == 1 && prevDesc.MipLevels == 1 &&
+            prevDesc.Format == currDesc.Format && prevDesc.Width == currDesc.Width &&
             prevDesc.Height == currDesc.Height && prevDesc.SampleDesc.Count == 1) {
             if (EnsureScratchDepthSrv(device, currDesc, currDepthScratch_, currDepthSrv_,
                                       currScratchFmt_, currScratchW_, currScratchH_) &&
@@ -238,6 +250,21 @@ bool D3D11SpaceWarpMotionConverter::Convert(
                 verifiedHistory = true;
             }
         }
+    }
+
+    ComPtr<ID3D11DepthStencilView> dsv;
+    if (destDepth) {
+        if (!verifiedHistory || !sameDevice(destDepth)) return false;
+        D3D11_TEXTURE2D_DESC z{};
+        destDepth->GetDesc(&z);
+        if (z.Width != dstDesc.Width || z.Height != dstDesc.Height || z.ArraySize != 2 ||
+            z.SampleDesc.Count != 1 || z.MipLevels != 1 || depthFormat == DXGI_FORMAT_UNKNOWN ||
+            ugevr::depth::DepthDsvFormat(z.Format) != depthFormat) return false;
+        D3D11_DEPTH_STENCIL_VIEW_DESC view{};
+        view.Format = depthFormat;
+        view.ViewDimension = D3D11_DSV_DIMENSION_TEXTURE2DARRAY;
+        view.Texture2DArray = {0, destArraySlice, 1};
+        if (FAILED(device->CreateDepthStencilView(destDepth, &view, &dsv))) return false;
     }
 
     ComPtr<ID3D11ShaderResourceView> mvSrv;
@@ -291,7 +318,8 @@ bool D3D11SpaceWarpMotionConverter::Convert(
         verifiedHistory ? prevDepthSrv_.Get() : nullptr,
     };
     deferred_->PSSetShaderResources(0, 3, srvs);
-    deferred_->OMSetRenderTargets(1, dstRtv.GetAddressOf(), nullptr);
+    deferred_->OMSetDepthStencilState(writeDepth_.Get(), 0);
+    deferred_->OMSetRenderTargets(1, dstRtv.GetAddressOf(), dsv.Get());
     deferred_->Draw(3, 0);
 
     ID3D11ShaderResourceView* nullSrvs[3] = {nullptr, nullptr, nullptr};
@@ -299,7 +327,8 @@ bool D3D11SpaceWarpMotionConverter::Convert(
     deferred_->OMSetRenderTargets(0, nullptr, nullptr);
 
     ComPtr<ID3D11CommandList> cmdList;
-    if (FAILED(deferred_->FinishCommandList(FALSE, &cmdList)) || !cmdList) {
+    const auto result = finish_ ? finish_(deferred_.Get(), &cmdList) : deferred_->FinishCommandList(FALSE, &cmdList);
+    if (FAILED(result) || !cmdList) {
         deferred_.Reset();
         return false;
     }

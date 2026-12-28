@@ -65,7 +65,7 @@ namespace Ugevr
 #if UGEVR_OPENXR_DEPTH
             , DepthSettings? settings = null
 #endif
-            )
+            , bool spaceWarp = false)
         {
             if (String.IsNullOrEmpty(trustedLoader) || trustedLoader.IndexOf('\0') >= 0)
                 throw new ArgumentException("Expected a trusted loader path");
@@ -78,6 +78,18 @@ namespace Ugevr
             DepthCheck = DepthCorrespondence.Create(request);
             depthRequested = dxgiFormat == 28 && request.Requested;
             if (depthRequested) depth = 1;
+            if (spaceWarp && DepthCheck != null && DepthCheck.Adjusted)
+            {
+                UnityEngine.Debug.Log("OPENXR_SPACE_WARP disabled for adjusted depth range");
+                spaceWarp = false;
+            }
+            if (spaceWarp && dxgiFormat == 28)
+            {
+                warpCallback = UgevrXr11SpaceWarpEvent();
+                token = UgevrXr11CreateWithSpaceWarp(trustedLoader, deviceTexture,
+                    linearScene ? 1 : 0, gammaScene ? 1 : 0, depth);
+            }
+            else
 #endif
             if (gammaScene)
                 token = UgevrXr11CreateGammaScene(trustedLoader, deviceTexture, depth);

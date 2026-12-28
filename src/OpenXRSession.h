@@ -34,6 +34,7 @@ struct Targets {
     XrSwapchainUsageFlags extraUsage = 0;
     bool allowConversion = false;
     XrSwapchain* depth = nullptr;
+    DXGI_FORMAT* warpDepth = nullptr;
 };
 
 // Exact requests stay exact unless the D3D11 caller explicitly permits conversion.
@@ -52,6 +53,14 @@ inline XrResult SelectFormat(PFN_xrEnumerateSwapchainFormats enumerate, XrSessio
         return std::find(formats.begin(), formats.end(), candidate) != formats.end();
     };
     if (!supports(DXGI_FORMAT_D24_UNORM_S8_UINT)) targets.depth = nullptr;
+    if (targets.warpDepth && supports(DXGI_FORMAT_R16G16B16A16_FLOAT)) {
+        for (auto candidate : {DXGI_FORMAT_D32_FLOAT, DXGI_FORMAT_D24_UNORM_S8_UINT, DXGI_FORMAT_D16_UNORM}) {
+            if (supports(candidate)) {
+                *targets.warpDepth = candidate;
+                break;
+            }
+        }
+    }
     auto& format = targets.format;
     if (format == DXGI_FORMAT_UNKNOWN) {
         for (auto candidate : StereoFormats) if (supports(candidate)) {

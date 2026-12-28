@@ -106,7 +106,8 @@ bool D3D12Session::Collect(XrInstance owner, D3D12SessionStatus& result) noexcep
 
 bool D3D12Session::Create(XrInstance owner, XrSystemId system, ID3D12Device* graphics,
                           ID3D12CommandQueue* queue, uint32_t width, uint32_t height, DXGI_FORMAT format,
-                          bool depthExtensionEnabled, bool spaceWarpExtensionEnabled, unsigned flightSlots) {
+                          bool depthExtensionEnabled, bool spaceWarpExtensionEnabled, unsigned flightSlots,
+                          XrExtent2Di warpExtent) {
     if (instance || status.stopped || status.reason != Stage::None) return false;
     if (!owner || !system || !graphics || !queue || !width || !height ||
         !flightSlots || flightSlots > 2 ||
@@ -132,6 +133,7 @@ bool D3D12Session::Create(XrInstance owner, XrSystemId system, ID3D12Device* gra
     auto& binding = resources->binding;
     binding.depthExtensionEnabled = depthExtensionEnabled;
     binding.spaceWarpExtensionEnabled = spaceWarpExtensionEnabled;
+    binding.warpExtent = warpExtent;
     binding.flightSlots = flightSlots;
     status.depthExtensionEnabled = depthExtensionEnabled;
     status.spaceWarpExtensionEnabled = spaceWarpExtensionEnabled;
@@ -214,8 +216,11 @@ bool D3D12Session::RequestExit(PFN_xrRequestExitSession request) noexcept {
 bool D3D12Session::Poll() {
     if (!resources) return false;
     if (status.draining && (!Drain() || status.stopped)) return false;
-    return detail::SessionCore::Poll(*this, resources->binding.session, resources->input.get(),
-                                       resources->frame.has_value());
+    const auto previous = status.state;
+    bool polled = detail::SessionCore::Poll(*this, resources->binding.session, resources->input.get(),
+                                            resources->frame.has_value());
+    if (resources && resources->frame && status.state != previous) resources->frame->ResetWarpHistory();
+    return polled;
 }
 
 Report D3D12Session::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& views,

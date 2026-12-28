@@ -30,7 +30,8 @@ struct SessionStatus {
     Stage reason = Stage::None;
     std::optional<XrResult> failure, destroyColor, destroySpace, destroySession;
     std::optional<XrResult> destroyDepth;
-    bool depthEnabled = false;
+    bool depthEnabled = false, warpEnabled = false, warpSubmitted = false;
+    std::optional<XrResult> destroyMotion, destroyWarpDepth;
     const char* failedFrameCall = nullptr; // Static literal, valid after loader retirement.
     std::optional<XrResult> inputFailure, destroyInput;
 };
@@ -46,7 +47,8 @@ public:
     D3D11Session& operator=(const D3D11Session&) = delete;
 
     [[nodiscard]] bool Create(XrInstance, XrSystemId, ID3D11Device*, uint32_t width,
-                              uint32_t height, DXGI_FORMAT, SceneColor scene = SceneColor::Exact, bool depthEnabled = false);
+                              uint32_t height, DXGI_FORMAT, SceneColor scene = SceneColor::Exact, bool depthEnabled = false,
+                              XrExtent2Di warpExtent = {});
     // Consume one event. False on empty queue or terminal status.
     [[nodiscard]] bool Poll();
     // Explicit opt-in between Create and the first session state event.
@@ -68,6 +70,8 @@ private:
     bool ReferenceChange(XrTime time);
     void MaskChanged(uint32_t eye) noexcept { masks[eye].dirty = true; }
     void Invalidate() noexcept;
+    bool CreateWarpTargets();
+    void DestroyWarpTargets() noexcept;
     void Close() noexcept;
     bool Retire(Stage, std::optional<XrResult> = {}, Restart = Restart::Session) noexcept;
 

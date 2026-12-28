@@ -14,7 +14,10 @@ namespace Ugevr
         internal RigidPose? MotionAnchor { get; set; }
         protected Camera eye;
         Transform eyeTransform;
-        GameObject owner;
+        GameObject owner, rightOwner;
+        Camera leftCamera, rightCamera;
+        protected virtual bool SeparateEyes { get { return false; } }
+        protected RigidPose AppAnchor { get; private set; }
         readonly Camera.CameraCallback onPreRenderCheck;
         RenderTexture drawTarget;
         Matrix4x4 drawWorldToCamera, drawCulling, drawProjection;
@@ -31,7 +34,9 @@ namespace Ugevr
         protected void DestroyEye()
         {
             if (owner) UnityEngine.Object.Destroy(owner);
-            owner = null;
+            if (rightOwner) UnityEngine.Object.Destroy(rightOwner);
+            owner = rightOwner = null;
+            leftCamera = rightCamera = null;
             eye = null;
             eyeTransform = null;
         }
@@ -83,6 +88,8 @@ namespace Ugevr
             public bool Draw(int index, RenderTexture target, StereoFrameExecutor frame)
             {
                 var view = index == 0 ? left : right;
+                if (index == 1 && renderer.SeparateEyes)
+                    renderer.SelectEye(renderer.rightCamera, source);
                 renderer.PrepareEye(index, target, pair);
                 var camera = renderer.eye;
                 camera.targetTexture = target;
@@ -134,6 +141,7 @@ namespace Ugevr
                 var anchor = new RigidPose(new Position(position.x, position.y, position.z),
                     new Orientation(rotation.x, rotation.y, rotation.z, rotation.w));
                 if (MotionAnchor.HasValue) anchor = MotionAnchor.Value;
+                AppAnchor = anchor;
                 leftPose = pair.ComposeEye(0, anchor, origin, scale, retainTilt);
                 rightPose = pair.ComposeEye(1, anchor, origin, scale, retainTilt);
                 leftFrustum = pair.Left.Frustum(drawNear, drawFar);
@@ -143,14 +151,20 @@ namespace Ugevr
             }
             catch (ArgumentException) { return false; }
 
-            if (!eye)
+            if (!leftCamera || (SeparateEyes && !rightCamera))
             {
                 DestroyEye();
                 owner = new GameObject("UGEVR predicted eye");
                 owner.hideFlags = HideFlags.HideAndDontSave;
-                eye = owner.AddComponent<Camera>();
-                eyeTransform = eye.transform;
-                eye.enabled = false;
+                leftCamera = owner.AddComponent<Camera>();
+                leftCamera.enabled = false;
+                if (SeparateEyes)
+                {
+                    rightOwner = new GameObject("UGEVR predicted right eye");
+                    rightOwner.hideFlags = HideFlags.HideAndDontSave;
+                    rightCamera = rightOwner.AddComponent<Camera>();
+                    rightCamera.enabled = false;
+                }
             }
 
             // Freeze both render targets before any camera callbacks. Only the
@@ -161,12 +175,7 @@ namespace Ugevr
             var active = RenderTexture.active;
             try
             {
-                eye.CopyFrom(source);
-                eye.enabled = false;
-                eye.nearClipPlane = drawNear;
-                eye.farClipPlane = drawFar;
-                eye.stereoTargetEye = StereoTargetEyeMask.None;
-                eye.rect = new Rect(0, 0, 1, 1);
+                SelectEye(leftCamera, source);
                 PreparePair(pair, drawNear, drawFar, drawLeft, drawRight);
                 using (var frame = new StereoFrameExecutor(CoordinatorHost, source,
                     leftPose, leftFrustum, rightPose, rightFrustum))
@@ -176,11 +185,8 @@ namespace Ugevr
             {
                 try
                 {
-                    if (eye)
-                    {
-                        eye.enabled = false;
-                        eye.targetTexture = null;
-                    }
+                    if (leftCamera) { leftCamera.enabled = false; leftCamera.targetTexture = null; }
+                    if (rightCamera) { rightCamera.enabled = false; rightCamera.targetTexture = null; }
                 }
                 finally { RenderTexture.active = active; }
             }
@@ -193,6 +199,19 @@ namespace Ugevr
         }
 
         protected virtual bool CanScale { get { return true; } }
+
+        void SelectEye(Camera camera, Camera source)
+        {
+            eye = camera;
+            eyeTransform = eye.transform;
+            eye.CopyFrom(source);
+            eye.enabled = false;
+            eye.nearClipPlane = drawNear;
+            eye.farClipPlane = drawFar;
+            eye.stereoTargetEye = StereoTargetEyeMask.None;
+            eye.rect = new Rect(0, 0, 1, 1);
+        }
+
         protected virtual void PreparePair(OpenXRStereo pair, float near, float far,
             RenderTexture drawLeft, RenderTexture drawRight) {}
         protected virtual void PrepareEye(int index, RenderTexture target, OpenXRStereo pair) {}

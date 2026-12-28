@@ -2,6 +2,7 @@
 #include "OpenXRFrame.h"
 #include "../vendor/openxr/openxr.h"
 #include <array>
+#include <cmath>
 #include <vector>
 
 namespace ugevr::openxr {
@@ -24,6 +25,26 @@ struct Dispatch {
 };
 
 namespace detail {
+inline bool Consecutive(const Frame& previous, const Frame& frame) noexcept {
+    return previous.generation == frame.generation && previous.number + 1 == frame.number &&
+        previous.displayTime > 0 && frame.displayTime > previous.displayTime &&
+        frame.displayTime - previous.displayTime <= 100'000'000;
+}
+
+inline bool ContinuousPose(const XrPosef& a, const XrPosef& b) noexcept {
+    const auto& p = a.position;
+    const auto& q = b.position;
+    float x = p.x - q.x, y = p.y - q.y, z = p.z - q.z;
+    const auto& r = a.orientation;
+    const auto& s = b.orientation;
+    auto dot = [](const XrQuaternionf& u, const XrQuaternionf& v) {
+        return u.x*v.x + u.y*v.y + u.z*v.z + u.w*v.w;
+    };
+    // Treat jumps over one metre or 45 degrees as a cut.
+    return x*x + y*y + z*z <= 1.f && std::abs(dot(r, r) - 1.f) < .001f &&
+        std::abs(dot(s, s) - 1.f) < .001f && std::abs(dot(r, s)) >= .92388f;
+}
+
 template<class Transfer>
 struct StereoReport {
     Report protocol;
@@ -147,6 +168,19 @@ protected:
     std::vector<Image> images;
     std::array<XrView, 2> views{};
     XrExtent2Di extent{};
+    bool trackingContinuous = false;
+    bool ViewsContinuous() const noexcept {
+        if (!trackingContinuous) return false;
+        for (unsigned i = 0; i < 2; ++i) {
+            if (!ContinuousPose(previousViews[i].pose, views[i].pose)) return false;
+            const auto& a = previousViews[i].fov;
+            const auto& b = views[i].fov;
+            if (a.angleLeft != b.angleLeft || a.angleRight != b.angleRight ||
+                a.angleUp != b.angleUp || a.angleDown != b.angleDown) return false;
+        }
+        return true;
+    }
+    std::array<XrView, 2> previousViews{};
     Source* source = nullptr;
     std::optional<Transfer> transfer;
 
@@ -170,7 +204,9 @@ private:
 
     int32_t BeginFrame() noexcept override {
         XrFrameBeginInfo info{XR_TYPE_FRAME_BEGIN_INFO};
-        return xr.begin(owner.session, &info);
+        const auto result = xr.begin(owner.session, &info);
+        if (result == XR_FRAME_DISCARDED) previousViews = {};
+        return result;
     }
 
     int32_t LocateStereo(const Frame& frame, bool& viewsValid) noexcept override {
@@ -182,6 +218,8 @@ private:
         auto result = xr.locate(owner.session, &info, &viewState, 2, &count, views.data());
         constexpr auto required = XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
         viewsValid = result == XR_SUCCESS && count == 2 && (viewState.viewStateFlags & required) == required;
+        constexpr auto tracked = XR_VIEW_STATE_POSITION_TRACKED_BIT | XR_VIEW_STATE_ORIENTATION_TRACKED_BIT;
+        trackingContinuous = viewsValid && (viewState.viewStateFlags & tracked) == tracked;
         trackedPosition = viewsValid && (viewState.viewStateFlags & XR_VIEW_STATE_POSITION_TRACKED_BIT) != 0;
         return result;
     }
@@ -199,6 +237,7 @@ private:
             projection.pair[i] = {XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW, nullptr, views[i].pose,
                 views[i].fov, {owner.color, {{0, 0}, extent}, i}};
         ChainExtensions(frame, projection);
+        previousViews = views;
         XrCompositionLayerProjection layer{XR_TYPE_COMPOSITION_LAYER_PROJECTION, nullptr,
             0, owner.space, 2, projection.pair};
         const auto* base = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&layer);

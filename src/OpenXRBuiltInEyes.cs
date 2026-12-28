@@ -33,6 +33,7 @@ namespace Ugevr
         double scale;
         bool retainTilt;
         readonly IOpenXRSrpEyes srp;
+        readonly bool requestWarp;
         internal float NearLimitMeters { get; set; }
         internal float FarLimitMeters { get; set; }
         internal uint EyeWidth { get; private set; }
@@ -62,17 +63,20 @@ namespace Ugevr
         internal D3D11VrsCamera VrsCamera { get; set; }
 
         internal OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
-            double unitsPerMeter, bool retainGameTilt, IOpenXRSrpEyes pipeline = null, DepthSettings? depth = null)
-            : this(trustedLoader, ownsExclusiveRoute, unitsPerMeter, retainGameTilt, pipeline, depth, null) {}
+            double unitsPerMeter, bool retainGameTilt, IOpenXRSrpEyes pipeline = null, DepthSettings? depth = null,
+            bool spaceWarp = false)
+            : this(trustedLoader, ownsExclusiveRoute, unitsPerMeter, retainGameTilt, pipeline, depth, null, spaceWarp) {}
 
         OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
-            double unitsPerMeter, bool retainGameTilt, IOpenXRSrpEyes pipeline, DepthSettings? depth, EngineCallbacks.OpenXRReservation inherited)
+            double unitsPerMeter, bool retainGameTilt, IOpenXRSrpEyes pipeline, DepthSettings? depth,
+            EngineCallbacks.OpenXRReservation inherited, bool spaceWarp)
         {
             if (!OpenXRStartup.ValidPath(trustedLoader))
                 throw new ArgumentException("Supply a trusted absolute local openxr_loader.dll path.");
             if (!(unitsPerMeter > 0) || Double.IsInfinity(unitsPerMeter))
                 throw new ArgumentOutOfRangeException("unitsPerMeter");
             srp = pipeline;
+            requestWarp = spaceWarp && pipeline == null;
             exclusive = ownsExclusiveRoute;
             RequireRoute();
             scale = unitsPerMeter;
@@ -91,7 +95,7 @@ namespace Ugevr
 #if UGEVR_OPENXR_DEPTH
                     depth: depth,
 #endif
-                    allowSrgbFallback: true);
+                    allowSrgbFallback: true, spaceWarp: requestWarp);
             }
             catch
             {
@@ -314,7 +318,7 @@ namespace Ugevr
                 Host.Status final;
                 if (!Read(out final)) throw new InvalidOperationException("Missing final host status.");
                 verify(final);
-                return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, srp, depth, reservation)
+                return new OpenXRBuiltInOwner(loader, exclusive, scale, retainTilt, srp, depth, reservation, requestWarp)
                 {
                     HiddenArea = HiddenArea,
                     NearLimitMeters = NearLimitMeters,
@@ -432,6 +436,10 @@ namespace Ugevr
         internal bool TryDrain()
         {
             if (!scheduler.TryDrain()) return false;
+#if UGEVR_OPENXR_DEPTH
+            if (capture != null) capture.Dispose();
+            capture = null;
+#endif
             DestroyEye();
             return true;
         }
@@ -482,6 +490,11 @@ namespace Ugevr
         {
 #if UGEVR_OPENXR_DEPTH
             scheduler.BindDepth(pair.Id, left, right, near, far, scale, Pipeline != null);
+            if (scheduler.WarpActive)
+            {
+                scheduler.SampleWarp(AppAnchor, origin, scale, retainTilt, activeSelectionToken);
+                if (capture == null) capture = new CommandBuffer { name = "UGEVR OpenXR motion vectors" };
+            }
 #endif
             if (Pipeline != null) Pipeline.BeginPair(drawLeft, drawRight);
             else BeginHud(pair);
@@ -490,6 +503,8 @@ namespace Ugevr
 #if UGEVR_OPENXR_DEPTH
         // A color blit cannot populate the leased D24 attachments.
         protected override bool CanScale { get { return !scheduler.DepthActive; } }
+        CommandBuffer capture;
+        protected override bool SeparateEyes { get { return scheduler.WarpActive; } }
         protected override bool ViewCurrent() { return scheduler.DepthClipsMatch(eye); }
 #endif
 
@@ -508,7 +523,27 @@ namespace Ugevr
             BeforeHudEye(index);
             using (HiddenArea == null ? default(HiddenAreaMeshPass.Scope) : HiddenArea.Begin(eye, target, index))
             using (VrsCamera == null ? default(D3D11VrsCamera.Lease) : VrsCamera.Begin(eye, index, projection))
-                eye.Render();
+            {
+#if UGEVR_OPENXR_DEPTH
+                if (scheduler.WarpActive)
+                {
+                    eye.depthTextureMode |= DepthTextureMode.Depth | DepthTextureMode.MotionVectors;
+                    eye.nonJitteredProjectionMatrix = projection;
+                    capture.Clear();
+                    capture.SetRenderTarget(BuiltinRenderTextureType.MotionVectors);
+                    scheduler.RecordWarp(capture, index);
+                    capture.SetRenderTarget(BuiltinRenderTextureType.CameraTarget);
+                    eye.AddCommandBuffer(CameraEvent.BeforeImageEffects, capture);
+                    try { eye.Render(); }
+                    finally { eye.RemoveCommandBuffer(CameraEvent.BeforeImageEffects, capture); }
+                    if ((eye.depthTextureMode & DepthTextureMode.MotionVectors) == 0 ||
+                        !UnityValue.Same(eye.nonJitteredProjectionMatrix, projection))
+                        scheduler.InvalidateWarp();
+                }
+                else
+#endif
+                    eye.Render();
+            }
             DrawHudEye(index, target);
         }
     }
