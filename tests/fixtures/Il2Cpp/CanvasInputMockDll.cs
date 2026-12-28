@@ -22,8 +22,8 @@ sealed unsafe class CanvasInputMockDll : NativeMock
         fnSetFlags = (delegate* unmanaged[Cdecl]<uint, void>)Export("MockSetFlags");
         fnSetReentrancyHook = (delegate* unmanaged[Cdecl]<IntPtr, void>)Export("MockSetReentrancyHook");
         fnGetOverlayHud = (delegate* unmanaged[Cdecl]<IntPtr>)Export("MockGetOverlayHud");
-        fnGetOverlayWithCam = (delegate* unmanaged[Cdecl]<IntPtr>)Export("MockGetOverlayWithCam");
-        fnGetUiCam = (delegate* unmanaged[Cdecl]<IntPtr>)Export("MockGetUiCam");
+        fnGetOverlayWithCam = (delegate* unmanaged[Cdecl]<IntPtr>)Export("MockGetOverlayWithOrigCam");
+        fnGetUiCam = (delegate* unmanaged[Cdecl]<IntPtr>)Export("MockGetUiCam1");
         fnStringAllocCalls = (delegate* unmanaged[Cdecl]<uint>)Export("MockStringAllocCalls");
         fnActiveGcHandles = (delegate* unmanaged[Cdecl]<uint>)Export("MockActiveGcHandles");
         fnResetAxesCalls = (delegate* unmanaged[Cdecl]<uint>)Export("MockResetAxesCalls");

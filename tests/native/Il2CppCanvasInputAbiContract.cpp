@@ -1,3 +1,4 @@
+#include "MockIl2CppCanvasInputFlags.h"
 // Dynamic-DLL contract tests for UgevrIl2CppCanvasInput.dll (Il2CppCanvasInputAbi).
 // Loads the compiled C-ABI DLL via LoadLibraryW + GetProcAddress and exercises
 // Direct 2018-2023 and Unity 6000 _Injected mocks end-to-end.
@@ -18,9 +19,6 @@
 #include <thread>
 
 namespace {
-
-constexpr uint32_t kStripAll = 1u << 0;
-constexpr uint32_t kRejectRestoreRenderMode = 1u << 1;
 
 using ReentrancyHookFn = void(__cdecl*)();
 
@@ -48,8 +46,8 @@ bool LoadMockExports(HMODULE mod, MockExports& out) {
     out.setReentrancyHook = reinterpret_cast<decltype(out.setReentrancyHook)>(load("MockSetReentrancyHook"));
     out.marshalNative = reinterpret_cast<UgevrIl2CppCIMarshalObjectFn>(load("MockMarshalNativeToManaged"));
     out.getOverlayHud = reinterpret_cast<decltype(out.getOverlayHud)>(load("MockGetOverlayHud"));
-    out.getOverlayWithCam = reinterpret_cast<decltype(out.getOverlayWithCam)>(load("MockGetOverlayWithCam"));
-    out.getUiCam = reinterpret_cast<decltype(out.getUiCam)>(load("MockGetUiCam"));
+    out.getOverlayWithCam = reinterpret_cast<decltype(out.getOverlayWithCam)>(load("MockGetOverlayWithOrigCam"));
+    out.getUiCam = reinterpret_cast<decltype(out.getUiCam)>(load("MockGetUiCam1"));
     out.getOrigCam = reinterpret_cast<decltype(out.getOrigCam)>(load("MockGetOrigCam"));
     out.stringAllocCalls = reinterpret_cast<decltype(out.stringAllocCalls)>(load("MockStringAllocCalls"));
     out.activeGcHandles = reinterpret_cast<decltype(out.activeGcHandles)>(load("MockActiveGcHandles"));

@@ -1,3 +1,4 @@
+#include "MockIl2CppCanvasInputFlags.h"
 // Native contract tests for Il2CppCanvasDiscovery across Unity 2018-2023 direct
 // and Unity 6000 _Injected marshalled ABIs: inspection, reversible Overlay -> Camera
 // adaptation, mid-session Canvas/Camera destruction, partial mutation rollback,
@@ -13,14 +14,6 @@
 namespace {
 
 using namespace ugevr::il2cpp;
-
-constexpr uint32_t kStripAll = 1u << 0;
-constexpr uint32_t kStripSetters = 1u << 1;
-constexpr uint32_t kStripPlaneDistanceSetter = 1u << 2;
-constexpr uint32_t kRejectRenderModeChange = 1u << 3;
-constexpr uint32_t kDestroyCanvasOnSetRenderMode = 1u << 4;
-constexpr uint32_t kDestroyCanvasOnSetPlaneDistance = 1u << 5;
-constexpr uint32_t kRejectRestoreRenderMode = 1u << 6;
 
 struct MockApi {
     void (*resetState)(uint32_t) = nullptr;
@@ -403,11 +396,11 @@ int main() {
         std::fprintf(stderr, "TestUninitialized failed: %d\n", rc);
         return rc;
     }
-    if (const int rc = RunAbiSuite("MockIl2CppCanvas2021.dll", Il2CppCanvasAbiMode::Direct2018To2023)) {
+    if (const int rc = RunAbiSuite("MockIl2CppCanvasInput2021.dll", Il2CppCanvasAbiMode::Direct2018To2023)) {
         std::fprintf(stderr, "Direct2018To2023 suite failed: %d\n", rc);
         return rc;
     }
-    if (const int rc = RunAbiSuite("MockIl2CppCanvas6000.dll", Il2CppCanvasAbiMode::Marshalled6000)) {
+    if (const int rc = RunAbiSuite("MockIl2CppCanvasInput6000.dll", Il2CppCanvasAbiMode::Marshalled6000)) {
         std::fprintf(stderr, "Marshalled6000 suite failed: %d\n", rc);
         return rc;
     }
