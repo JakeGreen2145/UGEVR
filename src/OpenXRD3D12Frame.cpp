@@ -55,10 +55,8 @@ bool D3D12Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
 void D3D12Frame::ChainExtensions(const Frame& frame, detail::Projection& projection) noexcept {
     if ((!owner.depthExtensionEnabled && !owner.spaceWarpExtensionEnabled) || !source) return;
     D3D12ProjectionExtensions ext{};
-    if (!source->FillProjectionExtensions(frame, ext) || ext.ownerSession != owner.session ||
-        ext.frameDisplayTime != frame.displayTime || !ext.depthImageReleasedForFrame) return;
-    ext.enableDepthLayer &= owner.depthExtensionEnabled;
-    ext.enableSpaceWarp &= owner.spaceWarpExtensionEnabled && ext.motionImageReleasedForFrame;
+    if (!source->FillProjectionExtensions(frame, ext) ||
+        !ext.Admit(owner.session, frame.displayTime, owner.depthExtensionEnabled, owner.spaceWarpExtensionEnabled)) return;
     (void)projection.extensions.AttachToViews(projection.pair, ext);
 }
 
