@@ -1,7 +1,7 @@
 using System;
-using System.Threading;
 using Ugevr.Il2Cpp;
 using Ugevr.Il2CppTests;
+using static Ugevr.Il2CppTests.ClientContract;
 
 namespace Ugevr.Il2CppCameraRigTests
 {
@@ -10,16 +10,11 @@ namespace Ugevr.Il2CppCameraRigTests
         const uint kStripAll = 1u << 0;
         const uint kRejectRestoreWrite = 1u << 2;
 
-        static void Require(bool condition, string message)
-        {
-            if (!condition) throw new InvalidOperationException("ASSERT FAILED: " + message);
-        }
-
         static bool Near(float a, float b) => MathF.Abs(a - b) <= 1e-3f;
 
-        static void RunAbiSuite(string runtimeDllPath, string mockDllPath, uint expectedAbiMode)
+        static void RunAbiSuite(string runtimeDllPath, string mockDllPath, bool isUnity6000)
         {
-            string label = expectedAbiMode == 2u ? "Unity6000_Injected" : "Direct2018To2023";
+            string label = isUnity6000 ? "Unity6000_Injected" : "Direct2018To2023";
             using var mock = new RigMockDll(mockDllPath);
             float invSqrt2 = 0.70710678f;
             var vrRoot = new UgevrIl2CppRigPoseNative(2.0f, 1.85f, 3.0f, 0.0f, invSqrt2, 0.0f, invSqrt2);
@@ -29,25 +24,17 @@ namespace Ugevr.Il2CppCameraRigTests
             mock.ResetState(0u);
             using (var client = new Il2CppCameraRigClient(runtimeDllPath))
             {
-                Require(client.LoadedAbiVersion == Il2CppCameraRigClient.ExpectedAbiVersion, $"{label}: ABI version mismatch");
-
-                UgevrIl2CppRigInitParamsNative badVer = default;
-                badVer.StructSize = (uint)sizeof(UgevrIl2CppRigInitParamsNative);
-                badVer.AbiVersion = 99u;
-                badVer.GameAssemblyModule = mock.Handle;
-                Require(client.InitializeRaw(ref badVer) == UgevrIl2CppRigStatus.AbiVersionMismatch, $"{label}: expected AbiVersionMismatch");
-
-                UgevrIl2CppRigInitParamsNative badSz = default;
-                badSz.StructSize = 12u;
-                badSz.AbiVersion = Il2CppCameraRigClient.ExpectedAbiVersion;
-                badSz.GameAssemblyModule = mock.Handle;
-                Require(client.InitializeRaw(ref badSz) == UgevrIl2CppRigStatus.StructSizeMismatch, $"{label}: expected StructSizeMismatch");
+                CheckHeaders(label, client.LoadedAbiVersion, Il2CppCameraRigClient.ExpectedAbiVersion, 12u,
+                    client.InitializeRaw, (size, version) => new UgevrIl2CppRigInitParamsNative
+                    {
+                        StructSize = size, AbiVersion = version, GameAssemblyModule = mock.Handle
+                    }, UgevrIl2CppRigStatus.AbiVersionMismatch, UgevrIl2CppRigStatus.StructSizeMismatch);
 
                 Require(client.Initialize(mock.Handle) == UgevrIl2CppRigStatus.Ok, $"{label}: Initialize failed");
                 Require(client.Initialize(mock.Handle) == UgevrIl2CppRigStatus.AlreadyInitialized, $"{label}: expected AlreadyInitialized");
 
                 Require(client.ReadDiagnostics(out UgevrIl2CppRigDiagnosticsNative diag) == UgevrIl2CppRigStatus.Ok &&
-                        diag.Initialized == 1 && diag.AbiMode == expectedAbiMode &&
+                        diag.Initialized == 1 && diag.AbiMode == (isUnity6000 ? 2u : 1u) &&
                         diag.SupportsReversibleWorldWrite == 1 && diag.SupportsReversibleLocalWrite == 1,
                     $"{label}: unexpected initial diagnostics");
 
@@ -164,9 +151,9 @@ namespace Ugevr.Il2CppCameraRigTests
             }
         }
 
-        static void RunSessionAdapterSuite(string runtimeDllPath, string mockDllPath, uint expectedAbiMode)
+        static void RunSessionAdapterSuite(string runtimeDllPath, string mockDllPath, bool isUnity6000)
         {
-            string label = expectedAbiMode == 2u ? "Session_Unity6000" : "Session_Direct2018To2023";
+            string label = isUnity6000 ? "Session_Unity6000" : "Session_Direct2018To2023";
             using var mock = new RigMockDll(mockDllPath);
             float invSqrt2 = 0.70710678f;
             var vrRoot = new UgevrIl2CppRigPoseNative(2.0f, 1.85f, 3.0f, 0.0f, invSqrt2, 0.0f, invSqrt2);
@@ -207,21 +194,16 @@ namespace Ugevr.Il2CppCameraRigTests
                     $"{label}: OnSceneTransition retry failed");
 
                 // Wrong-thread refusal on rig/lifecycle methods while concurrent ReadDiagnostics succeeds
-                int wtRc = 0;
-                var worker = new Thread(() =>
-                {
-                    if (session.ReadWorldPose(mock.RigRoot(), out _) != UgevrIl2CppRigStatus.WrongThread) { wtRc = 1; return; }
-                    if (session.ReadLocalPose(mock.LeftHand(), out _) != UgevrIl2CppRigStatus.WrongThread) { wtRc = 2; return; }
-                    if (session.WriteWorldPose(mock.RigRoot(), in vrRoot) != UgevrIl2CppRigStatus.WrongThread) { wtRc = 3; return; }
-                    if (session.WriteLocalPose(mock.LeftHand(), in vrLeft) != UgevrIl2CppRigStatus.WrongThread) { wtRc = 4; return; }
-                    if (session.RestoreMount(mock.RigRoot()) != UgevrIl2CppRigStatus.WrongThread) { wtRc = 5; return; }
-                    if (session.RestoreAll(out _) != UgevrIl2CppRigStatus.WrongThread) { wtRc = 6; return; }
-                    if (session.Shutdown() != UgevrIl2CppRigStatus.WrongThread) { wtRc = 7; return; }
-                    if (session.ReadDiagnostics(out Il2CppCameraRigSessionDiagnostics wd) != UgevrIl2CppRigStatus.Ok ||
-                        !wd.Initialized || !wd.HasNativeDiagnostics) { wtRc = 8; return; }
-                });
-                worker.Start();
-                Require(worker.Join(TimeSpan.FromSeconds(5)) && wtRc == 0, $"{label}: wrong-thread guard failed (rc={wtRc})");
+                CheckWorker(label, UgevrIl2CppRigStatus.WrongThread,
+                    () => session.ReadDiagnostics(out Il2CppCameraRigSessionDiagnostics wd) == UgevrIl2CppRigStatus.Ok &&
+                          wd.Initialized && wd.HasNativeDiagnostics,
+                    () => session.ReadWorldPose(mock.RigRoot(), out _),
+                    () => session.ReadLocalPose(mock.LeftHand(), out _),
+                    () => session.WriteWorldPose(mock.RigRoot(), in vrRoot),
+                    () => session.WriteLocalPose(mock.LeftHand(), in vrLeft),
+                    () => session.RestoreMount(mock.RigRoot()),
+                    () => session.RestoreAll(out _),
+                    session.Shutdown);
 
                 // 1,000-frame steady-state 0 B managed allocation check
                 for (int w = 0; w < 2; w++)
@@ -308,26 +290,15 @@ namespace Ugevr.Il2CppCameraRigTests
             }
         }
 
-        static int Main(string[] args)
+        static void CheckLayout()
         {
-            if (args.Length != 3)
-            {
-                Console.Error.WriteLine("Usage: Il2CppCameraRig <UgevrIl2CppCameraRig.dll> <Mock2021.dll> <Mock6000.dll>");
-                return 2;
-            }
-
             Require(sizeof(UgevrIl2CppRigInitParamsNative) == 24, "InitParams size mismatch");
             Require(sizeof(UgevrIl2CppRigPoseNative) == 28, "Pose size mismatch");
             Require(sizeof(UgevrIl2CppRigRestoreSummaryNative) == 24, "RestoreSummary size mismatch");
             Require(sizeof(UgevrIl2CppRigDiagnosticsNative) == 80, "Diagnostics size mismatch");
-
-            RunAbiSuite(args[0], args[1], expectedAbiMode: 1u);
-            RunAbiSuite(args[0], args[2], expectedAbiMode: 2u);
-            RunSessionAdapterSuite(args[0], args[1], expectedAbiMode: 1u);
-            RunSessionAdapterSuite(args[0], args[2], expectedAbiMode: 2u);
-
-            Console.WriteLine("Il2CppCameraRigClient + Il2CppCameraRigSessionAdapter live C#->C++ P/Invoke tests passed (Direct 2018-2023 + Unity 6000 _Injected, 1000-frame 0 B alloc)");
-            return 0;
         }
+
+        static int Main(string[] args) =>
+            RunBoth(args, "Il2CppCameraRig", RunAbiSuite, RunSessionAdapterSuite, CheckLayout);
     }
 }
