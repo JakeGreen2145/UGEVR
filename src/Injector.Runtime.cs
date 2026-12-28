@@ -35,39 +35,14 @@ public partial class Injector
     ResolvedSession ResolveSession(SessionRoute route)
     {
         bool gamePreset = route.Name == SessionRoute.OpenVr && !String.IsNullOrEmpty(RuntimeSettings.Read(GamePreset.EnvironmentKey));
-        bool stereoApi = route.Name != SessionRoute.V5 &&
-            SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11;
-#if UGEVR_MONO_D3D12
-        stereoApi |= SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D12;
-#endif
-        string modeRaw = RuntimeSettings.Read("UGEVR_FOVEATED_MODE") ?? Preference("FoveatedRendering", "Mode",
-            "auto, Off, Conservative, Balanced or Performance. " + FoveatedRenderingConfig.Description);
-        configuredFoveatedRenderingRaw = modeRaw;
-        configuredFoveatedAlphaAndPostFxRaw = Config.Bind("Rendering", "FoveatedAlphaAndPostFx",
-            UnifiedPerformancePreset.AutoSettingToken,
-            "Auto (inherit from PerformancePreset), true, or false. " +
-            FoveatedRenderingConfig.ExtendedPassesDescription).Value;
-        BindPerformancePresetSettings();
-        BindSrpCoordinatorSettings();
-        string Setting(string key, string help) => Preference("Rendering", key, "auto, true or false. " + help);
         bool eyeTracked = RuntimeAutoDetect.Enabled(RuntimeSettings.Read("UGEVR_FOVEATED_EYE_TRACKED") ??
             Preference("FoveatedRendering", "EyeTracked",
             "auto, true or false. Use OpenXR gaze with active foveation, otherwise use centered fixed shading."), true);
         float gazeDirtyThreshold = Config.Bind("FoveatedRendering", "DirtyThreshold", FoveatedRenderingConfig.DefaultDirtyThreshold,
             "Minimum UV distance from the last shading-rate image center before updating it (0 to 0.1).").Value;
-        bool? extendedOverride;
-        suppressAutoSrp = gamePreset;
-        srpSelection = new RuntimeAutoDetect.Srp(RuntimeAutoDetect.Detect(UnityPipelineAccess.GetPipeline), gamePreset || !stereoApi,
-            Setting("UseUniversalCameraPass", "Select the URP stereo route."),
-            Setting("UseHighDefinitionCameraPass", "Select the HDRP stereo route."),
-            configuredEnableSrpCoordinatorRaw, configuredEnableSrpStereoReuseRaw);
-        var preset = ResolveUnifiedPerformancePreset(emitLog: false, out extendedOverride);
-        var srpConfig = preset.Srp;
-        var foveatedRendering = gamePreset && RuntimeAutoDetect.Auto(configuredFoveatedRenderingRaw)
-            ? FoveatedRenderingPreset.Off
-            : preset.FoveatedRendering;
-        var options = new ResolvedSession(route, srpConfig, foveatedRendering, eyeTracked, gazeDirtyThreshold,
-            preset.FoveatedAlphaAndPostFx, log: message => Logger.LogInfo(message), extendedOverride: extendedOverride);
+        var options = new ResolvedSession(route,
+            (kind, frame) => BindPerformancePreset(route, kind, frame, gamePreset),
+            eyeTracked, gazeDirtyThreshold, log: message => Logger.LogInfo(message));
         frameTimeMetricsPath = options.MetricsPath;
         return options;
     }

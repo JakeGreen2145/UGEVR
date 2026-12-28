@@ -37,12 +37,18 @@ The [profile override](profiles.md#saved-spectator-output) takes effect at launc
 `Rendering.PerformancePreset` (overridable via `UGEVR_PERFORMANCE_PRESET`,
 failing closed to `Custom` on invalid values) coordinates foveated rendering,
 SRP stereo reuse, dynamic resolution, VR quality caps, and Unity 6 HDRP VR
-mode in one setting without modifying saved per-feature config keys:
+mode without modifying saved per-feature settings.
+
+Each session resolves the preset once against the active pipeline. Replacing
+the performance owner refreshes the live dynamic resolution and upscaler
+controls while retaining the launch profile. The coordinator checks that the
+pipeline asset still matches before installing hooks. When a Steam Frame HDRP
+renderer owns stereo, the coordinator leaves those hooks to that renderer.
 
 | Profile | Foveated VRS | SRP Coordinator / Reuse / Single-Context (non-Frame SRP) | Dynamic Resolution | `VrQualityPreset` | Desktop Unity 6 `HdrpVrPerformanceMode` |
 | --- | --- | --- | --- | --- | --- |
 | `Custom` | Per-key config | Per-key config | Per-key config | Per-key config | Per-key config |
-| `Auto` (default) | `Balanced` (opaque-only on desktop D3D11; `Off` on D3D12/ARM64 Frame) | Enabled (skipped when Steam Frame `HdrpSinglePassStereo`/`HdrpSharedStereoCull` is active) | Off | `Off` | `Off` (preserves `PerformanceLite` on ARM64 Steam Frame) |
+| `Auto` (default) | `Balanced` (opaque-only on desktop D3D11; `Off` on D3D12/ARM64 Frame) | Enabled (skipped when Steam Frame `HdrpSinglePassStereo`/`HdrpSharedStereoCull` is active) | On for ARM64 Steam Frame, off on desktop | `Off` | `Off` (preserves `PerformanceLite` on ARM64 Steam Frame) |
 | `Quality` | `Conservative` (opaque-only) | Enabled (skipped when Steam Frame HDRP route is active) | Off | `Off` | `Off` |
 | `Balanced` | `Balanced` (opaque-only) | Enabled (skipped when Steam Frame HDRP route is active) | Off (`0.85` min-scale floor if opted in) | `Balanced` | `Balanced` |
 | `Performance` | `Performance` (extended alpha/post-FX) | Enabled (skipped when Steam Frame HDRP route is active) | Enabled (`0.70–1.0`) | `Performance` | `Performance` |

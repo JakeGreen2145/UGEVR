@@ -7,7 +7,8 @@ namespace Ugevr
     // again when acquiring an input host (including after a suspend).
     internal sealed partial class ResolvedSession
     {
-        internal readonly SrpCoordinatorConfig Srp;
+        internal readonly UnifiedPerformancePreset PerformancePreset;
+        internal SrpCoordinatorConfig Srp => PerformancePreset.Srp;
         internal readonly string MetricsPath, LocalAppData;
         internal readonly bool QuickSettings, FrameStandalone;
         readonly string frameRuntime, frameOpenXrId;
@@ -38,17 +39,16 @@ namespace Ugevr
         }
 
         readonly string warpOverride, portalMode, portalLock, portalWidth, portalHeight, portalDistance;
-        internal readonly FoveatedRenderingPreset Preset;
+        internal FoveatedRenderingPreset Preset => PerformancePreset.FoveatedRendering;
         internal readonly bool EyeTracked, ExtendedPasses, Adaptive;
         internal readonly float GazeThreshold;
 
-        internal ResolvedSession(SessionRoute route, SrpCoordinatorConfig srp, FoveatedRenderingPreset configured, bool eyeTracked,
-            float gazeThreshold, bool extended, Func<string, string> read = null, Action<string> log = null,
-            bool? extendedOverride = null)
+        internal ResolvedSession(SessionRoute route,
+            Func<RenderPipelineKind, bool, UnifiedPerformancePresetInput> bind,
+            bool eyeTracked, float gazeThreshold, Func<string, string> read = null, Action<string> log = null)
             : this(route, log, RuntimeSettings.Read("UGEVR_SESSION_ID", read),
                 RuntimeSettings.Read("UGEVR_SESSION_DIRECTORY", read), read)
         {
-            Srp = srp;
             RefreshPipeline(UnityPipelineAccess.GetPipeline);
             FrameStandalone = RuntimeSettings.OptIn("UGEVR_FRAME_STANDALONE", read);
             if (FrameStandalone)
@@ -79,11 +79,27 @@ namespace Ugevr
                     false, "external_provider_unavailable");
             }
             bool v5 = route.Name == SessionRoute.V5;
-            Preset = FoveatedRenderingConfig.Resolve(configured, v5, read);
+            PerformancePreset = UnifiedPerformancePreset.Resolve(bind(Pipeline.Kind, FrameArm64), read);
             EyeTracked = route.Name == SessionRoute.OpenXr && eyeTracked && Preset != FoveatedRenderingPreset.Off;
             GazeThreshold = gazeThreshold;
-            ExtendedPasses = !v5 && FoveatedRenderingConfig.ResolveExtendedPasses(extended, Preset, extendedOverride, read);
-            Adaptive = !v5 && Preset != FoveatedRenderingPreset.Off && SrpVrsPolicyWiring.IsEnabled(configured, read);
+            ExtendedPasses = !v5 && PerformancePreset.FoveatedAlphaAndPostFx;
+            Adaptive = !v5 && Preset != FoveatedRenderingPreset.Off && SrpVrsPolicyWiring.IsEnabled(Preset, read);
+        }
+
+        bool performanceStarted;
+
+        // Only this live control and its environment override can change when
+        // the performance owner is replaced. All other policy stays session-scoped.
+        internal VrPerformanceConfig Performance(string dynamicSetting)
+        {
+            if (!performanceStarted)
+            {
+                performanceStarted = true;
+                return AdmitPerformance(PerformancePreset.Performance);
+            }
+            bool configured = UnifiedPerformancePreset.ParseTriStateBool(dynamicSetting, false, out _) ??
+                UnifiedPerformancePreset.DefaultDynamicResolution(PerformancePreset.Profile, PerformancePreset.IsFrameArm64);
+            return AdmitPerformance(PerformancePreset.Performance.WithDynamic(configured, read));
         }
 
         bool pipelineSampled;

@@ -22,6 +22,29 @@ namespace Ugevr
             Target = target;
             Mask = mask;
         }
+
+        // Private eyes borrow their viewport from the source, including reduced render scales.
+        internal void PreparePrivate(Camera source, Camera eye, bool disableOcclusion)
+        {
+            eye.CopyFrom(source);
+            eye.enabled = false;
+            if (disableOcclusion) eye.useOcclusionCulling = false;
+            eye.rect = source.rect.width > 0f && source.rect.height > 0f
+                ? source.rect : new Rect(0, 0, 1, 1);
+            eye.targetTexture = Target;
+            eye.transform.position = Position;
+            eye.transform.rotation = Rotation;
+            eye.worldToCameraMatrix = View;
+            eye.projectionMatrix = Projection;
+            eye.ResetCullingMatrix();
+        }
+
+        internal static void ReleasePrivate(Camera eye)
+        {
+            if (!eye) return;
+            eye.targetTexture = null;
+            eye.rect = new Rect(0, 0, 1, 1);
+        }
     }
 
     // Unity 2017 must load the plugin without linking ScriptableRenderContext.
@@ -32,6 +55,7 @@ namespace Ugevr
         readonly SrpEventPair events;
         readonly Func<object> getCurrentPipeline;
         protected readonly Type additional, eventManager;
+        protected SrpSingleContextEyeSession singleContextSession;
         Type cachedPipelineAssetType;
         protected Camera rendering, overlay;
         protected RenderTexture target;
@@ -93,14 +117,19 @@ namespace Ugevr
         internal abstract RenderPipelineKind Pipeline { get; }
         public virtual object SelectPair(RenderTexture left, RenderTexture right) => Select();
         public abstract bool CanSuppressDesktop(Camera source, Camera child, object pipeline);
-        public virtual void Dispose() { }
+        public virtual void Dispose()
+        {
+            var session = singleContextSession;
+            singleContextSession = null;
+            session?.Dispose();
+        }
 
         internal SrpSingleContextOutcome TryRenderPair(Camera source, EyeView sample, object pipeline,
             ref SrpEyeView left, ref SrpEyeView right, StereoFrameExecutor frame, D3D11VrsCamera vrs,
             Camera predictedLeft = null, Camera predictedRight = null)
         {
-            var bridge = frame.SingleContextReady ? frame.Host.SingleContextBridge : null;
-            if (bridge == null || !bridge.IsValid || bridge.PipelineKind != Pipeline ||
+            var bridge = frame.Host?.SingleContextBridge;
+            if (bridge == null || bridge.PipelineKind != Pipeline ||
                 !ReferenceEquals(rendering, null) || !source || !left.Target || !right.Target ||
                 left.Target == right.Target || source.targetTexture != left.Target || !ReferenceEquals(Select(), pipeline))
                 return SrpSingleContextOutcome.NotAttempted;

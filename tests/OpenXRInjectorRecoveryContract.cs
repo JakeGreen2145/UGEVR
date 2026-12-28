@@ -24,11 +24,17 @@ namespace Ugevr
 {
     internal sealed partial class ResolvedSession
     {
+        internal VrPerformanceConfig Performance(string dynamicSetting)
+        {
+            return AdmitPerformance(VrPerformanceConfig.Resolve(dynamicSetting == "true", .7f, 1f, VrQualityPreset.Off, 0, read));
+        }
+
         internal static ResolvedSession BuiltIn(SessionRoute route, Action<string> log)
         {
             return new ResolvedSession(route, log) { Pipeline = new PipelineCapabilities(null, RenderPipelineKind.BuiltIn, true) };
         }
     }
+    static class UnifiedPerformancePreset { internal const string AutoSettingToken = "Auto"; }
     enum VrQualityPreset { Off }
     struct VrPerformanceConfig
     {
@@ -87,7 +93,11 @@ public partial class Injector : UnityEngine.Object
 {
     readonly EngineCallbacks callbacks = new EngineCallbacks();
 
-    ResolvedSession ResolveSession(SessionRoute route) { return ResolvedSession.BuiltIn(route, Logger.LogInfo); }
+    ResolvedSession ResolveSession(SessionRoute route)
+    {
+        BindDynamicControls();
+        return ResolvedSession.BuiltIn(route, Logger.LogInfo);
+    }
     int openVrStarts, openVrStops;
     void SelectD3D12() { throw new Exception("unexpected graphics API"); }
     void StartOpenVr() { ++openVrStarts; }

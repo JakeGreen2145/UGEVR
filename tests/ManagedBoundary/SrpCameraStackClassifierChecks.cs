@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Ugevr;
 using UnityEngine;
+using static SrpPairFixture;
 
 static class SrpCameraStackClassifierChecks
 {
@@ -182,16 +183,8 @@ static class SrpCameraStackClassifierChecks
         try
         {
             UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUniversalRenderPipelineAsset();
-            var targets = new SrpBindingTargets
-            {
-                GraphicsSettingsType = typeof(UnityEngine.Rendering.GraphicsSettings),
-                CameraType = typeof(Camera)
-            };
+            var targets = Bindings();
             var cfg = new SrpCoordinatorConfig(true, false, false, false);
-            var leftPose = new RigidPose(new Position(-0.032, 1.6, 0), Orientation.Identity);
-            var rightPose = new RigidPose(new Position(+0.032, 1.6, 0), Orientation.Identity);
-            var leftF = EyeProjection.FromOpenVrRaw(-1.05, 0.88, -0.95, 0.98, 0.05, 250.0);
-            var rightF = EyeProjection.FromOpenVrRaw(-0.88, 1.05, -0.95, 0.98, 0.05, 250.0);
 
             // Disabled host returns null (zero cost)
             check(SrpCoordinatorRuntimeHost.CreateForTargets(SrpCoordinatorConfig.Disabled, targets) == null,
@@ -202,7 +195,7 @@ static class SrpCameraStackClassifierChecks
                 cfg, targets, null, null, null, null, null, 120, null, null, null, null, null, urpClassifier))
             {
                 hostRef = host;
-                using (var pair = host.BeginPair(1, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var pair = BeginPair(host, 1, baseCam))
                 {
                     check(pair.Active &&
                           host.LastCameraClassification.Role == SrpCameraRole.WorldBase &&
@@ -239,7 +232,7 @@ static class SrpCameraStackClassifierChecks
                 // 0 B steady-state allocation across 1,000 host BeginPair + TryReadOverlayStack cycles
                 NoAllocations.OnCurrentThread(check, 1000, i =>
                 {
-                    using (var pair = host.BeginPair(i, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                    using (var pair = BeginPair(host, i, baseCam))
                     {
                         int lw, lr;
                         bool lt;
@@ -261,7 +254,7 @@ static class SrpCameraStackClassifierChecks
 
                 // Optional scopes can start in either order. The overlay setter observes which
                 // features are still applied when the saved projection is restored.
-                using (var pair = host.BeginPair(1, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var pair = BeginPair(host, 1, baseCam))
                 {
                     for (int i = 0; i < 2; ++i)
                     {
@@ -287,7 +280,7 @@ static class SrpCameraStackClassifierChecks
                 // must not push a second copy or lose the next scope during restoration.
                 NoAllocations.OnCurrentThread(check, 1000, frame =>
                 {
-                    using var pair = host.BeginPair(frame, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+                    using var pair = BeginPair(host, frame, baseCam);
                     for (int i = 0; i < 2; ++i)
                     {
                         using (var eye = host.BeginEye(i, baseCam, frame, 80f, 4, 0, false, false))
@@ -302,7 +295,7 @@ static class SrpCameraStackClassifierChecks
                             throw new InvalidOperationException("Stereo feature leaked across eyes");
                     }
                 }, start: 10);
-                using (var pair = host.BeginPair(2, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var pair = BeginPair(host, 2, baseCam))
                 {
                     var eye = host.BeginEye(0, baseCam, 2, 80f, 4, 0, false, false);
                     overlayHud.ProjectionSetter = value => eye.Dispose();
@@ -310,14 +303,14 @@ static class SrpCameraStackClassifierChecks
                         "Eye ending during overlay setup immediately restores the unpublished scope");
                     overlayHud.ProjectionSetter = null;
                 }
-                var interrupted = host.BeginPair(3, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+                var interrupted = BeginPair(host, 3, baseCam);
                 baseCam.AfterDynResWrite = enabled => { if (!enabled) interrupted.Dispose(); };
                 var rejected = host.BeginEye(0, baseCam, 3, 80f, 4, 0, false, false);
                 check(!rejected.Active && host.Active && baseCam.allowDynamicResolution,
                     "Pair ending during resolution setup restores the camera and leaves the host reusable");
                 baseCam.AfterDynResWrite = null;
 
-                var early = host.BeginPair(4, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+                var early = BeginPair(host, 4, baseCam);
                 var stale = host.BeginEye(0, baseCam, 4, 80f, 4, 0, false, false);
                 check(stale.Active && Overlay() && host.TryBeginEyePostFxSafetyScope(baseCam, components, 1),
                     "Early pair exit begins with all eye features active");
@@ -325,7 +318,7 @@ static class SrpCameraStackClassifierChecks
                 check(host.Active && !host.Coordinator.IsFrameActive && !host.Coordinator.IsEyeActive &&
                     baseCam.allowDynamicResolution && blur.active && overlayHud.projectionMatrix.Marker != 101,
                     "Ending a pair first unwinds the eye, its pipeline and camera state");
-                using (var next = host.BeginPair(5, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var next = BeginPair(host, 5, baseCam))
                 using (var eye = host.BeginEye(0, baseCam, 5, 80f, 4, 0, false, false))
                 {
                     stale.CommitLeftEyeIfAuthorized();
@@ -334,9 +327,9 @@ static class SrpCameraStackClassifierChecks
                         "A revoked eye cannot commit or release the next pair");
                 }
 
-                using (var pair = host.BeginPair(6, baseCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var pair = BeginPair(host, 6, baseCam))
                 using (var eye = host.BeginEye(0, baseCam, 6, 80f, 4, 1, true, false,
-                    new SrpDynamicResolutionGuardChecks.ThrowingRestoreShadowSink()))
+                    new ThrowingRestoreShadowSink()))
                 {
                     check(eye.Active && Overlay(), "Shadow and overlay scopes active");
                     overlayHud.ProjectionSetter = _ => throw new InvalidOperationException("overlay restore");
@@ -363,6 +356,4 @@ static class SrpCameraStackClassifierChecks
             UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = prevPipeline;
         }
     }
-
-    sealed class MockUniversalRenderPipelineAsset { }
 }

@@ -2,6 +2,7 @@ using System;
 using System.Collections.Generic;
 using Ugevr;
 using UnityEngine;
+using static SrpPairFixture;
 
 static class SrpCoordinatorRuntimeHostChecks
 {
@@ -73,53 +74,14 @@ static class SrpCoordinatorRuntimeHostChecks
         public void Restore() { CascadeCount = savedCount; ++Restores; }
     }
 
-    sealed class MockRightEyeCullConsumer : ISrpRightEyeCullConsumer
-    {
-        public int ConsumedCount;
-        public ulong LastToken;
-        public bool RejectAll;
-        public bool ThrowOnConsume;
-
-        public bool ConsumeCullToken(ulong cullToken)
-        {
-            if (ThrowOnConsume) throw new InvalidOperationException("Simulated cull consumer failure");
-            if (RejectAll || cullToken == 0) return false;
-            LastToken = cullToken;
-            ++ConsumedCount;
-            return true;
-        }
-    }
-
-    sealed class MockUrpAsset { }
-    class MockUniversalRenderPipelineAsset
+    class MsaaUniversalRenderPipelineAsset
     {
         public int msaaSampleCount => 1;
         public bool supportsHDR => false;
     }
-    sealed class MockHDRenderPipelineAsset : MockUniversalRenderPipelineAsset { }
+    sealed class MsaaHDRenderPipelineAsset : MsaaUniversalRenderPipelineAsset { }
 
-    static SrpBindingTargets CreateTargets()
-    {
-        return new SrpBindingTargets
-        {
-            GraphicsSettingsType = typeof(UnityEngine.Rendering.GraphicsSettings),
-            RenderPipelineManagerType = typeof(MockSrpManager),
-            CameraType = typeof(Camera)
-        };
-    }
-
-    internal static void CheckOptIn(Action<bool, string> check, string key,
-        Func<SrpCoordinatorConfig, bool> enabled,
-        out SrpCoordinatorConfig defaults, out SrpCoordinatorConfig optedIn)
-    {
-        string Read(string name) => name == key ? "1" : null;
-        defaults = new SrpCoordinatorConfig(true, false, false, false);
-        optedIn = new SrpCoordinatorConfig(true, false, false, false, environment: new SrpEnvironment(Read));
-        var disabled = new SrpCoordinatorConfig(false, false, false, false, environment: new SrpEnvironment(Read));
-        check(defaults.Enabled && !enabled(defaults), key + " defaults off");
-        check(optedIn.Enabled && enabled(optedIn), key + "=1 enables the feature");
-        check(!disabled.Enabled && !enabled(disabled), key + " requires the coordinator");
-    }
+    static SrpBindingTargets CreateTargets() => Bindings(typeof(MockSrpManager));
 
     sealed class ProbeList { public List<int> m_VisibleProbes = new List<int>(); }
     sealed class PooledLists
@@ -235,16 +197,11 @@ static class SrpCoordinatorRuntimeHostChecks
         var prevPipeline = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
         try
         {
-            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUniversalRenderPipelineAsset();
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MsaaUniversalRenderPipelineAsset();
             var cam = new Camera { enabled = true, useOcclusionCulling = false, cullingMask = -1, nearClipPlane = 0.05f, farClipPlane = 250f };
             var vignette = new VignetteFixture();
             var safe = new SafePostFxFixture();
             cam.AttachedComponents = new Component[] { vignette, safe };
-
-            var leftPose = new RigidPose(new Position(-0.032, 1.6, 0), Orientation.Identity);
-            var rightPose = new RigidPose(new Position(+0.032, 1.6, 0), Orientation.Identity);
-            var leftF = EyeProjection.FromOpenVrRaw(-1.05, 0.88, -0.95, 0.98, 0.05, 250.0);
-            var rightF = EyeProjection.FromOpenVrRaw(-0.88, 1.05, -0.95, 0.98, 0.05, 250.0);
 
             var scaleConfig = new SrpCoordinatorConfig(true, false, false, false, enableRenderScaleGuard: true,
                 enableProjectionParityGuard: true, enableMsaaAndHdrGuard: true);
@@ -258,7 +215,7 @@ static class SrpCoordinatorRuntimeHostChecks
                 reused.projectionMatrix = Matrix4x4.Frustum(-1, 1, -1, 1, .1f, 100);
                 reused.nearClipPlane = .1f;
                 reused.farClipPlane = 100;
-                using (var frame = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                using (var frame = BeginFrame(host, reused))
                 {
                     using (frame.BeginEye(0, reused)) { }
                     reused.pixelWidth = 32;
@@ -272,7 +229,7 @@ static class SrpCoordinatorRuntimeHostChecks
                 var result = host.LastRenderScaleResult;
                 check(host.RenderScaleChecks == 1 && result.Status == SrpRenderScaleStatus.EyeDimensionMismatch &&
                     result.LeftWidth == 64 && result.RightWidth == 32, "Reused camera retains both eye dimensions");
-                using (var skipped = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                using (var skipped = BeginFrame(host, reused))
                     using (skipped.BeginEye(0, reused)) { }
                 check(host.RenderScaleChecks == 1 && host.ProjectionParityChecks == 1,
                     "An interrupted pair does not publish either comparison");
@@ -280,17 +237,17 @@ static class SrpCoordinatorRuntimeHostChecks
                 var pass = new CameraEyes { camera = reused };
                 var left = new RenderTexture { width = 32, height = 64 };
                 var right = new RenderTexture { width = 64, height = 64 };
-                using (var bad = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                using (var bad = BeginFrame(host, reused))
                     check(!bad.Execute(ref pass, left, right) && pass.draws == 0 &&
                         host.LastMsaaHdrStatus == SrpMsaaHdrStatus.EyePairAsymmetry, "Reject mismatched targets before drawing");
                 right.width = left.width;
                 right.depth = 16;
-                using (var depth = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                using (var depth = BeginFrame(host, reused))
                     check(!depth.Execute(ref pass, left, right) && pass.draws == 0 &&
                         host.LastEyeTargetParityStatus == SrpEyeTargetParityIssue.DepthMismatch &&
                         host.LastMsaaHdrResult.IsOk, "Matching color targets must still agree on depth");
                 right.depth = left.depth;
-                using (var next = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                using (var next = BeginFrame(host, reused))
                     check(next.Execute(ref pass, left, right) && pass.draws == 2 && host.LastMsaaHdrResult.IsOk,
                         "A later pair can render with matching targets");
                 check(host.RenderScaleChecks == 2 && host.LastRenderScaleResult.IsOk &&
@@ -310,17 +267,17 @@ static class SrpCoordinatorRuntimeHostChecks
                 check(invalid.Status == SrpStereoProjectionParityStatus.InvalidMatrix &&
                     invalid.Flags == SrpStereoProjectionParityFlags.NonFiniteViewMatrix, "Matrix inputs use the same parity checks");
 
-                var stale = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF);
+                var stale = BeginFrame(host, reused);
                 var copy = stale;
                 stale.Dispose();
-                using (var current = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
-                using (var nested = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                using (var current = BeginFrame(host, reused))
+                using (var nested = BeginFrame(host, reused))
                     check(!copy.Execute(ref pass, left, right) && !nested.Execute(ref pass, left, right) &&
                         current.Execute(ref pass, left, right) && pass.draws == 4,
                         "Neither a copied nor a nested frame can draw against the active pair");
 
                 var fallback = new CameraEyes { camera = reused, draws = 1 };
-                using (var frame = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF))
+                using (var frame = BeginFrame(host, reused))
                 {
                     using (frame.BeginEye(0, reused)) { }
                     check(frame.Execute(ref fallback, left, right, StereoPairProgress.Left) && fallback.draws == 2,
@@ -337,13 +294,13 @@ static class SrpCoordinatorRuntimeHostChecks
                 // A Unity callback may end the current pair and open another on the same host.
                 for (int interrupt = 0; interrupt < 2; interrupt++)
                 {
-                    var original = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF);
+                    var original = BeginFrame(host, reused);
                     StereoFrameExecutor replacement = default;
                     pass = new CameraEyes { camera = reused, afterDraw = index =>
                     {
                         if (index != interrupt) return;
                         original.Dispose();
-                        replacement = new StereoFrameExecutor(host, reused, leftPose, leftF, rightPose, rightF);
+                        replacement = BeginFrame(host, reused);
                     }};
                     try
                     {
@@ -369,7 +326,7 @@ static class SrpCoordinatorRuntimeHostChecks
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(scaleConfig, CreateTargets(), msaaAndHdrTargetGuard: reentrant))
             {
                 var pass = new CameraEyes { camera = cam };
-                interrupted = new StereoFrameExecutor(host, cam, leftPose, leftF, rightPose, rightF);
+                interrupted = BeginFrame(host, cam);
                 check(!interrupted.Execute(ref pass, new RenderTexture { width = 16, height = 16 },
                     new RenderTexture { width = 16, height = 16 }) && pass.draws == 0 &&
                     host.LastMsaaHdrStatus == SrpMsaaHdrStatus.Disabled && !host.Coordinator.IsFrameActive,
@@ -386,12 +343,12 @@ static class SrpCoordinatorRuntimeHostChecks
 
                 // 3a. Without a wired shadow sink or right-eye cull consumer, neither reuse counter may increment
                 check(!host.CullBridgeReady && !host.ShadowBridgeReady, "Requests alone do not install bridges");
-                using (var empty = host.BeginPair(8, cam, leftPose, default(EyeFrustum),
-                    rightPose, default(EyeFrustum), 0, 0, false))
+                using (var empty = host.BeginPair(8, cam, LeftPose, default(EyeFrustum),
+                    RightPose, default(EyeFrustum), 0, 0, false))
                     check(empty.Active && host.Coordinator.PlannedCascadeCount == 0,
                         "Unwired host needs no frustum or cascade inputs");
                 int cullWritesBeforeUnwired = cam.CullingWrites;
-                using (var pair = host.BeginPair(9, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, null))
+                using (var pair = BeginPair(host, 9, cam, null))
                 {
                     using (var left = host.BeginEye(0, cam, 9, 80f, 4, 0UL, true, false, null))
                     {
@@ -405,7 +362,7 @@ static class SrpCoordinatorRuntimeHostChecks
                     "No false shared-cull receipt or cullingMatrix write when no right-eye cull consumer is wired");
 
                 // 3b. With an explicit wired right-eye cull consumer + shadow sink + non-zero light hash, both reuse paths credit accurately
-                using (var pair = host.BeginPair(10, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, mockCullConsumer))
+                using (var pair = BeginPair(host, 10, cam, mockCullConsumer))
                 {
                     check(pair.Active, "Pair lease active");
                     check(cam.AutomaticCulling, "Camera starts with automatic culling");
@@ -442,7 +399,7 @@ static class SrpCoordinatorRuntimeHostChecks
                 // 4. Occlusion culling active -> per-eye cull fallback (does NOT touch Camera.cullingMatrix), Post-FX still protected
                 cam.useOcclusionCulling = true;
                 int writesBefore = cam.CullingWrites;
-                using (var pair = host.BeginPair(11, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, mockCullConsumer))
+                using (var pair = BeginPair(host, 11, cam, mockCullConsumer))
                 using (var left = host.BeginEye(0, cam, 11, 80f, 4, 0x1234UL, true, false, mockShadowSink))
                 {
                     check(cam.CullingWrites == writesBefore, "Occlusion culling active skips union Camera.cullingMatrix override");
@@ -457,22 +414,8 @@ static class SrpCoordinatorRuntimeHostChecks
                 var zeroAllocCfg = new SrpCoordinatorConfig(true, true, false, true);
                 using (var zeroAllocHost = SrpCoordinatorRuntimeHost.CreateForTargets(zeroAllocCfg, CreateTargets()))
                 {
-                    for (int i = 20; i < 30; ++i)
-                    {
-                        using (var pair = zeroAllocHost.BeginPair(i, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
-                        {
-                            using (var l = zeroAllocHost.BeginEye(0, cam, i, 80f, 4, 0xCAFEUL, true, false, mockShadowSink)) { l.CommitLeftEyeIfAuthorized(); }
-                            using (var r = zeroAllocHost.BeginEye(1, cam, i, 80f, 4, 0xCAFEUL, true, false, mockShadowSink)) { }
-                        }
-                    }
-                    NoAllocations.OnCurrentThread(check, 1000, i =>
-                    {
-                        using (var pair = zeroAllocHost.BeginPair(i, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
-                        {
-                            using (var l = zeroAllocHost.BeginEye(0, cam, i, 80f, 4, 0xCAFEUL, true, false, mockShadowSink)) { l.CommitLeftEyeIfAuthorized(); }
-                            using (var r = zeroAllocHost.BeginEye(1, cam, i, 80f, 4, 0xCAFEUL, true, false, mockShadowSink)) { }
-                        }
-                    }, start: 30);
+                    CheckSteadyPairs(check, zeroAllocHost, cam, start: 20, count: 1000,
+                        lightHash: 0xCAFEUL, shadows: mockShadowSink);
                 }
             }
 
@@ -484,7 +427,7 @@ static class SrpCoordinatorRuntimeHostChecks
 
             using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(envCfg, CreateTargets(), msg => warnings.Add(msg)))
             {
-                using (var pair = host.BeginPair(50, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, mockCullConsumer))
+                using (var pair = BeginPair(host, 50, cam, mockCullConsumer))
                 using (var left = host.BeginEye(0, cam, 50, 80f, 4, 0x1234UL, true, false, mockShadowSink))
                 {
                     check(!left.Active, "BeginEye failed closed and returned inactive EyeLease");
@@ -498,46 +441,28 @@ static class SrpCoordinatorRuntimeHostChecks
             // 7. Consumer returning false or throwing MUST leave SharedCullHits == 0 and restore Post-FX cleanly
             vignette.ThrowOnDisable = false;
             cam.ResetCullingMatrix();
-            var rejectingConsumer = new MockRightEyeCullConsumer { RejectAll = true };
-            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(envCfg, CreateTargets()))
+            foreach (bool throws in new[] { false, true })
             {
-                using (var pair = host.BeginPair(60, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, rejectingConsumer))
+                int frame = throws ? 61 : 60;
+                var consumer = new MockRightEyeCullConsumer { RejectAll = !throws, ThrowOnConsume = throws };
+                string failure = throws ? "Throwing" : "Rejecting";
+                using var host = SrpCoordinatorRuntimeHost.CreateForTargets(envCfg, CreateTargets());
+                using (var pair = BeginPair(host, frame, cam, consumer))
                 {
-                    using (var l = host.BeginEye(0, cam, 60, 80f, 4, 0x1234UL, true, false, mockShadowSink)) { l.CommitLeftEyeIfAuthorized(); }
-                    using (var r = host.BeginEye(1, cam, 60, 80f, 4, 0x1234UL, true, false, mockShadowSink))
-                    {
-                        check(!r.Active, "Rejected right-eye consumer returns inactive EyeLease");
-                    }
+                    using (var left = host.BeginEye(0, cam, frame, 80f, 4, 0x1234UL, true, false, mockShadowSink))
+                        left.CommitLeftEyeIfAuthorized();
+                    using (var right = host.BeginEye(1, cam, frame, 80f, 4, 0x1234UL, true, false, mockShadowSink))
+                        check(!right.Active, failure + " right-eye consumer returns inactive EyeLease");
                 }
                 check(host.Faulted && host.Coordinator.CullSession.SharedCullHits == 0 && vignette.enabled,
-                    "Consumer returning false leaves SharedCullHits == 0 and restores Post-FX");
-            }
-
-            var throwingConsumer = new MockRightEyeCullConsumer { ThrowOnConsume = true };
-            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(envCfg, CreateTargets()))
-            {
-                using (var pair = host.BeginPair(61, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, throwingConsumer))
-                {
-                    using (var l = host.BeginEye(0, cam, 61, 80f, 4, 0x1234UL, true, false, mockShadowSink)) { l.CommitLeftEyeIfAuthorized(); }
-                    using (var r = host.BeginEye(1, cam, 61, 80f, 4, 0x1234UL, true, false, mockShadowSink))
-                    {
-                        check(!r.Active, "Throwing right-eye consumer returns inactive EyeLease");
-                    }
-                }
-                check(host.Faulted && host.Coordinator.CullSession.SharedCullHits == 0 && vignette.enabled,
-                    "Consumer throwing exception leaves SharedCullHits == 0 and restores Post-FX");
+                    failure + " consumer leaves SharedCullHits == 0 and restores Post-FX");
             }
 
             // 8. Polling-only Unity (no activeRenderPipelineTypeChanged event): a Post-FX callback
             //    that swaps the active pipeline during BeginEye() must still be observed by the
             //    returned EyeScope.PipelineKind instead of reporting the stale pre-callback kind.
-            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUniversalRenderPipelineAsset();
-            var pollingTargets = new SrpBindingTargets
-            {
-                GraphicsSettingsType = typeof(UnityEngine.Rendering.GraphicsSettings),
-                RenderPipelineManagerType = typeof(MockPollingOnlySrpManager),
-                CameraType = typeof(Camera)
-            };
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MsaaUniversalRenderPipelineAsset();
+            var pollingTargets = Bindings(typeof(MockPollingOnlySrpManager));
             var pollingChokepoint = new SrpDispatchChokepoint(pollingTargets);
             var swapPostFx = new PostFxNeutralizer(SrpRendererFeatureScanner.DefaultRendererFeatureHazards);
             swapPostFx.RegisterTarget(vignette);
@@ -549,7 +474,7 @@ static class SrpCoordinatorRuntimeHostChecks
             };
             vignette.OnDisableCallback = () =>
             {
-                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockHDRenderPipelineAsset();
+                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MsaaHDRenderPipelineAsset();
             };
             try
             {
@@ -558,7 +483,7 @@ static class SrpCoordinatorRuntimeHostChecks
                     coord.Attach();
                     check(!coord.Chokepoint.HasPipelineTypeChangedEvent,
                         "Polling-only SRP manager has no activeRenderPipelineTypeChanged event");
-                    var frame = new StereoFrameDescriptor(70, -1, false, leftPose, leftF, rightPose, rightF, 80f, 4);
+                    var frame = new StereoFrameDescriptor(70, -1, false, LeftPose, LeftFrustum, RightPose, RightFrustum, 80f, 4);
                     var plan = coord.BeginStereoFrame(frame);
                     check(plan.PipelineKind == RenderPipelineKind.Universal,
                         "BeginStereoFrame observes initial Universal pipeline");
@@ -587,7 +512,7 @@ static class SrpCoordinatorRuntimeHostChecks
                     throw new InvalidOperationException("Disabled CreateForUnity must return null");
             });
 
-            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUniversalRenderPipelineAsset();
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MsaaUniversalRenderPipelineAsset();
             var swapInfos = new List<string>();
             var swapWarnings = new List<string>();
             var swapOnlyCfg = new SrpCoordinatorConfig(true, true, false, false, enableMsaaAndHdrGuard: true,
@@ -596,13 +521,13 @@ static class SrpCoordinatorRuntimeHostChecks
                 swapOnlyCfg, CreateTargets(), msg => swapWarnings.Add(msg), logInfo: msg => swapInfos.Add(msg), checkpointIntervalPairs: 100000))
             {
                 // Pair 1 logs initial checkpoint (pair 1)
-                using (var p1 = host.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var p1 = BeginPair(host, 1, cam))
                 using (var e0 = host.BeginEye(0, cam, 1, 80f, 4, 0UL, true, false)) { }
                 int countAfterPair1 = swapInfos.Count;
 
                 // Swap active pipeline URP -> HDRP -> must emit exactly ONE one-shot SRP_COORDINATOR_STATS line!
-                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockHDRenderPipelineAsset();
-                using (var p2 = host.BeginPair(2, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MsaaHDRenderPipelineAsset();
+                using (var p2 = BeginPair(host, 2, cam))
                 using (var e0 = host.BeginEye(0, cam, 2, 80f, 4, 0UL, true, false)) { }
                 check(swapInfos.Count == countAfterPair1 + 1 &&
                       swapInfos[swapInfos.Count - 1].IndexOf("SRP_COORDINATOR_STATS", StringComparison.Ordinal) == 0 &&
@@ -615,12 +540,12 @@ static class SrpCoordinatorRuntimeHostChecks
                 var pass = new CameraEyes { camera = cam };
                 var leftTarget = new RenderTexture { width = 64, height = 64 };
                 var rightTarget = new RenderTexture { width = 64, height = 64 };
-                using (var warm = new StereoFrameExecutor(host, cam, leftPose, leftF, rightPose, rightF))
+                using (var warm = BeginFrame(host, cam))
                     check(warm.Execute(ref pass, leftTarget, rightTarget), "Warm both eye leases");
                 int completed = 0;
                 long beforeSteady = GC.GetAllocatedBytesForCurrentThread();
                 for (int f = 0; f < 1000; ++f)
-                    using (var frame = new StereoFrameExecutor(host, cam, leftPose, leftF, rightPose, rightF))
+                    using (var frame = BeginFrame(host, cam))
                         if (frame.Execute(ref pass, leftTarget, rightTarget)) ++completed;
                 long bytes = GC.GetAllocatedBytesForCurrentThread() - beforeSteady;
                 check(completed == 1000 && pass.draws == 2002 && bytes == 0 && swapInfos.Count == countBeforeSteady &&
@@ -631,7 +556,7 @@ static class SrpCoordinatorRuntimeHostChecks
 
                 // Fault teardown emits one-shot SRP_COORDINATOR_STATS line with faulted=true alongside SRP_COORDINATOR_FAIL_CLOSED warning
                 vignette.ThrowOnDisable = true;
-                using (var pf = host.BeginPair(1003, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var pf = BeginPair(host, 1003, cam))
                 using (var ef = host.BeginEye(0, cam, 1003, 80f, 4, 0UL, true, false)) { }
                 vignette.ThrowOnDisable = false;
                 check(host.Faulted &&
@@ -651,7 +576,7 @@ static class SrpCoordinatorRuntimeHostChecks
             }
 
             using (var closing = SrpCoordinatorRuntimeHost.CreateForTargets(envCfg, CreateTargets()))
-            using (var pair = closing.BeginPair(72, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+            using (var pair = BeginPair(closing, 72, cam))
             {
                 vignette.OnDisableCallback = closing.Dispose;
                 var eye = closing.BeginEye(0, cam, 72, 80f, 4, 0, false, false);
@@ -662,7 +587,7 @@ static class SrpCoordinatorRuntimeHostChecks
 
             // 9b. Regression: re-entrant logInfo callback that disposes the host during BeginPair()
             //     pipeline-swap logging MUST return an inactive PairLease (never an active lease on a disposed host!).
-            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUniversalRenderPipelineAsset();
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MsaaUniversalRenderPipelineAsset();
             SrpCoordinatorRuntimeHost reentrantHost = null;
             bool disposeOnSwapLog = false;
             reentrantHost = SrpCoordinatorRuntimeHost.CreateForTargets(
@@ -677,13 +602,13 @@ static class SrpCoordinatorRuntimeHostChecks
                 checkpointIntervalPairs: 100000);
             try
             {
-                using (var p1 = reentrantHost.BeginPair(1, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var p1 = BeginPair(reentrantHost, 1, cam))
                 {
                     check(p1.Active, "Initial pair active before re-entrant pipeline-swap dispose test");
                 }
                 disposeOnSwapLog = true;
-                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockHDRenderPipelineAsset();
-                using (var p2 = reentrantHost.BeginPair(2, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MsaaHDRenderPipelineAsset();
+                using (var p2 = BeginPair(reentrantHost, 2, cam))
                 {
                     check(!p2.Active && !reentrantHost.Active,
                         "Re-entrant logInfo Dispose() during BeginPair pipeline-swap logging returns inactive PairLease");
@@ -703,14 +628,14 @@ static class SrpCoordinatorRuntimeHostChecks
                     "EyeNearClipScope exposes effective clamped near plane before Apply()");
                 var nearLeft = new EyeFrustum(-0.05, 0.05, -0.05, 0.05, nearScope.EffectiveNear, clipCam.farClipPlane);
                 var nearRight = new EyeFrustum(-0.05, 0.05, -0.05, 0.05, nearScope.EffectiveNear, clipCam.farClipPlane);
-                var union = StereoUnionFrustumBuilder.Build(leftPose, nearLeft, rightPose, nearRight);
+                var union = StereoUnionFrustumBuilder.Build(LeftPose, nearLeft, RightPose, nearRight);
                 var nearPoint = new Position(0, 0, 0.1);
                 check(union.NearPlane.SignedDistance(nearPoint) >= 0.0,
                     "Union frustum built from EyeNearClipScope.EffectiveNear encloses near-field geometry at z=0.1");
             }
 
             // 11. Regression: Throwing external renderer hooks never throw out of readiness getters or abort Dispose().
-            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MockUniversalRenderPipelineAsset();
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new MsaaUniversalRenderPipelineAsset();
             var throwingSuppressor = new ThrowingShadowSuppressor();
             var throwingHost = SrpCoordinatorRuntimeHost.CreateForTargets(
                 new SrpCoordinatorConfig(true, false, false, true),
@@ -833,11 +758,10 @@ static class SrpCoordinatorRuntimeHostChecks
             "Explicit culling and shadow refusals survive the reuse preset without re-reading it");
         foreach (var config in new[] { resolved, killedCfg, SrpCoordinatorConfig.Disabled })
         {
-            bool inspected = false;
-            using var hooks = SrpStereoReuseInstaller.TryInstall(config, stacked: false,
-                getPipelineOverride: () => { inspected = true; return null; });
-            check(hooks == null && !inspected && masterReads == 1,
-                "Disabled reuse never re-reads switches, inspects the renderer or installs patches");
+            using var hooks = SrpStereoReuseInstaller.TryInstall(
+                new PipelineCapabilities(null, RenderPipelineKind.BuiltIn, true), config, stacked: false);
+            check(!config.ReuseEnabled && hooks == null && masterReads == 1,
+                "Disabled reuse never re-reads switches or installs patches");
         }
     }
 }

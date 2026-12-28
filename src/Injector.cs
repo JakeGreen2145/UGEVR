@@ -228,8 +228,6 @@ public partial class Injector : BaseUnityPlugin
     SrpCoordinatorRuntimeHost srpCoordinator;
     SrpStereoReuseInstaller srpStereoReuse;
     SrpSingleContextEyeSession srpSingleContextSession;
-    SrpSecondaryEyeCamera srpSecondaryEye;
-    RenderPipelineKind srpSecondaryEyeKind;
     NativeInputRuntimeHost nativeInputHost;
     NativeInputControllerBindingsProfile controllerProfileCatalog;
     NativeInputControllerProfileState controllerProfileState;
@@ -247,18 +245,17 @@ public partial class Injector : BaseUnityPlugin
     {
         if (srpCoordinator != null) return;
         bool frameHdrpOwned = hdrpRenderer != null && hdrpRenderer.Ready;
-        ResolveUnifiedPerformancePreset(emitLog: true);
-        var srpConfig = frameHdrpOwned ? SrpCoordinatorConfig.Disabled : resolved.Srp;
+        LogPerformancePreset(frameHdrpOwned);
+        var srpConfig = resolved.PerformancePreset.EffectiveSrp(frameHdrpOwned);
         // A selected HDRP XRLayout already owns stereo rendering and culling.
-        if (srpConfig.Enabled && !(srpSelection.AutomaticCoordinator && hdrpRenderer != null))
+        if (srpConfig.Enabled)
         {
             bool isStacked = viewport!=null && viewport.Stacked;
             try
             {
                 srpStereoReuse = SrpStereoReuseInstaller.TryInstall(
-                    srpConfig,
+                    resolved.Pipeline, srpConfig,
                     stacked: isStacked,
-                    hdrpFrameStereoActive: frameHdrpOwned,
                     logInfo: Logger.LogInfo,
                     logWarning: Logger.LogWarning);
                 srpCoordinator = SrpCoordinatorRuntimeHost.CreateForUnity(
@@ -303,19 +300,15 @@ public partial class Injector : BaseUnityPlugin
     {
         RestoreStereoCamera();
         try { srpCamera?.Dispose(); }
-        finally { ReleaseSecondaryEye(); }
+        finally { ReleaseSingleContextSession(); }
     }
 
-    void ReleaseSecondaryEye()
+    void ReleaseSingleContextSession()
     {
-        var secondaryToDispose = srpSecondaryEye;
-        srpSecondaryEye = null;
-        srpSecondaryEyeKind = RenderPipelineKind.BuiltIn;
-        if (secondaryToDispose != null)
-        {
-            try { secondaryToDispose.Dispose(); }
-            catch (Exception error) { Logger.LogError("SRP secondary eye disposal failed: " + error); }
-        }
+        var session = srpSingleContextSession;
+        srpSingleContextSession = null;
+        try { session?.Dispose(); }
+        catch (Exception error) { Logger.LogError("SRP single-context session disposal failed: " + error); }
     }
 
     void DisposeSrpCoordinator()
@@ -336,14 +329,7 @@ public partial class Injector : BaseUnityPlugin
             try { coordinatorToDispose.Dispose(); }
             catch (Exception error) { Logger.LogError("SRP coordinator disposal failed: " + error); }
         }
-        var sessionToDispose = srpSingleContextSession;
-        srpSingleContextSession = null;
-        if (sessionToDispose != null)
-        {
-            try { sessionToDispose.Dispose(); }
-            catch (Exception error) { Logger.LogError("SRP single-context session disposal failed: " + error); }
-        }
-        ReleaseSecondaryEye();
+        ReleaseSingleContextSession();
         var reuseToDispose = srpStereoReuse;
         srpStereoReuse = null;
         if (reuseToDispose != null)

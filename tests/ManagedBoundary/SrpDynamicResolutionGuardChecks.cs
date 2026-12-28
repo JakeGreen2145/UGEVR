@@ -1,5 +1,6 @@
 using System;
 using UnityEngine;
+using static SrpPairFixture;
 using Ugevr;
 
 static class SrpDynamicResolutionGuardChecks
@@ -206,15 +207,7 @@ static class SrpDynamicResolutionGuardChecks
         check(!disabledHostCfg.Enabled && !disabledHostCfg.EnableDynamicResolutionGuard,
             "EnableDynamicResolutionGuard stays false when coordinator is disabled");
 
-        var targets = new SrpBindingTargets
-        {
-            GraphicsSettingsType = typeof(UnityEngine.Rendering.GraphicsSettings),
-            CameraType = typeof(Camera)
-        };
-        var leftPose = new RigidPose(new Position(-0.032, 1.6, 0), Orientation.Identity);
-        var rightPose = new RigidPose(new Position(+0.032, 1.6, 0), Orientation.Identity);
-        var leftF = EyeProjection.FromOpenVrRaw(-1.05, 0.88, -0.95, 0.98, 0.05, 250.0);
-        var rightF = EyeProjection.FromOpenVrRaw(-0.88, 1.05, -0.95, 0.98, 0.05, 250.0);
+        var targets = Bindings();
 
         // 9a. Disabled-by-default host: DynamicResolutionGuard is null and camera is untouched
         var unityCam = new Camera { enabled = true, allowDynamicResolution = true };
@@ -223,7 +216,7 @@ static class SrpDynamicResolutionGuardChecks
         {
             check(hostOff.DynamicResolutionGuard == null && !hostOff.HasActiveDynamicResolutionSuppression,
                 "Disabled-by-default host leaves DynamicResolutionGuard null");
-            using (var pair = hostOff.BeginPair(1, unityCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+            using (var pair = BeginPair(hostOff, 1, unityCam))
             using (var eye = hostOff.BeginEye(0, unityCam, 1, 80f, 4, 0UL, true, false))
             {
                 check(pair.Active && eye.Active && unityCam.allowDynamicResolution && unityCam.DynResWrites == 0,
@@ -251,7 +244,7 @@ static class SrpDynamicResolutionGuardChecks
         using (var hostOn = SrpCoordinatorRuntimeHost.CreateForTargets(envOnCfg, targets))
         {
             check(hostOn.DynamicResolutionGuard != null, "CreateForTargets wires SrpDynamicResolutionGuard when enabled");
-            using (var pair = hostOn.BeginPair(1, unityCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+            using (var pair = BeginPair(hostOn, 1, unityCam))
             {
                 var leftEye = hostOn.BeginEye(0, unityCam, 1, 80f, 4, 0UL, true, false);
                 var staleEyeCopy = leftEye;
@@ -285,7 +278,7 @@ static class SrpDynamicResolutionGuardChecks
             // 9c. Zero-alloc steady state across 1,000 stereo pairs (2,000 eye scopes)
             NoAllocations.OnCurrentThread(check, 1000, f =>
             {
-                using (var pair = hostOn.BeginPair(f, unityCam, leftPose, leftF, rightPose, rightF, 80f, 4, false))
+                using (var pair = BeginPair(hostOn, f, unityCam))
                 {
                     using (var e0 = hostOn.BeginEye(0, unityCam, f, 80f, 4, 0UL, true, false))
                     {
@@ -327,7 +320,7 @@ static class SrpDynamicResolutionGuardChecks
             };
             var config = shadow ? new SrpCoordinatorConfig(true, false, false, true, true) : envOnCfg;
             using var host = SrpCoordinatorRuntimeHost.CreateForTargets(config, targets);
-            var pair = host.BeginPair(1, camera, leftPose, leftF, rightPose, rightF, 80f, 4, false);
+            var pair = BeginPair(host, 1, camera);
             var eye = host.BeginEye(0, camera, 1, 80f, 4, shadow ? 0xCAFEUL : 0, true, false,
                 shadow ? new ThrowingRestoreShadowSink() : null);
             string label = exit + " with restore failure=" + failRestore;
@@ -356,14 +349,5 @@ static class SrpDynamicResolutionGuardChecks
             pair.Dispose();
             check(restores == 1, "Copied leases cannot retry failed writes on " + label);
         }
-    }
-
-    internal sealed class ThrowingRestoreShadowSink : ISrpShadowCascadeSink
-    {
-        public void BeginUpdate() { }
-        public void SetShadowDistance(float shadowDistance) { }
-        public void SetCascadeCount(int cascadeCount) { }
-        public void SetCascade(int index, StereoShadowCascade cascade) { }
-        public void Restore() => throw new InvalidOperationException("Simulated shadow sink restore fault");
     }
 }

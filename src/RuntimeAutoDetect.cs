@@ -11,35 +11,20 @@ namespace Ugevr
         internal static bool Enabled(string value, bool automatic) =>
             Auto(value) ? automatic : Is(value, "on") || RuntimeSettings.ParseFlag(value) == true;
 
-        internal static RenderPipelineKind Detect(Func<object> getter)
-        {
-            // UnityPipelineAccess binds currentRenderPipeline or the legacy
-            // renderPipelineAsset once. Only a successful null means Built-in.
-            if (getter == null || !UnityPipelineAccess.TryRead(getter, out var asset))
-                return RenderPipelineKind.CustomSrp;
-            return SrpPipelineClassifier.ClassifyAsset(asset);
-        }
-
+        // Camera pass selection is independent of the coordinator's feature policy.
         internal readonly struct Srp
         {
-            internal readonly SrpEnvironment Environment;
-            internal readonly bool Universal, HighDefinition, AutomaticPass, Coordinator, AutomaticCoordinator, Reuse;
+            internal readonly bool Universal, HighDefinition, AutomaticPass;
 
             internal Srp(RenderPipelineKind pipeline, bool suppressAuto, string universal, string highDefinition,
-                string coordinator, string reuse, Func<string, string> read = null)
+                SrpEnvironment environment)
             {
-                Environment = new SrpEnvironment(read ?? System.Environment.GetEnvironmentVariable);
-                suppressAuto |= Environment.Reuse == false;
+                suppressAuto |= environment.Reuse == false;
                 bool urp = Enabled(universal, false), hdrp = Enabled(highDefinition, false);
                 bool match = !suppressAuto && !urp && !hdrp;
                 Universal = urp || (match && Auto(universal) && pipeline == RenderPipelineKind.Universal);
                 HighDefinition = hdrp || (match && Auto(highDefinition) && pipeline == RenderPipelineKind.HighDefinition);
                 AutomaticPass = match && (Universal || HighDefinition);
-                bool selected = !suppressAuto && (pipeline == RenderPipelineKind.Universal && Universal ||
-                    pipeline == RenderPipelineKind.HighDefinition && HighDefinition);
-                Coordinator = Enabled(coordinator, selected);
-                AutomaticCoordinator = Coordinator && Auto(coordinator) && Environment.Coordinator == null;
-                Reuse = Enabled(reuse, selected);
             }
         }
 

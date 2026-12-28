@@ -389,8 +389,8 @@ static class DynamicEyeTargetsChecks
         {
             check(secondary.IsValid, "Secondary SRP camera initializes for SubRect single-context check");
             Camera eye1;
-            check(secondary.Prepare(source, rightTarget, new Vector3(0, 0, 0), new Quaternion(0, 0, 0, 1),
-                    Matrix4x4.identity, Matrix4x4.identity, requireNoPostProcessing: true,
+            var right = new SrpEyeView(source, rightTarget, Matrix4x4.identity, null);
+            check(secondary.Prepare(source, ref right, requireNoPostProcessing: true,
                     disableOcclusionCulling: false, out eye1) && eye1 != null,
                 "Secondary SRP camera prepares Eye 1 cleanly");
             check(UnityValue.Same(eye1.rect, source.rect),

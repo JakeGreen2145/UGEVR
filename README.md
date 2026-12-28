@@ -1,10 +1,29 @@
 # UGEVR
 
-UGEVR adds stereo rendering and head tracking to Windows Unity games that shipped without VR. It borrows the game's camera, renders each eye with its own projection, then restores the camera. A native bridge submits the textures to the VR runtime. The game doesn't need a Unity XR provider.
+UGEVR adds stereo rendering and head tracking to compatible Windows Unity games. It uses the game's camera to render a different view for each eye, restores the camera, and submits the eye textures to a VR runtime. The game can run without a Unity XR provider.
 
-**Development preview for Windows x64.** The source is available for inspection and reuse. Public playtesting hasn't started. The most exercised game path uses Mono, Direct3D 11 and OpenVR through SteamVR.
+**Windows x64 &middot; Development preview.** Mono with Direct3D 11 and SteamVR is the most exercised route. Game compatibility varies by build. Physical headset gameplay and comfort remain unverified.
 
-[Developer guide](docs/README.md) &middot; [Test results](docs/software-status.md) &middot; [Roadmap](https://github.com/JakeGreen2145/UGEVR/issues/24) &middot; [MIT license](LICENSE)
+[User guide](docs/user-guide.md) &middot; [Architecture](docs/architecture.md) &middot; [Developer guide](docs/README.md) &middot; [Test results](docs/software-status.md) &middot; [Roadmap](https://github.com/JakeGreen2145/UGEVR/issues/24) &middot; [MIT license](LICENSE)
+
+![UGEVR Play screen with a sample game, launch profile and comfort settings](docs/images/desktop-play.png)
+
+*Windows desktop app with a fictional game and sample inspection data.*
+
+## Start a session
+
+1. Prepare a compatible VR runtime and back up your saves. Extract the [Windows package](docs/development-distribution.md#windows-user-release) outside the game folder.
+2. Open `controller/UGEVR.Frontend.exe`. Select a game in **Library** or use **Add game** to pick the Unity player executable.
+3. Check **Details** and the launch profile on **Play**. Choose **Launch in VR** to review the plan. Confirm only after checking the executable and proposed file changes.
+4. Look for **VR rendering**, then check both eyes and tracking. Exit the game normally and wait for cleanup before moving the package.
+
+The [illustrated guide](docs/user-guide.md) covers profile editing, live controls, preflight failures and recovery. For a read-only check, [inspect a game without launching it](#inspect-a-game-without-launching-it).
+
+## Architecture
+
+![The controller selects a Mono or native IL2CPP path. Graphics adapters transfer stereo frames to OpenVR or OpenXR.](docs/images/architecture.svg)
+
+The [architecture guide](docs/architecture.md) follows a frame from profile selection to GPU retirement. Available combinations depend on the player and package.
 
 ## Where to start
 
@@ -28,7 +47,7 @@ Physical headset gameplay, comfort and sustained 90 FPS remain unverified. A sim
 
 ## Which Unity builds can I launch?
 
-The development package targets compatible Windows x64 Mono games. The controller can [inspect IL2CPP builds](docs/installed-player-inspection.md) but refuses general IL2CPP launch. The [IL2CPP runtime tests](scripts/Test-Il2CppVrSessionOrchestrator.ps1) exercise seven native libraries against simulated Unity interfaces. They do not install a loader or start a game.
+The controller inspects the executable, Unity files and installed loader. A compatible Mono game can use temporary setup or an existing supported installation. Eligible IL2CPP builds can use the [experimental native route](docs/installed-player-inspection.md#experimental-native-il2cpp-sessions) when the package includes `payload-il2cpp`. Desktop IL2CPP launch requests Direct3D 11. A candidate result still requires a successful launch review and runtime checks.
 
 ## Inspect a game without launching it
 
@@ -40,9 +59,9 @@ $ui = '.\frontend\UGEVR.Frontend\bin\Release\net10.0\UGEVR.Frontend.exe'
 & $ui inspect 'C:\Games\Example\Example.exe'
 ```
 
-The [inspector](docs/installed-player-inspection.md) reads files without starting the game or a VR runtime. `mono_candidate` means the player meets the file checks for the current route. Startup, camera selection and stereo output still need a test run.
+The [inspector](docs/installed-player-inspection.md) reads files without starting the game or a VR runtime. Check the adapter route, launch eligibility and loader state together. Startup, camera selection and stereo output still need a test run.
 
-## Run a development session
+## Build and run from source
 
 Use a clean test copy of a game you own. **A copied game can still write to your personal saves.** Back up personal saves and use a separate save profile for testing.
 

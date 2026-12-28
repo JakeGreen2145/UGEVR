@@ -9,10 +9,8 @@ namespace Ugevr
         internal override RenderPipelineKind Pipeline => RenderPipelineKind.Universal;
         readonly Func<object, bool> getPost, getClearDepth;
         readonly ViewmodelPass.Eye viewmodel = new ViewmodelPass.Eye();
-        SrpSecondaryEyeCamera secondaryEye;
         Action<object, object> copyMotionSettings;
         bool triedMotionSettings;
-        SrpSingleContextEyeSession singleContextSession;
 
         public UniversalCameraPass() : this(
             SrpCameraStackClassifier.UrpCameraDataTypeName,
@@ -124,33 +122,13 @@ namespace Ugevr
             D3D11VrsCamera vrs, Camera predictedLeft = null, Camera predictedRight = null)
         {
             if (!Eligible(selected, null)) return SrpSingleContextOutcome.NotAttempted;
-            if(secondaryEye==null)
-            {
-                secondaryEye=new SrpSecondaryEyeCamera(RenderPipelineKind.Universal,additional);
-                if(!secondaryEye.IsValid)
-                {
-                    secondaryEye.Dispose();
-                    secondaryEye=null;
-                    return SrpSingleContextOutcome.NotAttempted;
-                }
-            }
-            if(singleContextSession==null)
-            {
-                singleContextSession=SrpSingleContextEyeSession.TryCreate(eventManager);
-                if(singleContextSession==null) return SrpSingleContextOutcome.NotAttempted;
-            }
-
-            Camera eye1;
-            if(!secondaryEye.Prepare(selected,right.Target,right.Position,right.Rotation,right.View,right.Projection,
-                requireNoPostProcessing: true,disableOcclusionCulling: frame.DisableOcclusion,out eye1))
-                return SrpSingleContextOutcome.NotAttempted;
-
             try
             {
-                asset=pipeline;
-                rendering=selected;
-                var outcome = singleContextSession.ExecuteCameras(frame, bridge, selected, eye1,
-                    ref left, ref right, vrs, sample, predictedLeft: predictedLeft, predictedRight: predictedRight);
+                asset = pipeline;
+                rendering = selected;
+                var outcome = SrpSingleContextEyeSession.ExecuteBorrowed(ref singleContextSession,
+                    frame, bridge, selected, ref left, ref right, vrs, additional, eventManager, sample,
+                    predictedLeft, predictedRight);
                 if ((outcome == SrpSingleContextOutcome.CompletedBothEyes || outcome == SrpSingleContextOutcome.LeftEyeOnlyFallback) &&
                     (!ReferenceEquals(Select(), pipeline) || !Eligible(selected, null)))
                     return SrpSingleContextOutcome.FailedMidPair;
@@ -158,24 +136,8 @@ namespace Ugevr
             }
             finally
             {
-                secondaryEye?.ReleaseTarget();
-                rendering=null;
-                asset=null;
-            }
-        }
-
-        public override void Dispose()
-        {
-            base.Dispose();
-            if(singleContextSession!=null)
-            {
-                singleContextSession.Dispose();
-                singleContextSession=null;
-            }
-            if(secondaryEye!=null)
-            {
-                secondaryEye.Dispose();
-                secondaryEye=null;
+                rendering = null;
+                asset = null;
             }
         }
     }
