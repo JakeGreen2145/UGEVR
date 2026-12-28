@@ -2,31 +2,11 @@
 // (Il2CppString*) and Unity 6000 _Injected (ManagedSpanWrapper*) ABIs.
 #include "../../src/Il2CppInputBridge.h"
 
-#include <atomic>
+#include "AllocationProbe.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <new>
 #include <thread>
-
-namespace {
-
-std::atomic<bool> g_trackAllocations{false};
-std::atomic<uint64_t> g_allocationCount{0u};
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (g_trackAllocations.load(std::memory_order_relaxed)) {
-        g_allocationCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-    void* p = std::malloc(size ? size : 1u);
-    if (!p) throw std::bad_alloc();
-    return p;
-}
-
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 namespace {
 
@@ -174,16 +154,16 @@ int RunAbiSuite(const char* dllName, Il2CppInputAbiMode expectedAbi) {
         }
 
         // --- 2. 1,000-frame steady-state 0-heap-alloc AND 0-IL2CPP-string-alloc reuse ---
-        g_allocationCount.store(0u, std::memory_order_relaxed);
-        g_trackAllocations.store(true, std::memory_order_release);
+        g_allocCount.store(0u, std::memory_order_relaxed);
+        g_countAllocs.store(true, std::memory_order_release);
         int* probe = new int(11);
         delete probe;
-        g_trackAllocations.store(false, std::memory_order_release);
-        if (g_allocationCount.load(std::memory_order_acquire) == 0u) { suiteRc = 21; goto cleanup; }
+        g_countAllocs.store(false, std::memory_order_release);
+        if (g_allocCount.load(std::memory_order_acquire) == 0u) { suiteRc = 21; goto cleanup; }
 
         const uint32_t strAllocsBefore = mock.stringAllocCalls();
-        g_allocationCount.store(0u, std::memory_order_relaxed);
-        g_trackAllocations.store(true, std::memory_order_release);
+        g_allocCount.store(0u, std::memory_order_relaxed);
+        g_countAllocs.store(true, std::memory_order_release);
         for (int frame = 0; frame < 1000; ++frame) {
             mock.setAxes(static_cast<float>(frame % 10) * 0.1f, -0.25f);
             float fh = 0.0f, fv = 0.0f;
@@ -194,14 +174,14 @@ int RunAbiSuite(const char* dllName, Il2CppInputAbiMode expectedAbi) {
                 input.GetKeyInt(32, &k) != Il2CppInputStatus::Ok ||
                 input.GetMouseButton(0, &mb) != Il2CppInputStatus::Ok ||
                 input.GetMousePosition(&mp) != Il2CppInputStatus::Ok) {
-                g_trackAllocations.store(false, std::memory_order_release);
+                g_countAllocs.store(false, std::memory_order_release);
                 suiteRc = 22; goto cleanup;
             }
         }
-        g_trackAllocations.store(false, std::memory_order_release);
-        if (g_allocationCount.load(std::memory_order_acquire) != 0u) {
+        g_countAllocs.store(false, std::memory_order_release);
+        if (g_allocCount.load(std::memory_order_acquire) != 0u) {
             std::fprintf(stderr, "%s 1000-frame steady-state allocated %llu times\n",
-                         dllName, static_cast<unsigned long long>(g_allocationCount.load()));
+                         dllName, static_cast<unsigned long long>(g_allocCount.load()));
             suiteRc = 23; goto cleanup;
         }
         if (mock.stringAllocCalls() != strAllocsBefore ||

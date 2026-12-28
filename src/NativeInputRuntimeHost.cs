@@ -172,26 +172,10 @@ namespace Ugevr
             sixDofProvider = optionalSixDofProvider;
             weaponMountController = optionalWeaponMountController;
             heightCalibrator = optionalHeightCalibrator;
-            weaponMountTarget = null;
             logInfo = infoLogger;
             logWarning = warningLogger;
             activeProfile = routingConfig.Profile;
-            pairBuffer = new NativeInputControllerPair();
-            neutralPair = new NativeInputControllerPair();
-            lastSixDofFlags = NativeInputSixDofFlags.None;
-            lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
-            lastCalibratedSixDofSnapshot = default(NativeInputSixDofSnapshot);
-            hasLastSixDofSnapshot = false;
-            hasLastCalibratedSixDofSnapshot = false;
-            sixDofInitialized = false;
-            started = false;
-            active = false;
-            faulted = false;
-            sixDofQuiesced = false;
-            weaponMountQuiesced = false;
-            shutdownLogged = false;
             sentNeutralAfterPause = true;
-            tickCount = 0UL;
         }
 
         internal MotionInput Motion { get; set; }
@@ -238,12 +222,9 @@ namespace Ugevr
         {
             get
             {
-                NativeInputWeaponMountDiagnostics diag = default(NativeInputWeaponMountDiagnostics);
-                if (weaponMountController != null)
-                {
-                    weaponMountController.ReadDiagnostics(out diag);
-                }
-                return diag;
+                NativeInputWeaponMountDiagnostics value = default;
+                weaponMountController?.ReadDiagnostics(out value);
+                return value;
             }
         }
         public NativeInputSeatedStandingHeightCalibrator HeightCalibrator { get { return heightCalibrator; } }
@@ -256,24 +237,18 @@ namespace Ugevr
         {
             get
             {
-                NativeInputRigCalibrationOffset offset = default(NativeInputRigCalibrationOffset);
-                if (heightCalibrator != null)
-                {
-                    heightCalibrator.ReadOffset(out offset);
-                }
-                return offset;
+                NativeInputRigCalibrationOffset value = default;
+                heightCalibrator?.ReadOffset(out value);
+                return value;
             }
         }
         public NativeInputHeightCalibratorDiagnostics HeightCalibratorDiagnostics
         {
             get
             {
-                NativeInputHeightCalibratorDiagnostics diag = default(NativeInputHeightCalibratorDiagnostics);
-                if (heightCalibrator != null)
-                {
-                    heightCalibrator.ReadDiagnostics(out diag);
-                }
-                return diag;
+                NativeInputHeightCalibratorDiagnostics value = default;
+                heightCalibrator?.ReadDiagnostics(out value);
+                return value;
             }
         }
         public NativeInputLocomotionComfortController ComfortController { get { return comfortController; } }
@@ -283,34 +258,36 @@ namespace Ugevr
         {
             get
             {
-                NativeInputComfortDiagnostics diag = default(NativeInputComfortDiagnostics);
-                if (comfortController != null)
-                {
-                    comfortController.ReadDiagnostics(out diag);
-                }
-                return diag;
+                NativeInputComfortDiagnostics value = default;
+                comfortController?.ReadDiagnostics(out value);
+                return value;
             }
         }
         public NativeInputPointerRayRouter PointerRayRouter { get { return pointerRayRouter; } }
         public bool PointerRayEnabled { get { return pointerRayRouter != null && pointerRayRouter.Enabled; } }
         public NativeInputPointerRayState LastPointerRayState { get { return lastPointerRayState; } }
-        public NativeInputPointerDiagnostics PointerRayDiagnostics
+        public NativeInputPointerDiagnostics PointerRayDiagnostics => pointerRayRouter?.ReadDiagnostics() ?? default;
+
+        // Pose consumers must remain detached until a usable provider is present.
+        internal bool HasPoseSource(string feature, string route, Action<string> warn)
         {
-            get
-            {
-                return pointerRayRouter != null
-                    ? pointerRayRouter.ReadDiagnostics()
-                    : default(NativeInputPointerDiagnostics);
-            }
+            if (SixDofEnabled) return true;
+            warn?.Invoke("NATIVE_INPUT_" + feature + "_DISABLED route=" + (route ?? "unknown") +
+                " reason=missing_sixdof_provider prerequisite=UGEVR_NATIVE_INPUT_SIXDOF=1");
+            return false;
+        }
+
+        // An active session can acquire each optional controller only once.
+        private bool TryAttach<T>(ref T slot, T candidate, bool enabled) where T : class
+        {
+            if (!Active || !enabled || slot != null) return false;
+            slot = candidate;
+            return true;
         }
 
         public bool AttachHeightCalibrator(NativeInputSeatedStandingHeightCalibrator calibrator)
         {
-            if (calibrator == null || !calibrator.Enabled || !active || faulted || heightCalibrator != null)
-            {
-                return false;
-            }
-            heightCalibrator = calibrator;
+            if (!TryAttach(ref heightCalibrator, calibrator, calibrator?.Enabled == true)) return false;
             if (hasLastSixDofSnapshot)
             {
                 ApplyHeightCalibrationToSnapshot();
@@ -318,76 +295,45 @@ namespace Ugevr
             return true;
         }
 
-        public bool TryRecenterPlayspace()
-        {
-            if (!active || faulted || heightCalibrator == null || !heightCalibrator.Enabled || !hasLastSixDofSnapshot)
-            {
-                return false;
-            }
-            if (!heightCalibrator.RecenterYawAndPosition(ref lastSixDofSnapshot.Hmd))
-            {
-                return false;
-            }
-            ApplyHeightCalibrationToSnapshot();
-            return true;
-        }
+        public bool TryRecenterPlayspace() => Recalibrate(true);
+        public bool TryRecalibrateHeight() => Recalibrate(false);
 
-        public bool TryRecalibrateHeight()
+        private bool Recalibrate(bool recenter)
         {
-            if (!active || faulted || heightCalibrator == null || !heightCalibrator.Enabled || !hasLastSixDofSnapshot)
-            {
-                return false;
-            }
-            if (!heightCalibrator.RecalibrateHeight(ref lastSixDofSnapshot.Hmd))
-            {
-                return false;
-            }
-            ApplyHeightCalibrationToSnapshot();
-            return true;
+            if (!Active || !HeightCalibrationEnabled || !hasLastSixDofSnapshot) return false;
+            bool changed = recenter
+                ? heightCalibrator.RecenterYawAndPosition(ref lastSixDofSnapshot.Hmd)
+                : heightCalibrator.RecalibrateHeight(ref lastSixDofSnapshot.Hmd);
+            if (changed) ApplyHeightCalibrationToSnapshot();
+            return changed;
         }
 
         public bool SetStandingMode(bool standing)
         {
-            if (!active || faulted || heightCalibrator == null || !heightCalibrator.Enabled)
-            {
-                return false;
-            }
-            if (!heightCalibrator.SetMode(standing ? NativeInputPlayspaceMode.Standing : NativeInputPlayspaceMode.Seated))
-            {
-                return false;
-            }
-            if (hasLastSixDofSnapshot)
-            {
-                ApplyHeightCalibrationToSnapshot();
-            }
+            if (!Active || !HeightCalibrationEnabled) return false;
+            var mode = standing ? NativeInputPlayspaceMode.Standing : NativeInputPlayspaceMode.Seated;
+            if (!heightCalibrator.SetMode(mode)) return false;
+            if (hasLastSixDofSnapshot) ApplyHeightCalibrationToSnapshot();
             return true;
         }
 
         public bool AttachComfortController(NativeInputLocomotionComfortController controller)
         {
-            if (controller == null || !controller.Enabled || !active || faulted || comfortController != null)
-            {
-                return false;
-            }
-            comfortController = controller;
+            if (!TryAttach(ref comfortController, controller, controller?.Enabled == true)) return false;
             lastComfortOutput = default(NativeInputComfortOutput);
             return true;
         }
 
         public bool AttachPointerRayRouter(NativeInputPointerRayRouter router)
         {
-            if (router == null || !router.Enabled || !active || faulted || pointerRayRouter != null)
-            {
-                return false;
-            }
-            pointerRayRouter = router;
+            if (!TryAttach(ref pointerRayRouter, router, router?.Enabled == true)) return false;
             lastPointerRayState = default(NativeInputPointerRayState);
             return true;
         }
 
         public bool StepComfort(float moveX, float moveY, float turnX, float deltaSeconds)
         {
-            if (!active || faulted || comfortController == null || !comfortController.Enabled || comfortAwaitingCenter ||
+            if (!Active || !ComfortEnabled || comfortAwaitingCenter ||
                 (lastSixDofFlags & NativeInputSixDofFlags.UiPointerActive) != 0)
             {
                 return false;
@@ -397,11 +343,7 @@ namespace Ugevr
 
         public bool AttachWeaponMountController(NativeInputWeaponMountController controller)
         {
-            if (controller == null || !controller.Enabled || !active || faulted || weaponMountController != null)
-            {
-                return false;
-            }
-            weaponMountController = controller;
+            if (!TryAttach(ref weaponMountController, controller, controller?.Enabled == true)) return false;
             weaponMountQuiesced = false;
             return true;
         }
@@ -423,11 +365,7 @@ namespace Ugevr
         // succeeds following Awake()). Never replaces an already-attached provider.
         public bool AttachSixDofProvider(NativeInputSixDofPoseProvider provider)
         {
-            if (provider == null || !provider.Enabled || !active || faulted || sixDofProvider != null)
-            {
-                return false;
-            }
-            sixDofProvider = provider;
+            if (!TryAttach(ref sixDofProvider, provider, provider?.Enabled == true)) return false;
             sixDofQuiesced = false;
             lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
             return true;
@@ -437,12 +375,9 @@ namespace Ugevr
         {
             get
             {
-                NativeInputSixDofDiagnostics diag = default(NativeInputSixDofDiagnostics);
-                if (sixDofProvider != null)
-                {
-                    sixDofProvider.ReadDiagnostics(out diag);
-                }
-                return diag;
+                NativeInputSixDofDiagnostics value = default;
+                sixDofProvider?.ReadDiagnostics(out value);
+                return value;
             }
         }
 
@@ -450,11 +385,7 @@ namespace Ugevr
         // succeeds following Awake()). Never replaces an already-attached router.
         public bool AttachHapticsRouter(NativeInputHapticsRouter router)
         {
-            if (router == null || !router.Enabled || !active || faulted || hapticsRouter != null)
-            {
-                return false;
-            }
-            hapticsRouter = router;
+            if (!TryAttach(ref hapticsRouter, router, router?.Enabled == true)) return false;
             hapticsQuiesced = false;
             return true;
         }
@@ -503,25 +434,13 @@ namespace Ugevr
         // Synchronized profile + 6DOF ownership switch on the live bridge.
         public bool ApplyProfileSwitch(NativeInputRoutingProfile profile)
         {
-            if (!active || faulted || bridge == null || !bridge.Available) return false;
-            if (Motion != null) Motion.Suspend();
+            if (!Active || bridge == null || !bridge.Available) return false;
+            Motion?.Suspend();
             if (profile == NativeInputRoutingProfile.Disabled)
             {
                 active = false;
                 activeProfile = NativeInputRoutingProfile.Disabled;
-                if (hasLastSixDofSnapshot)
-                {
-                    lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
-                    hasLastSixDofSnapshot = false;
-                }
-                if (hasLastCalibratedSixDofSnapshot)
-                {
-                    lastCalibratedSixDofSnapshot = default(NativeInputSixDofSnapshot);
-                    hasLastCalibratedSixDofSnapshot = false;
-                }
-                lastComfortOutput = default(NativeInputComfortOutput);
-                if (comfortController != null) comfortController.Reset();
-                ResetPointerRayPreservingTerminalRelease();
+                ResetControllerState(false);
                 TryRestoreWeaponMountSafely(true);
             }
 
@@ -542,10 +461,43 @@ namespace Ugevr
             return true;
         }
 
+        private void ClearPoses()
+        {
+            lastSixDofSnapshot = default;
+            lastCalibratedSixDofSnapshot = default;
+            hasLastSixDofSnapshot = hasLastCalibratedSixDofSnapshot = false;
+        }
+
+        private void SamplePoses(bool focused)
+        {
+            if (sixDofProvider == null || !sixDofProvider.Enabled) return;
+            if (!focused || sixDofQuiesced)
+            {
+                if (hasLastSixDofSnapshot) ClearPoses();
+                return;
+            }
+            try
+            {
+                if (!sixDofProvider.Sample(out lastSixDofSnapshot) || !Active)
+                {
+                    ClearPoses();
+                    return;
+                }
+                hasLastSixDofSnapshot = true;
+                ApplyHeightCalibrationToSnapshot();
+            }
+            catch (Exception ex)
+            {
+                sixDofQuiesced = true;
+                ClearPoses();
+                EmitWarning("NATIVE_INPUT_SIXDOF_QUIESCED reason=source_exception error=" + ex.GetType().Name);
+            }
+        }
+
         // Hot path: must remain zero-allocation when active and healthy.
         public bool Tick(float deltaSeconds, bool vrActiveAndFocused, NativeInputSixDofFlags sixDofFlags)
         {
-            if (!active || faulted) return false;
+            if (!Active) return false;
 
             float dt = SanitizeDeltaSeconds(deltaSeconds);
             NativeInputSixDofFlags effectiveSixDof = hapticsRouter != null
@@ -563,66 +515,8 @@ namespace Ugevr
                 sixDofInitialized = true;
             }
 
-            if (sixDofProvider != null && sixDofProvider.Enabled)
-            {
-                if (!vrActiveAndFocused || sixDofQuiesced)
-                {
-                    if (hasLastSixDofSnapshot)
-                    {
-                        lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
-                        hasLastSixDofSnapshot = false;
-                    }
-                    if (hasLastCalibratedSixDofSnapshot)
-                    {
-                        lastCalibratedSixDofSnapshot = default(NativeInputSixDofSnapshot);
-                        hasLastCalibratedSixDofSnapshot = false;
-                    }
-                }
-                else
-                {
-                    try
-                    {
-                        bool sampledOk = sixDofProvider.Sample(out lastSixDofSnapshot);
-                        if (sampledOk && active && !faulted)
-                        {
-                            hasLastSixDofSnapshot = true;
-                            if (heightCalibrator != null && heightCalibrator.Enabled)
-                            {
-                                ApplyHeightCalibrationToSnapshot();
-                            }
-                            else if (hasLastCalibratedSixDofSnapshot)
-                            {
-                                lastCalibratedSixDofSnapshot = default(NativeInputSixDofSnapshot);
-                                hasLastCalibratedSixDofSnapshot = false;
-                            }
-                        }
-                        else
-                        {
-                            lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
-                            hasLastSixDofSnapshot = false;
-                            if (hasLastCalibratedSixDofSnapshot)
-                            {
-                                lastCalibratedSixDofSnapshot = default(NativeInputSixDofSnapshot);
-                                hasLastCalibratedSixDofSnapshot = false;
-                            }
-                        }
-                    }
-                    catch (Exception ex)
-                    {
-                        sixDofQuiesced = true;
-                        lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
-                        hasLastSixDofSnapshot = false;
-                        if (hasLastCalibratedSixDofSnapshot)
-                        {
-                            lastCalibratedSixDofSnapshot = default(NativeInputSixDofSnapshot);
-                            hasLastCalibratedSixDofSnapshot = false;
-                        }
-                        EmitWarning("NATIVE_INPUT_SIXDOF_QUIESCED reason=source_exception error=" + ex.GetType().Name);
-                    }
-                }
-            }
-
-            if (!active || faulted) return false;
+            SamplePoses(vrActiveAndFocused);
+            if (!Active) return false;
             bool gameplay = vrActiveAndFocused && (effectiveSixDof & NativeInputSixDofFlags.UiPointerActive) == 0;
             bool sampled = vrActiveAndFocused && source != null && source.TrySampleControllers(ref pairBuffer);
             var routed = pairBuffer;
@@ -686,7 +580,7 @@ namespace Ugevr
 
             if (weaponMountController != null && weaponMountController.Enabled)
             {
-                if (!active || faulted || !gameplay || sixDofQuiesced || weaponMountQuiesced || !hasLastSixDofSnapshot)
+                if (!Active || !gameplay || sixDofQuiesced || weaponMountQuiesced || !hasLastSixDofSnapshot)
                 {
                     if (weaponMountController.IsMutated)
                     {
@@ -839,41 +733,28 @@ namespace Ugevr
                 return;
             }
             lastCalibratedSixDofSnapshot.TimestampNs = lastSixDofSnapshot.TimestampNs;
-            bool hmdOk;
-            if (lastSixDofSnapshot.Hmd.PoseValid)
-            {
-                hmdOk = heightCalibrator.ApplyToPose(ref lastSixDofSnapshot.Hmd, out lastCalibratedSixDofSnapshot.Hmd);
-            }
-            else
-            {
-                hmdOk = false;
-                lastCalibratedSixDofSnapshot.Hmd = default(NativeInputHandPose);
-            }
-
-            bool leftOk;
-            if (lastSixDofSnapshot.LeftHand.PoseValid)
-            {
-                leftOk = heightCalibrator.ApplyToPose(ref lastSixDofSnapshot.LeftHand, out lastCalibratedSixDofSnapshot.LeftHand);
-            }
-            else
-            {
-                leftOk = false;
-                lastCalibratedSixDofSnapshot.LeftHand = default(NativeInputHandPose);
-            }
-
-            bool rightOk;
-            if (lastSixDofSnapshot.RightHand.PoseValid)
-            {
-                rightOk = heightCalibrator.ApplyToPose(ref lastSixDofSnapshot.RightHand, out lastCalibratedSixDofSnapshot.RightHand);
-            }
-            else
-            {
-                rightOk = false;
-                lastCalibratedSixDofSnapshot.RightHand = default(NativeInputHandPose);
-            }
-
-            lastCalibratedSixDofSnapshot.Valid = hmdOk || leftOk || rightOk;
+            // Each pose must be refreshed even when another pose was valid.
+            bool hmd = Calibrate(ref lastSixDofSnapshot.Hmd, out lastCalibratedSixDofSnapshot.Hmd);
+            bool left = Calibrate(ref lastSixDofSnapshot.LeftHand, out lastCalibratedSixDofSnapshot.LeftHand);
+            bool right = Calibrate(ref lastSixDofSnapshot.RightHand, out lastCalibratedSixDofSnapshot.RightHand);
+            lastCalibratedSixDofSnapshot.Valid = hmd || left || right;
             hasLastCalibratedSixDofSnapshot = true;
+        }
+
+        private bool Calibrate(ref NativeInputHandPose pose, out NativeInputHandPose calibrated)
+        {
+            if (pose.PoseValid) return heightCalibrator.ApplyToPose(ref pose, out calibrated);
+            calibrated = default;
+            return false;
+        }
+
+        private void ResetControllerState(bool resetHeight)
+        {
+            ClearPoses();
+            lastComfortOutput = default;
+            if (resetHeight) heightCalibrator?.Reset();
+            comfortController?.Reset();
+            ResetPointerRayPreservingTerminalRelease();
         }
 
         private void ResetPointerRayPreservingTerminalRelease()
@@ -893,43 +774,22 @@ namespace Ugevr
 
         public void Shutdown(string reason)
         {
-            if (Motion != null) Motion.Suspend();
-            if (hasLastSixDofSnapshot)
-            {
-                lastSixDofSnapshot = default(NativeInputSixDofSnapshot);
-                hasLastSixDofSnapshot = false;
-            }
-            if (hasLastCalibratedSixDofSnapshot)
-            {
-                lastCalibratedSixDofSnapshot = default(NativeInputSixDofSnapshot);
-                hasLastCalibratedSixDofSnapshot = false;
-            }
-            lastComfortOutput = default(NativeInputComfortOutput);
-            if (!config.Enabled)
-            {
-                active = false;
-                if (heightCalibrator != null) heightCalibrator.Reset();
-                if (comfortController != null) comfortController.Reset();
-                ResetPointerRayPreservingTerminalRelease();
-                TryRestoreWeaponMountSafely(true);
-                if (hapticsRouter != null) hapticsRouter.Stop();
-                return;
-            }
-            if (!active && shutdownLogged)
-            {
-                // Retry weapon-mount restore and haptics Stop() even after native shutdown
-                // was already logged in case a prior restore/stop failed transiently.
-                TryRestoreWeaponMountSafely(true);
-                if (hapticsRouter != null) hapticsRouter.Stop();
-                return;
-            }
-
+            Motion?.Suspend();
             bool hadActiveSession = active;
             active = false;
-            if (heightCalibrator != null) heightCalibrator.Reset();
-            if (comfortController != null) comfortController.Reset();
-            ResetPointerRayPreservingTerminalRelease();
+            if (!shutdownLogged || hadActiveSession)
+            {
+                ResetControllerState(true);
+                if (config.Enabled) ShutdownBridge(reason, hadActiveSession);
+            }
 
+            // Retry both on subsequent shutdown calls, after native routing is disabled.
+            TryRestoreWeaponMountSafely(true);
+            hapticsRouter?.Stop();
+        }
+
+        private void ShutdownBridge(string reason, bool hadActiveSession)
+        {
             ulong pendingRaw = 0UL;
             int lastStatus = bridge != null ? bridge.LastStatus : -5;
             if (bridge != null)
@@ -952,14 +812,6 @@ namespace Ugevr
                     " ticks=" + tickCount +
                     " pendingRaw=" + pendingRaw +
                     " lastStatus=" + lastStatus);
-            }
-
-            // Restore weapon mount and stop haptics AFTER native bridge.Reset() so a
-            // transient restore/stop failure never leaves native input routing enabled.
-            TryRestoreWeaponMountSafely(true);
-            if (hapticsRouter != null)
-            {
-                hapticsRouter.Stop();
             }
         }
 

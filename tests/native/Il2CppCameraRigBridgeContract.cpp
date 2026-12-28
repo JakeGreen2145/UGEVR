@@ -2,32 +2,12 @@
 // and Unity 6000 _Injected marshalled ABIs.
 #include "../../src/Il2CppCameraRigBridge.h"
 
-#include <atomic>
+#include "AllocationProbe.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
-#include <new>
 #include <thread>
-
-namespace {
-
-std::atomic<bool> g_trackAllocations{false};
-std::atomic<uint64_t> g_allocationCount{0u};
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (g_trackAllocations.load(std::memory_order_relaxed)) {
-        g_allocationCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-    void* p = std::malloc(size ? size : 1u);
-    if (!p) throw std::bad_alloc();
-    return p;
-}
-
-void operator delete(void* p) noexcept { std::free(p); }
-void operator delete(void* p, std::size_t) noexcept { std::free(p); }
 
 namespace {
 
@@ -166,15 +146,15 @@ int RunAbiSuite(const char* dllName, Il2CppRigAbiMode expectedAbi) {
         }
 
         // --- 3. 1,000-frame steady-state 0-heap-alloc & 0-extra-GC-handle reuse ---
-        g_allocationCount.store(0u, std::memory_order_relaxed);
-        g_trackAllocations.store(true, std::memory_order_release);
+        g_allocCount.store(0u, std::memory_order_relaxed);
+        g_countAllocs.store(true, std::memory_order_release);
         int* probe = new int(17);
         delete probe;
-        g_trackAllocations.store(false, std::memory_order_release);
-        if (g_allocationCount.load(std::memory_order_acquire) == 0u) { suiteRc = 15; goto cleanup; }
+        g_countAllocs.store(false, std::memory_order_release);
+        if (g_allocCount.load(std::memory_order_acquire) == 0u) { suiteRc = 15; goto cleanup; }
 
-        g_allocationCount.store(0u, std::memory_order_relaxed);
-        g_trackAllocations.store(true, std::memory_order_release);
+        g_allocCount.store(0u, std::memory_order_relaxed);
+        g_countAllocs.store(true, std::memory_order_release);
         for (int frame = 0; frame < 1000; ++frame) {
             Il2CppRigPose curRoot{}, curLeft{};
             Il2CppRigPose nextRoot{{2.0f + static_cast<float>(frame % 5) * 0.01f, 1.85f, 3.0f}, {0.0f, invSqrt2, 0.0f, invSqrt2}};
@@ -183,12 +163,12 @@ int RunAbiSuite(const char* dllName, Il2CppRigAbiMode expectedAbi) {
                 rig.ReadLocalPose(mock.getLeftHand(), &curLeft) != Il2CppRigStatus::Ok ||
                 rig.WriteWorldPose(mock.getRigRoot(), nextRoot) != Il2CppRigStatus::Ok ||
                 rig.WriteLocalPose(mock.getLeftHand(), nextLeft) != Il2CppRigStatus::Ok) {
-                g_trackAllocations.store(false, std::memory_order_release);
+                g_countAllocs.store(false, std::memory_order_release);
                 suiteRc = 16; goto cleanup;
             }
         }
-        g_trackAllocations.store(false, std::memory_order_release);
-        if (g_allocationCount.load(std::memory_order_acquire) != 0u ||
+        g_countAllocs.store(false, std::memory_order_release);
+        if (g_allocCount.load(std::memory_order_acquire) != 0u ||
             rig.TrackedMountCount() != 3u || mock.activeGcHandles() != 3u) {
             suiteRc = 17; goto cleanup;
         }

@@ -1,33 +1,8 @@
 using System;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 
 namespace Ugevr.Il2Cpp
 {
-    public enum UgevrIl2CppDepthStatus : int
-    {
-        Ok = 0,
-        NotInitialized = 1,
-        AlreadyInitialized = 2,
-        ShuttingDown = 3,
-        WrongThread = 4,
-        InvalidArgument = 5,
-        InvalidValue = 6,
-        AbiVersionMismatch = 7,
-        StructSizeMismatch = 8,
-        MissingCapabilities = 9,
-        InvalidObjectType = 10,
-        DestroyedObject = 11,
-        ReadFault = 12,
-        CapacityReached = 13,
-        NotTracked = 14,
-        WriteVerificationFailed = 15,
-        AllocationFailed = 16,
-        OutOfMemory = 17,
-        InternalError = 18,
-        Busy = 19
-    }
-
     public enum UgevrIl2CppDepthAbiMode : uint
     {
         Auto = 0u,
@@ -42,83 +17,6 @@ namespace Ugevr.Il2Cpp
         Depth = 1u << 0,
         DepthNormals = 1u << 1,
         MotionVectors = 1u << 2
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppDepthInitParamsNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public IntPtr GameAssemblyModule;
-        public uint AbiOverride;
-        public uint Reserved;
-        public IntPtr MarshalObject;
-        public IntPtr MarshalUser;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public unsafe struct UgevrIl2CppDepthGlobalTexInfoNative
-    {
-        public IntPtr ManagedObject;
-        public IntPtr UnityNativePtr;
-        public IntPtr NativeGpuTexturePtr;
-        public int Width;
-        public int Height;
-        public byte Available;
-        public fixed byte Reserved[7];
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppDepthGlobalSnapshotNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public int DepthPropertyId;
-        public int MotionVectorsPropertyId;
-        public UgevrIl2CppDepthGlobalTexInfoNative DepthTexture;
-        public UgevrIl2CppDepthGlobalTexInfoNative MotionVectorsTexture;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppDepthRestoreSummaryNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public uint AttemptedCount;
-        public uint RestoredCount;
-        public uint SkippedDestroyedOrReplacedCount;
-        public uint FaultCount;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public unsafe struct UgevrIl2CppDepthDiagnosticsNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public uint OwnerThreadId;
-        public uint AbiMode;
-        public uint ResolvedIcallCount;
-        public uint TrackedCameraCount;
-        public int DepthPropertyId;
-        public int MotionVectorsPropertyId;
-        public byte Initialized;
-        public byte ShuttingDown;
-        public byte HasGetDepthTextureMode;
-        public byte HasSetDepthTextureMode;
-        public byte HasPropertyToId;
-        public byte HasGetGlobalTexture;
-        public byte HasGetNativeTexturePtr;
-        public byte HasTextureDimensions;
-        public byte SupportsDepthModeControl;
-        public byte SupportsGlobalTextureQuery;
-        public fixed byte Reserved[6];
-        public ulong TotalModeReads;
-        public ulong TotalModeWrites;
-        public ulong TotalRestorations;
-        public ulong TotalTextureQueries;
-        public ulong DestroyedOrReplacedSkips;
-        public ulong ReadFaults;
-        public ulong VerificationFailures;
     }
 
     // Zero-allocation managed P/Invoke client for UgevrIl2CppDepthTexture.dll.

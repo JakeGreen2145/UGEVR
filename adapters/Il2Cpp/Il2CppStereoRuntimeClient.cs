@@ -1,35 +1,8 @@
 using System;
-using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Ugevr.Il2Cpp
 {
-    public enum UgevrIl2CppAbiStatus : int
-    {
-        Ok = 0,
-        NotInitialized = 1,
-        AlreadyInitialized = 2,
-        ShuttingDown = 3,
-        WrongThread = 4,
-        InvalidArgument = 5,
-        InvalidValue = 6,
-        AbiVersionMismatch = 7,
-        StructSizeMismatch = 8,
-        MissingCapabilities = 9,
-        PoolError = 10,
-        QuarantineFull = 11,
-        LeaseCapacityReached = 12,
-        InFlightLeaseActive = 13,
-        NoPrimaryCamera = 14,
-        DestroyedObject = 15,
-        ReadFault = 16,
-        RenderFailed = 17,
-        RollbackFailed = 18,
-        OutOfMemory = 19,
-        InternalError = 20,
-        Busy = 21
-    }
-
     public enum UgevrIl2CppSrpKind : uint
     {
         Unknown = 0,
@@ -46,40 +19,8 @@ namespace Ugevr.Il2Cpp
         RestoreCapturedMatrix = 2
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppInitParamsNative
+    public unsafe partial struct UgevrIl2CppSrpInfoNative
     {
-        public uint StructSize;
-        public uint AbiVersion;
-        public IntPtr GameAssemblyModule;
-        public IntPtr UnityVersionOverride;
-        public IntPtr Fallbacks;
-        public IntPtr UnmarshallObject;
-        public IntPtr MarshalObject;
-        public IntPtr MarshalUser;
-        public ulong CameraArrayDataOffset;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public unsafe struct UgevrIl2CppSrpInfoNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public int DiscoveryStatus;
-        public uint Kind;
-        public uint Source;
-        public uint PipelineGeneration;
-        public byte Changed;
-        public byte IsLightweightLegacyUrp;
-        public byte IsCustomSubclassOfStandardSrp;
-        public byte Reserved;
-        public uint Reserved2;
-        public IntPtr PipelineAssetObject;
-        public IntPtr PipelineAssetNativePtr;
-        public IntPtr PipelineInstanceObject;
-        public fixed byte ClassNamespace[128];
-        public fixed byte ClassName[128];
-
         public UgevrIl2CppSrpKind SrpKind => (UgevrIl2CppSrpKind)Kind;
 
         public string ReadClassNamespace()
@@ -103,74 +44,8 @@ namespace Ugevr.Il2Cpp
         }
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppFrameDescNative
+    public unsafe partial struct UgevrIl2CppSubmissionNative
     {
-        public uint StructSize;
-        public uint AbiVersion;
-        public int Width;
-        public int Height;
-        public int GraphicsFormat;
-        public int LegacyFormat;
-        public int DepthStencilFormat;
-        public int DepthBits;
-        public int AntiAliasing;
-        public byte ConfigureSrgb;
-        public byte Srgb;
-        public byte ViewMatrixRestoreMode;
-        public byte ProjectionMatrixRestoreMode;
-        public byte LookupRigRoot;
-        public byte RigRootCaseInsensitive;
-        public byte ForceRediscover;
-        public byte Reserved;
-        public uint MaxRigRootAscent;
-        public uint Reserved2;
-        public IntPtr OverrideCamera;
-        public IntPtr RigRootName;
-        public Il2CppMat4 LeftWorldToCameraMatrix;
-        public Il2CppMat4 LeftProjectionMatrix;
-        public Il2CppMat4 RightWorldToCameraMatrix;
-        public Il2CppMat4 RightProjectionMatrix;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public unsafe struct UgevrIl2CppSubmissionNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public int HostStatus;
-        public int PoolStatus;
-        public int CoordinatorStatus;
-        public uint TextureGeneration;
-        public ulong LeaseToken;
-        public byte HasValidLease;
-        public byte LeaseRetained;
-        public byte ReallocatedTextures;
-        public byte LeftEyeRenderAttempted;
-        public byte LeftEyeRendered;
-        public byte RightEyeRenderAttempted;
-        public byte RightEyeRendered;
-        public byte RestoredCleanly;
-        public byte CameraDestroyedMidFrame;
-        public byte HasRigRoot;
-        public byte HasRigRootPose;
-        public byte Srgb;
-        public int Width;
-        public int Height;
-        public int GraphicsFormat;
-        public int AntiAliasing;
-        public IntPtr LeftNativeTexturePtr;
-        public IntPtr RightNativeTexturePtr;
-        public IntPtr LeftNativeDepthBufferPtr;
-        public IntPtr RightNativeDepthBufferPtr;
-        public IntPtr CameraObject;
-        public float NearClip;
-        public float FarClip;
-        public Il2CppVec3 RigRootPosition;
-        public Il2CppQuat RigRootRotation;
-        public fixed byte CameraName[64];
-        public fixed byte RigRootName[64];
-
         public string ReadCameraName()
         {
             fixed (byte* p = CameraName)
@@ -190,34 +65,6 @@ namespace Ugevr.Il2Cpp
                 return Encoding.ASCII.GetString(p, len);
             }
         }
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppDiagnosticsNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public uint OwnerThreadId;
-        public uint RenderTextureAbi;
-        public uint SrpAbi;
-        public uint ActiveLeaseCount;
-        public uint QuarantinedPairCount;
-        public uint SrpGeneration;
-        public byte Initialized;
-        public byte ShuttingDown;
-        public byte HasSrpDiscovery;
-        public byte HasOutstandingLeases;
-        public uint Reserved;
-        public ulong FramesAttempted;
-        public ulong FramesSucceeded;
-        public ulong FramesFailed;
-        public ulong AutoReleasedFailedLeases;
-        public ulong RetainedPartialFailureLeases;
-        public ulong RejectedWhilePairLeased;
-        public ulong RetiredLeases;
-        public ulong RejectedWhileShuttingDown;
-        public ulong SrpTotalPolls;
-        public ulong SrpSwapCount;
     }
 
     // Zero-allocation managed P/Invoke client for UgevrIl2CppStereoRuntime.dll.

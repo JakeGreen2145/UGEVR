@@ -23,44 +23,6 @@ bool SehCheckTransformSubclass(
     return result != SubclassCheckResult::ReadFault;
 }
 
-bool SehGetVec3(void (*fn)(void*, Il2CppRigVec3*), void* target, Il2CppRigVec3* outVec) noexcept {
-    __try {
-        fn(target, outVec);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outVec = {};
-        return false;
-    }
-}
-
-bool SehSetVec3(void (*fn)(void*, const Il2CppRigVec3*), void* target, const Il2CppRigVec3* vec) noexcept {
-    __try {
-        fn(target, vec);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        return false;
-    }
-}
-
-bool SehGetQuat(void (*fn)(void*, Il2CppRigQuat*), void* target, Il2CppRigQuat* outQuat) noexcept {
-    __try {
-        fn(target, outQuat);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outQuat = {};
-        return false;
-    }
-}
-
-bool SehSetQuat(void (*fn)(void*, const Il2CppRigQuat*), void* target, const Il2CppRigQuat* quat) noexcept {
-    __try {
-        fn(target, quat);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        return false;
-    }
-}
-
 bool SehProbeUnityMajorVersion(
     const Il2CppRuntimeExports& exports,
     Il2CppString* (*getVersionFn)(),
@@ -414,7 +376,7 @@ Il2CppRigStatus Il2CppCameraRigBridge::ReadPoseInSpace(
 
     void* target = CallTarget(transformObject, nativePtr);
     Il2CppRigVec3 pos{};
-    if (!SehGetVec3(getPos, target, &pos)) {
+    if (!SehReadInjected(&pos, getPos, target)) {
         ++diagnostics_.readFaults;
         return Il2CppRigStatus::ReadFault;
     }
@@ -426,7 +388,7 @@ Il2CppRigStatus Il2CppCameraRigBridge::ReadPoseInSpace(
     if (valSt2 != Il2CppRigStatus::Ok) return valSt2;
 
     Il2CppRigQuat rot{};
-    if (!SehGetQuat(getRot, CallTarget(transformObject, nativePtr2), &rot)) {
+    if (!SehReadInjected(&rot, getRot, CallTarget(transformObject, nativePtr2))) {
         ++diagnostics_.readFaults;
         return Il2CppRigStatus::ReadFault;
     }
@@ -495,14 +457,14 @@ Il2CppRigStatus Il2CppCameraRigBridge::WritePoseInSpace(
     Il2CppRigPose priorPose{};
     {
         void* target = CallTarget(transformObject, nativePtr);
-        if (!SehGetVec3(getPos, target, &priorPose.position)) {
+        if (!SehReadInjected(&priorPose.position, getPos, target)) {
             ++diagnostics_.readFaults;
             return Il2CppRigStatus::ReadFault;
         }
         void* checkPtr = nullptr;
         const Il2CppRigStatus checkSt = ValidateLiveNativePtr(transformObject, nativePtr, &checkPtr);
         if (checkSt != Il2CppRigStatus::Ok) return checkSt;
-        if (!SehGetQuat(getRot, CallTarget(transformObject, checkPtr), &priorPose.rotation)) {
+        if (!SehReadInjected(&priorPose.rotation, getRot, CallTarget(transformObject, checkPtr))) {
             ++diagnostics_.readFaults;
             return Il2CppRigStatus::ReadFault;
         }
@@ -551,7 +513,7 @@ Il2CppRigStatus Il2CppCameraRigBridge::WritePoseInSpace(
         rollbackNewSlot();
         return posValSt;
     }
-    if (!SehSetVec3(setPos, CallTarget(transformObject, posNativePtr), &pose.position)) {
+    if (!SehInvoke(setPos, CallTarget(transformObject, posNativePtr), &pose.position)) {
         ++diagnostics_.readFaults;
         rollbackNewSlot();
         return Il2CppRigStatus::ReadFault;
@@ -569,14 +531,14 @@ Il2CppRigStatus Il2CppCameraRigBridge::WritePoseInSpace(
         }
         return rotValSt;
     }
-    if (!SehSetQuat(setRot, CallTarget(transformObject, rotNativePtr), &pose.rotation)) {
+    if (!SehInvoke(setRot, CallTarget(transformObject, rotNativePtr), &pose.rotation)) {
         ++diagnostics_.readFaults;
         void* rbPtr = nullptr;
         const Il2CppRigStatus rbValSt = ValidateLiveNativePtr(transformObject, nativePtr, &rbPtr);
         const bool rolledBackOrDestroyed =
             (rbValSt == Il2CppRigStatus::DestroyedObject) ||
             (rbValSt == Il2CppRigStatus::Ok &&
-             SehSetVec3(setPos, CallTarget(transformObject, rbPtr), &priorPose.position));
+             SehInvoke(setPos, CallTarget(transformObject, rbPtr), &priorPose.position));
         if (rolledBackOrDestroyed) {
             rollbackNewSlot();
         }
@@ -637,7 +599,7 @@ Il2CppRigStatus Il2CppCameraRigBridge::RestoreEntry(
     }
 
     // Write saved position (validated immediately above).
-    if (!SehSetVec3(setPos, CallTarget(managedObj, nativePtr), &entry.savedPose.position)) {
+    if (!SehInvoke(setPos, CallTarget(managedObj, nativePtr), &entry.savedPose.position)) {
         ++diagnostics_.readFaults;
         return Il2CppRigStatus::ReadFault;
     }
@@ -657,7 +619,7 @@ Il2CppRigStatus Il2CppCameraRigBridge::RestoreEntry(
     if (rotValSt != Il2CppRigStatus::Ok) {
         return rotValSt;
     }
-    if (!SehSetQuat(setRot, CallTarget(managedObj, rotNativePtr), &entry.savedPose.rotation)) {
+    if (!SehInvoke(setRot, CallTarget(managedObj, rotNativePtr), &entry.savedPose.rotation)) {
         ++diagnostics_.readFaults;
         return Il2CppRigStatus::ReadFault;
     }
@@ -680,8 +642,8 @@ Il2CppRigStatus Il2CppCameraRigBridge::RestoreEntry(
 
     Il2CppRigVec3 readBackPos{};
     Il2CppRigQuat readBackRot{};
-    if (!SehGetVec3(getPos, CallTarget(managedObj, verifyPtr), &readBackPos) ||
-        !SehGetQuat(getRot, CallTarget(managedObj, verifyPtr), &readBackRot)) {
+    if (!SehReadInjected(&readBackPos, getPos, CallTarget(managedObj, verifyPtr)) ||
+        !SehReadInjected(&readBackRot, getRot, CallTarget(managedObj, verifyPtr))) {
         ++diagnostics_.readFaults;
         return Il2CppRigStatus::ReadFault;
     }

@@ -1,75 +1,10 @@
 using System;
-using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Ugevr.Il2Cpp
 {
-    public enum UgevrIl2CppCIStatus : int
+    public unsafe partial struct UgevrIl2CppCICanvasInfoNative
     {
-        Ok = 0,
-        NotInitialized = 1,
-        AlreadyInitialized = 2,
-        ShuttingDown = 3,
-        WrongThread = 4,
-        InvalidArgument = 5,
-        InvalidValue = 6,
-        AbiVersionMismatch = 7,
-        StructSizeMismatch = 8,
-        MissingCapabilities = 9,
-        InvalidObjectType = 10,
-        DestroyedObject = 11,
-        ReadFault = 12,
-        NotOverlayCanvas = 13,
-        NotRootCanvas = 14,
-        UnmarshalledCamera = 15,
-        CapacityReached = 16,
-        MutationVerificationFailed = 17,
-        NotAdapted = 18,
-        AllocationFailed = 19,
-        OutOfMemory = 20,
-        InternalError = 21,
-        Busy = 22
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppCIInitParamsNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public IntPtr GameAssemblyModule;
-        public IntPtr MarshalObject;
-        public IntPtr MarshalUser;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppCIVec3Native
-    {
-        public float X;
-        public float Y;
-        public float Z;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public unsafe struct UgevrIl2CppCICanvasInfoNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public int RenderMode;
-        public float PlaneDistance;
-        public IntPtr ManagedObject;
-        public IntPtr NativePtr;
-        public IntPtr WorldCameraManaged;
-        public IntPtr WorldCameraNativePtr;
-        public byte IsRootCanvas;
-        public byte IsActiveAndEnabled;
-        public byte HasRenderMode;
-        public byte HasWorldCamera;
-        public byte HasPlaneDistance;
-        public byte HasIsRootCanvas;
-        public byte HasIsActiveAndEnabled;
-        public byte IsCurrentlyAdapted;
-        public fixed byte Name[64];
-
         public string ReadName()
         {
             fixed (byte* p = Name)
@@ -79,54 +14,6 @@ namespace Ugevr.Il2Cpp
                 return Encoding.ASCII.GetString(p, len);
             }
         }
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppCIRestoreSummaryNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public uint AttemptedCount;
-        public uint RestoredCount;
-        public uint SkippedDestroyedCanvases;
-        public uint SkippedDestroyedCameras;
-        public uint FaultCount;
-        public uint Reserved;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppCIDiagnosticsNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public uint OwnerThreadId;
-        public uint CanvasAbiMode;
-        public uint InputAbiMode;
-        public uint AdaptedCanvasCount;
-        public uint CanvasResolvedIcallCount;
-        public uint InputResolvedIcallCount;
-        public uint CachedAxisCount;
-        public byte Initialized;
-        public byte ShuttingDown;
-        public byte HasCanvasDiscovery;
-        public byte HasInputBridge;
-        public byte SupportsOverlayAdaptation;
-        public byte HasGetAxisRaw;
-        public byte HasGetKeyInt;
-        public byte HasGetMouseButton;
-        public byte HasGetMousePosition;
-        public byte HasResetInputAxes;
-        public byte HasGetJoystickNames;
-        public byte Reserved;
-        public ulong CanvasTotalInspections;
-        public ulong CanvasTotalAdaptations;
-        public ulong CanvasTotalRestorations;
-        public ulong CanvasRollbackFailures;
-        public ulong CanvasDestroyedSkips;
-        public ulong CanvasReadFaults;
-        public ulong InputAxisCacheHits;
-        public ulong InputAxisCacheMisses;
-        public ulong InputSehFaults;
     }
 
     // Zero-allocation managed P/Invoke client for UgevrIl2CppCanvasInput.dll.

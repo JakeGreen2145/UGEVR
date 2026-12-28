@@ -39,52 +39,6 @@ namespace Ugevr.Il2Cpp
         Fallback = 4
     }
 
-    public enum Il2CppSymbolId : uint
-    {
-        ApplicationGetUnityVersion = 0,
-        ComponentGetTransform,
-        ComponentGetGameObject,
-        BehaviourGetEnabled,
-        BehaviourSetEnabled,
-        BehaviourGetIsActiveAndEnabled,
-        CameraGetMain,
-        CameraGetTargetTexture,
-        CameraSetTargetTexture,
-        CameraGetProjectionMatrix,
-        CameraSetProjectionMatrix,
-        CameraResetProjectionMatrix,
-        CameraGetWorldToCameraMatrix,
-        CameraSetWorldToCameraMatrix,
-        CameraResetWorldToCameraMatrix,
-        CameraGetCullingMatrix,
-        CameraSetCullingMatrix,
-        CameraResetCullingMatrix,
-        CameraGetRect,
-        CameraSetRect,
-        CameraGetFieldOfView,
-        CameraSetFieldOfView,
-        CameraGetNearClipPlane,
-        CameraGetFarClipPlane,
-        CameraGetCullingMask,
-        CameraSetCullingMask,
-        CameraRender,
-        TransformGetPosition,
-        TransformSetPosition,
-        TransformGetRotation,
-        TransformSetRotation,
-        TransformGetLocalPosition,
-        TransformSetLocalPosition,
-        TransformGetLocalRotation,
-        TransformSetLocalRotation,
-        RenderTextureCreate,
-        RenderTextureRelease,
-        RenderTextureIsCreated,
-        TextureGetNativeTexturePtr,
-        TextureGetWidth,
-        TextureGetHeight,
-        Count
-    }
-
     [Flags]
     public enum Il2CppCapabilities : ulong
     {
@@ -429,7 +383,9 @@ namespace Ugevr.Il2Cpp
         Il2CppStatus TextureGetHeight(IntPtr texture, out int height);
     }
 
-    public sealed class NativeIl2CppIcallTransport : IIl2CppIcallTransport
+    // Bindings.targets generates the guarded engine calls and Il2CppSymbolId
+    // from the same method list as the native bridge and its fallback table.
+    public sealed partial class NativeIl2CppIcallTransport : IIl2CppIcallTransport
     {
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         delegate Il2CppStatus BindModuleFn(
@@ -443,34 +399,6 @@ namespace Ugevr.Il2Cpp
         delegate Il2CppStatus DrainFn();
         [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
         delegate Il2CppStatus ReadDiagFn(out Il2CppBridgeDiagnosticsNative diag, uint size);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus OutPtrFn(out IntPtr result);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjOutPtrFn(IntPtr obj, out IntPtr result);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjSetPtrFn(IntPtr obj, IntPtr value);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjVoidFn(IntPtr obj);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjOutMat4Fn(IntPtr obj, out Il2CppMat4 result);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjInMat4Fn(IntPtr obj, in Il2CppMat4 value);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjOutFloatFn(IntPtr obj, out float result);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjSetFloatFn(IntPtr obj, float value);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjOutVec3Fn(IntPtr obj, out Il2CppVec3 result);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjInVec3Fn(IntPtr obj, in Il2CppVec3 value);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjOutQuatFn(IntPtr obj, out Il2CppQuat result);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjInQuatFn(IntPtr obj, in Il2CppQuat value);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjOutByteFn(IntPtr obj, out byte result);
-        [UnmanagedFunctionPointer(CallingConvention.Cdecl)]
-        delegate Il2CppStatus ObjOutIntFn(IntPtr obj, out int result);
 
         const int DisposingBit = unchecked((int)0x80000000);
         const int ActiveCountMask = 0x7FFFFFFF;
@@ -483,31 +411,7 @@ namespace Ugevr.Il2Cpp
         readonly BindModuleFn bindModule;
         readonly DrainFn drain;
         readonly ReadDiagFn readDiag;
-        readonly ObjOutPtrFn componentGetTransform;
-        readonly OutPtrFn cameraGetMain;
-        readonly ObjOutPtrFn cameraGetTargetTexture;
-        readonly ObjSetPtrFn cameraSetTargetTexture;
-        readonly ObjOutMat4Fn cameraGetProjectionMatrix;
-        readonly ObjInMat4Fn cameraSetProjectionMatrix;
-        readonly ObjVoidFn cameraResetProjectionMatrix;
-        readonly ObjOutMat4Fn cameraGetWorldToCameraMatrix;
-        readonly ObjInMat4Fn cameraSetWorldToCameraMatrix;
-        readonly ObjVoidFn cameraResetWorldToCameraMatrix;
-        readonly ObjOutFloatFn cameraGetFov;
-        readonly ObjSetFloatFn cameraSetFov;
-        readonly ObjOutFloatFn cameraGetNear;
-        readonly ObjOutFloatFn cameraGetFar;
-        readonly ObjVoidFn cameraRender;
-        readonly ObjOutVec3Fn transformGetPosition;
-        readonly ObjInVec3Fn transformSetPosition;
-        readonly ObjOutQuatFn transformGetRotation;
-        readonly ObjInQuatFn transformSetRotation;
-        readonly ObjOutByteFn rtCreate;
-        readonly ObjVoidFn rtRelease;
-        readonly ObjOutByteFn rtIsCreated;
-        readonly ObjOutPtrFn texGetNativePtr;
-        readonly ObjOutIntFn texGetWidth;
-        readonly ObjOutIntFn texGetHeight;
+        readonly EngineCalls calls;
 
         public NativeIl2CppIcallTransport(string bridgeDllPath)
         {
@@ -519,31 +423,7 @@ namespace Ugevr.Il2Cpp
                 bindModule = Load<BindModuleFn>("UgevrIl2CppBindModule");
                 drain = Load<DrainFn>("UgevrIl2CppDrain");
                 readDiag = Load<ReadDiagFn>("UgevrIl2CppReadDiagnostics");
-                componentGetTransform = Load<ObjOutPtrFn>("UgevrIl2CppComponentGetTransform");
-                cameraGetMain = Load<OutPtrFn>("UgevrIl2CppCameraGetMain");
-                cameraGetTargetTexture = Load<ObjOutPtrFn>("UgevrIl2CppCameraGetTargetTexture");
-                cameraSetTargetTexture = Load<ObjSetPtrFn>("UgevrIl2CppCameraSetTargetTexture");
-                cameraGetProjectionMatrix = Load<ObjOutMat4Fn>("UgevrIl2CppCameraGetProjectionMatrix");
-                cameraSetProjectionMatrix = Load<ObjInMat4Fn>("UgevrIl2CppCameraSetProjectionMatrix");
-                cameraResetProjectionMatrix = Load<ObjVoidFn>("UgevrIl2CppCameraResetProjectionMatrix");
-                cameraGetWorldToCameraMatrix = Load<ObjOutMat4Fn>("UgevrIl2CppCameraGetWorldToCameraMatrix");
-                cameraSetWorldToCameraMatrix = Load<ObjInMat4Fn>("UgevrIl2CppCameraSetWorldToCameraMatrix");
-                cameraResetWorldToCameraMatrix = Load<ObjVoidFn>("UgevrIl2CppCameraResetWorldToCameraMatrix");
-                cameraGetFov = Load<ObjOutFloatFn>("UgevrIl2CppCameraGetFieldOfView");
-                cameraSetFov = Load<ObjSetFloatFn>("UgevrIl2CppCameraSetFieldOfView");
-                cameraGetNear = Load<ObjOutFloatFn>("UgevrIl2CppCameraGetNearClipPlane");
-                cameraGetFar = Load<ObjOutFloatFn>("UgevrIl2CppCameraGetFarClipPlane");
-                cameraRender = Load<ObjVoidFn>("UgevrIl2CppCameraRender");
-                transformGetPosition = Load<ObjOutVec3Fn>("UgevrIl2CppTransformGetPosition");
-                transformSetPosition = Load<ObjInVec3Fn>("UgevrIl2CppTransformSetPosition");
-                transformGetRotation = Load<ObjOutQuatFn>("UgevrIl2CppTransformGetRotation");
-                transformSetRotation = Load<ObjInQuatFn>("UgevrIl2CppTransformSetRotation");
-                rtCreate = Load<ObjOutByteFn>("UgevrIl2CppRenderTextureCreate");
-                rtRelease = Load<ObjVoidFn>("UgevrIl2CppRenderTextureRelease");
-                rtIsCreated = Load<ObjOutByteFn>("UgevrIl2CppRenderTextureIsCreated");
-                texGetNativePtr = Load<ObjOutPtrFn>("UgevrIl2CppTextureGetNativeTexturePtr");
-                texGetWidth = Load<ObjOutIntFn>("UgevrIl2CppTextureGetWidth");
-                texGetHeight = Load<ObjOutIntFn>("UgevrIl2CppTextureGetHeight");
+                calls = new EngineCalls(library);
             }
             catch
             {
@@ -623,212 +503,6 @@ namespace Ugevr.Il2Cpp
             {
                 ExitNativeCall();
             }
-        }
-
-        public Il2CppStatus ComponentGetTransform(IntPtr component, out IntPtr transform)
-        {
-            transform = IntPtr.Zero;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return componentGetTransform(component, out transform); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraGetMain(out IntPtr camera)
-        {
-            camera = IntPtr.Zero;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraGetMain(out camera); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraGetTargetTexture(IntPtr camera, out IntPtr texture)
-        {
-            texture = IntPtr.Zero;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraGetTargetTexture(camera, out texture); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraSetTargetTexture(IntPtr camera, IntPtr texture)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraSetTargetTexture(camera, texture); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraGetProjectionMatrix(IntPtr camera, out Il2CppMat4 matrix)
-        {
-            matrix = default;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraGetProjectionMatrix(camera, out matrix); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraSetProjectionMatrix(IntPtr camera, in Il2CppMat4 matrix)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraSetProjectionMatrix(camera, in matrix); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraResetProjectionMatrix(IntPtr camera)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraResetProjectionMatrix(camera); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraGetWorldToCameraMatrix(IntPtr camera, out Il2CppMat4 matrix)
-        {
-            matrix = default;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraGetWorldToCameraMatrix(camera, out matrix); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraSetWorldToCameraMatrix(IntPtr camera, in Il2CppMat4 matrix)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraSetWorldToCameraMatrix(camera, in matrix); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraResetWorldToCameraMatrix(IntPtr camera)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraResetWorldToCameraMatrix(camera); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraGetFieldOfView(IntPtr camera, out float fov)
-        {
-            fov = 0f;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraGetFov(camera, out fov); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraSetFieldOfView(IntPtr camera, float fov)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraSetFov(camera, fov); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraGetNearClipPlane(IntPtr camera, out float nearClip)
-        {
-            nearClip = 0f;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraGetNear(camera, out nearClip); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraGetFarClipPlane(IntPtr camera, out float farClip)
-        {
-            farClip = 0f;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraGetFar(camera, out farClip); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus CameraRender(IntPtr camera)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return cameraRender(camera); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus TransformGetPosition(IntPtr transform, out Il2CppVec3 position)
-        {
-            position = default;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return transformGetPosition(transform, out position); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus TransformSetPosition(IntPtr transform, in Il2CppVec3 position)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return transformSetPosition(transform, in position); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus TransformGetRotation(IntPtr transform, out Il2CppQuat rotation)
-        {
-            rotation = default;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return transformGetRotation(transform, out rotation); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus TransformSetRotation(IntPtr transform, in Il2CppQuat rotation)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return transformSetRotation(transform, in rotation); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus RenderTextureCreate(IntPtr renderTexture, out bool created)
-        {
-            created = false;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try
-            {
-                var status = rtCreate(renderTexture, out byte raw);
-                created = raw != 0;
-                return status;
-            }
-            finally
-            {
-                ExitNativeCall();
-            }
-        }
-
-        public Il2CppStatus RenderTextureRelease(IntPtr renderTexture)
-        {
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return rtRelease(renderTexture); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus RenderTextureIsCreated(IntPtr renderTexture, out bool created)
-        {
-            created = false;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try
-            {
-                var status = rtIsCreated(renderTexture, out byte raw);
-                created = raw != 0;
-                return status;
-            }
-            finally
-            {
-                ExitNativeCall();
-            }
-        }
-
-        public Il2CppStatus TextureGetNativeTexturePtr(IntPtr texture, out IntPtr nativePtr)
-        {
-            nativePtr = IntPtr.Zero;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return texGetNativePtr(texture, out nativePtr); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus TextureGetWidth(IntPtr texture, out int width)
-        {
-            width = 0;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return texGetWidth(texture, out width); }
-            finally { ExitNativeCall(); }
-        }
-
-        public Il2CppStatus TextureGetHeight(IntPtr texture, out int height)
-        {
-            height = 0;
-            if (!TryEnterNativeCall()) return Il2CppStatus.Drained;
-            try { return texGetHeight(texture, out height); }
-            finally { ExitNativeCall(); }
         }
 
         public void Dispose()

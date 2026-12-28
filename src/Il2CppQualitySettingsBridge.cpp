@@ -1,5 +1,6 @@
 #include "Il2CppQualitySettingsBridge.h"
 #include "Il2CppBridgeSupport.h"
+#include <initializer_list>
 
 namespace ugevr::il2cpp {
 
@@ -42,23 +43,6 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::Initialize(
 
     diagnostics_ = {};
     api_ = &runtimeApi;
-    hasSavedOriginalVSync_ = false;
-    savedOriginalVSync_ = 0;
-    savedOriginalVSyncQualityLevel_ = -1;
-    hasSavedOriginalTargetFrameRate_ = false;
-    savedOriginalTargetFrameRate_ = 0;
-    hasSavedOriginalMsaa_ = false;
-    savedOriginalMsaa_ = 0;
-    savedOriginalMsaaQualityLevel_ = -1;
-
-    getQualityLevel_ = nullptr;
-    getVSyncCount_ = nullptr;
-    setVSyncCount_ = nullptr;
-    getAntiAliasing_ = nullptr;
-    setAntiAliasing_ = nullptr;
-    getShadowDistance_ = nullptr;
-    getTargetFrameRate_ = nullptr;
-    setTargetFrameRate_ = nullptr;
 
     HMODULE mod = runtimeApi.Module();
     auto resolveIcall = reinterpret_cast<ResolveIcallFn>(GetProcAddress(mod, "il2cpp_resolve_icall"));
@@ -68,96 +52,17 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::Initialize(
         return Il2CppQualityStatus::MissingExport;
     }
 
-    // Probe Unity 6000 _Injected variants and standard Unity 2018-2023 direct icalls.
-    auto getQualityLevel6000 = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.QualitySettings::GetQualityLevel_Injected");
-    auto getVSync6000 = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.QualitySettings::get_vSyncCount_Injected");
-    auto setVSync6000 = ResolveSingle<SetIntFn>(resolveIcall, "UnityEngine.QualitySettings::set_vSyncCount_Injected");
-    auto getAa6000 = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.QualitySettings::get_antiAliasing_Injected");
-    auto setAa6000 = ResolveSingle<SetIntFn>(resolveIcall, "UnityEngine.QualitySettings::set_antiAliasing_Injected");
-    auto getShadow6000 = ResolveSingle<GetFloatFn>(resolveIcall, "UnityEngine.QualitySettings::get_shadowDistance_Injected");
-    auto getFps6000 = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.Application::get_targetFrameRate_Injected");
-    auto setFps6000 = ResolveSingle<SetIntFn>(resolveIcall, "UnityEngine.Application::set_targetFrameRate_Injected");
-
-    auto getQualityLevelDirect = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.QualitySettings::GetQualityLevel");
-    auto getVSyncDirect = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.QualitySettings::get_vSyncCount");
-    auto setVSyncDirect = ResolveSingle<SetIntFn>(resolveIcall, "UnityEngine.QualitySettings::set_vSyncCount");
-    auto getAaDirect = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.QualitySettings::get_antiAliasing");
-    auto setAaDirect = ResolveSingle<SetIntFn>(resolveIcall, "UnityEngine.QualitySettings::set_antiAliasing");
-    auto getShadowDirect = ResolveSingle<GetFloatFn>(resolveIcall, "UnityEngine.QualitySettings::get_shadowDistance");
-    auto getFpsDirect = ResolveSingle<GetIntFn>(resolveIcall, "UnityEngine.Application::get_targetFrameRate");
-    auto setFpsDirect = ResolveSingle<SetIntFn>(resolveIcall, "UnityEngine.Application::set_targetFrameRate");
-
-    const uint32_t injectedHits =
-        (getQualityLevel6000 ? 1u : 0u) +
-        (getVSync6000 ? 1u : 0u) +
-        (setVSync6000 ? 1u : 0u) +
-        (getAa6000 ? 1u : 0u) +
-        (setAa6000 ? 1u : 0u) +
-        (getShadow6000 ? 1u : 0u) +
-        (getFps6000 ? 1u : 0u) +
-        (setFps6000 ? 1u : 0u);
-
-    const uint32_t directHits =
-        (getQualityLevelDirect ? 1u : 0u) +
-        (getVSyncDirect ? 1u : 0u) +
-        (setVSyncDirect ? 1u : 0u) +
-        (getAaDirect ? 1u : 0u) +
-        (setAaDirect ? 1u : 0u) +
-        (getShadowDirect ? 1u : 0u) +
-        (getFpsDirect ? 1u : 0u) +
-        (setFpsDirect ? 1u : 0u);
-
-    Il2CppQualityAbiMode selectedMode = abiOverride;
-    if (selectedMode == Il2CppQualityAbiMode::Unknown) {
-        if (injectedHits > 0u) {
-            selectedMode = Il2CppQualityAbiMode::Marshalled6000;
-        } else if (directHits > 0u) {
-            selectedMode = Il2CppQualityAbiMode::Direct2018To2023;
-        } else {
-            api_ = nullptr;
-            return Il2CppQualityStatus::MissingExport;
-        }
-    }
-
-    if (selectedMode == Il2CppQualityAbiMode::Marshalled6000) {
-        getQualityLevel_ = getQualityLevel6000 ? getQualityLevel6000 : getQualityLevelDirect;
-        getVSyncCount_ = getVSync6000 ? getVSync6000 : getVSyncDirect;
-        setVSyncCount_ = setVSync6000 ? setVSync6000 : setVSyncDirect;
-        getAntiAliasing_ = getAa6000 ? getAa6000 : getAaDirect;
-        setAntiAliasing_ = setAa6000 ? setAa6000 : setAaDirect;
-        getShadowDistance_ = getShadow6000 ? getShadow6000 : getShadowDirect;
-        getTargetFrameRate_ = getFps6000 ? getFps6000 : getFpsDirect;
-        setTargetFrameRate_ = setFps6000 ? setFps6000 : setFpsDirect;
-    } else {
-        getQualityLevel_ = getQualityLevelDirect;
-        getVSyncCount_ = getVSyncDirect;
-        setVSyncCount_ = setVSyncDirect;
-        getAntiAliasing_ = getAaDirect;
-        setAntiAliasing_ = setAaDirect;
-        getShadowDistance_ = getShadowDirect;
-        getTargetFrameRate_ = getFpsDirect;
-        setTargetFrameRate_ = setFpsDirect;
-    }
-
-    diagnostics_.abiMode = selectedMode;
-    diagnostics_.hasGetQualityLevel = (getQualityLevel_ != nullptr);
-    diagnostics_.hasGetVSyncCount = (getVSyncCount_ != nullptr);
-    diagnostics_.hasSetVSyncCount = (setVSyncCount_ != nullptr);
-    diagnostics_.hasGetAntiAliasing = (getAntiAliasing_ != nullptr);
-    diagnostics_.hasSetAntiAliasing = (setAntiAliasing_ != nullptr);
-    diagnostics_.hasGetShadowDistance = (getShadowDistance_ != nullptr);
-    diagnostics_.hasGetTargetFrameRate = (getTargetFrameRate_ != nullptr);
-    diagnostics_.hasSetTargetFrameRate = (setTargetFrameRate_ != nullptr);
-
-    diagnostics_.resolvedIcallCount =
-        (diagnostics_.hasGetQualityLevel ? 1u : 0u) +
-        (diagnostics_.hasGetVSyncCount ? 1u : 0u) +
-        (diagnostics_.hasSetVSyncCount ? 1u : 0u) +
-        (diagnostics_.hasGetAntiAliasing ? 1u : 0u) +
-        (diagnostics_.hasSetAntiAliasing ? 1u : 0u) +
-        (diagnostics_.hasGetShadowDistance ? 1u : 0u) +
-        (diagnostics_.hasGetTargetFrameRate ? 1u : 0u) +
-        (diagnostics_.hasSetTargetFrameRate ? 1u : 0u);
+    StaticIcalls calls(resolveIcall, abiOverride);
+    diagnostics_.hasGetQualityLevel = calls.Bind(getQualityLevel_, "UnityEngine.QualitySettings::GetQualityLevel");
+    diagnostics_.hasGetVSyncCount = calls.Bind(getVSyncCount_, "UnityEngine.QualitySettings::get_vSyncCount");
+    diagnostics_.hasSetVSyncCount = calls.Bind(setVSyncCount_, "UnityEngine.QualitySettings::set_vSyncCount");
+    diagnostics_.hasGetAntiAliasing = calls.Bind(getAntiAliasing_, "UnityEngine.QualitySettings::get_antiAliasing");
+    diagnostics_.hasSetAntiAliasing = calls.Bind(setAntiAliasing_, "UnityEngine.QualitySettings::set_antiAliasing");
+    diagnostics_.hasGetShadowDistance = calls.Bind(getShadowDistance_, "UnityEngine.QualitySettings::get_shadowDistance");
+    diagnostics_.hasGetTargetFrameRate = calls.Bind(getTargetFrameRate_, "UnityEngine.Application::get_targetFrameRate");
+    diagnostics_.hasSetTargetFrameRate = calls.Bind(setTargetFrameRate_, "UnityEngine.Application::set_targetFrameRate");
+    diagnostics_.abiMode = calls.selected;
+    diagnostics_.resolvedIcallCount = calls.count;
 
     diagnostics_.supportsTelemetry =
         diagnostics_.hasGetQualityLevel ||
@@ -209,15 +114,6 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::Reset() noexcept {
     getTargetFrameRate_ = nullptr;
     setTargetFrameRate_ = nullptr;
 
-    hasSavedOriginalVSync_ = false;
-    savedOriginalVSync_ = 0;
-    savedOriginalVSyncQualityLevel_ = -1;
-    hasSavedOriginalTargetFrameRate_ = false;
-    savedOriginalTargetFrameRate_ = 0;
-    hasSavedOriginalMsaa_ = false;
-    savedOriginalMsaa_ = 0;
-    savedOriginalMsaaQualityLevel_ = -1;
-
     api_ = nullptr;
     ownerThreadId_ = 0u;
     initialized_ = false;
@@ -234,398 +130,119 @@ Il2CppQualityStatus Il2CppQualitySettingsBridge::ReadTelemetry(
     if (!diagnostics_.supportsTelemetry) return Il2CppQualityStatus::MissingExport;
 
     Il2CppQualityTelemetry snap{};
-    if (getQualityLevel_) {
-        if (!SehGetScalar(getQualityLevel_, &snap.qualityLevel)) {
-            diagnostics_.readFaults++;
-            return Il2CppQualityStatus::ReadFault;
-        }
-        snap.hasQualityLevel = true;
+    if (!ReadOptional(getQualityLevel_, snap.qualityLevel, snap.hasQualityLevel) ||
+        !ReadOptional(getVSyncCount_, snap.vSyncCount, snap.hasVSyncCount) ||
+        !ReadOptional(getAntiAliasing_, snap.antiAliasing, snap.hasAntiAliasing) ||
+        !ReadOptional(getTargetFrameRate_, snap.targetFrameRate, snap.hasTargetFrameRate) ||
+        !ReadOptional(getShadowDistance_, snap.shadowDistance, snap.hasShadowDistance)) {
+        ++diagnostics_.readFaults;
+        return Il2CppQualityStatus::ReadFault;
     }
-    if (getVSyncCount_) {
-        if (!SehGetScalar(getVSyncCount_, &snap.vSyncCount)) {
-            diagnostics_.readFaults++;
-            return Il2CppQualityStatus::ReadFault;
-        }
-        snap.hasVSyncCount = true;
-    }
-    if (getAntiAliasing_) {
-        if (!SehGetScalar(getAntiAliasing_, &snap.antiAliasing)) {
-            diagnostics_.readFaults++;
-            return Il2CppQualityStatus::ReadFault;
-        }
-        snap.hasAntiAliasing = true;
-    }
-    if (getTargetFrameRate_) {
-        if (!SehGetScalar(getTargetFrameRate_, &snap.targetFrameRate)) {
-            diagnostics_.readFaults++;
-            return Il2CppQualityStatus::ReadFault;
-        }
-        snap.hasTargetFrameRate = true;
-    }
-    if (getShadowDistance_) {
-        if (!SehGetScalar(getShadowDistance_, &snap.shadowDistance)) {
-            diagnostics_.readFaults++;
-            return Il2CppQualityStatus::ReadFault;
-        }
-        snap.hasShadowDistance = true;
-    }
-
     *outTelemetry = snap;
     diagnostics_.totalTelemetryReads++;
     return Il2CppQualityStatus::Ok;
 }
 
+Il2CppQualitySettingsBridge::Setting Il2CppQualitySettingsBridge::Describe(Key key) noexcept {
+    auto& d = diagnostics_;
+    if (key == Key::VSync)
+        return {getVSyncCount_, setVSyncCount_, d.vSyncOverrideActive, d.originalVSyncCount,
+                d.appliedVSyncCount, &d.originalVSyncQualityLevel};
+    if (key == Key::Msaa)
+        return {getAntiAliasing_, setAntiAliasing_, d.msaaOverrideActive, d.originalAntiAliasing,
+                d.appliedAntiAliasing, &d.originalMsaaQualityLevel};
+    // Application.targetFrameRate is independent of the active quality level.
+    return {getTargetFrameRate_, setTargetFrameRate_, d.targetFrameRateOverrideActive,
+            d.originalTargetFrameRate, d.appliedTargetFrameRate, nullptr};
+}
+
 Il2CppQualityStatus Il2CppQualitySettingsBridge::DisableFlatVSync() noexcept {
-    if (!initialized_) return Il2CppQualityStatus::NotInitialized;
-    if (!IsOwnerThread()) return Il2CppQualityStatus::WrongThread;
-    if (!diagnostics_.supportsVSyncOverride) return Il2CppQualityStatus::MissingExport;
-
-    int32_t currentLevel = -1;
-    if (!SehGetScalar(getQualityLevel_, &currentLevel)) {
-        diagnostics_.readFaults++;
-        return Il2CppQualityStatus::ReadFault;
-    }
-    if (currentLevel < 0) {
-        return Il2CppQualityStatus::InvalidValue;
-    }
-    if (hasSavedOriginalVSync_ && currentLevel != savedOriginalVSyncQualityLevel_) {
-        // Never overwrite a different quality level while an override on the original level is still pending restore.
-        return Il2CppQualityStatus::QualityLevelChanged;
-    }
-
-    int32_t current = 0;
-    if (!SehGetScalar(getVSyncCount_, &current)) {
-        diagnostics_.readFaults++;
-        return Il2CppQualityStatus::ReadFault;
-    }
-
-    if (current == 0) {
-        return Il2CppQualityStatus::Ok;
-    }
-
-    const bool newlySaved = !hasSavedOriginalVSync_;
-    if (newlySaved) {
-        // Record original baseline and owning quality level BEFORE mutating so partial failure/fault never drops custody.
-        savedOriginalVSync_ = current;
-        savedOriginalVSyncQualityLevel_ = currentLevel;
-        hasSavedOriginalVSync_ = true;
-        diagnostics_.vSyncOverrideActive = true;
-        diagnostics_.originalVSyncCount = current;
-        diagnostics_.originalVSyncQualityLevel = currentLevel;
-    }
-
-    if (!SehSetScalar(setVSyncCount_, 0)) {
-        diagnostics_.readFaults++;
-        return Il2CppQualityStatus::ReadFault;
-    }
-
-    int32_t postLevel = -1;
-    if (!SehGetScalar(getQualityLevel_, &postLevel)) {
-        diagnostics_.readFaults++;
-        return Il2CppQualityStatus::ReadFault;
-    }
-    if (postLevel != savedOriginalVSyncQualityLevel_) {
-        return Il2CppQualityStatus::QualityLevelChanged;
-    }
-
-    int32_t readBack = 0;
-    if (!SehGetScalar(getVSyncCount_, &readBack)) {
-        diagnostics_.readFaults++;
-        return Il2CppQualityStatus::ReadFault;
-    }
-
-    if (readBack != 0) {
-        diagnostics_.verificationFailures++;
-        if (newlySaved && readBack == savedOriginalVSync_) {
-            hasSavedOriginalVSync_ = false;
-            savedOriginalVSync_ = 0;
-            savedOriginalVSyncQualityLevel_ = -1;
-            diagnostics_.vSyncOverrideActive = false;
-            diagnostics_.originalVSyncCount = 0;
-            diagnostics_.originalVSyncQualityLevel = -1;
-            diagnostics_.appliedVSyncCount = 0;
-        } else {
-            diagnostics_.appliedVSyncCount = readBack;
-        }
-        return Il2CppQualityStatus::WriteVerificationFailed;
-    }
-
-    diagnostics_.appliedVSyncCount = 0;
-    diagnostics_.totalSettingWrites++;
-    return Il2CppQualityStatus::Ok;
+    return Apply(Key::VSync, 0);
 }
 
 Il2CppQualityStatus Il2CppQualitySettingsBridge::UncapTargetFrameRate() noexcept {
-    if (!initialized_) return Il2CppQualityStatus::NotInitialized;
-    if (!IsOwnerThread()) return Il2CppQualityStatus::WrongThread;
-    if (!diagnostics_.supportsTargetFrameRateOverride) return Il2CppQualityStatus::MissingExport;
-
-    int32_t current = 0;
-    if (!SehGetScalar(getTargetFrameRate_, &current)) {
-        diagnostics_.readFaults++;
-        return Il2CppQualityStatus::ReadFault;
-    }
-
-    if (current == -1) {
-        return Il2CppQualityStatus::Ok;
-    }
-
-    const bool newlySaved = !hasSavedOriginalTargetFrameRate_;
-    if (newlySaved) {
-        // Record original baseline BEFORE mutating so partial failure/fault never drops custody.
-        savedOriginalTargetFrameRate_ = current;
-        hasSavedOriginalTargetFrameRate_ = true;
-        diagnostics_.targetFrameRateOverrideActive = true;
-        diagnostics_.originalTargetFrameRate = current;
-    }
-
-    if (!SehSetScalar(setTargetFrameRate_, -1)) {
-        diagnostics_.readFaults++;
-        return Il2CppQualityStatus::ReadFault;
-    }
-
-    int32_t readBack = 0;
-    if (!SehGetScalar(getTargetFrameRate_, &readBack)) {
-        diagnostics_.readFaults++;
-        return Il2CppQualityStatus::ReadFault;
-    }
-
-    if (readBack != -1) {
-        diagnostics_.verificationFailures++;
-        if (newlySaved && readBack == savedOriginalTargetFrameRate_) {
-            hasSavedOriginalTargetFrameRate_ = false;
-            savedOriginalTargetFrameRate_ = 0;
-            diagnostics_.targetFrameRateOverrideActive = false;
-            diagnostics_.originalTargetFrameRate = 0;
-            diagnostics_.appliedTargetFrameRate = 0;
-        } else {
-            diagnostics_.appliedTargetFrameRate = readBack;
-        }
-        return Il2CppQualityStatus::WriteVerificationFailed;
-    }
-
-    diagnostics_.appliedTargetFrameRate = -1;
-    diagnostics_.totalSettingWrites++;
-    return Il2CppQualityStatus::Ok;
+    return Apply(Key::TargetRate, -1);
 }
 
 Il2CppQualityStatus Il2CppQualitySettingsBridge::ApplyMsaaCap(int32_t maxSamples) noexcept {
-    if (!IsValidMsaaSamples(maxSamples)) {
-        return Il2CppQualityStatus::InvalidValue;
-    }
-    if (!initialized_) return Il2CppQualityStatus::NotInitialized;
-    if (!IsOwnerThread()) return Il2CppQualityStatus::WrongThread;
-    if (!diagnostics_.supportsMsaaOverride) return Il2CppQualityStatus::MissingExport;
-
-    int32_t currentLevel = -1;
-    if (!SehGetScalar(getQualityLevel_, &currentLevel)) {
-        diagnostics_.readFaults++;
-        return Il2CppQualityStatus::ReadFault;
-    }
-    if (currentLevel < 0) {
-        return Il2CppQualityStatus::InvalidValue;
-    }
-    if (hasSavedOriginalMsaa_ && currentLevel != savedOriginalMsaaQualityLevel_) {
-        // Never overwrite a different quality level while an override on the original level is still pending restore.
-        return Il2CppQualityStatus::QualityLevelChanged;
-    }
-
-    int32_t current = 0;
-    if (!SehGetScalar(getAntiAliasing_, &current)) {
-        diagnostics_.readFaults++;
-        return Il2CppQualityStatus::ReadFault;
-    }
-
-    // Cap-only semantics: never raise MSAA above what the game currently uses.
-    if (current <= maxSamples) {
-        return Il2CppQualityStatus::Ok;
-    }
-
-    const bool newlySaved = !hasSavedOriginalMsaa_;
-    if (newlySaved) {
-        // Record original baseline and owning quality level BEFORE mutating so partial failure/fault never drops custody.
-        savedOriginalMsaa_ = current;
-        savedOriginalMsaaQualityLevel_ = currentLevel;
-        hasSavedOriginalMsaa_ = true;
-        diagnostics_.msaaOverrideActive = true;
-        diagnostics_.originalAntiAliasing = current;
-        diagnostics_.originalMsaaQualityLevel = currentLevel;
-    }
-
-    if (!SehSetScalar(setAntiAliasing_, maxSamples)) {
-        diagnostics_.readFaults++;
-        return Il2CppQualityStatus::ReadFault;
-    }
-
-    int32_t postLevel = -1;
-    if (!SehGetScalar(getQualityLevel_, &postLevel)) {
-        diagnostics_.readFaults++;
-        return Il2CppQualityStatus::ReadFault;
-    }
-    if (postLevel != savedOriginalMsaaQualityLevel_) {
-        return Il2CppQualityStatus::QualityLevelChanged;
-    }
-
-    int32_t readBack = 0;
-    if (!SehGetScalar(getAntiAliasing_, &readBack)) {
-        diagnostics_.readFaults++;
-        return Il2CppQualityStatus::ReadFault;
-    }
-
-    if (readBack != maxSamples) {
-        diagnostics_.verificationFailures++;
-        if (newlySaved && readBack == savedOriginalMsaa_) {
-            hasSavedOriginalMsaa_ = false;
-            savedOriginalMsaa_ = 0;
-            savedOriginalMsaaQualityLevel_ = -1;
-            diagnostics_.msaaOverrideActive = false;
-            diagnostics_.originalAntiAliasing = 0;
-            diagnostics_.originalMsaaQualityLevel = -1;
-            diagnostics_.appliedAntiAliasing = 0;
-        } else {
-            diagnostics_.appliedAntiAliasing = readBack;
-        }
-        return Il2CppQualityStatus::WriteVerificationFailed;
-    }
-
-    diagnostics_.appliedAntiAliasing = maxSamples;
-    diagnostics_.totalSettingWrites++;
-    return Il2CppQualityStatus::Ok;
+    if (!IsValidMsaaSamples(maxSamples)) return Il2CppQualityStatus::InvalidValue;
+    return Apply(Key::Msaa, maxSamples);
 }
 
-Il2CppQualityStatus Il2CppQualitySettingsBridge::RestoreAll(
-    Il2CppQualityRestoreSummary* outSummary) noexcept {
-    if (outSummary) {
-        *outSummary = {};
-    }
+Il2CppQualityStatus Il2CppQualitySettingsBridge::Apply(Key key, int32_t value) noexcept {
     if (!initialized_) return Il2CppQualityStatus::NotInitialized;
     if (!IsOwnerThread()) return Il2CppQualityStatus::WrongThread;
+    return Change(Describe(key), value, false, key == Key::Msaa);
+}
 
+Il2CppQualityStatus Il2CppQualitySettingsBridge::Change(
+    Setting setting, int32_t value, bool restoring, bool capOnly) noexcept {
+    using Status = Il2CppQualityStatus;
+    if (!setting.read || !setting.write || (setting.level && !getQualityLevel_))
+        return Status::MissingExport;
+    auto fault = [this]() { ++diagnostics_.readFaults; return Status::ReadFault; };
+    int32_t level = -1;
+    if (setting.level) {
+        if (!SehRead(&level, getQualityLevel_)) return fault();
+        if (!restoring && level < 0) return Status::InvalidValue;
+        if (setting.active && level != *setting.level) return Status::QualityLevelChanged;
+    }
+
+    const bool newlySaved = !setting.active;
+    if (!restoring) {
+        int32_t current;
+        if (!SehRead(&current, setting.read)) return fault();
+        if (current == value || (capOnly && current < value)) return Status::Ok;
+        // Store the baseline before the setter can mutate and then fault.
+        if (newlySaved) {
+            setting.active = true;
+            setting.original = current;
+            if (setting.level) *setting.level = level;
+        }
+    }
+
+    if (!SehInvoke(setting.write, value)) return fault();
+    if (setting.level) {
+        if (!SehRead(&level, getQualityLevel_)) return fault();
+        if (level != *setting.level) return Status::QualityLevelChanged;
+    }
+    int32_t actual;
+    if (!SehRead(&actual, setting.read)) return fault();
+    if (actual != value) ++diagnostics_.verificationFailures;
+    // Keep a failed restore retryable. A rejected first write needs no
+    // restore only when read-back confirms the original is still in place.
+    if (actual == setting.original && (restoring || newlySaved)) {
+        setting.active = false;
+        setting.original = setting.applied = 0;
+        if (setting.level) *setting.level = -1;
+    } else if (!restoring) {
+        setting.applied = actual;
+    }
+    if (actual != value) return Status::WriteVerificationFailed;
+    if (restoring) ++diagnostics_.totalRestorations;
+    else ++diagnostics_.totalSettingWrites;
+    return Status::Ok;
+}
+
+Il2CppQualityStatus Il2CppQualitySettingsBridge::RestoreAll(Il2CppQualityRestoreSummary* outSummary) noexcept {
+    if (outSummary) *outSummary = {};
+    if (!initialized_) return Il2CppQualityStatus::NotInitialized;
+    if (!IsOwnerThread()) return Il2CppQualityStatus::WrongThread;
     Il2CppQualityRestoreSummary summary{};
-    Il2CppQualityStatus firstError = Il2CppQualityStatus::Ok;
-
-    auto recordError = [&](Il2CppQualityStatus err) {
-        summary.failedCount++;
-        if (firstError == Il2CppQualityStatus::Ok) {
-            firstError = err;
-        }
-    };
-
-    if (hasSavedOriginalVSync_) {
-        summary.attemptedCount++;
-        int32_t currentLevel = -1;
-        if (!diagnostics_.supportsVSyncOverride) {
-            recordError(Il2CppQualityStatus::MissingExport);
-        } else if (!SehGetScalar(getQualityLevel_, &currentLevel)) {
-            diagnostics_.readFaults++;
-            recordError(Il2CppQualityStatus::ReadFault);
-        } else if (currentLevel != savedOriginalVSyncQualityLevel_) {
-            // Refuse to write the old quality level's VSync into a different active quality level.
-            recordError(Il2CppQualityStatus::QualityLevelChanged);
-        } else if (!SehSetScalar(setVSyncCount_, savedOriginalVSync_)) {
-            diagnostics_.readFaults++;
-            recordError(Il2CppQualityStatus::ReadFault);
-        } else {
-            int32_t postLevel = -1;
-            int32_t readBack = 0;
-            if (!SehGetScalar(getQualityLevel_, &postLevel)) {
-                diagnostics_.readFaults++;
-                recordError(Il2CppQualityStatus::ReadFault);
-            } else if (postLevel != savedOriginalVSyncQualityLevel_) {
-                recordError(Il2CppQualityStatus::QualityLevelChanged);
-            } else if (!SehGetScalar(getVSyncCount_, &readBack)) {
-                diagnostics_.readFaults++;
-                recordError(Il2CppQualityStatus::ReadFault);
-            } else if (readBack != savedOriginalVSync_) {
-                diagnostics_.verificationFailures++;
-                recordError(Il2CppQualityStatus::WriteVerificationFailed);
-            } else {
-                hasSavedOriginalVSync_ = false;
-                savedOriginalVSync_ = 0;
-                savedOriginalVSyncQualityLevel_ = -1;
-                diagnostics_.vSyncOverrideActive = false;
-                diagnostics_.originalVSyncCount = 0;
-                diagnostics_.originalVSyncQualityLevel = -1;
-                diagnostics_.appliedVSyncCount = 0;
-                diagnostics_.totalRestorations++;
-                summary.restoredCount++;
-            }
+    auto firstError = Il2CppQualityStatus::Ok;
+    for (Key key : {Key::VSync, Key::TargetRate, Key::Msaa}) {
+        auto setting = Describe(key);
+        if (!setting.active) continue;
+        ++summary.attemptedCount;
+        const auto status = Change(setting, setting.original, true);
+        if (status == Il2CppQualityStatus::Ok) ++summary.restoredCount;
+        else {
+            ++summary.failedCount;
+            if (firstError == Il2CppQualityStatus::Ok) firstError = status;
         }
     }
-
-    if (hasSavedOriginalTargetFrameRate_) {
-        summary.attemptedCount++;
-        if (!diagnostics_.supportsTargetFrameRateOverride) {
-            recordError(Il2CppQualityStatus::MissingExport);
-        } else if (!SehSetScalar(setTargetFrameRate_, savedOriginalTargetFrameRate_)) {
-            diagnostics_.readFaults++;
-            recordError(Il2CppQualityStatus::ReadFault);
-        } else {
-            int32_t readBack = 0;
-            if (!SehGetScalar(getTargetFrameRate_, &readBack)) {
-                diagnostics_.readFaults++;
-                recordError(Il2CppQualityStatus::ReadFault);
-            } else if (readBack != savedOriginalTargetFrameRate_) {
-                diagnostics_.verificationFailures++;
-                recordError(Il2CppQualityStatus::WriteVerificationFailed);
-            } else {
-                hasSavedOriginalTargetFrameRate_ = false;
-                savedOriginalTargetFrameRate_ = 0;
-                diagnostics_.targetFrameRateOverrideActive = false;
-                diagnostics_.originalTargetFrameRate = 0;
-                diagnostics_.appliedTargetFrameRate = 0;
-                diagnostics_.totalRestorations++;
-                summary.restoredCount++;
-            }
-        }
-    }
-
-    if (hasSavedOriginalMsaa_) {
-        summary.attemptedCount++;
-        int32_t currentLevel = -1;
-        if (!diagnostics_.supportsMsaaOverride) {
-            recordError(Il2CppQualityStatus::MissingExport);
-        } else if (!SehGetScalar(getQualityLevel_, &currentLevel)) {
-            diagnostics_.readFaults++;
-            recordError(Il2CppQualityStatus::ReadFault);
-        } else if (currentLevel != savedOriginalMsaaQualityLevel_) {
-            // Refuse to write the old quality level's MSAA into a different active quality level.
-            recordError(Il2CppQualityStatus::QualityLevelChanged);
-        } else if (!SehSetScalar(setAntiAliasing_, savedOriginalMsaa_)) {
-            diagnostics_.readFaults++;
-            recordError(Il2CppQualityStatus::ReadFault);
-        } else {
-            int32_t postLevel = -1;
-            int32_t readBack = 0;
-            if (!SehGetScalar(getQualityLevel_, &postLevel)) {
-                diagnostics_.readFaults++;
-                recordError(Il2CppQualityStatus::ReadFault);
-            } else if (postLevel != savedOriginalMsaaQualityLevel_) {
-                recordError(Il2CppQualityStatus::QualityLevelChanged);
-            } else if (!SehGetScalar(getAntiAliasing_, &readBack)) {
-                diagnostics_.readFaults++;
-                recordError(Il2CppQualityStatus::ReadFault);
-            } else if (readBack != savedOriginalMsaa_) {
-                diagnostics_.verificationFailures++;
-                recordError(Il2CppQualityStatus::WriteVerificationFailed);
-            } else {
-                hasSavedOriginalMsaa_ = false;
-                savedOriginalMsaa_ = 0;
-                savedOriginalMsaaQualityLevel_ = -1;
-                diagnostics_.msaaOverrideActive = false;
-                diagnostics_.originalAntiAliasing = 0;
-                diagnostics_.originalMsaaQualityLevel = -1;
-                diagnostics_.appliedAntiAliasing = 0;
-                diagnostics_.totalRestorations++;
-                summary.restoredCount++;
-            }
-        }
-    }
-
     summary.remainingOverrideCount = ActiveOverrideCount();
-    if (outSummary) {
-        *outSummary = summary;
-    }
+    if (outSummary) *outSummary = summary;
     return firstError;
 }
 

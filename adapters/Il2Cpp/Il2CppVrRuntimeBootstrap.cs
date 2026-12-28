@@ -307,31 +307,33 @@ namespace Ugevr.Il2Cpp
                 return result.Status;
             }
 
-            string directory = options.PluginDirectory;
-            bool CheckDll(Il2CppVrSubsystemMask subsystem, string file, ref Il2CppVrSubsystemMask missingSub)
+            result.MissingSubsystemDll = ResolveDlls(options.PluginDirectory, requestedMask, out _);
+            return result.Status = result.MissingSubsystemDll == Il2CppVrSubsystemMask.None
+                ? Il2CppVrBootstrapStatus.Ok : Il2CppVrBootstrapStatus.MissingNativeDll;
+        }
+
+        // Preflight and startup must report the same first missing plugin,
+        // before any DLL is loaded. Disabled subsystems have no path.
+        static Il2CppVrSubsystemMask ResolveDlls(string directory, Il2CppVrSubsystemMask requested,
+            out (string Stereo, string Canvas, string Rig, string Scene, string Depth, string Audio, string Time) paths)
+        {
+            var missing = Il2CppVrSubsystemMask.None;
+            string Resolve(Il2CppVrSubsystemMask subsystem, string file)
             {
-                if ((requestedMask & subsystem) == 0) return true;
-                if (File.Exists(Path.Combine(directory, file))) return true;
-                missingSub = subsystem;
-                return false;
+                if (missing != Il2CppVrSubsystemMask.None || (requested & subsystem) == 0) return null;
+                string path = Path.Combine(directory, file);
+                if (!File.Exists(path)) missing = subsystem;
+                return path;
             }
 
-            Il2CppVrSubsystemMask missing = Il2CppVrSubsystemMask.None;
-            if (!CheckDll(Il2CppVrSubsystemMask.Stereo, StereoDllFileName, ref missing) ||
-                !CheckDll(Il2CppVrSubsystemMask.CanvasInput, CanvasInputDllFileName, ref missing) ||
-                !CheckDll(Il2CppVrSubsystemMask.CameraRig, CameraRigDllFileName, ref missing) ||
-                !CheckDll(Il2CppVrSubsystemMask.SceneDiscovery, SceneDiscoveryDllFileName, ref missing) ||
-                !CheckDll(Il2CppVrSubsystemMask.DepthTexture, DepthTextureDllFileName, ref missing) ||
-                !CheckDll(Il2CppVrSubsystemMask.AudioListener, AudioListenerDllFileName, ref missing) ||
-                !CheckDll(Il2CppVrSubsystemMask.TimePhysics, TimePhysicsDllFileName, ref missing))
-            {
-                result.MissingSubsystemDll = missing;
-                result.Status = Il2CppVrBootstrapStatus.MissingNativeDll;
-                return result.Status;
-            }
-
-            result.Status = Il2CppVrBootstrapStatus.Ok;
-            return Il2CppVrBootstrapStatus.Ok;
+            paths = (Resolve(Il2CppVrSubsystemMask.Stereo, StereoDllFileName),
+                Resolve(Il2CppVrSubsystemMask.CanvasInput, CanvasInputDllFileName),
+                Resolve(Il2CppVrSubsystemMask.CameraRig, CameraRigDllFileName),
+                Resolve(Il2CppVrSubsystemMask.SceneDiscovery, SceneDiscoveryDllFileName),
+                Resolve(Il2CppVrSubsystemMask.DepthTexture, DepthTextureDllFileName),
+                Resolve(Il2CppVrSubsystemMask.AudioListener, AudioListenerDllFileName),
+                Resolve(Il2CppVrSubsystemMask.TimePhysics, TimePhysicsDllFileName));
+            return missing;
         }
 
         void InvokeRuntimeDetachOnce()
@@ -383,18 +385,6 @@ namespace Ugevr.Il2Cpp
             in Il2CppVrSessionInitRequest initRequest,
             out Il2CppVrBootstrapStartResult result)
         {
-            if (!IsEnabledByEnvironment())
-            {
-                result = default;
-                result.Status = Il2CppVrBootstrapStatus.Disabled;
-                lock (bootstrapLock)
-                {
-                    lastStatus = Il2CppVrBootstrapStatus.Disabled;
-                    lastFailedSubsystem = Il2CppVrSubsystemMask.None;
-                }
-                return Il2CppVrBootstrapStatus.Disabled;
-            }
-
             Il2CppVrBootstrapOptions options = Il2CppVrBootstrapOptions.FromEnvironment(pluginDirectory);
             return TryStart(in options, in initRequest, out result);
         }
@@ -454,20 +444,14 @@ namespace Ugevr.Il2Cpp
             {
                 if (string.IsNullOrWhiteSpace(options.PluginDirectory) || !Directory.Exists(options.PluginDirectory))
                 {
-                    finalStatus = Il2CppVrBootstrapStatus.InvalidPluginDirectory;
                     failedSubsys = Il2CppVrSubsystemMask.Stereo;
-                    result.Status = finalStatus;
-                    result.FailedSubsystem = failedSubsys;
-                    return finalStatus;
+                    return finalStatus = Il2CppVrBootstrapStatus.InvalidPluginDirectory;
                 }
 
                 if (initRequest.StereoGameAssemblyModule == IntPtr.Zero)
                 {
-                    finalStatus = Il2CppVrBootstrapStatus.InvalidArgument;
                     failedSubsys = Il2CppVrSubsystemMask.Stereo;
-                    result.Status = finalStatus;
-                    result.FailedSubsystem = failedSubsys;
-                    return finalStatus;
+                    return finalStatus = Il2CppVrBootstrapStatus.InvalidArgument;
                 }
 
                 bool openXrLoaded = IsNativeModuleLoaded("UnityOpenXR.dll", ModuleLoadedProbeForTest);
@@ -476,85 +460,33 @@ namespace Ugevr.Il2Cpp
                 result.OpenXrLoaderLoaded = openXrLoader;
                 if (options.RefuseIfShippedOpenXrLoaded && (openXrLoaded || openXrLoader))
                 {
-                    finalStatus = Il2CppVrBootstrapStatus.ShippedXrConflict;
                     failedSubsys = Il2CppVrSubsystemMask.Stereo;
-                    result.Status = finalStatus;
-                    result.FailedSubsystem = failedSubsys;
-                    return finalStatus;
+                    return finalStatus = Il2CppVrBootstrapStatus.ShippedXrConflict;
                 }
 
-                // Preflight every enabled DLL before loading any. The first
-                // missing plugin identifies the subsystem reported to the caller.
-                string directory = options.PluginDirectory;
-                bool Resolve(Il2CppVrSubsystemMask subsystem, string file, out string path)
-                {
-                    path = null;
-                    if ((requestedMask & subsystem) == 0) return true;
-                    path = Path.Combine(directory, file);
-                    if (File.Exists(path)) return true;
-                    failedSubsys = subsystem;
-                    return false;
-                }
-
-                if (!Resolve(Il2CppVrSubsystemMask.Stereo, StereoDllFileName, out var stereoPath) ||
-                    !Resolve(Il2CppVrSubsystemMask.CanvasInput, CanvasInputDllFileName, out var ciPath) ||
-                    !Resolve(Il2CppVrSubsystemMask.CameraRig, CameraRigDllFileName, out var rigPath) ||
-                    !Resolve(Il2CppVrSubsystemMask.SceneDiscovery, SceneDiscoveryDllFileName, out var scenePath) ||
-                    !Resolve(Il2CppVrSubsystemMask.DepthTexture, DepthTextureDllFileName, out var depthPath) ||
-                    !Resolve(Il2CppVrSubsystemMask.AudioListener, AudioListenerDllFileName, out var audioPath) ||
-                    !Resolve(Il2CppVrSubsystemMask.TimePhysics, TimePhysicsDllFileName, out var timePath))
-                {
-                    finalStatus = Il2CppVrBootstrapStatus.MissingNativeDll;
-                    result.Status = finalStatus;
-                    result.FailedSubsystem = failedSubsys;
-                    return finalStatus;
-                }
+                failedSubsys = ResolveDlls(options.PluginDirectory, requestedMask, out var paths);
+                if (failedSubsys != Il2CppVrSubsystemMask.None)
+                    return finalStatus = Il2CppVrBootstrapStatus.MissingNativeDll;
 
                 // Construct orchestrator (disposes any already-loaded DLLs internally on failure).
                 try
                 {
                     createdOrch = new Il2CppVrSessionOrchestrator(
-                        stereoPath, ciPath, rigPath, scenePath, depthPath, audioPath, timePath);
+                        paths.Stereo, paths.Canvas, paths.Rig, paths.Scene, paths.Depth, paths.Audio, paths.Time);
                 }
                 catch
                 {
-                    finalStatus = Il2CppVrBootstrapStatus.DllLoadFailed;
                     failedSubsys = requestedMask;
-                    result.Status = finalStatus;
-                    result.FailedSubsystem = failedSubsys;
-                    return finalStatus;
+                    return finalStatus = Il2CppVrBootstrapStatus.DllLoadFailed;
                 }
 
-                Il2CppVrSessionStatus initSt = createdOrch.Initialize(in initRequest, out result.InitResult);
+                var initSt = createdOrch.Initialize(in initRequest, out result.InitResult, out failedSubsys);
                 result.HasInitResult = true;
                 if (initSt != Il2CppVrSessionStatus.Ok)
                 {
-                    if (result.InitResult.StereoStatus != UgevrIl2CppAbiStatus.Ok)
-                        failedSubsys = Il2CppVrSubsystemMask.Stereo;
-                    else if (options.EnableCanvasInput && result.InitResult.CanvasInputStatus != UgevrIl2CppCIStatus.Ok)
-                        failedSubsys = Il2CppVrSubsystemMask.CanvasInput;
-                    else if (options.EnableCameraRig && result.InitResult.CameraRigStatus != UgevrIl2CppRigStatus.Ok)
-                        failedSubsys = Il2CppVrSubsystemMask.CameraRig;
-                    else if (options.EnableSceneDiscovery && result.InitResult.SceneDiscoveryStatus != UgevrIl2CppSceneStatus.Ok)
-                        failedSubsys = Il2CppVrSubsystemMask.SceneDiscovery;
-                    else if (options.EnableDepthTexture && result.InitResult.DepthTextureStatus != UgevrIl2CppDepthStatus.Ok)
-                        failedSubsys = Il2CppVrSubsystemMask.DepthTexture;
-                    else if (options.EnableAudioListener && result.InitResult.AudioListenerStatus != UgevrIl2CppAudioStatus.Ok)
-                        failedSubsys = Il2CppVrSubsystemMask.AudioListener;
-                    else if (options.EnableTimePhysics && result.InitResult.TimePhysicsStatus != UgevrIl2CppTimeStatus.Ok)
-                        failedSubsys = Il2CppVrSubsystemMask.TimePhysics;
-
-                    // Transactional rollback: dispose orchestrator so all loaded native DLLs unload cleanly.
                     createdOrch.Dispose();
-                    if (createdOrch.IsDisposed)
-                    {
-                        createdOrch = null;
-                    }
-
-                    finalStatus = Il2CppVrBootstrapStatus.InitializeFailed;
-                    result.Status = finalStatus;
-                    result.FailedSubsystem = failedSubsys;
-                    return finalStatus;
+                    if (createdOrch.IsDisposed) createdOrch = null;
+                    return finalStatus = Il2CppVrBootstrapStatus.InitializeFailed;
                 }
 
                 // Commit startup atomically only if disposal was NOT requested while TryStart() ran.
@@ -589,29 +521,17 @@ namespace Ugevr.Il2Cpp
                     AppDomain.CurrentDomain.ProcessExit += hookToRegister;
                 }
 
-                if (committed)
-                {
-                    finalStatus = Il2CppVrBootstrapStatus.Ok;
-                    result.Status = Il2CppVrBootstrapStatus.Ok;
-                    return Il2CppVrBootstrapStatus.Ok;
-                }
+                if (committed) return finalStatus = Il2CppVrBootstrapStatus.Ok;
 
-                // Disposal was requested during TryStart() (either from a synchronous startup callback
-                // or concurrently): resolve disposal BEFORE returning startup status so callers never
-                // observe Ok with a disposed/null orchestrator.
+                // A callback or concurrent Dispose won the race with publication.
                 createdOrch.Dispose();
-                if (createdOrch.IsDisposed)
-                {
-                    createdOrch = null;
-                }
-
-                finalStatus = Il2CppVrBootstrapStatus.Disposed;
-                result.Status = finalStatus;
-                result.FailedSubsystem = Il2CppVrSubsystemMask.None;
-                return finalStatus;
+                if (createdOrch.IsDisposed) createdOrch = null;
+                return finalStatus = Il2CppVrBootstrapStatus.Disposed;
             }
             finally
             {
+                result.Status = finalStatus;
+                result.FailedSubsystem = failedSubsys;
                 lock (bootstrapLock)
                 {
                     if (!committed)

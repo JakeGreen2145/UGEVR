@@ -1,28 +1,9 @@
 using System;
 using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Ugevr.Il2Cpp
 {
-    public enum UgevrIl2CppSceneStatus : int
-    {
-        Ok = 0,
-        NotInitialized = 1,
-        AlreadyInitialized = 2,
-        WrongThread = 3,
-        InvalidArgument = 4,
-        InvalidValue = 5,
-        AbiVersionMismatch = 6,
-        StructSizeMismatch = 7,
-        MissingCapabilities = 8,
-        Fault = 9,
-        OutOfMemory = 10,
-        InternalError = 11,
-        Busy = 12,
-        ShuttingDown = 13
-    }
-
     public enum UgevrIl2CppSceneAbiMode : uint
     {
         Unknown = 0u,
@@ -30,23 +11,8 @@ namespace Ugevr.Il2Cpp
         Marshalled6000 = 2u
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppSceneInitParamsNative
+    public unsafe partial struct UgevrIl2CppSceneEntryNative
     {
-        public uint StructSize;
-        public uint AbiVersion;
-        public IntPtr GameAssemblyModule;
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public unsafe struct UgevrIl2CppSceneEntryNative
-    {
-        public int Handle;
-        public int RootCount;
-        public byte IsLoaded;
-        public fixed byte Reserved[3];
-        public fixed byte Name[64];
-
         public string ReadName()
         {
             fixed (byte* p = Name)
@@ -58,28 +24,8 @@ namespace Ugevr.Il2Cpp
         }
     }
 
-    [StructLayout(LayoutKind.Sequential)]
-    public unsafe struct UgevrIl2CppSceneSnapshotNative
+    public unsafe partial struct UgevrIl2CppSceneSnapshotNative
     {
-        public const int MaxEnumeratedScenes = 32;
-        public const int SceneEntryByteSize = 76;
-
-        public uint StructSize;
-        public uint AbiVersion;
-        public uint SceneGeneration;
-        public int ActiveSceneHandle;
-        public int ActiveSceneRootCount;
-        public int SceneCount;
-        public uint EnumeratedCount;
-        public byte Changed;
-        public byte ActiveSceneLoaded;
-        public byte Truncated;
-        public byte Reserved;
-        public ulong LoadedScenesHash;
-        public fixed byte ActiveSceneName[64];
-        public fixed byte ActiveScenePath[128];
-        public fixed byte ScenesRaw[MaxEnumeratedScenes * SceneEntryByteSize];
-
         public string ReadActiveSceneName()
         {
             fixed (byte* p = ActiveSceneName)
@@ -109,28 +55,6 @@ namespace Ugevr.Il2Cpp
                 return ((UgevrIl2CppSceneEntryNative*)p)[index];
             }
         }
-    }
-
-    [StructLayout(LayoutKind.Sequential)]
-    public struct UgevrIl2CppSceneDiagnosticsNative
-    {
-        public uint StructSize;
-        public uint AbiVersion;
-        public uint OwnerThreadId;
-        public uint AbiMode;
-        public uint ResolvedIcallCount;
-        public uint CurrentGeneration;
-        public byte Initialized;
-        public byte HasGetActiveScene;
-        public byte HasGetSceneCount;
-        public byte HasGetSceneAt;
-        public byte HasGetName;
-        public byte HasGetPath;
-        public byte HasGetIsLoaded;
-        public byte HasGetRootCount;
-        public ulong TotalPolls;
-        public ulong TransitionCount;
-        public ulong SehFaults;
     }
 
     // Zero-allocation managed P/Invoke client for UgevrIl2CppSceneDiscovery.dll.

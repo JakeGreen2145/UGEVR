@@ -14,14 +14,8 @@ namespace Ugevr
             Action<string> logInfo,
             Action<string> logWarning)
         {
-            if (!optInEnabled) return false;
-            return TryAttachPointerRayRouter(
-                host,
-                true,
-                route,
-                NativeInputPointerRayConfig.DefaultRightHand(),
-                logInfo,
-                logWarning);
+            return optInEnabled && TryAttachPointerRayRouter(host, true, route,
+                NativeInputPointerRayConfig.DefaultRightHand(), logInfo, logWarning);
         }
 
         public static bool TryAttachPointerRayRouter(
@@ -32,47 +26,22 @@ namespace Ugevr
             Action<string> logInfo,
             Action<string> logWarning)
         {
-            if (!optInEnabled) return false;
-            if (host != null && host.PointerRayRouter != null)
-            {
-                return false;
-            }
+            if (!optInEnabled || host?.PointerRayRouter != null) return false;
             if (host == null || !host.Active)
             {
-                if (logWarning != null)
-                {
-                    logWarning("NATIVE_INPUT_POINTER_RAY_DISABLED route=" + (route ?? "unknown") +
-                        " reason=host_inactive");
-                }
+                logWarning?.Invoke("NATIVE_INPUT_POINTER_RAY_DISABLED route=" + (route ?? "unknown") + " reason=host_inactive");
                 return false;
             }
-            if (!host.SixDofEnabled)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("NATIVE_INPUT_POINTER_RAY_DISABLED route=" + (route ?? "unknown") +
-                        " reason=missing_sixdof_provider prerequisite=UGEVR_NATIVE_INPUT_SIXDOF=1");
-                }
-                return false;
-            }
+            if (!host.HasPoseSource("POINTER_RAY", route, logWarning)) return false;
 
             var router = new NativeInputPointerRayRouter(true, config);
             if (!host.AttachPointerRayRouter(router))
             {
-                if (logWarning != null)
-                {
-                    logWarning("NATIVE_INPUT_POINTER_RAY_DISABLED route=" + (route ?? "unknown") +
-                        " reason=attach_refused");
-                }
+                logWarning?.Invoke("NATIVE_INPUT_POINTER_RAY_DISABLED route=" + (route ?? "unknown") + " reason=attach_refused");
                 return false;
             }
-
-            if (logInfo != null)
-            {
-                logInfo("NATIVE_INPUT_POINTER_RAY_ENABLED route=" + (route ?? "unknown") +
-                    " hand=" + router.Config.Hand +
-                    " smoothing=" + router.Config.SmoothingEnabled);
-            }
+            logInfo?.Invoke("NATIVE_INPUT_POINTER_RAY_ENABLED route=" + (route ?? "unknown") +
+                " hand=" + router.Config.Hand + " smoothing=" + router.Config.SmoothingEnabled);
             return true;
         }
 

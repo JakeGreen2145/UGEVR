@@ -3,35 +3,9 @@
 // objects, and zero-allocation steady-state reuse.
 #include "../../src/Il2CppRenderTextureBridge.h"
 
-#include <atomic>
+#include "AllocationProbe.h"
 #include <cstdio>
 #include <cstdlib>
-#include <new>
-
-namespace {
-
-// Deterministic heap allocation counter for verifying zero steady-state allocations.
-std::atomic<bool> g_trackAllocations{false};
-std::atomic<uint64_t> g_allocationCount{0u};
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    if (g_trackAllocations.load(std::memory_order_relaxed)) {
-        g_allocationCount.fetch_add(1u, std::memory_order_relaxed);
-    }
-    void* p = std::malloc(size ? size : 1u);
-    if (!p) throw std::bad_alloc();
-    return p;
-}
-
-void operator delete(void* p) noexcept {
-    std::free(p);
-}
-
-void operator delete(void* p, std::size_t) noexcept {
-    std::free(p);
-}
 
 namespace {
 
@@ -268,39 +242,39 @@ int RunAbiSuite(const char* dllName, Il2CppRenderTextureAbiMode expectedAbi) {
 
     // --- 3. Zero steady-state heap allocation verification ---
     // First prove our global operator new hook is active under /MD.
-    g_allocationCount.store(0u, std::memory_order_relaxed);
-    g_trackAllocations.store(true, std::memory_order_release);
+    g_allocCount.store(0u, std::memory_order_relaxed);
+    g_countAllocs.store(true, std::memory_order_release);
     int* probeAlloc = new int(42);
     delete probeAlloc;
-    g_trackAllocations.store(false, std::memory_order_release);
-    if (g_allocationCount.load(std::memory_order_acquire) == 0u) {
+    g_countAllocs.store(false, std::memory_order_release);
+    if (g_allocCount.load(std::memory_order_acquire) == 0u) {
         std::fprintf(stderr, "%s operator new probe did not fire\n", dllName);
         return 49;
     }
 
-    g_allocationCount.store(0u, std::memory_order_relaxed);
-    g_trackAllocations.store(true, std::memory_order_release);
+    g_allocCount.store(0u, std::memory_order_relaxed);
+    g_countAllocs.store(true, std::memory_order_release);
     for (int i = 0; i < 1000; ++i) {
         if (bridge.Inspect(leftHandle, &info) != Il2CppRuntimeStatus::Ok) {
-            g_trackAllocations.store(false, std::memory_order_release);
+            g_countAllocs.store(false, std::memory_order_release);
             return 50;
         }
         void* gpuPtr = nullptr;
         if (bridge.GetNativeTexturePtr(leftHandle, &gpuPtr) != Il2CppRuntimeStatus::Ok || !gpuPtr) {
-            g_trackAllocations.store(false, std::memory_order_release);
+            g_countAllocs.store(false, std::memory_order_release);
             return 51;
         }
         int32_t rw = 0, rh = 0, gf = 0;
         if (bridge.GetDimensions(leftHandle, &rw, &rh) != Il2CppRuntimeStatus::Ok ||
             bridge.GetGraphicsFormat(leftHandle, &gf) != Il2CppRuntimeStatus::Ok) {
-            g_trackAllocations.store(false, std::memory_order_release);
+            g_countAllocs.store(false, std::memory_order_release);
             return 52;
         }
     }
-    g_trackAllocations.store(false, std::memory_order_release);
-    if (g_allocationCount.load(std::memory_order_acquire) != 0u) {
+    g_countAllocs.store(false, std::memory_order_release);
+    if (g_allocCount.load(std::memory_order_acquire) != 0u) {
         std::fprintf(stderr, "%s steady-state allocated %llu times\n",
-                     dllName, static_cast<unsigned long long>(g_allocationCount.load()));
+                     dllName, static_cast<unsigned long long>(g_allocCount.load()));
         return 53;
     }
 

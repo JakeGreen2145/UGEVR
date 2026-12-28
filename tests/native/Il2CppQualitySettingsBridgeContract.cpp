@@ -4,33 +4,11 @@
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 
-#include <atomic>
+#include "AllocationProbe.h"
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
-#include <new>
 #include <thread>
-
-namespace {
-
-std::atomic<uint64_t> g_heapAllocCount{ 0ull };
-
-} // namespace
-
-void* operator new(std::size_t size) {
-    g_heapAllocCount.fetch_add(1ull, std::memory_order_relaxed);
-    void* p = std::malloc(size ? size : 1u);
-    if (!p) throw std::bad_alloc();
-    return p;
-}
-
-void operator delete(void* p) noexcept {
-    std::free(p);
-}
-
-void operator delete(void* p, std::size_t) noexcept {
-    std::free(p);
-}
 
 namespace {
 
@@ -457,7 +435,8 @@ void RunSuite(const char* mockPath, bool isUnity6000) {
               bridge.ApplyMsaaCap(4) == Il2CppQualityStatus::Ok,
             "0-alloc pre-loop overrides failed");
 
-        const uint64_t allocsBefore = g_heapAllocCount.load(std::memory_order_relaxed);
+        g_allocCount.store(0u, std::memory_order_relaxed);
+        g_countAllocs.store(true);
         for (int i = 0; i < 1000; ++i) {
             Il2CppQualityTelemetry t{};
             if (bridge.ReadTelemetry(&t) != Il2CppQualityStatus::Ok ||
@@ -469,8 +448,8 @@ void RunSuite(const char* mockPath, bool isUnity6000) {
                 break;
             }
         }
-        const uint64_t allocsAfter = g_heapAllocCount.load(std::memory_order_relaxed);
-        Check(allocsAfter == allocsBefore, "Expected 0 heap allocations across 1,000 steady-state frames");
+        g_countAllocs.store(false);
+        Check(g_allocCount.load() == 0u, "Expected 0 heap allocations across 1,000 steady-state frames");
 
         Check(bridge.Reset() == Il2CppQualityStatus::Ok &&
               mock.GetVSyncDirect() == 1 &&
