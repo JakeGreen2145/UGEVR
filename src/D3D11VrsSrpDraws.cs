@@ -14,7 +14,7 @@ namespace Ugevr
         readonly Harmony harmony = new Harmony(Owner);
         readonly D3D11VrsRenderGraphDraws renderGraph;
         [ThreadStatic] static D3D11VrsSrpDraws active;
-        readonly ShaderTagId[] opaque = D3D11VrsRenderGraphDraws.BuildOpaqueTags();
+        readonly D3D11VrsRenderGraphDraws.PassTags passes;
         Camera expectedCamera;
         Camera ignoredSiblingCamera;
         RenderTexture target;
@@ -22,8 +22,9 @@ namespace Ugevr
         int matchDepth, nestedOtherDepth;
         bool matching;
 
-        internal D3D11VrsSrpDraws()
+        internal D3D11VrsSrpDraws(bool extended)
         {
+            passes = new D3D11VrsRenderGraphDraws.PassTags(extended);
             try
             {
                 int count = 0;
@@ -37,7 +38,7 @@ namespace Ugevr
                         finalizer: new HarmonyMethod(typeof(D3D11VrsSrpDraws), "After"));
                     ++count;
                 }
-                renderGraph = D3D11VrsRenderGraphDraws.TryCreate();
+                renderGraph = D3D11VrsRenderGraphDraws.TryCreate(passes);
                 if (count == 0 && renderGraph == null)
                     throw new NotSupportedException("No compatible SRP DrawRenderers or RenderGraph DrawRendererList.");
                 RenderPipelineManager.beginCameraRendering += CameraBegin;
@@ -47,7 +48,7 @@ namespace Ugevr
         }
 
         public void Begin(Camera scene, RenderTexture eye, CommandBuffer enable, CommandBuffer restore, IntPtr callback, int ticket,
-            Camera ignoredSibling = null, bool alreadyBegun = false)
+            Camera ignoredSibling = null, bool alreadyBegun = false, IntPtr data = default)
         {
             expectedCamera = scene;
             ignoredSiblingCamera = ignoredSibling;
@@ -60,7 +61,7 @@ namespace Ugevr
             active = this;
             if (renderGraph != null)
             {
-                renderGraph.Begin(scene, enable, restore, callback, ticket);
+                renderGraph.Begin(scene, enable, restore, callback, ticket, data);
                 if (alreadyBegun) renderGraph.SetMatching(true);
             }
         }
@@ -93,6 +94,8 @@ namespace Ugevr
             {
                 ++nestedOtherDepth;
                 matching = false;
+                if (renderGraph != null) renderGraph.SetMatching(false);
+                D3D11VrsDrawScope.RestoreBeforeCamera(ref context);
             }
             else
             {
@@ -102,6 +105,8 @@ namespace Ugevr
         }
         void CameraEnd(ScriptableRenderContext context, Camera camera)
         {
+            if (active == this && matching)
+                D3D11VrsDrawScope.RestoreBeforeCamera(ref context);
             if (nestedOtherDepth > 0 && !ReferenceEquals(camera, expectedCamera))
             {
                 --nestedOtherDepth;
@@ -124,7 +129,7 @@ namespace Ugevr
         {
             var self = active;
             __state = self != null && self.matching && !D3D11VrsDrawScope.Inside &&
-                D3D11VrsRenderGraphDraws.IsOpaqueSettings(ref __1, ref __2, self.opaque)
+                D3D11VrsRenderGraphDraws.IsEligibleSettings(ref __1, ref __2, self.passes)
                 ? D3D11VrsDrawScope.Begin(ref __instance, self.begin, self.end) : default;
         }
 

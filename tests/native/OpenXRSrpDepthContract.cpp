@@ -6,8 +6,10 @@ using namespace ugevr::openxr;
 namespace {
 auto color = reinterpret_cast<XrSwapchain>(uintptr_t{3});
 auto depth = reinterpret_cast<XrSwapchain>(uintptr_t{4});
-Texture *colorImage, *depthImage;
-bool projected;
+auto motion = reinterpret_cast<XrSwapchain>(uintptr_t{5});
+auto warpDepth = reinterpret_cast<XrSwapchain>(uintptr_t{6});
+Texture *colorImage, *depthImage, *motionImage, *warpDepthImage;
+bool projected, expectDepth = true;
 int released;
 
 struct Source final : StereoSource {
@@ -19,7 +21,8 @@ Dispatch Api() {
     return {
         [](XrSwapchain c, uint32_t n, uint32_t* count, XrSwapchainImageBaseHeader* out) {
             *count = 1;
-            if (n) reinterpret_cast<XrSwapchainImageD3D11KHR*>(out)->texture = c == color ? colorImage : depthImage;
+            if (n) reinterpret_cast<XrSwapchainImageD3D11KHR*>(out)->texture =
+                c == color ? colorImage : c == depth ? depthImage : c == motion ? motionImage : warpDepthImage;
             return XR_SUCCESS;
         },
         [](XrSession, const XrFrameWaitInfo*, XrFrameState* s) {
@@ -33,7 +36,11 @@ Dispatch Api() {
             *count = 2;
             return XR_SUCCESS;
         },
-        [](XrSwapchain, const XrSwapchainImageAcquireInfo*, uint32_t* index) { *index = 0; return XR_SUCCESS; },
+        [](XrSwapchain c, const XrSwapchainImageAcquireInfo*, uint32_t* index) {
+            Check(c == color || c == depth, "missing motion acquired auxiliary image");
+            *index = 0;
+            return XR_SUCCESS;
+        },
         [](XrSwapchain, const XrSwapchainImageWaitInfo*) { return XR_SUCCESS; },
         [](XrSwapchain, const XrSwapchainImageReleaseInfo*) { ++released; return XR_SUCCESS; },
         [](XrSession, const XrFrameEndInfo* info) {
@@ -42,7 +49,8 @@ Dispatch Api() {
                 auto* layer = reinterpret_cast<const XrCompositionLayerProjection*>(info->layers[0]);
                 for (uint32_t i = 0; i < 2; ++i) {
                     auto* z = static_cast<const XrCompositionLayerDepthInfoKHR*>(layer->views[i].next);
-                    Check(z && z->type == XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR && z->nearZ == 50 &&
+                    if (!expectDepth) { Check(!z, "unverified depth chained"); continue; }
+                    Check(z && !z->next && z->type == XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR && z->nearZ == 50 &&
                           z->farZ == .1f && z->subImage.swapchain == depth && z->subImage.imageArrayIndex == i &&
                           z->subImage.imageRect.extent.width == 13 && z->subImage.imageRect.extent.height == 7,
                           "matched projection");
@@ -80,6 +88,20 @@ int main() {
     RunningStereo binding{reinterpret_cast<XrSession>(uintptr_t{1}), reinterpret_cast<XrSpace>(uintptr_t{2}),
         color, gpu.device.Get(), XR_ENVIRONMENT_BLEND_MODE_OPAQUE, DXGI_FORMAT_R8G8B8A8_UNORM,
         SceneColor::Exact, depth, 13, 7};
+    auto mvDesc = Color(2, DXGI_FORMAT_R16G16B16A16_FLOAT);
+    mvDesc.BindFlags |= D3D11_BIND_SHADER_RESOURCE;
+    auto zDesc = Color(2, DXGI_FORMAT_R32_TYPELESS);
+    zDesc.BindFlags = D3D11_BIND_DEPTH_STENCIL | D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<Texture> mv, warpZ;
+    Check(SUCCEEDED(gpu.device->CreateTexture2D(&mvDesc, nullptr, &mv)) &&
+        SUCCEEDED(gpu.device->CreateTexture2D(&zDesc, nullptr, &warpZ)), "warp images");
+    motionImage = mv.Get();
+    warpDepthImage = warpZ.Get();
+    auto optional = binding;
+    optional.motion = motion;
+    optional.warpDepth = warpDepth;
+    optional.warpExtent = {13, 7};
+    optional.warpFormat = DXGI_FORMAT_D32_FLOAT;
     for (auto format : {DXGI_FORMAT_R24G8_TYPELESS, DXGI_FORMAT_R32_TYPELESS}) {
         for (int test = 0; test < (format == DXGI_FORMAT_R32_TYPELESS ? 4 : 3); ++test) {
             auto a = Depth(gpu, format, 1, false);
@@ -95,6 +117,17 @@ int main() {
             Check(projected == (test == 0) && released == 2, "balanced depth and color");
             Check(result.protocol.outcome == (test ? Outcome::WriteFailed : Outcome::Submitted), "depth outcome");
             if (test == 1 || test == 3) Check(result.transfer == TransferResult::DepthUnverified, "resolve diagnostic");
+
+            D3D11Frame warpFrame(Api(), optional, 1);
+            Check(warpFrame.Initialize() == XR_SUCCESS && warpFrame.WarpEnabled(), "optional warp session");
+            released = 0;
+            projected = false;
+            expectDepth = test == 0;
+            source.eyes.warp.continuity = 2;
+            auto fallback = warpFrame.Run(1, 1, source);
+            Check(projected && released == 2 && fallback.protocol.outcome == Outcome::Submitted &&
+                !fallback.protocol.teardownRequired && !warpFrame.WarpSubmitted(), "missing motion preserves stereo");
+            expectDepth = true;
         }
     }
     std::puts("D3D11 SRP matched D24/D32, color-only, nonfinite clips and NaN refusal passed.");

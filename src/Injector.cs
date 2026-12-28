@@ -212,6 +212,7 @@ public partial class Injector : BaseUnityPlugin
     SingleViewScript singleViewScript;
     bool farClipReported;
     EyeShadowDistance eyeShadows;
+    BuiltInShadowReuse builtInShadowReuse;
     EyeHdrOverride eyeHdr;
     EyeJitterScope eyeJitter;
     RootEyeCamera rootEye;
@@ -246,17 +247,20 @@ public partial class Injector : BaseUnityPlugin
     void InitializeSrpCoordinator()
     {
         if (srpCoordinator != null) return;
-        var srpConfig = resolved.Srp;
+        bool frameHdrpOwned = hdrpRenderer != null && hdrpRenderer.Ready;
+        ResolveUnifiedPerformancePreset(emitLog: true);
+        var srpConfig = frameHdrpOwned ? SrpCoordinatorConfig.Disabled : resolved.Srp;
         // A selected HDRP XRLayout already owns stereo rendering and culling.
         if (srpConfig.Enabled && !(srpSelection.AutomaticCoordinator && hdrpRenderer != null))
         {
             bool isStacked = viewport!=null && viewport.Stacked;
             try
             {
-                srpStereoReuse = SrpStereoReuseInstaller.TryInstall(
+                srpStereoReuse = SrpStereoReuseInstaller.TryInstallInternal(
                     srpConfig,
                     configEnableStereoReuse: false,
                     stacked: isStacked,
+                    hdrpFrameStereoActive: frameHdrpOwned,
                     logInfo: Logger.LogInfo,
                     logWarning: Logger.LogWarning);
                 srpCoordinator = SrpCoordinatorRuntimeHost.CreateForInjector(
@@ -270,7 +274,24 @@ public partial class Injector : BaseUnityPlugin
                 Logger.LogWarning("SRP coordinator unavailable. Continuing per eye. " + error.Message);
             }
         }
-        resolved.ReportPipeline(srpCoordinator);
+        InitializeBuiltInShadowReuse();
+        resolved.ReportPipeline(srpCoordinator, frameHdrpOwned: frameHdrpOwned);
+    }
+
+    void InitializeBuiltInShadowReuse()
+    {
+        if (builtInShadowReuse != null) return;
+        bool configured = Config.Bind("Rendering", "BuiltInShadowReuse", false,
+            "Opt-in fail-closed Built-in pipeline directional shadow reuse across stereo eyes. Overridden by UGEVR_BUILTIN_SHADOW_REUSE=1/0.").Value;
+        var shadowConfig = BuiltInShadowReuseConfig.Resolve(configured);
+        if (shadowConfig.InvalidEnvironmentValue)
+        {
+            Logger.LogWarning("BUILTIN_SHADOW_REUSE disabled due to invalid " + BuiltInShadowReuseConfig.EnvEnable + " value.");
+            return;
+        }
+        if (!shadowConfig.Enabled) return;
+        builtInShadowReuse = new BuiltInShadowReuse(shadowConfig, logInfo: Logger.LogInfo);
+        Logger.LogInfo("BUILTIN_SHADOW_REUSE_ENABLED");
     }
 
     partial void ValidatePipeline()
@@ -332,6 +353,13 @@ public partial class Injector : BaseUnityPlugin
         {
             try { reuseToDispose.Dispose(); }
             catch (Exception error) { Logger.LogError("SRP stereo reuse hooks disposal failed: " + error); }
+        }
+        var builtInShadowsToDispose = builtInShadowReuse;
+        builtInShadowReuse = null;
+        if (builtInShadowsToDispose != null)
+        {
+            try { builtInShadowsToDispose.Dispose(); }
+            catch (Exception error) { Logger.LogError("Built-in shadow reuse disposal failed: " + error); }
         }
     }
 
@@ -1090,6 +1118,7 @@ public partial class Injector : BaseUnityPlugin
     {
         submission.Discard();
         SetEyeOrientation(false);
+        ResetOpenVrEyeTextureBounds();
         ReleasePresentation();
         hiddenArea?.Dispose();
         ResetPanel();
@@ -1253,10 +1282,13 @@ public partial class Injector : BaseUnityPlugin
         return true;
     }
 
+    const int BridgeSpatialUpscaleFailed = -19;
+
     bool TryReadCompletedSubmit(out NativeFrameDiagnostics diag)
     {
         if (!schedule.ReadSubmit(submission, out diag)) return false;
         session?.RecordEyeSubmission(generation, frameId, diag.Status, diag.LeftSubmitError, diag.RightSubmitError);
+        if (diag.Status==BridgeSpatialUpscaleFailed) return true;
         if (diag.Status!=0) throw new InvalidOperationException("Native bridge rejected submit: "+diag.Status);
         if (diag.LeftSubmitError!=0 || diag.RightSubmitError!=0)
             throw new InvalidOperationException("OpenVR submit failed: "+diag.LeftSubmitError+","+diag.RightSubmitError);
@@ -1269,18 +1301,27 @@ public partial class Injector : BaseUnityPlugin
         {
             NativeFrameDiagnostics diag;
             if (!TryReadCompletedSubmit(out diag)) { CheckPhaseTimeout(); return; }
-            submittedPairs=diag.SubmittedPairs;
-            // Both eyes succeeded even if the camera token expired in flight.
-            if (!CommitStereoPair(diag.CompletedSubmitGeneration,diag.CompletedSubmitFrame))
-                throw new InvalidOperationException("OpenVR submission already retired.");
-            if(cameras.Submitted(pendingCamera,InputClock()))
+            if (diag.Status==BridgeSpatialUpscaleFailed)
             {
-                lastSubmittedAt=Time.realtimeSinceStartup;
-                AcknowledgePanelSubmit();
+                Logger.LogWarning("VR_DYNRES_UPSCALER native CAS upscale failed on render thread; discarding pair and resuming with Bilinear");
+                submission.Discard();
+                schedule.AbortSubmit();
             }
-            if (!schedule.AwaitingSubmit) return;
-            schedule.CompleteSubmit();
-            if(pairTiming.Submitted!=0) Logger.LogInfo(pairTiming.Report(generation,frameId));
+            else
+            {
+                submittedPairs=diag.SubmittedPairs;
+                // Both eyes succeeded even if the camera token expired in flight.
+                if (!CommitStereoPair(diag.CompletedSubmitGeneration,diag.CompletedSubmitFrame))
+                    throw new InvalidOperationException("OpenVR submission already retired.");
+                if(cameras.Submitted(pendingCamera,InputClock()))
+                {
+                    lastSubmittedAt=Time.realtimeSinceStartup;
+                    AcknowledgePanelSubmit();
+                }
+                if (!schedule.AwaitingSubmit) return;
+                schedule.CompleteSubmit();
+                if(pairTiming.Submitted!=0) Logger.LogInfo(pairTiming.Report(generation,frameId));
+            }
         }
         if (schedule.Idle)
         {
@@ -1522,6 +1563,12 @@ public partial class Injector : BaseUnityPlugin
         using (var eyeFov=overlaySettings.MatchEyeFov ? pairEyeFov.Begin(camera) : null)
         using (var body=eyeBodyFilter==null?default(EyeBodyFilter.Borrow):eyeBodyFilter.Begin(camera,unitsPerMeter))
         {
+            bool subRectActive = dynamicEyes != null && dynamicEyes.IsSubRectActive &&
+                renderTargets == targets.Current && overlays == null && !panel.Visible &&
+                (viewport == null || !viewport.Stacked) && !capture.Admission.CaptureBeforeUi;
+            int subRectWidth = subRectActive ? dynamicEyes.ActiveSubRectWidth : 0;
+            int subRectHeight = subRectActive ? dynamicEyes.ActiveSubRectHeight : 0;
+            Rect subRectViewport = subRectActive ? dynamicEyes.ActiveViewportRect : new Rect(0f, 0f, 1f, 1f);
             var pass = new OpenVrEyes
             {
                 pair = pair, camera = camera, measurePair = measurePair,
@@ -1529,6 +1576,7 @@ public partial class Injector : BaseUnityPlugin
                 overlays = overlays, currentContext = currentContext, restore = restore,
                 cameraPoseDetails = capture.Pose, hierarchy = capture.Hierarchy, eyeView = eyeView,
                 jitter = jitter, eyeFov = eyeFov, taa = taa,
+                subRectActive = subRectActive, subRectWidth = subRectWidth, subRectHeight = subRectHeight,
                 eyeClip = eyeClips.NearMeters > 0
                     ? new EyeNearClipScope(camera, eyeClips.NearMeters, unitsPerMeter) : default
             };
@@ -1543,9 +1591,14 @@ public partial class Injector : BaseUnityPlugin
                         pairActualEyes[i] = TrackingMath.ComposeEye(anchor, head, optics[i].EyeToHead, origin, unitsPerMeter, retainGameTilt);
                     pass.pairPipeline = pairPipeline = srpCamera?.SelectPair(eyes[0], eyes[1]);
                     using (var frame = pass.BeginFrame())
+                    using (pass.BeginBuiltInShadowReuse())
                     {
                         pass.PreparePanel();
                         renderedBoth = pass.RenderPair(frame, eyes[0], eyes[1], out topDown);
+                        if (renderedBoth && !topDown && subRectActive)
+                            ApplyOpenVrEyeTextureBounds(subRectViewport.width, subRectViewport.height);
+                        else
+                            ResetOpenVrEyeTextureBounds();
                     }
                     capture.CopiedEyes = pass.copiedEyes;
                     if (measurePair) pairTiming.Rendered = Stopwatch.GetTimestamp();
@@ -1631,7 +1684,7 @@ public partial class Injector : BaseUnityPlugin
         CaptureSubmittedPair(ref capture, camera, basePosition, baseRotation, head, rawAnchor, anchor, eyeView, overlays);
         if (ReportDue())
             Report("VR_FRAME rendered="+rendered+" submitted="+submittedPairs+" frame="+frameId+" generation="+generation+
-                (dynamicEyes==null?"":" eyeRender="+eyes[0].width+"x"+eyes[0].height)+
+                (dynamicEyes==null?"":" eyeRender="+(dynamicEyes.IsSubRectActive ? dynamicEyes.Size.Width+"x"+dynamicEyes.Size.Height+"(subrect)" : eyes[0].width+"x"+eyes[0].height))+
                 (overlays==null?"":" uiOverlayRoots="+overlays.SelectedCount+" uiPlane="+overlays.PlaneDistance+" excludedUILayers="+(overlays.OverlayLayerMask & ~overlays.AppliedMask)));
         }
         finally

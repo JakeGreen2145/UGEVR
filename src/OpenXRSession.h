@@ -41,6 +41,7 @@ struct Targets {
     bool allowConversion = false;
     XrSwapchain* depth = nullptr;
     DXGI_FORMAT* warpDepth = nullptr;
+    bool gammaRgbaBytes = false;
 };
 
 // Exact requests stay exact unless the D3D11 caller explicitly permits conversion.
@@ -75,6 +76,12 @@ inline XrResult SelectFormat(PFN_xrEnumerateSwapchainFormats enumerate, XrSessio
         }
     } else if (supports(format)) return XR_SUCCESS;
     else if (targets.allowConversion && format == DXGI_FORMAT_R8G8B8A8_UNORM) {
+        // Gamma RGBA8 already contains display codes. Prefer a byte copy over
+        // two swizzle draws and a full array copy even when BGRA is listed first.
+        if (targets.gammaRgbaBytes && supports(DXGI_FORMAT_R8G8B8A8_UNORM_SRGB)) {
+            format = DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+            return XR_SUCCESS;
+        }
         for (auto candidate : formats) {
             if (candidate == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || candidate == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) {
                 format = static_cast<DXGI_FORMAT>(candidate);

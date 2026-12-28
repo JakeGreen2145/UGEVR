@@ -36,7 +36,8 @@ bool D3D11Session::Create(XrInstance owner, XrSystemId system, ID3D11Device* gra
     XrGraphicsBindingD3D11KHR gpu{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR, nullptr, graphics};
     detail::Targets targets{width, height, format, 0, scene != SceneColor::Exact,
                             depthEnabled ? &binding.depth : nullptr,
-                            warpExtent.width > 0 && warpExtent.height > 0 ? &binding.warpFormat : nullptr};
+                            warpExtent.width > 0 && warpExtent.height > 0 ? &binding.warpFormat : nullptr,
+                            scene == SceneColor::Gamma};
     if (!detail::SessionCore::Create(*this, binding, system, &gpu, targets, binding.format)) return false;
     if (format != DXGI_FORMAT_UNKNOWN && format != binding.format) binding.fallback = scene;
     binding.width = width;

@@ -119,7 +119,9 @@ before each camera draw and checks the rendering camera against the predicted
 target, projection and clip planes. After the draw the native render thread
 reads back both actual depth textures. Each must contain varying device Z,
 including an interior sample. Clear-only buffers, uniform scenes, endpoint-only
-masks and invalid float samples fail closed with a depth write diagnostic.
+masks and invalid float samples fail closed. With depth alone these produce
+a depth write diagnostic. With SpaceWarp active, the host can submit color
+without either depth or motion for that pair.
 This conservative test can reject a legitimate empty view. It adds a synchronous
 GPU readback per eye and cannot establish correspondence for arbitrary custom
 postprocessing. Run `scripts/Test-OpenXRSrpDepth.ps1` for the scripted WARP test.
@@ -243,7 +245,18 @@ conversion omit both SpaceWarp nodes. A clean pair primes history before
 submission resumes. These thresholds are conservative heuristics. A game
 cut with no observable camera or transform change can escape detection.
 
-SRP has no verified motion pass here. The D3D12 external handoff also
+On SRP, URP uses two persistent predicted cameras and copies the base
+camera's rendering settings without copying temporal history. HDRP uses
+its existing private history cameras. Each draw must publish a fresh
+`_MotionVectorTexture` or `_CameraMotionVectorsTexture` in the same
+screen UV convention. The injector restores the previous global bindings
+after each draw. An absent pass, an expired temporary, conflicting globals
+or an unsupported texture leaves stereo and any verified KHR depth intact.
+The render thread checks the motion view and its bound eye depth attachment
+against the queued pair. It verifies the [SRP resolve](#verifying-an-srp-resolve)
+even if KHR depth was not requested. This adds synchronous GPU readback.
+
+The D3D12 external handoff also
 requires `UGEVR_OPENXR_DEPTH_HANDOFF=1` and the SpaceWarp environment
 opt-in. It checks supplied RGBA16F vectors, released images, app delta
 and continuity. It has no built-in Unity motion converter or automatic
@@ -252,7 +265,9 @@ SpaceWarp producer.
 Run `scripts/Test-OpenXRSpaceWarp.ps1` for scripted OpenXR negotiation,
 D3D11 WARP pixel readback, release ordering, failure and resize checks.
 `scripts/Test-OpenXRStereo.ps1` covers calibration math and opt-in precedence.
-Neither verifies the Unity render event, game shaders or a real compositor.
+`scripts/Test-OpenXRBuiltInEyes.ps1` exercises managed motion admission
+and steady-state allocations. These offline checks do not verify the
+Unity render event, game shaders or a real compositor.
 On a supported headset, check stationary scenery during head turns and
 smooth game movement, then pause, switch cameras and resume. Confirm
 the first frame after each discontinuity omits both nodes and check

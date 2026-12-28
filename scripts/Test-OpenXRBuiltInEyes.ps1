@@ -21,6 +21,13 @@ try {
     if ($LASTEXITCODE) { throw 'V5 eye producer compilation failed.' }
     & $v5Exe
     if ($LASTEXITCODE) { throw 'V5 eye producer checks failed.' }
+
+    & "$env:windir\Microsoft.NET\Framework64\v4.0.30319\csc.exe" /nologo /warnaserror /optimize+ `
+        /define:NET35,UGEVR_OPENXR_DEPTH,UGEVR_SRP_WARP_CONTRACT /out:$exe @baseSources `
+        src\OpenXRD3D11Depth.cs src\OpenXRSpaceWarp.cs
+    if ($LASTEXITCODE) { throw 'SRP SpaceWarp compilation failed.' }
+    & $exe srp-warp
+    if ($LASTEXITCODE) { throw 'SRP SpaceWarp eye checks failed.' }
 } finally {
     Pop-Location
     foreach ($f in $exe, $v5Exe) { if (Test-Path -LiteralPath $f) { Remove-Item -LiteralPath $f } }

@@ -75,5 +75,18 @@ namespace Ugevr
             if (low <= high) return 2 * Math.Max(low, Math.Min(high, nearest));
             return Math.Min(maximum, 2 * Math.Max(1, Math.Min(maximum / 2, nearest)));
         }
+
+        internal void SubRectFactors(EyeTargetSize basis, out float uScale, out float vScale)
+        {
+            if (basis == null || basis.Width <= 0 || basis.Height <= 0 ||
+                Width <= 0 || Height <= 0 || (Width >= basis.Width && Height >= basis.Height))
+            {
+                uScale = 1f;
+                vScale = 1f;
+                return;
+            }
+            uScale = Math.Min(1f, (float)Width / basis.Width);
+            vScale = Math.Min(1f, (float)Height / basis.Height);
+        }
     }
 }

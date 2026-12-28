@@ -834,6 +834,9 @@ int main(int argc,char** argv) {
         auto shippingWait=Load<WaitPose>(shipping,"WaitForPoseCompletion");
         Check(!shippingWait(0,0,0) && !shippingWait(1,1,0),"no shipping pose before a request");
         Load<WaitPose>(shipping,"ClaimNextPose");
+        Load<void (*)(int)>(shipping,"SetEyeTextureTopDown");
+        Load<void (*)(uint64_t,void*)>(shipping,"SetHudOverlayTexture");
+        Load<int (*)()>(shipping,"GetLastHudOverlayError");
         auto shippingHookStatus=Load<int (*)()>(shipping,"GetPresentHookStatus");
         Load<int (*)(int)>(shipping,"SetPresentHookEnabled");
         Load<int (*)(int)>(shipping,"SetPresentHookPacingEnabled");
@@ -846,6 +849,16 @@ int main(int argc,char** argv) {
         CheckMasks(dll);
         auto event=static_cast<void (__stdcall*)(int)>(Load<void* (*)()>(dll,"GetRenderEventFunc")());
         auto set=Load<void (*)(void*,void*)>(dll,"SetEyeTextures");
+        auto topDown=Load<void (*)(int)>(dll,"SetEyeTextureTopDown");
+        auto setBounds=Load<void (*)(float,float)>(dll,"SetEyeTextureBounds");
+        auto hud=Load<void (*)(uint64_t,void*)>(dll,"SetHudOverlayTexture");
+        auto hudError=Load<int (*)()>(dll,"GetLastHudOverlayError");
+        auto submitted=Load<int (*)(unsigned,void*,int)>(dll,"TestSubmittedEye");
+        auto submittedBounds=Load<int (*)(unsigned,void*,float,float,float,float)>(dll,"TestSubmittedEyeBounds");
+        auto stageUpscale=Load<int (__cdecl*)(int,void*,void*,float,int)>(dll,"UgevrStageSpatialUpscaleD3D11");
+        auto upscaleEvent=static_cast<void (__stdcall*)(int)>(Load<void* (__cdecl*)()>(dll,"UgevrGetSpatialUpscalerEventFunc")());
+        auto upscaleStatus=Load<int (__cdecl*)()>(dll,"UgevrGetSpatialUpscalerStatus");
+        auto readbacks=Load<uint64_t (*)()>(dll,"TestReadbacks");
         auto frame=Load<void (*)(uint64_t,uint64_t)>(dll,"SetFrameState");
         auto configure=Load<void (*)(int,int,int,int,int)>(dll,"TestConfigureRuntime");
         auto calls=Load<uint64_t (*)(int)>(dll,"TestGetRuntimeCalls");
@@ -864,6 +877,8 @@ int main(int argc,char** argv) {
         Check(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&device,nullptr,&context)),"create D3D11 WARP device");
         CheckBitmap(dll,device,DXGI_FORMAT_R8G8B8A8_UNORM);
         CheckBitmap(dll,device,DXGI_FORMAT_B8G8R8A8_UNORM);
+        const auto captured=readbacks();
+        Check(captured>=2,"explicit capture stages pixels");
         auto* left=Texture(device); auto* right=Texture(device); set(left,right);
         frame(2,2); event(1); Check(calls(1)==0 && status()==BridgeStaleFrame,"submit without wait rejected");
         configure(1,101,1,0,0); frame(2,3); event(0);
@@ -876,19 +891,69 @@ int main(int argc,char** argv) {
         Check(!waitPose(2,5,-1) && !waitPose(2,5,16),"invalid budgets rejected even for a completed pose");
         Check(!waitPose(1,5,0) && !waitPose(2,4,0),"completion requires matching generation and frame");
         event(1); Check(calls(1)==2,"one eye pair submitted");
+        Check(submitted(0,left,0) && submitted(1,right,0),"original eye pointers and inverted UV bounds");
         diagnostics(&diag,sizeof(diag)); Check(diag.submittedPairs==1 && diag.completedSubmitFrame==5 && diag.version==1,"submission diagnostics");
         event(1); Check(calls(1)==2,"duplicate submit rejected"); event(0); Check(status()==BridgeDuplicateFrame,"duplicate wait rejected");
         frame(2,6); event(0); frame(2,7); event(1); Check(calls(1)==2,"frame changed after wait rejected");
         frame(1,99); event(0); Check(status()==BridgeStaleFrame,"older generation rejected");
         configure(0,0,1,0,0); frame(3,1); event(0); Check(waitError()==BridgeRuntimeUnavailable,"missing runtime reported");
-        configure(1,0,1,0,104); frame(3,2); event(0); event(1); diagnostics(&diag,sizeof(diag));
+        topDown(1);
+        configure(1,0,1,0,104); frame(3,2); event(0); set(left,right); event(1); diagnostics(&diag,sizeof(diag));
+        Check(submitted(0,left,1) && submitted(1,right,1) && readbacks()==captured,
+              "unchanged top-down pair goes directly to Submit without staging");
         Check(calls(1)==4 && diag.submittedPairs==1 && diag.rightSubmitError==104,"partial submit not counted as pair"); event(1); Check(calls(1)==4,"partial pair cannot be retried");
-        configure(1,0,1,0,0); frame(3,3); event(0); auto* replacement=Texture(device); set(left,replacement);
+
+        // Verify fractional SetEyeTextureBounds, invalid clamping/fallback, orientation transitions, and reset.
+        setBounds(0.75f, 0.65f);
+        configure(1,0,1,0,0); frame(3,20); event(0); event(1);
+        Check(submittedBounds(0,left,0.f,0.f,0.75f,0.65f) && submittedBounds(1,right,0.f,0.f,0.75f,0.65f),
+              "top-down fractional bounds submitted accurately");
+        topDown(0);
+        frame(3,21); event(0); event(1);
+        Check(submittedBounds(0,left,0.f,0.65f,0.75f,0.f) && submittedBounds(1,right,0.f,0.65f,0.75f,0.f),
+              "bottom-up fractional bounds invert V accurately");
+        setBounds(0.f, -0.5f);
+        frame(3,22); event(0); event(1);
+        Check(submittedBounds(0,left,0.f,1.f,1.f,0.f) && submittedBounds(1,right,0.f,1.f,1.f,0.f),
+              "non-positive bounds fail closed to full 1.0");
+        setBounds(1.f, 1.f);
+        topDown(1);
+
+        // Verify failed CAS upscale pair rejects OpenVR submission rather than submitting stale base eyes.
+        D3D11_TEXTURE2D_DESC srvOnlyDesc{};
+        srvOnlyDesc.Width=8; srvOnlyDesc.Height=8; srvOnlyDesc.MipLevels=1; srvOnlyDesc.ArraySize=1;
+        srvOnlyDesc.Format=DXGI_FORMAT_R8G8B8A8_UNORM; srvOnlyDesc.SampleDesc.Count=1;
+        srvOnlyDesc.Usage=D3D11_USAGE_DEFAULT; srvOnlyDesc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        ID3D11Texture2D* nonRtvDst=nullptr;
+        Check(SUCCEEDED(device->CreateTexture2D(&srvOnlyDesc,nullptr,&nonRtvDst)),"create non-RTV texture");
+        frame(3,23); event(0);
+        Check(stageUpscale(0,left,nonRtvDst,0.6f,0)==1 && stageUpscale(1,right,left,0.6f,0)==1,"stage failing CAS pair");
+        upscaleEvent(0); upscaleEvent(1);
+        const uint64_t submitsBeforeFailedCas=calls(1);
+        event(1);
+        diagnostics(&diag,sizeof(diag));
+        Check(calls(1)==submitsBeforeFailedCas && status()==BridgeSpatialUpscaleFailed &&
+              diag.leftSubmitError==0 && diag.rightSubmitError==0 && upscaleStatus()<0,
+              "failed CAS pair blocks stale OpenVR submit with recoverable BridgeSpatialUpscaleFailed");
+        // Verify subsequent Bilinear pair in the SAME session submits cleanly without draining OpenVR!
+        frame(3,24); event(0); event(1);
+        diagnostics(&diag,sizeof(diag));
+        Check(calls(1)==submitsBeforeFailedCas+2 && status()==BridgeOk && diag.completedSubmitFrame==24,
+              "OpenVR session recovers seamlessly on next Bilinear pair after BridgeSpatialUpscaleFailed");
+        nonRtvDst->Release();
+        const uint64_t submitsAfterCasGate=calls(1);
+        configure(1,0,1,0,0); frame(3,25); event(0); auto* replacement=Texture(device); set(left,replacement);
         right->Release(); left->Release(); replacement->Release(); Check(destroyed==0,"queued and active references survive caller release");
-        event(1); Check(calls(1)==4,"replaced textures invalidate pose association"); Check(destroyed==1,"retired texture released by render callback");
+        event(1); Check(calls(1)==submitsAfterCasGate,"replaced textures invalidate pose association"); Check(destroyed==1,"retired texture released by render callback");
         event(3); context->ClearState(); context->Flush(); Check(destroyed==3,"drain releases active and retired textures on render callback");
+        auto* firstHud=Texture(device); auto* nextHud=Texture(device);
+        hud(1,firstHud); hud(1,firstHud); hud(2,nextHud);
+        firstHud->Release(); nextHud->Release();
+        Check(destroyed==3 && !hudError(),"HUD replacement defers release");
         auto* mismatchLeft=Texture(device); auto* mismatchRight=Texture(device,8); set(mismatchLeft,mismatchRight); frame(4,1); event(0); Check(status()==BridgeInvalidTextures,"mismatched dimensions rejected");
+        Check(destroyed==4,"render callback releases only retired HUD");
         mismatchLeft->Release(); mismatchRight->Release(); event(3);
+        Check(destroyed==7 && !hudError(),"drain releases current HUD and clears overlay status");
         ID3D11Device* otherDevice=nullptr; ID3D11DeviceContext* otherContext=nullptr;
         Check(SUCCEEDED(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,&otherDevice,nullptr,&otherContext)),"create second WARP device");
         left=Texture(device); right=Texture(otherDevice); set(left,right); frame(5,1); event(0); Check(status()==BridgeInvalidTextures,"different devices rejected");

@@ -24,7 +24,7 @@ namespace UnityEngine
         public int[] triangles;
     }
 
-    public static class SystemInfo
+    public static partial class SystemInfo
     {
         public static bool usesReversedZBuffer;
         public static GraphicsDeviceType graphicsDeviceType;
@@ -65,7 +65,8 @@ namespace UnityEngine.Rendering
             Mesh = mesh;
             Material = material;
         }
-        public void Clear() { Mesh = null; Callback = IntPtr.Zero; }
+        partial void ClearShadowOps();
+        public void Clear() { Mesh = null; Callback = IntPtr.Zero; ClearShadowOps(); }
         public void Dispose() { Disposed = true; }
     }
 }

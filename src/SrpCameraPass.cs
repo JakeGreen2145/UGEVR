@@ -31,7 +31,7 @@ namespace Ugevr
         readonly string name, assetType;
         readonly SrpEventPair events;
         readonly Func<object> getCurrentPipeline;
-        protected readonly Type additional;
+        protected readonly Type additional, eventManager;
         Type cachedPipelineAssetType;
         protected Camera rendering, overlay;
         protected RenderTexture target;
@@ -41,20 +41,23 @@ namespace Ugevr
         // OpenXR can render a different camera (HDRP history) from the
         // predicted view. Check the actual rendering camera at both callbacks.
         Camera expectedView;
+        protected Camera MotionView { get; private set; }
         EyeView evidence;
         int phase;
         bool changed;
 
         protected SrpCameraPass(string name, string cameraData, string assetType, Type manager = null)
         {
-            if (Application.unityVersion != SessionRoute.CameraUnityVersion)
-                throw new InvalidOperationException("The " + name + " " + SessionRoute.CameraPipelineMajor +
-                    " camera route requires Unity " + SessionRoute.CameraUnityVersion + ".");
+            if (Application.unityVersion != SessionRoute.CameraUnityVersion &&
+                !Application.unityVersion.StartsWith("2022.3.", StringComparison.Ordinal))
+                throw new InvalidOperationException("The " + name + " camera route requires Unity " +
+                    SessionRoute.CameraUnityVersion + " or 2022.3.");
             this.name = name;
             this.assetType = assetType;
             getCurrentPipeline = SrpReflection.BindPipelineGetter(typeof(UnityEngine.Rendering.GraphicsSettings), allowLegacy: false)
                 ?? throw new InvalidOperationException("Missing current render pipeline.");
             additional = Type.GetType(cameraData, true);
+            eventManager = manager;
             events = BindCameraEvents(manager, camera => Observe(camera, 0), camera => Observe(camera, 1), true)
                 ?? throw new InvalidOperationException("Missing or incompatible " + name + " camera event.");
         }
@@ -93,24 +96,28 @@ namespace Ugevr
         public virtual void Dispose() { }
 
         internal SrpSingleContextOutcome TryRenderPair(Camera source, EyeView sample, object pipeline,
-            ref SrpEyeView left, ref SrpEyeView right, StereoFrameExecutor frame, D3D11VrsCamera vrs)
+            ref SrpEyeView left, ref SrpEyeView right, StereoFrameExecutor frame, D3D11VrsCamera vrs,
+            Camera predictedLeft = null, Camera predictedRight = null)
         {
             var bridge = frame.SingleContextReady ? frame.Host.SingleContextBridge : null;
             if (bridge == null || !bridge.IsValid || bridge.PipelineKind != Pipeline ||
                 !ReferenceEquals(rendering, null) || !source || !left.Target || !right.Target ||
                 left.Target == right.Target || source.targetTexture != left.Target || !ReferenceEquals(Select(), pipeline))
                 return SrpSingleContextOutcome.NotAttempted;
-            return TryRenderSingleContextPair(source, sample, pipeline, ref left, ref right, frame, bridge, vrs);
+            return TryRenderSingleContextPair(source, sample, pipeline, ref left, ref right, frame, bridge, vrs,
+                predictedLeft, predictedRight);
         }
 
         protected abstract SrpSingleContextOutcome TryRenderSingleContextPair(Camera source, EyeView sample, object pipeline,
-            ref SrpEyeView left, ref SrpEyeView right, StereoFrameExecutor frame, ISrpSingleContextStereoBridge bridge, D3D11VrsCamera vrs);
+            ref SrpEyeView left, ref SrpEyeView right, StereoFrameExecutor frame, ISrpSingleContextStereoBridge bridge,
+            D3D11VrsCamera vrs, Camera predictedLeft = null, Camera predictedRight = null);
 
-        // URP borrows the source while HDRP prepares a private history camera.
+        // URP normally borrows the source while HDRP prepares private history cameras.
+        // For motion, both pipelines prepare private cameras to isolate previous view-projection matrices.
         // Enter the coordinator only after copying any per-camera pipeline data.
-        internal void RenderEye(Camera source, EyeView sample, object pipeline, int eye, StereoFrameExecutor frame,
+        internal Camera RenderEye(Camera source, EyeView sample, object pipeline, int eye, StereoFrameExecutor frame,
             StereoDrawFeatures features, Matrix4x4 stableProjection, Camera child = null, Matrix4x4 childProjection = default,
-            Camera predicted = null)
+            Camera predicted = null, bool requestMotion = false)
         {
             if (!ReferenceEquals(rendering, null))
             {
@@ -123,11 +130,17 @@ namespace Ugevr
                 if (!source || !source.targetTexture || !ReferenceEquals(Select(), pipeline))
                     throw new InvalidOperationException(name + " source, target or pipeline changed.");
                 expectedView = predicted;
+                MotionView = requestMotion ? predicted : null;
                 target = source.targetTexture;
                 overlay = child;
                 view = source.worldToCameraMatrix;
                 projection = source.projectionMatrix;
                 Prepare(source, pipeline, eye);
+                if (MotionView && rendering != source)
+                {
+                    rendering.depthTextureMode |= DepthTextureMode.Depth | DepthTextureMode.MotionVectors;
+                    rendering.nonJitteredProjectionMatrix = projection;
+                }
                 asset = pipeline;
                 if (!(stableProjection[0, 0] > 0 && stableProjection[1, 1] > 0)) stableProjection = projection;
                 var pass = this;
@@ -135,6 +148,7 @@ namespace Ugevr
                 {
                     Sample = sample, Features = features, Stable = stableProjection, Child = childProjection
                 }, eye, rendering, preparedCamera: !ReferenceEquals(rendering, source));
+                return rendering;
             }
             catch { Dispose(); throw; }
             finally
@@ -142,11 +156,11 @@ namespace Ugevr
                 try
                 {
                     if (ReferenceEquals(rendering, source)) asset = null;
-                    else if (rendering) rendering.targetTexture = null;
+                    else if (rendering && rendering != expectedView) rendering.targetTexture = null;
                 }
                 finally
                 {
-                    rendering = overlay = expectedView = null;
+                    rendering = overlay = expectedView = MotionView = null;
                     target = null;
                     evidence = null;
                 }

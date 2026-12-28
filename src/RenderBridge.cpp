@@ -15,6 +15,7 @@
 #include "NativeFrameContract.h"
 #include "OpenVRHiddenAreaMesh.h"
 #include "D3D11HiddenAreaDepth.h"
+#include "D3D11SpatialUpscaler.h"
 #include "EyeGpuTiming.h"
 #include "D3D11PresentHook.h"
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
@@ -122,6 +123,7 @@ static ID3D11Texture2D* hudOverlayTexture{};
 static bool hudOverlayDirty{};
 static std::atomic<int> hudOverlayLastError{0};
 static bool eyeTopDown{};
+static float eyeBoundsU = 1.0f, eyeBoundsV = 1.0f;
 
 EXPORT auto __cdecl UgevrGetHiddenAreaRenderEventFunc() noexcept {
     return &ugevr::HiddenAreaDepthEvent;
@@ -137,6 +139,24 @@ EXPORT int __cdecl UgevrPrepareHiddenAreaD3D11(int eye, int reversedZ) noexcept 
     const bool ready = ugevr::PrepareHiddenAreaDepth(device, masks[eye].mesh, eye | (reversedZ << 1));
     device->Release();
     return ready ? 1 : 0;
+}
+
+EXPORT int __cdecl UgevrSpatialUpscalerAvailable() noexcept {
+    return ugevr::IsSpatialUpscalerCompilerAvailable() ? 1 : 0;
+}
+
+EXPORT auto __cdecl UgevrGetSpatialUpscalerEventFunc() noexcept {
+    return &ugevr::SpatialUpscaleEvent;
+}
+
+EXPORT int __cdecl UgevrStageSpatialUpscaleD3D11(int slot, void* source, void* destination,
+                                                 float sharpness, int flags) noexcept {
+    return ugevr::StageSpatialUpscale(slot, static_cast<ID3D11Texture2D*>(source),
+                                      static_cast<ID3D11Texture2D*>(destination), sharpness, flags) ? 1 : 0;
+}
+
+EXPORT int __cdecl UgevrGetSpatialUpscalerStatus() noexcept {
+    return ugevr::GetSpatialUpscalerStatus();
 }
 static std::vector<ID3D11Texture2D*> retired;
 static std::string mirrorPath, rightMirrorPath;
@@ -217,6 +237,22 @@ static int testWaitError{}, testLeftError{}, testRightError{};
 static bool testRuntimeAvailable=true, testPoseValid=true;
 static std::atomic<uint64_t> testWaitCalls{0}, testSubmitCalls{0}, testPostPresentHandoffCalls{0};
 static std::atomic<uint64_t> testDrainFenceCalls{0}, testOpenVrDetachCalls{0};
+static std::atomic<uint64_t> testReadbacks{0};
+static void* testEyes[2]{};
+static vr::VRTextureBounds_t testBounds[2]{};
+// Synchronous inspection on the contract's render thread. Never retain COM references.
+EXPORT int TestSubmittedEye(unsigned eye, void* texture, int topDown) {
+    if(eye>=2 || testEyes[eye]!=texture) return 0;
+    const auto& uv=testBounds[eye];
+    return uv.uMin==0 && uv.uMax==1 && uv.vMin==(topDown ? 0 : 1) && uv.vMax==(topDown ? 1 : 0);
+}
+EXPORT int TestSubmittedEyeBounds(unsigned eye, void* texture, float uMin, float vMin, float uMax, float vMax) {
+    if(eye>=2 || testEyes[eye]!=texture) return 0;
+    const auto& uv=testBounds[eye];
+    return std::fabs(uv.uMin-uMin)<1e-5f && std::fabs(uv.vMin-vMin)<1e-5f &&
+           std::fabs(uv.uMax-uMax)<1e-5f && std::fabs(uv.vMax-vMax)<1e-5f;
+}
+EXPORT uint64_t TestReadbacks() { return testReadbacks.load(); }
 static std::atomic<void (__cdecl*)(void*)> testPostPresentHandoffCallback{nullptr};
 static std::atomic<void*> testPostPresentHandoffContext{nullptr};
 static HANDLE testWaitEntered=CreateEvent(nullptr,TRUE,FALSE,nullptr);
@@ -365,14 +401,17 @@ struct Runtime {
         return compositor->WaitGetPoses(hmdPose,1,nullptr,0);
 #endif
     }
-    int Submit(vr::EVREye eye, void* texture, bool topDown) {
+    int Submit(vr::EVREye eye, void* texture, bool topDown, float uScale, float vScale) {
+        // Unity render targets use bottom-up UVs relative to OpenVR; XRPass renders top-down.
+        vr::VRTextureBounds_t bounds = topDown
+            ? vr::VRTextureBounds_t{0.f, 0.f, uScale, vScale}
+            : vr::VRTextureBounds_t{0.f, vScale, uScale, 0.f};
+        vr::Texture_t value{texture,vr::TextureType_DirectX,vr::ColorSpace_Auto};
 #ifdef UGEVR_NATIVE_CONTRACT_TEST
-        (void)topDown;
+        testEyes[eye]=value.handle;
+        testBounds[eye]=bounds;
         ++testSubmitCalls; return eye==vr::Eye_Left ? testLeftError : testRightError;
 #else
-        // Unity render targets use bottom-up UVs relative to OpenVR; XRPass renders top-down.
-        vr::VRTextureBounds_t bounds = topDown ? vr::VRTextureBounds_t{0.f,0.f,1.f,1.f} : vr::VRTextureBounds_t{0.f,1.f,1.f,0.f};
-        vr::Texture_t value{texture,vr::TextureType_DirectX,vr::ColorSpace_Auto};
         return compositor->Submit(eye,&value,&bounds);
 #endif
     }
@@ -528,6 +567,11 @@ EXPORT void SetEyeTextureTopDown(int topDown) {
     std::lock_guard<std::mutex> lock(stateMutex);
     eyeTopDown=topDown!=0;
 }
+EXPORT void SetEyeTextureBounds(float uScale, float vScale) {
+    std::lock_guard<std::mutex> lock(stateMutex);
+    eyeBoundsU=(std::isfinite(uScale) && uScale>0.f && uScale<=1.f) ? uScale : 1.0f;
+    eyeBoundsV=(std::isfinite(vScale) && vScale>0.f && vScale<=1.f) ? vScale : 1.0f;
+}
 EXPORT void SetFrameState(uint64_t generation, uint64_t frame) {
     std::lock_guard<std::mutex> lock(stateMutex);
     requestedValid=generation && frame && generation>diag.completedDrainGeneration && generation>=diag.generation &&
@@ -667,6 +711,9 @@ static int ReadTexture(ID3D11Device* device,ID3D11Texture2D* source,const std::s
     if(FAILED(device->CreateTexture2D(&desc,nullptr,&staging))) return -6;
     ID3D11DeviceContext* context=nullptr; device->GetImmediateContext(&context);
     context->CopyResource(staging,source);
+#ifdef UGEVR_NATIVE_CONTRACT_TEST
+    ++testReadbacks;
+#endif
     D3D11_MAPPED_SUBRESOURCE mapped;
     HRESULT result=context->Map(staging,0,D3D11_MAP_READ,0,&mapped);
     if(SUCCEEDED(result)) {
@@ -1016,6 +1063,7 @@ static void __stdcall RenderEvent(int eventId) {
         handoff={};
         eyeTiming.Drain();
         ugevr::ResetHiddenAreaDepth();
+        ugevr::ResetSpatialUpscaler();
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
         fixtureHandoffAvailable=false;
 #endif
@@ -1023,6 +1071,7 @@ static void __stdcall RenderEvent(int eventId) {
         for(auto*& texture:textures) { if(texture) texture->Release(); texture=nullptr; }
         if(hudOverlayTexture) { hudOverlayTexture->Release(); hudOverlayTexture=nullptr; }
         hudOverlayHandle=0; hudOverlayDirty=false; hudOverlayLastError.store(0, std::memory_order_release); eyeTopDown=false;
+        eyeBoundsU=1.0f; eyeBoundsV=1.0f;
         validatedTextureRevision=0; validatedTextureOk=false;
         ++diag.textureRevision; poseReady=false; requestedValid=false;
         fencedDrainGeneration=fenced && drainingGeneration==diag.generation ? drainingGeneration : 0;
@@ -1174,17 +1223,24 @@ static void __stdcall RenderEvent(int eventId) {
     // Consume even a partially failed pair. Retrying one eye under this pose
     // could produce an AlreadySubmitted result or a temporally mixed pair.
     poseReady=false;
+    if(ugevr::ConsumeSpatialUpscalePairFailure()) {
+        PresentHook().ClearPendingHandoff();
+        diag.leftSubmitError=0;
+        diag.rightSubmitError=0;
+        Reject(BridgeSpatialUpscaleFailed);
+        return;
+    }
     ID3D11Device* device=nullptr;
     if(!ValidTextures(&device)) { Reject(BridgeInvalidTextures); return; }
     if(FAILED(device->GetDeviceRemovedReason())) { device->Release(); Reject(BridgeDeviceRemoved); return; }
     ID3D11DeviceContext* context=nullptr; device->GetImmediateContext(&context);
     if(!context) { device->Release(); Reject(BridgeInvalidTextures); return; }
     renderStage=1;
-    // Flush dispatches queued commands. It is not a GPU completion fence.
-    // Unity issued both Camera.Render command streams before this callback.
+    // Submit the original eye resources. Only an explicit mirror capture stages pixels.
     const uint64_t generation=diag.generation, frame=diag.frame, revision=diag.textureRevision;
     auto* left=textures[0]; auto* right=textures[1];
     bool submitTopDown=eyeTopDown;
+    float submitBoundsU=eyeBoundsU, submitBoundsV=eyeBoundsV;
     uint64_t hudHandle=0;
     ID3D11Texture2D* hudTex=nullptr;
     if(hudOverlayDirty && hudOverlayHandle && hudOverlayTexture) {
@@ -1200,9 +1256,10 @@ static void __stdcall RenderEvent(int eventId) {
 #ifndef UGEVR_IL2CPP_OPENVR_FIXTURE
     PresentHook().EnsureInstalledAndActive(device, thread, PresentHookAutoDiscover);
 #endif
+    // Publish Unity's queued writes before the compositor can read either eye.
     context->Flush(); renderStage=2;
-    int leftResult=runtime.Submit(vr::Eye_Left,left,submitTopDown); renderStage=3;
-    int rightResult=runtime.Submit(vr::Eye_Right,right,submitTopDown); renderStage=4;
+    int leftResult=runtime.Submit(vr::Eye_Left,left,submitTopDown,submitBoundsU,submitBoundsV); renderStage=3;
+    int rightResult=runtime.Submit(vr::Eye_Right,right,submitTopDown,submitBoundsU,submitBoundsV); renderStage=4;
 #if !defined(UGEVR_NATIVE_CONTRACT_TEST) && !defined(UGEVR_IL2CPP_OPENVR_FIXTURE)
     if(hudHandle && hudTex) {
         if(auto* ov=vr::VROverlay()) {
@@ -1216,6 +1273,8 @@ static void __stdcall RenderEvent(int eventId) {
 #if defined(UGEVR_IL2CPP_OPENVR_FIXTURE) && !defined(UGEVR_NATIVE_CONTRACT_TEST)
     const uint32_t submitPresent=!leftResult && !rightResult ? FixturePresent(*runtime.compositor,false) : 0;
 #endif
+    // Submit and overlay updates can enqueue more work on this context. Dispatch
+    // it before another wait or handoff. Neither flush replaces the drain fence.
     // Desktop Present has not run yet. Non-prefetched submits queue
     // PostPresentHandoff to run on the D3D11 Present hook strictly after
     // origPresent returns; prefetched submits invoke WaitGetPoses below.

@@ -91,6 +91,12 @@ namespace UnityEngine.Rendering
         internal int[] RecordedEvents;
         internal IntPtr[] RecordedCallbacks;
         internal int RecordedCount;
+        internal IntPtr LastData;
+        public void IssuePluginEventAndData(IntPtr callback, int eventID, IntPtr data)
+        {
+            LastData = data;
+            IssuePluginEvent(callback, eventID);
+        }
 
         internal void ResetTrace(int capacity)
         {
@@ -267,14 +273,75 @@ static class D3D11VrsRenderGraphChecks
         }
     }
 
+    struct FakeStructContext
+    {
+        public RendererList2022 CreateRendererList(ref RendererListParams2022 parameters) => default;
+        public RendererList2022 CreateRendererListDesc(RendererListDescLegacy desc) => default;
+    }
+
+    sealed class FakeDynamicArray<T>
+    {
+        internal T[] m_Array;
+        public int size { get; internal set; }
+    }
+
+    struct FakeHandle2022
+    {
+        internal bool m_IsValid;
+        internal int handle { get; set; }
+    }
+
+    struct FakeResource2022
+    {
+        internal RendererListDescLegacy desc;
+        internal RendererList2022 rendererList;
+    }
+
+    sealed class FakeRegistry2022
+    {
+        internal FakeDynamicArray<FakeResource2022> m_RendererListResources = new FakeDynamicArray<FakeResource2022>();
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public void CreateRendererLists(List<FakeHandle2022> rendererLists, ScriptableRenderContext context, bool manualDispatch) { }
+    }
+
+    enum FakeHandleTypeUnity6
+    {
+        Renderers = 0,
+        Legacy = 1
+    }
+
+    struct FakeHandleUnity6
+    {
+        internal FakeHandleTypeUnity6 type;
+        internal bool m_IsValid;
+        internal int handle { get; set; }
+    }
+
+    struct FakeResourceUnity6
+    {
+        internal RendererListParams2022 desc;
+        internal RendererListUnity6 rendererList;
+    }
+
+    sealed class FakeRegistryUnity6
+    {
+        internal FakeDynamicArray<FakeResourceUnity6> m_RendererListResources = new FakeDynamicArray<FakeResourceUnity6>();
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        public void CreateRendererLists(List<FakeHandleUnity6> rendererLists, ScriptableRenderContext context, bool manualDispatch) { }
+    }
+
     // Zero-allocation test ISrpHookBackend for .NET 10 ManagedBoundary:
     // Validates every Harmony parameter binding (__instance, __0..__3, __result, __state)
     // against the target MethodInfo and binds strongly-typed delegates to the exact production
     // closed-generic Prefix, Postfix, and Finalizer methods without invoking MonoMod 21.x.
     delegate void PostfixCreateParams<TParams, TRl>(ref TParams p, ref TRl result);
+    delegate void PostfixCreateRegistry<TRegistry, THandle>(TRegistry registry, List<THandle> handles);
     delegate void PrefixDraw<TBuffer, TRl>(TBuffer cmd, ref TRl rl, out D3D11VrsDrawScope state);
     delegate void PrefixContext(ref ScriptableRenderContext context, ref RendererList2022 list, out D3D11VrsDrawScope state);
     delegate void RestoreContext(ref ScriptableRenderContext context, D3D11VrsDrawScope state);
+    delegate void PrefixFullscreen(CommandBuffer cmd, Material material, out D3D11VrsDrawScope state);
     delegate void PrefixDeferred(CommandBuffer cmd, out D3D11VrsDrawScope state);
 
     sealed class TestHookBackend : ISrpHookBackend
@@ -290,6 +357,13 @@ static class D3D11VrsRenderGraphChecks
             ValidateHarmonyBindings(target, finalizer, true);
             if (postfix != null)
             {
+                var pArgs = postfix.GetParameters();
+                if (pArgs.Length == 2 && pArgs[0].Name == "__instance")
+                {
+                    var regType = typeof(PostfixCreateRegistry<,>).MakeGenericType(postfix.GetGenericArguments());
+                    hooks.Add(target, (postfix.CreateDelegate(regType), null));
+                    return;
+                }
                 var type = typeof(PostfixCreateParams<,>).MakeGenericType(postfix.GetGenericArguments());
                 hooks.Add(target, (postfix.CreateDelegate(type), null));
                 return;
@@ -303,6 +377,7 @@ static class D3D11VrsRenderGraphChecks
 
             var args = prefix.GetParameters();
             var entry = args.Length == 2 ? typeof(PrefixDeferred) :
+                args[1].ParameterType == typeof(Material) ? typeof(PrefixFullscreen) :
                 typeof(PrefixDraw<,>).MakeGenericType(args[0].ParameterType, args[1].ParameterType.GetElementType());
             hooks.Add(target, (prefix.CreateDelegate(entry), finalizer.CreateDelegate<Action<D3D11VrsDrawScope>>()));
         }
@@ -355,6 +430,13 @@ static class D3D11VrsRenderGraphChecks
             return result;
         }
 
+        public void InvokeRegistryCreate<TRegistry, THandle>(MethodInfo target, TRegistry registry, List<THandle> handles, Action body)
+        {
+            body();
+            if (hooks.TryGetValue(target, out var pair))
+                ((PostfixCreateRegistry<TRegistry, THandle>)pair.Enter)(registry, handles);
+        }
+
         public void InvokeDraw<TBuffer, TRl>(MethodInfo target, TBuffer cmd, TRl rl, Action<TBuffer, TRl> body)
         {
             if (!hooks.TryGetValue(target, out var hook)) { body(cmd, rl); return; }
@@ -369,6 +451,14 @@ static class D3D11VrsRenderGraphChecks
             ((PrefixContext)hook.Enter)(ref context, ref list, out var state);
             try { body(); }
             finally { ((RestoreContext)hook.Exit)(ref context, state); }
+        }
+
+        public void InvokeFullscreen(MethodInfo target, CommandBuffer cmd, Material material, Action<CommandBuffer> body)
+        {
+            if (!hooks.TryGetValue(target, out var hook)) { body(cmd); return; }
+            ((PrefixFullscreen)hook.Enter)(cmd, material, out var state);
+            try { body(cmd); }
+            finally { ((Action<D3D11VrsDrawScope>)hook.Exit)(state); }
         }
 
         public void InvokeDeferred(MethodInfo target, CommandBuffer cmd, Action<CommandBuffer> body)
@@ -440,7 +530,7 @@ static class D3D11VrsRenderGraphChecks
         }
 
         // 1. Fail-closed on Unity 2019.4 / environments without DrawRendererList.
-        check(D3D11VrsRenderGraphDraws.TryCreate() == null,
+        check(D3D11VrsRenderGraphDraws.TryCreate(new D3D11VrsRenderGraphDraws.PassTags(false)) == null,
             "TryCreate fails closed with null when DrawRendererList is absent (Unity 2019.4 safety)");
 
         // 2. HDRP 14 (Unity 2022.3) GBuffer + ForwardOpaque + DeferredLighting + exclusions + exceptions + ticket observer.
@@ -463,10 +553,25 @@ static class D3D11VrsRenderGraphChecks
         Action<CommandBuffer> computeAsPixelDeferredBody = c => FakeRenderGraphHost2022.RenderComputeAsPixelDeferredLighting(null, null, c);
         Func<RendererListParams2022, RendererList2022> createBody2022 = p => host2022.CreateRendererList(ref p);
 
-        var draws = new D3D11VrsRenderGraphDraws(targets2022, backend);
+        var fullscreen = typeof(CommandBuffer).GetMethod("DrawMesh");
+        var post = new Material(Shader.UberPost);
+        var ui = new Material();
+        Action<CommandBuffer> drawPost = cmd => cmd.RecordMarker(CommandBuffer.EventDraw);
+        using (var defaults = new D3D11VrsRenderGraphDraws(targets2022, backend))
+        {
+            defaults.Begin(sceneCam, beginBuf, endBuf, cbPtr, 4);
+            defaults.SetMatching(true);
+            rgCmd.ResetTrace(16);
+            backend.InvokeDeferred(targets2022.HdrpPixelDeferred, rgCmd, pixelDeferredBody);
+            backend.InvokeFullscreen(fullscreen, rgCmd, post, drawPost);
+            check(SequenceEquals(rgCmd, CommandBuffer.EventDeferred, CommandBuffer.EventDraw),
+                "Default SRP passes exclude deferred lighting and fullscreen FX");
+        }
+
+        var draws = new D3D11VrsRenderGraphDraws(targets2022, backend, new D3D11VrsRenderGraphDraws.PassTags(true));
         try
         {
-            check(draws.PatchedMethodCount == 8 && backend.ActiveCount == 8,
+            check(draws.PatchedMethodCount == 9 && backend.ActiveCount == 9,
                 "All HDRP 14 RenderGraph targets patched");
 
             // A ticket is available on the first eye.
@@ -501,11 +606,11 @@ static class D3D11VrsRenderGraphChecks
             var pDepth = MakeParams(new RenderQueueRange { lowerBound = 1000, upperBound = 2500 }, "DepthOnly", "DepthForwardOnly");
             var pTrans = MakeParams(new RenderQueueRange { lowerBound = 2900, upperBound = 3100 }, "Forward");
             var excluded = new[] {
-                pDepth, pTrans,
+                pDepth, MakeParams(RenderQueueRange.transparent, "DepthOnly"),
                 MakeParams(RenderQueueRange.opaque, "MotionVectors"),
                 MakeParams(RenderQueueRange.opaque, "ShadowCaster"),
                 MakeParams(RenderQueueRange.opaque, "DBufferMesh"),
-                MakeParams(new RenderQueueRange { lowerBound = 2501, upperBound = 2510 }, "Forward"),
+                MakeParams(new RenderQueueRange { lowerBound = 2501, upperBound = 2510 }, "GBuffer"),
                 MakeParams(new RenderQueueRange { lowerBound = 4000, upperBound = 5000 }, "UniversalForward"),
                 MakeParams(new RenderQueueRange { lowerBound = 2500, upperBound = 1000 }, "Forward")
             };
@@ -540,8 +645,25 @@ static class D3D11VrsRenderGraphChecks
             backend.InvokeDraw(targets2022.CoreUtilsDraw2, rgCmd, rlUnregisteredShadow, cmdDrawBody);
             check(SequenceEquals(rgCmd, CommandBuffer.EventDraw), "Unregistered shadow draw bypasses VRS");
 
+            rgCmd.ResetTrace(32);
+            backend.InvokeFullscreen(fullscreen, rgCmd, ui, drawPost);
+            bool threwPost = false;
+            try
+            {
+                backend.InvokeFullscreen(fullscreen, rgCmd, post, c => {
+                    drawPost(c);
+                    throw new InvalidOperationException();
+                });
+            }
+            catch (InvalidOperationException) { threwPost = true; }
+            check(threwPost && SequenceEquals(rgCmd, CommandBuffer.EventDraw, 8, CommandBuffer.EventDraw, 9) &&
+                !D3D11VrsDrawScope.Inside, "Only known post shaders bracket and exceptions restore");
+
             // Nested foreign camera: creation and draw suppressed, then main camera resumes.
             draws.SetMatching(false);
+            rgCmd.ResetTrace(16);
+            backend.InvokeFullscreen(fullscreen, rgCmd, post, drawPost);
+            check(SequenceEquals(rgCmd, CommandBuffer.EventDraw), "Overlay post draws stay full rate");
             var rlForeignOpaque = backend.InvokeCreate(targets2022.CreateFromParams, ref pGbuf, createBody2022);
             rgCmd.ResetTrace(32);
             backend.InvokeDraw(targets2022.CoreUtilsDraw3, rgCmd, rlForeignOpaque, core3Body);
@@ -616,10 +738,24 @@ static class D3D11VrsRenderGraphChecks
             {
                 check(context.LastBuffer == beginBuf, "Context executes the enable buffer");
                 backend.InvokeDeferred(targets2022.HdrpPixelDeferred, rgCmd, pixelDeferredBody);
+                backend.InvokeFullscreen(fullscreen, rgCmd, post, drawPost);
                 draws.End();
             });
             check(context.ExecutedBuffers == 2 && context.LastBuffer == endBuf &&
-                SequenceEquals(rgCmd, CommandBuffer.EventDeferred), "Only the outer draw owns restoration");
+                SequenceEquals(rgCmd, CommandBuffer.EventDeferred, CommandBuffer.EventDraw), "Only the outer draw owns restoration");
+
+            // Unity D3D12 uses the same reserved ID and carries the ticket in data.
+            draws.Begin(sceneCam, beginBuf, endBuf, cbPtr, 347, new IntPtr(44));
+            draws.SetMatching(true);
+            var transparent = backend.InvokeCreate(targets2022.CreateFromParams, ref pTrans, createBody2022);
+            rgCmd.ResetTrace(16);
+            backend.InvokeDraw(targets2022.CommandBufferDraw, rgCmd, transparent, (cmd, list) => {
+                check(cmd.LastData == new IntPtr(44), "D3D12 begin token");
+                cmd.DrawRendererList(list);
+            });
+            check(SequenceEquals(rgCmd, 347, CommandBuffer.EventDraw, 347) && rgCmd.LastData == new IntPtr(45),
+                "D3D12 restore stays on the recording event ID");
+            draws.End();
 
             // 3. Steady-state 0 B allocation check across 1000 eye cycles.
             rgCmd.ResetTrace(64);
@@ -635,13 +771,14 @@ static class D3D11VrsRenderGraphChecks
                 backend.InvokeDraw(targets2022.CoreUtilsDraw3, rgCmd, d, core3Body);
                 backend.InvokeDraw(targets2022.CoreUtilsDraw3, rgCmd, t, core3Body);
                 backend.InvokeDeferred(targets2022.HdrpPixelDeferred, rgCmd, pixelDeferredBody);
+                backend.InvokeFullscreen(fullscreen, rgCmd, post, drawPost);
                 draws.End();
             }
             for (int w = 0; w < 5; ++w) DrawCycle(12);
             NoAllocations.OnCurrentThread(check, 1000, i => DrawCycle(16));
             check(SequenceEquals(rgCmd, 16, CommandBuffer.EventDraw, 17, CommandBuffer.EventDraw,
-                    CommandBuffer.EventDraw, 16, CommandBuffer.EventDeferred, 17),
-                "Opaque and deferred brackets stay balanced across repeated eyes");
+                    16, CommandBuffer.EventDraw, 17, 16, CommandBuffer.EventDeferred, 17, 16, CommandBuffer.EventDraw, 17),
+                "Opaque, transparent, deferred and post brackets stay balanced across repeated eyes");
         }
         finally
         {
@@ -711,7 +848,7 @@ static class D3D11VrsRenderGraphChecks
         };
         var foreignCam = new Camera();
         Func<RendererListDescLegacy, RendererListUnity6> createBodyDesc = d => u6Host.CreateRendererListDesc(d);
-        using (var descDraws = new D3D11VrsRenderGraphDraws(descTargets, descBackend))
+        using (var descDraws = new D3D11VrsRenderGraphDraws(descTargets, descBackend, new D3D11VrsRenderGraphDraws.PassTags(true)))
         {
             descDraws.Begin(sceneCam, beginBuf, endBuf, cbPtr, 24);
             descDraws.SetMatching(true);
@@ -724,9 +861,9 @@ static class D3D11VrsRenderGraphChecks
             };
             var okArrayDesc = new RendererListDescLegacy
             {
-                renderQueueRange = RenderQueueRange.opaque,
+                renderQueueRange = RenderQueueRange.transparent,
                 passName = ShaderTagId.none,
-                passNames = new[] { new ShaderTagId("SRPDefaultUnlit"), new ShaderTagId("Forward") },
+                passNames = new[] { new ShaderTagId("SRPDefaultUnlit"), new ShaderTagId("TransparentBackface") },
                 camera = sceneCam
             };
             var wrongCamDesc = new RendererListDescLegacy
@@ -752,5 +889,156 @@ static class D3D11VrsRenderGraphChecks
             descDraws.End();
         }
         check(descBackend.ActiveCount == 0, "RendererListDesc fallback hooks unpatch cleanly on Dispose");
+
+        // 7. Mono-safe RenderGraphResourceRegistry.CreateRendererLists path (HDRP 14 / Unity 2022.3 layout).
+        var regBackend = new TestHookBackend();
+        var reg2022 = new FakeRegistry2022();
+        var rlRegOpaque = new RendererList2022 { context = new UIntPtr(0x2022), index = 1, frame = 3, type = 1 };
+        var rlRegDepth = new RendererList2022 { context = new UIntPtr(0x2022), index = 2, frame = 3, type = 1 };
+        var rlRegForeign = new RendererList2022 { context = new UIntPtr(0x2022), index = 3, frame = 3, type = 1 };
+        var rlRegInvalid = new RendererList2022 { context = new UIntPtr(0x2022), index = 4, frame = 3, type = 1 };
+        reg2022.m_RendererListResources.m_Array = new[]
+        {
+            new FakeResource2022
+            {
+                desc = new RendererListDescLegacy { renderQueueRange = RenderQueueRange.opaque, passName = new ShaderTagId("GBuffer"), camera = sceneCam },
+                rendererList = rlRegOpaque
+            },
+            new FakeResource2022
+            {
+                desc = new RendererListDescLegacy { renderQueueRange = RenderQueueRange.opaque, passName = new ShaderTagId("DepthOnly"), camera = sceneCam },
+                rendererList = rlRegDepth
+            },
+            new FakeResource2022
+            {
+                desc = new RendererListDescLegacy { renderQueueRange = RenderQueueRange.opaque, passName = new ShaderTagId("GBuffer"), camera = foreignCam },
+                rendererList = rlRegForeign
+            },
+            new FakeResource2022
+            {
+                desc = new RendererListDescLegacy { renderQueueRange = RenderQueueRange.opaque, passName = new ShaderTagId("GBuffer"), camera = sceneCam },
+                rendererList = rlRegInvalid
+            }
+        };
+        reg2022.m_RendererListResources.size = 4;
+
+        var regTargets2022 = new D3D11VrsRenderGraphDraws.Targets
+        {
+            RegistryCreateLists = typeof(FakeRegistry2022).GetMethod("CreateRendererLists"),
+            CreateFromParams = typeof(FakeStructContext).GetMethod("CreateRendererList"),
+            CreateFromDesc = typeof(FakeStructContext).GetMethod("CreateRendererListDesc"),
+            CoreUtilsDraw2 = typeof(FakeRenderGraphHost2022).GetMethod("CmdDrawRendererList"),
+            ContextDraw = typeof(ScriptableRenderContext).GetMethod("DrawRendererList", BindingFlags.Instance | BindingFlags.NonPublic),
+            RendererListType = typeof(RendererList2022)
+        };
+        var handles2022 = new List<FakeHandle2022>
+        {
+            new FakeHandle2022 { m_IsValid = true, handle = 0 },
+            new FakeHandle2022 { m_IsValid = true, handle = 1 },
+            new FakeHandle2022 { m_IsValid = true, handle = 2 },
+            new FakeHandle2022 { m_IsValid = false, handle = 3 },
+            new FakeHandle2022 { m_IsValid = true, handle = 99 }
+        };
+        var regCmd = new CommandBuffer { name = "Registry2022" };
+        Action regBody2022 = () => reg2022.CreateRendererLists(handles2022, default(ScriptableRenderContext), false);
+        Action<CommandBuffer, RendererList2022> regDrawBody = (c, rl) => FakeRenderGraphHost2022.CmdDrawRendererList(c, rl);
+
+        using (var regDraws = new D3D11VrsRenderGraphDraws(regTargets2022, regBackend, null, monoRuntimeOverride: true))
+        {
+            check(regBackend.IsPatched(regTargets2022.RegistryCreateLists),
+                "Mono mode patches class void RenderGraphResourceRegistry.CreateRendererLists");
+            check(!regBackend.IsPatched(regTargets2022.CreateFromParams) && !regBackend.IsPatched(regTargets2022.CreateFromDesc),
+                "Mono mode does not patch struct-returning ScriptableRenderContext.CreateRendererList");
+            check(!regBackend.IsPatched(regTargets2022.ContextDraw),
+                "Mono mode skips struct ContextDraw when CommandBufferDraw is already patched");
+
+            regDraws.Begin(sceneCam, beginBuf, endBuf, cbPtr, 30);
+            regDraws.SetMatching(true);
+            regBackend.InvokeRegistryCreate(regTargets2022.RegistryCreateLists, reg2022, handles2022, regBody2022);
+
+            regCmd.ResetTrace(24);
+            regBackend.InvokeDraw(regTargets2022.CoreUtilsDraw2, regCmd, rlRegOpaque, regDrawBody);
+            regBackend.InvokeDraw(regTargets2022.CoreUtilsDraw2, regCmd, rlRegDepth, regDrawBody);
+            regBackend.InvokeDraw(regTargets2022.CoreUtilsDraw2, regCmd, rlRegForeign, regDrawBody);
+            regBackend.InvokeDraw(regTargets2022.CoreUtilsDraw2, regCmd, rlRegInvalid, regDrawBody);
+            check(SequenceEquals(regCmd,
+                30, CommandBuffer.EventDraw, 31,
+                CommandBuffer.EventDraw,
+                CommandBuffer.EventDraw,
+                CommandBuffer.EventDraw),
+                "Registry CreateRendererLists brackets eligible opaque list and skips DepthOnly, foreign camera, and invalid handle");
+
+            // Steady-state zero-allocation verification across 250 calls.
+            regBackend.InvokeRegistryCreate(regTargets2022.RegistryCreateLists, reg2022, handles2022, regBody2022);
+            long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 250; ++i)
+                regBackend.InvokeRegistryCreate(regTargets2022.RegistryCreateLists, reg2022, handles2022, regBody2022);
+            long allocAfter = GC.GetAllocatedBytesForCurrentThread();
+            check(allocAfter - allocBefore == 0,
+                "Registry CreateRendererLists postfix allocates 0 B in steady state (got " + (allocAfter - allocBefore) + ")");
+            regDraws.End();
+        }
+        check(regBackend.ActiveCount == 0, "Registry hooks unpatch cleanly on Dispose");
+
+        // 8. Unity 6 RenderGraphResourceRegistry (RendererListParams + RendererListHandleType).
+        var regU6Backend = new TestHookBackend();
+        var regU6 = new FakeRegistryUnity6();
+        var rlU6Ok = new RendererListUnity6 { context = new UIntPtr(0x6000), index = 1, frame = 5, type = 2, contextID = 7 };
+        var rlU6LegacyType = new RendererListUnity6 { context = new UIntPtr(0x6000), index = 2, frame = 5, type = 2, contextID = 7 };
+        regU6.m_RendererListResources.m_Array = new[]
+        {
+            new FakeResourceUnity6 { desc = MakeParams(RenderQueueRange.opaque, "UniversalGBuffer"), rendererList = rlU6Ok },
+            new FakeResourceUnity6 { desc = MakeParams(RenderQueueRange.opaque, "UniversalForward"), rendererList = rlU6LegacyType }
+        };
+        regU6.m_RendererListResources.size = 2;
+        var regTargetsU6 = new D3D11VrsRenderGraphDraws.Targets
+        {
+            RegistryCreateLists = typeof(FakeRegistryUnity6).GetMethod("CreateRendererLists"),
+            RasterDraw = typeof(FakeRasterCommandBuffer).GetMethod("DrawRendererList"),
+            RendererListType = typeof(RendererListUnity6)
+        };
+        var handlesU6 = new List<FakeHandleUnity6>
+        {
+            new FakeHandleUnity6 { type = FakeHandleTypeUnity6.Renderers, m_IsValid = true, handle = 0 },
+            new FakeHandleUnity6 { type = FakeHandleTypeUnity6.Legacy, m_IsValid = true, handle = 1 }
+        };
+        Action regBodyU6 = () => regU6.CreateRendererLists(handlesU6, default(ScriptableRenderContext), false);
+        using (var regDrawsU6 = new D3D11VrsRenderGraphDraws(regTargetsU6, regU6Backend, null, monoRuntimeOverride: true))
+        {
+            regDrawsU6.Begin(sceneCam, beginBuf, endBuf, cbPtr, 40);
+            regDrawsU6.SetMatching(true);
+            regU6Backend.InvokeRegistryCreate(regTargetsU6.RegistryCreateLists, regU6, handlesU6, regBodyU6);
+
+            u6Cmd.ResetTrace(16);
+            regU6Backend.InvokeDraw(regTargetsU6.RasterDraw, raster, rlU6Ok, rasterDrawBody);
+            regU6Backend.InvokeDraw(regTargetsU6.RasterDraw, raster, rlU6LegacyType, rasterDrawBody);
+            check(SequenceEquals(u6Cmd,
+                40, CommandBuffer.EventDraw, 41,
+                CommandBuffer.EventDraw),
+                "Unity 6 Registry scans RendererListParams for Renderers handles and skips Legacy handle type");
+            regDrawsU6.End();
+        }
+        check(regU6Backend.ActiveCount == 0, "Unity 6 Registry hooks unpatch cleanly on Dispose");
+
+        // 9. Mono fails closed if only struct-returning ScriptableRenderContext.CreateRendererList is available.
+        var monoUnsafeBackend = new TestHookBackend();
+        var monoUnsafeTargets = new D3D11VrsRenderGraphDraws.Targets
+        {
+            CreateFromParams = typeof(FakeStructContext).GetMethod("CreateRendererList"),
+            CreateFromDesc = typeof(FakeStructContext).GetMethod("CreateRendererListDesc"),
+            CoreUtilsDraw2 = typeof(FakeRenderGraphHost2022).GetMethod("CmdDrawRendererList"),
+            RendererListType = typeof(RendererList2022)
+        };
+        bool monoRefused = false;
+        try
+        {
+            using (new D3D11VrsRenderGraphDraws(monoUnsafeTargets, monoUnsafeBackend, null, monoRuntimeOverride: true)) { }
+        }
+        catch (NotSupportedException)
+        {
+            monoRefused = true;
+        }
+        check(monoRefused && monoUnsafeBackend.ActiveCount == 0,
+            "Mono mode fails closed instead of detouring struct-returning CreateRendererList");
     }
 }

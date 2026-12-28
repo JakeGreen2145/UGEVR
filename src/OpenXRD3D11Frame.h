@@ -34,7 +34,7 @@ struct DepthPair {
     bool verifyResolved = false;
 };
 
-// Only the Built-in per-eye motion-vector pass can attest this convention.
+// The producer must verify the per-eye camera and motion convention.
 // Zero is unverified, 1 seeds a new history, 2 permits consecutive reprojection.
 struct WarpSample {
     XrPosef delta{};
@@ -48,6 +48,8 @@ struct Eyes {
     EyeEncoding encoding = EyeEncoding::Typed;
     DepthPair depth{};
     WarpSample warp{};
+    EyeOrientation orientation = EyeOrientation::TopDown;
+    XrExtent2Di subRectExtent{};
 };
 
 struct StereoSource {
@@ -88,6 +90,7 @@ private:
     std::vector<XrSwapchainImageD3D11KHR> motionImages, warpDepthImages;
     D3D11SpaceWarpMotionConverter converter;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> vectors[2], history[2];
+    uintptr_t capturedDepth[2]{}; // identity only, never dereferenced
     ID3D11Texture2D* current[2]{}; // borrowed until ChainExtensions
     Frame captured{}, previous{};
     unsigned seen = 0, valid = 0;
@@ -96,6 +99,7 @@ private:
     XrPosef delta{};
     float warpNear = 0, warpFar = 0;
     detail::Swapchain depth{xr, owner.depth};
+    bool submitDepth = false;
     float nearZ = 0, farZ = 0;
     SrgbTransfer conversion;
     FloatDepthTransfer floatDepth;

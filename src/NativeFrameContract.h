@@ -17,7 +17,7 @@ enum BridgeStatus : int {
     BridgeDuplicateFrame = -12, BridgeInvalidPose = -13,
     BridgeWrongRenderThread = -14, BridgeDeviceRemoved = -15,
     BridgeDrained = -16, BridgeUnknownEvent = -17,
-    BridgeProcessTerminating = -18
+    BridgeProcessTerminating = -18, BridgeSpatialUpscaleFailed = -19
 };
 
 struct NativeFrameDiagnostics {

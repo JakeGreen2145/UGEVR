@@ -17,7 +17,7 @@ static class ResolvedSessionChecks
             ReferenceEquals(session.Pipeline.Asset, asset) && session.HiddenArea && !session.Pipeline.IsBuiltIn,
             "Classify the live HDRP asset without a configured camera adapter");
         session.ReportVrs(true, true);
-        assert(session.Summary().Contains("ExtendedVrs=requires_builtin"), "Extended VRS excludes the SRP route");
+        assert(session.Summary().Contains("ExtendedVrs=enabled"), "Extended VRS is supported on HDRP/URP routes");
         var before = GC.GetAllocatedBytesForCurrentThread();
         bool changed = false;
         for (int i = 0; i < 10000; ++i) changed |= session.RefreshPipeline(read);
@@ -36,8 +36,9 @@ static class ResolvedSessionChecks
             !session.Pipeline.Available && !session.Pipeline.IsBuiltIn && !session.HiddenArea,
             "A failed getter does not turn on Built-in callbacks");
         session.ReportVrs(true, true);
-        assert(session.Summary().Contains("Vrs=pipeline_unavailable") && !session.RefreshPipeline(null),
-            "An unavailable asset suppresses VRS even when the native device is present");
+        assert(session.Summary().Contains("Vrs=pipeline_unavailable") &&
+            session.Summary().Contains("ExtendedVrs=pipeline_unavailable") && !session.RefreshPipeline(null),
+            "An unavailable asset suppresses VRS and Extended VRS even when the native device is present");
         asset = null;
         assert(session.RefreshPipeline(read) && session.Pipeline.IsBuiltIn && session.HiddenArea,
             "A successful null read restores Built-in feature requests");
@@ -151,5 +152,12 @@ static class ResolvedSessionChecks
         decisions.Failure(true, new InvalidOperationException("sensitive path"));
         assert(logs[logs.Count - 1].EndsWith("operation=startup error=InvalidOperationException action=refuse"),
             "Failure diagnostics report the operation and response without error payloads");
+
+        var srpRequested = new ResolvedSession(vr.Route, new SrpCoordinatorConfig(true, true, true, true, true),
+            FoveatedRenderingPreset.Off, false, .01f, false);
+        srpRequested.ReportPipeline(null, frameHdrpOwned: true);
+        assert(srpRequested.Summary().Contains("Coordinator=frame_hdrp_owned") &&
+               !srpRequested.Summary().Contains("startup_failed"),
+            "Intentional SRP suppression under Steam Frame HDRP ownership reports frame_hdrp_owned rather than startup_failed");
     }
 }

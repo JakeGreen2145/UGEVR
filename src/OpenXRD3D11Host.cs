@@ -52,6 +52,7 @@ namespace Ugevr
         [DllImport(Library)] static extern int UgevrXr11Take(IntPtr token, out Handoff.Prediction prediction);
         [DllImport(Library)] static extern int UgevrXr11Queue(IntPtr token, ref Handoff.Frame id, IntPtr left, IntPtr right);
         [DllImport(Library)] static extern int UgevrXr11QueueLinearRGBA8(IntPtr token, ref Handoff.Frame id, IntPtr left, IntPtr right);
+        [DllImport(Library)] static extern int UgevrXr11QueueSubRect(IntPtr token, ref Handoff.Frame id, IntPtr left, IntPtr right, int linearRGBA8, int subWidth, int subHeight);
         [DllImport(Library)] static extern int UgevrXr11Stop(IntPtr token);
         [DllImport(Library)] static extern void UgevrXr11WaitTick(IntPtr token, int tick);
         internal void WaitTick(int tick) { UgevrXr11WaitTick(token, tick); }
@@ -111,11 +112,15 @@ namespace Ugevr
 
         internal bool Tick(Issue issue) { return Schedule(issue, UgevrXr11Tick(token)); }
         internal bool Take(out Handoff.Prediction prediction) { return UgevrXr11Take(token, out prediction) != 0; }
-        internal bool Submit(Issue issue, Handoff.Frame id, IntPtr left, IntPtr right, bool linearRGBA8 = false)
+        internal bool Submit(Issue issue, Handoff.Frame id, IntPtr left, IntPtr right, bool linearRGBA8 = false,
+            int subWidth = 0, int subHeight = 0)
         {
-            return left != IntPtr.Zero && right != IntPtr.Zero &&
-                Schedule(issue, linearRGBA8 ? UgevrXr11QueueLinearRGBA8(token, ref id, left, right)
-                                            : UgevrXr11Queue(token, ref id, left, right));
+            if (left == IntPtr.Zero || right == IntPtr.Zero) return false;
+            if (subWidth > 0 && subHeight > 0)
+                return Schedule(issue, UgevrXr11QueueSubRect(token, ref id, left, right,
+                    linearRGBA8 ? 1 : 0, subWidth, subHeight));
+            return Schedule(issue, linearRGBA8 ? UgevrXr11QueueLinearRGBA8(token, ref id, left, right)
+                                               : UgevrXr11Queue(token, ref id, left, right));
         }
         internal bool Skip(Issue issue, Handoff.Frame id)
         {
