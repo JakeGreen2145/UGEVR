@@ -528,35 +528,6 @@ public partial class Injector
         else SyncNativePresentPacing(false);
     }
 
-    CameraViewport BindViewport()
-    {
-        return CameraViewport.Parse(Config.Bind("Rendering","CameraViewport","",
-            "Optional exact display,x,y,width,height in normalized desktop coordinates. Empty uses automatic selection. Restart required.").Value,
-            Config.Bind("Rendering","CameraStack","",
-            "Optional scene,viewmodel camera names. Requires CameraViewport and a depth-only child. Restart required.").Value);
-    }
-
-    SrpCameraPass BindCameraPass()
-    {
-        bool urp = Config.Bind("Rendering", "UseUniversalCameraPass", false,
-            "Experimental Unity 2019.4.31f1 URP 7 base camera. Requires CameraViewport, no post-processing.").Value;
-        bool hdrp = Config.Bind("Rendering", "UseHighDefinitionCameraPass", false,
-            "Experimental Unity 2019.4.31f1 HDRP 7. Requires one CameraViewport and separate history cameras.").Value;
-        if (!urp && !hdrp) return null;
-        if (viewport == null || overlaySettings.CaptureOverlayCanvases || useEyeCullingMatrix ||
-            restoreBorrowedCameraCurrent || useDesktopJitter || outerTaa != null)
-            throw new InvalidOperationException("An SRP camera pass requires CameraViewport without UI, culling, current-camera or jitter adapters.");
-        if (hdrp && (urp || viewport.Stacked))
-            throw new InvalidOperationException("UseHighDefinitionCameraPass requires one CameraViewport without URP or a stack.");
-        viewport.UniversalStack = urp;
-        if (urp) return new UniversalCameraPass();
-        return new HighDefinitionCameraPass
-        {
-            ResetHistoryOnFrameGap = Config.Bind("Rendering","ResetHdrpHistoryOnFrameGap",false,
-                "Restart HDRP post-processing histories on private TAA cameras after missed Unity frames. Can reduce temporal smoothing and reset exposure.").Value
-        };
-    }
-
     void BindEyeOverrides(bool hasPreset, bool disableEyeHdr)
     {
         var setup = new SceneEyeSetup

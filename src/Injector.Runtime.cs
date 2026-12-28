@@ -61,6 +61,34 @@ public partial class Injector
             throw new ArgumentException("UnitsPerMeter must be finite and greater than zero.");
     }
 
+    CameraViewport BindViewport()
+    {
+        return CameraViewport.Parse(Config.Bind("Rendering","CameraViewport","",
+            "Optional exact display,x,y,width,height in normalized desktop coordinates. Empty uses automatic selection. Restart required.").Value,
+            Config.Bind("Rendering","CameraStack","",
+            "Optional scene,viewmodel camera names. Requires CameraViewport and a depth-only child. Restart required.").Value);
+    }
+
+    SrpCameraPass BindCameraPass()
+    {
+        bool urp = Config.Bind("Rendering", "UseUniversalCameraPass", false,
+            "Experimental Unity 2019.4.31f1 URP 7 base camera. Requires CameraViewport, no post-processing.").Value;
+        bool hdrp = Config.Bind("Rendering", "UseHighDefinitionCameraPass", false,
+            "Experimental Unity 2019.4.31f1 HDRP 7. Requires one CameraViewport and separate history cameras.").Value;
+        if (!urp && !hdrp && launch.Name == SessionRoute.OpenVr) return null;
+        string refusal = SessionRoute.CameraPassRefusal(launch.Name, urp, hdrp, viewport != null,
+            viewport != null && viewport.Stacked, overlaySettings.CaptureOverlayCanvases || useEyeCullingMatrix ||
+            restoreBorrowedCameraCurrent || useDesktopJitter || outerTaa != null);
+        if (refusal.Length != 0) throw new InvalidOperationException(refusal);
+        viewport.UniversalStack = urp;
+        if (urp) return new UniversalCameraPass();
+        return new HighDefinitionCameraPass
+        {
+            ResetHistoryOnFrameGap = Config.Bind("Rendering","ResetHdrpHistoryOnFrameGap",false,
+                "Restart HDRP post-processing histories on private TAA cameras after missed Unity frames. Can reduce temporal smoothing and reset exposure.").Value
+        };
+    }
+
     void BindStereoHud()
     {
         overlaySettings.CaptureScreenCameraCanvases=Config.Bind("UI","CaptureScreenCameraCanvases",false,

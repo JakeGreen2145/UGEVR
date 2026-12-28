@@ -14,6 +14,13 @@ namespace Ugevr
             FarMeters = farMeters;
         }
 
+        // A rounded z of -1 represents an infinite far plane. Check the
+        // preview estimate and the actual Unity perspective rows identically.
+        internal static bool FiniteDepth(float z, float offset)
+        {
+            return z < -1 && z >= float.MinValue && offset < 0 && offset >= float.MinValue;
+        }
+
         internal static bool TryCap(float original, double meters, double scale, out float effective)
         {
             float limit = (float)(meters * scale);

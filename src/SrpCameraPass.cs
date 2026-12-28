@@ -27,8 +27,9 @@ namespace Ugevr
 
         protected SrpCameraPass(string name, string cameraData, string assetType, Type manager = null)
         {
-            if (Application.unityVersion != "2019.4.31f1")
-                throw new InvalidOperationException("The " + name + " 7 camera route requires Unity 2019.4.31f1.");
+            if (Application.unityVersion != SessionRoute.CameraUnityVersion)
+                throw new InvalidOperationException("The " + name + " " + SessionRoute.CameraPipelineMajor +
+                    " camera route requires Unity " + SessionRoute.CameraUnityVersion + ".");
             this.name = name;
             this.assetType = assetType;
             getCurrentPipeline = SrpReflection.BindPipelineGetter(typeof(UnityEngine.Rendering.GraphicsSettings), allowLegacy: false)

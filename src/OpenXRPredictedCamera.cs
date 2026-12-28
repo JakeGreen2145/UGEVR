@@ -52,11 +52,11 @@ namespace Ugevr
                 Projection = Matrix4x4.Frustum((float)bounds.Left, (float)bounds.Right,
                     (float)(flipY ? bounds.Top : bounds.Bottom), (float)(flipY ? bounds.Bottom : bounds.Top),
                     (float)bounds.Near, (float)bounds.Far);
-                if (!(Projection.m22 < -1 && Projection.m23 < 0))
+                if (!EyeClipLimits.FiniteDepth(Projection.m22, Projection.m23))
                     throw new ArgumentException("Unity projection lost its finite far plane.");
                 if (!Finite(Projection.m00) || !Finite(Projection.m01) || !Finite(Projection.m02) || !Finite(Projection.m03) ||
                     !Finite(Projection.m10) || !Finite(Projection.m11) || !Finite(Projection.m12) || !Finite(Projection.m13) ||
-                    !Finite(Projection.m20) || !Finite(Projection.m21) || !Finite(Projection.m22) || !Finite(Projection.m23) ||
+                    !Finite(Projection.m20) || !Finite(Projection.m21) ||
                     !Finite(Projection.m30) || !Finite(Projection.m31) || !Finite(Projection.m32) || !Finite(Projection.m33))
                     throw new ArgumentException("Nonfinite Unity projection.");
             }

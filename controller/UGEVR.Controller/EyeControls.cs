@@ -34,7 +34,8 @@ internal static partial class Program
 internal static class SceneEyeControls
 {
     internal static bool Describe(Options options, bool preview, string effect, string apply,
-        out Dictionary<string, string> result, string? presetConflict = null, string? adapterConflict = null)
+        out Dictionary<string, string> result, string? presetConflict = null, string? adapterConflict = null,
+        bool clipLimits = false)
     {
         bool discover = !preview && !options.Has("route") && !options.Has("pipeline");
         string route = discover ? SessionRoute.OpenVr : options.Required("route");
@@ -42,8 +43,9 @@ internal static class SceneEyeControls
         if (pipeline is not ("builtin" or "urp" or "hdrp" or "unknown"))
             throw new ArgumentException("Expected --pipeline builtin, urp, hdrp or unknown.");
 
-        string? reason = SessionRoute.SceneEyeRefusal(route, pipeline, effect);
-        if (reason.Length == 0) reason = null;
+        bool predicted = clipLimits && route == SessionRoute.OpenXr;
+        string? reason = SessionRoute.SceneEyeRefusal(route, pipeline, effect, clipLimits);
+        if (reason == "") reason = null;
         if (options.Has("game-preset") && options.Has("render-preset"))
             throw new ArgumentException("Declare one game or render preset.");
         if (options.Has("game-preset")) GamePreset.Parse(options.Required("game-preset"));
@@ -58,8 +60,8 @@ internal static class SceneEyeControls
             ["operation"] = preview ? "preview" : "describe",
             ["route"] = route,
             ["pipeline"] = pipeline,
-            ["supported_route"] = SessionRoute.OpenVr,
-            ["supported_pipeline"] = "builtin",
+            ["supported_route"] = predicted ? SessionRoute.OpenXr : SessionRoute.OpenVr,
+            ["supported_pipeline"] = predicted ? "builtin,urp,hdrp" : "builtin",
             ["runtime_verified"] = "false",
             [apply] = reason == null ? "startup" : "unavailable"
         };

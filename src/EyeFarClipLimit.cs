@@ -74,7 +74,7 @@ namespace Ugevr
             for (int i = 0; i < 16; ++i)
                 if (float.IsNaN(pairExpected[i]) || float.IsInfinity(pairExpected[i]))
                     throw new InvalidOperationException("Non-finite capped eye projection.");
-            if (!(pairExpected[2,2] < -1 && pairExpected[2,3] < 0))
+            if (!EyeClipLimits.FiniteDepth(pairExpected[2,2], pairExpected[2,3]))
                 throw new InvalidOperationException("The eye projection cannot represent a finite far plane.");
             if (!pairWrote && pairFar < pairOriginal)
             {
