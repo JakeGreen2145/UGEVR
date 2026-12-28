@@ -7,69 +7,6 @@
 namespace ugevr::il2cpp {
 namespace {
 
-bool SehStringNew(Il2CppString* (*fn)(const char*), const char* text, Il2CppString** outStr) noexcept {
-    *outStr = nullptr;
-    __try {
-        *outStr = fn(text);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outStr = nullptr;
-        return false;
-    }
-}
-
-bool SehCallAxisDirect(float (*fn)(Il2CppString*), Il2CppString* str, float* outVal) noexcept {
-    __try {
-        *outVal = fn(str);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outVal = 0.0f;
-        return false;
-    }
-}
-
-bool SehCallAxisInjected(
-    float (*fn)(const Il2CppManagedSpanWrapper*),
-    const Il2CppManagedSpanWrapper* span,
-    float* outVal) noexcept {
-    __try {
-        *outVal = fn(span);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outVal = 0.0f;
-        return false;
-    }
-}
-
-bool SehCallBoolByInt(uint8_t (*fn)(int32_t), int32_t arg, uint8_t* outVal) noexcept {
-    __try {
-        *outVal = fn(arg);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outVal = 0u;
-        return false;
-    }
-}
-
-bool SehCallMousePos(void (*fn)(Il2CppInputVec3*), Il2CppInputVec3* outPos) noexcept {
-    __try {
-        fn(outPos);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outPos = {};
-        return false;
-    }
-}
-
-bool SehCallVoid(void (*fn)()) noexcept {
-    __try {
-        fn();
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        return false;
-    }
-}
-
 bool SehCallJoystickCount(void* (*getNames)(), uint32_t (*arrayLen)(void*), uint32_t* outCount) noexcept {
     __try {
         void* arr = getNames();
@@ -318,7 +255,7 @@ Il2CppInputStatus Il2CppInputBridge::GetOrCacheAxis(
             return Il2CppInputStatus::MissingExport;
         }
         Il2CppString* managedStr = nullptr;
-        if (!SehStringNew(stringNew_, axisName, &managedStr)) {
+        if (!SehRead(&managedStr, stringNew_, axisName)) {
             ++diagnostics_.sehFaults;
             return Il2CppInputStatus::Fault;
         }
@@ -375,7 +312,7 @@ Il2CppInputStatus Il2CppInputBridge::GetAxisRaw(const char* axisName, float* out
         if (cacheSt != Il2CppInputStatus::Ok) return cacheSt;
 
         float value = 0.0f;
-        if (!SehCallAxisInjected(activeAxisInjected_, &entry->span, &value)) {
+        if (!SehRead(&value, activeAxisInjected_, &entry->span)) {
             ++diagnostics_.sehFaults;
             return Il2CppInputStatus::Fault;
         }
@@ -399,7 +336,7 @@ Il2CppInputStatus Il2CppInputBridge::GetAxisRaw(const char* axisName, float* out
     auto* strObj = reinterpret_cast<Il2CppString*>(targetObj);
 
     float value = 0.0f;
-    if (!SehCallAxisDirect(activeAxisDirect_, strObj, &value)) {
+    if (!SehRead(&value, activeAxisDirect_, strObj)) {
         ++diagnostics_.sehFaults;
         return Il2CppInputStatus::Fault;
     }
@@ -417,7 +354,7 @@ Il2CppInputStatus Il2CppInputBridge::GetKeyInt(int32_t keyCode, bool* outPressed
     if (!getKeyInt_) return Il2CppInputStatus::MissingExport;
 
     uint8_t raw = 0u;
-    if (!SehCallBoolByInt(getKeyInt_, keyCode, &raw)) {
+    if (!SehRead(&raw, getKeyInt_, keyCode)) {
         ++diagnostics_.sehFaults;
         return Il2CppInputStatus::Fault;
     }
@@ -434,7 +371,7 @@ Il2CppInputStatus Il2CppInputBridge::GetMouseButton(int32_t button, bool* outPre
     if (!getMouseButton_) return Il2CppInputStatus::MissingExport;
 
     uint8_t raw = 0u;
-    if (!SehCallBoolByInt(getMouseButton_, button, &raw)) {
+    if (!SehRead(&raw, getMouseButton_, button)) {
         ++diagnostics_.sehFaults;
         return Il2CppInputStatus::Fault;
     }
@@ -450,7 +387,7 @@ Il2CppInputStatus Il2CppInputBridge::GetMousePosition(Il2CppInputVec3* outPositi
     if (!getMousePosition_) return Il2CppInputStatus::MissingExport;
 
     Il2CppInputVec3 pos{};
-    if (!SehCallMousePos(getMousePosition_, &pos)) {
+    if (!SehReadInjected(&pos, getMousePosition_)) {
         ++diagnostics_.sehFaults;
         return Il2CppInputStatus::Fault;
     }
@@ -466,7 +403,7 @@ Il2CppInputStatus Il2CppInputBridge::ResetInputAxes() noexcept {
     if (!IsOwnerThread()) return Il2CppInputStatus::WrongThread;
     if (!resetInputAxes_) return Il2CppInputStatus::MissingExport;
 
-    if (!SehCallVoid(resetInputAxes_)) {
+    if (!SehInvoke(resetInputAxes_)) {
         ++diagnostics_.sehFaults;
         return Il2CppInputStatus::Fault;
     }

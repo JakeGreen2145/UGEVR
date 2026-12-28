@@ -228,7 +228,7 @@ Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::ReadTelemetry(Il2CppTimeTelemetry* 
 
     Il2CppTimeTelemetry snap{};
     if (getDeltaTime_) {
-        if (!SehGetScalar(getDeltaTime_, &snap.deltaTime)) {
+        if (!SehRead(&snap.deltaTime, getDeltaTime_)) {
             *outTelemetry = {};
             diagnostics_.readFaults++;
             return Il2CppTimeStatus::ReadFault;
@@ -236,7 +236,7 @@ Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::ReadTelemetry(Il2CppTimeTelemetry* 
         snap.hasDeltaTime = true;
     }
     if (getUnscaledDeltaTime_) {
-        if (!SehGetScalar(getUnscaledDeltaTime_, &snap.unscaledDeltaTime)) {
+        if (!SehRead(&snap.unscaledDeltaTime, getUnscaledDeltaTime_)) {
             *outTelemetry = {};
             diagnostics_.readFaults++;
             return Il2CppTimeStatus::ReadFault;
@@ -244,7 +244,7 @@ Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::ReadTelemetry(Il2CppTimeTelemetry* 
         snap.hasUnscaledDeltaTime = true;
     }
     if (getFixedDeltaTime_) {
-        if (!SehGetScalar(getFixedDeltaTime_, &snap.fixedDeltaTime)) {
+        if (!SehRead(&snap.fixedDeltaTime, getFixedDeltaTime_)) {
             *outTelemetry = {};
             diagnostics_.readFaults++;
             return Il2CppTimeStatus::ReadFault;
@@ -252,7 +252,7 @@ Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::ReadTelemetry(Il2CppTimeTelemetry* 
         snap.hasFixedDeltaTime = true;
     }
     if (getTimeScale_) {
-        if (!SehGetScalar(getTimeScale_, &snap.timeScale)) {
+        if (!SehRead(&snap.timeScale, getTimeScale_)) {
             *outTelemetry = {};
             diagnostics_.readFaults++;
             return Il2CppTimeStatus::ReadFault;
@@ -260,7 +260,7 @@ Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::ReadTelemetry(Il2CppTimeTelemetry* 
         snap.hasTimeScale = true;
     }
     if (getFrameCount_) {
-        if (!SehGetScalar(getFrameCount_, &snap.frameCount)) {
+        if (!SehRead(&snap.frameCount, getFrameCount_)) {
             *outTelemetry = {};
             diagnostics_.readFaults++;
             return Il2CppTimeStatus::ReadFault;
@@ -286,7 +286,7 @@ Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::ApplyFixedDeltaTime(float targetSec
     bool newlyRecorded = false;
     float original = savedOriginalFixedDeltaTime_;
     if (!hasSavedOriginalFixedDeltaTime_) {
-        if (!SehGetScalar(getFixedDeltaTime_, &original)) {
+        if (!SehRead(&original, getFixedDeltaTime_)) {
             diagnostics_.readFaults++;
             return Il2CppTimeStatus::ReadFault;
         }
@@ -301,13 +301,13 @@ Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::ApplyFixedDeltaTime(float targetSec
         newlyRecorded = true;
     }
 
-    if (!SehSetScalar(setFixedDeltaTime_, targetSeconds)) {
+    if (!SehInvoke(setFixedDeltaTime_, targetSeconds)) {
         diagnostics_.readFaults++;
         return Il2CppTimeStatus::ReadFault;
     }
 
     float readBack = 0.0f;
-    if (!SehGetScalar(getFixedDeltaTime_, &readBack)) {
+    if (!SehRead(&readBack, getFixedDeltaTime_)) {
         diagnostics_.readFaults++;
         return Il2CppTimeStatus::ReadFault;
     }
@@ -355,13 +355,13 @@ Il2CppTimeStatus Il2CppTimeAndPhysicsBridge::RestoreFixedDeltaTime() noexcept {
         return Il2CppTimeStatus::MissingExport;
     }
 
-    if (!SehSetScalar(setFixedDeltaTime_, savedOriginalFixedDeltaTime_)) {
+    if (!SehInvoke(setFixedDeltaTime_, savedOriginalFixedDeltaTime_)) {
         diagnostics_.readFaults++;
         return Il2CppTimeStatus::ReadFault;
     }
 
     float readBack = 0.0f;
-    if (!SehGetScalar(getFixedDeltaTime_, &readBack)) {
+    if (!SehRead(&readBack, getFixedDeltaTime_)) {
         diagnostics_.readFaults++;
         return Il2CppTimeStatus::ReadFault;
     }

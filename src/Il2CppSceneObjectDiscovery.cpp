@@ -18,61 +18,6 @@ inline uint64_t HashMixInt32(uint64_t hash, int32_t value) noexcept {
     return hash;
 }
 
-bool SehGetActiveScene(void (*fn)(Il2CppSceneHandle*), Il2CppSceneHandle* outHandle) noexcept {
-    outHandle->handle = 0;
-    __try {
-        fn(outHandle);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        outHandle->handle = 0;
-        return false;
-    }
-}
-
-bool SehGetSceneCount(int32_t (*fn)(), int32_t* outCount) noexcept {
-    *outCount = 0;
-    __try {
-        *outCount = fn();
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outCount = 0;
-        return false;
-    }
-}
-
-bool SehGetSceneAt(void (*fn)(int32_t, Il2CppSceneHandle*), int32_t idx, Il2CppSceneHandle* outHandle) noexcept {
-    outHandle->handle = 0;
-    __try {
-        fn(idx, outHandle);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        outHandle->handle = 0;
-        return false;
-    }
-}
-
-bool SehGetIsLoaded(uint8_t (*fn)(int32_t), int32_t handle, uint8_t* outLoaded) noexcept {
-    *outLoaded = 0u;
-    __try {
-        *outLoaded = fn(handle);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outLoaded = 0u;
-        return false;
-    }
-}
-
-bool SehGetRootCount(int32_t (*fn)(int32_t), int32_t handle, int32_t* outCount) noexcept {
-    *outCount = 0;
-    __try {
-        *outCount = fn(handle);
-        return true;
-    } __except (SehFilter(GetExceptionCode())) {
-        *outCount = 0;
-        return false;
-    }
-}
-
 bool SehReadDirectSceneString(
     const Il2CppRuntimeExports& exports,
     Il2CppString* (*fn)(int32_t),
@@ -303,7 +248,7 @@ Il2CppSceneStatus Il2CppSceneObjectDiscovery::Poll(Il2CppSceneSnapshot* outSnaps
     int32_t activeHandle = 0;
     if (getActiveScene_) {
         Il2CppSceneHandle h{};
-        if (!SehGetActiveScene(getActiveScene_, &h)) {
+        if (!SehReadInjected(&h, getActiveScene_)) {
             ++diagnostics_.sehFaults;
             return fail(Il2CppSceneStatus::Fault);
         }
@@ -312,7 +257,7 @@ Il2CppSceneStatus Il2CppSceneObjectDiscovery::Poll(Il2CppSceneSnapshot* outSnaps
 
     int32_t sceneCount = 0;
     if (getSceneCount_) {
-        if (!SehGetSceneCount(getSceneCount_, &sceneCount)) {
+        if (!SehRead(&sceneCount, getSceneCount_)) {
             ++diagnostics_.sehFaults;
             return fail(Il2CppSceneStatus::Fault);
         }
@@ -324,7 +269,7 @@ Il2CppSceneStatus Il2CppSceneObjectDiscovery::Poll(Il2CppSceneSnapshot* outSnaps
     bool activeLoaded = false;
     if (activeHandle != 0 && getIsLoaded_) {
         uint8_t loaded = 0u;
-        if (!SehGetIsLoaded(getIsLoaded_, activeHandle, &loaded)) {
+        if (!SehRead(&loaded, getIsLoaded_, activeHandle)) {
             ++diagnostics_.sehFaults;
             return fail(Il2CppSceneStatus::Fault);
         }
@@ -353,7 +298,7 @@ Il2CppSceneStatus Il2CppSceneObjectDiscovery::Poll(Il2CppSceneSnapshot* outSnaps
         }
         for (uint32_t i = 0u; i < enumCount; ++i) {
             Il2CppSceneHandle sh{};
-            if (!SehGetSceneAt(getSceneAt_, static_cast<int32_t>(i), &sh)) {
+            if (!SehReadInjected(&sh, getSceneAt_, static_cast<int32_t>(i))) {
                 ++diagnostics_.sehFaults;
                 return fail(Il2CppSceneStatus::Fault);
             }
@@ -364,7 +309,7 @@ Il2CppSceneStatus Il2CppSceneObjectDiscovery::Poll(Il2CppSceneSnapshot* outSnaps
                     isLoaded = activeLoaded;
                 } else {
                     uint8_t loaded = 0u;
-                    if (!SehGetIsLoaded(getIsLoaded_, sh.handle, &loaded)) {
+                    if (!SehRead(&loaded, getIsLoaded_, sh.handle)) {
                         ++diagnostics_.sehFaults;
                         return fail(Il2CppSceneStatus::Fault);
                     }
@@ -404,7 +349,7 @@ Il2CppSceneStatus Il2CppSceneObjectDiscovery::Poll(Il2CppSceneSnapshot* outSnaps
     if (activeHandle != 0) {
         if (getRootCount_) {
             int32_t roots = 0;
-            if (!SehGetRootCount(getRootCount_, activeHandle, &roots)) {
+            if (!SehRead(&roots, getRootCount_, activeHandle)) {
                 ++diagnostics_.sehFaults;
                 return fail(Il2CppSceneStatus::Fault);
             }
@@ -432,7 +377,7 @@ Il2CppSceneStatus Il2CppSceneObjectDiscovery::Poll(Il2CppSceneSnapshot* outSnaps
             } else {
                 if (getRootCount_) {
                     int32_t roots = 0;
-                    if (!SehGetRootCount(getRootCount_, dst.handle, &roots)) {
+                    if (!SehRead(&roots, getRootCount_, dst.handle)) {
                         ++diagnostics_.sehFaults;
                         return fail(Il2CppSceneStatus::Fault);
                     }
