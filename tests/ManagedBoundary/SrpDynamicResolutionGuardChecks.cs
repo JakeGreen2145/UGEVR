@@ -51,6 +51,9 @@ static class SrpDynamicResolutionGuardChecks
         }
     }
 
+    sealed class UniversalRenderPipelineAsset { }
+    sealed class HDRenderPipelineAsset { }
+
     public static void Run(Action<bool, string> check)
     {
         var urpAsset = new MockUrpAsset { renderScale = 1.0f };
@@ -349,5 +352,64 @@ static class SrpDynamicResolutionGuardChecks
             pair.Dispose();
             check(restores == 1, "Copied leases cannot retry failed writes on " + label);
         }
+
+        // 10. SRP pipelines (URP & HDRP) always fail SubRect viewport parity closed to pooled CAS/Bilinear
+        //     on both D3D11 and D3D12, with 0 B steady-state allocations across 1,000 parity evaluations.
+        CheckSrpSubRectParityFailClosed(check, guard, cam);
+    }
+
+    static void CheckSrpSubRectParityFailClosed(Action<bool, string> check, SrpDynamicResolutionGuard guard, MockDynResCamera dynResCam)
+    {
+        var srpCamera = new Camera
+        {
+            enabled = true,
+            rect = new Rect(0f, 0f, 1f, 1f),
+            orthographic = false,
+            allowMSAA = false,
+            targetTexture = null
+        };
+        var urpAsset = new UniversalRenderPipelineAsset();
+        var hdrpAsset = new HDRenderPipelineAsset();
+
+        var urpParity = DynamicEyePostFxProbe.EvaluateSubRectParity(srpCamera, urpAsset, targetAntiAliasing: 1, qualityAntiAliasing: 1, vrsActive: false);
+        check(!urpParity.ViewportParityVerified && urpParity.PipelineKind == RenderPipelineKind.Universal,
+            "URP camera fails SubRect ViewportParityVerified closed");
+
+        var hdrpParity = DynamicEyePostFxProbe.EvaluateSubRectParity(srpCamera, hdrpAsset, targetAntiAliasing: 1, qualityAntiAliasing: 1, vrsActive: false);
+        check(!hdrpParity.ViewportParityVerified && hdrpParity.HasScreenSpacePostFx &&
+              hdrpParity.PipelineKind == RenderPipelineKind.HighDefinition,
+            "HDRP camera fails SubRect ViewportParityVerified closed");
+
+        // URP on D3D11 with native CAS -> pooled CAS; URP on D3D12 with native CAS -> pooled CAS;
+        // URP on D3D12 without native CAS -> Bilinear (cas_native_unavailable).
+        var urpD3d11 = new SubRectAdmissionContext { IsOpenVr = true, IsD3D11 = true, NativeCasAvailable = true };
+        DynamicEyePostFxProbe.ApplySubRectParity(ref urpD3d11, srpCamera, urpAsset, 1, 1, false);
+        var urpD3d11Eval = DynamicResolutionUpscalerConfig.Evaluate(DynamicResolutionUpscaler.Auto, urpD3d11);
+        check(urpD3d11Eval.Effective == DynamicResolutionUpscaler.Cas && !urpD3d11Eval.SubRectAdmitted,
+            "URP on D3D11 stays on pooled CAS rather than SubRect");
+
+        var urpD3d12 = new SubRectAdmissionContext { IsOpenVr = true, IsD3D12 = true, NativeCasAvailable = true };
+        DynamicEyePostFxProbe.ApplySubRectParity(ref urpD3d12, srpCamera, urpAsset, 1, 1, false);
+        var urpD3d12Eval = DynamicResolutionUpscalerConfig.Evaluate(DynamicResolutionUpscaler.Auto, urpD3d12);
+        check(urpD3d12Eval.Effective == DynamicResolutionUpscaler.Cas && !urpD3d12Eval.SubRectAdmitted,
+            "URP on D3D12 with native CAS admits pooled CAS cleanly");
+
+        urpD3d12.NativeCasAvailable = false;
+        var urpD3d12NoCas = DynamicResolutionUpscalerConfig.Evaluate(DynamicResolutionUpscaler.Auto, urpD3d12);
+        check(urpD3d12NoCas.Effective == DynamicResolutionUpscaler.Bilinear &&
+              urpD3d12NoCas.Reason == "cas_native_unavailable",
+            "URP on D3D12 without native CAS falls back to Bilinear (cas_native_unavailable)");
+
+        // 0 B steady-state allocations across 1,000 SRP guard + parity evaluation frames.
+        dynResCam.allowDynamicResolution = true;
+        NoAllocations.OnCurrentThread(check, 1000, i =>
+        {
+            using (var scope = guard.BeginScope(dynResCam))
+            {
+                var p = DynamicEyePostFxProbe.EvaluateSubRectParity(srpCamera, (i & 1) == 0 ? (object)urpAsset : hdrpAsset);
+                if (!scope.Active || p.ViewportParityVerified)
+                    throw new InvalidOperationException("Expected SRP guard active and SubRect parity closed");
+            }
+        });
     }
 }
