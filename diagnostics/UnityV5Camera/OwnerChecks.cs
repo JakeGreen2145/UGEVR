@@ -3,32 +3,10 @@ using Ugevr;
 using UnityEngine;
 using Xr = Ugevr.OpenXRD3D11Handoff;
 
-namespace UnityEngine { static class Time { internal static int frameCount = 0; } }
-namespace UnityEngine.Rendering
-{
-    static class GraphicsSettings { internal static object renderPipelineAsset { get { return null; } } }
-}
 namespace Ugevr
 {
     // OpenXRBuiltInSurface imports this alias and has no Camera.current API.
     class OpenXRD3D11Scheduler {}
-    sealed class SrpCoordinatorRuntimeHost
-    {
-        public bool Active { get { return false; } }
-        public struct PairLease : IDisposable
-        {
-            public bool Active { get { return false; } }
-            public void Dispose() {}
-        }
-        public struct EyeLease : IDisposable
-        {
-            public bool Active { get { return false; } }
-            public void CommitLeftEyeIfAuthorized() {}
-            public void Dispose() {}
-        }
-        public PairLease BeginPair(params object[] args) { throw new Exception("Unexpected SRP pair"); }
-        public EyeLease BeginEye(params object[] args) { throw new Exception("Unexpected SRP eye"); }
-    }
     class CameraCurrentScope : IDisposable
     {
         internal bool Conflict { get { return false; } }

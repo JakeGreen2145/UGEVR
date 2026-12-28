@@ -21,6 +21,11 @@ namespace UnityEngine.SceneManagement
 
 namespace UnityEngine.Rendering
 {
+    public static class GraphicsSettings
+    {
+        public static object currentRenderPipeline { get; set; }
+        public static object renderPipelineAsset { get; set; }
+    }
     public enum TextureDimension { Tex2D }
     public enum GraphicsDeviceType { Direct3D11 }
     public class CommandBuffer : IDisposable
@@ -49,7 +54,7 @@ namespace UnityEngine
     enum ColorSpace { Gamma, Linear, Uninitialized }
     public struct Color { public float r,g,b,a; }
     enum ShadowQuality { Disable }
-    static class Time { internal const int frameCount = 1; }
+    static class Time { internal static int frameCount = 1; }
     static class QualitySettings
     {
         internal static ColorSpace activeColorSpace = ColorSpace.Linear;
