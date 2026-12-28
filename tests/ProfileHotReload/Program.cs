@@ -9,12 +9,14 @@ foreach (var setting in ProfileModel.Settings.Values)
 {
     var tier = ProfileHotReload.ClassifyProfileSetting(setting.Name);
     var expected = setting.Name == "Rendering.RenderScale" ? HotReloadTier.VrReinit :
+        setting.Name.StartsWith("Rendering.Overlay") || setting.Name is "Motion.Movement" or "Motion.Turn" or
+            "Motion.SnapDegrees" or "Motion.SmoothDegreesPerSecond" ? HotReloadTier.ComponentReload :
         setting.Apply == ApplyRequirement.Live ? HotReloadTier.Instant : HotReloadTier.GameRestart;
     Require(tier == expected, setting.Name);
 }
-Require(ProfileModel.Settings["Rendering.RenderScale"].Apply == ApplyRequirement.Restart, "V1 render scale still requires restart.");
+Require(ProfileModel.Settings["Rendering.RenderScale"].Apply == ApplyRequirement.Restart, "Offline metadata must not claim an unverified runtime capability.");
 
-foreach (var component in new[] { AdaptationChange.Overlay, AdaptationChange.Hud, AdaptationChange.InputAdapter })
+foreach (var component in new[] { AdaptationChange.Overlay, AdaptationChange.Hud, AdaptationChange.InputAdapter, AdaptationChange.TrackedAttachment, AdaptationChange.LuaScript })
     Require(ProfileHotReload.ClassifyAdaptation(component) == HotReloadTier.ComponentReload, component.ToString());
 foreach (var vrChange in new[] { AdaptationChange.Swapchain, AdaptationChange.XrSession })
     Require(ProfileHotReload.ClassifyAdaptation(vrChange) == HotReloadTier.VrReinit, vrChange.ToString());

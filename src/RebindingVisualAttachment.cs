@@ -212,17 +212,24 @@ namespace Ugevr
             finally { busy = false; }
         }
 
-        internal AuthoringStatus PrepareReload(GameObject[] roots, RebindingVisualAttachment previous)
+        internal AuthoringStatus PrepareReload(Func<GameObject[]> roots, RebindingVisualAttachment previous)
         {
             AuthoringHandle candidate;
-            var status = InspectTarget(roots, out candidate);
+            var status = InspectTarget(roots(), out candidate);
             if (status != AuthoringStatus.Unique) return status;
             busy = true;
             try
             {
-                status = CheckCurrentApproval(roots, candidate);
-                if (status == AuthoringStatus.Unique && previous != null && SameTarget(previous.attached, candidate))
+                // The storage callback can synchronously replace the approved scene scope.
+                if (!stored.CheckReviewedSnapshot()) return AuthoringStatus.Disabled;
+                status = CheckTarget(roots(), candidate);
+                if (status == AuthoringStatus.Unique && previous != null && previous.attached != null)
+                {
+                    // A scene or respawn may reuse both the path and Unity instance ID.
+                    // Never transfer approval or report a successful rebind to that object.
+                    if (!SameTarget(previous.attached, candidate)) return AuthoringStatus.Stale;
                     attached = candidate;
+                }
                 return status;
             }
             finally { busy = false; }

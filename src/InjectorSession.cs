@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO;
@@ -17,6 +18,8 @@ namespace Ugevr
         public bool? Tilt;
         public ControlledPanelPlacement? PanelPlacement;
         public string Extension, ExtensionApproval;
+        internal string RenderScale;
+        internal Dictionary<string,string> Components;
         public bool ChangesTracking { get { return Units.HasValue || Tilt.HasValue; } }
         public bool NeedsPose { get { return Recenter!=null || Camera!=null || ChangesTracking; } }
     }
@@ -41,6 +44,12 @@ namespace Ugevr
         long cancelledRevision;
         internal bool OpenXrFrame { get; set; }
         public EyeTargetSize EyeTarget;
+        internal string StartupRenderScale { get; set; }
+        internal Action ReadLiveComponents { get; set; }
+        internal readonly Dictionary<string,string> LiveSettings = new Dictionary<string,string>();
+        internal readonly Dictionary<string,string> StartupSettings = new Dictionary<string,string>();
+        long scaleRevision, componentRevision;
+        string reloadError;
         public string SpectatorMode { get; private set; }
         public string DesktopSuppressionOverride { get; private set; }
         public ControlledPanelPlacement AppliedPanelPlacement { get; private set; }
@@ -222,6 +231,8 @@ namespace Ugevr
                 string[] lines=content.Split('\n');
                 string id = null, revision = null, enabled = null, recenter = null, camera = null;
                 string units=null, tilt=null, panelPlacement=null, extension=null, approval=null;
+                string renderScale=null;
+                Dictionary<string,string> components=null;
                 foreach (string line in lines)
                 {
                     if (line.Trim().Length == 0) continue;
@@ -238,9 +249,19 @@ namespace Ugevr
                         case "units_per_meter": if (units!=null) throw new FormatException("Duplicate units_per_meter."); units=value; break;
                         case "retain_game_tilt": if (tilt!=null) throw new FormatException("Duplicate retain_game_tilt."); tilt=value; break;
                         case "panel_placement": if (panelPlacement!=null) throw new FormatException("Duplicate panel_placement."); panelPlacement=value; break;
+                        case "render_scale":
+                            if (renderScale!=null) throw new FormatException("Duplicate render_scale.");
+                            renderScale=EyeTargetSize.ValidateScale(value);
+                            break;
                         case "extension": if (extension!=null) throw new FormatException("Duplicate extension."); extension=value; break;
                         case "extension_approval": if (approval!=null) throw new FormatException("Duplicate extension_approval."); approval=value; break;
-                        default: throw new FormatException("Unsupported command key: " + key);
+                        default:
+                            if (!key.StartsWith("component_",StringComparison.Ordinal))
+                                throw new FormatException("Unsupported command key: " + key);
+                            if (components==null) components=new Dictionary<string,string>();
+                            string field=key.Substring(10);
+                            components.Add(field,LiveComponents.Validate(field,value));
+                            break;
                     }
                 }
                 Guid parsed;
@@ -259,6 +280,14 @@ namespace Ugevr
                 if (camera != null && !active) throw new FormatException("Camera adjustment requires enabled VR.");
                 var command=new SessionCommand { Revision=number, Enabled=active, Recenter=recenter == "false" ? null : recenter,
                     Camera=camera == null ? null : CameraOffset.Parse(camera) };
+                if (renderScale!=null || components!=null)
+                {
+                    if (!active || recenter!=null || camera!=null || units!=null || tilt!=null ||
+                        panelPlacement!=null || extension!=null || approval!=null || (renderScale!=null && components!=null))
+                        throw new FormatException("Live reload requires a standalone enabled command.");
+                    command.RenderScale=renderScale;
+                    command.Components=components;
+                }
                 if (extension!=null || approval!=null)
                 {
                     bool pinned = extension=="lua-load" || extension=="lua-reload";
@@ -331,7 +360,20 @@ namespace Ugevr
             if (command.PanelPlacement.HasValue) ApplyPanelPlacement(command.PanelPlacement.Value);
             AcknowledgedRevision=command.Revision;
             extensionStatus=null;
+            reloadError=null;
             LastError="";
+        }
+
+        internal void AcknowledgeReload(SessionCommand command, Exception failure)
+        {
+            Acknowledge(command);
+            if (failure!=null)
+            {
+                reloadError=failure.GetType().Name+": "+failure.Message;
+                LastError=reloadError;
+            }
+            else if (command.RenderScale!=null) scaleRevision=command.Revision;
+            else componentRevision=command.Revision;
         }
 
         internal void AcknowledgeExtension(SessionCommand command, bool success, string detail)
@@ -451,6 +493,25 @@ namespace Ugevr
                   .Append(calibrationCameraSelection.ToString(CultureInfo.InvariantCulture)).Append('\n');
             if (AppliedGamePreset.Length!=0) { sb.Append("game_preset: "); AppendScalar(sb, AppliedGamePreset); sb.Append('\n'); }
             if (AppliedRenderPreset.Length!=0) { sb.Append("render_preset: "); AppendScalar(sb, AppliedRenderPreset); sb.Append('\n'); }
+            if (reloadError!=null)
+            {
+                sb.Append("reload_error: "); AppendScalar(sb,reloadError); sb.Append('\n');
+            }
+            if (ReadLiveComponents!=null) ReadLiveComponents();
+            if (LiveSettings.Count!=0)
+            {
+                sb.Append("component_revision: ").Append(componentRevision.ToString(CultureInfo.InvariantCulture)).Append('\n');
+                foreach (var pair in LiveSettings)
+                {
+                    if (!StartupSettings.ContainsKey(pair.Key)) StartupSettings.Add(pair.Key,pair.Value);
+                    sb.Append("startup_").Append(pair.Key).Append(": ").Append(Scalar(StartupSettings[pair.Key])).Append('\n');
+                    sb.Append("live_").Append(pair.Key).Append(": ").Append(Scalar(pair.Value)).Append('\n');
+                }
+            }
+            if (EyeTarget!=null && StartupRenderScale!=null)
+                sb.Append("startup_Rendering_RenderScale: '").Append(StartupRenderScale)
+                  .Append("'\nlive_Rendering_RenderScale: '").Append(EyeTarget.Scale)
+                  .Append("'\nrender_scale_revision: ").Append(scaleRevision.ToString(CultureInfo.InvariantCulture)).Append('\n');
             if (EyeTarget!=null)
                 sb.Append("render_scale: '").Append(EyeTarget.Scale)
                   .Append("'\nrecommended_width: ").Append(EyeTarget.RecommendedWidth.ToString(CultureInfo.InvariantCulture))

@@ -24,7 +24,7 @@ internal static partial class Program
             if (args.Length == 0 || args[0] is "help" or "--help")
             {
                 Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH [--retry-session-dir OLD_PATH --retry-run-id GUID] --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--quick-settings true|false] [--firewatch-quick-settings true|false] [--outer-wilds-quick-settings true|false] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--snapshot-camera true|false] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status --session-dir PATH\nUGEVR disable|stop --session-dir PATH [--expected-run-id GUID] [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR configure --session-dir PATH --enabled true --panel-placement fixed|head-follow\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nPrepared cooperative launch: --prepared true --provider-exe ABS. Steam client launch and late attachment are unavailable.");
-                Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Rendering.Spectator|Rendering.SuppressRedundantDesktopRender|Rendering.EyeNearClipLimitMeters|Rendering.PoseCompletionWaitMs|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot|Tracking.BaseXHalfLifeMs|Tracking.BaseYHalfLifeMs|Tracking.BaseZHalfLifeMs|Tracking.BaseYawHalfLifeMs --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile export|inspect-package|import --game-id ID --build-sha256 HASH --archive PATH.zip [--storage-root PATH] [--expected-plan SHA256 (import only)]\nUGEVR profile rollback --game-id ID --build-sha256 HASH --rollback-id SHA256 [--storage-root PATH]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
+                Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Rendering.OverlayPlaneDistanceMeters|Rendering.OverlayPanelWidthMeters|Rendering.OverlayFollow|Motion.Movement|Motion.Turn|Motion.SnapDegrees|Motion.SmoothDegreesPerSecond|Rendering.Spectator|Rendering.SuppressRedundantDesktopRender|Rendering.EyeNearClipLimitMeters|Rendering.PoseCompletionWaitMs|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot|Tracking.BaseXHalfLifeMs|Tracking.BaseYHalfLifeMs|Tracking.BaseZHalfLifeMs|Tracking.BaseYawHalfLifeMs --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile export|inspect-package|import --game-id ID --build-sha256 HASH --archive PATH.zip [--storage-root PATH] [--expected-plan SHA256 (import only)]\nUGEVR profile rollback --game-id ID --build-sha256 HASH --rollback-id SHA256 [--storage-root PATH]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
                 Console.WriteLine("UGEVR profile inspect-package|import accepts --keep-shared KEY[,KEY] to preserve named installed values. Import requires --expected-plan when keeping settings.");
                 Console.WriteLine("UGEVR profile export accepts --authoring-selector PATH.yaml and optional --native-component PATH.dll, --managed-component PATH.dll or --lua-component PATH.lua. UEVR conversion accepts a reviewed --authoring-selector and --lua-component.");
                 Console.WriteLine("UGEVR profile inspect-components|select-component|revoke-component --game-id ID --archive PATH.zip [--storage-root PATH] [--build-sha256 HASH (inspect/select)] [--component native|managed|lua (select/revoke)] [--expected-plan SHA256 (select)]");
@@ -453,6 +453,13 @@ internal static partial class Program
 
     private static void ApplyInjectorSettings(ProcessStartInfo start, Dictionary<string, string> session)
     {
+        foreach (var field in Ugevr.LiveComponents.Overlay)
+        {
+            var name = "UGEVR_" + field;
+            start.Environment.Remove(name);
+            if (session.TryGetValue("requested_" + field, out var value) && value != ProfileModel.PluginDefault)
+                start.Environment[name] = Ugevr.LiveComponents.Validate(field, value);
+        }
         foreach (var key in Ugevr.MotionSettings.Keys)
         {
             var name = Ugevr.MotionSettings.Prefix + key;
@@ -585,6 +592,14 @@ internal static partial class Program
             ["process_identity"] = identity, ["process_alive"] = identity == "matched" ? "true" : "false", ["engine_ready"] = "false", ["runtime_ready"] = "false",
             ["rendering_active"] = "false", ["stream_ready"] = "false", ["stream_status"] = "unavailable", ["injector_status"] = "missing"
         };
+        foreach (var field in Ugevr.LiveComponents.Input.Concat(Ugevr.LiveComponents.Overlay).Append("Rendering_RenderScale"))
+        {
+            view.Remove("startup_" + field);
+            view.Remove("live_" + field);
+        }
+        view.Remove("render_scale_revision");
+        view.Remove("component_revision");
+        view.Remove("reload_error");
         view.Remove("extension_operation");
         view.Remove("extension_result");
         view.Remove("extension_detail");
@@ -618,6 +633,9 @@ internal static partial class Program
             if (producer["runtime_ready"] == "true")
             {
                 CheckEyeTarget(producer, view);
+                CheckComponents(producer, view, ack);
+                if (producer.TryGetValue("reload_error", out var reloadError))
+                    view["reload_error"] = reloadError;
                 if (producer.TryGetValue("gameplay_input_state", out var inputState))
                 {
                     if (inputState is not ("waiting" or "active" or "disabled" or "releasing" or "stopped" or
@@ -712,6 +730,27 @@ internal static partial class Program
         view["tracking_revision"] = Number(revision);
     }
 
+    static long LiveRevision(Dictionary<string,string> producer, string key, long ack)
+    {
+        if (!long.TryParse(producer.GetValueOrDefault(key), NumberStyles.None, CultureInfo.InvariantCulture, out var revision)
+            || revision < 0 || revision > ack) throw new FormatException("Invalid " + key);
+        return revision;
+    }
+
+    static void CheckComponents(Dictionary<string,string> producer, Dictionary<string,string> view, long ack)
+    {
+        if (!producer.ContainsKey("component_revision")) return;
+        view["component_revision"] = Number(LiveRevision(producer, "component_revision", ack));
+        foreach (var field in Ugevr.LiveComponents.Input.Concat(Ugevr.LiveComponents.Overlay))
+        {
+            if (!producer.TryGetValue("live_" + field, out var value)) continue;
+            if (!producer.TryGetValue("startup_" + field, out var startup))
+                throw new FormatException("Missing component baseline.");
+            view["live_" + field] = Ugevr.LiveComponents.Validate(field, value);
+            view["startup_" + field] = Ugevr.LiveComponents.Validate(field, startup);
+        }
+    }
+
     private static void CheckEyeTarget(Dictionary<string,string> producer, Dictionary<string,string> view)
     {
         if (view.ContainsKey("profile_game_id"))
@@ -761,8 +800,20 @@ internal static partial class Program
             if (requested.Length != 0) throw new FormatException("Injector did not acknowledge the requested render scale.");
             return; // Older injectors have no eye allocation report.
         }
-        if (requested.Length != 0 && requested != scale)
-            throw new FormatException("Injector applied a different render scale.");
+        var startup = scale;
+        if (producer.ContainsKey("render_scale_revision") || producer.ContainsKey("live_Rendering_RenderScale"))
+        {
+            var revision = LiveRevision(producer, "render_scale_revision", LiveRevision(producer, "acknowledged_revision", long.MaxValue));
+            if (!producer.TryGetValue("startup_Rendering_RenderScale", out startup) ||
+                producer.GetValueOrDefault("live_Rendering_RenderScale") != scale || revision == 0 && startup != scale)
+                throw new FormatException("Inconsistent live eye scale.");
+            try { view["startup_Rendering_RenderScale"] = Ugevr.EyeTargetSize.ValidateScale(startup); }
+            catch (ArgumentException error) { throw new FormatException(error.Message, error); }
+            view["live_Rendering_RenderScale"] = scale;
+            view["render_scale_revision"] = Number(revision);
+        }
+        if (requested.Length != 0 && requested != startup)
+            throw new FormatException("Injector applied a different startup render scale.");
         uint Dimension(string key) =>
             uint.TryParse(producer.GetValueOrDefault(key), NumberStyles.None, CultureInfo.InvariantCulture, out var value) && value > 0
                 ? value : throw new FormatException("Invalid injector dimension: " + key);

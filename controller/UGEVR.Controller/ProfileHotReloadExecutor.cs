@@ -21,6 +21,21 @@ public sealed record HotReloadOperations(Action Apply, Action Rollback);
 
 public static class ProfileHotReloadExecutor
 {
+    // Profile settings are independent after the caller has folded dependencies
+    // (e.g. a slot with a changed preset) into the restart partition.
+    internal static HotReloadPlan LivePlan(IEnumerable<HotReloadTier> tiers) =>
+        ProfileHotReloadPlanner.Create(tiers.Where(tier => tier != HotReloadTier.GameRestart),
+            HotReloadCapabilities.Instant | HotReloadCapabilities.ComponentReload | HotReloadCapabilities.VrReinit);
+
+    internal static Task<HotReloadReceipt> ExecuteLiveAsync(HotReloadPlan plan,
+        Func<HotReloadTier, bool, Task> command) =>
+        Run(plan, tier => tier switch
+        {
+            HotReloadTier.Instant or HotReloadTier.ComponentReload or HotReloadTier.VrReinit =>
+                (() => command(tier, false), () => command(tier, true)),
+            _ => null
+        });
+
     public static HotReloadReceipt DryRun(HotReloadPlan plan) => new(HotReloadOutcome.DryRun, plan, [], []);
 
     /// <summary>The caller owns approval and verifies current runtime capability before calling.</summary>
@@ -28,10 +43,6 @@ public static class ProfileHotReloadExecutor
         IReadOnlyDictionary<HotReloadTier, HotReloadOperations> operations) =>
         Run(plan, tier => operations.TryGetValue(tier, out var pair) && pair?.Apply != null && pair.Rollback != null
             ? (() => Complete(pair.Apply), () => Complete(pair.Rollback)) : null).GetAwaiter().GetResult();
-
-    internal static Task<HotReloadReceipt> ExecuteApprovedAsync(HotReloadPlan plan,
-        IReadOnlyDictionary<HotReloadTier, (Func<Task> Apply, Func<Task> Rollback)> operations) =>
-        Run(plan, tier => operations.TryGetValue(tier, out var pair) ? pair : null);
 
     static Task Complete(Action operation)
     {

@@ -5,7 +5,7 @@ using System.Text;
 namespace UGEVR.Controller;
 
 // Pure declarative values. No engine, process, extension or runtime activation.
-public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale, Milliseconds, Spectator, Meters, Motion }
+public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale, Milliseconds, Spectator, Meters, Motion, Overlay }
 public enum ApplyRequirement { Live, Restart }
 public sealed record ProfileSetting(string Name, ProfileValueType Type, ApplyRequirement Apply, string DefaultValue, Func<string, string> Validate);
 public sealed record ProfileValue(string Value, string Source);
@@ -29,6 +29,8 @@ public static class ProfileModel
     public const string PluginScale = PluginDefault;
     static ProfileSetting CameraPreset(int slot) => new("Tracking.CameraPreset" + slot,
         ProfileValueType.Millimeters, ApplyRequirement.Restart, "0,0,0", value => Ugevr.CameraOffset.Parse("custom:" + value).Millimeters);
+    static ProfileSetting Overlay(string key) => new("Rendering." + key, ProfileValueType.Overlay,
+        ApplyRequirement.Restart, PluginDefault, value => value == PluginDefault ? value : Ugevr.LiveComponents.Validate("Rendering_" + key, value));
     static ProfileSetting Motion(string key) => new("Motion." + key, ProfileValueType.Motion,
         ApplyRequirement.Restart, PluginDefault, value => value == PluginDefault ? value : Ugevr.MotionSettings.Validate(key, value));
     public static readonly IReadOnlyDictionary<string, ProfileSetting> Settings =
@@ -44,6 +46,9 @@ public static class ProfileModel
             ["Motion.Haptics"] = Motion("Haptics"),
             ["Motion.Roomscale"] = Motion("Roomscale"),
             ["Motion.BlockingLayers"] = Motion("BlockingLayers"),
+            ["Rendering.OverlayPlaneDistanceMeters"] = Overlay("OverlayPlaneDistanceMeters"),
+            ["Rendering.OverlayPanelWidthMeters"] = Overlay("OverlayPanelWidthMeters"),
+            ["Rendering.OverlayFollow"] = Overlay("OverlayFollow"),
             ["Rendering.RenderScale"] = new("Rendering.RenderScale", ProfileValueType.RenderScale, ApplyRequirement.Restart, PluginScale,
                 value => value == PluginScale ? value : Ugevr.EyeTargetSize.ValidateScale(value)),
             ["Rendering.EyeNearClipLimitMeters"] = new("Rendering.EyeNearClipLimitMeters", ProfileValueType.Meters,

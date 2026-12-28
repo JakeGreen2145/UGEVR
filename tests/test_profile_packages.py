@@ -573,6 +573,9 @@ class AdaptationRoundTrip(unittest.TestCase):
         settings = {
             "Rendering": {
                 "RenderScale": "0.75",
+                "OverlayPlaneDistanceMeters": "2",
+                "OverlayPanelWidthMeters": "1.8",
+                "OverlayFollow": "head",
                 "EyeNearClipLimitMeters": "0.05",
                 "Spectator": "right-flipped",
                 "SuppressRedundantDesktopRender": "false",

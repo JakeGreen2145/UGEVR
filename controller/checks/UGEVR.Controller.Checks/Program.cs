@@ -70,6 +70,12 @@ if (args.FirstOrDefault() == "child")
     if (mode == "desktop") scale ??= "1";
     if (scale != null && mode != "legacy-scale")
         producer.EyeTarget = new Ugevr.EyeTargetSize(2101, 1602, scale, 4096);
+    if (mode == "profile" && scale != null)
+    {
+        producer.StartupRenderScale = scale;
+        producer.LiveSettings["Rendering_OverlayPanelWidthMeters"] = "1.8";
+        producer.LiveSettings["Motion_Turn"] = producer.StartupMotionValue("Turn") ?? "snap";
+    }
     if (initializationFailed) producer.InitializationError = "OpenVR initialization failed: 216";
     if (mode == "legacy-error") producer.LastError = "OpenVR initialization failed: 216";
     if (mode == "camera-warning") producer.GameplayInputState = "expired";
@@ -130,7 +136,19 @@ if (args.FirstOrDefault() == "child")
             producer.ApplyTracking(command, ref units, ref tilt);
             if (command.Camera != null) producer.AppliedCamera = command.Camera;
             if (command.Recenter != null) File.WriteAllText(Path.Combine(directory, "last-recenter.txt"), command.Recenter);
-            producer.Acknowledge(command);
+            if (command.RenderScale != null || command.Components != null)
+            {
+                try
+                {
+                    if (command.RenderScale != null)
+                        producer.EyeTarget = new Ugevr.EyeTargetSize(2101, 1602, command.RenderScale, 4096);
+                    if (command.Components != null)
+                        foreach (var pair in command.Components) producer.LiveSettings[pair.Key] = pair.Value;
+                    producer.AcknowledgeReload(command, null);
+                }
+                catch (ArgumentException error) { producer.AcknowledgeReload(command, error); }
+            }
+            else producer.Acknowledge(command);
         }
         if (mode != "missing")
         {
@@ -1484,12 +1502,26 @@ try
         await Save("Rendering.RenderScale","1.5","8");
         if (number == "3")
         {
-            var restart = await Preview("restart_required");
-            var held = await Apply(restart);
-            Require(held.Code==4 && Field(held.Output,"render_scale_pending","true") &&
-                Field(held.Output,"current_Tracking_UnitsPerMeter","1.5") && Field(held.Output,"desired_Tracking_UnitsPerMeter","1.75")
-                && File.ReadAllText(editPath)==priorCommand,"restart blocks the whole update");
-            await Save("Rendering.RenderScale","1.25","9");
+            await Save("Rendering.OverlayPanelWidthMeters","2.5","9");
+            await Save("Motion.Turn","smooth","10");
+            await Save("Tracking.BaseYawHalfLifeMs","20","11");
+            await Save("Rendering.RenderScale","2","12");
+            var failed = await Apply(await Preview("live_pending"));
+            Require(failed.Code==4 && Field(failed.Output,"rollback_result","acknowledged") &&
+                Field(failed.Output,"live_Rendering_RenderScale","1.25") && Field(failed.Output,"live_Motion_Turn","snap") &&
+                Field(failed.Output,"live_Rendering_OverlayPanelWidthMeters","1.8") &&
+                Field(failed.Output,"live_Tracking_UnitsPerMeter","1.5") && failed.Output.Contains("device limits"),
+                "failed resize restores component and tracking tiers and retains the allocation error"+(failed.Code==4 ? "" : failed.Output));
+            await Save("Rendering.RenderScale","1.5","13");
+            var mixed = await Apply(await Preview("live_pending"));
+            Require(mixed.Code==0 && Field(mixed.Output,"restart_fields","Tracking.BaseYawHalfLifeMs") &&
+                Field(mixed.Output,"live_tiers","Instant,ComponentReload,VrReinit") &&
+                Field(mixed.Output,"live_Rendering_OverlayPanelWidthMeters","2.5") && Field(mixed.Output,"live_Motion_Turn","smooth") &&
+                Field(mixed.Output,"live_Rendering_RenderScale","1.5") && Field(mixed.Output,"eye_width","3152") &&
+                Field(mixed.Output,"eye_height","2403"), "mixed preview applies only the reviewed live tiers"+(mixed.Code==0 ? "" : mixed.Output));
+            await Preview("restart_required");
+            await Save("Tracking.BaseYawHalfLifeMs","0","14");
+            await Save("Rendering.RenderScale","1.25","15");
         }
         var currentPlan = await Preview("live_pending");
         var applied = await Apply(currentPlan);

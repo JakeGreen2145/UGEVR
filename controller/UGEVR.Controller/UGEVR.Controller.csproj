@@ -23,5 +23,6 @@
     <Compile Include="../../src/MotionSettings.cs" Link="MotionSettings.cs" />
     <Compile Include="../../src/CameraOffset.cs" Link="CameraOffset.cs" />
     <Compile Include="../../src/PanelPlacementSettings.cs" Link="PanelPlacementSettings.cs" />
+    <Compile Include="../../src/LiveComponents.cs" />
   </ItemGroup>
 </Project>

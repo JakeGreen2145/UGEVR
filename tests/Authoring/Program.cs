@@ -94,6 +94,13 @@ reviewedSnapshot = currentSnapshot;
 Check(slot.Execute("attachment-reload", () => meshRoots) == Unique && !ReferenceEquals(slot.Current, previousAttachment));
 var sample = new VisualAttachmentSample(VisualSource.Hmd, 1, new RigidPose(new Position(), Orientation.Identity), true);
 Check(slot.Current.TryRender(meshRoots, 1, sample, () => Check(mesh.transform.position.y == 2), out _));
+var respawnedMesh = new GameObject("Mesh") { Id = mesh.Id };
+respawnedMesh.Attached.Add(new MeshRenderer { gameObject = respawnedMesh });
+var retained = slot.Current;
+Check(slot.Execute("attachment-reload", () => new[] { respawnedMesh }) == Stale && ReferenceEquals(retained, slot.Current));
+int rootReads = 0;
+Check(slot.Execute("attachment-reload", () => ++rootReads == 1 ? meshRoots : new[] { respawnedMesh }) == Stale &&
+      ReferenceEquals(retained, slot.Current));
 Check(slot.Execute("attachment-detach", () => meshRoots) == Complete && slot.Current == null);
 Console.WriteLine("PASS live attachment reload, offset save, stale refusal, and detach");
 

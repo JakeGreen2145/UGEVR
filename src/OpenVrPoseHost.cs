@@ -4,6 +4,13 @@ using System.Threading;
 
 namespace Ugevr
 {
+    // Optional hook for the registered session client. Only a render-only drain
+    // can advance an existing pose subscription without another approval.
+    public interface IEyeResizeListener
+    {
+        void OnEyeResize(OpenVrPoseHost host, ulong previousGeneration, ulong nextGeneration);
+    }
+
     // Owned by one injector. No discovery, file loading or second VR initialization.
     public sealed class OpenVrPoseHost
     {

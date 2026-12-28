@@ -879,6 +879,7 @@ public partial class Injector : BaseUnityPlugin
             session.LastError="command: runtime is unavailable; restart the game after resolving initialization failure.";
             return;
         }
+        if (ApplyHotReload()) return;
         SetEnabled(pending.Enabled);
         if (draining) return;
         if (pending.NeedsPose) return;
@@ -992,7 +993,7 @@ public partial class Injector : BaseUnityPlugin
             try { outerTaa.Dispose(); }
             catch(Exception error) { Logger.LogError("Outer Wilds TAA cleanup failed: "+error); }
         }
-        if(!active && targets!=null) targets.Cancel();
+        if(!active && targets!=null) { targets.Cancel(); resizing=null; }
         if (renderEvent==IntPtr.Zero || draining) return;
         ++generation; ++frameId;
         SetFrameState(generation,frameId);
@@ -1010,6 +1011,7 @@ public partial class Injector : BaseUnityPlugin
             if (acknowledged==generation)
             {
                 draining=false; phase=0;
+                if(CompleteLiveResize(acknowledged)) return;
                 if(active && targets!=null && targets.Pending)
                 {
                     try
@@ -1147,6 +1149,11 @@ public partial class Injector : BaseUnityPlugin
         }
         if (phase==0)
         {
+            if (pending!=null && pending.RenderScale!=null)
+            {
+                ApplyHotReload();
+                if (draining || !active) return;
+            }
             if(!CheckTargets(true)) return;
             SelectPerformanceTargets();
             if (tracking.Observe(false,0,NativePoseCallbackStatus.Success,Time.realtimeSinceStartup)==PoseCallbackDisposition.PauseTracking)

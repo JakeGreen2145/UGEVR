@@ -50,6 +50,21 @@ internal static class EyeTargetRecoveryChecks
         assert(!recovery.Pending && recovery.Current == replacement && recovery.Size == wider,
                "Rejected replacements preserve the committed target set");
 
+        assert(recovery.Request(capped, true, 11, true) &&
+               recovery.Complete(11, Unexpected, (set, _) => set == original, null) && recovery.Current == original,
+               "Live rollback swaps the retained set after the exact drain, without allocation");
+        assert(recovery.Request(taller, true, 12, true), "Stage a third live size");
+        Reject(() => recovery.Complete(12, Unexpected, null, null), "Never release retired eyes on a drain without a GPU fence");
+        assert(recovery.Current == original && recovery.Size == capped && !recovery.Pending,
+               "Missing fence preserves the live pair");
+        object released = null;
+        var third = new object();
+        assert(recovery.Request(taller, true, 13, true) &&
+               !recovery.Complete(12, Unexpected, null, set => released = set) && released == null &&
+               recovery.Complete(13, _ => third, null, set => released = set) &&
+               released == replacement && recovery.Current == third && recovery.Size == taller,
+               "Only a matching fenced drain can recycle the older retired set");
+
         recovery = new EyeTargetRecovery<object>(initial, original);
         assert(recovery.Request(taller, true, 11), "Height change requests a replacement");
         recovery.Cancel();

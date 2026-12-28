@@ -239,7 +239,7 @@ namespace Ugevr
                         var candidate=load();
                         if (candidate==null) return AuthoringStatus.Missing;
                         if (ReferenceEquals(Current,candidate)) return AuthoringStatus.Stale;
-                        var status=candidate.PrepareReload(roots(),Current);
+                        var status=candidate.PrepareReload(roots,Current);
                         if (status!=AuthoringStatus.Unique) return status;
                         if (Current!=null) Current.Detach();
                         Current=candidate;

@@ -103,6 +103,14 @@ static class Program
             "session starts the reviewed Lua");
         Check(!session.Execute(host, "lua-reload", Digest(changed), out error) &&
             session.Execute(host, "lua-status", null, out error) && error == "Ok", "refused reload preserves Lua");
+        ((IEyeResizeListener)session).OnEyeResize(host, 3, 5);
+        Check(session.Execute(host, "lua-status", null, out error) && error == "Waiting for pose" &&
+            owner.Publish(5, 1, 1) == 0, "eye resize invalidates the old observation and preserves the active VM");
+        session.Review("demo", "bad.lua", invalid, Digest(invalid));
+        Check(!session.Execute(host, "lua-reload", Digest(invalid), out error) && error.Contains("bad.lua") &&
+            session.Execute(host, "lua-status", null, out error) && error == "Ok" && owner.Publish(5, 2, 1) == 0,
+            "bad approved source preserves the previous VM, observation and callback");
+        session.Review("demo", "height.lua", height, pin);
         Check(session.Execute(host, "lua-reload", pin, out error) &&
             session.Execute(host, "lua-status", null, out error) && error == "Waiting for pose",
             "approved session reload starts with fresh Lua state");

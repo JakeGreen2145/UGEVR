@@ -1060,6 +1060,8 @@ int main(int argc,char** argv) {
             event(3);
             mirrorWaiter.join();
             Check(deferredResult == BridgeDrained, "drain wakes waiting deferred mirror capture with BridgeDrained");
+            auto fencedGeneration = Load<uint64_t (*)()>(dll, "GetFencedDrainGeneration");
+            Check(fencedGeneration() == 25, "drain reports the exact GPU-fenced generation");
             Check(getDrainFences() == 1, "drain executes D3D11 GPU completion fence before releasing eye textures");
 
             // Process-termination guard refuses OpenVR detach under DLL_PROCESS_DETACH.

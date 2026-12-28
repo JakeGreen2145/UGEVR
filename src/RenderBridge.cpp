@@ -580,6 +580,12 @@ GETTER(GetCompletedPoseGeneration,completedPoseGeneration,uint64_t)
 GETTER(GetCompletedSubmitFrame,completedSubmitFrame,uint64_t)
 GETTER(GetCompletedSubmitGeneration,completedSubmitGeneration,uint64_t)
 GETTER(GetCompletedDrainGeneration,completedDrainGeneration,uint64_t)
+// Drain completion alone does not prove the D3D11 queue reached the fence.
+static uint64_t fencedDrainGeneration{};
+EXPORT uint64_t GetFencedDrainGeneration() {
+    std::lock_guard<std::mutex> lock(stateMutex);
+    return fencedDrainGeneration;
+}
 GETTER(GetSubmittedFrames,submittedPairs,uint64_t)
 EXPORT int GetSubmitError(int eye) { std::lock_guard<std::mutex> lock(stateMutex); return eye==0 ? diag.leftSubmitError : diag.rightSubmitError; }
 EXPORT int GetRenderStage() { return renderStage.load(); }
@@ -971,10 +977,12 @@ static void __stdcall RenderEvent(int eventId) {
         // Wait for queued GPU work referencing active or retired eye textures to
         // complete BEFORE releasing COM references or publishing BridgeDrained.
         ID3D11Texture2D* fenceSample=textures[0] ? textures[0] : (textures[1] ? textures[1] : (!retired.empty() ? retired.back() : nullptr));
+        const auto drainingGeneration=diag.generation;
+        bool fenced=false;
         if(fenceSample) {
             fenceSample->AddRef();
             lock.unlock();
-            (void)WaitForD3D11GpuIdle(fenceSample, 250u);
+            fenced=WaitForD3D11GpuIdle(fenceSample, 250u);
             lock.lock();
             fenceSample->Release();
         }
@@ -991,6 +999,7 @@ static void __stdcall RenderEvent(int eventId) {
         for(auto*& texture:textures) { if(texture) texture->Release(); texture=nullptr; }
         validatedTextureRevision=0; validatedTextureOk=false;
         ++diag.textureRevision; poseReady=false; requestedValid=false;
+        fencedDrainGeneration=fenced && drainingGeneration==diag.generation ? drainingGeneration : 0;
         diag.completedDrainGeneration=diag.generation; diag.status=BridgeDrained;
         poseCompletion.notify_all();
         {
