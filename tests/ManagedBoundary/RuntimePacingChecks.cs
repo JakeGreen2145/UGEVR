@@ -7,7 +7,10 @@ static class RuntimePacingChecks
     {
         const string flag="-ugevrRuntimePacing";
         check(!RuntimePacing.Requested(new[]{"game"}) && RuntimePacing.Requested(new[]{"game",flag}),
-              "Only an explicit runtime pacing request opts in");
+              "Parse the legacy runtime pacing switch");
+        check(RuntimePacing.Enabled(false,true,true) && !RuntimePacing.Enabled(false,true,false) &&
+              !RuntimePacing.Enabled(false,false,true) && RuntimePacing.Enabled(true,false,false),
+              "Automatic pacing follows the handoff and opt-out, with explicit legacy override");
         foreach(var args in new[]{new[]{"game",flag,flag},new[]{"game",flag+"=false"},
                                   new[]{"game",flag,"-ugevrOpenXR"},new[]{"game","-ugevrOpenXRV5",flag}})
         {
@@ -28,13 +31,13 @@ static class RuntimePacingChecks
                 sync=value;
                 if(fault && value==0) throw new InvalidOperationException();
             });
-        foreach(int budget in new[]{-1,0,16})
+        foreach(int budget in new[]{-1,16})
         {
             bool refused=false;
             try { Create(budget); } catch(ArgumentException) { refused=true; }
-            check(refused && writes==0,"Require an explicit bounded pose wait before changing pacing");
+            check(refused && writes==0,"Require a bounded pose wait before changing pacing");
         }
-        var pacing=Create(12);
+        var pacing=Create(0);
         check(writes==0 && !pacing.Observe(),"No writes before valid tracking");
 
         // One second at 1,800 ticks/s. A simulated 90 Hz pose source sets

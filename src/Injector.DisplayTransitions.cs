@@ -136,8 +136,7 @@ public partial class Injector
         // views and the original camera/canvas state are complete.
         DrawPanel(optics,head);
         SetEyeTextures(waitedLeft,waitedRight);
-        GL.IssuePluginEvent(renderEvent,1);
-        phase=2; mirrorQueued=false; phaseStarted=Time.realtimeSinceStartup; ++rendered;
+        QueueStereoSubmit(false);
         PresentDesktop(pairGeneration,pairFrame);
         return true;
     }

@@ -43,6 +43,7 @@ public partial class Injector : BaseUnityPlugin
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong ReadEyeGpuTiming(ulong generation,[Out] double[] ms,uint length);
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int GetNativeFrameDiagnostics(out NativeFrameDiagnostics output, uint size);
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int WaitForPoseCompletion(ulong generation,ulong frame,int timeoutMs);
+    [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int ClaimNextPose(ulong generation,ulong frame,int timeoutMs);
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong GetCompletedDrainGeneration();
     [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern ulong BeginDeferredMirrorCapture(string left,string right,ulong generation,ulong frame);
 
@@ -74,7 +75,11 @@ public partial class Injector : BaseUnityPlugin
     readonly CameraState pairCameraState=new CameraState();
     readonly CameraFieldOfViewScope pairEyeFov=new CameraFieldOfViewScope();
     readonly EyeCaptureWriter captureWriter = new EyeCaptureWriter();
-    bool earlyPose,mirrorQueued;
+    const int SubmitAndWaitForNextPose=6;
+    bool earlyPose,mirrorQueued,steadyStatePose,handoffQueued,claimHandoff;
+    int handoffUnityFrame;
+    long handoffQueuedAt;
+    bool poseWaitSpent;
     int poseCompletionWaitMs;
     RuntimePacing runtimePacing;
     int poseWaitAttempts,poseWaitHits;
@@ -1100,12 +1105,16 @@ public partial class Injector : BaseUnityPlugin
             if (session.SpectatorMode != null)
                 SpectatorSettings.Decode(session.SpectatorMode, out profileEye, out profileOrientation);
             poseCompletionWaitMs=session.ApplyStartupPoseWait(poseCompletionWaitMs);
-            if(requestPacing)
+            steadyStatePose=Config.Bind("Rendering","SteadyStatePose",true,
+                "On successful OpenVR submission, wait for the next pose on the render thread. Disable to use separate pose callbacks.").Value;
+            bool autoPacing=Config.Bind("Rendering","RuntimePacing",true,
+                "Release desktop VSync and frame cap during steady-state OpenVR tracking. The explicit runtime pacing switch overrides this setting.").Value;
+            if(RuntimePacing.Enabled(requestPacing,steadyStatePose,autoPacing))
             {
                 runtimePacing=new RuntimePacing(poseCompletionWaitMs,
                     ()=>Application.targetFrameRate, value=>Application.targetFrameRate=value,
                     ()=>QualitySettings.vSyncCount, value=>QualitySettings.vSyncCount=value);
-                Logger.LogWarning("Runtime pacing requested. A valid OpenVR pose releases the desktop frame cap and VSync. GPU load and tearing may increase.");
+                Logger.LogWarning("Runtime pacing enabled. A valid OpenVR pose releases the desktop frame cap and VSync. GPU load and tearing may increase.");
             }
             if(Config.Bind("Rendering","UseUniversalCameraPass",false,
                 "Experimental Unity 2019.4.31f1 URP 7 base camera. Requires CameraViewport, no post-processing.").Value)
@@ -1729,8 +1738,18 @@ public partial class Injector : BaseUnityPlugin
         catch(Exception error) { Fail(error); }
     }
 
+    void QueueStereoSubmit(bool capturePending)
+    {
+        handoffQueued=steadyStatePose && !capturePending;
+        handoffUnityFrame=Time.frameCount;
+        if(handoffQueued && timingEvent!=IntPtr.Zero) handoffQueuedAt=Stopwatch.GetTimestamp();
+        GL.IssuePluginEvent(renderEvent,handoffQueued ? SubmitAndWaitForNextPose : 1);
+        phase=2; mirrorQueued=false; phaseStarted=Time.realtimeSinceStartup; ++rendered;
+    }
+
     void AdvanceToPoseRequest()
     {
+        bool useHandoff=phase==2 && handoffQueued;
         if (phase==2)
         {
             NativeFrameDiagnostics diag;
@@ -1740,6 +1759,7 @@ public partial class Injector : BaseUnityPlugin
             int leftError=diag.LeftSubmitError,rightError=diag.RightSubmitError;
             submittedPairs=diag.SubmittedPairs;
             int bridgeStatus=diag.Status;
+            if (diag.Generation!=generation || diag.Frame!=frameId) throw new InvalidOperationException("Stale OpenVR submission.");
             if (bridgeStatus!=0) throw new InvalidOperationException("Native bridge rejected submit: "+bridgeStatus);
             if (leftError!=0 || rightError!=0) throw new InvalidOperationException("OpenVR submit failed: "+leftError+","+rightError);
             if(cameras.Submitted(pendingCamera,InputClock()))
@@ -1758,9 +1778,19 @@ public partial class Injector : BaseUnityPlugin
                 HandleTrackingInterruption(PoseCallbackDisposition.PauseTracking); return;
             }
             ++frameId;
-            SetFrameState(generation,frameId);
+            claimHandoff=useHandoff;
+            poseWaitSpent=false;
             pairTiming=default(PairTiming);
-            if(timingEvent!=IntPtr.Zero && frameId%15==0) pairTiming.Start=Stopwatch.GetTimestamp();
+            if(timingEvent!=IntPtr.Zero && frameId%15==0)
+                pairTiming.Start=useHandoff ? handoffQueuedAt : Stopwatch.GetTimestamp();
+            if(useHandoff)
+            {
+                poseRequestFrame=handoffUnityFrame;
+                pairTiming.PoseQueued=pairTiming.Start;
+                phase=1;
+                return;
+            }
+            SetFrameState(generation,frameId);
             waitedLeft=eyes[0].GetNativeTexturePtr();
             waitedRight=eyes[1].GetNativeTexturePtr();
             if(waitedLeft==IntPtr.Zero || waitedRight==IntPtr.Zero || waitedLeft==waitedRight)
@@ -1777,44 +1807,44 @@ public partial class Injector : BaseUnityPlugin
         }
     }
 
+    bool PoseCompleted(int timeoutMs)
+    {
+        if(!claimHandoff) return WaitForPoseCompletion(generation,frameId,timeoutMs)!=0;
+        int result=ClaimNextPose(generation,frameId,timeoutMs);
+        if(result<0) throw new InvalidOperationException("Stale OpenVR pose handoff.");
+        return result!=0;
+    }
+
     void Tick()
     {
         if (draining || !active || !runtimeReady) return;
         if(phase!=1)
         {
             AdvanceToPoseRequest();
-            if(phase!=1 || poseCompletionWaitMs==0) return;
+            if(phase!=1 || (!claimHandoff && poseCompletionWaitMs==0)) return;
         }
-        bool poseAcknowledged;
+        bool poseAcknowledged=PoseCompleted(0);
+        if(!poseAcknowledged && !poseWaitSpent && poseCompletionWaitMs>0 &&
+           (claimHandoff || poseRequestFrame==Time.frameCount))
+        {
+            poseWaitSpent=true;
+            var started=Stopwatch.GetTimestamp();
+            if(!claimHandoff) GL.Flush();
+            poseAcknowledged=PoseCompleted(poseCompletionWaitMs);
+            poseWaitTotalMs+=(Stopwatch.GetTimestamp()-started)*1000.0/Stopwatch.Frequency;
+            ++poseWaitAttempts;
+            if(poseAcknowledged) ++poseWaitHits;
+        }
         NativeFrameDiagnostics poseDiag = default(NativeFrameDiagnostics);
-        bool havePoseDiag = false;
-        if(poseCompletionWaitMs==0)
+        if(poseAcknowledged)
         {
-            havePoseDiag = GetNativeFrameDiagnostics(out poseDiag, NativeFrameDiagnosticsSize)!=0;
-            poseAcknowledged = havePoseDiag && poseDiag.CompletedPoseGeneration==generation && poseDiag.CompletedPoseFrame==frameId;
+            if(GetNativeFrameDiagnostics(out poseDiag,NativeFrameDiagnosticsSize)==0 ||
+               poseDiag.Generation!=generation || poseDiag.Frame!=frameId ||
+               poseDiag.CompletedPoseGeneration!=generation || poseDiag.CompletedPoseFrame!=frameId)
+                throw new InvalidOperationException("Stale OpenVR pose completion.");
         }
-        else
-        {
-            poseAcknowledged=WaitForPoseCompletion(generation,frameId,0)!=0;
-            // Spend at most one wait budget per request. A timeout leaves the
-            // same identity in flight for the next end-of-frame observation.
-            if(!poseAcknowledged && poseRequestFrame==Time.frameCount)
-            {
-                var started=Stopwatch.GetTimestamp();
-                GL.Flush();
-                poseAcknowledged=WaitForPoseCompletion(generation,frameId,poseCompletionWaitMs)!=0;
-                poseWaitTotalMs+=(Stopwatch.GetTimestamp()-started)*1000.0/Stopwatch.Frequency;
-                ++poseWaitAttempts;
-                if(poseAcknowledged) ++poseWaitHits;
-            }
-            if(poseAcknowledged)
-            {
-                havePoseDiag = GetNativeFrameDiagnostics(out poseDiag, NativeFrameDiagnosticsSize)!=0;
-                poseAcknowledged = havePoseDiag && poseDiag.CompletedPoseGeneration==generation && poseDiag.CompletedPoseFrame==frameId;
-            }
-        }
-        int waitError=poseAcknowledged && havePoseDiag ? poseDiag.PoseWaitError : 0;
-        int poseBridgeStatus=poseAcknowledged && havePoseDiag ? poseDiag.Status : 0;
+        int waitError=poseAcknowledged ? poseDiag.PoseWaitError : 0;
+        int poseBridgeStatus=poseAcknowledged ? poseDiag.Status : 0;
         var disposition=tracking.Observe(poseAcknowledged,waitError,(NativePoseCallbackStatus)poseBridgeStatus,Time.realtimeSinceStartup);
         if (disposition==PoseCallbackDisposition.AwaitCallback) { CheckPhaseTimeout(); return; }
         if (disposition==PoseCallbackDisposition.RetryPose || disposition==PoseCallbackDisposition.PauseTracking)
@@ -1825,6 +1855,15 @@ public partial class Injector : BaseUnityPlugin
             throw new InvalidOperationException("Native pose callback failed: bridgeStatus="+poseBridgeStatus+", poseWaitError="+waitError+
                 ". A rejected callback may not have called OpenVR WaitGetPoses.");
         if(!CheckTargets(false)) return;
+        if(claimHandoff)
+        {
+            if(eyes[0].GetNativeTexturePtr()!=waitedLeft || eyes[1].GetNativeTexturePtr()!=waitedRight)
+            {
+                RefreshTargets(false);
+                return;
+            }
+            if(pairTiming.Start!=0) GL.IssuePluginEvent(timingEvent,8);
+        }
         if(pairTiming.Start!=0)
         {
             pairTiming.PoseObserved=Stopwatch.GetTimestamp();
@@ -1840,7 +1879,6 @@ public partial class Injector : BaseUnityPlugin
         }
         RigidPose head=StereoOptics.Pose(hmd.mDeviceToAbsoluteTracking);
         tracking.ConfirmValidPose(); ClearTrackingDiagnostic();
-        if(runtimePacing!=null) runtimePacing.OnValidPose();
         if (enablePoseHost)
         {
             if (PoseHost == null) PoseHost = new OpenVrPoseHost();
@@ -1873,6 +1911,7 @@ public partial class Injector : BaseUnityPlugin
         if (selection==0)
         {
             ResetPanel();
+            if(runtimePacing!=null) runtimePacing.Suspend();
             if(highDefinition!=null) highDefinition.Dispose();
             if(outerTaa!=null) outerTaa.Dispose();
             phase=0;
@@ -1880,6 +1919,7 @@ public partial class Injector : BaseUnityPlugin
                 "No enabled perspective camera targeting the desktop was found; a camera adapter/profile may be required.");
             Report("CAMERA_UNAVAILABLE"); return;
         }
+        if(runtimePacing!=null) runtimePacing.OnValidPose();
         if (cameraSnapshot != null) SnapshotCamera(camera);
         if (session!=null && session.LastError.Length>0 && session.LastError.StartsWith("camera: ", StringComparison.Ordinal)) session.LastError="";
         if (selection!=pendingCamera)
@@ -1918,7 +1958,9 @@ public partial class Injector : BaseUnityPlugin
         ulong pairGeneration = generation, pairFrame = frameId;
         string admittedRequest=poseRequest==null?request:poseRequest.RequestPath;
         bool pairCaptureEnabled=captureReady && (poseRequests==null || poseRequest!=null);
-        if((refineEyeView || captureEyeHierarchy) && pairCaptureEnabled) pairCaptureEnabled=File.Exists(admittedRequest);
+        // Freeze capture admission before choosing the submit event. Late files
+        // stay on disk until a pair that retains its textures for event 2.
+        if((steadyStatePose || refineEyeView || captureEyeHierarchy) && pairCaptureEnabled) pairCaptureEnabled=File.Exists(admittedRequest);
         string[] hierarchy=captureEyeHierarchy && pairCaptureEnabled?new string[2]:null;
         CaptureRequestAdmission captureAdmission=CaptureRequestAdmission.BeforePair(captureNativeUiState,pairCaptureEnabled,captureHud,admittedRequest,captureBeforeUi);
         bool measurePair=pairTiming.Start!=0 && !captureAdmission.CaptureBeforeUi;
@@ -2258,8 +2300,7 @@ public partial class Injector : BaseUnityPlugin
         SetEyeTextures(waitedLeft,waitedRight);
         if(measurePair) pairTiming.Submitted=Stopwatch.GetTimestamp();
         if(measurePair) GL.IssuePluginEvent(timingEvent,15);
-        GL.IssuePluginEvent(renderEvent,1);
-        phase=2; mirrorQueued=false; phaseStarted=Time.realtimeSinceStartup; ++rendered;
+        QueueStereoSubmit(pairCaptureEnabled);
         if(openVrVrsPolicyWiring!=null) openVrVrsPolicyWiring.CompleteStereoFrameWork();
         PresentDesktop(pairGeneration, pairFrame);
         // A producer may still hold capture-request open. A diagnostic file

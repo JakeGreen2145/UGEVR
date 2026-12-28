@@ -1,6 +1,9 @@
 #pragma once
 #include <cstdint>
 
+// Mono only. Events 4 and 5 belong to the IL2CPP fixture.
+constexpr int SubmitAndWaitForNextPose = 6;
+
 // Negative bridge results are distinct from positive OpenVR errors.
 enum BridgeStatus : int {
     BridgeOk = 0, BridgeNotReady = -1, BridgeRuntimeUnavailable = -2,

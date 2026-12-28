@@ -26,10 +26,15 @@ namespace Ugevr
             return requested;
         }
 
+        internal static bool Enabled(bool requested,bool steadyStatePose,bool automatic)
+        {
+            return requested || (steadyStatePose && automatic);
+        }
+
         internal RuntimePacing(int waitMs, Func<int> cap, Action<int> setCap, Func<int> sync, Action<int> setSync)
         {
-            if(waitMs<1 || waitMs>15)
-                throw new ArgumentException(Option+" requires PoseCompletionWaitMs from 1 through 15.");
+            if(waitMs<0 || waitMs>15)
+                throw new ArgumentException("PoseCompletionWaitMs must be from 0 through 15.");
             this.cap=cap; this.setCap=setCap; this.sync=sync; this.setSync=setSync;
         }
 

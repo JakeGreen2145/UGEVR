@@ -78,6 +78,13 @@ static uint64_t lastWaitGeneration{}, lastWaitFrame{};
 static uint64_t validatedTextureRevision{};
 static bool validatedTextureOk{};
 static bool requestedValid{}, poseReady{};
+// The next pose is never submittable until the producer explicitly claims it.
+struct PoseHandoff {
+    uint64_t generation{}, frame{}, revision{};
+    bool complete{};
+    int error{}, status{};
+};
+static PoseHandoff handoff;
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
 static float fixturePose[12]{};
 static uint64_t fixtureHandoffGeneration{}, fixtureHandoffFrame{};
@@ -186,6 +193,13 @@ struct Runtime {
 };
 
 static void Reject(int status) { diag.status=status; ++diag.rejectedEvents; }
+static int PoseStatus(int error,const vr::TrackedDevicePose_t& pose) {
+    if(error) return error;
+    if(!pose.bPoseIsValid || !pose.bDeviceIsConnected) return BridgeInvalidPose;
+    for(const auto& row:pose.mDeviceToAbsoluteTracking.m)
+        for(float value:row) if(!std::isfinite(value)) return BridgeInvalidPose;
+    return BridgeOk;
+}
 static void ReleaseRetired() {
     for(auto* texture:retired) texture->Release();
     retired.clear();
@@ -229,16 +243,46 @@ EXPORT void SetEyeTextures(void* left, void* right) {
     // context operations and all bridge-owned Releases occur in RenderEvent.
     if(a) a->AddRef(); if(b) b->AddRef();
     for(auto* texture:textures) if(texture) retired.push_back(texture);
+    handoff={}; poseCompletion.notify_all();
     textures[0]=a; textures[1]=b; ++diag.textureRevision; poseReady=false;
 }
 EXPORT void SetFrameState(uint64_t generation, uint64_t frame) {
     std::lock_guard<std::mutex> lock(stateMutex);
     requestedValid=generation && frame && generation>diag.completedDrainGeneration && generation>=diag.generation &&
         (generation!=diag.generation || frame>=diag.frame);
-    if(!requestedValid) { poseReady=false; Reject(BridgeStaleFrame); return; }
-    if(generation!=diag.generation || frame!=diag.frame) poseReady=false;
+    if(!requestedValid || generation!=diag.generation || frame!=diag.frame) {
+        handoff={}; poseReady=false;
+        poseCompletion.notify_all();
+    }
+    if(!requestedValid) { Reject(BridgeStaleFrame); return; }
     diag.generation=generation; diag.frame=frame;
+}
+
+// Returns 0 while pending, -1 for a stale claim, 1 for an acknowledged
+// callback (including tracking loss or runtime failure, as for event 0).
+EXPORT int ClaimNextPose(uint64_t generation,uint64_t frame,int timeoutMs) {
+    if(!generation || !frame || timeoutMs<0 || timeoutMs>15) return -1;
+    std::unique_lock<std::mutex> lock(stateMutex);
+    auto current=[&] {
+        return requestedValid && handoff.generation==generation && handoff.frame==frame &&
+            diag.generation==generation && diag.frame==frame-1 && handoff.revision==diag.textureRevision &&
+            diag.completedSubmitGeneration==generation && diag.completedSubmitFrame==diag.frame &&
+            diag.status==BridgeOk && !diag.leftSubmitError && !diag.rightSubmitError;
+    };
+    if(timeoutMs) poseCompletion.wait_for(lock,std::chrono::milliseconds(timeoutMs),
+        [&]{ return !current() || handoff.complete; });
+    if(!current()) return -1;
+    if(!handoff.complete) return 0;
+    diag.frame=frame;
+    diag.completedPoseGeneration=generation; diag.completedPoseFrame=frame;
+    diag.poseWaitError=handoff.error;
+    poseReady=handoff.status==BridgeOk;
+    if(poseReady) {
+        waitedGeneration=generation; waitedFrame=frame; waitedRevision=handoff.revision;
+    } else Reject(handoff.status);
+    handoff={};
     poseCompletion.notify_all();
+    return 1;
 }
 
 // Only acknowledge the callback. The caller still checks status, tracking
@@ -650,6 +694,8 @@ static void __stdcall RenderEvent(int eventId) {
 #elif defined(UGEVR_IL2CPP_OPENVR_FIXTURE)
     constexpr int finalEvent=4;
 #else
+    const bool prefetch=eventId==SubmitAndWaitForNextPose;
+    if(prefetch) eventId=1;
     constexpr int finalEvent=3;
 #endif
     if(eventId<0 || eventId>finalEvent) { Reject(BridgeUnknownEvent); return; }
@@ -662,6 +708,7 @@ static void __stdcall RenderEvent(int eventId) {
 #endif
     ReleaseRetired();
     if(eventId==3) {
+        handoff={};
         eyeTiming.Drain();
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
         fixtureHandoffAvailable=false;
@@ -675,12 +722,16 @@ static void __stdcall RenderEvent(int eventId) {
     }
     struct Completion {
         int event; uint64_t generation, frame;
+        void PublishSubmit() {
+            diag.completedSubmitGeneration=generation; diag.completedSubmitFrame=frame;
+            event=-1;
+        }
         ~Completion() {
             if(event==0) {
                 diag.completedPoseGeneration=generation; diag.completedPoseFrame=frame;
                 poseCompletion.notify_all();
             }
-            if(event==1) { diag.completedSubmitGeneration=generation; diag.completedSubmitFrame=frame; }
+            if(event==1) PublishSubmit();
         }
     } completion{eventId,diag.generation,diag.frame};
     if(eventId==1) {
@@ -729,10 +780,8 @@ static void __stdcall RenderEvent(int eventId) {
         diag.completedPoseGeneration=generation; diag.completedPoseFrame=frame;
         renderStage=11;
         if(generation!=diag.generation || frame!=diag.frame || revision!=diag.textureRevision || !requestedValid) { Reject(BridgeStaleFrame); return; }
-        if(error!=vr::VRCompositorError_None) { Reject(error); return; }
-        bool valid=hmdPose.bPoseIsValid && hmdPose.bDeviceIsConnected;
-        for(const auto& row:hmdPose.mDeviceToAbsoluteTracking.m) for(float value:row) valid=valid && std::isfinite(value);
-        if(!valid) { Reject(BridgeInvalidPose); return; }
+        const int status=PoseStatus(error,hmdPose);
+        if(status!=BridgeOk) { Reject(status); return; }
         waitedGeneration=generation; waitedFrame=frame; waitedRevision=revision;
 #ifdef UGEVR_IL2CPP_OPENVR_FIXTURE
         for(unsigned i=0;i<12;++i) fixturePose[i]=hmdPose.mDeviceToAbsoluteTracking.m[i/4][i%4];
@@ -768,6 +817,9 @@ static void __stdcall RenderEvent(int eventId) {
                       fixtureHandoffError!=0)) { Reject(BridgeStaleFrame); return; }
 #endif
     if(eventId==2) { CaptureMirror(runtime); return; }
+#ifndef UGEVR_IL2CPP_OPENVR_FIXTURE
+    if(prefetch && diag.frame==UINT64_MAX) { Reject(BridgeStaleFrame); return; }
+#endif
     if(!poseReady || waitedGeneration!=diag.generation || waitedFrame!=diag.frame || waitedRevision!=diag.textureRevision) { Reject(BridgeStaleFrame); return; }
     // Consume even a partially failed pair. Retrying one eye under this pose
     // could produce an AlreadySubmitted result or a temporally mixed pair.
@@ -806,5 +858,24 @@ static void __stdcall RenderEvent(int eventId) {
     if(generation!=diag.generation || frame!=diag.frame || revision!=diag.textureRevision || !requestedValid) Reject(BridgeStaleFrame);
     if(eyeTiming.Complete() && eyeTiming.generation==generation && eyeTiming.frame==frame &&
        eyeTiming.revision==revision && diag.status==BridgeOk) eyeTiming.submitted=true;
+#ifndef UGEVR_IL2CPP_OPENVR_FIXTURE
+    if(!prefetch || diag.status!=BridgeOk) return;
+    // Publish the submit separately. The next wait cannot overwrite its status.
+    completion.PublishSubmit();
+    if(eyeTiming.next) eyeTiming.Collect();
+    lastWaitGeneration=generation; lastWaitFrame=frame+1;
+    handoff={generation,frame+1,revision};
+    vr::TrackedDevicePose_t pose{};
+    renderStage=10;
+    lock.unlock();
+    const int error=runtime.Wait(&pose);
+    lock.lock();
+    renderStage=11;
+    if(handoff.generation!=generation || handoff.frame!=frame+1 || handoff.revision!=revision) return;
+    handoff.error=error;
+    handoff.status=PoseStatus(error,pose);
+    handoff.complete=true;
+    poseCompletion.notify_all();
+#endif
 }
 EXPORT void* GetRenderEventFunc() { return (void*)&RenderEvent; }

@@ -122,18 +122,13 @@ A [profile pose budget](profiles.md#saved-pose-completion-wait) takes precedence
 
 This option can stall the game thread. Capture JSON reports the configured budget, cumulative wait attempts and completions during those waits, and total measured game-thread milliseconds including the flush. Requests already complete at the first check do not count as waits. The counters span disable and resume within the same injector instance.
 
-### Optional OpenVR frame pacing
+### OpenVR frame pacing
 
-Set a positive pose completion wait (1–15 ms, for example 12) and add
-`-ugevrRuntimePacing` once at startup. Without the switch the injector
-does not touch the desktop cap or VSync. OpenXR, repeated switches and a
-zero wait are refused. The first valid OpenVR pose saves the current
-settings, sets `Application.targetFrameRate` to −1 and then sets
-`QualitySettings.vSyncCount` to zero. This removes two desktop limits
-while retaining the existing bounded pose wait. It can increase load or
-cause tearing and does not guarantee a particular frame rate.
+The Mono injector enables `[Rendering] SteadyStatePose` and `RuntimePacing` by default. With both enabled, the first valid OpenVR pose with a selected camera saves the desktop settings, sets `Application.targetFrameRate` to ?1 and sets `QualitySettings.vSyncCount` to zero. The render thread waits for the next pose after a successful pair even when the game thread uses `PoseCompletionWaitMs = 0`. This can increase load or cause tearing. Actual cadence depends on the game and compositor.
 
-Tracking interruption or eye-target replacement restores the limits until a valid pose returns.
+Set `RuntimePacing = false` to keep desktop limits. Disabling the handoff also disables automatic pacing. The legacy `-ugevrRuntimePacing` switch explicitly enables pacing regardless of those settings. Repeated switches and explicit requests with OpenXR are refused.
+
+Tracking interruption, camera loss or eye-target replacement restores the limits until a valid pose and camera return.
 Disable, failure and shutdown restore changed fields still at their owned
 values. If the game changes either setting, the next observation preserves
 the edit, releases the other override and stops overriding until VR is

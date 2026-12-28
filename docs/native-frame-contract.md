@@ -23,9 +23,17 @@ The existing export signatures and event IDs 0, 1 and 2 remain. Verified transpo
 
 The producer must not infer callback completion from a native texture pointer query. It must not issue a second wait or advance the frame while waiting for a pose or submission acknowledgment. Every callback runs on the same Unity render thread. A callback on another thread is rejected; switching the Unity render thread requires a future explicit lifecycle contract.
 
+## Steady-state OpenVR handoff
+
+The Mono injector defaults to `Rendering.SteadyStatePose = true`. Startup and retries use event 0. For an ordinary pair, event 6 replaces event 1. It publishes the same submit acknowledgment for frame N, then calls `WaitGetPoses` once for N+1 only after both eyes succeed. The wait runs outside the producer mutex. The submitted frame and errors remain visible until the producer claims the result. This allows one pair per Unity frame when the render thread keeps up.
+
+After checking the submit, call `ClaimNextPose(generation, N+1, timeoutMs)` instead of advancing the native frame or issuing event 0. Zero means pending, negative means stale or invalid, and one means the claim advanced the frame and published the pose diagnostics, including any wait or tracking error. Check those diagnostics before reading `GetLastPoses`. A claim is single-use. Changing the identity or texture revision, or draining, discards even an in-flight reservation. A timeout leaves it pending. The producer polls at end of frame even with a zero wait budget.
+
+A capture pair uses events 1 and 2. Requests arriving after admission stay pending for a later pair. Disable `SteadyStatePose` for separate callbacks throughout. The IL2CPP fixture retains its own events 4 and 5.
+
 ## Optional earlier pose request
 
-With `Rendering.EarlyPose = true`, Update checks whether the previous submit has completed. LateUpdate can retry if it is still outstanding. Both hooks require an active session with a ready runtime, no drain and no queued mirror for the previous pair. They use the same generation, frame and error checks as the end-of-frame path. Once event 0 is queued, the phase changes to waiting for a pose, which prevents a duplicate request. A pending mirror keeps the original end-of-frame ordering.
+With `Rendering.EarlyPose = true`, Update checks whether the previous submit has completed. LateUpdate can retry if it is still outstanding. Both hooks require an active session with a ready runtime, no drain and no queued mirror for the previous pair. They use the same generation, frame and error checks as the end-of-frame path. When a handoff is reserved, these hooks only advance to waiting for the claim. Otherwise, once event 0 is queued, the phase changes to waiting for a pose, which prevents a duplicate request. A pending mirror keeps the original end-of-frame ordering.
 
 The coroutine still consumes the pose at end of frame. A late callback defers rendering until a subsequent frame. Startup, camera loss and tracking retries enter through the original idle phase. Disable still invalidates outstanding work before queuing the drain. The option defaults to false.
 
