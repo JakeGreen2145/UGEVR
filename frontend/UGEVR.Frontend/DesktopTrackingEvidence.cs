@@ -14,9 +14,7 @@ internal static class DesktopTrackingEvidence
             long.TryParse(Get(key), NumberStyles.None, CultureInfo.InvariantCulture, out value);
 
         if (!string.Equals(game.Executable, Get("executable"), StringComparison.OrdinalIgnoreCase) ||
-            game.GameId != Get("profile_game_id") || Get("owned_process") != "true" ||
-            Get("process_identity") != "matched" || Get("state") != "active" ||
-            Get("runtime_ready") != "true" || Get("injector_status") != "fresh" ||
+            game.GameId != Get("profile_game_id") || !new SessionStatus(view).Connected ||
             !Guid.TryParseExact(Get("run_id"), "D", out var run) || run == Guid.Empty ||
             Get("tracking_command_run_id") != Get("run_id") ||
             !Number("last_command_revision", out long revision) || revision <= 0 ||

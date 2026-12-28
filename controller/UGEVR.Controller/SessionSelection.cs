@@ -112,18 +112,19 @@ internal static partial class Program
                     observedProcess = true;
                     if (view["process_identity"] != "matched") return Refuse(view["process_identity"]);
                     if (view["injector_status"] is "invalid" or "identity_mismatch") return Refuse("injector_" + view["injector_status"]);
+                    var status = new SessionStatus(view);
+                    if (!status.Owned) return Refuse("unowned_process");
                     reason = view["injector_status"] != "fresh" ? "injector_" + view["injector_status"]
                         : view["engine_ready"] != "true" ? "waiting_for_engine"
                         : view["runtime_ready"] != "true" ? "waiting_for_runtime"
-                        : !LaunchReady(view) ? "waiting_for_supervisor" : "waiting_for_render";
-                    if (view["injector_status"] == "fresh" && LaunchReady(view) && (!waitForRender ||
-                        view["rendering_active"] == "true" && ulong.Parse(view["submitted_pairs"], CultureInfo.InvariantCulture) > 0))
+                        : !status.Connected ? "waiting_for_supervisor" : "waiting_for_render";
+                    if (status.Ready(waitForRender))
                     {
                         // The supervisor can replace the receipt while the heartbeat is being read.
                         var current = ReadSession(directory);
                         if (current["run_id"] != run || current["process_id"] != wantedPid ||
                             current["process_start_utc_ticks"] != wantedTicks || current["executable"] != view["executable"] ||
-                            current["owned_process"] != "true" || ProcessIdentity(current) != "matched")
+                            !new SessionStatus(current).Owned || ProcessIdentity(current) != "matched")
                             return Refuse("session_changed");
                         if (current["state"] == "active" && current["cleanup_complete"] == "false" &&
                             !File.Exists(Path.Combine(directory, "stop-request.yaml")))

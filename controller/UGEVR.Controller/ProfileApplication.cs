@@ -308,8 +308,7 @@ internal static partial class Program
         if (view.GetValueOrDefault("profile_binding") != binding || !Directory.Exists(store.Root))
             throw new InvalidOperationException("Use the original explicit launch store, game and session overlay.");
         var prior = LastCommand(Path.Combine(directory, "command.txt"));
-        if (!LaunchReady(view) || view["injector_status"] != "fresh" || view["process_alive"] != "true" ||
-            view["rendering_active"] != "true" || view["acknowledged_revision"] != Number(prior.Revision) ||
+        if (!new SessionStatus(view).CanChange(Number(prior.Revision)) ||
             prior.Disabled || File.Exists(Path.Combine(directory, "stop-request.yaml")) ||
             !view.ContainsKey("camera_offset") || !view.ContainsKey("render_scale"))
             throw new InvalidOperationException("Expected a fresh active session with no pending commands.");

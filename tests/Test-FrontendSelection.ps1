@@ -4,44 +4,14 @@ $ErrorActionPreference = 'Stop'
 $frontend = (Resolve-Path -LiteralPath $FrontendPath).Path
 $folder = Join-Path ([IO.Path]::GetTempPath()) ("UGEVR selection " + [guid]::NewGuid().ToString('N'))
 $previousHome = $env:UGEVR_FRONTEND_HOME
-$current = Get-Process -Id $PID
-$session = [ordered]@{
-    schema_version='1'; run_id=[guid]::NewGuid().ToString(); state='active'; executable=$current.Path
-    process_id="$PID"; process_start_utc_ticks="$($current.StartTime.ToUniversalTime().Ticks)"
-    owned_process='true'; last_error=''; cleanup_complete='false'
-}
-$heartbeat = [ordered]@{
-    schema_version='1'; run_id=$session.run_id; process_id="$PID"; engine_ready='true'
-    runtime='openvr'; runtime_ready='true'; rendering_active='false'; acknowledged_revision='0'; submitted_pairs='0'
-}
+. "$PSScriptRoot/SessionFixture.ps1"
 $selection=@('wait-session','--session-dir',$folder,'--exe',$current.Path)
 $identity=@('--expected-run-id',$session.run_id,'--process-id',"$PID",'--process-start-utc-ticks',$session.process_start_utc_ticks)
-function Write-Receipt($Name, $Fields) {
-    $lines = foreach ($field in $Fields.GetEnumerator()) {
-        "$($field.Key): " + (ConvertTo-Json -Compress -InputObject $field.Value)
-    }
-    Set-Content -LiteralPath "$folder/fixture.tmp" -Value $lines -Encoding utf8NoBOM
-    [IO.File]::Move("$folder/fixture.tmp", "$folder/$Name.yaml", $true)
-}
-function Assert-Contains($Output, $Expected) {
-    foreach ($item in $Expected) {
-        if (!$Output.Contains($item)) { throw "Expected '$item' in $Output" }
-    }
-}
 function Test-Selection($Arguments, $Code, $Expected) {
     $out = '' | & $frontend @Arguments | Out-String
     if ($LASTEXITCODE -ne $Code) { throw "Expected exit $Code, got $LASTEXITCODE in $out" }
     Assert-Contains $out $Expected
     if ($Code -and $out.Contains('Selected game session.')) { throw "False selection in $out" }
-}
-function Read-Until($Child, $Prefix) {
-    $lines = @()
-    do {
-        $line=$Child.StandardOutput.ReadLineAsync().WaitAsync([TimeSpan]::FromSeconds(10)).GetAwaiter().GetResult()
-        if ($null -eq $line) { throw "Missing prompt '$Prefix' in $lines" }
-        $lines += $line
-    } until ($line.StartsWith($Prefix))
-    return $lines -join "`n"
 }
 try {
     $env:UGEVR_FRONTEND_HOME=Join-Path $folder 'isolated-preferences'
@@ -51,18 +21,13 @@ try {
     Test-Selection ($selection + @('--timeout-seconds','1')) 4 @('Session selection timed out.', 'waiting_for_session')
     if (Test-Path -LiteralPath $folder) { throw 'Waiting created the target directory' }
 
-    $start = [Diagnostics.ProcessStartInfo]::new($frontend)
-    foreach ($item in ($selection + $identity + @('--timeout-seconds','10'))) { $start.ArgumentList.Add($item) }
-    $start.UseShellExecute=$false
-    $start.RedirectStandardInput=$true
-    $start.RedirectStandardOutput=$true
-    $child=[Diagnostics.Process]::Start($start)
+    $child=Start-FrontendPrompt ($selection + $identity + @('--timeout-seconds','10'))
     try {
-        $null=Read-Until $child 'Waiting up to 10 seconds'
+        $null=Read-Prompt $child 'Waiting up to 10 seconds'
         $null=New-Item -ItemType Directory -Path $folder
         Write-Receipt session $session
         Write-Receipt injector-status $heartbeat
-        $view=Read-Until $child 'R refreshes'
+        $view=Read-Prompt $child 'R refreshes'
         Assert-Contains $view @('Selected game session.',$session.run_id,'Runtime ready true','Rendering     false',
             'Pairs so far  0','Stream        unavailable','Headset image unverified')
         $session.run_id=[guid]::NewGuid().ToString()

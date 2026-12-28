@@ -256,8 +256,7 @@ internal static partial class Program
                 if (view.GetValueOrDefault("failure_kind") == "initialization")
                 { view["operation_result"] = "initialization_failed"; FlatYaml.Print(view); return 3; }
                 if (view["state"] is "failed" or "stopped") { FlatYaml.Print(view); return 3; }
-                if (LaunchReady(view) && (!waitForRender ||
-                    (view["rendering_active"] == "true" && ulong.TryParse(view.GetValueOrDefault("submitted_pairs"), out var pairs) && pairs > 0)))
+                if (new SessionStatus(view).Ready(waitForRender))
                 { FlatYaml.Print(view); return 0; }
                 await Task.Delay(100, Cancellation.Token);
             }
@@ -270,18 +269,6 @@ internal static partial class Program
             throw;
         }
     }
-    // Live injector flags can become ready before the supervisor persists active.
-    // Decide and print from one view; status never promotes durable session state.
-    private static bool LaunchReady(Dictionary<string,string> view) =>
-        view.GetValueOrDefault("state") == "active" && view.GetValueOrDefault("engine_ready") == "true" && view.GetValueOrDefault("runtime_ready") == "true";
-
-    // A live command acknowledgement can race the supervisor's 200 ms state write.
-    // Prefer a subsequent coherent receipt without upgrading the persisted state.
-    private static bool AwaitSupervisor(Dictionary<string,string> view) =>
-        view["state"] == "waiting_for_injector" && view["injector_status"] == "fresh" &&
-        view["engine_ready"] == "true" && view["runtime_ready"] == "true" &&
-        view.GetValueOrDefault("failure_kind") != "initialization";
-
     private static ProcessStartInfo SelfStart()
     {
         var executable = Environment.ProcessPath ?? throw new InvalidOperationException("Cannot locate controller runtime.");
@@ -401,7 +388,7 @@ internal static partial class Program
                         session["state"] = "failed"; session["failure_kind"] = "initialization";
                         session["initialization_error"] = view["initialization_error"]; session["last_error"] = view["initialization_error"];
                     }
-                    else session["state"] = view["runtime_ready"] == "true" && view["engine_ready"] == "true" ? "active" : "waiting_for_injector";
+                    else session["state"] = new SessionStatus(view).RuntimeReady ? "active" : "waiting_for_injector";
                 }
                 if (session["state"] == "active" && quickProfiles != null &&
                     (quickProfileOperation == null || quickProfileOperation.IsCompleted))
@@ -645,7 +632,7 @@ internal static partial class Program
             { view["injector_status"] = "stale"; return view; }
             foreach (var boolean in new[] { "engine_ready", "runtime_ready", "rendering_active" })
                 if (producer.GetValueOrDefault(boolean) is not ("true" or "false")) throw new FormatException("Invalid injector boolean: " + boolean);
-            if (!long.TryParse(producer.GetValueOrDefault("acknowledged_revision"), out var ack) || ack < 0 || !ulong.TryParse(producer.GetValueOrDefault("submitted_pairs"), out _)) throw new FormatException("Invalid injector counter.");
+            if (!long.TryParse(producer.GetValueOrDefault("acknowledged_revision"), out var ack) || ack < 0 || !new SessionStatus(producer).TryReadPairs(out _)) throw new FormatException("Invalid injector counter.");
             if (producer.TryGetValue("cancelled_revision", out var cancelled))
             {
                 if (!long.TryParse(cancelled, NumberStyles.None, CultureInfo.InvariantCulture, out var revision) || revision <= ack)
@@ -965,31 +952,16 @@ internal static partial class Program
             var prior = LastCommand(path);
             if (guarded && o.Required("expected-command-revision") != Number(prior.Revision))
                 throw new InvalidOperationException("Command changed. Review current status before retrying.");
-            if (guarded && enabled)
-            {
-                var view = View(directory, locked);
-                if (locked["owned_process"] != "true" || prior.Disabled != guardedResume || !LaunchReady(view) || view["injector_status"] != "fresh" ||
-                    view["rendering_active"] != (guardedResume ? "false" : "true") || view["acknowledged_revision"] != Number(prior.Revision))
-                    throw new InvalidOperationException("Guarded changes require an owned session in the expected rendering state and no pending command.");
-            }
             if (enabled && prior.Disabled && prior.Revision > queuedAt)
                 throw new InvalidOperationException("A disable superseded the queued enable. Retry explicitly to resume.");
             if (enabled && File.Exists(Path.Combine(directory, "stop-request.yaml")))
                 throw new InvalidOperationException("Cannot enable a stopping session.");
-            if (extension != null)
+            if ((guarded && enabled) || extension != null || panelPlacement != null)
             {
                 var view = View(directory, locked);
-                if (locked["owned_process"] != "true" || prior.Disabled || !LaunchReady(view) ||
-                    view["injector_status"] != "fresh" || view["rendering_active"] != "true" ||
-                    view["acknowledged_revision"] != Number(prior.Revision))
-                    throw new InvalidOperationException("Live extensions require an active owned session with no pending command.");
-            }
-            if (panelPlacement != null)
-            {
-                var view = View(directory, locked);
-                if (prior.Disabled || view["injector_status"] != "fresh" ||
-                    view["rendering_active"] != "true" || !view.ContainsKey("panel_placement") ||
-                    view["acknowledged_revision"] != Number(prior.Revision))
+                if (prior.Disabled != guardedResume || !new SessionStatus(view).CanChange(Number(prior.Revision), guardedResume))
+                    throw new InvalidOperationException("Guarded changes require an owned session in the expected rendering state and no pending command.");
+                if (panelPlacement != null && !view.ContainsKey("panel_placement"))
                     throw new InvalidOperationException("Panel placement requires a rendering session with placement support and no pending command.");
             }
             if (quickReview != null)
@@ -1045,7 +1017,7 @@ internal static partial class Program
                     // Stop's internal drain should return immediately. For public commands
                     // keep the last matching receipt if a later observation is unavailable.
                     if (!emit && quickReview == null) return 0;
-                    for (int retry = 0; !waitForRender && retry < 5 && AwaitSupervisor(view) &&
+                    for (int retry = 0; !waitForRender && retry < 5 && new SessionStatus(view).AwaitSupervisor &&
                          DateTime.UtcNow.AddMilliseconds(100) < deadline; ++retry)
                     {
                         await Task.Delay(100, Cancellation.Token);
@@ -1072,7 +1044,8 @@ internal static partial class Program
                         throw new InvalidOperationException("Acknowledged tracking settings do not match command.");
                     if (waitForRender)
                     {
-                        var pairs = ulong.Parse(view["submitted_pairs"], CultureInfo.InvariantCulture);
+                        var status = new SessionStatus(view);
+                        if (!status.TryReadPairs(out var pairs)) throw new FormatException("Invalid stereo pair count.");
                         if (!pairsAtAck.HasValue)
                         {
                             // The first matching heartbeat can still describe the
@@ -1080,7 +1053,7 @@ internal static partial class Program
                             pairsAtAck = pairs;
                             enableLease!.Dispose();
                         }
-                        else if (LaunchReady(view) && view["rendering_active"] == "true" && pairs > pairsAtAck.Value)
+                        else if (status.Connected && status.Rendering && pairs > pairsAtAck.Value)
                             return Finish(view, "acknowledged", 0);
                     }
                     else return Finish(view, "acknowledged", 0);

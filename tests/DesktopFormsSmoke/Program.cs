@@ -128,11 +128,11 @@ static class DesktopFormsSmoke
             ["run_id"] = Guid.NewGuid().ToString("D"), ["executable"] = Path.Combine(root, "Synthetic.exe"),
             ["process_id"] = "42", ["process_start_utc_ticks"] = "1",
             ["state"] = "active", ["owned_process"] = "true", ["process_identity"] = "matched",
-            ["injector_status"] = "fresh", ["runtime_ready"] = "true", ["rendering_requested"] = "true",
+            ["injector_status"] = "fresh", ["engine_ready"] = "true", ["runtime_ready"] = "true", ["rendering_requested"] = "true",
             ["last_command_revision"] = "4", ["acknowledged_revision"] = "3", ["cancelled_revision"] = "4"
         };
         foreach (var (key, replacement) in new[] {
-            ("cancelled_revision", ""), ("last_command_revision", "5"), ("acknowledged_revision", "4"),
+            ("engine_ready", "false"), ("cancelled_revision", ""), ("last_command_revision", "5"), ("acknowledged_revision", "4"),
             ("injector_status", "stale"), ("process_identity", "creation_time_mismatch"), ("rendering_requested", "false")
         })
         {
@@ -572,6 +572,7 @@ static class DesktopFormsSmoke
                     string run = Guid.NewGuid().ToString("D");
                     var view = new Dictionary<string, string> {
                         ["run_id"] = run, ["state"] = "active", ["injector_status"] = "fresh",
+                        ["owned_process"] = "true", ["process_identity"] = "matched", ["engine_ready"] = "true", ["runtime_ready"] = "true",
                         ["acknowledged_revision"] = "2", ["last_command_revision"] = "2", ["rendering_active"] = "true",
                         ["injector_sample_utc_ticks"] = now.Ticks.ToString()
                     };
