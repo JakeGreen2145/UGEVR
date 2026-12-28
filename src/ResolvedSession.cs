@@ -48,6 +48,7 @@ namespace Ugevr
                 RuntimeSettings.Read("UGEVR_SESSION_DIRECTORY", read), read)
         {
             Srp = srp;
+            RefreshPipeline(UnityPipelineAccess.GetPipeline);
             FrameStandalone = RuntimeSettings.OptIn("UGEVR_FRAME_STANDALONE", read);
             if (FrameStandalone)
             {
@@ -84,6 +85,24 @@ namespace Ugevr
             Adaptive = !v5 && Preset != FoveatedRenderingPreset.Off && SrpVrsPolicyWiring.IsEnabled(configured, read);
         }
 
+        bool pipelineSampled;
+
+        // Classifying an asset inspects its assembly. Only do that on identity
+        // changes, never on the steady-state frame path.
+        internal bool RefreshPipeline(Func<object> getter)
+        {
+            object asset = null;
+            bool available = getter != null && UnityPipelineAccess.TryRead(getter, out asset);
+            if (pipelineSampled && Pipeline.Available == available && ReferenceEquals(Pipeline.Asset, asset)) return false;
+            pipelineSampled = true;
+            var kind = available ? SrpPipelineClassifier.ClassifyAsset(asset) : RenderPipelineKind.CustomSrp;
+            Pipeline = new PipelineCapabilities(asset, kind, available);
+            if (hiddenAreaRequested.HasValue) BindHiddenArea(hiddenAreaRequested.Value);
+            if (log != null) log("SESSION_PIPELINE route=" + Route.Name + " kind=" +
+                (available ? kind.ToString() : "unavailable"));
+            return true;
+        }
+
         internal void ReportPipeline(SrpCoordinatorRuntimeHost host, bool changed = false)
         {
             bool active = host != null && host.Active;
@@ -96,13 +115,15 @@ namespace Ugevr
                 changed ? "pipeline_changed" : "hook_unavailable");
         }
 
-        internal void ReportVrs(bool available, bool srp, bool adaptive)
+        internal void ReportVrs(bool available, bool adaptive)
         {
+            available &= Pipeline.Supported;
             Record(SessionFeature.Vrs, Preset != FoveatedRenderingPreset.Off, available,
-                Route.Name == SessionRoute.V5 ? "unity_v5_scene_command_list_unavailable" : "d3d11_host_unavailable");
-            Record(SessionFeature.ExtendedVrs, ExtendedPasses, available && !srp,
-                srp ? "requires_builtin" : "vrs_unavailable");
-            Record(SessionFeature.AdaptiveVrs, Adaptive, adaptive,
+                Route.Name == SessionRoute.V5 ? "unity_v5_scene_command_list_unavailable" :
+                !Pipeline.Supported ? Pipeline.Refusal : "d3d11_host_unavailable");
+            Record(SessionFeature.ExtendedVrs, ExtendedPasses, available && Pipeline.IsBuiltIn,
+                !Pipeline.IsBuiltIn ? "requires_builtin" : "vrs_unavailable");
+            Record(SessionFeature.AdaptiveVrs, Adaptive, available && adaptive,
                 available ? "srp_policy_unavailable" : "vrs_unavailable");
         }
 

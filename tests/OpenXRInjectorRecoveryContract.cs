@@ -22,6 +22,13 @@ namespace Valve.VR
 
 namespace Ugevr
 {
+    internal sealed partial class ResolvedSession
+    {
+        internal static ResolvedSession BuiltIn(SessionRoute route, Action<string> log)
+        {
+            return new ResolvedSession(route, log) { Pipeline = new PipelineCapabilities(null, RenderPipelineKind.BuiltIn, true) };
+        }
+    }
     enum VrQualityPreset { Off }
     struct VrPerformanceConfig
     {
@@ -78,11 +85,9 @@ namespace UnityEngine
 
 public partial class Injector : UnityEngine.Object
 {
-    sealed class CameraPass { internal RenderPipelineKind Pipeline { get; set; } }
-    readonly CameraPass srpCamera = null;
     readonly EngineCallbacks callbacks = new EngineCallbacks();
 
-    ResolvedSession ResolveSession(SessionRoute route) { return new ResolvedSession(route, Logger.LogInfo); }
+    ResolvedSession ResolveSession(SessionRoute route) { return ResolvedSession.BuiltIn(route, Logger.LogInfo); }
     int openVrStarts, openVrStops;
     void StartOpenVr() { ++openVrStarts; }
     void RetireOpenVr(bool final) { ++openVrStops; }

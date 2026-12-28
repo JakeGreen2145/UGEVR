@@ -5,7 +5,30 @@ namespace Ugevr
     internal enum InputAdmission { Off, Enabled, NoBridge, NoActions, GripInUse }
     internal enum SessionFeature { Pacing, Desktop, HiddenArea, Coordinator, Culling, Shadows, SingleContext, Vrs,
         AdaptiveVrs, ExtendedVrs, DepthMotion, SpaceWarp, DynamicResolution, Quality, Portal,
-        Input, Poses, Haptics, Profiles, Comfort, WeaponMount, Height, Pointer, FrameHud, HdrpProfile, HdrpSinglePass, HdrpMultiPass, Count }
+        Input, Poses, Haptics, Profiles, Comfort, WeaponMount, Height, Pointer, FrameHud, HdrpProfile, HdrpSinglePass, HdrpMultiPass, HdrpMotionBlurSuppression, Count }
+
+    // The live asset can change with quality level even when the camera adapter
+    // is unchanged. A failed read must never enable Built-in-only work.
+    internal struct PipelineCapabilities
+    {
+        internal readonly object Asset;
+        internal readonly RenderPipelineKind Kind;
+        internal readonly bool Available;
+
+        internal PipelineCapabilities(object asset, RenderPipelineKind kind, bool available)
+        {
+            Asset = asset;
+            Kind = kind;
+            Available = available;
+        }
+
+        internal bool IsBuiltIn { get { return Available && Kind == RenderPipelineKind.BuiltIn; } }
+        internal bool Supported
+        {
+            get { return Available && (IsBuiltIn || Kind == RenderPipelineKind.Universal || Kind == RenderPipelineKind.HighDefinition); }
+        }
+        internal string Refusal { get { return Available ? "unsupported_pipeline" : "pipeline_unavailable"; } }
+    }
 
     // Admission outcomes, not per-frame telemetry. Cache only stable identifiers
     // for heartbeat publication. No paths or exception text cross this boundary.
@@ -17,11 +40,19 @@ namespace Ugevr
         internal readonly SessionRoute Route;
         internal readonly string LaunchId, Directory;
         string summary;
+        internal PipelineCapabilities Pipeline { get; private set; }
+        bool? hiddenAreaRequested;
         internal bool HiddenArea { get; private set; }
 
         internal void BindHiddenArea(bool requested)
         {
-            HiddenArea = Record(SessionFeature.HiddenArea, requested, true, null);
+            hiddenAreaRequested = requested;
+            HiddenArea = Record(SessionFeature.HiddenArea, requested, Pipeline.Supported, Pipeline.Refusal);
+        }
+
+        internal void ReportHiddenArea(string refusal)
+        {
+            if (HiddenArea) Record(SessionFeature.HiddenArea, true, refusal == null, refusal);
         }
 
         internal ResolvedSession(SessionRoute route, Action<string> log, string launchId = null, string directory = null, Func<string, string> read = null)

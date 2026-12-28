@@ -44,8 +44,10 @@ public partial class Injector
             profile?.EnsureSessionQuality();
             using (profile == null ? default(HdrpVrFrameProfile.Scope) : profile.Begin(camera))
             {
+                var layout = owner.hdrpRenderer;
                 bool paired = TryRenderHdrp(left, right);
-                if (!OwnsTargets(left, right)) return false;
+                if (!OwnsTargets(left, right) || (layout != null && !UnityPipelineAccess.IsCurrent(owner.resolved.Pipeline.Asset)))
+                    return false;
                 topDown = paired;
                 if (paired)
                 {
@@ -76,9 +78,10 @@ public partial class Injector
                     ref eyeClip, farClip, measurePair, restore.RecordOwnedEyePose)) return true;
                 if (renderer.Ready || !ReferenceEquals(renderer, owner.hdrpRenderer)) return false;
                 owner.ReleaseHdrpRenderer();
-                owner.resolved.Record(renderer is HdrpSinglePassStereo ? SessionFeature.HdrpSinglePass :
+                owner.resolved.Record(renderer.SinglePass ? SessionFeature.HdrpSinglePass :
                     SessionFeature.HdrpMultiPass, true, false, "render_fault");
-                if (!owner.hdrpMultiPassFallbackAllowed || !OwnsTargets(left, right)) return false;
+                if (!owner.hdrpMultiPassFallbackAllowed || !OwnsTargets(left, right) ||
+                    !UnityPipelineAccess.IsCurrent(owner.resolved.Pipeline.Asset)) return false;
                 owner.InstallMultiPass();
             }
             return false;
@@ -240,7 +243,7 @@ public partial class Injector
 
         internal StereoFrameExecutor BeginFrame()
         {
-            owner.ValidatePipeline();
+            owner.PrepareStereoCamera(camera);
             var host = owner.srpCoordinator;
             if (host == null || !host.Active) return default;
             bool geometry = host.ShadowBridgeReady || host.CullBridgeReady;

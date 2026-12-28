@@ -78,6 +78,7 @@ public partial class Injector
             tracking=new TrackingReacquisition(5,true);
         session.EnableCalibrationReporting();
         cameras=new CameraLifetime(renderActivity);
+        cameras.Releasing += RestoreStereoCamera;
         if (motion.Enabled) cameras.Releasing += SuspendMotion;
         viewport=BindViewport();
         session.UseBackgroundFiles();

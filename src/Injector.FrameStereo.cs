@@ -6,7 +6,7 @@ using UnityEngine;
 public partial class Injector
 {
     [DllImport("UnityVRRenderBridge", CallingConvention = CallingConvention.Cdecl)] static extern void SetEyeTextureTopDown(int topDown);
-    IHdrpStereoRenderer hdrpRenderer;
+    HdrpXrLayout hdrpRenderer;
     HdrpVrFrameProfile hdrpVrProfile;
     internal bool suppressingHudCapture;
     bool eyeTextureTopDownState, hdrpMultiPassFallbackAllowed;
@@ -39,16 +39,18 @@ public partial class Injector
     {
         DisposeFrameStereoRoutes();
         var settings = resolved.Frame;
+        var pipeline = resolved.Pipeline;
+        bool hdrp = pipeline.Supported && pipeline.Kind == RenderPipelineKind.HighDefinition;
         bool profile = settings.Mode != HdrpVrPerformanceMode.Off;
-        if (profile)
+        if (hdrp && profile)
         {
-            hdrpVrProfile = new HdrpVrFrameProfile(settings.Mode, settings.LodBias, m => Logger.LogInfo(m));
+            hdrpVrProfile = new HdrpVrFrameProfile(pipeline.Asset, settings.Mode, settings.LodBias, m => Logger.LogInfo(m));
             if (!hdrpVrProfile.Valid) hdrpVrProfile = null;
         }
         resolved.Record(SessionFeature.HdrpProfile, profile, hdrpVrProfile != null, "profile_unavailable");
         if (!settings.SinglePass && !settings.SharedCull) return;
 
-        var probe = HdrpSinglePassStereo.ProbeCapability(settings.SinglePass, settings.SharedCull);
+        var probe = HdrpXrLayout.ProbeCapability(hdrp ? pipeline.Asset : null, settings.SinglePass, settings.SharedCull);
         var decision = HdrpStereoCapability.Evaluate(probe);
         Logger.LogInfo("HDRP_STEREO_CAPABILITY route=" + decision.Route + " fallback=" + decision.FallbackRoute +
             " reason=" + decision.Reason + " xrMaxViews=" + probe.XrMaxViews +
@@ -58,7 +60,7 @@ public partial class Injector
 
         bool spi = decision.Route == HdrpStereoRoute.SinglePassInstanced;
         if (spi)
-            hdrpRenderer = HdrpSinglePassStereo.TryCreate(resolved.HiddenArea, decision, m => Logger.LogInfo(m));
+            hdrpRenderer = HdrpXrLayout.TryCreate(pipeline.Asset, true, resolved.HiddenArea, m => Logger.LogInfo(m));
         resolved.Record(SessionFeature.HdrpSinglePass, settings.SinglePass, hdrpRenderer != null,
             spi ? "hook_unavailable" : "capability_refused");
         hdrpMultiPassFallbackAllowed = decision.MultiPassAdmitted;
@@ -71,7 +73,7 @@ public partial class Injector
     void InstallMultiPass()
     {
         hdrpMultiPassFallbackAllowed = false;
-        hdrpRenderer = HdrpSharedStereoCull.TryCreate(resolved.HiddenArea, m => Logger.LogInfo(m));
+        hdrpRenderer = HdrpXrLayout.TryCreate(resolved.Pipeline.Asset, false, resolved.HiddenArea, m => Logger.LogInfo(m));
         resolved.Record(SessionFeature.HdrpMultiPass, true, hdrpRenderer != null, "hook_unavailable");
     }
 
@@ -100,7 +102,7 @@ public partial class Injector
         eyeTextureTopDownState = topDown;
     }
 
-    bool RenderHdrp(IHdrpStereoRenderer renderer, Camera camera, StereoOptics optics,
+    bool RenderHdrp(HdrpXrLayout renderer, Camera camera, StereoOptics optics,
         RenderTexture left, RenderTexture right, ref EyeNearClipScope eyeClip,
         EyeFarClipLimit.Pair farClip, bool measurePair, Action recordOwnedPose)
     {

@@ -79,7 +79,9 @@ public partial class Injector
     partial void BindOpenXrPipeline(ref IOpenXRSrpEyes pipeline, ref EyeClipLimits clips)
     {
         clips = BindEyeClips(null, false, out _);
-        if (ViewmodelPass.BuiltIn) return;
+        if (!resolved.Pipeline.Supported)
+            throw new NotSupportedException("OpenXR render pipeline is unavailable or unsupported.");
+        if (resolved.Pipeline.IsBuiltIn) return;
         viewport = BindViewport();
         srpCamera = BindCameraPass();
         pipeline = new OpenXrSrpEyes(srpCamera);

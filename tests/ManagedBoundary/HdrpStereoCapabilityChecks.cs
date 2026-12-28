@@ -6,6 +6,7 @@ internal static class HdrpStereoCapabilityChecks
 {
     internal static void Run(Action<bool, string> assert)
     {
+        CheckLayoutOwnership(assert);
         var hybridInput = new HdrpStereoProbeInput
         {
             IsUnity6 = true,
@@ -199,6 +200,56 @@ internal static class HdrpStereoCapabilityChecks
             "New capture on frame 18 presents on next stereo submission at frame 19");
         assert(!HdrpStereoCapability.ShouldPresentHudUpdate(26, 18, 18, 6, true, out hide) && hide,
             "Stale capture beyond interval+2 hides cleanly");
+    }
+
+    static void CheckLayoutOwnership(Action<bool, string> assert)
+    {
+        var left = new object();
+        var right = new object();
+        var layout = new object();
+        foreach (bool singlePass in new[] { true, false })
+        {
+            int transferred = 0, released = 0;
+            bool failRight = false;
+            var lease = new XrLayoutPasses(singlePass, (target, pass) =>
+            {
+                if (target != layout || pass != (transferred == 0 ? left : right))
+                    throw new InvalidOperationException("XR pass order or owner changed");
+                if (failRight && pass == right) throw new ApplicationException();
+                ++transferred;
+            }, pass => released = released * 10 + (pass == left ? 1 : 2));
+
+            using (lease)
+            {
+                lease.Own(left);
+                if (!singlePass) lease.Own(right);
+            }
+            assert(released == (singlePass ? 1 : 21), "Missing XR callback releases unregistered passes in reverse order");
+            released = 0;
+            using (lease)
+            {
+                lease.Own(left);
+                if (!singlePass) lease.Own(right);
+                lease.Register(layout);
+                lease.Register(layout);
+                assert(lease.Complete && transferred == (singlePass ? 1 : 2), "XRLayout owns each pass once");
+            }
+            assert(!lease.Complete && released == 0, "Recycling an XR pair leaves Unity-owned passes alone");
+            if (singlePass) continue;
+            transferred = 0;
+            failRight = true;
+            try
+            {
+                using (lease)
+                {
+                    lease.Own(left);
+                    lease.Own(right);
+                    lease.Register(layout);
+                }
+            }
+            catch (ApplicationException) { }
+            assert(transferred == 1 && released == 2, "Failed second AddPass releases only the unregistered eye");
+        }
     }
 
     static void ApplyNearClipByRef(ref EyeNearClipScope scope)

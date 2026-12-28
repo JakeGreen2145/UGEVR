@@ -80,6 +80,7 @@ public partial class Injector
 
         var pair = new OpenVrFrame(this, selection);
         var optics = new StereoOptics(system);
+        RestoreStereoCamera();
         var pass = new PortalEyes { pair = pair, camera = camera, portal = portal };
         portal?.Track(head, poseCommands.RecenterRevision);
         float near = camera.nearClipPlane, far = camera.farClipPlane;

@@ -167,6 +167,19 @@ static class HiddenAreaMeshChecks
             check(camera.Clean && current.Disposed && current.Mesh.Destroyed && current.Material.Destroyed &&
                 current.Material.shader.Destroyed, "teardown while attached");
         }
+        using (pass.Begin(camera, target, 0))
+        {
+            bool refused = false;
+            try { pass.RebindPipeline(RenderPipelineKind.HighDefinition, true); }
+            catch (InvalidOperationException) { refused = true; }
+            check(refused && !camera.Clean, "Pipeline changes cannot interrupt an active mask lease");
+        }
+        pass.RebindPipeline(RenderPipelineKind.CustomSrp, false);
+        int queries = runtime.Queries;
+        using (pass.Begin(camera, target, 0)) check(camera.Clean && runtime.Queries == queries, "Unsupported pipeline suspends mask reads");
+        pass.RebindPipeline(RenderPipelineKind.BuiltIn, true);
+        using (pass.Begin(camera, target, 0)) check(!camera.Clean, "Mask resumes on the replacement pipeline");
+        pass.Dispose();
         camera.ThrowOnGBuffer = true;
         using (pass.Begin(camera, target, 0)) check(camera.Clean, "partial attachment rolls back");
         pass.Dispose();

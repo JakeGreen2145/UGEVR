@@ -312,9 +312,29 @@ public partial class Injector : BaseUnityPlugin
 
     partial void ValidatePipeline()
     {
+        RefreshPipelineServices();
         if (srpStereoReuse == null || srpStereoReuse.ValidateOrDisposeOnPipelineSwap()) return;
         srpStereoReuse = null;
         resolved.ReportPipeline(srpCoordinator, changed: true);
+    }
+
+    void ReleaseCameraPasses()
+    {
+        RestoreStereoCamera();
+        try { srpCamera?.Dispose(); }
+        finally { ReleaseSecondaryEye(); }
+    }
+
+    void ReleaseSecondaryEye()
+    {
+        var secondaryToDispose = srpSecondaryEye;
+        srpSecondaryEye = null;
+        srpSecondaryEyeKind = RenderPipelineKind.BuiltIn;
+        if (secondaryToDispose != null)
+        {
+            try { secondaryToDispose.Dispose(); }
+            catch (Exception error) { Logger.LogError("SRP secondary eye disposal failed: " + error); }
+        }
     }
 
     void DisposeSrpCoordinator()
@@ -342,14 +362,7 @@ public partial class Injector : BaseUnityPlugin
             try { sessionToDispose.Dispose(); }
             catch (Exception error) { Logger.LogError("SRP single-context session disposal failed: " + error); }
         }
-        var secondaryToDispose = srpSecondaryEye;
-        srpSecondaryEye = null;
-        srpSecondaryEyeKind = RenderPipelineKind.BuiltIn;
-        if (secondaryToDispose != null)
-        {
-            try { secondaryToDispose.Dispose(); }
-            catch (Exception error) { Logger.LogError("SRP secondary eye disposal failed: " + error); }
-        }
+        ReleaseSecondaryEye();
         var reuseToDispose = srpStereoReuse;
         srpStereoReuse = null;
         if (reuseToDispose != null)
@@ -1037,8 +1050,7 @@ public partial class Injector : BaseUnityPlugin
             SuspendAuthoringSessionCommands();
             ClosePoseHost();
         }
-        srpCamera?.Dispose();
-        if(srpSecondaryEye!=null) { srpSecondaryEye.Dispose(); srpSecondaryEye=null; srpSecondaryEyeKind=RenderPipelineKind.BuiltIn; }
+        ReleaseCameraPasses();
         if(outerTaa!=null)
         {
             try { outerTaa.Dispose(); }
@@ -1310,8 +1322,7 @@ public partial class Injector : BaseUnityPlugin
             SuspendMotion();
             ResetPanel();
             if(runtimePacing!=null) runtimePacing.Suspend();
-            srpCamera?.Dispose();
-            if(srpSecondaryEye!=null) { srpSecondaryEye.Dispose(); srpSecondaryEye=null; srpSecondaryEyeKind=RenderPipelineKind.BuiltIn; }
+            ReleaseCameraPasses();
             if(outerTaa!=null) outerTaa.Dispose();
             phase=0;
             if (session!=null) session.LastError="camera: "+(viewport!=null?viewport.Failure:
@@ -1323,8 +1334,7 @@ public partial class Injector : BaseUnityPlugin
         if (session!=null && session.LastError.Length>0 && session.LastError.StartsWith("camera: ", StringComparison.Ordinal)) session.LastError="";
         if (selection!=pendingCamera)
         {
-            srpCamera?.Dispose();
-            if(srpSecondaryEye!=null) { srpSecondaryEye.Dispose(); srpSecondaryEye=null; srpSecondaryEyeKind=RenderPipelineKind.BuiltIn; }
+            ReleaseCameraPasses();
             if(session!=null) session.CameraSelected(camera.GetInstanceID(),generation,frameId,submittedPairs);
             Logger.LogInfo("CAMERA selected="+camera.name+" depth="+camera.depth);
         }
@@ -1429,6 +1439,7 @@ public partial class Injector : BaseUnityPlugin
 
     void RenderStereoPair(Camera camera, long selection, RigidPose head, bool captureHud, DesktopLayoutFlush desktopFlush)
     {
+        ValidatePipeline();
         if(hierarchyProbe!=null) hierarchyProbe.Tick(capturesEnabled && compareHierarchyInventory,gameObject,Time.frameCount,DateTime.UtcNow,Stopwatch.GetTimestamp());
         var taa=outerTaa==null?null:outerTaa.Select(camera,generation,frameId,eyes[0].width,eyes[0].height);
         Vector3 basePosition=camera.transform.position;
@@ -1439,14 +1450,15 @@ public partial class Injector : BaseUnityPlugin
         Array.Clear(pairActualEyes,0,2);
         Array.Clear(pairBeforeRenderProjection,0,2);
         var actualEyes=pairActualEyes;
-        var beforeRenderProjection=pairBeforeRenderProjection;
-        long pairStartTicks=Stopwatch.GetTimestamp();
-        string request=captureRequestPath;
-        var poseRequests=cameraPoseCaptureRequests;
-        var poseDiagnostics=cameraPoseDiagnostics;
-        CameraPoseCaptureRequest poseRequest=null;
-        CameraRestorationPoseRecord cameraPoseDetails=null;
-        GuardedCameraFailureRecord guardedFailure=guardedFailureDiagnostics!=null && cameraTransformRestoration==CameraTransformRestoration.GuardedLocal?guardedFailureDiagnostics.Begin(frameId,generation,rendered+1):null;
+        var capture = new PairCapture
+        {
+            Started = Stopwatch.GetTimestamp(),
+            RequestPath = captureRequestPath,
+            Requests = cameraPoseCaptureRequests,
+            Diagnostics = cameraPoseDiagnostics,
+            Failure = guardedFailureDiagnostics != null && cameraTransformRestoration == CameraTransformRestoration.GuardedLocal
+                ? guardedFailureDiagnostics.Begin(frameId, generation, rendered + 1) : null
+        };
         object pairPipeline=null;
         bool desktopReady;
         var work = default(StereoFrameWork);
@@ -1454,20 +1466,11 @@ public partial class Injector : BaseUnityPlugin
         using(BeginInWorldEditor(camera,anchor,head,captureHud))
         try
         {
-        string captureError;
-        bool captureReady=captureWriter.Ready(out captureError) && capturesEnabled;
-        if (!captureHud && overlaySettings.CaptureOverlayCanvases && (captureNativeUiState || overlaySettings.CaptureBeforeUi))
-            captureReady=false;
-        if(captureError!=null) Logger.LogWarning("CAPTURE_WRITE_FAILED "+captureError);
-        poseRequest=poseRequests==null?null:poseRequests.BeforePair(captureReady,poseDiagnostics.Attempts<CameraRestorationPoseDiagnostics.MaximumCaptures);
+        AdmitCapture(ref capture, camera, captureHud, basePosition, baseRotation);
         var pair = new OpenVrFrame(this, selection);
-        string admittedRequest=poseRequest==null?request:poseRequest.RequestPath;
-        bool pairCaptureEnabled=captureReady && (poseRequests==null || poseRequest!=null);
-        // Freeze capture admission before choosing the submit event. Late files
-        // stay on disk until a pair that retains its textures for event 2.
-        if((steadyStatePose || refineEyeView || captureEyeHierarchy) && pairCaptureEnabled) pairCaptureEnabled=File.Exists(admittedRequest);
-        string[] hierarchy=captureEyeHierarchy && pairCaptureEnabled?new string[2]:null;
-        CaptureRequestAdmission captureAdmission=CaptureRequestAdmission.BeforePair(captureNativeUiState,pairCaptureEnabled,captureHud,admittedRequest,overlaySettings.CaptureBeforeUi);
+        var captureAdmission = capture.Admission;
+        var cameraPoseDetails = capture.Pose;
+        var guardedFailure = capture.Failure;
         bool measurePair=pairTiming.Start!=0 && !captureAdmission.CaptureBeforeUi;
         if(measurePair)
         {
@@ -1477,13 +1480,6 @@ public partial class Injector : BaseUnityPlugin
                 " rightSceneMs="+Number(gpuTimes[2])+" rightUiMs="+Number(gpuTimes[3])+
                 " beforeEyesMs="+Number(gpuTimes[4])+" betweenEyesMs="+Number(gpuTimes[5])+
                 " afterEyesMs="+Number(gpuTimes[6]));
-        }
-        int copiedEyes=0;
-        cameraPoseDetails=poseRequest==null?null:poseDiagnostics.Begin(true,admittedRequest,camera,frameId,basePosition,baseRotation,generation,rendered+1);
-        if(poseRequests!=null && poseRequests.LastError!=cameraPoseAdmissionError)
-        {
-            cameraPoseAdmissionError=poseRequests.LastError;
-            if(!String.IsNullOrEmpty(cameraPoseAdmissionError)) Logger.LogWarning("CAMERA_POSE_CAPTURE_ADMISSION "+cameraPoseAdmissionError+"; request retained, image capture deferred.");
         }
         long inventoryStart=measurePair?Stopwatch.GetTimestamp():0;
         OverlayCanvasScope overlays=captureHud?new OverlayCanvasScope(camera,unitsPerMeter,overlaySettings.OverlayPlaneMeters,overlaySettings.IncludeOverlayLayers,overlaySettings.OverlayWidthMeters,captureLayoutInputs,layoutInputRootRectIds,captureAdmission.CaptureNativeUiState,nativeUiRendererLimit,overlaySettings.PanelClipping,null,captureUiGraphicDetails,rectBuffer,depthSliceOnly:overlaySettings.DepthSlice,screenCameraCanvases:overlaySettings.CaptureScreenCameraCanvases):null;
@@ -1519,16 +1515,16 @@ public partial class Injector : BaseUnityPlugin
         using (var jitter=useDesktopJitter?(eyeJitter ?? (eyeJitter=new EyeJitterScope())).Begin(camera,eyes[0].width,eyes[0].height):null)
         using (var restore=pairCameraState.Begin(camera,cameraPoseDetails,cameraTransformRestoration,guardedFailure,useEyeCullingMatrix))
         using (overlays)
-        using (eyeView=refineEyeView && pairCaptureEnabled?new EyeView(camera,overlays!=null && overlays.DepthSlice && overlays.UiMask!=0 ? overlayCamera : null,srpCamera == null):null)
+        using (eyeView=refineEyeView && capture.Enabled?new EyeView(camera,overlays!=null && overlays.DepthSlice && overlays.UiMask!=0 ? overlayCamera : null,srpCamera == null):null)
         using (var eyeFov=overlaySettings.MatchEyeFov ? pairEyeFov.Begin(camera) : null)
         using (var body=eyeBodyFilter==null?default(EyeBodyFilter.Borrow):eyeBodyFilter.Begin(camera,unitsPerMeter))
         {
             var pass = new OpenVrEyes
             {
                 pair = pair, camera = camera, measurePair = measurePair,
-                pairCaptureEnabled = pairCaptureEnabled, captureAdmission = captureAdmission,
+                pairCaptureEnabled = capture.Enabled, captureAdmission = captureAdmission,
                 overlays = overlays, currentContext = currentContext, restore = restore,
-                cameraPoseDetails = cameraPoseDetails, hierarchy = hierarchy, eyeView = eyeView,
+                cameraPoseDetails = cameraPoseDetails, hierarchy = capture.Hierarchy, eyeView = eyeView,
                 jitter = jitter, eyeFov = eyeFov, taa = taa,
                 eyeClip = eyeClips.NearMeters > 0
                     ? new EyeNearClipScope(camera, eyeClips.NearMeters, unitsPerMeter) : default
@@ -1548,7 +1544,7 @@ public partial class Injector : BaseUnityPlugin
                         pass.PreparePanel();
                         renderedBoth = pass.RenderPair(frame, eyes[0], eyes[1], out topDown);
                     }
-                    copiedEyes = pass.copiedEyes;
+                    capture.CopiedEyes = pass.copiedEyes;
                     if (measurePair) pairTiming.Rendered = Stopwatch.GetTimestamp();
                 }
             }
@@ -1621,82 +1617,9 @@ public partial class Injector : BaseUnityPlugin
         }
         if (overlays!=null && overlays.UnexpectedGeometryChanges>0 && ReportDue()) Report("UI_RENDER_STATE_CHANGED count="+overlays.UnexpectedGeometryChanges+"; inspect appliedEyes/afterRenderEyes before claiming UI stereo correctness.");
         if(measurePair) pairTiming.Restored=Stopwatch.GetTimestamp();
-        if (!TryQueueStereoPair(pair, optics, head, pairCaptureEnabled, measurePair, ref work, topDown)) return;
+        if (!TryQueueStereoPair(pair, optics, head, capture.Enabled, measurePair, ref work, topDown)) return;
         desktopReady=PresentDesktop(pair.Generation, pair.Number);
-        // A producer may still hold capture-request open. A diagnostic file
-        // conflict must not tear down an already submitted stereo session.
-        bool consumeCapture=false;
-        try
-        {
-            consumeCapture=poseRequests==null?captureAdmission.TryConsume(request):
-                poseRequest!=null && poseRequest.TryConsume(captureAdmission,cameraPoseDetails!=null);
-        }
-        catch(Exception error) when (error is IOException || error is UnauthorizedAccessException)
-        {
-            if(!captureDeleteWarning) Logger.LogWarning("CAPTURE_REQUEST_DEFERRED "+error.GetType().Name);
-            captureDeleteWarning=true;
-        }
-        if (consumeCapture)
-        {
-            long readStartTicks=Stopwatch.GetTimestamp();
-            var snapshots=new System.Collections.Generic.List<EyeSnapshot>(7);
-            Texture2D staging=null;
-            captureDeleteWarning=false;
-            if(cameraPoseDetails!=null)cameraPoseDetails.CaptureRequestConsumed=true;
-            try
-            {
-                if(cameraPoseDetails!=null)cameraPoseDetails.EyeCaptureAttempts=1;
-                snapshots.Add(CaptureEye(ref staging,eyes[0],"eye-0"));
-                if(cameraPoseDetails!=null)cameraPoseDetails.EyeCaptureAttempts=2;
-                snapshots.Add(CaptureEye(ref staging,eyes[1],"eye-1"));
-                if(cameraPoseDetails!=null)cameraPoseDetails.EyeCapturesReturned=true;
-                if(copiedEyes==2)
-                {
-                    snapshots.Add(CaptureEye(ref staging,beforeUiEyes[0],"before-ui-0"));
-                    snapshots.Add(CaptureEye(ref staging,beforeUiEyes[1],"before-ui-1"));
-                    if(overlaySettings.CaptureUncroppedUi)
-                    {
-                        snapshots.Add(CaptureEye(ref staging,uncroppedUiEyes[0],"uncropped-ui-0"));
-                        snapshots.Add(CaptureEye(ref staging,uncroppedUiEyes[1],"uncropped-ui-1"));
-                    }
-                    if(captureOpaqueLeft) snapshots.Add(CaptureEye(ref staging,opaqueLeft,"opaque-0"));
-                }
-                else if(captureAdmission.CaptureBeforeUi)
-                    Logger.LogWarning("CAPTURE_BEFORE_UI no separate UI pair at frame="+rendered);
-            }
-            finally
-            {
-                if(staging!=null) Destroy(staging);
-                if(cameraPoseDetails!=null)cameraPoseDetails.Observe("after_eye_captures");
-            }
-            long readEndTicks=Stopwatch.GetTimestamp();
-            bool gameCameraRestored=cameraPoseDetails==null?
-                camera.transform.position==basePosition && camera.transform.rotation==baseRotation:
-                CameraRestorationComparison.Evaluate(camera,basePosition,baseRotation,cameraPoseDetails);
-            if(cameraPoseDetails!=null)cameraPoseDetails.ExistingGameCameraRestored=gameCameraRestored;
-            if(eyeBodyFilter!=null) Logger.LogInfo("EYE_BODY_FILTER frame="+rendered+" status="+eyeBodyFilter.Status);
-            string receipt=CaptureJson(head,rawAnchor,anchor,actualEyes,gameCameraRestored,eyeView,hierarchy,copiedEyes==2 && overlaySettings.CaptureUncroppedUi);
-            try { CameraDiagnostics.Write(evidenceDir,rendered,system,camera,beforeRenderProjection,overlays==null?null:overlays.DiagnosticJson(),captureNearbyRenderers?(float)unitsPerMeter:0); }
-            catch (Exception diagnosticError) { Logger.LogWarning("Capture diagnostics unavailable: "+diagnosticError.Message); }
-            long diagnosticEndTicks=Stopwatch.GetTimestamp();
-            ulong ticket=bitmapDir==null ? 0 : BeginDeferredMirrorCapture(Path.Combine(bitmapDir,"compositor-left-"+rendered+".bmp"),
-                Path.Combine(bitmapDir,"compositor-right-"+rendered+".bmp"),generation,frameId);
-            if(bitmapDir==null)
-                captureWriter.Start(evidenceDir,rendered.ToString(CultureInfo.InvariantCulture),snapshots.ToArray(),receipt);
-            else if(ticket==0) Logger.LogWarning("CAPTURE_WRITE_FAILED mirror capture already pending");
-            else
-            {
-                mirrorQueued=true;
-                GL.IssuePluginEvent(renderEvent,2);
-                captureWriter.Start(evidenceDir,rendered.ToString(CultureInfo.InvariantCulture),snapshots.ToArray(),receipt,ticket);
-            }
-            double ms=1000.0/Stopwatch.Frequency;
-            Logger.LogInfo("CAPTURE_TIMING frame="+rendered+" images="+snapshots.Count+
-                " pairToReadMs="+Number((readStartTicks-pairStartTicks)*ms)+
-                " readbackMs="+Number((readEndTicks-readStartTicks)*ms)+
-                " diagnosticsMs="+Number((diagnosticEndTicks-readEndTicks)*ms)+
-                " enqueueMs="+Number((Stopwatch.GetTimestamp()-diagnosticEndTicks)*ms));
-        }
+        CaptureSubmittedPair(ref capture, camera, basePosition, baseRotation, head, rawAnchor, anchor, eyeView, overlays);
         if (ReportDue())
             Report("VR_FRAME rendered="+rendered+" submitted="+submittedPairs+" frame="+frameId+" generation="+generation+
                 (dynamicEyes==null?"":" eyeRender="+eyes[0].width+"x"+eyes[0].height)+
@@ -1704,21 +1627,8 @@ public partial class Injector : BaseUnityPlugin
         }
         finally
         {
-            work.Dispose();
-            if(guardedFailure!=null)
-            {
-                guardedFailure.PublishAfterPairUnwind();
-                if(!String.IsNullOrEmpty(guardedFailureDiagnostics.LastError))Logger.LogWarning("GUARDED_CAMERA_FAILURE_EVIDENCE "+guardedFailureDiagnostics.LastError+" stage="+guardedFailureDiagnostics.LastFailureStage+" exception_kind="+guardedFailureDiagnostics.LastExceptionKind);
-            }
-            try
-            {
-                if(cameraPoseDetails!=null)
-                {
-                    cameraPoseDetails.Publish();
-                    Logger.LogInfo("CAMERA_RESTORATION_POSE_DIAGNOSTIC attempts="+poseDiagnostics.Attempts+" error="+poseDiagnostics.LastError);
-                }
-            }
-            finally {if(poseRequest!=null)poseRequest.Dispose();}
+            try { work.Dispose(); }
+            finally { FinishCapture(ref capture); }
         }
         if(desktopSuppression!=null && active && !quitting && !draining && desktopReady &&
             cameras.Valid(selection))
@@ -1728,6 +1638,7 @@ public partial class Injector : BaseUnityPlugin
 
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)
     {
+        RestoreStereoCamera();
         frameHud?.Hide();
         hdrpVrProfile?.RestoreSessionQuality();
         if (editorBrowser != null) CancelInWorldGrab();
@@ -1925,63 +1836,7 @@ public partial class Injector : BaseUnityPlugin
     static Orientation Rotation(Quaternion q) { return new Orientation(q.x,q.y,q.z,q.w); }
     static Vector3 Vector(Position p) { return new Vector3((float)p.X,(float)p.Y,(float)p.Z); }
     static Quaternion QuaternionValue(Orientation q) { return new Quaternion((float)q.X,(float)q.Y,(float)q.Z,(float)q.W); }
-    EyeSnapshot CaptureEye(ref Texture2D image,RenderTexture source,string prefix)
-    {
-        var old=RenderTexture.active;
-        try
-        {
-            RenderTexture.active=source;
-            // All targets in a pair use the eye size. The byte[] overload of
-            // GetRawTextureData copies the pixels before the next ReadPixels.
-            if(image==null) image=new Texture2D(source.width,source.height,TextureFormat.RGB24,false);
-            else if(image.width!=source.width || image.height!=source.height)
-                throw new InvalidOperationException("Capture targets must match the eye size.");
-            image.ReadPixels(new Rect(0,0,image.width,image.height),0,0,false);
-            return new EyeSnapshot(prefix,image.width,image.height,image.GetRawTextureData());
-        }
-        finally { RenderTexture.active=old; }
-    }
     static string Number(double value) { return value.ToString("R",CultureInfo.InvariantCulture); }
-    static string VectorJson(Position p) { return "["+Number(p.X)+","+Number(p.Y)+","+Number(p.Z)+"]"; }
-    static string QuaternionJson(Orientation q) { return "["+Number(q.X)+","+Number(q.Y)+","+Number(q.Z)+","+Number(q.W)+"]"; }
-    static string PanelJson(PanelCoverage coverage)
-    {
-        if(coverage.Oblique)
-        {
-            var c=coverage.Corners;
-            return "{\"runs\":"+coverage.Runs.Count+",\"corners\":["+VectorJson(c[0])+","+VectorJson(c[1])+","+
-                VectorJson(c[2])+","+VectorJson(c[3])+"]}";
-        }
-        var p=coverage.Runs[0];
-        return "["+p.Left+","+p.Bottom+","+p.Width+","+p.Height+"]";
-    }
-    string CaptureJson(RigidPose head,RigidPose rawAnchor,RigidPose anchor,RigidPose[] eye,bool restored,EyeView eyeView,string[] hierarchy,bool hasUncroppedUi)
-    {
-        return "{\"evidenceVersion\":2,\"frame\":"+rendered+",\"vrFrameId\":"+frameId+",\"generation\":"+generation+
-            ",\"correlation\":"+session.CaptureCorrelationJson()+
-            (outerTaa==null?"":outerTaa.CaptureJson())+
-            ",\"gameFrame\":"+Time.frameCount+",\"unitsPerMeter\":"+Number(unitsPerMeter)+
-            ",\"poseCompletionWaitMs\":"+poseCompletionWaitMs+",\"poseWaitAttempts\":"+poseWaitAttempts+
-            ",\"poseWaitHits\":"+poseWaitHits+",\"poseWaitTotalMs\":"+Number(poseWaitTotalMs)+
-            ",\"earlyPose\":"+earlyPose.ToString().ToLowerInvariant()+",\"poseRequestFrame\":"+poseRequestFrame+
-            ",\"renderScale\":\""+session.EyeTarget.Scale+"\",\"eyeWidth\":"+eyes[0].width+",\"eyeHeight\":"+eyes[0].height+
-            (hasUncroppedUi?((copiedPanels[0].Oblique || copiedPanels[1].Oblique)?
-                ",\"panelCopyRegionsBottomLeft\":[":",\"panelCopyXYWHBottomLeft\":[")+PanelJson(copiedPanels[0])+","+PanelJson(copiedPanels[1])+"]":"")+
-            ",\"copyPanelOnly\":"+overlaySettings.CopyPanelOnly.ToString().ToLowerInvariant()+
-            ",\"matchEyeFov\":"+overlaySettings.MatchEyeFov.ToString().ToLowerInvariant()+
-            ",\"retainGameTilt\":"+retainGameTilt.ToString().ToLowerInvariant()+
-            ",\"originPosition\":"+VectorJson(origin.Center)+",\"originRotation\":"+QuaternionJson(origin.Rotation)+
-            ",\"originYaw\":"+QuaternionJson(origin.Yaw)+",\"originHorizon\":"+QuaternionJson(origin.Horizon)+
-            ",\"cameraOffsetMm\":["+origin.Offset.Millimeters+"],\"cameraSlot\":\""+origin.Offset.Slot+"\""+
-            ",\"headPosition\":"+VectorJson(head.Position)+",\"headRotation\":"+QuaternionJson(head.Rotation)+
-            (baseMotion==null?"":",\"rawBasePosition\":"+VectorJson(rawAnchor.Position)+",\"rawBaseRotation\":"+QuaternionJson(rawAnchor.Rotation))+
-            ",\"basePosition\":"+VectorJson(anchor.Position)+",\"baseRotation\":"+QuaternionJson(anchor.Rotation)+
-            ",\"eye0Position\":"+VectorJson(eye[0].Position)+",\"eye1Position\":"+VectorJson(eye[1].Position)+
-            ",\"eye0Rotation\":"+QuaternionJson(eye[0].Rotation)+",\"eye1Rotation\":"+QuaternionJson(eye[1].Rotation)+
-            (eyeView==null?"":eyeView.Json())+
-            (hierarchy==null?"":",\"eyeHierarchy\":["+hierarchy[0]+","+hierarchy[1]+"]")+
-            ",\"gameCameraRestored\":"+restored.ToString().ToLowerInvariant()+"}";
-    }
     bool KeyPressed(KeyCode code,string key)
     {
         if (getKeyDownCode!=null)
