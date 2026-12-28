@@ -17,7 +17,7 @@ public partial class Injector
     partial void ValidateOpenXrHooks();
     partial void RecordFrameSubmission();
     partial void PublishFrameStatus(bool activePair, string error, bool closing);
-    partial void SelectPairedActions(string loader, string[] args);
+    partial void SelectPairedActions(string[] args);
     partial void StartPairedActions();
     partial void CheckLocalActionOwner();
     partial void DeliverPairedActions(OpenXRD3D11Scheduler.Pass pass);
@@ -33,7 +33,7 @@ public partial class Injector
             launch = new SessionRoute(args);
 #if !UGEVR_V5_MONO
             SelectFrameRuntime(launch.PathToLoader, launchDirectory);
-            SelectPairedActions(launch.PathToLoader, args);
+            SelectPairedActions(args);
 #endif
         }
         catch (Exception error)
@@ -391,15 +391,7 @@ public partial class Injector
         ShutdownNativeInputHost("v5_mono_stop");
         openXrInputSource = null;
 #else
-        if (replacing)
-        {
-            if (openXrInputSource != null) openXrInputSource.Clear();
-        }
-        else
-        {
-            ShutdownNativeInputHost("openxr_stop");
-            openXrInputSource = null;
-        }
+        StopOpenXrNativeInputHost(replacing);
         ShutdownOpenXrDepthMotionHost(replacing ? "openxr_replace" : "openxr_stop");
         StopD3D11Vrs();
         ClosePairedActions(replacing);

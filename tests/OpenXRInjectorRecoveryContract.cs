@@ -61,7 +61,7 @@ public partial class Injector : UnityEngine.Object
         public void CancelStereoFrameWork() { ++Cancels; }
         public void ResetVrPairClock() {}
     }
-    Service openXrInputSource = null, vrsPolicy = null, openXrDepthHost = null;
+    Service vrsPolicy = null, openXrDepthHost = null;
     readonly Service frameTimeTracker = new Service();
     SrpCoordinatorRuntimeHost srpCoordinator = null;
     void InitializeSrpCoordinator() {}
@@ -75,7 +75,7 @@ public partial class Injector : UnityEngine.Object
     void ShutdownOpenXrDepthMotionHost(string reason) {}
     void StopD3D11Vrs() {}
     int serviceStops;
-    void ShutdownNativeInputHost(string reason) { ++serviceStops; }
+    void StopOpenXrNativeInputHost(bool replacing) { if (!replacing) ++serviceStops; }
     void FlushFrameTimeBaseline(long now, bool force) {}
     DesktopRenderSuppression desktopSuppression;
     RuntimePacing runtimePacing;

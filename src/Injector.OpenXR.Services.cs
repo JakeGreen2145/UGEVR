@@ -2,6 +2,35 @@ using System;
 using Ugevr;
 using UnityEngine;
 
+namespace Ugevr
+{
+    internal sealed partial class OpenXRBuiltInOwner
+    {
+        internal Injector MotionOwner { get; set; }
+        internal IntPtr MotionToken { get { return scheduler.ActionToken; } }
+
+        partial void PrepareMotion(OpenXRStereo pair)
+        {
+            if (MotionOwner == null) return;
+            OpenXRD3D11Host.Status status;
+            bool focused = scheduler.Read(out status) && status.SessionState == 5;
+            MotionOwner.PrepareOpenXrUi(pair, origin, focused, ref scale, ref retainTilt);
+            eyes.UiOwner = MotionOwner;
+            eyes.UiSelection = pumpToken;
+            if (MotionOwner.OpenXrMotionEnabled)
+                eyes.MotionAnchor = MotionOwner.PrepareOpenXrMotion(selection.Current, pumpToken, pair, origin, scale, retainTilt, focused);
+        }
+
+        partial void FinishMotion(OpenXRStereo pair)
+        {
+            if (MotionOwner == null) return;
+            MotionOwner.ProtectWorld(left);
+            MotionOwner.ProtectWorld(right);
+            MotionOwner.DrawOpenXrPanel(pair, left, right);
+        }
+    }
+}
+
 public partial class Injector
 {
     OpenXrNativeInputControllerSource openXrInputSource;
@@ -149,6 +178,19 @@ public partial class Injector
 
     void InitializeOpenXrNativeInputHost()
     {
+        if (stopXR) return;
+        StartOpenXrUi();
+        if (stopXR) return;
+        if (motion.Enabled)
+        {
+            openXR.OnCameraRelease(SuspendMotion);
+            if (motion.Controls)
+            {
+                liveXr = new OpenXrMotionRoute(openXR.MotionToken, motion.Haptics);
+                OpenXrHapticsOutput = liveXr;
+                OpenXrSixDofPoseFeed = liveXr.Poses;
+            }
+        }
         if (!TryBeginNativeInput("openxr_resume_retry", out var routing)) return;
         bool hasActionRoute = liveXr != null || (openXR != null && openXR.ActionRoute != null);
         var candidateSource = new OpenXrNativeInputControllerSource();
@@ -166,6 +208,23 @@ public partial class Injector
             Logger.LogInfo, Logger.LogWarning);
         openXrInputSource = nativeInputHost != null ? candidateSource : null;
         if (nativeInputHost != null) AttachInputControllers("openxr", null);
+    }
+
+    void StopOpenXrNativeInputHost(bool replacing)
+    {
+        CloseOpenXrUi(replacing);
+        if (openXR != null) openXR.MotionOwner = null;
+        if (replacing && liveXr == null)
+        {
+            openXrInputSource?.Clear();
+            return;
+        }
+        ShutdownNativeInputHost(replacing ? "openxr_replace" : "openxr_stop");
+        openXrInputSource = null;
+        if (liveXr == null) return;
+        liveXr = null;
+        OpenXrHapticsOutput = null;
+        OpenXrSixDofPoseFeed = null;
     }
 
     internal RigidPose PrepareOpenXrMotion(Camera camera, long selection, OpenXRStereo pair,
