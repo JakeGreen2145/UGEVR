@@ -2,6 +2,7 @@
 #include "UnityD3D12Plugin.h"
 #include "UnityD3D12OpenXRState.h"
 #include "UnityD3D12Producer.h"
+#include "UnityD3D12Mono.h"
 #include "D3D12FoveatedVrsBridge.h"
 #include "OpenVRD3D12Pattern.h"
 #include "UnityD3D12FixtureAllocation.h"
@@ -30,6 +31,7 @@ uintptr_t lastToken;
 uint64_t xrGeneration;
 std::optional<XRState> xr;
 OpenVRLease runtimeLease;
+std::optional<MonoSession> mono;
 #ifdef UGEVR_FIXTURE_SCENE
 // Bounded process-lifetime custody; no retirement or reuse is inferred.
 std::array<OpenVRLease*, SceneWarmupCap + 4> parkedWarmups{};
@@ -219,6 +221,13 @@ Result RenderOpenVR(int id) {
         SceneCompleteExplicitPair(runtime, frame);
     }
 #endif
+    if (mono && owner.context == &*mono && report.left) {
+        mono->submitted = true;
+        runtime->PostPresentHandoff();
+        // Also cover terminal shutdown where focus may never return for
+        // another successful WaitGetPoses.
+        if (!mono->Signal()) return Result::SignalFailed;
+    }
     outcome.status = report.status;
     if (report.left) outcome.left = static_cast<int>(*report.left);
     if (report.right) outcome.right = static_cast<int>(*report.right);
@@ -292,6 +301,14 @@ RenderRequest Request(uint64_t generation, const Stereo* pair, const OpenVRFrame
         status.retirementRequired || status.inFlight != (pair == nullptr) || lastToken == UINTPTR_MAX)
         return {};
     if (pair && (status.ownerPending || probeFrame)) return {};
+    if (mono && pair) {
+        const auto& m = *mono;
+        const auto& staged = m.output.eyes;
+        const auto same = [](Texture a, Texture b) { return a.resource == b.resource && a.state == b.state; };
+        if (!m.compositor || host != &m.vrHost || !frame || pattern || probe || !m.staged ||
+            !same(pair->left, staged.left) || !same(pair->right, staged.right) ||
+            !same(pair->target, staged.target) || !same(pair->secondTarget, staged.secondTarget)) return {};
+    }
     if (probe) {
         if (!frame || !frame->number || !frame->revision || !pair) return {};
         probeFrame = *frame;
@@ -318,6 +335,112 @@ RenderRequest Request(uint64_t generation, const Stereo* pair, const OpenVRFrame
 }
 }
 
+// Use the same ticket sequence and configured queue access as Copy and XR.
+// A separate flush event orders a private signal after Unity reconciles the
+// resource states. An interrupted event retains the Unity fence as fallback.
+namespace {
+void UNITY_INTERFACE_API MonoEvent(int id, void* data) {
+    std::lock_guard lock(mutex);
+    if (!mono || id != status.eventId || !status.callbackOutstanding || mono->unityValue ||
+        reinterpret_cast<uintptr_t>(data) != lastToken) return;
+    auto& m = *mono;
+    status.callbackOutstanding = false;
+    if (!adapter || m.generation != status.generation ||
+        adapter->Check(id, m.generation) != Result::Ready || adapter->Queue() != m.queue.Get()) {
+        m.failed = true;
+        return;
+    }
+    if (m.waiting) m.failed = !m.Pose(outcome.frame);
+    else {
+        m.failed = !m.Stage(*adapter);
+        status.callbackOutstanding = !m.failed;
+    }
+}
+
+void UNITY_INTERFACE_API MonoFlush(int id, void* data) {
+    std::lock_guard lock(mutex);
+    if (!mono || id != status.eventId || !status.callbackOutstanding ||
+        reinterpret_cast<uintptr_t>(data) != lastToken || !mono->unityValue) return;
+    status.callbackOutstanding = false;
+    if (!adapter || adapter->Check(id, mono->generation) != Result::Ready ||
+        adapter->Queue() != mono->queue.Get() || !mono->Signal()) mono->failed = true;
+    else mono->staged = true;
+}
+}
+
+extern "C" UNITY_INTERFACE_EXPORT void* UNITY_INTERFACE_API UgevrD3D12MonoOpen(
+    uint64_t generation, ID3D12CommandQueue* queue, vr::IVRCompositor* compositor,
+    PFN_xrGetInstanceProcAddr get, PFN_xrDestroyInstance destroy, int warp) {
+    std::lock_guard lock(mutex);
+    if (mono || !adapter || !generation || status.generation != generation || status.ownerPending ||
+        status.callbackOutstanding || status.inFlight || status.retirementRequired || stopped ||
+        queue != adapter->Queue() || (!compositor && (!get || !destroy))) return nullptr;
+    auto& m = mono.emplace();
+    if (FAILED(adapter->Device()->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&m.fence)))) {
+        mono.reset();
+        return nullptr;
+    }
+    m.generation = generation;
+    m.queue = queue;
+    m.compositor = compositor;
+    m.warp = warp != 0;
+    m.vrHost = {&m, MonoSession::Current, MonoSession::Joined, MonoSession::Retired};
+    m.xrHost = {get, destroy, &m, MonoSession::Access, MonoSession::Joined};
+    return compositor ? static_cast<void*>(&m.vrHost) : static_cast<void*>(&m.xrHost);
+}
+
+extern "C" UNITY_INTERFACE_EXPORT RenderRequest UNITY_INTERFACE_API UgevrD3D12MonoPrepare(
+    uint64_t generation, const MonoInput* input, UnityRenderingEventAndData* flush) {
+    std::lock_guard lock(mutex);
+    if (!mono || !flush || mono->failed || stopped || !generation || generation != status.generation ||
+        generation != mono->generation || status.callbackOutstanding || status.inFlight ||
+        status.retirementRequired || lastToken == UINTPTR_MAX || !mono->Idle()) return {};
+    auto& m = *mono;
+    if (!input) {
+        if (!m.compositor) return {};
+        *flush = nullptr;
+    } else {
+        if (input->depth[0] && (!xr || !xr->WarpAvailable())) return {};
+        if (m.submitted || (m.compositor ? status.ownerPending :
+            !xr || xr->report.phase != XRPhase::Predicted)) return {};
+        m.input = *input;
+        for (unsigned i = 0; i < 2; ++i) {
+            m.sources[i] = input->color[i];
+            m.sources[i+2] = input->depth[i];
+            m.sources[i+4] = input->motion[i];
+        }
+        *flush = MonoFlush;
+    }
+    m.staged = false;
+    m.waiting = !input;
+    status.callbackOutstanding = true;
+    return {MonoEvent, status.eventId, reinterpret_cast<void*>(++lastToken)};
+}
+
+// Called only after the issuer has shut down its OpenVR instance. No
+// compositor pointer may be borrowed after this terminal acknowledgement.
+extern "C" UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API UgevrD3D12MonoClosedVR(uint64_t generation) {
+    std::lock_guard lock(mutex);
+    if (!mono || mono->generation != generation || !mono->compositor || status.callbackOutstanding ||
+        status.inFlight || !mono->Idle() || mono->failed) return 0;
+    mono->compositor = nullptr;
+    mono->consumed = outcome.frame;
+    mono->submitted = false;
+    mono->staged = false;
+    return 1;
+}
+
+extern "C" UNITY_INTERFACE_EXPORT int UNITY_INTERFACE_API UgevrD3D12MonoRead(
+    uint64_t generation, MonoOutput* output) {
+    std::lock_guard lock(mutex);
+    if (!mono || !output || mono->failed || !generation || generation != status.generation ||
+        generation != mono->generation) return -1;
+    if (status.callbackOutstanding || !mono->Idle()) return 0;
+    for (auto& resource : mono->sources) resource.Reset();
+    *output = mono->output;
+    return 1 + (xr && xr->WarpAvailable() ? 1 : 0);
+}
+
 SteamXRStatus UNITY_INTERFACE_API UgevrD3D12SteamXRStatus() {
     std::lock_guard lock(mutex);
     return xr && xr->steam ? xr->steam->status : SteamXRStatus{};
@@ -339,6 +462,17 @@ static RenderRequest RequestXR(uint64_t generation, XRStep step,
     const ugevr::openxr::Frame* frame, const Texture* eyes, const XROwner* host, bool gaze,
     const XRSpaceWarpFrame* snapshots) {
     std::lock_guard lock(mutex);
+    if (mono) {
+        if (mono->compositor || (host && (host != &mono->xrHost || step != XRStep::Start))) return {};
+        if (step == XRStep::Finish) {
+            if (!eyes || !MonoSession::Access(&*mono, mono->queue.Get(), {}, eyes)) return {};
+            if (snapshots) {
+                for (unsigned i = 0; i < 2; ++i)
+                    if (snapshots->depth[i] != mono->output.depth[i] ||
+                        snapshots->motion[i] != mono->output.motion[i]) return {};
+            }
+        }
+    }
     if (probeFrame || status.eventId < 0 || status.callbackOutstanding || status.inFlight ||
         status.retirementRequired || lastToken == UINTPTR_MAX) return {};
     if (step == XRStep::Start || step == XRStep::StartSteam || step == XRStep::StartSteamSrp) {
@@ -346,10 +480,12 @@ static RenderRequest RequestXR(uint64_t generation, XRStep step,
             !host || !host->get || !host->destroy || !host->access || !host->joined) return {};
         xr.emplace(generation, *host);
         xr->requestEyeGaze = gaze;
+        if (mono && host == &mono->xrHost) xr->monoWarp = mono->warp;
         status.ownerPending = true;
     }
     if (!xr || xr->generation != generation || !xr->Prepare(step, frame, eyes)) return {};
     if (snapshots && !xr->StageWarp(*snapshots, eyes)) return {};
+    if (mono && (step == XRStep::Skip || step == XRStep::Predict)) mono->staged = false;
     auto& next = ticket.emplace();
     next.generation = generation;
     if (step == XRStep::Finish || step == XRStep::AdoptSteamSrp) {
@@ -566,6 +702,7 @@ bool UNITY_INTERFACE_API UgevrD3D12Cancel(void* token) {
 
 bool UNITY_INTERFACE_API UgevrD3D12Drain(bool stop) {
     std::lock_guard lock(mutex);
+    if (mono && (status.callbackOutstanding || !mono->Idle() || mono->submitted)) return false;
     if (probeFrame && !stop) return false;
     if (stop) {
         stopped = true;
@@ -587,6 +724,7 @@ bool UNITY_INTERFACE_API UgevrD3D12Drain(bool stop) {
         owner = {};
         status.ownerPending = false;
     }
+    if (stop) mono.reset();
     return true;
 }
 
@@ -619,7 +757,7 @@ void UNITY_INTERFACE_API UnityPluginUnload() {
         std::lock_guard lock(mutex);
         stopped = true;
         Invalidate(Result::InvalidBinding);
-        safe = !status.ownerPending && !status.callbackOutstanding && !status.retirementRequired && VrsIdle();
+        safe = !mono && !status.ownerPending && !status.callbackOutstanding && !status.retirementRequired && VrsIdle();
 #ifdef UGEVR_FIXTURE_SCENE
         safe = safe && !warmupsParked;
 #endif

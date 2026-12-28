@@ -21,10 +21,18 @@ namespace UnityEngine.Rendering
     public sealed class CommandBuffer : IDisposable
     {
         internal static bool Fail;
-        internal IntPtr Callback, Token;
+        internal IntPtr Callback, Token, Flush;
+        public string name;
+        public void Clear() { Callback = Token = Flush = IntPtr.Zero; }
         internal int Id;
         public void IssuePluginEventAndData(IntPtr callback, int id, IntPtr token)
         {
+            if (Callback != IntPtr.Zero)
+            {
+                Contract.Check(Flush == IntPtr.Zero && Token == token && Id == id);
+                Flush = callback;
+                return;
+            }
             Contract.Check(Callback == IntPtr.Zero && callback != IntPtr.Zero && id == 0x12345 &&
                 token != IntPtr.Zero && token == Scheduler.LastToken);
             Callback = callback;
@@ -94,6 +102,8 @@ static partial class Contract
         var commands = Graphics.Pending;
         Graphics.Pending = null;
         Invoke(commands, commands.Id, commands.Token);
+        if (commands.Flush != IntPtr.Zero)
+            ((Callback)Marshal.GetDelegateForFunctionPointer(commands.Flush, typeof(Callback)))(commands.Id, commands.Token);
         return commands;
     }
 
@@ -318,6 +328,7 @@ static partial class Contract
             else if (args.Length == 1 && args[0] == "shutdown") Run(true);
             else if (args[0] == "xr" && (args.Length == 1 || (args.Length == 2 && args[1] == "destroy")))
                 OpenXR(args.Length == 2);
+            else if (args[0] == "mono") LiveMono(args[1]);
             else throw new ArgumentException("Unknown scheduler test.");
             return 0;
         }

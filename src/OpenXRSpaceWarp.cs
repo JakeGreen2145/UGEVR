@@ -41,6 +41,20 @@ namespace Ugevr
             savedMotion = savedCameraMotion = null;
         }
 
+        internal static RenderTexture FreshVectors(RenderTexture target)
+        {
+            var first = Shader.GetGlobalTexture(motion);
+            var second = Shader.GetGlobalTexture(cameraMotion);
+            if (first && second && first != second) return null;
+            var vectors = (first ? first : second) as RenderTexture;
+            if (!vectors || !vectors.IsCreated() || vectors == target || vectors.useMipMap ||
+                vectors.dimension != TextureDimension.Tex2D || vectors.antiAliasing != 1 ||
+                vectors.width != target.width || vectors.height != target.height ||
+                (vectors.format != RenderTextureFormat.RGHalf && vectors.format != RenderTextureFormat.RGFloat))
+                return null;
+            return vectors;
+        }
+
         internal bool Capture(OpenXRD3D11Scheduler scheduler, CommandBuffer commands, int index,
             Camera source, Camera rendered, RenderTexture target, Matrix4x4 projection)
         {
@@ -54,15 +68,8 @@ namespace Ugevr
                 if (history[index] != rendered) scheduler.RestartWarpHistory();
                 history[index] = rendered;
 
-                var first = Shader.GetGlobalTexture(motion);
-                var second = Shader.GetGlobalTexture(cameraMotion);
-                if (first && second && first != second) return false;
-                var vectors = (first ? first : second) as RenderTexture;
-                if (!vectors || !vectors.IsCreated() || vectors == target || vectors.useMipMap ||
-                    vectors.dimension != TextureDimension.Tex2D || vectors.antiAliasing != 1 ||
-                    vectors.width != target.width || vectors.height != target.height ||
-                    (vectors.format != RenderTextureFormat.RGHalf && vectors.format != RenderTextureFormat.RGFloat))
-                    return false;
+                var vectors = FreshVectors(target);
+                if (!vectors) return false;
 
                 // Bind the same DSV cleared by PrepareSrpDepth. The render
                 // thread checks its identity against the submitted eye and

@@ -96,6 +96,14 @@ public partial class Injector
         if (options.Dynamic.Enabled)
         {
             var requestedUpscaler = DynamicResolutionUpscalerConfig.ResolveMode(configuredUpscaler);
+            bool predicted = openXRRequested;
+#if UGEVR_MONO_D3D12
+            if (mono12 != null)
+            {
+                predicted = true;
+                requestedUpscaler = DynamicResolutionUpscaler.Bilinear;
+            }
+#endif
             ISpatialUpscaler nativeUpscaler = requestedUpscaler == DynamicResolutionUpscaler.Bilinear
                 ? null
                 : D3D11NativeSpatialUpscaler.TryCreate(openXRRequested, message => Logger.LogWarning(message));
@@ -103,7 +111,7 @@ public partial class Injector
             // renders into the entire target texture; SubRect requires an explicitly verified
             // GPU-viewport path so unverified targetTexture routes fall back to CAS or Bilinear.
             bool allowSubRect = false;
-            if (openXRRequested)
+            if (predicted)
             {
                 dynamicEyes = new DynamicEyeTargets(options.Dynamic, 16, AllocateOpenXrTargets, DestroyPrivateTargets,
                     requestedUpscaler, configuredSharpness, nativeUpscaler, allowSubRect);

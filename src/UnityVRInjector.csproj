@@ -2,7 +2,7 @@
   <PropertyGroup>
     <TargetFramework>net35</TargetFramework>
     <LangVersion>latest</LangVersion>
-    <DefineConstants>$(DefineConstants);UGEVR_OPENXR_DEPTH</DefineConstants>
+    <DefineConstants>$(DefineConstants);UGEVR_OPENXR_DEPTH;UGEVR_MONO_D3D12</DefineConstants>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <PhysicsModule>$(GameManaged)\UnityEngine.PhysicsModule.dll</PhysicsModule>

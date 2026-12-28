@@ -237,13 +237,14 @@ namespace Ugevr
         // Set before recording so even an exception from Execute leaves an identifiable ticket.
         internal static IntPtr LastToken { get { return token; } }
 
-        static bool Schedule(CommandBuffer commands, Request request)
+        static bool Schedule(CommandBuffer commands, Request request, IntPtr flush = default(IntPtr))
         {
             token = request.Token;
             try
             {
-                if (lease.TicketIssued != null) lease.TicketIssued(token);
+                if (lease != null && lease.TicketIssued != null) lease.TicketIssued(token);
                 record(commands, request.Callback, request.EventId, token);
+                if (flush != IntPtr.Zero) record(commands, flush, request.EventId, token);
             }
             catch
             {
