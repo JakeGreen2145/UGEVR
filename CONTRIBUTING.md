@@ -24,6 +24,11 @@ calls Python 3.11+ during the managed build to generate the client bindings
 under `obj`. The same headers supply the DLL export checks. Run
 `./scripts/Test-Il2CppVrSessionOrchestrator.ps1` to exercise all seven modules.
 
+For single-adapter session calls, declare the public partial method in
+`Il2CppVrSessionOrchestrator.cs`. Its native status output selects the subsystem.
+[bindings.py](adapters/Il2Cpp/bindings.py) lists adapter name differences and
+the calls allowed during shutdown. Keep multi-step operations in C#.
+
 The direct Unity bridge shares [one method list](src/Il2CppIcallMethods.h)
 between C++ and C#. Append new entries to preserve existing symbol IDs and
 fallback slots. Import `Bindings.targets` when compiling the managed bridge.
