@@ -765,22 +765,20 @@ static class SrpCoordinatorRuntimeHostChecks
     static void CheckReusePolicy(Action<bool, string> check)
     {
         var disabledReuseCfg = new SrpCoordinatorConfig(true, true, false, false);
-        check(!SrpStereoReuseInstaller.ResolveReuseEnabled(false, _ => null),
-            "ResolveReuseEnabled stays false when config and env are off");
-        check(SrpStereoReuseInstaller.ResolveReuseEnabled(true, _ => null),
-            "ResolveReuseEnabled honors config=true when env is unset");
-        check(SrpStereoReuseInstaller.ResolveReuseEnabled(false, k => k == SrpCoordinatorConfig.EnvStereoReuse ? "1" : null),
-            "ResolveReuseEnabled honors UGEVR_SRP_STEREO_REUSE=1 over config=false");
-        check(!SrpStereoReuseInstaller.ResolveReuseEnabled(true, k => k == SrpCoordinatorConfig.EnvStereoReuse ? "0" : null),
-            "ResolveReuseEnabled honors UGEVR_SRP_STEREO_REUSE=0 over config=true");
-        check(!SrpStereoReuseInstaller.IsReuseRequested(disabledReuseCfg, false, _ => null),
-            "Reuse stays off by default when config and env are off");
-        check(SrpStereoReuseInstaller.IsReuseRequested(disabledReuseCfg, true, _ => null),
-            "EnableSrpStereoReuse config requests reuse when coordinator is enabled");
-        check(SrpStereoReuseInstaller.IsReuseRequested(disabledReuseCfg, false, k => k == SrpCoordinatorConfig.EnvStereoReuse ? "1" : null),
-            "UGEVR_SRP_STEREO_REUSE=1 env override requests reuse");
-        check(!SrpStereoReuseInstaller.IsReuseRequested(disabledReuseCfg, true, k => k == SrpCoordinatorConfig.EnvStereoReuse ? "0" : null),
-            "UGEVR_SRP_STEREO_REUSE=0 env override disables reuse");
+        foreach (var (configured, value, expected) in new[]
+        {
+            (false, (string)null, false), (true, null, true),
+            (false, "1", true), (true, "0", false)
+        })
+        {
+            string Read(string key) => key == SrpCoordinatorConfig.EnvStereoReuse ? value : null;
+            string inputs = $"configured={configured}, env={value ?? "unset"}";
+            check(SrpStereoReuseInstaller.ResolveReuseEnabled(configured, Read) == expected,
+                "Reuse preset with " + inputs);
+            check(SrpStereoReuseInstaller.IsReuseRequested(disabledReuseCfg, configured, Read) == expected,
+                "Direct config inherits reuse preset with " + inputs);
+        }
+
         var killedCfg = SrpCoordinatorConfig.Resolve(true, true, true, true,
             k => k == SrpCoordinatorConfig.EnvStereoReuse ? "0" : null);
         check(killedCfg.Enabled && !killedCfg.SharedStereoCulling && !killedCfg.StereoShadowReuse,
