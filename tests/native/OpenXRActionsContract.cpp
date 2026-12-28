@@ -303,6 +303,15 @@ extern "C" __declspec(dllexport) void RunActionFixture(Actions::Publish publish)
     Producer producer;
     producer.eyes = {left.Get(), right.Get()};
     uint64_t counter = 40;
+    for (auto result : {XR_ERROR_RUNTIME_FAILURE, XR_SESSION_LOSS_PENDING}) {
+        createColor = result;
+        D3D11Session setup(Api(), counter);
+        Check(!Create(setup) && setup.Status().reason == Stage::Color && setup.Status().failure == result,
+              "preserve swapchain creation failure");
+        // A dirty output on error is not owned. A qualified success is.
+        Expect(result == XR_SESSION_LOSS_PENDING ? "RSLCcls" : "RSLCls");
+    }
+    createColor = XR_SUCCESS;
     {
         D3D11Session failed(Api(), counter);
         partial = true;

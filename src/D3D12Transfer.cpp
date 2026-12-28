@@ -1,4 +1,5 @@
 #include "D3D12Transfer.h"
+#include "StereoColor.h"
 #include <atomic>
 #include <wrl/client.h>
 #include <new>
@@ -13,8 +14,6 @@ static bool OnDevice(ID3D12DeviceChild* child, ID3D12Device* expected) noexcept 
 
 static Result Validate(ID3D12Device* device, const Texture* textures, unsigned count, bool staged, DXGI_FORMAT runtimeFormat) noexcept {
     const bool runtimeCopy = runtimeFormat != DXGI_FORMAT_UNKNOWN && count == 3 && !staged;
-    const bool rgba = runtimeFormat == DXGI_FORMAT_R8G8B8A8_UNORM || runtimeFormat == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-    const auto typeless = rgba ? DXGI_FORMAT_R8G8B8A8_TYPELESS : DXGI_FORMAT_B8G8R8A8_TYPELESS;
     D3D12_RESOURCE_DESC first{};
     for (unsigned i = 0; i < count; ++i) {
         auto* resource = textures[i].resource;
@@ -26,13 +25,9 @@ static Result Validate(ID3D12Device* device, const Texture* textures, unsigned c
         const auto desc = resource->GetDesc();
         const bool input = staged && i < 2;
         if (input && textures[i].state != D3D12_RESOURCE_STATE_COPY_SOURCE) return Result::InvalidState;
-        if (i == 0) {
-            first = desc;
-            if (runtimeCopy) first.Format = runtimeFormat;
-        }
-        const bool matchesFormat = runtimeCopy
-            ? desc.Format == runtimeFormat || desc.Format == typeless
-            : desc.Format == first.Format;
+        if (i == 0) first = desc;
+        const bool matchesFormat = runtimeCopy ? MatchesStorage(desc.Format, runtimeFormat)
+                                               : desc.Format == first.Format && SupportedColor(first.Format);
         const auto flags = input ? D3D12_RESOURCE_FLAG_NONE : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
         const bool matchesFlags = desc.Flags == flags ||
             (runtimeCopy && desc.Flags == (flags | D3D12_RESOURCE_FLAG_ALLOW_SIMULTANEOUS_ACCESS));
@@ -40,9 +35,7 @@ static Result Validate(ID3D12Device* device, const Texture* textures, unsigned c
             desc.DepthOrArraySize != (i == 2 && count == 3 ? 2 : 1) ||
             desc.MipLevels != 1 || desc.SampleDesc.Count != 1 || desc.SampleDesc.Quality ||
             desc.Layout != D3D12_TEXTURE_LAYOUT_UNKNOWN ||
-            !matchesFlags || !matchesFormat || desc.Width != first.Width || desc.Height != first.Height ||
-            (first.Format != DXGI_FORMAT_R8G8B8A8_UNORM && first.Format != DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
-             first.Format != DXGI_FORMAT_B8G8R8A8_UNORM && first.Format != DXGI_FORMAT_B8G8R8A8_UNORM_SRGB))
+            !matchesFlags || !matchesFormat || desc.Width != first.Width || desc.Height != first.Height)
             return Result::InvalidTexture;
 
         switch (textures[i].state) {
@@ -83,7 +76,6 @@ struct Transfer::Flight {
         ComPtr<ID3D12GraphicsCommandList> list;
         ComPtr<ID3D12Resource> resources[4];
         uint64_t value = 0;
-        bool hasRetainedResources = false;
     };
 
     ComPtr<ID3D12Device> device;
@@ -92,48 +84,27 @@ struct Transfer::Flight {
     Slot slots[MaxSlots];
     unsigned slotCount = 1;
     unsigned nextSlot = 0;
-    unsigned retainedSlotCount = 0;
     uint64_t lastValue = 0;
     bool signalFailed = false;
     Flight* next = nullptr;
 
-    void ReapCompleted(uint64_t done) noexcept {
-        if (!retainedSlotCount) return;
+    // Poll either all submitted work or just the slot needed for the next copy.
+    // A failed signal still owns every submitted texture until a retry completes.
+    Result Status(uint64_t required) noexcept {
+        const auto done = fence->GetCompletedValue();
+        if (done == UINT64_MAX || FAILED(device->GetDeviceRemovedReason())) return Result::DeviceLost;
         for (unsigned i = 0; i < slotCount; ++i) {
             auto& slot = slots[i];
-            if (slot.hasRetainedResources && done >= slot.value) {
+            if (slot.resources[0] && done >= slot.value)
                 for (auto& resource : slot.resources) resource.Reset();
-                slot.hasRetainedResources = false;
-                --retainedSlotCount;
-            }
         }
-    }
-
-    Result Status() noexcept {
-        const auto done = fence->GetCompletedValue();
-        if (done == UINT64_MAX || FAILED(device->GetDeviceRemovedReason())) return Result::DeviceLost;
-        if (!lastValue) return Result::Ready;
-        ReapCompleted(done);
-        if (done >= lastValue) return Result::Complete;
-        // Execute has no return value. A failed signal cannot undo either copy.
-        if (signalFailed) {
-            signalFailed = FAILED(queue->Signal(fence.Get(), lastValue));
-            if (signalFailed) return Result::SignalFailed;
-        }
-        return Result::Pending;
-    }
-
-    Result CanAcquireSlot() noexcept {
-        const auto done = fence->GetCompletedValue();
-        if (done == UINT64_MAX || FAILED(device->GetDeviceRemovedReason())) return Result::DeviceLost;
-        ReapCompleted(done);
-        if (signalFailed) {
+        if (signalFailed && done < lastValue) {
             signalFailed = FAILED(queue->Signal(fence.Get(), lastValue));
             return signalFailed ? Result::SignalFailed : Result::Pending;
         }
-        const auto& slot = slots[nextSlot];
-        if (!slot.value) return Result::Ready;
-        return done >= slot.value ? Result::Complete : Result::Pending;
+        signalFailed = false;
+        if (!required) return Result::Ready;
+        return done >= required ? Result::Complete : Result::Pending;
     }
 };
 
@@ -161,11 +132,11 @@ Transfer::Transfer(ID3D12Device* device, ID3D12CommandQueue* direct, uint64_t ge
 }
 
 Result Transfer::Poll() noexcept {
-    return flight ? flight->Status() : Result::InvalidBinding;
+    return flight ? flight->Status(flight->lastValue) : Result::InvalidBinding;
 }
 
 Result Transfer::SlotReady() noexcept {
-    return flight ? flight->CanAcquireSlot() : Result::InvalidBinding;
+    return flight ? flight->Status(flight->slots[flight->nextSlot].value) : Result::InvalidBinding;
 }
 
 Result Transfer::Copy(ID3D12CommandQueue* producer, uint64_t generation, const Stereo& pair) noexcept {
@@ -229,10 +200,6 @@ Result Transfer::Record(ID3D12CommandQueue* producer, uint64_t generation, const
         return Result::RecordingFailed;
     }
     for (unsigned i = 0; i < count; ++i) slot.resources[i] = textures[i].resource;
-    if (!slot.hasRetainedResources) {
-        slot.hasRetainedResources = true;
-        ++f.retainedSlotCount;
-    }
     ID3D12CommandList* commands[] = {list};
     f.queue->ExecuteCommandLists(1, commands);
     const uint64_t nextVal = ++f.lastValue;
@@ -269,7 +236,7 @@ unsigned Transfer::Collect() noexcept {
     auto** link = &retired;
     while (*link) {
         auto* f = *link;
-        const auto status = f->Status();
+        const auto status = f->Status(f->lastValue);
         if (status == Result::Pending || status == Result::SignalFailed) {
             ++pending;
             link = &f->next;

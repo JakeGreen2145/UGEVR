@@ -73,7 +73,7 @@ public:
 
 private:
     D3D12StereoReport Observe(D3D12StereoReport) noexcept;
-    friend struct detail::SessionEvents;
+    friend struct detail::SessionCore;
     bool StartFrames();
     bool EndFrames() noexcept;
     bool ReferenceChange(XrTime) noexcept { return Retire(Stage::ReferenceChange); }

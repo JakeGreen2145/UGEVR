@@ -59,6 +59,18 @@ struct Projection {
     XrCompositionLayerProjectionView pair[2];
     XrCompositionLayerDepthInfoKHR depth[2];
     XrCompositionLayerSpaceWarpInfoFB warp[2];
+
+    // Publish only complete pairs. The order of the per-eye extension
+    // chain is shared by locally copied and externally submitted depth.
+    void Attach(bool hasDepth, bool hasWarp = false) noexcept {
+        for (unsigned i = 0; i < 2; ++i) {
+            pair[i].next = hasWarp ? &warp[i] : nullptr;
+            if (hasDepth) {
+                depth[i].next = pair[i].next;
+                pair[i].next = &depth[i];
+            }
+        }
+    }
 };
 
 template<class Binding, class Image, class Source, class Transfer>
@@ -81,6 +93,10 @@ public:
             if (positionTracked) *positionTracked = trackedPosition;
         }
         return report;
+    }
+
+    [[nodiscard]] Report FailPrediction(const Frame& frame, XrResult reason) noexcept {
+        return loop.FailPrediction(frame, reason);
     }
 
     [[nodiscard]] StereoReport<Transfer> Finish(const Frame& frame, Source* producer) noexcept {
@@ -114,6 +130,14 @@ protected:
         if (written != count) return XR_ERROR_RUNTIME_FAILURE;
         for (const auto& image : table) if (!image.texture) return XR_ERROR_RUNTIME_FAILURE;
         return XR_SUCCESS;
+    }
+
+    // Reject even an unselected runtime image before borrowing producer inputs.
+    template<class Texture>
+    static bool Aliases(const std::vector<Image>& table, Texture* left, Texture* right) noexcept {
+        for (const auto& image : table)
+            if (left == image.texture || right == image.texture) return true;
+        return false;
     }
 
     const Dispatch xr;

@@ -1,4 +1,5 @@
 #include "V5Copy.h"
+#include "StereoColor.h"
 #include <IUnityGraphicsD3D12.h>
 #include <wrl/client.h>
 #include <mutex>
@@ -77,18 +78,6 @@ bool Current() {
         binding->ExecuteCommandList && SUCCEEDED(device->GetDeviceRemovedReason());
 }
 
-bool Compatible(DXGI_FORMAT source, DXGI_FORMAT target) {
-    switch (target) {
-    case DXGI_FORMAT_R8G8B8A8_UNORM:
-    case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
-        return source == target || source == DXGI_FORMAT_R8G8B8A8_TYPELESS;
-    case DXGI_FORMAT_B8G8R8A8_UNORM:
-    case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
-        return source == target || source == DXGI_FORMAT_B8G8R8A8_TYPELESS;
-    default: return false;
-    }
-}
-
 enum class Operation { Copy, Typed4x, Unity4x };
 
 bool CanResolve4x(DXGI_FORMAT target, Operation op) {
@@ -111,7 +100,7 @@ bool Valid(Eyes inputs, DXGI_FORMAT target, Operation op = Operation::Copy) {
     const auto a = inputs.left->GetDesc(), b = inputs.right->GetDesc();
     return a.Dimension == D3D12_RESOURCE_DIMENSION_TEXTURE2D && b.Dimension == a.Dimension &&
         a.Width == b.Width && a.Height == b.Height && a.Format == b.Format &&
-        Compatible(a.Format, target) && a.DepthOrArraySize == 1 && b.DepthOrArraySize == 1 &&
+        ugevr::MatchesStorage(a.Format, target) && a.DepthOrArraySize == 1 && b.DepthOrArraySize == 1 &&
         a.MipLevels == 1 && b.MipLevels == 1 && a.SampleDesc.Count == (resolve ? 4u : 1u) &&
         b.SampleDesc.Count == a.SampleDesc.Count &&
         !a.SampleDesc.Quality && !b.SampleDesc.Quality &&

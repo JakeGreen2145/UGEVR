@@ -4,6 +4,7 @@
 #include "UnityD3D12Producer.h"
 #include "OpenXRActionMailbox.h"
 #include "StereoProjectionPattern.h"
+#include "StereoColor.h"
 
 namespace ugevr::d3d12 {
 
@@ -52,8 +53,6 @@ struct SteamXRRecorder {
         };
         if (external) {
             if (!prepareList()) return false;
-            const bool rgba = format == DXGI_FORMAT_R8G8B8A8_UNORM || format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
-            const auto typeless = rgba ? DXGI_FORMAT_R8G8B8A8_TYPELESS : DXGI_FORMAT_B8G8R8A8_TYPELESS;
             if (!eyes[0] || !eyes[1] || eyes[0].Get() == eyes[1].Get()) return false;
             for (unsigned i = 0; i < 2; ++i) {
                 Microsoft::WRL::ComPtr<ID3D12Device> owner;
@@ -62,7 +61,7 @@ struct SteamXRRecorder {
                     desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.Width != w || desc.Height != h ||
                     desc.DepthOrArraySize != 1 || desc.MipLevels != 1 || desc.SampleDesc.Count != 1 ||
                     desc.SampleDesc.Quality != 0 || !(desc.Flags & D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET) ||
-                    (desc.Format != format && desc.Format != typeless)) return false;
+                    !MatchesStorage(desc.Format, format)) return false;
                 constexpr auto state = D3D12_RESOURCE_STATE_RENDER_TARGET;
                 states[i] = {eyes[i].Get(), state, state};
             }
