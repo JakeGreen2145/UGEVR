@@ -34,6 +34,20 @@ namespace UnityEngine
 
 public partial class Injector : UnityEngine.Object
 {
+    readonly EngineCallbacks callbacks = new EngineCallbacks();
+    string launchId = null, launchDirectory = null;
+
+    int openVrStarts, openVrStops;
+    void StartOpenVr(string[] args, bool requestPacing) { ++openVrStarts; }
+    void RetireOpenVr(bool final) { ++openVrStops; }
+    void Fail(Exception error, bool startup) { throw error; }
+
+    bool TryOpenXR(bool requestPacing = false)
+    {
+        StartRuntime(Environment.GetCommandLineArgs(), requestPacing);
+        return openXRRequested;
+    }
+
     // The recovery fixture runs without optional input, depth, VRS or metrics services.
     sealed class Service : IStereoWorkTiming
     {
@@ -58,7 +72,8 @@ public partial class Injector : UnityEngine.Object
     void TickOpenXrNativeInputHost() { ++inputTicks; }
     void ShutdownOpenXrDepthMotionHost(string reason) {}
     void StopD3D11Vrs() {}
-    void ShutdownNativeInputHost(string reason) {}
+    int serviceStops;
+    void ShutdownNativeInputHost(string reason) { ++serviceStops; }
     void FlushFrameTimeBaseline(long now, bool force) {}
     DesktopRenderSuppression desktopSuppression;
     RuntimePacing runtimePacing;
@@ -120,6 +135,17 @@ public partial class Injector : UnityEngine.Object
 
     void Run(string scenario)
     {
+        if (scenario == "select")
+        {
+            var invalid = new Injector();
+            invalid.StartRuntime(new[] { "player", "-ugevrOpenXR" }, false);
+            Check(invalid.openVrStarts == 0 && invalid.stopXR && !invalid.callbacks.Running, "invalid loader fell back");
+            StartRuntime(new[] { "player" }, false);
+            StartRuntime(Environment.GetCommandLineArgs(), false);
+            Check(!openXRRequested && openVrStarts == 1 && Host.created == 0 && callbacks.Running, "route selected twice");
+            Check(callbacks.Suspend() && callbacks.Resume() && callbacks.Stop() && openVrStops == 2, "OpenVR callback lifetime");
+            return;
+        }
         var textures = RenderTexture.allocated;
         var rival = new EngineCallbacks();
         Host.creating = delegate {
@@ -140,6 +166,33 @@ public partial class Injector : UnityEngine.Object
             Right = new Xr.Eye { X=1.03f, Qw=1, AngleLeft=-.3f, AngleRight=.8f, AngleDown=-.5f, AngleUp=.9f }
         };
         Camera scratch = null;
+        if (scenario == "retry-stop")
+        {
+            Texture2D.flush = delegate {};
+            StopOpenXR();
+            Check(retainedXR == first && !first.Drained && serviceStops == 1, "unconfirmed stop lost ownership");
+            Texture2D.flush = () => Host.drained = true;
+            StopOpenXR();
+            Check(first.Drained && retainedXR == null && serviceStops == 1, "retry repeated service teardown");
+            return;
+        }
+        if (scenario == "nested-stop")
+        {
+            Texture2D.flush = () => Host.drained = true;
+            int eyes = 0;
+            Camera.during = delegate {
+                ++eyes;
+                StopOpenXR();
+                PumpOpenXR();
+                Check(!callbacks.Running && !first.Drained && !coordinatorReleased && serviceStops == 0,
+                    "disabled eye retains services until camera restoration");
+            };
+            PumpOpenXR();
+            StopOpenXR();
+            Check(eyes == 1 && first.Submitted == 0 && first.Drained && coordinatorReleased && serviceStops == 1,
+                "nested stop drains once, never renders or submits the remaining eye");
+            return;
+        }
         Camera.during = c => scratch = c;
         PumpOpenXR();
         Check(first.Submitted == 1 && observedPairs == 1 && scratch && Host.live == 1, "first pair");

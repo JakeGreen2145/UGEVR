@@ -1867,8 +1867,13 @@ static class SrpHarmonyReuseHooksChecks
             {
                 if (index != 1) return;
                 eye.CommitLeftEyeIfAuthorized();
+                var staleLeft = eye;
                 eye.Dispose();
                 eye = host.BeginEye(1, right, 2, 80f, 4, 0UL, false, true);
+                staleLeft.CommitLeftEyeIfAuthorized();
+                staleLeft.Dispose();
+                check(host.HasActiveCullReuse && host.LastCommittedCullToken == eye.CullToken,
+                    pipeline + " ignores a copied left lease while right-eye reuse is bound");
             });
             try { render(cameras); }
             finally { setCallback(null); eye.Dispose(); }

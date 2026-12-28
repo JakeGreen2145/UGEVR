@@ -1,7 +1,8 @@
 #pragma once
 #include "OpenXRInstance.h"
 #include "OpenXRSessionInput.h"
-#include <dxgiformat.h>
+#include "StereoColor.h"
+#include <memory>
 
 namespace ugevr::openxr {
 
@@ -10,23 +11,35 @@ enum class Stage { None, Configuration, Requirements, Device, Session, Space, Co
                    Poll, EventsLost, State, Begin, Images, End, ReferenceChange, Frame, Formats, Depth };
 
 namespace detail {
-inline constexpr DXGI_FORMAT preferredFormats[] = {
-    DXGI_FORMAT_R8G8B8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM,
-    DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_B8G8R8A8_UNORM,
-};
+inline std::optional<XrResult> ResultOf(const FrameFailure& failure) noexcept {
+    if (!failure.result) return {};
+    return static_cast<XrResult>(*failure.result);
+}
+
+inline Restart FrameRestart(const FrameFailure& failure, bool deviceLost) noexcept {
+    if (failure.instanceLost) return Restart::Instance;
+    return deviceLost ? Restart::Device : Restart::Session;
+}
 
 template<class Api>
 bool ValidSession(const Api& xr, DXGI_FORMAT format) noexcept {
     return xr.requirements && xr.create && xr.formats && xr.createSpace && xr.createColor && xr.poll &&
         xr.begin && xr.end && xr.destroyColor && xr.destroySpace && xr.destroy &&
-        (format == DXGI_FORMAT_UNKNOWN ||
-         std::find(std::begin(preferredFormats), std::end(preferredFormats), format) != std::end(preferredFormats));
+        (format == DXGI_FORMAT_UNKNOWN || SupportedColor(format));
 }
+
+struct Targets {
+    uint32_t width, height;
+    DXGI_FORMAT format;
+    XrSwapchainUsageFlags extraUsage = 0;
+    bool allowConversion = false;
+    XrSwapchain* depth = nullptr;
+};
 
 // Exact requests stay exact unless the D3D11 caller explicitly permits conversion.
 // Negotiation instead uses our copy path's preference order, independent of runtime order.
 inline XrResult SelectFormat(PFN_xrEnumerateSwapchainFormats enumerate, XrSession session,
-                             DXGI_FORMAT& format, bool allowConversion = false) {
+                             Targets& targets) {
     std::vector<int64_t> formats;
     try {
         auto result = ReadList(int64_t{}, [&](uint32_t n, uint32_t* count, int64_t* out) {
@@ -38,13 +51,15 @@ inline XrResult SelectFormat(PFN_xrEnumerateSwapchainFormats enumerate, XrSessio
     auto supports = [&](DXGI_FORMAT candidate) {
         return std::find(formats.begin(), formats.end(), candidate) != formats.end();
     };
+    if (!supports(DXGI_FORMAT_D24_UNORM_S8_UINT)) targets.depth = nullptr;
+    auto& format = targets.format;
     if (format == DXGI_FORMAT_UNKNOWN) {
-        for (auto candidate : preferredFormats) if (supports(candidate)) {
+        for (auto candidate : StereoFormats) if (supports(candidate)) {
             format = candidate;
             return XR_SUCCESS;
         }
     } else if (supports(format)) return XR_SUCCESS;
-    else if (allowConversion && format == DXGI_FORMAT_R8G8B8A8_UNORM) {
+    else if (targets.allowConversion && format == DXGI_FORMAT_R8G8B8A8_UNORM) {
         for (auto candidate : formats) {
             if (candidate == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || candidate == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) {
                 format = static_cast<DXGI_FORMAT>(candidate);
@@ -64,34 +79,63 @@ XrResult CreateHandle(Create create, Owner owner, const Info& info, Handle& hand
     return result == XR_SUCCESS && !value ? XR_ERROR_RUNTIME_FAILURE : result;
 }
 
-template<class Api, class Binding>
-XrResult CreateLocalSpace(const Api& xr, Binding& binding) {
-    XrReferenceSpaceCreateInfo local{XR_TYPE_REFERENCE_SPACE_CREATE_INFO, nullptr,
-        XR_REFERENCE_SPACE_TYPE_LOCAL, {{0, 0, 0, 1}, {0, 0, 0}}};
-    return CreateHandle(xr.createSpace, binding.session, local, binding.space);
-}
+// Each adapter owns its device and GPU synchronization. All runtime handles
+// enter the binding as they are acquired so Retire can unwind partial setup.
+struct SessionCore {
+    template<class Owner, class Binding>
+    static bool Create(Owner& owner, Binding& binding, XrSystemId system, const void* gpu,
+                       Targets targets, DXGI_FORMAT& selected) {
+        const auto& xr = owner.xr;
+        binding.blend = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
+        XrSessionCreateInfo info{XR_TYPE_SESSION_CREATE_INFO, gpu, 0, system};
+        auto result = CreateHandle(xr.create, owner.instance, info, binding.session);
+        if (result != XR_SUCCESS) return owner.Retire(Stage::Session, result);
 
-template<class Api, class Binding>
-XrResult CreateColor(const Api& xr, Binding& binding, DXGI_FORMAT format, uint32_t width, uint32_t height,
-                     XrSwapchainUsageFlags extraUsage = 0) {
-    XrSwapchainCreateInfo color{XR_TYPE_SWAPCHAIN_CREATE_INFO, nullptr, 0,
-        XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | extraUsage,
-        format, 1, width, height, 1, 2, 1};
-    return CreateHandle(xr.createColor, binding.session, color, binding.color);
-}
+        result = SelectFormat(xr.formats, binding.session, targets);
+        if (result != XR_SUCCESS) return owner.Retire(Stage::Formats, result);
+        selected = targets.format;
 
-template<class Api, class Binding, class Status>
-void DestroyTargets(const Api& xr, const Binding& binding, Status& status) noexcept {
-    if (binding.color) status.destroyColor = xr.destroyColor(binding.color);
-    if (binding.space) status.destroySpace = xr.destroySpace(binding.space);
-    if (binding.session) status.destroySession = xr.destroy(binding.session);
-    if (status.destroySession && XR_FAILED(*status.destroySession) && status.restart != Restart::Exit)
-        status.restart = Restart::Instance;
-}
+        XrReferenceSpaceCreateInfo local{XR_TYPE_REFERENCE_SPACE_CREATE_INFO, nullptr,
+            XR_REFERENCE_SPACE_TYPE_LOCAL, {{0, 0, 0, 1}, {0, 0, 0}}};
+        result = CreateHandle(xr.createSpace, binding.session, local, binding.space);
+        if (result != XR_SUCCESS) return owner.Retire(Stage::Space, result);
+        XrSwapchainCreateInfo chain{XR_TYPE_SWAPCHAIN_CREATE_INFO, nullptr, 0,
+            XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT | targets.extraUsage,
+            selected, 1, targets.width, targets.height, 1, 2, 1};
+        result = CreateHandle(xr.createColor, binding.session, chain, binding.color);
+        if (result != XR_SUCCESS) return owner.Retire(Stage::Color, result);
+        if (targets.depth) {
+            chain.usageFlags = XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT;
+            chain.format = DXGI_FORMAT_D24_UNORM_S8_UINT;
+            XrSwapchain handle{};
+            result = CreateHandle(xr.createColor, binding.session, chain, handle);
+            if (handle != binding.color) *targets.depth = handle;
+            if (result != XR_SUCCESS) return owner.Retire(Stage::Depth, result);
+            if (!*targets.depth) return owner.Retire(Stage::Depth, XR_ERROR_RUNTIME_FAILURE);
+        }
+        return true;
+    }
 
-// Poll only on a live, non-draining owner. Retire and EndFrames can destroy
-// the session, so no borrowed input or frame survives either call.
-struct SessionEvents {
+    template<class Status>
+    static void CloseInput(std::unique_ptr<SessionInput>& input, Status& status) noexcept {
+        if (!input) return;
+        status.destroyInput = input->Close();
+        input.reset();
+        if (*status.destroyInput != XR_SUCCESS && status.restart != Restart::Exit)
+            status.restart = Restart::Instance;
+    }
+
+    template<class Api, class Binding, class Status>
+    static void DestroyTargets(const Api& xr, const Binding& binding, Status& status) noexcept {
+        if (binding.color) status.destroyColor = xr.destroyColor(binding.color);
+        if (binding.space) status.destroySpace = xr.destroySpace(binding.space);
+        if (binding.session) status.destroySession = xr.destroy(binding.session);
+        if (status.destroySession && XR_FAILED(*status.destroySession) && status.restart != Restart::Exit)
+            status.restart = Restart::Instance;
+    }
+
+    // Poll only on a live, non-draining owner. Retire and EndFrames can destroy
+    // the session, so no borrowed input or frame survives either call.
     template<class Owner>
     static bool Poll(Owner& owner, XrSession session, SessionInput* input, bool running) {
         XrEventDataBuffer event;

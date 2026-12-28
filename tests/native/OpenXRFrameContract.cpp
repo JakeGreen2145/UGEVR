@@ -95,7 +95,7 @@ int main() {
     s.first = 1;
     auto timeout = loop.Run(7, 4);
     CHECK(timeout.outcome == Outcome::Timeout && timeout.imageWait == 1 && timeout.retry == 0);
-    CHECK(!timeout.teardownRequired && !timeout.imageOutstanding);
+    CHECK(!timeout.teardownRequired && !timeout.imageOutstanding && !timeout.Failure().result);
     CHECK(s.calls == "wait begin locate acquire image image release empty");
     s.calls.clear();
     s.expectedFrame = 5;
@@ -141,5 +141,24 @@ int main() {
     CHECK(failure.outcome == Outcome::WriteFailed && failure.release == -2 && failure.end == -37);
     CHECK(failure.teardownRequired && failure.imageOutstanding);
     CHECK(cleanup.calls == "wait begin locate acquire image write release empty");
+    // A later loss escalates recovery without hiding the first refusal.
+    failure.end = -13;
+    auto reason = failure.Failure();
+    CHECK(reason.instanceLost && reason.result == -2 && std::string(reason.call) == "xrReleaseSwapchainImage");
+    failure.depth.imageWait = 1;
+    failure.depth.retry = 0;
+    CHECK(failure.Failure().result == -2);
+    failure.depth.release = -3;
+    CHECK(failure.Failure().result == -3 && std::string(failure.Failure().call) == "xrReleaseSwapchainImage(depth)");
+
+    for (int code : {-2, 3, -12, -13, -16, -17}) {
+        Script input;
+        FrameLoop predicted(input, 7);
+        auto frame = predicted.Predict(7, 1);
+        auto rejected = predicted.FailPrediction(frame.frame, code);
+        predicted.Stop();
+        CHECK(rejected.teardownRequired && predicted.Run(7, 2).outcome == Outcome::Inactive);
+        CHECK(input.calls == (code == -2 || code == 3 ? "wait begin locate empty" : "wait begin locate "));
+    }
     std::puts("OpenXR offline frame contract passed (scripted adapter).");
 }

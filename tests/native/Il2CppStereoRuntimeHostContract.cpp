@@ -165,13 +165,15 @@ int RunAbiSuite(const char* dllName, bool isUnity6000) {
         const Il2CppStereoHostFrameDesc desc2k = MakeFrameDesc(2048, 2048);
         Il2CppStereoSubmission sub1{};
         if (host.RenderStereoFrame(desc2k, &sub1) != Il2CppStereoHostStatus::Ok) { suiteRc = 10; goto cleanup; }
-        if (!sub1.hasValidLease || sub1.leaseToken == 0ull || sub1.textureGeneration != 1u || !sub1.reallocatedTextures) {
+        auto published = [](const Il2CppStereoSubmission& frame) {
+            return frame.hasValidLease && frame.leaseRetained && frame.leaseToken != 0ull &&
+                   frame.textureGeneration == 1u && frame.reallocatedTextures &&
+                   frame.leftNativeTexturePtr && frame.rightNativeTexturePtr &&
+                   frame.leftNativeTexturePtr != frame.rightNativeTexturePtr &&
+                   frame.width == 2048 && frame.height == 2048;
+        };
+        if (!published(sub1)) {
             suiteRc = 11; goto cleanup;
-        }
-        if (!sub1.leftNativeTexturePtr || !sub1.rightNativeTexturePtr ||
-            sub1.leftNativeTexturePtr == sub1.rightNativeTexturePtr ||
-            sub1.width != 2048 || sub1.height != 2048) {
-            suiteRc = 12; goto cleanup;
         }
         if (!sub1.coordinatorReport.BothEyesRendered() || !sub1.coordinatorReport.restoredCleanly ||
             !sub1.coordinatorReport.hasRigRoot || std::strcmp(sub1.coordinatorReport.rigRootPose.name, "VRRig") != 0) {
@@ -307,7 +309,7 @@ int RunAbiSuite(const char* dllName, bool isUnity6000) {
         if (host.RenderStereoFrame(desc2k, &failedSub) != Il2CppStereoHostStatus::DestroyedObject) {
             suiteRc = 46; goto cleanup;
         }
-        if (!failedSub.hasValidLease || !failedSub.leaseRetained || failedSub.leaseToken == 0ull ||
+        if (!published(failedSub) ||
             !failedSub.coordinatorReport.leftEye.rendered || failedSub.coordinatorReport.rightEye.rendered ||
             !failedSub.coordinatorReport.cameraDestroyedMidFrame) {
             suiteRc = 47; goto cleanup;
@@ -351,8 +353,7 @@ int RunAbiSuite(const char* dllName, bool isUnity6000) {
                 !firstEyeFailSub.coordinatorReport.leftEye.renderAttempted ||
                 firstEyeFailSub.coordinatorReport.leftEye.rendered ||
                 firstEyeFailSub.coordinatorReport.rightEye.renderAttempted ||
-                !firstEyeFailSub.hasValidLease || !firstEyeFailSub.leaseRetained ||
-                firstEyeFailSub.leaseToken == 0ull || !host.HasOutstandingLeases()) {
+                !published(firstEyeFailSub) || !host.HasOutstandingLeases()) {
                 suiteRc = 53; goto cleanup;
             }
             // Shutdown MUST refuse premature release while the failed first CameraRender()'s GPU work is unretired!

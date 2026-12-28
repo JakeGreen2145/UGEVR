@@ -210,6 +210,8 @@ namespace Ugevr
         public SrpCameraStackClassifier Classifier => classifier;
         public bool Enabled => config.Enabled;
         public bool IsInScope => inScope;
+        internal long ScopesStarted => scopesStarted;
+        internal long RollbackFailures => rollbackFailures;
         public int ActiveOverlayCount => activeCount;
 
         public static SrpOverlayStackStereoCoordinator CreateForUnity(

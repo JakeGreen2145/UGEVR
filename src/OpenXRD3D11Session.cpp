@@ -32,42 +32,14 @@ bool D3D11Session::Create(XrInstance owner, XrSystemId system, ID3D11Device* gra
 
     device = graphics;
     binding.device = graphics;
-    binding.blend = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     XrGraphicsBindingD3D11KHR gpu{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR, nullptr, graphics};
-    XrSessionCreateInfo info{XR_TYPE_SESSION_CREATE_INFO, &gpu, 0, system};
-    result = detail::CreateHandle(xr.create, instance, info, binding.session);
-    if (result != XR_SUCCESS) return Retire(Stage::Session, result);
-
-    const auto requested = format;
-    result = detail::SelectFormat(xr.formats, binding.session, format, scene != SceneColor::Exact);
-    if (result != XR_SUCCESS) return Retire(Stage::Formats, result);
-    if (requested != DXGI_FORMAT_UNKNOWN && requested != format) binding.fallback = scene;
-    binding.format = format;
+    detail::Targets targets{width, height, format, 0, scene != SceneColor::Exact,
+                            depthEnabled ? &binding.depth : nullptr};
+    if (!detail::SessionCore::Create(*this, binding, system, &gpu, targets, binding.format)) return false;
+    if (format != DXGI_FORMAT_UNKNOWN && format != binding.format) binding.fallback = scene;
     binding.width = width;
     binding.height = height;
-    if (depthEnabled) {
-        auto depthFormat = DXGI_FORMAT_D24_UNORM_S8_UINT;
-        result = detail::SelectFormat(xr.formats, binding.session, depthFormat);
-        if (result != XR_SUCCESS && result != XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED)
-            return Retire(Stage::Formats, result);
-        depthEnabled = result == XR_SUCCESS;
-    }
-
-    result = detail::CreateLocalSpace(xr, binding);
-    if (result != XR_SUCCESS) return Retire(Stage::Space, result);
-    result = detail::CreateColor(xr, binding, format, width, height);
-    if (result != XR_SUCCESS) return Retire(Stage::Color, result);
-    if (depthEnabled) {
-        XrSwapchainCreateInfo depth{XR_TYPE_SWAPCHAIN_CREATE_INFO, nullptr, 0,
-            XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_TRANSFER_DST_BIT,
-            DXGI_FORMAT_D24_UNORM_S8_UINT, 1, width, height, 1, 2, 1};
-        XrSwapchain handle{};
-        result = xr.createColor(binding.session, &depth, &handle);
-        if (XR_SUCCEEDED(result) && handle != binding.color) binding.depth = handle;
-        if (result != XR_SUCCESS) return Retire(Stage::Depth, result);
-        if (!binding.depth) return Retire(Stage::Depth, XR_ERROR_RUNTIME_FAILURE);
-        status.depthEnabled = true;
-    }
+    status.depthEnabled = binding.depth != nullptr;
     return true;
 }
 
@@ -89,14 +61,9 @@ void D3D11Session::Invalidate() noexcept {
 
 void D3D11Session::Close() noexcept {
     Invalidate();
-    if (input) {
-        status.destroyInput = input->Close();
-        input.reset();
-        if (*status.destroyInput != XR_SUCCESS && status.restart != Restart::Exit)
-            status.restart = Restart::Instance;
-    }
+    detail::SessionCore::CloseInput(input, status);
     if (binding.depth) status.destroyDepth = xr.destroyColor(binding.depth);
-    detail::DestroyTargets(xr, binding, status);
+    detail::SessionCore::DestroyTargets(xr, binding, status);
     binding = {};
     device.Reset();
 }
@@ -137,7 +104,7 @@ bool D3D11Session::ReferenceChange(XrTime time) {
 }
 
 bool D3D11Session::Poll() {
-    return binding.session && detail::SessionEvents::Poll(*this, binding.session, input.get(), frame.has_value());
+    return binding.session && detail::SessionCore::Poll(*this, binding.session, input.get(), frame.has_value());
 }
 
 Report D3D11Session::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& views) noexcept {
@@ -153,17 +120,7 @@ Report D3D11Session::Predict(uint64_t generation, uint64_t number, std::array<Xr
     const auto result = input->Sample(report.frame);
     if (result != XR_SUCCESS) {
         status.inputFailure = result;
-        // Match the frame protocol: loss pending still owes an empty end.
-        // Once the session is unavailable even that call is invalid.
-        if (result == XR_ERROR_INSTANCE_LOST || result == XR_ERROR_SESSION_LOST ||
-            result == XR_ERROR_SESSION_NOT_RUNNING || result == XR_ERROR_HANDLE_INVALID) {
-            frame.reset();
-            report.outcome = Outcome::LossPending;
-        } else {
-            report = frame->Finish(report.frame, nullptr).protocol;
-            if (result == XR_SESSION_LOSS_PENDING) report.outcome = Outcome::LossPending;
-        }
-        report.teardownRequired = true;
+        return frame->FailPrediction(report.frame, result);
     }
     return report;
 }
@@ -180,36 +137,10 @@ StereoReport D3D11Session::Run(uint64_t generation, uint64_t number, StereoSourc
 StereoReport D3D11Session::Observe(StereoReport report) noexcept {
     const auto& p = report.protocol;
     if (p.teardownRequired) {
-        auto restart = report.transfer == TransferResult::DeviceLost ? Restart::Device : Restart::Session;
-        if (status.inputFailure) {
-            if (p.end == XR_ERROR_INSTANCE_LOST) restart = Restart::Instance;
-            Retire(Stage::Frame, status.inputFailure, restart);
-            return report;
-        }
-        // Keep the first refusal, even if a later cleanup call requires a
-        // stronger restart. A discarded previous frame still permits rendering.
-        std::optional<XrResult> first;
-        auto observe = [&](const char* call, std::optional<int32_t> result) {
-            if (!result || *result == XR_SUCCESS) return;
-            if (*result == XR_ERROR_INSTANCE_LOST) restart = Restart::Instance;
-            if (!first) {
-                first = static_cast<XrResult>(*result);
-                status.failedFrameCall = call;
-            }
-        };
-        observe("xrWaitFrame", p.wait);
-        if (p.begin != XR_FRAME_DISCARDED) observe("xrBeginFrame", p.begin);
-        observe("xrLocateViews", p.locate);
-        observe("xrAcquireSwapchainImage", p.acquire);
-        observe("xrWaitSwapchainImage", p.imageWait);
-        observe("xrWaitSwapchainImage", p.retry);
-        observe("xrAcquireSwapchainImage(depth)", p.depth.acquire);
-        observe("xrWaitSwapchainImage(depth)", p.depth.imageWait);
-        observe("xrWaitSwapchainImage(depth)", p.depth.retry);
-        observe("xrReleaseSwapchainImage(depth)", p.depth.release);
-        observe("xrReleaseSwapchainImage", p.release);
-        observe("xrEndFrame", p.end);
-        Retire(Stage::Frame, first, restart);
+        const auto failure = p.Failure();
+        if (!status.inputFailure) status.failedFrameCall = failure.call;
+        Retire(Stage::Frame, status.inputFailure ? status.inputFailure : detail::ResultOf(failure),
+               detail::FrameRestart(failure, report.transfer == TransferResult::DeviceLost));
     } else if (frame && localChange && p.outcome == Outcome::Skipped && p.frame.displayTime >= localChange) {
         // WaitFrame suppressed rendering and xrEndFrame succeeded without a layer.
         if (counter == UINT64_MAX || !frame->loop.AdvanceGeneration(counter + 1)) {

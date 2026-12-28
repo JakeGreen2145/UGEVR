@@ -25,7 +25,7 @@ public partial class Injector
         if (String.IsNullOrEmpty(id) || String.IsNullOrEmpty(directory))
             throw new InvalidOperationException("Missing Frame OpenXR reporting identity.");
         using (var process = System.Diagnostics.Process.GetCurrentProcess())
-            frameOpenXr = new InjectorSession(id, directory, process.Id) { OpenXrFrame = true };
+            frameOpenXr = new InjectorSession(id, directory, process.Id) { OpenXrFrame = true, Callbacks = callbacks };
         frameOpenXr.UseBackgroundFiles();
     }
 
@@ -56,7 +56,7 @@ public partial class Injector
     partial void BindOpenXrPipeline(string[] args, ref IOpenXRSrpEyes pipeline, ref float near, ref float far)
     {
         string report;
-        near = EyeClipLimit.Select(false, false, Config.Bind("Rendering", "EyeNearClipLimitMeters", 0f,
+        near = EyeClipLimit.Select(null, false, Config.Bind("Rendering", "EyeNearClipLimitMeters", 0f,
             "Optional upper limit for the eye near clip in meters. Zero keeps the game's plane.").Value, out report);
         far = eyeFarClip == null ? 0 : eyeFarClip.Meters;
         if (ViewmodelPass.BuiltIn) return;
@@ -167,7 +167,7 @@ public partial class Injector
             sixDofProvider,
             Logger.LogInfo, Logger.LogWarning);
         openXrInputSource = nativeInputHost != null ? candidateSource : null;
-        if (nativeInputHost != null) AttachInputControllers("openxr", null, true);
+        if (nativeInputHost != null) AttachInputControllers("openxr", null);
     }
 
     internal RigidPose PrepareOpenXrMotion(Camera camera, long selection, OpenXRStereo pair,

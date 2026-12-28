@@ -13,6 +13,50 @@ bool SessionUnavailable(int32_t result) noexcept {
 }
 }
 
+// Preserve the first refusal while allowing a later cleanup failure to
+// require an instance restart. A successful retry balances a timed-out wait.
+FrameFailure Report::Failure() const noexcept {
+    FrameFailure failure;
+    auto observe = [&](const char* call, std::optional<int32_t> result) {
+        if (!result || *result == Success) return;
+        if (*result == InstanceLost) failure.instanceLost = true;
+        if (!failure.result) {
+            failure.result = result;
+            failure.call = call;
+        }
+    };
+    auto image = [&](const char* acquireCall, const char* waitCall, const auto& chain) {
+        observe(acquireCall, chain.acquire);
+        if (chain.imageWait != TimeoutExpired || chain.retry != Success) observe(waitCall, chain.imageWait);
+        observe(waitCall, chain.retry);
+    };
+    observe("xrWaitFrame", wait);
+    if (begin != FrameDiscarded) observe("xrBeginFrame", begin);
+    observe("xrLocateViews", locate);
+    image("xrAcquireSwapchainImage", "xrWaitSwapchainImage", *this);
+    image("xrAcquireSwapchainImage(depth)", "xrWaitSwapchainImage(depth)", depth);
+    observe("xrReleaseSwapchainImage(depth)", depth.release);
+    observe("xrReleaseSwapchainImage", release);
+    observe("xrEndFrame", end);
+    return failure;
+}
+
+Report FrameLoop::FailPrediction(const Frame& frame, int32_t result) noexcept {
+    // A qualified loss still owes an empty end. A dead session forbids it.
+    Report report{frame};
+    if (SessionUnavailable(result)) {
+        if (pending) report = *pending;
+        Abandon();
+        report.outcome = Outcome::LossPending;
+    } else {
+        report = Finish(frame, false);
+        if (result == LossPending) report.outcome = Outcome::LossPending;
+        stopped = true;
+    }
+    report.teardownRequired = true;
+    return report;
+}
+
 Report FrameLoop::Run(uint64_t generation, uint64_t number) noexcept {
     auto report = Predict(generation, number);
     return report.outcome == Outcome::Predicted ? Finish(report.frame, true) : report;

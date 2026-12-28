@@ -1,5 +1,6 @@
 #pragma once
 
+#include "StereoColor.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 
@@ -56,7 +57,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> deferred;
 };
 
-bool MatchesStorage(DXGI_FORMAT storage, DXGI_FORMAT negotiated) noexcept;
+using ugevr::MatchesStorage;
 
 // Device-verified immediate context handle (non-owning device pointer + ComPtr context).
 // Can only be populated via TryVerify(), which obtains the immediate context directly

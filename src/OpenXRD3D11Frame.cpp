@@ -75,14 +75,12 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
         if (!z.left || !z.right || z.left == z.right ||
             !(z.nearMeters > 0 && z.farMeters > z.nearMeters && std::isfinite(z.farMeters)) ||
             z.reversed > 1) return false;
-        for (const auto& image : depthImages)
-            if (image.texture == z.left || image.texture == z.right) return false;
+        if (Aliases(depthImages, z.left, z.right)) return false;
         for (auto* texture : {z.left, z.right}) {
-            Microsoft::WRL::ComPtr<ID3D11Device> device;
-            texture->GetDevice(&device);
-            D3D11_TEXTURE2D_DESC desc;
-            texture->GetDesc(&desc);
-            if (device.Get() != owner.device || desc.Width != owner.width || desc.Height != owner.height ||
+            VerifiedD3D11Target input;
+            if (!input.TryVerify(owner.device, texture)) return false;
+            const auto& desc = input.Desc();
+            if (desc.Width != owner.width || desc.Height != owner.height ||
                 desc.ArraySize != 1 || desc.MipLevels != 1 || desc.SampleDesc.Count != 1 ||
                 desc.SampleDesc.Quality != 0 || desc.Usage != D3D11_USAGE_DEFAULT ||
                 !(desc.BindFlags & D3D11_BIND_DEPTH_STENCIL) || desc.CPUAccessFlags)
@@ -105,12 +103,9 @@ bool D3D11Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
             return false;
         }
     }
-    // Reject even an unselected runtime image before inspecting either eye.
-    for (const auto& image : images) {
-        if (eyes.left == image.texture || eyes.right == image.texture) {
-            transfer = TransferResult::AliasedTexture;
-            return false;
-        }
+    if (Aliases(images, eyes.left, eyes.right)) {
+        transfer = TransferResult::AliasedTexture;
+        return false;
     }
     transfer = CopyStereoD3D11Verified(owner.device, immediateContext, imageTargets[index],
         eyes.left, eyes.right, target, eyes.encoding,
@@ -148,8 +143,8 @@ void D3D11Frame::ChainExtensions(const Frame&, detail::Projection& projection) n
     for (uint32_t i = 0; i < 2; ++i) {
         projection.depth[i] = {XR_TYPE_COMPOSITION_LAYER_DEPTH_INFO_KHR, nullptr,
             {owner.depth, {{0, 0}, extent}, i}, 0, 1, nearZ, farZ};
-        projection.pair[i].next = &projection.depth[i];
     }
+    projection.Attach(true);
 }
 
 }

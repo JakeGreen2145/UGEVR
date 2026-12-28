@@ -107,6 +107,33 @@ namespace Ugevr.Il2Cpp
         public fixed float M[16];
     }
 
+    public enum Il2CppCameraMatrixRestoreMode
+    {
+        Unspecified = 0,
+        ResetToAutomatic = 1,
+        RestoreCapturedMatrix = 2
+    }
+
+    // The direct target driver and pooled session must reject invalid stereo
+    // requests before invoking a camera callback or touching either target.
+    internal static class Il2CppStereoPreflight
+    {
+        static bool Supported(Il2CppCameraMatrixRestoreMode mode) =>
+            mode == Il2CppCameraMatrixRestoreMode.ResetToAutomatic ||
+            mode == Il2CppCameraMatrixRestoreMode.RestoreCapturedMatrix;
+
+        internal static Il2CppStatus Validate(
+            Il2CppCameraMatrixRestoreMode view, Il2CppCameraMatrixRestoreMode projection,
+            in Il2CppMat4 leftView, in Il2CppMat4 leftProjection,
+            in Il2CppMat4 rightView, in Il2CppMat4 rightProjection)
+        {
+            if (!Supported(view) || !Supported(projection)) return Il2CppStatus.InvalidArgument;
+            return Il2CppIcallClient.IsFinite(leftView) && Il2CppIcallClient.IsFinite(leftProjection) &&
+                   Il2CppIcallClient.IsFinite(rightView) && Il2CppIcallClient.IsFinite(rightProjection)
+                ? Il2CppStatus.Ok : Il2CppStatus.InvalidValue;
+        }
+    }
+
     [StructLayout(LayoutKind.Sequential)]
     public unsafe struct Il2CppUnityVersionNative
     {

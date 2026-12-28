@@ -5,13 +5,16 @@ using System.IO;
 using BepInEx;
 using Ugevr;
 using UnityEngine;
+using Valve.VR;
 
 public partial class Injector
 {
     // OpenVR only. Bind in launch order: presets can override runtime values,
     // but must never write those overrides back into the game's configuration.
-    void ConfigureOpenVr(bool requestPacing, bool disableEyeHdr)
+    void StartOpenVr(string[] args, bool requestPacing)
     {
+        Logger.LogInfo("BOOT Unity=" + Application.unityVersion + " game=" + Application.productName +
+            " graphics=" + SystemInfo.graphicsDeviceType);
         int processId;
         using (var process = Process.GetCurrentProcess()) processId = process.Id;
         session = new InjectorSession(launchId, launchDirectory, processId);
@@ -25,10 +28,44 @@ public partial class Injector
         BindGameCompatibility(compatibility?.Preset);
         BindOpenVrPresentation(requestPacing);
         BindCameraPasses();
+        BindEyeOverrides(hasPreset, EyeHdrOverride.Requested(args));
+        Publish(true);
+        if (!callbacks.Running) return;
+        InitializeOpenVr();
+        if (!isActiveAndEnabled) OnDisable();
+        else if (callbacks.Running && runtimeReady) StartCoroutine(EndFrames(callbacks.Epoch));
+    }
+
+    void StartOpenVrServices()
+    {
         InitializeSrpCoordinator();
         InitializeNativeInputHost();
         StartD3D11Vrs();
-        BindEyeOverrides(hasPreset, disableEyeHdr);
+    }
+
+    void InitializeOpenVr()
+    {
+        EVRInitError error=EVRInitError.None;
+        system=OpenVR.Init(ref error,EVRApplicationType.VRApplication_Scene);
+        if (system==null || error!=EVRInitError.None) throw new InvalidOperationException("OpenVR initialization failed: "+error);
+        compositor=OpenVR.Compositor;
+        if (compositor==null) throw new InvalidOperationException("OpenVR compositor is unavailable.");
+        compositor.SetTrackingSpace(ETrackingUniverseOrigin.TrackingUniverseStanding);
+        uint width=0,height=0;
+        system.GetRecommendedRenderTargetSize(ref width,ref height);
+        var size=new EyeTargetSize(width,height,renderScale,SystemInfo.maxTextureSize);
+        renderEvent=GetRenderEventFunc();
+        if(gpuTimes!=null) timingEvent=GetEyeTimingEventFunc();
+        if (renderEvent==IntPtr.Zero) throw new InvalidOperationException("Native render callback is unavailable.");
+        targets=new EyeTargetRecovery<EyeTargetSet>(size,AllocateTargets(size));
+        nextSizeCheck=Time.realtimeSinceStartup+1;
+        session.EyeTarget=size;
+        runtimeReady=true;
+        // Install input once with the live system. Resume uses the same path.
+        StartOpenVrServices();
+        AcquireBackground();
+        Logger.LogInfo("VR_READY resolution="+size.Width+"x"+size.Height+" recommended="+width+"x"+height+" renderScale="+renderScale+" unitsPerMeter="+unitsPerMeter+" captureImages="+capturesEnabled);
+        Publish(true);
     }
 
     string BindOpenVrSession()
@@ -265,7 +302,8 @@ public partial class Injector
         if(compatibility!=null) shadowMeters=rightShadowMeters=0;
         if(shadowMeters!=0 || rightShadowMeters!=0) eyeShadows=new EyeShadowDistance(shadowMeters,rightShadowMeters);
         eyeNearClipLimitMeters=Config.Bind("Rendering","EyeNearClipLimitMeters",0f,"Optional upper limit for the eye near clip in meters. Zero keeps the game's plane. Smaller distances can reduce depth precision.").Value;
-        eyeNearClipLimitMeters=EyeClipLimit.Select(session.Available,compatibility!=null,eyeNearClipLimitMeters,
+        eyeNearClipLimitMeters=EyeClipLimit.Select(session.StartupValue(EyeClipLimit.EnvironmentKey),
+            compatibility!=null,eyeNearClipLimitMeters,
             out session.EyeNearClipLimitMeters);
         string preset=session.StartupValue(RenderPreset.EnvironmentKey);
         lightweightUi=Config.Bind("UI","LightweightOverlayCamera",false,"Experimental: omit scene depth textures, HDR and MSAA on the private after-effects UI camera. Custom shaders may depend on these settings.").Value;

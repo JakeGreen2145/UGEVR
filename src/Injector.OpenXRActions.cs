@@ -96,7 +96,6 @@ public partial class Injector
                 liveXr = new OpenXrMotionRoute(openXR.MotionToken, motion.Haptics);
                 OpenXrHapticsOutput = liveXr;
                 OpenXrSixDofPoseFeed = liveXr.Poses;
-                InitializeOpenXrNativeInputHost();
             }
         }
         if (!pairedActions || stopXR) return;

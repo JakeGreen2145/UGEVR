@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cmath>
 
 #ifndef _M_X64
 #error Il2CppIcallBridge requires Windows x64
@@ -86,6 +87,11 @@ static_assert(sizeof(Il2CppRect) == 16, "Il2CppRect must match UnityEngine.Rect"
 
 struct Il2CppMat4 {
     float m[16];
+
+    bool IsFinite() const noexcept {
+        for (float v : m) if (!std::isfinite(v)) return false;
+        return true;
+    }
 };
 static_assert(sizeof(Il2CppMat4) == 64, "Il2CppMat4 must match UnityEngine.Matrix4x4");
 

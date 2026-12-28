@@ -34,6 +34,12 @@ enum class Outcome {
     EndFailed, LossPending, Submitted, Predicted
 };
 
+struct FrameFailure {
+    const char* call = nullptr;
+    std::optional<int32_t> result;
+    bool instanceLost = false;
+};
+
 struct Report {
     Frame frame;
     Outcome outcome = Outcome::Inactive;
@@ -44,6 +50,8 @@ struct Report {
         std::optional<int32_t> acquire, imageWait, retry, release;
         bool imageOutstanding = false;
     } depth;
+
+    FrameFailure Failure() const noexcept;
 };
 
 // One instance per running session generation, after a successful xrBeginSession.
@@ -64,6 +72,7 @@ public:
     }
     Report Predict(uint64_t generation, uint64_t number) noexcept;
     Report Finish(const Frame&, bool render) noexcept;
+    Report FailPrediction(const Frame&, int32_t result) noexcept;
     Report Run(uint64_t generation, uint64_t number) noexcept;
 private:
     Report End(Report, bool canEnd) noexcept;

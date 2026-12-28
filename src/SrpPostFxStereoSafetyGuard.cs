@@ -217,6 +217,8 @@ namespace Ugevr
         public SrpPostFxSafetyGuardConfig Config => config;
         public bool Enabled => config.Enabled;
         public bool IsInScope => inScope;
+        internal long ScopesApplied => scopesApplied;
+        internal long RollbackFailures => rollbackFailures;
         public int ActiveSuppressedCount => activeCount;
         public int RetainedComponentRefCount
         {

@@ -35,9 +35,8 @@ namespace Ugevr
                 throw new ArgumentException("Game presets preserve the game near plane. Reset Rendering.EyeNearClipLimitMeters or use 0.");
         }
 
-        internal static float Select(bool controllerSession, bool gamePreset, float plugin, out string report)
+        internal static float Select(string requested, bool gamePreset, float plugin, out string report)
         {
-            var requested = controllerSession ? Environment.GetEnvironmentVariable(EnvironmentKey) : null;
             if (requested != null)
             {
                 CheckPreset(gamePreset, requested);

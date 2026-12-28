@@ -71,13 +71,6 @@ bool IsValidUnitQuat(const Il2CppQuat& q) {
     return std::abs(normSq - 1.0f) <= 0.002f;
 }
 
-bool IsFiniteMat4(const Il2CppMat4& mat) {
-    for (int i = 0; i < 16; ++i) {
-        if (!std::isfinite(mat.m[i])) return false;
-    }
-    return true;
-}
-
 bool IsValidRect(const Il2CppRect& r) {
     return std::isfinite(r.x) && std::isfinite(r.y) &&
            std::isfinite(r.width) && std::isfinite(r.height) &&
@@ -541,7 +534,7 @@ Il2CppStatus Il2CppIcallBridge::CameraGetProjectionMatrix(void* camera, Il2CppMa
 Il2CppStatus Il2CppIcallBridge::CameraSetProjectionMatrix(void* camera, const Il2CppMat4* matrix) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!camera || !matrix) return Il2CppInvalidArgument;
-    if (!IsFiniteMat4(*matrix)) return Il2CppInvalidValue;
+    if (!matrix->IsFinite()) return Il2CppInvalidValue;
     return InvokeCheckedVoid(Il2CppSymCameraSetProjectionMatrix, camera,
         fallbacks_.cameraSetProjectionMatrix, matrix);
 }
@@ -563,7 +556,7 @@ Il2CppStatus Il2CppIcallBridge::CameraGetWorldToCameraMatrix(void* camera, Il2Cp
 Il2CppStatus Il2CppIcallBridge::CameraSetWorldToCameraMatrix(void* camera, const Il2CppMat4* matrix) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!camera || !matrix) return Il2CppInvalidArgument;
-    if (!IsFiniteMat4(*matrix)) return Il2CppInvalidValue;
+    if (!matrix->IsFinite()) return Il2CppInvalidValue;
     return InvokeCheckedVoid(Il2CppSymCameraSetWorldToCameraMatrix, camera,
         fallbacks_.cameraSetWorldToCameraMatrix, matrix);
 }
@@ -585,7 +578,7 @@ Il2CppStatus Il2CppIcallBridge::CameraGetCullingMatrix(void* camera, Il2CppMat4*
 Il2CppStatus Il2CppIcallBridge::CameraSetCullingMatrix(void* camera, const Il2CppMat4* matrix) const {
     if (const auto status = CheckActiveMainThread(); status != Il2CppOk) return status;
     if (!camera || !matrix) return Il2CppInvalidArgument;
-    if (!IsFiniteMat4(*matrix)) return Il2CppInvalidValue;
+    if (!matrix->IsFinite()) return Il2CppInvalidValue;
     return InvokeCheckedVoid(Il2CppSymCameraSetCullingMatrix, camera,
         fallbacks_.cameraSetCullingMatrix, matrix);
 }

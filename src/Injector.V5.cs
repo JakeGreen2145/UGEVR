@@ -147,7 +147,7 @@ public partial class Injector
         bool resolve4x;
         int scaleMilli;
         var path = V5MonoOptions.Loader(args, out resolve4x, out scaleMilli);
-        if (path == null) { stopXR = true; return; }
+        if (path == null) { StopOpenXR(); return; }
         var plugin = Path.Combine(Application.dataPath, "Plugins/x86_64/UgevrV5Transport.dll");
         if (retainedV5 != null || !OwnsOpenXR() || !String.IsNullOrEmpty(launchDirectory))
             throw new InvalidOperationException("Standalone V5 requires exclusive runtime ownership.");
@@ -171,7 +171,11 @@ public partial class Injector
         while (!stopXR)
         {
             yield return end;
-            RestoreStandaloneDesktop();
+            if (!stopXR)
+            {
+                try { desktopSuppression.BeforeUpdate(); }
+                catch (Exception error) { FailStandalone(error); }
+            }
         }
     }
 

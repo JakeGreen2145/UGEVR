@@ -32,21 +32,23 @@ if (args.FirstOrDefault() == "child")
     var producerDirectory = stale ? Path.Combine(directory, "staged-heartbeat") : directory;
     bool wrongRun = mode is "wrong" or "initialization-failure-wrong" || handoff && args[2] == "wrong-heartbeat";
     var producer = new Ugevr.InjectorSession(wrongRun ? Guid.Empty.ToString() : run, producerDirectory, mode == "wrongpid" ? Environment.ProcessId + 1 : Environment.ProcessId);
-    if (producer.StartupMotionValue("Aim") is string aim)
+    string Motion(string key) => producer.StartupValue(Ugevr.MotionSettings.Prefix + key);
+    if (Motion("Aim") is string aim)
         File.WriteAllText(Path.Combine(directory, "motion-profile.txt"), string.Join("/", aim,
-            producer.StartupMotionValue("Movement"), producer.StartupMotionValue("Turn"),
-            producer.StartupMotionValue("SnapDegrees"), producer.StartupMotionValue("Haptics"),
-            producer.StartupMotionValue("Roomscale")));
+            Motion("Movement"), Motion("Turn"),
+            Motion("SnapDegrees"), Motion("Haptics"),
+            Motion("Roomscale")));
     var scale = Environment.GetEnvironmentVariable("UGEVR_RENDER_SCALE");
     if (mode != "legacy-clip")
     {
-        Ugevr.EyeClipLimit.Select(true, false, .08f, out producer.EyeNearClipLimitMeters);
+        Ugevr.EyeClipLimit.Select(producer.StartupValue(Ugevr.EyeClipLimit.EnvironmentKey), false, .08f, out producer.EyeNearClipLimitMeters);
         if (mode == "wrong-clip") producer.EyeNearClipLimitMeters = "0.5";
     }
     if (mode == "wrong-pose-wait") Environment.SetEnvironmentVariable(Ugevr.PoseCompletionBudget.EnvironmentKey, null);
     if (mode == "wrong-spectator") Environment.SetEnvironmentVariable(Ugevr.SpectatorSettings.EnvironmentKey, "off");
-    if (mode != "legacy-spectator") producer.ApplyStartupSpectator();
-    if (mode != "legacy-suppression") producer.ApplyStartupDesktopSuppression();
+    if (mode == "legacy-spectator") Environment.SetEnvironmentVariable(Ugevr.SpectatorSettings.EnvironmentKey, null);
+    if (mode == "legacy-suppression") producer.ApplyStartupSpectator();
+    else producer.ApplyStartupDesktopSuppression();
     if (mode != "legacy-pose-wait") producer.ApplyStartupPoseWait(0);
     double units = 1;
     bool tilt = true;
@@ -902,9 +904,9 @@ async Task CheckEyeControls()
     try
     {
         Environment.SetEnvironmentVariable(Ugevr.EyeClipLimit.EnvironmentKey, "0.3");
-        Require(Ugevr.EyeClipLimit.Select(false, false, .2f, out _) == .2f, "standalone ignores controller settings");
+        Require(Ugevr.EyeClipLimit.Select(null, false, .2f, out _) == .2f, "standalone ignores controller settings");
         bool rejected = false;
-        try { Ugevr.EyeClipLimit.Select(true, true, .2f, out _); }
+        try { Ugevr.EyeClipLimit.Select("0.3", true, .2f, out _); }
         catch (ArgumentException) { rejected = true; }
         Require(rejected, "game preset refuses a profile cap");
         var baseline = await Launch("profile");

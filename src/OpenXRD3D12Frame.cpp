@@ -36,12 +36,9 @@ bool D3D12Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
     }
     auto* target = images[index].texture;
     auto eyes = source->Render(frame, views);
-    // Reject even an unselected runtime image before inspecting either eye.
-    for (const auto& image : images) {
-        if (eyes.left.resource == image.texture || eyes.right.resource == image.texture) {
-            transfer = d3d12::Result::InvalidTexture;
-            return false;
-        }
+    if (Aliases(images, eyes.left.resource, eyes.right.resource)) {
+        transfer = d3d12::Result::InvalidTexture;
+        return false;
     }
     // XR_KHR_D3D12_enable orders release on the binding queue. Copy enqueues
     // both restores before returning. Its fence guards reuse and destruction.
@@ -56,61 +53,26 @@ bool D3D12Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
 }
 
 void D3D12Frame::ChainExtensions(const Frame& frame, detail::Projection& projection) noexcept {
-    auto& depthInfos = projection.depth;
-    auto& spaceWarpInfos = projection.warp;
-    if ((owner.depthExtensionEnabled || owner.spaceWarpExtensionEnabled) && source) {
-        D3D12ProjectionExtensions ext{};
-        if (source->FillProjectionExtensions(frame, ext) &&
-            ext.ownerSession == owner.session &&
-            ext.frameDisplayTime == frame.displayTime && ext.depthSwapchain != owner.color &&
-            ext.depthRect.extent.width == extent.width && ext.depthRect.extent.height == extent.height &&
-            ugevr::depth::MatchedDepthPair(ext.depth[0], ext.depth[1], ext.depthRect)) {
-            bool depthReady = owner.depthExtensionEnabled &&
-                              ext.enableDepthLayer &&
-                              ext.depthImageReleasedForFrame;
-            if (depthReady) {
-                depthInfos[0] = {};
-                depthInfos[1] = {};
-                for (uint32_t i = 0; i < 2; ++i) {
-                    if (!ugevr::depth::BuildDepthLayerInfo(
-                            ext.depth[i], ext.depthSwapchain, i, ext.depthRect, depthInfos[i])) {
-                        depthReady = false;
-                        break;
-                    }
-                }
-            }
-            bool spaceWarpReady = owner.spaceWarpExtensionEnabled &&
-                                  ext.motionSwapchain != owner.color && ext.motionSwapchain != ext.depthSwapchain &&
-                                  ext.enableSpaceWarp &&
-                                  ext.depthImageReleasedForFrame &&
-                                  ext.motionImageReleasedForFrame;
-            if (spaceWarpReady) {
-                spaceWarpInfos[0] = {};
-                spaceWarpInfos[1] = {};
-                for (uint32_t i = 0; i < 2; ++i) {
-                    if (!ugevr::depth::BuildSpaceWarpLayerInfo(
-                            ext.depth[i], ext.motion[i], ext.appSpaceDelta,
-                            ext.depthSwapchain, ext.motionSwapchain, i,
-                            ext.depthRect, ext.motionRect, spaceWarpInfos[i])) {
-                        spaceWarpReady = false;
-                        break;
-                    }
-                }
-            }
-            for (uint32_t i = 0; i < 2; ++i) {
-                const void* tail = nullptr;
-                if (spaceWarpReady) {
-                    spaceWarpInfos[i].next = tail;
-                    tail = &spaceWarpInfos[i];
-                }
-                if (depthReady) {
-                    depthInfos[i].next = tail;
-                    tail = &depthInfos[i];
-                }
-                projection.pair[i].next = tail;
-            }
-        }
+    if ((!owner.depthExtensionEnabled && !owner.spaceWarpExtensionEnabled) || !source) return;
+    D3D12ProjectionExtensions ext{};
+    if (!source->FillProjectionExtensions(frame, ext) || ext.ownerSession != owner.session ||
+        ext.frameDisplayTime != frame.displayTime || ext.depthSwapchain == owner.color ||
+        !ext.depthImageReleasedForFrame || ext.depthRect.extent.width != extent.width ||
+        ext.depthRect.extent.height != extent.height ||
+        !ugevr::depth::MatchedDepthPair(ext.depth[0], ext.depth[1], ext.depthRect)) return;
+
+    bool depthReady = owner.depthExtensionEnabled && ext.enableDepthLayer;
+    bool warpReady = owner.spaceWarpExtensionEnabled && ext.enableSpaceWarp &&
+                     ext.motionImageReleasedForFrame && ext.motionSwapchain != owner.color &&
+                     ext.motionSwapchain != ext.depthSwapchain;
+    for (uint32_t i = 0; i < 2; ++i) {
+        depthReady = depthReady && ugevr::depth::BuildDepthLayerInfo(
+            ext.depth[i], ext.depthSwapchain, i, ext.depthRect, projection.depth[i]);
+        warpReady = warpReady && ugevr::depth::BuildSpaceWarpLayerInfo(
+            ext.depth[i], ext.motion[i], ext.appSpaceDelta, ext.depthSwapchain, ext.motionSwapchain,
+            i, ext.depthRect, ext.motionRect, projection.warp[i]);
     }
+    projection.Attach(depthReady, warpReady);
 }
 
 }

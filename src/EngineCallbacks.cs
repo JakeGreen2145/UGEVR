@@ -9,7 +9,55 @@ namespace Ugevr
     internal sealed class EngineCallbacks
     {
         Thread owner;
-        bool running;
+        bool running, busy, retirementPending;
+        System.Action<bool> retire;
+
+        // Both runtime routes use the same callback lifetime. OpenXR owns a
+        // releasable reservation in its native owner, OpenVR keeps it for life.
+        internal bool BeginSession(bool standalone, System.Action<bool> onRetire)
+        {
+            if (!(standalone ? Start() : StartInjector())) return false;
+            retire = onRetire;
+            busy = true;
+            return true;
+        }
+
+        // Camera.Render and log/error handlers can disable or destroy the
+        // injector synchronously. Close admission immediately, then unwind
+        // the borrowed scene and native frame before releasing any services.
+        internal bool CanRetryDrain { get { return Thread.CurrentThread == owner && !busy && State == "stopped"; } }
+
+        internal bool EnterWork()
+        {
+            if (busy || !Running) return false;
+            busy = true;
+            return true;
+        }
+
+        internal void LeaveWork()
+        {
+            if (Thread.CurrentThread != owner) return;
+            try
+            {
+                while (retirementPending)
+                {
+                    retirementPending = false;
+                    if (retire != null) retire(State == "stopped");
+                }
+            }
+            finally { busy = false; }
+        }
+
+        void EndActivation(string state)
+        {
+            State = state;
+            running = false;
+            retirementPending = true;
+            if (busy) return;
+            busy = true;
+            LeaveWork();
+        }
+
         readonly StringBuilder statusBuilder = new StringBuilder(160);
         public int ThreadId { get { return owner==null ? 0 : owner.ManagedThreadId; } }
         public bool Running { get { return running && Thread.CurrentThread==owner; } }
@@ -78,7 +126,7 @@ namespace Ugevr
 
         public bool Resume()
         {
-            if(Thread.CurrentThread!=owner || State!="suspended") return false;
+            if(busy || Thread.CurrentThread!=owner || State!="suspended") return false;
             Activate();
             return true;
         }
@@ -86,29 +134,27 @@ namespace Ugevr
         public bool Suspend()
         {
             if(!Running) return false;
-            State="suspended";
-            running=false;
+            EndActivation("suspended");
             return true;
         }
 
         public bool Stop()
         {
             if(Thread.CurrentThread!=owner || State=="stopped") return false;
-            State="stopped";
-            running=false;
+            EndActivation("stopped");
             return true;
         }
 
         public bool Update()
         {
-            if(!Running) return false;
+            if(busy || !Running) return false;
             ++Updates;
             return true;
         }
 
         public bool EndFrame(long epoch)
         {
-            if(!Running || Epoch!=epoch) return false;
+            if(busy || !Running || Epoch!=epoch) return false;
             ++EndFrames;
             return true;
         }

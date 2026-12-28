@@ -60,11 +60,8 @@ struct D3D12Session::Resources {
             }
         }
         if (!status.stopped) return true;
-        if (input) {
-            status.destroyInput = input->Close();
-            input.reset();
-        }
-        detail::DestroyTargets(xr, binding, status);
+        detail::SessionCore::CloseInput(input, status);
+        detail::SessionCore::DestroyTargets(xr, binding, status);
         return true;
     }
 };
@@ -122,27 +119,15 @@ bool D3D12Session::Create(XrInstance owner, XrSystemId system, ID3D12Device* gra
     resources->device = graphics;
     resources->queue = queue;
     auto& binding = resources->binding;
-    binding.blend = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
     binding.depthExtensionEnabled = depthExtensionEnabled;
     binding.spaceWarpExtensionEnabled = spaceWarpExtensionEnabled;
     binding.flightSlots = flightSlots;
     status.depthExtensionEnabled = depthExtensionEnabled;
     status.spaceWarpExtensionEnabled = spaceWarpExtensionEnabled;
     binding.graphics = {XR_TYPE_GRAPHICS_BINDING_D3D12_KHR, nullptr, graphics, queue};
-    XrSessionCreateInfo info{XR_TYPE_SESSION_CREATE_INFO, &binding.graphics, 0, system};
-    result = detail::CreateHandle(xr.create, instance, info, binding.session);
-    if (result != XR_SUCCESS) return Retire(Stage::Session, result);
-
-    const bool negotiated = format == DXGI_FORMAT_UNKNOWN;
-    result = detail::SelectFormat(xr.formats, binding.session, format);
-    if (result != XR_SUCCESS) return Retire(Stage::Formats, result);
-    status.format = format;
-    if (negotiated) binding.runtimeFormat = format;
-
-    result = detail::CreateLocalSpace(xr, binding);
-    if (result != XR_SUCCESS) return Retire(Stage::Space, result);
-    result = detail::CreateColor(xr, binding, format, width, height, XR_SWAPCHAIN_USAGE_SAMPLED_BIT);
-    if (result != XR_SUCCESS) return Retire(Stage::Color, result);
+    detail::Targets targets{width, height, format, XR_SWAPCHAIN_USAGE_SAMPLED_BIT};
+    if (!detail::SessionCore::Create(*this, binding, system, &binding.graphics, targets, status.format)) return false;
+    if (format == DXGI_FORMAT_UNKNOWN) binding.runtimeFormat = status.format;
     return true;
 }
 
@@ -196,13 +181,8 @@ XrResult D3D12Session::SampleInput(const Frame& frame) noexcept {
 
 void D3D12Session::FailInput(const Frame& frame, XrResult result) noexcept {
     if (!resources || !resources->frame) return;
-    if (result == XR_ERROR_INSTANCE_LOST || result == XR_ERROR_SESSION_LOST ||
-        result == XR_ERROR_SESSION_NOT_RUNNING || result == XR_ERROR_HANDLE_INVALID) {
-        resources->frame->AbandonPrediction();
-    } else {
-        (void)Finish(frame, nullptr);
-    }
-    if (!status.stopped) (void)Retire(Stage::Frame, result);
+    const auto report = resources->frame->FailPrediction(frame, result);
+    Retire(Stage::Frame, result, detail::FrameRestart(report.Failure(), false));
 }
 
 bool D3D12Session::RequestExit(PFN_xrRequestExitSession request) noexcept {
@@ -216,7 +196,7 @@ bool D3D12Session::RequestExit(PFN_xrRequestExitSession request) noexcept {
 bool D3D12Session::Poll() {
     if (!resources) return false;
     if (status.draining && (!Drain() || status.stopped)) return false;
-    return detail::SessionEvents::Poll(*this, resources->binding.session, resources->input.get(),
+    return detail::SessionCore::Poll(*this, resources->binding.session, resources->input.get(),
                                        resources->frame.has_value());
 }
 
@@ -251,22 +231,9 @@ D3D12StereoReport D3D12Session::Observe(D3D12StereoReport report) noexcept {
     const auto& p = report.protocol;
     resources->projected = p.outcome == Outcome::Submitted && p.end == XR_SUCCESS;
     if (p.teardownRequired) {
-        auto restart = report.transfer == d3d12::Result::DeviceLost ? Restart::Device : Restart::Session;
-        std::optional<XrResult> first;
-        auto observe = [&](std::optional<int32_t> result) {
-            if (!result || *result == XR_SUCCESS) return;
-            if (!first) first = static_cast<XrResult>(*result);
-            if (*result == XR_ERROR_INSTANCE_LOST) restart = Restart::Instance;
-        };
-        observe(p.wait);
-        if (p.begin != XR_FRAME_DISCARDED) observe(p.begin);
-        observe(p.locate);
-        observe(p.acquire);
-        if (p.imageWait != XR_TIMEOUT_EXPIRED || p.retry != XR_SUCCESS) observe(p.imageWait);
-        observe(p.retry);
-        observe(p.release);
-        observe(p.end);
-        Retire(Stage::Frame, first, restart);
+        const auto failure = p.Failure();
+        Retire(Stage::Frame, detail::ResultOf(failure),
+               detail::FrameRestart(failure, report.transfer == d3d12::Result::DeviceLost));
     }
     return report;
 }

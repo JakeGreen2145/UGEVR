@@ -62,7 +62,7 @@ private:
     Report Predict(uint64_t, uint64_t, std::array<XrView, 2>&) noexcept;
     std::unique_ptr<SessionInput> input;
     StereoReport Observe(StereoReport) noexcept;
-    friend struct detail::SessionEvents;
+    friend struct detail::SessionCore;
     bool StartFrames();
     bool EndFrames() noexcept;
     bool ReferenceChange(XrTime time);

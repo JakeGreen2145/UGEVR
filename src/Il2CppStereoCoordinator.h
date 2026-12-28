@@ -49,6 +49,19 @@ struct Il2CppStereoFrameRequest {
     bool rigRootCaseInsensitive = true;
     uint32_t maxRigRootAscent = 16u;
     bool forceRediscover = false;
+
+    bool HasValidRestoreModes() const noexcept {
+        auto valid = [](Il2CppMatrixRestoreMode mode) noexcept {
+            return mode == Il2CppMatrixRestoreMode::ResetToAutomatic ||
+                   mode == Il2CppMatrixRestoreMode::RestoreCapturedMatrix;
+        };
+        return valid(viewMatrixRestoreMode) && valid(projectionMatrixRestoreMode);
+    }
+
+    bool HasFiniteMatrices() const noexcept {
+        return leftEye.worldToCameraMatrix.IsFinite() && leftEye.projectionMatrix.IsFinite() &&
+               rightEye.worldToCameraMatrix.IsFinite() && rightEye.projectionMatrix.IsFinite();
+    }
 };
 
 struct Il2CppStereoEyeReport {
@@ -150,18 +163,16 @@ private:
     Il2CppStereoCoordinatorStatus ValidateManagedObject(
         Il2CppObject* obj,
         Il2CppClass* requiredClass,
-        void** outNativePtr,
-        Il2CppRuntimeStatus* outRuntimeStatus) const noexcept;
+        void*& native,
+        Il2CppRuntimeStatus& runtime) const noexcept;
 
     Il2CppStereoCoordinatorStatus ValidateLiveNativePtr(
         Il2CppObject* obj,
         void* expectedNativePtr,
-        Il2CppRuntimeStatus* outRuntimeStatus) const noexcept;
+        Il2CppRuntimeStatus& runtime) const noexcept;
 
     Il2CppStereoCoordinatorStatus ResolveCameraForFrame(
         const Il2CppStereoFrameRequest& request,
-        Il2CppObject** outCameraObj,
-        void** outCameraNativePtr,
         Il2CppStereoFrameReport& report) noexcept;
 
     void ResolveAndReadRigHandles(
@@ -172,20 +183,8 @@ private:
 
     bool ValidateCachedRigHandle(const Il2CppTransformHandle& handle) const noexcept;
 
-    Il2CppStereoCoordinatorStatus PrepareAndRenderEye(
-        Il2CppObject* cameraObj,
-        void* expectedCameraNativePtr,
-        const Il2CppStereoEyeTarget& eye,
-        void* expectedRtNativePtr,
-        const Il2CppBridgeDiagnostics& bridgeDiag,
-        bool& targetDirty,
-        bool& viewDirty,
-        bool& projDirty,
-        Il2CppStereoEyeReport& outEyeReport,
-        Il2CppStereoFrameReport& report) const noexcept;
+    struct CameraPass;
 
-    static bool IsValidRestoreMode(Il2CppMatrixRestoreMode mode) noexcept;
-    static bool IsFiniteMat4(const Il2CppMat4& mat) noexcept;
     static bool NameEquals(const char* a, const char* b, bool caseInsensitive) noexcept;
     static void CopyFixedString(char* dst, size_t dstCap, const char* src) noexcept;
 
