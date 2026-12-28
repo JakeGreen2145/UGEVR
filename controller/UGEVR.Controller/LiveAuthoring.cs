@@ -3,7 +3,11 @@ namespace UGEVR.Controller;
 internal static partial class Program
 {
     static bool IsLiveOperation(string? action) => action is "inspect" or "attachment-save" or "attachment-reload" or
-        "attachment-detach" or "lua-load" or "lua-reload" or "lua-disable" or "lua-status" or
+        "attachment-detach" or "lua-load" or "lua-reload" or "lua-disable" or "lua-status" || IsAgentOperation(action);
+
+    static bool IsAgentOperation(string? action) => action is
+        "context-snapshot" or "scene-query" or "capture-eyes" or "record-start" or "record-stop" or
+        "editor-pin" or "editor-unpin" or "editor-clear-pins" or
         "editor-enable" or "editor-disable" or "editor-status" or "editor-cancel" or
         "editor-world" or "editor-left" or "editor-right" or "editor-head" or
         "editor-translate" or "editor-rotate" or "editor-scale";

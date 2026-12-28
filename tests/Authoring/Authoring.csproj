@@ -9,5 +9,7 @@
     <Compile Include="../../src/AuthoringSelectionDetails.cs" Link="AuthoringSelectionDetails.cs" />
     <Compile Include="../../src/StoredVisualAttachment.cs;../../src/RebindingVisualAttachment.cs;../../src/VisualAttachment.cs;../../src/TrackingMath.cs;../../src/CameraOffset.cs" />
     <Compile Include="../../src/InWorldPicker.cs;../../src/InWorldGizmo.cs" />
+    <Compile Include="../../src/AgentContextExport.cs;../../src/AuthoringAgentScene.cs" />
+    <Compile Include="../../src/AuthoringNearbySelection.cs;../../src/AuthoringComponentMetadata.cs" />
   </ItemGroup>
 </Project>

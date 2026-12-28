@@ -438,12 +438,14 @@ public partial class Injector
         // An active host survives a handoff. A replaced motion transport
         // starts fresh after its action source is installed.
         StartFrameServices(InitializeOpenXrNativeInputHost);
+        StartAgentXr();
         StartOpenXRPoseHost();
     }
 
     void StopOpenXRServices(bool replacing)
     {
         if (!replacing) FlushFrameTimeBaseline(System.Diagnostics.Stopwatch.GetTimestamp(), true);
+        StopAgentContext();
         RetireFrameServices();
 #if UGEVR_V5_MONO
         ShutdownNativeInputHost("v5_mono_stop");

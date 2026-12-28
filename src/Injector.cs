@@ -1264,6 +1264,7 @@ public partial class Injector : BaseUnityPlugin
         GL.IssuePluginEvent(renderEvent, handoff ? SubmitAndWaitForNextPose : 1);
         ++rendered;
         QueueStereoPair(frame.Generation, frame.Number, ref work);
+        agentHead = head;
         return true;
     }
 

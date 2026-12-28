@@ -294,7 +294,11 @@ namespace Ugevr
             PrepareMotion(pair);
             CheckLease();
             eyes.SetTracking(scale, retainTilt);
-            bool rendered = eyes.Render(pumpToken, p, pair);
+            IDisposable editor = null;
+            bool capturedActions = false;
+            BeginAgentEditor(pair, ref editor, ref capturedActions);
+            bool rendered;
+            using (editor) rendered = eyes.Render(pumpToken, p, pair);
             RequireRoute();
             CheckLease();
             if (!rendered) return false;
@@ -304,7 +308,7 @@ namespace Ugevr
             RequireRoute();
             CheckLease();
             CapturePose(pair);
-            CaptureActions(p.Id);
+            if (!capturedActions) CaptureActions(p.Id);
             l = left;
             r = right;
             return true;
@@ -316,6 +320,7 @@ namespace Ugevr
         }
 
         // Erased in standalone and hosted copies without the Mono injector.
+        partial void BeginAgentEditor(OpenXRStereo pair, ref IDisposable scope, ref bool capturedActions);
         partial void PrepareEyeGaze(OpenXRStereo pair);
         partial void PrepareMotion(OpenXRStereo pair);
         partial void FinishMotion(OpenXRStereo pair);

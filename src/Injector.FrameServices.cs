@@ -7,6 +7,9 @@ public partial class Injector
     StereoSubmission submission;
     partial void InitializeFrameStereoRoutes();
     partial void DisposeFrameStereoRoutes();
+    partial void CaptureAgentPair(ulong generationId, ulong frameId);
+    partial void StartAgentXr();
+    partial void StopAgentContext();
 
     // Standalone owners need the coordinator at construction. OpenVR attaches
     // it once the compositor is ready and reacquires it on component resume.
@@ -70,6 +73,7 @@ public partial class Injector
         long displayTime;
         if (!submission.TryCommit(owner, frame, out displayTime)) return false;
         ObserveVrPair(displayTime);
+        CaptureAgentPair(owner, frame);
         return true;
     }
 

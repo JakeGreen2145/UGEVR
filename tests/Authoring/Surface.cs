@@ -13,6 +13,15 @@ namespace UnityEngine.SceneManagement
     public readonly record struct Scene(string name, int Lifetime, bool isLoaded = true)
     {
         public bool IsValid() => Lifetime != 0;
+        public int rootCount => GetRootGameObjects().Length;
+        public GameObject[] GetRootGameObjects() => SceneManager.Roots[Lifetime];
+    }
+    public static class SceneManager
+    {
+        public static readonly Dictionary<int, GameObject[]> Roots = new();
+        public static Scene[] Scenes = Array.Empty<Scene>();
+        public static int sceneCount => Scenes.Length;
+        public static Scene GetSceneAt(int index) => Scenes[index];
     }
 }
 
@@ -43,9 +52,12 @@ namespace UnityEngine
         public GameObject gameObject;
     }
 
+    public class Behaviour : Component { public bool enabled = true; }
+    public static class LayerMask { public static string LayerToName(int layer) => "Layer " + layer; }
     public readonly record struct Vector2(float x, float y);
     public readonly record struct Vector3(float x, float y, float z)
     {
+        public static Vector3 zero => default;
         public static Vector3 operator +(Vector3 a, Vector3 b) => new(a.x + b.x, a.y + b.y, a.z + b.z);
         public static Vector3 operator -(Vector3 a, Vector3 b) => new(a.x - b.x, a.y - b.y, a.z - b.z);
         public static Vector3 operator *(Vector3 a, float b) => new(a.x * b, a.y * b, a.z * b);
@@ -55,7 +67,11 @@ namespace UnityEngine
     {
         public Vector3 GetPoint(float distance) => origin + direction * distance;
     }
-    public readonly record struct Bounds(Vector3 min, Vector3 max);
+    public readonly record struct Bounds(Vector3 min, Vector3 max)
+    {
+        public Vector3 center => (min + max) * .5f;
+        public Vector3 size => max - min;
+    }
     public readonly record struct Rect(float x, float y, float width, float height)
     {
         public Vector2 size => new(width, height);
@@ -64,8 +80,10 @@ namespace UnityEngine
     [Flags]
     public enum HideFlags { None = 0, HideInHierarchy = 1 }
     public enum RenderMode { ScreenSpaceOverlay, ScreenSpaceCamera, WorldSpace }
-    public sealed class Camera : Component
+    public sealed class Camera : Behaviour
     {
+        public string name => gameObject.name;
+        public float nearClipPlane = .1f, fieldOfView = 60, depth;
         public Transform transform => gameObject.transform;
         public int targetDisplay, cullingMask = -1;
         public float farClipPlane = 100;
@@ -73,8 +91,9 @@ namespace UnityEngine
         public Vector3 WorldToScreenPoint(Vector3 world) => new(world.x + 50, world.y + 50, world.z);
         public Ray ScreenPointToRay(Vector3 pixel) => new(new Vector3(pixel.x - 50, pixel.y - 50, 0), new Vector3(0, 0, 1));
     }
-    public sealed class Canvas : Component
+    public sealed class Canvas : Behaviour
     {
+        public int sortingOrder, sortingLayerID;
         public Canvas rootCanvas => this;
         public bool isActiveAndEnabled = true, isRootCanvas = true;
         public RenderMode renderMode;
@@ -114,6 +133,8 @@ namespace UnityEngine
         public bool hasChanged;
         public readonly List<GameObject> Children = new();
         public int childCount => Children.Count;
+        public int GetSiblingIndex() => parent == null
+            ? Array.IndexOf(gameObject.scene.GetRootGameObjects(), gameObject) : parent.Children.IndexOf(gameObject);
         public bool IsChildOf(Transform other)
         {
             for (var node = parent; node is not null; node = node.parent)
@@ -139,14 +160,18 @@ namespace UnityEngine
             sizeDelta = axis == Axis.Horizontal ? sizeDelta with { x = size } : sizeDelta with { y = size };
     }
 
+    public sealed class Shader : Object { public string name; }
     public sealed class Material : Object
     {
+        public string name;
+        public Shader shader;
         public int Marker;
     }
 
     public class Renderer : Component
     {
         public bool enabled = true;
+        public bool receiveShadows;
         public Bounds bounds;
         public bool Hidden;
         public ShadowCastingMode Shadow = ShadowCastingMode.On;
@@ -191,6 +216,7 @@ namespace UnityEngine
     public sealed class GameObject : Object
     {
         public bool activeInHierarchy = true;
+        public string tag = "Untagged";
         public Scene scene = new("Map", 1);
         public string name;
         public HideFlags hideFlags;
@@ -210,6 +236,11 @@ namespace UnityEngine
             foreach (var component in Attached)
                 if (component is T typed) return typed;
             return null;
+        }
+        public void GetComponents(List<Component> results)
+        {
+            results.Clear();
+            results.AddRange(Attached);
         }
         public T[] GetComponents<T>()
         {

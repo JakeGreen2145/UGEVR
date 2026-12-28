@@ -39,6 +39,7 @@ public partial class Injector
         cameras = new CameraLifetime(renderActivity);
         eyes12 = new UnityD3D12Eyes(cameras, origin, () => callbacks.Running && isActiveAndEnabled);
         eyes12.ClipLimits = BindEyeClips(null, false, out _);
+        if (!openXRRequested) eyes12.Editor = BeginEditor12;
         if (!resolved.Pipeline.Supported) throw new InvalidOperationException("Unsupported D3D12 render pipeline.");
         viewport = BindViewport();
         if (!resolved.Pipeline.IsBuiltIn)
@@ -129,6 +130,7 @@ public partial class Injector
             PrepareDesktop();
             ExistingXr.RequireInactive();
             Ready12();
+            TickAgentContext();
             if (openXRRequested) PumpXR12();
             else PumpVR12();
         }
@@ -309,11 +311,17 @@ public partial class Injector
             catch (ArgumentException error) { session.AcknowledgeReload(command, error); }
             return;
         }
+        if (IsAgentCommand(command.Extension))
+        {
+            AcknowledgeAgentCommand(session, command);
+            return;
+        }
         if (command.Extension != null || command.Components != null || command.PanelPlacement.HasValue)
         {
             session.AcknowledgeReload(command, new InvalidOperationException("Unsupported D3D12 session command."));
             return;
         }
+        if (enabled12 && !command.Enabled) StopAgentContext();
         enabled12 = command.Enabled;
         if (command.Camera != null) origin.Offset = session.AppliedCamera = command.Camera;
         if (command.Units.HasValue) unitsPerMeter = command.Units.Value;
@@ -336,6 +344,7 @@ public partial class Injector
 
     void RetireD3D12(bool final)
     {
+        StopAgentContext();
         submission.Discard();
         FlushFrameTimeBaseline(System.Diagnostics.Stopwatch.GetTimestamp(), true);
         runtimePacing?.Disable();

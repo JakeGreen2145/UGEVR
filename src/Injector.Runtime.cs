@@ -172,6 +172,7 @@ public partial class Injector
                 }
             }
             else UpdateOpenVr();
+            TickAgentContext();
         }
         catch (Exception error)
         {
