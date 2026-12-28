@@ -1,6 +1,6 @@
 #pragma once
 #include <ugevr/actions.h>
-#include "PosePublisher.h" // CallbackReport
+#include "FrameSubscription.h"
 
 namespace ugevr {
 // One frame-owner mirror per explicit local recipient. Only mirror committed events.
@@ -17,10 +17,9 @@ public:
 private:
     ugevr_status check(uint32_t phase, ugevr_action_source origin) const noexcept;
     CallbackReport deliver(const ugevr_actions& snapshot) noexcept;
-    const uint64_t owner_;
     const ugevr_action_source origin_;
-    ugevr_action_client client_{};
+    detail::FrameSubscription<ugevr_actions, ugevr_action_client, &ugevr_action_client::on_actions> subscription_;
     ugevr_actions identity_{}; // high water and cancellation identity, never controls
-    bool active_ = false, dispatching_ = false;
+    bool active_ = false;
 };
 }

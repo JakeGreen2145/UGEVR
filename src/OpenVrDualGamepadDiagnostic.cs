@@ -3,34 +3,6 @@ using Valve.VR;
 
 namespace Ugevr
 {
-    public struct OwnedDualPadState
-    {
-        public OwnedPadState Pad;
-        public double LookX,LookY,RightTrigger;
-        public bool SouthDown,EastDown,StartDown;
-        public bool Neutral {get {return !StartDown && RightTrigger==0 && !EastDown && !SouthDown && Pad.Neutral && Math.Abs(LookX)<.001 && Math.Abs(LookY)<.001;}}
-
-        internal bool Matches(OwnedDualPadState other,double tolerance)
-        {
-            return Pad.ButtonDown==other.Pad.ButtonDown && SouthDown==other.SouthDown &&
-                EastDown==other.EastDown && StartDown==other.StartDown &&
-                Same(Pad.X,other.Pad.X,tolerance) && Same(Pad.Y,other.Pad.Y,tolerance) &&
-                Same(LookX,other.LookX,tolerance) && Same(LookY,other.LookY,tolerance) &&
-                Same(RightTrigger,other.RightTrigger,tolerance);
-        }
-        static bool Same(double a,double b,double tolerance) {return a==b || Math.Abs(a-b)<tolerance;}
-
-        internal static OwnedDualPadState FromSticks(ControllerStick move,ControllerStick look)
-        {
-            return new OwnedDualPadState {Pad=new OwnedPadState {X=move.X,Y=move.Y},LookX=look.X,LookY=look.Y};
-        }
-    }
-    public interface IOwnedDualGamepad : IOwnedGamepad
-    {
-        bool CleanupConfirmed {get;}
-        OwnedDualPadState ReadDual();
-        void QueueDual(bool down,double moveX,double moveY,double lookX,double lookY,bool south=false,bool east=false,double rightTrigger=0,bool pause=false);
-    }
     public sealed class OpenVrDualGamepadDiagnostic : OwnedGamepadSession
     {
         readonly Func<IOwnedDualGamepad> factory;
@@ -256,7 +228,7 @@ namespace Ugevr
                 }
                 if(sessionInput || reserved)
                     ControllerInput.Route(ref move,ref look,reserved,sessionInput?Motion:null,sessionInput?Movement:null,generation,now);
-                var state=OwnedDualPadState.FromSticks(move,look);
+                var state=FromSticks(move,look);
                 state.Pad.ButtonDown=button;
                 state.SouthDown=south;
                 state.EastDown=east;

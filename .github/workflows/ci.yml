@@ -48,5 +48,6 @@ jobs:
       - run: ./scripts/Test-OpenXRInjectorRecovery.ps1
       - run: ./scripts/Test-OpenXRFrame.ps1
       - run: ./scripts/Test-NativeFrameBridge.ps1
+      - run: ./scripts/Test-FrameSdk.ps1 -Net10Only
       - run: dotnet run --project tests/ManagedBoundary -c Release
       - run: dotnet build frontend/UGEVR.Frontend -c Release
