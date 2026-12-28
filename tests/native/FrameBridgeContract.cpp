@@ -125,6 +125,7 @@ int main(int argc,char** argv) {
         HMODULE shipping=LoadLibraryA(shippingPath.c_str()); Check(shipping!=nullptr,"load shipping DLL");
         auto shippingWait=Load<WaitPose>(shipping,"WaitForPoseCompletion");
         Check(!shippingWait(0,0,0) && !shippingWait(1,1,0),"no shipping pose before a request");
+        Load<WaitPose>(shipping,"ClaimNextPose");
         FreeLibrary(shipping);
         HMODULE dll=LoadLibraryA(argv[1]); Check(dll!=nullptr,"load test DLL");
         auto waitPose=Load<WaitPose>(dll,"WaitForPoseCompletion");
@@ -266,9 +267,59 @@ int main(int argc,char** argv) {
         Check(diag.status==BridgeOk && diag.completedSubmitGeneration==12 && diag.completedSubmitFrame==1 &&
               calls(1)==before+2,"fresh wait submits exactly one resized pair");
         frame(13,2); event(3);
+        auto claim=Load<WaitPose>(dll,"ClaimNextPose");
+        frame(14,1); set(left,right); event(0);
+        auto waits=calls(0);
+        before=calls(1);
+        for(uint64_t n=1;n<=8;++n) {
+            event(SubmitAndWaitForNextPose);
+            diagnostics(&diag,sizeof(diag));
+            Check(diag.status==BridgeOk && diag.completedSubmitGeneration==14 && diag.completedSubmitFrame==n &&
+                  calls(0)==waits+n && calls(1)==before+2*n,"one wait and one pair per handoff");
+            Check(claim(13,n+1,0)<0 && claim(14,n+2,0)<0 && claim(14,n+1,16)<0,"reject unrelated claims");
+            Check(claim(14,n+1,0)==1 && waitPose(14,n+1,0) && claim(14,n+1,0)<0,"claim exact next pose once");
+        }
+        configure(1,0,1,0,104); event(SubmitAndWaitForNextPose);
+        Check(status()==104 && calls(0)==waits+8 && claim(14,10,0)<0,"partial pair never starts another wait");
+        configure(1,0,1,0,0); frame(14,10); event(0);
+        configure(1,0,0,0,0); event(SubmitAndWaitForNextPose);
+        Check(status()==BridgeOk && claim(14,11,0)==1 && status()==BridgeInvalidPose,"tracking loss belongs to next pose");
+        before=calls(1); event(1); Check(calls(1)==before,"invalid handoff cannot submit");
+        configure(1,0,1,0,0); frame(14,12); event(0);
+        configure(1,101,1,0,0); event(SubmitAndWaitForNextPose);
+        Check(status()==BridgeOk && claim(14,13,0)==1 && waitError()==101 && status()==101,"wait failure separate from submit");
+        configure(1,0,1,0,0); frame(14,14); event(0); event(SubmitAndWaitForNextPose);
+        set(largerLeft,largerRight); set(left,right);
+        Check(claim(14,15,0)<0,"texture revision change invalidates even after pointer restoration");
+        frame(14,16); event(0); event(SubmitAndWaitForNextPose); event(3);
+        Check(claim(14,17,0)<0,"drain discards completed unclaimed pose");
+        frame(15,1); set(left,right); event(0); block();
+        bool pending=false;
+        std::thread invalidate([&] {
+            waitEntered=blocked(2000)!=0;
+            pending=claim(15,2,1)==0;
+            frame(16,1); unblock();
+        });
+        event(SubmitAndWaitForNextPose); invalidate.join(); event(3);
+        Check(waitEntered && pending && claim(15,2,0)<0 && !waitPose(16,1,0),"blocked handoff yields mutex and cannot cross drain");
+        frame(17,1); set(left,right); event(0); event(SubmitAndWaitForNextPose);
+        before=calls(1); event(1);
+        Check(calls(1)==before && status()==BridgeStaleFrame,"duplicate submit cannot consume an unclaimed pose");
+        frame(17,3); event(0); event(SubmitAndWaitForNextPose);
+        frame(17,4);
+        Check(claim(17,4,0)<0,"ordinary frame advance cannot adopt a reserved pose");
+        event(0); Check(status()==BridgeDuplicateFrame,"discarded handoff cannot be waited twice");
+        frame(17,5); event(0); event(SubmitAndWaitForNextPose);
+        Check(claim(17,6,0)==1,"resume handoff before mirror");
+        waits=calls(0); event(1);
+        Load<void (*)(const char*)>(dll,"RequestMirrorCapture")("mirror-test.bmp");
+        event(2);
+        Check(Load<int (*)()>(dll,"GetMirrorStatus")()==BridgeRuntimeUnavailable &&
+              calls(0)==waits && claim(17,7,0)<0,"ordinary submit retains mirror identity without prefetch");
+        event(3);
         largerLeft->Release(); largerRight->Release(); left->Release(); right->Release();
         std::thread wrongThread([&] { event(0); }); wrongThread.join(); Check(status()==BridgeWrongRenderThread,"wrong render thread rejected");
         context->ClearState(); context->Flush(); context->Release(); device->Release();
-        FreeLibrary(dll); std::puts("PASS native external ABI: pose errors, invalid-to-valid reacquisition, invalid/null/replaced textures, generation/frame association, duplicate/partial pairs, concurrent update, COM ownership, empty/repeated drain, render thread, versioned diagnostics"); return 0;
+        FreeLibrary(dll); std::puts("PASS native external ABI: steady-state handoff, pose errors, invalid-to-valid reacquisition, invalid/null/replaced textures, generation/frame association, duplicate/partial pairs, concurrent update, COM ownership, empty/repeated drain, render thread, versioned diagnostics"); return 0;
     } catch(const std::exception& error) { std::fprintf(stderr,"FAIL: %s\n",error.what()); return 1; }
 }

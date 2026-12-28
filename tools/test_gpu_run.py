@@ -333,6 +333,7 @@ class GpuRunTests(unittest.TestCase):
                 "p99_ms": 13.45,
                 "sample_count": 300,
                 "total_samples": 1200,
+                "vr_pairs_fps": 45.0, "vr_pair_avg_ms": 22.22, "vr_pair_samples": 150,
             }),
             encoding="utf-8",
         )
@@ -353,7 +354,8 @@ class GpuRunTests(unittest.TestCase):
         # Log fallback picks the latest FRAME_TIME_BASELINE line
         log_text = (
             "[Info   : Unity] FRAME_TIME_BASELINE sample_count=60 fps=60.00 avg_ms=16.67 p50_ms=16.50 p95_ms=18.00 p99_ms=19.50\n"
-            "[Info   : Unity] FRAME_TIME_BASELINE sample_count=240 total_samples=300 fps=89.50 avg_ms=11.17 p50_ms=11.10 p95_ms=11.90 p99_ms=12.80\n"
+            "[Info   : Unity] FRAME_TIME_BASELINE sample_count=240 total_samples=300 fps=89.50 avg_ms=11.17 p50_ms=11.10 p95_ms=11.90 p99_ms=12.80 "
+            "vr_pairs_fps=44.75 vr_pair_avg_ms=22.35 vr_pair_p50_ms=22.20 vr_pair_p95_ms=23.80 vr_pair_samples=120\n"
         )
         parsed = gpu_run.parse_frame_time_log(log_text, source="LogOutput.log")
         self.assertIsNotNone(parsed)

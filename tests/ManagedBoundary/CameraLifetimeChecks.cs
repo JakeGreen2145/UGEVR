@@ -232,6 +232,97 @@ internal static class CameraLifetimeChecks
         assert(CameraLifetime.Fallback(new[] { background, unloadedCamera, foreground, destroyed, ui }) == foreground,
             "An unloaded high-depth camera cannot mask a live desktop camera");
 
+        var main = Live();
+        main.name = "Main Camera";
+        main.depth = -1;
+        main.clearFlags = CameraClearFlags.Skybox;
+        main.cullingMask = -1;
+        var overlay = Live();
+        overlay.depth = 51;
+        overlay.cullingMask = -1;
+        var candidates = new[] { overlay, main };
+        assert(CameraLifetime.PreferredMain(main), "Keep a tagged scene camera preferred");
+        foreach (var flags in new[] { CameraClearFlags.Depth, CameraClearFlags.Nothing })
+        {
+            overlay.clearFlags = flags;
+            overlay.name = "UICamera";
+            assert(CameraLifetime.Fallback(candidates) == main, "Room wins over UICamera depth 51");
+            overlay.name = "Effects";
+            assert(CameraLifetime.Fallback(new[] { main, overlay }) == main &&
+                   !CameraLifetime.PreferredMain(overlay), "Overlay clear mode loses regardless of tag or order");
+            assert(CameraLifetime.Fallback(candidates, 1) == overlay, "Keep menu-only perspective fallback");
+        }
+        overlay.clearFlags = CameraClearFlags.Color;
+        foreach (var name in new[] { "UICamera", "ui CAMERA", "HudCamera", "OverlayCamera" })
+        {
+            overlay.name = name;
+            assert(CameraLifetime.Fallback(candidates) == main && !CameraLifetime.PreferredMain(overlay),
+                   "Color-clearing UI name loses: " + name);
+        }
+        overlay.name = "Player";
+        overlay.cullingMask = 1 << 5;
+        assert(CameraLifetime.Fallback(candidates) == main, "UI-only layer loses independently of name");
+        main.clearFlags = CameraClearFlags.Depth;
+        assert(CameraLifetime.Fallback(candidates) == main, "Depth-only world beats UI-only color");
+        main.clearFlags = CameraClearFlags.Skybox;
+        overlay.cullingMask |= 1;
+        assert(CameraLifetime.Fallback(candidates) == overlay, "Higher-depth scene wins with mixed layers");
+        overlay.depth = main.depth;
+        assert(CameraLifetime.Fallback(candidates) == overlay, "Equal scene depth keeps first camera");
+
+        var offscreenMain = Live();
+        offscreenMain.name = "MainCamera";
+        offscreenMain.depth = 0;
+        offscreenMain.clearFlags = CameraClearFlags.Skybox;
+        offscreenMain.cullingMask = 0x48808317;
+        offscreenMain.targetTexture = new RenderTexture { width = 1280, height = 720, created = true };
+        assert(!CameraLifetime.DesktopCandidate(offscreenMain) && CameraLifetime.OffscreenSceneMain(offscreenMain),
+            "Scene-sized offscreen Camera.main qualifies without changing DesktopCandidate");
+        offscreenMain.targetTexture = new RenderTexture { width = 128, height = 128, created = true };
+        assert(!CameraLifetime.OffscreenSceneMain(offscreenMain), "Tiny offscreen RT does not qualify as scene main");
+        offscreenMain.targetTexture = new RenderTexture { width = 1280, height = 720, created = false };
+        assert(!CameraLifetime.OffscreenSceneMain(offscreenMain), "Uncreated offscreen RT does not qualify as scene main");
+        offscreenMain.targetTexture = new RenderTexture { width = 1280, height = 720, created = true };
+        offscreenMain.clearFlags = CameraClearFlags.Depth;
+        assert(!CameraLifetime.OffscreenSceneMain(offscreenMain), "Depth-only offscreen camera does not qualify as scene main");
+        offscreenMain.clearFlags = CameraClearFlags.Skybox;
+        offscreenMain.name = "UICamera";
+        assert(!CameraLifetime.OffscreenSceneMain(offscreenMain), "Offscreen UI camera does not qualify as scene main");
+
+        offscreenMain.name = "MainCamera";
+        var desktopScene = Live();
+        desktopScene.name = "SceneCamera";
+        desktopScene.clearFlags = CameraClearFlags.Skybox;
+        desktopScene.cullingMask = -1;
+        var mixed = new[] { desktopScene, overlay };
+        assert(CameraLifetime.SelectAutomatic(offscreenMain, mixed, mixed.Length, true) == offscreenMain,
+            "OpenVR route selects scene-sized offscreen Camera.main");
+        assert(CameraLifetime.SelectAutomatic(offscreenMain, mixed, mixed.Length, false) == desktopScene,
+            "OpenXR and V5 routes fall back to a desktop camera when Camera.main is offscreen");
+
+        using (var cachedLifetime = new CameraLifetime(new RenderActivity()))
+        {
+            var steady = Live();
+            steady.name = "Main Camera";
+            steady.clearFlags = CameraClearFlags.Skybox;
+            steady.cullingMask = -1;
+            cachedLifetime.Select(steady);
+            int nameQueries = steady.NameQueries;
+            assert(cachedLifetime.MatchesSelectedMain(steady, true) && steady.NameQueries == nameQueries,
+                "Steady-state main-camera check avoids recurring Unity name reads");
+            steady.clearFlags = CameraClearFlags.Depth;
+            assert(!cachedLifetime.MatchesSelectedMain(steady, true),
+                "Cached name check still reacts to mutable clearFlags changes");
+            steady.clearFlags = CameraClearFlags.Skybox;
+            steady.cullingMask = 1 << 5;
+            assert(!cachedLifetime.MatchesSelectedMain(steady, true),
+                "Cached name check still reacts to mutable cullingMask changes");
+            steady.cullingMask = -1;
+            steady.targetTexture = new RenderTexture { width = 1280, height = 720, created = true };
+            assert(cachedLifetime.MatchesSelectedMain(steady, true) && !cachedLifetime.MatchesSelectedMain(steady, false),
+                "Cached main-camera check honors route offscreen target policy");
+        }
+
         var first = Live();
         int id = first.GetInstanceID();
         long token = lifetime.Select(first);

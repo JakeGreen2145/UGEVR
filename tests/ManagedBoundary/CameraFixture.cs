@@ -8,9 +8,12 @@ namespace UnityEngine
         static int nextId;
         readonly int id=++nextId;
         public bool Destroyed;
+        public static implicit operator bool(Object value) => value!=null;
         public int? InstanceIdOverride;
         public int InstanceIdQueries;
-        public string name="fixture";
+        public int NameQueries;
+        string savedName="fixture";
+        public string name {get {++NameQueries;return savedName;} set {savedName=value;}}
         public HideFlags hideFlags;
         public int GetInstanceID() { ++InstanceIdQueries;return InstanceIdOverride ?? id; }
         public static Object[] FindObjectsOfType(System.Type type) { return type==typeof(Canvas)?Canvas.Instances.ToArray():new Object[0]; }
@@ -175,7 +178,7 @@ namespace UnityEngine
         public static RenderTexture active {get {++ActiveQueries;if(ThrowActive) throw new System.InvalidOperationException();return savedActive;} set {savedActive=value;}}
     }
     public enum StereoTargetEyeMask {None=0,Left=1,Right=2,Both=3}
-    public enum CameraClearFlags { Skybox=1, Color=2, Depth=3, Nothing=4 }
+    public enum CameraClearFlags { Skybox=1, Color=2, SolidColor=Color, Depth=3, Nothing=4 }
     public class Transform : Component
     {
         public int childCount;
@@ -308,6 +311,7 @@ namespace UnityEngine
     }
     public class Camera : Component
     {
+        public static Camera main;
         public delegate void CameraCallback(Camera camera);
         public static CameraCallback onPreRender;
         public int pixelWidth,pixelHeight;
@@ -358,8 +362,13 @@ namespace UnityEngine
         public Rect rect;
         public bool useOcclusionCulling;
         public Color backgroundColor;
-        public CameraClearFlags clearFlags;
-        public int cullingMask=-1,targetDisplay;
+        CameraClearFlags savedClear;
+        public System.Action ClearSetter;
+        public CameraClearFlags clearFlags {get {return savedClear;} set {ClearSetter?.Invoke();savedClear=value;}}
+        int savedMask=-1;
+        public System.Action MaskSetter;
+        public int cullingMask {get {return savedMask;} set {MaskSetter?.Invoke();savedMask=value;}}
+        public int targetDisplay;
         public StereoTargetEyeMask stereoTargetEye=StereoTargetEyeMask.Both;
         public float nearClipPlane=1;
         float farPlane=2500;

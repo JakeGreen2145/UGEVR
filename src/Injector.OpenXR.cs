@@ -111,6 +111,7 @@ public partial class Injector
                 {
                     if (!stopXR && openXrVrsPolicyWiring != null) openXrVrsPolicyWiring.BeginStereoFrameWork();
                     var pass = openXR.Pump(camera);
+                    if (pass == OpenXRD3D11Scheduler.Pass.Submitted) ObserveVrPair();
                     if (!stopXR) DeliverPairedActions(pass);
                     if (!stopXR) TickOpenXrNativeInputHost();
                     if (!stopXR && openXrDepthHost != null) openXrDepthHost.Tick();
@@ -154,6 +155,7 @@ public partial class Injector
         if (stopXR || restartedXR || !SessionLost(status))
             throw new InvalidOperationException("OpenXR restart refused. Restart the player. " + status);
         restartedXR = true;
+        frameTimeTracker.ResetVrPairClock();
         if (openXrInputSource != null) openXrInputSource.Clear();
         ShutdownOpenXrDepthMotionHost("openxr_replace");
         ShutdownOpenXrVrsHost("openxr_replace");
@@ -171,6 +173,7 @@ public partial class Injector
     void StopOpenXR()
     {
         FlushFrameTimeBaseline(System.Diagnostics.Stopwatch.GetTimestamp(), true);
+        frameTimeTracker.ResetVrPairClock();
 #if UGEVR_V5_MONO
         if (v5Selected) { StopV5Mono(); return; }
 #endif

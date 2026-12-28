@@ -105,6 +105,15 @@ static class SrpCoordinatorRuntimeHostChecks
         check(SrpCoordinatorRuntimeHost.CreateForTargets(disabledCfg, CreateTargets()) == null,
             "Disabled config creates null runtime host (zero overhead)");
 
+        Func<string, string> preset = key => key == SrpCoordinatorConfig.EnvStereoReuse ? "1" : null;
+        var reuse = SrpCoordinatorConfig.Resolve(true, false, false, false, preset);
+        check(reuse.SharedStereoCulling && reuse.StereoShadowReuse &&
+            !SrpCoordinatorConfig.Resolve(false, false, false, false, preset).Enabled,
+            "Stereo reuse preset requires explicit coordinator activation");
+        var partial = SrpCoordinatorConfig.Resolve(true, false, false, false,
+            key => key == SrpCoordinatorConfig.EnvSharedStereoCulling ? "0" : preset(key));
+        check(!partial.SharedStereoCulling && partial.StereoShadowReuse, "Individual override wins over preset");
+
         // 2. Environment variable opt-in override
         var envMap = new Dictionary<string, string>
         {
@@ -141,6 +150,11 @@ static class SrpCoordinatorRuntimeHostChecks
                     "Camera MonoBehaviour scan alone does not claim verified URP Volume post-FX neutralization");
 
                 // 3a. Without a wired shadow sink or right-eye cull consumer, neither reuse counter may increment
+                check(!host.CullBridgeReady && !host.ShadowBridgeReady, "Requests alone do not install bridges");
+                using (var empty = host.BeginPair(8, cam, leftPose, default(EyeFrustum),
+                    rightPose, default(EyeFrustum), 0, 0, false))
+                    check(empty.Active && host.Coordinator.PlannedCascadeCount == 0,
+                        "Unwired host needs no frustum or cascade inputs");
                 int cullWritesBeforeUnwired = cam.CullingWrites;
                 using (var pair = host.BeginPair(9, cam, leftPose, leftF, rightPose, rightF, 80f, 4, false, null))
                 {

@@ -13,7 +13,8 @@ namespace Ugevr
         Scene scene;
         int instanceId;
         long selection;
-        bool disposed, lost;
+        bool disposed, lost, currentUiName;
+        public event Action Releasing;
 
         public CameraLifetime(RenderActivity activity)
         {
@@ -45,6 +46,72 @@ namespace Ugevr
             return TryScene(candidate,out ignored) && candidate.targetTexture==null && !candidate.orthographic;
         }
 
+        static bool HasUiName(Camera candidate)
+        {
+            string name=candidate.name ?? String.Empty;
+            return name.StartsWith("UICamera",StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith("UI Camera",StringComparison.OrdinalIgnoreCase) ||
+                name.Equals("UI",StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith("HUD",StringComparison.OrdinalIgnoreCase) ||
+                name.StartsWith("Overlay",StringComparison.OrdinalIgnoreCase);
+        }
+
+        static bool ClearsColor(Camera candidate)
+        {
+            var flags=candidate.clearFlags;
+            return flags==CameraClearFlags.Skybox || flags==CameraClearFlags.SolidColor;
+        }
+
+        static bool IsSceneSizedTarget(RenderTexture target)
+        {
+            return target!=null && target.IsCreated() && target.width>=256 && target.height>=256;
+        }
+
+        // UI hints outweigh clear mode. A depth-only world camera can still
+        // be the best source, and menu-only scenes retain a usable fallback.
+        static int SceneRank(Camera candidate)
+        {
+            bool ui=candidate.cullingMask==(1<<5) || HasUiName(candidate);
+            return (ui ? 0 : 2)+(ClearsColor(candidate) ? 1 : 0);
+        }
+
+        public static bool PreferredMain(Camera candidate)
+        {
+            return DesktopCandidate(candidate) && SceneRank(candidate)==3;
+        }
+
+        // Some games (e.g. Escape Simulator) render Camera.main into a full-size
+        // offscreen RenderTexture and blit it from an overlay camera. CameraState
+        // saves and restores targetTexture, so admit a live color-clearing main
+        // camera whose RenderTexture is scene-sized rather than falling back to UI.
+        public static bool OffscreenSceneMain(Camera candidate)
+        {
+            Scene ignored;
+            if(!TryScene(candidate,out ignored) || candidate.orthographic) return false;
+            return IsSceneSizedTarget(candidate.targetTexture) && SceneRank(candidate)==3;
+        }
+
+        // Restrict offscreen Camera.main admission to routes that borrow and
+        // restore targetTexture (OpenVR). OpenXR and V5 require DesktopCandidate.
+        public static Camera SelectAutomatic(Camera main,Camera[] candidates,int count,bool allowOffscreenMain)
+        {
+            if(PreferredMain(main) || (allowOffscreenMain && OffscreenSceneMain(main))) return main;
+            return Fallback(candidates,count);
+        }
+
+        // Allocation-free steady-state check for the currently tracked camera:
+        // reuses the cached name classification while re-evaluating mutable
+        // rendering properties (enabled/scene/orthographic/target/mask/clear).
+        public bool MatchesSelectedMain(Camera candidate,bool allowOffscreenMain)
+        {
+            if(ReferenceEquals(candidate,null) || !ReferenceEquals(candidate,camera)) return false;
+            Validate();
+            if(!ReferenceEquals(candidate,camera) || candidate.orthographic || currentUiName ||
+               candidate.cullingMask==(1<<5) || !ClearsColor(candidate)) return false;
+            var target=candidate.targetTexture;
+            return target==null || (allowOffscreenMain && IsSceneSizedTarget(target));
+        }
+
         public static Camera Fallback(Camera[] candidates)
         {
             return candidates==null ? null : Fallback(candidates,candidates.Length);
@@ -55,11 +122,17 @@ namespace Ugevr
             if(candidates==null) return null;
             int limit=count<candidates.Length ? count : candidates.Length;
             Camera selected=null;
+            int best=-1;
             for(int i=0;i<limit;++i)
             {
                 Camera candidate=candidates[i];
-                if(DesktopCandidate(candidate) && (selected==null || candidate.depth>selected.depth))
+                if(!DesktopCandidate(candidate)) continue;
+                int rank=SceneRank(candidate);
+                if(rank>best || (rank==best && candidate.depth>selected.depth))
+                {
                     selected=candidate;
+                    best=rank;
+                }
             }
             return selected;
         }
@@ -83,10 +156,15 @@ namespace Ugevr
             if(ReferenceEquals(candidate,camera) && next==scene && id==instanceId) return selection;
             // Keep an already admitted feed across a normal switch between
             // two live cameras. New input admission always starts over.
-            if(Current!=null) activity.CameraChanged();
+            if(Current!=null)
+            {
+                if(Releasing!=null) Releasing();
+                activity.CameraChanged();
+            }
             camera=candidate;
             scene=next;
             instanceId=id;
+            currentUiName=HasUiName(candidate);
             return ++selection;
         }
 
@@ -104,10 +182,12 @@ namespace Ugevr
 
         public void Clear()
         {
+            if(Releasing!=null) Releasing();
             lost |= !ReferenceEquals(camera,null);
             camera=null;
             scene=default(Scene);
             instanceId=0;
+            currentUiName=false;
             activity.Interrupt();
         }
 
