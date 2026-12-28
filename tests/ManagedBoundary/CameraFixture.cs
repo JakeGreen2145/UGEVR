@@ -202,7 +202,7 @@ namespace UnityEngine
         }
     }
     public struct Rect { public float x,y,width,height;public Rect(float x,float y,float width,float height){this.x=x;this.y=y;this.width=width;this.height=height;} }
-    public class Shader : Object
+    public partial class Shader : Object
     {
         public bool isSupported = true;
         internal static readonly Shader UberPost = new Shader();
@@ -219,8 +219,8 @@ namespace UnityEngine
         public int FindPass(string pass) => pass == "HiddenAreaDepth" ? 0 : -1;
     }
     public struct Color { public float r,g,b,a;public static Color clear {get {return new Color();}} }
-    public enum RenderTextureFormat {ARGB32,ARGBHalf}
-    public class RenderTexture : Object
+    public enum RenderTextureFormat {ARGB32,ARGBHalf,Shadowmap}
+    public partial class RenderTexture : Texture
     {
         public int depth = 24;
         public Rendering.TextureDimension dimension = Rendering.TextureDimension.Tex2D;

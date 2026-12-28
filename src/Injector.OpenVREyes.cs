@@ -213,6 +213,19 @@ public partial class Injector
                 owner.disableOcclusionCulling, requireShadowBridge: true);
         }
 
+        internal BuiltInShadowReuse.PairLease BeginBuiltInShadowReuse()
+        {
+            var reuse = owner.builtInShadowReuse;
+            if (reuse == null || !reuse.IsEnabled || owner.srpCamera != null || !ViewmodelPass.BuiltIn)
+                return default(BuiltInShadowReuse.PairLease);
+            float near = owner.eyeClips.NearMeters > 0 ? eyeClip.EffectiveNear : camera.nearClipPlane;
+            float far = owner.eyeFarClip != null ? farClip.Effective : camera.farClipPlane;
+            return reuse.BeginPair(camera,
+                owner.pairActualEyes[0], optics[0].Frustum(near, far),
+                owner.pairActualEyes[1], optics[1].Frustum(near, far),
+                allowUnionCulling: !owner.useEyeCullingMatrix);
+        }
+
         internal void PreparePanel()
         {
             if (overlays != null && overlays.DepthSlice && !String.IsNullOrEmpty(owner.overlaySettings.FullViewCanvas))
@@ -411,11 +424,17 @@ public partial class Injector
             using (var script = owner.singleViewScript == null ? default(SingleViewScript.Draw) : owner.singleViewScript.Begin(camera))
             using (var srpEye = frameExecutor.BeginEye(i, camera))
             {
-                using (features.Begin(camera, target, i, stableProjection))
+                using (var shadowReuse = owner.builtInShadowReuse == null
+                    ? default(BuiltInShadowReuse.EyeLease)
+                    : owner.builtInShadowReuse.BeginEye(i, camera))
                 {
-                    if (i == 0 && separateUi && captureAdmission.CaptureBeforeUi && owner.captureOpaqueLeft)
-                        owner.RenderWithOpaqueCapture(camera, overlays);
-                    else if (overlays != null) overlays.RenderGameEye(i); else camera.Render();
+                    using (features.Begin(camera, target, i, stableProjection))
+                    {
+                        if (i == 0 && separateUi && captureAdmission.CaptureBeforeUi && owner.captureOpaqueLeft)
+                            owner.RenderWithOpaqueCapture(camera, overlays);
+                        else if (overlays != null) overlays.RenderGameEye(i); else camera.Render();
+                    }
+                    if (shadowReuse.Active) shadowReuse.CompleteEye();
                 }
                 if (owner.singleViewScript != null) script.Verify();
                 if (owner.eyeFarClip != null)

@@ -242,6 +242,7 @@ public partial class Injector : BaseUnityPlugin
     SingleViewScript singleViewScript;
     bool farClipReported;
     EyeShadowDistance eyeShadows;
+    BuiltInShadowReuse builtInShadowReuse;
     EyeHdrOverride eyeHdr;
     EyeJitterScope eyeJitter;
     RootEyeCamera rootEye;
@@ -331,6 +332,23 @@ public partial class Injector : BaseUnityPlugin
             }
         }
         InitializePerformancePresets();
+        InitializeBuiltInShadowReuse();
+    }
+
+    void InitializeBuiltInShadowReuse()
+    {
+        if (builtInShadowReuse != null) return;
+        bool configured = Config.Bind("Rendering", "BuiltInShadowReuse", false,
+            "Opt-in fail-closed Built-in pipeline directional shadow reuse across stereo eyes. Overridden by UGEVR_BUILTIN_SHADOW_REUSE=1/0.").Value;
+        var shadowConfig = BuiltInShadowReuseConfig.Resolve(configured);
+        if (shadowConfig.InvalidEnvironmentValue)
+        {
+            Logger.LogWarning("BUILTIN_SHADOW_REUSE disabled due to invalid " + BuiltInShadowReuseConfig.EnvEnable + " value.");
+            return;
+        }
+        if (!shadowConfig.Enabled) return;
+        builtInShadowReuse = new BuiltInShadowReuse(shadowConfig, logInfo: Logger.LogInfo);
+        Logger.LogInfo("BUILTIN_SHADOW_REUSE_ENABLED");
     }
 
     void DisposeSrpCoordinator()
@@ -373,6 +391,13 @@ public partial class Injector : BaseUnityPlugin
         {
             try { reuseToDispose.Dispose(); }
             catch (Exception error) { Logger.LogError("SRP stereo reuse hooks disposal failed: " + error); }
+        }
+        var builtInShadowsToDispose = builtInShadowReuse;
+        builtInShadowReuse = null;
+        if (builtInShadowsToDispose != null)
+        {
+            try { builtInShadowsToDispose.Dispose(); }
+            catch (Exception error) { Logger.LogError("Built-in shadow reuse disposal failed: " + error); }
         }
     }
 
@@ -1537,6 +1562,7 @@ public partial class Injector : BaseUnityPlugin
                         actualEyes[i] = TrackingMath.ComposeEye(anchor, head, optics[i].EyeToHead, origin, unitsPerMeter, retainGameTilt);
                     pass.pairPipeline = pairPipeline = srpCamera?.SelectPair(eyes[0], eyes[1]);
                     using (var frame = pass.BeginFrame())
+                    using (pass.BeginBuiltInShadowReuse())
                     {
                         pass.PreparePanel();
                         if (!frame.AcceptTargets(eyes[0], eyes[1]))
