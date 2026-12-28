@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.InteropServices;
 using Ugevr;
 using UnityEngine.Rendering;
 using Kind = Ugevr.RenderPipelineKind;
@@ -15,6 +16,32 @@ static class RuntimeAutoDetectChecks
         public static object renderPipelineAsset => new UniversalRenderPipelineAsset();
     }
 
+    sealed class DiagnosticTransport : ID3D11NvapiVrsDiagnosticsTransport
+    {
+        public NvVrsStatus InitStatus = NvVrsStatus.Ok;
+        public D3D11VrsBackendStatus BackendStatus;
+        public int Calls;
+        public uint GetAbiVersion() => 1;
+        public NvVrsStatus Initialize(IntPtr texture, out uint owner, out IntPtr callback)
+        {
+            owner = InitStatus == NvVrsStatus.Ok ? 7u : 0u;
+            callback = InitStatus == NvVrsStatus.Ok ? new IntPtr(9) : IntPtr.Zero;
+            return InitStatus;
+        }
+        public NvVrsStatus QueueEye(uint owner, ref D3D11VrsEye eye, out int ticket)
+        {
+            ticket = ++Calls * 4;
+            return NvVrsStatus.Ok;
+        }
+        public void Shutdown(uint owner) { }
+        public bool IsCleanupPending() => false;
+        public bool TryGetBackendStatus(out D3D11VrsBackendStatus status)
+        {
+            status = BackendStatus;
+            return true;
+        }
+    }
+
     static string Empty(string key) => null;
     static string NoReuse(string key) => key == SrpCoordinatorConfig.EnvStereoReuse ? "0" : null;
 
@@ -23,6 +50,7 @@ static class RuntimeAutoDetectChecks
         Pipelines(check);
         RoutingAndHud(check);
         Foveation(check);
+        MultiVendorVrsCapabilityRouting(check);
         SteadyState(check);
     }
 
@@ -175,6 +203,195 @@ static class RuntimeAutoDetectChecks
             fake.Input.GazeValid == 0 && fake.Input.X == .5f, "Gaze loss returns to centered FFR");
     }
 
+    static void MultiVendorVrsCapabilityRouting(Action<bool, string> check)
+    {
+        check(Marshal.SizeOf<D3D11VrsBackendStatus>() == D3D11VrsBackendStatus.StructSize,
+            "D3D11VrsBackendStatus matches native 64-byte ABI layout");
+
+        // GPU vendor ID classification across all supported PCI/ACPI vendor IDs.
+        check(Auto.ClassifyGpuVendor(0x10DE) == Auto.GpuVendorKind.Nvidia, "NVIDIA PCI vendor ID");
+        check(Auto.ClassifyGpuVendor(0x1002) == Auto.GpuVendorKind.Amd &&
+            Auto.ClassifyGpuVendor(0x1022) == Auto.GpuVendorKind.Amd, "AMD PCI vendor IDs");
+        check(Auto.ClassifyGpuVendor(0x8086) == Auto.GpuVendorKind.Intel, "Intel PCI vendor ID");
+        check(Auto.ClassifyGpuVendor(0x5143) == Auto.GpuVendorKind.Qualcomm &&
+            Auto.ClassifyGpuVendor(0x4D4F4351) == Auto.GpuVendorKind.Qualcomm, "Qualcomm PCI and ACPI vendor IDs");
+        check(Auto.ClassifyGpuVendor(0x1414) == Auto.GpuVendorKind.SoftwareWarp, "Microsoft WARP vendor ID");
+        check(Auto.ClassifyGpuVendor(0x0000) == Auto.GpuVendorKind.Unknown, "Unknown vendor ID");
+
+        // Runtime environment classification (WindowsNative vs ProtonDxvk vs SteamFrameLinux).
+        check(Auto.DetectRuntimeEnvironment(Empty) == Auto.RuntimeEnvironmentKind.WindowsNative,
+            "Clean environment defaults to WindowsNative");
+        check(Auto.DetectRuntimeEnvironment(k => k == "STEAM_COMPAT_DATA_PATH" ? "/compatdata/1" : null) == Auto.RuntimeEnvironmentKind.ProtonDxvk,
+            "STEAM_COMPAT_DATA_PATH detects ProtonDxvk");
+        check(Auto.DetectRuntimeEnvironment(k => k == "DXVK_HUD" ? "fps" : null) == Auto.RuntimeEnvironmentKind.ProtonDxvk,
+            "DXVK_HUD detects ProtonDxvk");
+        check(Auto.DetectRuntimeEnvironment(k => k == UnifiedPerformancePreset.FrameStandaloneEnvironmentKey ? "1" : null) == Auto.RuntimeEnvironmentKind.SteamFrameLinux,
+            "UGEVR_FRAME_STANDALONE detects SteamFrameLinux");
+
+        // Graphics API classification.
+        check(Auto.ClassifyGraphicsApi(true, false) == Auto.GraphicsApiKind.D3D11 &&
+            Auto.ClassifyGraphicsApi(false, true) == Auto.GraphicsApiKind.D3D12 &&
+            Auto.ClassifyGraphicsApi(false, false, true) == Auto.GraphicsApiKind.Vulkan &&
+            Auto.ClassifyGraphicsApi("Direct3D11") == Auto.GraphicsApiKind.D3D11 &&
+            Auto.ClassifyGraphicsApi("Direct3D12") == Auto.GraphicsApiKind.D3D12 &&
+            Auto.ClassifyGraphicsApi("Vulkan") == Auto.GraphicsApiKind.Vulkan,
+            "Graphics API classification covers D3D11, D3D12, and Vulkan");
+
+        var hwVendors = new[]
+        {
+            Auto.GpuVendorKind.Nvidia,
+            Auto.GpuVendorKind.Amd,
+            Auto.GpuVendorKind.Intel,
+            Auto.GpuVendorKind.Qualcomm
+        };
+
+        // 1. D3D11 + WindowsNative: NVIDIA uses NvapiD3D11; AMD/Intel/Qualcomm report d3d11_vendor_no_vrs_api + D3D12/CAS recommendation.
+        var winNvD3d11 = Auto.ResolveVrsCapability(Auto.GpuVendorKind.Nvidia, Auto.GraphicsApiKind.D3D11, Auto.RuntimeEnvironmentKind.WindowsNative);
+        check(winNvD3d11.HardwareVrsEligible && winNvD3d11.Backend == Auto.VrsRouteBackend.NvapiD3D11 &&
+            winNvD3d11.BackendToken == "nvapi" && !winNvD3d11.RecommendsD3D12VrsOrCas,
+            "Windows D3D11 NVIDIA routes to NvapiD3D11");
+        foreach (var vendor in new[] { Auto.GpuVendorKind.Amd, Auto.GpuVendorKind.Intel, Auto.GpuVendorKind.Qualcomm })
+        {
+            var route = Auto.ResolveVrsCapability(vendor, Auto.GraphicsApiKind.D3D11, Auto.RuntimeEnvironmentKind.WindowsNative);
+            check(!route.HardwareVrsEligible && route.Backend == Auto.VrsRouteBackend.None &&
+                route.BackendToken == "none" && route.Reason == "d3d11_vendor_no_vrs_api" &&
+                route.RecommendsD3D12VrsOrCas,
+                "Windows native D3D11 " + vendor + " reports d3d11_vendor_no_vrs_api and recommends D3D12 VRS / CAS");
+        }
+
+        // 2. D3D11 + ProtonDxvk / SteamFrameLinux: ALL hardware vendors (AMD/Intel/Qualcomm/NVIDIA) route to DxvkVulkanFsr probe.
+        foreach (var env in new[] { Auto.RuntimeEnvironmentKind.ProtonDxvk, Auto.RuntimeEnvironmentKind.SteamFrameLinux })
+        foreach (var vendor in hwVendors)
+        {
+            var route = Auto.ResolveVrsCapability(vendor, Auto.GraphicsApiKind.D3D11, env);
+            check(route.HardwareVrsEligible && route.RequiresRuntimeProbe &&
+                route.Backend == Auto.VrsRouteBackend.DxvkVulkanFsr &&
+                route.BackendToken == "dxvk_vk_fsr" && route.Reason == "dxvk_vk_fsr_probe",
+                env + " D3D11 " + vendor + " routes to DxvkVulkanFsr runtime probe");
+        }
+
+        // 3. D3D12 + ANY hardware vendor (NVIDIA / AMD RDNA / Intel Arc / Qualcomm): vendor-neutral D3D12 Tier-2 VRS.
+        foreach (var env in new[] { Auto.RuntimeEnvironmentKind.WindowsNative, Auto.RuntimeEnvironmentKind.ProtonDxvk, Auto.RuntimeEnvironmentKind.SteamFrameLinux })
+        foreach (var vendor in hwVendors)
+        {
+            var route = Auto.ResolveVrsCapability(vendor, Auto.GraphicsApiKind.D3D12, env);
+            check(route.HardwareVrsEligible && route.Backend == Auto.VrsRouteBackend.D3D12Tier2Vrs &&
+                route.BackendToken == "d3d12_vrs" && !route.RecommendsD3D12VrsOrCas,
+                env + " D3D12 " + vendor + " routes to vendor-neutral D3D12 Tier-2 VRS");
+        }
+
+        // 4. WARP software adapter is always rejected cleanly without D3D12/CAS hardware hint.
+        foreach (var api in new[] { Auto.GraphicsApiKind.D3D11, Auto.GraphicsApiKind.D3D12, Auto.GraphicsApiKind.Vulkan })
+        {
+            var warp = Auto.ResolveVrsCapability(Auto.GpuVendorKind.SoftwareWarp, api, Auto.RuntimeEnvironmentKind.WindowsNative);
+            check(!warp.HardwareVrsEligible && warp.Backend == Auto.VrsRouteBackend.None &&
+                warp.Reason == "warp_adapter" && !warp.RecommendsD3D12VrsOrCas,
+                "WARP adapter on " + api + " reports warp_adapter");
+        }
+
+        // 5. RuntimeHost surfaces active backend (dxvk_vk_fsr / nvapi / none) and structured refusal reasons cleanly.
+        var packet = new D3D11VrsEye { Width = 1024, Height = 1024 };
+        string warning = null;
+
+        // 5a. Windows AMD native D3D11 structured refusal + recommendation.
+        var amdRefusal = new DiagnosticTransport
+        {
+            InitStatus = NvVrsStatus.NonNvidia,
+            BackendStatus = new D3D11VrsBackendStatus
+            {
+                Size = D3D11VrsBackendStatus.StructSize,
+                Version = D3D11VrsBackendStatus.StructVersion,
+                Backend = D3D11VrsBackend.None,
+                ProbedBackend = D3D11VrsBackend.None,
+                Reason = D3D11VrsStatusReason.D3D11VendorNoVrsApi,
+                Status = NvVrsStatus.NonNvidia,
+                VendorId = Auto.VendorIdAmd,
+                Flags = D3D11VrsBackendFlags.RecommendsD3D12VrsOrCas
+            }
+        };
+        using (var host = D3D11NvapiVrsRuntimeHost.TryStart(Preset.Balanced, true, s => warning = s, amdRefusal))
+        {
+            check(!host.QueueEye(new IntPtr(1), ref packet, out _) &&
+                host.Backend == D3D11VrsBackend.None &&
+                host.BackendName == "none" &&
+                host.RefusalReason == "d3d11_vendor_no_vrs_api" &&
+                host.RecommendsD3D12VrsOrCas &&
+                Auto.VrsBackend(host) == "none" &&
+                Auto.VrsReason(host) == "d3d11_vendor_no_vrs_api" &&
+                warning.Contains("backend=none") &&
+                warning.Contains("reason=d3d11_vendor_no_vrs_api") &&
+                warning.Contains("vendor=0x1002") &&
+                warning.Contains("recommendation=d3d12_vrs_or_cas"),
+                "AMD Windows D3D11 refusal surfaces structured reason and D3D12/CAS recommendation");
+        }
+
+        // 5b. DXVK Vulkan FSR capable GPU without synchronous VkCommandBuffer hook fails closed honestly.
+        warning = null;
+        var dxvkNoHook = new DiagnosticTransport
+        {
+            InitStatus = NvVrsStatus.Unsupported,
+            BackendStatus = new D3D11VrsBackendStatus
+            {
+                Size = D3D11VrsBackendStatus.StructSize,
+                Version = D3D11VrsBackendStatus.StructVersion,
+                Backend = D3D11VrsBackend.None,
+                ProbedBackend = D3D11VrsBackend.DxvkVulkanFsr,
+                Reason = D3D11VrsStatusReason.DxvkFsrCapableNoCmdBufHook,
+                Status = NvVrsStatus.Unsupported,
+                VendorId = Auto.VendorIdAmd,
+                TileWidth = 16,
+                TileHeight = 16,
+                Flags = D3D11VrsBackendFlags.DxvkInteropDetected |
+                    D3D11VrsBackendFlags.VkFsrAttachmentSupported |
+                    D3D11VrsBackendFlags.VkCmdSetFsrResolved |
+                    D3D11VrsBackendFlags.RecommendsD3D12VrsOrCas
+            }
+        };
+        using (var host = D3D11NvapiVrsRuntimeHost.TryStart(Preset.Balanced, true, s => warning = s, dxvkNoHook))
+        {
+            check(!host.QueueEye(new IntPtr(1), ref packet, out _) &&
+                host.Backend == D3D11VrsBackend.None &&
+                host.RefusalReason == "dxvk_fsr_capable_no_cmdbuf_hook" &&
+                host.RecommendsD3D12VrsOrCas &&
+                warning.Contains("backend=none") &&
+                warning.Contains("probed_backend=dxvk_vk_fsr") &&
+                warning.Contains("reason=dxvk_fsr_capable_no_cmdbuf_hook"),
+                "DXVK Vulkan FSR without cmdbuf hook fails closed with honest structured diagnostics");
+        }
+
+        // 5c. DXVK Vulkan FSR active backend reports dxvk_vk_fsr + dxvk_fsr_active.
+        var dxvkActive = new DiagnosticTransport
+        {
+            InitStatus = NvVrsStatus.Ok,
+            BackendStatus = new D3D11VrsBackendStatus
+            {
+                Size = D3D11VrsBackendStatus.StructSize,
+                Version = D3D11VrsBackendStatus.StructVersion,
+                Backend = D3D11VrsBackend.DxvkVulkanFsr,
+                ProbedBackend = D3D11VrsBackend.DxvkVulkanFsr,
+                Reason = D3D11VrsStatusReason.DxvkFsrActive,
+                Status = NvVrsStatus.Ok,
+                VendorId = Auto.VendorIdAmd,
+                TileWidth = 8,
+                TileHeight = 8,
+                Flags = D3D11VrsBackendFlags.DxvkInteropDetected |
+                    D3D11VrsBackendFlags.VkFsrAttachmentSupported |
+                    D3D11VrsBackendFlags.VkCmdSetFsrResolved |
+                    D3D11VrsBackendFlags.DxvkCmdBufHookAttached
+            }
+        };
+        using (var host = D3D11NvapiVrsRuntimeHost.TryStart(Preset.Balanced, true, null, dxvkActive))
+        {
+            check(host.QueueEye(new IntPtr(1), ref packet, out _) &&
+                host.Backend == D3D11VrsBackend.DxvkVulkanFsr &&
+                host.BackendName == "dxvk_vk_fsr" &&
+                Auto.VrsBackend(host) == "dxvk_vk_fsr" &&
+                Auto.VrsReason(host) == "dxvk_fsr_active" &&
+                !host.RecommendsD3D12VrsOrCas,
+                "Active DXVK Vulkan FSR host surfaces dxvk_vk_fsr backend telemetry");
+        }
+    }
+
     static void SteadyState(Action<bool, string> check)
     {
         var telemetry = new Auto.Telemetry();
@@ -200,5 +417,19 @@ static class RuntimeAutoDetectChecks
         check(telemetry.Update(pipeline, false, Profile.Disabled, hud, "ffr") &&
             telemetry.Summary("openvr").Contains("auto_input_mode=disabled auto_ui_mode=screen auto_vrs_mode=ffr"),
             "Refresh the heartbeat on capability changes");
+
+        // Extended telemetry overload surfaces backend and reason with zero steady-state allocations.
+        check(telemetry.Update(pipeline, false, Profile.Disabled, hud, "ffr", "dxvk_vk_fsr", "dxvk_fsr_active") &&
+            telemetry.Fields.Contains("auto_vrs_backend=dxvk_vk_fsr auto_vrs_reason=dxvk_fsr_active"),
+            "Extended telemetry records VRS backend and reason");
+        string extendedSummary = telemetry.Summary("openxr");
+        long beforeExtended = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; ++i)
+        {
+            changed |= telemetry.Update(pipeline, false, Profile.Disabled, hud, "ffr", "dxvk_vk_fsr", "dxvk_fsr_active");
+            changed |= !ReferenceEquals(extendedSummary, telemetry.Summary("openxr"));
+        }
+        check(GC.GetAllocatedBytesForCurrentThread() == beforeExtended && !changed,
+            "Zero-byte steady-state extended VRS backend telemetry");
     }
 }
