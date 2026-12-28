@@ -20,6 +20,7 @@ public partial class Injector
             exitFromQuickSettings = false;
             SetEnabled(false);
         }
+        if (ReadOpenVrAgentChat()) return;
         if (!genericQuickSettings || !PanelEligible())
         {
             quickChordArmed = false;
@@ -99,7 +100,7 @@ public partial class Injector
         };
     }
 
-    enum QuickSetting { Recenter, WorldScale, Tilt, Turning, HudDistance, HudWidth, HudPlacement, Profiles, Exit }
+    enum QuickSetting { Recenter, WorldScale, Tilt, Turning, HudDistance, HudWidth, HudPlacement, Profiles, AgentChat, Exit }
     bool quickNavigationArmed;
     NativeInputLocomotionComfortController QuickComfort =>
         HasActiveInput ? nativeInputHost.ComfortController : null;
@@ -121,6 +122,7 @@ public partial class Injector
             "HUD PLACEMENT  " + ((quickHudPlacement ?? overlayPlacement)?.Fixed == true ? "FIXED" : "HEAD FOLLOW"),
             saveQuickTracking != null ? "SAVE TRACKING SETTINGS" :
                 session.QuickProfiles == null ? "PROFILES  UNAVAILABLE" : "REVIEW / APPLY / SAVE PROFILE",
+            "AGENT STUDIO CHAT",
             "EXIT VR"
         };
     }
@@ -176,6 +178,14 @@ public partial class Injector
                 {
                     panel.OpenQuickSettingsProfile(panelTime, poseCommands);
                     session.QuickProfiles.Send("review");
+                    return;
+                }
+                break;
+            case QuickSetting.AgentChat:
+                if (submit && EnsureAgentChat())
+                {
+                    agentChat.SetOpen(true);
+                    ActivateAgentChat(head);
                     return;
                 }
                 break;

@@ -4,6 +4,8 @@ using Valve.VR;
 
 public partial class Injector
 {
+    readonly record struct ChatSession(string Directory);
+    ChatSession resolved => new(directory);
     readonly bool gameplayGamepad = false;
     readonly NativeInputHostFixture nativeInputHost = new();
     readonly HudFixture overlaySettings = new();
@@ -38,7 +40,8 @@ public partial class Injector
         Check(!panel.Visible, "generic Quick Settings is opt-in");
         genericQuickSettings = true;
         Press(KeyCode.F10);
-        Check(panel.Visible && panel.QuickSettingsRows.Length == 9, "F10 opens generic stereo Quick Settings without a game adapter");
+        Check(panel.Visible && panel.QuickSettingsRows.Length == 10 && panel.QuickSettingsRows[8] == "AGENT STUDIO CHAT",
+            "F10 opens generic stereo Quick Settings without a game adapter");
         Press(KeyCode.Return);
         Check(origin.Initialized, "generic recenter uses the tracked pose");
         Press(KeyCode.DownArrow);
@@ -50,6 +53,7 @@ public partial class Injector
         for (int i = 0; i < 4; ++i) Press(KeyCode.DownArrow);
         Press(KeyCode.Return);
         Check(quickHudPlacement.Fixed, "generic HUD placement can switch to fixed");
+        Press(KeyCode.DownArrow);
         Press(KeyCode.DownArrow);
         Press(KeyCode.DownArrow);
         Press(KeyCode.Return);
@@ -75,6 +79,34 @@ public partial class Injector
         Check(panel.Visible, "controller chord toggles once per press");
         OpenVrLegacyPairReader.Pair = default;
         ResetPanel();
+
+        genericQuickSettings = false;
+        GL.vertices.Clear();
+        Press((KeyCode)292);
+        var chatTexture = Material.last.Panel;
+        Check(agentChatActive && panel.Visible && chatTexture.visible.Length == 1200 * 900 &&
+            GL.vertices.Count == 16 && GL.vertices[0].target == eyes[0] && GL.vertices[4].target == eyes[1],
+            "F11 draws Agent Studio to both eyes without enabling Quick Settings");
+        int uploads = chatTexture.uploads;
+        Step();
+        Check(chatTexture.uploads == uploads, "stable chat reuses uploaded texture");
+        readChatText = () => "physical keyboard";
+        Step();
+        readChatText = null;
+        Check(agentChat.Draft == "physical keyboard" && chatTexture.uploads == uploads + 1, "inputString updates composer");
+        Press(KeyCode.Escape);
+        Check(!agentChatActive && !panel.Visible && chatTexture.destroyed && panelReader == null,
+            "escape releases chat texture and input");
+        genericQuickSettings = true;
+        Press(KeyCode.F10);
+        panel.QuickSettingsFocus = (int)QuickSetting.AgentChat;
+        Press(KeyCode.Return);
+        Check(agentChatActive && agentChat.Open && panel.Visible, "Quick Settings transitions to chat");
+        Press((KeyCode)292);
+        Check(!agentChatActive && !panel.Visible && !agentChat.Open, "F11 closes chat");
+        for (int code = 32; code <= 126; ++code)
+            Check(RecenterPanelTexture.Letters.Contains((char)code), "printable ASCII glyph " + code);
+        Check(RecenterPanelTexture.Glyphs.Length == RecenterPanelTexture.Letters.Length * 7, "complete bitmap table");
 
         // The standalone OpenXR path has no OpenVR session/profile client.
         bool saved = false, recentered = false;

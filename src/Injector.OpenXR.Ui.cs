@@ -72,7 +72,7 @@ public partial class Injector
         {
             genericQuickSettings = QuickSettingsEnabled();
             BindTracking();
-            if (genericQuickSettings)
+            if (genericQuickSettings || !string.IsNullOrEmpty(resolved.Directory))
             {
                 BindKeyboard();
                 saveQuickTracking = SaveOpenXrTracking;
@@ -85,12 +85,12 @@ public partial class Injector
                 BindOverlayPresentation();
             }
         }
-        if (genericQuickSettings || motion.Enabled || overlaySettings.CaptureScreenCameraCanvases ||
+        if (genericQuickSettings || !string.IsNullOrEmpty(resolved.Directory) || motion.Enabled || overlaySettings.CaptureScreenCameraCanvases ||
             unitsPerMeter != 1 || !retainGameTilt) openXR.MotionOwner = this;
         openXR.OnCameraRelease(ResetOpenXrUi);
         // The native mailbox has one consumer. Share the exact predicted sample
         // with motion, and leave scripted paired-action sessions keyboard-only.
-        if (genericQuickSettings && !pairedActions && !motion.Controls)
+        if ((genericQuickSettings || !string.IsNullOrEmpty(resolved.Directory)) && !pairedActions && !motion.Controls)
         {
             try { xrMenuRoute = new OpenXrMotionRoute(openXR.MotionToken, motionModes.Resolve(true).Haptics); }
             catch (Exception error) when (error is EntryPointNotFoundException || error is InvalidOperationException)
@@ -132,8 +132,8 @@ public partial class Injector
     void ReadOpenXrKeyboard()
     {
         if (exitFromQuickSettings) { exitFromQuickSettings = false; StopOpenXR(); return; }
-        if (!genericQuickSettings) return;
         if (!Application.isFocused) { ResetOpenXrUi(); return; }
+        if (ReadAgentChatKeyboard() || !genericQuickSettings) return;
         if (KeyPressed(KeyCode.F10, "f10")) xrToggle = true;
         if (genericPanelOpen) ReadQuickKeyboard();
     }
@@ -149,6 +149,8 @@ public partial class Injector
         if (xrActionsAvailable && xrActionsChanged && liveXr != null) xrProfilePending = true;
         if (!focused || !Application.isFocused || localMenus != 0 || motionMenu)
             ResetOpenXrUi();
+        else if (agentChat != null && agentChat.Open)
+            SampleOpenXrChat(pair);
         else if (genericQuickSettings)
             SampleOpenXrPanel(pair, calibration);
         scale = unitsPerMeter;
@@ -207,8 +209,37 @@ public partial class Injector
             new StereoOptics.Eye(pair.Right.EyeToHead, pair.Right.Frustum(1, 2)));
         xrPanelEyes[0] = left;
         xrPanelEyes[1] = right;
-        try { panelStereo.Draw(panel, pair.Head, optics, xrPanelEyes, panelPlacement); }
+        try { panelStereo.Draw(panel, pair.Head, optics, xrPanelEyes, panelPlacement, agentChatActive ? agentChat : null); }
         finally { xrPanelEyes[0] = xrPanelEyes[1] = null; }
+    }
+
+    void SampleOpenXrChat(OpenXRStereo pair)
+    {
+        if (!RecenterPanel.TryPlace(pair.Head, AgentChatOverlay.Distance, out var anchor)) { ResetOpenXrUi(); return; }
+        if (!agentChatActive)
+        {
+            if (genericPanelOpen) ResetPanel();
+            if (!RecenterPanelStereo.Supported ||
+                !panel.OpenAt((long)pair.Id.Generation, 1, (long)pair.Id.Number, anchor)) return;
+            panelGeneration = pair.Id.Generation;
+            panelReader = ReadQuickSettingsPointer;
+            genericPanelOpen = true;
+            ActivateAgentChat(pair.Head);
+            SuspendMotion();
+        }
+        else if (panelGeneration != pair.Id.Generation || !PanelFresh(InputClock())) { ResetOpenXrUi(); return; }
+        panelTime = InputClock();
+        panel.Move(anchor);
+        if (!xrActionsAvailable || xrActionsChanged) { agentChat.Disarm(); return; }
+        var right = xrActions.Right;
+        var aim = right.Aim;
+        // LOCAL poses are right-handed. Reflect Z into the stereo panel's +Z basis.
+        var pose = new RigidPose {
+            Position = new Position(aim.X, aim.Y, -aim.Z),
+            Rotation = new Orientation(-aim.Qx, -aim.Qy, aim.Qz, aim.Qw)
+        };
+        agentChat.Controller(anchor, pose, right.X, right.Y, right.Trigger);
+        if (!agentChat.Open) ResetPanel();
     }
 
     internal OverlayCanvasScope.RectBuffer BeginScreenUiSnapshot()

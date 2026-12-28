@@ -5,6 +5,10 @@ using Ugevr;
 namespace Valve.VR
 {
     enum ETrackingResult { Running_OK, Running_OutOfRange }
+    enum ETrackedControllerRole { RightHand }
+    readonly record struct Axis(float x, float y);
+    readonly record struct HandState(ulong ulButtonPressed, Axis rAxis0, Axis rAxis1);
+    readonly record struct HandPose(ETrackingResult eTrackingResult, HmdMatrix34_t mDeviceToAbsoluteTracking);
     enum ETrackingUniverseOrigin { TrackingUniverseStanding, TrackingUniverseSeated }
     enum EVREye { Eye_Left, Eye_Right }
     struct HmdMatrix34_t
@@ -13,6 +17,7 @@ namespace Valve.VR
     }
     sealed class CVRSystem
     {
+        public uint GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole role) => 1;
         public bool available = true;
         public bool IsInputAvailable() => available;
         public ETrackingUniverseOrigin GetTrackingSpace() => ETrackingUniverseOrigin.TrackingUniverseStanding;
@@ -37,6 +42,17 @@ namespace Valve.VR
 
 namespace Ugevr
 {
+    static class OpenVrController
+    {
+        public static bool IsController(Valve.VR.CVRSystem system, uint index, Valve.VR.ETrackedControllerRole role) => true;
+        public static bool RoleContext(Valve.VR.CVRSystem system, Valve.VR.ETrackedControllerRole role, uint index) => true;
+        public static string ReadJoint(Valve.VR.CVRSystem system, uint index, out Valve.VR.HandState state, out Valve.VR.HandPose pose)
+        {
+            state = default;
+            pose = new(Valve.VR.ETrackingResult.Running_OK, new Valve.VR.HmdMatrix34_t { m0 = 1, m5 = 1, m10 = 1 });
+            return null;
+        }
+    }
     static class ViewmodelPass
     {
         public static bool BuiltIn = true;

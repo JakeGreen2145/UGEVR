@@ -1156,6 +1156,11 @@ async Task CheckLiveProfileAndAuthoring()
 
 try
 {
+    if (args.Length == 1 || args.ElementAtOrDefault(1) == "--agent-chat-only")
+    {
+        await AgentChatChecks.Run(root, Require);
+        if (args.Length != 1) return 0;
+    }
     if (args.ElementAtOrDefault(1) == "--support-bundle-only")
     {
         await CheckSupportBundle();

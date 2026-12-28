@@ -7,6 +7,7 @@
   </PropertyGroup>
   <ItemGroup>
     <Compile Include="../RecenterPanelTexture/Surface.cs" />
+    <Compile Include="../../src/AgentChat*.cs;../../src/Injector.AgentChat.cs" />
     <Compile Include="../../src/RecenterPanelTexture.cs;../../src/RecenterPanel.cs;../../src/TrackingMath.cs;../../src/CameraOffset.cs" />
     <Compile Include="../../src/Injector.RecenterPanel.cs;../../src/RecenterPanelStereo.cs;../../src/RenderTargetScope.cs;../../src/FlatDisplayStereo.cs;../../src/PoseCommands.cs" />
     <Compile Include="../../src/StereoOptics.cs;../../src/EyeProjection.cs;../../src/EyeCameraProjection.cs" />
