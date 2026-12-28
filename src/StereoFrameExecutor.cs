@@ -340,9 +340,9 @@ namespace Ugevr
             }
         }
 
-        internal SrpCoordinatorRuntimeHost Host { get { return host; } }
-        internal bool PairActive { get { return pair.Active && host != null && host.Active; } }
-        internal bool SingleContextReady { get { return PairActive && host.SingleContextStereoReady; } }
+        // A copied executor must not acquire a later pair's renderer hooks.
+        internal SrpCoordinatorRuntimeHost Host { get { return pair.Active && PairCurrent() ? host : null; } }
+        internal bool SingleContextReady { get { return Host != null && host.SingleContextStereoReady; } }
         internal bool DisableOcclusion { get { return disableOcclusion; } }
         internal bool UseShadows { get { return !requireShadowBridge || (host != null && host.ShadowBridgeReady); } }
 
@@ -359,8 +359,8 @@ namespace Ugevr
 
         internal SrpCoordinatorRuntimeHost.EyeLease BeginEye(int index, Camera camera, bool preparedCamera = false)
         {
-            if (!pair.Active || !host.Active || !PairCurrent()) return default(SrpCoordinatorRuntimeHost.EyeLease);
-            bool shadows = !requireShadowBridge || host.ShadowBridgeReady;
+            if (Host == null) return default(SrpCoordinatorRuntimeHost.EyeLease);
+            bool shadows = UseShadows;
             return host.BeginEye(index, camera, Time.frameCount,
                 shadows ? QualitySettings.shadowDistance : 0, shadows ? QualitySettings.shadowCascades : 0,
                 0UL, shadows && QualitySettings.shadows != ShadowQuality.Disable, disableOcclusion && !preparedCamera);

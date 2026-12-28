@@ -4,6 +4,8 @@
 
 ## Windows user release
 
+See the [desktop walkthrough](user-guide.md) for game selection, launch review and cleanup.
+
 Download the Windows x64 ZIP from GitHub Releases, extract it outside the game
 directory, and open `controller/UGEVR.Frontend.exe`. The default release includes
 the .NET 10 Desktop Runtime and uses the controller's native session deployment.
@@ -27,7 +29,8 @@ GitHub Actions builds self-contained release ZIPs on `v*` tags and manual runs.
 The ZIP stores ordinally sorted paths with fixed timestamps. Its manifest
 contains SHA-256 hashes of the shipped files.
 
-At the command line, pass the extracted `payload/` directory as
+At the command line, pass the extracted `payload/` directory for Mono or
+`payload-il2cpp/` for [eligible IL2CPP builds](installed-player-inspection.md#experimental-native-il2cpp-sessions) as
 `--distribution-root`. Omitting `--deployment-script` or passing
 `--deployment-script native` selects native deployment. The release frontend
 uses the packaged native deployment marker. Existing explicit PowerShell script

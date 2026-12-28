@@ -65,10 +65,8 @@ namespace Ugevr
             this.read = read;
         }
 
-        // Re-evaluate only when the performance owner starts or is replaced.
-        internal VrPerformanceConfig Performance(bool dynamicResolution, float min, float max, VrQualityPreset preset, float hz)
+        internal VrPerformanceConfig AdmitPerformance(VrPerformanceConfig options)
         {
-            var options = VrPerformanceConfig.Resolve(dynamicResolution, min, max, preset, hz, read);
             Record(SessionFeature.DynamicResolution, options.Dynamic.Enabled, true, null);
             Record(SessionFeature.Quality, options.Preset != VrQualityPreset.Off, true, null);
             return options;

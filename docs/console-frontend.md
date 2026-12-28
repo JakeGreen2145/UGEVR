@@ -1,11 +1,11 @@
 # UGEVR console frontend
 
-This [#39](https://github.com/JakeGreen2145/UGEVR/issues/39) slice uses the public controller commands and the shared flat YAML parser. Build with the .NET 10 SDK on Windows. Use absolute paths for player executables and game session directories.
+For screenshots and a first session, see the [Windows user guide](user-guide.md). The console uses the public controller commands and the shared flat YAML parser. Build with the .NET 10 SDK on Windows. Use absolute paths for player executables and game session directories.
 
 ## Windows desktop library
 
 Open `controller/UGEVR.Frontend.exe` in a trusted, extracted [development distribution](development-distribution.md).
-The desktop library reads Steam's local library and install manifests and looks for a unique
+The library offers Steam, Epic, GOG, Xbox and Manual filters. Steam discovery reads local library and install manifests and looks for a unique
 executable with `UnityPlayer.dll` and a matching `*_Data` directory. Discovery
 does not establish runtime support. Use **Add game** for ambiguous installs
 or when Steam is absent. A tile can use bounded local cached JPEG artwork.
@@ -17,8 +17,8 @@ executable already in the library preserves its existing game profile.
 
 For a clean Mono candidate, review the selected game and profile. **Set up and launch in VR**
 uses the package's [temporary deployment](session-deployment.md) for this launch.
-Show Details lists the game folder, payload and script. Cancel leaves the game untouched.
-The launcher checks both scripts and all payload files against the package manifest.
+**Show Details** identifies the deployment plan. Cancel leaves the game untouched.
+The launcher checks the package manifest. Windows releases use native deployment. Script-based packages require PowerShell 7.
 These checks catch installation errors and do not authenticate the publisher.
 The controller refuses conflicting files and restores unchanged files it added after exit.
 If restoration fails, check the session's deployment receipt and resolve the conflict

@@ -19,6 +19,24 @@ namespace Ugevr
             TargetHz = targetHz;
         }
 
+        static bool DynamicEnabled(bool configured, Func<string, string> getEnv)
+        {
+            string raw = RuntimeSettings.Read(SrpStereoDynamicResolutionConfig.EnvEnableDynamicResolution, getEnv);
+            if (!string.IsNullOrEmpty(raw))
+                return RuntimeSettings.ParseFlag(raw) ?? configured;
+            string alias = RuntimeSettings.Read(UnifiedPerformancePreset.DynResEnabledEnvironmentKey, getEnv);
+            return !string.IsNullOrEmpty(alias)
+                ? RuntimeSettings.ParseFlag(alias) ?? configured : configured;
+        }
+
+        internal VrPerformanceConfig WithDynamic(bool configured, Func<string, string> getEnv)
+        {
+            bool enabled = DynamicEnabled(configured, getEnv);
+            return enabled == Dynamic.Enabled ? this : new VrPerformanceConfig(
+                new SrpStereoDynamicResolutionConfig(enabled, Dynamic.MinScale, Dynamic.MaxScale,
+                    Dynamic.ChangeDeadband, Dynamic.CooldownFrames), Preset, TargetHz);
+        }
+
         internal static VrPerformanceConfig Resolve(bool dynamicResolution = false, float minScale = .7f,
             float maxScale = 1f, VrQualityPreset preset = VrQualityPreset.Off, float targetHz = 0,
             Func<string, string> getEnv = null)
@@ -27,8 +45,8 @@ namespace Ugevr
                 ? Math.Max(.5f, Math.Min(1f, minScale)) : .7f;
             float max = SrpStereoDynamicResolutionConfig.IsFinite(maxScale)
                 ? Math.Max(.5f, Math.Min(1.5f, maxScale)) : 1f;
-            var dynamic = SrpStereoDynamicResolutionConfig.Resolve(dynamicResolution, Math.Min(min, max), max,
-                getEnv: getEnv);
+            var dynamic = new SrpStereoDynamicResolutionConfig(DynamicEnabled(dynamicResolution, getEnv),
+                Math.Min(min, max), max);
             if (preset < VrQualityPreset.Off || preset > VrQualityPreset.Performance) preset = VrQualityPreset.Off;
             bool enabled = SrpStereoQualityPresetConfig.Resolve(preset != VrQualityPreset.Off, getEnv: getEnv).Enabled;
             if (!enabled) preset = VrQualityPreset.Off;

@@ -58,19 +58,13 @@ public partial class Injector
         bool sharedCull = Config.Bind("Rendering", "HdrpSharedStereoCull", frameHdrp,
             "Unity 2022.3+ / Unity 6 HDRP Multi-Pass XRLayout with shared stereo culling (works with standard flat-screen shaders). Default fallback on Steam Frame standalone for supported HDRP builds. Restart required.").Value;
 
-        HdrpVrPerformanceMode defaultHdrpMode = frameHdrp ? HdrpVrPerformanceMode.PerformanceLite : HdrpVrPerformanceMode.Off;
-        string configuredHdrpModeRaw = Config.Bind("Rendering", "HdrpVrPerformanceMode",
-            UnifiedPerformancePreset.AutoSettingToken,
-            "Reversible Unity 2022.3+ / Unity 6 HDRP VR FrameSettings profile applied only during stereo eye rendering. Auto (inherit from PerformancePreset), Off, Balanced, Performance, PerformanceLite, UltraFast, Forward, or ForwardFast. Restart required.").Value;
-        var mode = ResolveHdrpVrPerformanceMode(standalone, frameHdrp, configuredHdrpModeRaw, defaultHdrpMode);
-
         builtInVrPerformanceMode = Config.Bind("Rendering", "BuiltInVrPerformanceMode",
             frameBuiltIn ? BuiltInVrPerformanceMode.PerformanceLite : BuiltInVrPerformanceMode.Off,
             "Reversible Built-in RP VR performance profile for Steam Frame standalone (shadow caps, Post-Processing Stack v1/v2 and heavy camera effect neutralization during eye rendering). Off, Balanced, Performance, PerformanceLite, or UltraFast. Restart required.").Value;
 
         float lodBias = Config.Bind("Rendering", "HdrpVrLodBias", 0f,
             "Optional Unity 6 HDRP FrameSettings LOD bias override during VR eye rendering (0 uses mode default, 0.2 to 2.0 overrides). Restart required.").Value;
-        resolved.BindFrame(new ResolvedSession.FrameSettings(hud, interval, singlePass, sharedCull, mode, lodBias));
+        resolved.BindFrame(new ResolvedSession.FrameSettings(hud, interval, singlePass, sharedCull, resolved.PerformancePreset.HdrpVrPerformanceMode, lodBias));
     }
 
     partial void InitializeFrameStereoRoutes()

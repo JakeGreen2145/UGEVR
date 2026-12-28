@@ -60,8 +60,9 @@ static class ResolvedSessionChecks
             [NativeInputRoutingConfig.RoutingEnvironmentKey] = "kbm"
         };
         var route = new SessionRoute(new[] { "game", "-ugevrOpenXR", @"C:\xr\openxr_loader.dll" });
-        ResolvedSession Resolve(SessionRoute target) => new ResolvedSession(target, SrpCoordinatorConfig.Disabled,
-            FoveatedRenderingPreset.Off, true, .01f, false, key => values.GetValueOrDefault(key));
+        ResolvedSession Resolve(SessionRoute target) => new ResolvedSession(target,
+            (kind, arm) => UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Custom, kind, isFrameArm64: arm),
+            true, .01f, key => values.GetValueOrDefault(key));
         var xr = Resolve(route);
         var vr = Resolve(new SessionRoute(new[] { "game" }));
         assert(!vr.EyeTracked && !vr.SpaceWarp(true, true, true) && xr.EyeTracked && xr.SpaceWarp(true, true, true) &&
@@ -90,12 +91,38 @@ static class ResolvedSessionChecks
             !portal.AllowPortal(false, false, true) && !portal.AllowPortal(true, true, true) &&
             !portal.AllowPortal(true, false, false) && portal.AllowPortal(true, false, true),
             "Portal uses launch geometry and rechecks pipeline, camera stack and shader");
+        assert(!xr.Performance("Auto").Dynamic.Enabled, "Initial performance owner uses the launch snapshot");
         values["UGEVR_SRP_DYNAMIC_RESOLUTION"] = "1";
-        assert(xr.Performance(false, .7f, 1, VrQualityPreset.Off, 0).Dynamic.Enabled,
+        assert(xr.Performance("Auto").Dynamic.Enabled,
             "Performance activation uses the same session setting source");
         values.Clear();
-        assert(!xr.Performance(false, .7f, 1, VrQualityPreset.Off, 0).Dynamic.Enabled,
+        assert(!xr.Performance("Auto").Dynamic.Enabled,
             "A performance replacement refreshes the dynamic override");
+        int bindings = 0;
+        var stable = new ResolvedSession(vr.Route, (_, _) =>
+        {
+            bindings++;
+            var input = UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Performance,
+                RenderPipelineKind.HighDefinition, isUnity6: true);
+            input.DynamicResolutionMaxScale = 1.2f;
+            input.TargetFrameRateHz = 120;
+            input.FoveatedAlphaAndPostFxOverride = false;
+            return input;
+        }, false, 0, key => values.GetValueOrDefault(key));
+        values[UnifiedPerformancePreset.EnvironmentKey] = "Quality";
+        values[UnifiedPerformancePreset.HdrpModeEnvironmentKey] = "Off";
+        assert(stable.Performance("Auto").Dynamic.Enabled, "Performance launch enables dynamic resolution");
+        var paused = stable.Performance("false");
+        var resumed = stable.Performance("Auto");
+        assert(bindings == 1 && !paused.Dynamic.Enabled && resumed.Dynamic.Enabled &&
+            resumed.Dynamic.MaxScale == 1.2f && resumed.TargetHz == 120 && resumed.Preset == VrQualityPreset.Performance &&
+            stable.PerformancePreset.HdrpVrPerformanceMode == HdrpVrPerformanceMode.Performance &&
+            stable.Preset == FoveatedRenderingPreset.Performance && !stable.ExtendedPasses,
+            "Owner replacement refreshes only the live dynamic toggle and preserves the launch snapshot");
+        assert(stable.Srp.Enabled && stable.PerformancePreset.FormatStartupLog(true).Contains("srpReuse=false singleContext=false") &&
+            stable.PerformancePreset.FormatStartupLog().Contains("srpReuse=true singleContext=true"),
+            "Late HDRP ownership suppresses hooks without losing the requested policy");
+        values.Clear();
         var options = vr.InputOptions(new MotionSettings((key, fallback) => key == "Haptics" ? "true" : key == "Aim" ? "off" : fallback));
         assert(options.Haptics && options.Poses && options.Profiles && !options.WeaponMount,
             "Motion dependencies and explicit input opt-ins resolve together");
@@ -114,6 +141,11 @@ static class ResolvedSessionChecks
         values["UGEVR_LINUX_HOST_ARCH"] = "ARM64";
         values["UGEVR_FRAME_RUNTIME"] = "openvr";
         var steam = Resolve(vr.Route);
+        var autoFrame = new ResolvedSession(vr.Route,
+            (kind, arm) => UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, kind, isFrameArm64: arm),
+            false, 0, key => values.GetValueOrDefault(key));
+        assert(autoFrame.Performance("Auto").Dynamic.Enabled && !autoFrame.Performance("false").Dynamic.Enabled &&
+            autoFrame.Performance("Auto").Dynamic.Enabled, "Steam Frame returns to automatic scaling after a live override");
         string reportingId = values["UGEVR_FRAME_OPENXR_ID"];
         values.Clear();
         assert(steam.FrameArm64 && !Resolve(vr.Route).FrameArm64 && !frame.FrameArm64 &&
@@ -128,8 +160,9 @@ static class ResolvedSessionChecks
             "Invalid HDRP LOD overrides use profile defaults");
 
         foreach (var target in new[] { vr.Route, xr.Route })
-            PipelineChanges(new ResolvedSession(target, SrpCoordinatorConfig.Disabled, FoveatedRenderingPreset.Performance,
-                false, 0, true, key => null), assert);
+            PipelineChanges(new ResolvedSession(target,
+                (kind, arm) => UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Performance, kind, isFrameArm64: arm),
+                false, 0, key => null), assert);
 
         var logs = new List<string>();
         var decisions = new ResolvedSession(route, logs.Add);
@@ -153,8 +186,9 @@ static class ResolvedSessionChecks
         assert(logs[logs.Count - 1].EndsWith("operation=startup error=InvalidOperationException action=refuse"),
             "Failure diagnostics report the operation and response without error payloads");
 
-        var srpRequested = new ResolvedSession(vr.Route, new SrpCoordinatorConfig(true, true, true, true, true),
-            FoveatedRenderingPreset.Off, false, .01f, false);
+        var srpRequested = new ResolvedSession(vr.Route,
+            (_, _) => UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.HighDefinition),
+            false, .01f, _ => null);
         srpRequested.ReportPipeline(null, frameHdrpOwned: true);
         assert(srpRequested.Summary().Contains("Coordinator=frame_hdrp_owned") &&
                !srpRequested.Summary().Contains("startup_failed"),

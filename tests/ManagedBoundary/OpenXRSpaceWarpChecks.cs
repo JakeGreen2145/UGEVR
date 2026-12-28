@@ -65,8 +65,9 @@ static class OpenXRSpaceWarpChecks
         var env = new Dictionary<string, string>();
         var xrRoute = new SessionRoute(new[] { "game", "-ugevrOpenXR", System.IO.Path.Combine(System.IO.Path.GetTempPath(), "openxr_loader.dll") });
         var vrRoute = new SessionRoute(new[] { "game" });
-        ResolvedSession Resolve(SessionRoute route) => new ResolvedSession(route, SrpCoordinatorConfig.Disabled,
-            FoveatedRenderingPreset.Off, false, .01f, false, key => env.TryGetValue(key, out string v) ? v : null);
+        ResolvedSession Resolve(SessionRoute route) => new ResolvedSession(route,
+            (kind, arm) => UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Custom, kind, isFrameArm64: arm),
+            false, .01f, key => env.TryGetValue(key, out string v) ? v : null);
 
         var xrAuto = Resolve(xrRoute);
         assert(xrAuto.ResolveSpaceWarp("Auto", true, true) == OpenXrSpaceWarpMode.Auto &&

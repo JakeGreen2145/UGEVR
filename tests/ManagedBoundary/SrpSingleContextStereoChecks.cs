@@ -5,6 +5,7 @@ using System.Reflection.Emit;
 using HarmonyLib;
 using Ugevr;
 using UnityEngine;
+using static SrpPairFixture;
 
 static class SrpSingleContextStereoChecks
 {
@@ -673,6 +674,9 @@ static class SrpSingleContextStereoChecks
         CameraType = typeof(Camera)
     };
 
+    static PipelineCapabilities Capabilities(object asset) =>
+        new(asset, SrpPipelineClassifier.ClassifyAsset(asset), true);
+
     static void ResetGlobals(object activeAsset)
     {
         FakeSrpRenderPipelineManager.Reset();
@@ -863,7 +867,7 @@ static class SrpSingleContextStereoChecks
         ResetGlobals(urpAsset);
         var backend = new ChainedSrpHookBackend();
         var stackedInstaller = SrpStereoReuseInstaller.TryInstall(
-            reuseOn, stacked: true, hookBackendOverride: backend,
+            Capabilities(urpAsset), reuseOn, stacked: true, hookBackendOverride: backend,
             urpPipelineTypeOverride: typeof(FakeUrp7Pipeline),
             scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
             cullingResultsTypeOverride: typeof(FakeCullingResults),
@@ -874,6 +878,8 @@ static class SrpSingleContextStereoChecks
         // 5. Custom SRP asset fails closed.
         var customAsset = new FakeCustomRenderPipelineAsset();
         ResetGlobals(customAsset);
+        assert(SrpStereoReuseInstaller.TryInstall(Capabilities(urpAsset), reuseOn, false, hookBackendOverride: backend) == null &&
+            backend.ActivePatchCount == 0, "A changed pipeline cannot install hooks from an earlier session snapshot");
         var customBridge = SrpSingleContextStereoBridge.TryInstall(
             customAsset, hookBackendOverride: backend,
             pipelineTypeOverride: typeof(FakeUrp7Pipeline),
@@ -993,7 +999,7 @@ static class SrpSingleContextStereoChecks
         var render = typeof(FakeUrp7Pipeline).GetMethod("Render");
         var single = typeof(FakeUrp7Pipeline).GetMethod("RenderSingleCamera", BindingFlags.Static | BindingFlags.NonPublic);
         var config = new SrpCoordinatorConfig(true, false, true, false, enableMsaaAndHdrGuard: true, singleContextStereo: true);
-        using var installer = SrpStereoReuseInstaller.TryInstall(config, false, hookBackendOverride: backend,
+        using var installer = SrpStereoReuseInstaller.TryInstall(Capabilities(asset), config, false, hookBackendOverride: backend,
             urpPipelineTypeOverride: typeof(FakeUrp7Pipeline), scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
             cullingResultsTypeOverride: typeof(FakeCullingResults), cullingParametersTypeOverride: typeof(FakeScriptableCullingParameters),
             cameraTypeOverride: typeof(FakeCameraWithTryGet));
@@ -1008,11 +1014,13 @@ static class SrpSingleContextStereoChecks
         var unexpanded = new[] { source, new Camera() };
         int renders = 0;
         bool fallback = false, corrupt = false;
+        Camera privateRight = null;
         Action<Camera[]> body = batch =>
         {
             var ctx = default(FakeScriptableRenderContext);
             var cp = FakeScriptableCullingParameters.From(batch[0]);
             int count = ReferenceEquals(batch, unexpanded) ? 1 : batch.Length;
+            if (count == 2) privateRight = batch[1];
             for (int i = 0; i < count; ++i)
             {
                 var cam = batch[i];
@@ -1034,6 +1042,9 @@ static class SrpSingleContextStereoChecks
         assert(pair.Run(host) && pair.Outcome == SrpSingleContextOutcome.CompletedBothEyes && renders == 1 &&
             pair.SequentialDraws == 0 && FakeScriptableRenderContext.NativeCullCalls == 1 && pair.Current,
             $"OpenXR predicted URP views complete in one render and restore desktop camera ({pair.Outcome}, renders={renders}, culls={FakeScriptableRenderContext.NativeCullCalls}, targets={host.LastMsaaHdrStatus})");
+        var firstRight = privateRight;
+        assert(firstRight && firstRight != pair.Right && firstRight.targetTexture == null && !firstRight.enabled,
+            "The borrowed camera session releases its private right target after success");
         fallback = true;
         assert(pair.Run(host) && pair.Outcome == SrpSingleContextOutcome.LeftEyeOnlyFallback && renders == 3 &&
             pair.SequentialDraws == 2 && pair.Current, "OpenXR unexpanded render redraws only Eye 1");
@@ -1041,17 +1052,19 @@ static class SrpSingleContextStereoChecks
         corrupt = true;
         assert(!pair.Run(host) && pair.Outcome == SrpSingleContextOutcome.FailedMidPair && renders == 4 &&
             pair.SequentialDraws == 0 && pair.Current, "OpenXR refuses transient pre-Eye-1 clip corruption without submitting or retrying");
+        assert(ReferenceEquals(firstRight, privateRight) && privateRight.targetTexture == null &&
+            UnityValue.Same(privateRight.rect, new Rect(0, 0, 1, 1)),
+            "A failed pair releases the reused private target and viewport before retry");
         corrupt = false;
         pair.Right.targetTexture.width = 64;
         assert(!pair.Run(host) && pair.Attempts == 0 && renders == 4, "OpenXR rejects target parity before single-context rendering");
         pair.Right.targetTexture.width = 128;
         for (int i = 0; i < 5; ++i) pair.Run(host);
-        long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 500; ++i)
+        NoAllocations.OnCurrentThread(assert, 500, _ =>
+        {
             if (!pair.Run(host) || pair.Outcome != SrpSingleContextOutcome.CompletedBothEyes)
                 throw new Exception("OpenXR failed to recover after invalid pair");
-        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
-        assert(bytes == 0, "OpenXR 500 warmed single-context pairs allocate 0 B (actual=" + bytes + ")");
+        });
     }
 
     static void TestUrpArraySingleContextCullHit(Action<bool, string> assert)
@@ -1064,7 +1077,7 @@ static class SrpSingleContextStereoChecks
 
         var config = new SrpCoordinatorConfig(true, false, true, false);
         using (var installer = SrpStereoReuseInstaller.TryInstall(
-            config, stacked: false, hookBackendOverride: backend,
+            Capabilities(asset), config, stacked: false, hookBackendOverride: backend,
             urpPipelineTypeOverride: typeof(FakeUrp7Pipeline),
             scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
             cullingResultsTypeOverride: typeof(FakeCullingResults),
@@ -1440,7 +1453,7 @@ static class SrpSingleContextStereoChecks
 
         var config = new SrpCoordinatorConfig(true, false, true, false);
         using (var installer = SrpStereoReuseInstaller.TryInstall(
-            config, stacked: false, hookBackendOverride: backend,
+            Capabilities(asset), config, stacked: false, hookBackendOverride: backend,
             urpPipelineTypeOverride: typeof(FakeUrp14Pipeline),
             scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
             cullingResultsTypeOverride: typeof(FakeCullingResults),
@@ -1525,7 +1538,7 @@ static class SrpSingleContextStereoChecks
 
         var config = new SrpCoordinatorConfig(true, false, true, false);
         using (var installer = SrpStereoReuseInstaller.TryInstall(
-            config, stacked: false, hookBackendOverride: backend,
+            Capabilities(asset), config, stacked: false, hookBackendOverride: backend,
             hdrpPipelineTypeOverride: typeof(FakeHdrp7Pipeline),
             hdrpCameraTypeOverride: typeof(FakeHdCamera),
             scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext)))
@@ -1535,6 +1548,16 @@ static class SrpSingleContextStereoChecks
             using (var independent = SrpCoordinatorRuntimeHost.CreateForUnity(config))
                 assert(!independent.CullBridgeReady && !independent.SingleContextStereoReady,
                     "A coordinator cannot inherit hooks from another session");
+            using (var owner = SrpCoordinatorRuntimeHost.CreateForUnity(config, installer))
+            {
+                var camera = new Camera();
+                var first = SrpPairFixture.BeginFrame(owner, camera);
+                var stale = first;
+                first.Dispose();
+                using var next = SrpPairFixture.BeginFrame(owner, camera);
+                assert(next.SingleContextReady && stale.Host == null && !stale.SingleContextReady,
+                    "A copied executor cannot use the next pair's installed hooks");
+            }
             var hdrpCull = installer.CullBridge as HdrpCullResultsBridge;
             var scBridge = installer.SingleContextBridge;
             assert(hdrpCull != null && scBridge != null && !scBridge.UsesCameraList, "HDRP 7 uses Camera[] overload");
@@ -1631,7 +1654,7 @@ static class SrpSingleContextStereoChecks
 
         var config = new SrpCoordinatorConfig(true, false, true, false);
         using (var installer = SrpStereoReuseInstaller.TryInstall(
-            config, stacked: false, hookBackendOverride: backend,
+            Capabilities(asset), config, stacked: false, hookBackendOverride: backend,
             hdrpPipelineTypeOverride: typeof(FakeHdrp14CleanPipeline),
             hdrpCameraTypeOverride: typeof(FakeHdCamera),
             scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext)))
@@ -1825,12 +1848,21 @@ static class SrpSingleContextStereoChecks
                         pair.Current && renders == 1 && hdrpCull.CullCallsSkipped == 2,
                         "OpenXR HDRP shares a scene cull across private history cameras");
 
+                    // Rotate both targets to force a fresh HDRP camera and event session generation.
+                    var previousRight = hd1.camera;
+                    pair.Left = Predicted(7);
+                    pair.Right = Predicted(8);
+                    assert(pair.Run(host) && pair.Outcome == SrpSingleContextOutcome.CompletedBothEyes &&
+                        pair.Current && renders == 2 && hdrpCull.CullCallsSkipped == 3 &&
+                        !ReferenceEquals(hd1.camera, previousRight) && hd1.camera.targetTexture == null,
+                        "HDRP resets camera history and rebinds the session after target replacement");
+
                     // P1 #2 regression: reduced SubRect on OpenXR HDRP single-context passes when matching and rejects rect drift.
                     var subRect = new Rect(0f, 0f, 0.75f, 0.75f);
                     pair.Left.rect = subRect;
                     pair.Right.rect = subRect;
                     assert(pair.Run(host) && pair.Outcome == SrpSingleContextOutcome.CompletedBothEyes &&
-                        pair.Current && renders == 2 && hdrpCull.CullCallsSkipped == 3,
+                        pair.Current && renders == 3 && hdrpCull.CullCallsSkipped == 4,
                         "OpenXR HDRP single-context accepts matching reduced SubRect");
                     pair.Right.rect = new Rect(0f, 0f, 1f, 1f);
                     assert(!pair.Run(host) && pair.Outcome == SrpSingleContextOutcome.FailedMidPair,
@@ -1839,7 +1871,7 @@ static class SrpSingleContextStereoChecks
 
                     redirect = true;
                     assert(!pair.Run(host) && pair.Outcome == SrpSingleContextOutcome.FailedMidPair &&
-                        hdrpCull.CullCallsSkipped == 3 && pair.SequentialDraws == 0,
+                        hdrpCull.CullCallsSkipped == 4 && pair.SequentialDraws == 0,
                         "HDRP rejects a temporary redirect before authorizing Eye 1 culling");
                 }
                 finally
@@ -1856,9 +1888,9 @@ static class SrpSingleContextStereoChecks
             "Unknown pooled fields decline even when they look copyable");
         assert(HdrpCullResultsBridge.CompileCullResultsCopier(typeof(OpaqueLightResults)) == null,
             "A recognized list name cannot authorize opaque native handles");
-        assert(SrpStereoReuseInstaller.TryInstall(config, false, hookBackendOverride: backend,
+        assert(SrpStereoReuseInstaller.TryInstall(Capabilities(asset), SrpCoordinatorConfig.Disabled, false, hookBackendOverride: backend,
             hdrpPipelineTypeOverride: typeof(FakeHdrp14CleanPipeline), hdrpCameraTypeOverride: typeof(FakeHdCamera),
-            scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext), hdrpFrameStereoActive: true) == null &&
+            scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext)) == null &&
             backend.ActivePatchCount == 0, "Steam Frame stereo owns HDRP without any coordinator patches");
         ResetGlobals(asset);
         var decalBackend = new ChainedSrpHookBackend();
@@ -1879,7 +1911,7 @@ static class SrpSingleContextStereoChecks
         var config = new SrpCoordinatorConfig(true, false, true, false);
 
         using (var installer = SrpStereoReuseInstaller.TryInstall(
-            config, stacked: false, hookBackendOverride: backend,
+            Capabilities(asset), config, stacked: false, hookBackendOverride: backend,
             hdrpPipelineTypeOverride: typeof(FakeHdrp7Pipeline),
             hdrpCameraTypeOverride: typeof(FakeHdCamera),
             scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext)))
@@ -2124,23 +2156,6 @@ static class SrpSingleContextStereoChecks
                         "HDRP cull-hit Eye 1 targetTexture redirection before transition restored before EndCamera returns FailedMidPair");
                 }
 
-                // 2e. Regression (R2 P2 / R1 P1 #1): HighDefinitionCameraPass creates singleContextSession
-                // strictly AFTER the generation Dispose() reset inside TryRenderSingleContextPair.
-                {
-                    string hdrpPath = System.IO.Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", "..", "src", "HighDefinitionCameraPass.cs");
-                    if (System.IO.File.Exists(hdrpPath))
-                    {
-                        string hdrpSource = System.IO.File.ReadAllText(hdrpPath);
-                        int methodIdx = hdrpSource.IndexOf("TryRenderSingleContextPair(", StringComparison.Ordinal);
-                        assert(methodIdx >= 0, "HighDefinitionCameraPass defines TryRenderSingleContextPair");
-                        string methodSlice = hdrpSource.Substring(methodIdx);
-                        int resetIdx = methodSlice.IndexOf("if(owner!=source || !ReferenceEquals(asset,pipeline) || usingTaa!=taa", StringComparison.Ordinal);
-                        int createIdx = methodSlice.IndexOf("singleContextSession=SrpSingleContextEyeSession.TryCreate(eventManager);", StringComparison.Ordinal);
-                        assert(resetIdx >= 0 && createIdx > resetIdx,
-                            "TryRenderSingleContextPair creates singleContextSession strictly after generation Dispose() reset");
-                    }
-                }
-
                 // 2f. Regression (R2 P1 #2): Unexpanded render where Begin/End callbacks fired WITHOUT
                 // any actual cull/draw execution (e.g. URP returned early on missing renderer) MUST return FailedMidPair.
                 ++Time.frameCount;
@@ -2247,8 +2262,8 @@ static class SrpSingleContextStereoChecks
             var rt = new RenderTexture { width = 1024, height = 1024 };
 
             Camera eye1;
-            bool ok = urpSec.Prepare(src, rt, new Vector3(0.032f, 1.6f, 0f), new Quaternion(0, 0, 0, 1),
-                Matrix4x4.identity, Matrix4x4.identity, requireNoPostProcessing: true, disableOcclusionCulling: true, out eye1);
+            var right = new SrpEyeView(src, rt, Matrix4x4.identity, null);
+            bool ok = urpSec.Prepare(src, ref right, requireNoPostProcessing: true, disableOcclusionCulling: true, out eye1);
             assert(ok && eye1 != null && !eye1.enabled && ReferenceEquals(eye1.targetTexture, rt),
                 "URP secondary eye prepared and disabled with right target");
             assert(((int)src.depth) < ((int)eye1.depth),
@@ -2257,15 +2272,13 @@ static class SrpSingleContextStereoChecks
 
             // Stacked URP camera fails closed!
             uacd.m_Cameras.Add(new Camera { name = "OverlayCam" });
-            assert(!urpSec.Prepare(src, rt, default(Vector3), new Quaternion(0, 0, 0, 1),
-                Matrix4x4.identity, Matrix4x4.identity, true, true, out _),
+            assert(!urpSec.Prepare(src, ref right, true, true, out _),
                 "Stacked URP camera fails closed in SrpSecondaryEyeCamera");
             uacd.m_Cameras.Clear();
 
             // Post-processing when disallowed fails closed!
             uacd.m_RenderPostProcessing = true;
-            assert(!urpSec.Prepare(src, rt, default(Vector3), new Quaternion(0, 0, 0, 1),
-                Matrix4x4.identity, Matrix4x4.identity, requireNoPostProcessing: true, disableOcclusionCulling: true, out _),
+            assert(!urpSec.Prepare(src, ref right, requireNoPostProcessing: true, disableOcclusionCulling: true, out _),
                 "URP post-processing fails closed when requireNoPostProcessing=true");
         }
 
@@ -2279,15 +2292,47 @@ static class SrpSingleContextStereoChecks
             var rt = new RenderTexture { width = 1024, height = 1024 };
 
             Camera eye1;
-            assert(hdrpSec.Prepare(src, rt, default(Vector3), new Quaternion(0, 0, 0, 1),
-                Matrix4x4.identity, Matrix4x4.identity, false, true, out eye1) && eye1 != null,
+            var right = new SrpEyeView(src, rt, Matrix4x4.identity, null);
+            assert(hdrpSec.Prepare(src, ref right, false, true, out eye1) && eye1 != null,
                 "HDRP secondary eye prepared");
 
             hd.hasCustomRender = true;
-            assert(!hdrpSec.Prepare(src, rt, default(Vector3), new Quaternion(0, 0, 0, 1),
-                Matrix4x4.identity, Matrix4x4.identity, false, true, out _),
+            assert(!hdrpSec.Prepare(src, ref right, false, true, out _),
                 "HDRP custom render camera fails closed in SrpSecondaryEyeCamera");
         }
+    }
+
+    static void CheckWarmedPairs(Action<bool, string> assert, SrpCoordinatorRuntimeHost host,
+        SrpSingleContextEyeSession session, SrpCullBridge cull, Camera eye0, Camera eye1)
+    {
+        const int count = 500;
+        var bridge = host.SingleContextBridge;
+        eye0.targetTexture = new RenderTexture { width = 64, height = 64 };
+        eye1.targetTexture = new RenderTexture { width = 64, height = 64 };
+        var left = new SrpEyeView(eye0, eye0.targetTexture, eye0.projectionMatrix, null);
+        var right = new SrpEyeView(eye1, eye1.targetTexture, eye1.projectionMatrix, null);
+        eye0.enabled = eye1.enabled = false;
+        void Tick(int index)
+        {
+            ++Time.frameCount;
+            using var frame = new StereoFrameExecutor(host, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, false, true);
+            var outcome = session.ExecuteCameras(frame, bridge, eye0, eye1, ref left, ref right,
+                null, privateLeft: bridge.PipelineKind == RenderPipelineKind.HighDefinition);
+            if (outcome != SrpSingleContextOutcome.CompletedBothEyes)
+                throw new Exception($"{bridge.PipelineKind} pair failed at iteration {index}: {outcome}");
+        }
+
+        for (int i = 0; i < 5; ++i) Tick(i);
+        long skipped = cull.CullCallsSkipped;
+        long expanded = bridge.PairsExpanded;
+        long completed = bridge.PairsCompleted;
+        NoAllocations.OnCurrentThread(assert, count, Tick);
+        assert(eye0.useOcclusionCulling && eye1.useOcclusionCulling &&
+            FakeScriptableRenderContext.LastOptions == FakeOptions.NeedsLighting &&
+            cull.Context.OcclusionReason == "occlusion_union_cleared",
+            "Union strips only occlusion without mutating either camera");
+        assert(cull.CullCallsSkipped - skipped == count && bridge.PairsExpanded - expanded == count &&
+            bridge.PairsCompleted - completed == count, $"{bridge.PipelineKind} shared a cull and completed all {count} pairs");
     }
 
     static void TestZeroSteadyStateAllocation500Pairs(Action<bool, string> assert)
@@ -2302,7 +2347,7 @@ static class SrpSingleContextStereoChecks
             var config = new SrpCoordinatorConfig(true, false, true, false);
 
             using (var installer = SrpStereoReuseInstaller.TryInstall(
-                config, stacked: false, hookBackendOverride: backend,
+                Capabilities(asset), config, stacked: false, hookBackendOverride: backend,
                 urpPipelineTypeOverride: typeof(FakeUrp7Pipeline),
                 scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
                 cullingResultsTypeOverride: typeof(FakeCullingResults),
@@ -2311,8 +2356,6 @@ static class SrpSingleContextStereoChecks
             using (var host = SrpCoordinatorRuntimeHost.CreateForUnity(config, installer))
             using (var session = SrpSingleContextEyeSession.TryCreate(typeof(FakeSrpRenderPipelineManager)))
             {
-                var urpCull = installer.CullBridge as UrpCullResultsBridge;
-                var scBridge = host.SingleContextBridge;
                 var cullDel = (UrpCullCallInterceptor<FakeScriptableRenderContext, FakeScriptableCullingParameters, FakeCullingResults>.CullDelegate)
                     backend.Get(renderSingle).CullInterceptor;
                 var eye0 = new Camera { name = "AllocUrp0", cullingMask = 0xFF, useOcclusionCulling = true };
@@ -2338,53 +2381,13 @@ static class SrpSingleContextStereoChecks
                         finally { backend.ExitSingleCamera(renderSingle); }
                     }
                 };
-                eye0.targetTexture = new RenderTexture { width = 64, height = 64 };
-                eye1.targetTexture = new RenderTexture { width = 64, height = 64 };
-                var left = new SrpEyeView(eye0, eye0.targetTexture, eye0.projectionMatrix, null);
-                var right = new SrpEyeView(eye1, eye1.targetTexture, eye1.projectionMatrix, null);
-                eye0.enabled = eye1.enabled = false;
                 eye0.RenderAction = () =>
                 {
                     var arg = singleEyeInput;
                     backend.InvokeRenderArray(renderMethod, ref arg, renderBody);
                 };
 
-                // Warm up (5 pairs)
-                for (int w = 0; w < 5; ++w)
-                {
-                    ++Time.frameCount;
-                    using (var frame = new StereoFrameExecutor(host, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, false, true))
-                        session.ExecuteCameras(frame, scBridge, eye0, eye1, ref left, ref right,
-                            null, privateLeft: scBridge.PipelineKind == RenderPipelineKind.HighDefinition);
-                }
-
-                long hitsBefore = urpCull.CullCallsSkipped;
-                long expandedBefore = scBridge.PairsExpanded;
-                long completedBefore = scBridge.PairsCompleted;
-
-                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 0; i < 500; ++i)
-                {
-                    ++Time.frameCount;
-                    using (var frame = new StereoFrameExecutor(host, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, false, true))
-                    {
-                        var outcome = session.ExecuteCameras(frame, scBridge, eye0, eye1, ref left, ref right,
-                            null, privateLeft: scBridge.PipelineKind == RenderPipelineKind.HighDefinition);
-                        if (outcome != SrpSingleContextOutcome.CompletedBothEyes)
-                            throw new Exception("URP pair failed at iteration " + i + ": " + outcome);
-                    }
-                }
-                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-
-                assert(allocDelta == 0, "URP single-context 500 warmed pairs allocate 0 B steady-state (actual=" + allocDelta + " B)");
-                assert(eye0.useOcclusionCulling && eye1.useOcclusionCulling &&
-                    FakeScriptableRenderContext.LastOptions == FakeOptions.NeedsLighting &&
-                    urpCull.Context.OcclusionReason == "occlusion_union_cleared",
-                    "Union strips only occlusion without mutating either camera");
-                assert(urpCull.CullCallsSkipped - hitsBefore == 500 &&
-                       scBridge.PairsExpanded - expandedBefore == 500 &&
-                       scBridge.PairsCompleted - completedBefore == 500,
-                    "URP 500 warmed pairs achieved 500/500 cull skips and single-context completions");
+                CheckWarmedPairs(assert, host, session, installer.CullBridge, eye0, eye1);
             }
         }
 
@@ -2398,15 +2401,13 @@ static class SrpSingleContextStereoChecks
             var config = new SrpCoordinatorConfig(true, false, true, false);
 
             using (var installer = SrpStereoReuseInstaller.TryInstall(
-                config, stacked: false, hookBackendOverride: backend,
+                Capabilities(asset), config, stacked: false, hookBackendOverride: backend,
                 hdrpPipelineTypeOverride: typeof(FakeHdrp14CleanPipeline),
                 hdrpCameraTypeOverride: typeof(FakeHdCamera),
                 scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext)))
             using (var host = SrpCoordinatorRuntimeHost.CreateForUnity(config, installer))
             using (var session = SrpSingleContextEyeSession.TryCreate(typeof(FakeSrpRenderPipelineManager)))
             {
-                var hdrpCull = installer.CullBridge as HdrpCullResultsBridge;
-                var scBridge = host.SingleContextBridge;
                 var tryCullDel = (HdrpTryCullInterceptor<FakeHdCamera, FakeScriptableRenderContext, FakeSkyManager,
                     FakeScriptableCullingParameters, FakeHDRenderPipelineAsset, FakeHdrp14CleanCullingResults>.TryCullDelegate)
                     backend.Get(prepMethod).CullInterceptor;
@@ -2430,53 +2431,13 @@ static class SrpSingleContextStereoChecks
                     pool0.decalCullResults.Clear();
                     pool1.decalCullResults.Clear();
                 };
-                eye0.targetTexture = new RenderTexture { width = 64, height = 64 };
-                eye1.targetTexture = new RenderTexture { width = 64, height = 64 };
-                var left = new SrpEyeView(eye0, eye0.targetTexture, eye0.projectionMatrix, null);
-                var right = new SrpEyeView(eye1, eye1.targetTexture, eye1.projectionMatrix, null);
-                eye0.enabled = eye1.enabled = false;
                 eye0.RenderAction = () =>
                 {
                     var arg = unityList;
                     backend.InvokeRenderList(renderListMethod, ref arg, renderBody);
                 };
 
-                // Warm up (5 pairs)
-                for (int w = 0; w < 5; ++w)
-                {
-                    ++Time.frameCount;
-                    using (var frame = new StereoFrameExecutor(host, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, false, true))
-                        session.ExecuteCameras(frame, scBridge, eye0, eye1, ref left, ref right,
-                            null, privateLeft: scBridge.PipelineKind == RenderPipelineKind.HighDefinition);
-                }
-
-                long hitsBefore = hdrpCull.CullCallsSkipped;
-                long expandedBefore = scBridge.PairsExpanded;
-                long completedBefore = scBridge.PairsCompleted;
-
-                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 0; i < 500; ++i)
-                {
-                    ++Time.frameCount;
-                    using (var frame = new StereoFrameExecutor(host, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, false, true))
-                    {
-                        var outcome = session.ExecuteCameras(frame, scBridge, eye0, eye1, ref left, ref right,
-                            null, privateLeft: scBridge.PipelineKind == RenderPipelineKind.HighDefinition);
-                        if (outcome != SrpSingleContextOutcome.CompletedBothEyes)
-                            throw new Exception("HDRP pair failed at iteration " + i + ": " + outcome);
-                    }
-                }
-                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-
-                assert(allocDelta == 0, "HDRP List<Camera> single-context 500 warmed pairs allocate 0 B steady-state (actual=" + allocDelta + " B)");
-                assert(eye0.useOcclusionCulling && eye1.useOcclusionCulling &&
-                    FakeScriptableRenderContext.LastOptions == FakeOptions.NeedsLighting &&
-                    hdrpCull.Context.OcclusionReason == "occlusion_union_cleared",
-                    "Union strips only occlusion without mutating either camera");
-                assert(hdrpCull.CullCallsSkipped - hitsBefore == 500 &&
-                       scBridge.PairsExpanded - expandedBefore == 500 &&
-                       scBridge.PairsCompleted - completedBefore == 500,
-                    "HDRP 500 warmed pairs achieved 500/500 cull skips and single-context completions");
+                CheckWarmedPairs(assert, host, session, installer.CullBridge, eye0, eye1);
             }
         }
     }

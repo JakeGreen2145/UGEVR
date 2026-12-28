@@ -404,7 +404,8 @@ static class SrpSinglePassStereoCapabilityChecks
                     blocked.Patches == 0 && blocked.Disposals == 1, "Shadow reuse alone cannot authorize XRLayout");
             }
             var config = new SrpCoordinatorConfig(true, false, true, false);
-            using var reuse = withReuse ? SrpStereoReuseInstaller.TryInstall(config, false,
+            using var reuse = withReuse ? SrpStereoReuseInstaller.TryInstall(
+                new PipelineCapabilities(asset, RenderPipelineKind.Universal, true), config, false,
                 hookBackendOverride: new ReuseHooks(), urpPipelineTypeOverride: typeof(Pipeline),
                 scriptableRenderContextTypeOverride: typeof(CullContext), cullingResultsTypeOverride: typeof(int),
                 cullingParametersTypeOverride: typeof(LayoutCull)) : null;

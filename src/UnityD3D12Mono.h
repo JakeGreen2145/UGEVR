@@ -4,8 +4,8 @@
 
 namespace ugevr::d3d12 {
 
-// Only the render event touches Unity's v7 table. The next configured
-// flush event puts a private queue fence after ExecuteCommandList.
+// Only the render event touches Unity's command table. On v5 there is no
+// configured flush, so retain the frame fence returned by ExecuteCommandList.
 struct MonoInput {
     ID3D12Resource* color[2];
     ID3D12Resource* depth[2];
@@ -98,12 +98,12 @@ struct MonoSession {
     }
 
     bool Stage(UnityAdapter& adapter) noexcept {
-        auto* api = adapter.V7();
+        const auto& api = adapter.Commands();
         auto* device = adapter.Device();
-        if (!api->GetFrameFence || !api->GetNextFrameFenceValue || !api->ExecuteCommandList ||
+        if (!api.GetFrameFence || !api.GetNextFrameFenceValue || !api.ExecuteCommandList ||
             !input.width || !input.height || !Idle()) return false;
-        unityFence = api->GetFrameFence();
-        const auto next = api->GetNextFrameFenceValue();
+        unityFence = api.GetFrameFence();
+        const auto next = api.GetNextFrameFenceValue();
         Ptr<ID3D12Device> fenceDevice;
         if (!unityFence || !next || next == UINT64_MAX || next <= unityFence->GetCompletedValue() ||
             FAILED(unityFence->GetDevice(IID_PPV_ARGS(&fenceDevice))) || fenceDevice.Get() != device) return false;
@@ -159,7 +159,7 @@ struct MonoSession {
         if (count == 6 && !compute.Record(device, list.Get(), input, output)) return false;
         if (FAILED(list->Close())) return false;
         unityValue = UINT64_MAX;
-        const auto receipt = api->ExecuteCommandList(list.Get(), static_cast<int>(count), states);
+        const auto receipt = api.ExecuteCommandList(list.Get(), static_cast<int>(count), states);
         if (receipt < next || receipt == UINT64_MAX) return false;
         unityValue = receipt;
         return true;

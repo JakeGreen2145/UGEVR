@@ -19,7 +19,6 @@ namespace Ugevr
         readonly Camera[] eyes=new Camera[2];
         readonly Component[] eyeAdditional=new Component[2];
         readonly RenderTexture[] targets=new RenderTexture[2];
-        SrpSingleContextEyeSession singleContextSession;
         Camera owner;
         Component ownerAdditional;
         TemporalHistory temporal;
@@ -236,24 +235,24 @@ namespace Ugevr
             if(taa && temporal==null) temporal=new TemporalHistory(additional.Assembly);
             owner=source;
             ownerAdditional=data;
-            targets[eye]=target;
-            if(eyes[eye]==null) eyes[eye]=Create(eye);
-            var camera=rendering=eyes[eye];
-            camera.CopyFrom(source);
-            camera.enabled=false;
+            var eyeView = new SrpEyeView(source, target, projection, null);
+            rendering = PrepareHistoryEye(source, data, eye, ref eyeView);
+        }
+
+        Camera PrepareHistoryEye(Camera source, Component data, int eye, ref SrpEyeView eyeView)
+        {
+            targets[eye] = eyeView.Target;
+            if (eyes[eye] == null) eyes[eye] = Create(eye);
+            var camera = eyes[eye];
+            eyeView.PreparePrivate(source, camera, false);
             // HDRP normally asks Unity for previous model matrices during
             // the motion pass. Set the flags before culling on owned eyes.
-            if(taa) camera.depthTextureMode|=DepthTextureMode.MotionVectors|DepthTextureMode.Depth;
-            camera.transform.position=source.transform.position;
-            camera.transform.rotation=source.transform.rotation;
-            camera.targetTexture=target;
-            camera.worldToCameraMatrix=view;
-            camera.projectionMatrix=projection;
-            camera.ResetCullingMatrix();
-            var hd=eyeAdditional[eye]!=null?eyeAdditional[eye]:camera.GetComponent(additional);
-            copyTo(data,hd);
+            if (usingTaa) camera.depthTextureMode |= DepthTextureMode.MotionVectors | DepthTextureMode.Depth;
+            var hd = eyeAdditional[eye] != null ? eyeAdditional[eye] : camera.GetComponent(additional);
+            copyTo(data, hd);
             copyExtraAndPersistent(data, hd);
-            if(taa && ResetHistoryOnFrameGap) temporal.Prepare(camera,eye);
+            if (usingTaa && ResetHistoryOnFrameGap) temporal.Prepare(camera, eye);
+            return camera;
         }
 
         protected override void DrawPrepared(EyeView sample, int eye, SrpCoordinatorRuntimeHost.EyeLease lease,
@@ -261,28 +260,6 @@ namespace Ugevr
         {
             RenderObserved(sample);
             if (usingTaa) temporal.Check(rendering, eye);
-        }
-
-        void PrepareSingleContextEye(Camera source,Component data,int eye,RenderTexture eyeTarget,
-            Vector3 eyePos,Quaternion eyeRot,Matrix4x4 eyeView,Matrix4x4 eyeProj,bool taa)
-        {
-            targets[eye]=eyeTarget;
-            if(eyes[eye]==null) eyes[eye]=Create(eye);
-            var camera=eyes[eye];
-            camera.CopyFrom(source);
-            camera.enabled=false;
-            if(taa) camera.depthTextureMode|=DepthTextureMode.MotionVectors|DepthTextureMode.Depth;
-            camera.transform.position=eyePos;
-            camera.transform.rotation=eyeRot;
-            camera.rect=source.rect.width>0f && source.rect.height>0f ? source.rect : new Rect(0,0,1,1);
-            camera.targetTexture=eyeTarget;
-            camera.worldToCameraMatrix=eyeView;
-            camera.projectionMatrix=eyeProj;
-            camera.ResetCullingMatrix();
-            var hd=eyeAdditional[eye]!=null?eyeAdditional[eye]:camera.GetComponent(additional);
-            copyTo(data,hd);
-            copyExtraAndPersistent(data,hd);
-            if(taa && ResetHistoryOnFrameGap) temporal.Prepare(camera,eye);
         }
 
         protected override SrpSingleContextOutcome TryRenderSingleContextPair(Camera source, EyeView sample, object pipeline,
@@ -316,10 +293,9 @@ namespace Ugevr
                 ownerAdditional=data;
                 asset=pipeline;
 
-                PrepareSingleContextEye(source,data,0,left.Target,left.Position,left.Rotation,left.View,left.Projection,taa);
-                PrepareSingleContextEye(source,data,1,right.Target,right.Position,right.Rotation,right.View,right.Projection,taa);
-
-                rendering=eyes[0];
+                PrepareHistoryEye(source, data, 0, ref left);
+                PrepareHistoryEye(source, data, 1, ref right);
+                rendering = eyes[0];
                 var outcome = singleContextSession.ExecuteCameras(frame, bridge, eyes[0], eyes[1],
                     ref left, ref right, vrs, sample, privateLeft: true, predictedLeft: predictedLeft, predictedRight: predictedRight);
                 if (outcome == SrpSingleContextOutcome.CompletedBothEyes || outcome == SrpSingleContextOutcome.LeftEyeOnlyFallback)
@@ -338,8 +314,8 @@ namespace Ugevr
             {
                 try
                 {
-                    if(eyes[0]!=null) { eyes[0].targetTexture=null; eyes[0].rect=new Rect(0,0,1,1); }
-                    if(eyes[1]!=null) { eyes[1].targetTexture=null; eyes[1].rect=new Rect(0,0,1,1); }
+                    SrpEyeView.ReleasePrivate(eyes[0]);
+                    SrpEyeView.ReleasePrivate(eyes[1]);
                 }
                 finally { rendering=null; }
             }
@@ -347,11 +323,7 @@ namespace Ugevr
 
         public override void Dispose()
         {
-            if(singleContextSession!=null)
-            {
-                singleContextSession.Dispose();
-                singleContextSession=null;
-            }
+            base.Dispose();
             for(int i=0;i<2;i++)
             {
                 if(eyes[i]!=null)

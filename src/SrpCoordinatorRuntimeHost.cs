@@ -276,12 +276,13 @@ namespace Ugevr
         public SrpFoveationAggressiveness LastFoveationAggressiveness =>
             quality.Foveation != null && Active ? quality.Foveation.Aggressiveness : SrpFoveationAggressiveness.Off;
         public SrpLightFingerprintProvider LightFingerprintProvider => reuse.Lights;
-        public bool CullBridgeReady => !LayoutOwned && reuse.CullReady;
-        public bool ShadowBridgeReady => !LayoutOwned && reuse.ShadowReady;
-        public bool SingleContextStereoReady => Active && !LayoutOwned && config.SingleContextStereo &&
-            (reuse.SingleContextReady || XrLayout?.IsValid == true);
+        public bool CullBridgeReady => Active && !LayoutOwned && reuse.CullReady;
+        public bool ShadowBridgeReady => Active && !LayoutOwned && reuse.ShadowReady;
+        public bool SingleContextStereoReady => SingleContextBridge != null;
         public ISrpSingleContextStereoBridge SingleContextBridge =>
-            SingleContextStereoReady ? reuse.SingleContextBridge ?? XrLayout : null;
+            Active && !LayoutOwned && config.SingleContextStereo
+                ? reuse.SingleContextBridge ?? (XrLayout?.IsValid == true ? XrLayout : null)
+                : null;
         internal SrpCullContext SingleContextCull => Active && !LayoutOwned ? reuse.SingleContextCull : null;
         public UnitySrpShadowMapHandoff ShadowMapHandoff => reuse.Handoff;
         public ISrpShadowPassSuppressor ShadowPassSuppressor => reuse.Suppressor;

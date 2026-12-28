@@ -43,9 +43,9 @@ static class UnifiedPerformancePresetChecks
               custom.FoveatedRendering == FoveatedRenderingPreset.Off &&
               custom.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly &&
               !custom.FoveatedAlphaAndPostFx &&
-              !custom.EnableSrpCoordinator &&
-              !custom.EnableSrpStereoReuse &&
-              !custom.SrpSingleContextStereo &&
+              !custom.Srp.Enabled &&
+              !custom.Srp.ReuseEnabled &&
+              !custom.Srp.SingleContextStereo &&
               !custom.BuiltInShadowReuse &&
               !custom.DynamicResolution &&
               Math.Abs(custom.DynamicResolutionMinScale - 0.70f) < 1e-5f &&
@@ -78,9 +78,9 @@ static class UnifiedPerformancePresetChecks
               customManual.FoveatedRendering == FoveatedRenderingPreset.Conservative &&
               customManual.VrsPassScope == FoveatedVrsPassScope.FullExtended &&
               customManual.FoveatedAlphaAndPostFx &&
-              customManual.EnableSrpCoordinator &&
-              customManual.EnableSrpStereoReuse &&
-              !customManual.SrpSingleContextStereo &&
+              customManual.Srp.Enabled &&
+              customManual.Srp.ReuseEnabled &&
+              !customManual.Srp.SingleContextStereo &&
               customManual.BuiltInShadowReuse &&
               customManual.DynamicResolution &&
               Math.Abs(customManual.DynamicResolutionMinScale - 0.80f) < 1e-5f &&
@@ -96,9 +96,9 @@ static class UnifiedPerformancePresetChecks
               autoBuiltIn.FoveatedRendering == FoveatedRenderingPreset.Balanced &&
               autoBuiltIn.VrsPassScope == FoveatedVrsPassScope.SafeExtended &&
               !autoBuiltIn.FoveatedAlphaAndPostFx &&
-              !autoBuiltIn.EnableSrpCoordinator &&
-              !autoBuiltIn.EnableSrpStereoReuse &&
-              !autoBuiltIn.SrpSingleContextStereo &&
+              !autoBuiltIn.Srp.Enabled &&
+              !autoBuiltIn.Srp.ReuseEnabled &&
+              !autoBuiltIn.Srp.SingleContextStereo &&
               autoBuiltIn.BuiltInShadowReuse &&
               autoBuiltIn.DynamicResolution &&
               Math.Abs(autoBuiltIn.DynamicResolutionMinScale - 0.85f) < 1e-5f &&
@@ -115,7 +115,7 @@ static class UnifiedPerformancePresetChecks
               autoD3d12.FoveatedRendering == FoveatedRenderingPreset.Off &&
               autoD3d12.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly &&
               !autoD3d12.FoveatedAlphaAndPostFx &&
-              !autoD3d12.EnableSrpCoordinator &&
+              !autoD3d12.Srp.Enabled &&
               autoD3d12.BuiltInShadowReuse &&
               autoD3d12.DynamicResolution &&
               Math.Abs(autoD3d12.DynamicResolutionMinScale - 0.85f) < 1e-5f,
@@ -129,11 +129,11 @@ static class UnifiedPerformancePresetChecks
               autoUrp.FoveatedRendering == FoveatedRenderingPreset.Balanced &&
               autoUrp.VrsPassScope == FoveatedVrsPassScope.SafeExtended &&
               !autoUrp.FoveatedAlphaAndPostFx &&
-              autoUrp.EnableSrpCoordinator &&
-              autoUrp.EnableSrpStereoReuse &&
-              autoUrp.SrpSharedStereoCulling &&
-              autoUrp.SrpStereoShadowReuse &&
-              autoUrp.SrpSingleContextStereo &&
+              autoUrp.Srp.Enabled &&
+              autoUrp.Srp.ReuseEnabled &&
+              autoUrp.Srp.SharedStereoCulling &&
+              autoUrp.Srp.StereoShadowReuse &&
+              autoUrp.Srp.SingleContextStereo &&
               !autoUrp.BuiltInShadowReuse &&
               autoUrp.DynamicResolution &&
               Math.Abs(autoUrp.DynamicResolutionMinScale - 0.85f) < 1e-5f &&
@@ -150,9 +150,9 @@ static class UnifiedPerformancePresetChecks
               qualityHdrp.FoveatedRendering == FoveatedRenderingPreset.Conservative &&
               qualityHdrp.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly &&
               !qualityHdrp.FoveatedAlphaAndPostFx &&
-              qualityHdrp.EnableSrpCoordinator &&
-              qualityHdrp.EnableSrpStereoReuse &&
-              qualityHdrp.SrpSingleContextStereo &&
+              qualityHdrp.Srp.Enabled &&
+              qualityHdrp.Srp.ReuseEnabled &&
+              qualityHdrp.Srp.SingleContextStereo &&
               !qualityHdrp.BuiltInShadowReuse &&
               !qualityHdrp.DynamicResolution &&
               Math.Abs(qualityHdrp.DynamicResolutionMinScale - 0.70f) < 1e-5f &&
@@ -177,9 +177,9 @@ static class UnifiedPerformancePresetChecks
               balancedHdrp.FoveatedRendering == FoveatedRenderingPreset.Balanced &&
               balancedHdrp.VrsPassScope == FoveatedVrsPassScope.SafeExtended &&
               !balancedHdrp.FoveatedAlphaAndPostFx &&
-              balancedHdrp.EnableSrpCoordinator &&
-              balancedHdrp.EnableSrpStereoReuse &&
-              balancedHdrp.SrpSingleContextStereo &&
+              balancedHdrp.Srp.Enabled &&
+              balancedHdrp.Srp.ReuseEnabled &&
+              balancedHdrp.Srp.SingleContextStereo &&
               balancedHdrp.DynamicResolution &&
               Math.Abs(balancedHdrp.DynamicResolutionMinScale - 0.80f) < 1e-5f &&
               balancedHdrp.DynamicResolutionUpscaler == DynamicResolutionUpscaler.Cas &&
@@ -202,7 +202,7 @@ static class UnifiedPerformancePresetChecks
             NoEnv);
         check(balancedLegacyHdrp.HdrpVrPerformanceMode == HdrpVrPerformanceMode.Off &&
               balancedLegacyHdrp.VrQualityPreset == VrQualityPreset.Balanced &&
-              balancedLegacyHdrp.EnableSrpStereoReuse,
+              balancedLegacyHdrp.Srp.ReuseEnabled,
             "Balanced tier keeps HdrpVrPerformanceMode Off on non-Unity-6 HDRP");
 
         // 5. Performance tier on Desktop Unity 6 HDRP: Performance VRS + FullExtended, SRP reuse on, DynRes enabled 0.70-1.0 CAS, VrQuality Performance, HDRP Performance.
@@ -213,9 +213,9 @@ static class UnifiedPerformancePresetChecks
               perfHdrp.FoveatedRendering == FoveatedRenderingPreset.Performance &&
               perfHdrp.VrsPassScope == FoveatedVrsPassScope.FullExtended &&
               perfHdrp.FoveatedAlphaAndPostFx &&
-              perfHdrp.EnableSrpCoordinator &&
-              perfHdrp.EnableSrpStereoReuse &&
-              perfHdrp.SrpSingleContextStereo &&
+              perfHdrp.Srp.Enabled &&
+              perfHdrp.Srp.ReuseEnabled &&
+              perfHdrp.Srp.SingleContextStereo &&
               perfHdrp.DynamicResolution &&
               Math.Abs(perfHdrp.DynamicResolutionMinScale - 0.70f) < 1e-5f &&
               perfHdrp.DynamicResolutionUpscaler == DynamicResolutionUpscaler.Cas &&
@@ -230,8 +230,8 @@ static class UnifiedPerformancePresetChecks
         check(perfBuiltIn.FoveatedRendering == FoveatedRenderingPreset.Performance &&
               perfBuiltIn.VrsPassScope == FoveatedVrsPassScope.FullExtended &&
               perfBuiltIn.FoveatedAlphaAndPostFx &&
-              !perfBuiltIn.EnableSrpCoordinator &&
-              !perfBuiltIn.EnableSrpStereoReuse &&
+              !perfBuiltIn.Srp.Enabled &&
+              !perfBuiltIn.Srp.ReuseEnabled &&
               perfBuiltIn.BuiltInShadowReuse &&
               perfBuiltIn.DynamicResolution &&
               perfBuiltIn.VrQualityPreset == VrQualityPreset.Performance &&
@@ -270,8 +270,7 @@ static class UnifiedPerformancePresetChecks
                 pipeline: RenderPipelineKind.HighDefinition,
                 isD3d11: true,
                 isUnity6: true,
-                isFrameArm64: true,
-                frameHdrpStereoRouteActive: true);
+                isFrameArm64: true);
 
             // Even with explicit SRP env opt-in, an active Steam Frame HDRP stereo route must never double-patch.
             var resolved = UnifiedPerformancePreset.Resolve(input, Env(
@@ -281,13 +280,9 @@ static class UnifiedPerformancePresetChecks
                 (SrpCoordinatorConfig.EnvStereoReuse, "1"),
                 (SrpCoordinatorConfig.EnvSingleContextStereo, "1")));
 
-            check(resolved.IsFrameArm64 &&
-                  resolved.FrameHdrpStereoRouteActive &&
-                  !resolved.EnableSrpCoordinator &&
-                  !resolved.EnableSrpStereoReuse &&
-                  !resolved.SrpSharedStereoCulling &&
-                  !resolved.SrpStereoShadowReuse &&
-                  !resolved.SrpSingleContextStereo,
+            var effective = resolved.EffectiveSrp(frameHdrpOwned: true);
+            check(resolved.IsFrameArm64 && resolved.EffectiveSrp(frameHdrpOwned: false).Enabled &&
+                  !effective.Enabled && !effective.ReuseEnabled && !effective.SingleContextStereo,
                 "Steam Frame HDRP stereo route blocks SRP Harmony coordinator/reuse/single-context under " + tier);
 
             check(resolved.HdrpVrPerformanceMode == HdrpVrPerformanceMode.PerformanceLite,
@@ -301,8 +296,7 @@ static class UnifiedPerformancePresetChecks
                 RenderPipelineKind.HighDefinition,
                 isD3d11: true,
                 isUnity6: true,
-                isFrameArm64: true,
-                frameHdrpStereoRouteActive: true),
+                isFrameArm64: true),
             frameEnv);
         check(frameAuto.FoveatedRendering == FoveatedRenderingPreset.Off &&
               !frameAuto.FoveatedAlphaAndPostFx &&
@@ -316,8 +310,7 @@ static class UnifiedPerformancePresetChecks
             RenderPipelineKind.HighDefinition,
             isD3d11: true,
             isUnity6: true,
-            isFrameArm64: true,
-            frameHdrpStereoRouteActive: true);
+            isFrameArm64: true);
         frameDynOptOutInput.DynamicResolutionOverride = false;
         check(!UnifiedPerformancePreset.Resolve(frameDynOptOutInput, frameEnv).DynamicResolution,
             "Explicit DynamicResolution=false opts out on Steam Frame ARM64 Auto");
@@ -328,8 +321,7 @@ static class UnifiedPerformancePresetChecks
             RenderPipelineKind.HighDefinition,
             isD3d11: true,
             isUnity6: true,
-            isFrameArm64: true,
-            frameHdrpStereoRouteActive: true);
+            isFrameArm64: true);
         frameOverrideUltra.ConfiguredHdrpVrPerformanceMode = HdrpVrPerformanceMode.UltraFast;
         frameOverrideUltra.HdrpVrPerformanceModeOverride = UnifiedPerformancePreset.ExplicitOverride(
             HdrpVrPerformanceMode.UltraFast, HdrpVrPerformanceMode.PerformanceLite);
@@ -350,14 +342,12 @@ static class UnifiedPerformancePresetChecks
                 RenderPipelineKind.Universal,
                 isD3d11: true,
                 isUnity6: false,
-                isFrameArm64: true,
-                frameHdrpStereoRouteActive: false),
+                isFrameArm64: true),
             frameEnv);
         check(frameUrp.IsFrameArm64 &&
-              !frameUrp.FrameHdrpStereoRouteActive &&
-              frameUrp.EnableSrpCoordinator &&
-              frameUrp.EnableSrpStereoReuse &&
-              frameUrp.SrpSingleContextStereo &&
+              frameUrp.Srp.Enabled &&
+              frameUrp.Srp.ReuseEnabled &&
+              frameUrp.Srp.SingleContextStereo &&
               frameUrp.FoveatedRendering == FoveatedRenderingPreset.Off &&
               frameUrp.HdrpVrPerformanceMode == HdrpVrPerformanceMode.Off,
             "Non-HDRP URP on Steam Frame ARM64 allows SRP stereo reuse without HDRP mode");
@@ -391,9 +381,9 @@ static class UnifiedPerformancePresetChecks
         check(resolved.Profile == VrPerformanceProfile.Performance &&
               resolved.FoveatedRendering == FoveatedRenderingPreset.Conservative &&
               resolved.FoveatedAlphaAndPostFx &&
-              resolved.EnableSrpCoordinator &&
-              resolved.EnableSrpStereoReuse &&
-              !resolved.SrpSingleContextStereo &&
+              resolved.Srp.Enabled &&
+              resolved.Srp.ReuseEnabled &&
+              !resolved.Srp.SingleContextStereo &&
               !resolved.DynamicResolution &&
               Math.Abs(resolved.DynamicResolutionMinScale - 0.82f) < 1e-5f &&
               resolved.VrQualityPreset == VrQualityPreset.Quality &&
@@ -431,9 +421,9 @@ static class UnifiedPerformancePresetChecks
             VrPerformanceProfile.Auto, RenderPipelineKind.Universal, isD3d11: true);
         autoNoSrp.EnableSrpStereoReuseOverride = false;
         var resolvedNoReuse = UnifiedPerformancePreset.Resolve(autoNoSrp, NoEnv);
-        check(resolvedNoReuse.EnableSrpCoordinator &&
-              !resolvedNoReuse.EnableSrpStereoReuse &&
-              !resolvedNoReuse.SrpSingleContextStereo,
+        check(resolvedNoReuse.Srp.Enabled &&
+              !resolvedNoReuse.Srp.ReuseEnabled &&
+              !resolvedNoReuse.Srp.SingleContextStereo,
             "Explicit EnableSrpStereoReuse=false disables reuse while preserving coordinator");
     }
 
@@ -457,8 +447,8 @@ static class UnifiedPerformancePresetChecks
             Env((UnifiedPerformancePreset.EnvironmentKey, "Custom")));
         check(optOut.Profile == VrPerformanceProfile.Custom &&
               optOut.FoveatedRendering == FoveatedRenderingPreset.Off &&
-              !optOut.EnableSrpCoordinator &&
-              !optOut.EnableSrpStereoReuse &&
+              !optOut.Srp.Enabled &&
+              !optOut.Srp.ReuseEnabled &&
               !optOut.DynamicResolution,
             "UGEVR_PERFORMANCE_PRESET=Custom cleanly opts out of Auto defaults");
 
@@ -486,9 +476,9 @@ static class UnifiedPerformancePresetChecks
 
         check(envDisableAll.FoveatedRendering == FoveatedRenderingPreset.Off &&
               !envDisableAll.FoveatedAlphaAndPostFx &&
-              !envDisableAll.EnableSrpCoordinator &&
-              !envDisableAll.EnableSrpStereoReuse &&
-              !envDisableAll.SrpSingleContextStereo &&
+              !envDisableAll.Srp.Enabled &&
+              !envDisableAll.Srp.ReuseEnabled &&
+              !envDisableAll.Srp.SingleContextStereo &&
               !envDisableAll.DynamicResolution &&
               Math.Abs(envDisableAll.DynamicResolutionMinScale - 0.65f) < 1e-5f &&
               envDisableAll.VrQualityPreset == VrQualityPreset.Off &&
@@ -536,9 +526,9 @@ static class UnifiedPerformancePresetChecks
         var srpNoSingleContext = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.Universal, isD3d11: true),
             Env((SrpCoordinatorConfig.EnvSingleContextStereo, "0")));
-        check(srpNoSingleContext.EnableSrpCoordinator &&
-              srpNoSingleContext.EnableSrpStereoReuse &&
-              !srpNoSingleContext.SrpSingleContextStereo,
+        check(srpNoSingleContext.Srp.Enabled &&
+              srpNoSingleContext.Srp.ReuseEnabled &&
+              !srpNoSingleContext.Srp.SingleContextStereo,
             "UGEVR_SRP_SINGLE_CONTEXT_STEREO=0 disables single-context while keeping SRP reuse active");
 
         // 5. UGEVR_DYNRES_ENABLED alias works when UGEVR_SRP_DYNAMIC_RESOLUTION is unset, and canonical wins if both set.
@@ -595,8 +585,8 @@ static class UnifiedPerformancePresetChecks
             check(res.Profile == VrPerformanceProfile.Custom &&
                   res.InvalidEnvironmentPreset &&
                   res.FoveatedRendering == FoveatedRenderingPreset.Off &&
-                  !res.EnableSrpCoordinator &&
-                  !res.EnableSrpStereoReuse &&
+                  !res.Srp.Enabled &&
+                  !res.Srp.ReuseEnabled &&
                   !res.DynamicResolution &&
                   res.VrQualityPreset == VrQualityPreset.Off &&
                   res.HdrpVrPerformanceMode == HdrpVrPerformanceMode.Off,
@@ -610,7 +600,7 @@ static class UnifiedPerformancePresetChecks
         check(badEnumRes.Profile == VrPerformanceProfile.Custom &&
               !badEnumRes.InvalidEnvironmentPreset &&
               badEnumRes.FoveatedRendering == FoveatedRenderingPreset.Off &&
-              !badEnumRes.EnableSrpCoordinator,
+              !badEnumRes.Srp.Enabled,
             "Out-of-range configured VrPerformanceProfile enum fails closed to Custom");
 
         // Invalid sub-feature env values fail closed safely without throwing.
@@ -646,7 +636,7 @@ static class UnifiedPerformancePresetChecks
         var freshAuto = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePreset.BuildFromConfigStrings(
                 VrPerformanceProfile.Auto, RenderPipelineKind.Universal,
-                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false, frameHdrpStereoRouteActive: false,
+                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false,
                 rawFoveatedRendering: "Auto", rawFoveatedAlphaAndPostFx: "Auto",
                 rawEnableSrpCoordinator: "Auto", rawEnableSrpStereoReuse: "Auto",
                 rawSrpSharedStereoCulling: "Auto", rawSrpStereoShadowReuse: "Auto",
@@ -658,8 +648,8 @@ static class UnifiedPerformancePresetChecks
         check(freshAuto.FoveatedRendering == FoveatedRenderingPreset.Balanced &&
               freshAuto.VrsPassScope == FoveatedVrsPassScope.SafeExtended &&
               !freshAuto.FoveatedAlphaAndPostFx &&
-              freshAuto.EnableSrpCoordinator && freshAuto.EnableSrpStereoReuse &&
-              freshAuto.SrpSingleContextStereo && freshAuto.DynamicResolution &&
+              freshAuto.Srp.Enabled && freshAuto.Srp.ReuseEnabled &&
+              freshAuto.Srp.SingleContextStereo && freshAuto.DynamicResolution &&
               Math.Abs(freshAuto.DynamicResolutionMinScale - 0.85f) < 1e-5f,
             "Fresh Auto config strings inherit Auto tier defaults (SafeExtended VRS + 0.85x CAS DynRes + SRP reuse)");
 
@@ -667,7 +657,7 @@ static class UnifiedPerformancePresetChecks
         var autoBuiltInOptOut = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePreset.BuildFromConfigStrings(
                 VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn,
-                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false, frameHdrpStereoRouteActive: false,
+                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false,
                 rawFoveatedRendering: "Auto", rawFoveatedAlphaAndPostFx: "Auto",
                 rawEnableSrpCoordinator: "Auto", rawEnableSrpStereoReuse: "Auto",
                 rawSrpSharedStereoCulling: "Auto", rawSrpStereoShadowReuse: "Auto",
@@ -685,7 +675,7 @@ static class UnifiedPerformancePresetChecks
         var autoVrsOff = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePreset.BuildFromConfigStrings(
                 VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn,
-                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false, frameHdrpStereoRouteActive: false,
+                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false,
                 rawFoveatedRendering: "Off", rawFoveatedAlphaAndPostFx: "Auto",
                 rawEnableSrpCoordinator: "Auto", rawEnableSrpStereoReuse: "Auto",
                 rawSrpSharedStereoCulling: "Auto", rawSrpStereoShadowReuse: "Auto",
@@ -701,7 +691,7 @@ static class UnifiedPerformancePresetChecks
         var autoSrpOff = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePreset.BuildFromConfigStrings(
                 VrPerformanceProfile.Auto, RenderPipelineKind.HighDefinition,
-                isD3d11: true, isD3d12: false, isUnity6: true, isFrameArm64: false, frameHdrpStereoRouteActive: false,
+                isD3d11: true, isD3d12: false, isUnity6: true, isFrameArm64: false,
                 rawFoveatedRendering: "Auto", rawFoveatedAlphaAndPostFx: "Auto",
                 rawEnableSrpCoordinator: "false", rawEnableSrpStereoReuse: "Auto",
                 rawSrpSharedStereoCulling: "Auto", rawSrpStereoShadowReuse: "Auto",
@@ -710,14 +700,14 @@ static class UnifiedPerformancePresetChecks
                 rawVrQualityPreset: "Auto", rawHdrpVrPerformanceMode: "Auto",
                 defaultHdrpMode: HdrpVrPerformanceMode.Off),
             NoEnv);
-        check(!autoSrpOff.EnableSrpCoordinator && !autoSrpOff.EnableSrpStereoReuse &&
-              !autoSrpOff.SrpSharedStereoCulling && !autoSrpOff.SrpStereoShadowReuse && !autoSrpOff.SrpSingleContextStereo,
+        check(!autoSrpOff.Srp.Enabled && !autoSrpOff.Srp.ReuseEnabled &&
+              !autoSrpOff.Srp.SharedStereoCulling && !autoSrpOff.Srp.StereoShadowReuse && !autoSrpOff.Srp.SingleContextStereo,
             "Explicit EnableSrpCoordinator=false opts out under Auto preset");
 
         // P1 #9: Performance + explicit DynamicResolution="false" + FoveatedAlphaAndPostFx="false" both stay false!
         var perfOptOutsInput = UnifiedPerformancePreset.BuildFromConfigStrings(
             VrPerformanceProfile.Performance, RenderPipelineKind.HighDefinition,
-            isD3d11: true, isD3d12: false, isUnity6: true, isFrameArm64: false, frameHdrpStereoRouteActive: false,
+            isD3d11: true, isD3d12: false, isUnity6: true, isFrameArm64: false,
             rawFoveatedRendering: "Auto", rawFoveatedAlphaAndPostFx: "false",
             rawEnableSrpCoordinator: "Auto", rawEnableSrpStereoReuse: "Auto",
             rawSrpSharedStereoCulling: "Auto", rawSrpStereoShadowReuse: "Auto",
@@ -745,7 +735,7 @@ static class UnifiedPerformancePresetChecks
         var migratedWave2 = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePreset.BuildFromConfigStrings(
                 VrPerformanceProfile.Auto, RenderPipelineKind.Universal,
-                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false, frameHdrpStereoRouteActive: false,
+                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false,
                 rawFoveatedRendering: "Off", rawFoveatedAlphaAndPostFx: "false",
                 rawEnableSrpCoordinator: "false", rawEnableSrpStereoReuse: "false",
                 rawSrpSharedStereoCulling: "false", rawSrpStereoShadowReuse: "false",
@@ -756,8 +746,8 @@ static class UnifiedPerformancePresetChecks
             NoEnv);
         check(migratedWave2.FoveatedRendering == FoveatedRenderingPreset.Off &&
               !migratedWave2.FoveatedAlphaAndPostFx &&
-              !migratedWave2.EnableSrpCoordinator &&
-              !migratedWave2.EnableSrpStereoReuse &&
+              !migratedWave2.Srp.Enabled &&
+              !migratedWave2.Srp.ReuseEnabled &&
               !migratedWave2.DynamicResolution,
             "Migrated pre-Wave-3 .cfg explicit Off/false entries are preserved without silent opt-in");
 
@@ -767,7 +757,7 @@ static class UnifiedPerformancePresetChecks
         var customUrpPreset = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePreset.BuildFromConfigStrings(
                 VrPerformanceProfile.Custom, RenderPipelineKind.Universal,
-                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false, frameHdrpStereoRouteActive: false,
+                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false,
                 rawFoveatedRendering: "Auto", rawFoveatedAlphaAndPostFx: "Auto",
                 rawEnableSrpCoordinator: customCoordRaw, rawEnableSrpStereoReuse: customReuseRaw,
                 rawSrpSharedStereoCulling: "Auto", rawSrpStereoShadowReuse: "Auto",
@@ -784,7 +774,7 @@ static class UnifiedPerformancePresetChecks
         var autoCoordOffPreset = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePreset.BuildFromConfigStrings(
                 VrPerformanceProfile.Auto, RenderPipelineKind.HighDefinition,
-                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false, frameHdrpStereoRouteActive: false,
+                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false,
                 rawFoveatedRendering: "Auto", rawFoveatedAlphaAndPostFx: "Auto",
                 rawEnableSrpCoordinator: coordOff, rawEnableSrpStereoReuse: "Auto",
                 rawSrpSharedStereoCulling: "Auto", rawSrpStereoShadowReuse: "Auto",
@@ -801,7 +791,7 @@ static class UnifiedPerformancePresetChecks
         var autoReuseOffPreset = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePreset.BuildFromConfigStrings(
                 VrPerformanceProfile.Auto, RenderPipelineKind.HighDefinition,
-                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false, frameHdrpStereoRouteActive: false,
+                isD3d11: true, isD3d12: false, isUnity6: false, isFrameArm64: false,
                 rawFoveatedRendering: "Auto", rawFoveatedAlphaAndPostFx: "Auto",
                 rawEnableSrpCoordinator: "Auto", rawEnableSrpStereoReuse: reuseOff,
                 rawSrpSharedStereoCulling: "Auto", rawSrpStereoShadowReuse: "Auto",
@@ -845,10 +835,9 @@ static class UnifiedPerformancePresetChecks
                 RenderPipelineKind.HighDefinition,
                 isD3d11: true,
                 isUnity6: true,
-                isFrameArm64: true,
-                frameHdrpStereoRouteActive: true),
+                isFrameArm64: true),
             NoEnv);
-        string frameLog = frameAuto.FormatStartupLog();
+        string frameLog = frameAuto.FormatStartupLog(frameHdrpOwned: true);
         check(frameLog ==
               "PERFORMANCE_PRESET profile=Auto ffr=Off ffrScope=OpaqueOnly ffrExtended=false srpReuse=false singleContext=false builtInShadowReuse=false dynRes=true dynResMin=0.7 hdrpMode=PerformanceLite frameArm64=true",
             "Steam Frame ARM64 Auto startup log matches structured schema: " + frameLog);
@@ -862,7 +851,7 @@ static class UnifiedPerformancePresetChecks
             VrPerformanceProfile.Performance, RenderPipelineKind.HighDefinition, isD3d11: true, isUnity6: true);
         var frameAuto = UnifiedPerformancePresetInput.Default(
             VrPerformanceProfile.Auto, RenderPipelineKind.HighDefinition, isD3d11: true, isUnity6: true,
-            isFrameArm64: true, frameHdrpStereoRouteActive: true);
+            isFrameArm64: true);
         Func<string, string> env = Env(
             (UnifiedPerformancePreset.EnvironmentKey, "Balanced"),
             (UnifiedPerformancePreset.DynResMinScaleEnvironmentKey, "0.80"),

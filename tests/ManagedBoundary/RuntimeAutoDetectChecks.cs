@@ -56,6 +56,9 @@ static class RuntimeAutoDetectChecks
 
     static void Pipelines(Action<bool, string> check)
     {
+        var session = new ResolvedSession(new SessionRoute(new[] { "game" }),
+            (kind, _) => UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, kind, isD3d11: true),
+            false, .005f, Empty);
         var old = GraphicsSettings.currentRenderPipeline;
         var legacy = GraphicsSettings.renderPipelineAsset;
         try
@@ -64,18 +67,18 @@ static class RuntimeAutoDetectChecks
             foreach (var asset in new object[] { null, new UniversalRenderPipelineAsset(), new HDRenderPipelineAsset(), new object() })
             {
                 GraphicsSettings.currentRenderPipeline = asset;
-                var kind = Auto.Detect(UnityPipelineAccess.GetPipeline);
+                session.RefreshPipeline(UnityPipelineAccess.GetPipeline);
+                var kind = session.Pipeline.Kind;
                 bool urp = asset is UniversalRenderPipelineAsset, hdrp = asset is HDRenderPipelineAsset;
                 check(kind == (urp ? Kind.Universal : hdrp ? Kind.HighDefinition : asset == null ? Kind.BuiltIn : Kind.CustomSrp),
                     "Effective quality asset takes precedence over the default asset");
-                var srp = new Auto.Srp(kind, false, "auto", "auto", "auto", "auto", Empty);
-                check(srp.Universal == urp && srp.HighDefinition == hdrp && srp.AutomaticPass == (urp || hdrp) &&
-                    srp.Coordinator == srp.AutomaticPass && srp.Reuse == srp.AutomaticPass, "Only the matching SRP is enabled");
-                var disabled = new Auto.Srp(kind, false, "false", "false", "auto", "auto", Empty);
-                check(!disabled.Universal && !disabled.HighDefinition && !disabled.Coordinator && !disabled.Reuse,
+                var srp = new Auto.Srp(kind, false, "auto", "auto", default);
+                check(srp.Universal == urp && srp.HighDefinition == hdrp && srp.AutomaticPass == (urp || hdrp), "Only the matching SRP is enabled");
+                var disabled = new Auto.Srp(kind, false, "false", "false", default);
+                check(!disabled.Universal && !disabled.HighDefinition && !disabled.AutomaticPass,
                     "Legacy false camera flags veto automatic SRP");
-                var veto = new Auto.Srp(kind, false, "auto", "auto", "auto", "auto", NoReuse);
-                check(!veto.AutomaticPass && !veto.Coordinator && !veto.Reuse, "Environment veto suppresses automatic SRP");
+                var veto = new Auto.Srp(kind, false, "auto", "auto", new SrpEnvironment(NoReuse));
+                check(!veto.AutomaticPass && !veto.Universal && !veto.HighDefinition, "Environment veto suppresses automatic SRP");
             }
         }
         finally
@@ -83,25 +86,25 @@ static class RuntimeAutoDetectChecks
             GraphicsSettings.currentRenderPipeline = old;
             GraphicsSettings.renderPipelineAsset = legacy;
         }
-        check(Auto.Detect(SrpReflection.BindPipelineGetter(typeof(LegacyGraphics), true)) == Kind.Universal,
-            "Legacy GraphicsSettings.renderPipelineAsset");
-        check(Auto.Detect(null) == Kind.CustomSrp && Auto.Detect(() => throw new InvalidOperationException()) == Kind.CustomSrp,
-            "A missing or failed getter cannot admit Built-in features");
-        var forced = new Auto.Srp(Kind.HighDefinition, false, "True", "auto", "false", "disabled", Empty);
-        check(forced.Universal && !forced.HighDefinition && !forced.AutomaticPass && !forced.Coordinator && !forced.Reuse,
+        session.RefreshPipeline(SrpReflection.BindPipelineGetter(typeof(LegacyGraphics), true));
+        check(session.Pipeline.Kind == Kind.Universal, "Legacy GraphicsSettings.renderPipelineAsset");
+        session.RefreshPipeline(null);
+        check(!session.Pipeline.Available && !session.Pipeline.IsBuiltIn, "A missing getter cannot admit Built-in features");
+        var forced = new Auto.Srp(Kind.HighDefinition, false, "True", "auto", default);
+        check(forced.Universal && !forced.HighDefinition && !forced.AutomaticPass,
             "Explicit selection never adds a second pass");
-        var independent = new Auto.Srp(Kind.Universal, false, "auto", "auto", "true", "false", Empty);
-        check(independent.Universal && independent.Coordinator && !independent.Reuse, "Independent reuse opt-out");
         foreach (Kind kind in new[] { Kind.Universal, Kind.HighDefinition })
-        foreach (string coordinator in new[] { "auto", "true", "false" })
-        foreach (string reuse in new[] { "auto", "true", "false" })
+        foreach (bool? coordinator in new bool?[] { null, true, false })
+        foreach (bool? reuse in new bool?[] { null, true, false })
         {
-            var srp = new Auto.Srp(kind, false, "auto", "auto", coordinator, reuse, Empty);
-            var resolved = new SrpCoordinatorConfig(srp.Coordinator, true, srp.Reuse, srp.Reuse, environment: srp.Environment);
-            bool active = coordinator != "false", shared = active && reuse != "false";
-            check(srp.AutomaticCoordinator == (coordinator == "auto") && resolved.Enabled == active &&
-                resolved.SharedStereoCulling == shared && resolved.StereoShadowReuse == shared &&
-                resolved.SingleContextStereo == shared, "URP and HDRP honor independent coordinator and reuse selections");
+            var input = UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, kind, isD3d11: true);
+            input.EnableSrpCoordinatorOverride = coordinator;
+            input.EnableSrpStereoReuseOverride = reuse;
+            var resolved = UnifiedPerformancePreset.Resolve(input, Empty).Srp;
+            bool active = coordinator != false, shared = active && reuse != false;
+            check(resolved.Enabled == active && resolved.SharedStereoCulling == shared &&
+                resolved.StereoShadowReuse == shared && resolved.SingleContextStereo == shared,
+                "URP and HDRP honor independent coordinator and reuse selections");
         }
         int reuseReads = 0, coordinatorReads = 0;
         string ReadOnce(string key)
@@ -110,9 +113,12 @@ static class RuntimeAutoDetectChecks
             if (key == SrpCoordinatorConfig.EnvEnableCoordinator) return ++coordinatorReads == 1 ? "1" : "0";
             return null;
         }
-        var selected = new Auto.Srp(Kind.Universal, false, "auto", "auto", "auto", "auto", ReadOnce);
-        var activeConfig = new SrpCoordinatorConfig(selected.Coordinator, true, false, false, environment: selected.Environment);
-        check(reuseReads == 1 && coordinatorReads == 1 && !selected.AutomaticCoordinator &&
+        var environment = new SrpEnvironment(ReadOnce);
+        var selected = new Auto.Srp(Kind.Universal, false, "auto", "auto", environment);
+        var manual = UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Custom, Kind.Universal);
+        manual.EnvironmentOverrides = environment;
+        var activeConfig = UnifiedPerformancePreset.Resolve(manual, ReadOnce).Srp;
+        check(reuseReads == 1 && coordinatorReads == 1 && selected.AutomaticPass &&
             activeConfig.Enabled && activeConfig.SharedStereoCulling && activeConfig.StereoShadowReuse,
             "Route selection and service binding use one sample of each master switch");
         var config = new SrpCoordinatorConfig(true, true, true, true, environment: new SrpEnvironment(NoReuse));
@@ -132,10 +138,10 @@ static class RuntimeAutoDetectChecks
         foreach (var name in new[] { GamePreset.ObservedFirewatch, GamePreset.AnalogOuter })
         {
             var game = GamePreset.Parse(name);
-            var srp = new Auto.Srp(Kind.HighDefinition, game != null, "auto", "auto", "auto", "auto", Empty);
+            var srp = new Auto.Srp(Kind.HighDefinition, game != null, "auto", "auto", default);
             var hud = new OverlayStartup();
             hud.ApplyPreset(game.Render);
-            check(!srp.Coordinator && !srp.AutomaticPass && !Auto.Input("auto", true, game != null).Enabled &&
+            check(!srp.AutomaticPass && !Auto.Input("auto", true, game != null).Enabled &&
                 hud.DepthSlice &&
                 hud.CaptureOverlayCanvases && !hud.CaptureScreenCameraCanvases, "Preserve named preset " + name);
         }
@@ -171,14 +177,13 @@ static class RuntimeAutoDetectChecks
 
     static void Foveation(Action<bool, string> check)
     {
-        var preset = UnifiedPerformancePreset.Resolve(
-            UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: true),
-            _ => null).FoveatedRendering;
         var route = new SessionRoute(new[] { "game", "-ugevrOpenXR", @"C:\xr\openxr_loader.dll" });
-        ResolvedSession Resolve(string gaze, string env) => new ResolvedSession(route, default, preset,
-            Auto.Enabled(gaze, true), .005f, false, key => key == D3D11NvapiVrsBridge.OptInEnvironmentKey ? env : null);
+        ResolvedSession Resolve(string gaze, string env) => new ResolvedSession(route,
+            (_, _) => UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Auto, Kind.BuiltIn, isD3d11: true),
+            Auto.Enabled(gaze, true), .005f, key => key == D3D11NvapiVrsBridge.OptInEnvironmentKey ? env : null);
         check(Resolve("auto", null).EyeTracked && !Resolve("false", null).EyeTracked &&
             !Resolve("auto", "0").EyeTracked && Resolve("auto", "0").Preset == Preset.Off, "OpenXR gaze requires enabled VRS");
+        var preset = Resolve("auto", null).Preset;
         var fake = new D3D11NvapiVrsChecks.Fake { Status = NvVrsStatus.Unsupported };
         var packet = new D3D11VrsEye { Width = 1024, Height = 1024 };
         using (var failed = D3D11NvapiVrsRuntimeHost.TryStart(preset, true, null, fake))

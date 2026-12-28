@@ -153,9 +153,10 @@ static class D3D11NvapiVrsChecks
             FoveatedRenderingConfig.SessionPassScope = FoveatedVrsPassScope.FullExtended;
             check(FoveatedRenderingConfig.ResolveCameraPassScope(false) == FoveatedVrsPassScope.OpaqueOnly,
                 "ResolveCameraPassScope never upgrades extendedPasses=false to FullExtended");
-            var safePerfSession = new ResolvedSession(new SessionRoute(new[] { "game" }), SrpCoordinatorConfig.Disabled,
-                Preset.Performance, false, FoveatedRenderingConfig.DefaultDirtyThreshold, false,
-                _ => null, null, null, FoveatedVrsPassScope.SafeExtended);
+            var safePerfSession = new ResolvedSession(new SessionRoute(new[] { "game" }),
+                (kind, _) => UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Performance, kind, isD3d11: true),
+                false, FoveatedRenderingConfig.DefaultDirtyThreshold,
+                key => key == FoveatedRenderingConfig.PassScopeEnvironmentKey ? "safe" : null);
             check(safePerfSession.Preset == Preset.Performance &&
                 safePerfSession.VrsPassScope == FoveatedVrsPassScope.SafeExtended &&
                 !safePerfSession.ExtendedPasses,
@@ -309,8 +310,5 @@ static class D3D11NvapiVrsChecks
             injectorFfr.Contains("SrpPipelineClassifier.ClassifyAsset(activePipelineAsset)") &&
             !injectorFfr.Contains("CreateD3D11VrsCamera(srpCamera != null)"),
             "General OpenVR SRP routes select SRP VRS instrumentation via active pipeline classification even when srpCamera is null");
-        string resolvedSession = File.ReadAllText(Path.Combine(Path.GetDirectoryName(fixture), "../../src/ResolvedSession.cs"));
-        check(resolvedSession.Contains("ResolveExtendedPasses(extended, Preset, extendedOverride, read)"),
-            "ResolvedSession passes explicit FoveatedAlphaAndPostFx override so Performance opt-outs are respected");
     }
 }

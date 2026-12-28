@@ -5,13 +5,28 @@
 
 namespace ugevr::d3d12 {
 
-static IUnityGraphicsD3D12v7* Lookup(IUnityInterfaces* unity) noexcept {
-    if (!unity || !unity->GetInterface) return nullptr;
+static UnityCommands Lookup(IUnityInterfaces* unity) noexcept {
+    if (!unity || !unity->GetInterface) return {};
     auto* graphics = unity->Get<IUnityGraphics>();
     if (!graphics || !graphics->GetRenderer || graphics->GetRenderer() != kUnityGfxRendererD3D12)
-        return nullptr;
-    auto* api = unity->Get<IUnityGraphicsD3D12v7>();
-    return api && api->GetDevice && api->GetCommandQueue && api->ConfigureEvent ? api : nullptr;
+        return {};
+    const auto shared = [](auto* api) {
+        return UnityCommands{api, nullptr, api->GetDevice, api->GetCommandQueue,
+            api->GetFrameFence, api->GetNextFrameFenceValue, api->ExecuteCommandList};
+    };
+    if (auto* api = unity->Get<IUnityGraphicsD3D12v7>()) {
+        auto result = shared(api);
+        result.v7 = api;
+        result.ConfigureEvent = api->ConfigureEvent;
+        return result.ConfigureEvent ? result : UnityCommands{};
+    }
+    if (auto* api = unity->Get<IUnityGraphicsD3D12v6>()) {
+        auto result = shared(api);
+        result.ConfigureEvent = api->ConfigureEvent;
+        return result.ConfigureEvent ? result : UnityCommands{};
+    }
+    if (auto* api = unity->Get<IUnityGraphicsD3D12v5>()) return shared(api);
+    return {};
 }
 
 bool UnityRecording::Configure(IUnityInterfaces* unity, int eventId) noexcept {
@@ -73,7 +88,7 @@ bool UnityRecording::Current(Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList5>&
 Result UnityAdapter::Invalidate(Result reason) noexcept {
     transfer.reset(); // Transfer retires unfinished work without waiting.
     registry = nullptr;
-    table = nullptr;
+    commands = {};
     device = nullptr;
     queue = nullptr;
     return reason;
@@ -86,11 +101,11 @@ Result UnityAdapter::DeviceEvent(UnityGfxDeviceEventType event, IUnityInterfaces
         return Result::InvalidBinding;
     if (generation <= lastGeneration) return Result::StaleGeneration;
     lastGeneration = generation;
-    auto* api = Lookup(unity);
-    if (!api || eventId < 0) return Result::InvalidBinding;
-    auto* current = api->GetDevice();
+    const auto api = Lookup(unity);
+    if (!api.GetDevice || !api.GetCommandQueue || eventId < 0) return Result::InvalidBinding;
+    auto* current = api.GetDevice();
     if (!current || FAILED(current->GetDeviceRemovedReason())) return Result::DeviceLost;
-    auto* direct = api->GetCommandQueue();
+    auto* direct = api.GetCommandQueue();
     if (!direct || direct->GetDesc().Type != D3D12_COMMAND_LIST_TYPE_DIRECT)
         return Result::WrongQueue;
     Microsoft::WRL::ComPtr<ID3D12Device> owner;
@@ -105,9 +120,9 @@ Result UnityAdapter::DeviceEvent(UnityGfxDeviceEventType event, IUnityInterfaces
         kUnityD3D12EventConfigFlag_FlushCommandBuffers | kUnityD3D12EventConfigFlag_SyncWorkerThreads,
         false
     };
-    api->ConfigureEvent(eventId, &config);
+    if (api.ConfigureEvent) api.ConfigureEvent(eventId, &config);
     registry = unity;
-    table = api;
+    commands = api;
     device = current;
     queue = direct;
     return Result::Ready;
@@ -116,12 +131,14 @@ Result UnityAdapter::DeviceEvent(UnityGfxDeviceEventType event, IUnityInterfaces
 Result UnityAdapter::Check(int event, uint64_t generation) noexcept {
     if (!transfer || event != eventId) return Result::InvalidBinding;
     if (generation != lastGeneration) return Result::StaleGeneration;
-    auto* api = Lookup(registry);
-    if (!api || api != table) return Invalidate(Result::InvalidBinding);
-    auto* current = api->GetDevice();
+    const auto api = Lookup(registry);
+    if (!api.GetDevice || !api.GetCommandQueue || api.table != commands.table)
+        return Invalidate(Result::InvalidBinding);
+    auto* current = api.GetDevice();
     if (!current || FAILED(device->GetDeviceRemovedReason())) return Invalidate(Result::DeviceLost);
     if (current != device) return Invalidate(Result::WrongDevice);
-    if (api->GetCommandQueue() != queue) return Invalidate(Result::WrongQueue);
+    if (api.GetCommandQueue() != queue) return Invalidate(Result::WrongQueue);
+    commands = api;
     return Result::Ready;
 }
 

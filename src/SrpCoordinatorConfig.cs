@@ -44,6 +44,7 @@ namespace Ugevr
         public readonly bool NeutralizePostFx;
         public readonly bool SharedStereoCulling;
         public readonly bool StereoShadowReuse;
+        public bool ReuseEnabled => SharedStereoCulling || StereoShadowReuse;
         public readonly bool EnableDynamicResolutionGuard;
         public readonly bool EnableOverlayStackStereo;
         public readonly bool EnableMsaaAndHdrGuard;
@@ -96,7 +97,7 @@ namespace Ugevr
             EnableShaderGlobalStateGuard = environment.Flag(EnvEnableShaderStateGuard, enableShaderGlobalStateGuard);
             EnableQualityPresetController = environment.Flag(EnvEnableQualityPreset, enableQualityPresetController);
             EnableFoveationPolicyAdapter = environment.Flag(EnvEnableFoveationPolicy, enableFoveationPolicyAdapter);
-            SingleContextStereo = (SharedStereoCulling || StereoShadowReuse) &&
+            SingleContextStereo = ReuseEnabled &&
                 environment.Flag(EnvSingleContextStereo, singleContextStereo);
         }
 
