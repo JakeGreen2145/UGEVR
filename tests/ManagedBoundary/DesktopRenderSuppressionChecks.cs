@@ -364,9 +364,44 @@ internal static class DesktopRenderSuppressionChecks
         finally { GraphicsSettings.currentRenderPipeline=previous; }
     }
 
+    sealed class DesktopOverride : IDesktopOverride
+    {
+        public Camera Owned;
+        public int Draws;
+        public void BeforeDesktop(Camera camera) { Owned=camera; Draws++; }
+        public void Restore() { Owned=null; }
+    }
+
+    static void FrameOverride(Action<bool,string> check)
+    {
+        var source=Live();
+        var other=Live();
+        var render=new DesktopOverride();
+        var scope=new DesktopRenderSuppression { Override=render };
+        scope.BeforeDesktop(source,false);
+        scope.AfterPair(source,1,1);
+        scope.BeforeDesktop(other,false);
+        scope.AfterPair(source,1,1);
+        scope.BeforeDesktop(source,true);
+        check(render.Draws==0,"Frame waits for a completed pair on the same stereo camera");
+        scope.AfterPair(source,1,1);
+        scope.BeforeUpdate();
+        scope.BeforeDesktop(source,false);
+        scope.BeforeDesktop(source,false);
+        check(render.Owned==source && render.Draws==1 && source.cullingMask==27,
+            "one Frame override per completed pair with the original culling mask");
+        scope.BeforeUpdate();
+        check(render.Owned==null,"Frame releases the render callback even when end of frame was skipped");
+        scope.AfterPair(source,1,1);
+        scope.BeforeDesktop(source,false);
+        scope.SetPaused(true);
+        check(render.Draws==2 && render.Owned==null,"pause restores the Frame desktop callback");
+    }
+
     public static void Run(Action<bool,string> check)
     {
         Configuration(check);
+        FrameOverride(check);
         V5Checks(check);
         Srp(check);
         using var lifetime=new CameraLifetime(new RenderActivity());

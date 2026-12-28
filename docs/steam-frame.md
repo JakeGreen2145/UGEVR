@@ -37,6 +37,21 @@ Use a distribution built with `-IncludeOpenXRHost` and prepare a fresh workspace
 
 OpenXR uses the runtime's eye dimensions at scale 1. Omit `--game-preset` and `--render-scale`. The controller checks the runtime, reporting identity and eye dimensions in the heartbeat. The injector counts confirmed submissions and keeps the OpenVR command channel disabled. Check the player log if the runtime cannot start. There is no automatic runtime switch. This route still needs validation on a physical Frame.
 
+## Unity 6 HDRP and 72 FPS tuning on Frame
+
+On standalone ARM64 Steam Frame sessions (`frame run`), the controller detects heterogeneous big.LITTLE CPU topologies (such as Snapdragon 8 Gen 3) and pins the launched session's Unity main thread (matched by its per-session environment ID) to the prime core while placing worker and DXVK threads on the performance cores. On ARM64, it also applies FEX JIT and DXVK low-latency defaults unless overridden by explicit CLI flags (`--fex-tso-enabled true` preserves strict TSO) or caller-supplied environment variables; x86_64 desktop Linux launches are unaffected.
+
+For Unity 6 (6000.0–6000.3) HDRP D3D11 games such as Escape Simulator 2, standalone Frame sessions automatically enable:
+
+- `FrameCompositorHud = true` (under `[UI]`, default redraw interval `FrameCompositorHudInterval = 6`): draws the screen UI once at desktop resolution on a head-relative SteamVR compositor overlay while bypassing redundant desktop HDRP scene renders (`SuppressRedundantDesktopRender = true`). OpenVR compositor captures include the panel, while raw eye textures omit it.
+- `HdrpSharedStereoCull = true` (under `[Rendering]`): general Multi-Pass `XRLayout` default for Unity 6 HDRP with shared stereo culling and the lens occlusion mesh (`HiddenAreaMesh = true`), compatible with standard flat-screen shaders.
+- `HdrpSinglePassStereo = true` (under `[Rendering]`): opportunistic Single-Pass Instanced (`XRPass` `Texture2DArray`) fast path. Admission pre-filters on `STEREO_INSTANCING_ON` keyword-space membership on both HDRP's default shader and loaded scene shaders, verifies `XRPass.enabled` and layout registration, and checks live right-eye slice rendering at startup—failing closed automatically to Multi-Pass `XRLayout` if compiled stereo variants were stripped or a pass faults.
+- `HdrpVrPerformanceMode = PerformanceLite` (under `[Rendering]`): applies a reversible HDRP `FrameSettings` and session `QualitySettings` VR profile (disabling heavy deferred passes, shadows, and probes while keeping exposure and tonemapping active) that restores original settings on tracking pause, drain, or exit.
+
+All options can be overridden or turned off in `game/BepInEx/config/dev.codex.unityvrinjector.cfg` (non-HDRP and desktop PC builds retain their original defaults).
+
+For Escape Simulator 2 at 72 Hz, start with 1280×720, fixed 100% internal resolution, automatic quality reduction off, and `--render-scale 0.35` (605×605 per eye, or `0.30` / 518×518 for extra GPU headroom). Check `FRAME_HUD`, `HDRP_SPI_ACTIVE`, and `FRAME_TIME_BASELINE` in the session log after the scene has settled. Compare `vr_pairs_fps` over at least 512 pairs in the same scene, excluding loading screens.
+
 ## Package on the coding machine
 
 Build the standard Mono development distribution using PowerShell 7, then run the bundler with Python 3.12 and the .NET 10 SDK.

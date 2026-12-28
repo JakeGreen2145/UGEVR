@@ -134,6 +134,8 @@ public partial class Injector
         try
         {
             TryEarlyPose();
+            if (pairTiming.Start != 0 && pairTiming.LateUpdateAt == 0)
+                pairTiming.LateUpdateAt = System.Diagnostics.Stopwatch.GetTimestamp();
         }
         catch (Exception error) { Fail(error); }
         finally { callbacks.LeaveWork(); }

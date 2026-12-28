@@ -171,7 +171,7 @@ public partial class Injector : BaseUnityPlugin
     // A submit acknowledgement can be observed later than the native return.
     struct PairTiming
     {
-        public long Start,PoseQueued,PoseObserved,Prepared,Rendered,Restored,Submitted;
+        public long Start,PoseQueued,UpdateAt,LateUpdateAt,PoseObserved,Prepared,Rendered,Restored,Submitted;
         public long InventoryTicks,PanelTicks;
         public OverlayWallTiming Overlay;
         public int PoseUnityFrame,RenderUnityFrame;
@@ -183,6 +183,8 @@ public partial class Injector : BaseUnityPlugin
                 " unityFrames="+(RenderUnityFrame-PoseUnityFrame)+
                 " poseTexturesMs="+Number((PoseQueued-Start)*ms)+
                 " poseToTickMs="+Number((PoseObserved-PoseQueued)*ms)+
+                (UpdateAt!=0 && LateUpdateAt>=UpdateAt?" u2lMs="+Number((LateUpdateAt-UpdateAt)*ms)+
+                    " l2eMs="+Number((PoseObserved-LateUpdateAt)*ms):"")+
                 " prepareMs="+Number((Prepared-PoseObserved)*ms)+
                 " eyesMs="+Number((Rendered-Prepared)*ms)+
                 " restoreMs="+Number((Restored-Rendered)*ms)+
@@ -1008,12 +1010,16 @@ public partial class Injector : BaseUnityPlugin
 
     void BeginDrain()
     {
+        if(eyeTextureTopDownState) { SetEyeTextureTopDown(0); eyeTextureTopDownState=false; }
+        frameHud?.Hide();
+        hdrpVrProfile?.RestoreSessionQuality();
         if(hiddenArea!=null) hiddenArea.Dispose();
         ResetPanel();
         ResetDisplayTransitions();
         if (portalMode != null && (!active || quitting)) portalMode.Reset();
         if (!active || quitting)
         {
+            DisposeFrameStereoRoutes();
             SuspendAuthoringSessionCommands();
             ClosePoseHost();
         }
@@ -1152,6 +1158,8 @@ public partial class Injector : BaseUnityPlugin
     bool TryQueueStereoPair(OpenVrFrame frame, StereoOptics optics, RigidPose head, bool capturePending, bool measure)
     {
         if (!frame.CheckCamera() || !WaitedTargetsCurrent()) return false;
+        // Fetch the HUD texture after synchronizing both eyes to avoid an extra render-thread wait.
+        frameHud?.Present();
         pendingCamera = frame.Selection;
         skippedSkewedPairs = 0;
         if (panel.Visible)
@@ -1231,6 +1239,7 @@ public partial class Injector : BaseUnityPlugin
             {
                 poseRequestFrame=handoffUnityFrame;
                 pairTiming.PoseQueued=pairTiming.Start;
+                if(pairTiming.Start!=0) pairTiming.UpdateAt=Stopwatch.GetTimestamp();
                 phase=1;
                 return;
             }
@@ -1271,7 +1280,7 @@ public partial class Injector : BaseUnityPlugin
         if (!TryReadPose(out head)) return;
         Camera camera;
         DesktopLayoutFlush desktopFlush=null;
-        bool captureHud=displayTransitions==null?overlaySettings.CaptureOverlayCanvases:displayTransitions.CapturesHud(overlaySettings.CaptureOverlayCanvases);
+        bool captureHud=frameHud==null && (displayTransitions==null?overlaySettings.CaptureOverlayCanvases:displayTransitions.CapturesHud(overlaySettings.CaptureOverlayCanvases));
         if(captureHud && overlaySettings.FlushDesktopLayoutBeforeBorrow)
             desktopFlush=DesktopLayoutFlush.BeforeCameraSelection(true,captureLayoutInputs,layoutInputRootRectIds,SelectCamera,out camera);
         else camera=SelectCamera();
@@ -1279,6 +1288,8 @@ public partial class Injector : BaseUnityPlugin
         if(panelSample.HasValue) CommitPanelSample(selection,head);
         if (selection==0)
         {
+            frameHud?.Hide();
+            hdrpVrProfile?.RestoreSessionQuality();
             SuspendMotion();
             ResetPanel();
             if(runtimePacing!=null) runtimePacing.Suspend();
@@ -1519,9 +1530,50 @@ public partial class Injector : BaseUnityPlugin
                     {
                         pass.PreparePanel();
                         if (!frame.AcceptTargets(eyes[0], eyes[1]))
+                        {
+                            if (eyeTextureTopDownState) { SetEyeTextureTopDown(0); eyeTextureTopDownState = false; }
                             renderedBoth = false;
-                        else if (!pass.TryExecuteSingleContext(frame, eyes[0], eyes[1], out renderedBoth))
-                            renderedBoth = frame.Execute(ref pass, eyes[0], eyes[1]);
+                        }
+                        else
+                        {
+                            bool spiDone = false;
+                            if (hdrpVrProfile != null) hdrpVrProfile.EnsureSessionQuality();
+                            using (hdrpVrProfile == null ? default(HdrpVrFrameProfile.Scope) : hdrpVrProfile.Begin(camera))
+                            {
+                                bool frameRouteEligible = srpCamera == null && overlays == null && hierarchy == null &&
+                                    !useEyeCullingMatrix &&
+                                    (viewport == null || !viewport.Stacked) && !captureAdmission.CaptureBeforeUi &&
+                                    taa == null && rootEye == null && singleViewScript == null && eyeShadows == null &&
+                                    eyeHdr == null && jitter == null && !refineEyeView && !refineEyePosition &&
+                                    (srpCoordinator == null || !srpCoordinator.Active) && cameras.Valid(selection);
+                                if (frameRouteEligible && hdrpSinglePass != null && hdrpSinglePass.Ready)
+                                {
+                                    currentContext.MarkRender(camera);
+                                    spiDone = TryRenderHdrpSinglePass(camera, optics, actualEyes, beforeRenderProjection,
+                                        ref pass.eyeClip, pass.farClip, eyeFov, measurePair, restore.RecordOwnedEyePose);
+                                }
+                                if (!spiDone && frameRouteEligible && hdrpSharedCull != null && hdrpSharedCull.Ready)
+                                {
+                                    currentContext.MarkRender(camera);
+                                    spiDone = TryRenderHdrpSharedCull(camera, optics, actualEyes, beforeRenderProjection,
+                                        ref pass.eyeClip, pass.farClip, eyeFov, measurePair, restore.RecordOwnedEyePose);
+                                }
+                                if (spiDone)
+                                {
+                                    ProtectWorld(eyes[0]);
+                                    ProtectWorld(eyes[1]);
+                                }
+                                if (spiDone != eyeTextureTopDownState)
+                                {
+                                    SetEyeTextureTopDown(spiDone ? 1 : 0);
+                                    eyeTextureTopDownState = spiDone;
+                                }
+                                if (spiDone)
+                                    renderedBoth = true;
+                                else if (!pass.TryExecuteSingleContext(frame, eyes[0], eyes[1], out renderedBoth))
+                                    renderedBoth = frame.Execute(ref pass, eyes[0], eyes[1]);
+                            }
+                        }
                     }
                     copiedEyes = pass.copiedEyes;
                     if (measurePair) pairTiming.Rendered = Stopwatch.GetTimestamp();
@@ -1704,6 +1756,8 @@ public partial class Injector : BaseUnityPlugin
 
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)
     {
+        frameHud?.Hide();
+        hdrpVrProfile?.RestoreSessionQuality();
         if (editorBrowser != null) CancelInWorldGrab();
         SuspendMotion();
         RestoreDesktopSuppressionSafely();
@@ -2068,6 +2122,14 @@ public partial class Injector : BaseUnityPlugin
             Publish(true);
             return;
         }
+        if (frameHud != null)
+        {
+            if (desktopSuppression != null) desktopSuppression.Override = null;
+            try { frameHud.Dispose(); }
+            catch (Exception error) { Logger.LogError("Frame HUD cleanup failed: " + error); }
+            frameHud = null;
+        }
+        DisposeFrameStereoRoutes();
         FlushFrameTimeBaseline(Stopwatch.GetTimestamp(), true);
         if(cameras!=null) cameras.Dispose();
         if(cloudGuard!=null)

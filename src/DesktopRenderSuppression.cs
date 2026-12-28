@@ -8,6 +8,12 @@ namespace Ugevr
         bool CanSuppressDesktop(Camera source,Camera overlay,object pipeline);
     }
 
+    internal interface IDesktopOverride
+    {
+        void BeforeDesktop(Camera camera);
+        void Restore();
+    }
+
     // One completed stereo pair buys at most one skipped desktop pass.
     // Disable after game LateUpdate so Unity skips camera callbacks and post-processing.
     internal sealed class DesktopRenderSuppression
@@ -18,6 +24,7 @@ namespace Ugevr
         long selection;
         ulong generation;
         bool yielded, paused;
+        public IDesktopOverride Override { get; set; }
 
         internal static DesktopRenderSuppression Bind(Func<string,string,bool,string,bool> read, bool? profile=null)
         {
@@ -37,6 +44,7 @@ namespace Ugevr
         // Restore before FixedUpdate and Update, leaving an unused pair armed.
         public void BeforeUpdate()
         {
+            if(Override!=null) Override.Restore();
             if(!ReferenceEquals(owned,null)) Restore();
         }
 
@@ -80,6 +88,7 @@ namespace Ugevr
                 !CameraLifetime.DesktopCandidate(camera)) return;
             if(pass==null)
             {
+                if(Override!=null) { Override.BeforeDesktop(camera); return; }
                 if(!ViewmodelPass.BuiltIn || pipeline!=null) return;
             }
             else
@@ -102,6 +111,7 @@ namespace Ugevr
         public void Restore()
         {
             Cancel();
+            if(Override!=null) Override.Restore();
             var camera=owned;
             if(ReferenceEquals(camera,null) || camera==null)
             {
