@@ -4,8 +4,22 @@
 #include <IUnityGraphics.h>
 #include <IUnityGraphicsD3D12.h>
 #include <optional>
+#include <wrl/client.h>
 
 namespace ugevr::d3d12 {
+
+// Independent of the copy adapter. Queue access would disable Unity's
+// recording state. No command list is retained across plugin callbacks.
+struct UnityRecording {
+    IUnityInterfaces* registry{};
+    IUnityGraphicsD3D12v7* v7{};
+    IUnityGraphicsD3D12v6* v6{};
+    Microsoft::WRL::ComPtr<ID3D12Device> device;
+    Microsoft::WRL::ComPtr<ID3D12Fence> fence;
+
+    bool Configure(IUnityInterfaces* unity, int eventId) noexcept;
+    bool Current(Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList5>& list, uint64_t& next) const noexcept;
+};
 
 // Serialized by the host. Forward device events before Unity invalidates its tables.
 // Copy and Poll belong inside the configured render event with exclusive queue access.

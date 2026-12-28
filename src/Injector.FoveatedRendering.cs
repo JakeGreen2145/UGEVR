@@ -18,7 +18,7 @@ public partial class Injector
     {
         if (openXRRequested && openXR == null) return;
         if (vrsCamera == null)
-            vrsCamera = CreateD3D11VrsCamera(!openXRRequested && srpCamera != null);
+            vrsCamera = CreateD3D11VrsCamera(srpCamera != null);
         if (openXR != null)
         {
             openXR.VrsCamera = vrsCamera;
@@ -46,10 +46,10 @@ public partial class Injector
         var host = D3D11NvapiVrsRuntimeHost.TryStart(preset,
             SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11, msg => Logger.LogWarning(msg));
         if (host == null) return null;
-        bool extendedBuiltIn = !srp && FoveatedRenderingConfig.ResolveExtendedPasses(foveatedAlphaAndPostFx, preset);
-        if (extendedBuiltIn)
-            Logger.LogInfo("D3D11_VRS_BUILTIN_EXTENDED_PASSES preset=" + preset + " extended=true");
-        return new D3D11VrsCamera(host, srp, msg => Logger.LogWarning(msg), extendedBuiltIn);
+        bool extended = FoveatedRenderingConfig.ResolveExtendedPasses(foveatedAlphaAndPostFx, preset);
+        if (extended)
+            Logger.LogInfo("D3D11_VRS_" + (srp ? "SRP" : "BUILTIN") + "_EXTENDED_PASSES preset=" + preset + " extended=true");
+        return new D3D11VrsCamera(host, srp, msg => Logger.LogWarning(msg), extended);
     }
 
     SrpVrsPolicyWiring CreateVrsPolicy(D3D11VrsCamera camera, string route)

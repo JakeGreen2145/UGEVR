@@ -3,6 +3,7 @@ using System.IO;
 using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Ugevr;
+using UnityEngine.Rendering;
 using Preset = Ugevr.FoveatedRenderingPreset;
 
 namespace Ugevr
@@ -56,6 +57,7 @@ static class D3D11NvapiVrsChecks
     public static void Run(Action<bool, string> check)
     {
         CheckCameraWiring(check);
+        CheckSrpPasses(check);
         foreach (bool d3d12 in new[] { false, true })
         {
             string key = d3d12 ? "UGEVR_D3D12_VRS" : "UGEVR_D3D11_VRS";
@@ -71,19 +73,19 @@ static class D3D11NvapiVrsChecks
             check(FoveatedRenderingConfig.Resolve(Preset.Off, d3d12, _ => "invalid") == Preset.Off, "Invalid opt-in");
             check(FoveatedRenderingConfig.Resolve((Preset)99, d3d12, _ => null) == Preset.Off, "Invalid preset");
         }
-        // Extended Built-in VRS pass resolution (ForwardAlpha + ImageEffectsOpaque + ImageEffects).
+        // Extended VRS pass resolution (ForwardAlpha + ImageEffectsOpaque + ImageEffects).
         check(!FoveatedRenderingConfig.ResolveExtendedPasses(true, Preset.Off, _ => "1"),
-            "Extended Built-in VRS stays off when VRS preset is Off");
+            "Extended VRS stays off when VRS preset is Off");
         check(!FoveatedRenderingConfig.ResolveExtendedPasses(true, (Preset)99, _ => "1"),
-            "Extended Built-in VRS rejects invalid preset");
+            "Extended VRS rejects invalid preset");
         check(!FoveatedRenderingConfig.ResolveExtendedPasses(false, Preset.Conservative, _ => null) &&
             !FoveatedRenderingConfig.ResolveExtendedPasses(false, Preset.Balanced, _ => null),
             "Conservative and Balanced stay opaque-only by default");
         check(FoveatedRenderingConfig.ResolveExtendedPasses(false, Preset.Performance, _ => null),
-            "Performance automatically enables extended Built-in VRS passes");
+            "Performance automatically enables extended VRS passes");
         check(FoveatedRenderingConfig.ResolveExtendedPasses(true, Preset.Conservative, _ => null) &&
             FoveatedRenderingConfig.ResolveExtendedPasses(true, Preset.Balanced, _ => null),
-            "Explicit config enables extended Built-in VRS on Conservative and Balanced");
+            "Explicit config enables extended VRS on Conservative and Balanced");
         check(FoveatedRenderingConfig.ResolveExtendedPasses(false, Preset.Balanced,
             k => k == FoveatedRenderingConfig.ExtendedPassesEnvironmentKey ? "1" : null),
             "UGEVR_VRS_EXTENDED_PASSES=1 enables extended passes");
@@ -141,13 +143,45 @@ static class D3D11NvapiVrsChecks
         check(!restoreFailHost.IsCleanupPending, "CleanupPending clears once native renderer completes restore");
     }
 
+    static void CheckSrpPasses(Action<bool, string> check)
+    {
+        var opaque = new D3D11VrsRenderGraphDraws.PassTags(false);
+        var extended = new D3D11VrsRenderGraphDraws.PassTags(true);
+        var draw = new DrawingSettings();
+        var filter = new FilteringSettings { renderQueueRange = RenderQueueRange.transparent };
+        foreach (var name in new[] { "UniversalForward", "Forward", "TransparentBackface" })
+        {
+            draw.SetShaderPassName(0, new ShaderTagId(name));
+            check(!D3D11VrsRenderGraphDraws.IsEligibleSettings(ref draw, ref filter, opaque) &&
+                D3D11VrsRenderGraphDraws.IsEligibleSettings(ref draw, ref filter, extended),
+                "Transparent " + name + " requires extended SRP passes");
+        }
+        draw.SetShaderPassName(0, new ShaderTagId("Forward"));
+        filter.renderQueueRange = RenderQueueRange.all;
+        check(!D3D11VrsRenderGraphDraws.IsEligibleSettings(ref draw, ref filter, extended), "Mixed queues stay full rate");
+        filter.renderQueueRange = new RenderQueueRange { lowerBound = 4000, upperBound = 5000 };
+        check(!D3D11VrsRenderGraphDraws.IsEligibleSettings(ref draw, ref filter, extended), "Overlay queue stays full rate");
+        var context = new ScriptableRenderContext();
+        var enable = new CommandBuffer();
+        var restore = new CommandBuffer();
+        void NestedCamera(int i)
+        {
+            var scope = D3D11VrsDrawScope.Begin(ref context, enable, restore);
+            D3D11VrsDrawScope.RestoreBeforeCamera(ref context);
+            scope.Restore(ref context);
+        }
+        NestedCamera(0);
+        NoAllocations.OnCurrentThread(check, 1000, NestedCamera);
+        check(context.ExecutedBuffers == 2002 && !D3D11VrsDrawScope.Inside && context.LastBuffer == restore, "Context restored before nested UI");
+    }
+
     static void CheckCameraWiring(Action<bool, string> check, [CallerFilePath] string fixture = "")
     {
         string source = File.ReadAllText(Path.Combine(Path.GetDirectoryName(fixture), "../../src/D3D11VrsCamera.cs"));
         check(source.Contains("ID3D11VrsSrpDraws draws;") &&
             !source.Contains(" D3D11VrsSrpDraws draws;") &&
             source.Contains("[MethodImpl(MethodImplOptions.NoInlining)]") &&
-            source.Contains("static ID3D11VrsSrpDraws CreateSrpDraws() => new D3D11VrsSrpDraws();"),
+            source.Contains("static ID3D11VrsSrpDraws CreateSrpDraws(bool extended) => new D3D11VrsSrpDraws(extended);"),
             "Legacy camera resolves the SRP implementation through the no-inline factory");
 
         int gbufferRestore = source.IndexOf("camera.AddCommandBuffer(after, end)", StringComparison.Ordinal);

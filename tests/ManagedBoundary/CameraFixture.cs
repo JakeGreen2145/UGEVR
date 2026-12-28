@@ -202,7 +202,12 @@ namespace UnityEngine
         }
     }
     public struct Rect { public float x,y,width,height;public Rect(float x,float y,float width,float height){this.x=x;this.y=y;this.width=width;this.height=height;} }
-    public class Shader : Object { public bool isSupported = true; }
+    public class Shader : Object
+    {
+        public bool isSupported = true;
+        internal static readonly Shader UberPost = new Shader();
+        public static Shader Find(string name) => name == "Hidden/Universal Render Pipeline/UberPost" ? UberPost : null;
+    }
     public class Texture : Object {}
     public class Sprite : Object {public Texture texture;}
     public class Material : Object
