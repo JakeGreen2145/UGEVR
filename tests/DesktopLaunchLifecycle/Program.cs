@@ -73,7 +73,7 @@ static class DesktopLaunchLifecycle
             Check(review.Text == "Launch in VR" && HasLabel(review, executable) &&
                 HasLabel(review, "Temporary setup for this launch"), "review identifies game and temporary setup");
             var setting = Controls(review).OfType<TextBox>().Single(box => box.AccessibleName == "Tracking.UnitsPerMeter");
-            Check(setting.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries).SequenceEqual(["Tracking.UnitsPerMeter", units, "(personal)"]),
+            Check(setting.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries).SequenceEqual(["Tracking.UnitsPerMeter", "Next", "launch:", units, "(personal)"]),
                 "saved personal value appears before approval");
             ButtonNamed(review, approve ? "Set up and launch in VR" : "Cancel").PerformClick();
         }
@@ -182,7 +182,8 @@ static class DesktopLaunchLifecycle
                 else
                 {
                     var sample = FlatYaml.Read(Path.Combine(directory, "injector-status.yaml"));
-                    Check(HasLabel(editor, "Injector acknowledged the saved changes at revision 1") &&
+                    Check((HasLabel(editor, "Injector acknowledged the saved changes at revision 1") ||
+                           Controls(editor).OfType<TextBox>().Any(t => t.Visible && t.Text.Contains("Injector acknowledged the saved changes at revision 1"))) &&
                         sample["acknowledged_revision"] == "1" && sample["tracking_revision"] == "1" &&
                         sample["Tracking_UnitsPerMeter"] == "2" && sample["live_Tracking_UnitsPerMeter"] == "3",
                         "the injector acknowledged the approved value exactly once");

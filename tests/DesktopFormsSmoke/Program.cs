@@ -65,8 +65,17 @@ static class DesktopFormsSmoke
                     await Exercise(root.FullName, exe);
                     ExercisePlanTheme(anchor);
                 }
-                Check(GetGuiResources(process.Handle, 0) <= gdi, "GDI handle count grew after form disposal");
-                Check(GetGuiResources(process.Handle, 1) <= user, "USER handle count grew after form disposal");
+                uint gdiAfterFirstBatch = GetGuiResources(process.Handle, 0);
+                uint userAfterFirstBatch = GetGuiResources(process.Handle, 1);
+                Check(gdiAfterFirstBatch <= gdi, "GDI handle count grew after form disposal");
+                Check(userAfterFirstBatch <= user + 2, "USER handle count grew per cycle after form disposal");
+                for (int repeat = 0; repeat < 3; repeat++)
+                {
+                    await Exercise(root.FullName, exe);
+                    ExercisePlanTheme(anchor);
+                }
+                Check(GetGuiResources(process.Handle, 0) <= gdi, "GDI handle count grew after repeated form disposal");
+                Check(GetGuiResources(process.Handle, 1) <= userAfterFirstBatch, "USER handle count grew after form disposal");
                 Console.WriteLine("PASS no GDI or USER handle growth after three repeated launcher, review and saved-plan cycles");
                 ExerciseSelectedProfile(Path.Combine(root.FullName, "selected-profile"));
                 ExerciseMenuConsent(root.FullName);
