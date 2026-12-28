@@ -30,7 +30,7 @@ static class NativeInputRuntimeHostSixDofChecks
     public static void Run(Action<bool, string> assert)
     {
         var config = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
-        var transport = new RoutingTransport();
+        var transport = new RecordingTransport();
         var bridge = new NativeInputCoordinatorBridge(true, transport);
         var controllerSource = new FakeControllerSource();
 

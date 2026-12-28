@@ -39,6 +39,10 @@ namespace Ugevr
         public readonly int InstanceId;
         public readonly long NativeTexturePtr;
 
+        internal bool ValidDimensions => Width > 0 && Height > 0;
+        internal bool SameSize(in SrpEyeTargetDescriptor other) => Width == other.Width && Height == other.Height;
+        internal bool SameSamples(in SrpEyeTargetDescriptor other) => AntiAliasing > 0 && AntiAliasing == other.AntiAliasing;
+
         public SrpEyeTargetDescriptor(
             bool isPresent,
             bool isCreated,
@@ -191,23 +195,7 @@ namespace Ugevr
                 ? new SrpEyeTargetCameraExpectation(sourceCamera.allowHDR, sourceCamera.allowMSAA, pipelineKind, requireDepthBuffer)
                 : new SrpEyeTargetCameraExpectation(false, true, pipelineKind, requireDepthBuffer);
 
-            var result = ValidateCore(ref leftDesc, ref rightDesc, ref expectation);
-
-            // Also guard direct managed reference aliasing even when InstanceId/NativePtr are 0.
-            if (ReferenceEquals(left, right) && leftDesc.IsPresent &&
-                (result.Issues & SrpEyeTargetParityIssue.AliasedTargets) == 0)
-            {
-                var issues = result.Issues | SrpEyeTargetParityIssue.AliasedTargets;
-                if (result.IsValid)
-                {
-                    --passedChecks;
-                    ++failedChecks;
-                }
-                lastIssues = issues;
-                return new SrpEyeTargetParityResult(issues, leftDesc, rightDesc);
-            }
-
-            return result;
+            return ValidateCore(ref leftDesc, ref rightDesc, ref expectation, ReferenceEquals(left, right));
         }
 
         public SrpEyeTargetParityResult Validate(
@@ -221,7 +209,7 @@ namespace Ugevr
         SrpEyeTargetParityResult ValidateCore(
             ref SrpEyeTargetDescriptor left,
             ref SrpEyeTargetDescriptor right,
-            ref SrpEyeTargetCameraExpectation camera)
+            ref SrpEyeTargetCameraExpectation camera, bool sameTarget = false)
         {
             SrpEyeTargetParityIssue issues = SrpEyeTargetParityIssue.None;
 
@@ -237,13 +225,13 @@ namespace Ugevr
                 if (!right.IsCreated)
                     issues |= SrpEyeTargetParityIssue.NotCreatedRight;
 
-                if ((left.InstanceId != 0 && left.InstanceId == right.InstanceId) ||
+                if (sameTarget || (left.InstanceId != 0 && left.InstanceId == right.InstanceId) ||
                     (left.NativeTexturePtr != 0L && left.NativeTexturePtr == right.NativeTexturePtr))
                     issues |= SrpEyeTargetParityIssue.AliasedTargets;
 
-                if (left.Width <= 0 || left.Height <= 0 || right.Width <= 0 || right.Height <= 0)
+                if (!left.ValidDimensions || !right.ValidDimensions)
                     issues |= SrpEyeTargetParityIssue.InvalidDimensions;
-                else if (left.Width != right.Width || left.Height != right.Height)
+                else if (!left.SameSize(right))
                     issues |= SrpEyeTargetParityIssue.DimensionMismatch;
 
                 if (left.FormatCode != right.FormatCode)
@@ -252,7 +240,7 @@ namespace Ugevr
                 if (left.IsSrgb != right.IsSrgb)
                     issues |= SrpEyeTargetParityIssue.SrgbMismatch;
 
-                if (left.AntiAliasing < 1 || right.AntiAliasing < 1 || left.AntiAliasing != right.AntiAliasing)
+                if (!left.SameSamples(right))
                     issues |= SrpEyeTargetParityIssue.MsaaMismatch;
 
                 if (left.DepthBits != right.DepthBits ||

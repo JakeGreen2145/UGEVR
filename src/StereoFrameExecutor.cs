@@ -45,9 +45,47 @@ namespace Ugevr
         bool Draw(int index, RenderTexture target, StereoFrameExecutor frame);
     }
 
+    // Bind draw-only commands to the actual rendering camera, which may be a
+    // private history camera. Retire them before checking or committing the eye.
+    internal struct StereoDrawFeatures
+    {
+        readonly HiddenAreaMeshPass mask;
+        readonly D3D11VrsCamera vrs;
+
+        internal StereoDrawFeatures(HiddenAreaMeshPass mask, D3D11VrsCamera vrs)
+        {
+            this.mask = mask;
+            this.vrs = vrs;
+        }
+
+        internal struct Scope : IDisposable
+        {
+            internal HiddenAreaMeshPass.Scope Mask;
+            internal D3D11VrsCamera.Lease Shading;
+
+            public void Dispose()
+            {
+                try { Shading.Dispose(); }
+                finally { Mask.Dispose(); }
+            }
+        }
+
+        internal Scope Begin(Camera camera, RenderTexture target, int index, Matrix4x4 projection)
+        {
+            var scope = new Scope();
+            if (mask != null) scope.Mask = mask.Begin(camera, target, index);
+            try
+            {
+                if (vrs != null) scope.Shading = vrs.Begin(camera, index, projection);
+                return scope;
+            }
+            catch { scope.Mask.Dispose(); throw; }
+        }
+    }
+
     // Capture the coordinator at pair entry. A camera callback may invalidate it
     // or install a different host, which must never inherit the previous eye.
-    internal struct StereoFrameExecutor : IDisposable
+    internal partial struct StereoFrameExecutor : IDisposable
     {
         readonly SrpCoordinatorRuntimeHost host;
         readonly bool disableOcclusion;
@@ -69,12 +107,18 @@ namespace Ugevr
                 disableOcclusion);
         }
 
+        // Built-in-only adapters omit the optional SRP target policy.
+        partial void CheckTargets(RenderTexture left, RenderTexture right, ref bool accepted);
+
         // The caller owns the pair lease around any route-specific preparation.
         // Constrained calls keep mutable eye state on the stack without boxing.
         internal bool Execute<T>(ref T pass, RenderTexture left, RenderTexture right)
             where T : struct, IStereoEyePass
         {
-            if (left == right || !Ready(left, right)) return false;
+            if (left == right) return false;
+            bool accepted = true;
+            CheckTargets(left, right, ref accepted);
+            if (!accepted || !Ready(left, right)) return false;
             for (int index = 0; index < 2; ++index)
             {
                 if (!pass.Draw(index, index == 0 ? left : right, this)) return false;

@@ -319,11 +319,11 @@ namespace Ugevr
 
         public void Render(Camera source, EyeView sample, object pipeline, int eye)
         {
-            Render(source, sample, pipeline, eye, default(StereoFrameExecutor), null, null, default(Matrix4x4));
+            Render(source, sample, pipeline, eye, default, default, default);
         }
 
         internal void Render(Camera source, EyeView sample, object pipeline, int eye, StereoFrameExecutor frame,
-            HiddenAreaMeshPass hiddenArea, D3D11VrsCamera vrs, Matrix4x4 vrsProjection)
+            StereoDrawFeatures features, Matrix4x4 vrsProjection)
         {
             RequireIdle();
             try
@@ -398,10 +398,7 @@ namespace Ugevr
                     using(ObserveRender(sample, targets[eye]))
                     {
                         var activeVrsProjection = vrsProjection[0, 0] > 0 && vrsProjection[1, 1] > 0 ? vrsProjection : projection;
-                        using(hiddenArea==null?default(HiddenAreaMeshPass.Scope):
-                            hiddenArea.Begin(camera,targets[eye],eye,HiddenAreaMeshPass.Pipeline.HighDefinition))
-                        using(vrs==null?default(D3D11VrsCamera.Lease):
-                            vrs.Begin(camera,eye,activeVrsProjection))
+                        using (features.Begin(camera, targets[eye], eye, activeVrsProjection))
                             camera.Render();
                     }
                     VerifyRender();
@@ -577,7 +574,7 @@ namespace Ugevr
         void SingleContextBeforeArmEye0()
         {
             if(scLeftHiddenArea!=null)
-                scActiveHidden=scLeftHiddenArea.Begin(eyes[0],targets[0],0,HiddenAreaMeshPass.Pipeline.HighDefinition);
+                scActiveHidden=scLeftHiddenArea.Begin(eyes[0],targets[0],0);
             if(scVrs!=null)
                 scActiveVrs=scVrs.Begin(eyes[0],0,scLeftVrsProj,ignoredSibling: eyes[1],alreadyBegun: false);
         }
@@ -596,7 +593,7 @@ namespace Ugevr
         void SingleContextOnEye1Begin()
         {
             if(scRightHiddenArea!=null)
-                scActiveHidden=scRightHiddenArea.Begin(eyes[1],targets[1],1,HiddenAreaMeshPass.Pipeline.HighDefinition);
+                scActiveHidden=scRightHiddenArea.Begin(eyes[1],targets[1],1);
             if(scVrs!=null)
                 scActiveVrs=scVrs.Begin(eyes[1],1,scRightVrsProj,ignoredSibling: null,alreadyBegun: true);
         }

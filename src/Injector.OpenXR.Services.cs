@@ -125,8 +125,7 @@ public partial class Injector
                 throw new InvalidOperationException("OpenXR render pipeline changed.");
         }
 
-        public void Draw(Camera source, Camera view, int index, HiddenAreaMeshPass mask,
-            D3D11VrsCamera vrs, StereoFrameExecutor frame)
+        public void Draw(Camera source, Camera view, int index, StereoDrawFeatures features, StereoFrameExecutor frame)
         {
             // URP needs the original AdditionalCameraData. HDRP copies it to
             // its two private history cameras. Both validate SRP begin/end.
@@ -151,14 +150,12 @@ public partial class Injector
                     source.projectionMatrix = view.projectionMatrix;
                     if (hdrp != null)
                     {
-                        hdrp.Render(source, null, asset, index, frame, mask, vrs, view.projectionMatrix);
+                        hdrp.Render(source, null, asset, index, frame, features, view.projectionMatrix);
                         return;
                     }
                     using (var eye = frame.BeginEye(index, source))
                     {
-                        using (mask == null ? default(HiddenAreaMeshPass.Scope) :
-                            mask.Begin(source, view.targetTexture, index, HiddenAreaMeshPass.Pipeline.Universal))
-                        using (vrs == null ? default(D3D11VrsCamera.Lease) : vrs.Begin(source, index, view.projectionMatrix))
+                        using (features.Begin(source, view.targetTexture, index, view.projectionMatrix))
                             urp.Render(source, null, asset);
                         if (eye.Active) eye.CommitLeftEyeIfAuthorized();
                     }

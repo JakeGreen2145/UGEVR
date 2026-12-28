@@ -367,18 +367,17 @@ public partial class Injector
         {
             // SpectatorOutput blits this very texture, including lens-hidden pixels.
             var mask = owner.DesktopSource == (i == 0 ? SpectatorEye.Left : SpectatorEye.Right) ? null : owner.hiddenArea;
+            var features = new StereoDrawFeatures(mask, owner.vrsCamera);
             var shadows = owner.eyeShadows == null ? null : owner.eyeShadows.Begin(owner.unitsPerMeter, i);
             using (shadows)
             using (taa == null ? default(StereoTaaHistory.Pass) : taa.BeginEye(i, owner.pairBeforeRenderProjection[i]))
             using (owner.eyeHdr == null ? default(EyeHdrOverride.Draw) : owner.eyeHdr.Begin(camera))
             using (var script = owner.singleViewScript == null ? default(SingleViewScript.Draw) : owner.singleViewScript.Begin(camera))
-            using (owner.highDefinition != null || mask == null ? default(HiddenAreaMeshPass.Scope) : mask.Begin(camera, target, i,
-                owner.universal != null ? HiddenAreaMeshPass.Pipeline.Universal : HiddenAreaMeshPass.Pipeline.BuiltIn))
             using (var srpEye = owner.highDefinition == null ? frameExecutor.BeginEye(i, camera) : default(SrpCoordinatorRuntimeHost.EyeLease))
             {
-                using (owner.highDefinition != null || owner.vrsCamera == null ? default(D3D11VrsCamera.Lease) : owner.vrsCamera.Begin(camera, i, stableProjection))
+                using (owner.highDefinition == null ? features.Begin(camera, target, i, stableProjection) : default)
                 {
-                    if (owner.highDefinition != null) owner.highDefinition.Render(camera, eyeView, pairPipeline, i, frameExecutor, mask, owner.vrsCamera, stableProjection);
+                    if (owner.highDefinition != null) owner.highDefinition.Render(camera, eyeView, pairPipeline, i, frameExecutor, features, stableProjection);
                     else if (owner.universal != null && stacked)
                     {
                         var child = owner.viewport.Viewmodel;
@@ -466,9 +465,6 @@ public partial class Injector
         scGenRightTarget = rightTarget;
         scGenLeftHidden = leftMask;
         scGenRightHidden = rightMask;
-        scGenHiddenPipeline = kind == RenderPipelineKind.HighDefinition
-            ? HiddenAreaMeshPass.Pipeline.HighDefinition
-            : HiddenAreaMeshPass.Pipeline.Universal;
         scGenLeftVrsProj = leftVrsProj;
         scGenRightVrsProj = rightVrsProj;
         scGenTwoPhase = kind == RenderPipelineKind.HighDefinition;
@@ -527,7 +523,7 @@ public partial class Injector
     void GeneralSingleContextBeforeArmEye0()
     {
         if (scGenLeftHidden != null)
-            scGenActiveHidden = scGenLeftHidden.Begin(scGenEye0, scGenLeftTarget, 0, scGenHiddenPipeline);
+            scGenActiveHidden = scGenLeftHidden.Begin(scGenEye0, scGenLeftTarget, 0);
         if (vrsCamera != null)
             scGenActiveVrs = vrsCamera.Begin(scGenEye0, 0, scGenLeftVrsProj,
                 ignoredSibling: scGenTwoPhase ? scGenEye1 : null, alreadyBegun: false);
@@ -538,7 +534,7 @@ public partial class Injector
     void GeneralSingleContextOnEye1Begin()
     {
         if (scGenRightHidden != null)
-            scGenActiveHidden = scGenRightHidden.Begin(scGenEye1, scGenRightTarget, 1, scGenHiddenPipeline);
+            scGenActiveHidden = scGenRightHidden.Begin(scGenEye1, scGenRightTarget, 1);
         if (vrsCamera != null)
             scGenActiveVrs = vrsCamera.Begin(scGenEye1, 1, scGenRightVrsProj,
                 ignoredSibling: null, alreadyBegun: scGenTwoPhase);

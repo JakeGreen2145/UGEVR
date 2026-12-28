@@ -168,12 +168,11 @@ namespace Ugevr
             ReleaseCull();
         }
 
-        // Publish the scope before any renderer callback can throw. The caller
-        // still owns its disposal on every path, including rejected right eyes.
-        internal void BeginEye(SrpStereoPipelineCoordinator coordinator, long pair, int eye,
+        // The host registers the pipeline scope before binding any renderer resources.
+        internal SrpStereoPipelineCoordinator.EyeScope BeginEye(SrpStereoPipelineCoordinator coordinator, int eye,
             Camera camera, int frameCount, float distance, int count, ulong lightHash,
             bool enabled, bool disableOcclusion, ISrpShadowCascadeSink sink,
-            out SrpStereoPipelineCoordinator.EyeScope scope)
+            out int lightId)
         {
             bool cull = activeConsumer != null;
             bool occlusion = cull && !disableOcclusion && camera.useOcclusionCulling;
@@ -181,7 +180,7 @@ namespace Ugevr
             eyeSink = sink as UnityShadowCascadeSink;
             direct = sink == null && ShadowReady;
             shadowWired = useShadows && (direct || (sink != null && (eyeSink == null || eyeSink.IsWiredForReuse)));
-            int lightId = 0;
+            lightId = 0;
             if (shadowWired && lightHash == 0 && Lights != null)
             {
                 lightHash = Lights.ComputeFingerprint(distance, cascadeCount);
@@ -202,22 +201,24 @@ namespace Ugevr
             if (eye == 1 && hasPreboundRightEyeDecision)
             {
                 rightEyeBegan = true;
-                scope = coordinator.BeginEyeWithPreacquiredCull(eye, camera, frameCount, cullingMask, occlusion,
+                return coordinator.BeginEyeWithPreacquiredCull(eye, camera, frameCount, cullingMask, occlusion,
                     state, cull ? Culling : null, shadowWired ? sink : null, preboundRightEyeDecision);
             }
-            else
-            {
-                if (eye == 1) rightEyeBegan = true;
-                scope = coordinator.BeginEye(eye, camera, frameCount, cullingMask, occlusion,
-                    state, cull ? Culling : null, shadowWired ? sink : null);
-            }
+            if (eye == 1) rightEyeBegan = true;
+            return coordinator.BeginEye(eye, camera, frameCount, cullingMask, occlusion,
+                state, cull ? Culling : null, shadowWired ? sink : null);
+        }
+
+        internal void BindEye(SrpStereoPipelineCoordinator coordinator, SrpStereoPipelineCoordinator.EyeScope scope,
+            long pair, int eye, Camera camera, int frameCount, int lightId)
+        {
             if (eye == 0)
             {
                 if (direct && shadowWired && scope.ShadowDecision.Action == ShadowEyeAction.RenderAndCapture)
                     shadowWired = BeginCapture(coordinator, scope.CullDecision.Action, camera, frameCount, pair, lightId);
                 return;
             }
-            if (cull && !preboundRightEyeCull && scope.CullDecision.Action == StereoCullAction.ReuseLeftEyeCull)
+            if (activeConsumer != null && !preboundRightEyeCull && scope.CullDecision.Action == StereoCullAction.ReuseLeftEyeCull)
             {
                 try
                 {

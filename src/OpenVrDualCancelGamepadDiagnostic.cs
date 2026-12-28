@@ -1,5 +1,4 @@
 using System;
-using Valve.VR;
 
 namespace Ugevr
 {
@@ -43,20 +42,11 @@ namespace Ugevr
             this.factory=factory;duration=seconds;this.deadzone=deadzone;preferOwned=conflictPolicy=="prefer-owned";Status="waiting_neutral";Reason="";
         }
         static bool Finite(double v) {return !Double.IsNaN(v) && !Double.IsInfinity(v);}
-        static bool ValidHand(LegacyHandSample h,ETrackedControllerRole role)
-        {return h.Available && h.Index<OpenVR.k_unMaxTrackedDeviceCount && h.Role==role && !String.IsNullOrEmpty(h.Identity) && h.Identity.Length<=256 && h.Axis0Type==2 && Finite(h.X) && Finite(h.Y) && Math.Abs(h.X)<=1 && Math.Abs(h.Y)<=1;}
         static bool Valid(LegacyCancelPairSample s)
-        {return s.Pair.Available && ValidHand(s.Pair.Left,ETrackedControllerRole.LeftHand) && ValidHand(s.Pair.Right,ETrackedControllerRole.RightHand) && s.Pair.Left.Index!=s.Pair.Right.Index && s.Pair.Left.Identity!=s.Pair.Right.Identity && s.LeftModel==OuterDualCancelSource.LeftModel && s.RightModel==OuterDualCancelSource.RightModel && s.LeftSignature==OuterDualCancelSource.Signature && s.RightSignature==OuterDualCancelSource.Signature;}
-        static bool SameHand(LegacyHandSample a,LegacyHandSample b) {return a.Index==b.Index && a.Identity==b.Identity && a.Role==b.Role && a.Axis0Type==b.Axis0Type;}
+        {return s.Pair.ValidSticks() && s.LeftModel==OuterDualCancelSource.LeftModel && s.RightModel==OuterDualCancelSource.RightModel && s.LeftSignature==OuterDualCancelSource.Signature && s.RightSignature==OuterDualCancelSource.Signature;}
         static bool Same(LegacyCancelPairSample a,LegacyCancelPairSample b)
-        {return SameHand(a.Pair.Left,b.Pair.Left) && SameHand(a.Pair.Right,b.Pair.Right) && a.LeftModel==b.LeftModel && a.RightModel==b.RightModel && a.LeftSignature==b.LeftSignature && a.RightSignature==b.RightSignature;}
-        static bool Regressed(LegacyCancelPairSample a,LegacyCancelPairSample b)
-        {return unchecked(b.Pair.Left.Packet-a.Pair.Left.Packet)>0x7fffffffu || unchecked(b.Pair.Right.Packet-a.Pair.Right.Packet)>0x7fffffffu;}
-        bool Neutral(LegacyCancelPairSample s)
-        {return s.Pair.Left.Pressed==0 && s.Pair.Right.Pressed==0 && Math.Sqrt(s.Pair.Left.X*s.Pair.Left.X+s.Pair.Left.Y*s.Pair.Left.Y)<=deadzone && Math.Sqrt(s.Pair.Right.X*s.Pair.Right.X+s.Pair.Right.Y*s.Pair.Right.Y)<=deadzone;}
+        {return a.Pair.Matches(b.Pair) && a.LeftModel==b.LeftModel && a.RightModel==b.RightModel && a.LeftSignature==b.LeftSignature && a.RightSignature==b.RightSignature;}
         void ResetAdmission() {NeutralReads=0;candidate=new LegacyCancelPairSample();candidateGeneration=0;}
-        void Map(double ix,double iy,out double x,out double y)
-        {double m=Math.Sqrt(ix*ix+iy*iy);x=y=0;if(m<=deadzone)return;double scale=Math.Min(1,(m-deadzone)/(1-deadzone))/m;x=ix*scale;y=iy*scale;}
         public void Tick(bool enabled,bool focused,ulong runtimeGeneration,LegacyCancelPairSample input,double now)
         {
             if(finished)return;
@@ -65,8 +55,8 @@ namespace Ugevr
             if(!enabled || !focused){if(started)End(!enabled?"session_disabled":"focus_lost",now,false);else ResetAdmission();return;}
             if(!started)
             {
-                if(!Valid(input) || !Neutral(input)){Reason=!Valid(input)?input.Pair.UnavailableReason ?? "cancel_pair_invalid":"pair_not_neutral";ResetAdmission();return;}
-                if(NeutralReads>0 && candidateGeneration==runtimeGeneration && Same(candidate,input) && Regressed(candidate,input)){ResetAdmission();Reason="admission_packet_regressed";return;}
+                if(!Valid(input) || !input.Pair.Neutral(deadzone,deadzone)){Reason=!Valid(input)?input.Pair.UnavailableReason ?? "cancel_pair_invalid":"pair_not_neutral";ResetAdmission();return;}
+                if(NeutralReads>0 && candidateGeneration==runtimeGeneration && Same(candidate,input) && input.Pair.RegressedFrom(candidate.Pair)){ResetAdmission();Reason="admission_packet_regressed";return;}
                 if(NeutralReads==0 || candidateGeneration!=runtimeGeneration || !Same(candidate,input)){NeutralReads=1;candidateGeneration=runtimeGeneration;}else ++NeutralReads;candidate=input;
                 if(NeutralReads<RequiredNeutralReads){Reason="neutral_pair_admission_pending";return;}
                 started=true;start=now;source=input;generation=runtimeGeneration;
@@ -82,12 +72,12 @@ namespace Ugevr
             if(runtimeGeneration!=generation){End("runtime_generation_changed",now,false);return;}
             if(!Valid(input)){End("cancel_pair_unavailable:"+(input.Pair.UnavailableReason ?? "validation_failed"),now,false);return;}
             if(!Same(source,input)){End("hand_identity_or_context_changed",now,false);return;}
-            if(Regressed(source,input)){End("hand_packet_regressed",now,false);return;}source=input;
+            if(input.Pair.RegressedFrom(source.Pair)){End("hand_packet_regressed",now,false);return;}source=input;
             try
             {
                 var state=pad.ReadCancel();if(!state.Dual.Pad.Added || !state.Dual.Pad.Enabled || !state.Dual.Pad.Current){End("owned_device_or_current_changed",now,true);return;}
                 if(Queues>0 && state.Dual.Pad.ButtonDown==lastWest && state.EastDown==lastEast && Math.Abs(state.Dual.Pad.X-lastMoveX)<.001 && Math.Abs(state.Dual.Pad.Y-lastMoveY)<.001 && Math.Abs(state.Dual.LookX-lastLookX)<.001 && Math.Abs(state.Dual.LookY-lastLookY)<.001)++AppliedSamples;
-                double mx,my,lx,ly;Map(input.Pair.Left.X,input.Pair.Left.Y,out mx,out my);Map(input.Pair.Right.X,input.Pair.Right.Y,out lx,out ly);
+                double mx,my,lx,ly;ControllerInput.Map(input.Pair.Left.X,input.Pair.Left.Y,deadzone,out mx,out my);ControllerInput.Map(input.Pair.Right.X,input.Pair.Right.Y,deadzone,out lx,out ly);
                 bool west=(input.Pair.Right.Pressed&OuterDualCancelSource.WestPressedMask)!=0,east=(input.Pair.Right.Pressed&OuterDualCancelSource.EastPressedMask)!=0;
                 if(west==lastWest && east==lastEast && mx==lastMoveX && my==lastMoveY && lx==lastLookX && ly==lastLookY)return;
                 lastWest=west;lastEast=east;lastMoveX=mx;lastMoveY=my;lastLookX=lx;lastLookY=ly;pad.QueueCancel(west,east,mx,my,lx,ly);++Queues;

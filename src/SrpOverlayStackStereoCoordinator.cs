@@ -46,26 +46,6 @@ namespace Ugevr
         }
     }
 
-    // Preserves both the primary setup failure and the rollback restoration failure
-    // whenever configuring an Overlay camera faults and reverse rollback also throws.
-    public sealed class SrpOverlayStereoRollbackException : InvalidOperationException
-    {
-        public Exception PrimaryException { get; }
-        public Exception RollbackException { get; }
-
-        public SrpOverlayStereoRollbackException(Exception primaryException, Exception rollbackException)
-            : base(
-                "Overlay stack stereo setup failed (" +
-                (primaryException != null ? primaryException.Message : "unknown") +
-                ") and rollback restoration also failed (" +
-                (rollbackException != null ? rollbackException.Message : "unknown") + ").",
-                primaryException)
-        {
-            PrimaryException = primaryException;
-            RollbackException = rollbackException;
-        }
-    }
-
     public readonly struct SrpOverlayStackStereoDiagnostics
     {
         public readonly bool Enabled;
@@ -134,7 +114,7 @@ namespace Ugevr
     // overlay camera's prior transform/view/projection state BEFORE mutating, fails closed
     // on stack overflow without partial mutation, skips disabled/destroyed overlays safely,
     // and restores in reverse acquisition order while preserving double-throw exceptions.
-    public sealed class SrpOverlayStackStereoCoordinator
+    public sealed class SrpOverlayStackStereoCoordinator : ISrpEyeFeature
     {
         struct SavedOverlayState
         {
@@ -182,7 +162,7 @@ namespace Ugevr
                 {
                     var current = owner;
                     owner = null;
-                    current.EndEye(generation);
+                    current.lifetime.End(current, EyeFeature.OverlayStereo, generation);
                 }
             }
         }
@@ -192,8 +172,7 @@ namespace Ugevr
         readonly Camera[] scratchStack;
         readonly SavedOverlayState[] savedStates;
 
-        bool inScope;
-        long scopeGeneration;
+        SrpFeatureLifetime lifetime;
         int activeCount;
         int lastRequiredOverlayCount;
         bool lastOverflowed;
@@ -203,15 +182,13 @@ namespace Ugevr
         long disabledOverlaysSkipped;
         long destroyedOverlaysSkipped;
         long stackOverflows;
-        long rollbacksPerformed;
-        long rollbackFailures;
 
         public SrpOverlayStackStereoConfig Config => config;
         public SrpCameraStackClassifier Classifier => classifier;
         public bool Enabled => config.Enabled;
-        public bool IsInScope => inScope;
+        public bool IsInScope => lifetime.Busy;
         internal long ScopesStarted => scopesStarted;
-        internal long RollbackFailures => rollbackFailures;
+        internal long RollbackFailures => lifetime.Failures;
         public int ActiveOverlayCount => activeCount;
 
         public static SrpOverlayStackStereoCoordinator CreateForUnity(
@@ -244,15 +221,15 @@ namespace Ugevr
             disabledOverlaysSkipped = 0;
             destroyedOverlaysSkipped = 0;
             stackOverflows = 0;
-            rollbacksPerformed = 0;
-            rollbackFailures = 0;
+            lifetime.Rollbacks = 0;
+            lifetime.Failures = 0;
         }
 
         public SrpOverlayStackStereoDiagnostics ReadDiagnostics()
         {
             return new SrpOverlayStackStereoDiagnostics(
                 config.Enabled,
-                inScope,
+                lifetime.Busy,
                 activeCount,
                 lastRequiredOverlayCount,
                 lastOverflowed,
@@ -261,8 +238,8 @@ namespace Ugevr
                 disabledOverlaysSkipped,
                 destroyedOverlaysSkipped,
                 stackOverflows,
-                rollbacksPerformed,
-                rollbackFailures);
+                lifetime.Rollbacks,
+                lifetime.Failures);
         }
 
         // Begins a reversible per-eye stereo pose/projection scope across all active, non-destroyed
@@ -281,7 +258,7 @@ namespace Ugevr
             Matrix4x4 eyeWorldToCamera = default(Matrix4x4),
             SrpOverlayMatrixRestoreMode viewRestoreMode = SrpOverlayMatrixRestoreMode.Unspecified)
         {
-            if (!config.Enabled || inScope || classifier == null || IsNullOrDestroyed(baseCamera))
+            if (!config.Enabled || lifetime.Busy || classifier == null || IsNullOrDestroyed(baseCamera))
                 return default(EyeScope);
             if (!IsValidRestoreMode(projectionRestoreMode))
                 return default(EyeScope);
@@ -315,8 +292,7 @@ namespace Ugevr
             if (writtenCount <= 0)
                 return default(EyeScope);
 
-            long gen = ++scopeGeneration;
-            inScope = true;
+            long gen = lifetime.Begin();
             activeCount = 0;
             ++scopesStarted;
 
@@ -384,7 +360,7 @@ namespace Ugevr
 
                 if (activeCount == 0)
                 {
-                    inScope = false;
+                    lifetime.End(this, EyeFeature.OverlayStereo, gen);
                     return default(EyeScope);
                 }
 
@@ -393,46 +369,15 @@ namespace Ugevr
             catch (Exception primaryEx)
             {
                 ClearScratchStack(writtenCount);
-                ++rollbacksPerformed;
-                Exception firstRollbackEx = RestoreRecordedOverlaysReverse(activeCount);
-                activeCount = 0;
-                inScope = false;
-                if (firstRollbackEx != null)
-                {
-                    ++rollbackFailures;
-                    throw new SrpOverlayStereoRollbackException(primaryEx, firstRollbackEx);
-                }
+                lifetime.End(this, EyeFeature.OverlayStereo, gen, primaryEx);
                 throw;
             }
         }
 
-        void EndEye(long generation)
+        Exception ISrpEyeFeature.Restore(bool rollback)
         {
-            if (!inScope || generation != scopeGeneration)
-                return;
-
-            Exception firstRollbackEx;
-            try
-            {
-                firstRollbackEx = RestoreRecordedOverlaysReverse(activeCount);
-            }
-            finally
-            {
-                activeCount = 0;
-                inScope = false;
-            }
-
-            if (firstRollbackEx != null)
-            {
-                ++rollbackFailures;
-                throw firstRollbackEx;
-            }
-        }
-
-        // Restores recorded overlays in reverse acquisition order, isolating per-property and
-        // per-overlay failures so one throwing camera never skips restoring earlier overlays.
-        Exception RestoreRecordedOverlaysReverse(int count)
-        {
+            int count = activeCount;
+            activeCount = 0;
             Exception firstError = null;
             for (int i = count - 1; i >= 0; --i)
             {

@@ -4,18 +4,6 @@ using static NativeInputFixtures;
 
 static class NativeInputHapticsRouterChecks
 {
-    private sealed class FakeControllerSource : INativeInputControllerSource
-    {
-        public bool Connected = true;
-        public bool TrySampleControllers(ref NativeInputControllerPair pair)
-        {
-            if (!Connected) return false;
-            pair.Left.Connected = 1u;
-            pair.Right.Connected = 1u;
-            return true;
-        }
-    }
-
     private sealed class FakeHapticsSink : INativeInputHapticsSink
     {
         public int LeftPulses;
@@ -56,49 +44,6 @@ static class NativeInputHapticsRouterChecks
         }
     }
 
-    private sealed class FakeNativeInputTransport : INativeInputAbiTransport
-    {
-        public uint Profile;
-        public uint SixDofFlags;
-        public uint HapticsActive;
-        public float LeftAmp;
-        public float RightAmp;
-        public ulong Sequence;
-        public int ReadCalls;
-        public int ProfileCalls;
-        public int SixDofCalls;
-
-        public int SetRoutingProfile(uint abiVersion, uint profile)
-        {
-            ProfileCalls++;
-            Profile = profile;
-            return 0;
-        }
-
-        public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership)
-        {
-            SixDofCalls++;
-            SixDofFlags = ownership.Flags;
-            return 0;
-        }
-
-        public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds) { return 0; }
-        public int BeginUnityFrame(uint abiVersion, float deltaSeconds) { return 0; }
-
-        public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics)
-        {
-            ReadCalls++;
-            diagnostics.Profile = Profile;
-            diagnostics.HapticsActive = HapticsActive;
-            diagnostics.HapticsLeftAmplitude = LeftAmp;
-            diagnostics.HapticsRightAmplitude = RightAmp;
-            diagnostics.HapticsSequence = Sequence;
-            return 0;
-        }
-
-        public void Reset() { Profile = 0u; SixDofFlags = 0u; HapticsActive = 0u; }
-    }
-
     public static void Run(Action<bool, string> assert)
     {
         // 1. Env opt-in defaults OFF.
@@ -121,7 +66,7 @@ static class NativeInputHapticsRouterChecks
             "DualWield preset resolves both hands");
 
         // 3. Disabled router performs zero P/Invokes, zero sink calls, and allocates 0 B.
-        var transport = new FakeNativeInputTransport { HapticsActive = 1u, LeftAmp = 0.8f, RightAmp = 0.5f, Sequence = 1UL };
+        var transport = RecordingTransport.WithHaptics(0.8f, 0.5f);
         var bridge = new NativeInputCoordinatorBridge(true, transport);
         var sink = new FakeHapticsSink();
         var disabled = new NativeInputHapticsRouter(false, sink);
@@ -230,7 +175,7 @@ static class NativeInputHapticsRouterChecks
 
     private static void RunRuntimeHostHapticsIntegrationChecks(Action<bool, string> assert)
     {
-        var transport = new FakeNativeInputTransport { HapticsActive = 1u, LeftAmp = 0.6f, RightAmp = 0.4f, Sequence = 1UL };
+        var transport = RecordingTransport.WithHaptics(0.6f, 0.4f);
         var bridge = new NativeInputCoordinatorBridge(true, transport);
         var source = new FakeControllerSource();
         var sink = new FakeHapticsSink();

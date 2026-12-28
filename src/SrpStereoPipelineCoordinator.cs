@@ -186,7 +186,7 @@ namespace Ugevr
         bool disposed;
         bool frameActive;
         bool eyeActive;
-        bool endingEye;
+        bool beginningEye, endingEye;
         long eyeScopeGeneration;
 
         int framePipelineChangeSnapshot;
@@ -364,11 +364,12 @@ namespace Ugevr
                 throw new InvalidOperationException("Nested stereo eye scope is not supported.");
 
             chokepoint.PollPipelineChange();
+            if (disposed) return default;
             bool pipelineSwapped = chokepoint.PipelineChangeCount != framePipelineChangeSnapshot;
             if (pipelineSwapped)
                 cullSession.Invalidate();
 
-            eyeActive = true;
+            beginningEye = eyeActive = true;
             long gen = ++eyeScopeGeneration;
             activeEyeIndex = eyeIndex;
             activeEyeCamera = camera;
@@ -437,14 +438,24 @@ namespace Ugevr
                     hasPostFxScope = true;
                 }
 
-                var currentKind = invokedCallbacks
-                    ? chokepoint.Descriptor.Kind
-                    : chokepoint.CachedDescriptor.Kind;
+                if (disposed) return default;
+                if (invokedCallbacks) chokepoint.PollPipelineChange();
+                if (!pipelineSwapped && chokepoint.PipelineChangeCount != framePipelineChangeSnapshot)
+                {
+                    // A game setter may have replaced the pipeline during setup. Neither
+                    // renderer can consume captures made for the previous pipeline.
+                    pipelineSwapped = true;
+                    cullSession.RevertRightEyeReuse();
+                    cullSession.Invalidate();
+                    shadowController.RevertRightEyeReuse();
+                    activeCullDecision = new StereoCullDecision(StereoCullAction.FallbackPerEyeCull, 0, "pipeline_swapped_mid_frame");
+                    activeShadowDecision = new ShadowEyeDecision(ShadowEyeAction.FallbackRenderPerEye, 0, "pipeline_swapped_mid_frame");
+                }
 
                 return new EyeScope(
                     this,
                     gen,
-                    currentKind,
+                    chokepoint.CachedDescriptor.Kind,
                     activeCullDecision,
                     activeShadowDecision,
                     pipelineSwapped);
@@ -460,6 +471,11 @@ namespace Ugevr
                         cleanup);
                 }
                 throw;
+            }
+            finally
+            {
+                beginningEye = false;
+                if (disposed) Release();
             }
         }
 
@@ -495,6 +511,13 @@ namespace Ugevr
         {
             if (disposed) return;
             disposed = true;
+            // A setter can retire the host before its reversible scope is returned.
+            // Let BeginEye finish publishing that scope before releasing it.
+            if (!beginningEye) Release();
+        }
+
+        void Release()
+        {
             try
             {
                 if (eyeActive) EndEyeCore();
@@ -538,11 +561,14 @@ namespace Ugevr
 
             try
             {
+                // A failed pipeline probe must not skip any outstanding restores.
+                try { chokepoint.PollPipelineChange(); }
+                catch (Exception ex) { firstCleanup = ex; }
                 bool pipelineChanged = chokepoint.PipelineChangeCount != framePipelineChangeSnapshot;
                 bool frameFallbackOnly = eyeFrameBegins && eyeCameraBegins == 0;
                 lastEyeSummary = new SrpEyeExecutionSummary(
                     activeEyeIndex,
-                    chokepoint.Descriptor.Kind,
+                    chokepoint.CachedDescriptor.Kind,
                     activeCullDecision.Action,
                     activeCullDecision.CullToken,
                     activeCullDecision.FallbackReason,
@@ -558,7 +584,7 @@ namespace Ugevr
                 {
                     hasPostFxScope = false;
                     try { activePostFxScope.Dispose(); }
-                    catch (Exception ex) { firstCleanup = ex; }
+                    catch (Exception ex) { if (firstCleanup == null) firstCleanup = ex; }
                 }
 
                 if (activeShadowSink != null)

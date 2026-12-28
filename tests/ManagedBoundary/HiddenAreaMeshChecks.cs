@@ -105,10 +105,12 @@ static class HiddenAreaMeshChecks
         using (pass.Begin(camera, target, 0)) check(camera.Clean && runtime.Queries == 0, "missing depth");
         target.depth = 24;
         SystemInfo.usesReversedZBuffer = true;
+        var vrs = new D3D11VrsCamera();
+        var features = new StereoDrawFeatures(pass, vrs);
         CommandBuffer initial = null;
         try
         {
-            using (pass.Begin(camera, target, 0))
+            using (features.Begin(camera, target, 0, default))
             {
                 initial = camera.Attached[0];
                 check(initial != null && initial == camera.Attached[1] && initial == camera.Attached[2], "all built-in stages");
@@ -131,11 +133,16 @@ static class HiddenAreaMeshChecks
         var desktop = new CommandBuffer();
         pass.Record(camera, desktop);
         check(desktop.Mesh == null, "no SRP draw outside eye");
-        for (int i = 0; i < 32; i++) using (pass.Begin(camera, target, i & 1)) {}
+        for (int i = 0; i < 32; i++) using (features.Begin(camera, target, i & 1, default)) {}
         long before = GC.GetAllocatedBytesForCurrentThread();
-        for (int i = 0; i < 10000; i++) using (pass.Begin(camera, target, i & 1)) {}
+        for (int i = 0; i < 10000; i++) using (features.Begin(camera, target, i & 1, default)) {}
         long allocated = GC.GetAllocatedBytesForCurrentThread() - before;
         check(allocated == 0 && runtime.Copies == 2 && runtime.Queries == 10033, "zero allocation and one upload per eye");
+        vrs.FailBegin = true;
+        bool failed = false;
+        try { using (features.Begin(camera, target, 0, default)) {} }
+        catch (ApplicationException) { failed = true; }
+        check(failed && camera.Clean, "A failed shading setup detaches the hidden-area pass");
         SystemInfo.usesReversedZBuffer = false;
         ++runtime.Version;
         CommandBuffer replacement;

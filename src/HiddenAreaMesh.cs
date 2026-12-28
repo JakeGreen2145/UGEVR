@@ -49,6 +49,7 @@ namespace Ugevr
 
         readonly Eye[] eyes = { new Eye(), new Eye() };
         readonly Reader read;
+        readonly Pipeline pipeline;
         readonly bool enabled;
         readonly Action<string> logInfo;
         readonly Func<int, int, IntPtr> prepareNative;
@@ -64,9 +65,9 @@ namespace Ugevr
             CameraEvent.BeforeDepthTexture, CameraEvent.BeforeGBuffer, CameraEvent.BeforeForwardOpaque
         };
 
-        internal HiddenAreaMeshPass(bool openXr, bool enabled, Action<string> logInfo = null)
+        internal HiddenAreaMeshPass(bool openXr, bool enabled, Action<string> logInfo = null, Pipeline pipeline = Pipeline.BuiltIn)
             : this(openXr ? new Reader(OpenXr) : new Reader(OpenVr), enabled, logInfo,
-                openXr ? new Func<int, int, IntPtr>(PrepareOpenXr) : PrepareNative) {}
+                openXr ? new Func<int, int, IntPtr>(PrepareOpenXr) : PrepareNative) { this.pipeline = pipeline; }
 
         internal HiddenAreaMeshPass(Reader read, bool enabled, Action<string> logInfo = null,
             Func<int, int, IntPtr> prepareNative = null)
@@ -211,7 +212,7 @@ namespace Ugevr
             public void Dispose() { if (owner != null) owner.End(); }
         }
 
-        internal Scope Begin(Camera rendering, RenderTexture expected, int index, Pipeline pipeline = Pipeline.BuiltIn)
+        internal Scope Begin(Camera rendering, RenderTexture expected, int index)
         {
             if (!enabled || failed || active != null || (uint)index > 1) return default(Scope);
             try

@@ -250,7 +250,7 @@ namespace Ugevr
         void SingleContextBeforeArmEye0()
         {
             if(scLeftHiddenArea!=null)
-                scActiveHidden=scLeftHiddenArea.Begin(scEye0,scLeftTarget,0,HiddenAreaMeshPass.Pipeline.Universal);
+                scActiveHidden=scLeftHiddenArea.Begin(scEye0,scLeftTarget,0);
             if(scVrs!=null)
                 scActiveVrs=scVrs.Begin(scEye0,0,scLeftVrsProj);
         }
@@ -269,7 +269,7 @@ namespace Ugevr
         void SingleContextOnEye1Begin()
         {
             if(scRightHiddenArea!=null)
-                scActiveHidden=scRightHiddenArea.Begin(scEye1,scRightTarget,1,HiddenAreaMeshPass.Pipeline.Universal);
+                scActiveHidden=scRightHiddenArea.Begin(scEye1,scRightTarget,1);
             if(scVrs!=null)
                 scActiveVrs=scVrs.Begin(scEye1,1,scRightVrsProj);
         }

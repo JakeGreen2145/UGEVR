@@ -22,7 +22,8 @@ namespace Ugevr
 
     internal sealed class HiddenAreaMeshPass : IDisposable
     {
-        internal HiddenAreaMeshPass(bool xr, bool enabled, Action<string> log = null) {}
+        internal enum Pipeline { BuiltIn, Universal, HighDefinition }
+        internal HiddenAreaMeshPass(bool xr, bool enabled, Action<string> log = null, Pipeline pipeline = Pipeline.BuiltIn) {}
         internal struct Scope : IDisposable { public void Dispose() {} }
         internal Scope Begin(Camera camera, RenderTexture target, int index) { return new Scope(); }
         public void Dispose() {}

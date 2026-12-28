@@ -261,7 +261,6 @@ public partial class Injector : BaseUnityPlugin
     Camera scGenEye0, scGenEye1;
     RenderTexture scGenLeftTarget, scGenRightTarget;
     HiddenAreaMeshPass scGenLeftHidden, scGenRightHidden;
-    HiddenAreaMeshPass.Pipeline scGenHiddenPipeline;
     Matrix4x4 scGenLeftVrsProj, scGenRightVrsProj;
     bool scGenTwoPhase;
     HiddenAreaMeshPass.Scope scGenActiveHidden;

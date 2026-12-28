@@ -250,68 +250,35 @@ namespace Ugevr
         // Validates Left/Right stereo RenderTextures against the active SRP RenderPipelineAsset.
         // Never calls GetNativeTexturePtr(), never retains Unity object references, and allocates 0 B
         // in steady state once the pipeline asset's Type is cached.
-        public SrpMsaaAndHdrCheckResult CheckTargets(RenderTexture leftEye, RenderTexture rightEye)
+        public SrpMsaaAndHdrCheckResult CheckTargets(RenderTexture leftEye, RenderTexture rightEye) =>
+            Enabled ? CheckTargets(leftEye, rightEye, ReadPipeline()) : default;
+
+        object ReadPipeline()
         {
-            if (!config.Enabled)
-            {
-                return new SrpMsaaAndHdrCheckResult(
-                    SrpMsaaHdrStatus.Disabled,
-                    SrpMsaaHdrMismatchFlags.None,
-                    RenderPipelineKind.BuiltIn,
-                    0, false, 0, 0, false, false, 0, 0, 0, 0);
-            }
-
-            object pipelineAsset = null;
-            try { pipelineAsset = getActivePipelineAsset(); }
-            catch { pipelineAsset = null; }
-
-            return CheckTargets(leftEye, rightEye, pipelineAsset);
+            try { return getActivePipelineAsset(); }
+            catch { return null; }
         }
 
-        public SrpMsaaAndHdrCheckResult CheckTargets(
-            RenderTexture leftEye,
-            RenderTexture rightEye,
-            object pipelineAsset)
+        public SrpMsaaAndHdrCheckResult CheckTargets(RenderTexture leftEye, RenderTexture rightEye, object pipelineAsset) =>
+            Enabled ? CheckTargets(SrpEyeTargetParityValidator.Describe(leftEye),
+                SrpEyeTargetParityValidator.Describe(rightEye), pipelineAsset) : default;
+
+        internal SrpMsaaAndHdrCheckResult CheckTargets(in SrpEyeTargetParityResult pair) =>
+            Enabled ? CheckTargets(pair.Left, pair.Right, ReadPipeline()) : default;
+
+        SrpMsaaAndHdrCheckResult CheckTargets(
+            in SrpEyeTargetDescriptor left, in SrpEyeTargetDescriptor right, object pipelineAsset)
         {
-            if (!config.Enabled)
-            {
-                return new SrpMsaaAndHdrCheckResult(
-                    SrpMsaaHdrStatus.Disabled,
-                    SrpMsaaHdrMismatchFlags.None,
-                    RenderPipelineKind.BuiltIn,
-                    0, false, 0, 0, false, false, 0, 0, 0, 0);
-            }
-
             ++totalChecks;
-
-            if (leftEye == null || rightEye == null || !leftEye.IsCreated() || !rightEye.IsCreated())
-            {
-                return RecordResult(
-                    SrpMsaaHdrStatus.UnsupportedOrUnavailable,
-                    SrpMsaaHdrMismatchFlags.NullOrUncreatedTarget,
-                    RenderPipelineKind.BuiltIn,
-                    0, false, 0, 0, false, false, 0, 0, 0, 0);
-            }
-
-            int lw = leftEye.width;
-            int lh = leftEye.height;
-            int rw = rightEye.width;
-            int rh = rightEye.height;
-            int laa = SrpEyeTargetFormat.GetAntiAliasing(leftEye);
-            int raa = SrpEyeTargetFormat.GetAntiAliasing(rightEye);
-            int lfmt = (int)leftEye.format;
-            int rfmt = (int)rightEye.format;
-            bool lhdr = SrpEyeTargetFormat.IsHdrFormatCode(lfmt);
-            bool rhdr = rfmt == lfmt ? lhdr : SrpEyeTargetFormat.IsHdrFormatCode(rfmt);
+            if (!left.IsCreated || !right.IsCreated)
+                return RecordResult(SrpMsaaHdrStatus.UnsupportedOrUnavailable,
+                    SrpMsaaHdrMismatchFlags.NullOrUncreatedTarget, RenderPipelineKind.BuiltIn,
+                    0, false, default, default);
 
             if (pipelineAsset == null)
-            {
-                return RecordResult(
-                    SrpMsaaHdrStatus.UnsupportedOrUnavailable,
-                    SrpMsaaHdrMismatchFlags.PipelineAssetUnavailable,
-                    RenderPipelineKind.BuiltIn,
-                    0, false, laa, raa, lhdr, rhdr, lw, lh, rw, rh);
-            }
+                return RecordResult(SrpMsaaHdrStatus.UnsupportedOrUnavailable,
+                    SrpMsaaHdrMismatchFlags.PipelineAssetUnavailable, RenderPipelineKind.BuiltIn,
+                    0, false, left, right);
 
             ref SrpTargetBinding binding = ref typeCache.Get(pipelineAsset.GetType());
 
@@ -320,52 +287,34 @@ namespace Ugevr
                     SrpMsaaHdrStatus.UnsupportedOrUnavailable,
                     SrpMsaaHdrMismatchFlags.PipelineAssetUnavailable,
                     binding.Kind,
-                    0, false, laa, raa, lhdr, rhdr, lw, lh, rw, rh);
+                    0, false, left, right);
 
-            int pipeMsaa = settings.Msaa;
-            if (pipeMsaa < 1)
-                pipeMsaa = 1;
+            int pipeMsaa = Math.Max(1, settings.Msaa);
 
             SrpMsaaHdrMismatchFlags flags = SrpMsaaHdrMismatchFlags.None;
 
-            if (lw <= 0 || lh <= 0 || rw <= 0 || rh <= 0 || lw != rw || lh != rh)
+            if (!left.ValidDimensions || !left.SameSize(right))
                 flags |= SrpMsaaHdrMismatchFlags.DimensionAsymmetry;
 
-            if (laa < 1 || raa < 1 || laa != raa)
+            if (!left.SameSamples(right))
                 flags |= SrpMsaaHdrMismatchFlags.MsaaAsymmetry;
 
-            if (lfmt != rfmt || lhdr != rhdr)
+            if (left.FormatCode != right.FormatCode || left.IsHdrFormat != right.IsHdrFormat)
                 flags |= SrpMsaaHdrMismatchFlags.FormatAsymmetry;
 
-            if (laa != pipeMsaa || raa != pipeMsaa)
+            if (left.AntiAliasing != pipeMsaa || right.AntiAliasing != pipeMsaa)
                 flags |= SrpMsaaHdrMismatchFlags.MsaaSampleCountMismatch;
 
-            if (pipeHdr != lhdr || pipeHdr != rhdr)
+            if (pipeHdr != left.IsHdrFormat || pipeHdr != right.IsHdrFormat)
                 flags |= SrpMsaaHdrMismatchFlags.HdrFormatMismatch;
 
-            SrpMsaaHdrStatus status;
-            if ((flags & (SrpMsaaHdrMismatchFlags.DimensionAsymmetry |
-                          SrpMsaaHdrMismatchFlags.MsaaAsymmetry |
-                          SrpMsaaHdrMismatchFlags.FormatAsymmetry)) != 0)
-            {
-                status = SrpMsaaHdrStatus.EyePairAsymmetry;
-            }
-            else if ((flags & SrpMsaaHdrMismatchFlags.MsaaSampleCountMismatch) != 0)
-            {
-                status = SrpMsaaHdrStatus.MsaaSampleCountMismatch;
-            }
-            else if ((flags & SrpMsaaHdrMismatchFlags.HdrFormatMismatch) != 0)
-            {
-                status = SrpMsaaHdrStatus.HdrFormatMismatch;
-            }
-            else
-            {
-                status = SrpMsaaHdrStatus.Ok;
-            }
-
-            return RecordResult(
-                status, flags, binding.Kind, pipeMsaa, pipeHdr,
-                laa, raa, lhdr, rhdr, lw, lh, rw, rh);
+            const SrpMsaaHdrMismatchFlags asymmetric = SrpMsaaHdrMismatchFlags.DimensionAsymmetry |
+                SrpMsaaHdrMismatchFlags.MsaaAsymmetry | SrpMsaaHdrMismatchFlags.FormatAsymmetry;
+            var status = (flags & asymmetric) != 0 ? SrpMsaaHdrStatus.EyePairAsymmetry :
+                (flags & SrpMsaaHdrMismatchFlags.MsaaSampleCountMismatch) != 0 ? SrpMsaaHdrStatus.MsaaSampleCountMismatch :
+                (flags & SrpMsaaHdrMismatchFlags.HdrFormatMismatch) != 0 ? SrpMsaaHdrStatus.HdrFormatMismatch :
+                SrpMsaaHdrStatus.Ok;
+            return RecordResult(status, flags, binding.Kind, pipeMsaa, pipeHdr, left, right);
         }
 
         SrpMsaaAndHdrCheckResult RecordResult(
@@ -374,14 +323,8 @@ namespace Ugevr
             RenderPipelineKind kind,
             int pipeMsaa,
             bool pipeHdr,
-            int laa,
-            int raa,
-            bool lhdr,
-            bool rhdr,
-            int lw,
-            int lh,
-            int rw,
-            int rh)
+            in SrpEyeTargetDescriptor left,
+            in SrpEyeTargetDescriptor right)
         {
             lastStatus = status;
             lastFlags = flags;
@@ -410,7 +353,8 @@ namespace Ugevr
 
             return new SrpMsaaAndHdrCheckResult(
                 status, flags, kind, pipeMsaa, pipeHdr,
-                laa, raa, lhdr, rhdr, lw, lh, rw, rh);
+                left.AntiAliasing, right.AntiAliasing, left.IsHdrFormat, right.IsHdrFormat,
+                left.Width, left.Height, right.Width, right.Height);
         }
     }
 }
