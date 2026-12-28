@@ -21,27 +21,11 @@ namespace Ugevr
             Buttons = buttons;
         }
 
-        private NativeInputHandState ToNative()
+        internal NativeInputHandState ToNative(bool valid)
         {
-            return Connected
+            return valid && Connected
                 ? NativeInputHandState.FromConnectedHand(ThumbstickX, ThumbstickY, Trigger, Squeeze, Buttons)
                 : default(NativeInputHandState);
-        }
-
-        // Both OpenXR and V5 use this hand layout. Keep the caller's ABI header
-        // and release both hands on invalid snapshots without publishing a new timestamp.
-        internal static bool TryCopyPair(ref NativeInputControllerPair pair, bool valid, ulong timestampNs,
-                                         ref OpenXrHandSnapshot left, ref OpenXrHandSnapshot right)
-        {
-            if (!valid || (!left.Connected && !right.Connected))
-            {
-                pair.Left = pair.Right = default(NativeInputHandState);
-                return false;
-            }
-            pair.TimestampNs = timestampNs;
-            pair.Left = left.ToNative();
-            pair.Right = right.ToNative();
-            return true;
         }
     }
 
@@ -70,15 +54,7 @@ namespace Ugevr
             Action<string> logInfo,
             Action<string> logWarning)
         {
-            return TryStartHost(
-                routing,
-                hasOpenXrActionRoute,
-                source,
-                customTransport,
-                null,
-                null,
-                logInfo,
-                logWarning);
+            return TryStartHost(routing, hasOpenXrActionRoute, source, customTransport, null, null, logInfo, logWarning);
         }
 
         public static NativeInputRuntimeHost TryStartHost(
@@ -90,15 +66,7 @@ namespace Ugevr
             Action<string> logInfo,
             Action<string> logWarning)
         {
-            return TryStartHost(
-                routing,
-                hasOpenXrActionRoute,
-                source,
-                customTransport,
-                optionalHapticsRouter,
-                null,
-                logInfo,
-                logWarning);
+            return TryStartHost(routing, hasOpenXrActionRoute, source, customTransport, optionalHapticsRouter, null, logInfo, logWarning);
         }
 
         public static NativeInputRuntimeHost TryStartHost(
@@ -161,8 +129,7 @@ namespace Ugevr
 
         public bool TrySampleControllers(ref NativeInputControllerPair pair)
         {
-            return OpenXrHandSnapshot.TryCopyPair(ref pair, latest.Valid, latest.TimestampNs,
-                                                  ref latest.Left, ref latest.Right);
+            return pair.Publish(latest.TimestampNs, latest.Left.ToNative(latest.Valid), latest.Right.ToNative(latest.Valid));
         }
     }
 }

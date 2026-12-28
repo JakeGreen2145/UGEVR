@@ -113,19 +113,10 @@ namespace Ugevr
         // OpenXR axes and explicitly selected radii are floats. Keep the exact
         // single-precision upper endpoint for an at-radius sample.
         static bool ValidRadius(double value) {return value>=.1 && (value<=.8 || value==.8f);}
-        static bool ValidHand(LegacyHandSample hand,ETrackedControllerRole role)
-        {return hand.Available && hand.Index<OpenVR.k_unMaxTrackedDeviceCount && hand.Role==role && !String.IsNullOrEmpty(hand.Identity) && hand.Identity.Length<=256 && hand.Axis0Type==(int)EVRControllerAxisType.k_eControllerAxis_Joystick && Finite(hand.X) && Finite(hand.Y) && Math.Abs(hand.X)<=1 && Math.Abs(hand.Y)<=1;}
         bool Valid(LegacyPairSample pair)
-        {return pair.Available && (!analog || (Finite(pair.Right.Trigger) && pair.Right.Trigger>=0 && pair.Right.Trigger<=1)) && ValidHand(pair.Left,ETrackedControllerRole.LeftHand) && ValidHand(pair.Right,ETrackedControllerRole.RightHand) && pair.Left.Index!=pair.Right.Index && pair.Left.Identity!=pair.Right.Identity;}
-        static bool Same(LegacyHandSample a,LegacyHandSample b) {return a.Index==b.Index && a.Identity==b.Identity && a.Role==b.Role && a.Axis0Type==b.Axis0Type;}
-        static bool Same(LegacyPairSample a,LegacyPairSample b) {return Same(a.Left,b.Left) && Same(a.Right,b.Right);}
-        static bool PacketsRegressed(LegacyPairSample previous,LegacyPairSample current)
-        {
-            return unchecked(current.Left.Packet-previous.Left.Packet)>0x7fffffffu ||
-                   unchecked(current.Right.Packet-previous.Right.Packet)>0x7fffffffu;
-        }
+        {return pair.ValidSticks() && (!analog || (pair.Right.Trigger>=0 && pair.Right.Trigger<=1));}
         bool Neutral(LegacyPairSample input)
-        {return (!analog || input.Right.Trigger<=TriggerNeutral) && input.Left.Pressed==0 && input.Right.Pressed==0 && Math.Sqrt(input.Left.X*input.Left.X+input.Left.Y*input.Left.Y)<=deadzone && Math.Sqrt(input.Right.X*input.Right.X+input.Right.Y*input.Right.Y)<=lookDeadzone;}
+        {return (!analog || input.Right.Trigger<=TriggerNeutral) && input.Neutral(deadzone,lookDeadzone);}
         // A modified pull owns both hands until release. A preceding gameplay
         // action or camera gesture cannot turn into Confirm midway through.
         bool ConsumeMenuGesture(LegacyPairSample input,double now,out bool south,out bool pause)
@@ -186,8 +177,6 @@ namespace Ugevr
                     ReservePanelInput=ReservePanelInput,ReleasePanelInput=ReleasePanelInput,
                     Motion=Motion==null?null:Motion.Fresh(),Shortcuts=Shortcuts==null?null:Shortcuts.Fresh()};
         }
-        static void Map(double inputX,double inputY,double deadzone,out double x,out double y)
-        {double magnitude=Math.Sqrt(inputX*inputX+inputY*inputY);x=y=0;if(magnitude<=deadzone) return;double scale=Math.Min(1,(magnitude-deadzone)/(1-deadzone))/magnitude;x=inputX*scale;y=inputY*scale;}
         public void Tick(bool enabled,bool focused,ulong runtimeGeneration,LegacyPairSample input,double now)
         {
             if(finished) return;
@@ -207,8 +196,8 @@ namespace Ugevr
             {
                 if((Resumed || retryPending) && Valid(input))
                 {
-                    if(!Same(source,input)) {Cancel("hand_identity_or_context_changed",now);return;}
-                    if(PacketsRegressed(source,input))
+                    if(!source.Matches(input)) {Cancel("hand_identity_or_context_changed",now);return;}
+                    if(input.RegressedFrom(source))
                     {Cancel("hand_packet_regressed",now);return;}
                     source=input;
                 }
@@ -216,8 +205,8 @@ namespace Ugevr
                 if(!Valid(input)) {Reason=input.UnavailableReason ?? "pair_unavailable";NeutralReads=0;return;}
                 // Keep the latest valid pair even through held controls and focus gaps.
                 // Older neutral packets must never count toward gameplay admission.
-                if(candidateGeneration!=runtimeGeneration || !Same(candidate,input)) NeutralReads=0;
-                else if(sessionInput && PacketsRegressed(candidate,input))
+                if(candidateGeneration!=runtimeGeneration || !candidate.Matches(input)) NeutralReads=0;
+                else if(sessionInput && input.RegressedFrom(candidate))
                 {Reason="hand_packet_regressed";NeutralReads=0;return;}
                 candidate=input;candidateGeneration=runtimeGeneration;
                 if(!Neutral(input)) {Reason="pair_not_neutral";NeutralReads=0;return;}
@@ -253,15 +242,15 @@ namespace Ugevr
             if(Expired(now)) {End("window_deadline",now,false);return;}
             if(runtimeGeneration!=generation) {End("runtime_generation_changed",now,false);return;}
             if(!Valid(input)) {End("pair_unavailable:"+(input.UnavailableReason ?? "validation_failed"),now,false);return;}
-            if(!Same(source,input)) {End("hand_identity_or_context_changed",now,false);return;}
-            if(PacketsRegressed(source,input)) {End("hand_packet_regressed",now,false);return;}source=input;
+            if(!source.Matches(input)) {End("hand_identity_or_context_changed",now,false);return;}
+            if(input.RegressedFrom(source)) {End("hand_packet_regressed",now,false);return;}source=input;
             try
             {
                 var current=pad.ReadDual();if(!current.Pad.Added || !current.Pad.Enabled || !current.Pad.Current) {End("owned_device_or_current_changed",now,true);return;}
                 if(Queues>0 && current.Pad.ButtonDown==lastButton && current.SouthDown==lastSouth && current.EastDown==lastEast && current.StartDown==lastPause && Math.Abs(current.RightTrigger-lastTrigger)<.001 && Math.Abs(current.Pad.X-lastMoveX)<.001 && Math.Abs(current.Pad.Y-lastMoveY)<.001 && Math.Abs(current.LookX-lastLookX)<.001 && Math.Abs(current.LookY-lastLookY)<.001) ++AppliedSamples;
                 double moveX,moveY,lookX,lookY;
-                Map(input.Left.X,input.Left.Y,deadzone,out moveX,out moveY);
-                Map(input.Right.X,input.Right.Y,lookDeadzone,out lookX,out lookY);
+                ControllerInput.Map(input.Left.X,input.Left.Y,deadzone,out moveX,out moveY);
+                ControllerInput.Map(input.Right.X,input.Right.Y,lookDeadzone,out lookX,out lookY);
                 var interact=triggerInteract?EVRButtonId.k_EButton_Axis1:EVRButtonId.k_EButton_A;
                 bool button=(input.Right.Pressed&(1UL<<(int)interact))!=0;
                 bool east=triggerCancel && (input.Left.Pressed & (1UL<<(int)EVRButtonId.k_EButton_Axis1))!=0;

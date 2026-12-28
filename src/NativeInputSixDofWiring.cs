@@ -17,14 +17,8 @@ namespace Ugevr
         {
             adapter = null;
             if (!optInEnabled) return null;
-            if (vrSystem == null)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("NATIVE_INPUT_SIXDOF_DISABLED route=openvr reason=missing_openvr_system");
-                }
-                return null;
-            }
+            if (!NativeInputRuntimeHost.Require(vrSystem != null, "SIXDOF", "openvr",
+                "missing_openvr_system", logWarning)) return null;
             var created = new OpenVrSixDofPoseAdapter();
             var provider = TryCreateOpenVrProvider(true, created, logInfo, logWarning);
             if (provider != null)
@@ -41,19 +35,10 @@ namespace Ugevr
             Action<string> logWarning)
         {
             if (!optInEnabled) return null;
-            if (poseSource == null)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("NATIVE_INPUT_SIXDOF_DISABLED route=openvr reason=missing_openvr_pose_source");
-                }
-                return null;
-            }
+            if (!NativeInputRuntimeHost.Require(poseSource != null, "SIXDOF", "openvr",
+                "missing_openvr_pose_source", logWarning)) return null;
             var provider = new NativeInputSixDofPoseProvider(true, poseSource);
-            if (logInfo != null)
-            {
-                logInfo("NATIVE_INPUT_SIXDOF_ENABLED route=openvr");
-            }
+            logInfo?.Invoke("NATIVE_INPUT_SIXDOF_ENABLED route=openvr");
             return provider;
         }
 
@@ -68,10 +53,7 @@ namespace Ugevr
             out OpenVrSixDofPoseAdapter adapter)
         {
             adapter = null;
-            if (!optInEnabled || host == null || !host.Active || host.SixDofProvider != null)
-            {
-                return false;
-            }
+            if (!optInEnabled || host == null || !host.Active || host.SixDofProvider != null) return false;
             OpenVrSixDofPoseAdapter candidate;
             var provider = TryCreateOpenVrProvider(true, vrSystem, logInfo, logWarning, out candidate);
             if (provider == null || !host.AttachSixDofProvider(provider))
@@ -89,10 +71,7 @@ namespace Ugevr
             Action<string> logInfo,
             Action<string> logWarning)
         {
-            if (!optInEnabled || host == null || !host.Active || host.SixDofProvider != null)
-            {
-                return false;
-            }
+            if (!optInEnabled || host == null || !host.Active || host.SixDofProvider != null) return false;
             var provider = TryCreateOpenVrProvider(true, poseSource, logInfo, logWarning);
             return provider != null && host.AttachSixDofProvider(provider);
         }
@@ -105,27 +84,12 @@ namespace Ugevr
             Action<string> logWarning)
         {
             if (!optInEnabled) return null;
-            if (!hasOpenXrActionRoute)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("NATIVE_INPUT_SIXDOF_DISABLED route=openxr reason=missing_openxr_action_route");
-                }
-                return null;
-            }
-            if (poseFeed == null || !poseFeed.IsAvailable)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("NATIVE_INPUT_SIXDOF_DISABLED route=openxr reason=missing_openxr_sixdof_pose_feed");
-                }
-                return null;
-            }
+            if (!NativeInputRuntimeHost.Require(hasOpenXrActionRoute, "SIXDOF", "openxr",
+                "missing_openxr_action_route", logWarning)) return null;
+            if (!NativeInputRuntimeHost.Require(poseFeed?.IsAvailable == true, "SIXDOF", "openxr",
+                "missing_openxr_sixdof_pose_feed", logWarning)) return null;
             var provider = new NativeInputSixDofPoseProvider(true, poseFeed);
-            if (logInfo != null)
-            {
-                logInfo("NATIVE_INPUT_SIXDOF_ENABLED route=openxr");
-            }
+            logInfo?.Invoke("NATIVE_INPUT_SIXDOF_ENABLED route=openxr");
             return provider;
         }
     }

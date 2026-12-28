@@ -1,30 +1,9 @@
 using System;
 using Ugevr;
+using static NativeInputFixtures;
 
 static class NativeInputHapticsSinkChecks
 {
-    private sealed class FakeHapticsBridgeTransport : INativeInputAbiTransport
-    {
-        public float LeftAmp = 0.6f;
-        public float RightAmp = 0.6f;
-        public ulong Sequence = 1UL;
-        public uint Active = 1u;
-
-        public int SetRoutingProfile(uint abiVersion, uint profile) { return 0; }
-        public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership) { return 0; }
-        public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds) { return 0; }
-        public int BeginUnityFrame(uint abiVersion, float deltaSeconds) { return 0; }
-        public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics)
-        {
-            diagnostics.HapticsActive = Active;
-            diagnostics.HapticsLeftAmplitude = LeftAmp;
-            diagnostics.HapticsRightAmplitude = RightAmp;
-            diagnostics.HapticsSequence = Sequence;
-            return 0;
-        }
-        public void Reset() { Active = 0u; }
-    }
-
     sealed class Output : IOpenXrHapticsOutput, IOpenVrHapticsOutput
     {
         public bool IsAvailable { get; set; } = true;
@@ -153,7 +132,7 @@ static class NativeInputHapticsSinkChecks
             route + " sink StopAll attempts both hands and throws when left stop returns false");
 
         // Router retry regression: unconfirmed false stop leaves sinkStopped=false so next poll retries.
-        var bridge = new NativeInputCoordinatorBridge(true, new FakeHapticsBridgeTransport());
+        var bridge = new NativeInputCoordinatorBridge(true, RecordingTransport.WithHaptics(.6f, .6f));
         var router = new NativeInputHapticsRouter(true, sink);
         assert(router.PollAndDispatch(bridge, true), route + " router dispatches active haptics pulse");
         fake.ReturnFalseOnRightStop = true;

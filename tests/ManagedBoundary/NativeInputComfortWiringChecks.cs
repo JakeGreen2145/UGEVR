@@ -7,9 +7,9 @@ static class NativeInputComfortWiringChecks
     public static void Run(Action<bool, string> assert)
     {
         var routing = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
-        var transport = new RoutingTransport();
+        var transport = new RecordingTransport();
         var bridge = new NativeInputCoordinatorBridge(true, transport);
-        var ctrlSource = new FakeStickControllerSource();
+        var ctrlSource = new FakeControllerSource();
 
         // 1. Disabled opt-in allocates 0 B and returns false without attaching.
         var disabledHost = new NativeInputRuntimeHost(routing, bridge, ctrlSource, null, null);

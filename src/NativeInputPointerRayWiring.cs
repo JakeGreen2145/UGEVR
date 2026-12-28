@@ -27,19 +27,11 @@ namespace Ugevr
             Action<string> logWarning)
         {
             if (!optInEnabled || host?.PointerRayRouter != null) return false;
-            if (host == null || !host.Active)
-            {
-                logWarning?.Invoke("NATIVE_INPUT_POINTER_RAY_DISABLED route=" + (route ?? "unknown") + " reason=host_inactive");
-                return false;
-            }
+            if (!NativeInputRuntimeHost.Require(host?.Active == true, "POINTER_RAY", route, "host_inactive", logWarning)) return false;
             if (!host.HasPoseSource("POINTER_RAY", route, logWarning)) return false;
 
             var router = new NativeInputPointerRayRouter(true, config);
-            if (!host.AttachPointerRayRouter(router))
-            {
-                logWarning?.Invoke("NATIVE_INPUT_POINTER_RAY_DISABLED route=" + (route ?? "unknown") + " reason=attach_refused");
-                return false;
-            }
+            if (!NativeInputRuntimeHost.Require(host.AttachPointerRayRouter(router), "POINTER_RAY", route, "attach_refused", logWarning)) return false;
             logInfo?.Invoke("NATIVE_INPUT_POINTER_RAY_ENABLED route=" + (route ?? "unknown") +
                 " hand=" + router.Config.Hand + " smoothing=" + router.Config.SmoothingEnabled);
             return true;

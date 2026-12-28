@@ -52,7 +52,7 @@ static class NativeInputSixDofWiringChecks
         // 3. OpenVR startup-order test: host starts at Awake() BEFORE OpenVR.Init(),
         // then OpenVR becomes ready and TryAttachOpenVrProvider late-attaches 6DOF.
         var config = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
-        var vrTransport = new RoutingTransport();
+        var vrTransport = new RecordingTransport();
         var vrBridge = new NativeInputCoordinatorBridge(true, vrTransport);
         var vrHost = new NativeInputRuntimeHost(config, vrBridge, new FakeControllerSource(), null, null, null, null);
         assert(vrHost.Start() && vrHost.Active && !vrHost.SixDofEnabled && vrHost.SixDofProvider == null,
@@ -107,7 +107,7 @@ static class NativeInputSixDofWiringChecks
         assert(xrProvider != null && xrProvider.Enabled && lastInfo == "NATIVE_INPUT_SIXDOF_ENABLED route=openxr",
             "OpenXR 6DOF wiring creates enabled provider once pose feed is available");
 
-        var xrTransport = new RoutingTransport();
+        var xrTransport = new RecordingTransport();
         var xrSource = new OpenXrNativeInputControllerSource();
         xrSource.UpdateFromActionValues(true, 1000L, true, 0f, 0f, 0f, 0f, 0u, true, 0f, 0f, 0f, 0f, 0u);
         var xrHost = OpenXrNativeInputControllerSource.TryStartHost(

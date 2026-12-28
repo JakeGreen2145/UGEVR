@@ -54,9 +54,9 @@ static class NativeInputRuntimeHostPointerRayChecks
     public static void Run(Action<bool, string> assert)
     {
         var routing = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
-        var transport = new RoutingTransport();
+        var transport = new RecordingTransport();
         var bridge = new NativeInputCoordinatorBridge(true, transport);
-        var ctrlSource = new FakeTriggerControllerSource();
+        var ctrlSource = new FakeControllerSource();
         var poseSource = new FakeSixDofPoseSource { Snapshot = MakeValidSnapshot(0.3f, 1.2f, 0.4f) };
         var sixDof = new NativeInputSixDofPoseProvider(true, poseSource);
 

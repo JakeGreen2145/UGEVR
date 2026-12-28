@@ -27,18 +27,10 @@ namespace Ugevr
             Action<string> logWarning)
         {
             if (!optInEnabled || host?.ComfortController != null) return false;
-            if (host == null || !host.Active)
-            {
-                logWarning?.Invoke("NATIVE_INPUT_COMFORT_DISABLED route=" + (route ?? "unknown") + " reason=host_inactive");
-                return false;
-            }
+            if (!NativeInputRuntimeHost.Require(host?.Active == true, "COMFORT", route, "host_inactive", logWarning)) return false;
 
             var controller = new NativeInputLocomotionComfortController(true, config);
-            if (!host.AttachComfortController(controller))
-            {
-                logWarning?.Invoke("NATIVE_INPUT_COMFORT_DISABLED route=" + (route ?? "unknown") + " reason=attach_refused");
-                return false;
-            }
+            if (!NativeInputRuntimeHost.Require(host.AttachComfortController(controller), "COMFORT", route, "attach_refused", logWarning)) return false;
             logInfo?.Invoke("NATIVE_INPUT_COMFORT_ENABLED route=" + (route ?? "unknown") +
                 " turnMode=" + config.TurnMode + " vignette=" + config.VignetteEnabled);
             return true;

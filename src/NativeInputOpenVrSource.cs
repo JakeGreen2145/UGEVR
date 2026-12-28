@@ -1,5 +1,4 @@
 using System.Diagnostics;
-using System.Runtime.InteropServices;
 using Valve.VR;
 
 namespace Ugevr
@@ -7,7 +6,6 @@ namespace Ugevr
     // Zero-allocation OpenVR controller sampler for NativeInputRuntimeHost.
     internal sealed class OpenVrNativeInputControllerSource : INativeInputControllerSource
     {
-        private static readonly uint ControllerStateSize = (uint)Marshal.SizeOf(typeof(VRControllerState_t));
         private static readonly double TicksToNanoseconds = 1000000000.0 / (double)Stopwatch.Frequency;
 
         private const ulong PrimaryButtonMask = 1UL << (int)EVRButtonId.k_EButton_A;
@@ -18,40 +16,34 @@ namespace Ugevr
 
         public bool TrySampleControllers(ref NativeInputControllerPair pair)
         {
-            CVRSystem system = OpenVR.System;
-            if (system == null)
-            {
-                pair.Left = default(NativeInputHandState);
-                pair.Right = default(NativeInputHandState);
-                return false;
-            }
-
-            pair.TimestampNs = (ulong)(Stopwatch.GetTimestamp() * TicksToNanoseconds);
-            bool leftOk = SampleHand(system, ETrackedControllerRole.LeftHand, out pair.Left);
-            bool rightOk = SampleHand(system, ETrackedControllerRole.RightHand, out pair.Right);
-            return leftOk || rightOk;
+            return Sample(OpenVR.System, (ulong)(Stopwatch.GetTimestamp() * TicksToNanoseconds), ref pair);
         }
 
-        private static bool SampleHand(CVRSystem system, ETrackedControllerRole role, out NativeInputHandState hand)
+        internal static bool Sample(CVRSystem system, ulong time, ref NativeInputControllerPair pair)
         {
-            hand = default(NativeInputHandState);
-            uint index = system.GetTrackedDeviceIndexForControllerRole(role);
-            if (index >= OpenVR.k_unMaxTrackedDeviceCount) return false;
-            if (system.GetTrackedDeviceClass(index) != ETrackedDeviceClass.Controller) return false;
-
-            VRControllerState_t state = default(VRControllerState_t);
-            TrackedDevicePose_t pose = default(TrackedDevicePose_t);
-            if (!system.GetControllerStateWithPose(
-                    ETrackingUniverseOrigin.TrackingUniverseStanding,
-                    index,
-                    ref state,
-                    ControllerStateSize,
-                    ref pose))
+            NativeInputHandState left = default, right = default;
+            if (system != null)
             {
-                return false;
+                uint leftIndex = system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.LeftHand);
+                uint rightIndex = system.GetTrackedDeviceIndexForControllerRole(ETrackedControllerRole.RightHand);
+                if (leftIndex != rightIndex)
+                {
+                    left = SampleHand(system, leftIndex, ETrackedControllerRole.LeftHand);
+                    right = SampleHand(system, rightIndex, ETrackedControllerRole.RightHand);
+                    // Roles can change between sequential polls. Retire just the affected hand.
+                    if (left.Connected != 0 && !OpenVrController.RoleContext(system, ETrackedControllerRole.LeftHand, leftIndex)) left = default;
+                    if (right.Connected != 0 && !OpenVrController.RoleContext(system, ETrackedControllerRole.RightHand, rightIndex)) right = default;
+                }
             }
-            if (!pose.bDeviceIsConnected || !pose.bPoseIsValid) return false;
-            return TryDecode(state, out hand);
+            return pair.Publish(time, left, right);
+        }
+
+        private static NativeInputHandState SampleHand(CVRSystem system, uint index, ETrackedControllerRole role)
+        {
+            if (!OpenVrController.IsController(system, index, role) ||
+                OpenVrController.ReadJoint(system, index, out var state, out _) != null) return default;
+            TryDecode(state, out var hand);
+            return hand;
         }
 
         internal static bool TryDecode(VRControllerState_t state, out NativeInputHandState hand)

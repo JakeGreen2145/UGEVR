@@ -144,6 +144,24 @@ static partial class DualGamepadChecks
         {
             Marshal.StructureToPtr(table, pointer, false);
             var system = new CVRSystem(pointer);
+            var native = new NativeInputControllerPair { AbiVersion = 99 };
+            bool Sample(string fault, ulong time)
+            {
+                runtime.Fault = fault;
+                runtime.StateCalls = 0;
+                return OpenVrNativeInputControllerSource.Sample(system, time, ref native);
+            }
+            check(Sample("", 1) && native.Left.Connected == 1 && native.Right.Trigger == runtime.Pressure,
+                "Native input uses the joint poll for both hands");
+            foreach (var fault in new[] { "wrong_role", "nonfinite_pose", "bad_axis", "disconnected" })
+                check(Sample(fault, 2) && native.Left.Connected == 1 && native.Right.Connected == 0 && native.Right.Trigger == 0,
+                    "Native input clears only the invalid hand on " + fault);
+            check(Sample("left_index_during_right", 3) && native.Left.Connected == 0 && native.Right.Connected == 1,
+                "A role change during the other poll cannot replay the old controller");
+            check(!Sample("duplicate_index", 4) && runtime.StateCalls == 0 && native.Left.Connected == 0 &&
+                native.Right.Connected == 0 && native.TimestampNs == 3 && native.AbiVersion == 99,
+                "Aliased controllers release both hands and preserve sample time and ABI");
+            runtime.Fault = "";
             var pair = OpenVrLegacyPairReader.ReadSafely(system);
             var output = new OpenVrPulseOutput(system, () => now);
             const ETrackedControllerRole left = ETrackedControllerRole.LeftHand, right = ETrackedControllerRole.RightHand;

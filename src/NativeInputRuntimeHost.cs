@@ -88,7 +88,6 @@ namespace Ugevr
 
         private NativeInputRoutingProfile activeProfile;
         private NativeInputControllerPair pairBuffer;
-        private NativeInputControllerPair neutralPair;
         private NativeInputSixDofFlags lastSixDofFlags;
         private NativeInputSixDofSnapshot lastSixDofSnapshot;
         private NativeInputSixDofSnapshot lastCalibratedSixDofSnapshot;
@@ -187,12 +186,14 @@ namespace Ugevr
                 (lastSixDofFlags & NativeInputSixDofFlags.UiPointerActive) != 0 ||
                 (right ? pairBuffer.Right : pairBuffer.Left).Connected == 0) return false;
             try { return hapticsRouter.Pulse(right, level, seconds, hz); }
-            catch (Exception)
-            {
-                hapticsQuiesced = true;
-                TryStopHapticsSafely();
-                return false;
-            }
+            catch (Exception ex) { QuiesceHaptics(ex); return false; }
+        }
+
+        private void QuiesceHaptics(Exception error)
+        {
+            hapticsQuiesced = true;
+            TryStopHapticsSafely();
+            EmitWarning("NATIVE_INPUT_HAPTICS_QUIESCED reason=sink_exception error=" + error.GetType().Name);
         }
 
         internal bool ApplyWorldAim(Transform target, RigidPose world)
@@ -268,14 +269,14 @@ namespace Ugevr
         public NativeInputPointerRayState LastPointerRayState { get { return lastPointerRayState; } }
         public NativeInputPointerDiagnostics PointerRayDiagnostics => pointerRayRouter?.ReadDiagnostics() ?? default;
 
-        // Pose consumers must remain detached until a usable provider is present.
-        internal bool HasPoseSource(string feature, string route, Action<string> warn)
+        internal static bool Require(bool available, string feature, string route, string reason, Action<string> warn)
         {
-            if (SixDofEnabled) return true;
-            warn?.Invoke("NATIVE_INPUT_" + feature + "_DISABLED route=" + (route ?? "unknown") +
-                " reason=missing_sixdof_provider prerequisite=UGEVR_NATIVE_INPUT_SIXDOF=1");
-            return false;
+            if (!available) warn?.Invoke("NATIVE_INPUT_" + feature + "_DISABLED route=" + (route ?? "unknown") + " reason=" + reason);
+            return available;
         }
+
+        internal bool HasPoseSource(string feature, string route, Action<string> warn)
+            => Require(SixDofEnabled, feature, route, "missing_sixdof_provider prerequisite=UGEVR_NATIVE_INPUT_SIXDOF=1", warn);
 
         // An active session can acquire each optional controller only once.
         private bool TryAttach<T>(ref T slot, T candidate, bool enabled) where T : class
@@ -494,6 +495,36 @@ namespace Ugevr
             }
         }
 
+        private void DispatchFeedback(bool gameplay)
+        {
+            if (hapticsRouter == null || !hapticsRouter.Enabled) return;
+            if (hapticsQuiesced) { TryStopHapticsSafely(); return; }
+            try
+            {
+                if (!gameplay || sentNeutralAfterPause) hapticsRouter.Stop();
+                else if (!OwnedGamepadFeedback)
+                    hapticsRouter.PollAndDispatch(bridge, true, pairBuffer.Left.Connected != 0, pairBuffer.Right.Connected != 0);
+            }
+            catch (Exception ex) { QuiesceHaptics(ex); }
+        }
+
+        private bool SampleControllers(bool focused)
+        {
+            // A source can fill just one hand or fail after a partial write.
+            var sample = new NativeInputControllerPair { TimestampNs = pairBuffer.TimestampNs };
+            pairBuffer = default;
+            try
+            {
+                if (!focused || source == null || !source.TrySampleControllers(ref sample) || !Active) return false;
+                return pairBuffer.Publish(sample.TimestampNs, sample.Left, sample.Right);
+            }
+            catch (Exception error)
+            {
+                if (Active) HandleNativeFault("controller_source_exception error=" + error.GetType().Name);
+                return false;
+            }
+        }
+
         // Hot path: must remain zero-allocation when active and healthy.
         public bool Tick(float deltaSeconds, bool vrActiveAndFocused, NativeInputSixDofFlags sixDofFlags)
         {
@@ -518,7 +549,8 @@ namespace Ugevr
             SamplePoses(vrActiveAndFocused);
             if (!Active) return false;
             bool gameplay = vrActiveAndFocused && (effectiveSixDof & NativeInputSixDofFlags.UiPointerActive) == 0;
-            bool sampled = vrActiveAndFocused && source != null && source.TrySampleControllers(ref pairBuffer);
+            bool sampled = SampleControllers(vrActiveAndFocused);
+            if (!Active) return false;
             var routed = pairBuffer;
             if (Motion != null)
             {
@@ -529,23 +561,16 @@ namespace Ugevr
                 }
                 else gameplay = Motion.Route(ref routed, lastSixDofSnapshot);
             }
-            if (sampled && (Motion == null || gameplay))
+            bool deliver = sampled && (Motion == null || gameplay);
+            if (deliver || !sentNeutralAfterPause)
             {
+                if (!deliver) routed = default;
                 if (!bridge.UpdateVrControllers(ref routed, dt))
                 {
-                    HandleNativeFault("update_controllers_failed");
+                    HandleNativeFault(deliver ? "update_controllers_failed" : "neutral_release_failed");
                     return false;
                 }
-                sentNeutralAfterPause = false;
-            }
-            else if (!sentNeutralAfterPause)
-            {
-                if (!bridge.UpdateVrControllers(ref neutralPair, dt))
-                {
-                    HandleNativeFault("neutral_release_failed");
-                    return false;
-                }
-                sentNeutralAfterPause = true;
+                sentNeutralAfterPause = !deliver;
             }
 
             if (!bridge.BeginUnityFrame(dt))
@@ -554,29 +579,7 @@ namespace Ugevr
                 return false;
             }
 
-            if (hapticsRouter != null && hapticsRouter.Enabled)
-            {
-                if (hapticsQuiesced)
-                {
-                    TryStopHapticsSafely();
-                }
-                else
-                {
-                    try
-                    {
-                        if (!gameplay || sentNeutralAfterPause) hapticsRouter.Stop();
-                        else if (!OwnedGamepadFeedback)
-                            hapticsRouter.PollAndDispatch(bridge, true,
-                                pairBuffer.Left.Connected != 0, pairBuffer.Right.Connected != 0);
-                    }
-                    catch (Exception ex)
-                    {
-                        hapticsQuiesced = true;
-                        EmitWarning("NATIVE_INPUT_HAPTICS_QUIESCED reason=sink_exception error=" + ex.GetType().Name);
-                        TryStopHapticsSafely();
-                    }
-                }
-            }
+            DispatchFeedback(gameplay);
 
             if (weaponMountController != null && weaponMountController.Enabled)
             {
@@ -644,13 +647,8 @@ namespace Ugevr
 
             if (active && !faulted && pointerRayRouter != null && pointerRayRouter.Enabled)
             {
-                float triggerValue = 0.0f;
-                if (sampled)
-                {
-                    triggerValue = pointerRayRouter.Config.Hand == NativeInputMountHand.Left
-                        ? pairBuffer.Left.Trigger
-                        : pairBuffer.Right.Trigger;
-                }
+                float triggerValue = pointerRayRouter.Config.Hand == NativeInputMountHand.Left
+                    ? pairBuffer.Left.Trigger : pairBuffer.Right.Trigger;
 
                 if (!vrActiveAndFocused || sixDofQuiesced || !hasLastSixDofSnapshot)
                 {
@@ -751,6 +749,8 @@ namespace Ugevr
         private void ResetControllerState(bool resetHeight)
         {
             ClearPoses();
+            pairBuffer = default;
+            sentNeutralAfterPause = true;
             lastComfortOutput = default;
             if (resetHeight) heightCalibrator?.Reset();
             comfortController?.Reset();
@@ -801,7 +801,7 @@ namespace Ugevr
                         pendingRaw = diag.PendingRawInputEvents;
                 }
                 bridge.Reset();
-                lastStatus = bridge.LastStatus;
+                if (!faulted || lastStatus == 0) lastStatus = bridge.LastStatus;
             }
 
             if ((hadActiveSession || faulted) && !shutdownLogged)

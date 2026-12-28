@@ -36,7 +36,7 @@ static class LiveMotionChecks
             check(rejected, "Invalid motion profile " + bad.Item1);
         }
 
-        var source = new FakeStickControllerSource { RightX = 1 };
+        var source = new FakeControllerSource { RightX = 1 };
         var bridge = new RecordingTransport();
         var xr = new OpenXrSixDofPoseAdapter();
         var head = MakeYawPose(0, 1, 0, -90, 1);

@@ -80,7 +80,7 @@ namespace Ugevr
             if(!started)
             {
                 if(!Valid(input)) {Reason=input.UnavailableReason ?? "right_source_unavailable";return;}
-                if(Math.Sqrt(input.X*input.X+input.Y*input.Y)>deadzone || input.Trigger!=0) {Reason="right_source_not_neutral";return;}
+                if(!ControllerInput.Centered(input.X,input.Y,deadzone) || input.Trigger!=0) {Reason="right_source_not_neutral";return;}
                 if(managerWait.Waiting(now))return;
                 string creationStage="factory";
                 try
@@ -110,11 +110,9 @@ namespace Ugevr
             }
             if(!Valid(input)) {Cancel("right_source_unavailable",now);return;}
             if(input.Index!=identity.Index || input.Identity!=identity.Identity || input.TriggerAxis!=identity.TriggerAxis) {Cancel("right_source_identity_or_axis_changed",now);return;}
-            if(unchecked(input.Packet-identity.Packet)>0x7fffffffu) {Cancel("source_packet_regressed",now);return;}identity.Packet=input.Packet;
+            if(ControllerInput.Regressed(identity.Packet,input.Packet)) {Cancel("source_packet_regressed",now);return;}identity.Packet=input.Packet;
             if(!String.IsNullOrEmpty(backend.FaultReason)) {CaptureFailure(null,"backend_fault_observed","backend_fault_observed");Cancel(backend.FaultReason,now);return;}
-            double x=input.X,y=input.Y,magnitude=Math.Sqrt(x*x+y*y);
-            if(magnitude<=deadzone) x=y=0;
-            else {double scale=Math.Min(1,(magnitude-deadzone)/(1-deadzone))/magnitude;x*=scale;y*=scale;}
+            double x,y;ControllerInput.Map(input.X,input.Y,deadzone,out x,out y);
             try {backend.SetDesired(x,y,input.Trigger,Math.Min(startedAt+duration,now+.5));CaptureReadback(now);}
             catch(Exception error) {CaptureFailure(error,"set_desired_state","public_api_exception");Cancel("public_state_failed",now);}
         }

@@ -88,7 +88,7 @@ static class NativeInputOpenXrSourceChecks
 
         // 4. Clean teardown resets native coordinator once.
         activeHost.Shutdown("openxr_stop");
-        assert(!activeHost.Active && transport.ResetCalls == 1 && transport.ActiveProfile == 0u,
+        assert(!activeHost.Active && transport.ResetCalls == 1 && transport.Profile == 0u,
             "Shutdown cleanly resets native coordinator");
 
         // 5. Injector OpenXR startup gate: routing opted in WITHOUT paired OpenXR action route

@@ -15,14 +15,8 @@ namespace Ugevr
             Action<string> logWarning)
         {
             if (!optInEnabled) return null;
-            if (vrSystem == null)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("NATIVE_INPUT_HAPTICS_DISABLED route=openvr reason=missing_openvr_system");
-                }
-                return null;
-            }
+            if (!NativeInputRuntimeHost.Require(vrSystem != null, "HAPTICS", "openvr",
+                "missing_openvr_system", logWarning)) return null;
             return TryCreateOpenVrRouter(true, new OpenVrSystemHapticsOutput(vrSystem), logInfo, logWarning);
         }
 
@@ -33,20 +27,11 @@ namespace Ugevr
             Action<string> logWarning)
         {
             if (!optInEnabled) return null;
-            if (hapticsOutput == null || !hapticsOutput.IsAvailable)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("NATIVE_INPUT_HAPTICS_DISABLED route=openvr reason=missing_openvr_haptics_output");
-                }
-                return null;
-            }
+            if (!NativeInputRuntimeHost.Require(hapticsOutput?.IsAvailable == true, "HAPTICS", "openvr",
+                "missing_openvr_haptics_output", logWarning)) return null;
             var sink = new NativeInputOpenVrHapticsSink(hapticsOutput);
             var router = new NativeInputHapticsRouter(true, sink);
-            if (logInfo != null)
-            {
-                logInfo("NATIVE_INPUT_HAPTICS_ENABLED route=openvr");
-            }
+            logInfo?.Invoke("NATIVE_INPUT_HAPTICS_ENABLED route=openvr");
             return router;
         }
 
@@ -58,28 +43,13 @@ namespace Ugevr
             Action<string> logWarning)
         {
             if (!optInEnabled) return null;
-            if (!hasOpenXrActionRoute)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("NATIVE_INPUT_HAPTICS_DISABLED route=openxr reason=missing_openxr_action_route");
-                }
-                return null;
-            }
-            if (hapticsOutput == null || !hapticsOutput.IsAvailable)
-            {
-                if (logWarning != null)
-                {
-                    logWarning("NATIVE_INPUT_HAPTICS_DISABLED route=openxr reason=missing_openxr_haptics_output");
-                }
-                return null;
-            }
+            if (!NativeInputRuntimeHost.Require(hasOpenXrActionRoute, "HAPTICS", "openxr",
+                "missing_openxr_action_route", logWarning)) return null;
+            if (!NativeInputRuntimeHost.Require(hapticsOutput?.IsAvailable == true, "HAPTICS", "openxr",
+                "missing_openxr_haptics_output", logWarning)) return null;
             var sink = new NativeInputOpenXrHapticsSink(hapticsOutput);
             var router = new NativeInputHapticsRouter(true, sink);
-            if (logInfo != null)
-            {
-                logInfo("NATIVE_INPUT_HAPTICS_ENABLED route=openxr");
-            }
+            logInfo?.Invoke("NATIVE_INPUT_HAPTICS_ENABLED route=openxr");
             return router;
         }
 
@@ -92,10 +62,7 @@ namespace Ugevr
             Action<string> logInfo,
             Action<string> logWarning)
         {
-            if (!optInEnabled || host == null || !host.Active || host.HapticsRouter != null)
-            {
-                return false;
-            }
+            if (!optInEnabled || host == null || !host.Active || host.HapticsRouter != null) return false;
             var router = TryCreateOpenVrRouter(true, vrSystem, logInfo, logWarning);
             return router != null && host.AttachHapticsRouter(router);
         }
@@ -107,10 +74,7 @@ namespace Ugevr
             Action<string> logInfo,
             Action<string> logWarning)
         {
-            if (!optInEnabled || host == null || !host.Active || host.HapticsRouter != null)
-            {
-                return false;
-            }
+            if (!optInEnabled || host == null || !host.Active || host.HapticsRouter != null) return false;
             var router = TryCreateOpenVrRouter(true, hapticsOutput, logInfo, logWarning);
             return router != null && host.AttachHapticsRouter(router);
         }

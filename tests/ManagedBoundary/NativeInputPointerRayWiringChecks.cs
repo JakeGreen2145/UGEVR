@@ -5,28 +5,6 @@ using Valve.VR;
 
 static class NativeInputPointerRayWiringChecks
 {
-    private sealed class FakeAbiTransport : INativeInputAbiTransport
-    {
-        public uint Profile;
-        public uint SixDofFlags;
-        public float LeftMotor = 0.0f;
-        public int ResetCalls;
-
-        public int SetRoutingProfile(uint abiVersion, uint profile) { Profile = profile; return 0; }
-        public int SetSixDofOwnership(ref NativeInputSixDofOwnership ownership) { SixDofFlags = ownership.Flags; return 0; }
-        public int UpdateVrControllers(ref NativeInputControllerPair state, float deltaSeconds) { return 0; }
-        public int BeginUnityFrame(uint abiVersion, float deltaSeconds) { return 0; }
-        public int ReadDiagnostics(ref NativeInputDiagnostics diagnostics)
-        {
-            diagnostics.Profile = Profile;
-            diagnostics.HapticsActive = LeftMotor > 0.0f ? 1u : 0u;
-            diagnostics.HapticsLeftAmplitude = LeftMotor;
-            diagnostics.HapticsSequence = LeftMotor > 0.0f ? 1UL : 0UL;
-            return 0;
-        }
-        public void Reset() { ResetCalls++; Profile = 0u; SixDofFlags = 0u; }
-    }
-
     private sealed class FlakyStopHapticsSink : INativeInputHapticsSink
     {
         public bool FailNextStop = false;
@@ -48,9 +26,9 @@ static class NativeInputPointerRayWiringChecks
     public static void Run(Action<bool, string> assert)
     {
         var routing = new NativeInputRoutingConfig { Profile = NativeInputRoutingProfile.GamepadFirst };
-        var transport = new FakeAbiTransport();
+        var transport = new RecordingTransport();
         var bridge = new NativeInputCoordinatorBridge(true, transport);
-        var ctrlSource = new FakeTriggerControllerSource();
+        var ctrlSource = new FakeControllerSource();
 
         // 1. Disabled opt-in allocates 0 B and returns false without attaching.
         var noSixDofHost = new NativeInputRuntimeHost(routing, bridge, ctrlSource, null, null);
@@ -145,10 +123,14 @@ static class NativeInputPointerRayWiringChecks
         // Press again with active haptics, then test retryable TryShutdownHostPreservingPointerRelease
         // (first stop throws -> host retained & terminal JustReleased preserved -> second retry succeeds,
         // nulls host ref, and ReadPointerRayState still exposes preserved terminal JustReleased).
-        transport.LeftMotor = 0.5f;
+        transport.HapticsActive = 1;
+        transport.Sequence = 1;
+        transport.LeftAmp = .5f;
         ctrlSource.RightTrigger = 0.90f;
         vrHost.Tick(0.011f, true, NativeInputSixDofFlags.None);
-        transport.LeftMotor = 0.0f;
+        transport.HapticsActive = 0;
+        transport.Sequence = 0;
+        transport.LeftAmp = 0;
         assert(vrHost.LastPointerRayState.Pressed, "Precondition: pressed before retryable teardown");
         flakySink.FailNextStop = true;
         NativeInputRuntimeHost vrRef = vrHost;
