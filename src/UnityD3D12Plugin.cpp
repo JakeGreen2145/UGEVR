@@ -108,6 +108,7 @@ struct PassSession {
         uint64_t fenceValue{};
     } casSlots[8]{};
     bool casFailed{};
+    bool casFrameFailed{};
     explicit PassSession(const UnityRecording& binding)
         : ham(binding.device.Get(), binding.fence.Get()),
           cas(binding.device.Get(), binding.fence.Get()),
@@ -236,10 +237,14 @@ void UNITY_INTERFACE_API RenderPass(int id, void* data) {
                 }
             }
         }
-        if (!ok) passes->casFailed = true;
+        if (!ok) {
+            passes->casFailed = true;
+            passes->casFrameFailed = true;
+        }
     } else if (!current || !passes->cas.RecordPair(list.Get(), job.pair, job.sharpness,
                                                    job.leftFlags, job.rightFlags, next)) {
         passes->casFailed = true;
+        passes->casFrameFailed = true;
     }
 }
 
@@ -884,7 +889,9 @@ bool UNITY_INTERFACE_API UgevrD3D12CasIsAvailable() {
 
 bool UNITY_INTERFACE_API UgevrD3D12CasFailed() {
     std::lock_guard lock(mutex);
-    return passes != nullptr && passes->casFailed;
+    if (!passes || !passes->casFrameFailed) return false;
+    passes->casFrameFailed = false;
+    return true;
 }
 
 RenderRequest UNITY_INTERFACE_API UgevrD3D12CasQueuePair(const Stereo* pair, float sharpness,

@@ -81,6 +81,8 @@ public:
     LiveSpaceWarp(ID3D12Device* graphics, ID3D12CommandQueue* direct, uint32_t w, uint32_t h)
         : device(graphics), queue(direct), width(w), height(h), bridge(graphics, {true, true}) {}
 
+    bool AllocationFailed() const noexcept { return failed; }
+
     bool Bind(XrSession session, const openxr::D3D12SessionDispatch& xr) noexcept override {
         boundSession = session;
         dispatch = xr;

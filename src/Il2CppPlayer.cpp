@@ -48,7 +48,7 @@ struct Player {
     UgevrIl2CppPerformanceResultC perfResult{};
     int lastFrame = -1;
     bool initialized = false, active = false, stopped = false, retainTilt = false;
-    bool wantDynamicRes = true, wantVrs = true, wantSpaceWarp = false;
+    bool wantDynamicRes = true;
     char version[32]{}, unitsText[32]{"1"}, scale[24]{"auto"};
     float units = 1;
     uint32_t width = 0, height = 0;
@@ -74,11 +74,6 @@ struct Player {
         bool canonicalSet = false;
         wantDynamicRes = ReadFlagEnv("UGEVR_SRP_DYNAMIC_RESOLUTION", true, &canonicalSet);
         if (!canonicalSet) wantDynamicRes = ReadFlagEnv("UGEVR_DYNRES_ENABLED", true);
-        wantVrs = ReadFlagEnv("UGEVR_D3D11_VRS", true) && ReadFlagEnv("UGEVR_D3D12_VRS", true);
-        char warpEnv[32]{};
-        const DWORD wn = GetEnvironmentVariableA("UGEVR_OPENXR_SPACE_WARP", warpEnv, static_cast<DWORD>(sizeof(warpEnv)));
-        if (wn && wn < sizeof(warpEnv))
-            wantSpaceWarp = !_stricmp(warpEnv, "1") || !_stricmp(warpEnv, "true") || !_stricmp(warpEnv, "auto");
         wchar_t directory[32768]{};
         auto n = GetEnvironmentVariableW(L"UGEVR_SESSION_DIRECTORY", directory, 32768);
         if (n && n < 32768 && GetEnvironmentVariableA("UGEVR_SESSION_ID", run, 37) == 36 &&
@@ -368,7 +363,7 @@ struct Player {
             }
         }
         if (!started) {
-            started = transport.Start(graphicsApi, issue, motion.enabled, wantSpaceWarp);
+            started = transport.Start(graphicsApi, issue, motion.enabled, false);
             if (!started) { Stop("Native VR runtime or Unity graphics plugin unavailable"); return; }
         }
         LARGE_INTEGER nowStamp{};
@@ -419,23 +414,23 @@ struct Player {
         ext.structSize = sizeof(ext);
         ext.abiVersion = frame.abiVersion;
         ext.scheduleUser = overlay ? &*ui : nullptr;
-        ext.upscalerMode = UgevrIl2CppUpscaler_Auto;
-        ext.dynamicResolutionEnabled = (wantDynamicRes && !transport.bootstrap && !wantSpaceWarp) ? 1u : 0u;
+        ext.upscalerMode = UgevrIl2CppUpscaler_Bilinear;
+        // Enable adaptive dynamic resolution only on OpenVR D3D11 where scaled eye
+        // textures submit directly without violating fixed OpenXR/D3D12 swapchain extents.
+        ext.dynamicResolutionEnabled = (!transport.d3d12 && transport.backend == Backend::OpenVR &&
+                                        wantDynamicRes && !transport.bootstrap) ? 1u : 0u;
         ext.minScale = 0.85f;
         ext.maxScale = 1.0f;
         ext.targetRefreshHz = 90.0f;
         ext.lastFrameTimeMs = lastFrameTimeMs;
-        ext.spaceWarpEnabled = (wantSpaceWarp && !transport.bootstrap) ? 1u : 0u;
-        ext.d3d12VrsEnabled = (transport.d3d12 && wantVrs && !transport.bootstrap) ? 1u : 0u;
         ext.result = &perfResult;
 
         UgevrIl2CppPerformanceOptionsC options{};
         options.structSize = sizeof(options);
         options.abiVersion = frame.abiVersion;
         options.eyeScale = 1.0f;
-        options.foveatedRendering = UGEVR_IL2CPP_PERFORMANCE_EXTENDED |
-            ((!transport.d3d12 && wantVrs && !transport.bootstrap) ? 2u : 0u);
-        options.d3d11 = (!transport.d3d12 && !transport.bootstrap) ? 1u : 0u;
+        options.foveatedRendering = UGEVR_IL2CPP_PERFORMANCE_EXTENDED;
+        options.d3d11 = 0u;
         options.scheduleUser = &ext;
         options.scheduleEye = overlay ? reinterpret_cast<void*>(ScreenUi::Composite) : nullptr;
         auto status = UgevrIl2Cpp_RenderStereoFrameWithPerformance(&frame, &options, &result);

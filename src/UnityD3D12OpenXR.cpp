@@ -439,8 +439,15 @@ void XRState::RenderStep(UnityAdapter* adapter, int id, const Stereo& pair, uint
         source.eyes = {queue, pair.left, pair.right};
         if (snapshots.frame.generation) {
             if (!warp || !warp->Submit(snapshots, source.extensions)) {
-                report.transfer = Result::InvalidTexture;
-                return Stop();
+                if (warp && warp->AllocationFailed()) {
+                    // Lazy auxiliary swapchain creation failed on first engagement:
+                    // drop SpaceWarp and preserve ordinary color-only stereo submission.
+                    source.extensions = {};
+                    warp.reset();
+                } else {
+                    report.transfer = Result::InvalidTexture;
+                    return Stop();
+                }
             }
             held = {};
             snapshots = {};
