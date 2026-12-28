@@ -32,9 +32,35 @@ The desktop may show a stale image during continuous stereo. For a live OpenVR
 orientation. A refused or failed copy leaves the next scene draw enabled.
 The [profile override](profiles.md#saved-spectator-output) takes effect at launch.
 
+## Unified performance preset
+
+`Rendering.PerformancePreset` (overridable via `UGEVR_PERFORMANCE_PRESET`,
+failing closed to `Custom` on invalid values) coordinates foveated rendering,
+SRP stereo reuse, dynamic resolution, VR quality caps, and Unity 6 HDRP VR
+mode in one setting without modifying saved per-feature config keys:
+
+| Profile | Foveated VRS | SRP Coordinator / Reuse / Single-Context (non-Frame SRP) | Dynamic Resolution | `VrQualityPreset` | Desktop Unity 6 `HdrpVrPerformanceMode` |
+| --- | --- | --- | --- | --- | --- |
+| `Custom` | Per-key config | Per-key config | Per-key config | Per-key config | Per-key config |
+| `Auto` (default) | `Balanced` (opaque-only on desktop D3D11; `Off` on D3D12/ARM64 Frame) | Enabled (skipped when Steam Frame `HdrpSinglePassStereo`/`HdrpSharedStereoCull` is active) | Off | `Off` | `Off` (preserves `PerformanceLite` on ARM64 Steam Frame) |
+| `Quality` | `Conservative` (opaque-only) | Enabled (skipped when Steam Frame HDRP route is active) | Off | `Off` | `Off` |
+| `Balanced` | `Balanced` (opaque-only) | Enabled (skipped when Steam Frame HDRP route is active) | Off (`0.85` min-scale floor if opted in) | `Balanced` | `Balanced` |
+| `Performance` | `Performance` (extended alpha/post-FX) | Enabled (skipped when Steam Frame HDRP route is active) | Enabled (`0.70–1.0`) | `Performance` | `Performance` |
+
+Precedence is deterministic:
+1. Explicit `UGEVR_*` environment variables (`UGEVR_D3D11_VRS`, `UGEVR_D3D12_VRS`, `UGEVR_VRS_EXTENDED_PASSES`, `UGEVR_SRP_*`, `UGEVR_DYNRES_ENABLED`, `UGEVR_DYNRES_MIN_SCALE`, `UGEVR_HDRP_VR_PERFORMANCE_MODE`, `UGEVR_FRAME_STANDALONE`) always win.
+2. Explicit user-modified per-feature config keys always win over the unified preset.
+3. The unified preset supplies coordinated defaults for untouched keys and logs one startup summary line: `PERFORMANCE_PRESET profile=... ffr=... ffrExtended=... srpReuse=... singleContext=... dynRes=... hdrpMode=... frameArm64=...`.
+
 ## Renderer integration
 
-Enable `Rendering.EnableSrpCoordinator` and `Rendering.EnableSrpStereoReuse`
+Under the default `Rendering.PerformancePreset = Auto` (as well as `Quality`,
+`Balanced`, and `Performance`), `EnableSrpCoordinator`, `EnableSrpStereoReuse`,
+and `SrpSingleContextStereo` are enabled automatically on supported URP and
+HDRP pipelines unless Steam Frame's `HdrpSinglePassStereo` or
+`HdrpSharedStereoCull` route is active (preventing double Harmony patching on
+Unity 6 HDRP). Under `PerformancePreset = Custom`, enable
+`Rendering.EnableSrpCoordinator` and `Rendering.EnableSrpStereoReuse`
 (or set `UGEVR_SRP_STEREO_REUSE=1` with the coordinator enabled) to request
 both reuse paths. `UGEVR_SRP_STEREO_REUSE=0` disables both. With reuse enabled,
 set `UGEVR_SRP_SHARED_CULLING=0` or `UGEVR_SRP_SHADOW_REUSE=0` to opt out

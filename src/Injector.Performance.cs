@@ -16,6 +16,8 @@ public partial class Injector
     bool configuredDynamic, performancePaused, resumePerformance, renderingPair, releaseEyesPending;
     partial void ResetOpenVrEyeTextureBounds();
 
+    partial void ApplyUnifiedPerformancePreset(ref bool dynamicRes, ref float minScale, ref VrQualityPreset qualityPreset);
+
     void InitializePerformancePresets()
     {
         if (performancePresets != null) return;
@@ -29,16 +31,17 @@ public partial class Injector
         configuredDynamic = dynamicSetting.Value;
         configuredUpscaler = dynamicUpscalerSetting.Value;
         configuredSharpness = DynamicResolutionUpscalerConfig.ClampSharpness(dynamicSharpnessSetting.Value);
-        var options = VrPerformanceConfig.Resolve(
-            configuredDynamic,
-            Config.Bind("Rendering", "DynamicResolutionMinScale", .7f,
-                "Lower eye scale limit (0.5 to 1, capped at the maximum).").Value,
-            Config.Bind("Rendering", "DynamicResolutionMaxScale", 1f,
-                "Upper eye scale limit (0.5 to 1.5). Values above 1 allow supersampling.").Value,
-            Config.Bind("Rendering", "VrQualityPreset", VrQualityPreset.Off,
-                "Reversible Built-in quality caps or SRP scale preset. UGEVR_SRP_QUALITY_PRESET=1 defaults to Balanced, 0 disables presets.").Value,
-            Config.Bind("Rendering", "TargetFrameRateHz", 0f,
-                "Stereo frame budget in Hz (45 to 240). Zero uses runtime refresh, falling back to 90 Hz.").Value);
+        bool effectiveDynamic = configuredDynamic;
+        float minScale = Config.Bind("Rendering", "DynamicResolutionMinScale", .7f,
+            "Lower eye scale limit (0.5 to 1, capped at the maximum).").Value;
+        float maxScale = Config.Bind("Rendering", "DynamicResolutionMaxScale", 1f,
+            "Upper eye scale limit (0.5 to 1.5). Values above 1 allow supersampling.").Value;
+        VrQualityPreset quality = Config.Bind("Rendering", "VrQualityPreset", VrQualityPreset.Off,
+            "Reversible Built-in quality caps or SRP scale preset. UGEVR_SRP_QUALITY_PRESET=1 defaults to Balanced, 0 disables presets.").Value;
+        float targetHz = Config.Bind("Rendering", "TargetFrameRateHz", 0f,
+            "Stereo frame budget in Hz (45 to 240). Zero uses runtime refresh, falling back to 90 Hz.").Value;
+        ApplyUnifiedPerformancePreset(ref effectiveDynamic, ref minScale, ref quality);
+        var options = VrPerformanceConfig.Resolve(effectiveDynamic, minScale, maxScale, quality, targetHz);
         if (!options.Enabled) return;
         readPerformanceRefresh = options.TargetHz == 0 && !openXRRequested;
         performanceRefreshHz = 0;

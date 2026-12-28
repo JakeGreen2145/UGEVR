@@ -285,20 +285,15 @@ public partial class Injector : BaseUnityPlugin
     void InitializeSrpCoordinator()
     {
         if (srpCoordinator != null) return;
-        bool reuse = Config.Bind("Rendering", "EnableSrpStereoReuse", false,
-            "Opt into URP/HDRP culling and shadow reuse. UGEVR_SRP_STEREO_REUSE=0 disables both.").Value;
-        bool enableSingleContextStereo = Config.Bind("Rendering", "SrpSingleContextStereo", true,
-            "Render both URP/HDRP stereo eyes inside one ScriptableRenderContext when EnableSrpCoordinator and EnableSrpStereoReuse are enabled. Overridden by UGEVR_SRP_SINGLE_CONTEXT_STEREO=1/0.").Value;
-        var srpConfig = SrpCoordinatorConfig.Resolve(
-            Config.Bind("Rendering", "EnableSrpCoordinator", false,
-                "Opt-in unified SRP stereo coordinator (dispatch chokepoint, Post-FX neutralization, shared culling, shadow reuse). Off by default.").Value,
-            Config.Bind("Rendering", "SrpNeutralizePostFx", true,
-                "Neutralize VR-breaking full-screen post-FX while EnableSrpCoordinator is active.").Value,
-            reuse || Config.Bind("Rendering", "SrpSharedStereoCulling", false,
-                "Requires a cull bridge. UGEVR_SRP_STEREO_REUSE=1 requests both reuse paths with the coordinator enabled.").Value,
-            reuse || Config.Bind("Rendering", "SrpStereoShadowReuse", false,
-                "Requires a shadow handoff and generation-only suppressor.").Value,
-            configSingleContextStereo: enableSingleContextStereo);
+        var preset = ResolveUnifiedPerformancePreset(emitLog: true);
+        var srpConfig = preset.FrameHdrpStereoRouteActive
+            ? SrpCoordinatorConfig.Disabled
+            : SrpCoordinatorConfig.Resolve(
+                preset.EnableSrpCoordinator,
+                preset.SrpNeutralizePostFx,
+                preset.SrpSharedStereoCulling,
+                preset.SrpStereoShadowReuse,
+                configSingleContextStereo: preset.SrpSingleContextStereo);
         if (srpConfig.Enabled)
         {
             bool isStacked = viewport!=null && viewport.Stacked;
