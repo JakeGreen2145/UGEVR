@@ -279,99 +279,31 @@ namespace Ugevr.Il2Cpp
                     return finalStatus;
                 }
 
-                // Resolve and validate EVERY enabled DLL path BEFORE loading any native library.
-                string stereoPath = Path.Combine(options.PluginDirectory, StereoDllFileName);
-                if (!File.Exists(stereoPath))
+                // Preflight every enabled DLL before loading any. The first
+                // missing plugin identifies the subsystem reported to the caller.
+                string directory = options.PluginDirectory;
+                bool Resolve(Il2CppVrSubsystemMask subsystem, string file, out string path)
+                {
+                    path = null;
+                    if ((requestedMask & subsystem) == 0) return true;
+                    path = Path.Combine(directory, file);
+                    if (File.Exists(path)) return true;
+                    failedSubsys = subsystem;
+                    return false;
+                }
+
+                if (!Resolve(Il2CppVrSubsystemMask.Stereo, StereoDllFileName, out var stereoPath) ||
+                    !Resolve(Il2CppVrSubsystemMask.CanvasInput, CanvasInputDllFileName, out var ciPath) ||
+                    !Resolve(Il2CppVrSubsystemMask.CameraRig, CameraRigDllFileName, out var rigPath) ||
+                    !Resolve(Il2CppVrSubsystemMask.SceneDiscovery, SceneDiscoveryDllFileName, out var scenePath) ||
+                    !Resolve(Il2CppVrSubsystemMask.DepthTexture, DepthTextureDllFileName, out var depthPath) ||
+                    !Resolve(Il2CppVrSubsystemMask.AudioListener, AudioListenerDllFileName, out var audioPath) ||
+                    !Resolve(Il2CppVrSubsystemMask.TimePhysics, TimePhysicsDllFileName, out var timePath))
                 {
                     finalStatus = Il2CppVrBootstrapStatus.MissingNativeDll;
-                    failedSubsys = Il2CppVrSubsystemMask.Stereo;
                     result.Status = finalStatus;
                     result.FailedSubsystem = failedSubsys;
                     return finalStatus;
-                }
-
-                string ciPath = null;
-                if (options.EnableCanvasInput)
-                {
-                    ciPath = Path.Combine(options.PluginDirectory, CanvasInputDllFileName);
-                    if (!File.Exists(ciPath))
-                    {
-                        finalStatus = Il2CppVrBootstrapStatus.MissingNativeDll;
-                        failedSubsys = Il2CppVrSubsystemMask.CanvasInput;
-                        result.Status = finalStatus;
-                        result.FailedSubsystem = failedSubsys;
-                        return finalStatus;
-                    }
-                }
-
-                string rigPath = null;
-                if (options.EnableCameraRig)
-                {
-                    rigPath = Path.Combine(options.PluginDirectory, CameraRigDllFileName);
-                    if (!File.Exists(rigPath))
-                    {
-                        finalStatus = Il2CppVrBootstrapStatus.MissingNativeDll;
-                        failedSubsys = Il2CppVrSubsystemMask.CameraRig;
-                        result.Status = finalStatus;
-                        result.FailedSubsystem = failedSubsys;
-                        return finalStatus;
-                    }
-                }
-
-                string scenePath = null;
-                if (options.EnableSceneDiscovery)
-                {
-                    scenePath = Path.Combine(options.PluginDirectory, SceneDiscoveryDllFileName);
-                    if (!File.Exists(scenePath))
-                    {
-                        finalStatus = Il2CppVrBootstrapStatus.MissingNativeDll;
-                        failedSubsys = Il2CppVrSubsystemMask.SceneDiscovery;
-                        result.Status = finalStatus;
-                        result.FailedSubsystem = failedSubsys;
-                        return finalStatus;
-                    }
-                }
-
-                string depthPath = null;
-                if (options.EnableDepthTexture)
-                {
-                    depthPath = Path.Combine(options.PluginDirectory, DepthTextureDllFileName);
-                    if (!File.Exists(depthPath))
-                    {
-                        finalStatus = Il2CppVrBootstrapStatus.MissingNativeDll;
-                        failedSubsys = Il2CppVrSubsystemMask.DepthTexture;
-                        result.Status = finalStatus;
-                        result.FailedSubsystem = failedSubsys;
-                        return finalStatus;
-                    }
-                }
-
-                string audioPath = null;
-                if (options.EnableAudioListener)
-                {
-                    audioPath = Path.Combine(options.PluginDirectory, AudioListenerDllFileName);
-                    if (!File.Exists(audioPath))
-                    {
-                        finalStatus = Il2CppVrBootstrapStatus.MissingNativeDll;
-                        failedSubsys = Il2CppVrSubsystemMask.AudioListener;
-                        result.Status = finalStatus;
-                        result.FailedSubsystem = failedSubsys;
-                        return finalStatus;
-                    }
-                }
-
-                string timePath = null;
-                if (options.EnableTimePhysics)
-                {
-                    timePath = Path.Combine(options.PluginDirectory, TimePhysicsDllFileName);
-                    if (!File.Exists(timePath))
-                    {
-                        finalStatus = Il2CppVrBootstrapStatus.MissingNativeDll;
-                        failedSubsys = Il2CppVrSubsystemMask.TimePhysics;
-                        result.Status = finalStatus;
-                        result.FailedSubsystem = failedSubsys;
-                        return finalStatus;
-                    }
                 }
 
                 // Construct orchestrator (disposes any already-loaded DLLs internally on failure).
