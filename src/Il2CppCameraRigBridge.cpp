@@ -11,18 +11,6 @@ constexpr float kUnitQuatNormSqTolerance = 0.004f;
 constexpr float kPosVerifyTolerance = 1e-3f;
 constexpr float kQuatVerifyDotMin = 0.999f;
 
-bool SehCheckTransformSubclass(
-    const Il2CppRuntimeExports& exports,
-    Il2CppObject* obj,
-    Il2CppClass* transformClass,
-    bool* outIsSubclass) noexcept {
-    *outIsSubclass = false;
-    if (!obj || !transformClass || !exports.object_get_class) return false;
-    const auto result = SafeCheckSubclass(exports, obj, transformClass);
-    *outIsSubclass = result == SubclassCheckResult::Match;
-    return result != SubclassCheckResult::ReadFault;
-}
-
 bool SehProbeUnityMajorVersion(
     const Il2CppRuntimeExports& exports,
     Il2CppString* (*getVersionFn)(),
@@ -181,7 +169,7 @@ Il2CppRigStatus Il2CppCameraRigBridge::Initialize(
     diagnostics_.hasResolveIcallExport = (resolver != nullptr);
     diagnostics_.hasGcHandles = HasCapability(runtimeApi.Capabilities(), Il2CppRuntimeCapabilities::GcHandles);
 
-    (void)runtimeApi.FindClass("UnityEngine", "Transform", &transformClass_, "UnityEngine.CoreModule", false);
+    transformClass_ = runtimeApi.FindUnityClass("Transform");
     diagnostics_.hasTransformClass = (transformClass_ != nullptr);
 
     if (!resolver || !transformClass_) {
@@ -254,53 +242,18 @@ Il2CppRigStatus Il2CppCameraRigBridge::ValidateLiveNativePtr(
     *outNativePtr = nullptr;
     if (!transformObject) return Il2CppRigStatus::InvalidArgument;
     if (!api_ || !transformClass_) return Il2CppRigStatus::NotInitialized;
-
-    void* nativePtr = nullptr;
-    const Il2CppRuntimeStatus cachedSt = api_->TryReadCachedNativePtr(transformObject, &nativePtr);
-    if (cachedSt == Il2CppRuntimeStatus::ReadFault) {
-        ++diagnostics_.readFaults;
-        return Il2CppRigStatus::ReadFault;
-    }
-    if (cachedSt == Il2CppRuntimeStatus::NotUnityObject) {
-        return Il2CppRigStatus::InvalidObjectType;
-    }
-    if (cachedSt == Il2CppRuntimeStatus::DestroyedObject || !nativePtr) {
-        return Il2CppRigStatus::DestroyedObject;
-    }
-    if (cachedSt != Il2CppRuntimeStatus::Ok) {
-        return Il2CppRigStatus::InvalidArgument;
-    }
-    if (expectedNativePtr != nullptr && nativePtr != expectedNativePtr) {
-        return Il2CppRigStatus::DestroyedObject;
-    }
-
-    *outNativePtr = nativePtr;
-    return Il2CppRigStatus::Ok;
+    return ValidateTrackedObject<Il2CppRigStatus, false>(api_, diagnostics_.readFaults, transformObject,
+        nullptr, expectedNativePtr, outNativePtr);
 }
 
 Il2CppRigStatus Il2CppCameraRigBridge::ValidateTransform(
     Il2CppObject* transformObject,
     void** outNativePtr) noexcept {
-    void* nativePtr = nullptr;
-    const Il2CppRigStatus liveSt = ValidateLiveNativePtr(transformObject, nullptr, &nativePtr);
-    if (liveSt != Il2CppRigStatus::Ok) {
-        *outNativePtr = nullptr;
-        return liveSt;
-    }
-
-    bool isTransform = false;
-    if (!SehCheckTransformSubclass(api_->Exports(), transformObject, transformClass_, &isTransform)) {
-        ++diagnostics_.readFaults;
-        *outNativePtr = nullptr;
-        return Il2CppRigStatus::ReadFault;
-    }
-    if (!isTransform) {
-        *outNativePtr = nullptr;
-        return Il2CppRigStatus::InvalidObjectType;
-    }
-
-    *outNativePtr = nativePtr;
-    return Il2CppRigStatus::Ok;
+    *outNativePtr = nullptr;
+    if (!transformObject) return Il2CppRigStatus::InvalidArgument;
+    if (!api_ || !transformClass_) return Il2CppRigStatus::NotInitialized;
+    return ValidateTrackedObject<Il2CppRigStatus, true>(api_, diagnostics_.readFaults, transformObject,
+        transformClass_, nullptr, outNativePtr);
 }
 
 void* Il2CppCameraRigBridge::CallTarget(Il2CppObject* managedObj, void* nativePtr) const noexcept {

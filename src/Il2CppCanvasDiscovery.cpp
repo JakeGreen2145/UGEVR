@@ -138,8 +138,8 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::Initialize(
     diagnostics_.hasMarshalCallback = (marshalNativeObject != nullptr);
     diagnostics_.hasGcHandles = HasCapability(runtimeApi.Capabilities(), Il2CppRuntimeCapabilities::GcHandles);
 
-    (void)runtimeApi.FindClass("UnityEngine", "Canvas", &canvasClass_, "UnityEngine.UIModule", false);
-    (void)runtimeApi.FindClass("UnityEngine", "Camera", &cameraClass_, "UnityEngine.CoreModule", false);
+    canvasClass_ = runtimeApi.FindUnityClass("Canvas", "UnityEngine.UIModule");
+    cameraClass_ = runtimeApi.FindUnityClass("Camera");
     diagnostics_.hasCanvasClass = (canvasClass_ != nullptr);
     diagnostics_.hasCameraClass = (cameraClass_ != nullptr);
 
@@ -206,7 +206,7 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::ValidateManagedObject(
     if (!api_) return Il2CppCanvasStatus::NotInitialized;
 
     void* nativePtr = nullptr;
-    const Il2CppRuntimeStatus ptrStatus = api_->TryReadCachedNativePtr(obj, &nativePtr);
+    const Il2CppRuntimeStatus ptrStatus = api_->TryReadTypedNativePtr(obj, requiredClass, &nativePtr);
     if (ptrStatus == Il2CppRuntimeStatus::ReadFault) {
         ++diagnostics_.readFaults;
         return Il2CppCanvasStatus::ReadFault;
@@ -215,20 +215,6 @@ Il2CppCanvasStatus Il2CppCanvasDiscovery::ValidateManagedObject(
         return Il2CppCanvasStatus::DestroyedObject;
     }
     if (ptrStatus != Il2CppRuntimeStatus::Ok || !nativePtr) {
-        return Il2CppCanvasStatus::InvalidObjectType;
-    }
-
-    // Fail closed when required UnityEngine.Canvas / UnityEngine.Camera class metadata is missing.
-    if (!requiredClass) {
-        return Il2CppCanvasStatus::InvalidObjectType;
-    }
-
-    const SubclassCheckResult sub = SafeCheckSubclass(api_->Exports(), obj, requiredClass);
-    if (sub == SubclassCheckResult::ReadFault) {
-        ++diagnostics_.readFaults;
-        return Il2CppCanvasStatus::ReadFault;
-    }
-    if (sub != SubclassCheckResult::Match) {
         return Il2CppCanvasStatus::InvalidObjectType;
     }
 

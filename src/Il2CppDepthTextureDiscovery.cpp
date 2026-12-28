@@ -145,18 +145,10 @@ Il2CppDepthStatus Il2CppDepthTextureDiscovery::Initialize(
     size_t cachedPtrOffset = 0u;
     (void)runtimeApi.ResolveUnityObjectCachedPtrOffset(&cachedPtrOffset);
 
-    Il2CppClass* camCls = nullptr;
-    if (runtimeApi.FindClass("UnityEngine", "Camera", &camCls, "UnityEngine.CoreModule.dll", false) == Il2CppRuntimeStatus::Ok && camCls) {
-        cameraClass_ = camCls;
-        diagnostics_.hasCameraClass = true;
-    }
-
-    Il2CppClass* texCls = nullptr;
-    if (runtimeApi.FindClass("UnityEngine", "Texture", &texCls, "UnityEngine.CoreModule.dll", false) == Il2CppRuntimeStatus::Ok && texCls) {
-        textureClass_ = texCls;
-        diagnostics_.hasTextureClass = true;
-    }
-
+    cameraClass_ = runtimeApi.FindUnityClass("Camera");
+    textureClass_ = runtimeApi.FindUnityClass("Texture");
+    diagnostics_.hasCameraClass = cameraClass_ != nullptr;
+    diagnostics_.hasTextureClass = textureClass_ != nullptr;
     diagnostics_.hasGcHandles = HasCapability(runtimeApi.Capabilities(), Il2CppRuntimeCapabilities::GcHandles);
 
     IcallProbe probe(resolveIcall);

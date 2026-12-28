@@ -9,6 +9,18 @@ namespace {
 
 using namespace ugevr::il2cpp;
 
+// Exercise both the native subclass export and the stripped parent fallback.
+bool CheckTypedRead(Il2CppRuntimeApi& api, Il2CppObject* camera, void* expected) {
+    auto* component = api.FindUnityClass("Component");
+    auto* texture = api.FindUnityClass("RenderTexture");
+    void* native = nullptr;
+    if (!texture || api.TryReadTypedNativePtr(camera, component, &native) != Il2CppRuntimeStatus::Ok ||
+        native != expected) return false;
+    if (api.TryReadTypedNativePtr(camera, texture, &native) != Il2CppRuntimeStatus::NotUnityObject || native) return false;
+    native = expected;
+    return api.TryReadTypedNativePtr(camera, nullptr, &native) == Il2CppRuntimeStatus::NotUnityObject && !native;
+}
+
 bool CheckIcallSelection() {
     enum class Mode { Unknown, Direct2018To2023, Marshalled6000 };
     auto resolve = [](const char* name) -> void* {
@@ -133,6 +145,7 @@ int TestFullRuntime(HMODULE mod) {
     auto* liveCam = reinterpret_cast<Il2CppObject*>(ctrl.GetLiveCamera());
     auto* deadCam = reinterpret_cast<Il2CppObject*>(ctrl.GetDestroyedCamera());
     auto* plainObj = reinterpret_cast<Il2CppObject*>(ctrl.GetPlainObject());
+    if (!CheckTypedRead(api, liveCam, ctrl.GetNativeCameraSentinel())) return 120;
 
     void* nativePtr = nullptr;
     if (api.TryReadCachedNativePtr(liveCam, &nativePtr) != Il2CppRuntimeStatus::Ok ||
@@ -328,6 +341,7 @@ int TestStrippedExportsFallback(HMODULE mod) {
 
     auto* liveCam = reinterpret_cast<Il2CppObject*>(ctrl.GetLiveCamera());
     auto* plainObj = reinterpret_cast<Il2CppObject*>(ctrl.GetPlainObject());
+    if (!CheckTypedRead(api, liveCam, ctrl.GetNativeCameraSentinel())) return 120;
 
     void* nativePtr = nullptr;
     if (api.TryReadCachedNativePtr(liveCam, &nativePtr) != Il2CppRuntimeStatus::Ok ||

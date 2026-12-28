@@ -125,8 +125,8 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::Initialize(Il2CppRuntimeApi& runti
     }
 
     api_ = &runtimeApi;
-    (void)api_->FindClass("UnityEngine", "Transform", &transformClass_, "UnityEngine.CoreModule", false);
-    (void)api_->FindClass("UnityEngine", "GameObject", &gameObjectClass_, "UnityEngine.CoreModule", false);
+    transformClass_ = api_->FindUnityClass("Transform");
+    gameObjectClass_ = api_->FindUnityClass("GameObject");
 
     IcallProbe probe(resolver);
     const auto parent = probe.Probe("UnityEngine.Transform::GetParent");
@@ -189,12 +189,9 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::ValidateAndResolveTarget(
 
     if (handle.managedObject != nullptr) {
         void* nativePtr = nullptr;
-        const Il2CppRuntimeStatus ptrStatus = api_->TryReadCachedNativePtr(handle.managedObject, &nativePtr);
+        const Il2CppRuntimeStatus ptrStatus = api_->TryReadTypedNativePtr(handle.managedObject, transformClass_, &nativePtr);
         if (ptrStatus != Il2CppRuntimeStatus::Ok) {
             return ptrStatus;
-        }
-        if (!transformClass_ || SafeCheckSubclass(api_->Exports(), handle.managedObject, transformClass_) != SubclassCheckResult::Match) {
-            return Il2CppRuntimeStatus::NotUnityObject;
         }
         *outCallTarget = (abiMode_ == Il2CppHierarchyAbiMode::Marshalled6000)
             ? nativePtr
@@ -264,12 +261,9 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::WrapReturnedTransform(
 
     auto* managed = reinterpret_cast<Il2CppObject*>(rawReturn);
     void* nativePtr = nullptr;
-    const Il2CppRuntimeStatus status = api_->TryReadCachedNativePtr(managed, &nativePtr);
+    const Il2CppRuntimeStatus status = api_->TryReadTypedNativePtr(managed, transformClass_, &nativePtr);
     if (status != Il2CppRuntimeStatus::Ok) {
         return status;
-    }
-    if (!transformClass_ || SafeCheckSubclass(api_->Exports(), managed, transformClass_) != SubclassCheckResult::Match) {
-        return Il2CppRuntimeStatus::NotUnityObject;
     }
     outHandle->managedObject = managed;
     outHandle->nativePtr = nativePtr;
@@ -700,8 +694,7 @@ Il2CppRuntimeStatus Il2CppTransformHierarchy::ReadPose(
             } else {
                 auto* goObj = reinterpret_cast<Il2CppObject*>(go);
                 void* goNative = nullptr;
-                if (api_->TryReadCachedNativePtr(goObj, &goNative) == Il2CppRuntimeStatus::Ok && goNative &&
-                    gameObjectClass_ && SafeCheckSubclass(api_->Exports(), goObj, gameObjectClass_) == SubclassCheckResult::Match) {
+                if (api_->TryReadTypedNativePtr(goObj, gameObjectClass_, &goNative) == Il2CppRuntimeStatus::Ok) {
                     outPose->activeInHierarchy = (getActiveInHierarchy_(go) != 0u);
                     outPose->hasActiveState = true;
                 }

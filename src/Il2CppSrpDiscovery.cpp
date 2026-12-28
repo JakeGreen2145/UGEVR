@@ -240,16 +240,17 @@ Il2CppSrpDiscoveryStatus Il2CppSrpDiscovery::Initialize(
     marshalUser_ = marshalUser;
     diagnostics_.hasMarshalCallback = (marshalNativeObject_ != nullptr);
 
-    (void)api_->FindClass("UnityEngine.Rendering", "RenderPipelineAsset", &renderPipelineAssetClass_, "UnityEngine.CoreModule", false);
-    (void)api_->FindClass("UnityEngine.Rendering", "RenderPipeline", &renderPipelineClass_, "UnityEngine.CoreModule", false);
+    auto renderingClass = [&](const char* name) {
+        return api_->FindUnityClass(name, "UnityEngine.CoreModule", "UnityEngine.Rendering");
+    };
+    renderPipelineAssetClass_ = renderingClass("RenderPipelineAsset");
+    renderPipelineClass_ = renderingClass("RenderPipeline");
     diagnostics_.hasRenderPipelineAssetClass = (renderPipelineAssetClass_ != nullptr);
     diagnostics_.hasRenderPipelineClass = (renderPipelineClass_ != nullptr);
 
     // Optional managed static field fallback: RenderPipelineManager.s_CurrentPipeline
     if (HasCapability(api_->Capabilities(), Il2CppRuntimeCapabilities::StaticFields)) {
-        Il2CppClass* rpmClass = nullptr;
-        if (api_->FindClass("UnityEngine.Rendering", "RenderPipelineManager", &rpmClass, "UnityEngine.CoreModule", false) == Il2CppRuntimeStatus::Ok &&
-            rpmClass != nullptr) {
+        if (auto* rpmClass = renderingClass("RenderPipelineManager")) {
             if (api_->FindField(rpmClass, "s_CurrentPipeline", &currentPipelineStaticField_, false) != Il2CppRuntimeStatus::Ok) {
                 (void)api_->FindField(rpmClass, "<currentPipeline>k__BackingField", &currentPipelineStaticField_, false);
             }

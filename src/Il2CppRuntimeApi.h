@@ -158,6 +158,15 @@ public:
         const char* assemblyHint = nullptr,
         bool strictAssemblyHint = false) const noexcept;
 
+    // Engine modules can move between Unity versions. Prefer the known
+    // assembly, then search the remaining images for this exact type.
+    Il2CppClass* FindUnityClass(const char* name, const char* assembly = "UnityEngine.CoreModule",
+                               const char* ns = "UnityEngine") const noexcept {
+        Il2CppClass* result = nullptr;
+        FindClass(ns, name, &result, assembly);
+        return result;
+    }
+
     Il2CppRuntimeStatus FindField(
         Il2CppClass* klass,
         const char* fieldName,
@@ -183,6 +192,10 @@ public:
     Il2CppRuntimeStatus TryReadCachedNativePtr(
         Il2CppObject* object,
         void** outNativePtr) noexcept;
+
+    // A missing type must never silently turn a typed read into an untyped read.
+    Il2CppRuntimeStatus TryReadTypedNativePtr(
+        Il2CppObject* object, Il2CppClass* requiredClass, void** outNativePtr) noexcept;
 
     Il2CppRuntimeStatus IsUnityObjectAlive(
         Il2CppObject* object,
@@ -237,6 +250,8 @@ public:
     void DetachThread(Il2CppThread* thread) const noexcept;
 
 private:
+    Il2CppRuntimeStatus ReadNativePtr(
+        Il2CppObject* object, Il2CppClass* requiredClass, void** outNativePtr) noexcept;
     static bool AssemblyNameMatches(const char* imageName, const char* hint) noexcept;
     void RecomputeCapabilities() noexcept;
 

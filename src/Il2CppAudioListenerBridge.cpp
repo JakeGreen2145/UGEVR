@@ -266,20 +266,10 @@ Il2CppAudioStatus Il2CppAudioListenerBridge::Initialize(
     size_t cachedPtrOffset = 0u;
     (void)runtimeApi.ResolveUnityObjectCachedPtrOffset(&cachedPtrOffset);
 
-    Il2CppClass* listenerCls = nullptr;
-    if (runtimeApi.FindClass("UnityEngine", "AudioListener", &listenerCls, "UnityEngine.AudioModule.dll", false) == Il2CppRuntimeStatus::Ok &&
-        listenerCls) {
-        audioListenerClass_ = listenerCls;
-        diagnostics_.hasAudioListenerClass = true;
-    }
-
-    Il2CppClass* xformCls = nullptr;
-    if (runtimeApi.FindClass("UnityEngine", "Transform", &xformCls, "UnityEngine.CoreModule.dll", false) == Il2CppRuntimeStatus::Ok &&
-        xformCls) {
-        transformClass_ = xformCls;
-        diagnostics_.hasTransformClass = true;
-    }
-
+    audioListenerClass_ = runtimeApi.FindUnityClass("AudioListener", "UnityEngine.AudioModule");
+    transformClass_ = runtimeApi.FindUnityClass("Transform");
+    diagnostics_.hasAudioListenerClass = audioListenerClass_ != nullptr;
+    diagnostics_.hasTransformClass = transformClass_ != nullptr;
     diagnostics_.hasGcHandles = HasCapability(runtimeApi.Capabilities(), Il2CppRuntimeCapabilities::GcHandles);
 
     // Probe Unity 6000 _Injected vs Unity 2018-2023 Direct icalls.
