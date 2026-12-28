@@ -36,7 +36,7 @@ public partial class Injector
 
     bool SupportsFlatDisplay(Camera camera)
     {
-        if (universal != null || highDefinition != null || !ViewmodelPass.BuiltIn ||
+        if (srpCamera != null || !ViewmodelPass.BuiltIn ||
             SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11 ||
             !CameraLifetime.DesktopCandidate(camera) || (viewport != null && viewport.Stacked) ||
             !DisplayTransitions.SupportsOverlayPresentation(quickHudPlacement ?? overlayPlacement) || overlaySettings.CaptureScreenCameraCanvases ||

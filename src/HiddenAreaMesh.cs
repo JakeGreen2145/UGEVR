@@ -9,7 +9,6 @@ namespace Ugevr
 {
     internal sealed class HiddenAreaMeshPass : IDisposable
     {
-        internal enum Pipeline { BuiltIn, Universal, HighDefinition }
         internal delegate int Reader(int eye, IntPtr pairs, int capacity, out int count, out ulong generation);
         [DllImport("UnityVRRenderBridge.dll", EntryPoint="UgevrReadHiddenAreaMesh", CallingConvention=CallingConvention.Cdecl)]
         static extern int OpenVr(int eye, IntPtr pairs, int capacity, out int count, out ulong generation);
@@ -45,7 +44,7 @@ namespace Ugevr
 
         readonly Eye[] eyes = { new Eye(), new Eye() };
         readonly Reader read;
-        readonly Pipeline pipeline;
+        readonly RenderPipelineKind pipeline;
         readonly bool enabled;
         readonly Action<string> logInfo;
         readonly Func<int, int, IntPtr> prepareNative;
@@ -61,7 +60,7 @@ namespace Ugevr
             CameraEvent.BeforeDepthTexture, CameraEvent.BeforeGBuffer, CameraEvent.BeforeForwardOpaque
         };
 
-        internal HiddenAreaMeshPass(bool openXr, bool enabled, Action<string> logInfo = null, Pipeline pipeline = Pipeline.BuiltIn)
+        internal HiddenAreaMeshPass(bool openXr, bool enabled, Action<string> logInfo = null, RenderPipelineKind pipeline = RenderPipelineKind.BuiltIn)
             : this(openXr ? new Reader(OpenXr) : new Reader(OpenVr), enabled, logInfo,
                 openXr ? null : new Func<int, int, IntPtr>(PrepareNative)) { this.pipeline = pipeline; }
 
@@ -211,12 +210,12 @@ namespace Ugevr
             {
                 if (!rendering || !expected || rendering.targetTexture != expected || !expected.IsCreated() ||
                     expected.depth <= 0 || expected.dimension != TextureDimension.Tex2D ||
-                    (pipeline == Pipeline.BuiltIn && !ViewmodelPass.BuiltIn) ||
+                    (pipeline == RenderPipelineKind.BuiltIn && !ViewmodelPass.BuiltIn) ||
                     !Prepare(eyes[index], index, expected)) return default(Scope);
                 active = eyes[index];
                 camera = rendering;
                 target = expected;
-                if (pipeline == Pipeline.BuiltIn)
+                if (pipeline == RenderPipelineKind.BuiltIn)
                 {
                     for (int i = 0; i < Events.Length; ++i)
                     {

@@ -7,10 +7,10 @@ using Scheduler = Ugevr.OpenXRD3D11Scheduler;
 
 namespace Ugevr
 {
+    internal enum RenderPipelineKind { BuiltIn, Universal, HighDefinition }
     internal sealed class HiddenAreaMeshPass : IDisposable
     {
-        internal enum Pipeline { BuiltIn, Universal, HighDefinition }
-        internal HiddenAreaMeshPass(bool xr, bool enabled, Action<string> log = null, Pipeline pipeline = Pipeline.BuiltIn) {}
+        internal HiddenAreaMeshPass(bool xr, bool enabled, Action<string> log = null, RenderPipelineKind pipeline = RenderPipelineKind.BuiltIn) {}
         internal struct Scope : IDisposable { public void Dispose() {} }
         internal Scope Begin(Camera camera, RenderTexture target, int index) { return new Scope(); }
         public void Dispose() {}

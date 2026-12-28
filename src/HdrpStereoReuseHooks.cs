@@ -934,7 +934,7 @@ namespace Ugevr
             var atlasBlurField = FindFieldInHierarchy(cascadeAtlasField.FieldType, "m_BlurAlgorithm");
             getAtlasShadowRequestsList = SrpReflection.TryBindFieldGetter<object>(atlasReqsField);
             getAtlasUseSharedTexture = SrpReflection.TryBindFieldGetter<bool>(atlasSharedField);
-            getAtlasBlurAlgorithm = CompileIntOrEnumFieldGetter(atlasBlurField);
+            getAtlasBlurAlgorithm = SrpReflection.TryBindIntOrEnumField(atlasBlurField);
             getAtlasWidth = BindIntPropertyOrFieldGetter(cascadeAtlasField.FieldType, "width");
             getAtlasHeight = BindIntPropertyOrFieldGetter(cascadeAtlasField.FieldType, "height");
             if (getAtlasShadowRequestsList == null || getAtlasUseSharedTexture == null ||
@@ -1527,19 +1527,6 @@ namespace Ugevr
             return null;
         }
 
-        static Func<object, int> CompileIntOrEnumFieldGetter(FieldInfo field)
-        {
-            if (field == null || field.IsStatic) return null;
-            var type = field.FieldType;
-            if (type != typeof(int) && (!type.IsEnum || Enum.GetUnderlyingType(type) != typeof(int))) return null;
-            return SrpReflection.TryCompile<Func<object, int>>("Ugevr_GetIntField_" + field.Name, il =>
-            {
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, field.DeclaringType);
-                il.Emit(OpCodes.Ldfld, field);
-            });
-        }
-
         static Func<object, int> BindIntPropertyOrFieldGetter(Type type, string name)
         {
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
@@ -1694,7 +1681,7 @@ namespace Ugevr
             var type = field.FieldType.GetElementType();
             var light = SrpReflection.TryBindFieldGetter<int>(type.GetField("lightIndex", flags));
             var slot = SrpReflection.TryBindFieldGetter<int>(type.GetField("shadowIndex", flags));
-            var map = CompileIntOrEnumFieldGetter(type.GetField("shadowMapType", flags));
+            var map = SrpReflection.TryBindIntOrEnumField(type.GetField("shadowMapType", flags));
             if (light == null || slot == null || map == null) return null;
 
             // HDRP 14 requires all three flags. Older versions may expose a subset.

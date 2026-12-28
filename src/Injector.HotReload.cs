@@ -155,7 +155,7 @@ public partial class Injector
         {
             ReportMeters("Rendering_OverlayPlaneDistanceMeters",overlaySettings.OverlayPlaneMeters);
             ReportMeters("Rendering_OverlayPanelWidthMeters",overlaySettings.OverlayWidthMeters);
-            if (universal==null && highDefinition==null && ViewmodelPass.BuiltIn && !overlaySettings.DepthSlice &&
+            if (srpCamera == null && ViewmodelPass.BuiltIn && !overlaySettings.DepthSlice &&
                 !overlaySettings.CopyPanelOnly && overlaySettings.PanelClipping==UiPanelClipping.None)
                 values["Rendering_OverlayFollow"]=(quickHudPlacement ?? overlayPlacement)?.Fixed==true ? "fixed" : "head";
         }

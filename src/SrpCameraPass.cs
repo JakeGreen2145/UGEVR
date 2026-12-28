@@ -6,21 +6,21 @@ namespace Ugevr
 {
     // Unity 2017 must load the plugin without linking ScriptableRenderContext.
     // Bind the concrete context type once when the user selects an SRP route.
-    internal abstract class SrpCameraPass
+    internal abstract class SrpCameraPass : ISrpDesktopPass, IDisposable
     {
         readonly string name, assetType;
         readonly SrpEventPair events;
-        protected readonly Func<object> getCurrentPipeline;
+        readonly Func<object> getCurrentPipeline;
         protected readonly Type additional;
-        protected Type cachedPipelineAssetType;
+        Type cachedPipelineAssetType;
         protected Camera rendering, overlay;
         protected RenderTexture target;
         protected Matrix4x4 view, projection;
-        protected float near, far;
+        float near, far;
         protected object asset;
         // OpenXR can render a different camera (HDRP history) from the
         // predicted view. Check the actual rendering camera at both callbacks.
-        internal Camera ExpectedOpenXrView { get; set; }
+        Camera expectedView;
         EyeView evidence;
         int phase;
         bool changed;
@@ -65,25 +65,74 @@ namespace Ugevr
             return pipeline;
         }
 
-        protected void RequireIdle()
+        internal virtual SrpCameraStackClassifier Stack => null;
+        internal abstract RenderPipelineKind Pipeline { get; }
+        public virtual object SelectPair(RenderTexture left, RenderTexture right) => Select();
+        public abstract bool CanSuppressDesktop(Camera source, Camera child, object pipeline);
+        public virtual void Dispose() { }
+
+        // URP borrows the source while HDRP prepares a private history camera.
+        // Enter the coordinator only after copying any per-camera pipeline data.
+        internal void RenderEye(Camera source, EyeView sample, object pipeline, int eye, StereoFrameExecutor frame,
+            StereoDrawFeatures features, Matrix4x4 stableProjection, Camera child = null, Matrix4x4 childProjection = default,
+            Camera predicted = null)
         {
-            if (ReferenceEquals(rendering, null))
+            if (!ReferenceEquals(rendering, null))
             {
-                changed = false;
-                return;
+                changed = true;
+                throw new InvalidOperationException("Recursive " + name + " render.");
             }
-            changed = true;
-            throw new InvalidOperationException("Recursive " + name + " render.");
+            changed = false;
+            try
+            {
+                if (!source || !source.targetTexture || !ReferenceEquals(Select(), pipeline))
+                    throw new InvalidOperationException(name + " source, target or pipeline changed.");
+                expectedView = predicted;
+                target = source.targetTexture;
+                overlay = child;
+                view = source.worldToCameraMatrix;
+                projection = source.projectionMatrix;
+                Prepare(source, pipeline, eye);
+                asset = pipeline;
+                if (!(stableProjection[0, 0] > 0 && stableProjection[1, 1] > 0)) stableProjection = projection;
+                using (var lease = frame.BeginEye(eye, rendering, preparedCamera: !ReferenceEquals(rendering, source)))
+                {
+                    using (features.Begin(rendering, target, eye, stableProjection))
+                        DrawPrepared(sample, eye, lease, childProjection);
+                    lease.CommitLeftEyeIfAuthorized();
+                }
+            }
+            catch { Dispose(); throw; }
+            finally
+            {
+                try
+                {
+                    if (ReferenceEquals(rendering, source)) asset = null;
+                    else if (rendering) rendering.targetTexture = null;
+                }
+                finally
+                {
+                    rendering = overlay = expectedView = null;
+                    target = null;
+                    evidence = null;
+                }
+            }
         }
 
-        protected SrpEventPair ObserveRender(EyeView sample, RenderTexture expected)
+        protected abstract void Prepare(Camera source, object pipeline, int eye);
+        protected abstract void DrawPrepared(EyeView sample, int eye, SrpCoordinatorRuntimeHost.EyeLease lease,
+            Matrix4x4 childProjection);
+
+        protected void RenderObserved(EyeView sample)
         {
             phase = 0;
             evidence = sample;
-            target = expected;
             near = rendering.nearClipPlane;
             far = rendering.farClipPlane;
-            return events.Attach();
+            if (!Matches()) throw new InvalidOperationException(name + " eye changed during setup.");
+            using (events.Attach()) rendering.Render();
+            if (changed || phase != ExpectedEvents || !Matches())
+                throw new InvalidOperationException(name + " eye camera callbacks missing, nested or changed during render.");
         }
 
         static void ForwardCamera<T>(Action<Camera> callback, T context, Camera camera) => callback(camera);
@@ -109,7 +158,7 @@ namespace Ugevr
 
         bool Matches()
         {
-            var expected = ExpectedOpenXrView;
+            var expected = expectedView;
             if (!ReferenceEquals(expected, null) && (!expected || expected.targetTexture != target ||
                 expected.nearClipPlane != near || expected.farClipPlane != far ||
                 !UnityValue.ExactFiniteMatrixEqual(expected.projectionMatrix, projection) ||
@@ -123,18 +172,5 @@ namespace Ugevr
 
         protected abstract void ObserveBegin(Camera camera, EyeView sample);
         protected abstract bool MatchesPass();
-
-        protected void VerifyRender()
-        {
-            if (changed || phase != ExpectedEvents || !Matches())
-                throw new InvalidOperationException(name + " eye camera callbacks missing, nested or changed during render.");
-        }
-
-        protected void ReleaseRender()
-        {
-            rendering = overlay = null;
-            target = null;
-            evidence = null;
-        }
     }
 }

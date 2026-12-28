@@ -133,7 +133,7 @@ public partial class Injector
                 if (!Current) return false;
                 if (jitter != null) jitter.Verify();
                 if (owner.useEyeCullingMatrix) restore.VerifyEyeCulling();
-                if (stacked && owner.universal == null)
+                if (stacked && owner.srpCamera == null)
                 {
                     var child = owner.viewport.Viewmodel;
                     if (child == null) throw new InvalidOperationException("Selected viewmodel camera disappeared.");
@@ -217,23 +217,35 @@ public partial class Injector
             var features = new StereoDrawFeatures(mask, owner.vrsCamera);
             var shadows = owner.eyeShadows == null ? null : owner.eyeShadows.Begin(owner.unitsPerMeter, i);
             using (shadows)
+            {
+                if (owner.srpCamera != null)
+                {
+                    var child = stacked ? owner.viewport.Viewmodel : null;
+                    if (stacked && !child) throw new InvalidOperationException("Selected URP overlay disappeared.");
+                    owner.srpCamera.RenderEye(camera, eyeView, pairPipeline, i, frameExecutor, features, stableProjection,
+                        child, stacked ? EyeCameraProjection.Projection(optics[i], child.nearClipPlane, child.farClipPlane) : default);
+                }
+                else DrawBuiltIn(i, target, frameExecutor, features, stableProjection, separateUi);
+            }
+            if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 10 + 3 * i);
+            if (shadows != null && shadows.Overridden)
+                owner.Logger.LogWarning("Game changed shadow distance during eye rendering. Leaving game settings in control.");
+            if (captureAdmission.CaptureBeforeUi)
+                owner.Logger.LogInfo("EYE_SHADOW eye=" + i + " applied=" + (shadows == null ? "unchanged" : shadows.Applied.ToString(CultureInfo.InvariantCulture)) +
+                    " after=" + QualitySettings.shadowDistance.ToString(CultureInfo.InvariantCulture));
+        }
+
+        void DrawBuiltIn(int i, RenderTexture target, StereoFrameExecutor frameExecutor, StereoDrawFeatures features,
+            Matrix4x4 stableProjection, bool separateUi)
+        {
             using (taa == null ? default(StereoTaaHistory.Pass) : taa.BeginEye(i, owner.pairBeforeRenderProjection[i]))
             using (owner.eyeHdr == null ? default(EyeHdrOverride.Draw) : owner.eyeHdr.Begin(camera))
             using (var script = owner.singleViewScript == null ? default(SingleViewScript.Draw) : owner.singleViewScript.Begin(camera))
-            using (var srpEye = owner.highDefinition == null ? frameExecutor.BeginEye(i, camera) : default(SrpCoordinatorRuntimeHost.EyeLease))
+            using (var srpEye = frameExecutor.BeginEye(i, camera))
             {
-                using (owner.highDefinition == null ? features.Begin(camera, target, i, stableProjection) : default)
+                using (features.Begin(camera, target, i, stableProjection))
                 {
-                    if (owner.highDefinition != null) owner.highDefinition.Render(camera, eyeView, pairPipeline, i, frameExecutor, features, stableProjection);
-                    else if (owner.universal != null && stacked)
-                    {
-                        var child = owner.viewport.Viewmodel;
-                        if (child == null) throw new InvalidOperationException("Selected URP overlay disappeared.");
-                        owner.universal.RenderStack(camera, eyeView, pairPipeline, child,
-                            EyeCameraProjection.Projection(optics[i], child.nearClipPlane, child.farClipPlane), srpEye);
-                    }
-                    else if (owner.universal != null) owner.universal.Render(camera, eyeView, pairPipeline);
-                    else if (i == 0 && separateUi && captureAdmission.CaptureBeforeUi && owner.captureOpaqueLeft)
+                    if (i == 0 && separateUi && captureAdmission.CaptureBeforeUi && owner.captureOpaqueLeft)
                         owner.RenderWithOpaqueCapture(camera, overlays);
                     else if (overlays != null) overlays.RenderGameEye(i); else camera.Render();
                 }
@@ -253,12 +265,6 @@ public partial class Injector
                 if (srpEye.Active) srpEye.CommitLeftEyeIfAuthorized();
                 if (owner.outerTaa != null && captureAdmission.CaptureBeforeUi) owner.outerTaa.Observe(i);
             }
-            if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 10 + 3 * i);
-            if (shadows != null && shadows.Overridden)
-                owner.Logger.LogWarning("Game changed shadow distance during eye rendering. Leaving game settings in control.");
-            if (captureAdmission.CaptureBeforeUi)
-                owner.Logger.LogInfo("EYE_SHADOW eye=" + i + " applied=" + (shadows == null ? "unchanged" : shadows.Applied.ToString(CultureInfo.InvariantCulture)) +
-                    " after=" + QualitySettings.shadowDistance.ToString(CultureInfo.InvariantCulture));
         }
     }
 }

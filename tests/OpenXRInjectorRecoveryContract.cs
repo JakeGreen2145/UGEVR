@@ -34,7 +34,8 @@ namespace UnityEngine
 
 public partial class Injector : UnityEngine.Object
 {
-    readonly object universal = null, highDefinition = null;
+    sealed class CameraPass { internal RenderPipelineKind Pipeline { get; set; } }
+    readonly CameraPass srpCamera = null;
     readonly EngineCallbacks callbacks = new EngineCallbacks();
     string launchId = null, launchDirectory = null;
 
