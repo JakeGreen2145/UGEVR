@@ -19,10 +19,12 @@ public:
     [[nodiscard]] bool Open(PFN_xrGetInstanceProcAddr, PFN_xrDestroyInstance destroyExport);
     [[nodiscard]] bool Load(const wchar_t* trustedAbsoluteLoaderPath);
     [[nodiscard]] bool CreateSession(ID3D12Device*, ID3D12CommandQueue*, DXGI_FORMAT, unsigned flightSlots = 1);
+    [[nodiscard]] bool AttachProjection(std::shared_ptr<D3D12ProjectionProducer>) noexcept;
     [[nodiscard]] bool AttachInput(std::unique_ptr<SessionInput>) noexcept;
     [[nodiscard]] XrResult SampleInput(const Frame&) noexcept;
     [[nodiscard]] bool RequestExit(PFN_xrGetInstanceProcAddr) noexcept;
     [[nodiscard]] bool Poll();
+    [[nodiscard]] bool CheckExtent(bool& changed) const noexcept;
     [[nodiscard]] Report Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>&,
                                  bool* positionTracked = nullptr) noexcept;
     [[nodiscard]] D3D12StereoReport Finish(const Frame&, D3D12StereoSource*) noexcept;

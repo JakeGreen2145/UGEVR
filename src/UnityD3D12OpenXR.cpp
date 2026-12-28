@@ -1,14 +1,44 @@
 #include "UnityD3D12OpenXRState.h"
+#include "UnityD3D12SpaceWarp.h"
 
 namespace ugevr::d3d12 {
 namespace {
 constexpr int32_t absent = INT32_MIN;
 struct Source final : openxr::D3D12StereoSource {
     openxr::D3D12Eyes eyes;
+    openxr::D3D12ProjectionExtensions extensions{};
+    bool FillProjectionExtensions(const openxr::Frame& frame, openxr::D3D12ProjectionExtensions& out) noexcept override {
+        if (!extensions.enableSpaceWarp || extensions.frameDisplayTime != frame.displayTime) return false;
+        out = extensions;
+        return true;
+    }
     openxr::D3D12Eyes Render(const openxr::Frame&, const std::array<XrView, 2>&) noexcept override {
         return eyes;
     }
 };
+}
+
+static_assert(sizeof(XRSpaceWarpFrame) == 120);
+
+bool XRState::StageWarp(const XRSpaceWarpFrame& input, const Texture* eyes) noexcept {
+    const auto& id = report.frame;
+    if (!warp || !eyes || input.frame.generation != id.generation || input.frame.number != id.number ||
+        input.frame.displayTime != id.displayTime || input.verifiedHistory != 1 || input.reversed > 1 ||
+        input.encoding != depth::MotionVectorEncoding::SpaceWarpRgba16F ||
+        !(input.nearMeters > 0 && input.nearMeters < input.farMeters && std::isfinite(input.farMeters)) ||
+        input.sceneDraws[0] < 2 || input.sceneDraws[1] < 2) return false;
+    const auto& d = input.delta;
+    const auto norm = d.qx*d.qx + d.qy*d.qy + d.qz*d.qz + d.qw*d.qw;
+    if (!(norm > 1e-6f && std::isfinite(norm)) || d.frameSkip ||
+        !std::isfinite(d.px) || !std::isfinite(d.py) || !std::isfinite(d.pz)) return false;
+    ID3D12Resource* resources[]{input.depth[0], input.depth[1], input.motion[0], input.motion[1]};
+    for (unsigned i = 0; i < 4; ++i) {
+        if (!resources[i] || resources[i] == eyes[0].resource || resources[i] == eyes[1].resource) return false;
+        for (unsigned j = 0; j < i; ++j) if (resources[i] == resources[j]) return false;
+    }
+    snapshots = input;
+    for (unsigned i = 0; i < 4; ++i) held[i] = resources[i];
+    return true;
 }
 
 bool XRState::Prepare(XRStep next, const openxr::Frame* frame, const Texture* eyes) noexcept {
@@ -92,7 +122,10 @@ void XRState::Stop() noexcept {
     if (steam) steam->cache.Reset();
     if (instance) {
         // A failed destroy can leave live dispatch. Never retry it or release its lease.
-        if (report.destroyInstance != absent && report.destroyInstance != XR_SUCCESS) return;
+        if (report.destroyInstance != absent && report.destroyInstance != XR_SUCCESS) {
+            replacing = false;
+            return;
+        }
         // Fence retirement can retry Signal even after a Unity reset.
         if (!host.access(host.context, sessionQueue.Get(), report.frame, nullptr)) return;
         if (steam && steam->producer && !steam->producer->Releasable()) {
@@ -117,13 +150,34 @@ void XRState::Stop() noexcept {
             }
         }
         report.destroyInstance = instance->Status().destroyInstance.value_or(static_cast<XrResult>(absent));
-        if (report.destroyInstance != absent && report.destroyInstance != XR_SUCCESS) return;
+        if (report.destroyInstance != absent && report.destroyInstance != XR_SUCCESS) {
+            replacing = false;
+            return;
+        }
         if (steam) {
             const auto clean = [](int32_t code) { return code == absent || code == XR_SUCCESS; };
             if (!clean(steam->status.destroyInput) || !clean(report.destroyColor) ||
                 !clean(report.destroySpace) || !clean(report.destroySession)) return;
             steam->producer.reset();
         }
+        if (replacing) {
+            auto* final = instance->Session();
+            if (!final || !final->CleanForReplacement() || report.destroyInstance != XR_SUCCESS ||
+                instance->Status().failure || instance->Status().loaderError ||
+                (resize ? final->restart != openxr::Restart::None || final->failure.has_value() : !final->SessionLost())) {
+                replacing = false;
+                return;
+            }
+        }
+        if (auto* final = instance->Session()) {
+            if (final->projectionCleanup != XR_SUCCESS ||
+                final->destroyColor.value_or(XR_SUCCESS) != XR_SUCCESS ||
+                final->destroySpace.value_or(XR_SUCCESS) != XR_SUCCESS ||
+                final->destroySession.value_or(XR_SUCCESS) != XR_SUCCESS) return;
+        }
+        warp.reset();
+        held = {};
+        snapshots = {};
         instance.reset();
     }
     sessionQueue.Reset();
@@ -131,6 +185,32 @@ void XRState::Stop() noexcept {
 }
 
 void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t& counter) noexcept {
+    // Keep the Unity lease and the monotonically increasing XR generation.
+    // Only the serialized render callback can replace the underlying session.
+    if (replacing && (step == XRStep::Stop || report.phase == XRPhase::Closing ||
+        thread != GetCurrentThreadId() || !adapter || adapter->Check(id, generation) != Result::Ready ||
+        adapter->Queue() != sessionQueue.Get())) {
+        replacing = false;
+        Close();
+    }
+    if (replacing) Stop();
+    else RenderStep(adapter, id, pair, counter);
+    if (!replacing) return;
+    if (report.phase != XRPhase::Closed) {
+        // Reuse the ordinary fence pump while the old queue is retiring.
+        if (++drainTicks >= 120) { replacing = false; return; }
+        report.phase = XRPhase::Copying;
+        report.transfer = Result::Pending;
+        return;
+    }
+    replacing = false;
+    if (!adapter || adapter->Check(id, generation) != Result::Ready) return;
+    report = {};
+    number = 0;
+    if (Prepare(XRStep::Start, nullptr, nullptr)) RenderStep(adapter, id, {}, counter);
+}
+
+void XRState::RenderStep(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t& counter) noexcept {
     if (!thread) thread = GetCurrentThreadId();
     if (thread != GetCurrentThreadId()) return Close();
     if (report.phase == XRPhase::Closing) return Stop();
@@ -154,6 +234,12 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
                 !instance->CreateSession(adapter->Device(), queue, steam ? DXGI_FORMAT_UNKNOWN : DXGI_FORMAT_R8G8B8A8_UNORM,
                                          steam ? 2u : 1u))
                 return Stop();
+            if (!steam && instance->Status().depthEnabled && instance->Status().spaceWarpEnabled &&
+                ResolveDepthMotionSubmitEnabledFromEnv()) {
+                warp = std::make_shared<LiveSpaceWarp>(adapter->Device(), queue,
+                    instance->Status().width, instance->Status().height);
+                if (!instance->AttachProjection(warp)) return Stop();
+            }
             std::unique_ptr<openxr::EyeGaze> gaze;
             if (instance->Status().eyeGazeSupported) gaze.reset(new (std::nothrow) openxr::EyeGaze(host.get));
             if (steam) {
@@ -267,6 +353,14 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
         steam->status.originZ = origin.z;
         return true;
     };
+    auto recover = [&](bool changed = false) noexcept {
+        if (!steam && !replaced && (changed || instance->Session()->SessionLost()) &&
+            report.transfer != Result::DeviceLost && report.transfer != Result::SignalFailed) {
+            resize = changed;
+            replacing = replaced = true;
+        }
+        Stop();
+    };
     auto predict = [&](bool requestPrediction) noexcept {
         // Never predict across an unobserved LOCAL change or loss event.
         unsigned budget = 16;
@@ -274,7 +368,7 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
         if (!budget) return;
         const auto* session = instance->Session();
         if (session->stopped || session->draining ||
-            (report.frame.generation && report.frame.generation != session->generation)) return Stop();
+            (report.frame.generation && report.frame.generation != session->generation)) return recover();
         if (steam) {
             steam->status.state = session->state;
             steam->status.format = session->format;
@@ -284,6 +378,11 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
         report.frame.generation = session->generation;
         report.phase = XRPhase::Ready;
         if (!requestPrediction) return;
+        if (!steam) {
+            bool changed;
+            if (!instance->CheckExtent(changed)) return Stop();
+            if (changed) return recover(true);
+        }
         std::array<XrView, 2> views{};
         bool tracked = false;
         auto p = instance->Predict(session->generation, number, views, steam ? &tracked : nullptr);
@@ -294,7 +393,7 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
         report.end = p.end.value_or(absent);
         report.transfer = Result::Ready;
         for (int i = 0; i < 2; ++i) report.views[i] = {views[i].pose, views[i].fov};
-        if (p.teardownRequired) return Stop();
+        if (p.teardownRequired) return recover();
         if (p.outcome == openxr::Outcome::Predicted) {
             if (steam && session->state < XR_SESSION_STATE_VISIBLE) {
                 const auto empty = instance->Finish(p.frame, nullptr);
@@ -330,12 +429,23 @@ void XRState::Render(UnityAdapter* adapter, int id, const Stereo& pair, uint64_t
     } else if (step == XRStep::Finish || step == XRStep::Skip) {
         Source source;
         source.eyes = {queue, pair.left, pair.right};
+        if (snapshots.frame.generation) {
+            if (!warp || !warp->Submit(snapshots, source.extensions)) {
+                report.transfer = Result::InvalidTexture;
+                return Stop();
+            }
+            held = {};
+            snapshots = {};
+        }
         auto result = instance->Finish(report.frame, step == XRStep::Skip ? nullptr : &source);
         report.outcome = result.protocol.outcome;
         report.release = result.protocol.release.value_or(absent);
         report.end = result.protocol.end.value_or(absent);
         report.transfer = result.transfer.value_or(Result::Ready);
-        if (result.protocol.teardownRequired) return Stop();
+        if (result.protocol.teardownRequired) return recover();
+        // The color fence is ordered after the auxiliary copies. Without
+        // that fence, never expose Ready while snapshots might still be read.
+        if (source.extensions.enableSpaceWarp && report.transfer != Result::Queued) return Stop();
         report.phase = report.transfer == Result::Queued ? XRPhase::Copying : XRPhase::Ready;
     } else if (step == XRStep::ExitSteam) {
         if (!instance->RequestExit(host.get)) return Stop();

@@ -29,8 +29,8 @@ namespace Ugevr
         readonly Scheduler.RecordEyes recordOwnerEyes;
         readonly CameraLifetime selection;
         readonly TrackingOrigin origin = new TrackingOrigin();
-        readonly double scale;
-        readonly bool retainTilt;
+        double scale;
+        bool retainTilt;
         readonly IOpenXRSrpEyes srp;
         internal float NearLimitMeters { get; set; }
         internal float FarLimitMeters { get; set; }
@@ -247,12 +247,16 @@ namespace Ugevr
             PrepareEyeGaze(pair);
             PrepareMotion(pair);
             CheckLease(p);
+            eyes.SetTracking(scale, retainTilt);
             bool rendered = eyes.Render(pumpToken, p, pair);
             RequireRoute();
             CheckLease(p);
             if (!rendered) return false;
             pumpScheduled = p.Id;
-            FinishMotion();
+            FinishMotion(pair);
+            if (!selection.Valid(pumpToken)) return false;
+            RequireRoute();
+            CheckLease(p);
             CapturePose(pair);
             CaptureActions(p.Id);
             l = left;
@@ -268,7 +272,7 @@ namespace Ugevr
         // Erased in standalone and hosted copies without the Mono injector.
         partial void PrepareEyeGaze(OpenXRStereo pair);
         partial void PrepareMotion(OpenXRStereo pair);
-        partial void FinishMotion();
+        partial void FinishMotion(OpenXRStereo pair);
         partial void CapturePose(OpenXRStereo pair);
         partial void CheckActionCleanup(Host.Status final);
         partial void CaptureActions(OpenXRD3D11Handoff.Frame frame);
@@ -350,7 +354,7 @@ namespace Ugevr
     }
 
     // One main-thread producer per scheduler. The owner leases the pair through drain.
-    internal sealed class OpenXRBuiltInEyes : OpenXRPredictedCamera
+    internal sealed partial class OpenXRBuiltInEyes : OpenXRPredictedCamera
     {
         internal HiddenAreaMeshPass HiddenArea { get; set; }
         readonly Scheduler scheduler;
@@ -361,8 +365,8 @@ namespace Ugevr
 
         readonly CameraLifetime selection;
         readonly TrackingOrigin origin;
-        readonly double scale;
-        readonly bool retainTilt;
+        double scale;
+        bool retainTilt;
         readonly RenderTexture left, right;
         long activeSelectionToken;
         Prediction prediction;
@@ -382,6 +386,17 @@ namespace Ugevr
             this.left = left;
             this.right = right;
         }
+
+        internal void SetTracking(double units, bool tilt)
+        {
+            scale = units;
+            retainTilt = tilt;
+        }
+
+        partial void BeginHud(OpenXRStereo pair);
+        partial void BeforeHudEye(int index);
+        partial void DrawHudEye(int index, RenderTexture target);
+        partial void RestoreHud();
 
         internal Scheduler.Pass Pump(long selectionToken)
         {
@@ -435,7 +450,8 @@ namespace Ugevr
             if (leftPtr == IntPtr.Zero || rightPtr == IntPtr.Zero || leftPtr == rightPtr) return false;
             activeSelectionToken = token;
             prediction = p;
-            return RenderPair(source, pair, origin, scale, retainTilt, left, right, false);
+            try { return RenderPair(source, pair, origin, scale, retainTilt, left, right, false); }
+            finally { RestoreHud(); }
         }
 
         protected override bool PairCurrent(Camera source)
@@ -452,9 +468,10 @@ namespace Ugevr
         protected override void PreparePair(OpenXRStereo pair, float near, float far)
         {
 #if UGEVR_OPENXR_DEPTH
-            scheduler.BindDepth(pair.Id, left, right, near, far, scale);
+            scheduler.BindDepth(pair.Id, left, right, near, far, scale, Pipeline != null);
 #endif
             if (Pipeline != null) Pipeline.BeginPair(left, right);
+            else BeginHud(pair);
         }
 
 #if UGEVR_OPENXR_DEPTH
@@ -464,15 +481,20 @@ namespace Ugevr
         protected override bool TryRenderCustomEye(int index, RenderTexture target, StereoFrameExecutor frame)
         {
             if (Pipeline == null) return false;
+#if UGEVR_OPENXR_DEPTH
+            scheduler.PrepareSrpDepth(target);
+#endif
             Pipeline.Draw(selection.Current, eye, index, HiddenArea, VrsCamera, frame);
             return true;
         }
 
         protected override void RenderEye(int index, RenderTexture target, Matrix4x4 projection)
         {
+            BeforeHudEye(index);
             using (HiddenArea == null ? default(HiddenAreaMeshPass.Scope) : HiddenArea.Begin(eye, target, index))
             using (VrsCamera == null ? default(D3D11VrsCamera.Lease) : VrsCamera.Begin(eye, index, projection))
                 eye.Render();
+            DrawHudEye(index, target);
         }
     }
 }

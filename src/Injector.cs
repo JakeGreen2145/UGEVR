@@ -1718,9 +1718,9 @@ public partial class Injector : BaseUnityPlugin
             finally {if(camera!=null) camera.RemoveCommandBuffer(stage,copy);}
         }
     }
-    void RenderPanelRegion(OverlayCanvasScope overlays,int eye,bool canted,bool captureFull)
+    void RenderPanelRegion(OverlayCanvasScope overlays,int eye,bool canted,bool captureFull,RenderTexture xrTarget=null)
     {
-        var target=eyes[eye];
+        var target=xrTarget ?? eyes[eye];
         RenderTexture scratch=null;
         try
         {

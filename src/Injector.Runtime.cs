@@ -37,9 +37,17 @@ public partial class Injector
         try
         {
             PrepareDesktop();
-            if (!openXRRequested) UpdateOpenVr();
+            if (openXRRequested)
+            {
+                if (!stopXR && openXR != null) ReadOpenXrKeyboard();
+            }
+            else UpdateOpenVr();
         }
-        catch (Exception error) { Fail(error); }
+        catch (Exception error)
+        {
+            if (openXRRequested) FailStandalone(error);
+            else Fail(error);
+        }
         finally { callbacks.LeaveWork(); }
     }
 

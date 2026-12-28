@@ -290,6 +290,7 @@ HOST_API const char* UgevrXr11DepthWrite(void* token, int* left, int* right) noe
     case TransferResult::DepthIndex: return "depth-index";
     case TransferResult::DepthLayout: return "depth-layout";
     case TransferResult::DepthFormat: return "depth-format";
+    case TransferResult::DepthUnverified: return "SRP color-only or unverified resolved eye depth";
     case TransferResult::DepthConversion: return "depth-conversion";
     case TransferResult::DeviceLost: return "device-lost";
     case TransferResult::WrongDevice: return "color-device";
@@ -348,9 +349,9 @@ HOST_API int UgevrXr11QueueLinearRGBA8(void* token, const Frame* id, ID3D11Textu
     return ticket;
 }
 
-HOST_API int UgevrXr11QueueWithDepth(void* token, const Frame* id, ID3D11Texture2D* left,
+static int QueueDepth(void* token, const Frame* id, ID3D11Texture2D* left,
     ID3D11Texture2D* right, IUnknown* depthLeft, IUnknown* depthRight,
-    float nearMeters, float farMeters, uint32_t reversed) noexcept {
+    float nearMeters, float farMeters, uint32_t reversed, bool verifyResolved) noexcept {
     std::lock_guard lock(gate);
     auto h = Find(token);
     if (!id || !left || !right || !depthLeft || !depthRight || !h || h->busy || h->stopping || !h->depthEnabled ||
@@ -359,7 +360,7 @@ HOST_API int UgevrXr11QueueWithDepth(void* token, const Frame* id, ID3D11Texture
     if (FAILED(depthLeft->QueryInterface(IID_PPV_ARGS(&l))) ||
         FAILED(depthRight->QueryInterface(IID_PPV_ARGS(&r)))) return 0;
     const int ticket = h->bridge->Queue(*id, {left, right, EyeEncoding::LinearRGBA8,
-        {l.Get(), r.Get(), nearMeters, farMeters, reversed}});
+        {l.Get(), r.Get(), nearMeters, farMeters, reversed, verifyResolved}});
     if (ticket) {
 #ifdef UGEVR_OPENXR_ACTIONS
         h->actions.taken = {};
@@ -371,6 +372,18 @@ HOST_API int UgevrXr11QueueWithDepth(void* token, const Frame* id, ID3D11Texture
         h->depthFormats[1] = desc.Format;
     }
     return ticket;
+}
+
+HOST_API int UgevrXr11QueueWithDepth(void* token, const Frame* id, ID3D11Texture2D* left,
+    ID3D11Texture2D* right, IUnknown* depthLeft, IUnknown* depthRight,
+    float nearMeters, float farMeters, uint32_t reversed) noexcept {
+    return QueueDepth(token, id, left, right, depthLeft, depthRight, nearMeters, farMeters, reversed, false);
+}
+
+HOST_API int UgevrXr11QueueWithSrpDepth(void* token, const Frame* id, ID3D11Texture2D* left,
+    ID3D11Texture2D* right, IUnknown* depthLeft, IUnknown* depthRight,
+    float nearMeters, float farMeters, uint32_t reversed) noexcept {
+    return QueueDepth(token, id, left, right, depthLeft, depthRight, nearMeters, farMeters, reversed, true);
 }
 
 HOST_API int UgevrXr11Stop(void* token) noexcept {

@@ -61,6 +61,7 @@ struct InstanceCore {
     XrInstance instance{};
     XrSystemId system{};
     PFN_xrDestroyInstance destroy{};
+    PFN_xrEnumerateViewConfigurationViews views{};
     typename Graphics::Dispatch api{};
     bool requestDepth = false;
     bool depthEnabled = false;
@@ -203,7 +204,6 @@ struct InstanceCore {
         }
         PFN_xrGetSystem findSystem{};
         PFN_xrEnumerateViewConfigurations configurations{};
-        PFN_xrEnumerateViewConfigurationViews views{};
         PFN_xrEnumerateEnvironmentBlendModes blends{};
         if (!bind(destroy, "xrDestroyInstance") || !bind(findSystem, "xrGetSystem") ||
             !bind(configurations, "xrEnumerateViewConfigurations") ||

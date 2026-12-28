@@ -35,23 +35,7 @@ public partial class Injector
         {
             bool left = (pair.Left.Pressed & QuickStickClick) != 0;
             bool right = (pair.Right.Pressed & QuickMenuButton) != 0;
-            if (!left && !right) quickChordArmed = true;
-            if (left && right && quickChordArmed)
-            {
-                quickChordArmed = false;
-                toggle = true;
-            }
-            var hand = pair.Right;
-            quickControllerHeld = left || right || hand.Trigger > .2 ||
-                Math.Abs(hand.X) > .3 || Math.Abs(hand.Y) > .3;
-            if (!left && !right)
-            {
-                if (hand.Trigger >= .65) quickController = ControlledPanelNavigation.Submit;
-                else if (Math.Abs(hand.X) >= .7 && Math.Abs(hand.Y) <= .3)
-                    quickController = hand.X > 0 ? ControlledPanelNavigation.Right : ControlledPanelNavigation.Left;
-                else if (Math.Abs(hand.Y) >= .7 && Math.Abs(hand.X) <= .3)
-                    quickController = hand.Y > 0 ? ControlledPanelNavigation.Up : ControlledPanelNavigation.Down;
-            }
+            toggle |= ReadQuickController(left, right, pair.Right.X, pair.Right.Y, pair.Right.Trigger);
         }
         else quickChordArmed = false;
 
@@ -68,6 +52,33 @@ public partial class Injector
             return;
         }
         if (!genericPanelOpen) return;
+        ReadQuickKeyboard();
+    }
+
+    bool ReadQuickController(bool left, bool right, double x, double y, double trigger)
+    {
+        bool toggle = false;
+        if (!left && !right) quickChordArmed = true;
+        if (left && right && quickChordArmed)
+        {
+            quickChordArmed = false;
+            toggle = true;
+        }
+        quickControllerHeld = left || right || trigger > .2 ||
+            Math.Abs(x) > .3 || Math.Abs(y) > .3;
+        if (!left && !right)
+        {
+            if (trigger >= .65) quickController = ControlledPanelNavigation.Submit;
+            else if (Math.Abs(x) >= .7 && Math.Abs(y) <= .3)
+                quickController = x > 0 ? ControlledPanelNavigation.Right : ControlledPanelNavigation.Left;
+            else if (Math.Abs(y) >= .7 && Math.Abs(x) <= .3)
+                quickController = y > 0 ? ControlledPanelNavigation.Up : ControlledPanelNavigation.Down;
+        }
+        return toggle;
+    }
+
+    void ReadQuickKeyboard()
+    {
         if (KeyPressed(KeyCode.UpArrow, "up")) quickKeyboard = ControlledPanelNavigation.Up;
         else if (KeyPressed(KeyCode.DownArrow, "down")) quickKeyboard = ControlledPanelNavigation.Down;
         else if (KeyPressed(KeyCode.LeftArrow, "left")) quickKeyboard = ControlledPanelNavigation.Left;
@@ -93,6 +104,9 @@ public partial class Injector
     NativeInputLocomotionComfortController QuickComfort =>
         nativeInputHost != null && nativeInputHost.Active ? nativeInputHost.ComfortController : null;
 
+    Action saveQuickTracking = null;
+    Action<RigidPose> recenterQuickTracking = null;
+
     void RefreshQuickSettings()
     {
         var comfort = QuickComfort;
@@ -105,7 +119,8 @@ public partial class Injector
             "HUD DISTANCE  " + overlaySettings.OverlayPlaneMeters.ToString("0.00", CultureInfo.InvariantCulture) + " M",
             "HUD WIDTH  " + overlaySettings.OverlayWidthMeters.ToString("0.00", CultureInfo.InvariantCulture) + " M",
             "HUD PLACEMENT  " + ((quickHudPlacement ?? overlayPlacement)?.Fixed == true ? "FIXED" : "HEAD FOLLOW"),
-            session.QuickProfiles == null ? "PROFILES  UNAVAILABLE" : "REVIEW / APPLY / SAVE PROFILE",
+            saveQuickTracking != null ? "SAVE TRACKING SETTINGS" :
+                session.QuickProfiles == null ? "PROFILES  UNAVAILABLE" : "REVIEW / APPLY / SAVE PROFILE",
             "EXIT VR"
         };
     }
@@ -130,7 +145,8 @@ public partial class Injector
         switch ((QuickSetting)panel.QuickSettingsFocus)
         {
             case QuickSetting.Recenter:
-                if (submit) { RequestShortcutRecenter(); ApplyPoseShortcut(head, true); }
+                if (submit && recenterQuickTracking != null) recenterQuickTracking(head);
+                else if (submit) { RequestShortcutRecenter(); ApplyPoseShortcut(head, true); }
                 break;
             case QuickSetting.WorldScale:
                 units = (float)Math.Max(float.Epsilon, Math.Min(float.MaxValue,
@@ -155,7 +171,8 @@ public partial class Injector
                 quickHudPlacement = new OverlayPanelPlacement(fixedHud ? OverlayPanelFollow.HeadFollow : OverlayPanelFollow.Fixed);
                 break;
             case QuickSetting.Profiles:
-                if (submit && session.QuickProfiles != null)
+                if (submit && saveQuickTracking != null) saveQuickTracking();
+                else if (submit && session.QuickProfiles != null)
                 {
                     panel.OpenQuickSettingsProfile(panelTime, poseCommands);
                     session.QuickProfiles.Send("review");
@@ -173,8 +190,16 @@ public partial class Injector
         }
         if (units.HasValue || tilt.HasValue)
         {
-            session.ApplyQuickTracking(units, tilt, ref unitsPerMeter, ref retainGameTilt);
-            Publish(true);
+            if (saveQuickTracking != null)
+            {
+                if (units.HasValue) unitsPerMeter = units.Value;
+                if (tilt.HasValue) retainGameTilt = tilt.Value;
+            }
+            else
+            {
+                session.ApplyQuickTracking(units, tilt, ref unitsPerMeter, ref retainGameTilt);
+                Publish(true);
+            }
         }
         RefreshQuickSettings();
     }

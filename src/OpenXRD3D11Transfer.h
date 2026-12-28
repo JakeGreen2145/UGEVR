@@ -14,7 +14,7 @@ enum class EyeEncoding { Typed, LinearRGBA8 };
 enum class TransferResult {
     CopiesIssued, MissingInput, AliasedTexture, WrongDevice, UnsupportedLayout,
     UnsupportedSamples, UnsupportedFormat, FormatMismatch, SizeMismatch, DeviceLost, ConversionFailed,
-    DepthIndex, DepthLayout, DepthFormat, DepthConversion
+    DepthIndex, DepthLayout, DepthFormat, DepthConversion, DepthUnverified
 };
 
 // Per-generation resources only. No borrowed Unity or swapchain views survive Draw.

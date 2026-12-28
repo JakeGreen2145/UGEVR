@@ -29,6 +29,17 @@ namespace Ugevr
         }
 
         [StructLayout(LayoutKind.Sequential)]
+        internal struct XRSpaceWarpFrame
+        {
+            internal XRFrame Frame;
+            internal IntPtr DepthLeft, DepthRight, MotionLeft, MotionRight;
+            internal float NearMeters, FarMeters;
+            internal uint Reversed, LeftDraws, RightDraws, Encoding, VerifiedHistory;
+            internal float Qx, Qy, Qz, Qw, X, Y, Z;
+            internal uint FrameSkip;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
         internal struct XRStatus
         {
             internal XRFrame Frame;
@@ -48,6 +59,10 @@ namespace Ugevr
 
         [DllImport(Library, ExactSpelling = true)]
         static extern Request UgevrD3D12StartXRWithGaze(ulong generation, XRStep step, IntPtr host);
+
+        [DllImport(Library, ExactSpelling = true)]
+        static extern Request UgevrD3D12XRFinishWarp(ulong generation, ref XRFrame frame,
+            ref Stereo eyes, ref XRSpaceWarpFrame snapshots);
 
         // One session lease covers dispatch, callback context and both eye textures
         // through final drain. Do not overwrite eyes until Ready after a fence event.
@@ -98,7 +113,7 @@ namespace Ugevr
         }
 
         internal static bool AdvanceXR(XRStep step, XRFrame frame = default(XRFrame),
-            Texture left = default(Texture), Texture right = default(Texture))
+            Texture left = default(Texture), Texture right = default(Texture), XRSpaceWarpFrame? warp = null)
         {
             Enter();
             try
@@ -111,7 +126,11 @@ namespace Ugevr
                 using (var commands = new CommandBuffer())
                 {
                     var eyes = new Stereo { Left = left, Right = right };
-                    var request = UgevrD3D12XR(ownerGeneration, step, ref frame, ref eyes, IntPtr.Zero);
+                    if (warp.HasValue && step != XRStep.Finish) return false;
+                    var snapshots = warp.GetValueOrDefault();
+                    var request = warp.HasValue
+                        ? UgevrD3D12XRFinishWarp(ownerGeneration, ref frame, ref eyes, ref snapshots)
+                        : UgevrD3D12XR(ownerGeneration, step, ref frame, ref eyes, IntPtr.Zero);
                     return request.Callback != IntPtr.Zero && Schedule(commands, request);
                 }
             }
