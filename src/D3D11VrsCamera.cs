@@ -8,7 +8,8 @@ namespace Ugevr
     // Keep all signatures reachable from Built-in free of SRP-only Unity types.
     internal interface ID3D11VrsSrpDraws : IDisposable
     {
-        void Begin(Camera scene, RenderTexture eye, CommandBuffer enable, CommandBuffer restore, IntPtr callback, int ticket);
+        void Begin(Camera scene, RenderTexture eye, CommandBuffer enable, CommandBuffer restore, IntPtr callback, int ticket,
+            Camera ignoredSibling = null, bool alreadyBegun = false);
         void End();
     }
 
@@ -54,7 +55,7 @@ namespace Ugevr
         [MethodImpl(MethodImplOptions.NoInlining)]
         static ID3D11VrsSrpDraws CreateSrpDraws() => new D3D11VrsSrpDraws();
 
-        internal Lease Begin(Camera scene, int index, Matrix4x4 projection)
+        internal Lease Begin(Camera scene, int index, Matrix4x4 projection, Camera ignoredSibling = null, bool alreadyBegun = false)
         {
             if (disposed || ticket != 0 || !Host.IsAvailable) return default(Lease);
             try
@@ -86,7 +87,7 @@ namespace Ugevr
                 if (srp)
                 {
                     if (draws == null) draws = CreateSrpDraws();
-                    draws.Begin(scene, target, begin, end, callback, ticket);
+                    draws.Begin(scene, target, begin, end, callback, ticket, ignoredSibling, alreadyBegun);
                 }
                 else
                 {

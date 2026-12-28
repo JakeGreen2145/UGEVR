@@ -23,6 +23,7 @@ namespace Ugevr
         public const string EnvEnableShaderStateGuard = "UGEVR_SRP_SHADER_STATE_GUARD";
         public const string EnvEnableQualityPreset = "UGEVR_SRP_QUALITY_PRESET";
         public const string EnvEnableFoveationPolicy = "UGEVR_SRP_FOVEATION_POLICY";
+        public const string EnvSingleContextStereo = "UGEVR_SRP_SINGLE_CONTEXT_STEREO";
 
         public readonly bool Enabled;
         public readonly bool NeutralizePostFx;
@@ -41,6 +42,7 @@ namespace Ugevr
         public readonly bool EnableShaderGlobalStateGuard;
         public readonly bool EnableQualityPresetController;
         public readonly bool EnableFoveationPolicyAdapter;
+        public readonly bool SingleContextStereo;
 
         public SrpCoordinatorConfig(
             bool enabled,
@@ -57,7 +59,8 @@ namespace Ugevr
             bool enableProjectionParityGuard = false,
             bool enableShaderGlobalStateGuard = false,
             bool enableQualityPresetController = false,
-            bool enableFoveationPolicyAdapter = false)
+            bool enableFoveationPolicyAdapter = false,
+            bool singleContextStereo = false)
         {
             Enabled = enabled;
             NeutralizePostFx = enabled && neutralizePostFx;
@@ -74,6 +77,7 @@ namespace Ugevr
             EnableShaderGlobalStateGuard = enabled && enableShaderGlobalStateGuard;
             EnableQualityPresetController = enabled && enableQualityPresetController;
             EnableFoveationPolicyAdapter = enabled && enableFoveationPolicyAdapter;
+            SingleContextStereo = enabled && singleContextStereo && (SharedStereoCulling || StereoShadowReuse);
         }
 
         public static SrpCoordinatorConfig Disabled => default(SrpCoordinatorConfig);
@@ -94,14 +98,19 @@ namespace Ugevr
             bool configEnableProjectionParityGuard = false,
             bool configEnableShaderGlobalStateGuard = false,
             bool configEnableQualityPresetController = false,
-            bool configEnableFoveationPolicyAdapter = false)
+            bool configEnableFoveationPolicyAdapter = false,
+            bool configSingleContextStereo = true)
         {
             if (!RuntimeSettings.Flag(EnvEnableCoordinator, configEnabled, getEnv)) return Disabled;
             bool postFx = RuntimeSettings.Flag(EnvNeutralizePostFx, configNeutralizePostFx, getEnv, EnvPostFxAlias);
             bool? reuse = RuntimeSettings.ParseFlag(RuntimeSettings.Read(EnvStereoReuse, getEnv));
+            bool sharedCulling = reuse != false && RuntimeSettings.Flag(EnvSharedStereoCulling, reuse == true || configSharedCulling, getEnv, EnvCullReuseAlias);
+            bool shadowReuse = reuse != false && RuntimeSettings.Flag(EnvStereoShadowReuse, reuse == true || configShadowReuse, getEnv);
+            bool singleContext = (sharedCulling || shadowReuse) &&
+                RuntimeSettings.Flag(EnvSingleContextStereo, configSingleContextStereo, getEnv);
             return new SrpCoordinatorConfig(true, postFx,
-                sharedStereoCulling: reuse != false && RuntimeSettings.Flag(EnvSharedStereoCulling, reuse == true || configSharedCulling, getEnv, EnvCullReuseAlias),
-                stereoShadowReuse: reuse != false && RuntimeSettings.Flag(EnvStereoShadowReuse, reuse == true || configShadowReuse, getEnv),
+                sharedStereoCulling: sharedCulling,
+                stereoShadowReuse: shadowReuse,
                 enableDynamicResolutionGuard: RuntimeSettings.Flag(EnvLockDynamicRes, configLockDynamicRes, getEnv),
                 enableOverlayStackStereo: RuntimeSettings.Flag(EnvEnableOverlayStereo, configEnableOverlayStackStereo, getEnv),
                 enableMsaaAndHdrGuard: RuntimeSettings.Flag(EnvEnableMsaaGuard, configEnableMsaaAndHdrGuard, getEnv),
@@ -112,7 +121,8 @@ namespace Ugevr
                 enableProjectionParityGuard: RuntimeSettings.Flag(EnvEnableProjectionParityGuard, configEnableProjectionParityGuard, getEnv),
                 enableShaderGlobalStateGuard: RuntimeSettings.Flag(EnvEnableShaderStateGuard, configEnableShaderGlobalStateGuard, getEnv),
                 enableQualityPresetController: RuntimeSettings.Flag(EnvEnableQualityPreset, configEnableQualityPresetController, getEnv),
-                enableFoveationPolicyAdapter: RuntimeSettings.Flag(EnvEnableFoveationPolicy, configEnableFoveationPolicyAdapter, getEnv));
+                enableFoveationPolicyAdapter: RuntimeSettings.Flag(EnvEnableFoveationPolicy, configEnableFoveationPolicyAdapter, getEnv),
+                singleContextStereo: singleContext);
         }
     }
 
@@ -126,9 +136,11 @@ namespace Ugevr
         internal readonly ISrpCullResultsBridge Cull;
         internal readonly ISrpShadowGlobalBridge Globals;
         internal readonly ISrpShadowPassSuppressor Shadows;
+        internal readonly ISrpSingleContextStereoBridge SingleContext;
 
         public SrpRendererHooks(object pipelineAsset, ISrpCullResultsBridge cull,
-            ISrpShadowGlobalBridge globals, ISrpShadowPassSuppressor shadows)
+            ISrpShadowGlobalBridge globals, ISrpShadowPassSuppressor shadows,
+            ISrpSingleContextStereoBridge singleContext = null)
         {
             var kind = SrpPipelineClassifier.ClassifyAsset(pipelineAsset);
             if (kind != RenderPipelineKind.Universal && kind != RenderPipelineKind.HighDefinition)
@@ -140,6 +152,7 @@ namespace Ugevr
             Cull = cull;
             Globals = globals;
             Shadows = shadows;
+            SingleContext = singleContext;
             installed = this;
         }
 
@@ -355,6 +368,8 @@ namespace Ugevr
         SrpDynamicResolutionGuard.Scope activeDynamicResolutionScope;
         SrpOverlayStackStereoCoordinator.EyeScope activeOverlayStereoScope;
         Camera activeEyeCamera;
+        int activeEyeIndex = -1;
+        StereoCullAction activeEyeCullAction;
         SrpMsaaAndHdrCheckResult lastMsaaHdrResult;
         SrpSinglePassCapabilitySnapshot lastStereoCapabilitySnapshot;
         SrpPostFxStereoSafetyGuard.StereoPostFxScope activePostFxSafetyScope;
@@ -451,6 +466,9 @@ namespace Ugevr
         public SrpLightFingerprintProvider LightFingerprintProvider => reuse.Lights;
         public bool CullBridgeReady => reuse.CullReady;
         public bool ShadowBridgeReady => reuse.ShadowReady;
+        public bool SingleContextStereoReady => Active && config.SingleContextStereo && reuse.SingleContextReady;
+        public ISrpSingleContextStereoBridge SingleContextBridge => SingleContextStereoReady ? reuse.SingleContextBridge : null;
+        internal ISrpSingleContextCullNotifier SingleContextCullNotifier => Active ? reuse.SingleContextCullNotifier : null;
         public UnitySrpShadowMapHandoff ShadowMapHandoff => reuse.Handoff;
         public ISrpShadowPassSuppressor ShadowPassSuppressor => reuse.Suppressor;
         public bool HasActiveShadowHandoff => Active && coordinator.IsEyeActive && reuse.ShadowBound;
@@ -781,6 +799,8 @@ namespace Ugevr
                     lightStateHash, shadowsEnabled, disableOcclusionCulling, shadowSink, out scope);
                 if (!IsCurrentPair(pair)) return default;
                 activeEyeCamera = camera;
+                activeEyeIndex = eyeIndex;
+                activeEyeCullAction = scope.CullDecision.Action;
                 eyeLeaseActive = true;
                 long leaseGen = ++eyeLeaseGeneration;
 
@@ -1243,10 +1263,27 @@ namespace Ugevr
             FinishRestores("EndPair", failures);
         }
 
+        internal bool TryCommitAndBindSingleContextRightEyeCull(Camera rightEyeCamera, int frameCount, bool disableOcclusion)
+        {
+            if (!Active || !pairActive || !eyeLeaseActive || activeEyeIndex != 0 || changingEye || !reuse.HooksCurrent)
+                return false;
+            try
+            {
+                return reuse.TryPrebindRightEyeCull(coordinator, activeEyeCullAction, rightEyeCamera, frameCount, disableOcclusion);
+            }
+            catch (Exception ex)
+            {
+                TripFault("SingleContextPrebindRightEyeCull", ex);
+                return false;
+            }
+        }
+
         void CloseEyeLease()
         {
             eyeLeaseActive = false;
             activeEyeCamera = null;
+            activeEyeIndex = -1;
+            activeEyeCullAction = StereoCullAction.FallbackPerEyeCull;
         }
 
         // Revoke leases before invoking any restore callbacks. The pair owns
@@ -1258,7 +1295,7 @@ namespace Ugevr
             reuse.LastCullToken = 0;
             leftViewport = default;
             var failures = RestoreScopes();
-            reuse.ReleasePair();
+            reuse.ReleasePair(coordinator);
             return failures;
         }
 

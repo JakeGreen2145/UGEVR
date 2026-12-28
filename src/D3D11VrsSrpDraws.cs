@@ -16,6 +16,7 @@ namespace Ugevr
         [ThreadStatic] static D3D11VrsSrpDraws active;
         readonly ShaderTagId[] opaque = D3D11VrsRenderGraphDraws.BuildOpaqueTags();
         Camera expectedCamera;
+        Camera ignoredSiblingCamera;
         RenderTexture target;
         CommandBuffer begin, end;
         int matchDepth, nestedOtherDepth;
@@ -45,22 +46,31 @@ namespace Ugevr
             catch { Dispose(); throw; }
         }
 
-        public void Begin(Camera scene, RenderTexture eye, CommandBuffer enable, CommandBuffer restore, IntPtr callback, int ticket)
+        public void Begin(Camera scene, RenderTexture eye, CommandBuffer enable, CommandBuffer restore, IntPtr callback, int ticket,
+            Camera ignoredSibling = null, bool alreadyBegun = false)
         {
             expectedCamera = scene;
+            ignoredSiblingCamera = ignoredSibling;
             target = eye;
             begin = enable;
             end = restore;
-            matchDepth = nestedOtherDepth = 0;
-            matching = inside = false;
+            matchDepth = alreadyBegun ? 1 : 0;
+            nestedOtherDepth = 0;
+            matching = alreadyBegun;
+            inside = false;
             active = this;
-            if (renderGraph != null) renderGraph.Begin(scene, enable, restore, callback, ticket);
+            if (renderGraph != null)
+            {
+                renderGraph.Begin(scene, enable, restore, callback, ticket);
+                if (alreadyBegun) renderGraph.SetMatching(true);
+            }
         }
         public void End()
         {
             if (renderGraph != null) renderGraph.End();
             active = null;
             expectedCamera = null;
+            ignoredSiblingCamera = null;
             target = null;
             matchDepth = nestedOtherDepth = 0;
             matching = inside = false;
@@ -72,6 +82,8 @@ namespace Ugevr
                 matching = false;
                 return;
             }
+            if (ignoredSiblingCamera != null && ReferenceEquals(camera, ignoredSiblingCamera))
+                return;
             if (ReferenceEquals(camera, expectedCamera) && camera != null && camera.targetTexture == target)
             {
                 ++matchDepth;

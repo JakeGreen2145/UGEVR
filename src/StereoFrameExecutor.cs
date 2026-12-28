@@ -88,6 +88,12 @@ namespace Ugevr
             return left && right && left.IsCreated() && right.IsCreated();
         }
 
+        internal SrpCoordinatorRuntimeHost Host => host;
+        internal bool PairActive => pair.Active && host != null && host.Active;
+        internal bool SingleContextReady => PairActive && host.SingleContextStereoReady;
+        internal bool DisableOcclusion => disableOcclusion;
+        internal bool UseShadows => !requireShadowBridge || (host != null && host.ShadowBridgeReady);
+
         internal SrpCoordinatorRuntimeHost.EyeLease BeginEye(int index, Camera camera, bool preparedCamera = false)
         {
             if (!pair.Active || !host.Active) return default(SrpCoordinatorRuntimeHost.EyeLease);

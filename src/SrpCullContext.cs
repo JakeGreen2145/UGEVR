@@ -16,6 +16,7 @@ namespace Ugevr
         int depth;
         long generation;
         protected bool hasCapture;
+        internal Action OnRecorded;
 
         public bool InRender => depth > 0;
         public bool RightEyeBound { get; private set; }
@@ -33,12 +34,17 @@ namespace Ugevr
 
         public void EndRender()
         {
-            if (depth > 0 && --depth == 0) ResetCapture();
+            if (depth > 0 && --depth == 0)
+            {
+                OnRecorded = null;
+                ResetCapture();
+            }
         }
 
         public void Close()
         {
             depth = 0;
+            OnRecorded = null;
             ResetCapture();
         }
 
@@ -108,6 +114,12 @@ namespace Ugevr
             if (!InRender || RightEyeBound) return;
             results = value;
             hasCapture = true;
+            var callback = OnRecorded;
+            if (callback != null)
+            {
+                OnRecorded = null;
+                callback();
+            }
         }
 
         public bool TryReuse(out T value)

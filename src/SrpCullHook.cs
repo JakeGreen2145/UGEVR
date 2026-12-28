@@ -24,17 +24,21 @@ namespace Ugevr
         {
             const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.DeclaredOnly;
             var methods = pipelineType.GetMethods(flags);
+            MethodInfo arrayOverload = null;
             for (int i = 0; i < methods.Length; ++i)
             {
                 var m = methods[i];
                 if (m.Name != "Render" || m.ReturnType != typeof(void)) continue;
                 var ps = m.GetParameters();
-                if (ps.Length == 2 && ps[0].ParameterType == contextType &&
-                    (ps[1].ParameterType == typeof(Camera[]) ||
-                     (ps[1].ParameterType.IsGenericType && ps[1].ParameterType.GetGenericTypeDefinition() == typeof(List<>))))
+                if (ps.Length != 2 || ps[0].ParameterType != contextType) continue;
+                if (ps[1].ParameterType.IsGenericType &&
+                    ps[1].ParameterType.GetGenericTypeDefinition() == typeof(List<>) &&
+                    ps[1].ParameterType.GetGenericArguments()[0] == typeof(Camera))
                     return m;
+                if (ps[1].ParameterType == typeof(Camera[]))
+                    arrayOverload = m;
             }
-            return null;
+            return arrayOverload;
         }
 
         internal SrpCullHook(object pipeline, SrpXrLayout layout, SrpHookSet patches,

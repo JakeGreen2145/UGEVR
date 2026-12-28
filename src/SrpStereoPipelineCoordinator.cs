@@ -322,6 +322,39 @@ namespace Ugevr
             ISrpCullingParametersSink cullingSink = null,
             ISrpShadowCascadeSink shadowSink = null)
         {
+            return BeginEyeCore(
+                eyeIndex, camera, frameCount, cullingMask, useOcclusionCulling,
+                shadowState, cullingSink, shadowSink, false, default(StereoCullDecision));
+        }
+
+        internal EyeScope BeginEyeWithPreacquiredCull(
+            int eyeIndex,
+            object camera,
+            int frameCount,
+            int cullingMask,
+            bool useOcclusionCulling,
+            ShadowStateFingerprint shadowState,
+            ISrpCullingParametersSink cullingSink,
+            ISrpShadowCascadeSink shadowSink,
+            StereoCullDecision preacquiredCullDecision)
+        {
+            return BeginEyeCore(
+                eyeIndex, camera, frameCount, cullingMask, useOcclusionCulling,
+                shadowState, cullingSink, shadowSink, true, preacquiredCullDecision);
+        }
+
+        EyeScope BeginEyeCore(
+            int eyeIndex,
+            object camera,
+            int frameCount,
+            int cullingMask,
+            bool useOcclusionCulling,
+            ShadowStateFingerprint shadowState,
+            ISrpCullingParametersSink cullingSink,
+            ISrpShadowCascadeSink shadowSink,
+            bool hasPreacquiredCullDecision,
+            StereoCullDecision preacquiredCullDecision)
+        {
             if (disposed) throw new ObjectDisposedException("SrpStereoPipelineCoordinator");
             if (eyeIndex != 0 && eyeIndex != 1)
                 throw new ArgumentOutOfRangeException("eyeIndex");
@@ -359,6 +392,10 @@ namespace Ugevr
                 else if (pipelineSwapped)
                 {
                     activeCullDecision = new StereoCullDecision(StereoCullAction.FallbackPerEyeCull, 0, "pipeline_swapped_mid_frame");
+                }
+                else if (hasPreacquiredCullDecision && eyeIndex == 1)
+                {
+                    activeCullDecision = preacquiredCullDecision;
                 }
                 else
                 {

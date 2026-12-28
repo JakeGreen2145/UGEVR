@@ -22,6 +22,8 @@ namespace Ugevr
         UnitySrpRightEyeCullConsumer UnityConsumer => activeConsumer as UnitySrpRightEyeCullConsumer;
         UnityShadowCascadeSink capturedSink, eyeSink;
         bool direct, suppressed, appliedUnion, gateActive, shadowWired;
+        bool leftCullCommitted, preboundRightEyeCull, hasPreboundRightEyeDecision, rightEyeBegan;
+        StereoCullDecision preboundRightEyeDecision;
         int cascadeCount, cullingMask;
 
         internal ulong LastCullToken;
@@ -105,6 +107,17 @@ namespace Ugevr
         }
 
         internal bool CullReady => HooksCurrent && Ready(Consumer);
+        internal bool SingleContextReady
+        {
+            get
+            {
+                try { return HooksCurrent && Hooks?.SingleContext != null && Hooks.SingleContext.IsValid; }
+                catch { return false; }
+            }
+        }
+        internal ISrpSingleContextStereoBridge SingleContextBridge => SingleContextReady ? Hooks.SingleContext : null;
+        internal ISrpSingleContextCullNotifier SingleContextCullNotifier =>
+            HooksCurrent ? Hooks?.Cull as ISrpSingleContextCullNotifier : null;
         internal bool ShadowReady
         {
             get
@@ -133,6 +146,11 @@ namespace Ugevr
             EyeFrustum rightFrustum, float shadowDistance, int count, bool disableOcclusion)
         {
             LastCullToken = 0;
+            leftCullCommitted = false;
+            preboundRightEyeCull = false;
+            hasPreboundRightEyeDecision = false;
+            preboundRightEyeDecision = default(StereoCullDecision);
+            rightEyeBegan = false;
             activeConsumer = useCulling ? consumer ?? (CullReady ? Consumer : null) : null;
             bool cull = activeConsumer != null;
             bool occlusion = cull && !disableOcclusion && camera.useOcclusionCulling;
@@ -180,15 +198,25 @@ namespace Ugevr
 
             var state = new ShadowStateFingerprint(frameCount, cullingMask, cascadeCount, distance,
                 lightHash, enabled && shadowWired);
-            scope = coordinator.BeginEye(eye, camera, frameCount, cullingMask, occlusion,
-                state, cull ? Culling : null, shadowWired ? sink : null);
+            if (eye == 1 && hasPreboundRightEyeDecision)
+            {
+                rightEyeBegan = true;
+                scope = coordinator.BeginEyeWithPreacquiredCull(eye, camera, frameCount, cullingMask, occlusion,
+                    state, cull ? Culling : null, shadowWired ? sink : null, preboundRightEyeDecision);
+            }
+            else
+            {
+                if (eye == 1) rightEyeBegan = true;
+                scope = coordinator.BeginEye(eye, camera, frameCount, cullingMask, occlusion,
+                    state, cull ? Culling : null, shadowWired ? sink : null);
+            }
             if (eye == 0)
             {
                 if (direct && shadowWired && scope.ShadowDecision.Action == ShadowEyeAction.RenderAndCapture)
                     shadowWired = BeginCapture(coordinator, scope.CullDecision.Action, camera, frameCount, pair, lightId);
                 return;
             }
-            if (cull && scope.CullDecision.Action == StereoCullAction.ReuseLeftEyeCull)
+            if (cull && !preboundRightEyeCull && scope.CullDecision.Action == StereoCullAction.ReuseLeftEyeCull)
             {
                 try
                 {
@@ -288,11 +316,74 @@ namespace Ugevr
             return Handoff.CaptureLeftEyeShadows(cascadeCount);
         }
 
+        // Two-phase HDRP single-context handoff: called immediately after Eye 0's TryCull
+        // records live HDCullingResults and BEFORE Eye 1's TryCull executes in the same context.
+        // Commits Eye 0's union cull and binds Eye 1 without ending Eye 0's shadow/cullingMatrix scope.
+        internal bool TryPrebindRightEyeCull(SrpStereoPipelineCoordinator coordinator, StereoCullAction eye0Action,
+            Camera rightEyeCamera, int frameCount, bool disableOcclusion)
+        {
+            if (activeConsumer == null || leftCullCommitted || preboundRightEyeCull ||
+                eye0Action != StereoCullAction.ExecuteUnionCull || rightEyeCamera == null)
+                return false;
+
+            ulong token = coordinator.CommitLeftEyeUnionCull();
+            leftCullCommitted = true;
+
+            if (UnityConsumer == null)
+            {
+                LastCullToken = token;
+            }
+            else if (UnityConsumer.CaptureLeftEyeCullResults(token, cullingMask))
+            {
+                LastCullToken = token;
+                ++CullsCaptured;
+            }
+            else
+            {
+                LastCullToken = 0;
+                coordinator.CullSession.Invalidate();
+                return false;
+            }
+
+            bool rightOcclusion = !disableOcclusion && rightEyeCamera.useOcclusionCulling;
+            var rightDecision = coordinator.CullSession.AcquireForEye(1, frameCount, rightEyeCamera.cullingMask, rightOcclusion);
+            if (rightDecision.Action != StereoCullAction.ReuseLeftEyeCull)
+            {
+                preboundRightEyeDecision = rightDecision;
+                hasPreboundRightEyeDecision = true;
+                return false;
+            }
+
+            try
+            {
+                if (!activeConsumer.ConsumeCullToken(rightDecision.CullToken))
+                {
+                    coordinator.CullSession.RevertRightEyeReuse();
+                    preboundRightEyeDecision = new StereoCullDecision(StereoCullAction.FallbackPerEyeCull, 0, "right_eye_cull_bind_rejected");
+                    hasPreboundRightEyeDecision = true;
+                    return false;
+                }
+                ++CullsApplied;
+                preboundRightEyeCull = true;
+                preboundRightEyeDecision = rightDecision;
+                hasPreboundRightEyeDecision = true;
+                return true;
+            }
+            catch
+            {
+                coordinator.CullSession.RevertRightEyeReuse();
+                preboundRightEyeDecision = new StereoCullDecision(StereoCullAction.FallbackPerEyeCull, 0, "right_eye_cull_bind_fault");
+                hasPreboundRightEyeDecision = true;
+                return false;
+            }
+        }
+
         internal void Commit(SrpStereoPipelineCoordinator coordinator, StereoCullAction action, bool shadows)
         {
-            if (activeConsumer != null && action == StereoCullAction.ExecuteUnionCull)
+            if (!leftCullCommitted && activeConsumer != null && action == StereoCullAction.ExecuteUnionCull)
             {
                 ulong token = coordinator.CommitLeftEyeUnionCull();
+                leftCullCommitted = true;
                 if (UnityConsumer == null) LastCullToken = token;
                 else if (UnityConsumer.CaptureLeftEyeCullResults(token, cullingMask))
                 {
@@ -336,6 +427,10 @@ namespace Ugevr
                 Suppressor.RestoreRightEyeShadows();
                 Handoff.ReleaseCapturedShadows();
             }
+            leftCullCommitted = false;
+            preboundRightEyeCull = false;
+            hasPreboundRightEyeDecision = false;
+            preboundRightEyeDecision = default(StereoCullDecision);
             UnityConsumer?.ReleaseCapturedCullResults();
         }
 
@@ -353,8 +448,17 @@ namespace Ugevr
             finally { sink.ReleaseCapturedShadows(); }
         }
 
-        internal void ReleasePair()
+        internal void ReleasePair(SrpStereoPipelineCoordinator coordinator = null)
         {
+            if (preboundRightEyeCull && !rightEyeBegan && coordinator != null)
+            {
+                try { coordinator.CullSession.RevertRightEyeReuse(); } catch { }
+            }
+            leftCullCommitted = false;
+            preboundRightEyeCull = false;
+            hasPreboundRightEyeDecision = false;
+            preboundRightEyeDecision = default(StereoCullDecision);
+            rightEyeBegan = false;
             ReleaseCull();
             var sink = capturedSink;
             capturedSink = eyeSink = null;

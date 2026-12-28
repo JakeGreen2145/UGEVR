@@ -13,7 +13,8 @@ namespace Ugevr
         {
             public void Dispose() { }
         }
-        internal Lease Begin(UnityEngine.Camera scene, int index, UnityEngine.Matrix4x4 projection) { return default(Lease); }
+        internal Lease Begin(UnityEngine.Camera scene, int index, UnityEngine.Matrix4x4 projection,
+            UnityEngine.Camera ignoredSibling = null, bool alreadyBegun = false) { return default(Lease); }
         public void Dispose() { }
     }
 }

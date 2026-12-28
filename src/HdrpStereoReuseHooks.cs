@@ -3072,7 +3072,7 @@ namespace Ugevr
     // across separate Camera.Render() calls), copies reference-type HDCullingResults fields safely into
     // Eye 1's own pooled container (avoiding m_CullingResultsPool double-release), and protects
     // XRSystem custom layout / layout override callbacks from external null wipes.
-    public sealed class HdrpCullResultsBridge : ISrpCullResultsBridge, IDisposable
+    public sealed class HdrpCullResultsBridge : ISrpCullResultsBridge, ISrpSingleContextCullNotifier, IDisposable
     {
         static HdrpCullResultsBridge activeInstance;
 
@@ -3264,6 +3264,12 @@ namespace Ugevr
         public void RestoreRightEyeCull() => capture.Restore();
 
         public void ReleaseCullHandle(ref object capturedHandle) => capture.Release(ref capturedHandle);
+
+        void ISrpSingleContextCullNotifier.SetLeftEyeRecordedCallback(Action callback)
+        {
+            if (hook != null && capture != null)
+                capture.OnRecorded = callback;
+        }
 
         public void Dispose()
         {

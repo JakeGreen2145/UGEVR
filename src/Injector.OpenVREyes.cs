@@ -34,6 +34,154 @@ public partial class Injector
         public bool Current => owner.callbacks.Running && owner.active && !owner.draining &&
             owner.generation == pairGeneration && owner.frameId == pairFrame && owner.cameras.Valid(selection);
 
+        internal bool TryExecuteSingleContext(StereoFrameExecutor frameExecutor, RenderTexture left, RenderTexture right, out bool renderedBoth)
+        {
+            renderedBoth = false;
+            if (!frameExecutor.SingleContextReady) return false;
+            if (!Current || !left || !right || left == right || !left.IsCreated() || !right.IsCreated() ||
+                owner.eyes[0] != left || owner.eyes[1] != right)
+                return false;
+
+            bool stacked = owner.viewport != null && owner.viewport.Stacked;
+            if (stacked || overlays != null || owner.rootEye != null || jitter != null || taa != null ||
+                owner.outerTaa != null || owner.eyeShadows != null || owner.singleViewScript != null ||
+                owner.useEyeCullingMatrix || owner.eyeHdr != null || owner.restoreBorrowedCameraCurrent ||
+                pairCaptureEnabled)
+                return false;
+
+            var bridge = frameExecutor.Host.SingleContextBridge;
+            if (bridge == null || !bridge.IsValid) return false;
+            if (owner.highDefinition != null && bridge.PipelineKind != RenderPipelineKind.HighDefinition) return false;
+            if (owner.universal != null && bridge.PipelineKind != RenderPipelineKind.Universal) return false;
+
+            var actualEyes = owner.pairActualEyes;
+            var beforeRenderProjection = owner.pairBeforeRenderProjection;
+            var eyeTransform = camera.transform;
+
+            // Prepare Eye 1 pose, view, and projection first so Eye 0 remains active on `camera`.
+            Vector3 rightPos = Vector(actualEyes[1].Position);
+            Quaternion rightRot = QuaternionValue(actualEyes[1].Rotation);
+            eyeTransform.position = rightPos;
+            eyeTransform.rotation = rightRot;
+            if (owner.refineEyePosition)
+            {
+                bool unusedLimit;
+                Vector3? unusedA, unusedB;
+                EyePositionRefinement.Apply(eyeTransform, actualEyes[1].Position,
+                    (float)owner.unitsPerMeter, out unusedLimit, out unusedA, out unusedB);
+            }
+            owner.ReapplyMotionTarget(camera);
+            camera.ResetWorldToCameraMatrix();
+            eyeClip.Apply();
+            if (owner.eyeFarClip != null) farClip.Project(optics[1]);
+            else camera.projectionMatrix = EyeCameraProjection.Projection(optics[1], camera.nearClipPlane, camera.farClipPlane, eyeFov);
+            Matrix4x4 rightProj = camera.projectionMatrix;
+            beforeRenderProjection[1] = rightProj;
+            if (owner.refineEyeView) EyeView.Refine(camera, actualEyes[1].Position, owner.unitsPerMeter);
+            Matrix4x4 rightView = camera.worldToCameraMatrix;
+            rightPos = eyeTransform.position;
+            rightRot = eyeTransform.rotation;
+            actualEyes[1] = new RigidPose(Position(rightPos), Rotation(rightRot));
+
+            // Prepare Eye 0 pose, view, projection, and target on `camera`.
+            Vector3 leftPos = Vector(actualEyes[0].Position);
+            Quaternion leftRot = QuaternionValue(actualEyes[0].Rotation);
+            eyeTransform.position = leftPos;
+            eyeTransform.rotation = leftRot;
+            if (owner.refineEyePosition)
+            {
+                bool unusedLimit;
+                Vector3? unusedA, unusedB;
+                EyePositionRefinement.Apply(eyeTransform, actualEyes[0].Position,
+                    (float)owner.unitsPerMeter, out unusedLimit, out unusedA, out unusedB);
+            }
+            restore.RecordOwnedEyePose();
+            owner.ReapplyMotionTarget(camera);
+            camera.ResetWorldToCameraMatrix();
+            eyeClip.Apply();
+            if (owner.eyeFarClip != null) farClip.Project(optics[0]);
+            else camera.projectionMatrix = EyeCameraProjection.Projection(optics[0], camera.nearClipPlane, camera.farClipPlane, eyeFov);
+            if (owner.disableOcclusionCulling) camera.useOcclusionCulling = false;
+            camera.rect = new Rect(0, 0, 1, 1);
+            camera.targetTexture = left;
+            Matrix4x4 leftProj = camera.projectionMatrix;
+            beforeRenderProjection[0] = leftProj;
+            if (owner.refineEyeView) EyeView.Refine(camera, actualEyes[0].Position, owner.unitsPerMeter);
+            Matrix4x4 leftView = camera.worldToCameraMatrix;
+            leftPos = eyeTransform.position;
+            leftRot = eyeTransform.rotation;
+            actualEyes[0] = new RigidPose(Position(leftPos), Rotation(leftRot));
+
+            var leftMask = owner.DesktopSource == SpectatorEye.Left ? null : owner.hiddenArea;
+            var rightMask = owner.DesktopSource == SpectatorEye.Right ? null : owner.hiddenArea;
+
+            if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 9);
+            SrpSingleContextOutcome outcome;
+            if (owner.highDefinition != null)
+            {
+                outcome = owner.highDefinition.TryRenderSingleContextPair(
+                    camera, eyeView, pairPipeline,
+                    left, leftPos, leftRot, leftView, leftProj, leftProj,
+                    right, rightPos, rightRot, rightView, rightProj, rightProj,
+                    frameExecutor, leftMask, rightMask, owner.vrsCamera);
+            }
+            else if (owner.universal != null)
+            {
+                outcome = owner.universal.TryRenderSingleContextPair(
+                    camera, eyeView, pairPipeline,
+                    left, leftProj,
+                    right, rightPos, rightRot, rightView, rightProj, rightProj,
+                    frameExecutor, leftMask, rightMask, owner.vrsCamera);
+            }
+            else
+            {
+                outcome = owner.TryRenderGeneralSrpSingleContextPair(
+                    camera, left, right,
+                    rightPos, rightRot, rightView, rightProj,
+                    leftProj, rightProj,
+                    frameExecutor, leftMask, rightMask);
+            }
+
+            if (outcome == SrpSingleContextOutcome.NotAttempted || outcome == SrpSingleContextOutcome.NotArmed)
+                return false;
+
+            if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 10);
+            if (!Current)
+            {
+                renderedBoth = false;
+                return true;
+            }
+            if (owner.eyeFarClip != null)
+            {
+                farClip.Verify();
+                if (!owner.farClipReported)
+                {
+                    owner.farClipReported = true;
+                    owner.Logger.LogInfo("EYE_FAR_CLIP generation=" + pairGeneration + " frame=" + pairFrame +
+                        " beforeUnits=" + Number(farClip.Original) + " eyeUnits=" + Number(farClip.Effective) +
+                        " unitsPerMeter=" + Number(owner.unitsPerMeter));
+                }
+            }
+            if (outcome == SrpSingleContextOutcome.CompletedBothEyes)
+            {
+                owner.ProtectWorld(left);
+                owner.ProtectWorld(right);
+                if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 14);
+                renderedBoth = Current && owner.eyes[0] == left && owner.eyes[1] == right;
+                return true;
+            }
+            if (outcome == SrpSingleContextOutcome.LeftEyeOnlyFallback)
+            {
+                owner.ProtectWorld(left);
+                if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 11);
+                renderedBoth = Current && Draw(1, right, frameExecutor) && Current && owner.eyes[1] == right;
+                return true;
+            }
+
+            renderedBoth = false;
+            return true;
+        }
+
         internal StereoFrameExecutor BeginFrame()
         {
             if (owner.srpStereoReuse != null && !owner.srpStereoReuse.ValidateOrDisposeOnPipelineSwap())
@@ -261,5 +409,128 @@ public partial class Injector
                 owner.Logger.LogInfo("EYE_SHADOW eye=" + i + " applied=" + (shadows == null ? "unchanged" : shadows.Applied.ToString(CultureInfo.InvariantCulture)) +
                     " after=" + QualitySettings.shadowDistance.ToString(CultureInfo.InvariantCulture));
         }
+    }
+
+    SrpSingleContextOutcome TryRenderGeneralSrpSingleContextPair(
+        Camera eye0, RenderTexture leftTarget, RenderTexture rightTarget,
+        Vector3 rightPos, Quaternion rightRot, Matrix4x4 rightView, Matrix4x4 rightProj,
+        Matrix4x4 leftVrsProj, Matrix4x4 rightVrsProj,
+        StereoFrameExecutor frameExecutor, HiddenAreaMeshPass leftMask, HiddenAreaMeshPass rightMask)
+    {
+        var bridge = frameExecutor.Host.SingleContextBridge;
+        if (bridge == null || !bridge.IsValid) return SrpSingleContextOutcome.NotAttempted;
+        var kind = bridge.PipelineKind;
+        if (kind != RenderPipelineKind.Universal && kind != RenderPipelineKind.HighDefinition)
+            return SrpSingleContextOutcome.NotAttempted;
+
+        if (srpSingleContextSession == null)
+        {
+            srpSingleContextSession = SrpSingleContextEyeSession.TryCreate();
+            if (srpSingleContextSession == null) return SrpSingleContextOutcome.NotAttempted;
+        }
+        if (srpSecondaryEye == null || srpSecondaryEyeKind != kind)
+        {
+            srpSecondaryEye?.Dispose();
+            srpSecondaryEye = new SrpSecondaryEyeCamera(kind);
+            srpSecondaryEyeKind = kind;
+            if (!srpSecondaryEye.IsValid)
+            {
+                srpSecondaryEye.Dispose();
+                srpSecondaryEye = null;
+                srpSecondaryEyeKind = RenderPipelineKind.BuiltIn;
+                return SrpSingleContextOutcome.NotAttempted;
+            }
+        }
+        if (scGenRenderEye0 == null)
+        {
+            scGenRenderEye0 = GeneralSingleContextRenderEye0;
+            scGenBeforeArmEye0 = GeneralSingleContextBeforeArmEye0;
+            scGenOnEye0End = GeneralSingleContextOnEye0End;
+            scGenOnEye1Begin = GeneralSingleContextOnEye1Begin;
+            scGenOnEye1End = GeneralSingleContextOnEye1End;
+        }
+
+        Camera eye1;
+        if (!srpSecondaryEye.Prepare(eye0, rightTarget, rightPos, rightRot, rightView, rightProj,
+            requireNoPostProcessing: false, disableOcclusionCulling: frameExecutor.DisableOcclusion, out eye1))
+            return SrpSingleContextOutcome.NotAttempted;
+
+        scGenEye0 = eye0;
+        scGenEye1 = eye1;
+        scGenLeftTarget = leftTarget;
+        scGenRightTarget = rightTarget;
+        scGenLeftHidden = leftMask;
+        scGenRightHidden = rightMask;
+        scGenHiddenPipeline = kind == RenderPipelineKind.HighDefinition
+            ? HiddenAreaMeshPass.Pipeline.HighDefinition
+            : HiddenAreaMeshPass.Pipeline.Universal;
+        scGenLeftVrsProj = leftVrsProj;
+        scGenRightVrsProj = rightVrsProj;
+        scGenTwoPhase = kind == RenderPipelineKind.HighDefinition;
+        scGenActiveHidden = default(HiddenAreaMeshPass.Scope);
+        scGenActiveVrs = default(D3D11VrsCamera.Lease);
+
+        try
+        {
+            bool useShadows = frameExecutor.UseShadows;
+            return srpSingleContextSession.Execute(
+                frameExecutor.Host,
+                bridge,
+                eye0,
+                eye1,
+                Time.frameCount,
+                useShadows ? QualitySettings.shadowDistance : 0f,
+                useShadows ? QualitySettings.shadowCascades : 0,
+                useShadows && QualitySettings.shadows != ShadowQuality.Disable,
+                frameExecutor.DisableOcclusion,
+                scGenRenderEye0,
+                null,
+                scGenOnEye0End,
+                scGenOnEye1Begin,
+                scGenOnEye1End,
+                scGenBeforeArmEye0);
+        }
+        finally
+        {
+            try { CloseGeneralSingleContextPeripherals(); } catch { }
+            srpSecondaryEye?.ReleaseTarget();
+            scGenEye0 = scGenEye1 = null;
+            scGenLeftTarget = scGenRightTarget = null;
+            scGenLeftHidden = scGenRightHidden = null;
+        }
+    }
+
+    void GeneralSingleContextRenderEye0() => scGenEye0.Render();
+
+    void GeneralSingleContextBeforeArmEye0()
+    {
+        if (scGenLeftHidden != null)
+            scGenActiveHidden = scGenLeftHidden.Begin(scGenEye0, scGenLeftTarget, 0, scGenHiddenPipeline);
+        if (vrsCamera != null)
+            scGenActiveVrs = vrsCamera.Begin(scGenEye0, 0, scGenLeftVrsProj,
+                ignoredSibling: scGenTwoPhase ? scGenEye1 : null, alreadyBegun: false);
+    }
+
+    void GeneralSingleContextOnEye0End() => CloseGeneralSingleContextPeripherals();
+
+    void GeneralSingleContextOnEye1Begin()
+    {
+        if (scGenRightHidden != null)
+            scGenActiveHidden = scGenRightHidden.Begin(scGenEye1, scGenRightTarget, 1, scGenHiddenPipeline);
+        if (vrsCamera != null)
+            scGenActiveVrs = vrsCamera.Begin(scGenEye1, 1, scGenRightVrsProj,
+                ignoredSibling: null, alreadyBegun: scGenTwoPhase);
+    }
+
+    void GeneralSingleContextOnEye1End() => CloseGeneralSingleContextPeripherals();
+
+    void CloseGeneralSingleContextPeripherals()
+    {
+        var v = scGenActiveVrs;
+        scGenActiveVrs = default(D3D11VrsCamera.Lease);
+        v.Dispose();
+        var h = scGenActiveHidden;
+        scGenActiveHidden = default(HiddenAreaMeshPass.Scope);
+        h.Dispose();
     }
 }

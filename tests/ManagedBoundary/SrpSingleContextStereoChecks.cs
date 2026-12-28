@@ -1,0 +1,1354 @@
+using System;
+using System.Collections.Generic;
+using System.Reflection;
+using System.Reflection.Emit;
+using HarmonyLib;
+using Ugevr;
+using UnityEngine;
+
+static class SrpSingleContextStereoChecks
+{
+    delegate void RefArrayPrefix(ref Camera[] cameras);
+    delegate void RefListPrefix(ref List<Camera> cameras);
+
+    // Chained hook backend modeling real HarmonyX 2.9 behavior where BOTH the cull bridge AND
+    // the single-context stereo bridge patch the exact same Render(...) method.
+    sealed class ChainedSrpHookBackend : ISrpHookBackend
+    {
+        public sealed class MethodHooks
+        {
+            public int PatchCount;
+            public readonly List<MethodInfo> Prefixes = new List<MethodInfo>();
+            public readonly List<MethodInfo> Finalizers = new List<MethodInfo>();
+            public readonly List<Action> VoidPrefixes = new List<Action>();
+            public readonly List<RefArrayPrefix> ArrayPrefixes = new List<RefArrayPrefix>();
+            public readonly List<RefListPrefix> ListPrefixes = new List<RefListPrefix>();
+            public readonly List<Func<object, bool>> BoolArg0Prefixes = new List<Func<object, bool>>();
+            public readonly List<Func<Exception, Exception>> ExFinalizers = new List<Func<Exception, Exception>>();
+            public Delegate CullInterceptor;
+        }
+
+        readonly Dictionary<MethodInfo, MethodHooks> map = new Dictionary<MethodInfo, MethodHooks>();
+        int totalPatches;
+        public int ActivePatchCount => totalPatches;
+
+        public MethodHooks Get(MethodInfo target)
+        {
+            MethodHooks h;
+            return target != null && map.TryGetValue(target, out h) ? h : null;
+        }
+
+        public void Patch(MethodInfo target, MethodInfo prefix, MethodInfo postfix, MethodInfo transpiler, MethodInfo finalizer)
+        {
+            MethodHooks h;
+            if (!map.TryGetValue(target, out h))
+                map[target] = h = new MethodHooks();
+
+            if (prefix != null)
+            {
+                h.Prefixes.Add(prefix);
+                var ps = prefix.GetParameters();
+                if (prefix.ReturnType == typeof(void) && ps.Length == 0)
+                    h.VoidPrefixes.Add((Action)Delegate.CreateDelegate(typeof(Action), prefix));
+                else if (prefix.ReturnType == typeof(void) && ps.Length == 1 && ps[0].ParameterType == typeof(Camera[]).MakeByRefType())
+                    h.ArrayPrefixes.Add((RefArrayPrefix)Delegate.CreateDelegate(typeof(RefArrayPrefix), prefix));
+                else if (prefix.ReturnType == typeof(void) && ps.Length == 1 && ps[0].ParameterType == typeof(List<Camera>).MakeByRefType())
+                    h.ListPrefixes.Add((RefListPrefix)Delegate.CreateDelegate(typeof(RefListPrefix), prefix));
+                else if (prefix.ReturnType == typeof(bool) && ps.Length == 1 && ps[0].Name == "__0")
+                    h.BoolArg0Prefixes.Add((Func<object, bool>)Delegate.CreateDelegate(typeof(Func<object, bool>), prefix));
+            }
+
+            if (finalizer != null)
+            {
+                h.Finalizers.Add(finalizer);
+                var ps = finalizer.GetParameters();
+                if (ps.Length == 1 && ps[0].ParameterType == typeof(Exception))
+                    h.ExFinalizers.Add((Func<Exception, Exception>)Delegate.CreateDelegate(typeof(Func<Exception, Exception>), finalizer));
+            }
+
+            if (transpiler != null)
+            {
+                var orig = DecodeCallInstructions(target);
+                var dm = new DynamicMethod("Ugevr_ScTranspile", typeof(void), Type.EmptyTypes, typeof(ChainedSrpHookBackend).Module, true);
+                var il = dm.GetILGenerator();
+                var tp = transpiler.GetParameters();
+                object res = tp.Length == 2
+                    ? transpiler.Invoke(null, new object[] { orig, il })
+                    : transpiler.Invoke(null, new object[] { orig });
+                foreach (var instr in (IEnumerable<CodeInstruction>)res)
+                {
+                    if (instr.opcode == OpCodes.Call && instr.operand is MethodInfo mi && mi.Name == "Intercept")
+                    {
+                        var delType = mi.DeclaringType.GetNestedType("CullDelegate") ??
+                                      mi.DeclaringType.GetNestedType("TryCullDelegate");
+                        if (delType != null)
+                        {
+                            var closed = delType.MakeGenericType(mi.DeclaringType.GetGenericArguments());
+                            h.CullInterceptor = Delegate.CreateDelegate(closed, mi);
+                        }
+                    }
+                }
+            }
+
+            ++h.PatchCount;
+            ++totalPatches;
+        }
+
+        public void Unpatch(MethodInfo target)
+        {
+            if (target == null) return;
+            MethodHooks h;
+            if (map.TryGetValue(target, out h))
+            {
+                if (h.PatchCount > 0) --h.PatchCount;
+                if (totalPatches > 0) --totalPatches;
+                if (h.PatchCount == 0)
+                    map.Remove(target);
+            }
+        }
+
+        public void InvokeRenderArray(MethodInfo target, ref Camera[] cameras, Action<Camera[]> body)
+        {
+            var h = Get(target);
+            Exception caught = null;
+            try
+            {
+                if (h != null)
+                {
+                    for (int i = 0; i < h.ArrayPrefixes.Count; ++i) h.ArrayPrefixes[i](ref cameras);
+                    for (int i = 0; i < h.VoidPrefixes.Count; ++i) h.VoidPrefixes[i]();
+                }
+                body(cameras);
+            }
+            catch (Exception ex)
+            {
+                caught = ex;
+            }
+            finally
+            {
+                if (h != null)
+                {
+                    for (int i = h.ExFinalizers.Count - 1; i >= 0; --i)
+                        caught = h.ExFinalizers[i](caught);
+                }
+            }
+            if (caught != null) throw caught;
+        }
+
+        public void InvokeRenderList(MethodInfo target, ref List<Camera> cameras, Action<List<Camera>> body)
+        {
+            var h = Get(target);
+            Exception caught = null;
+            try
+            {
+                if (h != null)
+                {
+                    for (int i = 0; i < h.ListPrefixes.Count; ++i) h.ListPrefixes[i](ref cameras);
+                    for (int i = 0; i < h.VoidPrefixes.Count; ++i) h.VoidPrefixes[i]();
+                }
+                body(cameras);
+            }
+            catch (Exception ex)
+            {
+                caught = ex;
+            }
+            finally
+            {
+                if (h != null)
+                {
+                    for (int i = h.ExFinalizers.Count - 1; i >= 0; --i)
+                        caught = h.ExFinalizers[i](caught);
+                }
+            }
+            if (caught != null) throw caught;
+        }
+
+        static List<CodeInstruction> DecodeCallInstructions(MethodInfo method)
+        {
+            var list = new List<CodeInstruction>();
+            var body = method.GetMethodBody();
+            if (body == null) return list;
+            byte[] il = body.GetILAsByteArray();
+            if (il == null) return list;
+            var module = method.Module;
+            for (int i = 0; i < il.Length; ++i)
+            {
+                byte op = il[i];
+                if ((op == 0x28 || op == 0x6F) && i + 4 < il.Length)
+                {
+                    int token = il[i + 1] | (il[i + 2] << 8) | (il[i + 3] << 16) | (il[i + 4] << 24);
+                    try
+                    {
+                        var resolved = module.ResolveMethod(token);
+                        if (resolved != null)
+                        {
+                            list.Add(new CodeInstruction(op == 0x28 ? OpCodes.Call : OpCodes.Callvirt, resolved));
+                            i += 4;
+                        }
+                    }
+                    catch { }
+                }
+            }
+            return list;
+        }
+    }
+
+    // ---- Shared fake Unity SRP types ----
+    struct FakeScriptableCullingParameters
+    {
+        public int Stamp;
+    }
+
+    struct FakeCullingResults
+    {
+        public int Id;
+    }
+
+    struct FakeScriptableRenderContext
+    {
+        public static int NativeCullCalls;
+        public static int NextResultId = 100;
+
+        public FakeCullingResults Cull(ref FakeScriptableCullingParameters parameters)
+        {
+            ++NativeCullCalls;
+            return new FakeCullingResults { Id = ++NextResultId };
+        }
+    }
+
+    sealed class FakeCameraWithTryGet
+    {
+        public bool TryGetCullingParameters(out FakeScriptableCullingParameters parameters)
+        {
+            parameters = new FakeScriptableCullingParameters { Stamp = 1 };
+            return true;
+        }
+    }
+
+    static class FakeSrpRenderPipelineManager
+    {
+        public static event Action<FakeScriptableRenderContext, Camera> beginCameraRendering;
+        public static event Action<FakeScriptableRenderContext, Camera> endCameraRendering;
+        public static event Action<FakeScriptableRenderContext, Camera[]> beginFrameRendering;
+        public static event Action<FakeScriptableRenderContext, Camera[]> endFrameRendering;
+
+        public static void RaiseBeginFrame(FakeScriptableRenderContext ctx, Camera[] cams) => beginFrameRendering?.Invoke(ctx, cams);
+        public static void RaiseEndFrame(FakeScriptableRenderContext ctx, Camera[] cams) => endFrameRendering?.Invoke(ctx, cams);
+        public static void RaiseBeginCamera(FakeScriptableRenderContext ctx, Camera cam) => beginCameraRendering?.Invoke(ctx, cam);
+        public static void RaiseEndCamera(FakeScriptableRenderContext ctx, Camera cam) => endCameraRendering?.Invoke(ctx, cam);
+
+        public static void Reset()
+        {
+            beginCameraRendering = null;
+            endCameraRendering = null;
+            beginFrameRendering = null;
+            endFrameRendering = null;
+        }
+    }
+
+    static class FakeGraphicsSettings
+    {
+        public static object currentRenderPipeline
+        {
+            get => UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+            set => UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = value;
+        }
+    }
+
+    sealed class FakeUniversalRenderPipelineAsset { }
+    sealed class FakeHDRenderPipelineAsset { }
+    sealed class FakeCustomRenderPipelineAsset { }
+
+    // ---- Fake URP 7 (Camera[]) and URP 14 (Camera[] + List<Camera>) ----
+    struct CameraData
+    {
+        public Camera camera;
+    }
+
+    sealed class FakeUrp7Pipeline
+    {
+        public void Render(FakeScriptableRenderContext ctx, Camera[] cameras)
+        {
+            RenderSingleCamera(ctx, new CameraData { camera = cameras != null && cameras.Length > 0 ? cameras[0] : null }, false);
+        }
+
+        static void RenderSingleCamera(FakeScriptableRenderContext ctx, CameraData data, bool anyPost)
+        {
+            var p = new FakeScriptableCullingParameters { Stamp = 1 };
+            ctx.Cull(ref p);
+        }
+    }
+
+    sealed class FakeUrp14Pipeline
+    {
+        public void Render(FakeScriptableRenderContext ctx, Camera[] cameras)
+        {
+            Render(ctx, new List<Camera>(cameras));
+        }
+
+        public void Render(FakeScriptableRenderContext ctx, List<Camera> cameras)
+        {
+            var data = new CameraData();
+            RenderSingleCamera(ctx, ref data);
+        }
+
+        static void RenderSingleCamera(FakeScriptableRenderContext ctx, ref CameraData data)
+        {
+            var p = new FakeScriptableCullingParameters { Stamp = 1 };
+            ctx.Cull(ref p);
+        }
+    }
+
+    // ---- Fake HDRP 7 (Camera[], struct HDCullingResults) & HDRP 14 (List<Camera>, class HDCullingResults) ----
+    sealed class FakeXrPass
+    {
+        public int multipassId { get; set; }
+        public int cullingPassId { get; set; }
+        public FakeScriptableCullingParameters cullingParams { get; set; }
+        public bool singlePassEnabled { get; set; }
+    }
+
+    sealed class FakeHdrp7XrSystem
+    {
+        public static Delegate Layout;
+        public static void SetCustomLayout(Action<List<FakeXrPass>> layout) => Layout = layout;
+        public void SetupFrame(Camera[] cameras, bool singlePass) { }
+    }
+
+    static class FakeHdrp14XrSystem
+    {
+        public static Delegate Layout;
+        public static void SetLayoutOverride(Action<List<FakeXrPass>> layout) => Layout = layout;
+    }
+
+    sealed class FakeHdCamera
+    {
+        public Camera camera;
+        public FakeXrPass xr { get; set; } = new FakeXrPass();
+    }
+
+    sealed class FakeSkyManager
+    {
+        public int UpdateSkyCalls;
+        public Camera LastSkyCamera;
+        public void UpdateCurrentSkySettings(FakeHdCamera hdCamera)
+        {
+            ++UpdateSkyCalls;
+            LastSkyCamera = hdCamera?.camera;
+        }
+    }
+
+    struct FakeHdrp7CullingResults
+    {
+        public FakeCullingResults cullingResults;
+        public int Tag;
+    }
+
+    sealed class FakeHdrp7Pipeline
+    {
+        public static int NativeTryCullCalls;
+
+        public void Render(FakeScriptableRenderContext ctx, Camera[] cameras)
+        {
+            var p = new FakeScriptableCullingParameters();
+            var r = default(FakeHdrp7CullingResults);
+            TryCull(null, null, ctx, null, p, null, ref r);
+        }
+
+        static bool TryCull(Camera camera, FakeHdCamera hdCamera, FakeScriptableRenderContext ctx,
+            FakeSkyManager sky, FakeScriptableCullingParameters cullingParams, FakeHDRenderPipelineAsset asset,
+            ref FakeHdrp7CullingResults results)
+        {
+            ++NativeTryCullCalls;
+            FakeSrpRenderPipelineManager.RaiseBeginCamera(ctx, camera);
+            results = new FakeHdrp7CullingResults
+            {
+                cullingResults = ctx.Cull(ref cullingParams),
+                Tag = NativeTryCullCalls
+            };
+            return true;
+        }
+    }
+
+    sealed class FakeProbeCullingWrapper
+    {
+        public List<int> m_VisibleProbes = new List<int>();
+    }
+
+    sealed class FakeHdrp14CleanCullingResults
+    {
+        public FakeCullingResults cullingResults;
+        public FakeCullingResults? customPassCullingResults = null;
+        public FakeProbeCullingWrapper hdProbeCullingResults = new FakeProbeCullingWrapper();
+    }
+
+    sealed class FakeHdrp14CleanPipeline
+    {
+        public static int NativeTryCullCalls;
+
+        public void Render(FakeScriptableRenderContext ctx, Camera[] cameras)
+        {
+            Render(ctx, new List<Camera>(cameras));
+        }
+
+        public void Render(FakeScriptableRenderContext ctx, List<Camera> cameras)
+        {
+            PrepareAndCullCamera(null, ctx);
+        }
+
+        void PrepareAndCullCamera(Camera cam, FakeScriptableRenderContext ctx)
+        {
+            var p = new FakeScriptableCullingParameters();
+            var r = new FakeHdrp14CleanCullingResults();
+            TryCull(cam, null, ctx, null, p, null, ref r);
+        }
+
+        static bool TryCull(Camera camera, FakeHdCamera hdCamera, FakeScriptableRenderContext ctx,
+            FakeSkyManager sky, FakeScriptableCullingParameters cullingParams, FakeHDRenderPipelineAsset asset,
+            ref FakeHdrp14CleanCullingResults results)
+        {
+            ++NativeTryCullCalls;
+            FakeSrpRenderPipelineManager.RaiseBeginCamera(ctx, camera);
+            results.cullingResults = ctx.Cull(ref cullingParams);
+            results.hdProbeCullingResults.m_VisibleProbes.Clear();
+            results.hdProbeCullingResults.m_VisibleProbes.Add(42);
+            results.hdProbeCullingResults.m_VisibleProbes.Add(99);
+            return true;
+        }
+    }
+
+    sealed class FakeDecalCullResult
+    {
+        public int DecalCount = 0;
+        public object PooledJobHandle = null;
+    }
+
+    sealed class FakeHdrp14DecalCullingResults
+    {
+        public FakeCullingResults cullingResults = default;
+        public FakeDecalCullResult decalCullResults = new FakeDecalCullResult();
+    }
+
+    sealed class FakeHdrp14DecalPipeline
+    {
+        public void Render(FakeScriptableRenderContext ctx, Camera[] cameras)
+        {
+            Render(ctx, new List<Camera>(cameras));
+        }
+
+        public void Render(FakeScriptableRenderContext ctx, List<Camera> cameras)
+        {
+            PrepareAndCullCamera(null, ctx);
+        }
+
+        void PrepareAndCullCamera(Camera cam, FakeScriptableRenderContext ctx)
+        {
+            var p = new FakeScriptableCullingParameters();
+            var r = new FakeHdrp14DecalCullingResults();
+            TryCull(cam, null, ctx, null, p, null, ref r);
+        }
+
+        static bool TryCull(Camera camera, FakeHdCamera hdCamera, FakeScriptableRenderContext ctx,
+            FakeSkyManager sky, FakeScriptableCullingParameters cullingParams, FakeHDRenderPipelineAsset asset,
+            ref FakeHdrp14DecalCullingResults results)
+        {
+            return true;
+        }
+    }
+
+    // ---- Fake AdditionalCameraData types for SrpSecondaryEyeCamera ----
+    enum FakeUrpCameraRenderType { Base = 0, Overlay = 1 }
+
+    sealed class FakeUniversalAdditionalCameraData : Component
+    {
+        public FakeUrpCameraRenderType m_CameraType = FakeUrpCameraRenderType.Base;
+        public List<Camera> m_Cameras = new List<Camera>();
+        public bool m_RenderPostProcessing;
+        public bool m_RenderShadows = true;
+        public int m_RendererIndex = 2;
+        public bool m_StopNaN = true;
+
+        public FakeUrpCameraRenderType renderType => m_CameraType;
+        public List<Camera> cameraStack => m_Cameras;
+        public bool renderPostProcessing => m_RenderPostProcessing;
+    }
+
+    sealed class FakeHdAdditionalCameraData : Component
+    {
+        public bool hasCustomRender { get; set; }
+        public int copiedToken;
+        public float taaSharpenStrength = 0.5f;
+        public bool stopNaNs = true;
+        public bool hasPersistentHistory = false;
+
+        public void CopyTo(FakeHdAdditionalCameraData destination)
+        {
+            destination.copiedToken = copiedToken;
+        }
+    }
+
+    static RigidPose LeftPose => new RigidPose(new Position(-0.032, 1.6, 0.0), Orientation.Identity);
+    static RigidPose RightPose => new RigidPose(new Position(0.032, 1.6, 0.0), Orientation.Identity);
+    static EyeFrustum SymFrustum => new EyeFrustum(-0.8, 0.8, -0.8, 0.8, 0.1, 100.0);
+
+    static SrpBindingTargets CreateFakeTargets() => new SrpBindingTargets
+    {
+        GraphicsSettingsType = typeof(FakeGraphicsSettings),
+        RenderPipelineManagerType = typeof(FakeSrpRenderPipelineManager),
+        CameraType = typeof(Camera)
+    };
+
+    static void ResetGlobals(object activeAsset)
+    {
+        FakeSrpRenderPipelineManager.Reset();
+        UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = activeAsset;
+        FakeScriptableRenderContext.NativeCullCalls = 0;
+        FakeHdrp7Pipeline.NativeTryCullCalls = 0;
+        FakeHdrp14CleanPipeline.NativeTryCullCalls = 0;
+        Time.frameCount = 1;
+    }
+
+    public static void Run(Action<bool, string> assert)
+    {
+        var origAsset = UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline;
+        try
+        {
+            TestConfigAndFailClosedGating(assert);
+            TestUrpArraySingleContextCullHit(assert);
+            TestUrpListSingleContextCullHit(assert);
+            TestHdrp7TwoPhaseArraySingleContextCullHit(assert);
+            TestHdrp14TwoPhaseListSingleContextAndDecalBoundary(assert);
+            TestExceptionRollbackAndMidPairFallback(assert);
+            TestSecondaryEyeCameraAndDepthSorting(assert);
+            TestZeroSteadyStateAllocation500Pairs(assert);
+        }
+        finally
+        {
+            FakeSrpRenderPipelineManager.Reset();
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = origAsset;
+        }
+    }
+
+    static void TestConfigAndFailClosedGating(Action<bool, string> assert)
+    {
+        // 1. Disabled coordinator => SingleContextStereo false.
+        var disabled = SrpCoordinatorConfig.Resolve(false, true, true, true, _ => null, configSingleContextStereo: true);
+        assert(!disabled.SingleContextStereo, "Disabled coordinator keeps SingleContextStereo false");
+
+        // 2. Enabled coordinator without reuse => SingleContextStereo false.
+        var noReuse = SrpCoordinatorConfig.Resolve(true, true, false, false, _ => null, configSingleContextStereo: true);
+        assert(!noReuse.SingleContextStereo, "SingleContextStereo stays false when neither culling nor shadow reuse is active");
+
+        // 3. Enabled coordinator + reuse => SingleContextStereo defaults true, overridable by env=0.
+        var reuseOn = SrpCoordinatorConfig.Resolve(true, true, true, true, _ => null, configSingleContextStereo: true);
+        assert(reuseOn.SingleContextStereo, "SingleContextStereo defaults true when coordinator + stereo reuse are enabled");
+
+        var envOff = SrpCoordinatorConfig.Resolve(true, true, true, true,
+            k => k == SrpCoordinatorConfig.EnvSingleContextStereo ? "0" : null, configSingleContextStereo: true);
+        assert(!envOff.SingleContextStereo, "UGEVR_SRP_SINGLE_CONTEXT_STEREO=0 disables SingleContextStereo");
+
+        var envOn = SrpCoordinatorConfig.Resolve(true, true, true, false,
+            k => k == SrpCoordinatorConfig.EnvSingleContextStereo ? "1" : null, configSingleContextStereo: false);
+        assert(envOn.SingleContextStereo, "UGEVR_SRP_SINGLE_CONTEXT_STEREO=1 overrides config false");
+
+        // 4. Stacked URP fails closed in installer (never installs single-context or cull hooks).
+        var urpAsset = new FakeUniversalRenderPipelineAsset();
+        ResetGlobals(urpAsset);
+        var backend = new ChainedSrpHookBackend();
+        var stackedInstaller = SrpStereoReuseInstaller.TryInstallInternal(
+            reuseOn, true, stacked: true, hookBackendOverride: backend,
+            urpPipelineTypeOverride: typeof(FakeUrp7Pipeline),
+            scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
+            cullingResultsTypeOverride: typeof(FakeCullingResults),
+            cullingParametersTypeOverride: typeof(FakeScriptableCullingParameters),
+            cameraTypeOverride: typeof(FakeCameraWithTryGet));
+        assert(stackedInstaller == null && backend.ActivePatchCount == 0, "Stacked URP fails closed without installing single-context hooks");
+
+        // 5. Custom SRP asset fails closed.
+        var customAsset = new FakeCustomRenderPipelineAsset();
+        ResetGlobals(customAsset);
+        var customBridge = SrpSingleContextStereoBridge.TryInstallInternal(
+            customAsset, hookBackendOverride: backend,
+            pipelineTypeOverride: typeof(FakeUrp7Pipeline),
+            scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext));
+        assert(customBridge == null && backend.ActivePatchCount == 0, "Custom SRP asset fails closed for single-context bridge");
+
+        // 6. Duplicate install refused; non-matching camera / multi-camera / nested render / pipeline swap ignored.
+        ResetGlobals(urpAsset);
+        using (var bridge = SrpSingleContextStereoBridge.TryInstallInternal(
+            urpAsset, hookBackendOverride: backend,
+            pipelineTypeOverride: typeof(FakeUrp7Pipeline),
+            scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext)))
+        {
+            assert(bridge != null && bridge.IsValid && !bridge.UsesCameraList, "URP 7 single-context bridge installs on Camera[]");
+            var dup = SrpSingleContextStereoBridge.TryInstallInternal(
+                urpAsset, hookBackendOverride: backend,
+                pipelineTypeOverride: typeof(FakeUrp7Pipeline),
+                scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext));
+            assert(dup == null, "Duplicate single-context bridge install refused");
+
+            var renderMethod = typeof(FakeUrp7Pipeline).GetMethod("Render");
+            var eye0 = new Camera { name = "eye0" };
+            var eye1 = new Camera { name = "eye1" };
+            var other = new Camera { name = "other" };
+
+            assert(!bridge.Arm(eye0, eye0), "Cannot arm with identical eye0 and eye1");
+            assert(!bridge.Arm(null, eye1), "Cannot arm with null eye0");
+
+            // Non-matching camera does not expand.
+            assert(bridge.Arm(eye0, eye1), "Arm succeeds for distinct cameras");
+            var cams = new[] { other };
+            int seenCount = 0;
+            backend.InvokeRenderArray(renderMethod, ref cams, arr => { seenCount = arr.Length; });
+            assert(seenCount == 1 && !bridge.LastRenderExpanded && bridge.PairsExpanded == 0,
+                "Non-matching camera passes through unexpanded");
+
+            // Multi-camera desktop batch does not expand.
+            assert(bridge.Arm(eye0, eye1), "Re-arm after non-matching render succeeds");
+            cams = new[] { eye0, other };
+            backend.InvokeRenderArray(renderMethod, ref cams, arr => { seenCount = arr.Length; });
+            assert(seenCount == 2 && ReferenceEquals(cams[1], other) && !bridge.LastRenderExpanded,
+                "Multi-camera desktop batch passes through untouched");
+
+            // Nested Render does not expand.
+            assert(bridge.Arm(eye0, eye1), "Arm for nested render test");
+            var outerCams = new[] { other };
+            int innerSeen = 0;
+            backend.InvokeRenderArray(renderMethod, ref outerCams, _ =>
+            {
+                var innerCams = new[] { eye0 };
+                backend.InvokeRenderArray(renderMethod, ref innerCams, innerArr => { innerSeen = innerArr.Length; });
+            });
+            assert(innerSeen == 1 && bridge.PairsExpanded == 0, "Nested Render call never expands");
+
+            // Pipeline asset swap refuses arm & expansion.
+            FakeGraphicsSettings.currentRenderPipeline = new FakeUniversalRenderPipelineAsset();
+            assert(!bridge.Arm(eye0, eye1), "Pipeline swap refuses Arm");
+            FakeGraphicsSettings.currentRenderPipeline = urpAsset;
+        }
+        assert(backend.ActivePatchCount == 0, "Single-context bridge unpatches cleanly on Dispose");
+    }
+
+    static void TestUrpArraySingleContextCullHit(Action<bool, string> assert)
+    {
+        var asset = new FakeUniversalRenderPipelineAsset();
+        ResetGlobals(asset);
+        var backend = new ChainedSrpHookBackend();
+        var renderMethod = typeof(FakeUrp7Pipeline).GetMethod("Render");
+        var renderSingle = typeof(FakeUrp7Pipeline).GetMethod("RenderSingleCamera", BindingFlags.Static | BindingFlags.NonPublic);
+
+        var config = new SrpCoordinatorConfig(true, false, true, false, singleContextStereo: true);
+        using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
+            config, true, stacked: false, hookBackendOverride: backend,
+            urpPipelineTypeOverride: typeof(FakeUrp7Pipeline),
+            scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
+            cullingResultsTypeOverride: typeof(FakeCullingResults),
+            cullingParametersTypeOverride: typeof(FakeScriptableCullingParameters),
+            cameraTypeOverride: typeof(FakeCameraWithTryGet)))
+        {
+            assert(installer != null && installer.CullInstalled && installer.SingleContextInstalled,
+                "URP 7 installer installs both cull bridge and single-context bridge");
+            var urpCull = installer.CullBridge as UrpCullResultsBridge;
+            var scBridge = installer.SingleContextBridge;
+            assert(urpCull != null && scBridge != null && !scBridge.UsesCameraList, "URP 7 uses Camera[] overload");
+
+            var cullDel = (UrpCullCallInterceptor<FakeScriptableRenderContext, FakeScriptableCullingParameters, FakeCullingResults>.CullDelegate)
+                backend.Get(renderSingle).CullInterceptor;
+            assert(cullDel != null, "URP cull interceptor bound");
+
+            var consumer = new UnitySrpRightEyeCullConsumer(urpCull);
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(
+                config, CreateFakeTargets(), rightEyeCullConsumer: consumer))
+            using (var session = SrpSingleContextEyeSession.TryCreate(typeof(FakeSrpRenderPipelineManager)))
+            {
+                assert(session != null && session.IsValid, "Single-context session created");
+
+                var eye0 = new Camera { name = "URP_Eye0", cullingMask = 0x7F, useOcclusionCulling = false };
+                var eye1 = new Camera { name = "URP_Eye1", cullingMask = 0x7F, useOcclusionCulling = false };
+                var events = new List<string>();
+                int eye0CullId = 0, eye1CullId = 0;
+
+                using (var pair = host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                {
+                    assert(pair.Active, "Pair lease active");
+                    var outcome = session.Execute(
+                        host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                        renderEye0: () =>
+                        {
+                            var cams = new[] { eye0 };
+                            backend.InvokeRenderArray(renderMethod, ref cams, batch =>
+                            {
+                                assert(batch.Length == 2 && ReferenceEquals(batch[0], eye0) && ReferenceEquals(batch[1], eye1),
+                                    "URP 7 Render expanded [eye0] to [eye0, eye1]");
+                                var ctx = default(FakeScriptableRenderContext);
+                                FakeSrpRenderPipelineManager.RaiseBeginFrame(ctx, batch);
+                                for (int i = 0; i < batch.Length; ++i)
+                                {
+                                    var cam = batch[i];
+                                    FakeSrpRenderPipelineManager.RaiseBeginCamera(ctx, cam);
+                                    var cp = new FakeScriptableCullingParameters { Stamp = i + 1 };
+                                    var res = cullDel(ref ctx, ref cp);
+                                    if (i == 0) eye0CullId = res.Id;
+                                    else eye1CullId = res.Id;
+                                    FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, cam);
+                                }
+                                FakeSrpRenderPipelineManager.RaiseEndFrame(ctx, batch);
+                            });
+                        },
+                        onEyeBegin: (idx, cam) => events.Add("begin_" + idx),
+                        onEye0End: () => events.Add("periph0_close"),
+                        onEye1Begin: () => events.Add("periph1_open"),
+                        onEye1End: () => events.Add("periph1_close"),
+                        onBeforeArmEye0: () => events.Add("periph0_open"));
+
+                    assert(outcome == SrpSingleContextOutcome.CompletedBothEyes, "URP 7 single-context pair completed both eyes");
+                }
+
+                assert(FakeScriptableRenderContext.NativeCullCalls == 1,
+                    "URP 7 native context.Cull invoked ONCE instead of twice (actual=" + FakeScriptableRenderContext.NativeCullCalls + ")");
+                assert(eye0CullId != 0 && eye1CullId == eye0CullId, "URP 7 Eye 1 received Eye 0's exact live CullingResults");
+                assert(urpCull.CullCallsSkipped == 1 && urpCull.CrossContextRefusals == 0,
+                    "URP 7 cull bridge skipped Eye 1 cull with zero cross-context refusals");
+                assert(scBridge.PairsExpanded == 1 && scBridge.PairsCompleted == 1 && scBridge.Fallbacks == 0,
+                    "URP 7 single-context bridge telemetry matches");
+
+                SrpCoordinatorDiagnostics diag;
+                assert(host.TryReadDiagnostics(out diag), "Read URP 7 diagnostics");
+                assert(diag.SharedCullHits == 1 && diag.SharedCullFallbacks == 0 &&
+                       diag.CullHandoffsCaptured == 1 && diag.CullHandoffsApplied == 1,
+                    "URP 7 coordinator diagnostics record cullHits=1, cullFallbacks=0");
+
+                string seq = string.Join(",", events.ToArray());
+                assert(seq == "periph0_open,begin_0,periph0_close,periph1_open,begin_1,periph1_close",
+                    "URP 7 peripheral lifecycle cleanly paired across Eye 0 -> Eye 1: " + seq);
+                assert(!urpCull.IsInRenderContext && !urpCull.IsRightEyeBound, "URP 7 render context closed after Render");
+            }
+            consumer.Dispose();
+        }
+    }
+
+    static void TestUrpListSingleContextCullHit(Action<bool, string> assert)
+    {
+        var asset = new FakeUniversalRenderPipelineAsset();
+        ResetGlobals(asset);
+        var backend = new ChainedSrpHookBackend();
+        var renderListMethod = typeof(FakeUrp14Pipeline).GetMethod("Render", new[] { typeof(FakeScriptableRenderContext), typeof(List<Camera>) });
+        var renderSingle = typeof(FakeUrp14Pipeline).GetMethod("RenderSingleCamera", BindingFlags.Static | BindingFlags.NonPublic);
+
+        var config = new SrpCoordinatorConfig(true, false, true, false, singleContextStereo: true);
+        using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
+            config, true, stacked: false, hookBackendOverride: backend,
+            urpPipelineTypeOverride: typeof(FakeUrp14Pipeline),
+            scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
+            cullingResultsTypeOverride: typeof(FakeCullingResults),
+            cullingParametersTypeOverride: typeof(FakeScriptableCullingParameters),
+            cameraTypeOverride: typeof(FakeCameraWithTryGet)))
+        {
+            assert(installer != null && installer.CullInstalled && installer.SingleContextInstalled,
+                "URP 14 installer installs cull + single-context bridges");
+            var urpCull = installer.CullBridge as UrpCullResultsBridge;
+            var scBridge = installer.SingleContextBridge;
+            assert(scBridge.UsesCameraList, "URP 14 prefers Render(ctx, List<Camera>) over Camera[]");
+
+            var cullDel = (UrpCullCallInterceptor<FakeScriptableRenderContext, FakeScriptableCullingParameters, FakeCullingResults>.CullDelegate)
+                backend.Get(renderSingle).CullInterceptor;
+
+            var consumer = new UnitySrpRightEyeCullConsumer(urpCull);
+            using (var host = SrpCoordinatorRuntimeHost.CreateForTargets(
+                config, CreateFakeTargets(), rightEyeCullConsumer: consumer))
+            using (var session = SrpSingleContextEyeSession.TryCreate(typeof(FakeSrpRenderPipelineManager)))
+            {
+                var eye0 = new Camera { name = "URP14_Eye0", cullingMask = 0xFF, useOcclusionCulling = false };
+                var eye1 = new Camera { name = "URP14_Eye1", cullingMask = 0xFF, useOcclusionCulling = false };
+                var unityScratchList = new List<Camera>(1);
+
+                using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                {
+                    var outcome = session.Execute(
+                        host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                        renderEye0: () =>
+                        {
+                            unityScratchList.Clear();
+                            unityScratchList.Add(eye0);
+                            var arg = unityScratchList;
+                            backend.InvokeRenderList(renderListMethod, ref arg, batch =>
+                            {
+                                assert(batch.Count == 2 && ReferenceEquals(batch[0], eye0) && ReferenceEquals(batch[1], eye1),
+                                    "URP 14 List<Camera> expanded to [eye0, eye1]");
+                                assert(unityScratchList.Count == 1, "Unity's static s_Cameras list is not mutated by ref swap");
+                                var ctx = default(FakeScriptableRenderContext);
+                                for (int i = 0; i < batch.Count; ++i)
+                                {
+                                    FakeSrpRenderPipelineManager.RaiseBeginCamera(ctx, batch[i]);
+                                    var cp = new FakeScriptableCullingParameters { Stamp = i + 1 };
+                                    cullDel(ref ctx, ref cp);
+                                    FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[i]);
+                                }
+                            });
+                        });
+                    assert(outcome == SrpSingleContextOutcome.CompletedBothEyes, "URP 14 List<Camera> pair completed");
+                }
+
+                SrpCoordinatorDiagnostics diag;
+                host.TryReadDiagnostics(out diag);
+                assert(FakeScriptableRenderContext.NativeCullCalls == 1 && urpCull.CullCallsSkipped == 1 && diag.SharedCullHits == 1,
+                    "URP 14 List<Camera> skipped Eye 1 cull and recorded cullHits=1");
+            }
+            consumer.Dispose();
+        }
+    }
+
+    static void TestHdrp7TwoPhaseArraySingleContextCullHit(Action<bool, string> assert)
+    {
+        var asset = new FakeHDRenderPipelineAsset();
+        ResetGlobals(asset);
+        var backend = new ChainedSrpHookBackend();
+        var renderMethod = typeof(FakeHdrp7Pipeline).GetMethod("Render");
+
+        var config = new SrpCoordinatorConfig(true, false, true, false, singleContextStereo: true);
+        using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
+            config, true, stacked: false, hookBackendOverride: backend,
+            hdrpPipelineTypeOverride: typeof(FakeHdrp7Pipeline),
+            hdrpCameraTypeOverride: typeof(FakeHdCamera),
+            hdrpXrSystemTypeOverride: typeof(FakeHdrp7XrSystem),
+            hdrpXrPassTypeOverride: typeof(FakeXrPass),
+            scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext)))
+        {
+            assert(installer != null && installer.CullInstalled && installer.SingleContextInstalled,
+                "HDRP 7 installer installs cull + single-context bridges");
+            var hdrpCull = installer.CullBridge as HdrpCullResultsBridge;
+            var scBridge = installer.SingleContextBridge;
+            assert(hdrpCull != null && scBridge != null && !scBridge.UsesCameraList, "HDRP 7 uses Camera[] overload");
+
+            var tryCullDel = (HdrpTryCullInterceptor<FakeHdCamera, FakeScriptableRenderContext, FakeSkyManager,
+                FakeScriptableCullingParameters, FakeHDRenderPipelineAsset, FakeHdrp7CullingResults>.TryCullDelegate)
+                backend.Get(renderMethod).CullInterceptor;
+            assert(tryCullDel != null, "HDRP 7 TryCull interceptor bound");
+
+            using (var session = SrpSingleContextEyeSession.TryCreate(typeof(FakeSrpRenderPipelineManager)))
+            using (var injectorHost = SrpCoordinatorRuntimeHost.CreateForInjector(config, stacked: false))
+            {
+                var eye0 = new Camera { name = "HDRP7_Eye0", cullingMask = 0x3F, useOcclusionCulling = false };
+                var eye1 = new Camera { name = "HDRP7_Eye1", cullingMask = 0x3F, useOcclusionCulling = false };
+                var hd0 = new FakeHdCamera { camera = eye0 };
+                var hd1 = new FakeHdCamera { camera = eye1 };
+                var sky = new FakeSkyManager();
+
+                assert(injectorHost != null && injectorHost.CullBridgeReady && injectorHost.SingleContextStereoReady,
+                    "CreateForInjector exposes CullBridgeReady and SingleContextStereoReady");
+
+                var res0 = default(FakeHdrp7CullingResults);
+                var res1 = default(FakeHdrp7CullingResults);
+                using (injectorHost.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                {
+                    var outcome = session.Execute(
+                        injectorHost, injectorHost.SingleContextBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                        renderEye0: () =>
+                        {
+                            var cams = new[] { eye0 };
+                            backend.InvokeRenderArray(renderMethod, ref cams, batch =>
+                            {
+                                assert(batch.Length == 2, "HDRP 7 expanded [eye0] to [eye0, eye1]");
+                                var ctx = default(FakeScriptableRenderContext);
+                                var cp = new FakeScriptableCullingParameters();
+
+                                // HDRP Phase 1: Cull ALL cameras back-to-back BEFORE Phase 2 executes.
+                                bool ok0 = tryCullDel(batch[0], hd0, ctx, sky, cp, asset, ref res0);
+                                bool ok1 = tryCullDel(batch[1], hd1, ctx, sky, cp, asset, ref res1);
+                                assert(ok0 && ok1, "Both HDRP 7 TryCull calls succeeded");
+
+                                // HDRP Phase 2: ExecuteRenderRequest(eye0) -> EndCameraRendering(eye0) -> Execute(eye1) -> End(eye1)
+                                FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
+                                FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[1]);
+                            });
+                        });
+                    assert(outcome == SrpSingleContextOutcome.CompletedBothEyes, "HDRP 7 two-phase single-context pair completed");
+                }
+
+                assert(FakeHdrp7Pipeline.NativeTryCullCalls == 1 && FakeScriptableRenderContext.NativeCullCalls == 1,
+                    "HDRP 7 Phase 1 skipped native TryCull on Eye 1 (nativeTryCull=" + FakeHdrp7Pipeline.NativeTryCullCalls + ")");
+                assert(res0.cullingResults.Id != 0 && res1.cullingResults.Id == res0.cullingResults.Id,
+                    "HDRP 7 Eye 1 received Eye 0's live CullingResults");
+                assert(sky.UpdateSkyCalls == 1 && ReferenceEquals(sky.LastSkyCamera, eye1),
+                    "HDRP 7 UpdateCurrentSkySettings ran for Eye 1");
+                assert(hdrpCull.CullCallsSkipped == 1 && hdrpCull.CrossContextRefusals == 0,
+                    "HDRP 7 cull bridge skipped Eye 1 with zero cross-context refusals");
+
+                SrpCoordinatorDiagnostics diag;
+                injectorHost.TryReadDiagnostics(out diag);
+                assert(diag.SharedCullHits == 1 && diag.SharedCullFallbacks == 0,
+                    "HDRP 7 two-phase handoff records exact cullHits=1 (no double-count), actual=" + diag.SharedCullHits);
+            }
+        }
+    }
+
+    static void TestHdrp14TwoPhaseListSingleContextAndDecalBoundary(Action<bool, string> assert)
+    {
+        // Part A: Compatible HDRP 14 List<Camera> class HDCullingResults (deep-copy probe list without aliasing).
+        var asset = new FakeHDRenderPipelineAsset();
+        ResetGlobals(asset);
+        var backend = new ChainedSrpHookBackend();
+        var renderListMethod = typeof(FakeHdrp14CleanPipeline).GetMethod("Render", new[] { typeof(FakeScriptableRenderContext), typeof(List<Camera>) });
+        var prepMethod = typeof(FakeHdrp14CleanPipeline).GetMethod("PrepareAndCullCamera", BindingFlags.Instance | BindingFlags.NonPublic);
+
+        var config = new SrpCoordinatorConfig(true, false, true, false, singleContextStereo: true);
+        using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
+            config, true, stacked: false, hookBackendOverride: backend,
+            hdrpPipelineTypeOverride: typeof(FakeHdrp14CleanPipeline),
+            hdrpCameraTypeOverride: typeof(FakeHdCamera),
+            hdrpXrSystemTypeOverride: typeof(FakeHdrp14XrSystem),
+            hdrpXrPassTypeOverride: typeof(FakeXrPass),
+            scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext)))
+        {
+            assert(installer != null && installer.CullInstalled && installer.SingleContextInstalled,
+                "HDRP 14 clean installer installs cull + single-context bridges");
+            var hdrpCull = installer.CullBridge as HdrpCullResultsBridge;
+            assert(hdrpCull.UsesSeparateTryCullCaller && installer.SingleContextBridge.UsesCameraList,
+                "HDRP 14 binds List<Camera> Render and PrepareAndCullCamera TryCull caller");
+
+            var tryCullDel = (HdrpTryCullInterceptor<FakeHdCamera, FakeScriptableRenderContext, FakeSkyManager,
+                FakeScriptableCullingParameters, FakeHDRenderPipelineAsset, FakeHdrp14CleanCullingResults>.TryCullDelegate)
+                backend.Get(prepMethod).CullInterceptor;
+
+            using (var host = SrpCoordinatorRuntimeHost.CreateForInjector(config, stacked: false))
+            using (var session = SrpSingleContextEyeSession.TryCreate(typeof(FakeSrpRenderPipelineManager)))
+            {
+                var eye0 = new Camera { name = "HDRP14_Eye0", cullingMask = 0xFF, useOcclusionCulling = false };
+                var eye1 = new Camera { name = "HDRP14_Eye1", cullingMask = 0xFF, useOcclusionCulling = false };
+                var hd0 = new FakeHdCamera { camera = eye0 };
+                var hd1 = new FakeHdCamera { camera = eye1 };
+                var sky = new FakeSkyManager();
+                var pool0 = new FakeHdrp14CleanCullingResults();
+                var pool1 = new FakeHdrp14CleanCullingResults();
+                var scratchList = new List<Camera>(1);
+
+                using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                {
+                    var outcome = session.Execute(
+                        host, host.SingleContextBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                        renderEye0: () =>
+                        {
+                            scratchList.Clear();
+                            scratchList.Add(eye0);
+                            var arg = scratchList;
+                            backend.InvokeRenderList(renderListMethod, ref arg, batch =>
+                            {
+                                assert(batch.Count == 2, "HDRP 14 List<Camera> expanded to 2");
+                                var ctx = default(FakeScriptableRenderContext);
+                                var cp = new FakeScriptableCullingParameters();
+                                tryCullDel(batch[0], hd0, ctx, sky, cp, asset, ref pool0);
+                                tryCullDel(batch[1], hd1, ctx, sky, cp, asset, ref pool1);
+                                FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
+                                FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[1]);
+                            });
+                        });
+                    assert(outcome == SrpSingleContextOutcome.CompletedBothEyes, "HDRP 14 clean single-context pair completed");
+                }
+
+                assert(FakeHdrp14CleanPipeline.NativeTryCullCalls == 1 && hdrpCull.CullCallsSkipped == 1,
+                    "HDRP 14 skipped native TryCull on Eye 1");
+                assert(pool1.cullingResults.Id == pool0.cullingResults.Id, "HDRP 14 Eye 1 copied CullingResults");
+                assert(!ReferenceEquals(pool0, pool1) &&
+                       !ReferenceEquals(pool0.hdProbeCullingResults, pool1.hdProbeCullingResults) &&
+                       !ReferenceEquals(pool0.hdProbeCullingResults.m_VisibleProbes, pool1.hdProbeCullingResults.m_VisibleProbes) &&
+                       pool1.hdProbeCullingResults.m_VisibleProbes.Count == 2 &&
+                       pool1.hdProbeCullingResults.m_VisibleProbes[0] == 42,
+                    "HDRP 14 deep-copied pooled probe list into Eye 1's own container without aliasing");
+
+                SrpCoordinatorDiagnostics diag;
+                host.TryReadDiagnostics(out diag);
+                assert(diag.SharedCullHits == 1 && diag.SharedCullFallbacks == 0, "HDRP 14 recorded cullHits=1");
+            }
+        }
+
+        // Part B: HDRP 14 with uncopyable pooled DecalSystem.CullResult decalCullResults MUST fail closed!
+        ResetGlobals(asset);
+        var decalBackend = new ChainedSrpHookBackend();
+        var decalCullBridge = HdrpCullResultsBridge.TryInstallInternal(
+            asset, hookBackendOverride: decalBackend,
+            hdRenderPipelineTypeOverride: typeof(FakeHdrp14DecalPipeline),
+            hdCameraTypeOverride: typeof(FakeHdCamera),
+            xrSystemTypeOverride: typeof(FakeHdrp14XrSystem),
+            xrPassTypeOverride: typeof(FakeXrPass));
+        assert(decalCullBridge == null && decalBackend.ActivePatchCount == 0,
+            "HDRP 14 decalCullResults fail-closed boundary remains intact (never drops decals or aliases pooled containers)");
+    }
+
+    static void TestExceptionRollbackAndMidPairFallback(Action<bool, string> assert)
+    {
+        var asset = new FakeHDRenderPipelineAsset();
+        ResetGlobals(asset);
+        var backend = new ChainedSrpHookBackend();
+        var renderMethod = typeof(FakeHdrp7Pipeline).GetMethod("Render");
+        var config = new SrpCoordinatorConfig(true, false, true, false, singleContextStereo: true);
+
+        using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
+            config, true, stacked: false, hookBackendOverride: backend,
+            hdrpPipelineTypeOverride: typeof(FakeHdrp7Pipeline),
+            hdrpCameraTypeOverride: typeof(FakeHdCamera),
+            hdrpXrSystemTypeOverride: typeof(FakeHdrp7XrSystem),
+            hdrpXrPassTypeOverride: typeof(FakeXrPass),
+            scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext)))
+        {
+            var hdrpCull = installer.CullBridge as HdrpCullResultsBridge;
+            var scBridge = installer.SingleContextBridge;
+            var tryCullDel = (HdrpTryCullInterceptor<FakeHdCamera, FakeScriptableRenderContext, FakeSkyManager,
+                FakeScriptableCullingParameters, FakeHDRenderPipelineAsset, FakeHdrp7CullingResults>.TryCullDelegate)
+                backend.Get(renderMethod).CullInterceptor;
+
+            using (var host = SrpCoordinatorRuntimeHost.CreateForInjector(config, stacked: false))
+            using (var session = SrpSingleContextEyeSession.TryCreate(typeof(FakeSrpRenderPipelineManager)))
+            {
+                var eye0 = new Camera { name = "Ex_Eye0", cullingMask = 0xFF, useOcclusionCulling = false };
+                var eye1 = new Camera { name = "Ex_Eye1", cullingMask = 0xFF, useOcclusionCulling = false };
+                var hd0 = new FakeHdCamera { camera = eye0 };
+                var hd1 = new FakeHdCamera { camera = eye1 };
+                var sky = new FakeSkyManager();
+
+                // 1. Exception during HDRP Phase 2 (after Phase 1 pre-bound Eye 1 cull, before Eye 1 renders):
+                //    Must roll back SharedCullHits cleanly, close peripherals, disarm bridge, and recover next frame!
+                int p0Closed = 0;
+                bool threw = false;
+                using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                {
+                    try
+                    {
+                        session.Execute(
+                            host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                            renderEye0: () =>
+                            {
+                                var cams = new[] { eye0 };
+                                backend.InvokeRenderArray(renderMethod, ref cams, batch =>
+                                {
+                                    var ctx = default(FakeScriptableRenderContext);
+                                    var cp = new FakeScriptableCullingParameters();
+                                    var r0 = default(FakeHdrp7CullingResults);
+                                    var r1 = default(FakeHdrp7CullingResults);
+                                    tryCullDel(batch[0], hd0, ctx, sky, cp, asset, ref r0);
+                                    tryCullDel(batch[1], hd1, ctx, sky, cp, asset, ref r1);
+                                    throw new InvalidOperationException("Simulated Phase 2 GPU fault");
+                                });
+                            },
+                            onEye0End: () => ++p0Closed);
+                    }
+                    catch (InvalidOperationException) { threw = true; }
+                }
+
+                assert(threw, "Mid-pair exception propagates cleanly without being swallowed");
+                assert(p0Closed == 1, "Eye 0 peripherals closed cleanly on exception");
+                assert(!scBridge.IsArmed && !scBridge.IsExpanding && scBridge.LastRenderFaulted && scBridge.Fallbacks == 1,
+                    "Bridge disarmed and recorded fallback on exception");
+                assert(!hdrpCull.IsInRenderContext && !hdrpCull.IsRightEyeBound,
+                    "HDRP cull bridge closed cleanly on exception");
+
+                SrpCoordinatorDiagnostics diagAfterFault;
+                host.TryReadDiagnostics(out diagAfterFault);
+                assert(diagAfterFault.SharedCullHits == 0 && diagAfterFault.SharedCullFallbacks == 1,
+                    "Phase 2 fault before Eye 1 renders reverts pre-bound SharedCullHits cleanly (hits=" + diagAfterFault.SharedCullHits + ")");
+
+                // 2. Unexpanded render (e.g. another mod replaced batch with [other]) => LeftEyeOnlyFallback!
+                ++Time.frameCount;
+                using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                {
+                    var outcome = session.Execute(
+                        host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                        renderEye0: () =>
+                        {
+                            // Simulate a render path that never triggered our Render hook
+                            var ctx = default(FakeScriptableRenderContext);
+                            FakeSrpRenderPipelineManager.RaiseBeginCamera(ctx, eye0);
+                            FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, eye0);
+                        });
+                    assert(outcome == SrpSingleContextOutcome.LeftEyeOnlyFallback,
+                        "Unexpanded single-context call returns LeftEyeOnlyFallback for per-eye Eye 1 fallback");
+                }
+
+                // 3. Recovery: next stereo pair succeeds cleanly!
+                ++Time.frameCount;
+                using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                {
+                    var outcome = session.Execute(
+                        host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                        renderEye0: () =>
+                        {
+                            var cams = new[] { eye0 };
+                            backend.InvokeRenderArray(renderMethod, ref cams, batch =>
+                            {
+                                var ctx = default(FakeScriptableRenderContext);
+                                var cp = new FakeScriptableCullingParameters();
+                                var r0 = default(FakeHdrp7CullingResults);
+                                var r1 = default(FakeHdrp7CullingResults);
+                                tryCullDel(batch[0], hd0, ctx, sky, cp, asset, ref r0);
+                                tryCullDel(batch[1], hd1, ctx, sky, cp, asset, ref r1);
+                                FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
+                                FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[1]);
+                            });
+                        });
+                    assert(outcome == SrpSingleContextOutcome.CompletedBothEyes, "Single-context recovers cleanly on next pair after exception & fallback");
+                }
+
+                SrpCoordinatorDiagnostics diagAfterRecover;
+                host.TryReadDiagnostics(out diagAfterRecover);
+                assert(diagAfterRecover.SharedCullHits == 1, "Recovered pair records cullHits=1");
+
+                // 4. Mid-pair missing Eye 1 EndCameraRendering callback => FailedMidPair with clean peripheral teardown.
+                ++Time.frameCount;
+                int p1Opened = 0, p1Closed = 0;
+                using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                {
+                    var outcome = session.Execute(
+                        host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true,
+                        renderEye0: () =>
+                        {
+                            var cams = new[] { eye0 };
+                            backend.InvokeRenderArray(renderMethod, ref cams, batch =>
+                            {
+                                var ctx = default(FakeScriptableRenderContext);
+                                var cp = new FakeScriptableCullingParameters();
+                                var r0 = default(FakeHdrp7CullingResults);
+                                var r1 = default(FakeHdrp7CullingResults);
+                                tryCullDel(batch[0], hd0, ctx, sky, cp, asset, ref r0);
+                                tryCullDel(batch[1], hd1, ctx, sky, cp, asset, ref r1);
+                                FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
+                                // Intentionally omit EndCameraRendering(eye1)
+                            });
+                        },
+                        onEye1Begin: () => ++p1Opened,
+                        onEye1End: () => ++p1Closed);
+                    assert(outcome == SrpSingleContextOutcome.FailedMidPair,
+                        "Missing Eye 1 EndCameraRendering callback returns FailedMidPair");
+                    assert(p1Opened == 1 && p1Closed == 1,
+                        "Eye 1 peripherals are still closed cleanly in finally on FailedMidPair");
+                }
+            }
+
+            // 5. Pipeline swap disposes and unpatches single-context bridge cleanly.
+            UnityEngine.Rendering.GraphicsSettings.currentRenderPipeline = new FakeHDRenderPipelineAsset();
+            assert(!installer.ValidateOrDisposeOnPipelineSwap(), "Pipeline swap disposes installer");
+            assert(!installer.SingleContextInstalled && !scBridge.IsValid && backend.ActivePatchCount == 0,
+                "Pipeline swap unpatches single-context bridge cleanly");
+        }
+    }
+
+    static void TestSecondaryEyeCameraAndDepthSorting(Action<bool, string> assert)
+    {
+        // 1. URP SrpSecondaryEyeCamera: guarantees (int)eye0.depth < (int)eye1.depth even for negative fractional depths!
+        using (var urpSec = new SrpSecondaryEyeCamera(RenderPipelineKind.Universal, typeof(FakeUniversalAdditionalCameraData)))
+        {
+            assert(urpSec.IsValid, "URP SrpSecondaryEyeCamera binds additional camera data");
+            var src = new Camera { depth = -0.5f, cullingMask = 0x55, useOcclusionCulling = true };
+            var uacd = new FakeUniversalAdditionalCameraData
+            {
+                m_CameraType = FakeUrpCameraRenderType.Base,
+                m_RenderPostProcessing = false,
+                m_RendererIndex = 3,
+                m_StopNaN = true
+            };
+            src.AttachedComponents = new Component[] { uacd };
+            var rt = new RenderTexture { width = 1024, height = 1024 };
+
+            Camera eye1;
+            bool ok = urpSec.Prepare(src, rt, new Vector3(0.032f, 1.6f, 0f), new Quaternion(0, 0, 0, 1),
+                Matrix4x4.identity, Matrix4x4.identity, requireNoPostProcessing: true, disableOcclusionCulling: true, out eye1);
+            assert(ok && eye1 != null && !eye1.enabled && ReferenceEquals(eye1.targetTexture, rt),
+                "URP secondary eye prepared and disabled with right target");
+            assert(((int)src.depth) < ((int)eye1.depth),
+                "URP SortCameras depth invariant holds for negative fractional depth: (int)-0.5=0 < (int)" + eye1.depth);
+            assert(!eye1.useOcclusionCulling, "disableOcclusionCulling applied to secondary eye");
+
+            // Stacked URP camera fails closed!
+            uacd.m_Cameras.Add(new Camera { name = "OverlayCam" });
+            assert(!urpSec.Prepare(src, rt, default(Vector3), new Quaternion(0, 0, 0, 1),
+                Matrix4x4.identity, Matrix4x4.identity, true, true, out _),
+                "Stacked URP camera fails closed in SrpSecondaryEyeCamera");
+            uacd.m_Cameras.Clear();
+
+            // Post-processing when disallowed fails closed!
+            uacd.m_RenderPostProcessing = true;
+            assert(!urpSec.Prepare(src, rt, default(Vector3), new Quaternion(0, 0, 0, 1),
+                Matrix4x4.identity, Matrix4x4.identity, requireNoPostProcessing: true, disableOcclusionCulling: true, out _),
+                "URP post-processing fails closed when requireNoPostProcessing=true");
+        }
+
+        // 2. HDRP SrpSecondaryEyeCamera: copies HDAdditionalCameraData + extra fields, rejects hasCustomRender.
+        using (var hdrpSec = new SrpSecondaryEyeCamera(RenderPipelineKind.HighDefinition, typeof(FakeHdAdditionalCameraData)))
+        {
+            assert(hdrpSec.IsValid, "HDRP SrpSecondaryEyeCamera binds HDAdditionalCameraData");
+            var src = new Camera { depth = 0f };
+            var hd = new FakeHdAdditionalCameraData { copiedToken = 77, hasCustomRender = false };
+            src.AttachedComponents = new Component[] { hd };
+            var rt = new RenderTexture { width = 1024, height = 1024 };
+
+            Camera eye1;
+            assert(hdrpSec.Prepare(src, rt, default(Vector3), new Quaternion(0, 0, 0, 1),
+                Matrix4x4.identity, Matrix4x4.identity, false, true, out eye1) && eye1 != null,
+                "HDRP secondary eye prepared");
+
+            hd.hasCustomRender = true;
+            assert(!hdrpSec.Prepare(src, rt, default(Vector3), new Quaternion(0, 0, 0, 1),
+                Matrix4x4.identity, Matrix4x4.identity, false, true, out _),
+                "HDRP custom render camera fails closed in SrpSecondaryEyeCamera");
+        }
+    }
+
+    static void TestZeroSteadyStateAllocation500Pairs(Action<bool, string> assert)
+    {
+        // A. URP Camera[] — 500 warmed pairs with 0 B steady-state allocations.
+        {
+            var asset = new FakeUniversalRenderPipelineAsset();
+            ResetGlobals(asset);
+            var backend = new ChainedSrpHookBackend();
+            var renderMethod = typeof(FakeUrp7Pipeline).GetMethod("Render");
+            var renderSingle = typeof(FakeUrp7Pipeline).GetMethod("RenderSingleCamera", BindingFlags.Static | BindingFlags.NonPublic);
+            var config = new SrpCoordinatorConfig(true, false, true, false, singleContextStereo: true);
+
+            using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
+                config, true, stacked: false, hookBackendOverride: backend,
+                urpPipelineTypeOverride: typeof(FakeUrp7Pipeline),
+                scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext),
+                cullingResultsTypeOverride: typeof(FakeCullingResults),
+                cullingParametersTypeOverride: typeof(FakeScriptableCullingParameters),
+                cameraTypeOverride: typeof(FakeCameraWithTryGet)))
+            using (var host = SrpCoordinatorRuntimeHost.CreateForInjector(config, stacked: false))
+            using (var session = SrpSingleContextEyeSession.TryCreate(typeof(FakeSrpRenderPipelineManager)))
+            {
+                var urpCull = installer.CullBridge as UrpCullResultsBridge;
+                var scBridge = host.SingleContextBridge;
+                var cullDel = (UrpCullCallInterceptor<FakeScriptableRenderContext, FakeScriptableCullingParameters, FakeCullingResults>.CullDelegate)
+                    backend.Get(renderSingle).CullInterceptor;
+                var eye0 = new Camera { name = "AllocUrp0", cullingMask = 0xFF, useOcclusionCulling = false };
+                var eye1 = new Camera { name = "AllocUrp1", cullingMask = 0xFF, useOcclusionCulling = false };
+                var singleEyeInput = new[] { eye0 };
+
+                Action<Camera[]> renderBody = batch =>
+                {
+                    var ctx = default(FakeScriptableRenderContext);
+                    var cp = default(FakeScriptableCullingParameters);
+                    for (int i = 0; i < batch.Length; ++i)
+                    {
+                        FakeSrpRenderPipelineManager.RaiseBeginCamera(ctx, batch[i]);
+                        cullDel(ref ctx, ref cp);
+                        FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[i]);
+                    }
+                };
+                Action renderEye0 = () =>
+                {
+                    var arg = singleEyeInput;
+                    backend.InvokeRenderArray(renderMethod, ref arg, renderBody);
+                };
+
+                // Warm up (5 pairs)
+                for (int w = 0; w < 5; ++w)
+                {
+                    ++Time.frameCount;
+                    using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                        session.Execute(host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true, renderEye0);
+                }
+
+                long hitsBefore = urpCull.CullCallsSkipped;
+                long expandedBefore = scBridge.PairsExpanded;
+                long completedBefore = scBridge.PairsCompleted;
+
+                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 0; i < 500; ++i)
+                {
+                    ++Time.frameCount;
+                    using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                    {
+                        var outcome = session.Execute(host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true, renderEye0);
+                        if (outcome != SrpSingleContextOutcome.CompletedBothEyes)
+                            throw new Exception("URP pair failed at iteration " + i + ": " + outcome);
+                    }
+                }
+                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+
+                assert(allocDelta == 0, "URP single-context 500 warmed pairs allocate 0 B steady-state (actual=" + allocDelta + " B)");
+                assert(urpCull.CullCallsSkipped - hitsBefore == 500 &&
+                       scBridge.PairsExpanded - expandedBefore == 500 &&
+                       scBridge.PairsCompleted - completedBefore == 500,
+                    "URP 500 warmed pairs achieved 500/500 cull skips and single-context completions");
+            }
+        }
+
+        // B. HDRP 14 List<Camera> — 500 warmed pairs with 0 B steady-state allocations.
+        {
+            var asset = new FakeHDRenderPipelineAsset();
+            ResetGlobals(asset);
+            var backend = new ChainedSrpHookBackend();
+            var renderListMethod = typeof(FakeHdrp14CleanPipeline).GetMethod("Render", new[] { typeof(FakeScriptableRenderContext), typeof(List<Camera>) });
+            var prepMethod = typeof(FakeHdrp14CleanPipeline).GetMethod("PrepareAndCullCamera", BindingFlags.Instance | BindingFlags.NonPublic);
+            var config = new SrpCoordinatorConfig(true, false, true, false, singleContextStereo: true);
+
+            using (var installer = SrpStereoReuseInstaller.TryInstallInternal(
+                config, true, stacked: false, hookBackendOverride: backend,
+                hdrpPipelineTypeOverride: typeof(FakeHdrp14CleanPipeline),
+                hdrpCameraTypeOverride: typeof(FakeHdCamera),
+                hdrpXrSystemTypeOverride: typeof(FakeHdrp14XrSystem),
+                hdrpXrPassTypeOverride: typeof(FakeXrPass),
+                scriptableRenderContextTypeOverride: typeof(FakeScriptableRenderContext)))
+            using (var host = SrpCoordinatorRuntimeHost.CreateForInjector(config, stacked: false))
+            using (var session = SrpSingleContextEyeSession.TryCreate(typeof(FakeSrpRenderPipelineManager)))
+            {
+                var hdrpCull = installer.CullBridge as HdrpCullResultsBridge;
+                var scBridge = host.SingleContextBridge;
+                var tryCullDel = (HdrpTryCullInterceptor<FakeHdCamera, FakeScriptableRenderContext, FakeSkyManager,
+                    FakeScriptableCullingParameters, FakeHDRenderPipelineAsset, FakeHdrp14CleanCullingResults>.TryCullDelegate)
+                    backend.Get(prepMethod).CullInterceptor;
+                var eye0 = new Camera { name = "AllocHdrp0", cullingMask = 0xFF, useOcclusionCulling = false };
+                var eye1 = new Camera { name = "AllocHdrp1", cullingMask = 0xFF, useOcclusionCulling = false };
+                var hd0 = new FakeHdCamera { camera = eye0 };
+                var hd1 = new FakeHdCamera { camera = eye1 };
+                var sky = new FakeSkyManager();
+                var pool0 = new FakeHdrp14CleanCullingResults();
+                var pool1 = new FakeHdrp14CleanCullingResults();
+                var unityList = new List<Camera>(1) { eye0 };
+
+                Action<List<Camera>> renderBody = batch =>
+                {
+                    var ctx = default(FakeScriptableRenderContext);
+                    var cp = default(FakeScriptableCullingParameters);
+                    tryCullDel(batch[0], hd0, ctx, sky, cp, asset, ref pool0);
+                    tryCullDel(batch[1], hd1, ctx, sky, cp, asset, ref pool1);
+                    FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[0]);
+                    FakeSrpRenderPipelineManager.RaiseEndCamera(ctx, batch[1]);
+                };
+                Action renderEye0 = () =>
+                {
+                    var arg = unityList;
+                    backend.InvokeRenderList(renderListMethod, ref arg, renderBody);
+                };
+
+                // Warm up (5 pairs)
+                for (int w = 0; w < 5; ++w)
+                {
+                    ++Time.frameCount;
+                    using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                        session.Execute(host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true, renderEye0);
+                }
+
+                long hitsBefore = hdrpCull.CullCallsSkipped;
+                long expandedBefore = scBridge.PairsExpanded;
+                long completedBefore = scBridge.PairsCompleted;
+
+                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
+                for (int i = 0; i < 500; ++i)
+                {
+                    ++Time.frameCount;
+                    using (host.BeginPair(Time.frameCount, eye0, LeftPose, SymFrustum, RightPose, SymFrustum, 0f, 0, true))
+                    {
+                        var outcome = session.Execute(host, scBridge, eye0, eye1, Time.frameCount, 0f, 0, false, true, renderEye0);
+                        if (outcome != SrpSingleContextOutcome.CompletedBothEyes)
+                            throw new Exception("HDRP pair failed at iteration " + i + ": " + outcome);
+                    }
+                }
+                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
+
+                assert(allocDelta == 0, "HDRP List<Camera> single-context 500 warmed pairs allocate 0 B steady-state (actual=" + allocDelta + " B)");
+                assert(hdrpCull.CullCallsSkipped - hitsBefore == 500 &&
+                       scBridge.PairsExpanded - expandedBefore == 500 &&
+                       scBridge.PairsCompleted - completedBefore == 500,
+                    "HDRP 500 warmed pairs achieved 500/500 cull skips and single-context completions");
+            }
+        }
+    }
+}

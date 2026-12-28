@@ -37,14 +37,19 @@ The [profile override](profiles.md#saved-spectator-output) takes effect at launc
 Enable `Rendering.EnableSrpCoordinator` together with
 `Rendering.EnableSrpStereoReuse` (or set `UGEVR_SRP_STEREO_REUSE=1`) to
 automatically install the built-in URP/HDRP Harmony stereo reuse hooks before
-`SrpCoordinatorRuntimeHost.CreateForInjector(...)`. Check `cullBridgeReady` and
-`shadowBridgeReady` at startup:
-* Both remain `false` when only stock camera events are active (Built-in,
+`SrpCoordinatorRuntimeHost.CreateForInjector(...)`. When stereo reuse is
+active, `Rendering.SrpSingleContextStereo` defaults to `true` (overridable via
+`UGEVR_SRP_SINGLE_CONTEXT_STEREO=1/0`) to expand Eye 0's `Camera.Render()`
+into a single-`ScriptableRenderContext` `[eye0, eye1]` stereo batch on
+compatible non-stacked URP and HDRP pipelines. Check `cullBridgeReady`,
+`shadowBridgeReady`, and `singleContextReady` at startup:
+* All three remain `false` when only stock camera events are active (Built-in,
   Custom SRP, stacked URP, or when `EnableSrpStereoReuse` /
   `UGEVR_SRP_STEREO_REUSE` is off).
 * On compatible Mono URP and HDRP players, `SrpStereoReuseInstaller` installs
   one `Ugevr.SrpRendererHooks` bound to the exact active pipeline asset so
-  `cullBridgeReady` and `shadowBridgeReady` report `true`.
+  `cullBridgeReady`, `shadowBridgeReady`, and `singleContextReady` report `true`
+  for the verified hooks supported by that pipeline build.
 
 External renderer integrations can still construct one `Ugevr.SrpRendererHooks`
 on the Unity main thread before Injector initialization; `SrpStereoReuseInstaller`
@@ -91,6 +96,9 @@ against real Unity SRP assemblies on disk:
 | `Unity.RenderPipelines.HighDefinition.Runtime.dll` | Unity 2022.3.62f2 / HDRP 14.0.12 (Lethal Company) | `d1985d5a5b73272d0873d85b4a85fe0d76ea1b9c9c4c527bc89f88f4c19f2ae2` | `ildasm` IL inspection | `HDShadowManager`, `HDShadowAtlas`, `HDShadowData`, `HDDirectionalShadowData`, `HDRenderPipeline`, `HDCamera` |
 | `Unity.RenderPipelines.HighDefinition.Config.Runtime.dll` | Unity 2022.3.62f2 / HDRP 14.0.12 (Lethal Company) | `7af24e5053112b2a7bec16afcddde466a3b0c5a656a50febe6193b429cb0faef` | `ildasm` IL inspection | `ShaderConfig.s_CameraRelativeRendering = 1` |
 | `Unity.RenderPipelines.Core.Runtime.dll` | Unity 2022.3.62f2 / SRP Core 14.0.12 (Lethal Company) | `168d2ee3f8a0252790ca1caccc05ed5ffe263fc5f05518817479dc982f2bbfba` | `ildasm` IL inspection | `CoreMatrixUtils`, `XRSystem.SetLayoutOverride`, `XRPass`, `RenderGraphResourceRegistry` |
+| `UnityEngine.CoreModule.dll` | Unity 2019.4 | `f1ccb568c98638c4295b71788174d27065a4d401034ddc8d8559fc03d9774418` | `ildasm` IL inspection | `RenderPipelineManager.DoRenderLoop_Internal`, `RenderPipeline.InternalRender(ScriptableRenderContext, Camera[])` |
+| `UnityEngine.CoreModule.dll` | Unity 2022.3.62f2 (Lethal Company) | `80d43e5f8d52964e3ec0ac514076c3e2ee032af8d9c0c3ef511dfdd9067eee8e` | `ildasm` IL inspection | `RenderPipelineManager.DoRenderLoop_Internal` (`List<Camera> s_Cameras`), `RenderPipeline.InternalRender(ScriptableRenderContext, List<Camera>)` |
+| `Unity.RenderPipelines.HighDefinition.Runtime.dll` | Unity 2019.4 / HDRP 7.7.1 | `9d5768c28875283919726754f0af3299d06be5bdb70527c30a7d452e2c4d51b7` | `ildasm` IL inspection | `HDRenderPipeline.Render(ScriptableRenderContext, Camera[])` two-phase `TryCull` / `ExecuteRenderRequest` loop |
 | `Unity.RenderPipelines.Core.Runtime.dll` | Unity 6 / SRP Core 17 | `b642bb22713202f667ccd0b50e44ed3d359b93a905f714344f6797290dbe87b2` | `ev_41fb6dd8404c64e694bd60baed9c2c397339faeb25183b8ed438642650a39b6e` | `ev_2b411ae735734f8e5cb8e9a68a0f3e3d8f6bd3fc80b56e87a5b8911134b093c6` |
 
 ### URP (`src/UrpStereoReuseHooks.cs`)
@@ -254,6 +262,65 @@ against real Unity SRP assemblies on disk:
     `Initialize`) cannot wipe an actively installed UGEVR multi-pass layout
     callback, while `ClearCustomXrLayout()` and `Dispose()` always clear it cleanly.
 
+### Single-Context SRP Stereo (`src/SrpSingleContextStereo.cs`)
+* **Batch expansion (`SrpSingleContextStereoBridge`):**
+  * Patches the active `UniversalRenderPipeline.Render` or
+    `HDRenderPipeline.Render` overload via Harmony Prefix + Finalizer —
+    preferring `Render(ScriptableRenderContext, List<Camera>)` on URP 12–17 and
+    HDRP 14 (where Unity 2022+ `RenderPipelineManager.DoRenderLoop_Internal`
+    dispatches `List<Camera> s_Cameras`) and falling back to
+    `Render(ScriptableRenderContext, Camera[])` on URP 7 and HDRP 7.
+  * Strictly one-shot per arm: expands `[eye0]` into preallocated `[eye0, eye1]`
+    (`Camera[2]` or `List<Camera>(2)`, 0 B steady-state, without mutating
+    Unity's static `s_Cameras`) ONLY at outer `renderDepth == 0`, when explicitly
+    armed for `(eye0, eye1)` with `cameras.Count == 1`, `cameras[0] == eye0`,
+    distinct `eye0 != eye1`, and the exact active pipeline asset.
+  * Finalizer always clears preallocated camera references, resets
+    `renderDepth`, and disarms even on exception without swallowing it.
+* **REA-verified execution phase differences:**
+  * **URP (`UniversalRenderPipeline.Render`, sequential per camera):**
+    `SortCameras` compares `(int)camera1.depth - (int)camera2.depth`, so
+    `SrpSecondaryEyeCamera` sets `eye1.depth = ((int)eye0.depth) + 1f` to
+    guarantee `eye0` strictly precedes `eye1` (including negative fractional
+    depths). Inside the single `Render` call, `BeginCameraRendering(eye0)` ->
+    `RenderSingleCamera(eye0)` -> `EndCameraRendering(eye0)` completes before
+    `BeginCameraRendering(eye1)`. At `EndCameraRendering(eye0)` while
+    `UrpCullResultsBridge.IsInRenderContext == true`, `SrpSingleContextEyeSession`
+    closes Eye 0 VRS/hidden-area, commits Eye 0's live `CullingResults` and
+    shadow capture, opens Eye 1 (`TryBindRightEyeCull` succeeds,
+    `RightEyeBound = true`), and opens Eye 1 VRS/hidden-area so Eye 1's
+    `context.Cull` is skipped (`CullCallsSkipped++`, `cullHits > 0`).
+  * **HDRP (`HDRenderPipeline.Render`, two-phase cull then execute):**
+    Both HDRP 7 (`Camera[]`) and HDRP 14 (`List<Camera>`) execute ALL cameras'
+    `TryCull` calls in Phase 1 (with `BeginCameraRendering` invoked inside
+    `TryCull`) BEFORE executing Phase 2 (`ExecuteRenderRequest` +
+    `EndCameraRendering` for each camera). Therefore `SrpSingleContextEyeSession`
+    hooks `SrpCullContext.OnRecorded` (via `ISrpSingleContextCullNotifier` on
+    `HdrpCullResultsBridge`) to commit Eye 0's live `HDCullingResults` and
+    pre-bind Eye 1 immediately after `TryCull(eye0)` and BEFORE `TryCull(eye1)`,
+    while leaving Eye 0's union `cullingMatrix` and shadow capture intact through
+    Phase 2 `ExecuteRenderRequest(eye0)` until `EndCameraRendering(eye0)`
+    transitions shadow suppression, hidden-area, and VRS to Eye 1. If Phase 2
+    faults before Eye 1 begins, `ReleasePair` reverts the pre-bound
+    `SharedCullHits` count cleanly.
+* **Fail-closed boundaries:**
+  * Disabled when `EnableSrpCoordinator` or `EnableSrpStereoReuse` is off, when
+    `SrpSingleContextStereo = false` / `UGEVR_SRP_SINGLE_CONTEXT_STEREO=0`, on
+    stacked URP (`cameraStack.Count > 0`), on HDRP cameras with
+    `hasCustomRender == true`, on Built-in/Custom SRP, or when incompatible
+    per-eye adapters (`overlays`, `rootEye`, `jitter`, `taa`, `eyeShadows`,
+    `singleViewScript`, `eyeHdr`, `useEyeCullingMatrix`, `restoreBorrowedCameraCurrent`,
+    or `pairCaptureEnabled`) are active in `OpenVrEyes`.
+  * On HDRP 14 layouts carrying uncopyable pooled `DecalSystem.CullResult
+    decalCullResults` (e.g., Lethal Company), `HdrpCullResultsBridge` continues
+    to fail closed (`cullBridgeReady=false`, never dropping decals or aliasing
+    pooled containers); `SrpSingleContextStereoBridge` still executes both eyes
+    in one `HDRenderPipeline.Render` context with native per-eye culling and
+    RenderGraph shadow reuse, honestly reporting `cullHits=0`.
+  * If expansion does not occur on a frame, `SrpSingleContextEyeSession` returns
+    `LeftEyeOnlyFallback` and falls back seamlessly to rendering Eye 1 via the
+    standard per-eye `Camera.Render()` path.
+
 ### Version matrix and honest boundaries
 * **Mono (BepInEx + HarmonyX 2.9):** Supported directly via `0Harmony.dll`.
   * **URP 7–12 (`RenderTexture` shadow maps):** Shadow suppression and
@@ -283,10 +350,14 @@ against real Unity SRP assemblies on disk:
   managed Harmony hooks fail closed (`CullBridgeReady == false`,
   `ShadowBridgeReady == false`). IL2CPP SRP reuse requires native C++ detours
   outside this managed Harmony layer.
-* **Separate `Camera.Render()` eye loops:** In UGEVR's current two-`Camera.Render()`
-  eye loop, Left eye's `ScriptableRenderContext` exits before Right eye begins.
-  Shadow reuse operates cleanly across both eyes via retained GPU textures and
-  matching matrices/buffers, whereas culling reuse strictly refuses stale
-  cross-`Camera.Render()` native `CullingResults` and only activates when both
-  eyes execute inside a single live `ScriptableRenderContext` (such as a
-  multi-pass `XRSystem` layout or single-context multi-camera `Render`).
+* **Single-context vs. separate `Camera.Render()` eye loops:** When
+  `SrpSingleContextStereo` is active and all preconditions hold, both eyes
+  execute inside ONE live `ScriptableRenderContext` (`UniversalRenderPipeline.Render`
+  or `HDRenderPipeline.Render`), allowing `UrpCullResultsBridge` and compatible
+  `HdrpCullResultsBridge` builds to capture Eye 0's live `CullingResults` and
+  skip Eye 1's cull (`cullHits > 0`). Whenever single-context stereo is disabled
+  or fails closed (two-`Camera.Render()` fallback), Left eye's
+  `ScriptableRenderContext` exits before Right eye begins: shadow reuse still
+  operates cleanly across both eyes via retained GPU textures and matching
+  matrices/buffers, whereas culling reuse strictly refuses stale
+  cross-`Camera.Render()` native `CullingResults`.
