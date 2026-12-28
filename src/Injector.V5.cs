@@ -8,7 +8,6 @@ using UnityEngine.Rendering;
 public partial class Injector
 {
     V5Lease v5;
-    NativeInputV5ControllerSource v5InputSource;
     int v5CleanupTicks;
     static V5Lease retainedV5;
 
@@ -157,9 +156,9 @@ public partial class Injector
         RequireStandalone(path, plugin);
         RequireV5Ownership();
         BindStandalonePresentation(false);
-        InitializeV5NativeInputHost();
         v5 = retainedV5 = new V5Lease(path, resolve4x, scaleMilli, srpCoordinator);
         v5.Start(desktopSuppression);
+        InitializeV5NativeInputHost();
         if (desktopSuppression != null) StartCoroutine(RestoreV5DesktopAtEndOfFrame());
         Logger.LogInfo(resolve4x ? "UGEVR_V5_MONO starting 4x MSAA" : "UGEVR_V5_MONO starting");
     }
@@ -243,29 +242,33 @@ public partial class Injector
         catch (Exception error) { Logger.LogError("UGEVR_V5_MONO retained " + error); }
     }
 
+    [System.Runtime.InteropServices.DllImport("UgevrV5Transport")]
+    static extern int V5EnableActions();
+    [System.Runtime.InteropServices.DllImport("UgevrV5Transport")]
+    static extern int V5ReadActions(ref V5RenderTransport.Identity expected, out ActionPair sample);
+
     void InitializeV5NativeInputHost()
     {
         if (!TryBeginNativeInput("v5_resume_retry", out var routing)) return;
-        // Probe for a future/external UgevrV5Transport::V5ReadActions provider once
-        // at startup. Current in-repo V5RenderTransport.cpp does not export
-        // V5ReadActions, so TryStartHost refuses cleanly with a diagnostic until
-        // native V5 action polling is implemented.
-        var reader = new V5TransportControllerSnapshotReader();
-        var candidateSource = new NativeInputV5ControllerSource(reader.ProbeAvailable() ? reader : null);
-        nativeInputHost = NativeInputV5ControllerSource.TryStartHost(
-            routing,
-            candidateSource,
-            null,
-            msg => Logger.LogInfo(msg),
-            msg => Logger.LogWarning(msg));
-        v5InputSource = nativeInputHost != null ? candidateSource : null;
+        var source = new OpenXrNativeInputControllerSource();
+        nativeInputHost = NativeInputRuntimeHost.TryStart(routing, source, null, Logger.LogInfo, Logger.LogWarning);
+        if (nativeInputHost == null) return;
+        try
+        {
+            if (V5EnableActions() == 1) { openXrInputSource = source; return; }
+        }
+        catch (EntryPointNotFoundException) { }
+        Logger.LogWarning("NATIVE_INPUT_DISABLED reason=missing_v5_controller_source");
+        ShutdownNativeInputHost("v5_actions_unavailable");
     }
 
     void TickV5NativeInputHost()
     {
-        if (nativeInputHost == null || !nativeInputHost.Active) return;
-        bool activeFocused = !stopXR && isActiveAndEnabled && Application.isFocused;
-        nativeInputHost.Tick(Time.unscaledDeltaTime, activeFocused, NativeInputSixDofFlags.None);
+        if (openXrInputSource == null || nativeInputHost == null || !nativeInputHost.Active) return;
+        var expected = v5.Transport.Current;
+        bool focused = v5.Submitting && !stopXR && isActiveAndEnabled && Application.isFocused;
+        ActionPair snap = default;
+        TickActionSource(focused && V5ReadActions(ref expected, out snap) == 1, snap, focused);
     }
 }
 #endif

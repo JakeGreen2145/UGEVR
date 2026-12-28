@@ -376,7 +376,7 @@ public partial class Injector : BaseUnityPlugin
 
     void InitializeNativeInputHost()
     {
-        if (!NativeInputRouteGuard.AllowsOpenVrInput(openXRRequested)) return;
+        if (openXRRequested) return; // Includes the standalone V5 route.
         // A routing change on resume must not claim grips already in use.
         if (gamepadBinding?.Dual?.Motion?.UsesGrip == true || rewiredFiveDiagnostic?.Motion?.UsesGrip == true) return;
         if (!TryBeginNativeInput("resume_retry", out var routing)) return;

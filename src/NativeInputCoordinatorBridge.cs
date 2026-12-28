@@ -261,7 +261,11 @@ namespace Ugevr
         private sealed class PInvokeTransport : INativeInputAbiTransport
         {
             public static readonly PInvokeTransport Instance = new PInvokeTransport();
+#if UGEVR_V5_MONO
+            private const string DllName = "UgevrV5Transport";
+#else
             private const string DllName = "UnityVRRenderBridge";
+#endif
 
             [DllImport(DllName, CallingConvention = CallingConvention.Cdecl)]
             internal static extern int UgevrInput_SetRoutingProfile(uint abiVersion, uint profile);

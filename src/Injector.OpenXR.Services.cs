@@ -222,17 +222,16 @@ public partial class Injector
     {
         if (liveXr != null) return;
         if (nativeInputHost == null || !nativeInputHost.Active) return;
-        ActionPair snap;
-        if (openXR != null && openXR.ActionRoute != null && openXR.ActionRoute.TryReadLatestSnapshot(out snap))
-        {
-            UpdateActionSource(snap);
-        }
-        else if (openXrInputSource != null)
-        {
-            openXrInputSource.Clear();
-        }
-        bool activeFocused = MotionFocused && openXR.LastPass == OpenXRD3D11Scheduler.Pass.Submitted;
-        nativeInputHost.Tick(Time.unscaledDeltaTime, activeFocused, NativeInputSixDofFlags.None);
+        ActionPair snap = default;
+        bool sampled = openXR != null && openXR.ActionRoute != null && openXR.ActionRoute.TryReadLatestSnapshot(out snap);
+        TickActionSource(sampled, snap, MotionFocused && openXR != null && openXR.LastPass == OpenXRD3D11Scheduler.Pass.Submitted);
+    }
+
+    void TickActionSource(bool sampled, ActionPair snap, bool focused)
+    {
+        if (sampled) UpdateActionSource(snap);
+        else openXrInputSource?.Clear();
+        nativeInputHost.Tick(Time.unscaledDeltaTime, focused, NativeInputSixDofFlags.None);
     }
 
     void InitializeOpenXrDepthMotionHost()

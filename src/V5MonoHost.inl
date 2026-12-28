@@ -8,6 +8,8 @@ struct Graphics {
     static constexpr auto limit = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
 };
 ugevr::openxr::detail::InstanceCore<Graphics> runtime;
+ActionMailbox actions;
+PFN_xrGetInstanceProcAddr resolveAction{};
 LUID adapter{};
 PFN_xrEnumerateViewConfigurationViews enumerateViews{};
 State retiring{};
@@ -51,6 +53,22 @@ bool Extent(UINT& w, UINT& h) {
 }
 }
 
+// Claim input after Boot on the issuer, before the first session is created.
+// A rebind attaches fresh actions. A missing or stale pair always means release.
+extern "C" UNITY_INTERFACE_EXPORT int V5EnableActions() {
+    Call call;
+    if (!call.entered || stopping || state != State::Empty || runtime.status.ready || route) return 0;
+    actions.enabled = true;
+    return 1;
+}
+
+extern "C" UNITY_INTERFACE_EXPORT int V5ReadActions(const Identity* expected, ActionPair* pair) {
+    Call call;
+    if (!call.entered || !pair || !Valid() || !Same(expected) ||
+        (state != State::Scheduled && state != State::Submitted)) return 0;
+    return actions.Snapshot(current.frame, *pair);
+}
+
 static int OpenMono(const wchar_t* path, UINT* w, UINT* h, bool multisample, UINT scale = 1000) {
     Call call;
     if (!call.entered || !w || !h || scale < 250 || scale > 2000 || !Valid() || state != State::Empty ||
@@ -63,6 +81,7 @@ static int OpenMono(const wchar_t* path, UINT* w, UINT* h, bool multisample, UIN
         state = State::Failed;
         return 0;
     }
+    resolveAction = get;
     enumerateViews = detail::Function<PFN_xrEnumerateViewConfigurationViews>(raw);
     resolve4x = multisample;
     scaleMilli = scale;

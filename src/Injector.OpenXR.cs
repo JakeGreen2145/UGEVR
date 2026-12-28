@@ -358,7 +358,7 @@ public partial class Injector
         ReleasePacing();
 #if UGEVR_V5_MONO
         ShutdownNativeInputHost("v5_mono_stop");
-        v5InputSource = null;
+        openXrInputSource = null;
 #else
         if (replacing)
         {
