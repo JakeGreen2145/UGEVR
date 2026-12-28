@@ -10,6 +10,7 @@ internal static partial class ProfilePackages
     const int ComponentArchiveLimit = 4 * 1024 * 1024;
     const string Manifest = "manifest.yaml";
     const string Config = "config.txt";
+    const string SelectorComment = "# UGEVR authoring selector: ";
     static readonly UTF8Encoding Utf8 = new(false, true);
 
     static string Hash(ReadOnlySpan<byte> bytes)
@@ -135,8 +136,8 @@ internal static partial class ProfilePackages
         var identity = store.ValidateMetadata(data, build);
         RequireBuild(identity);
         var configBytes = ReadBoundedEntry(configEntry, 65536);
-        var settings = ProfileModel.Parse(Utf8.GetString(configBytes));
-        var package = new Package(Identity(store, identity["shared_profile"], build), ProfileModel.Serialize(settings),
+        var settings = CanonicalSettings(Utf8.GetString(configBytes), store.GameId, build);
+        var package = new Package(Identity(store, identity["shared_profile"], build), settings,
             components, components == null ? null : Hash(bytes));
         if (package.Digest != digest) throw new FormatException("Profile settings hash mismatch.");
         var canonicalManifest = package.ManifestBytes();
@@ -148,6 +149,50 @@ internal static partial class ProfilePackages
             throw new FormatException("Repacked settings require canonical manifest and config payloads.");
         ValidateSettingsEnvelope(bytes, zip, manifestEntry, manifestBytes, configEntry, configBytes, root);
         return package with { ArchiveDigest = Hash(bytes), ArchiveLayout = root.Length == 0 ? "flat" : "single-root" };
+    }
+
+    // Keep the portable selector with the settings so one replacement or rollback
+    // moves both. The settings reader treats it as a comment. It grants no live approval.
+    static string? SelectorPayload(string settings)
+    {
+        string? payload = null;
+        foreach (var line in settings.Split('\n'))
+        {
+            if (!line.StartsWith(SelectorComment, StringComparison.Ordinal)) continue;
+            if (payload != null) throw new FormatException("Duplicate packaged authoring selector.");
+            payload = line[SelectorComment.Length..].TrimEnd('\r');
+        }
+        return payload;
+    }
+
+    static string EncodeSelector(Dictionary<string, string> fields, string game, string build)
+    {
+        AuthoringCli.ValidateSelector(fields, game, build, stored: false, fields.GetValueOrDefault("selector_role"));
+        if (fields.GetValueOrDefault("selector_role") is not (null or "attachment" or "mount"))
+            throw new FormatException("Unsupported packaged selector role.");
+        var canonical = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var (key, value) in fields.OrderBy(pair => pair.Key, StringComparer.Ordinal))
+            canonical.Add(key, key == "revision" ? "0" : value);
+        return Convert.ToBase64String(Utf8.GetBytes(FlatYaml.Encode(canonical)));
+    }
+
+    static string CanonicalSettings(string text, string game, string build, string? selectorFile = null)
+    {
+        var settings = ProfileModel.Serialize(ProfileModel.Parse(text));
+        string? selector = selectorFile != null
+            ? EncodeSelector(AuthoringCli.ReadStrings(selectorFile), game, build)
+            : SelectorPayload(text) is { } payload
+                ? EncodeSelector(FlatYaml.Parse(Utf8.GetString(Convert.FromBase64String(payload))), game, build)
+                : null;
+        return WithSelector(settings, selector);
+    }
+
+    static string WithSelector(string settings, string? selector)
+    {
+        var combined = selector == null ? settings : SelectorComment + selector + "\n" + settings;
+        if (Utf8.GetByteCount(combined) > 65536)
+            throw new FormatException("Profile settings and authoring metadata exceed 64 KiB.");
+        return combined;
     }
 
     static void RequireBuild(Dictionary<string, string> identity)
@@ -163,7 +208,10 @@ internal static partial class ProfilePackages
         try
         {
             using (var file = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
+            {
                 file.Write(bytes);
+                file.Flush(flushToDisk: true);
+            }
             File.Move(temporary, path);
         }
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
@@ -249,7 +297,9 @@ internal static partial class ProfilePackages
         }
         var result = package with
         {
-            Settings = unchanged ? previous : ProfileModel.Serialize(new(checked(current.Revision + 1), values))
+            Settings = unchanged && SelectorPayload(previous) == SelectorPayload(package.Settings) ? previous
+                : WithSelector(ProfileModel.Serialize(new(checked(current.Revision + 1), values)),
+                    SelectorPayload(package.Settings))
         };
         var reviewedPlan = Hash(FlatYaml.Encode(new()
         {
@@ -344,7 +394,7 @@ internal static partial class ProfilePackages
     }
 
     public static void ConvertUevr(ProfileStore store, string profileId, string build, string source,
-        Dictionary<string, string> output, string? selected, string? archive, string? expected)
+        Dictionary<string, string> output, string? selected, string? archive, string? expected, Options options)
     {
         var metadata = Identity(store, profileId, build);
         RequireBuild(store.ValidateMetadata(metadata, build));
@@ -421,18 +471,20 @@ internal static partial class ProfilePackages
         }
         if (values.Count == 0) throw new FormatException($"UEVR config must contain {key}.");
 
-        var package = new Package(metadata, ProfileModel.Serialize(new ProfileLayer(0, values)));
+        var components = ExportComponents(options);
+        var package = new Package(metadata, CanonicalSettings(ProfileModel.Serialize(new ProfileLayer(0, values)),
+            store.GameId, build, options.Has("authoring-selector") ? options.Required("authoring-selector") : null), components);
+        if (components != null) package = package with { ArchiveDigest = Hash(package.Encode()) };
         var sourceHash = Hash(bytes);
         var planFields = new Dictionary<string, string>
         {
             ["operation"] = "uevr-conversion-v1", ["source_sha256"] = sourceHash,
             ["manifest_identity"] = FlatYaml.Encode(metadata), ["config_sha256"] = package.Digest
         };
-        if (selected != null)
-        {
-            planFields["selected_setting"] = selected;
+        if (selected != null) planFields["selected_setting"] = selected;
+        if (selected != null || components != null || options.Has("authoring-selector"))
             planFields["archive_path"] = destination!;
-        }
+        if (package.ArchiveDigest != null) planFields["package_sha256"] = package.ArchiveDigest;
         var plan = Hash(FlatYaml.Encode(planFields));
         if (expected != null)
         {
@@ -445,9 +497,9 @@ internal static partial class ProfilePackages
         output["source_setting"] = key;
         output["target_setting"] = target;
         output["target_value"] = values[target];
+        if (destination != null) output["archive_path"] = destination;
         if (selected != null)
         {
-            output["archive_path"] = destination!;
             output["unsupported_count"] = unsupported.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
             unsupported.Sort(StringComparer.Ordinal);
             output["unsupported_settings"] = string.Join(", ", unsupported);
@@ -482,7 +534,9 @@ internal static partial class ProfilePackages
             var file = Path.Combine(directory, Config);
             if (!File.Exists(file)) throw new FileNotFoundException("Shared config.txt required for export.");
             var components = ExportComponents(options);
-            package = new(Identity(store, identity["shared_profile"], build), ProfileModel.Serialize(ProfileStore.Read(file)), components);
+            package = new(Identity(store, identity["shared_profile"], build),
+                CanonicalSettings(ProfileStore.ReadRawText(file), store.GameId, build,
+                    options.Has("authoring-selector") ? options.Required("authoring-selector") : null), components);
             package = package with { ArchiveDigest = PublishArchive(path, package) };
             output["omitted"] = "global,personal,session,local calibration,comments,paths,secrets,evidence,activation," +
                 (components == null ? "code" : "unselected code") + ",caches,all other files";
@@ -492,6 +546,8 @@ internal static partial class ProfilePackages
             package = Load(store, path, build);
             if (action == "import" && package.Components != null && expected == null)
                 throw new ArgumentException("V2 settings import requires --expected-plan from inspect-package.");
+            if (action == "import" && SelectorPayload(package.Settings) != null && expected == null)
+                throw new ArgumentException("Authoring metadata import requires --expected-plan from inspect-package.");
             if (action == "import" && package.ArchiveLayout != null && expected == null)
                 throw new ArgumentException("Repacked settings import requires --expected-plan from inspect-package.");
             if (keep.Length != 0)
@@ -512,6 +568,13 @@ internal static partial class ProfilePackages
         output["package_schema_version"] = package.Components == null ? "1" : "2";
         output["config_sha256"] = package.Digest;
         output["executable_components"] = "none";
+        output["execution_authorized"] = "false";
+        if (SelectorPayload(package.Settings) is { } selector)
+        {
+            var bytes = Convert.FromBase64String(selector);
+            output["authoring_selector_sha256"] = Hash(bytes);
+            output["authoring_selector"] = Utf8.GetString(bytes);
+        }
         if (package.ArchiveLayout != null)
         {
             output["archive_layout"] = package.ArchiveLayout;

@@ -180,6 +180,7 @@ public partial class Injector
         }
         // The head-locked display uses the same projection and GL cleanup,
         // but clears both targets and borrows its source only for this draw.
+        GL.vertices.Clear();
         using (var display = new FlatDisplayStereo())
         {
             display.Draw(prior, eyes, optics);

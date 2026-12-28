@@ -207,6 +207,22 @@ inline bool ValidateDepthCalibration(const DepthCalibration& cal) noexcept {
     return std::isfinite(cal.farMeters) && cal.farMeters > cal.nearMeters;
 }
 
+// These routes use one full-size array slice per eye and a single camera
+// calibration. Never attach a lone, resized or differently calibrated eye.
+inline bool MatchedDepthPair(const DepthCaptureDescriptor& left, const DepthCaptureDescriptor& right,
+                             XrRect2Di rect) noexcept {
+    const auto& a = left.calibration;
+    const auto& b = right.calibration;
+    return left.valid && right.valid && ValidateDepthCalibration(a) && ValidateDepthCalibration(b) &&
+           a.nearMeters == b.nearMeters && a.infiniteFar == b.infiniteFar &&
+           (a.infiniteFar || a.farMeters == b.farMeters) &&
+           a.worldScale == b.worldScale && a.convention == b.convention &&
+           rect.offset.x == 0 && rect.offset.y == 0 && rect.extent.width > 0 && rect.extent.height > 0 &&
+           left.target.width == static_cast<uint32_t>(rect.extent.width) &&
+           left.target.height == static_cast<uint32_t>(rect.extent.height) &&
+           left.target.width == right.target.width && left.target.height == right.target.height;
+}
+
 inline bool BuildDepthLayerInfo(
     const DepthCaptureDescriptor& depth,
     XrSwapchain depthSwapchain,

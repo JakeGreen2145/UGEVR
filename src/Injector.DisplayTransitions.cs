@@ -39,7 +39,7 @@ public partial class Injector
         if (universal != null || highDefinition != null || !ViewmodelPass.BuiltIn ||
             SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11 ||
             !CameraLifetime.DesktopCandidate(camera) || (viewport != null && viewport.Stacked) ||
-            !DisplayTransitions.SupportsOverlayPresentation(overlayPlacement) ||
+            !DisplayTransitions.SupportsOverlayPresentation(quickHudPlacement ?? overlayPlacement) || overlaySettings.CaptureScreenCameraCanvases ||
             overlaySettings.OverlayAfterImageEffects || baseMotion != null || useDesktopJitter ||
             refineEyeView || refineEyePosition || rootEye != null || useEyeCullingMatrix ||
             eyeFarClip != null || eyeNearClipLimitMeters > 0 || outerTaa != null ||

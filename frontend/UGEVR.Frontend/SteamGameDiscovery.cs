@@ -98,7 +98,7 @@ internal static class SteamGameDiscovery
         catch (Exception error) when (Unavailable(error)) { return null; }
     }
 
-    static string? FindPlayer(string install)
+    internal static string? FindPlayer(string install, string? preferred = null)
     {
         ProfileStore.CheckPath(install);
         if (!Directory.Exists(install)) return null;
@@ -106,6 +106,8 @@ internal static class SteamGameDiscovery
         pending.Enqueue((install, 0));
         int total = 0;
         string? found = null;
+        bool ambiguous = false;
+        if (preferred != null) preferred = Path.GetFullPath(Path.Combine(install, preferred));
         while (pending.TryDequeue(out var current))
         {
             if (++total > MaxDirectoriesPerGame) return null;
@@ -156,18 +158,24 @@ internal static class SteamGameDiscovery
                     var dataPath = Path.Combine(current.Path, dataName);
                     if (!Directory.Exists(dataPath) || (File.GetAttributes(dataPath) & FileAttributes.ReparsePoint) != 0)
                         continue;
-                    if (found != null) return null; // Leave ambiguous installs to the executable picker.
+                    if (preferred != null && string.Equals(preferred, fullPath, StringComparison.OrdinalIgnoreCase))
+                        return fullPath;
+                    if (found != null)
+                    {
+                        if (preferred == null) return null; // Preserve Steam's ambiguity handling.
+                        ambiguous = true;
+                    }
                     found = fullPath;
                 }
             }
         }
-        return found;
+        return ambiguous ? null : found;
     }
 
     static bool OrdinaryFile(string path) =>
         File.Exists(path) && (File.GetAttributes(path) & (FileAttributes.ReparsePoint | FileAttributes.Directory)) == 0;
 
-    static bool IsLocalAbsolute(string path) => Path.IsPathFullyQualified(path) && !path.StartsWith(@"\\", StringComparison.Ordinal);
+    internal static bool IsLocalAbsolute(string path) => Path.IsPathFullyQualified(path) && !path.StartsWith(@"\\", StringComparison.Ordinal);
 
     static bool IsDirectoryName(string value)
     {

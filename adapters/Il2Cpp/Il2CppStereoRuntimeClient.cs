@@ -517,8 +517,10 @@ namespace Ugevr.Il2Cpp
 
             if (handleToFree == IntPtr.Zero) return;
 
-            // Attempt orderly shutdown; NEVER unload the native DLL if GPU leases remain active
-            // or Shutdown() cannot complete cleanly (e.g. WrongThread / Busy / InFlightLeaseActive).
+            // Attempt orderly shutdown; NEVER unload the native DLL if GPU leases remain active,
+            // Shutdown() cannot complete cleanly (e.g. WrongThread / Busy / InFlightLeaseActive),
+            // or the CLR/process is already shutting down (FreeLibrary during process exit risks
+            // loader-lock races / STATUS_HEAP_CORRUPTION 0xC0000374).
             UgevrIl2CppAbiStatus shutStatus = (UgevrIl2CppAbiStatus)api.Shutdown();
             UgevrIl2CppDiagnosticsNative diag = default;
             diag.StructSize = (uint)sizeof(UgevrIl2CppDiagnosticsNative);
@@ -526,6 +528,7 @@ namespace Ugevr.Il2Cpp
             UgevrIl2CppAbiStatus diagStatus = (UgevrIl2CppAbiStatus)api.ReadDiagnostics(&diag);
 
             bool safeToUnload =
+                !Environment.HasShutdownStarted &&
                 shutStatus == UgevrIl2CppAbiStatus.Ok &&
                 diagStatus == UgevrIl2CppAbiStatus.Ok &&
                 diag.HasOutstandingLeases == 0 &&

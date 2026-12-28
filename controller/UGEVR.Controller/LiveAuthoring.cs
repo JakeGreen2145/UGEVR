@@ -1,0 +1,23 @@
+namespace UGEVR.Controller;
+
+internal static partial class Program
+{
+    static bool IsLiveOperation(string? action) => action is "inspect" or "attachment-save" or "attachment-reload" or
+        "attachment-detach" or "lua-load" or "lua-reload" or "lua-disable" or "lua-status";
+
+    static Task<int> LiveAuthoring(string[] args)
+    {
+        if (args.Length == 0 || !IsLiveOperation(args[0]))
+            throw new ArgumentException("Use a live authoring, attachment or Lua operation. Run help.");
+        var operation = args[0];
+        var options = new Options(args[1..]);
+        options.Allow("session-dir", "expected-run-id", "approved-sha256", "timeout-seconds");
+        var approval = options.Has("approved-sha256") ? options.Required("approved-sha256") : null;
+        if (operation is "lua-load" or "lua-reload" ? (approval == null || !ProfileStore.ValidHash(approval)) : approval != null)
+            throw new ArgumentException("Lua load and reload require the reviewed lowercase --approved-sha256.");
+        var command = new Options(["--session-dir", DirectoryPath(options), "--expected-run-id",
+            options.Required("expected-run-id"), "--timeout-seconds",
+            options.Has("timeout-seconds") ? options.Required("timeout-seconds") : "30"]);
+        return Command(command, true, null, extension: operation, approval: approval);
+    }
+}

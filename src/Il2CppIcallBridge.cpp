@@ -971,18 +971,29 @@ namespace {
 constexpr uint32_t kExclusiveBit = 0x80000000u;
 constexpr uint32_t kActiveMask = 0x7FFFFFFFu;
 
-std::mutex g_gate;
+// Zero-static-constructor synchronization so process teardown never runs
+// a global std::mutex destructor under the Windows loader lock.
+SRWLOCK g_gate = SRWLOCK_INIT;
 ugevr::Il2CppIcallBridge g_bridge;
 // Bit 31: exclusive lifecycle mutation (Bind/Drain) active under g_gate.
 // Bits 0..30: active InvokeGuarded call count (lock-free on steady-state hot path).
 std::atomic<uint32_t> g_callState{0};
+
+struct SrwGateGuard {
+    explicit SrwGateGuard(SRWLOCK& lock) noexcept : lock_(lock) { AcquireSRWLockExclusive(&lock_); }
+    ~SrwGateGuard() noexcept { ReleaseSRWLockExclusive(&lock_); }
+    SrwGateGuard(const SrwGateGuard&) = delete;
+    SrwGateGuard& operator=(const SrwGateGuard&) = delete;
+private:
+    SRWLOCK& lock_;
+};
 
 template <typename Fn>
 Il2CppStatus InvokeGuarded(Fn&& fn) {
     uint32_t state = g_callState.load(std::memory_order_relaxed);
     for (;;) {
         if ((state & kExclusiveBit) != 0) {
-            std::lock_guard<std::mutex> lock(g_gate);
+            SrwGateGuard lock(g_gate);
             state = g_callState.load(std::memory_order_acquire);
             continue;
         }
@@ -1034,7 +1045,7 @@ UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppBindModule(
     Il2CppUnmarshallObjectFn unmarshallObject,
     Il2CppMarshalObjectFn marshalObject,
     void* marshallUser) {
-    std::lock_guard<std::mutex> lock(g_gate);
+    SrwGateGuard lock(g_gate);
     ExclusiveLifecycleGuard exclusive;
     if (!exclusive.acquired) return Il2CppBusy;
     return g_bridge.BindFromModule(
@@ -1047,14 +1058,14 @@ UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppBindExports(
     const char* unityVersionOverride,
     const Il2CppFallbackTable* fallbacks) {
     if (!exports) return Il2CppInvalidArgument;
-    std::lock_guard<std::mutex> lock(g_gate);
+    SrwGateGuard lock(g_gate);
     ExclusiveLifecycleGuard exclusive;
     if (!exclusive.acquired) return Il2CppBusy;
     return g_bridge.BindWithExports(*exports, unityVersionOverride, fallbacks);
 }
 
 UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppDrain() {
-    std::lock_guard<std::mutex> lock(g_gate);
+    SrwGateGuard lock(g_gate);
     ExclusiveLifecycleGuard exclusive;
     if (!exclusive.acquired) return Il2CppBusy;
     return g_bridge.Drain();
@@ -1064,7 +1075,7 @@ UGEVR_IL2CPP_API Il2CppStatus __cdecl UgevrIl2CppReadDiagnostics(
     Il2CppBridgeDiagnostics* outDiagnostics,
     uint32_t size) {
     if (!outDiagnostics || size != sizeof(Il2CppBridgeDiagnostics)) return Il2CppAbiMismatch;
-    std::lock_guard<std::mutex> lock(g_gate);
+    SrwGateGuard lock(g_gate);
     return g_bridge.ReadDiagnostics(outDiagnostics);
 }
 

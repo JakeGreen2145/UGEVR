@@ -46,6 +46,15 @@ if (args.Length != 0)
     return 0;
 }
 
+Require(Host.FrameRuntime(new Options([])) == "openvr", "default Frame runtime");
+Require(Host.FrameRuntime(new Options(["--vr-runtime","openxr","--openxr-loader","test"])) == "openxr",
+    "explicit OpenXR selection");
+foreach (string[] invalid in new string[][] {
+    ["--vr-runtime","unknown"], ["--vr-runtime","openxr"], ["--openxr-loader","test"],
+    ["--vr-runtime","openxr","--openxr-loader","test","--game-preset","test"],
+    ["--vr-runtime","openxr","--openxr-loader","test","--render-scale","0.5"] })
+    Refuses(() => Host.FrameRuntime(new Options(invalid)), "refuse incompatible runtime options");
+
 Require(Host.ProtonOverrides(null) == "winhttp=n,b", "Doorstop override");
 Require(Host.ProtonOverrides("a,b=b;WINHTTP,c=n;*winhttp.dll=;d=") == "a,b=b;c=n;d=;winhttp=n,b",
     "preserve unrelated overrides and replace conflicting groups");
@@ -73,13 +82,37 @@ foreach (string flag in new[] { "engine_ready", "runtime_ready", "rendering_acti
     Require(Check(inactive) == 0, "ignore inactive " + flag);
 }
 
+var forward = new ProcessStartInfo();
+forward.Environment.Clear();
+forward.Environment["STEAM_COMPAT_MOUNTS"] = "/home/game";
+forward.Environment["XR_RUNTIME_JSON"] = "/home/steam/runtime.json";
+Host.ApplyFrameOpenXr(forward, "/home/Trusted Loader/openxr_loader.dll", id);
+Require(forward.ArgumentList.SequenceEqual(["-ugevrOpenXR", @"Z:\home\Trusted Loader\openxr_loader.dll"]) &&
+    forward.Environment["STEAM_COMPAT_MOUNTS"] == "/home/game:/home/Trusted Loader" &&
+    forward.Environment["XR_RUNTIME_JSON"] == "/home/steam/runtime.json" &&
+    forward.Environment["UGEVR_FRAME_OPENXR_ID"] == id && !forward.Environment.ContainsKey("UGEVR_SESSION_ID"),
+    "forward trusted Windows loader, preserve Linux runtime and separate reporting identity");
+Refuses(() => Host.ApplyFrameOpenXr(forward, "/home/invalid:mount/openxr_loader.dll", id), "reject ambiguous mounts");
+Refuses(() => Host.ApplyFrameOpenXr(forward, "/openxr_loader.dll", id), "reject root loader mount");
+var xrSession = new Dictionary<string, string> {
+    ["run_id"] = id, ["requested_runtime"] = "openxr", ["requested_render_scale"] = "1", ["requested_render_preset"] = ""
+};
+var xrStatus = Status(id);
+xrStatus["runtime"] = "openxr";
+xrStatus.Remove("render_preset");
+xrStatus["eye_width"] = xrStatus["eye_height"] = "2644";
+xrStatus["render_scale"] = "1";
+Require(Host.FramePairs(xrStatus, xrSession, DateTime.UtcNow) == 23, "accept native-size OpenXR heartbeat");
+Refuses(() => Host.FramePairs(Status(id), xrSession, DateTime.UtcNow), "reject silent OpenVR fallback");
+
 string root = Directory.CreateTempSubdirectory("Frame game ").FullName;
 try
 {
     string testExe = Environment.ProcessPath!;
     string common = Path.Join(root, "steamapps/common");
     string proton = Directory.CreateDirectory(Path.Join(common, "Proton Test")).FullName;
-    string runtime = Directory.CreateDirectory(Path.Join(common, "SteamLinuxRuntime_test")).FullName;
+    Directory.CreateDirectory(Path.Join(proton, "files/bin-arm64"));
+    string runtime = Directory.CreateDirectory(Path.Join(common, "SteamLinuxRuntime_test-arm64")).FullName;
     string entry = Path.Join(runtime, "_v2-entry-point");
     File.WriteAllText(entry, "#!/bin/sh\nset -eu\n[ \"$1\" = --verb=waitforexitandrun ] && [ \"$2\" = -- ] || exit 10\nshift 2\nexec \"$@\"\n");
     File.WriteAllText(Path.Join(proton, "proton"), "#!/bin/sh\nexec \"$TEST_EXE\" \"$@\"\n");
@@ -97,6 +130,8 @@ try
     Require(Path.GetFullPath(start.FileName) == Path.GetFullPath(entry) &&
         Path.GetFullPath(start.ArgumentList[2]) == Path.GetFullPath(Path.Join(proton, "proton"))
         && start.ArgumentList[4] == Path.Join(root, "Game Name.exe"), "preserve spaces without shell expansion");
+    Require(start.Environment["UGEVR_FRAME_RUNTIME"] == "openvr" && start.Environment["UGEVR_SESSION_ID"] == id &&
+        !start.Environment.ContainsKey("UGEVR_FRAME_OPENXR_ID"), "separate OpenVR controller identity");
     Require(start.Environment["UGEVR_FRAME_STANDALONE"] == "1" &&
         start.Environment["UGEVR_RENDER_SCALE"] == "0.5" && !start.Environment.ContainsKey("UGEVR_GAME_PRESET"),
         "apply render scale without implicit input");
@@ -107,6 +142,14 @@ try
     if (OperatingSystem.IsLinux())
     {
         string compat = Directory.CreateDirectory(Path.Join(root, "compatdata")).FullName;
+        string loader = Path.Join(root, "openxr_loader.dll");
+        File.WriteAllText(loader, "test");
+        var xrOptions = new Options(["--steam-root",root,"--vr-runtime","openxr","--openxr-loader",loader]);
+        var xr = Host.ProtonStart(xrOptions, Path.Join(root, "Game Name.exe"), "383870", compat, root, xrSession);
+        Require(xr.ArgumentList[^2] == "-ugevrOpenXR" && xr.ArgumentList[^1] == @"Z:" + loader.Replace('/', '\\') &&
+            xr.Environment["UGEVR_FRAME_RUNTIME"] == "openxr" && xr.Environment["UGEVR_FRAME_OPENXR_ID"] == id &&
+            !xr.Environment.ContainsKey("UGEVR_SESSION_ID") && !xr.Environment.ContainsKey("UGEVR_RENDER_SCALE"),
+            "forward loader as one Wine path without OpenVR session or presets");
         string prefix = Path.Join(compat, "pfx");
         var external = Directory.CreateTempSubdirectory("Other game ");
         try
@@ -128,7 +171,7 @@ try
         }
         finally { external.Delete(); }
     }
-    Directory.CreateDirectory(Path.Join(common, "Proton Other"));
+    Directory.CreateDirectory(Path.Join(common, "Proton Other/files/bin-arm64"));
     File.Copy(Path.Join(proton, "proton"), Path.Join(common, "Proton Other/proton"));
     Refuses(() => Build(), "refuse ambiguous Proton versions");
     Require(await Host.MonitorFrame(new ProcessStartInfo(testExe, "empty"), root, session) == 3, "exit alone is no proof");

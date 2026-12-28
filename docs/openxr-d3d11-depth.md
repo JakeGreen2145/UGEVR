@@ -50,8 +50,13 @@ reversed Z. The last field is `forward` or `reversed`. Supply each flag
 once. Change the expectation by restarting the player. Omit the check
 to restore ordinary `-ugevrDepth` negotiation and color fallback.
 
+With `Rendering.EyeNearClipLimitMeters` or `-ugevrEyeFarClipMeters=N`,
+supply the effective capped eye distances. Both eyes use the same limits
+and the desktop camera keeps its own planes. The check rejects a collapsed
+range or a far plane that the projection cannot represent.
+
 Before drawing either eye of each prediction, the check compares the
-camera planes converted to metres with the supplied single-precision
+eye planes converted to metres with the supplied single-precision
 values and checks Unity's Z direction. For example, at two units per
 metre a camera with planes 0.5 and 24 needs `0.25,12`. Changing the
 expectation never changes tracking scale, IPD, camera properties or

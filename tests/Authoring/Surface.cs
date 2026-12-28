@@ -109,6 +109,8 @@ namespace UnityEngine
 
     public sealed class SkinnedMeshRenderer : Renderer { }
 
+    public sealed class MeshFilter : Component { }
+
     public sealed class MeshRenderer : Renderer
     {
         public Transform Anchor;

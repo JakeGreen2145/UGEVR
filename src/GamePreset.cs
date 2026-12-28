@@ -6,6 +6,7 @@ namespace Ugevr
     internal sealed class GamePreset
     {
         public const string EnvironmentKey = "UGEVR_GAME_PRESET";
+        public const string QuickSettingsEnvironmentKey = "UGEVR_QUICK_SETTINGS";
         public const string FirewatchQuickSettingsEnvironmentKey = "UGEVR_FIREWATCH_QUICK_SETTINGS";
 
         public const string OuterQuickSettingsEnvironmentKey = "UGEVR_OUTER_WILDS_QUICK_SETTINGS";

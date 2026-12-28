@@ -59,7 +59,7 @@ internal static partial class Program
         var list = new List<SettingFieldMeta>();
         foreach (var key in ProfileModel.Settings.Keys)
         {
-            if (key.StartsWith("Tracking.", StringComparison.Ordinal))
+            if (key.StartsWith("Tracking.", StringComparison.Ordinal) || key.StartsWith("Motion.", StringComparison.Ordinal))
                 list.Add(new SettingFieldMeta(key.Replace('.', '_'), key));
         }
         return list.ToArray();
@@ -91,7 +91,7 @@ internal static partial class Program
         foreach (var meta in TrackingFieldMetas)
         {
             var value = profile.Values[meta.ProfileKey];
-            var baseline = meta.IsBaseOffset ? "" : session[meta.BaselineKey];
+            var baseline = meta.IsBaseOffset ? "" : session.GetValueOrDefault(meta.BaselineKey, "");
             settings[meta.Field] = baseline.Length > 0 && value.Source == "built_in"
                 ? new(baseline, session["requested_game_preset"]) : value;
         }
@@ -126,9 +126,131 @@ internal static partial class Program
         }
         if (!ProfileStore.ValidHash(options.Required("expected-plan")))
             throw new ArgumentException("Use the plan_sha256 returned by profile preview.");
-        var command = new Options(["--session-dir", DirectoryPath(options), "--timeout-seconds",
-            options.Has("timeout-seconds") ? options.Required("timeout-seconds") : "30"]);
-        return await Command(command, true, null, apply: options);
+        return await ApplyProfile(options);
+    }
+
+    static HotReloadPlan PlanProfile(Dictionary<string, string> preview) =>
+        ProfileHotReloadPlanner.Create(PreviewFieldMetas.Values
+            .Where(meta => preview[meta.PendingKey] == "true")
+            .Select(meta => ProfileHotReload.ClassifyProfileSetting(meta.ProfileKey)), HotReloadCapabilities.Instant);
+
+    static async Task<int> ApplyProfile(Options options, bool emit = true, TimeSpan? commandTimeout = null)
+    {
+        var directory = DirectoryPath(options);
+        var path = Path.Combine(directory, "command.txt");
+        var timeout = commandTimeout ?? Timeout(options);
+        var deadline = DateTime.UtcNow + timeout;
+        using var enableLease = await CommandLease(directory, "enable.lock", deadline);
+        using var writer = await CommandLease(directory, "command.lock", deadline);
+        var preview = Preview(options);
+        var digest = options.Required("expected-plan");
+        if (preview["plan_sha256"] != digest)
+            throw new InvalidOperationException("Profile preview is stale or belongs to another run.");
+        var plan = PlanProfile(preview);
+        if (plan.IsDeferred || plan.Execution.Count == 0)
+        {
+            if (emit) FlatYaml.Print(preview);
+            return plan.IsDeferred ? 4 : 0;
+        }
+
+        var run = preview["run_id"];
+        var session = ReadSession(directory);
+        CheckRun(session, run);
+        var revision = checked(LastCommand(path).Revision + 1);
+        if (revision >= long.MaxValue - 1)
+            throw new InvalidOperationException("Insufficient command revisions to apply and roll back.");
+        var desiredCamera = Preset(session, preview["desired_Tracking_CameraSlot"]).ToString();
+        var previousCamera = preview["camera_offset"];
+        bool published = false;
+        Dictionary<string, string>? heartbeat = null;
+
+        void Publish(long number, string camera, string prefix) =>
+            FlatYaml.AtomicText(path, $"run_id={run}\nrevision={number}\nenabled=true\n"
+                + $"camera={camera}\nunits_per_meter={preview[prefix + "_Tracking_UnitsPerMeter"]}\n"
+                + $"retain_game_tilt={preview[prefix + "_Tracking_RetainGamePitchAndRoll"]}\n");
+
+        async Task Verify(long number, string camera, string prefix, DateTime until, CancellationToken token)
+        {
+            while (DateTime.UtcNow < until)
+            {
+                var view = View(directory);
+                CheckRun(view, run);
+                if (view["process_alive"] != "true" || view["state"] is "failed" or "stopping" or "stopped")
+                    throw new InvalidOperationException("The session ended before acknowledging the profile command.");
+                if (view["injector_status"] == "fresh")
+                {
+                    if (long.TryParse(view.GetValueOrDefault("cancelled_revision"), out long cancelled) && cancelled >= number ||
+                        long.Parse(view["acknowledged_revision"], System.Globalization.CultureInfo.InvariantCulture) > number)
+                        throw new InvalidOperationException("The profile command was cancelled or superseded.");
+                    if (view["acknowledged_revision"] == Number(number))
+                    {
+                        if (view["rendering_active"] != "true" || view.GetValueOrDefault("camera_offset") != camera ||
+                            view.GetValueOrDefault("tracking_revision") != Number(number) ||
+                            view.GetValueOrDefault("live_Tracking_UnitsPerMeter") != preview[prefix + "_Tracking_UnitsPerMeter"] ||
+                            view.GetValueOrDefault("live_Tracking_RetainGamePitchAndRoll") != preview[prefix + "_Tracking_RetainGamePitchAndRoll"])
+                            throw new InvalidOperationException("The heartbeat acknowledged different profile settings.");
+                        heartbeat = view;
+                        return;
+                    }
+                }
+                await Task.Delay(100, token);
+            }
+            throw new TimeoutException("The injector did not acknowledge the profile command in time.");
+        }
+
+        async Task Apply()
+        {
+            Cancellation.Token.ThrowIfCancellationRequested();
+            Publish(revision, desiredCamera, "desired");
+            published = true;
+            writer.Dispose();
+            await Verify(revision, desiredCamera, "desired", deadline, Cancellation.Token);
+        }
+
+        async Task Rollback()
+        {
+            if (!published) return;
+            var until = DateTime.UtcNow + timeout;
+            using (await CommandLease(directory, "command.lock", until, rollback: true))
+            {
+                var current = View(directory);
+                CheckRun(current, run);
+                if (current["process_alive"] != "true" ||
+                    LastCommand(path) != (revision, false) ||
+                    File.Exists(Path.Combine(directory, "stop-request.yaml")) ||
+                    current["state"] is "failed" or "stopping" or "stopped" ||
+                    (long.TryParse(current.GetValueOrDefault("cancelled_revision"), out long cancelled) && cancelled >= revision))
+                    throw new InvalidOperationException("The session ended or a newer action prevented restoration.");
+                Publish(revision + 1, previousCamera, "current");
+            }
+            await Verify(revision + 1, previousCamera, "current", until, CancellationToken.None);
+        }
+
+        var receipt = await ProfileHotReloadExecutor.ExecuteApprovedAsync(plan,
+            new Dictionary<HotReloadTier, (Func<Task>, Func<Task>)> { [HotReloadTier.Instant] = (Apply, Rollback) });
+        if (receipt.Outcome == HotReloadOutcome.Succeeded)
+        {
+            heartbeat!["operation_result"] = "acknowledged";
+            heartbeat["requested_revision"] = Number(revision);
+            heartbeat["applied_plan_sha256"] = digest;
+            if (emit) FlatYaml.Print(heartbeat);
+            return 0;
+        }
+
+        var result = heartbeat ?? preview;
+        result["operation_result"] = "apply_failed";
+        result["apply_error"] = receipt.PrimaryFailure!.Message;
+        result["requested_revision"] = Number(revision);
+        if (published)
+        {
+            var failure = receipt.Rollback[0].Failure;
+            result["rollback_result"] = failure == null ? "acknowledged" : "failed";
+            if (failure != null) result["rollback_error"] = failure.Message;
+            else result["rollback_revision"] = Number(revision + 1);
+        }
+        if (emit) FlatYaml.Print(result);
+        return receipt.PrimaryFailure.ExceptionType == typeof(OperationCanceledException).FullName ||
+            receipt.PrimaryFailure.ExceptionType == typeof(TaskCanceledException).FullName ? 130 : 4;
     }
 
     // Apply recomputes this snapshot under both command leases before publishing.
@@ -155,7 +277,7 @@ internal static partial class Program
             ["global_revision"] = Number(profile.GlobalRevision), ["personal_revision"] = Number(profile.PersonalRevision),
             ["camera_offset"] = view["camera_offset"], ["render_scale"] = view["render_scale"]
         };
-        bool changed = false, restart = false;
+
         foreach (var (field, setting) in SelectedSettings(view, profile))
         {
             var meta = PreviewFieldMetas[field];
@@ -167,19 +289,20 @@ internal static partial class Program
                 // Sessions predating this descriptor leave the plugin in control.
                 "eye_near_clip_limit_meters" or "pose_completion_wait_ms" or "spectator_mode" or
                     "suppress_redundant_desktop_render" => view.GetValueOrDefault(meta.RequestedKey, ""),
+                _ when field.StartsWith("Motion_", StringComparison.Ordinal) => view.GetValueOrDefault(meta.RequestedKey, ProfileModel.PluginDefault),
                 _ when meta.IsBaseOffset => view.GetValueOrDefault(meta.RequestedKey, "0"),
                 _ => view[meta.RequestedKey]
             };
             var pending = setting.Value != current;
-            changed |= pending;
-            restart |= pending && meta.RequiresRestart;
             plan[meta.CurrentKey] = current.Length == 0 ? ProfileModel.PluginDefault : current;
             plan[meta.DesiredKey] = setting.Value.Length == 0 ? ProfileModel.PluginDefault : setting.Value;
             plan[meta.SourceKey] = setting.Source;
             plan[meta.ApplyKey] = meta.ApplyValue;
             plan[meta.PendingKey] = pending ? "true" : "false";
         }
-        plan["operation_result"] = restart ? "restart_required" : changed ? "live_pending" : "unchanged";
+        var execution = PlanProfile(plan);
+        plan["operation_result"] = execution.IsDeferred ? "restart_required" :
+            execution.Execution.Count != 0 ? "live_pending" : "unchanged";
         plan["plan_sha256"] = Digest(plan);
         return plan;
     }

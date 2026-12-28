@@ -47,6 +47,7 @@ namespace Ugevr.Il2CppVrSessionTests
                 CheckBootstrapNonOwnerDisposal(pluginDir, in initReq);
                 CheckShutdownCallbackDisposal(pluginDir, in initReq);
                 CheckStartupCallbackDisposal(pluginDir, in initReq);
+                CheckBootstrapPreflightAndRuntimeDetach(pluginDir, in initReq);
             }
             finally
             {
@@ -425,6 +426,97 @@ namespace Ugevr.Il2CppVrSessionTests
             finally
             {
                 Directory.Delete(tempStartDisposeDir, recursive: true);
+            }
+        }
+
+        void CheckBootstrapPreflightAndRuntimeDetach(string pluginDir, in Il2CppVrSessionInitRequest initReq)
+        {
+            ResetMocks();
+
+            // 1. Preflight verifies direct-icall core exports, DLL presence, and shipped OpenXR conflicts.
+            Il2CppVrBootstrapOptions preflightOpts = new Il2CppVrBootstrapOptions
+            {
+                PluginDirectory = pluginDir,
+                EnableStereo = true,
+                EnableCanvasInput = true,
+                EnableCameraRig = true,
+                EnableSceneDiscovery = true,
+                EnableDepthTexture = true,
+                EnableAudioListener = true,
+                EnableTimePhysics = true,
+                RefuseIfShippedOpenXrLoaded = true,
+            };
+            using (var boot = new Il2CppVrRuntimeBootstrap())
+            {
+                Require(boot.Preflight(in preflightOpts, initReq.StereoGameAssemblyModule, out Il2CppVrBootstrapPreflightResult okPre) == Il2CppVrBootstrapStatus.Ok &&
+                        okPre.AllDirectIcallCoreExportsPresent &&
+                        !okPre.ShippedOpenXrLoaded && !okPre.OpenXrLoaderLoaded,
+                    $"{label}: bootstrap Preflight should pass on clean mock environment");
+
+                boot.ModuleLoadedProbeForTest = name => string.Equals(name, "UnityOpenXR.dll", StringComparison.OrdinalIgnoreCase);
+                Require(boot.Preflight(in preflightOpts, initReq.StereoGameAssemblyModule, out Il2CppVrBootstrapPreflightResult xrPre) == Il2CppVrBootstrapStatus.ShippedXrConflict &&
+                        xrPre.ShippedOpenXrLoaded,
+                    $"{label}: bootstrap Preflight must refuse when UnityOpenXR.dll is loaded and RefuseIfShippedOpenXrLoaded=true");
+                Require(boot.TryStart(in preflightOpts, in initReq, out Il2CppVrBootstrapStartResult xrStart) == Il2CppVrBootstrapStatus.ShippedXrConflict &&
+                        xrStart.ShippedOpenXrLoaded && !boot.IsStarted && boot.Orchestrator == null,
+                    $"{label}: bootstrap TryStart must fail closed on ShippedXrConflict before loading DLLs");
+            }
+
+            // 2. RuntimeDetachCallback must wait until all GPU leases retire & subsystems shut down,
+            //    and execute strictly once (idempotent across Shutdown + ProcessExit).
+            int detachCount = 0;
+            Il2CppVrBootstrapOptions detachOpts = new Il2CppVrBootstrapOptions
+            {
+                PluginDirectory = pluginDir,
+                EnableStereo = true,
+                HookProcessExit = true,
+                RuntimeDetachCallback = () => detachCount++,
+            };
+            using (var boot = new Il2CppVrRuntimeBootstrap())
+            {
+                Require(boot.TryStart(in detachOpts, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
+                    $"{label}: bootstrap detach test start failed");
+                Il2CppStereoSessionFrameRequest frameReq = StereoMockDll.MakeFrameRequest(1280, 720);
+                Require(boot.Orchestrator.RenderStereoFrame(in frameReq, out Il2CppStereoSessionFrameResult fr) == Il2CppVrSessionStatus.Ok,
+                    $"{label}: bootstrap detach render failed");
+
+                // While lease is active, Shutdown returns PartialShutdown and MUST NOT invoke RuntimeDetachCallback.
+                Require(boot.Shutdown(out _) == Il2CppVrBootstrapStatus.PartialShutdown && detachCount == 0,
+                    $"{label}: RuntimeDetachCallback must not fire while GPU frame leases are still active");
+
+                Require(boot.Orchestrator.RetireFrameLease(fr.LeaseToken, out _) == Il2CppVrSessionStatus.Ok,
+                    $"{label}: bootstrap detach retire lease failed");
+                Require(boot.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrBootstrapStatus.Ok &&
+                        shutRes.AllSubsystemsShutdown && detachCount == 1,
+                    $"{label}: RuntimeDetachCallback must fire exactly once after clean Shutdown");
+                Require(boot.ReadDiagnostics(out Il2CppVrBootstrapDiagnostics diag) == Il2CppVrBootstrapStatus.Ok &&
+                        diag.RuntimeDetachInvoked && diag.RuntimeDetachFailures == 0ul,
+                    $"{label}: bootstrap diagnostics must record RuntimeDetachInvoked");
+
+                // ProcessExit after clean Shutdown must not double-invoke detach.
+                boot.TriggerProcessExitForTest();
+                Require(detachCount == 1, $"{label}: ProcessExit after clean Shutdown must not double-detach");
+            }
+
+            // 3. ProcessExit detach path invokes RuntimeDetachCallback once even without prior Shutdown.
+            int exitDetachCount = 0;
+            Il2CppVrBootstrapOptions exitOpts = new Il2CppVrBootstrapOptions
+            {
+                PluginDirectory = pluginDir,
+                EnableStereo = true,
+                HookProcessExit = true,
+                RuntimeDetachCallback = () => exitDetachCount++,
+            };
+            using (var boot = new Il2CppVrRuntimeBootstrap())
+            {
+                Require(boot.TryStart(in exitOpts, in initReq, out _) == Il2CppVrBootstrapStatus.Ok,
+                    $"{label}: bootstrap process-exit start failed");
+                boot.TriggerProcessExitForTest();
+                boot.TriggerProcessExitForTest();
+                Require(exitDetachCount == 1, $"{label}: ProcessExit must invoke RuntimeDetachCallback strictly once");
+                Require(boot.Shutdown(out Il2CppVrShutdownResult shutRes) == Il2CppVrBootstrapStatus.Ok &&
+                        shutRes.AllSubsystemsShutdown && exitDetachCount == 1,
+                    $"{label}: Shutdown after ProcessExit detach must not double-detach");
             }
         }
     }

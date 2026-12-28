@@ -49,15 +49,7 @@ internal static partial class Program
                 var current = plan["current_" + field];
                 var source = plan[field + "_source"];
                 var pending = plan[field + "_pending"] == "true";
-                var label = field switch
-                {
-                    "spectator_mode" => "Rendering.Spectator",
-                    "suppress_redundant_desktop_render" => "Rendering.SuppressRedundantDesktopRender",
-                    "eye_near_clip_limit_meters" => "Rendering.EyeNearClipLimitMeters",
-                    "pose_completion_wait_ms" => "Rendering.PoseCompletionWaitMs",
-                    "render_scale" => "Rendering.RenderScale",
-                    _ => field.Replace('_', '.')
-                };
+                var label = ProfileFieldLabel(field);
                 var saved = pending
                     ? isRestart || plan["operation_result"] == "restart_required"
                         ? "Saved for next launch" : "Saved, awaiting live apply"
@@ -65,8 +57,9 @@ internal static partial class Program
                 preferences.Field(Display(label), Display($"Current session {current} | {saved} {plan[key]} ({source})"));
             }
         }
-        PrintGroup("Live", liveFields, isRestart: false);
+        PrintGroup("Live (applies immediately)", liveFields, isRestart: false);
         PrintGroup("Requires game restart", restartFields, isRestart: true);
+
         switch (plan["operation_result"])
         {
             case "unchanged":
@@ -95,6 +88,16 @@ internal static partial class Program
         Console.WriteLine($"Settings acknowledged at revision {acknowledged}.");
         return 0;
     }
+
+    internal static string ProfileFieldLabel(string field) => field switch
+    {
+        "spectator_mode" => "Rendering.Spectator",
+        "suppress_redundant_desktop_render" => "Rendering.SuppressRedundantDesktopRender",
+        "eye_near_clip_limit_meters" => "Rendering.EyeNearClipLimitMeters",
+        "pose_completion_wait_ms" => "Rendering.PoseCompletionWaitMs",
+        "render_scale" => "Rendering.RenderScale",
+        _ => field.Replace('_', '.')
+    };
 
     static async Task<string?> ApplyReviewedProfile(string[] arguments, string directory, Identity target, long revision,
         string digest)

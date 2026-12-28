@@ -4,6 +4,12 @@ namespace UGEVR.Controller;
 
 public sealed record QuickSettingsTarget(string Preset, string SteamAppId, string Title, string Flag, string Receipt)
 {
+    public static QuickSettingsTarget Generic { get; } = new("", "", "Game", "quick-settings", "requested_quick_settings");
+    public bool IsGeneric => Preset.Length == 0;
+
+    public static QuickSettingsTarget? Offer(string executable, string build, string gameId, bool storedProfile) =>
+        !ProfileStore.ValidHash(build) ? null : (storedProfile ? Match(executable, build, gameId) : null) ?? Generic;
+
     public static bool HasStoredProfile(long revision, string? shared) => revision > 0 || Guid.TryParseExact(shared, "D", out _);
 
     // Launch rechecks the actual executable before deploying or creating a session.
@@ -22,7 +28,7 @@ public sealed record QuickSettingsTarget(string Preset, string SteamAppId, strin
             : new(preset.Name, preset.SteamId, "Outer Wilds", "outer-wilds-quick-settings", "requested_outer_wilds_quick_settings");
     }
 
-    public string[] Arguments() => ["--steam-app-id", SteamAppId, "--game-preset", Preset, "--" + Flag, "true"];
+    public string[] Arguments() => IsGeneric ? ["--" + Flag, "true"] : ["--steam-app-id", SteamAppId, "--game-preset", Preset, "--" + Flag, "true"];
 
     internal static Dictionary<string, string> TrackingDefaults(GamePreset game) => new()
     {
@@ -36,6 +42,7 @@ public sealed record QuickSettingsTarget(string Preset, string SteamAppId, strin
 
     public IReadOnlyDictionary<string, ProfileValue> LaunchValues(ProfileResolution profile)
     {
+        if (IsGeneric) return profile.Values;
         var game = GamePreset.Parse(Preset);
         var values = new Dictionary<string, ProfileValue>(profile.Values);
         foreach (var (field, value) in TrackingDefaults(game))

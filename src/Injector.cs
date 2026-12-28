@@ -294,22 +294,31 @@ public partial class Injector : BaseUnityPlugin
         if (srpConfig.Enabled)
         {
             bool isStacked = viewport!=null && viewport.Stacked;
-            srpStereoReuse = SrpStereoReuseInstaller.TryInstall(
-                srpConfig,
-                enableSrpStereoReuse,
-                isStacked,
-                msg => Logger.LogInfo(msg),
-                msg => Logger.LogWarning(msg));
-            srpCoordinator = SrpCoordinatorRuntimeHost.CreateForInjector(
-                srpConfig,
-                Logger.LogWarning, Logger.LogInfo, isStacked);
-            Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx=" + srpConfig.NeutralizePostFx +
-                " sharedCulling=" + srpConfig.SharedStereoCulling +
-                " shadowReuse=" + srpConfig.StereoShadowReuse +
-                " cullBridgeReady=" + srpCoordinator.CullBridgeReady +
-                " shadowBridgeReady=" + srpCoordinator.ShadowBridgeReady +
-                " lockDynamicRes=" + srpConfig.EnableDynamicResolutionGuard +
-                " overlayStereo=" + srpConfig.EnableOverlayStackStereo);
+            try
+            {
+                srpStereoReuse = SrpStereoReuseInstaller.TryInstall(
+                    srpConfig,
+                    enableSrpStereoReuse,
+                    isStacked,
+                    msg => Logger.LogInfo(msg),
+                    msg => Logger.LogWarning(msg));
+                srpCoordinator = SrpCoordinatorRuntimeHost.CreateForInjector(
+                    srpConfig,
+                    Logger.LogWarning, Logger.LogInfo, isStacked);
+                Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx=" + srpConfig.NeutralizePostFx +
+                    " sharedCulling=" + srpConfig.SharedStereoCulling +
+                    " shadowReuse=" + srpConfig.StereoShadowReuse +
+                    " cullBridgeReady=" + srpCoordinator.CullBridgeReady +
+                    " shadowBridgeReady=" + srpCoordinator.ShadowBridgeReady +
+                    " lockDynamicRes=" + srpConfig.EnableDynamicResolutionGuard +
+                    " overlayStereo=" + srpConfig.EnableOverlayStackStereo);
+            }
+            catch (Exception error)
+            {
+                // Never leave patched passes installed without a live coordinator.
+                DisposeSrpCoordinator();
+                Logger.LogWarning("SRP coordinator unavailable. Continuing per eye. " + error.Message);
+            }
         }
         InitializePerformancePresets();
     }
@@ -346,7 +355,10 @@ public partial class Injector : BaseUnityPlugin
     {
         string configured = Config.Bind("Input", "NativeInputRouting", "disabled",
             "Opt-in universal native VR input fallback routing (disabled|gamepad|kbm|hybrid). Overridden by UGEVR_NATIVE_INPUT_ROUTING. Off by default.").Value;
-        return NativeInputRoutingConfig.Resolve(configured);
+        var routing = NativeInputRoutingConfig.Resolve(configured);
+        if (!routing.Enabled && motion.Controls)
+            routing.Profile = NativeInputRoutingProfile.GamepadFirst;
+        return routing;
     }
 
     NativeInputSessionOptions inputOptions;
@@ -366,12 +378,12 @@ public partial class Injector : BaseUnityPlugin
     {
         if (!NativeInputRouteGuard.AllowsOpenVrInput(openXRRequested)) return;
         // A routing change on resume must not claim grips already in use.
-        if (gamepadBinding?.Dual?.Motion != null || rewiredFiveDiagnostic?.Motion != null) return;
+        if (gamepadBinding?.Dual?.Motion?.UsesGrip == true || rewiredFiveDiagnostic?.Motion?.UsesGrip == true) return;
         if (!TryBeginNativeInput("resume_retry", out var routing)) return;
         var haptics = NativeInputHapticsWiring.TryCreateOpenVrRouter(
-            system != null && inputOptions.Haptics, system, Logger.LogInfo, Logger.LogWarning);
+            system != null && (motion.Haptics || inputOptions.Haptics), system, Logger.LogInfo, Logger.LogWarning);
         var poses = NativeInputSixDofWiring.TryCreateOpenVrProvider(
-            system != null && inputOptions.Poses, system, Logger.LogInfo, Logger.LogWarning, out openVrSixDofAdapter);
+            system != null && (motion.Controls || inputOptions.Poses), system, Logger.LogInfo, Logger.LogWarning, out openVrSixDofAdapter);
         nativeInputHost = NativeInputRuntimeHost.TryStart(routing, new OpenVrNativeInputControllerSource(),
             null, Logger.LogInfo, Logger.LogWarning, haptics, poses);
         if (nativeInputHost != null) AttachInputControllers("openvr", system, system != null);
@@ -381,6 +393,11 @@ public partial class Injector : BaseUnityPlugin
     void AttachInputControllers(string route, CVRSystem vrSystem, bool posesReady)
     {
         terminalPointerRayState = default(NativeInputPointerRayState);
+        if (motion.Controls && nativeInputHost.Active)
+        {
+            nativeInputHost.Motion = new MotionInput(motion);
+            nativeInputHost.OwnedGamepadFeedback = motion.Haptics && gameplayGamepad && gamepadBinding?.Dual != null;
+        }
         ResolveControllerProfile(route, vrSystem);
         AttachComfortController(route);
         if (posesReady) AttachPoseControllers(route);
@@ -409,7 +426,7 @@ public partial class Injector : BaseUnityPlugin
     void ResolveControllerProfile(string route, CVRSystem vrSystem)
     {
         if (nativeInputHost == null || !nativeInputHost.Active) return;
-        if (!inputOptions.Profiles) return;
+        if (!motion.Controls && !inputOptions.Profiles) return;
         string effectivePath = !string.IsNullOrEmpty(ControllerProfilePath)
             ? ControllerProfilePath
             : (vrSystem != null ? NativeInputControllerProfileWiring.TryReadOpenVrRightHandControllerType(vrSystem) : null);
@@ -422,11 +439,7 @@ public partial class Injector : BaseUnityPlugin
                 Logger.LogInfo, Logger.LogWarning) &&
             nativeInputHost.ComfortController != null)
         {
-            nativeInputHost.ComfortController.UpdateConfig(
-                NativeInputControllerProfileWiring.ResolveComfortConfig(
-                    ref controllerProfileState,
-                    controllerProfileCatalog,
-                    NativeInputTurnMode.Snap));
+            nativeInputHost.ComfortController.UpdateConfig(MotionComfort());
         }
     }
 
@@ -487,11 +500,13 @@ public partial class Injector : BaseUnityPlugin
     void AttachComfortController(string route)
     {
         if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.ComfortController != null) return;
-        if (!inputOptions.Comfort) return;
-        var comfortCfg = NativeInputControllerProfileWiring.ResolveComfortConfig(
-            ref controllerProfileState,
-            controllerProfileCatalog,
-            NativeInputTurnMode.Snap);
+        if (motion.Turn == "off" && !inputOptions.Comfort) return;
+        var comfortCfg = motion.Turn == "off"
+            ? NativeInputControllerProfileWiring.ResolveComfortConfig(
+                ref controllerProfileState,
+                controllerProfileCatalog,
+                NativeInputTurnMode.Snap)
+            : MotionComfort();
         NativeInputComfortWiring.TryAttachComfortController(
             nativeInputHost,
             true,
@@ -503,11 +518,18 @@ public partial class Injector : BaseUnityPlugin
     void AttachWeaponMountController(string route)
     {
         if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.WeaponMountController != null) return;
-        if (!inputOptions.WeaponMount) return;
-        var mountCfg = NativeInputControllerProfileWiring.ResolveWeaponMountConfig(
-            ref controllerProfileState,
-            controllerProfileCatalog,
-            NativeInputMountHand.Right);
+        if (motion.Aim == "off" && !inputOptions.WeaponMount) return;
+        NativeInputWeaponMountConfig mountCfg;
+        if (motion.Aim == "off")
+            mountCfg = NativeInputControllerProfileWiring.ResolveWeaponMountConfig(
+                ref controllerProfileState, controllerProfileCatalog, NativeInputMountHand.Right);
+        else
+        {
+            // The live aim has already been solved in the calibrated view.
+            mountCfg = NativeInputWeaponMountConfig.DefaultRightHand();
+            mountCfg.Hand = motion.Left ? NativeInputMountHand.Left : NativeInputMountHand.Right;
+            mountCfg.RestoreLocalBaseline = true;
+        }
         NativeInputWeaponMountWiring.TryAttachWeaponMount(
             nativeInputHost,
             true,
@@ -531,7 +553,7 @@ public partial class Injector : BaseUnityPlugin
     void AttachOpenVrHapticsRouter(CVRSystem vrSystem)
     {
         if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.HapticsRouter != null) return;
-        if (!inputOptions.Haptics) return;
+        if (!motion.Haptics && !inputOptions.Haptics) return;
         NativeInputHapticsWiring.TryAttachOpenVrRouter(
             nativeInputHost,
             true,
@@ -542,7 +564,7 @@ public partial class Injector : BaseUnityPlugin
     void AttachOpenVrSixDofProvider(CVRSystem vrSystem)
     {
         if (nativeInputHost == null || !nativeInputHost.Active || nativeInputHost.SixDofProvider != null) return;
-        if (!inputOptions.Poses) return;
+        if (!motion.Controls && !inputOptions.Poses) return;
         OpenVrSixDofPoseAdapter adapter;
         if (NativeInputSixDofWiring.TryAttachOpenVrProvider(
                 nativeInputHost,
@@ -568,13 +590,14 @@ public partial class Injector : BaseUnityPlugin
             openVrSixDofAdapter.UpdateFromTrackedPoses(poses, leftIndex, rightIndex, tsNs);
         }
         NativeInputSixDofFlags sixDof = NativeInputSixDofFlags.None;
-        if (panelReader != null && PanelRegistrationEligible() && PanelFresh(InputClock()))
+        if (panelReader != null)
             sixDof |= NativeInputSixDofFlags.UiPointerActive;
         nativeInputHost.Tick(Time.unscaledDeltaTime, vrActiveAndFocused, sixDof);
     }
 
     void ShutdownNativeInputHost(string reason)
     {
+        ReleaseMotion();
         if (openVrSixDofAdapter != null)
         {
             openVrSixDofAdapter.Clear();
@@ -771,6 +794,13 @@ public partial class Injector : BaseUnityPlugin
         if (session!=null)
         {
             SessionCommand command=session.Poll(DateTime.UtcNow);
+            if (command!=null && command.Extension!=null && (pending==null || command.Revision>pending.Revision))
+            {
+                var superseded = pending!=null;
+                pending=null;
+                ApplyAuthoringSessionCommand(command, superseded);
+                command=null;
+            }
             if (command!=null && (pending==null || command.Revision>pending.Revision))
             {
                 pending=command; poseCommands.CancelShortcut(); ResetPanel();
@@ -790,6 +820,7 @@ public partial class Injector : BaseUnityPlugin
             SetEnabled(!active);
         }
         if (KeyPressed(KeyCode.F9,"f9")) poseCommands.RequestShortcut(InputClock(),true,ShortcutEligible());
+        ReadQuickSettingsInput();
         ReadDisplayTransitionInput();
         TryEarlyPose();
         if(viewport!=null && cameras!=null) viewport.Revalidate(cameras);
@@ -806,7 +837,8 @@ public partial class Injector : BaseUnityPlugin
         TickRewiredDiagnostic(cameraLost);
         TickRewiredSourceObservation();
         TickRewiredPairSourceObservation();
-        TickNativeInputHost();
+        if (!motion.Controls) TickNativeInputHost();
+        else if (cameraLost || !MotionFocused || Time.frameCount - motionFrame > 1) SuspendMotion();
         if (vrsPolicy != null) vrsPolicy.Tick();
         Publish(cameraLost);
     }
@@ -1082,6 +1114,7 @@ public partial class Injector : BaseUnityPlugin
         }
         else if (active)
         {
+            ReleaseMotion();
             RestoreDesktopSuppressionSafely();
             frameTimeTracker.ResetVrPairClock();
             ReleasePacing();
@@ -1141,7 +1174,11 @@ public partial class Injector : BaseUnityPlugin
         frameTimeTracker.ResetVrPairClock();
         ResetPanel();
         ResetDisplayTransitions();
-        if (!active || quitting) ClosePoseHost();
+        if (!active || quitting)
+        {
+            SuspendAuthoringSessionCommands();
+            ClosePoseHost();
+        }
         if(highDefinition!=null) highDefinition.Dispose();
         if(!active || quitting)
         {
@@ -1400,6 +1437,7 @@ public partial class Injector : BaseUnityPlugin
         if(panelSample.HasValue) CommitPanelSample(selection,head);
         if (selection==0)
         {
+            SuspendMotion();
             ResetPanel();
             if(runtimePacing!=null) runtimePacing.Suspend();
             if(highDefinition!=null) highDefinition.Dispose();
@@ -1418,7 +1456,9 @@ public partial class Injector : BaseUnityPlugin
             if(session!=null) session.CameraSelected(camera.GetInstanceID(),generation,frameId,submittedPairs);
             Logger.LogInfo("CAMERA selected="+camera.name+" depth="+camera.depth);
         }
-        if (TryRenderFlatDisplay(camera,selection,head,captureHud)) return;
+        if (TryRenderFlatDisplay(camera,selection,head,captureHud)) { SuspendMotion(); return; }
+        PrepareOpenVrMotion(camera, selection, head);
+        if (!active || draining || quitting || !cameras.Valid(selection)) return;
         RenderStereoPair(camera, selection, head, captureHud, desktopFlush);
     }
 
@@ -1518,7 +1558,8 @@ public partial class Injector : BaseUnityPlugin
         Vector3 basePosition=camera.transform.position;
         Quaternion baseRotation=camera.transform.rotation;
         RigidPose rawAnchor=new RigidPose(Position(basePosition),Rotation(baseRotation));
-        RigidPose anchor=baseMotion==null?rawAnchor:baseMotion.Sample(rawAnchor,selection,generation,InputClock());
+        RigidPose anchor=baseMotion==null || motion.Roomscale?rawAnchor:baseMotion.Sample(rawAnchor,selection,generation,InputClock());
+        anchor = ComposeMotion(camera, anchor, head, origin, unitsPerMeter, retainGameTilt);
         Array.Clear(pairActualEyes,0,2);
         Array.Clear(pairBeforeRenderProjection,0,2);
         var actualEyes=pairActualEyes;
@@ -1568,7 +1609,7 @@ public partial class Injector : BaseUnityPlugin
             if(!String.IsNullOrEmpty(cameraPoseAdmissionError)) Logger.LogWarning("CAMERA_POSE_CAPTURE_ADMISSION "+cameraPoseAdmissionError+"; request retained, image capture deferred.");
         }
         long inventoryStart=measurePair?Stopwatch.GetTimestamp():0;
-        OverlayCanvasScope overlays=captureHud?new OverlayCanvasScope(camera,unitsPerMeter,overlaySettings.OverlayPlaneMeters,overlaySettings.IncludeOverlayLayers,overlaySettings.OverlayWidthMeters,captureLayoutInputs,layoutInputRootRectIds,captureAdmission.CaptureNativeUiState,nativeUiRendererLimit,overlaySettings.PanelClipping,null,captureUiGraphicDetails,rectBuffer,depthSliceOnly:overlaySettings.DepthSlice):null;
+        OverlayCanvasScope overlays=captureHud?new OverlayCanvasScope(camera,unitsPerMeter,overlaySettings.OverlayPlaneMeters,overlaySettings.IncludeOverlayLayers,overlaySettings.OverlayWidthMeters,captureLayoutInputs,layoutInputRootRectIds,captureAdmission.CaptureNativeUiState,nativeUiRendererLimit,overlaySettings.PanelClipping,null,captureUiGraphicDetails,rectBuffer,depthSliceOnly:overlaySettings.DepthSlice,screenCameraCanvases:overlaySettings.CaptureScreenCameraCanvases):null;
         if(measurePair) pairTiming.InventoryTicks=Stopwatch.GetTimestamp()-inventoryStart;
         if(guardedFailure!=null)guardedFailure.Bind(null,overlays);
         if(overlays!=null && (capturesEnabled || measurePair)) overlays.EnableWallTiming();
@@ -1671,6 +1712,7 @@ public partial class Injector : BaseUnityPlugin
                 using(rootScope)
                 {
                 if(rootScope!=null) atTranslationLimit=false;
+                ReapplyMotionTarget(camera);
                 camera.ResetWorldToCameraMatrix();
                 eyeClip.Apply();
                 if(eyeFarClip!=null) farClip.Project(eye);
@@ -1764,7 +1806,6 @@ public partial class Injector : BaseUnityPlugin
                             RenderWithOpaqueCapture(camera,overlays);
                         else if(overlays!=null) overlays.RenderGameEye(i);else camera.Render();
                     }
-                    if(srpEye.Active) srpEye.CommitLeftEyeIfAuthorized();
                     if(singleViewScript!=null) script.Verify();
                     if(eyeFarClip!=null)
                     {
@@ -1778,6 +1819,7 @@ public partial class Injector : BaseUnityPlugin
                         }
                     }
                     if(taa!=null) taa.VerifyEye();
+                    if(srpEye.Active) srpEye.CommitLeftEyeIfAuthorized();
                     if(outerTaa!=null && captureAdmission.CaptureBeforeUi) outerTaa.Observe(i);
                 }
                 if(measurePair) GL.IssuePluginEvent(timingEvent,10+3*i);
@@ -1798,6 +1840,7 @@ public partial class Injector : BaseUnityPlugin
                         EyeCameraProjection.Projection(eye,child.nearClipPlane,child.farClipPlane),separateUi?overlays.UiMask:0);
                     if(!cameras.Valid(selection)) break;
                 }
+                ProtectWorld(eyes[i]);
                 if(overlays!=null) overlays.ValidateInactiveCanvases("after game render");
                 if(separateUi)
                 {
@@ -1809,7 +1852,8 @@ public partial class Injector : BaseUnityPlugin
                     }
                     currentContext.MarkRender(overlayCamera);
                     if(eyeView!=null) eyeView.SliceEye=i;
-                    if(overlaySettings.CopyPanelOnly)RenderPanelRegion(overlays,i,canted,captureAdmission.CaptureBeforeUi && overlaySettings.CaptureUncroppedUi);
+                    if(overlaySettings.CopyPanelOnly || overlaySettings.CaptureScreenCameraCanvases)
+                        RenderPanelRegion(overlays,i,canted,captureAdmission.CaptureBeforeUi && overlaySettings.CaptureUncroppedUi);
                     else overlays.RenderUiEye(i);
                     if(eyeView!=null) eyeView.SliceEye=-1;
                     overlays.ValidateLayerExclusive(i==0?"after UI left":"after UI right");
@@ -1830,6 +1874,7 @@ public partial class Injector : BaseUnityPlugin
         {
             try
             {
+                ReapplyMotionTarget(camera);
                 if(overlays!=null) overlays.Dispose();
                 if(overlayCamera!=null) overlayCamera.targetTexture=null;
                 if(overlays!=null) overlays.RebuildRestoredGeometry();
@@ -1861,6 +1906,7 @@ public partial class Injector : BaseUnityPlugin
         if(viewport!=null) viewport.Revalidate(cameras);
         if(!cameras.Valid(selection))
         {
+            SuspendMotion();
             ResetPanel();
             skippedSkewedPairs=0;
             phase=0;
@@ -1993,6 +2039,7 @@ public partial class Injector : BaseUnityPlugin
 
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)
     {
+        SuspendMotion();
         RestoreDesktopSuppressionSafely();
         frameTimeTracker.ResetVrPairClock();
         if(runtimePacing!=null) runtimePacing.Suspend();
@@ -2066,7 +2113,8 @@ public partial class Injector : BaseUnityPlugin
         try
         {
             var region=copiedPanels[eye];
-            ProjectPanel(overlays,target,region,canted,false);
+            bool screenHud = overlaySettings.CaptureScreenCameraCanvases;
+            if (!screenHud) ProjectPanel(overlays,target,region,canted,false);
             scratch=RenderTexture.GetTemporary(target.width,target.height,24,target.format,
                 target.sRGB?RenderTextureReadWrite.sRGB:RenderTextureReadWrite.Linear,1);
             // Unity 2017 can defer allocating a pooled texture until first render.
@@ -2079,17 +2127,41 @@ public partial class Injector : BaseUnityPlugin
             overlayCamera.targetTexture=scratch;
             overlays.RenderUiEye(eye);
             overlayCamera.targetTexture=scratch;
-            ProjectPanel(overlays,target,region,canted,true);
-            if(captureFull) Graphics.CopyTexture(scratch,uncroppedUiEyes[eye]);
-            foreach(var run in region.Runs)
-                Graphics.CopyTexture(scratch,0,0,run.Left,run.Bottom,run.Width,run.Height,
-                    target,0,0,run.Left,run.Bottom);
+            if (screenHud)
+            {
+                // Copy the union of the visible root rectangles. The scratch target
+                // retains scene color, and camera clears and out-of-panel graphics
+                // cannot replace pixels beyond the projected HUD.
+                for (int root = 0; root < overlays.SelectedCount; ++root)
+                {
+                    overlays.GetPanelCorners(root,panelCorners);
+                    for (int i = 0; i < 4; ++i)
+                    {
+                        var point = overlayCamera.WorldToViewportPoint(panelCorners[i]);
+                        panelPixels[i] = new Position(point.x*target.width, point.y*target.height, point.z);
+                    }
+                    if (region.SetVisible(panelPixels,target.width,target.height,overlayCamera.nearClipPlane))
+                        CopyPanelRuns(scratch,target,region);
+                }
+            }
+            else
+            {
+                ProjectPanel(overlays,target,region,canted,true);
+                if(captureFull) Graphics.CopyTexture(scratch,uncroppedUiEyes[eye]);
+                CopyPanelRuns(scratch,target,region);
+            }
         }
         finally
         {
             if(overlayCamera!=null)overlayCamera.targetTexture=null;
             if(scratch!=null)RenderTexture.ReleaseTemporary(scratch);
         }
+    }
+    static void CopyPanelRuns(RenderTexture source, RenderTexture target, PanelCoverage region)
+    {
+        foreach (var run in region.Runs)
+            Graphics.CopyTexture(source,0,0,run.Left,run.Bottom,run.Width,run.Height,
+                target,0,0,run.Left,run.Bottom);
     }
     void WriteUiFailureDiagnostic(OverlayCanvasScope overlays)
     {
@@ -2365,6 +2437,7 @@ public partial class Injector : BaseUnityPlugin
         if(!callbacks.Stop()) return;
         ReleasePacing();
         quitting=true;
+        SuspendAuthoringSessionCommands();
         ClosePoseHost();
         if(cameras!=null) cameras.Dispose();
         if(cloudGuard!=null)

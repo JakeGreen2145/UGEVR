@@ -977,6 +977,28 @@ class Program
         Assert(scope.RestorationConflicts==0,"Restoration verifies saved values");
         Assert(scope.DiagnosticJson().Contains("\"excludedOverlayLayers\":256"),"Excluded layer selection recorded");
         Canvas.ForceAction=null;
+        var hudCamera = new Camera {enabled=true, rect=new Rect(0,.1f,1,.8f), clearFlags=CameraClearFlags.Color};
+        cameraUi.worldCamera = hudCamera;
+        var cameraHud = new OverlayStartup {CaptureScreenCameraCanvases=true, CaptureOverlayCanvases=true, OverlayAfterImageEffects=true};
+        cameraHud.Validate(canCopy:true);
+        using (var hud = new OverlayCanvasScope(camera,1,2,false,1.8,false,null,false,
+            NativeUiStateDiagnostics.DefaultRendererLimit,UiPanelClipping.None,null,screenCameraCanvases:true))
+        {
+            hud.SetCommonHead(new RigidPose(new Position(0,0,0),Orientation.Identity));
+            hud.ApplyEye();
+            Assert(hud.SelectedCount==3 && cameraUi.renderMode==RenderMode.WorldSpace,
+                "screen-camera HUD shares the stereo panel with overlays");
+            Assert(hudCamera.enabled && hudCamera.targetTexture==null && hudCamera.rect.y==.1f &&
+                hudCamera.clearFlags==CameraClearFlags.Color, "desktop HUD camera and its viewport are never borrowed");
+        }
+        Assert(cameraUi.renderMode==RenderMode.ScreenSpaceCamera && cameraUi.worldCamera==hudCamera &&
+            cameraUi.planeDistance==100, "screen-camera Canvas is restored to its original desktop camera");
+        var visible = new PanelCoverage();
+        Position[] quad = {new Position(2,3,2),new Position(2,7,2),new Position(8,7,2),new Position(8,3,2)};
+        Assert(visible.SetVisible(quad,10,10,.1f) && visible.Runs.Count==1 &&
+            visible.Runs[0].SameRegion(new PanelPixels(2,3,6,4)), "HUD crop excludes the pixels outside the panel");
+        for (int i=0;i<quad.Length;i++) quad[i] = quad[i] + new Position(10,0,0);
+        Assert(!visible.SetVisible(quad,10,10,.1f) && visible.Runs.Count==0, "looking away from a fixed HUD leaves the eye untouched");
         using (var include=PanelScope(camera,1,2,true)) { include.ApplyEye(); Assert(camera.cullingMask==-1,"Explicit layer remedy includes selected renderer layers"); }
         Assert(camera.cullingMask==~(1<<8),"Explicit layer remedy restores camera mask");
         using (var clipped=PanelScope(camera,1,.1,false)) {Assert(clipped.PlaneDistance>camera.nearClipPlane && clipped.PlaneDistance<camera.farClipPlane,"UI plane is strictly inside clipping");}

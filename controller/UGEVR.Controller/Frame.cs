@@ -7,7 +7,7 @@ internal static partial class Program
 {
     const string FrameUsage = """
         UGEVR frame prepare --exe PATH --workspace NEW_DIR --steam-app-id ID [--distribution-root PAYLOAD]
-        UGEVR frame run --workspace DIR [--steam-root DIR] [--runtime DIR] [--proton DIR] [--render-scale 0.5] [--game-preset NAME]
+        UGEVR frame run --workspace DIR [--steam-root DIR] [--runtime DIR] [--proton DIR] [--vr-runtime openvr|openxr] [--openxr-loader PATH] [--render-scale 0.5] [--game-preset NAME]
         """;
 
     static async Task<int> Frame(string[] args)
@@ -30,7 +30,7 @@ internal static partial class Program
                 Console.WriteLine($"Prepared local game in {workspace}");
                 return 0;
             case "run":
-                options.Allow("workspace", "steam-root", "runtime", "proton", "render-scale", "game-preset");
+                options.Allow("workspace", "steam-root", "runtime", "proton", "render-scale", "game-preset", "vr-runtime", "openxr-loader");
                 if (!OperatingSystem.IsLinux()) throw new InvalidOperationException("Run the prepared copy on SteamOS.");
                 return await RunFrame(workspace, options);
             default:
@@ -78,13 +78,16 @@ internal static partial class Program
             string name = Path.GetFileName(exe);
             var adapter = PlayerInspection.CheckLaunch(Path.Join(game, name), hash, null, null, game, out _, out var after);
             if (!before.SequenceEqual(after)) throw new IOException("Player inputs changed during copy.");
-            FlatYaml.Write(Path.Join(staging, "frame.yaml"), new()
+            var receipt = new Dictionary<string, string>()
             {
                 ["executable"] = name, ["steam_app_id"] = appId, ["executable_sha256"] = hash,
                 ["adapter_sha256"] = adapter.InputsSha256!,
                 ["bridge_sha256"] = HashFileSha256Lower(Path.Join(game, "UnityVRRenderBridge.dll")),
                 ["openvr_sha256"] = HashFileSha256Lower(Path.Join(game, "openvr_api.dll"))
-            });
+            };
+            if (File.Exists(Path.Join(payload, "UGEVR.OpenXR.dll")))
+                receipt["openxr_sha256"] = HashFileSha256Lower(Path.Join(game, "UGEVR.OpenXR.dll"));
+            FlatYaml.Write(Path.Join(staging, "frame.yaml"), receipt);
             Directory.Move(staging, workspace);
         }
         catch
@@ -113,6 +116,18 @@ internal static partial class Program
         }
     }
 
+    internal static string FrameRuntime(Options options)
+    {
+        string runtime = options.Has("vr-runtime") ? options.Required("vr-runtime") : "openvr";
+        if (runtime is not ("openvr" or "openxr"))
+            throw new ArgumentException("Use --vr-runtime openvr or openxr. --runtime selects the Steam Linux Runtime directory.");
+        if ((runtime == "openxr") != options.Has("openxr-loader"))
+            throw new ArgumentException("Use --vr-runtime openxr together with --openxr-loader PATH.");
+        if (runtime == "openxr" && (options.Has("game-preset") || options.Has("render-scale")))
+            throw new ArgumentException("Frame OpenXR uses runtime-sized eyes and does not support OpenVR presets or render scale.");
+        return runtime;
+    }
+
     static async Task<int> RunFrame(string workspace, Options o)
     {
         RejectReparsePoints(Path.Join(workspace, "frame.yaml"));
@@ -128,11 +143,21 @@ internal static partial class Program
             HashFileSha256Lower(Path.Join(game, "openvr_api.dll")) != Field("openvr_sha256"))
             throw new IOException("Frame render libraries changed. Prepare a fresh copy.");
 
+        string runtime = FrameRuntime(o);
+        if (runtime == "openxr")
+        {
+            string host = Path.Join(game, "UGEVR.OpenXR.dll");
+            RejectReparsePoints(host);
+            if (!receipt.TryGetValue("openxr_sha256", out var expected) || !File.Exists(host) ||
+                HashFileSha256Lower(host) != expected)
+                throw new IOException("Missing or changed OpenXR host. Prepare a fresh copy built with -IncludeOpenXRHost.");
+        }
         string scale = o.Has("render-scale") ? Ugevr.EyeTargetSize.ValidateScale(o.Required("render-scale")) : "0.5";
         var session = new Dictionary<string, string>
         {
-            ["run_id"] = Guid.NewGuid().ToString("D"), ["requested_render_scale"] = scale,
-            ["requested_render_preset"] = Ugevr.RenderPreset.CopyEyeFov
+            ["run_id"] = Guid.NewGuid().ToString("D"), ["requested_runtime"] = runtime,
+            ["requested_render_scale"] = runtime == "openxr" ? "1" : scale,
+            ["requested_render_preset"] = runtime == "openxr" ? "" : Ugevr.RenderPreset.CopyEyeFov
         };
         if (o.Has("game-preset"))
         {
@@ -150,7 +175,7 @@ internal static partial class Program
         var start = ProtonStart(o, exe, appId, compat, directory, session);
         Directory.CreateDirectory(directory);
         Directory.CreateDirectory(compat);
-        Console.WriteLine($"Frame session {directory}");
+        Console.WriteLine($"Frame {runtime} session {directory}");
         return await MonitorFrame(start, directory, session);
     }
 }

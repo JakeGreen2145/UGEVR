@@ -22,7 +22,8 @@ if (args.FirstOrDefault() == "child")
         File.WriteAllText(Path.Combine(directory, "child-quick-profile.txt"),
             (Environment.GetEnvironmentVariable("UGEVR_QUICK_PROFILE") ?? "") + "|" +
             (Environment.GetEnvironmentVariable("UGEVR_FIREWATCH_QUICK_SETTINGS") ?? "") + "|" +
-            (Environment.GetEnvironmentVariable("UGEVR_OUTER_WILDS_QUICK_SETTINGS") ?? ""));
+            (Environment.GetEnvironmentVariable("UGEVR_OUTER_WILDS_QUICK_SETTINGS") ?? "") + "|" +
+            (Environment.GetEnvironmentVariable("UGEVR_QUICK_SETTINGS") ?? ""));
     var handoff = mode == "provider-fixture";
     if (handoff) ProviderChecks.RecordPlayer(directory, run);
     var limit = DateTime.UtcNow.AddSeconds(handoff ? 15 : mode == "natural" ? 3 : 90);
@@ -31,6 +32,11 @@ if (args.FirstOrDefault() == "child")
     var producerDirectory = stale ? Path.Combine(directory, "staged-heartbeat") : directory;
     bool wrongRun = mode is "wrong" or "initialization-failure-wrong" || handoff && args[2] == "wrong-heartbeat";
     var producer = new Ugevr.InjectorSession(wrongRun ? Guid.Empty.ToString() : run, producerDirectory, mode == "wrongpid" ? Environment.ProcessId + 1 : Environment.ProcessId);
+    if (producer.StartupMotionValue("Aim") is string aim)
+        File.WriteAllText(Path.Combine(directory, "motion-profile.txt"), string.Join("/", aim,
+            producer.StartupMotionValue("Movement"), producer.StartupMotionValue("Turn"),
+            producer.StartupMotionValue("SnapDegrees"), producer.StartupMotionValue("Haptics"),
+            producer.StartupMotionValue("Roomscale")));
     var scale = Environment.GetEnvironmentVariable("UGEVR_RENDER_SCALE");
     if (mode != "legacy-clip")
     {
@@ -69,7 +75,7 @@ if (args.FirstOrDefault() == "child")
     if (mode == "command-warning") producer.LastError = "command: recenter requires a valid head sample";
     bool enabled = true;
     // Profile scenarios need an ordinary idle heartbeat, not a replacement on every poll.
-    bool profileHeartbeat = mode is "frontend-profile" or "noack" or "desktop";
+    bool profileHeartbeat = mode is "frontend-profile" or "noack" or "desktop" or "profile-rollback";
     if (profileHeartbeat)
     {
         string statusPath = Path.Combine(directory, "injector-status.yaml");
@@ -109,8 +115,14 @@ if (args.FirstOrDefault() == "child")
             producer.CancelPendingEnable(ref command);
             enabled = false;
         }
+        else if (command?.Extension != null)
+        {
+            producer.AcknowledgeExtension(command, command.Extension == "inspect", new string('x', 3000));
+        }
         else if (command is not null && mode != "noack")
         {
+            if (mode == "profile-rollback" && command is { Revision: 2, Camera: not null })
+                command.Camera = null; // Apply tracking and acknowledge, leaving the camera at its previous value.
             enabled = command.Enabled;
             producer.ApplyTracking(command, ref units, ref tilt);
             if (command.Camera != null) producer.AppliedCamera = command.Camera;
@@ -260,7 +272,7 @@ async Task CheckQuickProfile()
     {
         Environment.SetEnvironmentVariable(firewatchFlag, "1");
         Environment.SetEnvironmentVariable(outerFlag, "1");
-        launched = await Launch("profile", [..profile, "--wait-for-render", "true", "--render-scale", "auto"]);
+        launched = await Launch("profile", [..profile, "--quick-settings", "true", "--wait-for-render", "true", "--render-scale", "auto"]);
     }
     finally
     {
@@ -268,8 +280,9 @@ async Task CheckQuickProfile()
         Environment.SetEnvironmentVariable(outerFlag, inheritedOuter);
     }
     Require(launched.Code == 0, "launch Quick Settings synthetic child: " + launched.Code);
-    Require(File.ReadAllText(Path.Combine(launched.Directory, "child-quick-profile.txt")) == "1||",
-        "stored Firewatch profile admits Quick Profile without overlay but scrubs both inherited menu opt-ins");
+    Require(File.ReadAllText(Path.Combine(launched.Directory, "child-quick-profile.txt")) == "1|||1" &&
+        launched.Output.Contains("requested_quick_settings: \"true\"", StringComparison.Ordinal),
+        "generic launch enables Quick Settings and profile access while scrubbing inherited specialized opt-ins");
     var run = JsonSerializer.Deserialize<string>(launched.Output.Split('\n')
         .Single(line => line.StartsWith("run_id: ", StringComparison.Ordinal))["run_id: ".Length..]);
     async Task<string[]> Request(string action, string digest)
@@ -456,14 +469,20 @@ async Task CheckMotion()
     Require((await Cli(["profile", "save", ..profile, "--scope", "personal", "--setting", "Tracking.BaseXHalfLifeMs",
         "--value", "50", "--expected-revision", "0"])).Code == 0, "save personal motion");
     var layer = Path.Combine(root, "motion.txt");
-    File.WriteAllText(layer, "[Tracking]\nBaseYHalfLifeMs=-1\nBaseYawHalfLifeMs=10000\n");
+    File.WriteAllText(layer, "[Tracking]\nBaseYHalfLifeMs=-1\nBaseYawHalfLifeMs=10000\n" +
+        "[Motion]\nAim=two-left\nMovement=head\nTurn=snap\nSnapDegrees=45\nHaptics=true\nRoomscale=true\n");
     string[] selection = [..profile, "--session-config", layer];
     var child = await Launch("profile", [..selection, "--render-scale", "auto"]);
     Require(child.Code == 0 && Field(child.Output, "base_motion_ms", "50,-1,0,10000")
         && Field(child.Output, "Tracking_BaseYHalfLifeMs_source", "session"), "startup camera motion acknowledgment");
+    Require(File.ReadAllText(Path.Combine(child.Directory, "motion-profile.txt")) == "two-left/head/snap/45/true/true",
+        "motion profile reaches the injector session with independent aim and movement");
     File.WriteAllText(layer, "[Tracking]\nBaseZHalfLifeMs=10\n");
     var preview = await Cli(["profile", "preview", ..selection, "--session-dir", child.Directory]);
     Require(preview.Code == 0 && Field(preview.Output, "operation_result", "restart_required")
+        && Field(preview.Output, "current_Motion_Aim", "two-left")
+        && Field(preview.Output, "desired_Motion_Aim", "plugin")
+        && Field(preview.Output, "Motion_Aim_apply", "restart")
         && Field(preview.Output, "current_Tracking_BaseYHalfLifeMs", "-1")
         && Field(preview.Output, "desired_Tracking_BaseZHalfLifeMs", "10"), "camera edits require restart" + (preview.Code == 0 ? "" : preview.Output));
     Require((await Cli("stop", "--session-dir", child.Directory, "--force", "true")).Code == 0, "stop motion child");
@@ -977,8 +996,69 @@ async Task CheckPoseWait()
     }
     finally { Environment.SetEnvironmentVariable(Ugevr.PoseCompletionBudget.EnvironmentKey, inherited); }
 }
+async Task CheckLiveProfileAndAuthoring()
+{
+    var rollbackStore = Path.Combine(root, "live-profile");
+    Directory.CreateDirectory(rollbackStore);
+    var rollbackSession = await Launch("profile-rollback", "--storage-root", rollbackStore, "--game-id", "steam:200", "--render-scale", "auto");
+    Require(rollbackSession.Code == 0, "launch rollback fixture");
+    var rollbackArgs = new[] { "--session-dir", rollbackSession.Directory };
+    string[] sessionArgs = ["--storage-root", rollbackStore, "--game-id", "steam:200", .. rollbackArgs];
+    var offset = await Cli(["configure", .. rollbackArgs, "--enabled", "true", "--camera-offset-mm", "-10,25,0",
+        "--units-per-meter", "1.5", "--retain-game-tilt", "false"]);
+    Require(offset.Code == 0, "establish prior custom camera and tracking");
+    var review = await Cli(["profile", "preview", .. sessionArgs]);
+    string PlanHash(string output) => JsonSerializer.Deserialize<string>(
+        output.Split('\n').Single(x => x.StartsWith("plan_sha256: "))[13..])!;
+    Require(review.Code == 0 && Field(review.Output, "operation_result", "live_pending"),
+        "preview live changes before a mismatched acknowledgment");
+    var reviewHash = PlanHash(review.Output);
+    var rolledBack = await Cli(["profile", "apply", .. sessionArgs, "--expected-plan", reviewHash, "--timeout-seconds", "3"]);
+    Require(rolledBack.Code == 4 && Field(rolledBack.Output, "rollback_result", "acknowledged") &&
+        Field(rolledBack.Output, "rollback_revision", "3") && Field(rolledBack.Output, "camera_offset", "custom:-10,25,0") &&
+        Field(rolledBack.Output, "live_Tracking_UnitsPerMeter", "1.5") &&
+        Field(rolledBack.Output, "live_Tracking_RetainGamePitchAndRoll", "false"),
+        "mismatched profile acknowledgment rolls back and verifies the previous live settings");
+    var newReview = await Cli(["profile", "preview", .. sessionArgs]);
+    var newHash = PlanHash(newReview.Output);
+    var applied = await Cli(["profile", "apply", .. sessionArgs, "--expected-plan", newHash, "--timeout-seconds", "3"]);
+    Require(applied.Code == 0 && Field(applied.Output, "applied_plan_sha256", newHash) &&
+        Field(applied.Output, "live_Tracking_UnitsPerMeter", "1") && Field(applied.Output, "camera_offset", "0:0,0,0"),
+        "reviewed profile retry applies and verifies live settings");
+    var committed = File.ReadAllText(Path.Combine(rollbackSession.Directory, "command.txt"));
+    Require((await Cli(["profile", "apply", .. sessionArgs, "--expected-plan", newHash])).Code == 2 &&
+        File.ReadAllText(Path.Combine(rollbackSession.Directory, "command.txt")) == committed,
+        "a completed profile plan cannot be replayed");
+    Require((await Cli("profile", "save", "--storage-root", rollbackStore, "--game-id", "steam:200", "--scope", "personal",
+        "--expected-revision", "0", "--setting", "Tracking.BaseYawHalfLifeMs", "--value", "15")).Code == 0,
+        "save restart-only setting");
+    var restartReview = await Cli(["profile", "preview", .. sessionArgs]);
+    var deferred = await Cli(["profile", "apply", .. sessionArgs, "--expected-plan", PlanHash(restartReview.Output)]);
+    Require(deferred.Code == 4 && Field(deferred.Output, "operation_result", "restart_required") &&
+        File.ReadAllText(Path.Combine(rollbackSession.Directory, "command.txt")) == committed,
+        "restart-only settings are refused before publishing a command");
+    var liveRun = JsonSerializer.Deserialize<string>(
+        rollbackSession.Output.Split('\n').Single(x => x.StartsWith("run_id: "))[8..])!;
+    string[] liveArgs = ["--expected-run-id", liveRun, .. rollbackArgs];
+    var inspected = await Cli(["live", "inspect", .. liveArgs]);
+    Require(inspected.Code == 0 && Field(inspected.Output, "extension_operation", "inspect") &&
+        Field(inspected.Output, "extension_detail", new string('x', 2048)), "live inspection receives a bounded matching receipt");
+    Require((await Cli(["live", "lua-load", .. liveArgs])).Code == 2, "live Lua requires explicit source approval");
+    var refusedLua = await Cli(["live", "lua-load", .. liveArgs, "--approved-sha256", new string('a', 64)]);
+    Require(refusedLua.Code == 4 && Field(refusedLua.Output, "operation_result", "extension_failed"),
+        "live Lua failure is surfaced by the acknowledged command");
+    Require((await Cli(["stop", .. rollbackArgs, "--force", "true", "--timeout-seconds", "3"])).Code == 0, "stop rollback fixture");
+}
+
+
 try
 {
+    if (args.ElementAtOrDefault(1) == "--live-profile-only")
+    {
+        await CheckLiveProfileAndAuthoring();
+        Console.WriteLine($"Completed {checks} public live profile and authoring checks.");
+        return 0;
+    }
     if (args.ElementAtOrDefault(1) == "--quick-profile-only")
     {
         await CheckQuickProfile();
@@ -998,7 +1078,8 @@ try
     }
     if (args.ElementAtOrDefault(1) == "--snapshot-only")
     {
-        await CheckSnapshot();
+        await CheckLiveProfileAndAuthoring();
+    await CheckSnapshot();
         return 0;
     }
     if (args.ElementAtOrDefault(1) == "--spectator-only")

@@ -22,7 +22,7 @@ namespace Ugevr
 
     // The router retries an unconfirmed stop. Always attempt both hands,
     // even if the first controller has disconnected or the driver throws.
-    public abstract class NativeInputHapticsSink : INativeInputHapticsSink
+    public abstract class NativeInputHapticsSink : INativeInputHapticsSink, IHandStop
     {
         public const float MaxFrequencyHz = 500f;
         readonly string route;
@@ -37,6 +37,8 @@ namespace Ugevr
 
         internal abstract bool Send(bool rightHand, float amplitude, float durationSeconds, float frequencyHz);
         internal abstract bool Stop(bool rightHand);
+
+        bool IHandStop.StopHand(bool right) { return Available && Stop(right); }
 
         static bool PositiveFinite(float value)
         {
@@ -76,6 +78,7 @@ namespace Ugevr
     public sealed class OpenVrSystemHapticsOutput : IOpenVrHapticsOutput
     {
         private readonly CVRSystem system;
+        private readonly uint[] pulsed = { OpenVR.k_unTrackedDeviceIndexInvalid, OpenVR.k_unTrackedDeviceIndexInvalid };
 
         public OpenVrSystemHapticsOutput(CVRSystem vrSystem)
         {
@@ -86,14 +89,7 @@ namespace Ugevr
 
         public bool TriggerPulse(bool rightHand, ushort durationMicroseconds, float amplitude, float frequencyHz)
         {
-            return durationMicroseconds != 0 && Pulse(rightHand, durationMicroseconds);
-        }
-
-        public bool StopPulse(bool rightHand) { return Pulse(rightHand, 0); }
-
-        bool Pulse(bool rightHand, ushort durationMicroseconds)
-        {
-            if (system == null) return false;
+            if (system == null || durationMicroseconds == 0) return false;
             ETrackedControllerRole role = rightHand
                 ? ETrackedControllerRole.RightHand
                 : ETrackedControllerRole.LeftHand;
@@ -103,7 +99,28 @@ namespace Ugevr
             {
                 return false;
             }
+            if (!system.IsInputAvailable() || !system.IsTrackedDeviceConnected(deviceIndex) ||
+                system.GetTrackedDeviceClass(deviceIndex) != ETrackedDeviceClass.Controller ||
+                system.GetControllerRoleForTrackedDeviceIndex(deviceIndex) != role) return false;
+            pulsed[rightHand ? 1 : 0] = deviceIndex;
             system.TriggerHapticPulse(deviceIndex, 0u, durationMicroseconds);
+            return true;
+        }
+
+        public bool StopPulse(bool rightHand)
+        {
+            if (system == null) return false;
+            ETrackedControllerRole role = rightHand
+                ? ETrackedControllerRole.RightHand
+                : ETrackedControllerRole.LeftHand;
+            int slot = rightHand ? 1 : 0;
+            uint deviceIndex = pulsed[slot];
+            // Never send a cleanup pulse to a replacement controller.
+            if (deviceIndex < OpenVR.k_unMaxTrackedDeviceCount &&
+                system.GetTrackedDeviceIndexForControllerRole(role) == deviceIndex &&
+                system.GetControllerRoleForTrackedDeviceIndex(deviceIndex) == role)
+                system.TriggerHapticPulse(deviceIndex, 0u, 0);
+            pulsed[slot] = OpenVR.k_unTrackedDeviceIndexInvalid;
             return true;
         }
     }
@@ -128,7 +145,7 @@ namespace Ugevr
         internal override bool Send(bool rightHand, float amplitude, float durationSeconds, float frequencyHz)
         {
             // IVRSystem encodes strength in the duration of a single pulse.
-            double micros = Math.Round(durationSeconds * 1000000.0 * amplitude);
+            double micros = Math.Round(Math.Min(MaxDurationMicroseconds, durationSeconds * 1000000.0) * amplitude);
             ushort duration = (ushort)Math.Max(MinDurationMicroseconds, Math.Min(MaxDurationMicroseconds, micros));
             return output.TriggerPulse(rightHand, duration, amplitude, frequencyHz);
         }

@@ -5,7 +5,7 @@ using System.Text;
 namespace UGEVR.Controller;
 
 // Pure declarative values. No engine, process, extension or runtime activation.
-public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale, Milliseconds, Spectator, Meters }
+public enum ProfileValueType { Single, Boolean, CameraSlot, Millimeters, RenderScale, Milliseconds, Spectator, Meters, Motion }
 public enum ApplyRequirement { Live, Restart }
 public sealed record ProfileSetting(string Name, ProfileValueType Type, ApplyRequirement Apply, string DefaultValue, Func<string, string> Validate);
 public sealed record ProfileValue(string Value, string Source);
@@ -29,9 +29,21 @@ public static class ProfileModel
     public const string PluginScale = PluginDefault;
     static ProfileSetting CameraPreset(int slot) => new("Tracking.CameraPreset" + slot,
         ProfileValueType.Millimeters, ApplyRequirement.Restart, "0,0,0", value => Ugevr.CameraOffset.Parse("custom:" + value).Millimeters);
+    static ProfileSetting Motion(string key) => new("Motion." + key, ProfileValueType.Motion,
+        ApplyRequirement.Restart, PluginDefault, value => value == PluginDefault ? value : Ugevr.MotionSettings.Validate(key, value));
     public static readonly IReadOnlyDictionary<string, ProfileSetting> Settings =
         new System.Collections.ObjectModel.ReadOnlyDictionary<string, ProfileSetting>(new Dictionary<string, ProfileSetting>(StringComparer.Ordinal)
         {
+            ["Motion.Aim"] = Motion("Aim"),
+            ["Motion.AimTarget"] = Motion("AimTarget"),
+            ["Motion.Movement"] = Motion("Movement"),
+            ["Motion.MoveSpeed"] = Motion("MoveSpeed"),
+            ["Motion.Turn"] = Motion("Turn"),
+            ["Motion.SnapDegrees"] = Motion("SnapDegrees"),
+            ["Motion.SmoothDegreesPerSecond"] = Motion("SmoothDegreesPerSecond"),
+            ["Motion.Haptics"] = Motion("Haptics"),
+            ["Motion.Roomscale"] = Motion("Roomscale"),
+            ["Motion.BlockingLayers"] = Motion("BlockingLayers"),
             ["Rendering.RenderScale"] = new("Rendering.RenderScale", ProfileValueType.RenderScale, ApplyRequirement.Restart, PluginScale,
                 value => value == PluginScale ? value : Ugevr.EyeTargetSize.ValidateScale(value)),
             ["Rendering.EyeNearClipLimitMeters"] = new("Rendering.EyeNearClipLimitMeters", ProfileValueType.Meters,
@@ -105,12 +117,12 @@ public static class ProfileModel
                 if (line[0] == '[' && line[^1] == ']')
                 {
                     section = line[1..^1].ToString();
-                    if (section is not ("Tracking" or "Rendering") || !sections.Add(section)) throw new FormatException("Unsupported or duplicate profile section.");
+                    if (section is not ("Tracking" or "Rendering" or "Motion") || !sections.Add(section)) throw new FormatException("Unsupported or duplicate profile section.");
                 }
                 else
                 {
                     var equal = line.IndexOf('=');
-                    if (section == null || equal <= 0) throw new FormatException("Expected [Tracking] or [Rendering] and key=value settings.");
+                    if (section == null || equal <= 0) throw new FormatException("Expected [Tracking], [Motion] or [Rendering] and key=value settings.");
                     var key = section + "." + line[..equal].Trim().ToString();
                     if (!values.TryAdd(key, Validate(key, line[(equal + 1)..].Trim().ToString()))) throw new FormatException("Duplicate profile setting: " + key);
                 }
@@ -407,11 +419,11 @@ internal static class ProfileCli
         else if (action == "inspect-components") o.Allow("storage-root", "game-id", "build-sha256", "archive");
         else if (action == "select-component") o.Allow("storage-root", "game-id", "build-sha256", "archive", "component", "expected-plan");
         else if (action == "revoke-component") o.Allow("storage-root", "game-id", "archive", "component");
-        else if (action == "inspect-uevr") o.Allow("game-id", "build-sha256", "profile-id", "uevr-config", "select-setting", "archive");
-        else if (action == "convert-uevr") o.Allow("game-id", "build-sha256", "profile-id", "uevr-config", "select-setting", "archive", "expected-plan");
+        else if (action == "inspect-uevr") o.Allow("game-id", "build-sha256", "profile-id", "uevr-config", "select-setting", "archive", "authoring-selector", "lua-component");
+        else if (action == "convert-uevr") o.Allow("game-id", "build-sha256", "profile-id", "uevr-config", "select-setting", "archive", "expected-plan", "authoring-selector", "lua-component");
         else if (action == "import") o.Allow("storage-root", "game-id", "build-sha256", "archive", "expected-plan", "keep-shared");
         else if (action == "inspect-package") o.Allow("storage-root", "game-id", "build-sha256", "archive", "keep-shared");
-        else if (action == "export") o.Allow("storage-root", "game-id", "build-sha256", "archive", "native-component", "managed-component", "lua-component");
+        else if (action == "export") o.Allow("storage-root", "game-id", "build-sha256", "archive", "native-component", "managed-component", "lua-component", "authoring-selector");
         else if (action == "rollback") o.Allow("storage-root", "game-id", "build-sha256", "rollback-id");
         else o.Allow("storage-root", "game-id", "build-sha256", "session-config", "scope", "setting", "value", "expected-revision");
         var root = o.Has("storage-root") ? o.Required("storage-root") : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR", "profiles");
@@ -432,10 +444,12 @@ internal static class ProfileCli
         {
             var selected = o.Has("select-setting") ? o.Required("select-setting") : null;
             bool convert = action == "convert-uevr";
-            if (!convert && selected == null && o.Has("archive"))
+            bool extras = o.Has("authoring-selector") || o.Has("lua-component");
+            if (!convert && selected == null && !extras && o.Has("archive"))
                 throw new ArgumentException("Inspection accepts --archive with --select-setting.");
             ProfilePackages.ConvertUevr(store, o.Required("profile-id"), o.Required("build-sha256"), o.Required("uevr-config"),
-                output, selected, convert || selected != null ? o.Required("archive") : null, convert ? o.Required("expected-plan") : null);
+                output, selected, convert || selected != null || extras ? o.Required("archive") : null,
+                convert ? o.Required("expected-plan") : null, o);
         }
         else if (action is "export" or "inspect-package" or "import")
         {

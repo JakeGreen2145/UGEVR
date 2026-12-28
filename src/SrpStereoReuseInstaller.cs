@@ -248,6 +248,7 @@ namespace Ugevr
             ISrpShadowPassSuppressor shadowSuppressor = null;
             IDisposable shadowDisposable = null;
 
+            SrpRendererHooks hooks = null;
             try
             {
                 if (kind == RenderPipelineKind.Universal)
@@ -265,11 +266,16 @@ namespace Ugevr
                                 urpMainLightPassTypeOverride,
                                 urpAdditionalLightsPassTypeOverride,
                                 renderPipelineManagerTypeOverride);
+                            shadowDisposable = suppressor;
                             if (suppressor != null && suppressor.IsReady)
                             {
                                 shadowGlobals = globals;
                                 shadowSuppressor = suppressor;
-                                shadowDisposable = suppressor;
+                            }
+                            else if (suppressor != null)
+                            {
+                                suppressor.Dispose();
+                                shadowDisposable = null;
                             }
                         }
                     }
@@ -287,10 +293,12 @@ namespace Ugevr
                             cameraTypeOverride,
                             modernXrSystemTypeOverride,
                             modernXrPassTypeOverride);
-                        if (cull != null && cull.IsValid)
+                        cullDisposable = cull;
+                        if (cull != null && cull.IsValid) cullBridge = cull;
+                        else if (cull != null)
                         {
-                            cullBridge = cull;
-                            cullDisposable = cull;
+                            cull.Dispose();
+                            cullDisposable = null;
                         }
                     }
                 }
@@ -309,11 +317,16 @@ namespace Ugevr
                                 hdrpShadowManagerTypeOverride,
                                 hdrpCameraTypeOverride,
                                 hdrpShaderConfigTypeOverride);
+                            shadowDisposable = suppressor;
                             if (suppressor != null && suppressor.IsReady)
                             {
                                 shadowGlobals = globals;
                                 shadowSuppressor = suppressor;
-                                shadowDisposable = suppressor;
+                            }
+                            else if (suppressor != null)
+                            {
+                                suppressor.Dispose();
+                                shadowDisposable = null;
                             }
                         }
                     }
@@ -328,10 +341,12 @@ namespace Ugevr
                             hdrpCameraTypeOverride,
                             hdrpXrSystemTypeOverride,
                             hdrpXrPassTypeOverride);
-                        if (cull != null && cull.IsValid)
+                        cullDisposable = cull;
+                        if (cull != null && cull.IsValid) cullBridge = cull;
+                        else if (cull != null)
                         {
-                            cullBridge = cull;
-                            cullDisposable = cull;
+                            cull.Dispose();
+                            cullDisposable = null;
                         }
                     }
                 }
@@ -343,7 +358,7 @@ namespace Ugevr
                     return null;
                 }
 
-                var hooks = new SrpRendererHooks(asset, cullBridge, shadowGlobals, shadowSuppressor);
+                hooks = new SrpRendererHooks(asset, cullBridge, shadowGlobals, shadowSuppressor);
                 var installer = new SrpStereoReuseInstaller(
                     kind,
                     asset,
@@ -363,10 +378,11 @@ namespace Ugevr
             }
             catch (Exception ex)
             {
-                if (logWarning != null)
-                    logWarning("SRP_STEREO_REUSE install failed closed: " + ex.Message);
+                try { if (hooks != null) hooks.Dispose(); } catch { }
                 try { if (cullDisposable != null) cullDisposable.Dispose(); } catch { }
                 try { if (shadowDisposable != null) shadowDisposable.Dispose(); } catch { }
+                if (logWarning != null)
+                    logWarning("SRP_STEREO_REUSE install failed closed: " + ex.Message);
                 return null;
             }
         }

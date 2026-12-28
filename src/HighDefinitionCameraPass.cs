@@ -145,7 +145,8 @@ namespace Ugevr
             // retire both histories before the left eye starts rendering.
             if((!ReferenceEquals(targets[0],null) && targets[0]!=left) ||
                (!ReferenceEquals(targets[1],null) && targets[1]!=right) ||
-               (ResetHistoryOnFrameGap && temporal!=null && temporal.RequiresFreshCameras()))
+               (temporal!=null && (temporal.IncompletePair ||
+                   (ResetHistoryOnFrameGap && temporal.RequiresFreshCameras()))))
                 Dispose();
             return pipeline;
         }
@@ -229,6 +230,12 @@ namespace Ugevr
             bool Gap(int eye)
             {
                 return written[eye]!=null && unchecked(Time.frameCount-lastFrame[eye])!=1;
+            }
+
+            // A skipped right eye leaves different sample ages even without a frame gap.
+            public bool IncompletePair
+            {
+                get { return (written[0]==null)!=(written[1]==null) || lastFrame[0]!=lastFrame[1]; }
             }
 
             // Some HDRP variants lack a writable reset flag. Recreate both
@@ -340,6 +347,8 @@ namespace Ugevr
                 targets[eye]=source.targetTexture;
                 if(eyes[eye]==null) eyes[eye]=Create(eye);
                 var camera=rendering=eyes[eye];
+                near=source.nearClipPlane;
+                far=source.farClipPlane;
                 camera.CopyFrom(source);
                 camera.enabled=false;
                 // HDRP normally asks Unity for previous model matrices during

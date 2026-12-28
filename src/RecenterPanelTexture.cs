@@ -26,11 +26,15 @@ namespace Ugevr
         string previousHelp;
         string[] previousRestartRows;
         bool uploaded, disposed, lastEditingPlacement, lastNavigation;
+        string[] previousQuickSettings;
+        int previousQuickFocus;
 
         public Texture2D Render(PanelAction hover, PanelAction pressed, bool editingPlacement = false,
             ControlledPanelPlacement preview = ControlledPanelPlacement.Fixed, bool navigation = false, RecenterPanel panel = null)
         {
             if (disposed) throw new ObjectDisposedException("RecenterPanelTexture");
+            var quickSettings = panel == null ? null : panel.QuickSettingsRows;
+            int quickFocus = quickSettings == null ? -1 : panel.QuickSettingsFocus;
             bool details = panel != null && panel.ShowingDetails;
             bool profile = panel != null && panel.ProfileAvailable;
             bool editing = profile && panel.EditingProfile;
@@ -64,7 +68,8 @@ namespace Ugevr
                 (!details || previousDetailPage == panel.DetailPage) &&
                 restart == previousRestart && pending == previousPending && focus == previousFocus &&
                 restartFocus == previousRestartFocus && help == previousHelp &&
-                ReferenceEquals(previousRestartRows, restartRows)) return texture;
+                ReferenceEquals(previousRestartRows, restartRows) &&
+                ReferenceEquals(previousQuickSettings, quickSettings) && previousQuickFocus == quickFocus) return texture;
 
             uploaded = false;
             if (pixels == null) pixels = new Color32[Width * Height];
@@ -76,7 +81,17 @@ namespace Ugevr
                 texture.filterMode = FilterMode.Bilinear;
             }
             Rect(0, 0, Width, Height, Background);
-            if (editingPlacement)
+            if (quickSettings != null)
+            {
+                Label("QUICK SETTINGS", Width / 2, 4, 3, Ink);
+                for (int i = 0; i < quickSettings.Length; ++i)
+                {
+                    int top = 26 + 18 * i;
+                    if (i == quickFocus) Rect(Margin, top, Width - 2 * Margin, 17, Accent);
+                    Label(quickSettings[i], Width / 2, top + 2, 2, i == quickFocus ? Background : Ink);
+                }
+            }
+            else if (editingPlacement)
             {
                 PlacementButton(PanelAction.PreviewFixed, "FIXED", preview == ControlledPanelPlacement.Fixed, hover, pressed, navigation);
                 PlacementButton(PanelAction.PreviewFollow, "FOLLOW", preview == ControlledPanelPlacement.HeadFollow, hover, pressed, navigation);
@@ -165,6 +180,8 @@ namespace Ugevr
             previousRestartFocus = restartFocus;
             previousHelp = help;
             previousRestartRows = restartRows;
+            previousQuickSettings = quickSettings;
+            previousQuickFocus = quickFocus;
             previousStatus = status;
             previousValues = values;
             uploaded = true;

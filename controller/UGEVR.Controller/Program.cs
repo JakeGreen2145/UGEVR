@@ -23,13 +23,14 @@ internal static partial class Program
         {
             if (args.Length == 0 || args[0] is "help" or "--help")
             {
-                Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH [--retry-session-dir OLD_PATH --retry-run-id GUID] --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--firewatch-quick-settings true|false] [--outer-wilds-quick-settings true|false] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--snapshot-camera true|false] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status --session-dir PATH\nUGEVR disable|stop --session-dir PATH [--expected-run-id GUID] [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR configure --session-dir PATH --enabled true --panel-placement fixed|head-follow\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nPrepared cooperative launch: --prepared true --provider-exe ABS. Steam client launch and late attachment are unavailable.");
+                Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH [--retry-session-dir OLD_PATH --retry-run-id GUID] --game-root PATH --distribution-root PAYLOAD --deployment-script PATH [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--quick-settings true|false] [--firewatch-quick-settings true|false] [--outer-wilds-quick-settings true|false] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--snapshot-camera true|false] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status --session-dir PATH\nUGEVR disable|stop --session-dir PATH [--expected-run-id GUID] [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR configure --session-dir PATH --enabled true --panel-placement fixed|head-follow\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nPrepared cooperative launch: --prepared true --provider-exe ABS. Steam client launch and late attachment are unavailable.");
                 Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.RenderScale|Rendering.Spectator|Rendering.SuppressRedundantDesktopRender|Rendering.EyeNearClipLimitMeters|Rendering.PoseCompletionWaitMs|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot|Tracking.BaseXHalfLifeMs|Tracking.BaseYHalfLifeMs|Tracking.BaseZHalfLifeMs|Tracking.BaseYawHalfLifeMs --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile export|inspect-package|import --game-id ID --build-sha256 HASH --archive PATH.zip [--storage-root PATH] [--expected-plan SHA256 (import only)]\nUGEVR profile rollback --game-id ID --build-sha256 HASH --rollback-id SHA256 [--storage-root PATH]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
                 Console.WriteLine("UGEVR profile inspect-package|import accepts --keep-shared KEY[,KEY] to preserve named installed values. Import requires --expected-plan when keeping settings.");
-                Console.WriteLine("UGEVR profile export accepts --native-component PATH.dll, --managed-component PATH.dll and --lua-component PATH.lua for a v2 ZIP.");
+                Console.WriteLine("UGEVR profile export accepts --authoring-selector PATH.yaml and optional --native-component PATH.dll, --managed-component PATH.dll or --lua-component PATH.lua. UEVR conversion accepts a reviewed --authoring-selector and --lua-component.");
                 Console.WriteLine("UGEVR profile inspect-components|select-component|revoke-component --game-id ID --archive PATH.zip [--storage-root PATH] [--build-sha256 HASH (inspect/select)] [--component native|managed|lua (select/revoke)] [--expected-plan SHA256 (select)]");
                 Console.WriteLine("UGEVR profile inspect-lua-request|issue-lua-request --storage-root PATH --archive PATH.zip --game-id ID --build-sha256 HASH --profile-id GUID --host-id HASH [--expected-plan SHA256 (issue)]");
                 Console.WriteLine("UGEVR profile inspect-uevr|convert-uevr --uevr-config PATH.txt --game-id ID --build-sha256 HASH --profile-id GUID [--select-setting OpenXR_ResolutionScale] [--archive PATH.zip (required for selection or conversion)] [--expected-plan SHA256 (required for conversion)]");
+                Console.WriteLine("UGEVR live inspect|attachment-save|attachment-reload|attachment-detach|lua-load|lua-reload|lua-disable|lua-status --session-dir PATH --expected-run-id GUID [--approved-sha256 HASH (Lua load or reload)] [--timeout-seconds 30]\nLive extensions require a registered cooperative Unity host.");
                 Console.WriteLine(FrameUsage);
                 Console.WriteLine(OpenXRBindingCli.Usage);
                 Console.WriteLine("UGEVR selector save|load --storage-root PATH --game-id ID --build-sha256 HASH [--input PATH.yaml (save only)]");
@@ -46,6 +47,7 @@ internal static partial class Program
                 Console.WriteLine("UGEVR wait-session --session-dir ABSOLUTE_PATH --exe ABSOLUTE_PATH [--expected-run-id GUID] [--expected-adapter-sha256 HASH] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 30]");
                 return 0;
             }
+            if (args[0] == "live") return await LiveAuthoring(args[1..]);
             if (args[0] == "frame") return await Frame(args[1..]);
             if (args[0] == "profile" && args.Length > 1 && args[1] is "preview" or "apply")
                 return await ProfileCommand(new Options(args[2..]), args[1] == "apply");
@@ -84,7 +86,7 @@ internal static partial class Program
 
     private static async Task<int> Launch(Options o)
     {
-        o.Allow("exe", "provider-exe", "session-dir", "retry-session-dir", "retry-run-id", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id", "render-scale", "render-preset", "wait-for-render", "game-preset", "game-id", "storage-root", "session-config", "expected-adapter-sha256", "snapshot-camera", "expected-profile-sha256", "firewatch-quick-settings", "outer-wilds-quick-settings");
+        o.Allow("exe", "provider-exe", "session-dir", "retry-session-dir", "retry-run-id", "game-arg", "timeout-seconds", "game-root", "distribution-root", "deployment-script", "prepared", "replace-path", "cancel-after-seconds", "steam-app-id", "render-scale", "render-preset", "wait-for-render", "game-preset", "game-id", "storage-root", "session-config", "expected-adapter-sha256", "snapshot-camera", "expected-profile-sha256", "firewatch-quick-settings", "outer-wilds-quick-settings", "quick-settings");
         bool waitForRender = o.Boolean("wait-for-render", false);
         if (o.All("game-arg").Any(arg => arg.StartsWith("-ugevrOpenXR", StringComparison.OrdinalIgnoreCase)
             || arg.Equals("-ugevrDepth", StringComparison.OrdinalIgnoreCase)
@@ -174,6 +176,12 @@ internal static partial class Program
                 launch["requested_" + field] = setting.Value;
                 launch[field + "_source"] = setting.Source;
             }
+        }
+        if (o.Boolean("quick-settings", false))
+        {
+            if (game != null || o.Has("provider-exe"))
+                throw new ArgumentException("--quick-settings is for local launches without a game preset.");
+            launch["requested_quick_settings"] = "true";
         }
         if (o.Boolean("firewatch-quick-settings", false))
         {
@@ -320,6 +328,9 @@ internal static partial class Program
             var quickProfiles = QuickProfileOptions(o, directory, session);
             start.Environment.Remove("UGEVR_QUICK_PROFILE");
             if (quickProfiles != null) start.Environment["UGEVR_QUICK_PROFILE"] = "1";
+            start.Environment.Remove(Ugevr.GamePreset.QuickSettingsEnvironmentKey);
+            if (session.GetValueOrDefault("requested_quick_settings") == "true")
+                start.Environment[Ugevr.GamePreset.QuickSettingsEnvironmentKey] = "1";
             start.Environment.Remove(Ugevr.GamePreset.FirewatchQuickSettingsEnvironmentKey);
             if (quickProfiles != null && session.GetValueOrDefault("requested_firewatch_quick_settings") == "true")
                 start.Environment[Ugevr.GamePreset.FirewatchQuickSettingsEnvironmentKey] = "1";
@@ -438,6 +449,13 @@ internal static partial class Program
 
     private static void ApplyInjectorSettings(ProcessStartInfo start, Dictionary<string, string> session)
     {
+        foreach (var key in Ugevr.MotionSettings.Keys)
+        {
+            var name = Ugevr.MotionSettings.Prefix + key;
+            start.Environment.Remove(name);
+            if (session.TryGetValue("requested_Motion_" + key, out var value) && value != ProfileModel.PluginDefault)
+                start.Environment[name] = Ugevr.MotionSettings.Validate(key, value);
+        }
         start.Environment.Remove("UGEVR_TRACKING_UNITS");
         start.Environment.Remove("UGEVR_TRACKING_TILT");
         start.Environment.Remove(Ugevr.CameraMotionSettings.EnvironmentKey);
@@ -563,6 +581,9 @@ internal static partial class Program
             ["process_identity"] = identity, ["process_alive"] = identity == "matched" ? "true" : "false", ["engine_ready"] = "false", ["runtime_ready"] = "false",
             ["rendering_active"] = "false", ["stream_ready"] = "false", ["stream_status"] = "unavailable", ["injector_status"] = "missing"
         };
+        view.Remove("extension_operation");
+        view.Remove("extension_result");
+        view.Remove("extension_detail");
         // Only a fresh producer can supply live callback observations.
         foreach (var field in CallbackFields) view.Remove(field);
         foreach (var field in CalibrationFields) view.Remove(field);
@@ -623,6 +644,17 @@ internal static partial class Program
                     view.GetValueOrDefault("camera_offset", "0:0,0,0") != session.GetValueOrDefault("requested_camera_offset", "0:0,0,0"))
                     throw new FormatException("Injector startup camera does not match launch request.");
             }
+            if (producer.TryGetValue("extension_result", out var extensionResult))
+            {
+                var operation = producer.GetValueOrDefault("extension_operation");
+                var detail = producer.GetValueOrDefault("extension_detail");
+                if (ack <= 0 || extensionResult is not ("ok" or "failed") || detail is not { Length: <= 2048 } ||
+                    !IsLiveOperation(operation))
+                    throw new FormatException("Invalid live extension acknowledgment.");
+                view["extension_operation"] = operation!;
+                view["extension_result"] = extensionResult;
+                view["extension_detail"] = detail;
+            }
             CheckEngineCallbacks(producer, view);
             CheckCalibration(producer, view, ack);
             foreach (var field in new[] { "unity_version", "engine_ready", "runtime", "runtime_ready", "rendering_active", "submitted_pairs", "acknowledged_revision" }) view[field] = producer.GetValueOrDefault(field, "");
@@ -668,7 +700,7 @@ internal static partial class Program
         if (!producer.ContainsKey("tracking_revision") && !producer.ContainsKey(units) && !producer.ContainsKey(tilt)) return;
         if (!view.ContainsKey("profile_game_id") ||
             !long.TryParse(producer.GetValueOrDefault("tracking_revision"), NumberStyles.None, CultureInfo.InvariantCulture, out var revision)
-            || revision <= 0 || revision > ack || !producer.ContainsKey(units)
+            || revision < 0 || revision > ack || !producer.ContainsKey(units)
             || producer.GetValueOrDefault(tilt) is not ("true" or "false"))
             throw new FormatException("Invalid live tracking report.");
         view[units] = ProfileModel.Validate("Tracking.UnitsPerMeter", producer[units]);
@@ -763,12 +795,12 @@ internal static partial class Program
         return Ugevr.CameraOffset.Parse(slot + ":" + mm);
     }
 
-    private static async Task<FileStream> CommandLease(string directory, string name, DateTime deadline)
+    private static async Task<FileStream> CommandLease(string directory, string name, DateTime deadline, bool rollback = false)
     {
         while (DateTime.UtcNow < deadline)
         {
             try { return new FileStream(Path.Combine(directory, name), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
-            catch (IOException) { await Task.Delay(100, Cancellation.Token); }
+            catch (IOException) { await Task.Delay(100, rollback ? CancellationToken.None : Cancellation.Token); }
         }
         throw new IOException("Another command is pending; command lock deadline expired.");
     }
@@ -801,9 +833,15 @@ internal static partial class Program
             throw new InvalidOperationException("Session run changed. Review current status before retrying.");
     }
 
-    private static async Task<int> Command(Options o, bool enabled, string? recenter, bool emit = true, Options? apply = null, Options? quickReview = null)
+    private static async Task<int> Command(Options o, bool enabled, string? recenter, bool emit = true, Options? apply = null, Options? quickReview = null,
+        string? extension = null, string? approval = null)
     {
         o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt", "panel-placement", "wait-for-render", "expected-run-id", "expected-command-revision");
+        if (apply != null)
+        {
+            if (o.Has("expected-run-id")) CheckRun(ReadSession(DirectoryPath(o)), o.Required("expected-run-id"));
+            return await ApplyProfile(apply, emit, Timeout(o));
+        }
         bool guarded = o.Has("expected-command-revision");
         bool guardedResume = guarded && enabled && recenter == null &&
             !new[] { "retain-game-tilt", "panel-placement", "camera-preset", "camera-offset-mm", "units-per-meter" }.Any(o.Has);
@@ -860,6 +898,14 @@ internal static partial class Program
                 throw new InvalidOperationException("A disable superseded the queued enable. Retry explicitly to resume.");
             if (enabled && File.Exists(Path.Combine(directory, "stop-request.yaml")))
                 throw new InvalidOperationException("Cannot enable a stopping session.");
+            if (extension != null)
+            {
+                var view = View(directory, locked);
+                if (locked["owned_process"] != "true" || prior.Disabled || !LaunchReady(view) ||
+                    view["injector_status"] != "fresh" || view["rendering_active"] != "true" ||
+                    view["acknowledged_revision"] != Number(prior.Revision))
+                    throw new InvalidOperationException("Live extensions require an active owned session with no pending command.");
+            }
             if (panelPlacement != null)
             {
                 var view = View(directory, locked);
@@ -875,27 +921,15 @@ internal static partial class Program
                     snapshot["plan_sha256"] != quickReview.Required("expected-plan"))
                     throw new InvalidOperationException("Quick Settings review is stale.");
             }
-            if (apply != null)
-            {
-                var plan = Preview(apply);
-                if (plan["plan_sha256"] != apply.Required("expected-plan") || plan["run_id"] != session["run_id"])
-                    throw new InvalidOperationException("Profile preview is stale or belongs to another run.");
-                if (plan["operation_result"] != "live_pending")
-                {
-                    FlatYaml.Print(plan);
-                    return plan["operation_result"] == "unchanged" ? 0 : 4;
-                }
-                units = plan["desired_Tracking_UnitsPerMeter"];
-                tilt = plan["desired_Tracking_RetainGamePitchAndRoll"];
-                camera = Preset(session, plan["desired_Tracking_CameraSlot"]);
-            }
             long revision = prior.Revision + 1;
             FlatYaml.AtomicText(path, $"run_id={session["run_id"]}\nrevision={revision}\nenabled={enabled.ToString().ToLowerInvariant()}\n"
                 + (recenter is not null ? "recenter=" + recenter + "\n" : "")
                 + (units != null ? "units_per_meter=" + units + "\n" : "")
                 + (tilt != null ? "retain_game_tilt=" + tilt + "\n" : "")
                 + (camera != null ? "camera=" + camera + "\n" : "")
-                + (panelPlacement != null ? "panel_placement=" + panelPlacement + "\n" : ""));
+                + (panelPlacement != null ? "panel_placement=" + panelPlacement + "\n" : "")
+                + (extension != null ? "extension=" + extension + "\n" : "")
+                + (approval != null ? "extension_approval=" + approval + "\n" : ""));
             if (enabled) lease.Dispose();
             ulong? pairsAtAck = null;
             int Finish(Dictionary<string,string> receipt, string result, int code)
@@ -922,9 +956,17 @@ internal static partial class Program
                 }
                 if (view["injector_status"] == "fresh" && view.GetValueOrDefault("acknowledged_revision") == Number(revision))
                 {
+                    if (extension != null)
+                    {
+                        if (view.GetValueOrDefault("extension_operation") != extension)
+                            return Finish(view, "extension_acknowledgment_missing", 4);
+                        return view["extension_result"] == "ok"
+                            ? Finish(view, "acknowledged", 0)
+                            : Finish(view, "extension_failed", 4);
+                    }
                     // Stop's internal drain should return immediately. For public commands
                     // keep the last matching receipt if a later observation is unavailable.
-                    if (!emit && apply == null && quickReview == null) return 0;
+                    if (!emit && quickReview == null) return 0;
                     for (int retry = 0; !waitForRender && retry < 5 && AwaitSupervisor(view) &&
                          DateTime.UtcNow.AddMilliseconds(100) < deadline; ++retry)
                     {
@@ -950,7 +992,6 @@ internal static partial class Program
                          (units != null && view.GetValueOrDefault("live_Tracking_UnitsPerMeter") != units) ||
                          (tilt != null && view.GetValueOrDefault("live_Tracking_RetainGamePitchAndRoll") != tilt)))
                         throw new InvalidOperationException("Acknowledged tracking settings do not match command.");
-                    if (apply != null) view["applied_plan_sha256"] = apply.Required("expected-plan");
                     if (waitForRender)
                     {
                         var pairs = ulong.Parse(view["submitted_pairs"], CultureInfo.InvariantCulture);

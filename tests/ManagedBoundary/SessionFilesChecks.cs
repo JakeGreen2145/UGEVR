@@ -103,6 +103,13 @@ static class SessionFilesChecks
             session.Publish(now,"test",true,true,false,42,true);
             check(session.Files.Flush(5000) && File.ReadAllText(Path.Combine(dir.FullName,"injector-status.yaml"))
                 .Contains("acknowledged_revision: 2"),"Asynchronous acknowledgement reaches disk");
+            var xr = new InjectorSession(id,dir.FullName,1234) {
+                OpenXrFrame=true, EyeTarget=new EyeTargetSize(1540,1600,"1",8192)
+            };
+            xr.Publish(now,"test",true,true,true,3,true);
+            var status=File.ReadAllText(Path.Combine(dir.FullName,"injector-status.yaml"));
+            check(status.Contains("runtime: 'openxr'") && status.Contains("eye_width: 1540") &&
+                status.Contains("submitted_pairs: 3"),"Frame OpenXR heartbeat identifies runtime and native dimensions");
             int attempt=0;
             session.Files=new SessionFiles(() =>
             {

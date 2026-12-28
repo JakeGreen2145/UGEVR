@@ -103,6 +103,7 @@ struct Il2CppEyeTexturePoolDiagnostics {
     uint64_t failedAllocations = 0ull;
     uint64_t rollbacks = 0ull;
     uint64_t releasedTargets = 0ull;
+    uint64_t clearedActiveTargets = 0ull;
     uint64_t quarantinedTransitions = 0ull;
     uint64_t quarantineRetirements = 0ull;
 };
@@ -216,6 +217,8 @@ private:
     using InternalCreateFn = void (*)(Il2CppObject*);
     using SetInt32Fn = void (*)(void*, int32_t);
     using SetBoolByteFn = void (*)(void*, uint8_t);
+    using GetActiveRtFn = void* (*)();
+    using SetActiveRtFn = void (*)(void*);
     using DestroyImmediateFn = void (*)(void*, uint8_t);
 
     Il2CppObject* GetSlotManagedTarget(const EyeSlot& slot) const noexcept;
@@ -256,6 +259,8 @@ private:
     SetInt32Fn setDepthBits_ = nullptr;
     SetInt32Fn setAntiAliasing_ = nullptr;
     SetBoolByteFn setSrgbReadWrite_ = nullptr;
+    GetActiveRtFn getActive_ = nullptr;
+    SetActiveRtFn setActive_ = nullptr;
     DestroyImmediateFn destroyImmediate_ = nullptr;
 };
 

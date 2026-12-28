@@ -6,7 +6,7 @@ namespace Ugevr
 {
     internal static partial class UnityD3D12Scheduler
     {
-        internal enum XRStep { Start, Predict, Finish, Fence, Stop, StartSteam, ProduceSteam, SubmitSteam, ExitSteam, PollSteamExit, StartSteamSrp, PrepareSteamSrp, AdoptSteamSrp, PredictSteamSrpAhead }
+        internal enum XRStep { Start, Predict, Finish, Fence, Stop, StartSteam, ProduceSteam, SubmitSteam, ExitSteam, PollSteamExit, StartSteamSrp, PrepareSteamSrp, AdoptSteamSrp, PredictSteamSrpAhead, Skip }
         internal enum XRPhase { Idle, Waiting, Ready, Predicted, Copying, Closing, Closed, Producing, Exiting, RenderingSrp }
         internal enum XROutcome
         {
@@ -89,7 +89,10 @@ namespace Ugevr
             Enter();
             try
             {
-                if (!xrActive || step == XRStep.Start || (stopping && step != XRStep.Stop)) return false;
+                if (!xrActive || step == XRStep.Start || step == XRStep.StartSteam || step == XRStep.StartSteamSrp ||
+                    (stopping && step != XRStep.Stop)) return false;
+                if ((step == XRStep.Finish || step == XRStep.AdoptSteamSrp) &&
+                    (!left.Present || !right.Present || left.Pointer == right.Pointer)) return false;
                 Bind();
                 using (var commands = new CommandBuffer())
                 {

@@ -24,6 +24,25 @@ try {
         ($_.DeclaringType.FullName -eq 'UnityEngine.CanvasGroup' -and $_.Name -eq 'get_isActiveAndEnabled')
     }
     if ($modern) { throw "Direct references to unavailable Unity 2017 APIs: $($modern.FullName)" }
+    # Mono can resolve concrete SRP types while compiling a Built-in caller,
+    # even when the SRP branch won't execute.
+    $camera = $module.GetType('Ugevr.D3D11VrsCamera')
+    $factory = $camera.Methods | Where-Object Name -eq 'CreateSrpDraws'
+    if (!$factory.NoInlining -or $factory.ReturnType.FullName -ne 'Ugevr.ID3D11VrsSrpDraws') {
+        throw 'Expected a non-inlined SRP factory returning a Built-in-safe interface.'
+    }
+    $srpOnly = 'Ugevr\.D3D11VrsSrpDraws|UnityEngine\.Rendering\.(ScriptableRenderContext|ShaderTagId|DrawingSettings|FilteringSettings)'
+    foreach ($type in $camera, $module.GetType('Ugevr.ID3D11VrsSrpDraws')) {
+        foreach ($member in @($type.Fields) + @($type.Methods)) {
+            if ($member.FullName -match $srpOnly) { throw "SRP dependency in $member" }
+        }
+        foreach ($method in $type.Methods) {
+            if (!$method.HasBody -or $method -eq $factory) { continue }
+            foreach ($item in @($method.Body.Variables.VariableType) + @($method.Body.Instructions.Operand)) {
+                if ("$item" -match $srpOnly) { throw "SRP dependency in $method ($item)" }
+            }
+        }
+    }
     Write-Output 'Unity 2017 equality and rendering reference checks passed.'
 } finally {
     $module.Dispose()

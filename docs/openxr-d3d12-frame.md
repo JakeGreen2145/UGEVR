@@ -6,6 +6,12 @@
 
 Initialize once and serialize calls without reentry. Use `Run` or pass the exact prediction from `Predict` to `Finish` with a source or null to skip. Only a successfully waited, in-range image reaches the copy path. The source supplies two distinct eyes for that frame and those views, their actual uniform states and the queue on which both writes were submitted. Keep the pair alive through Finish and any backing heaps alive through completion. No enumerated image may be an eye.
 
+If a focus or size change invalidates the producer after prediction, the
+Unity scheduler accepts `AdvanceXR(XRStep.Skip, frame)` for that exact
+non-Steam prediction. It ends the frame empty and returns to Ready after
+the callback. A stale frame or repeated skip is refused. A session or device
+loss still requires retirement before another owner can start.
+
 Request a two-slice color array with color attachment, sampled and transfer destination usage. The strict transfer subset accepts only the render-target resource flag, matching typed RGBA8 or BGRA8 UNORM including sRGB, one sample, one mip and identical dimensions. Additional runtime flags or typeless images can cause refusal.
 
 [XR_KHR_D3D12_enable](https://registry.khronos.org/OpenXR/specs/1.1/html/xrspec.html#khr_d3d12_enable-state) specifies render-target state and availability on the binding queue at wait and release. Transfer transitions the eyes to COPY_SOURCE and the selected array to COPY_DEST as needed, copies left and right into slices 0 and 1 and restores all states on the same command list. The loop releases after submission on that queue. Only a queued pair and successful release allow projection. A copy refusal still releases the waited image and ends empty. The report separates transfer status, image index, protocol outcome and raw cleanup results.

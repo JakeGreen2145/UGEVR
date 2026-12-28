@@ -87,6 +87,8 @@ static partial class Contract
         var stale = frame;
         stale.DisplayTime++;
         Check(!Scheduler.AdvanceXR(Step.Finish, stale, left, right));
+        Check(!Scheduler.AdvanceXR(Step.Skip, stale));
+        Check(!Scheduler.AdvanceXR(Step.Finish, frame, left, left));
         DrawXR(0);
         Check(Scheduler.AdvanceXR(Step.Finish, frame, left, right));
         Deliver();
@@ -148,6 +150,16 @@ static partial class Contract
         Check(Scheduler.AdvanceXR(Step.Stop));
         Deliver();
         Check(XR(Phase.Closed).Outcome == Scheduler.XROutcome.Skipped);
+        RetireXR(lease, "WBLEkhs");
+
+        lease = BeginXR();
+        current = Predict(1);
+        Check(Scheduler.AdvanceXR(Step.Skip, current));
+        Deliver();
+        Check(XR(Phase.Ready).Outcome == Scheduler.XROutcome.Skipped &&
+            !Scheduler.AdvanceXR(Step.Skip, current));
+        Check(Scheduler.AdvanceXR(Step.Stop));
+        Deliver();
         RetireXR(lease, "WBLEkhs");
 
         lease = BeginXR();

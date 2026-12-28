@@ -55,6 +55,8 @@ struct MockApi {
     uint32_t (*destroyImmediateCalls)() = nullptr;
     uint32_t (*deadIcallCount)() = nullptr;
     uint32_t (*uncreatedNativePtrCalls)() = nullptr;
+    void (*setActiveRt)(void*) = nullptr;
+    uint32_t (*releasedWhileActiveCount)() = nullptr;
 };
 
 bool LoadMockApi(HMODULE mod, MockApi& m) {
@@ -71,10 +73,12 @@ bool LoadMockApi(HMODULE mod, MockApi& m) {
     m.destroyImmediateCalls = reinterpret_cast<decltype(m.destroyImmediateCalls)>(load("MockDestroyImmediateCalls"));
     m.deadIcallCount = reinterpret_cast<decltype(m.deadIcallCount)>(load("MockDeadIcallCount"));
     m.uncreatedNativePtrCalls = reinterpret_cast<decltype(m.uncreatedNativePtrCalls)>(load("MockUncreatedNativePtrCalls"));
+    m.setActiveRt = reinterpret_cast<decltype(m.setActiveRt)>(load("MockSetActiveRenderTexture"));
+    m.releasedWhileActiveCount = reinterpret_cast<decltype(m.releasedWhileActiveCount)>(load("MockReleasedWhileActiveCount"));
     return m.resetPool && m.externalDestroy && m.externalReleaseGpu &&
            m.activeGcHandles && m.liveGpuResources && m.liveNativeObjects &&
            m.releaseCalls && m.destroyImmediateCalls && m.deadIcallCount &&
-           m.uncreatedNativePtrCalls;
+           m.uncreatedNativePtrCalls && m.setActiveRt && m.releasedWhileActiveCount;
 }
 
 Il2CppEyeTextureDesc MakeDesc(int32_t w, int32_t h, int32_t aa = 1, bool srgb = true) {
@@ -446,6 +450,25 @@ int RunAbiSuite(const char* dllName, Il2CppRenderTextureAbiMode expectedAbi) {
             mock.liveGpuResources() != 2u || mock.liveNativeObjects() != 2u ||
             (mock.activeGcHandles() - gcBeforeDtorTest) != 2u) {
             suiteRc = 92; goto cleanup;
+        }
+        // --- 11. Active RenderTexture guard on teardown ---
+        // If an eye RenderTexture is still bound as Unity's RenderTexture.active during
+        // teardown, DestroySlot must unbind RenderTexture.active before calling Release().
+        mock.resetPool(0u);
+        {
+            Il2CppEyeTexturePool activePool;
+            if (activePool.Initialize(api, rtBridge) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 93; goto cleanup; }
+            Il2CppEyeTexturePair ap{};
+            if (activePool.AcquirePair(desc1, &ap) != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 94; goto cleanup; }
+            void* activeTarget = (expectedAbi == Il2CppRenderTextureAbiMode::Marshalled6000)
+                ? ap.left.nativeObjectPtr
+                : static_cast<void*>(ap.left.managedObject);
+            mock.setActiveRt(activeTarget);
+            if (activePool.ReleasePair() != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 95; goto cleanup; }
+            if (activePool.Diagnostics().clearedActiveTargets != 1u || mock.releasedWhileActiveCount() != 0u) {
+                suiteRc = 96; goto cleanup;
+            }
+            if (activePool.Reset() != Il2CppEyeTexturePoolStatus::Ok) { suiteRc = 97; goto cleanup; }
         }
     }
 cleanup:

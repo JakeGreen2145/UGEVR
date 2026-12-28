@@ -44,6 +44,8 @@ public partial class Injector
                 var injector = new Injector(directory, profile, args.Length == 0 ? null : args[0]);
                 Logger.applied = 0;
                 using (injector.cameras) injector.CheckPanel();
+                var generic = new Injector(directory, profile, controller: null);
+                using (generic.cameras) generic.CheckGenericQuickSettings();
             }
             finally { Directory.Delete(directory, true); }
         }

@@ -8,6 +8,8 @@ public partial class Injector
 
     void BindOverlayPresentation()
     {
+        if (overlaySettings.CaptureScreenCameraCanvases && (universal!=null || highDefinition!=null || !ViewmodelPass.BuiltIn))
+            throw new InvalidOperationException("Screen-camera HUD capture requires the Built-in renderer.");
         var follow=Config.Bind("UI","OverlayFollow",OverlayPanelFollow.HeadFollow,
             "Captured screen-space HUD placement in tracking space: HeadFollow or Fixed.").Value;
         overlayOpacity=Config.Bind("UI","OverlayOpacity",1f,
@@ -23,16 +25,14 @@ public partial class Injector
 
     void SetOverlayPresentation(OverlayCanvasScope overlays,RigidPose gameAnchor,RigidPose head,long selection)
     {
+        var placement = quickHudPlacement ?? overlayPlacement;
         if (overlays==null || overlays.SelectedCount==0)
         {
-            if (overlayPlacement!=null) overlayPlacement.Clear();
+            if (placement!=null) placement.Clear();
             return;
         }
-        if (overlayPlacement!=null)
-        {
-            head=overlayPlacement.Select(generation,selection,head);
-            overlays.UseOpacity(overlayOpacity);
-        }
+        if (placement!=null) head=placement.Select(generation,selection,head);
+        if (overlayOpacity!=1) overlays.UseOpacity(overlayOpacity);
         overlays.SetCommonHead(TrackingMath.ComposeEye(gameAnchor,head,
             new RigidPose(new Position(0,0,0),Orientation.Identity),origin,unitsPerMeter,retainGameTilt));
     }

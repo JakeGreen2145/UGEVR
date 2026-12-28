@@ -3,7 +3,11 @@ using UGEVR.Controller;
 
 namespace UGEVR.Frontend;
 
-internal sealed record LibraryGame(string Executable, string GameId);
+internal sealed record LibraryGame(string Executable, string GameId)
+{
+    [System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    public string? Store { get; init; }
+}
 internal sealed record DesktopLibraryState(LibraryGame[] Games, string? Selected);
 
 internal sealed class DesktopLibraryStore(string path)
@@ -35,6 +39,7 @@ internal sealed class DesktopLibraryStore(string path)
                 !Path.IsPathFullyQualified(game.Executable) || Path.GetFullPath(game.Executable) != game.Executable ||
                 !game.Executable.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
                 !ValidIdentity(game.GameId) ||
+                game.Store is not (null or "Epic Games Store" or "GOG Galaxy") ||
                 !seenExecutables.Add(game.Executable) ||
                 !seenGameIds.Add(game.GameId))
                 throw new FormatException("The saved library is invalid.");
@@ -58,7 +63,7 @@ internal sealed class DesktopLibraryStore(string path)
         return id.TryFormat(formatted, out int written, "D") && guidPart.SequenceEqual(formatted[..written]);
     }
 
-    internal LibraryGame Select(string executable, bool add, string? discoveredGameId = null)
+    internal LibraryGame Select(string executable, bool add, string? discoveredGameId = null, string? store = null)
     {
         if (!Path.IsPathFullyQualified(executable) || Path.GetFullPath(executable) != executable ||
             !executable.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
@@ -88,8 +93,10 @@ internal sealed class DesktopLibraryStore(string path)
                 if (state.Games[i].GameId == identity) { duplicateIdentity = true; break; }
             }
             if (!ValidIdentity(identity) || duplicateIdentity)
-                throw new InvalidOperationException("This Steam game is already linked to another saved executable.");
-            game = new(executable, identity);
+                throw new InvalidOperationException(identity.StartsWith("steam:", StringComparison.Ordinal)
+                    ? "This Steam game is already linked to another saved executable."
+                    : "This game is already linked to another saved executable.");
+            game = new(executable, identity) { Store = store };
             state = state with { Games = [.. state.Games, game] };
         }
         var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";

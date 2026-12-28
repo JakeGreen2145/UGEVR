@@ -3,6 +3,7 @@
 #include <cstdlib>
 #include <limits>
 #include <windows.h>
+#include <Xinput.h>
 
 namespace {
 
@@ -33,6 +34,10 @@ int main() {
     auto readDiag = reinterpret_cast<FnReadDiag>(GetProcAddress(mod, "UgevrInput_ReadDiagnostics"));
     auto reset = reinterpret_cast<FnReset>(GetProcAddress(mod, "UgevrInput_Reset"));
     Check(setProfile && setSixDof && updateVr && beginFrame && readDiag && reset, "Resolve all C-ABI exports");
+
+    auto rumble = reinterpret_cast<decltype(&UgevrInput_SetVibration)>(GetProcAddress(mod, "UgevrInput_SetVibration"));
+    auto read = reinterpret_cast<decltype(&UgevrInput_ReadGamepad)>(GetProcAddress(mod, "UgevrInput_ReadGamepad"));
+    Check(rumble && read && rumble(1, 0, 100, 200) != 0, "Disabled feedback is refused");
 
     // 1. Default state is Disabled (fail-closed).
     UgevrInputDiagnostics diag{};
@@ -95,6 +100,15 @@ int main() {
           "Re-enabling after Reset without a fresh sample does not replay held inputs");
     reset();
 
+    XINPUT_STATE pad{};
+    Check(setProfile(1, 1) == 0 && updateVr(&pair, .01f) == 0, "Enable paired XInput");
+    Check(read(1, 0, &pad, sizeof(pad)) == 0 && pad.Gamepad.sThumbLY > 0, "Read owned movement");
+    Check(read(1, 1, &pad, sizeof(pad)) != 0 && rumble(1, 1, 0xffff, 0) != 0, "Reject wrong slot");
+    Check(rumble(1, 0, 0xffff, 0) == 0 && readDiag(&diag) == 0 && diag.hapticsActive &&
+        diag.hapticsLeftAmplitude == 1 && !diag.hapticsRightAmplitude, "Owned hand feedback");
+    Check(rumble(1, 0, 0, 0) == 0 && readDiag(&diag) == 0 && !diag.hapticsActive, "Explicit stop");
+    reset();
+    Check(rumble(1, 0, 0xffff, 0) != 0, "No feedback after reset");
     FreeLibrary(mod);
     std::printf("UniversalNativeInputAbiContract: ALL PASSED\n");
     return 0;

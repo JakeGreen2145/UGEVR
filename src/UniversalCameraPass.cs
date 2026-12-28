@@ -14,6 +14,7 @@ namespace Ugevr
         CameraState overlayState;
         Matrix4x4 overlayProjection;
         int overlayMask;
+        float overlayNear,overlayFar;
 
         public UniversalCameraPass() : base("URP",
             "UnityEngine.Rendering.Universal.UniversalAdditionalCameraData, Unity.RenderPipelines.Universal.Runtime",
@@ -70,6 +71,7 @@ namespace Ugevr
         {
             if(ReferenceEquals(overlay,null)) return true;
             return overlay!=null && overlay.isActiveAndEnabled && overlay.targetTexture==target &&
+                overlay.nearClipPlane==overlayNear && overlay.farClipPlane==overlayFar &&
                 overlay.cullingMask==overlayMask && UnityValue.Same(overlay.pixelRect, rendering.pixelRect) &&
                 UnityValue.ExactFiniteMatrixEqual(overlay.worldToCameraMatrix, view) &&
                 UnityValue.ExactFiniteMatrixEqual(overlay.projectionMatrix, overlayProjection);
@@ -114,6 +116,7 @@ namespace Ugevr
             {
                 overlay=child; overlayProjection=childProjection; overlayMask=child==null?0:child.cullingMask;
                 asset=pipeline; rendering=selected;
+                if(child!=null) { overlayNear=child.nearClipPlane; overlayFar=child.farClipPlane; }
                 view=selected.worldToCameraMatrix; projection=selected.projectionMatrix;
                 using(ObserveRender(sample, selected.targetTexture)) selected.Render();
                 VerifyRender();

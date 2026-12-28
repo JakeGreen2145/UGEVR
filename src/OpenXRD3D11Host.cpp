@@ -111,7 +111,7 @@ struct Host {
             source.Reset();
 #ifdef UGEVR_OPENXR_ACTIONS
             PFN_xrGetInstanceProcAddr resolve{};
-            if (actions.enabled) {
+            if (actions.enabled && !actions.motion) {
                 // This controlled recipient requires the already-bound private
                 // probe. Reject other loaders before any instance or session call.
                 auto module = GetModuleHandleW(path.c_str());
@@ -132,8 +132,14 @@ struct Host {
                 return;
             }
 #ifdef UGEVR_OPENXR_ACTIONS
+            if (actions.motion) {
+                // The instance owns this exact loader until input cleanup completes.
+                auto module = GetModuleHandleW(path.c_str());
+                if (module) resolve = detail::Function<PFN_xrGetInstanceProcAddr>(GetProcAddress(module, "xrGetInstanceProcAddr"));
+            }
             if (actions.enabled && !bridge->AttachInput(std::make_unique<Actions>(
-                    resolve, ActionMailbox::Receive, &actions, actions.bindings))) {
+                    resolve, ActionMailbox::Receive, &actions, actions.bindings, ActionScope::FullPair,
+                    actions.haptics ? &actions.feedback : nullptr))) {
                 status.phase = Phase::Failed;
                 Observe();
                 return;
