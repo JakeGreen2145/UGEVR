@@ -18,7 +18,7 @@ public partial class Injector
         dynamicSetting = Config.Bind("Rendering", "DynamicResolution", false,
             "Adapt eye render dimensions to completed stereo pairs. UGEVR_SRP_DYNAMIC_RESOLUTION overrides this.");
         configuredDynamic = dynamicSetting.Value;
-        var options = VrPerformanceConfig.Resolve(
+        var options = resolved.Performance(
             configuredDynamic,
             Config.Bind("Rendering", "DynamicResolutionMinScale", .7f,
                 "Lower eye scale limit (0.5 to 1, capped at the maximum).").Value,
@@ -125,6 +125,7 @@ public partial class Injector
 
     void DisableDynamicEyes(string reason)
     {
+        resolved.Record(SessionFeature.DynamicResolution, true, false, "target_unavailable");
         Logger.LogWarning("VR_PERFORMANCE falling back to base eye targets: " + reason);
         DisposePerformancePresets();
     }

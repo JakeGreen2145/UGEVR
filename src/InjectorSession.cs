@@ -61,7 +61,7 @@ namespace Ugevr
         }
         internal string StartupValue(string key)
         {
-            return Available ? Environment.GetEnvironmentVariable(key) : null;
+            return Available ? RuntimeSettings.Read(key, startupRead) : null;
         }
         public void ApplyStartupSpectator()
         {
@@ -164,8 +164,14 @@ namespace Ugevr
         internal Func<string> FeatureSummary { get; set; }
         internal QuickProfileClient QuickProfiles { get; private set; }
         public bool Available { get { return directory != null; } }
+        readonly Func<string, string> startupRead;
+
         public InjectorSession(string runId, string directory, int processId)
+            : this(runId, directory, processId, null) { }
+
+        internal InjectorSession(string runId, string directory, int processId, Func<string, string> read)
         {
+            startupRead = read;
             Guid parsed;
             if (String.IsNullOrEmpty(runId) && String.IsNullOrEmpty(directory)) return;
             if (!TryGuid(runId, out parsed) || String.IsNullOrEmpty(directory) || !Path.IsPathRooted(directory))

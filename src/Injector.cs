@@ -297,15 +297,6 @@ public partial class Injector : BaseUnityPlugin
                 srpCoordinator = SrpCoordinatorRuntimeHost.CreateForInjector(
                     srpConfig,
                     Logger.LogWarning, Logger.LogInfo, isStacked, srpCamera?.Stack);
-                Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx=" + srpConfig.NeutralizePostFx +
-                    " sharedCulling=" + srpConfig.SharedStereoCulling +
-                    " shadowReuse=" + srpConfig.StereoShadowReuse +
-                    " singleContextStereo=" + srpConfig.SingleContextStereo +
-                    " cullBridgeReady=" + srpCoordinator.CullBridgeReady +
-                    " shadowBridgeReady=" + srpCoordinator.ShadowBridgeReady +
-                    " singleContextReady=" + srpCoordinator.SingleContextStereoReady +
-                    " lockDynamicRes=" + srpConfig.EnableDynamicResolutionGuard +
-                    " overlayStereo=" + srpConfig.EnableOverlayStackStereo);
             }
             catch (Exception error)
             {
@@ -314,20 +305,20 @@ public partial class Injector : BaseUnityPlugin
                 Logger.LogWarning("SRP coordinator unavailable. Continuing per eye. " + error.Message);
             }
         }
-        bool active = srpCoordinator != null && srpCoordinator.Active;
-        decisions.Record(SessionFeature.Coordinator, srpConfig.Enabled, active, "startup_failed");
-        decisions.Record(SessionFeature.Culling, srpConfig.SharedStereoCulling,
-            active && srpCoordinator.CullBridgeReady, "cull_bridge_unavailable");
-        decisions.Record(SessionFeature.Shadows, srpConfig.StereoShadowReuse,
-            active && srpCoordinator.ShadowBridgeReady, "shadow_bridge_unavailable");
-        InitializePerformancePresets();
+        resolved.ReportPipeline(srpCoordinator);
+    }
+
+    partial void ValidatePipeline()
+    {
+        if (srpStereoReuse == null || srpStereoReuse.ValidateOrDisposeOnPipelineSwap()) return;
+        srpStereoReuse = null;
+        resolved.ReportPipeline(srpCoordinator, changed: true);
     }
 
     void DisposeSrpCoordinator()
     {
-        DisposePerformancePresets();
-        try { StopD3D11Vrs(); }
-        catch (Exception error) { Logger.LogError("VRS shutdown failed: " + error); }
+        // Only a failed restoration retains a performance owner after retirement.
+        if (performancePresets != null) DisposePerformancePresets();
         var coordinatorToDispose = srpCoordinator;
         srpCoordinator = null;
         if (coordinatorToDispose != null)
@@ -383,10 +374,10 @@ public partial class Injector : BaseUnityPlugin
         routing = ReadNativeInputRouting();
         if (!routing.Enabled)
         {
-            decisions.Input(InputAdmission.Off);
+            resolved.Input(InputAdmission.Off);
             return false;
         }
-        inputOptions = resolved.InputOptions();
+        inputOptions = resolved.InputOptions(motion);
         return true;
     }
 
@@ -394,25 +385,45 @@ public partial class Injector : BaseUnityPlugin
     {
         if (!runtimeReady || system == null) return;
         // A routing change on resume must not claim grips already in use.
-        if (gamepadBinding?.Dual?.Motion?.UsesGrip == true || rewiredFiveDiagnostic?.Motion?.UsesGrip == true) return;
+        if (gamepadBinding?.Dual?.Motion?.UsesGrip == true || rewiredFiveDiagnostic?.Motion?.UsesGrip == true)
+        {
+            if (!HasActiveInput) resolved.Input(ReadNativeInputRouting().Enabled ? InputAdmission.GripInUse : InputAdmission.Off);
+            return;
+        }
         if (!TryBeginNativeInput("resume_retry", out var routing)) return;
         var haptics = NativeInputHapticsWiring.TryCreateOpenVrRouter(
-            motion.Haptics || inputOptions.Haptics, system, Logger.LogInfo, Logger.LogWarning);
+            inputOptions.Haptics, system, Logger.LogInfo, Logger.LogWarning);
         var poses = NativeInputSixDofWiring.TryCreateOpenVrProvider(
-            motion.Controls || inputOptions.Poses, system, Logger.LogInfo, Logger.LogWarning, out var adapter);
-        openVrInputSource = new OpenVrNativeInputControllerSource(system, this.poses, adapter);
-        nativeInputHost = NativeInputRuntimeHost.TryStart(routing, openVrInputSource,
-            null, Logger.LogInfo, Logger.LogWarning, haptics, poses);
-        ReportInputAdmission(motion.Controls || inputOptions.Poses, poses != null, haptics != null, true);
-        if (nativeInputHost != null) AttachInputControllers("openvr", system);
-        else openVrInputSource = null;
+            inputOptions.Poses, system, Logger.LogInfo, Logger.LogWarning, out var adapter);
+        StartInput(routing, new OpenVrNativeInputControllerSource(system, this.poses, adapter), haptics, poses);
     }
 
-    void ReportInputAdmission(bool posesRequested, bool poses, bool haptics, bool actions)
+    // V5 enables its action mailbox only after the bridge owns the routing profile.
+    // D3D11 OpenXR requires the existing action route and its own native transport.
+    void StartInput(NativeInputRoutingConfig routing, INativeInputControllerSource source,
+        NativeInputHapticsRouter haptics, NativeInputSixDofPoseProvider poses,
+        bool hasActions = true, Func<bool> enableActions = null)
     {
-        bool active = nativeInputHost != null && nativeInputHost.Active;
-        decisions.Input(active ? InputAdmission.Enabled : actions ? InputAdmission.NoBridge : InputAdmission.NoActions,
-            posesRequested ? (bool?)poses : null, motion.Haptics || inputOptions.Haptics ? (bool?)haptics : null);
+        var xr = source as OpenXrNativeInputControllerSource;
+        nativeInputHost = resolved.Route.Name == SessionRoute.OpenXr
+            ? OpenXrNativeInputControllerSource.TryStartHost(routing, hasActions, xr, null,
+                haptics, poses, Logger.LogInfo, Logger.LogWarning)
+            : NativeInputRuntimeHost.TryStart(routing, source, null, Logger.LogInfo, Logger.LogWarning, haptics, poses);
+        if (nativeInputHost == null)
+        {
+            resolved.Input(hasActions ? InputAdmission.NoBridge : InputAdmission.NoActions, inputOptions);
+            return;
+        }
+        if (enableActions != null && !enableActions())
+        {
+            ShutdownNativeInputHost("v5_actions_unavailable");
+            resolved.Input(InputAdmission.NoActions, inputOptions);
+            return;
+        }
+        openVrInputSource = source as OpenVrNativeInputControllerSource;
+        openXrInputSource = xr;
+        AttachInputControllers(resolved.RouteLabel, openVrInputSource == null ? null : system);
+        resolved.Input(InputAdmission.Enabled, inputOptions, nativeInputHost, ControllerProfilesEnabled);
     }
 
     void AttachInputControllers(string route, CVRSystem vrSystem)
@@ -424,12 +435,12 @@ public partial class Injector : BaseUnityPlugin
             nativeInputHost.OwnedGamepadFeedback = motion.Haptics && gameplayGamepad && gamepadBinding?.Dual != null;
         }
         ResolveControllerProfile(route, vrSystem);
-        if (motion.Turn != "off" || inputOptions.Comfort)
+        if (inputOptions.Comfort)
         {
             NativeInputComfortWiring.TryAttachComfortController(nativeInputHost, true, route, MotionComfort(),
                 Logger.LogInfo, Logger.LogWarning);
         }
-        if (motion.Aim != "off" || inputOptions.WeaponMount)
+        if (inputOptions.WeaponMount)
         {
             NativeInputWeaponMountConfig mount;
             if (motion.Aim == "off")
@@ -473,7 +484,7 @@ public partial class Injector : BaseUnityPlugin
     void ResolveControllerProfile(string route, CVRSystem vrSystem)
     {
         if (nativeInputHost == null || !nativeInputHost.Active) return;
-        if (!motion.Controls && !inputOptions.Profiles) return;
+        if (!inputOptions.Profiles) return;
         string effectivePath = !string.IsNullOrEmpty(ControllerProfilePath)
             ? ControllerProfilePath
             : (vrSystem != null ? NativeInputControllerProfileWiring.TryReadOpenVrRightHandControllerType(vrSystem) : null);
@@ -516,6 +527,7 @@ public partial class Injector : BaseUnityPlugin
     {
         ReleaseMotion();
         openVrInputSource = null;
+        openXrInputSource = null;
         NativeInputRuntimeHost.TryRelease(ref nativeInputHost, ref terminalPointerRayState, reason, Logger.LogWarning);
         if (!HasActiveInput)
         {
@@ -927,7 +939,7 @@ public partial class Injector : BaseUnityPlugin
             {
                 ++generation; frameId=0; phase=0; skippedSkewedPairs=0; active=true; tracking.Reset(); ClearTrackingDiagnostic(); AcquireBackground();
                 frameTimeTracker.ResetVrPairClock();
-                StartOpenVrServices();
+                StartFrameServices(InitializeNativeInputHost);
                 if(allowDualResume && gamepadBinding!=null) gamepadBinding.RequestDualResume();
                 if(allowRewiredResume && rewiredFiveDiagnostic!=null)
                 {
@@ -1152,7 +1164,7 @@ public partial class Injector : BaseUnityPlugin
         }
     }
 
-    bool TryQueueStereoPair(OpenVrFrame frame, StereoOptics optics, RigidPose head, bool capturePending, bool measure)
+    bool TryQueueStereoPair(OpenVrFrame frame, StereoOptics optics, RigidPose head, bool capturePending, bool measure, ref StereoFrameWork work)
     {
         if (!frame.CheckCamera() || !WaitedTargetsCurrent()) return false;
         pendingCamera = frame.Selection;
@@ -1177,8 +1189,8 @@ public partial class Injector : BaseUnityPlugin
         handoffUnityFrame=Time.frameCount;
         if(handoffQueued && timingEvent!=IntPtr.Zero) handoffQueuedAt=Stopwatch.GetTimestamp();
         GL.IssuePluginEvent(renderEvent,handoffQueued ? SubmitAndWaitForNextPose : 1);
-        submission.Schedule(frame.Generation, frame.Number);
         phase=2; mirrorQueued=false; phaseStarted=Time.realtimeSinceStartup; ++rendered;
+        QueueStereoPair(frame.Generation, frame.Number, ref work);
         return true;
     }
 
@@ -1601,8 +1613,7 @@ public partial class Injector : BaseUnityPlugin
         }
         if (overlays!=null && overlays.UnexpectedGeometryChanges>0 && ReportDue()) Report("UI_RENDER_STATE_CHANGED count="+overlays.UnexpectedGeometryChanges+"; inspect appliedEyes/afterRenderEyes before claiming UI stereo correctness.");
         if(measurePair) pairTiming.Restored=Stopwatch.GetTimestamp();
-        if (!TryQueueStereoPair(pair, optics, head, pairCaptureEnabled, measurePair)) return;
-        work.Submitted();
+        if (!TryQueueStereoPair(pair, optics, head, pairCaptureEnabled, measurePair, ref work)) return;
         desktopReady=PresentDesktop(pair.Generation, pair.Number);
         // A producer may still hold capture-request open. A diagnostic file
         // conflict must not tear down an already submitted stereo session.
@@ -1857,7 +1868,7 @@ public partial class Injector : BaseUnityPlugin
         string temporary=destination+"."+Guid.NewGuid().ToString("N")+".tmp";
         try
         {
-            string body=error.Inventory.DiagnosticYaml(launchId,Process.GetCurrentProcess().Id,error.RequestedLayer,error.Message);
+            string body=error.Inventory.DiagnosticYaml(resolved.LaunchId,Process.GetCurrentProcess().Id,error.RequestedLayer,error.Message);
             File.WriteAllText(temporary,body,new System.Text.UTF8Encoding(false));
             File.Move(temporary,destination);
         }
@@ -1996,7 +2007,7 @@ public partial class Injector : BaseUnityPlugin
     void Fail(Exception error, bool initialization = false)
     {
         if (openXRRequested) { FailStandalone(error, initialization); return; }
-        decisions?.Failure(initialization, error);
+        resolved?.Failure(initialization, error);
         Logger.LogError(error);
         if (session!=null)
         {
@@ -2044,7 +2055,7 @@ public partial class Injector : BaseUnityPlugin
         active = false;
         renderActivity.Interrupt();
         poseCommands.CancelShortcut();
-        ReleasePresentation();
+        RetireFrameServices();
         RestoreBackground();
         DisposeSrpCoordinator();
     }

@@ -19,14 +19,17 @@ The plugin atomically replaces `injector-status.yaml` at least once per second w
 
 A fresh heartbeat can include `feature_admission`, for example
 `openvr Pacing=enabled Coordinator=off Vrs=d3d11_host_unavailable`.
-Each entry reports the last startup or reattachment decision. `off` means
+Each entry reports the last startup, reattachment or pipeline validation decision.
+The injector resolves launch settings once per session. It reads input routing
+again when attaching a host and refreshes the performance policy when dynamic
+resolution changes. A pipeline change invalidates reuse for that pipeline. `off` means
 the feature was not requested, `enabled` means the startup check passed,
 and any other value gives the refusal reason. Missing entries are unknown.
 Use the frame counters to check progress. Admission alone cannot confirm
 that a feature affected a draw or reached a device.
 
 The controller omits this optional field for stale sessions and ignores
-values over 512 characters or containing anything beyond ASCII letters,
+values over 1,024 characters or containing anything beyond ASCII letters,
 digits, spaces, underscores, hyphens and equals signs. Standalone sessions
 log decisions as `SESSION_FEATURE`. The `SESSION_FAILURE` log identifies
 the route, operation, exception type and whether the runtime refused startup

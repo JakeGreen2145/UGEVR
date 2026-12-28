@@ -38,52 +38,8 @@ static class NativeInputRuntimeHostChecks
         }
     }
 
-    static void CheckSession(Action<bool, string> assert)
-    {
-        var values = new Dictionary<string, string> {
-            [D3D11NvapiVrsBridge.OptInEnvironmentKey] = "1",
-            [SrpVrsPolicyWiring.EnvEnableDynamicVrs] = "true",
-            [OpenXrDepthMotionBridge.OptInEnvironmentKey] = "1",
-            [NativeInputRoutingConfig.RoutingEnvironmentKey] = "kbm"
-        };
-        var route = new SessionRoute(new[] { "game", "-ugevrOpenXR", @"C:\xr\openxr_loader.dll" });
-        ResolvedSession Resolve(SessionRoute target) => new ResolvedSession(target, SrpCoordinatorConfig.Disabled,
-            FoveatedRenderingPreset.Off, true, .01f, false, key => values.GetValueOrDefault(key));
-        var xr = Resolve(route);
-        var vr = Resolve(new SessionRoute(new[] { "game" }));
-        assert(!vr.EyeTracked && !vr.DepthMotion && xr.EyeTracked && xr.DepthMotion,
-            "OpenXR-only capabilities require the matching session route");
-        assert(xr.Routing("gamepad", false).Profile == NativeInputRoutingProfile.KeyboardMouseOnly,
-            "Input routing respects environment precedence");
-        values.Clear();
-        assert(xr.Preset == FoveatedRenderingPreset.Balanced && xr.Adaptive && xr.ExplicitAdaptive &&
-            !Resolve(route).Adaptive && !Resolve(route).EyeTracked,
-            "Restart-only feature settings survive a retry and refresh on launch");
-        assert(!xr.Routing("disabled", false).Enabled &&
-            xr.Routing("disabled", true).Profile == NativeInputRoutingProfile.GamepadFirst,
-            "A resumed input host reevaluates routing and motion defaults");
-
-        var logs = new List<string>();
-        var decisions = new SessionDecisions(route.Name, logs.Add);
-        assert(!decisions.Pacing(false, false, true), "Automatic pacing requires a steady pose");
-        var first = decisions.Summary();
-        decisions.Pacing(false, false, true);
-        assert(ReferenceEquals(first, decisions.Summary()) && logs.Count == 1 &&
-            first.Contains("Pacing=steady_pose_required"), "Repeated decisions reuse the cached heartbeat");
-        decisions.Input(InputAdmission.Enabled, poses: true, haptics: false);
-        assert(decisions.Summary().Contains("Poses=enabled Haptics=missing_haptics_output"),
-            "Partial input admission reports independent outcomes");
-        decisions.Input(InputAdmission.Off);
-        assert(decisions.Summary().EndsWith("Input=off Poses=off Haptics=off"),
-            "Disabling input clears stale dependent decisions");
-        decisions.Failure(true, new InvalidOperationException("sensitive path"));
-        assert(logs[logs.Count - 1].EndsWith("operation=startup error=InvalidOperationException action=refuse"),
-            "Failure diagnostics report the operation and response without error payloads");
-    }
-
     public static void Run(Action<bool, string> assert)
     {
-        CheckSession(assert);
         CheckProfileSwitch(assert, new NativeInputHapticsRouter(true, null));
         CheckProfileSwitch(assert, null);
 

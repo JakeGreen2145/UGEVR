@@ -12,15 +12,11 @@ using UnityEngine;
 public partial class Injector
 {
     readonly EngineCallbacks callbacks = new EngineCallbacks();
-    string launchId, launchDirectory;
 
     void Awake()
     {
         try
         {
-            launchId = RuntimeSettings.Read("UGEVR_SESSION_ID");
-            launchDirectory = RuntimeSettings.Read("UGEVR_SESSION_DIRECTORY");
-            frameTimeMetricsPath = RuntimeSettings.Read(FrameTimeTracker.MetricsPathEnvironmentKey);
             var args = Environment.GetCommandLineArgs();
             eyeFarClip = EyeFarClipLimit.Parse(args);
             singleViewScript = SingleViewScript.Parse(args);
@@ -29,9 +25,7 @@ public partial class Injector
         catch (Exception error) { Logger.LogError(error); }
     }
 
-    ResolvedSession resolved;
-
-    partial void ResolveFeatures()
+    ResolvedSession ResolveSession(SessionRoute route)
     {
         var foveatedRendering = Config.Bind("Rendering", "FoveatedRendering", FoveatedRenderingPreset.Off,
             FoveatedRenderingConfig.Description).Value;
@@ -41,7 +35,10 @@ public partial class Injector
             "Minimum UV distance from the last shading-rate image center before updating it (0 to 0.1).").Value;
         bool extended = Config.Bind("Rendering", "FoveatedAlphaAndPostFx", false,
             FoveatedRenderingConfig.ExtendedPassesDescription).Value;
-        resolved = new ResolvedSession(launch, BindSrpSettings(), foveatedRendering, eyeTracked, gazeDirtyThreshold, extended);
+        var options = new ResolvedSession(route, BindSrpSettings(), foveatedRendering, eyeTracked, gazeDirtyThreshold,
+            extended, log: message => Logger.LogInfo(message));
+        frameTimeMetricsPath = options.MetricsPath;
+        return options;
     }
 
     SrpCoordinatorConfig BindSrpSettings()
@@ -63,7 +60,7 @@ public partial class Injector
 
     bool QuickSettingsEnabled()
     {
-        return RuntimeSettings.OptIn(GamePreset.QuickSettingsEnvironmentKey) ||
+        return resolved.QuickSettings ||
             Config.Bind("Input", "EnableQuickSettings", false,
                 "Open Quick Settings with F10, both OpenXR primary buttons or OpenVR left stick click + right menu.").Value;
     }
@@ -104,8 +101,8 @@ public partial class Injector
             "Experimental Unity 2019.4.31f1 URP 7 base camera. Requires CameraViewport, no post-processing.").Value;
         bool hdrp = Config.Bind("Rendering", "UseHighDefinitionCameraPass", false,
             "Experimental Unity 2019.4.31f1 HDRP 7. Requires one CameraViewport and separate history cameras.").Value;
-        if (!urp && !hdrp && launch.Name == SessionRoute.OpenVr) return null;
-        string refusal = SessionRoute.CameraPassRefusal(launch.Name, urp, hdrp, viewport != null,
+        if (!urp && !hdrp && resolved.Route.Name == SessionRoute.OpenVr) return null;
+        string refusal = SessionRoute.CameraPassRefusal(resolved.Route.Name, urp, hdrp, viewport != null,
             viewport != null && viewport.Stacked, overlaySettings.CaptureOverlayCanvases || useEyeCullingMatrix ||
             restoreBorrowedCameraCurrent || useDesktopJitter || outerTaa != null);
         if (refusal.Length != 0) throw new InvalidOperationException(refusal);
@@ -296,7 +293,7 @@ public partial class Injector
         if (!resumed || !callbacks.EnterWork()) return;
         try
         {
-            StartOpenVrServices();
+            StartFrameServices(InitializeNativeInputHost);
             if (runtimeReady) StartCoroutine(EndFrames(callbacks.Epoch));
             Publish(true);
         }

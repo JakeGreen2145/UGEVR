@@ -28,9 +28,10 @@ namespace Ugevr
         internal SrpStereoDynamicResolutionConfig Dynamic;
         internal bool Enabled { get { return Dynamic.Enabled; } }
         internal float TargetHz;
-        internal static VrPerformanceConfig Resolve(bool enabled, float min, float max, VrQualityPreset preset, float hz)
+        internal VrQualityPreset Preset;
+        internal static VrPerformanceConfig Resolve(bool enabled, float min, float max, VrQualityPreset preset, float hz, Func<string, string> read)
         {
-            return new VrPerformanceConfig { TargetHz = hz, Dynamic = new SrpStereoDynamicResolutionConfig {
+            return new VrPerformanceConfig { Preset = preset, TargetHz = hz, Dynamic = new SrpStereoDynamicResolutionConfig {
                 Enabled = enabled, MinScale = min, MaxScale = max } };
         }
     }
@@ -80,8 +81,8 @@ public partial class Injector : UnityEngine.Object
     sealed class CameraPass { internal RenderPipelineKind Pipeline { get; set; } }
     readonly CameraPass srpCamera = null;
     readonly EngineCallbacks callbacks = new EngineCallbacks();
-    string launchId = null, launchDirectory = null;
 
+    ResolvedSession ResolveSession(SessionRoute route) { return new ResolvedSession(route, Logger.LogInfo); }
     int openVrStarts, openVrStops;
     void StartOpenVr() { ++openVrStarts; }
     void RetireOpenVr(bool final) { ++openVrStops; }
@@ -106,11 +107,11 @@ public partial class Injector : UnityEngine.Object
         public void CancelStereoFrameWork() { ++Cancels; }
         public void ResetVrPairClock() {}
     }
-    Service vrsPolicy = null, openXrDepthHost = null;
+    Service vrsPolicy = null;
     readonly Service frameTimeTracker = new Service();
     SrpCoordinatorRuntimeHost srpCoordinator = null;
     bool servicesStarted;
-    void InitializeSrpCoordinator() { servicesStarted = true; InitializePerformancePresets(); }
+    void InitializeSrpCoordinator() { servicesStarted = true; }
     bool coordinatorReleased;
     bool reservedAtCleanup;
     void DisposeSrpCoordinator()
@@ -119,11 +120,9 @@ public partial class Injector : UnityEngine.Object
         coordinatorReleased = true;
     }
     void InitializeOpenXrNativeInputHost() {}
-    void InitializeOpenXrDepthMotionHost() {}
     void StartD3D11Vrs() {}
     int inputTicks;
     void TickOpenXrNativeInputHost() { ++inputTicks; }
-    void ShutdownOpenXrDepthMotionHost(string reason) {}
     void StopD3D11Vrs() {}
     int serviceStops;
     void StopOpenXrNativeInputHost(bool replacing) { if (!replacing) ++serviceStops; }

@@ -17,7 +17,7 @@ public partial class Injector
             " graphics=" + SystemInfo.graphicsDeviceType);
         int processId;
         using (var process = Process.GetCurrentProcess()) processId = process.Id;
-        session = new InjectorSession(launchId, launchDirectory, processId) { FeatureSummary = decisions.Summary };
+        session = resolved.CreateReporter(processId);
         BindMotionSettings();
         string launchScale = BindOpenVrSession();
         BindCaptureSettings();
@@ -26,23 +26,16 @@ public partial class Injector
         InitializeCaptureServices(processId, compatibility);
         BindKeyboard();
         BindGameCompatibility(compatibility?.Preset);
-        BindOpenVrPresentation(launch.RequestPacing);
+        BindOpenVrPresentation();
         srpCamera = BindCameraPass();
-        hiddenArea = BindHiddenArea(false);
-        BindEyeOverrides(hasPreset, launch.DisableEyeHdr);
+        hiddenArea = BindHiddenArea();
+        BindEyeOverrides(hasPreset, resolved.Route.DisableEyeHdr);
         BindPortalMode();
         Publish(true);
         if (!callbacks.Running) return;
         InitializeOpenVr();
         if (!isActiveAndEnabled) OnDisable();
         else if (callbacks.Running && runtimeReady) StartCoroutine(EndFrames(callbacks.Epoch));
-    }
-
-    void StartOpenVrServices()
-    {
-        InitializeSrpCoordinator();
-        InitializeNativeInputHost();
-        StartD3D11Vrs();
     }
 
     void InitializeOpenVr()
@@ -66,7 +59,7 @@ public partial class Injector
         session.ReadLiveComponents=ReportLiveComponents;
         runtimeReady=true;
         // Install input once with the live system. Resume uses the same path.
-        StartOpenVrServices();
+        StartFrameServices(InitializeNativeInputHost);
         AcquireBackground();
         Logger.LogInfo("VR_READY resolution="+size.Width+"x"+size.Height+" recommended="+width+"x"+height+" renderScale="+renderScale+" unitsPerMeter="+unitsPerMeter+" captureImages="+capturesEnabled);
         Publish(true);
@@ -404,9 +397,9 @@ public partial class Injector
         {
             cameraSnapshot = session.StartupValue("UGEVR_SNAPSHOT_CAMERA");
             cameraSnapshotOwner = System.Threading.Thread.CurrentThread;
-            cameraSnapshotDirectory = launchDirectory;
+            cameraSnapshotDirectory = resolved.Directory;
         }
-        evidenceDir=Path.Combine(session.Available?launchDirectory:Paths.GameRootPath,"UnityVR-evidence");
+        evidenceDir=Path.Combine(session.Available?resolved.Directory:Paths.GameRootPath,"UnityVR-evidence");
         if (String.IsNullOrEmpty(frameTimeMetricsPath) && (session.Available || capturesEnabled))
             frameTimeMetricsPath = Path.Combine(evidenceDir, FrameTimeTracker.DefaultMetricsFileName);
         captureRequestPath=Path.Combine(evidenceDir,"capture-request");
@@ -415,10 +408,10 @@ public partial class Injector
             Directory.CreateDirectory(evidenceDir);
             try
             {
-                string local=RuntimeSettings.Read("LOCALAPPDATA");
+                string local=resolved.LocalAppData;
                 if(String.IsNullOrEmpty(local)) local=Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData);
                 if(String.IsNullOrEmpty(local)) throw new IOException("Cannot locate local bitmap settings.");
-                bitmapDir=RawBitmapStorage.Configure(evidenceDir,launchId,
+                bitmapDir=RawBitmapStorage.Configure(evidenceDir,resolved.LaunchId,
                     Path.Combine(Path.Combine(local,"UGEVR"),"raw-bmp-root.txt"));
             }
             catch(Exception ex) { Logger.LogWarning("RAW_BMP_DISABLED "+ex.Message); }
@@ -440,33 +433,33 @@ public partial class Injector
         }
         if(cameraTransformRestoration==CameraTransformRestoration.GuardedLocal)
             guardedFailureDiagnostics=GuardedCameraFailureDiagnostics.Create(capturesEnabled,captureCameraRestorationPose,
-                session.Available,evidenceDir,launchId,captureGuardedFailures);
+                session.Available,evidenceDir,resolved.LaunchId,captureGuardedFailures);
         if(captureRewiredSourceDetails && session.Available)
         {
-            try {rewiredSourceObservation=new RewiredSourceObservation(launchDirectory,launchId,processId,Stopwatch.Frequency,delegate {return RewiredSourceReader.Read(system);});}
+            try {rewiredSourceObservation=new RewiredSourceObservation(resolved.Directory,resolved.LaunchId,processId,Stopwatch.Frequency,delegate {return RewiredSourceReader.Read(system);});}
             catch(Exception error) {Logger.LogWarning("REWIRED_SOURCE_OBSERVATION unavailable: "+error.GetType().FullName);}
         }
         if(compatibility!=null) session.AppliedGamePreset=compatibility.Preset.Name;
         if(captureRewiredPairSourceDetails && session.Available)
         {
-            try {rewiredPairSourceObservation=new RewiredPairSourceObservation(launchDirectory,launchId,processId,Stopwatch.Frequency,delegate {return RewiredPairSourceReader.Read(system);});}
+            try {rewiredPairSourceObservation=new RewiredPairSourceObservation(resolved.Directory,resolved.LaunchId,processId,Stopwatch.Frequency,delegate {return RewiredPairSourceReader.Read(system);});}
             catch(Exception error) {Logger.LogWarning("REWIRED_PAIR_SOURCE_OBSERVATION unavailable: "+error.GetType().FullName);}
         }
         if(captureRewiredPairSourceReadiness && session.Available)
         {
             try
             {
-                rewiredPairSourceReadiness=new RewiredPairSourceReadiness(launchDirectory,launchId,processId,Stopwatch.Frequency,delegate {return RewiredPairSourceReader.Read(system);},Stopwatch.GetTimestamp,delegate {return generation;});
+                rewiredPairSourceReadiness=new RewiredPairSourceReadiness(resolved.Directory,resolved.LaunchId,processId,Stopwatch.Frequency,delegate {return RewiredPairSourceReader.Read(system);},Stopwatch.GetTimestamp,delegate {return generation;});
             }
             catch(Exception error){Logger.LogWarning("REWIRED_PAIR_SOURCE_READINESS unavailable: "+error.GetType().FullName);}
         }
         Logger.LogInfo("REWIRED_PAIR_SOURCE_READINESS initialization optIn="+captureRewiredPairSourceReadiness+" sessionAvailable="+session.Available+" created="+(rewiredPairSourceReadiness!=null));
         if (capturesEnabled && session.Available)
-            inputProbe=new KeyboardEProbe(launchDirectory,launchId,processId,Stopwatch.Frequency,PublicKeyboardEReader.Create);
+            inputProbe=new KeyboardEProbe(resolved.Directory,resolved.LaunchId,processId,Stopwatch.Frequency,PublicKeyboardEReader.Create);
         if(compareHierarchyInventory && session.Available)
-            hierarchyProbe=new HierarchyInventoryProbe(launchDirectory,launchId,processId);
+            hierarchyProbe=new HierarchyInventoryProbe(resolved.Directory,resolved.LaunchId,processId);
         if(allowEngineInputExperiment && session.Available)
-            engineInputExperiment=new EngineEInputExperiment(launchDirectory,launchId,processId,Stopwatch.Frequency,PublicEngineEKeyboard.Create,Stopwatch.GetTimestamp);
+            engineInputExperiment=new EngineEInputExperiment(resolved.Directory,resolved.LaunchId,processId,Stopwatch.Frequency,PublicEngineEKeyboard.Create,Stopwatch.GetTimestamp);
     }
 
     void BindKeyboard()
@@ -508,7 +501,7 @@ public partial class Injector
             throw new InvalidOperationException("CameraStack requires OverlayAfterImageEffects when borrowing overlay canvases.");
     }
 
-    void BindOpenVrPresentation(bool requestPacing)
+    void BindOpenVrPresentation()
     {
         BindDesktopSuppression(session.ApplyStartupDesktopSuppression());
         if(desktopSuppression!=null)
@@ -522,7 +515,7 @@ public partial class Injector
         poseCompletionWaitMs=session.ApplyStartupPoseWait(poseCompletionWaitMs);
         steadyStatePose=Config.Bind("Rendering","SteadyStatePose",true,
             "On successful OpenVR submission, wait for the next pose on the render thread. Disable to use separate pose callbacks.").Value;
-        BindRuntimePacing(requestPacing,steadyStatePose,poseCompletionWaitMs,SyncNativePresentPacing);
+        BindRuntimePacing(steadyStatePose,poseCompletionWaitMs,SyncNativePresentPacing);
         if(runtimePacing!=null)
             Logger.LogWarning("Runtime pacing enabled. A valid OpenVR pose releases the desktop frame cap and VSync. GPU load and tearing may increase.");
         else SyncNativePresentPacing(false);

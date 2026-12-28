@@ -189,8 +189,7 @@ public partial class Injector
 
         internal StereoFrameExecutor BeginFrame()
         {
-            if (owner.srpStereoReuse != null && !owner.srpStereoReuse.ValidateOrDisposeOnPipelineSwap())
-                owner.srpStereoReuse = null;
+            owner.ValidatePipeline();
             var host = owner.srpCoordinator;
             if (host == null || !host.Active) return default;
             bool geometry = host.ShadowBridgeReady || host.CullBridgeReady;

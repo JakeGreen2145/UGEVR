@@ -693,7 +693,7 @@ internal static partial class Program
             foreach (var field in new[] { "unity_version", "engine_ready", "runtime", "runtime_ready", "rendering_active", "submitted_pairs", "acknowledged_revision" }) view[field] = producer.GetValueOrDefault(field, "");
             view["injector_error"] = producer.GetValueOrDefault("last_error", ""); view["injector_status"] = "fresh";
             view["injector_sample_utc_ticks"] = Number(modifiedUtc.Ticks);
-            if (producer.TryGetValue("feature_admission", out var admission) && admission.Length <= 512 &&
+            if (producer.TryGetValue("feature_admission", out var admission) && admission.Length <= 1024 &&
                 admission.All(c => char.IsAsciiLetterOrDigit(c) || c is ' ' or '_' or '-' or '='))
                 view["feature_admission"] = admission;
             var initializationError = producer.GetValueOrDefault("initialization_error", "");
