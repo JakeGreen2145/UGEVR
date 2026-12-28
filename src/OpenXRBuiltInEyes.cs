@@ -42,6 +42,18 @@ namespace Ugevr
 
         internal bool Stopping { get; private set; }
         internal bool Drained { get; private set; }
+        internal bool WarpRequested { get { return requestWarp; } }
+        internal int WarpState
+        {
+            get
+            {
+#if UGEVR_OPENXR_DEPTH
+                return scheduler.WarpState;
+#else
+                return -1;
+#endif
+            }
+        }
         internal bool Calibrated { get { return origin.Initialized; } }
         internal Scheduler.Pass? LastPass { get; private set; }
         internal long SubmittedSelection { get; private set; }

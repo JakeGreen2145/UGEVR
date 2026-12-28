@@ -82,6 +82,12 @@ class Program
             Console.WriteLine("Frame OpenXR ETFR checks passed: " + checks);
             return;
         }
+        if (args.Length == 1 && args[0] == "--frame-openxr-space-warp")
+        {
+            FrameOpenXrSpaceWarpChecks.Run(Assert);
+            Console.WriteLine("Frame OpenXR SpaceWarp checks passed: " + checks);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--eye-target-recovery")
         {
             EyeTargetRecoveryChecks.Run(Assert);

@@ -10,12 +10,18 @@ public partial class Injector
     ResolvedSession resolved;
     bool openXRRequested { get { return resolved != null && resolved.Route.Name != SessionRoute.OpenVr; } }
     bool stopXR, restartedXR;
+#if UGEVR_OPENXR_DEPTH
+    int loggedOpenXrWarpState = int.MinValue;
+#endif
     bool pumpingXR { get { return callbacks.Busy; } }
 #if !UGEVR_V5_MONO
     static OpenXRBuiltInOwner retainedXR;
 #endif
     partial void SelectFrameRuntime();
     partial void BindOpenXrPipeline(ref IOpenXRSrpEyes pipeline, ref EyeClipLimits clips);
+    partial void InitializeOpenXrHdrpProfile(IOpenXRSrpEyes pipeline, bool preserveMotionVectors);
+    partial void RestoreOpenXrHdrpSessionQuality();
+    partial void DisposeOpenXrHdrpProfile();
     partial void ValidatePipeline();
     partial void RecordFrameSubmission();
     partial void PublishFrameStatus(bool activePair, string error, bool closing);
@@ -126,16 +132,25 @@ public partial class Injector
         BindStandalonePresentation();
         bool warp = false;
 #if UGEVR_OPENXR_DEPTH
-        warp = resolved.SpaceWarp(Config.Bind("Rendering", "OpenXrSpaceWarp", false,
-            "Experimental OpenXR Application SpaceWarp for Built-in, URP and HDRP on D3D11. Restart required.").Value,
+        warp = resolved.SpaceWarp(Config.Bind("Rendering", "OpenXrSpaceWarp", OpenXRSpaceWarp.AutoSettingToken,
+            "OpenXR Application SpaceWarp for Built-in, URP and HDRP on D3D11 (Auto, true, false). Auto enables on ARM64 Steam Frame OpenXR. Overridden by UGEVR_OPENXR_SPACE_WARP. Restart required.").Value,
             OpenXRBuiltInOwner.SupportsWarp(pipeline), SystemInfo.supportsMotionVectors);
 #endif
+        InitializeOpenXrHdrpProfile(pipeline, warp);
         openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, resolved.Route.Depth, callbacks, warp)
         {
             CoordinatorHost = srpCoordinator, ClipLimits = clips
         };
         openXR.HiddenArea = BindHiddenArea();
         StartOpenXRServices();
+#if UGEVR_OPENXR_DEPTH
+        if (!openXR.WarpRequested)
+        {
+            loggedOpenXrWarpState = -2;
+            Logger.LogInfo("OPENXR_SPACEWARP route=d3d11 requested=0 runtimeEnabled=0 active=0");
+        }
+        else loggedOpenXrWarpState = -1;
+#endif
         Logger.LogInfo("OpenXR D3D11 selected. Pipeline=" + (pipeline == null ? "Built-in" : "SRP") + ".");
         PublishFrameStatus(false, null, false);
     }
@@ -277,6 +292,9 @@ public partial class Injector
                 long priorSelection = openXR.SubmittedSelection;
                 bool confirmedPrior = ConfirmOpenXrSubmission(status);
                 var pass = PumpOpenXREyes(camera);
+#if UGEVR_OPENXR_DEPTH
+                ReportOpenXrD3D11WarpState();
+#endif
                 TickOpenXRServices(pass);
                 if (pass == OpenXRD3D11Scheduler.Pass.Submitted && !stopXR)
                 {
@@ -335,6 +353,21 @@ public partial class Injector
         ReplaceOpenXR(status);
     }
 
+    void ReportOpenXrD3D11WarpState()
+    {
+#if UGEVR_OPENXR_DEPTH
+        if (openXR == null || !openXR.WarpRequested) return;
+        int state = openXR.WarpState;
+        if (state < 0 || state == loggedOpenXrWarpState) return;
+        loggedOpenXrWarpState = state;
+        Logger.LogInfo(state == 0
+            ? "OPENXR_SPACEWARP route=d3d11 requested=1 runtimeEnabled=0 active=0"
+            : state == 1
+                ? "OPENXR_SPACEWARP route=d3d11 requested=1 runtimeEnabled=1 active=0"
+                : "OPENXR_SPACEWARP route=d3d11 requested=1 runtimeEnabled=1 active=1");
+#endif
+    }
+
     bool ConfirmOpenXrSubmission(Host.Status status)
     {
         if (stopXR || openXR == null || status.State == Host.Phase.Failed) return false;
@@ -380,6 +413,9 @@ public partial class Injector
             }
         });
         StartOpenXRServices();
+#if UGEVR_OPENXR_DEPTH
+        loggedOpenXrWarpState = openXR.WarpRequested ? -1 : -2;
+#endif
     }
 
     void StartOpenXRServices()
@@ -397,6 +433,8 @@ public partial class Injector
     void StopOpenXRServices(bool replacing)
     {
         if (!replacing) FlushFrameTimeBaseline(System.Diagnostics.Stopwatch.GetTimestamp(), true);
+        if (replacing) RestoreOpenXrHdrpSessionQuality();
+        else DisposeOpenXrHdrpProfile();
         RetireFrameServices();
 #if UGEVR_V5_MONO
         ShutdownNativeInputHost("v5_mono_stop");
@@ -436,6 +474,7 @@ public partial class Injector
         // The managed hooks still belong to this injector in that case.
         if (openXR == null || openXR.Drained)
         {
+            DisposeOpenXrHdrpProfile();
             DisposeSrpCoordinator();
             return true;
         }
@@ -458,6 +497,7 @@ public partial class Injector
         {
             // Unpatch managed rendering even if native custody must be retained.
             openXR.CoordinatorHost = null;
+            DisposeOpenXrHdrpProfile();
             DisposeSrpCoordinator();
         }
     }

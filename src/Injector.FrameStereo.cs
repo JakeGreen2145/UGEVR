@@ -9,6 +9,7 @@ public partial class Injector
     [DllImport("UnityVRRenderBridge", CallingConvention = CallingConvention.Cdecl)] static extern void SetEyeTextureBounds(float uScale, float vScale);
     HdrpXrLayout hdrpRenderer;
     HdrpVrFrameProfile hdrpVrProfile;
+    OpenXrSrpEyes openXrHdrpEyes;
     internal bool suppressingHudCapture;
     bool eyeTextureTopDownState, hdrpMultiPassFallbackAllowed;
     float eyeTextureBoundsU = 1f, eyeTextureBoundsV = 1f;
@@ -119,6 +120,48 @@ public partial class Injector
         var renderer = hdrpRenderer;
         hdrpRenderer = null;
         try { renderer?.Dispose(); }
+        catch (Exception error) { Logger.LogError(error); }
+    }
+
+    partial void InitializeOpenXrHdrpProfile(IOpenXRSrpEyes pipeline, bool preserveMotionVectors)
+    {
+        DisposeOpenXrHdrpProfile();
+        var srpEyes = pipeline as OpenXrSrpEyes;
+        var mode = resolved.PerformancePreset.HdrpVrPerformanceMode;
+        bool requested = mode != HdrpVrPerformanceMode.Off;
+        if (srpEyes != null && resolved.Pipeline.Supported &&
+            resolved.Pipeline.Kind == RenderPipelineKind.HighDefinition && requested)
+        {
+            float lodBias = Config.Bind("Rendering", "HdrpVrLodBias", 0f,
+                "Optional Unity 6 HDRP FrameSettings LOD bias override during VR eye rendering (0 uses mode default, 0.2 to 2.0 overrides). Restart required.").Value;
+            lodBias = lodBias > 0 && !float.IsInfinity(lodBias) ? Math.Max(0.2f, Math.Min(2f, lodBias)) : 0f;
+            hdrpVrProfile = new HdrpVrFrameProfile(resolved.Pipeline.Asset, mode, lodBias,
+                m => Logger.LogInfo(m), preserveMotionVectors: preserveMotionVectors);
+            if (!hdrpVrProfile.Valid) hdrpVrProfile = null;
+            else
+            {
+                openXrHdrpEyes = srpEyes;
+                srpEyes.HdrpProfile = hdrpVrProfile;
+            }
+        }
+        resolved.Record(SessionFeature.HdrpProfile, requested, hdrpVrProfile != null, "profile_unavailable");
+    }
+
+    partial void RestoreOpenXrHdrpSessionQuality()
+    {
+        var profile = hdrpVrProfile;
+        try { profile?.RestoreSessionQuality(); }
+        catch (Exception error) { Logger.LogError(error); }
+    }
+
+    partial void DisposeOpenXrHdrpProfile()
+    {
+        var eyes = openXrHdrpEyes;
+        openXrHdrpEyes = null;
+        if (eyes != null) eyes.HdrpProfile = null;
+        var profile = hdrpVrProfile;
+        hdrpVrProfile = null;
+        try { profile?.RestoreSessionQuality(); }
         catch (Exception error) { Logger.LogError(error); }
     }
 

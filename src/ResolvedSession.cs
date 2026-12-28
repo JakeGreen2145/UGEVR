@@ -197,11 +197,16 @@ namespace Ugevr
                 !builtIn ? "requires_builtin" : stacked ? "camera_stack" : "shader_unavailable");
         }
 
-        internal bool SpaceWarp(bool configured, bool builtin, bool motionVectors)
+        internal bool SpaceWarp(bool configured, bool supportedPipeline, bool motionVectors)
         {
-            bool requested = OpenXRSpaceWarp.Enabled(configured, warpOverride);
-            return Record(SessionFeature.SpaceWarp, requested, Route.Name == SessionRoute.OpenXr && builtin && motionVectors,
-                Route.Name != SessionRoute.OpenXr ? "unsupported_route" : !builtin ? "requires_builtin" : "missing_motion_vectors");
+            return SpaceWarp(configured ? "true" : "false", supportedPipeline, motionVectors);
+        }
+
+        internal bool SpaceWarp(string configured, bool supportedPipeline, bool motionVectors)
+        {
+            bool requested = OpenXRSpaceWarp.Resolve(configured, warpOverride, FrameArm64 && Route.Name == SessionRoute.OpenXr);
+            return Record(SessionFeature.SpaceWarp, requested, Route.Name == SessionRoute.OpenXr && supportedPipeline && motionVectors,
+                Route.Name != SessionRoute.OpenXr ? "unsupported_route" : !supportedPipeline ? "unsupported_pipeline" : "missing_motion_vectors");
         }
 
         internal NativeInputRoutingConfig Routing(string configured, bool motion)

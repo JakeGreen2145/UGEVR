@@ -376,7 +376,8 @@ namespace UnityEngine
             results.AddRange(Children<T>());
         }
     }
-    public static class Time { public static int frameCount; public static float timeScale=1; }
+    public enum AnisotropicFiltering { Disable, Enable, ForceEnable }
+    public static class Time { public static int frameCount; public static float timeScale=1; public static float fixedDeltaTime=0.02f; }
     public enum ShadowQuality { Disable, HardOnly, All }
     public struct Vector4 { public float x,y,z,w; public static Vector4 zero => default; }
     public partial class Camera : Component

@@ -66,6 +66,7 @@ namespace Ugevr
         // predicted view. Check the actual rendering camera at both callbacks.
         Camera expectedView;
         protected Camera MotionView { get; private set; }
+        protected bool RequestMotion { get; private set; }
         EyeView evidence;
         int phase;
         bool changed;
@@ -160,6 +161,7 @@ namespace Ugevr
                 if (!source || !source.targetTexture || !ReferenceEquals(Select(), pipeline))
                     throw new InvalidOperationException(name + " source, target or pipeline changed.");
                 expectedView = predicted;
+                RequestMotion = requestMotion;
                 MotionView = requestMotion ? predicted : null;
                 target = source.targetTexture;
                 overlay = child;
@@ -191,6 +193,7 @@ namespace Ugevr
                 finally
                 {
                     rendering = overlay = expectedView = MotionView = null;
+                    RequestMotion = false;
                     target = null;
                     evidence = null;
                 }
