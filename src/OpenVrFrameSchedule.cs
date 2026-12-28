@@ -126,6 +126,12 @@ namespace Ugevr
             stage = stage == Stage.SubmitAndWait ? Stage.ReadyHandoff : Stage.Idle;
         }
 
+        public void AbortSubmit()
+        {
+            if (!AwaitingSubmit) throw new InvalidOperationException("No pending OpenVR submission.");
+            stage = Stage.Idle;
+        }
+
         static readonly uint NativeFrameDiagnosticsSize = (uint)Marshal.SizeOf(typeof(NativeFrameDiagnostics));
 
         [DllImport("UnityVRRenderBridge", CallingConvention=CallingConvention.Cdecl)] static extern int GetNativeFrameDiagnostics(out NativeFrameDiagnostics output, uint size);

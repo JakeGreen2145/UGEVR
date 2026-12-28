@@ -7,6 +7,8 @@ constexpr int eventId = 81;
 IUnityGraphics graphics{};
 IUnityGraphicsD3D12v7 api{};
 IUnityGraphicsD3D12v6 older{};
+ID3D12GraphicsCommandList* activeList;
+ID3D12Fence* frameFence;
 IUnityGraphicsD3D12v7* published = &api;
 UnityGfxRenderer renderer = kUnityGfxRendererD3D12;
 ID3D12Device* current;
@@ -119,5 +121,38 @@ int main() {
     const auto end = lookups;
     CHECK(owner.DeviceEvent(kUnityGfxDeviceEventShutdown, nullptr, 0) == Result::InvalidBinding);
     CHECK(owner.Poll(eventId, 9) == Result::InvalidBinding && lookups == end && !fallback);
+    Commands scene(current);
+    frameFence = scene.fence.Get();
+    const auto exercise = [&](auto& table) {
+        table.GetDevice = [] { return current; };
+        table.GetFrameFence = [] { return frameFence; };
+        table.GetNextFrameFenceValue = [] { return UINT64{42}; };
+        table.CommandRecordingState = [](UnityGraphicsD3D12RecordingState* state) {
+            state->commandList = activeList;
+            return activeList != nullptr;
+        };
+        table.ConfigureEvent = [](int id, const UnityD3D12PluginEventConfig* config) {
+            CHECK(id == eventId + 1 && config->graphicsQueueAccess == kUnityD3D12GraphicsQueueAccess_DontCare);
+            CHECK(config->flags == kUnityD3D12EventConfigFlag_ModifiesCommandBuffersState);
+        };
+        UnityRecording recording;
+        CHECK(recording.Configure(&unity, eventId + 1));
+        ComPtr<ID3D12GraphicsCommandList5> list;
+        uint64_t next{};
+        activeList = nullptr;
+        CHECK(!recording.Current(list, next) && !list && !next);
+        activeList = scene.list.Get();
+        CHECK(recording.Current(list, next) && list && next == 42);
+        frameFence = gate.Get();
+        CHECK(recording.Current(list, next) && list && !next); // restore only
+        frameFence = scene.fence.Get();
+        renderer = kUnityGfxRendererD3D11;
+        CHECK(!recording.Current(list, next) && !list && !next);
+        renderer = kUnityGfxRendererD3D12;
+    };
+    exercise(api);
+    published = nullptr;
+    exercise(older);
+    scene.Run(direct);
     std::puts("Unity D3D12 v7 scripted registry + WARP passed: refusals, reset, retirement, stereo bytes");
 }

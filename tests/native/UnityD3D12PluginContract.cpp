@@ -6,6 +6,10 @@
 namespace {
 IUnityGraphics graphics{};
 IUnityGraphicsD3D12v7 api{};
+ID3D12Fence* frameFence;
+ID3D12GraphicsCommandList* activeList;
+unsigned recordingConfigured;
+bool exposeV7 = true;
 IUnityGraphicsDeviceEventCallback deviceEvent;
 ID3D12Device* device;
 ID3D12CommandQueue* direct;
@@ -15,7 +19,7 @@ unsigned configured, lookups, registrations, removals;
 IUnityInterface* UNITY_INTERFACE_API Lookup(UnityInterfaceGUID guid) {
     ++lookups;
     if (guid == GetUnityInterfaceGUID<IUnityGraphics>()) return &graphics;
-    if (guid == GetUnityInterfaceGUID<IUnityGraphicsD3D12v7>()) return &api;
+    if (guid == GetUnityInterfaceGUID<IUnityGraphicsD3D12v7>() && exposeV7) return &api;
     return nullptr;
 }
 
@@ -61,6 +65,12 @@ int main() {
     api.GetDevice = [] { return device; };
     api.GetCommandQueue = [] { return direct; };
     api.ConfigureEvent = [](int id, const UnityD3D12PluginEventConfig* config) {
+        if (id == reserved + 1) {
+            CHECK(config->graphicsQueueAccess == kUnityD3D12GraphicsQueueAccess_DontCare &&
+                  config->flags == kUnityD3D12EventConfigFlag_ModifiesCommandBuffersState);
+            ++recordingConfigured;
+            return;
+        }
         CHECK(id == reserved && config->graphicsQueueAccess == kUnityD3D12GraphicsQueueAccess_Allow);
         ++configured;
     };
@@ -76,10 +86,12 @@ int main() {
     auto poll = RESOLVE(UgevrD3D12Poll);
     auto cancel = RESOLVE(UgevrD3D12Cancel);
     auto drain = RESOLVE(UgevrD3D12Drain);
+    auto available = RESOLVE(UgevrD3D12VrsAvailable);
+    auto vrs = RESOLVE(UgevrD3D12VrsQueue);
 #undef RESOLVE
     load(nullptr);
     load(&unity);
-    graphics.ReserveEventIDRange = [](int count) { CHECK(count == 1); return reserved; };
+    graphics.ReserveEventIDRange = [](int count) { CHECK(count == 2); return reserved; };
     load(&unity);
     CHECK(!registrations && !status().generation);
     reserved = 347;
@@ -88,6 +100,43 @@ int main() {
     auto gen = status().generation;
     CHECK(gen && configured == 1 && registrations == 1 && status().eventId == reserved);
     CHECK(!poll(gen).callback && !copy(gen, nullptr).callback);
+    VrsEye eye{0, 1024, 1024, 2, -0.8f, 0.8f, 0.8f, -0.8f};
+    CHECK(!available() && !vrs(&eye).callback && !recordingConfigured);
+    exposeV7 = false;
+    deviceEvent(kUnityGfxDeviceEventAfterReset);
+    CHECK(!available() && !vrs(&eye).callback && !status().generation);
+    exposeV7 = true;
+    Commands scene(device);
+    frameFence = scene.fence.Get();
+    activeList = scene.list.Get();
+    api.GetFrameFence = [] { return frameFence; };
+    api.GetNextFrameFenceValue = [] { return UINT64{1}; };
+    api.CommandRecordingState = [](UnityGraphicsD3D12RecordingState* state) {
+        state->commandList = activeList;
+        return activeList != nullptr;
+    };
+    deviceEvent(kUnityGfxDeviceEventAfterReset);
+    gen = status().generation;
+    CHECK(gen && recordingConfigured == 1 && !vrs(nullptr).callback);
+    D3D12_FEATURE_DATA_D3D12_OPTIONS6 caps{};
+    const bool supported = SUCCEEDED(device->CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS6, &caps, sizeof(caps))) &&
+        caps.VariableShadingRateTier >= D3D12_VARIABLE_SHADING_RATE_TIER_2 && caps.ShadingRateImageTileSize >= 4;
+    CHECK(available() == supported);
+    std::puts(supported ? "WARP Tier 2 recording enabled" : "WARP Tier 2 unavailable, event refused");
+    auto bracket = vrs(&eye);
+    if (supported) {
+        CHECK(bracket.eventId == reserved + 1 && !drain(false));
+        Deliver(bracket);
+        const auto token = reinterpret_cast<uintptr_t>(bracket.token);
+        bracket.callback(bracket.eventId, reinterpret_cast<void*>(token + 1));
+        Deliver(bracket);
+        bracket.callback(bracket.eventId, reinterpret_cast<void*>(token + 2));
+        Deliver(bracket); // stale
+        CHECK(!drain(false));
+    } else CHECK(!bracket.callback);
+    scene.Run(direct);
+    CHECK(drain(false));
+    activeList = nullptr;
 
     auto left = Texture2D(device), right = Texture2D(device), target = Texture2D(device, 2);
     Stereo pair{{left.Get(), rt}, {right.Get(), rt}, {target.Get(), rt}};

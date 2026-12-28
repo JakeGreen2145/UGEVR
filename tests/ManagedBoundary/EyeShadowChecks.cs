@@ -5,7 +5,7 @@ using UnityEngine.Rendering;
 
 namespace UnityEngine
 {
-    public static class QualitySettings
+    public static partial class QualitySettings
     {
         public static int shadowCascades;
         public static int antiAliasing;

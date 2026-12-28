@@ -12,7 +12,7 @@ try {
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $um -Parent) 'winrt')
     $env:LIB = $tools.Lib
     $sources = 'OpenXRD3D11Transfer', 'OpenXRFrame', 'OpenXRD3D11SpaceWarp', 'OpenXrDepthSpaceWarpHandoff', 'OpenXRD3D11Frame', 'OpenXRD3D11Session',
-        'OpenXRD3D11Instance', 'OpenXRD3D11Handoff', 'OpenXRD3D11Host', 'D3D11HiddenAreaDepth' |
+        'OpenXRD3D11Instance', 'OpenXRD3D11Handoff', 'OpenXRD3D11Host', 'D3D11HiddenAreaDepth', 'D3D11SpatialUpscaler' |
         ForEach-Object { Join-Path $repo "src\$_.cpp" }
     $pose = @()
     if ($IncludeActions) {
@@ -34,7 +34,8 @@ try {
     $dumpbin = Join-Path (Split-Path $tools.Compiler -Parent) 'dumpbin.exe'
     $exports = & $dumpbin /nologo /exports UGEVR.OpenXR.dll
     if ($LASTEXITCODE) { throw 'Cannot inspect native host exports.' }
-    foreach ($name in 'UgevrReadHiddenAreaMesh','UgevrGetHiddenAreaRenderEventFunc','UgevrPrepareHiddenAreaD3D11') {
+    foreach ($name in 'UgevrReadHiddenAreaMesh','UgevrGetHiddenAreaRenderEventFunc','UgevrPrepareHiddenAreaD3D11',
+        'UgevrSpatialUpscalerAvailable','UgevrGetSpatialUpscalerEventFunc','UgevrStageSpatialUpscaleD3D11','UgevrGetSpatialUpscalerStatus') {
         if (!($exports -match ("\s" + $name + "\s*$"))) { throw "Missing host export $name" }
     }
     foreach ($name in 'EnableActions','EnableBoundActions','ReadActions','EnableMotion','Haptic') {
@@ -42,8 +43,8 @@ try {
             throw "Unexpected action export status UgevrXr11$name"
         }
     }
-    foreach ($name in 'Event','Create','Tick','Take','Queue','QueueWithDepth','QueueWithSrpDepth','Stop','Read','Release',
-        'CreateWithSpaceWarp','SpaceWarpEvent','SpaceWarpState','QueueWithSpaceWarp') {
+    foreach ($name in 'Event','Create','Tick','Take','Queue','QueueSubRect','QueueWithDepth','QueueWithSrpDepth','Stop','Read','Release',
+        'CreateWithSpaceWarp','SpaceWarpEvent','SpaceWarpState','QueueWithSpaceWarp','QueueWithSrpSpaceWarp') {
         if (!($exports -match ("\sUgevrXr11" + $name + "\s*$"))) { throw "Missing host export UgevrXr11$name" }
     }
     foreach ($name in 'UgevrXr11EnableEyeGaze','UgevrOpenXrGazeAvailable','UgevrReadOpenXrGaze') {

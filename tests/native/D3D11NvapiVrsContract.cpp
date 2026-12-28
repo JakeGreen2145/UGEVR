@@ -137,8 +137,18 @@ void CheckEvents(ID3D11Device* device, const Dispatch& api) {
     assert(!enabled && !bound);
     render(multi); // stale ticket after retirement cannot re-bind
     assert(!enabled && !bound);
+    // A throwing SRP draw retires before the overlay. Stale transparent or
+    // deferred callbacks cannot affect the next eye's bracket.
+    int interrupted{};
+    assert(UgevrNv_QueueEye(token, &input, &interrupted) == 0);
+    render(interrupted);
+    render(interrupted + 2);
+    render(interrupted);
+    assert(!enabled && !bound);
     assert(UgevrNv_QueueEye(token, &input, &first) == 0);
     render(first);
+    render(interrupted + 1);
+    assert(enabled && bound);
     // Regression: consecutive restore failures through BOTH end (first + 1) AND final
     // retirement (first + 2) keep restorePending alive after managed shutdown without stranding
     // driver state; kUgevrNvCleanupEvent recovers cleanly without another eye submission.

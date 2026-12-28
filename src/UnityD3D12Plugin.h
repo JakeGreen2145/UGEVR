@@ -48,6 +48,13 @@ struct SceneQueueCopy {
 };
 #endif
 
+// Immutable per-eye snapshot. Fence values come only from Unity on the render thread.
+struct VrsEye {
+    uint32_t eye, width, height, preset;
+    float left, right, up, down;
+};
+static_assert(sizeof(VrsEye) == 32);
+
 struct RenderRequest {
     UnityRenderingEventAndData callback;
     int eventId;
@@ -62,6 +69,10 @@ struct RenderRequest {
 #define UGEVR_PLUGIN extern "C"
 #endif
 
+// A ticket can bracket several scene passes. token + 1 restores full rate,
+// token + 2 restores and retires the ticket at eye end, including on exceptions.
+UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12VrsAvailable();
+UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12VrsQueue(const ugevr::d3d12::VrsEye* eye);
 UGEVR_PLUGIN ugevr::d3d12::PluginStatus UNITY_INTERFACE_API UgevrD3D12Status();
 UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12Copy(
     uint64_t generation, const ugevr::d3d12::Stereo* pair);

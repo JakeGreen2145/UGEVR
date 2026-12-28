@@ -208,7 +208,12 @@ namespace UnityEngine
         }
     }
     public struct Rect { public float x,y,width,height;public Rect(float x,float y,float width,float height){this.x=x;this.y=y;this.width=width;this.height=height;} }
-    public class Shader : Object { public bool isSupported = true; public static int PropertyToID(string name) => name.GetHashCode(); }
+    public partial class Shader : Object
+    {
+        public bool isSupported = true;
+        internal static readonly Shader UberPost = new Shader();
+        public static Shader Find(string name) => name == "Hidden/Universal Render Pipeline/UberPost" ? UberPost : null;
+    }
     public class Texture : Object {}
     public class Sprite : Object {public Texture texture;}
     public class Material : Object
@@ -223,8 +228,8 @@ namespace UnityEngine
         public int FindPass(string pass) => pass == "HiddenAreaDepth" ? 0 : -1;
     }
     public struct Color { public float r,g,b,a;public static Color clear {get {return new Color();}} }
-    public enum RenderTextureFormat {ARGB32,ARGBHalf}
-    public class RenderTexture : Object
+    public enum RenderTextureFormat {ARGB32,ARGBHalf,Shadowmap}
+    public partial class RenderTexture : Texture
     {
         public int depth = 24;
         public Rendering.TextureDimension dimension = Rendering.TextureDimension.Tex2D;
@@ -502,13 +507,17 @@ namespace UnityEngine.SceneManagement
         public int rootCount {get {return Roots==null?0:Roots.Length;}}
         public UnityEngine.GameObject[] GetRootGameObjects() {if(RootsQueryAction!=null) RootsQueryAction();return Roots??new UnityEngine.GameObject[0];}
     }
+    public enum LoadSceneMode { Single = 0, Additive = 1 }
     public static class SceneManager
     {
         public static event System.Action<Scene,Scene> activeSceneChanged;
+        public static event System.Action<Scene,LoadSceneMode> sceneLoaded;
         public static event System.Action<Scene> sceneUnloaded;
         public static int ActiveObservers => activeSceneChanged?.GetInvocationList().Length ?? 0;
+        public static int LoadObservers => sceneLoaded?.GetInvocationList().Length ?? 0;
         public static int UnloadObservers => sceneUnloaded?.GetInvocationList().Length ?? 0;
         public static void ChangeActive(Scene previous,Scene next) => activeSceneChanged?.Invoke(previous,next);
+        public static void Load(Scene scene,LoadSceneMode mode=LoadSceneMode.Additive) => sceneLoaded?.Invoke(scene,mode);
         public static void Unload(Scene scene) => sceneUnloaded?.Invoke(scene);
         public static System.Collections.Generic.List<Scene> Scenes=new System.Collections.Generic.List<Scene>();
         public static int sceneCount {get {return Scenes.Count;}}

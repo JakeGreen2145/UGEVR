@@ -43,7 +43,8 @@ namespace Ugevr
         internal readonly float GazeThreshold;
 
         internal ResolvedSession(SessionRoute route, SrpCoordinatorConfig srp, FoveatedRenderingPreset configured, bool eyeTracked,
-            float gazeThreshold, bool extended, Func<string, string> read = null, Action<string> log = null)
+            float gazeThreshold, bool extended, Func<string, string> read = null, Action<string> log = null,
+            bool? extendedOverride = null)
             : this(route, log, RuntimeSettings.Read("UGEVR_SESSION_ID", read),
                 RuntimeSettings.Read("UGEVR_SESSION_DIRECTORY", read), read)
         {
@@ -81,7 +82,7 @@ namespace Ugevr
             Preset = FoveatedRenderingConfig.Resolve(configured, v5, read);
             EyeTracked = route.Name == SessionRoute.OpenXr && eyeTracked && Preset != FoveatedRenderingPreset.Off;
             GazeThreshold = gazeThreshold;
-            ExtendedPasses = !v5 && FoveatedRenderingConfig.ResolveExtendedPasses(extended, Preset, read);
+            ExtendedPasses = !v5 && FoveatedRenderingConfig.ResolveExtendedPasses(extended, Preset, extendedOverride, read);
             Adaptive = !v5 && Preset != FoveatedRenderingPreset.Off && SrpVrsPolicyWiring.IsEnabled(configured, read);
         }
 
@@ -103,16 +104,17 @@ namespace Ugevr
             return true;
         }
 
-        internal void ReportPipeline(SrpCoordinatorRuntimeHost host, bool changed = false)
+        internal void ReportPipeline(SrpCoordinatorRuntimeHost host, bool changed = false, bool frameHdrpOwned = false)
         {
-            bool active = host != null && host.Active;
-            Record(SessionFeature.Coordinator, Srp.Enabled, active, host == null ? "startup_failed" : "inactive");
+            bool active = !frameHdrpOwned && host != null && host.Active;
+            Record(SessionFeature.Coordinator, Srp.Enabled, active,
+                frameHdrpOwned ? "frame_hdrp_owned" : host == null ? "startup_failed" : "inactive");
             Record(SessionFeature.Culling, Srp.SharedStereoCulling, active && !changed && host.CullBridgeReady,
-                changed ? "pipeline_changed" : "cull_bridge_unavailable");
+                frameHdrpOwned ? "frame_hdrp_owned" : changed ? "pipeline_changed" : "cull_bridge_unavailable");
             Record(SessionFeature.Shadows, Srp.StereoShadowReuse, active && !changed && host.ShadowBridgeReady,
-                changed ? "pipeline_changed" : "shadow_bridge_unavailable");
+                frameHdrpOwned ? "frame_hdrp_owned" : changed ? "pipeline_changed" : "shadow_bridge_unavailable");
             Record(SessionFeature.SingleContext, Srp.SingleContextStereo, active && !changed && host.SingleContextStereoReady,
-                changed ? "pipeline_changed" : "hook_unavailable");
+                frameHdrpOwned ? "frame_hdrp_owned" : changed ? "pipeline_changed" : "hook_unavailable");
         }
 
         internal void ReportVrs(bool available, bool adaptive)
@@ -121,8 +123,8 @@ namespace Ugevr
             Record(SessionFeature.Vrs, Preset != FoveatedRenderingPreset.Off, available,
                 Route.Name == SessionRoute.V5 ? "unity_v5_scene_command_list_unavailable" :
                 !Pipeline.Supported ? Pipeline.Refusal : "d3d11_host_unavailable");
-            Record(SessionFeature.ExtendedVrs, ExtendedPasses, available && Pipeline.IsBuiltIn,
-                !Pipeline.IsBuiltIn ? "requires_builtin" : "vrs_unavailable");
+            Record(SessionFeature.ExtendedVrs, ExtendedPasses, available,
+                !Pipeline.Supported ? Pipeline.Refusal : "vrs_unavailable");
             Record(SessionFeature.AdaptiveVrs, Adaptive, available && adaptive,
                 available ? "srp_policy_unavailable" : "vrs_unavailable");
         }

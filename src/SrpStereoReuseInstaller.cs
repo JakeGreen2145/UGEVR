@@ -220,9 +220,11 @@ namespace Ugevr
             Type modernXrSystemTypeOverride = null,
             Type modernXrPassTypeOverride = null,
             Type renderPipelineManagerTypeOverride = null,
-            Type hdrpShaderConfigTypeOverride = null)
+            Type hdrpShaderConfigTypeOverride = null,
+            bool hdrpFrameStereoActive = false)
         {
-            if (!config.Enabled || stacked)
+            // Steam Frame owns HDRP XRLayout and stereo dispatch for the entire session.
+            if (!config.Enabled || stacked || hdrpFrameStereoActive)
                 return null;
 
             bool wantCull = config.SharedStereoCulling;

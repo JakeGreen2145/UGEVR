@@ -55,7 +55,15 @@ namespace UnityEngine.Rendering
     public enum GraphicsDeviceType { Direct3D11 }
     public class CommandBuffer : IDisposable
     {
-#if UGEVR_OPENXR_DEPTH
+#if UGEVR_SRP_WARP_CONTRACT
+        public string name;
+        internal int ticket;
+        internal RenderTexture motion, target;
+        public void IssuePluginEventAndData(IntPtr callback, int value, IntPtr data) { ticket = value; }
+        public void SetRenderTarget(RenderTexture vectors, RenderTexture depth) { motion = vectors; target = depth; }
+        public void SetRenderTarget(BuiltinRenderTextureType type) {}
+        public void Clear() { ticket = 0; motion = target = null; }
+#elif UGEVR_OPENXR_DEPTH
         [System.Runtime.InteropServices.UnmanagedFunctionPointer(System.Runtime.InteropServices.CallingConvention.StdCall)]
         delegate void Event(int ticket, IntPtr token);
         internal readonly System.Collections.Generic.List<Action> work = new System.Collections.Generic.List<Action>();
@@ -91,18 +99,19 @@ namespace UnityEngine
         public static bool invertCulling;
         public static void PushMatrix() {}
         public static void PopMatrix() {}
+#if UGEVR_OPENXR_DEPTH
+        internal static void Clear(bool depth, bool color, Color value, float z)
+        {
+#if UGEVR_SRP_WARP_CONTRACT
+            Graphics.cleared = RenderTexture.active;
+#else
+            throw new InvalidOperationException("Built-in eyes must never execute the SRP depth clear.");
+#endif
+        }
+#endif
     }
     enum ColorSpace { Gamma, Linear, Uninitialized }
     public struct Color { public float r,g,b,a; public static Color clear { get { return default(Color); } } }
-#if UGEVR_OPENXR_DEPTH
-    static class GL
-    {
-        internal static void Clear(bool depth, bool color, Color value, float z)
-        {
-            throw new InvalidOperationException("Built-in eyes must never execute the SRP depth clear.");
-        }
-    }
-#endif
     enum ShadowQuality { Disable }
     static class Time { internal static int frameCount = 1; internal static float timeScale = 1; }
     static class QualitySettings
@@ -138,13 +147,22 @@ namespace UnityEngine
         public static string trace = "";
         public static void ExecuteCommandBuffer(CommandBuffer buffer)
         {
-#if UGEVR_OPENXR_DEPTH
+#if UGEVR_SRP_WARP_CONTRACT
+            if (buffer.ticket == 0 || buffer.target != cleared || !buffer.motion ||
+                buffer.ticket != (cleared.pointer.ToInt32() == 1 ? Time.frameCount : -Time.frameCount))
+                throw new Exception("Wrong motion/depth event");
+            ++captures;
+#elif UGEVR_OPENXR_DEPTH
             foreach (var command in buffer.work) command();
 #else
             trace += buffer.events;
 #endif
             if (interrupt) throw new ApplicationException("execute interrupted");
         }
+#if UGEVR_SRP_WARP_CONTRACT
+        internal static int captures;
+        internal static RenderTexture cleared;
+#endif
     }
     public class Object
     {
@@ -157,7 +175,26 @@ namespace UnityEngine
     public enum CameraClearFlags { SolidColor, Skybox, Depth, Nothing }
     public enum StereoTargetEyeMask { Both, None }
     public enum RenderTextureReadWrite { Linear }
-    public enum RenderTextureFormat { ARGB32, BGRA32 }
+    public enum RenderTextureFormat { ARGB32, BGRA32, RGHalf, RGFloat }
+#if UGEVR_SRP_WARP_CONTRACT
+    public enum DepthTextureMode { Depth = 1, MotionVectors = 4 }
+    public enum CameraEvent { BeforeImageEffects }
+    public enum BuiltinRenderTextureType { MotionVectors, CameraTarget }
+    static class Application { public static bool isFocused = true; }
+    static class Debug { public static void Log(string message) {} }
+    static class Shader
+    {
+        static readonly Texture[] globals = new Texture[2];
+        public static int PropertyToID(string name)
+        {
+            if (name == "_MotionVectorTexture") return 0;
+            if (name == "_CameraMotionVectorsTexture") return 1;
+            throw new Exception("Unexpected global");
+        }
+        public static Texture GetGlobalTexture(int id) { return globals[id]; }
+        public static void SetGlobalTexture(int id, Texture value) { globals[id] = value; }
+    }
+#endif
     public class Texture : Object
     {
         public IntPtr pointer;
@@ -178,7 +215,7 @@ namespace UnityEngine
         {
             width = w; height = h; depth = d; format = f;
             created = false;
-#if UGEVR_OPENXR_DEPTH
+#if UGEVR_OPENXR_DEPTH && !UGEVR_SRP_WARP_CONTRACT
             pointer = DepthContract.TextureFor(allocated.Count, out depthPointer);
 #else
             pointer = new IntPtr(allocated.Count == 0 ? 99 : allocated.Count);
@@ -193,6 +230,9 @@ namespace UnityEngine
         public RenderTextureFormat format;
         public TextureDimension dimension;
         public bool IsCreated() { return created; }
+#if UGEVR_SRP_WARP_CONTRACT
+        public IntPtr GetNativeDepthBufferPtr() { return new IntPtr(pointer.ToInt32() + 10); }
+#endif
     }
     public class GameObject : Object
     {
@@ -217,6 +257,7 @@ namespace UnityEngine
         public float x,y,width,height;
         public Rect(float x,float y,float w,float h) { this.x=x; this.y=y; width=w; height=h; }
     }
+    public struct Vector4 { public float x,y,z,w; }
     public struct Matrix4x4
     {
         public float l,r,b,t,n,f;
@@ -236,6 +277,12 @@ namespace UnityEngine
 #endif
     public class Camera : Object
     {
+#if UGEVR_SRP_WARP_CONTRACT
+        public DepthTextureMode depthTextureMode;
+        public Matrix4x4 nonJitteredProjectionMatrix;
+        public void AddCommandBuffer(CameraEvent when, CommandBuffer commands) {}
+        public void RemoveCommandBuffer(CameraEvent when, CommandBuffer commands) {}
+#endif
 #if UGEVR_V5_MONO
         public static Camera current;
         public static void SetupCurrent(Camera camera) { current = camera; }
@@ -292,7 +339,7 @@ namespace Ugevr
     {
         public object PerformancePresets { get; set; }
         public bool ShadowBridgeReady { get { return false; } }
-        public bool SingleContextStereoReady { get { return false; } }
+        public bool SingleContextStereoReady { get; set; }
         public bool Active { get { return true; } }
         public string Trace = "";
         public bool DisableOcclusion;
@@ -324,11 +371,29 @@ namespace Ugevr
 
     static class ViewmodelPass { internal static bool BuiltIn = true; }
 
-#if !UGEVR_OPENXR_DEPTH
-    sealed class OpenXRD3D11Host
+#if UGEVR_SRP_WARP_CONTRACT
+    sealed partial class OpenXRD3D11Scheduler
     {
+        internal void BeginWarpFixture(Xr.Frame id)
+        {
+            WarpActive = depthActive = true;
+            depthBound = false;
+            depthFrame = id;
+            Graphics.captures = 0;
+        }
+        internal uint Continuity { get { return sample.Continuity; } }
+    }
+#endif
+#if !UGEVR_OPENXR_DEPTH || UGEVR_SRP_WARP_CONTRACT
+    sealed partial class OpenXRD3D11Host
+    {
+#if UGEVR_SRP_WARP_CONTRACT
+        const string Library = "unused";
+        readonly IntPtr token = new IntPtr(1);
+        bool Schedule(Issue issue, int ticket) { throw new NotSupportedException(); }
+#endif
         internal delegate void Issue(IntPtr callback, int ticket, IntPtr data);
-        internal enum Phase { Running, Failed, Drained }
+        internal enum Phase { Running, Failed, Drained, CleanupFailed }
         internal enum Restart { None, Session, Device, Instance, Exit }
         internal enum Outcome { Inactive, Stale, WaitFailed, BeginFailed, Skipped, ViewsUnavailable,
             AcquireFailed, ImageWaitFailed, Timeout, WriteFailed, ReleaseFailed,
@@ -364,8 +429,16 @@ namespace Ugevr
         internal static bool available, drained, failed, refuseRelease, lagTick = false;
         internal static string loaderPath;
         internal OpenXRD3D11Host(string loader, IntPtr device, int format, bool linearScene, bool gammaScene,
+#if UGEVR_SRP_WARP_CONTRACT
+            DepthSettings? settings,
+#endif
             bool spaceWarp = false)
         {
+#if UGEVR_SRP_WARP_CONTRACT
+            DepthCheck = null;
+            depthRequested = false;
+            warpCallback = IntPtr.Zero;
+#endif
             loaderPath = loader;
             if (loader != "test")
             {
@@ -379,8 +452,12 @@ namespace Ugevr
         internal bool Take(out Xr.Prediction p) { ++takes; p = sample; return available; }
         internal bool Tick(Issue issue) { ++tick; issue(IntPtr.Zero, 3, IntPtr.Zero); return true; }
         internal bool Skip(Issue issue, Xr.Frame id) { issue(IntPtr.Zero, 2, IntPtr.Zero); return true; }
-        internal bool Submit(Issue issue, Xr.Frame id, IntPtr l, IntPtr r, bool linearRGBA8)
+        internal static int lastSubWidth, lastSubHeight;
+        internal bool Submit(Issue issue, Xr.Frame id, IntPtr l, IntPtr r, bool linearRGBA8,
+            int subWidth = 0, int subHeight = 0)
         {
+            lastSubWidth = subWidth;
+            lastSubHeight = subHeight;
             if (!linearRGBA8 || id.Number != sample.Id.Number || id.Generation != sample.Id.Generation ||
                 id.DisplayTime != sample.Id.DisplayTime || l.ToInt32()!=offset+1 || r.ToInt32()!=offset+2)
                 throw new Exception("wrong prediction or pointers");

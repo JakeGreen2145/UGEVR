@@ -29,6 +29,8 @@ public partial class Injector
         internal CaptureRequestAdmission captureAdmission;
         internal string[] hierarchy;
         internal int copiedEyes;
+        internal bool subRectActive;
+        internal int subRectWidth, subRectHeight;
 
         public bool Current => pair.Current;
 
@@ -116,13 +118,17 @@ public partial class Injector
                 : owner.TryRenderGeneralSrpSingleContextPair(camera, ref leftView, ref rightView, frameExecutor);
 
             if (outcome == SrpSingleContextOutcome.NotAttempted || outcome == SrpSingleContextOutcome.NotArmed)
+            {
+                if (subRectActive) camera.rect = new Rect(0, 0, 1, 1);
                 return StereoPairProgress.None;
+            }
 
             if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 10);
             if (!Current) return StereoPairProgress.Failed;
             VerifyFarClip(true);
             if (outcome == SrpSingleContextOutcome.CompletedBothEyes)
             {
+                camera.rect = new Rect(0, 0, 1, 1);
                 owner.ProtectWorld(left);
                 owner.ProtectWorld(right);
                 if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 14);
@@ -130,11 +136,13 @@ public partial class Injector
             }
             if (outcome == SrpSingleContextOutcome.LeftEyeOnlyFallback)
             {
+                camera.rect = new Rect(0, 0, 1, 1);
                 owner.ProtectWorld(left);
                 if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 11);
                 return StereoPairProgress.Left;
             }
 
+            if (subRectActive) camera.rect = new Rect(0, 0, 1, 1);
             return StereoPairProgress.Failed;
         }
 
@@ -161,6 +169,19 @@ public partial class Injector
                 owner.pairActualEyes[0], geometry ? optics[0].Frustum(near, far) : default,
                 owner.pairActualEyes[1], geometry ? optics[1].Frustum(near, far) : default,
                 owner.disableOcclusionCulling, requireShadowBridge: true);
+        }
+
+        internal BuiltInShadowReuse.PairLease BeginBuiltInShadowReuse()
+        {
+            var reuse = owner.builtInShadowReuse;
+            if (reuse == null || !reuse.IsEnabled || owner.srpCamera != null || !ViewmodelPass.BuiltIn)
+                return default(BuiltInShadowReuse.PairLease);
+            float near = owner.eyeClips.NearMeters > 0 ? eyeClip.EffectiveNear : camera.nearClipPlane;
+            float far = owner.eyeFarClip != null ? farClip.Effective : camera.farClipPlane;
+            return reuse.BeginPair(camera,
+                owner.pairActualEyes[0], optics[0].Frustum(near, far),
+                owner.pairActualEyes[1], optics[1].Frustum(near, far),
+                allowUnionCulling: !owner.useEyeCullingMatrix);
         }
 
         internal void PreparePanel()
@@ -213,8 +234,11 @@ public partial class Injector
             if (!ReferenceEquals(target, null))
             {
                 if (owner.disableOcclusionCulling) camera.useOcclusionCulling = false;
-                camera.rect = new Rect(0, 0, 1, 1);
                 camera.targetTexture = target;
+                if (subRectActive && subRectWidth > 0 && subRectHeight > 0)
+                    camera.pixelRect = new Rect(0f, 0f, subRectWidth, subRectHeight);
+                else
+                    camera.rect = new Rect(0, 0, 1, 1);
             }
             var stable = owner.pairBeforeRenderProjection[i] = camera.projectionMatrix;
             if (owner.refineEyeView) EyeView.Refine(camera, owner.pairActualEyes[i].Position, owner.unitsPerMeter);
@@ -270,7 +294,8 @@ public partial class Injector
                 if (eyeView != null) eyeView.Eye = i;
                 currentContext.MarkRender(camera);
                 if (measurePair) GL.IssuePluginEvent(owner.timingEvent, 9 + 3 * i);
-                DrawScene(i, target, frameExecutor, stableProjection, stacked, separateUi);
+                try { DrawScene(i, target, frameExecutor, stableProjection, stacked, separateUi); }
+                finally { if (subRectActive) camera.rect = new Rect(0, 0, 1, 1); }
                 if (eyeView != null) eyeView.Eye = -1;
                 if (!Current) return false;
                 if (jitter != null) jitter.Verify();
@@ -403,10 +428,30 @@ public partial class Injector
 
         bool IStereoCameraDraw<BorrowedDraw>.Render(int i, BorrowedDraw draw, SrpCoordinatorRuntimeHost.EyeLease lease)
         {
-            using (draw.Features.Begin(camera, draw.Target, i, draw.Projection))
+            bool rerenderUnverifiedEye1 = false;
+            using (var shadowReuse = owner.builtInShadowReuse == null
+                ? default(BuiltInShadowReuse.EyeLease)
+                : owner.builtInShadowReuse.BeginEye(i, camera))
             {
-                if (draw.CaptureOpaque) owner.RenderWithOpaqueCapture(camera, overlays);
-                else if (overlays != null) overlays.RenderGameEye(i); else camera.Render();
+                using (draw.Features.Begin(camera, draw.Target, i, draw.Projection))
+                {
+                    if (draw.CaptureOpaque) owner.RenderWithOpaqueCapture(camera, overlays);
+                    else if (overlays != null) overlays.RenderGameEye(i); else camera.Render();
+                }
+                if (shadowReuse.Active && !shadowReuse.CompleteEye() &&
+                    shadowReuse.Action == BuiltInShadowReuseAction.ReuseEye1)
+                {
+                    rerenderUnverifiedEye1 = true;
+                }
+            }
+            // If Eye 1 shadow reuse failed replacement proof, all light/buffer/global mutations
+            // have now been unwound; re-render Eye 1 normally so shadows are never missing.
+            if (rerenderUnverifiedEye1)
+            {
+                using (draw.Features.Begin(camera, draw.Target, i, draw.Projection))
+                {
+                    if (overlays != null) overlays.RenderGameEye(i); else camera.Render();
+                }
             }
             draw.Script.Verify();
             VerifyFarClip(i == 1);

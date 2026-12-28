@@ -9,14 +9,6 @@ using Prediction = Ugevr.OpenXRD3D11Handoff.Prediction;
 
 namespace Ugevr
 {
-    // Optional adapter. Standalone hosts only need the Built-in camera surface.
-    internal interface IOpenXRSrpEyes : IDisposable
-    {
-        bool Current { get; }
-        void BeginPair(RenderTexture left, RenderTexture right);
-        void Draw(Camera source, Camera view, int index, StereoDrawFeatures features, StereoFrameExecutor frame);
-    }
-
     // The controlled player owns the route reservation and drives this on the Unity thread.
     internal sealed partial class OpenXRBuiltInOwner
     {
@@ -40,6 +32,7 @@ namespace Ugevr
         OpenXRBuiltInEyes eyes;
         internal HiddenAreaMeshPass HiddenArea { get; set; }
         internal Func<int, int, EyeTargetSet> SelectTargets { get; set; }
+        internal Func<EyeTargetSize> SelectSubRect { get; set; }
         RenderTexture bootstrap, left, right;
         StereoHandles handles;
         bool active, requireFullCleanup;
@@ -74,7 +67,7 @@ namespace Ugevr
             if (!(unitsPerMeter > 0) || Double.IsInfinity(unitsPerMeter))
                 throw new ArgumentOutOfRangeException("unitsPerMeter");
             srp = pipeline;
-            requestWarp = spaceWarp && pipeline == null;
+            requestWarp = spaceWarp && SupportsWarp(pipeline);
             exclusive = ownsExclusiveRoute;
             RequireRoute();
             scale = unitsPerMeter;
@@ -111,6 +104,12 @@ namespace Ugevr
                 if (previous == null) EngineCallbacks.Release(reservation);
                 throw;
             }
+        }
+
+        internal static bool SupportsWarp(IOpenXRSrpEyes pipeline)
+        {
+            return pipeline == null || pipeline.Kind == RenderPipelineKind.Universal ||
+                pipeline.Kind == RenderPipelineKind.HighDefinition;
         }
 
         void RequireRoute()
@@ -222,6 +221,7 @@ namespace Ugevr
                 {
                     HiddenArea = HiddenArea,
                     SelectTargets = SelectTargets,
+                    SelectSubRect = SelectSubRect,
                     Pipeline = srp,
                     OwnsSession = exclusive,
                     CoordinatorHost = CoordinatorHost
@@ -231,6 +231,7 @@ namespace Ugevr
             {
                 eyes.CoordinatorHost = CoordinatorHost;
             }
+            eyes.SelectSubRect = SelectSubRect;
             eyes.ClipLimits = ClipLimits;
             eyes.VrsCamera = VrsCamera;
             PrepareEyeGaze(pair);
@@ -448,7 +449,12 @@ namespace Ugevr
             if (!handles.Valid) return false;
             activeSelectionToken = token;
             prediction = p;
-            try { return RenderPair(source, pair, origin, scale, retainTilt, left, right, false); }
+            try
+            {
+                bool rendered = RenderPair(source, pair, origin, scale, retainTilt, left, right, false);
+                if (rendered) scheduler.SetSubRect(ActiveSubRectWidth, ActiveSubRectHeight);
+                return rendered;
+            }
             catch (ScreenUiChangedException) { return false; }
             finally { RestoreHud(); }
         }
@@ -472,6 +478,7 @@ namespace Ugevr
             {
                 scheduler.SampleWarp(AppAnchor, origin, scale, retainTilt, activeSelectionToken);
                 if (capture == null) capture = new CommandBuffer { name = "UGEVR OpenXR motion vectors" };
+                if (Pipeline != null && srpMotion == null) srpMotion = new OpenXRSrpMotion();
             }
 #endif
             if (Pipeline != null) Pipeline.BeginPair(drawLeft, drawRight);
@@ -481,20 +488,54 @@ namespace Ugevr
 #if UGEVR_OPENXR_DEPTH
         // A color blit cannot populate the leased D24 attachments.
         protected override bool CanScale { get { return !scheduler.DepthActive; } }
+        protected override bool CanSubRect { get { return !scheduler.DepthActive && !scheduler.WarpActive; } }
         CommandBuffer capture;
+        OpenXRSrpMotion srpMotion;
         protected override bool SeparateEyes { get { return scheduler.WarpActive; } }
         protected override bool ViewCurrent() { return scheduler.DepthClipsMatch(eye); }
 #endif
 
         StereoDrawFeatures DrawFeatures { get { return new StereoDrawFeatures(HiddenArea, VrsCamera); } }
 
+        protected override bool CanRenderSingleContext
+        {
+            get { return !SeparateEyes && Pipeline is IOpenXRSingleContextEyes; }
+        }
+
+        protected override SrpSingleContextOutcome TryRenderSingleContextPair(Camera source,
+            Camera leftView, Camera rightView, StereoFrameExecutor frame)
+        {
+#if UGEVR_OPENXR_DEPTH
+            if (scheduler.WarpActive || !scheduler.DepthClipsMatch(leftView) || !scheduler.DepthClipsMatch(rightView))
+                return SrpSingleContextOutcome.FailedMidPair;
+            scheduler.PrepareSrpDepth(leftView.targetTexture);
+            scheduler.PrepareSrpDepth(rightView.targetTexture);
+#endif
+            return ((IOpenXRSingleContextEyes)Pipeline).TryRenderSingleContextPair(
+                source, leftView, rightView, DrawFeatures, frame);
+        }
+
         protected override bool TryRenderCustomEye(int index, RenderTexture target, StereoFrameExecutor frame)
         {
             if (Pipeline == null) return false;
 #if UGEVR_OPENXR_DEPTH
             scheduler.PrepareSrpDepth(target);
+            if (scheduler.WarpActive)
+            {
+                var source = selection.Current;
+                var projection = eye.projectionMatrix;
+                bool armed = srpMotion.Begin();
+                try
+                {
+                    var rendered = Pipeline.Draw(source, eye, index, DrawFeatures, frame, armed);
+                    if (!armed || !srpMotion.Capture(scheduler, capture, index, source, rendered, target, projection))
+                        scheduler.InvalidateWarp();
+                }
+                finally { srpMotion.Restore(); }
+                return true;
+            }
 #endif
-            Pipeline.Draw(selection.Current, eye, index, DrawFeatures, frame);
+            Pipeline.Draw(selection.Current, eye, index, DrawFeatures, frame, false);
             return true;
         }
 

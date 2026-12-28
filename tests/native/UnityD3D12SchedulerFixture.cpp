@@ -50,7 +50,7 @@ FIXTURE IUnityInterfaces* Setup(ID3D12Resource** resources) {
         return nullptr;
     };
     graphics.GetRenderer = [] { return kUnityGfxRendererD3D12; };
-    graphics.ReserveEventIDRange = [](int count) { CHECK(count == 1); return eventId; };
+    graphics.ReserveEventIDRange = [](int count) { CHECK(count == 2); return eventId; };
     graphics.RegisterDeviceEventCallback = [](IUnityGraphicsDeviceEventCallback callback) {
         CHECK(!notify);
         notify = callback;

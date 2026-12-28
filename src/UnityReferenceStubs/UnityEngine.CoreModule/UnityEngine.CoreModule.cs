@@ -192,6 +192,13 @@ namespace UnityEngine
         Bilinear = 1,
     }
 
+    public enum FullScreenMode
+    {
+        ExclusiveFullScreen = 0,
+        FullScreenWindow = 1,
+        Windowed = 3,
+    }
+
     public sealed class GL
     {
         public const int QUADS = 7;
@@ -235,6 +242,7 @@ namespace UnityEngine
         public static void CopyTexture(Texture src, Texture dst) => throw null;
         public static void CopyTexture(Texture src, int srcElement, int srcMip, Texture dst, int dstElement, int dstMip) => throw null;
         public static void CopyTexture(Texture src, int srcElement, int srcMip, int srcX, int srcY, int srcWidth, int srcHeight, Texture dst, int dstElement, int dstMip, int dstX, int dstY) => throw null;
+        public static void ExecuteCommandBuffer(Rendering.CommandBuffer buffer) => throw null;
         public static void SetRenderTarget(RenderBuffer colorBuffer, RenderBuffer depthBuffer) => throw null;
     }
 
@@ -263,6 +271,42 @@ namespace UnityEngine
     public struct LayerMask
     {
         public static string LayerToName(int layer) => throw null;
+    }
+
+    public enum LightType
+    {
+        Spot = 0,
+        Directional = 1,
+        Point = 2,
+        Area = 3,
+        Rectangle = 3,
+        Disc = 4,
+    }
+
+    public enum LightShadows
+    {
+        None = 0,
+        Hard = 1,
+        Soft = 2,
+    }
+
+    public sealed class Light : Behaviour
+    {
+        public void AddCommandBuffer(Rendering.LightEvent evt, Rendering.CommandBuffer buffer) => throw null;
+        public void RemoveCommandBuffer(Rendering.LightEvent evt, Rendering.CommandBuffer buffer) => throw null;
+        public Rendering.CommandBuffer[] GetCommandBuffers(Rendering.LightEvent evt) => throw null;
+        public int commandBufferCount { get => throw null; }
+        public int cullingMask { get => throw null; set => throw null; }
+        public float intensity { get => throw null; set => throw null; }
+        public float[] layerShadowCullDistances { get => throw null; set => throw null; }
+        public float shadowBias { get => throw null; set => throw null; }
+        public int shadowCustomResolution { get => throw null; set => throw null; }
+        public float shadowNearPlane { get => throw null; set => throw null; }
+        public float shadowNormalBias { get => throw null; set => throw null; }
+        public Rendering.LightShadowResolution shadowResolution { get => throw null; set => throw null; }
+        public LightShadows shadows { get => throw null; set => throw null; }
+        public float shadowStrength { get => throw null; set => throw null; }
+        public LightType type { get => throw null; set => throw null; }
     }
 
     public sealed class LineRenderer : Renderer
@@ -296,6 +340,8 @@ namespace UnityEngine
     {
         public static float Abs(float f) => throw null;
         public static float Atan(float f) => throw null;
+        public static float Max(float a, float b) => throw null;
+        public static int Max(int a, int b) => throw null;
         public static float Min(float a, float b) => throw null;
     }
 
@@ -379,8 +425,11 @@ namespace UnityEngine
         public static int particleRaycastBudget { get => throw null; set => throw null; }
         public static int pixelLightCount { get => throw null; set => throw null; }
         public static bool realtimeReflectionProbes { get => throw null; set => throw null; }
+        public static float shadowCascade2Split { get => throw null; set => throw null; }
+        public static Vector3 shadowCascade4Split { get => throw null; set => throw null; }
         public static int shadowCascades { get => throw null; set => throw null; }
         public static float shadowDistance { get => throw null; set => throw null; }
+        public static ShadowProjection shadowProjection { get => throw null; set => throw null; }
         public static ShadowResolution shadowResolution { get => throw null; set => throw null; }
         public static ShadowQuality shadows { get => throw null; set => throw null; }
         public static bool softParticles { get => throw null; set => throw null; }
@@ -451,6 +500,11 @@ namespace UnityEngine
         public Vector2 sizeDelta { get => throw null; set => throw null; }
     }
 
+    public sealed class RenderSettings : Object
+    {
+        public static Light sun { get => throw null; set => throw null; }
+    }
+
     public struct RenderBuffer { }
 
     public class RenderTexture : Texture
@@ -468,12 +522,14 @@ namespace UnityEngine
         public static RenderTexture active { get => throw null; set => throw null; }
         public int antiAliasing { get => throw null; set => throw null; }
         public bool autoGenerateMips { get => throw null; set => throw null; }
+        public bool bindTextureMS { get => throw null; set => throw null; }
         public RenderBuffer colorBuffer { get => throw null; }
         public int depth { get => throw null; set => throw null; }
         public RenderBuffer depthBuffer { get => throw null; }
         public RenderTextureDescriptor descriptor { get => throw null; set => throw null; }
         public override TextureDimension dimension { get => throw null; set => throw null; }
         public RenderTextureFormat format { get => throw null; set => throw null; }
+        public Experimental.Rendering.GraphicsFormat graphicsFormat { get => throw null; set => throw null; }
         public override int height { get => throw null; set => throw null; }
         public bool sRGB { get => throw null; }
         public bool useMipMap { get => throw null; set => throw null; }
@@ -488,6 +544,9 @@ namespace UnityEngine
         ARGB32 = 0,
         BGRA32 = 20,
         Depth = 1,
+        RGFloat = 12,
+        RGHalf = 13,
+        Shadowmap = 3,
     }
 
     public enum RenderTextureReadWrite
@@ -526,6 +585,7 @@ namespace UnityEngine
 
     public sealed class Screen
     {
+        public static FullScreenMode fullScreenMode { get => throw null; set => throw null; }
         public static int height { get => throw null; }
         public static int width { get => throw null; }
     }
@@ -541,15 +601,32 @@ namespace UnityEngine
     public sealed class Shader : Object
     {
         public static Shader Find(string name) => throw null;
+        public static Matrix4x4[] GetGlobalMatrixArray(int nameID) => throw null;
+        public static Matrix4x4[] GetGlobalMatrixArray(string name) => throw null;
+        public static void GetGlobalMatrixArray(int nameID, List<Matrix4x4> values) => throw null;
+        public static Texture GetGlobalTexture(int nameID) => throw null;
+        public static Texture GetGlobalTexture(string name) => throw null;
+        public static Vector4 GetGlobalVector(int nameID) => throw null;
+        public static Vector4 GetGlobalVector(string name) => throw null;
+        public static Vector4[] GetGlobalVectorArray(int nameID) => throw null;
+        public static Vector4[] GetGlobalVectorArray(string name) => throw null;
+        public static void GetGlobalVectorArray(int nameID, List<Vector4> values) => throw null;
         public static int PropertyToID(string name) => throw null;
+        public static void SetGlobalMatrixArray(int nameID, Matrix4x4[] values) => throw null;
+        public static void SetGlobalMatrixArray(string name, Matrix4x4[] values) => throw null;
+        public static void SetGlobalTexture(int nameID, Texture value) => throw null;
+        public static void SetGlobalTexture(string name, Texture value) => throw null;
+        public static void SetGlobalVector(int nameID, Vector4 value) => throw null;
+        public static void SetGlobalVector(string name, Vector4 value) => throw null;
+        public static void SetGlobalVectorArray(int nameID, Vector4[] values) => throw null;
+        public static void SetGlobalVectorArray(string name, Vector4[] values) => throw null;
         public bool isSupported { get => throw null; }
     }
 
-    public enum ShadowQuality
+    public enum ShadowProjection
     {
-        Disable = 0,
-        HardOnly = 1,
-        All = 2,
+        CloseFit = 0,
+        StableFit = 1,
     }
 
     public enum ShadowResolution
@@ -558,6 +635,13 @@ namespace UnityEngine
         Medium = 1,
         High = 2,
         VeryHigh = 3,
+    }
+
+    public enum ShadowQuality
+    {
+        Disable = 0,
+        HardOnly = 1,
+        All = 2,
     }
 
     public class SkinnedMeshRenderer : Renderer
@@ -583,6 +667,8 @@ namespace UnityEngine
         public static int maxTextureSize { get => throw null; }
         public static bool supports2DArrayTextures { get => throw null; }
         public static bool supportsMotionVectors { get => throw null; }
+        public static int supportsMultisampledTextures { get => throw null; }
+        public static bool supportsShadows { get => throw null; }
         public static bool usesReversedZBuffer { get => throw null; }
     }
 
@@ -713,6 +799,15 @@ namespace UnityEngine.Events
 
 }
 
+namespace UnityEngine.Experimental.Rendering
+{
+    public enum GraphicsFormat
+    {
+        R8G8B8A8_SRGB = 4,
+        R8G8B8A8_UNorm = 8,
+    }
+}
+
 namespace UnityEngine.LowLevel
 {
     public class PlayerLoop
@@ -743,9 +838,29 @@ namespace UnityEngine.Rendering
 {
     public enum BuiltinRenderTextureType
     {
+        None = 0,
         CameraTarget = 2,
         CurrentActive = 1,
         MotionVectors = 15,
+    }
+
+    public enum LightShadowResolution
+    {
+        FromQualitySettings = -1,
+        Low = 0,
+        Medium = 1,
+        High = 2,
+        VeryHigh = 3,
+    }
+
+    public enum LightEvent
+    {
+        BeforeShadowMap = 0,
+        AfterShadowMap = 1,
+        BeforeScreenspaceMask = 2,
+        AfterScreenspaceMask = 3,
+        BeforeShadowMapPass = 4,
+        AfterShadowMapPass = 5,
     }
 
     public enum CameraEvent
@@ -771,11 +886,22 @@ namespace UnityEngine.Rendering
         public void Blit(RenderTargetIdentifier source, RenderTargetIdentifier dest) => throw null;
         public void Clear() => throw null;
         public void ClearRenderTarget(bool clearDepth, bool clearColor, Color backgroundColor) => throw null;
+        public void CopyTexture(RenderTargetIdentifier src, RenderTargetIdentifier dst) => throw null;
         public void Dispose() => throw null;
         public void DrawMesh(Mesh mesh, Matrix4x4 matrix, Material material, int submeshIndex, int shaderPass) => throw null;
         public void IssuePluginEvent(IntPtr callback, int eventID) => throw null;
+        public void IssuePluginEventAndData(IntPtr callback, int eventID, IntPtr data) => throw null;
         public void Release() => throw null;
+        public void SetGlobalMatrixArray(int nameID, Matrix4x4[] values) => throw null;
+        public void SetGlobalMatrixArray(string name, Matrix4x4[] values) => throw null;
+        public void SetGlobalTexture(int nameID, RenderTargetIdentifier value) => throw null;
+        public void SetGlobalTexture(string name, RenderTargetIdentifier value) => throw null;
+        public void SetGlobalVector(int nameID, Vector4 value) => throw null;
+        public void SetGlobalVector(string name, Vector4 value) => throw null;
+        public void SetGlobalVectorArray(int nameID, Vector4[] values) => throw null;
+        public void SetGlobalVectorArray(string name, Vector4[] values) => throw null;
         public void SetRenderTarget(RenderTargetIdentifier rt) => throw null;
+        public void SetRenderTarget(RenderTargetIdentifier color, RenderTargetIdentifier depth) => throw null;
         public void SetViewport(Rect pixelRect) => throw null;
         public string name { get => throw null; set => throw null; }
     }
@@ -819,11 +945,13 @@ namespace UnityEngine.Rendering
     {
         public int lowerBound { get => throw null; set => throw null; }
         public static RenderQueueRange opaque { get => throw null; }
+        public static RenderQueueRange transparent { get => throw null; }
         public int upperBound { get => throw null; set => throw null; }
     }
 
     public struct RenderTargetIdentifier
     {
+        public RenderTargetIdentifier(BuiltinRenderTextureType type) { }
         public RenderTargetIdentifier(Texture tex) { }
         public static implicit operator RenderTargetIdentifier(BuiltinRenderTextureType type) => throw null;
         public static implicit operator RenderTargetIdentifier(Texture tex) => throw null;
@@ -871,9 +999,16 @@ namespace UnityEngine.SceneManagement
         public int rootCount { get => throw null; }
     }
 
+    public enum LoadSceneMode
+    {
+        Single = 0,
+        Additive = 1,
+    }
+
     public class SceneManager
     {
         public static event UnityAction<Scene, Scene> activeSceneChanged { add => throw null; remove => throw null; }
+        public static event UnityAction<Scene, LoadSceneMode> sceneLoaded { add => throw null; remove => throw null; }
         public static event UnityAction<Scene> sceneUnloaded { add => throw null; remove => throw null; }
         public static Scene GetActiveScene() => throw null;
         public static Scene GetSceneAt(int index) => throw null;

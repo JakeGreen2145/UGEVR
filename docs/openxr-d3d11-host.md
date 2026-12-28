@@ -152,7 +152,9 @@ To request shared culling and shadow generation, enable both
 `EnableSrpCoordinator` and `EnableSrpStereoReuse`. Missing or incompatible
 hooks leave per-eye rendering in place. With matched depth enabled,
 the host verifies the resolved depth of each eye before projection.
-A color-only resolve or unverified attachment stops that generation.
+With depth alone, a color-only resolve or unverified attachment stops
+that generation. When Application SpaceWarp is active, the host can
+keep color and omit the unverified depth and motion layers for that pair.
 
 ### Optional matched depth
 
@@ -166,7 +168,10 @@ enabled depth or continued with color only. See the
 ### Experimental Application SpaceWarp
 
 Set `OpenXrSpaceWarp = true` in the BepInEx `[Rendering]` section and
-restart the standalone Mono Built-in D3D11 player. It defaults to false.
+restart the standalone Mono D3D11 player. It defaults to false. Built-in
+and the [supported URP and HDRP camera passes](#experimental-srp-cameras)
+can request it. SRP also needs a motion pass that publishes compatible
+vectors for each eye. The camera flags alone cannot create that pass.
 `UGEVR_OPENXR_SPACE_WARP=1` or `true` enables it for the process.
 `0`, `false` or any other nonempty value disables it. The managed injector
 and host DLL must come from the same build.
@@ -196,7 +201,7 @@ space, the ordered `xrEnumerateSwapchainFormats` list and the actual
   Keep camera output linear. Custom effects that already apply a display
   transfer function are outside this contract. The host cannot detect them.
 * Gamma projects opt in through `UgevrXr11CreateGammaScene`. When 28 is
-  absent, the first listed 29 or 91 wins. The non-sRGB eye views already
+  absent, prefer 29 over 91 even if 91 comes first. The non-sRGB eye views already
   contain display codes. Copy them for 29 or pack BGRA through a private
   UNORM array for 91. Neither path applies a second transfer curve.
 * Unknown projects and producers without opt-in still require 28. An unsupported
@@ -205,7 +210,7 @@ space, the ordered `xrEnumerateSwapchainFormats` list and the actual
   At that stage -8 means conversion setup was unavailable. Check feature
   level 10+, deferred context support and the system D3DCompiler_47 DLL.
 * Check for `Submitted` after the callback. For paths requiring a draw,
-  a missing shader-resource bind on either eye causes `WriteFailed` and an empty end. Capture the first
+  an eye without shader-resource binding uses a private sampling texture. Capture the first
   failure and all four cleanup results. Do not infer color accuracy from
   successful projection.
 
