@@ -190,9 +190,9 @@ internal readonly record struct AdapterLaunch(string? Route, string? InputsSha25
     internal const string MonoCandidate = "mono_candidate";
     internal const string Il2CppCandidate = "il2cpp_candidate";
     internal const string MonoProduct = "BepInEx_win_x64_5.4.23.5";
-    internal const string Il2CppProduct = "BepInEx_UnityIL2CPP_win_x64_6.0.0-be.794+54792c7";
+    internal const string Il2CppProduct = "UGEVR_IL2CPP_native_x64";
     internal const string MonoPinned = "mono_pinned";
-    internal const string Il2CppPinned = "diagnostic_pins_only"; // schema v1 loader evidence
+    internal const string Il2CppNative = "il2cpp_native";
     internal static bool ValidFingerprint(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
 
     // A receipt identifies a previous inspection. Only a current inventory can
@@ -200,18 +200,16 @@ internal readonly record struct AdapterLaunch(string? Route, string? InputsSha25
     static string? Identity(string? route, string? hash) =>
         route is MonoCandidate or Il2CppCandidate && ValidFingerprint(hash) ? hash : null;
     internal bool IsIl2Cpp => Route == Il2CppCandidate;
-    internal string? PinnedState => Route switch
+    internal string? Pin => (Route, LoaderState) switch
     {
-        MonoCandidate => MonoPinned,
-        Il2CppCandidate => Il2CppPinned,
+        (MonoCandidate, "absent" or MonoPinned) or (Il2CppCandidate, Il2CppCandidate or Il2CppNative) =>
+            Identity(Route, InputsSha256),
         _ => null
     };
-    internal string? Pin => LoaderState != null && (LoaderState == "absent" || LoaderState == PinnedState)
-        ? Identity(Route, InputsSha256) : null;
     internal string IntendedProduct => Pin == null ? "unavailable" : IsIl2Cpp ? Il2CppProduct : MonoProduct;
     internal string LoaderPrefix => IsIl2Cpp ? "IL2CPP loader" : "Loader";
     internal string Refusal => Identity(Route, InputsSha256) != null
-        ? $"{LoaderPrefix} preflight refused ({LoaderState ?? "incomplete"}). Use a clean copy or the matching pinned x64 loader. Do not mix loaders."
+        ? $"{LoaderPrefix} preflight refused ({LoaderState ?? "incomplete"}). Use a clean copy or a compatible installation. Leave existing loaders intact."
         : Route is null or MonoCandidate or Il2CppCandidate
             ? "Launch requires a complete player and adapter inspection."
             : $"Adapter preflight refused ({Route}). {NextStep ?? "Review the inspection report."}";

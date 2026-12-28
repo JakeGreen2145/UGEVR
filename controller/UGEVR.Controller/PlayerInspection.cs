@@ -62,6 +62,10 @@ internal sealed class PlayerFileReader(FileStream file, InspectionBudget budget,
             : Ascii.Equals(name, Il2CppModules.GcHandleFree) ? Il2CppModules.GcHandleFree : null,
         21 => name.SequenceEqual("mono_jit_init_version"u8) ? "mono_jit_init_version"
             : Ascii.Equals(name, Il2CppModules.RuntimeInvoke) ? Il2CppModules.RuntimeInvoke : null,
+        16 => name.SequenceEqual("UgevrIl2CppProxy"u8) ? "UgevrIl2CppProxy" : null,
+        15 => name.SequenceEqual("UgevrIl2CppTick"u8) ? "UgevrIl2CppTick"
+            : name.SequenceEqual("VR_InitInternal"u8) ? "VR_InitInternal" : null,
+        29 => name.SequenceEqual("UgevrIl2Cpp_RenderStereoFrame"u8) ? "UgevrIl2Cpp_RenderStereoFrame" : null,
         _ => null
     };
     internal static bool PipelineName(string name) => name is "Unity.RenderPipelines.Universal.Runtime" or "Unity.RenderPipelines.HighDefinition.Runtime" or "Unity.RenderPipelines.Core.Runtime";
@@ -146,7 +150,7 @@ internal sealed class PlayerFileReader(FileStream file, InspectionBudget budget,
         if (end < 0) throw new InspectionRefusal("export_name_bound_or_encoding");
         for (int i = 0; i < end; ++i)
             if (span[i] > 127) throw new InspectionRefusal("export_name_bound_or_encoding");
-        if (end < 9 || end > 21) return null;
+        if (end < 9 || end > 29) return null;
         return MatchExportMarker(span[..end]);
     }
     string[] Exports(PEHeaders h)
@@ -432,7 +436,6 @@ internal sealed partial class PlayerInspection
                 foreach (string path in new[] { "MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll", "MonoBleedingEdge/EmbedRuntime/mono-2.0-sgen.dll", "Mono/EmbedRuntime/mono.dll", "Mono/mono.dll" }) Inspect(path, "mono_runtime_candidate");
                 foreach (string path in new[] { "winhttp.dll", "version.dll", "dxgi.dll", "d3d11.dll", "winmm.dll", "UnityVRRenderBridge.dll", "BepInEx/core/BepInEx.dll", "BepInEx/core/BepInEx.Preloader.dll", "BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll", "MelonLoader/MelonLoader.dll" }) Inspect(path, "loader_or_deployment_inventory");
                 foreach (string path in new[] { "doorstop_config.ini", "BepInEx/config/dev.codex.unityvrinjector.cfg" }) Inspect(path, "loader_or_deployment_inventory", "bytes");
-                product = ReadProduct();
                 if (data != null)
                 {
                     Inspect(data + "/il2cpp_data/Metadata/global-metadata.dat", "il2cpp_metadata_candidate", "il2cpp");
@@ -441,8 +444,11 @@ internal sealed partial class PlayerInspection
                     foreach (string path in Entries(Path.Combine(root, data, "Managed")))
                         if (string.Equals(Path.GetExtension(path), ".dll", StringComparison.OrdinalIgnoreCase)) Inspect(Relative(path), "managed_inventory");
                 }
+                product = ReadProduct(gameAssembly.IsNativeX64Dll && Il2CppPreflight.Describe(artifacts)?.SupportsDirectPlayer == true);
                 if (gameAssembly.State == "observed")
                 {
+                    foreach (string path in NativePayload.Keys.Where(path => path != "version.dll"))
+                        Inspect(path, "il2cpp_native_runtime_candidate");
                     foreach (string dll in Il2CppNativeRuntimeFileNames)
                         Inspect(Il2CppPluginDirectoryPrefix + dll, "il2cpp_native_runtime_candidate");
                     if (data != null)
@@ -471,6 +477,9 @@ internal sealed partial class PlayerInspection
         bool mainOk = selected?.State == "observed" && selected.Pe != null;
         bool complete = discoveryComplete && artifacts.All(a => a.State is "observed" or "absent");
         Adapter = EngineAdapterFacts.Describe(artifacts, selected?.Pe, complete, mono, preflight, architectureConflict, versionConflict, conflict, product.State);
+        bool observedLoader = product.State is not ("absent" or AdapterLaunch.Il2CppCandidate) ||
+            loaders.Length != 0 || preflight?.UnhollowerFiles.Length > 0 ||
+            artifacts.Any(a => a.Path == Il2CppPreflight.Host && a.State != "absent");
         var report = new
         {
             SchemaVersion = 1, Command = "inspect", State = mainOk && discoveryComplete ? "completed" : "refused", InstallationRoot = root,
@@ -481,7 +490,7 @@ internal sealed partial class PlayerInspection
             Unity = new { Interpretation = !discoveryComplete ? "unknown_incomplete_inventory" : engine ? "unity_content_candidate" : "unconfirmed", RuntimeUnityVersion="unobserved", VersionState = versionConflict ? "conflicting_version_evidence" : families.Length == 1 ? "version_family_evidence" : "unknown", VersionFamily = !versionConflict&&families.Length == 1 ? families[0] : null, VersionEvidence = versions },
             Backend = new { Interpretation = !discoveryComplete ? "unknown_incomplete_inventory" : architectureConflict ? "ambiguous_architecture_evidence" : mono && il2cpp ? "ambiguous_mono_and_il2cpp_content" : mono ? "mono_content_candidate" : il2cpp ? "il2cpp_content_candidate" : "unknown", ArchitectureConflict=architectureConflict, MonoExportEvidence = mono, Il2CppExportAndHeaderEvidence = il2cpp, CallableImplementations = "unobserved" },
             Pipeline = new { ActivePipeline = "unknown", RetainedArtifacts = pipeline, AbsenceProvesBuiltIn = false },
-            Loader = new { Interpretation = conflict ? "potential_loader_conflict" : product.State != "absent" || loaders.Length != 0 ? "present_unverified" : "no_known_artifacts_observed", Compatibility = "unknown", Adapter.Launch.IntendedProduct, Product = product, Files = loaders },
+            Loader = new { Interpretation = conflict ? "potential_loader_conflict" : observedLoader ? "present_unverified" : "no_known_artifacts_observed", Compatibility = "unknown", Adapter.Launch.IntendedProduct, Product = product, Files = loaders },
             ActiveGraphicsApi = "unknown", VrRuntimeState = "unobserved", Artifacts = artifacts, Issues = issues.Distinct().Order(StringComparer.Ordinal).ToArray(),
             StartupRoute=selected?.Pe?.Managed?.IlOnly==true?"managed_launcher_requires_separate_validation":selected?.Pe?.Machine!="x64"?"not_current_x64_startup_route":"unvalidated_x64_file_candidate",
             NextSteps = new[] { "Use file evidence to select a separately validated adapter; no supported-player verdict is made.", "Resolve inaccessible/refused/conflicting observations before relying on a complete inventory.", "Validate exact engine/backend/pipeline, graphics, loader ownership and recurring callbacks in a separately authorized runtime probe." },

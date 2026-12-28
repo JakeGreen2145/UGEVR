@@ -53,6 +53,8 @@ static class DesktopFormsSmoke
                     ExerciseSelectedProfile(Path.Combine(root.FullName, "selected-profile"));
                     return;
                 }
+                await ExerciseLaunchChoices(Path.Combine(root.FullName, "launch-choices"));
+                if (args is ["--launch-choices-only"]) return;
                 await ExerciseDeploymentRecovery(root.FullName, exe);
                 await Exercise(root.FullName, exe);
                 await ExercisePreflightRetry(Path.Combine(root.FullName, "retry"), exe);
@@ -67,16 +69,18 @@ static class DesktopFormsSmoke
                 }
                 uint gdiAfterFirstBatch = GetGuiResources(process.Handle, 0);
                 uint userAfterFirstBatch = GetGuiResources(process.Handle, 1);
+                Console.WriteLine($"Resources GDI {gdi} to {gdiAfterFirstBatch}, USER {user} to {userAfterFirstBatch}");
                 Check(gdiAfterFirstBatch <= gdi, "GDI handle count grew after form disposal");
-                Check(userAfterFirstBatch <= user + 2, "USER handle count grew per cycle after form disposal");
+                Check(userAfterFirstBatch <= user, "USER handle count grew per cycle after form disposal");
                 for (int repeat = 0; repeat < 3; repeat++)
                 {
                     await Exercise(root.FullName, exe);
                     ExercisePlanTheme(anchor);
                 }
+                Console.WriteLine($"Final GDI {GetGuiResources(process.Handle, 0)}, USER {GetGuiResources(process.Handle, 1)}");
                 Check(GetGuiResources(process.Handle, 0) <= gdi, "GDI handle count grew after repeated form disposal");
-                Check(GetGuiResources(process.Handle, 1) <= userAfterFirstBatch, "USER handle count grew after form disposal");
-                Console.WriteLine("PASS no GDI or USER handle growth after three repeated launcher, review and saved-plan cycles");
+                Check(GetGuiResources(process.Handle, 1) <= user, "USER handle count grew after form disposal");
+                Console.WriteLine("PASS no GDI or USER handle growth after six repeated launcher, review and saved-plan cycles");
                 ExerciseSelectedProfile(Path.Combine(root.FullName, "selected-profile"));
                 ExerciseMenuConsent(root.FullName);
                 await ExerciseDesktopText(Path.Combine(root.FullName, "text-size"), preferences);
@@ -94,6 +98,112 @@ static class DesktopFormsSmoke
         return 0;
     }
 
+    static async Task ExerciseLaunchChoices(string root)
+    {
+        Directory.CreateDirectory(root);
+        string path = Path.Combine(root, "Player.exe");
+        File.Copy(Path.Combine(AppContext.BaseDirectory, "UGEVR.Controller.exe"), path);
+        string build = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(path)));
+        var library = new DesktopLibraryStore(Path.Combine(root, "Frontend", "library.json"));
+        string xboxId = "assigned:" + Guid.NewGuid().ToString("D");
+        var game = library.Select(path, true, xboxId, Frontend.DesktopLibrary.SavedStore("Xbox"));
+        Check(library.Read().Games.Single().GameId == xboxId, "Xbox selection preserves the readable library and profile ID");
+        var profiles = Path.Combine(root, "profiles");
+        var store = new ProfileStore(profiles, game.GameId);
+        string alternate = Guid.NewGuid().ToString("D");
+        void Install(string folder, string id, string scale)
+        {
+            string shared = Path.Combine(new ProfileStore(folder, game.GameId).GameDirectory, "shared");
+            Directory.CreateDirectory(shared);
+            FlatYaml.Write(Path.Combine(shared, "profile.yaml"), new()
+            {
+                ["schema_version"] = "1", ["game_id"] = game.GameId, ["profile_id"] = id, ["build_sha256"] = build
+            });
+            File.WriteAllText(Path.Combine(shared, "config.txt"), $"[Tracking]\nUnitsPerMeter={scale}\n");
+        }
+        Install(profiles, Guid.NewGuid().ToString("D"), "1");
+        string source = Path.Combine(root, "source");
+        Install(source, alternate, "2");
+        var folder = Directory.CreateDirectory(Path.Combine(store.GameDirectory, "shared-alternates"));
+        var command = new ProcessStartInfo("dotnet") { UseShellExecute = false, CreateNoWindow = true };
+        foreach (var argument in new[] { Path.Combine(AppContext.BaseDirectory, "UGEVR.Controller.dll"), "profile", "export",
+            "--game-id", game.GameId, "--storage-root", source, "--build-sha256", build,
+            "--archive", Path.Combine(folder.FullName, alternate + ".zip") })
+            command.ArgumentList.Add(argument);
+        using var child = Process.Start(command)!;
+        await child.WaitForExitAsync();
+        Check(child.ExitCode == 0, "controller exports a compatible settings package");
+
+        static void Choose(ComboBox box, int index)
+        {
+            box.SelectedIndex = index;
+            typeof(ComboBox).GetMethod("OnSelectionChangeCommitted", BindingFlags.Instance | BindingFlags.NonPublic)!
+                .Invoke(box, [EventArgs.Empty]);
+        }
+        using (var form = new Frontend.DesktopLibrary(root))
+        {
+            form.Show();
+            Click(form, "Play");
+            var controls = Descendants(form).ToArray();
+            ComboBox Choice(string name) => controls.OfType<ComboBox>().Single(box => box.AccessibleName == name);
+            var picker = Choice("Launch profile");
+            var turn = Choice("Turning mode");
+            var move = Choice("Movement reference");
+            var help = (ToolTip)form.GetType().GetField("help", BindingFlags.Instance | BindingFlags.NonPublic)!.GetValue(form)!;
+            Check(help.GetToolTip(picker) == "" && help.GetToolTip(turn)!.Length > 0 && help.GetToolTip(move)!.Length > 0,
+                "only the individual comfort settings have help");
+            await Until(() => controls.OfType<Label>().Any(c => c.Text.Contains("Needs attention")), "unsupported route");
+            Check(!turn.Enabled && !move.Enabled, "unsupported routes cannot edit comfort");
+            using var supported = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new
+            {
+                evidence_complete = true, selected_executable = new { sha256 = build },
+                engine_adapter = new { route = "mono_candidate", inputs_sha256 = build, next_step = "Check startup" }
+            }));
+            form.PresentInspection(supported.RootElement);
+            Check(turn.Enabled && move.Enabled, "motion route enables comfort settings");
+            Choose(turn, turn.Items.IndexOf("Snap"));
+            Choose(move, move.Items.IndexOf("Left controller"));
+            var saved = store.Resolve(null, build);
+            Check(saved.Values["Motion.Turn"].Value == "snap" && saved.Values["Motion.Movement"].Value == "left",
+                "comfort saves real controller settings");
+            Check(picker.Enabled && picker.Items.Count == 2, "alternate launch profile available");
+            foreach (bool accept in new[] { false, true })
+            {
+                bool reviewed = false;
+                using var timer = new System.Windows.Forms.Timer { Interval = 25 };
+                timer.Tick += (_, _) =>
+                {
+                    var dialog = Application.OpenForms.Cast<Form>().SingleOrDefault(window => window.Owner == form);
+                    if (dialog == null) return;
+                    reviewed = Descendants(dialog).OfType<TextBox>().Any(box => box.Text.Contains(alternate) &&
+                        box.Text.Contains("UnitsPerMeter=2"));
+                    dialog.DialogResult = reviewed && accept ? DialogResult.OK : DialogResult.Cancel;
+                };
+                timer.Start();
+                Choose(picker, 1);
+                await Until(() => picker.Enabled, "reviewed profile choice");
+                Check(reviewed && picker.SelectedIndex == (accept ? 1 : 0), "profile change requires a complete review");
+            }
+        }
+        using var reopened = new Frontend.DesktopLibrary(root);
+        reopened.Show();
+        Click(reopened, "Profiles");
+        var selection = Descendants(reopened).OfType<ComboBox>().Single(c => c.AccessibleName == "Launch profile");
+        var restored = store.Resolve(null, build);
+        Check(selection.SelectedIndex == 1 && restored.Metadata["shared_alternate"] == alternate &&
+            restored.Values["Tracking.UnitsPerMeter"].Value == "2" && restored.Values["Motion.Turn"].Value == "snap",
+            "reopening restores the selected alternate with personal settings");
+        using var plan = new DesktopSavedPlan();
+        await plan.ApplyConfirmed(() => Task.FromException<string?>(new KeyNotFoundException("executable")), true);
+        Check(plan.Text.Contains("unconfirmed") && !plan.Text.Contains("acknowledged"), "missing identity cannot confirm live apply");
+        await plan.ApplyConfirmed(() => Task.FromResult<string?>(null), false);
+        Check(plan.Text.Contains("unconfirmed"), "a pending command cannot confirm live apply");
+        await plan.ApplyConfirmed(() => Task.FromResult<string?>("3"), true);
+        Check(plan.Text.Contains("revision 3") && plan.Text.Contains("remain saved for next launch"),
+            "a live acknowledgment leaves independent restart changes pending");
+        Console.WriteLine("PASS pre-launch comfort, controller review, cancellation, profile persistence and live receipt handling");
+    }
+
     static void ExercisePlanTheme(Form owner)
     {
         Exception? failure = null;
@@ -109,7 +219,7 @@ static class DesktopFormsSmoke
                 Check(cancel.Focused && prompt.SelectNextControl(cancel, true, true, true, false) && apply.Focused,
                     "saved-plan confirmation opens on Cancel and tabs to Apply live");
                 if (!SystemInformation.HighContrast)
-                    Check(apply.BackColor == Color.FromArgb(255, 164, 104), "Apply live uses the orange primary accent");
+                    Check(apply.BackColor == Color.FromArgb(255, 145, 85), "Apply live uses the orange primary accent");
             }
             catch (Exception error) { failure = error; }
             finally { prompt.DialogResult = DialogResult.Cancel; }
@@ -182,13 +292,15 @@ static class DesktopFormsSmoke
             reopened.Show();
             Check(reopened.Font.SizeInPoints > Control.DefaultFont.SizeInPoints, "larger text survives reopening");
             CheckLayout(reopened);
+            Click(reopened, "Play");
+            CheckLayout(reopened);
             foreach (var button in reopened.Controls.OfType<FlowLayoutPanel>().SelectMany(panel => panel.Controls.OfType<Button>()))
                 if (button.Visible) Check(button.Parent!.ClientRectangle.Contains(button.Bounds),
                     $"header action {button.Text} remains fully visible ({button.Bounds} in {button.Parent.ClientRectangle})");
             var export = Descendants(reopened).OfType<Button>().Single(button => button.Text == "Export support bundle");
             var spectator = Descendants(reopened).OfType<ComboBox>().Single(box => box.AccessibleName == "Spectator mode");
-            Check(!export.Enabled && export.Parent!.ClientRectangle.Contains(export.Bounds) &&
-                spectator.Parent!.ClientRectangle.Contains(spectator.Bounds), "session controls are visible and export requires a session");
+            Check(spectator.Visible && !export.Enabled && !export.Visible &&
+                spectator.Parent!.ClientRectangle.Contains(spectator.Bounds), $"spectator {spectator.Bounds} fits in {spectator.Parent!.ClientRectangle} and export requires a session");
             Check(spectator.Enabled && spectator.AccessibleDescription!.Contains("restarting"),
                 "spectator control discloses restart");
             spectator.SelectedItem = "Right flipped";
@@ -250,7 +362,8 @@ static class DesktopFormsSmoke
         {
             recovery.Show();
             Check(recovery.Font.SizeInPoints == Control.DefaultFont.SizeInPoints, "malformed preferences fall back to default");
-            Descendants(recovery).OfType<Button>().Single(button => button.Text == "&Reset text size").PerformClick();
+            Click(recovery, "&Larger text");
+            Click(recovery, "&Reset text size");
             Check(File.ReadAllText(config).Contains("default", StringComparison.Ordinal) &&
                   File.ReadAllText(console) == consoleOptions, "reset repairs the text choice and preserves console preferences");
         }
@@ -354,7 +467,7 @@ static class DesktopFormsSmoke
             Check(!launch.Enabled && !Message("Temporary setup restored"), "conflict cannot be presented as clean exit");
             Receipt("restored");
             await Until(() => launch.Enabled && Message("No VR session"), "manual restoration unlocks fresh review");
-            Check(Message("OpenVR initialization failed: 216"), "cleanup retains the original VR startup diagnostic");
+            Check(Descendants(form).Any(c => c.Text.Contains("OpenVR initialization failed: 216")), "cleanup retains the original VR startup diagnostic");
         }
         saved.Remove("failure_kind");
         saved.Remove("initialization_error");
@@ -385,6 +498,7 @@ static class DesktopFormsSmoke
             form.Show();
             await Until(() => Descendants(form).OfType<Button>().Any(b => b.Text == "Artwork"), "recovery tile");
             Descendants(form).OfType<Button>().Single(b => b.Text == "Artwork").PerformClick();
+            Click(form, "Launch in VR");
             await Until(() => reviewed, $"fresh review after manual restoration, remembered={remembered}");
             Check(FlatYaml.Read(session)["cleanup_complete"] == "false", "relaunch preserves the original crash record");
         }
@@ -450,7 +564,39 @@ static class DesktopFormsSmoke
         Check(tile.Focus() && tile.Focused, "tile can receive keyboard focus");
         SendMessage(tile.Handle, 0x0100, (nint)Keys.Space, 1);
         SendMessage(tile.Handle, 0x0101, (nint)Keys.Space, unchecked((nint)0xC0000001));
-        await Until(() => reviews == 1 && tile.Focused, "focus restoration after cancel");
+        var launch = buttons.Single(button => button.Text == "Launch in VR");
+        Check(reviews == 0 && launch.Visible && launch.Focused, "tile opens Play and focuses launch without starting a review");
+        Click(form, "Details");
+        var details = Descendants(form).OfType<TextBox>().Single(box => box.AccessibleName == "Technical details");
+        Check(details.Visible && details.Text.Contains(executable), "Details discloses the selected executable");
+        Click(form, "Hide Details");
+        Click(form, "View settings");
+        Check(Descendants(form).OfType<Label>().Any(c => c.Visible && c.Text == "Stored camera position 1"),
+            "Play expands read-only settings");
+        var summary = Descendants(form).OfType<Label>().Single(c => c.Text == "World scale");
+        Check(summary.Focus() && summary.Focused && summary.AccessibleDescription!.Contains("world feels"),
+            "read-only setting help is keyboard reachable");
+        Click(form, "Profiles");
+        Check(buttons.Single(b => b.Text == "Edit profile").Visible && !launch.Visible, "Profiles opens in the shell");
+        Check(Frontend.DesktopProfiles.Operations.All(name => buttons.Any(button => button.Text == name && button.Visible)),
+            "all package commands are available from Profiles");
+        Click(form, "Play");
+        Click(form, "Switch game");
+        Check(tile.Focused, "returning to Library restores focus to the selected game");
+        var search = Descendants(form).OfType<TextBox>().Single(box => box.AccessibleName == "Search games");
+        search.Text = "ART";
+        Check(tile.Visible && !buttons.Single(b => b.Text == "Missing").Visible, "case insensitive game filter");
+        Click(form, "Manual");
+        Check(!tile.Visible, "store and search filters intersect");
+        Click(form, "Steam");
+        Check(tile.Visible, "Steam filter restores the tile");
+        search.Text = "";
+        Click(form, "All");
+        Click(form, "Play");
+        launch.Focus();
+        SendMessage(launch.Handle, 0x0100, (nint)Keys.Space, 1);
+        SendMessage(launch.Handle, 0x0101, (nint)Keys.Space, unchecked((nint)0xC0000001));
+        await Until(() => reviews == 1 && launch.Focused, "focus restoration after cancel");
         if (modalFailure != null) throw modalFailure;
         Check(!Directory.Exists(Path.Combine(root, "sessions")), "cancelled review created no session");
         using (var profiles = new Frontend.DesktopProfiles(new LibraryGame(executable, "steam:100"), build, Path.Combine(root, "profiles")))
@@ -504,8 +650,10 @@ static class DesktopFormsSmoke
         var tile = buttons.Single(button => button.Text == "Artwork");
         var retryButton = buttons.Single(button => button.Text == "Retry preflight");
         tile.PerformClick();
+        Click(form, "Launch in VR");
         await Until(() => retryButton.Visible && retryButton.Enabled, "explicit retry after refusal");
         Check(!buttons.Single(button => button.Text == "Launch in VR").Enabled, "normal launch is replaced by retry");
+        Click(form, "Library");
         tile.PerformClick();
         Check(attempts.Count == 1, "reselecting the game must not retry");
         retryButton.PerformClick();
@@ -539,9 +687,11 @@ static class DesktopFormsSmoke
         foreach (var (tile, game, value) in new[]
             { (tiles[0], first, "11,0,0"), (tiles[1], second, "22,0,0"), (tiles[0], first, "11,0,0") })
         {
+            Click(form, "Library");
             tile.PerformClick();
+            Click(form, "Launch in VR");
             Check(attempts.Last() == (game.Executable, game.GameId), "switch passes the current executable and game ID");
-            Check(Descendants(form).OfType<Label>().Any(label => label.Text.StartsWith(game.Executable)),
+            Check(Descendants(form).OfType<TextBox>().Any(label => !label.Visible && label.Text.StartsWith(game.Executable)),
                 "selection identifies which copy of the executable is current");
             Exception? failure = null;
             form.BeginInvoke(() =>
@@ -599,8 +749,24 @@ static class DesktopFormsSmoke
                     Check(!plan.ShowResult(preview, view, snapshot, now, changes => { prompt = changes; return false; }) &&
                         prompt != null && prompt.Contains("Game units per meter: 1 → 2") && prompt.Contains("Camera slot: custom → 0"),
                         "cancel shows all proposed changes and refuses live apply");
-                    Check(plan.Text.Contains("Live (applies immediately)") && plan.Text.Contains("Current session 1 | Saved for live apply 2"),
+                    Check(plan.Text.Contains("Live (requires runtime acknowledgment)") && plan.Text.Contains("Current session 1 | Saved for live apply 2"),
                         "saved plan displays the current session value beside the saved live value");
+                    var split = new Dictionary<string, string>(preview)
+                    {
+                        ["current_Motion_Turn"] = "snap", ["desired_Motion_Turn"] = "smooth",
+                        ["Motion_Turn_pending"] = "true", ["Motion_Turn_apply"] = "live",
+                        ["current_Tracking_CameraPreset1"] = "0,0,0", ["desired_Tracking_CameraPreset1"] = "1,0,0",
+                        ["Tracking_CameraPreset1_pending"] = "true", ["Tracking_CameraPreset1_apply"] = "restart",
+                        ["restart_fields"] = "Tracking.CameraPreset1"
+                    };
+                    Check(plan.ShowResult(split, view, snapshot, now, changes =>
+                        changes.Contains("Motion.Turn: snap → smooth") &&
+                        changes.Contains("excluded from live apply): Tracking.CameraPreset1")),
+                        "the controller can separate live motion from saved camera positions");
+                    split["operation_result"] = "restart_required";
+                    Check(!plan.ShowResult(split, view, snapshot, now, UnexpectedPrompt) &&
+                        plan.Text.Contains("whole saved plan") && !plan.Text.Contains("Saved for live apply"),
+                        "the same fields remain entirely pending if the controller requires restart");
                     Check(!plan.ShowResult(preview, view, snapshot, now.AddSeconds(11), UnexpectedPrompt),
                         "expired evidence cannot prompt for live apply");
                     Check(!plan.ShowResult(preview, view, snapshot, now, _ =>
@@ -689,6 +855,7 @@ static class DesktopFormsSmoke
                 catch (Exception error) { failure = error; }
                 finally { dialog?.Close(); }
             });
+            Click(form, "Profiles");
             edit.PerformClick();
             if (failure != null) throw failure;
         }
@@ -802,13 +969,24 @@ static class DesktopFormsSmoke
         var buttons = Descendants(form).OfType<Button>().ToArray();
         var targetTile = buttons.Single(button => button.Text == title);
         targetTile.PerformClick();
+        Click(form, "Launch in VR");
+        Click(form, "Library");
         buttons.Single(button => button.Text == "Other").PerformClick();
+        Click(form, "Launch in VR");
+        Click(form, "Library");
         targetTile.PerformClick();
         Check(reviews == 2, "switching back does not silently retry a refused launch");
         buttons.Single(button => button.Text == "Retry preflight").PerformClick();
         if (failure != null) throw failure;
         Check(reviews == 3 && !Directory.Exists(Path.Combine(root, "sessions")), "explicit fresh retry leaves no fixture session");
         Console.WriteLine($"PASS desktop {title} consent eligibility, switching, and fresh retry");
+    }
+
+    static void Click(Form form, string name)
+    {
+        var button = Descendants(form).OfType<Button>().Single(b => b.Text == name);
+        Check(button.Visible && button.Enabled, name + " is actionable");
+        button.PerformClick();
     }
 
     static void CheckLayout(Form form)

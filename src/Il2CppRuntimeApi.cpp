@@ -173,6 +173,7 @@ Il2CppRuntimeStatus Il2CppRuntimeApi::Initialize(HMODULE gameAssemblyModule) noe
     RecomputeCapabilities();
 
     if (!exports_.domain_get) {
+        Reset();
         return Il2CppRuntimeStatus::MissingExport;
     }
 

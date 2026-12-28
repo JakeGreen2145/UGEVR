@@ -21,9 +21,11 @@ The default is nested YAML 1.2 with JSON-quoted strings. `--format json` seriali
 
 The inspector checks public types, calling convention, parameter types and return type using metadata. It does not invoke these methods. Missing declarations indicate a gap in this route. They do not prove stripping or rule out other adapters. `mono_wrappers` and `interop_wrappers` list their sources separately. An interop DLL cannot supply missing game-owned methods. Native export markers, AOT implementations and native callability remain distinct observations.
 
-Read `engine_adapter.il2_cpp.native_runtime_readiness` for missing direct-call exports, shipped XR plugin conflicts and detected x64 runtime DLLs. The `ready` state means the required direct-icall exports, metadata and x64 native stereo runtime were observed without shipped XR plugin conflicts. The schema v1 `live_retail_confirmation_required` field remains false.
+Read `engine_adapter.il2_cpp.native_runtime_readiness` for missing direct-call exports, detected runtime DLLs and `shipped_xr_plugins`. Shipped OpenXR and OpenVR binaries are advisory. The native player checks Unity's active XR device and the XR Management active loader when those APIs are available. It refuses a second VR session if either is active. Stripped APIs can limit that check.
 
-When GameAssembly, global metadata or a BepInEx IL2CPP host is present, `engine_adapter.il2_cpp` separates the native export pair, metadata file state and header version from loader pin evidence. The nested `launch_supported` field mirrors the shared launch decision for an `il2cpp_candidate`. A missing native runtime can come from the supplied payload. Architecture, inventory, version, backend and loader conflicts still block launch. Inspection compares eight binary SHA-256 values from BepInEx Unity.IL2CPP win-x64 6.0.0-be.794+54792c7. `missing_loader_files` lists absent files. `unverified_loader_files` includes changed, unreadable or uninspected files. Empty lists cannot confirm the full package, configuration, interop generation, opt-in or callback delivery.
+The nested `il2_cpp.launch_supported` mirrors the shared decision for an `il2cpp_candidate`. It requires the direct-call exports and metadata, compatible architecture, a complete inventory, and an eligible loader state. The controller checks the actual native payload separately. A `ready` runtime inventory cannot prove that a game calls the loader, that the render pipeline supports camera rendering, or that a headset will receive frames.
+
+The eight binary hashes for BepInEx Unity.IL2CPP win-x64 6.0.0-be.794+54792c7 remain diagnostic. `missing_loader_files` lists absent files and `unverified_loader_files` lists changed, unreadable or uninspected files. The native payload runs without BepInEx, CoreCLR or Il2CppInterop in the player process.
 
 | Refusal | Next action |
 | --- | --- |
@@ -32,7 +34,7 @@ When GameAssembly, global metadata or a BepInEx IL2CPP host is present, `engine_
 | `il2cpp_exports_unavailable` or `il2cpp_unconfirmed` | Verify the original GameAssembly and metadata together. Filenames alone cannot identify the backend. |
 | `backend_conflict` | Select a clean build. Partial IL2CPP files or a hosted IL2CPP loader also prevent automatic Mono selection. |
 | `loader_conflict` | Review the loader installation. An interop CoreModule or Il2CppInterop dependency without its IL2CPP host blocks Mono deployment. Shared proxy, Harmony, CoreCLR and generic BepInEx files alone do not identify IL2CPP. |
-| `il2cpp_host_unavailable` | Read the specific export, shipped XR or loader conflict in `next_step`. Leave existing loaders intact. |
+| `il2cpp_host_unavailable` | Check missing native exports, refused artifacts and version conflicts. Leave existing loaders intact. |
 
 The optional `engine_adapter.openxr_scheduler` field reports the [D3D11 scheduler](openxr-d3d11-scheduler.md) declarations separately. It requires one game-owned CoreModule for attribution. The inspector looks for public instance `void UnityEngine.Rendering.CommandBuffer.IssuePluginEventAndData(IntPtr, int, IntPtr)` and public static `void UnityEngine.Graphics.ExecuteCommandBuffer(CommandBuffer)` using that same local buffer type. Missing or ambiguous evidence leaves the OpenVR route decision unchanged. Both declarations still require runtime verification.
 
@@ -65,12 +67,12 @@ evidence. The loader inventory is independent of this backend decision.
   Doorstop version and configuration, and all core DLL hashes from the
   pinned release. The launch payload also needs the UnityVRInjector
   assembly. This identity check does not authenticate arbitrary plugin code.
-* For a clean `il2cpp_candidate` with required direct-icall exports and no
-  shipped XR conflict, `loader.intended_product` is
-  `BepInEx_UnityIL2CPP_win_x64_6.0.0-be.794+54792c7` when the loader state is
-  `absent` or `diagnostic_pins_only`. `unhollower_files` reports paths from the
-  older pre.1 layout; those files block automatic selection and cannot be mixed
-  with Il2CppInterop.
+* For `il2cpp_candidate`, the intended product is `UGEVR_IL2CPP_native_x64`.
+  The loader product state is `il2cpp_candidate` for a clean player or a
+  recognized BepInEx 6 IL2CPP or Unhollower host, and `il2cpp_native` for
+  the UGEVR version proxy. The launcher verifies the selected payload and
+  deployment scripts against the distribution manifest. It leaves existing
+  Doorstop files, managed plugins and configuration in place.
 * For `partial_or_unknown`, `mixed_or_foreign` or `incomplete`, preserve
   the existing files and inspect a clean copy. Review `missing` and
   `mismatched`. Explicit replacement options cannot bypass the product check.
@@ -85,6 +87,31 @@ artifacts retain their existing test path. The offline deployment control
 deliberately trips the executable pin before startup and checks restoration
 of every original file. It does not establish live loader initialization.
 
+### Experimental native IL2CPP sessions
+
+The desktop launcher selects `payload-il2cpp/` and requests D3D11. For
+controller launches use that directory as `--distribution-root` with
+`scripts/Deploy-Session.ps1` and `--game-arg -force-d3d11`. The deployment
+receipt covers `version.dll` beside the executable and three private files
+in `UGEVR/` (`UgevrIl2CppPlayer.dll`, `UgevrIl2CppStereoRuntime.dll` and
+`openvr_api.dll`). Conflicting files are never replaced by this route.
+
+The proxy must be loaded by the player. It starts the driver only for an
+enabled controller session, after UnityPlayer and GameAssembly load and a
+Unity window appears. The driver waits for a usable camera, checks active
+XR, and submits leased stereo textures to OpenVR on Unity's render thread.
+The controller counts pairs accepted by the compositor. Check the image
+and shutdown separately. Players that bypass the local version DLL, pump
+messages on a different thread, lack required icalls or use a pipeline
+that cannot render through `Camera.Render` may fail to start or render.
+The driver targets the Unity 2018.2 through 2023 and Unity 6 ABI families. This
+does not establish compatibility with every build or Mono feature parity.
+
+For an offline native build use `scripts/Build-Prototype.ps1 -Il2CppOnly`
+after restoring the SDK. With a Release controller build and PowerShell 7
+on PATH, run `tests/native/Il2CppPlayerContract.ps1` to exercise startup
+and cleanup against a synthetic player without starting a VR runtime.
+
 ## Discovery and limits
 
 Discovery uses the executable's parent and only its exact stem plus `_Data`, compared case-insensitively. Other adjacent `_Data` names are reported without selecting them. No drive search, process attachment or recursive tree traversal occurs. Reparse points in selected or discovered paths are refused before descending into them.
@@ -98,10 +125,10 @@ The fixed root candidates are `UnityPlayer.dll`, `GameAssembly.dll`, the Mono ru
   `UnhollowerRuntimeLib.dll` in that core directory, plus
   `BepInEx/unhollowed/UnityEngine.CoreModule.dll` and
   `Il2Cppmscorlib.dll` under both `BepInEx/unhollowed` and `BepInEx/interop`.
-  These are read as bytes for loader conflict detection.
+  The native route also checks legacy host PE metadata.
 - `BepInEx/interop/UnityEngine.CoreModule.dll` and the fixed dependency candidates `Il2CppInterop.Runtime.dll`, `Il2CppInterop.Common.dll`, `Il2CppInterop.Generator.dll`, `BepInEx.Unity.IL2CPP.dll`, `BepInEx.Core.dll` and `0Harmony.dll` under `BepInEx/core`. These six dependencies, `dotnet/coreclr.dll` and the root `winhttp.dll` are the diagnostic loader comparison set.
 
-Within the selected Data directory, discovery checks `il2cpp_data/Metadata/global-metadata.dat`, Mono runtime names under `Mono`, `Mono/EmbedRuntime` and `MonoBleedingEdge/EmbedRuntime`, then top-level `Managed/*.dll`. It does not inspect plugins or serialized scene/resource files. Inventory completeness refers only to this documented set.
+Within the selected Data directory, discovery checks `il2cpp_data/Metadata/global-metadata.dat`, Mono runtime names under `Mono`, `Mono/EmbedRuntime` and `MonoBleedingEdge/EmbedRuntime`, then top-level `Managed/*.dll`. For IL2CPP it also checks the native payload, legacy native modules under `BepInEx/plugins/UnityVRInjector`, and UnityOpenXR, openxr_loader and openvr_api DLLs under `Plugins/` and `Plugins/x86_64/`. It does not inspect serialized scenes or resources. Inventory completeness refers only to this documented set.
 
 The report exposes these fixed bounds:
 

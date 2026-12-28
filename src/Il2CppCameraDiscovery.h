@@ -87,7 +87,8 @@ public:
     // Auto-detects Unity 2018-2023 direct icalls vs Unity 6000 _Injected marshalled icalls.
     Il2CppRuntimeStatus Initialize(
         Il2CppRuntimeApi& runtimeApi,
-        size_t arrayDataOffset = kDefaultArrayDataOffset) noexcept;
+        size_t arrayDataOffset = kDefaultArrayDataOffset,
+        bool readInjectedNames = true) noexcept;
 
     void Reset() noexcept;
 

@@ -38,7 +38,7 @@ games need only the process checks. A fresh launch review leaves the old session
 
 An existing pinned Mono installation uses **Launch in VR** with no deployment.
 A standalone build with `-p:UgevrDesktop=true` can use prepared games. It needs the
-extracted package layout to set up a clean game. For IL2CPP, prepare the pinned loader and native stereo runtime separately. The desktop setup package deploys Mono only.
+extracted package layout to set up a clean game. For an eligible IL2CPP player, desktop setup verifies the separate native `payload-il2cpp` directory and requests D3D11. See [native IL2CPP sessions](installed-player-inspection.md#experimental-native-il2cpp-sessions).
 
 If preflight refuses before a session is created, the library displays the reason
 and enables **Retry preflight**. Correct the reported condition, then choose

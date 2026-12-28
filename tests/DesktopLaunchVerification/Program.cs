@@ -35,12 +35,13 @@ try
     var controller = Directory.CreateDirectory(Path.Combine(package, "controller")).FullName;
     var digest = new string('a', 64);
     foreach (var (route, pinned, other) in new[] {
-        (AdapterLaunch.MonoCandidate, AdapterLaunch.MonoPinned, AdapterLaunch.Il2CppPinned),
-        (AdapterLaunch.Il2CppCandidate, AdapterLaunch.Il2CppPinned, AdapterLaunch.MonoPinned) })
+        (AdapterLaunch.MonoCandidate, AdapterLaunch.MonoPinned, AdapterLaunch.Il2CppNative),
+        (AdapterLaunch.Il2CppCandidate, AdapterLaunch.Il2CppNative, AdapterLaunch.MonoPinned) })
     {
         var prepared = new AdapterLaunch(route, digest, null, pinned);
-        Check(DesktopDeployment.Resolve(prepared, controller) == null, route + " prepared player needs no package");
-        foreach (var state in new[] { other, "partial_or_unknown", "mixed_or_foreign", "incomplete", null })
+        if (!prepared.IsIl2Cpp)
+            Check(DesktopDeployment.Resolve(prepared, controller) == null, "prepared Mono player needs no package");
+        foreach (var state in new[] { other, "diagnostic_pins_only", "partial_or_unknown", "mixed_or_foreign", "incomplete", null })
             Refuses(() => DesktopDeployment.Resolve(prepared with { LoaderState = state }, controller),
                 route + " rejects mismatched or incomplete loader " + state);
     }
@@ -48,6 +49,8 @@ try
     Refuses(() => DesktopDeployment.Resolve(clean, controller), "missing distribution cannot trigger setup");
     var manifest = new List<string> { "source_files:", "files:" };
     foreach (var item in new[] { "scripts/Deploy-Session.ps1", "scripts/Deployment-Receipt.ps1",
+        "payload-il2cpp/version.dll", "payload-il2cpp/UGEVR/UgevrIl2CppPlayer.dll",
+        "payload-il2cpp/UGEVR/UgevrIl2CppStereoRuntime.dll", "payload-il2cpp/UGEVR/openvr_api.dll",
         "payload/BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll", "payload/UnityVRRenderBridge.dll", "payload/openvr_api.dll" })
     {
         var filePath = Path.Combine(package, item);
@@ -59,6 +62,15 @@ try
     File.WriteAllLines(Path.Combine(package, "distribution.yaml"), manifest);
     Refuses(() => DesktopDeployment.Resolve(clean with { Route = AdapterLaunch.Il2CppCandidate }, controller),
         "desktop Mono payload cannot deploy to a clean IL2CPP player");
+    foreach (var state in new[] { AdapterLaunch.Il2CppCandidate, AdapterLaunch.Il2CppNative })
+    {
+        var native = new AdapterLaunch(AdapterLaunch.Il2CppCandidate, digest, null, state);
+        var launch = DesktopDeployment.Resolve(native, controller)!;
+        launch.Verify();
+        Check(launch.Arguments(path).SequenceEqual(["--game-root", root.FullName, "--distribution-root",
+            Path.Combine(package, "payload-il2cpp"), "--deployment-script", Path.Combine(package, "scripts", "Deploy-Session.ps1"),
+            "--game-arg", "-force-d3d11"]), state + " uses only the native payload and requests D3D11");
+    }
     var setup = DesktopDeployment.Resolve(clean, controller + Path.DirectorySeparatorChar)!;
     setup.Verify();
     Check(setup.Arguments(path).SequenceEqual(["--game-root", root.FullName, "--distribution-root",

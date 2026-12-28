@@ -674,6 +674,11 @@ class AdaptationRoundTrip(unittest.TestCase):
             "Motion": {
                 "Aim": "right",
                 "AimTarget": "WeaponRoot/Rifle",
+                "AutoHeldAttachment": "false",
+                "VisibleSurfaceSnapping": "true",
+                "HandBumpInteraction": "true",
+                "HandBumpHaptics": "false",
+                "HandBumpAction": "grip",
                 "Movement": "left",
                 "MoveSpeed": "3.5",
                 "Turn": "snap",

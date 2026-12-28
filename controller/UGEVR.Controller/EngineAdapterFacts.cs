@@ -115,23 +115,20 @@ internal sealed record Il2CppNativeRuntimeReadiness(
             nextStep = "Direct-icall IL2CPP runtime requires GameAssembly.dll exports: " +
                 string.Join(", ", missingExports) + ".";
         }
-        else if (shippedXr.Count > 0)
-        {
-            state = "shipped_xr_conflict";
-            nextStep = "Shipped XR plugin(s) observed (" + string.Join(", ", shippedXr) +
-                "). Isolate XR runtime conflicts and verify clean OpenVR detach before IL2CPP launch.";
-        }
         else if (!stereoDllObserved)
         {
             state = "missing_native_runtime";
             nextStep = "Deploy x64 " + PlayerInspection.Il2CppStereoRuntimeDllName +
-                " alongside the pinned IL2CPP loader before launch.";
+                " with the native IL2CPP player payload.";
         }
         else
         {
             state = "ready";
-            nextStep = "Direct-icall exports, metadata and x64 stereo runtime observed. Verify the pinned loader and stereo submission on this build.";
+            nextStep = "Direct-icall exports, metadata and x64 stereo runtime observed. Verify the native payload and test stereo output on this build.";
         }
+
+        if (shippedXr.Count > 0)
+            nextStep += " XR plugins are present on disk. The native player checks for active Unity XR at runtime.";
 
         return new(
             state,
@@ -155,6 +152,7 @@ internal sealed record Il2CppPreflight(bool ExportPairObserved, string MetadataS
     public string DiagnosticLoader => "BepInEx Unity.IL2CPP win-x64 6.0.0-be.794+54792c7";
     public bool LaunchSupported { get; internal init; }
     internal bool Candidate => ExportPairObserved && MetadataHeaderVersion.HasValue;
+    internal bool SupportsDirectPlayer => Candidate && NativeRuntimeReadiness.State is "ready" or "missing_native_runtime";
     internal static IReadOnlyDictionary<string, string> PinnedLoaderFiles => ProbeFiles;
     internal const string Host = "BepInEx/core/BepInEx.Unity.IL2CPP.dll";
     internal const string LegacyHost = "BepInEx/core/BepInEx.IL2CPP.dll";
@@ -413,15 +411,14 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
             (_, _, { MetadataHeaderVersion: not null, ExportPairObserved: false }) =>
                 ("il2cpp_exports_unavailable", "Verify the matching native GameAssembly.dll and its il2cpp_domain_get and il2cpp_runtime_invoke exports. Metadata alone cannot establish launch support."),
             (_, _, { Candidate: false }) => ("il2cpp_unconfirmed", "Verify GameAssembly.dll and global-metadata.dat belong to this player."),
-            (_, _, { UnhollowerFiles.Length: > 0 } or { PartialInterop: true }) => ("il2cpp_host_unavailable",
-                "IL2CPP launch refused (loader_conflict). Unhollower or partial interop files are present. Use a clean player copy with the pinned Il2CppInterop loader."),
-            (_, _, { NativeRuntimeReadiness.State: not ("ready" or "missing_native_runtime") }) =>
-                ("il2cpp_host_unavailable", $"IL2CPP launch refused ({il2cpp.NativeRuntimeReadiness.State}). {il2cpp.NativeRuntimeReadiness.NextStep}"),
+            (_, _, { SupportsDirectPlayer: false }) => ("il2cpp_host_unavailable",
+                $"IL2CPP launch refused ({il2cpp.NativeRuntimeReadiness.State}). {il2cpp.NativeRuntimeReadiness.NextStep}" +
+                (il2cpp.UnhollowerFiles.Length == 0 ? "" : " Unhollower cannot supply missing native exports.")),
             _ when !complete => ("incomplete_inventory", "Resolve refused, malformed or inaccessible files and inspect again."),
             _ when loaderConflict => ("loader_conflict", "Review the conflicting loaders before deployment."),
             _ when versionConflict => ("version_conflict", "Verify the player and managed assembly versions."),
             // The payload may supply the stereo DLL after inspection. Validate it before launch.
-            (_, _, not null) => (AdapterLaunch.Il2CppCandidate, "Validate pinned IL2CPP loader, x64 native stereo runtime, and clean shutdown on this exact build."),
+            (_, _, not null) => (AdapterLaunch.Il2CppCandidate, il2cpp.NativeRuntimeReadiness.NextStep),
             (_, false, _) => ("unknown", "Verify the scripting backend and select a Unity player."),
             _ when managed.Sources.Length > 1 => ("ambiguous_core", "Resolve duplicate UnityEngine.CoreModule identities."),
             _ when managed.Missing.Length > 0 => ("mono_wrapper_gap", "Check the player CoreModule for missing signatures: " + string.Join(", ", managed.Missing)),
