@@ -93,6 +93,19 @@ static class HiddenAreaMeshChecks
 
     internal static void Run(Action<bool,string> check)
     {
+        var passes = new HiddenAreaSrp.DepthPasses();
+        var forward = new object();
+        var deferred = new object();
+        passes.Track(forward, true);
+        passes.Track(deferred, true);
+        check(!passes.Take(new object()) && passes.Take(deferred) && !passes.Take(deferred),
+            "Only matching depth passes execute once, independent of order");
+        passes.Track(forward, false);
+        check(!passes.Take(forward), "A pooled pass reassigned to another camera loses eye ownership");
+        passes.Track(forward, true);
+        passes = default;
+        check(!passes.Take(forward), "Culled depth passes expire with the eye");
+
         var runtime = new Runtime();
         var target = new RenderTexture();
         var camera = new Camera { targetTexture = target };

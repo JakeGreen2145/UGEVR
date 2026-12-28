@@ -250,14 +250,8 @@ namespace Ugevr
                     if (srp == null) srp = new HiddenAreaSrp(pipeline);
                     srp.Begin(this, pipeline);
                 }
-                if (!reported || reportedFailure != null)
-                {
-                    reported = true;
-                    reportedFailure = null;
-                    ReportAvailability?.Invoke(null);
-                    logInfo?.Invoke("HIDDEN_AREA active=True mode=" + (managedReady ? "managed" : "nativeD3D11") +
-                        " eye=" + index + " tris=" + active.TriangleCount);
-                }
+                activeIndex = index;
+                if (attached > 0) ReportActive();
                 return new Scope(this);
             }
             catch (NotSupportedException)
@@ -272,11 +266,29 @@ namespace Ugevr
             }
         }
 
+        internal Camera ActiveCamera => camera;
+        int activeIndex;
+
+        void ReportActive()
+        {
+            if (!reported || reportedFailure != null)
+            {
+                reported = true;
+                reportedFailure = null;
+                ReportAvailability?.Invoke(null);
+                logInfo?.Invoke("HIDDEN_AREA active=True mode=" + (managedReady ? "managed" : "nativeD3D11") +
+                    " eye=" + activeIndex + " tris=" + active.TriangleCount);
+            }
+        }
+
         internal void Record(Camera rendering, CommandBuffer commands)
         {
             if (active != null && rendering && rendering == camera && target && rendering.targetTexture == target &&
                 target.IsCreated() && target.depth > 0)
+            {
                 Record(active, commands);
+                ReportActive();
+            }
         }
 
         void Record(Eye eye, CommandBuffer commands)
