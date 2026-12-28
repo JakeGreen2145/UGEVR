@@ -251,8 +251,7 @@ public partial class Injector : BaseUnityPlugin
     CameraLifetime cameras;
     DesktopRenderSuppression desktopSuppression;
     CameraViewport viewport;
-    UniversalCameraPass universal;
-    HighDefinitionCameraPass highDefinition;
+    SrpCameraPass srpCamera;
     SrpCoordinatorRuntimeHost srpCoordinator;
     SrpStereoReuseInstaller srpStereoReuse;
     NativeInputRuntimeHost nativeInputHost;
@@ -296,7 +295,7 @@ public partial class Injector : BaseUnityPlugin
                     logWarning: Logger.LogWarning);
                 srpCoordinator = SrpCoordinatorRuntimeHost.CreateForInjector(
                     srpConfig,
-                    Logger.LogWarning, Logger.LogInfo, isStacked, universal?.Stack);
+                    Logger.LogWarning, Logger.LogInfo, isStacked, srpCamera?.Stack);
                 Logger.LogInfo("SRP_COORDINATOR_ENABLED postFx=" + srpConfig.NeutralizePostFx +
                     " sharedCulling=" + srpConfig.SharedStereoCulling +
                     " shadowReuse=" + srpConfig.StereoShadowReuse +
@@ -980,7 +979,7 @@ public partial class Injector : BaseUnityPlugin
             SuspendAuthoringSessionCommands();
             ClosePoseHost();
         }
-        if(highDefinition!=null) highDefinition.Dispose();
+        srpCamera?.Dispose();
         if(outerTaa!=null)
         {
             try { outerTaa.Dispose(); }
@@ -1215,7 +1214,7 @@ public partial class Injector : BaseUnityPlugin
             SuspendMotion();
             ResetPanel();
             if(runtimePacing!=null) runtimePacing.Suspend();
-            if(highDefinition!=null) highDefinition.Dispose();
+            srpCamera?.Dispose();
             if(outerTaa!=null) outerTaa.Dispose();
             phase=0;
             if (session!=null) session.LastError="camera: "+(viewport!=null?viewport.Failure:
@@ -1227,7 +1226,7 @@ public partial class Injector : BaseUnityPlugin
         if (session!=null && session.LastError.Length>0 && session.LastError.StartsWith("camera: ", StringComparison.Ordinal)) session.LastError="";
         if (selection!=pendingCamera)
         {
-            if(highDefinition!=null) highDefinition.Dispose();
+            srpCamera?.Dispose();
             if(session!=null) session.CameraSelected(camera.GetInstanceID(),generation,frameId,submittedPairs);
             Logger.LogInfo("CAMERA selected="+camera.name+" depth="+camera.depth);
         }
@@ -1429,7 +1428,7 @@ public partial class Injector : BaseUnityPlugin
         using (var jitter=useDesktopJitter?(eyeJitter ?? (eyeJitter=new EyeJitterScope())).Begin(camera,eyes[0].width,eyes[0].height):null)
         using (var restore=pairCameraState.Begin(camera,cameraPoseDetails,cameraTransformRestoration,guardedFailure,useEyeCullingMatrix))
         using (overlays)
-        using (eyeView=refineEyeView && pairCaptureEnabled?new EyeView(camera,overlays!=null && overlays.DepthSlice && overlays.UiMask!=0 ? overlayCamera : null,universal==null && highDefinition==null):null)
+        using (eyeView=refineEyeView && pairCaptureEnabled?new EyeView(camera,overlays!=null && overlays.DepthSlice && overlays.UiMask!=0 ? overlayCamera : null,srpCamera == null):null)
         using (var eyeFov=overlaySettings.MatchEyeFov ? pairEyeFov.Begin(camera) : null)
         using (var body=eyeBodyFilter==null?default(EyeBodyFilter.Borrow):eyeBodyFilter.Begin(camera,unitsPerMeter))
         {
@@ -1453,7 +1452,7 @@ public partial class Injector : BaseUnityPlugin
                     pass.optics = optics = new StereoOptics(system);
                     for (int i = 0; i < 2; ++i)
                         actualEyes[i] = TrackingMath.ComposeEye(anchor, head, optics[i].EyeToHead, origin, unitsPerMeter, retainGameTilt);
-                    pass.pairPipeline = pairPipeline = highDefinition != null ? highDefinition.SelectPair(eyes[0], eyes[1]) : universal?.Select();
+                    pass.pairPipeline = pairPipeline = srpCamera?.SelectPair(eyes[0], eyes[1]);
                     using (var frame = pass.BeginFrame())
                     {
                         pass.PreparePanel();
@@ -1637,7 +1636,7 @@ public partial class Injector : BaseUnityPlugin
         if(desktopSuppression!=null && active && !quitting && !draining && desktopReady &&
             cameras.Valid(selection))
             desktopSuppression.AfterPair(camera,selection,generation,
-                (ISrpDesktopPass)universal ?? highDefinition,pairPipeline,universal!=null?viewport.Viewmodel:null);
+                srpCamera, pairPipeline, srpCamera?.Stack != null ? viewport.Viewmodel : null);
     }
 
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)

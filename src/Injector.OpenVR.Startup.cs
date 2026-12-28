@@ -27,7 +27,7 @@ public partial class Injector
         BindKeyboard();
         BindGameCompatibility(compatibility?.Preset);
         BindOpenVrPresentation(launch.RequestPacing);
-        BindCameraPasses();
+        srpCamera = BindCameraPass();
         hiddenArea = BindHiddenArea(false);
         BindEyeOverrides(hasPreset, launch.DisableEyeHdr);
         BindPortalMode();
@@ -536,27 +536,25 @@ public partial class Injector
             "Optional scene,viewmodel camera names. Requires CameraViewport and a depth-only child. Restart required.").Value);
     }
 
-    void BindCameraPasses()
+    SrpCameraPass BindCameraPass()
     {
-        bool compatible = viewport != null && !overlaySettings.CaptureOverlayCanvases && !useEyeCullingMatrix &&
-            !restoreBorrowedCameraCurrent && !useDesktopJitter && outerTaa == null;
-        if(Config.Bind("Rendering","UseUniversalCameraPass",false,
-            "Experimental Unity 2019.4.31f1 URP 7 base camera. Requires CameraViewport, no post-processing.").Value)
+        bool urp = Config.Bind("Rendering", "UseUniversalCameraPass", false,
+            "Experimental Unity 2019.4.31f1 URP 7 base camera. Requires CameraViewport, no post-processing.").Value;
+        bool hdrp = Config.Bind("Rendering", "UseHighDefinitionCameraPass", false,
+            "Experimental Unity 2019.4.31f1 HDRP 7. Requires one CameraViewport and separate history cameras.").Value;
+        if (!urp && !hdrp) return null;
+        if (viewport == null || overlaySettings.CaptureOverlayCanvases || useEyeCullingMatrix ||
+            restoreBorrowedCameraCurrent || useDesktopJitter || outerTaa != null)
+            throw new InvalidOperationException("An SRP camera pass requires CameraViewport without UI, culling, current-camera or jitter adapters.");
+        if (hdrp && (urp || viewport.Stacked))
+            throw new InvalidOperationException("UseHighDefinitionCameraPass requires one CameraViewport without URP or a stack.");
+        viewport.UniversalStack = urp;
+        if (urp) return new UniversalCameraPass();
+        return new HighDefinitionCameraPass
         {
-            if (!compatible)
-                throw new InvalidOperationException("UseUniversalCameraPass requires CameraViewport without UI, culling, current-camera or jitter adapters.");
-            universal=new UniversalCameraPass();
-            viewport.UniversalStack=true;
-        }
-        if(Config.Bind("Rendering","UseHighDefinitionCameraPass",false,
-            "Experimental Unity 2019.4.31f1 HDRP 7. Requires one CameraViewport and separate history cameras.").Value)
-        {
-            if (!compatible || universal != null || viewport.Stacked)
-                throw new InvalidOperationException("UseHighDefinitionCameraPass requires one CameraViewport without URP, stack, UI, culling, current-camera or jitter adapters.");
-            highDefinition=new HighDefinitionCameraPass();
-            highDefinition.ResetHistoryOnFrameGap=Config.Bind("Rendering","ResetHdrpHistoryOnFrameGap",false,
-                "Restart HDRP post-processing histories on private TAA cameras after missed Unity frames. Can reduce temporal smoothing and reset exposure.").Value;
-        }
+            ResetHistoryOnFrameGap = Config.Bind("Rendering","ResetHdrpHistoryOnFrameGap",false,
+                "Restart HDRP post-processing histories on private TAA cameras after missed Unity frames. Can reduce temporal smoothing and reset exposure.").Value
+        };
     }
 
     void BindEyeOverrides(bool hasPreset, bool disableEyeHdr)
@@ -565,7 +563,7 @@ public partial class Injector
         {
             Preset = hasPreset, Stack = viewport != null && viewport.Stacked,
             Overlay = overlaySettings.CaptureOverlayCanvases,
-            PipelineAdapter = universal != null || highDefinition != null,
+            PipelineAdapter = srpCamera != null,
             TemporalAdapter = useDesktopJitter || outerTaa != null
         };
         if(singleViewScript!=null)

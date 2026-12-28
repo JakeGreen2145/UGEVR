@@ -8,7 +8,7 @@ public partial class Injector
 
     void BindOverlayPresentation()
     {
-        if (overlaySettings.CaptureScreenCameraCanvases && (universal!=null || highDefinition!=null || !ViewmodelPass.BuiltIn))
+        if (overlaySettings.CaptureScreenCameraCanvases && (srpCamera != null || !ViewmodelPass.BuiltIn))
             throw new InvalidOperationException("Screen-camera HUD capture requires the Built-in renderer.");
         var follow=Config.Bind("UI","OverlayFollow",OverlayPanelFollow.HeadFollow,
             "Captured screen-space HUD placement in tracking space: HeadFollow or Fixed.").Value;
@@ -17,7 +17,7 @@ public partial class Injector
         if (!(overlayOpacity>=0 && overlayOpacity<=1))
             throw new ArgumentOutOfRangeException("OverlayOpacity","Use a finite value from 0 to 1.");
         if (follow==OverlayPanelFollow.HeadFollow && overlayOpacity==1) return;
-        if (!overlaySettings.CaptureOverlayCanvases || universal!=null || highDefinition!=null || !ViewmodelPass.BuiltIn ||
+        if (!overlaySettings.CaptureOverlayCanvases || srpCamera != null || !ViewmodelPass.BuiltIn ||
             overlaySettings.DepthSlice || overlaySettings.CopyPanelOnly || overlaySettings.PanelClipping!=UiPanelClipping.None)
             throw new InvalidOperationException("Overlay placement and opacity overrides need regular Built-in overlay capture without slicing, crop, or panel clipping.");
         overlayPlacement=new OverlayPanelPlacement(follow);

@@ -3,9 +3,10 @@ using UnityEngine;
 
 namespace Ugevr
 {
-    internal sealed class UniversalCameraPass : SrpCameraPass, ISrpDesktopPass
+    internal sealed class UniversalCameraPass : SrpCameraPass
     {
-        internal readonly SrpCameraStackClassifier Stack;
+        internal override SrpCameraStackClassifier Stack { get; }
+        internal override RenderPipelineKind Pipeline => RenderPipelineKind.Universal;
         readonly Func<object, bool> getPost, getClearDepth;
         readonly ViewmodelPass.Eye viewmodel = new ViewmodelPass.Eye();
 
@@ -33,7 +34,7 @@ namespace Ugevr
                 getClearDepth != null && getClearDepth(extra) && !getPost(extra));
         }
 
-        public bool CanSuppressDesktop(Camera source,Camera child,object pipeline)
+        public override bool CanSuppressDesktop(Camera source,Camera child,object pipeline)
         {
             return ReferenceEquals(rendering,null) && Eligible(source,child);
         }
@@ -48,47 +49,41 @@ namespace Ugevr
             (viewmodel.Aligned(target, view) && UnityValue.Same(overlay.pixelRect, rendering.pixelRect));
 
         public void Render(Camera selected, EyeView sample, object pipeline) =>
-            RenderPairMember(selected, sample, pipeline, null);
+            RenderEye(selected, sample, pipeline, 0, default, default, default);
 
-        public void RenderStack(Camera selected, EyeView sample, object pipeline, Camera child, Matrix4x4 childProjection) =>
-            RenderStack(selected, sample, pipeline, child, childProjection, default);
-
-        internal void RenderStack(Camera selected, EyeView sample, object pipeline, Camera child,
-            Matrix4x4 childProjection, SrpCoordinatorRuntimeHost.EyeLease lease)
+        public void RenderStack(Camera selected, EyeView sample, object pipeline, Camera child, Matrix4x4 childProjection)
         {
-            RequireIdle();
-            if (selected == null || child == null || !Eligible(selected, child))
-                throw new InvalidOperationException("Expected one aligned URP depth-clearing overlay without post-processing.");
+            if (!child) throw new InvalidOperationException("Missing URP overlay.");
+            RenderEye(selected, sample, pipeline, 0, default, default, default, child, childProjection);
+        }
+
+        protected override void Prepare(Camera source, object pipeline, int eye)
+        {
+            rendering = source;
+            if (!ReferenceEquals(overlay, null) && !Eligible(source, overlay))
+                throw new InvalidOperationException("URP 7 requires the selected base and exact overlay membership without post-processing.");
+        }
+
+        protected override void DrawPrepared(EyeView sample, int eye, SrpCoordinatorRuntimeHost.EyeLease lease,
+            Matrix4x4 childProjection)
+        {
+            if (ReferenceEquals(overlay, null)) DrawBase(sample);
             // Equal pixel rectangles prevent URP from rescaling the child projection.
-            using (viewmodel.Begin(child, selected.targetTexture, selected.rect, selected.worldToCameraMatrix, childProjection))
-            using (lease.TrackOverlay(selected, child, viewmodel))
+            else using (viewmodel.Begin(overlay, target, rendering.rect, view, childProjection))
+            using (lease.TrackOverlay(rendering, overlay, viewmodel))
             {
-                RenderPairMember(selected, sample, pipeline, child);
-                viewmodel.Verify(selected);
+                DrawBase(sample);
+                viewmodel.Verify(rendering);
             }
         }
 
-        void RenderPairMember(Camera selected, EyeView sample, object pipeline, Camera child)
+        void DrawBase(EyeView sample)
         {
-            RequireIdle();
-            if(!ReferenceEquals(Select(),pipeline))
-                throw new InvalidOperationException("Universal Render Pipeline asset changed between eyes.");
-            if(selected==null || selected.targetTexture==null || !Eligible(selected,child))
-                throw new InvalidOperationException("URP 7 requires the selected base and exact overlay membership without post-processing.");
-            try
-            {
-                overlay=child;
-                asset=pipeline; rendering=selected;
-                view=selected.worldToCameraMatrix; projection=selected.projectionMatrix;
-                var expectedTarget = selected.targetTexture;
-                if (child != null && !viewmodel.Aligned(expectedTarget, view))
-                    throw new InvalidOperationException("URP base and overlay diverged during eye setup.");
-                using (ObserveRender(sample, expectedTarget)) selected.Render();
-                VerifyRender();
-                if(!Eligible(selected,child))
-                    throw new InvalidOperationException("URP eye camera callbacks missing, nested or changed during render.");
-            }
-            finally { ReleaseRender(); asset=null; }
+            if (!Eligible(rendering, overlay))
+                throw new InvalidOperationException("URP camera or overlay changed during setup.");
+            RenderObserved(sample);
+            if (!Eligible(rendering, overlay))
+                throw new InvalidOperationException("URP stack changed during render.");
         }
     }
 }

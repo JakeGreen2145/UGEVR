@@ -329,6 +329,19 @@ namespace Ugevr
             catch when (allowFallback) { return target => (T)field.GetValue(target); }
         }
 
+        internal static Func<object, int> TryBindIntOrEnumField(FieldInfo field)
+        {
+            if (field == null || field.IsStatic) return null;
+            var type = field.FieldType;
+            if (type == typeof(int)) return TryBindFieldGetter<int>(field);
+            if (!type.IsEnum || Enum.GetUnderlyingType(type) != typeof(int)) return null;
+            return TryCompile<Func<object, int>>("Read_" + field.Name, il =>
+            {
+                LoadInstance(il, field.DeclaringType);
+                il.Emit(OpCodes.Ldfld, field);
+            });
+        }
+
         internal static Func<object, T> TryBindFieldGetter<T>(FieldInfo field)
         {
             if (field == null) return null;

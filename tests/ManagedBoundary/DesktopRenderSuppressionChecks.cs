@@ -119,6 +119,16 @@ internal static class DesktopRenderSuppressionChecks
         public System.Collections.Generic.List<Camera> cameraStack { get; } = new();
     }
 
+    sealed class HdData : Component
+    {
+        public enum Mode { None, TemporalAntialiasing, Other }
+        public Mode antialiasing = Mode.None;
+        public bool hasCustomRender => false;
+        public bool hasPersistentHistory = false, allowDynamicResolution = false, fullscreenPassthrough = false;
+        public int taaSharpenStrength = 1, stopNaNs = 2, SMAAQuality = 3, flipYMode = 4, invertFaceCulling = 5, probeLayerMask = 6;
+        public void CopyTo(HdData destination) { }
+    }
+
     static class PipelineEvents
     {
         public static event Action<ScriptableRenderContext, Camera> beginCameraRendering, endCameraRendering;
@@ -167,7 +177,7 @@ internal static class DesktopRenderSuppressionChecks
                 overlay.projectionMatrix = new Matrix4x4 { Marker = 63 };
                 overlay.cullingMatrix = new Matrix4x4 { Marker = 42 };
                 scene.rect = new Rect(0, 0, 1, 1);
-                var lease = default(SrpCoordinatorRuntimeHost.EyeLease);
+                var executor = default(StereoFrameExecutor);
                 bool cancel = false;
                 scene.RenderAction = () =>
                 {
@@ -177,18 +187,18 @@ internal static class DesktopRenderSuppressionChecks
                     PipelineEvents.Draw(scene);
                     if (cancel)
                     {
-                        lease.Dispose();
+                        executor.Dispose();
                         if (!Restored()) throw new Exception("Eye teardown left an overlay borrowed");
                     }
                     PipelineEvents.Draw(overlay);
                 };
                 void Render(int frame)
                 {
-                    using var pair = host.BeginPair(frame, scene, default, default, default, default, 0, 0, false);
+                    Time.frameCount = frame;
+                    executor = new StereoFrameExecutor(host, scene, default, default, default, default);
                     scene.targetTexture = target;
-                    lease = host.BeginEye(0, scene, frame, 0, 0, 0, false, false);
-                    try { urp.RenderStack(scene, null, pipeline, overlay, projection, lease); }
-                    finally { lease.Dispose(); scene.targetTexture = null; }
+                    try { urp.RenderEye(scene, null, pipeline, 0, executor, default, default, overlay, projection); }
+                    finally { executor.Dispose(); scene.targetTexture = null; }
                 }
                 bool Restored() => !host.HasActiveOverlayStackStereo && overlay.targetTexture == null &&
                     overlay.AutomaticView && overlay.projectionMatrix.Marker == 63 && overlay.cullingMatrix.Marker == 42 &&
@@ -250,14 +260,42 @@ internal static class DesktopRenderSuppressionChecks
             scope.AfterPair(scene,1,1);
             scope.BeforeDesktop(scene,false);
             check(scene.cullingMask==27,"unknown SRP never falls through to Built-in");
-            var hd=(HighDefinitionCameraPass)RuntimeHelpers.GetUninitializedObject(typeof(HighDefinitionCameraPass));
-            var eyes=new[]{Live(),Live()};
-            eyes[0].enabled=eyes[1].enabled=false;
-            Set(hd,"eyes",eyes);
-            Set(hd,"asset",pipeline);
-            Set(hd,"owner",scene);
-            Set(hd,"ownerAdditional",data);
-            Set(hd,"getCustom",(Func<object,bool>)(_=>false));
+            var hd = new HighDefinitionCameraPass(typeof(HdData).AssemblyQualifiedName,
+                pipeline.GetType().FullName, typeof(PipelineEvents));
+            var hdData = new HdData();
+            scene.AttachedComponents = new Component[] { hdData };
+            var eyes = (Camera[])typeof(HighDefinitionCameraPass).GetField("eyes", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(hd);
+            var left = new RenderTexture();
+            var right = new RenderTexture();
+            var predicted = Live();
+            void Draw(int i)
+            {
+                scene.targetTexture = i == 0 ? left : right;
+                predicted.CopyFrom(scene);
+                try { hd.RenderEye(scene, null, pipeline, i, default, default, scene.projectionMatrix, predicted: predicted); }
+                finally { scene.targetTexture = null; }
+            }
+            Camera.PipelineRender = PipelineEvents.Draw;
+            try
+            {
+                hdData.antialiasing = HdData.Mode.Other;
+                bool rejected = false;
+                try { Draw(0); } catch (InvalidOperationException) { rejected = true; }
+                check(rejected && eyes[0] == null, "HDRP rejects unsupported anti-aliasing before borrowing a camera");
+                hdData.antialiasing = HdData.Mode.None;
+                Draw(0);
+                Draw(1);
+                check(eyes[0] != eyes[1] && !eyes[0].targetTexture && !eyes[1].targetTexture,
+                    "HDRP rendered separate private eyes and released both targets");
+                Camera.PipelineRender = camera => { predicted.targetTexture = null; PipelineEvents.Draw(camera); };
+                rejected = false;
+                try { Draw(0); } catch (InvalidOperationException) { rejected = true; }
+                check(rejected && eyes[0] == null && eyes[1] == null, "Prediction changed during HDRP draw retires both histories");
+                Camera.PipelineRender = PipelineEvents.Draw;
+                Draw(0);
+                Draw(1);
+            }
+            finally { Camera.PipelineRender = null; }
             Borrow(hd);
             check(scene.cullingMask==0 && !eyes[0].enabled && !eyes[1].enabled &&
                 eyes[0].cullingMask==27 && eyes[1].cullingMask==27,"HDRP borrows only desktop owner");
@@ -285,13 +323,7 @@ internal static class DesktopRenderSuppressionChecks
             scene.MaskSetter=null;
             check(fault && scene.clearFlags==CameraClearFlags.Depth && eyes[1].cullingMask==27,
                 "HDRP restore fault releases clear flags and leaves histories alone");
-            var targets=new[]{new RenderTexture(),new RenderTexture()};
-            var left=targets[0];
-            var right=targets[1];
-            Set(hd,"targets",targets);
-            Set(hd,"eyeAdditional",new Component[2]);
-            Set(hd,"getCurrentPipeline",(Func<object>)(()=>pipeline));
-            Set(hd,"cachedPipelineAssetType",pipeline.GetType());
+            var targets = (RenderTexture[])typeof(HighDefinitionCameraPass).GetField("targets", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(hd);
             var historyType=typeof(HighDefinitionCameraPass).GetNestedType("TemporalHistory",BindingFlags.NonPublic);
             var history=RuntimeHelpers.GetUninitializedObject(historyType);
             Set(history,"written",new[]{new object(),new object()});
@@ -317,6 +349,7 @@ internal static class DesktopRenderSuppressionChecks
             hd.SelectPair(left,right);
             check(eyes[0]==null && eyes[1]==null,"aborted HDRP pair retires both histories even without gap resets");
             scene.cullingMask=27;
+            scene.AttachedComponents = new Component[] { data };
             stack.Add(overlay);
             Borrow(urp,overlay,3);
             scope.Restore();

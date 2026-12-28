@@ -14,7 +14,7 @@ public partial class Injector
     readonly CameraLifetime cameras = new(new RenderActivity());
     long pendingCamera;
     readonly RenderTexture[] eyes = { new(), new() };
-    readonly object universal = null, highDefinition = null;
+    readonly object srpCamera = null;
     ulong generation = 4, frameId;
     double now;
     bool eligible = true, rendering = true;

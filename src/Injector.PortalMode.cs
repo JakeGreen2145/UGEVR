@@ -45,7 +45,7 @@ public partial class Injector
     {
         var portal = portalMode;
         if (portal == null) return false;
-        if (universal != null || highDefinition != null || !ViewmodelPass.BuiltIn ||
+        if (srpCamera != null || !ViewmodelPass.BuiltIn ||
             (viewport != null && viewport.Stacked) || !StereoQuad.Supported)
         {
             if (!portalUnsupported)
