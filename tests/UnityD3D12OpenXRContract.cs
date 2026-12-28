@@ -36,7 +36,7 @@ static partial class Contract
         return lease;
     }
 
-    static Scheduler.XRFrame Predict(ulong number)
+    static Scheduler.XRFrame Predict(ulong number, bool tracked = false)
     {
         var frame = XR(Phase.Ready).Frame;
         frame.Number = number;
@@ -46,7 +46,7 @@ static partial class Contract
         Check(status.Outcome == Scheduler.XROutcome.Predicted && status.Frame.Number == number &&
             status.Frame.DisplayTime == 500 + (long)(number - 1) * 100 &&
             status.Left.X == -.032f && status.Right.X == .032f && status.Left.Left == -.8f &&
-            status.Right.Left == -.7f && status.Right.Y == status.Frame.DisplayTime);
+            status.Right.Left == -.7f && status.Right.Y == (tracked ? 1.6f : status.Frame.DisplayTime));
         return status.Frame;
     }
 
@@ -143,7 +143,7 @@ static partial class Contract
         var snapshots = new IntPtr[4];
         WarpXR(snapshots);
         lease = BeginXR();
-        var predicted = Predict(1);
+        var predicted = Predict(1, true);
         var warp = new Scheduler.XRSpaceWarpFrame {
             Frame = predicted, NearMeters = .1f, FarMeters = 100, Reversed = 1, LeftDraws = 2, RightDraws = 2,
             DepthLeft = snapshots[0], DepthRight = snapshots[1], MotionLeft = snapshots[2], Qw = 1, Encoding = 4
@@ -158,15 +158,19 @@ static partial class Contract
         warp.Frame.DisplayTime++;
         Check(!Scheduler.AdvanceXR(Step.Finish, predicted, left, right, warp));
         warp.Frame = predicted;
-        DrawXR(0);
-        Check(Scheduler.AdvanceXR(Step.Finish, predicted, left, right, warp));
-        Deliver();
-        Check(XR(Phase.Copying).Outcome == Scheduler.XROutcome.Submitted);
-        TraceXR("WBLATRP", IntPtr.Zero);
-        PixelsXR(1);
-        Check(Scheduler.AdvanceXR(Step.Fence));
-        Deliver();
-        Check(XR(Phase.Ready).Transfer == Scheduler.Result.Complete);
+        for (ulong number = 1; number <= 2; ++number)
+        {
+            if (number > 1) warp.Frame = predicted = Predict(number, true);
+            DrawXR(0);
+            Check(Scheduler.AdvanceXR(Step.Finish, predicted, left, right, warp));
+            Deliver();
+            Check(XR(Phase.Copying).Outcome == Scheduler.XROutcome.Submitted);
+            TraceXR("WBLATRP", IntPtr.Zero);
+            PixelsXR(1);
+            Check(Scheduler.AdvanceXR(Step.Fence));
+            Deliver();
+            Check(XR(Phase.Ready).Transfer == Scheduler.Result.Complete);
+        }
         Check(Scheduler.AdvanceXR(Step.Stop));
         Deliver();
         RetireXR(lease, "khs");
