@@ -289,10 +289,9 @@ internal sealed partial class PlayerInspection
         var inspection = new PlayerInspection(path);
         inspection.Run();
         var adapter = inspection.Adapter!;
-        if (adapter.Route != "mono_candidate" || adapter.InputsSha256 == null)
-            throw new InvalidOperationException($"Adapter preflight refused ({adapter.Route}). {adapter.NextStep}");
+        var pin = adapter.Launch.Pin ?? throw new InvalidOperationException(adapter.Launch.Refusal);
         if (inspection.artifacts.Single(a => a.Role == "selected_executable").Sha256 != executableHash ||
-            expected != null && !string.Equals(expected, adapter.InputsSha256, StringComparison.OrdinalIgnoreCase))
+            expected != null && !string.Equals(expected, pin, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Adapter inputs changed. Inspect this build again before launch.");
         var product = inspection.product;
         if (product.State is not ("absent" or "mono_pinned"))

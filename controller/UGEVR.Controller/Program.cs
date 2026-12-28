@@ -296,7 +296,7 @@ internal static partial class Program
             try { gameLease = new FileStream(Path.Combine(lockDirectory, leaseKey + ".lock"), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); leaseHeld = true; }
             catch (IOException) { throw new IOException("Another UGEVR session owns this game directory."); }
             (string Path, string? Hash)[]? backend = null;
-            if (session.TryGetValue("adapter_inputs_sha256", out var expected))
+            if (AdapterLaunch.ReceiptPin(session) is { } expected)
             {
                 PlayerInspection.CheckLaunch(session["executable"], session["executable_sha256"], expected,
                     o.Boolean("prepared", false) ? null : Path.GetFullPath(o.Required("distribution-root")),

@@ -180,3 +180,33 @@ internal static class FlatYaml
         finally { if (File.Exists(temporary)) File.Delete(temporary); }
     }
 }
+
+#nullable enable
+// The controller and frontend share this file. A digest identifies inspected
+// files even for unsupported routes, so it cannot authorize a launch by itself.
+internal readonly record struct AdapterLaunch(string? Route, string? InputsSha256, string? NextStep)
+{
+    internal const string MonoCandidate = "mono_candidate";
+    internal static bool ValidFingerprint(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
+    internal string? Pin => Route == MonoCandidate && ValidFingerprint(InputsSha256) ? InputsSha256 : null;
+    internal string Refusal => Route is null or MonoCandidate
+        ? "Launch requires a complete Mono candidate inspection."
+        : $"Adapter preflight refused ({Route}). {NextStep ?? "Review the inspection report."}";
+
+    internal static AdapterLaunch FromReport(JsonElement report)
+    {
+        if (!report.TryGetProperty("engine_adapter", out var adapter) || adapter.ValueKind != JsonValueKind.Object)
+            return default;
+        return new(adapter.GetProperty("route").GetString(),
+            report.GetProperty("evidence_complete").GetBoolean() ? adapter.GetProperty("inputs_sha256").GetString() : null,
+            adapter.GetProperty("next_step").GetString());
+    }
+
+    internal static string? ReceiptPin(IReadOnlyDictionary<string, string> receipt)
+    {
+        // Prepared helpers have no adapter. A partial identity is never valid.
+        if (!receipt.ContainsKey("adapter_route") && !receipt.ContainsKey("adapter_inputs_sha256")) return null;
+        var adapter = new AdapterLaunch(receipt.GetValueOrDefault("adapter_route"), receipt.GetValueOrDefault("adapter_inputs_sha256"), null);
+        return adapter.Pin ?? throw new FormatException("Invalid session adapter identity.");
+    }
+}

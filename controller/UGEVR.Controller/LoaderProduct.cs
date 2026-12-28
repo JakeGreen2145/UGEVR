@@ -63,11 +63,8 @@ internal sealed partial class PlayerInspection
         return probe.Entries(directory).Any(PlayerFile) || !probe.discoveryComplete;
     }
 
-    string IntendedProduct(EngineAdapterFacts adapter) => adapter.Route switch
-    {
-        "mono_candidate" when product.State is "mono_pinned" or "absent" => MonoProduct,
-        _ => "unavailable"
-    };
+    string IntendedProduct(EngineAdapterFacts adapter) =>
+        adapter.Launch.Pin != null && product.State is "mono_pinned" or "absent" ? MonoProduct : "unavailable";
 
     LoaderProduct ReadProduct()
     {
