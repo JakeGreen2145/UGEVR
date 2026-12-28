@@ -3,7 +3,7 @@ param(
     [string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion,
     [Parameter(Mandatory)] [string]$Name,
     [ValidateSet('Bridge','Abi','Client','Session')] [string]$Mode = 'Bridge',
-    [string]$Mock, [string[]]$Sources, [switch]$PassMockPaths, [switch]$SkipManaged
+    [string]$Mock, [string[]]$Sources, [switch]$SkipManaged
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -56,8 +56,11 @@ try {
         $inputs += "$repo\tests\native\Il2Cpp$($Name)Contract.cpp"
         Build-ContractBinary "Il2Cpp$($Name)Contract.exe" $inputs
         $mockPaths = @()
-        if ($PassMockPaths) {
+        if ($Mock) {
             $mockPaths = '2021','6000' | ForEach-Object { Join-Path $output.FullName "MockIl2Cpp$Mock$_.dll" }
+            if ($Mock -eq 'CameraStack') {
+                $mockPaths += Join-Path $output.FullName 'MockIl2CppCameraStackStripped.dll'
+            }
         }
         & ".\Il2Cpp$($Name)Contract.exe" @mockPaths
         if ($LASTEXITCODE) { throw "$Name contract failed." }

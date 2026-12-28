@@ -20,45 +20,21 @@ constexpr uint32_t kFaultOnSetFixedDeltaTime = 1u << 5;
 constexpr uint32_t kRoundRestoreNearby = 1u << 7;
 constexpr uint32_t kNudgeFirstWriteNearby = 1u << 8;
 
-void Require(bool cond, const char* msg) {
-    if (!cond) {
-        std::fprintf(stderr, "ASSERT FAILED: %s\n", msg);
-        std::exit(1);
-    }
-}
-
 bool Near(float a, float b, float eps = 1e-4f) {
     return std::fabs(a - b) <= eps;
 }
 
 struct MockControls {
-    HMODULE mod = nullptr;
-    void (*ResetState)(uint32_t) = nullptr;
-    void (*SetFlags)(uint32_t) = nullptr;
-    void (*SetFixedDeltaTimeDirect)(float) = nullptr;
-    float (*GetFixedDeltaTimeDirect)() = nullptr;
-    uint32_t (*GetSetterCalls)() = nullptr;
-
-    void Load(const wchar_t* path) {
-        mod = LoadLibraryW(path);
-        Require(mod != nullptr, "LoadLibraryW mock time DLL failed");
-        ResetState = reinterpret_cast<decltype(ResetState)>(GetProcAddress(mod, "MockResetState"));
-        SetFlags = reinterpret_cast<decltype(SetFlags)>(GetProcAddress(mod, "MockSetFlags"));
-        SetFixedDeltaTimeDirect = reinterpret_cast<decltype(SetFixedDeltaTimeDirect)>(GetProcAddress(mod, "MockSetFixedDeltaTimeDirect"));
-        GetFixedDeltaTimeDirect = reinterpret_cast<decltype(GetFixedDeltaTimeDirect)>(GetProcAddress(mod, "MockGetFixedDeltaTimeDirect"));
-        GetSetterCalls = reinterpret_cast<decltype(GetSetterCalls)>(GetProcAddress(mod, "MockGetSetterCalls"));
-        Require(ResetState && SetFlags && SetFixedDeltaTimeDirect && GetFixedDeltaTimeDirect && GetSetterCalls,
-            "Missing mock time control export");
-    }
-
-    ~MockControls() {
-        if (mod) FreeLibrary(mod);
-    }
+    HMODULE mod;
+    void (*ResetState)(uint32_t) = Symbol<decltype(ResetState)>(mod, "MockResetState");
+    void (*SetFlags)(uint32_t) = Symbol<decltype(SetFlags)>(mod, "MockSetFlags");
+    void (*SetFixedDeltaTimeDirect)(float) = Symbol<decltype(SetFixedDeltaTimeDirect)>(mod, "MockSetFixedDeltaTimeDirect");
+    float (*GetFixedDeltaTimeDirect)() = Symbol<decltype(GetFixedDeltaTimeDirect)>(mod, "MockGetFixedDeltaTimeDirect");
+    uint32_t (*GetSetterCalls)() = Symbol<decltype(GetSetterCalls)>(mod, "MockGetSetterCalls");
 };
 
-void RunSuite(const wchar_t* mockDllPath, bool isUnity6000) {
-    MockControls mock;
-    mock.Load(mockDllPath);
+int RunSuite(HMODULE mod, bool isUnity6000) {
+    MockControls mock{mod};
 
     // 1. Telemetry read, reversible 50 Hz -> 90 Hz -> 120 Hz apply, invalid/out-of-bounds/NaN refusal,
     //    verified restore back to exact 50 Hz (0.02s), SEH fault safety, owner-thread enforcement,
@@ -150,6 +126,7 @@ void RunSuite(const wchar_t* mockDllPath, bool isUnity6000) {
             "Wrong-thread calls must fail closed with WrongThread and 0 setter writes");
 
         // 1,000-frame live operator new 0-alloc probe across ReadTelemetry + ApplyRefreshRateHz!
+        CheckAllocationProbe();
         g_allocCount.store(0u, std::memory_order_relaxed);
         g_countAllocs.store(true, std::memory_order_seq_cst);
         for (int i = 0; i < 1000; ++i) {
@@ -292,19 +269,11 @@ void RunSuite(const wchar_t* mockDllPath, bool isUnity6000) {
             "Off-thread destructor MUST NOT invoke Unity set_fixedDeltaTime off-thread");
     }
 
-    std::printf("Il2CppTimeAndPhysicsBridge contract suite passed (%s, 1000-frame 0-alloc)\n",
-        isUnity6000 ? "Unity 6000 _Injected" : "Direct 2018-2023");
+    return 0;
 }
 
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc < 3) {
-        std::fprintf(stderr, "Usage: Il2CppTimeAndPhysicsBridgeContract.exe <mock2021.dll> <mock6000.dll>\n");
-        return 2;
-    }
-    RunSuite(argv[1], false);
-    RunSuite(argv[2], true);
-    std::printf("All Il2CppTimeAndPhysicsBridge contract tests passed (Direct 2018-2023 + Marshalled 6000)\n");
-    return 0;
+    return RunBridgeContract(argc, argv, RunSuite);
 }

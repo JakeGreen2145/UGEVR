@@ -1,43 +1,11 @@
 #pragma once
 
-#include <atomic>
-#include <cstdio>
-#include <cstdlib>
-#include <cstring>
-#include <thread>
-#ifndef WIN32_LEAN_AND_MEAN
-#define WIN32_LEAN_AND_MEAN
-#endif
-#include <Windows.h>
-
+#include "Il2CppContract.h"
 #ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
 #include "AllocationProbe.h"
 #endif
 
 namespace {
-
-void Require(bool condition, const char* message) {
-    if (!condition) {
-        std::fprintf(stderr, "ABI contract failed: %s\n", message);
-        std::exit(1);
-    }
-}
-
-HMODULE LoadContractDll(const wchar_t* path) {
-    const auto dll = LoadLibraryW(path);
-    if (!dll) {
-        std::fprintf(stderr, "Cannot load %ls (error %lu)\n", path, GetLastError());
-        std::exit(1);
-    }
-    return dll;
-}
-
-template <typename Fn>
-Fn Symbol(HMODULE dll, const char* name) {
-    auto address = reinterpret_cast<void*>(GetProcAddress(dll, name));
-    Require(address != nullptr, name);
-    return reinterpret_cast<Fn>(address);
-}
 
 // The same header-derived function table drives the shipped DLL surface
 // and the statically linked allocation probe.
@@ -100,12 +68,7 @@ Diagnostics CheckWorker(const AbiExports& abi, int32_t wrongThread, Operations o
 template <typename Frame>
 void CheckSteadyState(Frame frame) {
 #ifdef UGEVR_STATIC_ZERO_ALLOC_PROBE
-    // Prove the hook is active before trusting a zero count.
-    g_allocCount = 0;
-    g_countAllocs = true;
-    ::operator delete(::operator new(1));
-    g_countAllocs = false;
-    Require(g_allocCount != 0, "operator new probe is inactive");
+    CheckAllocationProbe();
     g_allocCount = 0;
     g_countAllocs = true;
 #endif
