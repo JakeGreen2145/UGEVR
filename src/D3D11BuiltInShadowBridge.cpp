@@ -102,10 +102,15 @@ void __stdcall RenderEvent(int eventId, void* token) {
         return;
     }
 }
+void __stdcall SimpleRenderEvent(int eventId) {
+    if (eventId <= 0) return;
+    RenderEvent(UgevrShadowCaptureEvent, reinterpret_cast<void*>(static_cast<uintptr_t>(static_cast<uint32_t>(eventId))));
+}
 }
 
 uint32_t __cdecl UgevrShadow_GetAbiVersion() { return 1; }
 UgevrShadowEvent __cdecl UgevrShadow_GetRenderEventFunc() { return RenderEvent; }
+UgevrShadowSimpleEvent __cdecl UgevrShadow_GetSimpleRenderEventFunc() { return SimpleRenderEvent; }
 
 void* __cdecl UgevrShadow_QueueCapture(void* anchor, void* destination, int64_t pairId, int32_t lightId) {
     if (!anchor || pairId <= 0 || !lightId) return nullptr;

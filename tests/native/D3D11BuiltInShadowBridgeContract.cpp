@@ -170,12 +170,25 @@ void CheckRefusals(ID3D11Device* device, ID3D11DeviceContext* ctx) {
     render(UgevrShadowCaptureEvent, fresh);
     CHECK(References(dst.texture.Get()) == refs && UgevrShadow_ReadReceipt(fresh, &receipt) == -1);
     dst.CheckPixels(device, ctx, 0x45ffffff);
+    // Verify legacy IssuePluginEvent(callback, eventId) simple callback path for Unity < 2018.2.
+    auto simpleRender = UgevrShadow_GetSimpleRenderEventFunc();
+    CHECK(simpleRender);
+    simpleRender(0);
+    simpleRender(-1);
+    ctx->OMSetRenderTargets(0, nullptr, src.view.Get());
+    auto simpleToken = UgevrShadow_QueueCapture(src.texture.Get(), dst.texture.Get(), pair + 1, light);
+    CHECK(simpleToken && reinterpret_cast<uintptr_t>(simpleToken) <= INT32_MAX);
+    simpleRender(static_cast<int>(reinterpret_cast<uintptr_t>(simpleToken)));
+    UgevrShadowReceipt simpleReceipt{};
+    CHECK(UgevrShadow_ReadReceipt(simpleToken, &simpleReceipt) == 1 &&
+          simpleReceipt.ValidSource == 1 && simpleReceipt.CopySucceeded == 1 &&
+          simpleReceipt.PairId == pair + 1 && simpleReceipt.LightInstanceId == light);
     ctx->OMSetRenderTargets(0, nullptr, nullptr);
 }
 }
 
 int main() {
-    CHECK(UgevrShadow_GetAbiVersion() == 1 && UgevrShadow_GetRenderEventFunc());
+    CHECK(UgevrShadow_GetAbiVersion() == 1 && UgevrShadow_GetRenderEventFunc() && UgevrShadow_GetSimpleRenderEventFunc());
     auto device = CreateDevice();
     ComPtr<ID3D11DeviceContext> ctx;
     device->GetImmediateContext(&ctx);

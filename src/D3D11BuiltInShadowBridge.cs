@@ -46,6 +46,8 @@ namespace Ugevr
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         static extern IntPtr UgevrShadow_GetRenderEventFunc();
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
+        static extern IntPtr UgevrShadow_GetSimpleRenderEventFunc();
+        [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         static extern IntPtr UgevrShadow_QueueCapture(IntPtr anchor, IntPtr destination, long pairId, int lightId);
         [DllImport(Library, CallingConvention = CallingConvention.Cdecl)]
         static extern int UgevrShadow_ReadReceipt(IntPtr token, Receipt* output);
@@ -54,40 +56,67 @@ namespace Ugevr
 
         internal delegate IntPtr QueueCapture(IntPtr anchor, IntPtr destination, long pairId, int lightId);
         internal delegate int ReadReceipt(IntPtr token, Receipt* output);
+        internal delegate void IssueEventWithData(CommandBuffer command, IntPtr callback, int eventId, IntPtr data);
         readonly QueueCapture queue;
         readonly ReadReceipt read;
+        readonly IssueEventWithData issueWithData;
         readonly Func<RenderTexture, IntPtr> texturePointer, depthPointer;
         readonly IntPtr callback;
         RenderTexture anchor;
         IntPtr pending, queuedTarget;
 
+        static IssueEventWithData BindIssueEventWithData()
+        {
+            var method = typeof(CommandBuffer).GetMethod("IssuePluginEventAndData",
+                new[] { typeof(IntPtr), typeof(int), typeof(IntPtr) });
+            return method != null
+                ? (IssueEventWithData)Delegate.CreateDelegate(typeof(IssueEventWithData), method)
+                : null;
+        }
+
         internal static D3D11BuiltInShadowBridge TryCreate()
         {
             try
             {
-                if (IntPtr.Size != 8 || UgevrShadow_GetAbiVersion() != 1 ||
-                    typeof(CommandBuffer).GetMethod("IssuePluginEventAndData",
-                        new[] { typeof(IntPtr), typeof(int), typeof(IntPtr) }) == null) return null;
-                IntPtr callback = UgevrShadow_GetRenderEventFunc();
+                if (IntPtr.Size != 8 || UgevrShadow_GetAbiVersion() != 1) return null;
+                var issueWithData = BindIssueEventWithData();
+                IntPtr callback = IntPtr.Zero;
+                if (issueWithData != null)
+                {
+                    callback = UgevrShadow_GetRenderEventFunc();
+                }
+                else if (typeof(CommandBuffer).GetMethod("IssuePluginEvent",
+                    new[] { typeof(IntPtr), typeof(int) }) != null)
+                {
+                    callback = UgevrShadow_GetSimpleRenderEventFunc();
+                }
                 if (callback == IntPtr.Zero) return null;
                 var depth = typeof(RenderTexture).GetMethod("GetNativeDepthBufferPtr", Type.EmptyTypes);
                 if (depth == null) return null;
                 var getDepth = (Func<RenderTexture, IntPtr>)Delegate.CreateDelegate(typeof(Func<RenderTexture, IntPtr>), depth);
                 UgevrShadow_Reset();
                 return new D3D11BuiltInShadowBridge(callback, UgevrShadow_QueueCapture, UgevrShadow_ReadReceipt,
-                    texture => texture.GetNativeTexturePtr(), getDepth);
+                    texture => texture.GetNativeTexturePtr(), getDepth, issueWithData);
             }
             catch { return null; }
         }
 
         internal D3D11BuiltInShadowBridge(IntPtr callback, QueueCapture queue, ReadReceipt read,
             Func<RenderTexture, IntPtr> texturePointer, Func<RenderTexture, IntPtr> depthPointer)
+            : this(callback, queue, read, texturePointer, depthPointer, BindIssueEventWithData())
+        {
+        }
+
+        internal D3D11BuiltInShadowBridge(IntPtr callback, QueueCapture queue, ReadReceipt read,
+            Func<RenderTexture, IntPtr> texturePointer, Func<RenderTexture, IntPtr> depthPointer,
+            IssueEventWithData issueWithData)
         {
             this.callback = callback;
             this.queue = queue;
             this.read = read;
             this.texturePointer = texturePointer;
             this.depthPointer = depthPointer;
+            this.issueWithData = issueWithData;
         }
 
         internal bool Record(CommandBuffer command, RenderTexture destination, long pairId, int lightId)
@@ -102,7 +131,21 @@ namespace Ugevr
             pending = queue(deviceTexture, target, pairId, lightId);
             if (pending == IntPtr.Zero) return false;
             queuedTarget = target;
-            command.IssuePluginEventAndData(callback, CaptureEvent, pending);
+            if (issueWithData != null)
+            {
+                issueWithData(command, callback, CaptureEvent, pending);
+            }
+            else
+            {
+                long rawToken = pending.ToInt64();
+                if (rawToken <= 0 || rawToken > int.MaxValue)
+                {
+                    Cancel();
+                    queuedTarget = IntPtr.Zero;
+                    return false;
+                }
+                command.IssuePluginEvent(callback, (int)rawToken);
+            }
             return true;
         }
 

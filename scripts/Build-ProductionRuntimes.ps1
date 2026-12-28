@@ -20,7 +20,7 @@ $abi = [ordered]@{
         'ClaimNextPose','WaitForPoseCompletion','GetNativeFrameDiagnostics','GetFencedDrainGeneration','UgevrDetachOpenVrRuntime',
         'UgevrReadHiddenAreaMesh','UgevrPrepareHiddenAreaD3D11','UgevrGetHiddenAreaRenderEventFunc')
     'UgevrD3D11NvapiVrs.dll' = 'UgevrNv_GetAbiVersion','UgevrNv_Initialize','UgevrNv_QueueEye','UgevrNv_Shutdown','UgevrNv_IsCleanupPending'
-    'UgevrD3D11ShadowReuse.dll' = 'UgevrShadow_GetAbiVersion','UgevrShadow_GetRenderEventFunc','UgevrShadow_QueueCapture','UgevrShadow_ReadReceipt','UgevrShadow_Reset'
+    'UgevrD3D11ShadowReuse.dll' = 'UgevrShadow_GetAbiVersion','UgevrShadow_GetRenderEventFunc','UgevrShadow_GetSimpleRenderEventFunc','UgevrShadow_QueueCapture','UgevrShadow_ReadReceipt','UgevrShadow_Reset'
     # Build-OpenXRD3D11Host also verifies the complete host, gaze, actions and depth exports.
     'UGEVR.OpenXR.dll' = $inputAbi + $poseAbi + @('UgevrXr11Create','UgevrXr11EnableActions','UgevrXr11ReadActions')
     'UgevrUnityD3D12.dll' = 'UnityPluginLoad','UnityPluginUnload','XRSDKPreInit','UgevrD3D12Status','UgevrD3D12Copy',

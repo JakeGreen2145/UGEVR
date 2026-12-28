@@ -19,10 +19,12 @@ typedef struct UgevrShadowReceipt {
 } UgevrShadowReceipt;
 
 typedef void (__stdcall *UgevrShadowEvent)(int eventId, void* token);
+typedef void (__stdcall *UgevrShadowSimpleEvent)(int eventId);
 enum { UgevrShadowCaptureEvent = 1 };
 
 UGEVR_SHADOW_API uint32_t __cdecl UgevrShadow_GetAbiVersion(void);
 UGEVR_SHADOW_API UgevrShadowEvent __cdecl UgevrShadow_GetRenderEventFunc(void);
+UGEVR_SHADOW_API UgevrShadowSimpleEvent __cdecl UgevrShadow_GetSimpleRenderEventFunc(void);
 
 // Both inputs are borrowed D3D11 resources. The device anchor identifies Unity's
 // context even during discovery (null destination). Zero means queue refused.
