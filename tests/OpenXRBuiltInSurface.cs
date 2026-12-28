@@ -75,7 +75,7 @@ namespace UnityEngine.Rendering
 }
 
 #if UGEVR_V5_MONO
-namespace UnityEngine.Experimental.Rendering { public enum GraphicsFormat { R8G8B8A8_UNorm } }
+namespace UnityEngine.Experimental.Rendering { public enum GraphicsFormat { R8G8B8A8_UNorm, B8G8R8A8_UNorm, R8G8B8A8_SRGB } }
 #endif
 
 namespace UnityEngine
