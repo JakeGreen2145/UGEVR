@@ -46,6 +46,18 @@ namespace Ugevr
 
         internal bool Stopping { get; private set; }
         internal bool Drained { get; private set; }
+        internal bool WarpRequested { get { return requestWarp; } }
+        internal int WarpState
+        {
+            get
+            {
+#if UGEVR_OPENXR_DEPTH
+                return scheduler.WarpState;
+#else
+                return -1;
+#endif
+            }
+        }
         internal bool Calibrated { get { return origin.Initialized; } }
         internal Scheduler.Pass? LastPass { get; private set; }
         internal long SubmittedSelection { get; private set; }
@@ -457,7 +469,7 @@ namespace Ugevr
         partial void BeginHud(OpenXRStereo pair);
         partial void BeforeHudEye(int index);
         partial void DrawHudEye(int index, RenderTexture target);
-        partial void RestoreHud();
+        partial void RestoreHud(ref bool rejected);
 
         internal Scheduler.Pass Pump(long selectionToken)
         {
@@ -514,14 +526,16 @@ namespace Ugevr
             if (!handles.Valid) return false;
             activeSelectionToken = token;
             prediction = p;
+            bool rendered = false;
+            bool hudRejected = false;
             try
             {
-                bool rendered = RenderPair(source, pair, origin, scale, retainTilt, left, right, false);
+                rendered = RenderPair(source, pair, origin, scale, retainTilt, left, right, false);
                 if (rendered) scheduler.SetSubRect(ActiveSubRectWidth, ActiveSubRectHeight);
-                return rendered;
             }
             catch (ScreenUiChangedException) { return false; }
-            finally { RestoreHud(); }
+            finally { RestoreHud(ref hudRejected); }
+            return !hudRejected && rendered;
         }
 
         protected override bool PairCurrent(Camera source)

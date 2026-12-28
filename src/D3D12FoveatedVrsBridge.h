@@ -152,12 +152,13 @@ public:
     bool Begin(ID3D12GraphicsCommandList5* list, uintptr_t ticket, uint32_t eye,
                uint32_t width, uint32_t height, FoveationPreset preset, const XrFovf& fov,
                uint64_t completed, uint64_t next, const VrsCommandSink* sink = nullptr,
-               const GazeSample& gaze = {}) noexcept;
+               const GazeSample& gaze = {}, bool eyeGazeActive = false) noexcept;
     bool Restore(ID3D12GraphicsCommandList5* list, uintptr_t ticket,
                  const VrsCommandSink* sink = nullptr) noexcept;
     bool Drained(uint64_t completed) noexcept;
     uintptr_t BoundTicket() const noexcept { return bound_; }
     bool EyeUsedEtfr(uint32_t eye) const noexcept { return bridge_.Status().eyeUsedEtfr[eye & 1u]; }
+    [[nodiscard]] D3D12FoveatedVrsBridgeStatus Status() const noexcept { return bridge_.Status(); }
 
 private:
     D3D12FoveatedVrsBridge bridge_;

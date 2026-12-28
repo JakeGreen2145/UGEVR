@@ -47,33 +47,74 @@ static void CheckSceneEvents(ID3D12Device* device, ID3D12CommandQueue* queue) {
     CHECK(!scene.Restore(list.Get(), 4, &sink) && !scene.Drained(0) && !scene.Drained(UINT64_MAX));
     commands.Run(queue);
     CHECK(scene.Drained(commands.fence->GetCompletedValue()));
-    // Verify ETFR gaze flows through D3D12VrsScene::Begin into PrepareEye and falls back cleanly to FFR.
+    // Verify D3D12VrsScene ETFR eye-gaze center shift, hysteresis reuse, FFR fallback, and Restore.
+    D3D12VrsScene etfr(device, &caps);
+    const auto beginEtfr = [&](ID3D12GraphicsCommandList5* cl, uintptr_t token, uint64_t done, uint64_t next,
+                               const GazeSample& gaze, bool eyeGazeActive) {
+        return etfr.Begin(cl, token, 0, 1024, 1024, FoveationPreset::Balanced,
+                          {-0.8f, 0.8f, 0.8f, -0.8f}, done, next, &sink, gaze, eyeGazeActive);
+    };
     {
-        Commands etfrCmd(device);
-        ComPtr<ID3D12GraphicsCommandList5> etfrList;
-        OK(etfrCmd.list.As(&etfrList));
-        const auto tracked = GazeSample::FromCenter(0.25f, 0.75f, 0.005f, true);
-        CHECK(scene.Begin(etfrList.Get(), 12, 0, 1024, 1024, FoveationPreset::Balanced,
-                          {-0.8f, 0.8f, 0.8f, -0.8f}, 1, 2, &sink, tracked));
-        CHECK(scene.EyeUsedEtfr(0));
-        CHECK(scene.Restore(etfrList.Get(), 12, &sink));
-        etfrCmd.Run(queue);
-        CHECK(scene.Drained(2));
+        Commands c1(device);
+        ComPtr<ID3D12GraphicsCommandList5> l1;
+        OK(c1.list.As(&l1));
+        CHECK(beginEtfr(l1.Get(), 12, 0, 1, GazeSample::FromCenter(0.75f, 0.35f, 0.02f, true), true));
+        auto st = etfr.Status();
+        CHECK(st.active && st.capabilities.tileSize == 16 && st.eyeGaze.active &&
+              st.eyePrepared[0] && st.eyeUsedEtfr[0] && etfr.EyeUsedEtfr(0) && st.inFlightResources == 2u && trace.image);
+        auto* shiftedSri = trace.image;
+        CHECK(etfr.Restore(l1.Get(), 12, &sink) && !etfr.BoundTicket() && !trace.image);
+        c1.Run(queue);
 
-        Commands ffrCmd(device);
-        ComPtr<ID3D12GraphicsCommandList5> ffrList;
-        OK(ffrCmd.list.As(&ffrList));
-        CHECK(scene.Begin(ffrList.Get(), 16, 0, 1024, 1024, FoveationPreset::Balanced,
-                          {-0.8f, 0.8f, 0.8f, -0.8f}, 2, 3, &sink, {}));
-        CHECK(!scene.EyeUsedEtfr(0));
-        CHECK(scene.Restore(ffrList.Get(), 16, &sink));
-        ffrCmd.Run(queue);
-        CHECK(scene.Drained(3));
+        // Within dirtyThreshold: reuses uploaded shifted SRI with zero new staging uploads (only 1 draw-retained SRI).
+        Commands c2(device);
+        ComPtr<ID3D12GraphicsCommandList5> l2;
+        OK(c2.list.As(&l2));
+        CHECK(beginEtfr(l2.Get(), 16, c1.fence->GetCompletedValue(), 2,
+                        GazeSample::FromCenter(0.76f, 0.35f, 0.02f, true), true));
+        st = etfr.Status();
+        CHECK(trace.image == shiftedSri && st.eyeUsedEtfr[0] && st.inFlightResources == 1u);
+        CHECK(etfr.Restore(l2.Get(), 16, &sink) && !trace.image);
+        c2.Run(queue);
+
+        // Beyond dirtyThreshold: uploads a fresh SRI centered at the new gaze position.
+        Commands c3(device);
+        ComPtr<ID3D12GraphicsCommandList5> l3;
+        OK(c3.list.As(&l3));
+        CHECK(beginEtfr(l3.Get(), 20, 2, 3, GazeSample::FromCenter(0.25f, 0.70f, 0.02f, true), true));
+        st = etfr.Status();
+        CHECK(trace.image && st.eyeUsedEtfr[0] && st.inFlightResources == 2u);
+        CHECK(etfr.Restore(l3.Get(), 20, &sink) && !trace.image);
+        c3.Run(queue);
+
+        // Invalid gaze falls back to centered FFR (eyeUsedEtfr == false).
+        Commands c4(device);
+        ComPtr<ID3D12GraphicsCommandList5> l4;
+        OK(c4.list.As(&l4));
+        CHECK(beginEtfr(l4.Get(), 24, 3, 4, GazeSample::FromCenter(0.5f, 0.5f, 0.02f, false), true));
+        st = etfr.Status();
+        CHECK(trace.image && !st.eyeUsedEtfr[0]);
+        CHECK(etfr.Restore(l4.Get(), 24, &sink) && !trace.image);
+        c4.Run(queue);
+
+        // Disabled eyeGazeActive forces centered FFR even with a valid GazeSample.
+        Commands c5(device);
+        ComPtr<ID3D12GraphicsCommandList5> l5;
+        OK(c5.list.As(&l5));
+        CHECK(beginEtfr(l5.Get(), 28, 4, 5, GazeSample::FromCenter(0.8f, 0.2f, 0.02f, true), false));
+        st = etfr.Status();
+        CHECK(trace.image && !st.eyeGaze.active && !st.eyeUsedEtfr[0] && !etfr.EyeUsedEtfr(0));
+        CHECK(etfr.Restore(l5.Get(), 28, &sink) && !trace.image);
+        c5.Run(queue);
+        CHECK(etfr.Drained(5));
     }
     caps.tier2Supported = false;
     D3D12VrsScene unsupported(device, &caps);
+    const unsigned callsBefore = trace.calls;
     CHECK(!unsupported.Begin(list.Get(), 8, 0, 1024, 1024, FoveationPreset::Balanced,
-                             {-0.8f, 0.8f, 0.8f, -0.8f}, 1, 2, &sink) && trace.calls == 16);
+                             {-0.8f, 0.8f, 0.8f, -0.8f}, 1, 2, &sink,
+                             GazeSample::FromCenter(0.75f, 0.35f, 0.02f, true), true) &&
+          trace.calls == callsBefore);
 }
 
 static ComPtr<ID3DBlob> Shader(const char* source, const char* profile) {

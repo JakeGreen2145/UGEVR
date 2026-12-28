@@ -299,7 +299,7 @@ static class UnifiedPerformancePresetChecks
                 "Steam Frame ARM64 Unity 6 HDRP preserves PerformanceLite default under " + tier);
         }
 
-        // Steam Frame ARM64 Auto on D3D11 leaves VRS Off (Adreno/DXVK without NVAPI) and enables DynRes (0.70 floor) to hold 72 Hz.
+        // Steam Frame ARM64 D3D11 Auto leaves VRS Off (Adreno/DXVK without NVAPI) and enables DynRes (0.70 floor) to hold 72 Hz.
         var frameAuto = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(
                 VrPerformanceProfile.Auto,
@@ -316,8 +316,8 @@ static class UnifiedPerformancePresetChecks
               frameAuto.HdrpVrPerformanceMode == HdrpVrPerformanceMode.PerformanceLite,
             "Steam Frame ARM64 D3D11 Auto preserves PerformanceLite, enables DynRes (0.70 floor), and keeps VRS off");
 
-        // Steam Frame ARM64 Auto on D3D12 enables vendor-neutral Tier-2 Balanced SafeExtended VRS (Adreno via VKD3D-Proton),
-        // while still respecting explicit UGEVR_D3D12_VRS=0 opt-out.
+        // Steam Frame ARM64 D3D12 Auto enables vendor-neutral Tier-2 Balanced SafeExtended VRS (Adreno via VKD3D-Proton),
+        // while keeping 0.70 DynRes, PerformanceLite, and explicit opt-outs intact.
         var frameAutoD3d12 = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(
                 VrPerformanceProfile.Auto,
@@ -336,7 +336,7 @@ static class UnifiedPerformancePresetChecks
               frameAutoD3d12.HdrpVrPerformanceMode == HdrpVrPerformanceMode.PerformanceLite,
             "Steam Frame ARM64 D3D12 Auto enables vendor-neutral Balanced SafeExtended VRS while keeping 0.70 DynRes and PerformanceLite");
 
-        var frameAutoD3d12OptOut = UnifiedPerformancePreset.Resolve(
+        var frameD3d12EnvOptOut = UnifiedPerformancePreset.Resolve(
             UnifiedPerformancePresetInput.Default(
                 VrPerformanceProfile.Auto,
                 RenderPipelineKind.HighDefinition,
@@ -348,9 +348,20 @@ static class UnifiedPerformancePresetChecks
                 (UnifiedPerformancePreset.FrameStandaloneEnvironmentKey, "1"),
                 (UnifiedPerformancePreset.LinuxHostArchEnvironmentKey, "arm64"),
                 (D3D12FoveatedVrsBridge.OptInEnvironmentKey, "0")));
-        check(frameAutoD3d12OptOut.FoveatedRendering == FoveatedRenderingPreset.Off &&
-              frameAutoD3d12OptOut.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly,
-            "UGEVR_D3D12_VRS=0 opts out cleanly on Steam Frame ARM64 D3D12 Auto");
+        check(frameD3d12EnvOptOut.FoveatedRendering == FoveatedRenderingPreset.Off &&
+              frameD3d12EnvOptOut.VrsPassScope == FoveatedVrsPassScope.OpaqueOnly,
+            "UGEVR_D3D12_VRS=0 disables auto-enabled VRS on Steam Frame ARM64 D3D12");
+
+        var frameD3d12OverrideOff = UnifiedPerformancePresetInput.Default(
+            VrPerformanceProfile.Auto,
+            RenderPipelineKind.HighDefinition,
+            isD3d11: false,
+            isD3d12: true,
+            isUnity6: true,
+            isFrameArm64: true);
+        frameD3d12OverrideOff.FoveatedRenderingOverride = FoveatedRenderingPreset.Off;
+        check(UnifiedPerformancePreset.Resolve(frameD3d12OverrideOff, frameEnv).FoveatedRendering == FoveatedRenderingPreset.Off,
+            "Explicit FoveatedRenderingOverride=Off disables auto-enabled VRS on Steam Frame ARM64 D3D12");
 
         var frameDynOptOutInput = UnifiedPerformancePresetInput.Default(
             VrPerformanceProfile.Auto,

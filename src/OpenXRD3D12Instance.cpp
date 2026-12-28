@@ -64,12 +64,13 @@ bool D3D12Instance::Open(PFN_xrGetInstanceProcAddr get, PFN_xrDestroyInstance re
 }
 
 bool D3D12Instance::CreateSession(ID3D12Device* device, ID3D12CommandQueue* queue, DXGI_FORMAT format,
-                                  unsigned flightSlots) {
+                                  unsigned flightSlots, bool allowSrgbFallback) {
     if (!state->status.ready || state->session) return false;
     auto& session = state->session.emplace(state->api, counter);
     return session.Create(state->instance, state->system, device, queue,
                           state->status.width, state->status.height, format,
-                          state->status.depthEnabled, state->status.spaceWarpEnabled, flightSlots, state->status.warpExtent);
+                          state->status.depthEnabled, state->status.spaceWarpEnabled, flightSlots,
+                          state->status.warpExtent, allowSrgbFallback);
 }
 
 bool D3D12Instance::AttachProjection(std::shared_ptr<D3D12ProjectionProducer> producer) noexcept {

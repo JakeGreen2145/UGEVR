@@ -327,7 +327,11 @@ public partial class Injector
 
     void OnApplicationPause(bool paused)
     {
-        if (paused) RestoreStereoCamera();
+        if (paused)
+        {
+            RestoreStereoCamera();
+            RestoreOpenXrHdrpSessionQuality();
+        }
         try { builtInShadowReuse?.InvalidateActiveCapture(); }
         catch(Exception error) { Logger.LogError(error); }
         try { desktopSuppression?.SetPaused(paused); }

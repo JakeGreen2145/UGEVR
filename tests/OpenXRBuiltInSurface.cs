@@ -363,6 +363,14 @@ namespace Ugevr
         public Lease Begin(UnityEngine.Camera camera, int eye, UnityEngine.Matrix4x4 projection, UnityEngine.Camera ignoredSibling = null, bool alreadyBegun = false) { throw new Exception(); }
     }
 
+    sealed class UnityD3D12VrsCamera
+    {
+        public struct SrpEyeLease : IDisposable { public void Dispose() {} }
+        public void PrepareOpenXrPair(OpenXRStereo pair) {}
+        public SrpEyeLease BeginSrpEye(UnityEngine.Camera expectedCamera, UnityEngine.RenderTexture target, int index, UnityEngine.Matrix4x4 projection) { return default(SrpEyeLease); }
+        public void Render(UnityEngine.Camera camera, int index) { camera.Render(); }
+    }
+
     sealed class SrpCoordinatorRuntimeHost
     {
         public object PerformancePresets { get; set; }

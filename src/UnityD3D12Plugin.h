@@ -61,6 +61,14 @@ struct VrsEye {
 };
 static_assert(sizeof(VrsEye) == 32);
 
+// Immutable per-eye snapshot with filtered D3D UV foveation center for ETFR.
+struct VrsEyeGaze {
+    VrsEye base;
+    float centerX, centerY, dirtyThreshold;
+    uint32_t gazeValid, eyeGazeActive, reserved;
+};
+static_assert(sizeof(VrsEyeGaze) == 56);
+
 struct RenderRequest {
     UnityRenderingEventAndData callback;
     int eventId;
@@ -79,8 +87,8 @@ struct RenderRequest {
 // token + 2 restores and retires the ticket at eye end, including on exceptions.
 UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12VrsAvailable();
 UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12VrsQueue(const ugevr::d3d12::VrsEye* eye);
-UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12VrsQueueGaze(
-    const ugevr::d3d12::VrsEye* eye, float centerX, float centerY, float dirtyThreshold, bool tracked);
+UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12VrsQueueGaze(const ugevr::d3d12::VrsEyeGaze* eye);
+UGEVR_PLUGIN int UNITY_INTERFACE_API UgevrD3D12VrsStatus(uint32_t* tileSize, uint32_t* etfrActive);
 // One-shot events on Unity's recording list. Supply live resources from the
 // current binding. The depth attachment must already be in DEPTH_WRITE.
 UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12HamUpload(

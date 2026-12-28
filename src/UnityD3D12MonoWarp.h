@@ -7,7 +7,8 @@ namespace ugevr::d3d12 {
 inline bool MonoTexture(ID3D12Device* device, Microsoft::WRL::ComPtr<ID3D12Resource>& resource,
                         UINT width, UINT height, DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags,
                         D3D12_RESOURCE_STATES state) noexcept {
-    if (resource && resource->GetDesc().Width == width && resource->GetDesc().Height == height) return true;
+    if (resource && resource->GetDesc().Width == width && resource->GetDesc().Height == height &&
+        resource->GetDesc().Format == format) return true;
     resource.Reset();
     const D3D12_HEAP_PROPERTIES heap{D3D12_HEAP_TYPE_DEFAULT};
     const D3D12_RESOURCE_DESC desc{D3D12_RESOURCE_DIMENSION_TEXTURE2D, 0, width, height, 1, 1,

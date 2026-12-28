@@ -8,6 +8,7 @@ namespace Ugevr
         readonly SrpCameraPass pass;
         readonly CameraState restore = new CameraState();
         readonly object asset;
+        internal HdrpVrFrameProfile HdrpProfile { get; set; }
 
         internal OpenXrSrpEyes(SrpCameraPass pass)
         {
@@ -22,6 +23,7 @@ namespace Ugevr
         {
             if (!ReferenceEquals(asset, pass.SelectPair(left, right)))
                 throw new InvalidOperationException("OpenXR render pipeline changed.");
+            if (HdrpProfile != null) HdrpProfile.EnsureSessionQuality();
         }
 
         public Camera Draw(Camera source, Camera view, int index, StereoDrawFeatures features, StereoFrameExecutor frame,
@@ -49,8 +51,11 @@ namespace Ugevr
             StereoDrawFeatures features, StereoFrameExecutor frame, bool requestMotion, out Camera rendered)
         {
             rendered = null;
+            var profile = HdrpProfile;
+            if (profile != null) profile.EnsureSessionQuality();
             // URP needs the original AdditionalCameraData. HDRP copies it to
             // its two private history cameras. Both validate SRP begin/end.
+            using (profile == null ? default(HdrpVrFrameProfile.Scope) : profile.Begin(source))
             using (restore.Begin(source, null, CameraTransformRestoration.World, null, false))
             using (var near = new EyeNearClipScope(source, view.nearClipPlane, 1))
             {
@@ -89,6 +94,10 @@ namespace Ugevr
             }
         }
 
-        public void Dispose() => pass.Dispose();
+        public void Dispose()
+        {
+            try { HdrpProfile?.RestoreSessionQuality(); }
+            finally { pass.Dispose(); }
+        }
     }
 }

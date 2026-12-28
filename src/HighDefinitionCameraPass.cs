@@ -246,8 +246,14 @@ namespace Ugevr
             var camera = eyes[eye];
             eyeView.PreparePrivate(source, camera, false);
             // HDRP normally asks Unity for previous model matrices during
-            // the motion pass. Set the flags before culling on owned eyes.
-            if (usingTaa) camera.depthTextureMode |= DepthTextureMode.MotionVectors | DepthTextureMode.Depth;
+            // the motion pass. Set the flags before culling on owned eyes,
+            // including AA=None SpaceWarp draws where RequestMotion is true.
+            bool captureMotion = RequestMotion || MotionView != null;
+            if (usingTaa || captureMotion)
+            {
+                camera.depthTextureMode |= DepthTextureMode.MotionVectors | DepthTextureMode.Depth;
+                if (captureMotion) camera.nonJitteredProjectionMatrix = eyeView.Projection;
+            }
             var hd = eyeAdditional[eye] != null ? eyeAdditional[eye] : camera.GetComponent(additional);
             copyTo(data, hd);
             copyExtraAndPersistent(data, hd);

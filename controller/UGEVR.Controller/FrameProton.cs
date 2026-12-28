@@ -497,7 +497,13 @@ internal static partial class Program
         "UGEVR_DYNRES_ENABLED",
         "UGEVR_DYNRES_MIN_SCALE",
         "UGEVR_DYNRES_UPSCALER",
-        "UGEVR_HDRP_VR_PERFORMANCE_MODE"
+        "UGEVR_HDRP_VR_PERFORMANCE_MODE",
+        "UGEVR_OPENXR_SPACE_WARP",
+        "UGEVR_OPENXR_DEPTH_HANDOFF",
+        "UGEVR_FOVEATED_MODE",
+        "UGEVR_FOVEATED_EYE_TRACKED",
+        "UGEVR_D3D12_VRS",
+        "UGEVR_D3D11_VRS"
     ];
 
     internal static string? ResolveDisplayOverride(Architecture hostArch, string? display, bool multiXwayland, bool x1SocketExists)

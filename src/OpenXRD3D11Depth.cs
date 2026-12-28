@@ -136,6 +136,7 @@ namespace Ugevr
 
         internal IntPtr WarpCallback { get { return warpCallback; } }
         internal IntPtr WarpToken { get { return token; } }
+        internal int WarpState { get { return reportedWarp; } }
 
         void ReportDepthWrite(Status status)
         {
@@ -222,6 +223,7 @@ namespace Ugevr
         WarpSample sample;
         int warpFrame;
         internal bool WarpActive { get; private set; }
+        internal int WarpState { get { return host.WarpState; } }
 
         internal void SampleWarp(RigidPose anchor, TrackingOrigin origin, double scale, bool tilt, long selection)
         {

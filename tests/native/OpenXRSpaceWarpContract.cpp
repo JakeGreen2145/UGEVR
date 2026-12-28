@@ -447,6 +447,25 @@ int main() {
               targets.format == (gamma ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_B8G8R8A8_UNORM_SRGB),
               "prefer byte-compatible fallback only for gamma RGBA");
     }
+    auto bgraOnly = [](XrSession, uint32_t n, uint32_t* count, int64_t* formats) {
+        *count = 1;
+        if (n) formats[0] = DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+        return XR_SUCCESS;
+    };
+    {
+        detail::Targets rgbaOk{13, 7, rgba, 0, true};
+        rgbaOk.gammaRgbaBytes = true;
+        rgbaOk.rgbaOnlyFallback = true;
+        Check(detail::SelectFormat(bgraFirst, session, rgbaOk) == XR_SUCCESS &&
+              rgbaOk.format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,
+              "rgbaOnlyFallback selects RGBA sRGB when offered alongside BGRA");
+        detail::Targets refused{13, 7, rgba, 0, true};
+        refused.gammaRgbaBytes = true;
+        refused.rgbaOnlyFallback = true;
+        Check(detail::SelectFormat(bgraOnly, session, refused) == XR_ERROR_SWAPCHAIN_FORMAT_UNSUPPORTED &&
+              refused.format == rgba,
+              "rgbaOnlyFallback refuses BGRA-only swapchain runtimes");
+    }
     Warp gpu;
     device = gpu.device.Get();
     ComPtr<IDXGIDevice> dxgi;

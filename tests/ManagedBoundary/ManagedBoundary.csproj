@@ -18,7 +18,7 @@
     <Compile Remove="../../src/Authoring*.cs;../../src/Injector.cs;../../src/Injector.*.cs" />
     <Compile Remove="../../src/UnityD3D12*.cs;../../src/D3D12SpatialUpscalerBridge.cs;../../src/OpenXR*.cs;../../src/OpenXr*.cs" />
     <Compile Include="../../src/OpenXRActionPair.cs" />
-    <Compile Include="../../src/OpenXRStartup.cs;../../src/OpenXRSpaceWarp.cs;../../src/OpenXrSrpEyes.cs;../../src/OpenXrDepthMotion*.cs" />
+    <Compile Include="../../src/OpenXRStartup.cs;../../src/OpenXRSpaceWarp.cs;../../src/OpenXrSrpEyes.cs;../../src/OpenXrDepthMotion*.cs;../../src/Injector.HdrpFrameStereo.cs" />
     <Compile Remove="../../src/CameraDiagnostics.cs;../../src/CameraMount.cs" />
     <Compile Remove="../../src/D3D11VrsCamera.cs;../../src/D3D11VrsSrpDraws.cs" />
     <Compile Remove="../../src/EyeBodyFilter.cs;../../src/FlatDisplayStereo.cs;../../src/OuterTaaAdapter.cs" />

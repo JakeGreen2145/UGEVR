@@ -79,6 +79,7 @@ internal static partial class Program
             throw new IOException("Select a clean game without a loader.");
         string hash = HashFileSha256Lower(exe);
         var before = PlayerInspection.CheckLaunch(exe, hash, null, payload, source);
+        bool payloadHasD3D12 = File.Exists(Path.Join(payload, "UgevrUnityD3D12.dll"));
         string staging = workspace + ".preparing-" + Guid.NewGuid().ToString("N");
         string game = Path.Join(staging, "game");
         Directory.CreateDirectory(game);
@@ -98,6 +99,8 @@ internal static partial class Program
             };
             if (File.Exists(Path.Join(payload, "UGEVR.OpenXR.dll")))
                 receipt["openxr_sha256"] = HashFileSha256Lower(Path.Join(game, "UGEVR.OpenXR.dll"));
+            if (payloadHasD3D12 && StageFrameD3D12Plugin(game, name) is { } d3d12Hash)
+                receipt["d3d12_plugin_sha256"] = d3d12Hash;
             FlatYaml.Write(Path.Join(staging, "frame.yaml"), receipt);
             Directory.Move(staging, workspace);
         }
@@ -106,6 +109,52 @@ internal static partial class Program
             Console.Error.WriteLine($"Incomplete copy retained at {staging}");
             throw;
         }
+    }
+
+    static string? FindCaseInsensitiveEntry(string parentDir, string expectedName, bool requireExactDirectory)
+    {
+        string? match = null;
+        foreach (string entry in Directory.EnumerateFileSystemEntries(parentDir))
+        {
+            if (!string.Equals(Path.GetFileName(entry), expectedName, StringComparison.OrdinalIgnoreCase)) continue;
+            if (match != null)
+                throw new IOException($"Conflicting Windows filename: {Path.Join(parentDir, expectedName)}");
+            match = entry;
+        }
+        if (match == null) return null;
+        RejectReparsePoints(match);
+        if (!requireExactDirectory || !Directory.Exists(match) ||
+            !string.Equals(Path.GetFileName(match), expectedName, StringComparison.Ordinal))
+            throw new IOException($"Conflicting Windows filename: {match}");
+        return match;
+    }
+
+    // Unity loads native rendering plugins from <Game>_Data/Plugins/x86_64/.
+    // Move the payload's UgevrUnityD3D12.dll there so only one instance exists
+    // on disk; a duplicate copy in the game root breaks P/Invoke device state.
+    internal static string? StageFrameD3D12Plugin(string game, string exeName)
+    {
+        string d3d12CopiedRoot = Path.Join(game, "UgevrUnityD3D12.dll");
+        if (!File.Exists(d3d12CopiedRoot)) return null;
+        string dataDir = Path.Join(game, Path.GetFileNameWithoutExtension(exeName) + "_Data");
+        if (!Directory.Exists(dataDir))
+        {
+            File.Delete(d3d12CopiedRoot);
+            return null;
+        }
+        RejectReparsePoints(dataDir);
+        string? existingPlugins = FindCaseInsensitiveEntry(dataDir, "Plugins", requireExactDirectory: true);
+        if (existingPlugins != null)
+        {
+            string? existingArch = FindCaseInsensitiveEntry(existingPlugins, "x86_64", requireExactDirectory: true);
+            if (existingArch != null)
+                FindCaseInsensitiveEntry(existingArch, "UgevrUnityD3D12.dll", requireExactDirectory: false);
+        }
+        string pluginsDir = Path.Join(dataDir, "Plugins", "x86_64");
+        Directory.CreateDirectory(pluginsDir);
+        string d3d12PluginDest = Path.Join(pluginsDir, "UgevrUnityD3D12.dll");
+        File.Move(d3d12CopiedRoot, d3d12PluginDest);
+        return HashFileSha256Lower(d3d12PluginDest);
     }
 
     static void CopyFrameTree(string source, string destination)
@@ -163,6 +212,14 @@ internal static partial class Program
             if (!receipt.TryGetValue("openxr_sha256", out var expected) || !File.Exists(host) ||
                 HashFileSha256Lower(host) != expected)
                 throw new IOException("Missing or changed OpenXR host. Prepare a fresh copy built with -IncludeOpenXRHost.");
+        }
+        if (launch.GraphicsApi == LinuxGraphicsApi.D3D12)
+        {
+            string d3d12Plugin = Path.Join(game, Path.GetFileNameWithoutExtension(name) + "_Data", "Plugins", "x86_64", "UgevrUnityD3D12.dll");
+            RejectReparsePoints(d3d12Plugin);
+            if (!receipt.TryGetValue("d3d12_plugin_sha256", out var expectedD3D12) || !File.Exists(d3d12Plugin) ||
+                HashFileSha256Lower(d3d12Plugin) != expectedD3D12)
+                throw new IOException("Missing or changed D3D12 Unity plugin. Prepare a fresh copy with UgevrUnityD3D12.dll in the payload.");
         }
         string scale = o.Has("render-scale") ? Ugevr.EyeTargetSize.ValidateScale(o.Required("render-scale")) : "0.5";
         var session = new Dictionary<string, string>
