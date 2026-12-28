@@ -79,6 +79,19 @@ struct RenderRequest {
 // token + 2 restores and retires the ticket at eye end, including on exceptions.
 UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12VrsAvailable();
 UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12VrsQueue(const ugevr::d3d12::VrsEye* eye);
+// One-shot events on Unity's recording list. Supply live resources from the
+// current binding. The depth attachment must already be in DEPTH_WRITE.
+UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12HamUpload(
+    unsigned eye, const float* xy, unsigned vertexCount, uint64_t meshGeneration);
+UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12HamQueue(
+    unsigned eye, ID3D12Resource* depth, bool reversedZ);
+UGEVR_PLUGIN void UNITY_INTERFACE_API UgevrD3D12HamClear();
+UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12CasIsAvailable();
+// Stereo states are restored. Per eye, bit 0 selects sRGB input and bit 1 sRGB output.
+UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12CasQueuePair(
+    const ugevr::d3d12::Stereo* pair, float sharpness, unsigned leftFlags, unsigned rightFlags);
+// Only for an unsubmitted HAM or CAS event.
+UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12CancelPass(void* token);
 UGEVR_PLUGIN ugevr::d3d12::PluginStatus UNITY_INTERFACE_API UgevrD3D12Status();
 UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12Copy(
     uint64_t generation, const ugevr::d3d12::Stereo* pair);
