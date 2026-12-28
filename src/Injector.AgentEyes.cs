@@ -30,9 +30,9 @@ public partial class Injector
 
     // The common submission gate calls this before the next pair can reuse
     // the leased textures. A rejected or stale submission never reaches it.
-    void CaptureAgentPair(ulong generationId, ulong frameId)
+    partial void CaptureAgentPair(ulong generationId, ulong frameId)
     {
-        if (agentStop || agentReadback != null || !agentRecorder.Available) return;
+        if (agentRecorder == null || agentStop || agentReadback != null || !agentRecorder.Available) return;
         var clip = agentRecorder.Clip;
         double now = InputClock();
         if (clip != null && !clip.Sample(now)) return;

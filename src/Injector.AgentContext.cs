@@ -46,7 +46,7 @@ public partial class Injector
     GameObject AgentMounted { get { return editorMount.Target == null ? null : editorMount.Target.Target as GameObject; } }
     Camera AgentCamera { get { return openXR != null ? openXR.SubmittedCamera : cameras == null ? null : cameras.Current; } }
 
-    void StartAgentXr()
+    partial void StartAgentXr()
     {
         if (frameOpenXr == null) return;
         // Action sets can only be attached before the first native tick.
@@ -299,7 +299,7 @@ public partial class Injector
         }.Publish(Path.Combine(reporter.AgentDirectory, "context.json"));
     }
 
-    void StopAgentContext()
+    partial void StopAgentContext()
     {
         if (agentPins.Items.Count != 0) agentDirty = true;
         StopInWorldEditor();
