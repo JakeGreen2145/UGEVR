@@ -92,7 +92,8 @@ public partial class Injector
     HiddenAreaMeshPass BindHiddenArea(bool xr)
     {
         return new HiddenAreaMeshPass(xr, Config.Bind("Rendering", "HiddenAreaMesh", true,
-            "Pre-fill depth in lens-hidden regions when the runtime supplies an occlusion mesh. Restart required.").Value);
+            "Pre-fill depth in lens-hidden regions when the runtime supplies an occlusion mesh. Restart required.").Value,
+            message => Logger.LogInfo(message));
     }
 
     void BindDesktopSuppression(bool? profile = null)

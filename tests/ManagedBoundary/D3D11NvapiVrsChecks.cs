@@ -1,4 +1,6 @@
 using System;
+using System.IO;
+using System.Runtime.CompilerServices;
 using System.Runtime.InteropServices;
 using Ugevr;
 using Preset = Ugevr.FoveatedRenderingPreset;
@@ -46,6 +48,7 @@ static class D3D11NvapiVrsChecks
 
     public static void Run(Action<bool, string> check)
     {
+        CheckCameraWiring(check);
         foreach (bool d3d12 in new[] { false, true })
         {
             string key = d3d12 ? "UGEVR_D3D12_VRS" : "UGEVR_D3D11_VRS";
@@ -107,5 +110,25 @@ static class D3D11NvapiVrsChecks
             "RestoreFailed disposes host while preserving LastCallback and IsCleanupPending for render-thread retry");
         fake.CleanupPending = false;
         check(!restoreFailHost.IsCleanupPending, "CleanupPending clears once native renderer completes restore");
+    }
+
+    static void CheckCameraWiring(Action<bool, string> check, [CallerFilePath] string fixture = "")
+    {
+        string source = File.ReadAllText(Path.Combine(Path.GetDirectoryName(fixture), "../../src/D3D11VrsCamera.cs"));
+        check(source.Contains("ID3D11VrsSrpDraws draws;") &&
+            !source.Contains(" D3D11VrsSrpDraws draws;") &&
+            source.Contains("[MethodImpl(MethodImplOptions.NoInlining)]") &&
+            source.Contains("static ID3D11VrsSrpDraws CreateSrpDraws() => new D3D11VrsSrpDraws();"),
+            "Legacy camera resolves the SRP implementation through the no-inline factory");
+
+        int gbufferRestore = source.IndexOf("camera.AddCommandBuffer(after, end)", StringComparison.Ordinal);
+        int lightingRestore = source.IndexOf("camera.AddCommandBuffer(CameraEvent.AfterLighting, end)", StringComparison.Ordinal);
+        int gbufferBegin = source.IndexOf("camera.AddCommandBuffer(before, begin)", StringComparison.Ordinal);
+        int lightingBegin = source.IndexOf("camera.AddCommandBuffer(CameraEvent.BeforeLighting, begin)", StringComparison.Ordinal);
+        check(gbufferRestore >= 0 && gbufferRestore < lightingRestore && lightingRestore < gbufferBegin &&
+            gbufferBegin < lightingBegin &&
+            source.Contains("camera.RemoveCommandBuffer(CameraEvent.BeforeLighting, begin)") &&
+            source.Contains("camera.RemoveCommandBuffer(CameraEvent.AfterLighting, end)"),
+            "Deferred camera registers both restores before either begin and removes both lighting buffers");
     }
 }

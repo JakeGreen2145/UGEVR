@@ -69,6 +69,12 @@ class Program
             Console.WriteLine("SRP coordinator checks passed: " + checks);
             return;
         }
+        if (args.Length == 1 && args[0] == "--vrs-rendergraph")
+        {
+            D3D11VrsRenderGraphChecks.Run(Assert);
+            Console.WriteLine("VRS RenderGraph checks passed: " + checks);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--eye-target-recovery")
         {
             EyeTargetRecoveryChecks.Run(Assert);

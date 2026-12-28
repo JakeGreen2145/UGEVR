@@ -8,7 +8,7 @@ namespace Ugevr
     // Keep all signatures reachable from Built-in free of SRP-only Unity types.
     internal interface ID3D11VrsSrpDraws : IDisposable
     {
-        void Begin(Camera scene, RenderTexture eye, CommandBuffer enable, CommandBuffer restore);
+        void Begin(Camera scene, RenderTexture eye, CommandBuffer enable, CommandBuffer restore, IntPtr callback, int ticket);
         void End();
     }
 
@@ -24,11 +24,6 @@ namespace Ugevr
         readonly bool srp;
         CommandBuffer begin, end;
         ID3D11VrsSrpDraws draws;
-
-        // Unity 2017 Mono resolves the constructor's type while compiling its caller.
-        [MethodImpl(MethodImplOptions.NoInlining)]
-        static ID3D11VrsSrpDraws CreateSrpDraws() { return new D3D11VrsSrpDraws(); }
-
         Camera camera;
         CameraEvent before, after;
         IntPtr callback;
@@ -48,6 +43,10 @@ namespace Ugevr
             internal Lease(D3D11VrsCamera value) { owner = value; }
             public void Dispose() { if (owner != null) owner.Finish(); }
         }
+
+        // Keep SRP type resolution off the Built-in path on older Unity versions.
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        static ID3D11VrsSrpDraws CreateSrpDraws() => new D3D11VrsSrpDraws();
 
         internal Lease Begin(Camera scene, int index, Matrix4x4 projection)
         {
@@ -81,7 +80,7 @@ namespace Ugevr
                 if (srp)
                 {
                     if (draws == null) draws = CreateSrpDraws();
-                    draws.Begin(scene, target, begin, end);
+                    draws.Begin(scene, target, begin, end, callback, ticket);
                 }
                 else
                 {
@@ -91,7 +90,9 @@ namespace Ugevr
                     camera = scene;
                     // Install restoration first so setup failure cannot leave an unmatched begin.
                     camera.AddCommandBuffer(after, end);
+                    if (deferred) camera.AddCommandBuffer(CameraEvent.AfterLighting, end);
                     camera.AddCommandBuffer(before, begin);
+                    if (deferred) camera.AddCommandBuffer(CameraEvent.BeforeLighting, begin);
                 }
                 return new Lease(this);
             }
@@ -111,8 +112,17 @@ namespace Ugevr
                 if (draws != null) draws.End();
                 if (camera)
                 {
+                    bool deferred = before == CameraEvent.BeforeGBuffer;
                     try { camera.RemoveCommandBuffer(before, begin); }
-                    finally { camera.RemoveCommandBuffer(after, end); }
+                    finally
+                    {
+                        try { if (deferred) camera.RemoveCommandBuffer(CameraEvent.BeforeLighting, begin); }
+                        finally
+                        {
+                            try { camera.RemoveCommandBuffer(after, end); }
+                            finally { if (deferred) camera.RemoveCommandBuffer(CameraEvent.AfterLighting, end); }
+                        }
+                    }
                 }
             }
             finally

@@ -50,21 +50,15 @@ public partial class Injector : BaseUnityPlugin
 
     CVRSystem system;
     CVRCompositor compositor;
-    sealed class TargetSet
-    {
-        public readonly RenderTexture[] Eyes=new RenderTexture[2];
-        public readonly RenderTexture[] BeforeUi=new RenderTexture[2];
-        public readonly RenderTexture[] Uncropped=new RenderTexture[2];
-        public RenderTexture Opaque;
-    }
-    EyeTargetRecovery<TargetSet> targets;
+    EyeTargetRecovery<EyeTargetSet> targets;
     HiddenAreaMeshPass hiddenArea;
     IntPtr waitedLeft,waitedRight;
     float nextSizeCheck;
-    RenderTexture[] eyes { get { return targets.Current.Eyes; } }
-    RenderTexture[] beforeUiEyes { get { return targets.Current.BeforeUi; } }
-    RenderTexture[] uncroppedUiEyes { get { return targets.Current.Uncropped; } }
-    RenderTexture opaqueLeft { get { return targets.Current.Opaque; } }
+    EyeTargetSet renderTargets => dynamicEyes?.Current ?? targets.Current;
+    RenderTexture[] eyes => renderTargets.Eyes;
+    RenderTexture[] beforeUiEyes => renderTargets.BeforeUi;
+    RenderTexture[] uncroppedUiEyes => renderTargets.Uncropped;
+    RenderTexture opaqueLeft => renderTargets.Opaque;
     bool captureEyeHierarchy;
     readonly PanelCoverage[] copiedPanels={new PanelCoverage(),new PanelCoverage()};
     readonly PanelCoverage panelCheck=new PanelCoverage();
@@ -677,9 +671,9 @@ public partial class Injector : BaseUnityPlugin
         catch (Exception ex) { Fail(ex,true); }
     }
 
-    TargetSet AllocateTargets(EyeTargetSize size)
+    EyeTargetSet AllocateTargets(EyeTargetSize size)
     {
-        var set=new TargetSet();
+        var set=new EyeTargetSet();
         try
         {
             for (int i=0;i<2;++i)
@@ -712,13 +706,19 @@ public partial class Injector : BaseUnityPlugin
         }
         catch
         {
-            // No render event or native texture handoff has occurred yet.
-            foreach (var eye in set.Eyes) if (eye!=null) { eye.Release(); Destroy(eye); }
-            foreach (var copy in set.BeforeUi) if (copy!=null) { copy.Release(); Destroy(copy); }
-            foreach (var copy in set.Uncropped) if (copy!=null) { copy.Release(); Destroy(copy); }
-            if(set.Opaque!=null) { set.Opaque.Release(); Destroy(set.Opaque); }
+            DestroyPrivateTargets(set);
             throw;
         }
+    }
+
+    // Only for partial allocations or Unity-owned intermediates. Defer destruction
+    // to Unity so already queued draws can finish. Never retire a bridge lease here.
+    static void DestroyPrivateTargets(EyeTargetSet set)
+    {
+        foreach (var eye in set.Eyes) if (eye!=null) Destroy(eye);
+        foreach (var copy in set.BeforeUi) if (copy!=null) Destroy(copy);
+        foreach (var copy in set.Uncropped) if (copy!=null) Destroy(copy);
+        if(set.Opaque!=null) Destroy(set.Opaque);
     }
 
     void InitializeRuntime()
@@ -737,7 +737,7 @@ public partial class Injector : BaseUnityPlugin
             renderEvent=GetRenderEventFunc();
             if(gpuTimes!=null) timingEvent=GetEyeTimingEventFunc();
             if (renderEvent==IntPtr.Zero) throw new InvalidOperationException("Native render callback is unavailable.");
-            targets=new EyeTargetRecovery<TargetSet>(size,AllocateTargets(size));
+            targets=new EyeTargetRecovery<EyeTargetSet>(size,AllocateTargets(size));
             nextSizeCheck=Time.realtimeSinceStartup+1;
             session.EyeTarget=size;
             runtimeReady=true;
@@ -1112,17 +1112,29 @@ public partial class Injector : BaseUnityPlugin
         return texture!=null && texture.IsCreated() && texture.width==size.Width && texture.height==size.Height;
     }
 
-    bool CheckTargets(bool pollRuntime)
+    bool Intact(EyeTargetSet set, EyeTargetSize size)
     {
-        var size=targets.Size;
-        bool intact=Intact(eyes[0],size) && Intact(eyes[1],size);
+        bool intact=Intact(set.Eyes[0],size) && Intact(set.Eyes[1],size);
         if(overlaySettings.CaptureBeforeUi)
         {
-            intact=intact && Intact(beforeUiEyes[0],size) && Intact(beforeUiEyes[1],size);
+            intact=intact && Intact(set.BeforeUi[0],size) && Intact(set.BeforeUi[1],size);
             if(overlaySettings.CaptureUncroppedUi)
-                intact=intact && Intact(uncroppedUiEyes[0],size) && Intact(uncroppedUiEyes[1],size);
+                intact=intact && Intact(set.Uncropped[0],size) && Intact(set.Uncropped[1],size);
         }
-        if(captureOpaqueLeft) intact=intact && Intact(opaqueLeft,size);
+        return intact && (!captureOpaqueLeft || Intact(set.Opaque,size));
+    }
+
+    bool CheckTargets(bool pollRuntime)
+    {
+        if(!pollRuntime && dynamicEyes?.Current != null && !Intact(dynamicEyes.Current,dynamicEyes.Size))
+        {
+            // Drop the entire pair. Losing an intermediate does not consume the
+            // single native target replacement allowed by EyeTargetRecovery.
+            DisableDynamicEyes("lost render target");
+            phase=0;
+            return false;
+        }
+        bool intact=Intact(targets.Current,targets.Size);
         if(intact && (!pollRuntime || Time.realtimeSinceStartup<nextSizeCheck)) return true;
         return RefreshTargets(intact);
     }
@@ -1257,6 +1269,13 @@ public partial class Injector : BaseUnityPlugin
     {
         try { desktopSuppression?.SetPaused(paused); }
         catch(Exception error) { Logger.LogError(error); }
+        if (!openXRRequested && dynamicEyes != null && paused)
+        {
+            frameTimeTracker.ResetVrPairClock();
+            DisposePerformancePresets();
+            resumePerformance = true;
+        }
+        performancePaused = paused;
     }
 
     void LateUpdate()
@@ -1309,6 +1328,7 @@ public partial class Injector : BaseUnityPlugin
         pendingCamera = selection;
         skippedSkewedPairs = 0;
         DrawPanel(optics, head);
+        renderTargets.ResolveTo(targets.Current);
         SetEyeTextures(waitedLeft, waitedRight);
         if (measure)
         {
@@ -1355,6 +1375,7 @@ public partial class Injector : BaseUnityPlugin
         if (phase==0)
         {
             if(!CheckTargets(true)) return;
+            SelectPerformanceTargets();
             if (tracking.Observe(false,0,NativePoseCallbackStatus.Success,Time.realtimeSinceStartup)==PoseCallbackDisposition.PauseTracking)
             {
                 HandleTrackingInterruption(PoseCallbackDisposition.PauseTracking); return;
@@ -1373,8 +1394,8 @@ public partial class Injector : BaseUnityPlugin
                 return;
             }
             SetFrameState(generation,frameId);
-            waitedLeft=eyes[0].GetNativeTexturePtr();
-            waitedRight=eyes[1].GetNativeTexturePtr();
+            waitedLeft=targets.Current.Eyes[0].GetNativeTexturePtr();
+            waitedRight=targets.Current.Eyes[1].GetNativeTexturePtr();
             if(waitedLeft==IntPtr.Zero || waitedRight==IntPtr.Zero || waitedLeft==waitedRight)
             {
                 RefreshTargets(false);
@@ -1437,10 +1458,19 @@ public partial class Injector : BaseUnityPlugin
             if(session!=null) session.CameraSelected(camera.GetInstanceID(),generation,frameId,submittedPairs);
             Logger.LogInfo("CAMERA selected="+camera.name+" depth="+camera.depth);
         }
-        if (TryRenderFlatDisplay(camera,selection,head,captureHud)) { SuspendMotion(); return; }
-        PrepareOpenVrMotion(camera, selection, head);
-        if (!active || draining || quitting || !cameras.Valid(selection)) return;
-        RenderStereoPair(camera, selection, head, captureHud, desktopFlush);
+        renderingPair=true;
+        try
+        {
+            if (TryRenderFlatDisplay(camera,selection,head,captureHud)) { SuspendMotion(); return; }
+            PrepareOpenVrMotion(camera, selection, head);
+            if (!active || draining || quitting || !cameras.Valid(selection)) return;
+            RenderStereoPair(camera, selection, head, captureHud, desktopFlush);
+        }
+        finally
+        {
+            renderingPair=false;
+            if (releaseEyesPending) ReleaseDynamicEyes();
+        }
     }
 
     bool TryReadPose(out RigidPose head)
@@ -1526,7 +1556,8 @@ public partial class Injector : BaseUnityPlugin
     // must never inherit a pose requested for the previous pair.
     bool WaitedTargetsCurrent()
     {
-        if (eyes[0].GetNativeTexturePtr() == waitedLeft && eyes[1].GetNativeTexturePtr() == waitedRight)
+        if (targets.Current.Eyes[0].GetNativeTexturePtr() == waitedLeft &&
+            targets.Current.Eyes[1].GetNativeTexturePtr() == waitedRight)
             return true;
         RefreshTargets(false);
         return false;
@@ -1807,6 +1838,7 @@ public partial class Injector : BaseUnityPlugin
         }
         if (ReportDue())
             Report("VR_FRAME rendered="+rendered+" submitted="+submittedPairs+" frame="+frameId+" generation="+generation+
+                (dynamicEyes==null?"":" eyeRender="+eyes[0].width+"x"+eyes[0].height)+
                 (overlays==null?"":" uiOverlayRoots="+overlays.SelectedCount+" uiPlane="+overlays.PlaneDistance+" excludedUILayers="+(overlays.OverlayLayerMask & ~overlays.AppliedMask)));
         }
         finally

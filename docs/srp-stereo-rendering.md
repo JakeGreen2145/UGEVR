@@ -87,6 +87,10 @@ against real Unity SRP assemblies on disk:
 | `Unity.RenderPipelines.Universal.Runtime.dll` | Unity 2019.4 / URP 7 | `bd25c2e081155361e847c6c1bbc8b22bc84c43756862362b5845c3003005eee9` | `ev_5dc9828f60bb33da4dc5d60f455b1f0edb4a837f5764f3e1663dd818f6dd7e62` | `ev_23248ba98c79711c12906257ef49d833415c797b4aab6f8a805be01de16df7f9` |
 | `Unity.RenderPipelines.Core.Runtime.dll` | Unity 2019.4 / SRP Core 7 | `eb9c9c6941a05b16fb544f8500ed8fa5625b6177d88b7e91702bd976b02e0f01` | `ev_1a9f53ab41cec32977f2e0b2c728bc0f7a3f0285d725866840710e01aeb84359` | `ev_53989479810c162b9183370a853533d3af4102e821bc43e8f2ea8bb8276fcc7a` |
 | `Unity.RenderPipelines.HighDefinition.Runtime.dll` | Unity 2019.4 / HDRP 7 | `dcb4e55f259fb7e0eac8f5a704914a0bb5dabc5c4cfba0a82b24202179890320` | `ev_859457b356954739a28c0f1f24319cc2c5e5e77435f50d91717fda421d160cec` | `ev_7b61ff91df95aa6793d7804c8103215a85dab2180eefc6c76e479b40b91c9305` |
+| `Unity.RenderPipelines.HighDefinition.Config.Runtime.dll` | Unity 2019.4 / HDRP 7 | `74f3c8e808602600a683d6f529f4affb8430f77a75a27d95e2cb1dbc17918c0e` | `ildasm` IL inspection | `ShaderConfig.s_CameraRelativeRendering` |
+| `Unity.RenderPipelines.HighDefinition.Runtime.dll` | Unity 2022.3.62f2 / HDRP 14.0.12 (Lethal Company) | `d1985d5a5b73272d0873d85b4a85fe0d76ea1b9c9c4c527bc89f88f4c19f2ae2` | `ildasm` IL inspection | `HDShadowManager`, `HDShadowAtlas`, `HDShadowData`, `HDDirectionalShadowData`, `HDRenderPipeline`, `HDCamera` |
+| `Unity.RenderPipelines.HighDefinition.Config.Runtime.dll` | Unity 2022.3.62f2 / HDRP 14.0.12 (Lethal Company) | `7af24e5053112b2a7bec16afcddde466a3b0c5a656a50febe6193b429cb0faef` | `ildasm` IL inspection | `ShaderConfig.s_CameraRelativeRendering = 1` |
+| `Unity.RenderPipelines.Core.Runtime.dll` | Unity 2022.3.62f2 / SRP Core 14.0.12 (Lethal Company) | `168d2ee3f8a0252790ca1caccc05ed5ffe263fc5f05518817479dc982f2bbfba` | `ildasm` IL inspection | `CoreMatrixUtils`, `XRSystem.SetLayoutOverride`, `XRPass`, `RenderGraphResourceRegistry` |
 | `Unity.RenderPipelines.Core.Runtime.dll` | Unity 6 / SRP Core 17 | `b642bb22713202f667ccd0b50e44ed3d359b93a905f714344f6797290dbe87b2` | `ev_41fb6dd8404c64e694bd60baed9c2c397339faeb25183b8ed438642650a39b6e` | `ev_2b411ae735734f8e5cb8e9a68a0f3e3d8f6bd3fc80b56e87a5b8911134b093c6` |
 
 ### URP (`src/UrpStereoReuseHooks.cs`)
@@ -138,52 +142,117 @@ against real Unity SRP assemblies on disk:
 
 ### HDRP (`src/HdrpStereoReuseHooks.cs`)
 * **Shadow suppression (`HdrpShadowPassSuppressor`):**
-  * Requires world-space HDRP (`ShaderConfig.s_CameraRelativeRendering == 0`);
-    fails closed on default camera-relative HDRP (`s_CameraRelativeRendering != 0`)
-    where GPU shadow transforms and `sphereCascades` are eye-origin-relative.
-  * Verifies non-RenderGraph `HDRenderPipeline.RenderShadowMaps`,
-    `PrepareShadowGlobalParameters`, `PushShadowGlobalParams`,
-    `HDShadowManager.RenderShadows(ScriptableRenderContext, CommandBuffer, CullingResults, HDCamera)`,
-    `SyncData()`, `BindResources(CommandBuffer)`, `HDCamera.camera`, and
-    `HDShadowManager` fields (`m_ShadowRequestCount`, `m_CascadeCount`,
-    `m_ShadowRequests`, `m_DirectionalShadowData.sphereCascades`,
-    `m_ShadowDataBuffer`, `m_DirectionalShadowDataBuffer`, `m_CascadeAtlas`,
-    `m_Atlas`). Fails closed on RenderGraph-only HDRP builds or missing members.
-  * On Eye 0, derives active cascade count as `m_CascadeCount + 1` (matching
-    `HDShadowManager.BindResources`), requires directional-only cascade requests
-    (`m_ShadowRequestCount == activeCascades`, all `CascadedDirectional`),
-    resolves the actual selected directional light's stable
-    `VisibleLight.m_InstanceId` from `cullResults.visibleLights[lightIndex]`
-    (matching the fingerprinted light when `SrpLightFingerprintProvider` is active),
-    verifies intact stereo union `camera.cullingMatrix`, and verifies all
-    world-space `sphereCascades` enclose the planned two-eye union spheres. Any
-    punctual or area shadow request fails closed to independent rendering.
-  * On Right-eye suppression (matching active `HDCamera.camera`, frame,
-    `HDShadowManager` instance, directional-only request set, cascade count, and
-    selected `VisibleLight.m_InstanceId`; any nested foreign camera or fallback
-    native shadow pass immediately disarms suppression so overwritten buffers are
-    never reused), skips `HDShadowManager.RenderShadows` (preserving
-    `m_CascadeAtlas` and `m_Atlas` GPU textures) and skips the immediately
-    following `HDShadowManager.SyncData()` (preserving Eye 0's
-    `m_ShadowDataBuffer` and `m_DirectionalShadowDataBuffer`), while
-    `PrepareShadowGlobalParameters` and `PushShadowGlobalParams` ->
-    `BindResources(cmd)` + `_DirectionalShadowIndex` still execute natively.
-  * A Finalizer on `HDRenderPipeline.RenderShadowMaps` guarantees `SyncData`
-    suppression never leaks across cameras or after exceptions.
+  * Supports **both** world-space (`ShaderConfig.s_CameraRelativeRendering == 0`)
+    AND default camera-relative HDRP (`ShaderConfig.s_CameraRelativeRendering == 1`,
+    used by shipped HDRP games including Lethal Company on HDRP 14.0.12), across
+    both non-RenderGraph HDRP 7 and RenderGraph HDRP 14!
+  * **Camera-relative shadow math (verified identical in HDRP 7 & HDRP 14 IL):**
+    * Both HDRP 7 and HDRP 14 offset shadow transforms by
+      `cameraPos = hdCamera.mainViewConstants.worldSpaceCameraPos` via
+      `CoreMatrixUtils.MatrixTimesTranslation(ref view, camPos)` (producing
+      light-view-space `HDShadowData.pos`),
+      `CoreMatrixUtils.TranslationTimesMatrix(ref invVP, -camPos)` transposed into
+      `HDShadowData.shadowToWorld`, and `cullingSphere.xyz - camPos` in
+      `HDDirectionalShadowData.sphereCascades`.
+    * On Eye 0, `+leftCamPos` is added to `sphereCascades[c].xyz` (for `w > 0`)
+      before `StereoShadowCoverageVerifier.VerifyCascadeSpheresEnclosePlanned`,
+      and Eye 0's `m_ShadowDatas[0..N-1]` and `m_DirectionalShadowData` are
+      snapshotted into preallocated typed buffers (0 B steady-state).
+    * On Eye 1, given `delta = leftCamPos - rightCamPos`, Eye 0's snapshot is
+      translation-shifted before GPU buffer upload:
+      * `sphereCascades[c].xyz += delta` (for `w > 0`, preserving `w = r^2`)
+      * `HDShadowData[i].pos -= (dot(rot0, delta), dot(rot1, delta), dot(rot2, delta))`
+      * `HDShadowData[i].shadowToWorld[row, 0..2] += delta.{x,y,z} * shadowToWorld[row, 3]` (`row = 0..3`)
+      so Right-eye camera-relative sampling (`P - rightCamPos`) evaluates to the
+      exact same light-space XYZ, shadow atlas UV, cascade selection distance, and
+      `shadowToWorld` reconstruction as Eye 0 (`P - leftCamPos`) with zero IPD shift.
+    * Fails closed at install time if `s_CameraRelativeRendering != 0` and any
+      required camera-relative field (`mainViewConstants.worldSpaceCameraPos`,
+      `m_ShadowDatas`, `rot0`/`rot1`/`rot2`/`pos`/`shadowToWorld`) is absent.
+  * **HDRP 7 non-RenderGraph path:**
+    * Verifies `HDRenderPipeline.RenderShadowMaps`,
+      `PrepareShadowGlobalParameters`, `PushShadowGlobalParams`,
+      `HDShadowManager.RenderShadows(ScriptableRenderContext, CommandBuffer, CullingResults, HDCamera)`,
+      `SyncData()`, `BindResources(CommandBuffer)`, `HDCamera.camera`, and
+      `HDShadowManager` fields (`m_ShadowRequestCount`, `m_CascadeCount`,
+      `m_ShadowRequests`, `m_DirectionalShadowData.sphereCascades`,
+      `m_ShadowDataBuffer`, `m_DirectionalShadowDataBuffer`, `m_CascadeAtlas`,
+      `m_Atlas`).
+    * On Right-eye suppression, skips `HDShadowManager.RenderShadows` (preserving
+      `m_CascadeAtlas` and `m_Atlas` GPU textures). On world-space HDRP 7, skips
+      `SyncData()` to keep Eye 0's GPU buffers untouched; on camera-relative
+      HDRP 7, swaps the shifted Eye 0 data into `m_ShadowDatas` /
+      `m_DirectionalShadowData` for `SyncData()` to upload natively and restores
+      Eye 1's CPU buffers in `AfterSyncData` + `AfterRenderShadowMaps` Finalizer
+      (even on exception).
+  * **HDRP 14 RenderGraph path (Lethal Company HDRP 14.0.12 verified):**
+    * Verifies `HDRenderPipeline.ExecuteWithRenderGraph`,
+      `HDShadowManager.PrepareGPUShadowDatas(CullingResults, HDCamera)`,
+      `HDShadowManager.PushGlobalParameters(CommandBuffer)`,
+      `HDShadowManager.RenderShadows(RenderGraph, in ShaderVariablesGlobal, HDCamera, CullingResults, ref ShadowResult)`,
+      `HDShadowAtlas.RenderShadowMaps(...)` (walked through `HDDynamicShadowAtlas`
+      base hierarchy), `HDShadowAtlas` fields (`m_ShadowRequests`,
+      `m_UseSharedTexture`, `m_BlurAlgorithm`, `width`, `height`), `HDShadowRequest`
+      cached flags (`isInCachedAtlas`, `isMixedCached`,
+      `shouldUseCachedShadowData`), and dynamically discovers the unique
+      `RenderFunc<RenderShadowMapsPassData>` callback via IL `ldftn` scanning.
+    * Requires `m_CascadeAtlas.m_UseSharedTexture == true` (persistent
+      explicit-release RenderGraph texture with `clearBuffer = false`),
+      `m_BlurAlgorithm == BlurAlgorithm.None`, unchanged atlas dimensions across
+      eyes, and directional-only non-cached requests.
+    * On Eye 0, verifies `PrepareGPUShadowDatas` + union culling matrix +
+      `VisibleLight.m_InstanceId` + world-normalized `sphereCascades` (validating
+      `FixedBufferAttribute.Length >= 16` before unsafe access), and only
+      promotes capture once Eye 0's matching `RenderShadowMaps` `RenderFunc`
+      callback executes cleanly without exception and `ExecuteWithRenderGraph`
+      completes without failure.
+    * On Eye 1, `AfterPrepareGPUShadowDatas` validates invariants and arms
+      deferred upload without mutating Eye 1's GPU buffers prematurely.
+      `HDShadowManager.RenderShadows` and `HDShadowAtlas.RenderShadowMaps` still
+      execute natively so RenderGraph registers the valid persistent shared
+      `TextureHandle` (`m_Output`) and `BindShadowGlobalResources`, while the
+      Prefix on the discovered `RenderShadowMaps` pass callback uploads Eye 0's
+      (camera-relative shifted) shadow buffers to `m_ShadowDataBuffer` /
+      `m_DirectionalShadowDataBuffer` atomically right before skipping the caster
+      draw execution when `passData.shadowRequests` matches
+      `m_CascadeAtlas.m_ShadowRequests`. If fallback occurs before or during
+      RenderGraph execution, Eye 1's native GPU shadow buffers remain untouched
+      and match the natively rendered atlas.
+    * A Finalizer on `HDRenderPipeline.ExecuteWithRenderGraph` guarantees armed
+      RenderGraph suppression state and incomplete Eye 0 captures never leak past
+      an exception or early exit.
+  * **Shared invariants (both HDRP 7 and HDRP 14):**
+    * Active cascade count is `m_CascadeCount + 1`, directional-only cascade
+      requests (`m_ShadowRequestCount == activeCascades`, all
+      `CascadedDirectional`), stable `VisibleLight.m_InstanceId` verified on both
+      eyes, any punctual/area/cached request fails closed, and any nested probe,
+      foreign camera, or same-camera fallback immediately disarms suppression.
 * **Shared culling (`HdrpCullResultsBridge`):**
-  * Verifies `HDRenderPipeline.Render`, `HDRenderPipeline.TryCull(..., ref HDCullingResults)`,
-    `XRSystem.SetCustomLayout` + `SetupFrame` (HDRP 7) or `SetLayoutOverride`
-    (HDRP 14+), `XRPass` (`multipassId`, `cullingPassId`, `cullingParams`,
+  * Verifies `HDRenderPipeline.Render(ScriptableRenderContext, List<Camera>)`
+    (preferred on HDRP 14, falling back to `Render(ScriptableRenderContext, Camera[])`
+    on HDRP 7), `HDRenderPipeline.TryCull(..., ref HDCullingResults)` (both
+    HDRP 7 `struct` and HDRP 14 pooled `class`), `XRSystem.SetCustomLayout` +
+    `SetupFrame` (HDRP 7) or `XRSystem.SetLayoutOverride` (SRP Core 14+),
+    `XRPass` (`multipassId`, `cullingPassId`, `cullingParams`,
     `singlePassEnabled`), and `HDCamera` (`camera`, `xr`).
-  * Patches `HDRenderPipeline.Render` (Prefix + Finalizer + `TryCull` call-site
-    transpiler into `HdrpTryCullInterceptor<,,,,,>`) enforcing strict
-    single-`ScriptableRenderContext` lifetime.
-  * Patches `XRSystem.SetCustomLayout` so HDRP 7's `XRSystem.SetupFrame`
-    unconditional `SetCustomLayout(null)` reset (observed at `IL_0049` when
-    `testModeEnabled == false`) cannot wipe an actively installed UGEVR
-    multi-pass layout callback (`multipassId = 0, 1`, shared `cullingPassId = 0`,
-    `singlePassEnabled = false`), while `ClearCustomXrLayout()` and `Dispose()`
-    always clear it cleanly.
+  * Scans method bodies via `HdrpMethodBodyScanner` to locate the exact
+    `TryCull` call site: `HDRenderPipeline.Render` on HDRP 7, or
+    `HDRenderPipeline.PrepareAndCullCamera` on HDRP 14.
+  * Patches `HDRenderPipeline.Render` (Prefix + Finalizer) for strict
+    single-`ScriptableRenderContext` lifetime, and transpiles the `TryCull` call
+    site into zero-allocation `HdrpTryCullInterceptor<,,,,,>`. On pooled
+    reference-type `HDCullingResults` layouts, strictly validates every field:
+    copies unmanaged/`CullingResults` value fields and deep-copies single-`List<T>`
+    probe wrappers (such as `HDProbeCullingResults.m_VisibleProbes`) into Eye 1's
+    own pooled container without aliasing, and fails closed (`TryInstall` returns
+    `null`) when uncopyable pooled reference fields (such as
+    `DecalSystem.CullResult decalCullResults`) are present rather than dropping
+    decals or aliasing pooled containers. Invokes
+    `SkyManager.UpdateCurrentSkySettings(hdCamera)` when present.
+  * Patches `XRSystem.SetCustomLayout` / `XRSystem.SetLayoutOverride` so
+    external `null` resets (such as HDRP 7 `SetupFrame` `IL_0049` or SRP Core 14
+    `Initialize`) cannot wipe an actively installed UGEVR multi-pass layout
+    callback, while `ClearCustomXrLayout()` and `Dispose()` always clear it cleanly.
 
 ### Version matrix and honest boundaries
 * **Mono (BepInEx + HarmonyX 2.9):** Supported directly via `0Harmony.dll`.
@@ -195,11 +264,21 @@ against real Unity SRP assemblies on disk:
     using `RTHandle` / RenderGraph that do not expose compatible
     `RenderMainLightCascadeShadowmap` + `RenderShadowSlice` + `Texture` fields
     fail closed cleanly to normal per-eye shadows.
-  * **HDRP 7 (non-RenderGraph `RenderShadowMaps`):** Shadow suppression and
-    single-context `TryCull` + `XRSystem.SetCustomLayout` guard bind cleanly.
-  * **HDRP 10–17 (RenderGraph-only shadow passes):** Fails closed cleanly
-    (`ShadowBridgeReady == false`) rather than returning invalid default
-    `ShadowResult` RenderGraph handles.
+  * **HDRP 7 (non-RenderGraph `RenderShadowMaps`):** Shadow suppression (both
+    world-space and camera-relative) and single-context `TryCull` +
+    `XRSystem.SetCustomLayout` guard bind cleanly.
+  * **HDRP 14 (RenderGraph shadow passes, e.g. Lethal Company HDRP 14.0.12):**
+    RenderGraph shadow caster callback suppression (world-space and
+    camera-relative, requiring persistent shared `m_CascadeAtlas` with
+    `BlurAlgorithm.None`, non-cached directional cascades, and confirmed Eye 0
+    callback execution) binds cleanly. Single-context `PrepareAndCullCamera`
+    culling reuse binds cleanly on supported reference-type `HDCullingResults`
+    layouts and fails closed cleanly (`CullBridgeReady == false`, leaving
+    RenderGraph shadow reuse active) on layouts carrying uncopyable pooled
+    `DecalSystem.CullResult`. RenderGraph HDRP versions with incompatible
+    signatures, EVSM/IM blurred atlases, non-shared atlases, or cached
+    directional shadow requests fail closed cleanly (`ShadowBridgeReady == false`
+    or per-frame fallback).
 * **IL2CPP players:** HarmonyX cannot patch AOT-compiled IL2CPP C++ methods;
   managed Harmony hooks fail closed (`CullBridgeReady == false`,
   `ShadowBridgeReady == false`). IL2CPP SRP reuse requires native C++ detours
