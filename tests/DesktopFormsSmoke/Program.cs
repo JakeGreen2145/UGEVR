@@ -85,6 +85,7 @@ static class DesktopFormsSmoke
                 ExerciseMenuConsent(root.FullName);
                 await ExerciseDesktopText(Path.Combine(root.FullName, "text-size"), preferences);
                 ExerciseCancelledVrRecovery(Path.Combine(root.FullName, "cancelled-vr"));
+                await ExerciseAgentStudio(anchor, root.FullName);
             }
             catch (Exception error) { failure = error; }
             finally { anchor.Close(); }
@@ -96,6 +97,33 @@ static class DesktopFormsSmoke
             ? "PASS desktop profile edit identity, switching, and saved-state explanations"
             : "PASS WinForms STA layout, keyboard launch and focus restoration, help, artwork and disposal");
         return 0;
+    }
+
+    static async Task ExerciseAgentStudio(Form owner, string root)
+    {
+        var directory = Path.Combine(root, "studio-fixture");
+        var context = Directory.CreateDirectory(Path.Combine(directory, "agent-context")).FullName;
+        var chat = Directory.CreateDirectory(Path.Combine(directory, "agent-chat")).FullName;
+        File.WriteAllText(Path.Combine(context, "context.json"), """{"selected_object":{"name":"Lantern","selector":{"scene":"Fixture"}}}""");
+        var now = DateTimeOffset.UtcNow;
+        File.WriteAllText(Path.Combine(chat, "outbox.jsonl"), System.Text.Json.JsonSerializer.Serialize(new
+            { id = "fixture", timestamp_utc = now, role = "agent", text = "Lamp found", status = "complete" }) + "\n");
+        var files = new AgentSessionFiles(directory);
+        using var studio = new DesktopAgentStudio(() => new(directory, "run", Path.Combine(root, "profiles"), "steam:731"));
+        studio.Show(owner);
+        await Until(() => Descendants(studio).OfType<TextBox>().Any(box => box.AccessibleName == "Agent transcript" &&
+            box.Text.Contains("Lamp found")), "Agent Studio transcript");
+        var boxes = Descendants(studio).OfType<TextBox>().ToArray();
+        Check(boxes.Single(box => box.AccessibleName == "Selected object").Text.Contains("Lantern"),
+            "Agent Studio shows the selected object");
+        boxes.Single(box => box.AccessibleName == "Message to agent").Text = "Move the lantern";
+        Descendants(studio).OfType<CheckBox>().Single(box => box.Text == "Include eye view").Checked = true;
+        Descendants(studio).OfType<Button>().Single(button => button.Text == "Send").PerformClick();
+        var row = files.RecentChat(true).Single();
+        Check(row.GetProperty("text").GetString() == "Move the lantern" && row.GetProperty("include_eyes").GetBoolean() &&
+            row.GetProperty("selected_selector").GetProperty("scene").GetString() == "Fixture",
+            "Agent Studio sends desktop chat with an eye request and current selection");
+        studio.Close();
     }
 
     static async Task ExerciseLaunchChoices(string root)

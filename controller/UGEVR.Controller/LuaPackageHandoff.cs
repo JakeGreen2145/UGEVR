@@ -1,10 +1,57 @@
 using System.Security.Cryptography;
+using System.Text;
 
 namespace UGEVR.Controller;
 
 /// <summary>Consumes a local manual approval for one controlled host attempt.</summary>
 public static class LuaPackageHandoff
 {
+    internal const int AgentSourceLimit = ProfilePackages.LuaHandoffLimit;
+    internal static readonly UTF8Encoding AgentUtf8 = new(false, true);
+
+    internal static string AgentSourcePath(ProfileStore store, string filename)
+    {
+        if (filename.Length is < 5 or > 80 || !filename.EndsWith(".lua", StringComparison.OrdinalIgnoreCase) ||
+            !char.IsAsciiLetterOrDigit(filename[0]) ||
+            !filename.All(ch => char.IsAsciiLetterOrDigit(ch) || ch is '.' or '-' or '_') ||
+            filename.Contains("..", StringComparison.Ordinal))
+            throw new ArgumentException("Use a bare Lua filename containing letters, digits, underscores or hyphens.");
+        var stem = filename.Split('.')[0].ToUpperInvariant();
+        if (stem is "CON" or "PRN" or "AUX" or "NUL" ||
+            stem.Length == 4 && (stem.StartsWith("COM", StringComparison.Ordinal) || stem.StartsWith("LPT", StringComparison.Ordinal)) &&
+            char.IsAsciiDigit(stem[3]))
+            throw new ArgumentException("Use a filename that is not reserved by Windows.");
+        var path = Path.Combine(store.GameDirectory, "authoring", "lua", filename);
+        ProfileStore.CheckPath(path);
+        return path;
+    }
+
+    internal static string AgentSourceDigest(string source)
+    {
+        if (string.IsNullOrWhiteSpace(source) || AgentUtf8.GetByteCount(source) > AgentSourceLimit || source.Contains('\0'))
+            throw new ArgumentException("Use nonempty UTF-8 Lua source up to 16 KiB.");
+        return Convert.ToHexStringLower(SHA256.HashData(AgentUtf8.GetBytes(source)));
+    }
+
+    /// <summary>Reads the exact reviewed bytes for a cooperative host's acknowledged Lua command.</summary>
+    public static byte[] ReadAgentSource(string sessionDirectory, string runId, string storageRoot, string gameId, string approvedSha256)
+    {
+        if (!ProfileStore.ValidHash(approvedSha256) || !Guid.TryParseExact(runId, "D", out _))
+            throw new ArgumentException("Use the session run ID and approved lowercase SHA-256.");
+        var files = new AgentSessionFiles(sessionDirectory);
+        var approval = AgentSessionFiles.ReadJson(files.ContextPath("lua-approval.json"));
+        if (AgentTools.Text(approval, "run_id") != runId || AgentTools.Text(approval, "game_id") != gameId ||
+            AgentTools.Text(approval, "sha256") != approvedSha256 || AgentTools.Text(approval, "filename") is not { } filename)
+            throw new InvalidOperationException("The Lua approval is missing or belongs to another session or script.");
+        var path = AgentSourcePath(new ProfileStore(storageRoot, gameId), filename);
+        if (!string.Equals(path, AgentTools.Text(approval, "source_path"), StringComparison.Ordinal))
+            throw new InvalidOperationException("The Lua approval belongs to another authoring workspace.");
+        var bytes = AgentSessionFiles.ReadBytes(path, AgentSourceLimit);
+        if (bytes == null || Convert.ToHexStringLower(SHA256.HashData(bytes)) != approvedSha256)
+            throw new InvalidOperationException("The reviewed Lua source changed.");
+        return bytes;
+    }
+
     /// <summary>
     /// Retires the request before passing exact Lua bytes and lowercase SHA-256 to the caller.
     /// The callback runs synchronously under the package lease and must not reenter package commands.
@@ -63,7 +110,7 @@ public static class LuaPackageHandoff
 internal static partial class ProfilePackages
 {
     // Same ceiling as LuaPose.TriggerTrusted. The package container has its own higher limit.
-    const int LuaHandoffLimit = 16 * 1024;
+    internal const int LuaHandoffLimit = 16 * 1024;
 
     static string LuaRequestPath(ProfileStore store, string hostId)
     {

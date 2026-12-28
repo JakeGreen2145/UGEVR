@@ -421,6 +421,9 @@ public sealed class ProfileStore
     }
 
     internal void SaveLiveSettings(long expectedRevision, IReadOnlyDictionary<string, string> changes)
+        => SavePersonalSettings(expectedRevision, changes, liveOnly: true);
+
+    internal long SavePersonalSettings(long expectedRevision, IReadOnlyDictionary<string, string> changes, bool liveOnly = false)
     {
         var file = ScopeFile("personal");
         using var lease = LockScope(file);
@@ -429,11 +432,12 @@ public sealed class ProfileStore
         var values = new Dictionary<string, string>(old.Values, StringComparer.Ordinal);
         foreach (var pair in changes)
         {
-            if (!ProfileModel.Settings.TryGetValue(pair.Key, out var descriptor) || descriptor.Apply != ApplyRequirement.Live)
+            if (liveOnly && (!ProfileModel.Settings.TryGetValue(pair.Key, out var descriptor) || descriptor.Apply != ApplyRequirement.Live))
                 throw new ArgumentException("Quick Settings can save only live profile settings.");
             values[pair.Key] = ProfileModel.Validate(pair.Key, pair.Value);
         }
-        WriteLayer(file, old.Revision, values);
+        return !liveOnly && values.Count == old.Values.Count && values.All(pair => old.Values.GetValueOrDefault(pair.Key) == pair.Value)
+            ? old.Revision : WriteLayer(file, old.Revision, values);
     }
     static FileStream LockScope(string file)
     {

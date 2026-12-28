@@ -52,6 +52,7 @@ internal static partial class Program
             line.Controls.Add(toggleVr);
             line.Controls.Add(recenter);
             line.Controls.Add(sessionDrawer);
+            line.Controls.Add(BuildAgentStudioButton());
             line.Controls.Add(stop);
             spectator.Items.AddRange(SpectatorChoices.Select(choice => choice.Label).ToArray());
 

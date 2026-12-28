@@ -48,8 +48,11 @@ internal static partial class Program
                 Console.WriteLine("UGEVR eye-clip-controls [--route openvr --pipeline builtin | --route standalone-openxr-d3d11 --pipeline builtin|urp|hdrp] [--camera-near-units N --camera-far-units F --units-per-meter SCALE --near-limit-meters 0|0.01..1 --far-limit-meters off|1..10000] (read-only startup preview)");
                 Console.WriteLine("UGEVR eye-history-controls [--route openvr|standalone-openxr-d3d11 --pipeline hdrp --unity-version 2019.4.31f1 --hdrp-major 7 --aa taa] [--reset-on-frame-gap true|false --frame-delta first|N] (read-only private eye history preview)");
                 Console.WriteLine("UGEVR wait-session --session-dir ABSOLUTE_PATH --exe ABSOLUTE_PATH [--expected-run-id GUID] [--expected-adapter-sha256 HASH] [--process-id PID --process-start-utc-ticks TICKS] [--wait-for-render true|false] [--timeout-seconds 30]");
+                Console.WriteLine(AgentMcpServer.Usage);
+                Console.WriteLine(AgentSessionLoop.Usage);
                 return 0;
             }
+            if (args[0] is "mcp" or "agent") return await RunAgent(args[0], new Options(args[1..]), Cancellation.Token);
             if (args[0] == "live") return await LiveAuthoring(args[1..]);
             if (args[0] == "frame") return await Frame(args[1..]);
             if (args[0] == "linux-proton")
@@ -86,9 +89,14 @@ internal static partial class Program
                 _ => throw new ArgumentException("Unknown operation. Run help.")
             };
         }
+        catch (OperationCanceledException) when (args.FirstOrDefault() is "mcp" or "agent") { return 130; }
         catch (OperationCanceledException) { FlatYaml.Print(new() { ["error"] = "Operation cancelled; session ownership remains recorded." }); return 130; }
         catch (Exception e) when (e is ArgumentException or IOException or InvalidOperationException or System.ComponentModel.Win32Exception or UnauthorizedAccessException or FormatException or JsonException or OverflowException)
-        { FlatYaml.Print(new() { ["error"] = e.Message }); return 2; }
+        {
+            if (args.FirstOrDefault() is "mcp" or "agent") Console.Error.WriteLine(e.Message);
+            else FlatYaml.Print(new() { ["error"] = e.Message });
+            return 2;
+        }
     }
     private static string DirectoryPath(Options o) => Path.GetFullPath(o.Required("session-dir"));
     private static string SessionPath(string directory) => Path.Combine(directory, "session.yaml");
@@ -177,6 +185,8 @@ internal static partial class Program
                 launch["launch_profile_sha256"] = actual;
             }
             launch["profile_binding"] = ProfileBinding(store, overlay);
+            launch["profile_storage_root"] = store.Root;
+            if (overlay != null) launch["profile_session_config"] = Path.GetFullPath(overlay);
             launch["profile_game_id"] = store.GameId;
             launch["profile_global_revision"] = Number(profile.GlobalRevision);
             launch["profile_personal_revision"] = Number(profile.PersonalRevision);
@@ -908,12 +918,13 @@ internal static partial class Program
         return Ugevr.CameraOffset.Parse(slot + ":" + mm);
     }
 
-    private static async Task<FileStream> CommandLease(string directory, string name, DateTime deadline, bool rollback = false)
+    private static async Task<FileStream> CommandLease(string directory, string name, DateTime deadline, bool rollback = false,
+        CancellationToken? cancellation = null)
     {
         while (DateTime.UtcNow < deadline)
         {
             try { return new FileStream(Path.Combine(directory, name), FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None); }
-            catch (IOException) { await Task.Delay(100, rollback ? CancellationToken.None : Cancellation.Token); }
+            catch (IOException) { await Task.Delay(100, rollback ? CancellationToken.None : cancellation ?? Cancellation.Token); }
         }
         throw new IOException("Another command is pending; command lock deadline expired.");
     }
@@ -947,7 +958,8 @@ internal static partial class Program
     }
 
     private static async Task<int> Command(Options o, bool enabled, string? recenter, bool emit = true, Options? apply = null, Options? quickReview = null,
-        string? extension = null, string? approval = null)
+        string? extension = null, string? approval = null, Action<Dictionary<string, string>>? report = null,
+        CancellationToken? cancellation = null)
     {
         o.Allow("session-dir", "enabled", "recenter", "timeout-seconds", "cancel-after-seconds", "camera-preset", "camera-offset-mm", "units-per-meter", "retain-game-tilt", "panel-placement", "wait-for-render", "expected-run-id", "expected-command-revision");
         if (apply != null)
@@ -990,8 +1002,10 @@ internal static partial class Program
         var queuedAt = enabled ? LastCommand(path).Revision : 0;
         // Serialize calibration edits through acknowledgment. A disable needs
         // only the writer lock, which it retains through the native drain.
-        using var enableLease = enabled ? await CommandLease(directory, "enable.lock", deadline) : null;
-        using (var lease = await CommandLease(directory, "command.lock", deadline))
+        var token = cancellation ?? Cancellation.Token;
+        token.ThrowIfCancellationRequested();
+        using var enableLease = enabled ? await CommandLease(directory, "enable.lock", deadline, cancellation: token) : null;
+        using (var lease = await CommandLease(directory, "command.lock", deadline, cancellation: token))
         {
             var locked = ReadSession(directory);
             CheckRun(locked, session["run_id"]);
@@ -1022,6 +1036,7 @@ internal static partial class Program
                     throw new InvalidOperationException("Quick Settings review is stale.");
             }
             long revision = prior.Revision + 1;
+            token.ThrowIfCancellationRequested();
             FlatYaml.AtomicText(path, $"run_id={session["run_id"]}\nrevision={revision}\nenabled={enabled.ToString().ToLowerInvariant()}\n"
                 + (recenter is not null ? "recenter=" + recenter + "\n" : "")
                 + (units != null ? "units_per_meter=" + units + "\n" : "")
@@ -1038,6 +1053,7 @@ internal static partial class Program
                 receipt["requested_revision"] = Number(revision);
                 if (pairsAtAck.HasValue) receipt["pairs_at_ack"] = pairsAtAck.Value.ToString(CultureInfo.InvariantCulture);
                 if (emit) FlatYaml.Print(receipt);
+                report?.Invoke(receipt);
                 return code;
             }
             while (DateTime.UtcNow < deadline)
@@ -1070,7 +1086,7 @@ internal static partial class Program
                     for (int retry = 0; !waitForRender && retry < 5 && new SessionStatus(view).AwaitSupervisor &&
                          DateTime.UtcNow.AddMilliseconds(100) < deadline; ++retry)
                     {
-                        await Task.Delay(100, Cancellation.Token);
+                        await Task.Delay(100, token);
                         Dictionary<string,string> next;
                         try { next = View(directory); }
                         catch (Exception e) when (e is IOException or FormatException) { break; }
@@ -1109,7 +1125,7 @@ internal static partial class Program
                     else return Finish(view, "acknowledged", 0);
                 }
                 if (view["process_alive"] != "true") break;
-                await Task.Delay(100, Cancellation.Token);
+                await Task.Delay(100, token);
             }
             var pending = View(directory);
             CheckRun(pending, session["run_id"]);

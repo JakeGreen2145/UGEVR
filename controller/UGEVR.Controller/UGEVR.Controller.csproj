@@ -11,6 +11,7 @@
     <Compile Include="../../src/AgentChatFiles.cs" Link="AgentChatFiles.cs" />
     <InternalsVisibleTo Include="SteamFrame" />
     <InternalsVisibleTo Include="RuntimeSelection" />
+    <InternalsVisibleTo Include="UGEVR.Controller.Checks" />
     <Compile Include="../../src/OpenXRRuntimeDiscovery.cs" Link="OpenXRRuntimeDiscovery.cs" />
     <Compile Include="../../adapters/Il2Cpp/Il2CppModules.cs" Link="Il2CppModules.cs" />
     <Compile Include="../../src/AuthoringSelector.cs" Link="AuthoringSelector.cs" />
