@@ -37,6 +37,7 @@ static class SrpHarmonyReuseHooksChecks
             public Func<object, FakeCullingResults, object, bool> PrefixBoolInstanceCullArg;
             public Action<object> PostfixInstance;
             public Action<object, object> PostfixInstanceArg;
+            public Action<object, bool> PostfixArg0RunOriginal;
             public Action<object, FakeCullingResults, object> PostfixInstanceCullArg;
             public Func<Exception, Exception> FinalizerEx;
             public Func<object, Exception, Exception> FinalizerInstanceEx;
@@ -94,6 +95,8 @@ static class SrpHarmonyReuseHooksChecks
                 var ps = postfix.GetParameters();
                 if (postfix.ReturnType == typeof(void) && ps.Length == 1)
                     rec.PostfixInstance = (Action<object>)Delegate.CreateDelegate(typeof(Action<object>), postfix);
+                else if (postfix.ReturnType == typeof(void) && ps.Length == 2 && ps[1].ParameterType == typeof(bool))
+                    rec.PostfixArg0RunOriginal = (Action<object, bool>)Delegate.CreateDelegate(typeof(Action<object, bool>), postfix);
                 else if (postfix.ReturnType == typeof(void) && ps.Length == 2)
                     rec.PostfixInstanceArg = (Action<object, object>)Delegate.CreateDelegate(typeof(Action<object, object>), postfix);
                 else if (postfix.ReturnType == typeof(void) && ps.Length == 3 && ps[1].ParameterType == typeof(FakeCullingResults))
@@ -994,6 +997,7 @@ static class SrpHarmonyReuseHooksChecks
     {
         public int UploadCount;
         public int LastListCount;
+        public bool ThrowOnceOnArraySetData;
         public readonly FakeHDShadowData[] UploadedShadowDatas = new FakeHDShadowData[8];
         public FakeCamRelHDDirectionalShadowData UploadedDirData;
 
@@ -1014,6 +1018,11 @@ static class SrpHarmonyReuseHooksChecks
         public void SetData(Array data)
         {
             ++UploadCount;
+            if (ThrowOnceOnArraySetData)
+            {
+                ThrowOnceOnArraySetData = false;
+                throw new InvalidOperationException("Simulated directional shadow ComputeBuffer.SetData failure");
+            }
             if (data is FakeCamRelHDDirectionalShadowData[] arr && arr.Length > 0)
                 UploadedDirData = arr[0];
         }
@@ -1289,6 +1298,7 @@ static class SrpHarmonyReuseHooksChecks
         }
 
         public bool SkipCallbackExecution;
+        public bool ExternalPrefixSkipsCallback;
         public bool ThrowAndSwallowInCallback;
         public bool OverridePassDataMismatchOnNextExecute;
         readonly List<FakeHdrp14ShadowRequest> foreignRequests = new List<FakeHdrp14ShadowRequest>();
@@ -1315,17 +1325,24 @@ static class SrpHarmonyReuseHooksChecks
             var hook = activeBackend != null && method != null ? activeBackend.Get(method) : null;
             try
             {
-                if (hook != null && hook.PrefixBoolArg0 != null && !hook.PrefixBoolArg0(data))
-                    return;
+                bool runOriginal = !ExternalPrefixSkipsCallback;
+                if (runOriginal && hook != null && hook.PrefixBoolArg0 != null && !hook.PrefixBoolArg0(data))
+                    runOriginal = false;
 
                 Exception caught = null;
                 try
                 {
-                    if (ThrowAndSwallowInCallback)
-                        throw new InvalidOperationException("Simulated RenderGraph pass exception caught by RenderGraph");
-                    var typed = func as RenderFunc<FakeHdrp14ShadowAtlas.RenderShadowMapsPassData>;
-                    if (typed != null)
-                        typed(passData, ctx);
+                    if (runOriginal)
+                    {
+                        if (ThrowAndSwallowInCallback)
+                            throw new InvalidOperationException("Simulated RenderGraph pass exception caught by RenderGraph");
+                        var typed = func as RenderFunc<FakeHdrp14ShadowAtlas.RenderShadowMapsPassData>;
+                        if (typed != null)
+                            typed(passData, ctx);
+                    }
+                    // Harmony runs Postfixes whenever no exception was thrown, passing __runOriginal.
+                    if (hook != null && hook.PostfixArg0RunOriginal != null)
+                        hook.PostfixArg0RunOriginal(data, runOriginal);
                 }
                 catch (Exception ex)
                 {
@@ -3684,6 +3701,57 @@ static class SrpHarmonyReuseHooksChecks
                               Math.Abs(uploaded0.pos.y - eye1Native0.pos.y) < 1e-5f &&
                               Math.Abs(uploaded0.pos.z - eye1Native0.pos.z) < 1e-5f,
                             "HDRP 14 right-eye RenderShadowMaps mismatch renders natively and preserves Eye 1 GPU shadow buffers untouched");
+                    }
+                }
+
+                // Eye 0 RenderShadowMaps callback skipped by another Harmony prefix (__runOriginal == false, no exception)
+                // MUST NOT authorize Eye 1 reuse!
+                using (var pair = host.BeginPair(604, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    using (var eye0 = host.BeginEye(0, leftCam, 604, 80f, 4, lightHash, true, true))
+                    {
+                        PopulateCamRelSpheres(host, hdrp14.m_ShadowManager.SetCascadeSphere, leftCamPos);
+                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, leftHdCam);
+                        hdrp14.m_RenderGraph.ExternalPrefixSkipsCallback = true;
+                        try { hdrp14.ExecuteWithRenderGraph(leftHdCam, dummyCull, cmd); }
+                        finally { hdrp14.m_RenderGraph.ExternalPrefixSkipsCallback = false; }
+                        eye0.CommitLeftEyeIfAuthorized();
+                    }
+                    using (var eye1 = host.BeginEye(1, rightCam, 604, 80f, 4, lightHash, true, true))
+                        check(!rgSuppressor.IsSuppressed, "HDRP 14 refuses reuse when another Harmony prefix skipped Eye 0 RenderShadowMaps callback (__runOriginal == false)");
+                }
+
+                // Eye 1 second GPU SetData (m_DirectionalShadowDataBuffer) throws after first SetData succeeded ->
+                // MUST roll back m_ShadowDataBuffer to Eye 1's native CPU m_ShadowDatas and draw natively!
+                using (var pair = host.BeginPair(605, leftCam, leftPose, leftF, rightPose, rightF, 80f, 4, true))
+                {
+                    using (var eye0 = host.BeginEye(0, leftCam, 605, 80f, 4, lightHash, true, true))
+                    {
+                        PopulateCamRelSpheres(host, hdrp14.m_ShadowManager.SetCascadeSphere, leftCamPos);
+                        for (int c = 0; c < 4; ++c)
+                            hdrp14.m_ShadowManager.m_ShadowDatas[c] = BuildRealisticHdrpCameraRelativeShadowData(c, leftCamPos, 0f);
+                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, leftHdCam);
+                        hdrp14.ExecuteWithRenderGraph(leftHdCam, dummyCull, cmd);
+                        eye0.CommitLeftEyeIfAuthorized();
+                    }
+                    using (var eye1 = host.BeginEye(1, rightCam, 605, 80f, 4, lightHash, true, true))
+                    {
+                        check(rgSuppressor.IsSuppressed, "HDRP 14 armed before second-SetData rollback check");
+                        PopulateCamRelSpheres(host, hdrp14.m_ShadowManager.SetCascadeSphere, rightCamPos, radiusScale: 1.5f);
+                        var eye1Native0 = BuildRealisticHdrpCameraRelativeShadowData(0, rightCamPos, 73f);
+                        for (int c = 0; c < 4; ++c)
+                            hdrp14.m_ShadowManager.m_ShadowDatas[c] = BuildRealisticHdrpCameraRelativeShadowData(c, rightCamPos, 73f);
+                        int drawsBeforeFail = hdrp14.m_ShadowManager.m_CascadeAtlas.DrawCount;
+                        hdrp14.m_ShadowManager.PrepareGPUShadowDatas(dummyCull, rightHdCam);
+                        hdrp14.m_ShadowManager.m_DirectionalShadowDataBuffer.ThrowOnceOnArraySetData = true;
+                        hdrp14.ExecuteWithRenderGraph(rightHdCam, dummyCull, cmd);
+                        var uploaded0 = hdrp14.m_ShadowManager.m_ShadowDataBuffer.UploadedShadowDatas[0];
+                        check(hdrp14.m_ShadowManager.m_CascadeAtlas.DrawCount == drawsBeforeFail + 1 &&
+                              !rgSuppressor.IsSuppressed &&
+                              Math.Abs(uploaded0.pos.x - eye1Native0.pos.x) < 1e-5f &&
+                              Math.Abs(uploaded0.pos.y - eye1Native0.pos.y) < 1e-5f &&
+                              Math.Abs(uploaded0.pos.z - eye1Native0.pos.z) < 1e-5f,
+                            "HDRP 14 rolls back m_ShadowDataBuffer to Eye 1 native data when second SetData throws and falls back cleanly");
                     }
                 }
 

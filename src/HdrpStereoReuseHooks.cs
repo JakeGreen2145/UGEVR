@@ -270,14 +270,16 @@ namespace Ugevr
         public delegate void DirDataWriter(object mgr, ref TDirectionalData data);
         public delegate void ShadowDataShifter(ref TShadowData data, Vector3 delta);
         public delegate void DirectionalDataShifter(ref TDirectionalData data, Vector3 delta);
-        public delegate void DirectGpuUploader(object mgr, List<TShadowData> shadowDatas, TDirectionalData[] dirData);
+        public delegate void ShadowBufferUploader(object mgr, List<TShadowData> shadowDatas);
+        public delegate void DirBufferUploader(object mgr, TDirectionalData[] dirData);
 
         readonly Func<object, List<TShadowData>> getShadowDatas;
         readonly DirDataReader readDirData;
         readonly DirDataWriter writeDirData;
         readonly ShadowDataShifter shiftShadowData;
         readonly DirectionalDataShifter shiftDirectionalData;
-        readonly DirectGpuUploader uploadGpuBuffers;
+        readonly ShadowBufferUploader uploadShadowBuffer;
+        readonly DirBufferUploader uploadDirBuffer;
 
         readonly TShadowData[] eye0ShadowDatas = new TShadowData[StereoShadowCascadePlanner.MaxCascades];
         readonly TShadowData[] backupEye1ShadowDatas = new TShadowData[StereoShadowCascadePlanner.MaxCascades];
@@ -295,7 +297,7 @@ namespace Ugevr
 
         public override bool HasEye0Snapshot => hasEye0Snapshot;
         public override bool HasPendingCpuRestore => backupActive;
-        public override bool HasDirectGpuUpload => uploadGpuBuffers != null;
+        public override bool HasDirectGpuUpload => uploadShadowBuffer != null && uploadDirBuffer != null;
 
         HdrpShadowBufferAdapter(
             Func<object, List<TShadowData>> getShadowDatas,
@@ -303,14 +305,16 @@ namespace Ugevr
             DirDataWriter writeDirData,
             ShadowDataShifter shiftShadowData,
             DirectionalDataShifter shiftDirectionalData,
-            DirectGpuUploader uploadGpuBuffers)
+            ShadowBufferUploader uploadShadowBuffer,
+            DirBufferUploader uploadDirBuffer)
         {
             this.getShadowDatas = getShadowDatas;
             this.readDirData = readDirData;
             this.writeDirData = writeDirData;
             this.shiftShadowData = shiftShadowData;
             this.shiftDirectionalData = shiftDirectionalData;
-            this.uploadGpuBuffers = uploadGpuBuffers;
+            this.uploadShadowBuffer = uploadShadowBuffer;
+            this.uploadDirBuffer = uploadDirBuffer;
         }
 
         public static HdrpShadowBufferAdapter TryCreateTyped(
@@ -326,16 +330,17 @@ namespace Ugevr
             var writeDir = CompileDirDataWriter(mgrType, dirDataField);
             var shiftShadow = CompileShadowDataShifter();
             var shiftDir = CompileDirectionalDataShifter();
-            var uploader = CompileDirectGpuUploader(mgrType, shadowBufField, dirBufField);
+            var shadowUploader = CompileShadowBufferUploader(mgrType, shadowBufField);
+            var dirUploader = CompileDirBufferUploader(mgrType, dirBufField);
 
             if (getList == null || readDir == null || writeDir == null ||
                 shiftShadow == null || shiftDir == null)
                 return null;
-            if (requireDirectGpuUpload && uploader == null)
+            if (requireDirectGpuUpload && (shadowUploader == null || dirUploader == null))
                 return null;
 
             return new HdrpShadowBufferAdapter<TShadowData, TDirectionalData>(
-                getList, readDir, writeDir, shiftShadow, shiftDir, uploader);
+                getList, readDir, writeDir, shiftShadow, shiftDir, shadowUploader, dirUploader);
         }
 
         public override bool CanAccessShadowDatas(object mgr, int requiredCount)
@@ -426,7 +431,11 @@ namespace Ugevr
 
         public override bool UploadEye0ToGpuBuffers(object mgr, bool applyCameraRelativeShift, Vector3 delta)
         {
-            if (!hasEye0Snapshot || uploadGpuBuffers == null || mgr == null || eye0Count <= 0)
+            if (!hasEye0Snapshot || uploadShadowBuffer == null || uploadDirBuffer == null || mgr == null || eye0Count <= 0)
+                return false;
+
+            var nativeShadowDatas = getShadowDatas(mgr);
+            if (nativeShadowDatas == null)
                 return false;
 
             uploadShadowDataList.Clear();
@@ -443,8 +452,28 @@ namespace Ugevr
                 shiftDirectionalData(ref dir, delta);
             uploadDirDataArray[0] = dir;
 
-            uploadGpuBuffers(mgr, uploadShadowDataList, uploadDirDataArray);
-            return true;
+            try
+            {
+                uploadShadowBuffer(mgr, uploadShadowDataList);
+            }
+            catch
+            {
+                return false;
+            }
+
+            try
+            {
+                uploadDirBuffer(mgr, uploadDirDataArray);
+                return true;
+            }
+            catch
+            {
+                // Roll back m_ShadowDataBuffer to Eye 1's untouched CPU m_ShadowDatas before
+                // allowing native Eye 1 shadow rendering to proceed on fallback.
+                try { uploadShadowBuffer(mgr, nativeShadowDatas); }
+                catch { }
+                return false;
+            }
         }
 
         public override void ClearSnapshot()
@@ -602,44 +631,62 @@ namespace Ugevr
             }
         }
 
-        static DirectGpuUploader CompileDirectGpuUploader(Type mgrType, FieldInfo shadowBufField, FieldInfo dirBufField)
+        static ShadowBufferUploader CompileShadowBufferUploader(Type mgrType, FieldInfo shadowBufField)
         {
             MethodInfo setDataListMethod = FindGenericSetDataListMethod(shadowBufField.FieldType, typeof(TShadowData));
+            if (setDataListMethod == null)
+                return null;
+
+            try
+            {
+                var dm = new DynamicMethod(
+                    "Ugevr_UploadHdrpShadowDataBuffer",
+                    typeof(void),
+                    new[] { typeof(object), typeof(List<TShadowData>) },
+                    typeof(HdrpShadowPassSuppressor).Module,
+                    true);
+                var il = dm.GetILGenerator();
+                il.Emit(OpCodes.Ldarg_0);
+                il.Emit(OpCodes.Castclass, mgrType);
+                il.Emit(OpCodes.Ldfld, shadowBufField);
+                il.Emit(OpCodes.Ldarg_1);
+                il.Emit(OpCodes.Callvirt, setDataListMethod);
+                il.Emit(OpCodes.Ret);
+                return (ShadowBufferUploader)dm.CreateDelegate(typeof(ShadowBufferUploader));
+            }
+            catch
+            {
+                return null;
+            }
+        }
+
+        static DirBufferUploader CompileDirBufferUploader(Type mgrType, FieldInfo dirBufField)
+        {
             MethodInfo setDataArrayMethod = dirBufField.FieldType.GetMethod(
                 "SetData",
                 BindingFlags.Instance | BindingFlags.Public,
                 null,
                 new[] { typeof(Array) },
                 null);
-            if (setDataListMethod == null || setDataArrayMethod == null)
+            if (setDataArrayMethod == null)
                 return null;
 
             try
             {
                 var dm = new DynamicMethod(
-                    "Ugevr_UploadHdrpShadowBuffers",
+                    "Ugevr_UploadHdrpDirDataBuffer",
                     typeof(void),
-                    new[] { typeof(object), typeof(List<TShadowData>), typeof(TDirectionalData[]) },
+                    new[] { typeof(object), typeof(TDirectionalData[]) },
                     typeof(HdrpShadowPassSuppressor).Module,
                     true);
                 var il = dm.GetILGenerator();
-
-                // ((HDShadowManager)mgr).m_ShadowDataBuffer.SetData<TShadowData>(shadowDatas);
-                il.Emit(OpCodes.Ldarg_0);
-                il.Emit(OpCodes.Castclass, mgrType);
-                il.Emit(OpCodes.Ldfld, shadowBufField);
-                il.Emit(OpCodes.Ldarg_1);
-                il.Emit(OpCodes.Callvirt, setDataListMethod);
-
-                // ((HDShadowManager)mgr).m_DirectionalShadowDataBuffer.SetData((Array)dirData);
                 il.Emit(OpCodes.Ldarg_0);
                 il.Emit(OpCodes.Castclass, mgrType);
                 il.Emit(OpCodes.Ldfld, dirBufField);
-                il.Emit(OpCodes.Ldarg_2);
+                il.Emit(OpCodes.Ldarg_1);
                 il.Emit(OpCodes.Callvirt, setDataArrayMethod);
-
                 il.Emit(OpCodes.Ret);
-                return (DirectGpuUploader)dm.CreateDelegate(typeof(DirectGpuUploader));
+                return (DirBufferUploader)dm.CreateDelegate(typeof(DirBufferUploader));
             }
             catch
             {
@@ -1124,6 +1171,7 @@ namespace Ugevr
                 var afterAtlasRenderMaps = typeof(HdrpShadowPassSuppressor).GetMethod("AfterAtlasRenderShadowMaps", BindingFlags.Static | BindingFlags.NonPublic);
                 var beforeAtlasRenderFunc = typeof(HdrpShadowPassSuppressor).GetMethod("BeforeAtlasRenderShadowMapsFunc", BindingFlags.Static | BindingFlags.NonPublic);
                 var afterAtlasRenderFunc = typeof(HdrpShadowPassSuppressor).GetMethod("AfterAtlasRenderShadowMapsFunc", BindingFlags.Static | BindingFlags.NonPublic);
+                var finalizeAtlasRenderFunc = typeof(HdrpShadowPassSuppressor).GetMethod("FinalizeAtlasRenderShadowMapsFunc", BindingFlags.Static | BindingFlags.NonPublic);
                 var afterExecuteRg = typeof(HdrpShadowPassSuppressor).GetMethod("AfterExecuteWithRenderGraph", BindingFlags.Static | BindingFlags.NonPublic);
 
                 hookBackend.Patch(rgPrepareGpuShadowDatasMethod, null, afterPrepareGpu, null, null);
@@ -1132,7 +1180,7 @@ namespace Ugevr
                 rgRenderShadowsPatched = true;
                 hookBackend.Patch(rgAtlasRenderShadowMapsMethod, null, afterAtlasRenderMaps, null, null);
                 rgAtlasRenderShadowMapsPatched = true;
-                hookBackend.Patch(rgAtlasRenderShadowMapsFuncMethod, beforeAtlasRenderFunc, null, null, afterAtlasRenderFunc);
+                hookBackend.Patch(rgAtlasRenderShadowMapsFuncMethod, beforeAtlasRenderFunc, afterAtlasRenderFunc, null, finalizeAtlasRenderFunc);
                 rgAtlasRenderFuncPatched = true;
                 hookBackend.Patch(rgExecuteMethod, null, null, null, afterExecuteRg);
                 rgExecutePatched = true;
@@ -2084,11 +2132,14 @@ namespace Ugevr
             return true;
         }
 
-        static Exception AfterAtlasRenderShadowMapsFunc(object __0, Exception __exception)
+        // HarmonyX 2.9 injects __runOriginal into Postfixes (not Finalizers). A Postfix runs
+        // only when no exception was thrown; requiring __runOriginal guarantees another prefix
+        // did not skip Eye 0's cascade caster draw without throwing.
+        static void AfterAtlasRenderShadowMapsFunc(object __0, bool __runOriginal)
         {
             var inst = activeInstance;
             if (inst == null || !inst.IsReady || !inst.isRenderGraphMode || __0 == null)
-                return __exception;
+                return;
 
             if (!inst.suppressed && inst.pendingRgEye0AwaitingExecution && inst.pendingRgEye0AtlasRequestsList != null)
             {
@@ -2097,7 +2148,7 @@ namespace Ugevr
                     object passRequests = inst.getPassDataShadowRequestsList(__0);
                     if (ReferenceEquals(passRequests, inst.pendingRgEye0AtlasRequestsList))
                     {
-                        if (__exception == null)
+                        if (__runOriginal)
                         {
                             inst.capturedShadowManager = inst.pendingRgEye0Manager;
                             inst.capturedCascadeAtlas = inst.pendingRgEye0Atlas;
@@ -2114,12 +2165,41 @@ namespace Ugevr
                         }
                         else
                         {
-                            // Eye 0's cascade caster callback threw (RenderGraph may catch internally):
-                            // never authorize reuse of a partially rendered or unrendered atlas.
+                            // Another Harmony prefix skipped Eye 0's cascade caster callback:
+                            // never authorize reuse of an unrendered shadow atlas.
                             inst.ClearPendingRgEye0();
                             inst.ClearCapturedStateOnly();
                             ++inst.fallbackCount;
                         }
+                    }
+                }
+                catch
+                {
+                    inst.ClearPendingRgEye0();
+                    inst.ClearCapturedStateOnly();
+                    ++inst.fallbackCount;
+                }
+            }
+        }
+
+        static Exception FinalizeAtlasRenderShadowMapsFunc(object __0, Exception __exception)
+        {
+            var inst = activeInstance;
+            if (inst == null || !inst.IsReady || !inst.isRenderGraphMode || __0 == null || __exception == null)
+                return __exception;
+
+            if (!inst.suppressed && inst.pendingRgEye0AwaitingExecution && inst.pendingRgEye0AtlasRequestsList != null)
+            {
+                try
+                {
+                    object passRequests = inst.getPassDataShadowRequestsList(__0);
+                    if (ReferenceEquals(passRequests, inst.pendingRgEye0AtlasRequestsList))
+                    {
+                        // Eye 0's cascade caster callback threw (RenderGraph may catch internally):
+                        // never authorize reuse of a partially rendered or unrendered atlas.
+                        inst.ClearPendingRgEye0();
+                        inst.ClearCapturedStateOnly();
+                        ++inst.fallbackCount;
                     }
                 }
                 catch
