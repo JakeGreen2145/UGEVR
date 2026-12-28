@@ -151,13 +151,19 @@ The [texture renderer](../tests/RecenterPanelTexture/README.md) uses top-left hi
 Run these CPU checks from the repository root.
 
 ```
+dotnet run --project tests/RecenterPanelStereo -c Release
 dotnet run --project tests/RecenterPanelTexture -c Release
 dotnet run --project tests/ManagedBoundary -c Release -- --session-checks
 ```
 
 The stereo fixture runs the injector partial, model, PoseCommands, InjectorSession, CameraLifetime, CameraViewport, texture renderer, StereoOptics and draw path with stand-ins for Unity and OpenVR. It checks the emitted vertices, texture coordinates, asymmetric projections, pointer lifecycle and restoration after a second-eye fault. These checks cannot verify GPU pixels or live isolation.
 
-The controller should report fresh status without a shortcut count for a plain launch. An enabled gameplay profile should increment the count once per shortcut.
+To verify the controller accepts the resulting status, run the following commands. The fixture publishes a heartbeat for its own process in each mode. The controller must report fresh status with the shortcut count omitted for a plain launch and increased from 7 to 8 for an enabled gameplay profile.
+
+```
+dotnet build controller/UGEVR.Controller -c Release
+dotnet run --project tests/RecenterPanelStereo -c Release -- controller/UGEVR.Controller/bin/Release/net10.0/UGEVR.Controller.dll
+```
 
 The injector stages the pointer until fresh desktop camera selection completes. If a held press ends as the camera becomes orthographic, gains a target texture or matches an ambiguous viewport, the fixture requires dismissal with unchanged tracking and shortcut count. The selected camera must still match the last submitted pair. A sample older than 250 ms at draw time retires the panel before any panel drawing, even if the session remains active.
 
