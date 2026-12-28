@@ -3,7 +3,7 @@ param(
     [string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion,
     [Parameter(Mandatory)] [string]$Name,
     [ValidateSet('Bridge','Abi','Client','Session')] [string]$Mode = 'Bridge',
-    [string]$Mock, [string[]]$Sources, [switch]$PassMockPaths
+    [string]$Mock, [string[]]$Sources, [switch]$PassMockPaths, [switch]$SkipManaged
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
@@ -46,7 +46,12 @@ try {
     $env:LIB = $tools.Lib
     $env:MSBUILDDISABLENODEREUSE = '1'
     if ($Mode -eq 'Bridge') {
-        Build-MockPair $Mock $Mock
+        if ($Name -eq 'IcallBridge') {
+            Build-ContractBinary 'UgevrIl2CppIcall.dll' "$repo\src\Il2CppIcallBridge.cpp" '/DUGEVR_IL2CPP_ICALL_EXPORTS'
+            Build-ContractBinary 'FakeGameAssembly.dll' "$repo\tests\native\FakeGameAssembly.cpp"
+        } else {
+            Build-MockPair $Mock $Mock
+        }
         $inputs = @($Sources | ForEach-Object { "$repo\src\Il2Cpp$_.cpp" })
         $inputs += "$repo\tests\native\Il2Cpp$($Name)Contract.cpp"
         Build-ContractBinary "Il2Cpp$($Name)Contract.exe" $inputs
@@ -56,6 +61,13 @@ try {
         }
         & ".\Il2Cpp$($Name)Contract.exe" @mockPaths
         if ($LASTEXITCODE) { throw "$Name contract failed." }
+        if ($Name -eq 'IcallBridge' -and !$SkipManaged) {
+            $oldNativeDir = $env:UGEVR_TEST_NATIVE_DIR
+            try {
+                $env:UGEVR_TEST_NATIVE_DIR = $output.FullName
+                Invoke-ManagedContract 'Il2CppIcall' @()
+            } finally { $env:UGEVR_TEST_NATIVE_DIR = $oldNativeDir }
+        }
         return
     }
 

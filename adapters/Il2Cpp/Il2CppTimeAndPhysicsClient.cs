@@ -10,43 +10,11 @@ namespace Ugevr.Il2Cpp
         Marshalled6000 = 2u
     }
 
-    // Zero-allocation managed P/Invoke client for UgevrIl2CppTimePhysics.dll.
-    // Binds all 8 UgevrIl2CppTime_* exports via readonly delegate* unmanaged[Cdecl] pointers
-    // with lock-free call admission, Unsafe.SkipInit on admitted struct-out hot paths,
-    // strict ABI-version & struct-size checks, per-instance native session ownership gating,
-    // retryable quiescing Shutdown(), and deferred Dispose() custody.
-    public sealed unsafe class Il2CppTimeAndPhysicsClient : IDisposable
+    public sealed unsafe partial class Il2CppTimeAndPhysicsClient : IDisposable
     {
-        public const uint ExpectedAbiVersion = 1u;
-
-        readonly NativeClientLifetime<UgevrIl2CppTimeStatus> lifetime;
-
-        readonly Il2CppTimeAndPhysicsApi api;
-
-        // Deterministic concurrency test seam invoked after ReadDiagnostics() admission
-        // and before invoking the native export. Always null in production.
-        internal Action OnDiagnosticsAdmittedForTest;
-
-        public uint LoadedAbiVersion => ExpectedAbiVersion;
         public bool OwnsNativeSession => lifetime.OwnsSession;
         public bool IsDisposePending => lifetime.IsDisposePending;
         public bool IsDisposed => lifetime.IsDisposed;
-        public bool RetainedNativeLibraryOnDispose => lifetime.RetainedOnDispose;
-
-        public Il2CppTimeAndPhysicsClient(string dllPath)
-        {
-            if (sizeof(UgevrIl2CppTimeInitParamsNative) != 24 ||
-                sizeof(UgevrIl2CppTimeTelemetryNative) != 36 ||
-                sizeof(UgevrIl2CppTimeDiagnosticsNative) != 80)
-            {
-                throw new InvalidOperationException("Native time/physics struct layout mismatch.");
-            }
-
-            lifetime = NativeClientLifetime<UgevrIl2CppTimeStatus>.Load(
-                dllPath, Il2CppModules.TimePhysicsDllFileName, ExpectedAbiVersion,
-                static handle => new Il2CppTimeAndPhysicsApi(handle), out api,
-                UgevrIl2CppTimeStatus.NotInitialized, UgevrIl2CppTimeStatus.ShuttingDown, UgevrIl2CppTimeStatus.Busy);
-        }
 
         public UgevrIl2CppTimeStatus Initialize(
             IntPtr gameAssemblyModule,
@@ -61,13 +29,7 @@ namespace Ugevr.Il2Cpp
             return InitializeRaw(ref p);
         }
 
-        public UgevrIl2CppTimeStatus InitializeRaw(ref UgevrIl2CppTimeInitParamsNative rawParams) =>
-            lifetime.Initialize(api, ref rawParams);
-
         public UgevrIl2CppTimeStatus Shutdown() => lifetime.Shutdown(api);
-
-        public UgevrIl2CppTimeStatus ReadDiagnostics(out UgevrIl2CppTimeDiagnosticsNative diagnostics) =>
-            lifetime.ReadDiagnostics(api, out diagnostics, OnDiagnosticsAdmittedForTest);
 
         public UgevrIl2CppTimeStatus ReadTelemetry(out UgevrIl2CppTimeTelemetryNative telemetry)
         {

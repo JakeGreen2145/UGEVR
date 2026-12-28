@@ -8,7 +8,6 @@ namespace Ugevr.Il2Cpp
     // Implemented by the statically typed bindings generated from each ABI.
     internal interface INativeModule<TStatus>
     {
-        uint Version { get; }
         TStatus Stop();
     }
 
@@ -35,16 +34,20 @@ namespace Ugevr.Il2Cpp
 
         // Each native subsystem has its own status type and callback stack.
         [ThreadStatic] static NativeClientLifetime<TStatus> current;
+        internal static bool InNativeCall => current != null;
         readonly object gate = new object();
         readonly TStatus notInitialized, shuttingDown, busy;
         IntPtr handle;
         int state;
         int ownerThreadId;
         bool unloadOnExit, retainOnExit;
+        // The direct engine bridge has an irreversible Drain. Its diagnostics
+        // remain readable until Dispose releases this reference.
+        internal bool Drained => Volatile.Read(ref drained);
+        bool drained;
 
         internal static NativeClientLifetime<TStatus> Load<TApi>(
-            string dllPath, string name, uint expectedVersion,
-            Func<IntPtr, TApi> bind, out TApi api,
+            string dllPath, Func<IntPtr, TApi> bind, out TApi api,
             TStatus notInitialized, TStatus shuttingDown, TStatus busy)
             where TApi : struct, INativeModule<TStatus>
         {
@@ -55,11 +58,6 @@ namespace Ugevr.Il2Cpp
             try
             {
                 api = bind(handle);
-                uint loaded = api.Version;
-                if (loaded != expectedVersion)
-                    throw new InvalidOperationException(
-                        $"{name} ABI version mismatch: expected {expectedVersion}, got {loaded}.");
-
                 return new NativeClientLifetime<TStatus>(handle, notInitialized, shuttingDown, busy);
             }
             catch
@@ -86,6 +84,7 @@ namespace Ugevr.Il2Cpp
         {
             using var call = EnterLibrary(lifecycle: true);
             if (!call.Admitted) return call.Rejection;
+            if (Drained) return shuttingDown;
             var status = api.Start(ref value);
             if (Succeeded(status)) SetOwnership(true);
             return status;
@@ -177,7 +176,7 @@ namespace Ugevr.Il2Cpp
             return status;
         }
 
-        internal TStatus Shutdown<TApi>(in TApi api, bool allowRecovery = false)
+        internal TStatus Shutdown<TApi>(in TApi api, bool allowRecovery = false, bool terminal = false)
             where TApi : struct, INativeModule<TStatus>
         {
             using (var call = EnterLibrary(allowDuringShutdown: true, lifecycle: true))
@@ -193,6 +192,7 @@ namespace Ugevr.Il2Cpp
                     if (recovering) FinishRecovery(keepSession: false);
                     else SetOwnership(false);
                 }
+                if (terminal) Volatile.Write(ref drained, true);
             }
             if (IsDisposePending) Unload();
             return default;
