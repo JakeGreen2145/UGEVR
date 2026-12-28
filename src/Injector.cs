@@ -1935,6 +1935,9 @@ public partial class Injector : BaseUnityPlugin
         if(!active && session.GameplayInputState!=null && session.GameplayInputState!="cleanup_unconfirmed" &&
             session.GameplayInputState!="releasing") session.GameplayInputState="disabled";
         long cameraSelection=active && cameras!=null ? cameras.CurrentSelection : 0;
+        session.AttachmentHost=sessionAttachment!=null;
+        session.AttachmentLoaded=sessionAttachment!=null && sessionAttachment.Current!=null;
+        session.LuaHost=sessionLua!=null;
         session.Publish(DateTime.UtcNow,Application.unityVersion,callbacks.Ready,runtimeReady,
             active && renderActivity.Active && Time.realtimeSinceStartup-lastSubmittedAt<3,submittedPairs,force,generation,frameId,cameraSelection);
         if(force && session.Files!=null) Logger.LogInfo(session.Files.Timing());

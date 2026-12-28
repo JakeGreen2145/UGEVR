@@ -706,7 +706,25 @@ static class DesktopFormsSmoke
                     var controls = Descendants(dialog).ToArray();
                     Check(controls.OfType<TextBox>().Single(box => box.AccessibleName == "Profile executable")
                         .Text == game.Executable, "editor shows the selected executable's full path");
-                    var setting = controls.OfType<ComboBox>().Single();
+                    var setting = controls.OfType<ComboBox>().Single(box => box.AccessibleName == "Profile setting");
+                    var options = controls.OfType<ComboBox>().Single(box => box.AccessibleName == "Setting options");
+                    foreach (var group in ProfileModel.Settings.Values.GroupBy(entry => DesktopProfileEdit.Category(entry.Name)))
+                    {
+                        Click(dialog, group.Key);
+                        Check(setting.Items.Count == group.Count() && group.All(entry =>
+                            setting.Items.Contains(DesktopProfileEdit.Label(entry))), "complete category " + group.Key);
+                    }
+                    Click(dialog, "All");
+                    foreach (var descriptor in ProfileModel.Settings.Values)
+                    {
+                        setting.SelectedIndex = setting.Items.Cast<string>().ToList()
+                            .FindIndex(item => item.EndsWith(descriptor.Name, StringComparison.Ordinal));
+                        Check(setting.SelectedIndex >= 0, "editable " + descriptor.Name);
+                        if (!options.Visible) continue;
+                        Check(options.SelectedIndex >= 0, "current choice for " + descriptor.Name);
+                        foreach (string option in options.Items)
+                            Check(ProfileModel.Validate(descriptor.Name, option) == option, "valid choice for " + descriptor.Name);
+                    }
                     setting.SelectedIndex = setting.Items.Cast<string>().ToList()
                         .FindIndex(item => item.EndsWith("Tracking.CameraPreset1", StringComparison.Ordinal));
                     var editValue = controls.OfType<TextBox>().Single(box => box.AccessibleName == "Profile value");

@@ -100,6 +100,9 @@ namespace Ugevr
         public int[] BaseMotion { get; private set; }
         string liveTrackingStatus = "";
         string extensionStatus;
+        public bool AttachmentHost { get; set; }
+        public bool AttachmentLoaded { get; set; }
+        public bool LuaHost { get; set; }
         string calibrationStatus;
         long calibrationRevision;
         string calibrationOperation = "none";
@@ -472,6 +475,8 @@ namespace Ugevr
               .Append("\nrendering_active: ").Append(renderingActive ? "true" : "false")
               .Append("\nsubmitted_pairs: ").Append(submittedPairs.ToString(CultureInfo.InvariantCulture))
               .Append("\nacknowledged_revision: ").Append(AcknowledgedRevision.ToString(CultureInfo.InvariantCulture));
+            if (AttachmentHost) sb.Append(AttachmentLoaded ? "\nattachment_host: loaded" : "\nattachment_host: empty");
+            if (LuaHost) sb.Append("\nlua_host: available");
             if (extensionStatus!=null) sb.Append(extensionStatus);
             if (cancelledRevision>AcknowledgedRevision)
                 sb.Append("\ncancelled_revision: ").Append(cancelledRevision.ToString(CultureInfo.InvariantCulture));

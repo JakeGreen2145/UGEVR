@@ -51,6 +51,7 @@ internal static partial class Program
             line.Controls.Add(connection);
             line.Controls.Add(toggleVr);
             line.Controls.Add(recenter);
+            line.Controls.Add(sessionDrawer);
             line.Controls.Add(stop);
             spectator.Items.AddRange(SpectatorChoices.Select(choice => choice.Label).ToArray());
 
@@ -60,7 +61,7 @@ internal static partial class Program
             spectator.SelectionChangeCommitted += (_, _) => SaveSpectatorChoice();
             exportSupport.Click += async (_, _) => await ExportSelectedSupport();
             toggleVr.Click += async (_, _) => await ChangeVr();
-            recenter.Click += async (_, _) => await ChangeVr(center: true);
+            recenter.Click += async (_, _) => await ChangeVr("--recenter", "true");
             stop.Click += async (_, _) => await StopSession();
             sessionTimer.Tick += async (_, _) =>
             {
@@ -152,7 +153,7 @@ internal static partial class Program
             readingSession = true;
             action = null;
             toggleVr.Enabled = false;
-            recenter.Enabled = stop.Enabled = false;
+            sessionControls.Enabled = recenter.Enabled = stop.Enabled = false;
             stopTarget = null;
             var game = selected;
             try
@@ -365,10 +366,11 @@ internal static partial class Program
             }
         }
 
-        async Task ChangeVr(bool center = false)
+        async Task ChangeVr(string? option = null, string? value = null, string? extension = null)
         {
+            bool adjustment = option != null || extension != null;
             if (busy || readingSession || changingVr || action is not { } command ||
-                center && (command.Resume || command.RecoverCancelled)) return;
+                adjustment && (command.Resume || command.RecoverCancelled)) return;
             changingVr = true;
             RefreshLaunchActions();
             toggleVr.Enabled = false;
@@ -382,16 +384,22 @@ internal static partial class Program
                     : acknowledged == command.Revision;
                 if (!currentRevision)
                     throw new IOException("The session changed. Wait for the next status update.");
-                if (center && !new SessionStatus(view).CanChange(view["last_command_revision"]))
-                    throw new IOException("Recenter requires active VR rendering.");
-                bool enable = command.Resume || center;
+                if (adjustment && !new SessionStatus(view).CanChange(view["last_command_revision"]))
+                    throw new IOException("Session controls require active VR rendering.");
+                bool enable = command.Resume || adjustment;
                 var arguments = new List<string> {
                     enable ? "configure" : "disable", "--session-dir", command.Directory,
                     "--expected-run-id", command.Target.Run, "--expected-command-revision",
                     command.Revision.ToString(CultureInfo.InvariantCulture), "--timeout-seconds", "5"
                 };
-                if (center) arguments.AddRange(["--recenter", "true"]);
-                if (enable) arguments.AddRange(["--enabled", "true", "--wait-for-render", "true"]);
+                if (extension != null)
+                {
+                    arguments[0] = "live";
+                    arguments.Insert(1, extension);
+                }
+                else if (enable) arguments.AddRange(["--enabled", "true"]);
+                if (command.Resume) arguments.AddRange(["--wait-for-render", "true"]);
+                if (option != null) arguments.AddRange([option, value!]);
                 var (exit, text) = await Query(arguments.ToArray());
                 var result = UGEVR.Controller.FlatYaml.Parse(text);
                 if (result.TryGetValue("error", out var error)) throw new IOException(error);
@@ -401,13 +409,20 @@ internal static partial class Program
                     !long.TryParse(result.GetValueOrDefault("requested_revision"), out var revision) || revision != command.Revision + 1 ||
                     result.GetValueOrDefault("injector_status") != "fresh" ||
                     result.GetValueOrDefault("rendering_active") != (enable ? "true" : "false") ||
-                    center && result.GetValueOrDefault("injector_error") is { Length: > 0 })
-                    throw new IOException("VR state change is unconfirmed. Check the live session status.");
-                if (!IsDisposed) status.Text = center ? "View recentered." : command.Resume ? "VR rendering resumed." : "VR is off. The game is still running.";
+                    adjustment && result.GetValueOrDefault("injector_error") is { Length: > 0 } ||
+                    extension != null && (result.GetValueOrDefault("extension_operation") != extension ||
+                        result.GetValueOrDefault("extension_result") != "ok"))
+                    throw new IOException(result.GetValueOrDefault("extension_detail", "VR state change is unconfirmed. Check the live session status."));
+                if (IsDisposed) return;
+                if (extension != null) hostReceipt.Text = Display(extension + " · " + result["extension_detail"]);
+                status.Text = extension != null ? "Cooperative host acknowledged the request." :
+                    adjustment ? "Session change acknowledged." : command.Resume ? "VR rendering resumed." : "VR is off. The game is still running.";
             }
             catch (Exception error) when (IsLibraryError(error))
             {
-                if (!IsDisposed) ShowError(error);
+                if (IsDisposed) return;
+                if (extension != null) hostReceipt.Text = Display(error.Message);
+                status.Text = extension == null ? Display(error.Message) : "Host request failed. Check Session controls.";
             }
             finally
             {

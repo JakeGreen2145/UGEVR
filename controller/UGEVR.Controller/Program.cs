@@ -24,7 +24,7 @@ internal static partial class Program
             if (args.Length == 0 || args[0] is "help" or "--help")
             {
                 Console.WriteLine("UGEVR launch --exe PATH --session-dir PATH [--runtime auto|openxr|openvr] [--retry-session-dir OLD_PATH --retry-run-id GUID] --game-root PATH --distribution-root PAYLOAD [--deployment-script native|PATH] [--game-preset firewatch-v1|firewatch-observed-v1|firewatch-observed-pause-v1|firewatch-observed-menu-v1|outer-wilds-v1|outer-wilds-right-confirm-v1 (enables paired input)] [--quick-settings true|false] [--firewatch-quick-settings true|false] [--outer-wilds-quick-settings true|false] [--game-arg VALUE] [--steam-app-id ID] [--game-id ID --storage-root PATH [--session-config PATH]] [--snapshot-camera true|false] [--wait-for-render true|false] [--render-scale auto|0.25..2] [--render-preset slice-copy-tilt-v1|slice-copy-tilt-fov-v1|slice-flush-tilt-v1] [--timeout-seconds 30]\nDevelopment: replace deployment arguments with --prepared true.\nUGEVR status --session-dir PATH\nUGEVR disable|stop --session-dir PATH [--expected-run-id GUID] [--timeout-seconds 10]\nUGEVR configure --session-dir PATH --enabled true|false [--wait-for-render true|false] [--recenter true|position|horizontal|height|yaw|horizon|rotation|reset-horizon|false] [--camera-preset 0|1|2|3 OR --camera-offset-mm X,Y,Z] [--units-per-meter VALUE] [--retain-game-tilt true|false]\nUGEVR configure --session-dir PATH --enabled true --panel-placement fixed|head-follow\nUGEVR stop --session-dir PATH --force true terminates only this session's verified process.\nRepeated --replace-path RELATIVE_PATH explicitly selects deployment conflicts.\n--cancel-after-seconds N uses the Ctrl+C cancellation path.\nPrepared cooperative launch: --prepared true --provider-exe ABS. Steam client launch and late attachment are unavailable.");
-                Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting Rendering.Runtime|Rendering.RenderScale|Rendering.OverlayPlaneDistanceMeters|Rendering.OverlayPanelWidthMeters|Rendering.OverlayFollow|Motion.Movement|Motion.Turn|Motion.SnapDegrees|Motion.SmoothDegreesPerSecond|Rendering.Spectator|Rendering.SuppressRedundantDesktopRender|Rendering.EyeNearClipLimitMeters|Rendering.PoseCompletionWaitMs|Tracking.UnitsPerMeter|Tracking.RetainGamePitchAndRoll|Tracking.CameraPreset1|Tracking.CameraPreset2|Tracking.CameraPreset3|Tracking.CameraSlot|Tracking.BaseXHalfLifeMs|Tracking.BaseYHalfLifeMs|Tracking.BaseZHalfLifeMs|Tracking.BaseYawHalfLifeMs --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile export|inspect-package|import --game-id ID --build-sha256 HASH --archive PATH.zip [--storage-root PATH] [--expected-plan SHA256 (import only)]\nUGEVR profile rollback --game-id ID --build-sha256 HASH --rollback-id SHA256 [--storage-root PATH]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
+                Console.WriteLine("UGEVR profile validate|resolve --game-id steam:ID|assigned:GUID [--storage-root PATH] [--session-config PATH] [--build-sha256 HASH]\nUGEVR profile save --game-id ID --scope global|personal --expected-revision N --setting " + string.Join("|", ProfileModel.Settings.Keys) + " --value VALUE\nUGEVR profile reset --game-id ID --scope global|personal --expected-revision N [--setting KEY]\nUGEVR profile export|inspect-package|import --game-id ID --build-sha256 HASH --archive PATH.zip [--storage-root PATH] [--expected-plan SHA256 (import only)]\nUGEVR profile rollback --game-id ID --build-sha256 HASH --rollback-id SHA256 [--storage-root PATH]\nUGEVR profile preview|apply --session-dir PATH --storage-root PATH --game-id ID [--session-config PATH] [--expected-plan SHA256 (required for apply)]\nOnly profile apply changes a running game.");
                 Console.WriteLine("UGEVR profile inspect-package|import accepts --keep-shared KEY[,KEY] to preserve named installed values. Import requires --expected-plan when keeping settings.");
                 Console.WriteLine("UGEVR profile export accepts --authoring-selector PATH.yaml and optional --native-component PATH.dll, --managed-component PATH.dll or --lua-component PATH.lua. UEVR conversion accepts a reviewed --authoring-selector and --lua-component.");
                 Console.WriteLine("UGEVR profile inspect-components|select-component|revoke-component --game-id ID --archive PATH.zip [--storage-root PATH] [--build-sha256 HASH (inspect/select)] [--component native|managed|lua (select/revoke)] [--expected-plan SHA256 (select)]");
@@ -478,6 +478,12 @@ internal static partial class Program
             if (session.TryGetValue("requested_" + field, out var value) && value != ProfileModel.PluginDefault)
                 start.Environment[name] = Ugevr.LiveComponents.Validate(field, value);
         }
+        foreach (var (key, environment) in ProfileModel.PerformanceEnvironment)
+        {
+            var value = session.GetValueOrDefault("requested_" + key.Replace('.', '_'));
+            if (value is not (null or "auto" or ProfileModel.PluginDefault))
+                start.Environment[environment] = ProfileModel.Validate(key, value);
+        }
         foreach (var key in ProfileModel.PortalKeys)
         {
             start.Environment.Remove(Ugevr.PortalModeSettings.EnvironmentKey(key));
@@ -490,7 +496,8 @@ internal static partial class Program
         {
             var name = Ugevr.MotionSettings.Prefix + key;
             start.Environment.Remove(name);
-            if (session.TryGetValue("requested_Motion_" + key, out var value) && value != ProfileModel.PluginDefault)
+            if (session.TryGetValue("requested_Motion_" + key, out var value) && value != ProfileModel.PluginDefault &&
+                !(key == "Aim" && value == "auto")) // Let the game adapter or plugin choose the aim route.
                 start.Environment[name] = Ugevr.MotionSettings.Validate(key, value);
         }
         start.Environment.Remove("UGEVR_TRACKING_UNITS");
@@ -633,6 +640,8 @@ internal static partial class Program
         view.Remove("render_scale_revision");
         view.Remove("component_revision");
         view.Remove("reload_error");
+        view.Remove("attachment_host");
+        view.Remove("lua_host");
         view.Remove("extension_operation");
         view.Remove("extension_result");
         view.Remove("extension_detail");
@@ -706,6 +715,10 @@ internal static partial class Program
                     view.GetValueOrDefault("camera_offset", "0:0,0,0") != session.GetValueOrDefault("requested_camera_offset", "0:0,0,0"))
                     throw new FormatException("Injector startup camera does not match launch request.");
             }
+            if (producer.GetValueOrDefault("attachment_host") is "loaded" or "empty")
+                view["attachment_host"] = producer["attachment_host"];
+            if (producer.GetValueOrDefault("lua_host") == "available")
+                view["lua_host"] = "available";
             if (producer.TryGetValue("extension_result", out var extensionResult))
             {
                 var operation = producer.GetValueOrDefault("extension_operation");
@@ -943,12 +956,12 @@ internal static partial class Program
             return await ApplyProfile(apply, emit, Timeout(o));
         }
         bool guarded = o.Has("expected-command-revision");
-        bool guardedResume = guarded && enabled && recenter == null &&
-            !new[] { "retain-game-tilt", "panel-placement", "camera-preset", "camera-offset-mm", "units-per-meter" }.Any(o.Has);
-        if (guarded && (!o.Has("expected-run-id") || (enabled && !guardedResume && quickReview == null &&
-            (o.Has("retain-game-tilt") == o.Has("panel-placement") || o.Has("camera-preset") || o.Has("camera-offset-mm") ||
-             o.Has("units-per-meter") || recenter != null || o.Has("wait-for-render")))))
-            throw new ArgumentException("A revision guard requires --expected-run-id and a disable, resume, tilt-only or panel-placement-only command.");
+        int edits = new[] { "retain-game-tilt", "panel-placement", "camera-preset", "camera-offset-mm",
+            "units-per-meter", "recenter" }.Count(o.Has);
+        bool guardedResume = guarded && enabled && edits == 0 && extension == null;
+        if (guarded && (!o.Has("expected-run-id") || (enabled && quickReview == null && extension == null &&
+            !guardedResume && (edits != 1 || o.Has("camera-offset-mm") || o.Has("wait-for-render")))))
+            throw new ArgumentException("A revision guard requires --expected-run-id and a disable, resume or single live adjustment.");
         bool waitForRender = o.Boolean("wait-for-render", false);
         if (waitForRender && !enabled) throw new ArgumentException("Render wait requires enabled rendering.");
         if (recenter is not (null or "false") && !IsRecenter(recenter)) throw new ArgumentException("Unsupported recenter operation.");

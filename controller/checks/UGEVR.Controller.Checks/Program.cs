@@ -36,7 +36,16 @@ if (args.FirstOrDefault() == "child")
     var producerDirectory = stale ? Path.Combine(directory, "staged-heartbeat") : directory;
     bool wrongRun = mode is "wrong" or "initialization-failure-wrong" || handoff && args[2] == "wrong-heartbeat";
     var producer = new Ugevr.InjectorSession(wrongRun ? Guid.Empty.ToString() : run, producerDirectory, mode == "wrongpid" ? Environment.ProcessId + 1 : Environment.ProcessId);
+    if (mode == "profile-rollback")
+    {
+        producer.AttachmentHost = producer.AttachmentLoaded = producer.LuaHost = true;
+    }
     string Motion(string key) => producer.StartupValue(Ugevr.MotionSettings.Prefix + key);
+    if (Environment.GetEnvironmentVariable("UGEVR_FOVEATED_MODE") is string foveation)
+        File.WriteAllText(Path.Combine(directory, "graphics-profile.txt"), string.Join("/", foveation,
+            Environment.GetEnvironmentVariable("UGEVR_FOVEATED_EYE_TRACKED"),
+            Environment.GetEnvironmentVariable("UGEVR_VR_QUALITY_PRESET"),
+            Environment.GetEnvironmentVariable("UGEVR_SRP_DYNAMIC_RESOLUTION")));
     if (Motion("Aim") is string aim)
         File.WriteAllText(Path.Combine(directory, "motion-profile.txt"), string.Join("/", aim,
             Motion("Movement"), Motion("Turn"),
@@ -546,6 +555,8 @@ async Task CheckMotion()
         "--value", "50", "--expected-revision", "0"])).Code == 0, "save personal motion");
     var layer = Path.Combine(root, "motion.txt");
     File.WriteAllText(layer, "[Tracking]\nBaseYHalfLifeMs=-1\nBaseYawHalfLifeMs=10000\n" +
+        "[Rendering]\nDynamicResolution=true\nVrQualityPreset=Quality\n" +
+        "[FoveatedRendering]\nMode=Conservative\nEyeTracked=false\n" +
         "[Motion]\nAim=two-left\nMovement=head\nTurn=snap\nSnapDegrees=45\nHaptics=true\nRoomscale=true\n");
     string[] selection = [..profile, "--session-config", layer];
     var child = await Launch("profile", [..selection, "--render-scale", "auto"]);
@@ -553,9 +564,14 @@ async Task CheckMotion()
         && Field(child.Output, "Tracking_BaseYHalfLifeMs_source", "session"), "startup camera motion acknowledgment");
     Require(File.ReadAllText(Path.Combine(child.Directory, "motion-profile.txt")) == "two-left/head/snap/45/true/true",
         "motion profile reaches the injector session with independent aim and movement");
+    Require(File.ReadAllText(Path.Combine(child.Directory, "graphics-profile.txt")) == "conservative/false/quality/true",
+        "graphics choices reach the launched injector environment");
     File.WriteAllText(layer, "[Tracking]\nBaseZHalfLifeMs=10\n");
     var preview = await Cli(["profile", "preview", ..selection, "--session-dir", child.Directory]);
     Require(preview.Code == 0 && Field(preview.Output, "operation_result", "restart_required")
+        && Field(preview.Output, "current_FoveatedRendering_Mode", "conservative")
+        && Field(preview.Output, "FoveatedRendering_Mode_apply", "restart")
+        && Field(preview.Output, "desired_Rendering_VrQualityPreset", "auto")
         && Field(preview.Output, "current_Motion_Aim", "two-left")
         && Field(preview.Output, "desired_Motion_Aim", "plugin")
         && Field(preview.Output, "Motion_Aim_apply", "restart")
@@ -1111,13 +1127,29 @@ async Task CheckLiveProfileAndAuthoring()
     var liveRun = JsonSerializer.Deserialize<string>(
         rollbackSession.Output.Split('\n').Single(x => x.StartsWith("run_id: "))[8..])!;
     string[] liveArgs = ["--expected-run-id", liveRun, .. rollbackArgs];
-    var inspected = await Cli(["live", "inspect", .. liveArgs]);
-    Require(inspected.Code == 0 && Field(inspected.Output, "extension_operation", "inspect") &&
+    string Revision(string output) => JsonSerializer.Deserialize<string>(
+        output.Split('\n').Single(x => x.StartsWith("acknowledged_revision: "))["acknowledged_revision: ".Length..])!;
+    string revision = Revision(applied.Output);
+    var inspected = await Cli(["live", "inspect", .. liveArgs, "--expected-command-revision", revision]);
+    Require(inspected.Code == 0 && Field(inspected.Output, "attachment_host", "loaded") &&
+        Field(inspected.Output, "lua_host", "available") && Field(inspected.Output, "extension_operation", "inspect") &&
         Field(inspected.Output, "extension_detail", new string('x', 2048)), "live inspection receives a bounded matching receipt");
+    Require((await Cli(["live", "attachment-detach", .. liveArgs, "--expected-command-revision", revision])).Code == 2,
+        "stale extension control cannot detach");
     Require((await Cli(["live", "lua-load", .. liveArgs])).Code == 2, "live Lua requires explicit source approval");
     var refusedLua = await Cli(["live", "lua-load", .. liveArgs, "--approved-sha256", new string('a', 64)]);
     Require(refusedLua.Code == 4 && Field(refusedLua.Output, "operation_result", "extension_failed"),
         "live Lua failure is surfaced by the acknowledged command");
+    revision = Revision(refusedLua.Output);
+    foreach (var (option, value) in new[] { ("--recenter", "yaw"), ("--camera-preset", "1"),
+        ("--units-per-meter", "1.25"), ("--retain-game-tilt", "true") })
+    {
+        var adjusted = await Cli(["configure", .. liveArgs, "--enabled", "true",
+            "--expected-command-revision", revision, option, value]);
+        Require(adjusted.Code == 0 && Field(adjusted.Output, "operation_result", "acknowledged"),
+            "guarded session change " + option);
+        revision = Revision(adjusted.Output);
+    }
     Require((await Cli(["stop", .. rollbackArgs, "--force", "true", "--timeout-seconds", "3"])).Code == 0, "stop rollback fixture");
 }
 

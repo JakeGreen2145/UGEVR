@@ -93,7 +93,8 @@ internal sealed record RuntimeSelection(string Runtime, string NativePlugin, str
         // The standalone reporter has no OpenVR command channel or preset acknowledgement.
         bool openVrOnly = options.Has("provider-exe") || options.Has("game-preset") || options.Has("render-preset") ||
             options.Has("render-scale") || options.Boolean("snapshot-camera", false) ||
-            profile?.Values.Any(p => p.Key != Setting && p.Value.Source != "built_in" &&
+            profile?.Values.Any(p => p.Key != Setting && !ProfileModel.PerformanceEnvironment.ContainsKey(p.Key) &&
+                p.Value.Source != "built_in" &&
                 p.Value.Value != ProfileModel.Settings[p.Key].DefaultValue) == true;
         if (openVrOnly && requested == "openxr")
             throw new ArgumentException("Standalone OpenXR cannot apply OpenVR launch settings, presets or providers.");
