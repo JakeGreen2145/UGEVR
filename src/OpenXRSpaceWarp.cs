@@ -560,7 +560,9 @@ namespace Ugevr
 
         internal void ResetHistory()
         {
+            previous = default(RigidPose);
             selection = 0;
+            frame = 0;
             LastSampleWasDiscontinuity = false;
             LastDiscontinuityReason = null;
         }

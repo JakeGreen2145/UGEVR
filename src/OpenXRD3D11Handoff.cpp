@@ -120,7 +120,8 @@ bool D3D11Handoff::Resolve(int ticket) noexcept {
     }
     auto& session = *instance.session;
     if (!session.frame || session.Status().generation != id.generation) return false;
-    last = session.Observe(session.frame->Finish(id, ticket && source.left ? &source : nullptr));
+    const uint32_t requestedWarp = ticket && source.left ? source.warp.continuity : 0u;
+    last = session.Observe(session.frame->Finish(id, ticket && source.left ? &source : nullptr), requestedWarp);
     return true;
 }
 

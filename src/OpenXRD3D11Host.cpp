@@ -24,6 +24,8 @@ struct Host {
     bool requestDepth = false, requestGaze = false;
     bool depthEnabled = false;
     bool requestWarp = false, warpEnabled = false, warpSubmitted = false, warpCleanupFailed = false;
+    WarpOutcome lastWarpOutcome = WarpOutcome::None;
+    uint64_t lastWarpGeneration = 0, lastWarpFrame = 0;
     int destroyDepth = absent;
     DXGI_FORMAT depthFormats[2]{};
     std::optional<TransferResult> writeRefusal;
@@ -54,6 +56,9 @@ struct Host {
             depthEnabled = s->depthEnabled;
             warpEnabled = s->warpEnabled;
             warpSubmitted = s->warpSubmitted;
+            lastWarpOutcome = s->lastWarpOutcome;
+            lastWarpGeneration = s->lastWarpGeneration;
+            lastWarpFrame = s->lastWarpFrame;
             warpCleanupFailed = s->destroyMotion.value_or(XR_SUCCESS) != XR_SUCCESS ||
                 s->destroyWarpDepth.value_or(XR_SUCCESS) != XR_SUCCESS;
             if (s->destroyDepth) destroyDepth = *s->destroyDepth;
@@ -323,6 +328,15 @@ HOST_API int UgevrXr11SpaceWarpState(void* token) noexcept {
     auto h = Find(token);
     if (!h || h->busy || !h->warpEnabled) return 0;
     return h->warpSubmitted ? 2 : 1;
+}
+
+HOST_API int UgevrXr11SpaceWarpFrameState(void* token, uint64_t* generation, uint64_t* frameNumber) noexcept {
+    std::lock_guard lock(gate);
+    auto h = Find(token);
+    if (!h || h->busy || !h->warpEnabled) return -1;
+    if (generation) *generation = h->lastWarpGeneration;
+    if (frameNumber) *frameNumber = h->lastWarpFrame;
+    return static_cast<int>(h->lastWarpOutcome);
 }
 
 HOST_API int UgevrXr11DepthState(void* token, int* destroyed) noexcept {

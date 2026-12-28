@@ -255,6 +255,26 @@ public partial class Injector
         }
     }
 
+#if UGEVR_OPENXR_DEPTH
+    internal enum PostSubmitWarpAction { None, Pause, Fault }
+
+    internal static PostSubmitWarpAction ClassifyPostSubmitSpaceWarp(
+        bool appFocused, Host.Status preStatus, bool postAvailable, Host.Status postStatus)
+    {
+        const int focusedState = 5; // XR_SESSION_STATE_FOCUSED
+        if (postAvailable && postStatus.State == Host.Phase.Failed)
+            return PostSubmitWarpAction.Fault;
+        if (!appFocused)
+            return PostSubmitWarpAction.Pause;
+        if (postAvailable)
+            return postStatus.SessionState == focusedState ? PostSubmitWarpAction.None : PostSubmitWarpAction.Pause;
+        // Normal async submission in flight: native host is busy executing the
+        // stereo pair. Preserve hysteresis unless the last confirmed runtime
+        // session state was already unfocused.
+        return preStatus.SessionState == focusedState ? PostSubmitWarpAction.None : PostSubmitWarpAction.Pause;
+    }
+#endif
+
     void PumpD3D11()
     {
         CheckLocalActionOwner();
@@ -303,7 +323,11 @@ public partial class Injector
                     const int focusedState = 5; // XR_SESSION_STATE_FOCUSED
                     bool focused = postRead && postStatus.SessionState == focusedState;
 #if UGEVR_OPENXR_DEPTH
-                    if (!focused) openXR.NotifySpaceWarpPaused("session_unfocused");
+                    var warpAction = ClassifyPostSubmitSpaceWarp(Application.isFocused, status, available, postStatus);
+                    if (warpAction == PostSubmitWarpAction.Fault)
+                        openXR.NotifySpaceWarpFault("host_failed");
+                    else if (warpAction == PostSubmitWarpAction.Pause)
+                        openXR.NotifySpaceWarpPaused("session_unfocused");
 #endif
                     bool priorWhileBusy = !available && confirmedPrior &&
                         status.Generation == openXR.LastScheduled.Generation;
@@ -356,7 +380,7 @@ public partial class Injector
         // A post-pump read can still describe the previous command buffer.
         if (status.LastOutcome != Host.Outcome.Submitted)
         {
-            if (status.LastOutcome != Host.Outcome.Predicted)
+            if (status.LastOutcome != Host.Outcome.Predicted && status.LastOutcome != Host.Outcome.Inactive)
             {
 #if UGEVR_OPENXR_DEPTH
                 openXR.NotifySpaceWarpFault("submission_fault");
@@ -366,6 +390,9 @@ public partial class Injector
             return false;
         }
         if (!CommitStereoPair(status.Generation, status.Finished)) return false;
+#if UGEVR_OPENXR_DEPTH
+        openXR.PollSpaceWarpOutcome();
+#endif
         RecordFrameSubmission();
         return true;
     }

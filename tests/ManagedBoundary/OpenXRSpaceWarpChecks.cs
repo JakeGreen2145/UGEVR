@@ -14,6 +14,7 @@ static class OpenXRSpaceWarpChecks
         CheckAutoHysteresisLifecycle(assert);
         CheckAutoEmaEngagement(assert);
         CheckFailClosedEventsAndDiscontinuities(assert);
+        CheckHeadroomRecoveryReengagementAndNativeRejection(assert);
         CheckAlwaysAndOffModes(assert);
         CheckZeroAllocationsSteadyState(assert);
     }
@@ -342,6 +343,148 @@ static class OpenXRSpaceWarpChecks
         assert(warp.Sample(pTurn120, origin, 1.0, true, 2, 6, false).Continuity == 0 &&
             warp.LastSampleWasDiscontinuity && warp.LastDiscontinuityReason == "vr_paused",
             "Pause flags vr_paused and returns Continuity=0");
+    }
+
+    static void CheckHeadroomRecoveryReengagementAndNativeRejection(Action<bool, string> assert)
+    {
+        double period90 = OpenXrSpaceWarpAdaptiveController.DefaultRefreshPeriodMs;
+        var controller = new OpenXrSpaceWarpAdaptiveController(OpenXrSpaceWarpMode.Auto, warmupFrames: 0);
+        controller.SetRuntimeAvailability(true);
+        var warp = new OpenXRSpaceWarp();
+        var origin = new TrackingOrigin();
+        var pose = new RigidPose(new Position(1, 0, 0), Orientation.Identity);
+        int unityFrame = 0;
+
+        // 1) Dormant -> Active under sustained GPU pressure.
+        for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+        {
+            ++unityFrame;
+            controller.BeginFrame();
+            controller.EvaluateFrame(11.0, period90);
+        }
+        assert(controller.IsEngaged && controller.State == OpenXrSpaceWarpState.Active,
+            "P2 #14: Auto engages under initial GPU pressure");
+
+        // Run active frames so OpenXRSpaceWarp builds pose/frame history.
+        for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultMinDwellFrames; ++i)
+        {
+            ++unityFrame;
+            controller.BeginFrame();
+            var sample = warp.Sample(pose, origin, 1.0, true, 1, unityFrame, true);
+            assert(sample.Continuity == (i == 0 ? 1u : 2u) && !warp.LastSampleWasDiscontinuity,
+                "P2 #14: Active frames seed then sustain continuous motion");
+            bool wasActive = controller.State == OpenXrSpaceWarpState.Active;
+            var next = controller.EvaluateFrame(5.0, period90);
+            if (wasActive && next != OpenXrSpaceWarpState.Active)
+                warp.ResetHistory();
+        }
+        assert(!controller.IsEngaged && controller.State == OpenXrSpaceWarpState.Dormant &&
+            controller.Reason == "headroom_recovered",
+            "P2 #14: Auto disengages cleanly after headroom recovery");
+
+        // 2) 200 dormant frames (OpenXRSpaceWarp is not sampled while Dormant).
+        for (int i = 0; i < 200; ++i)
+        {
+            ++unityFrame;
+            controller.BeginFrame();
+            controller.EvaluateFrame(5.0, period90);
+            assert(!controller.IsEngaged, "P2 #14: Stays Dormant across 200 recovered frames");
+        }
+
+        // 3) GPU pressure returns -> Auto re-engages!
+        for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+        {
+            ++unityFrame;
+            controller.BeginFrame();
+            controller.EvaluateFrame(11.0, period90);
+        }
+        assert(controller.IsEngaged && controller.State == OpenXrSpaceWarpState.Active,
+            "P2 #14: Auto re-engages when GPU pressure returns");
+
+        // First re-engaged frame MUST seed cleanly (Continuity == 1, NO frame_gap discontinuity!).
+        ++unityFrame;
+        controller.BeginFrame();
+        var reengageSeed = warp.Sample(pose, origin, 1.0, true, 1, unityFrame, true);
+        assert(reengageSeed.Continuity == 1 && !warp.LastSampleWasDiscontinuity &&
+            warp.LastDiscontinuityReason == null && controller.IsEngaged,
+            "P2 #14: First frame after headroom-recovery re-engage establishes fresh baseline without frame_gap");
+
+        // Second re-engaged frame produces continuous valid motion (Continuity == 2).
+        ++unityFrame;
+        controller.BeginFrame();
+        var reengageCont = warp.Sample(pose, origin, 1.0, true, 1, unityFrame, true);
+        assert(reengageCont.Continuity == 2 && !warp.LastSampleWasDiscontinuity && controller.IsEngaged,
+            "P2 #14: Second re-engaged frame sustains continuous motion");
+
+        // 4) P1 #9: Native motion rejection fails closed immediately, increments fallbackFrames,
+        // resets hysteresis, and clears motion history.
+        long fallbacksBefore = controller.ReadDiagnostics().FallbackFrames;
+        controller.FailClosed("native_motion_rejected", true);
+        warp.ResetHistory();
+        var afterReject = controller.ReadDiagnostics();
+        assert(!controller.IsEngaged && controller.State == OpenXrSpaceWarpState.Dormant &&
+            controller.Reason == "native_motion_rejected" &&
+            afterReject.FallbackFrames == fallbacksBefore + 1,
+            "P1 #9: Native motion rejection immediately disengages Auto and increments fallbackFrames");
+
+        // Hysteresis was reset: 19 pressure frames stay Dormant, 20th re-engages.
+        for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames - 1; ++i)
+        {
+            ++unityFrame;
+            controller.BeginFrame();
+            controller.EvaluateFrame(11.0, period90);
+            assert(!controller.IsEngaged, "P1 #9: Hysteresis reset prevents early re-engagement");
+        }
+        ++unityFrame;
+        controller.BeginFrame();
+        controller.EvaluateFrame(11.0, period90);
+        assert(controller.IsEngaged, "P1 #9: Re-engages after full hysteresis window");
+        ++unityFrame;
+        var postRejectSeed = warp.Sample(pose, origin, 1.0, true, 1, unityFrame, true);
+        assert(postRejectSeed.Continuity == 1 && !warp.LastSampleWasDiscontinuity,
+            "P1 #9: Motion history reset allows clean re-seed after native rejection");
+
+        // 0 B allocations across steady-state Dormant -> Active -> Dormant -> 200 dormant -> Active cycle.
+        var allocCtrl = new OpenXrSpaceWarpAdaptiveController(OpenXrSpaceWarpMode.Auto, warmupFrames: 0);
+        allocCtrl.SetRuntimeAvailability(true);
+        var allocWarp = new OpenXRSpaceWarp();
+        int allocFrame = 1;
+        // Prime JIT paths.
+        for (int i = 0; i < 20; ++i) { allocCtrl.BeginFrame(); allocCtrl.EvaluateFrame(11.0, period90); }
+        allocWarp.Sample(pose, origin, 1.0, true, 1, ++allocFrame, true);
+        allocWarp.Sample(pose, origin, 1.0, true, 1, ++allocFrame, true);
+        for (int i = 0; i < 180; ++i)
+        {
+            allocCtrl.BeginFrame();
+            bool wasActive = allocCtrl.State == OpenXrSpaceWarpState.Active;
+            if (wasActive && allocCtrl.EvaluateFrame(5.0, period90) != OpenXrSpaceWarpState.Active)
+                allocWarp.ResetHistory();
+        }
+        NoAllocations.OnCurrentThread(assert, 1, _ =>
+        {
+            for (int i = 0; i < 200; ++i)
+            {
+                ++allocFrame;
+                allocCtrl.BeginFrame();
+                allocCtrl.EvaluateFrame(5.0, period90);
+            }
+            for (int i = 0; i < 20; ++i)
+            {
+                ++allocFrame;
+                allocCtrl.BeginFrame();
+                allocCtrl.EvaluateFrame(11.0, period90);
+            }
+            if (!allocCtrl.IsEngaged) throw new Exception("Expected re-engagement in allocation test");
+            for (int i = 0; i < 10; ++i)
+            {
+                ++allocFrame;
+                allocCtrl.BeginFrame();
+                var s = allocWarp.Sample(pose, origin, 1.0, true, 1, allocFrame, true);
+                if (s.Continuity != (i == 0 ? 1u : 2u) || allocWarp.LastSampleWasDiscontinuity)
+                    throw new Exception("Unexpected discontinuity on re-engagement");
+                allocCtrl.EvaluateFrame(11.0, period90);
+            }
+        });
     }
 
     static void CheckAlwaysAndOffModes(Action<bool, string> assert)
