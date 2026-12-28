@@ -1,6 +1,4 @@
 using System;
-using System.Runtime.CompilerServices;
-using System.Runtime.InteropServices;
 using System.Threading;
 using Ugevr.Il2Cpp;
 using Ugevr.Il2CppTests;
@@ -11,56 +9,6 @@ namespace Ugevr.Il2CppCanvasInputTests
     {
         const uint kStripAll = 1u << 0;
         const uint kRejectRestoreRenderMode = 1u << 1;
-
-        static Il2CppCanvasInputClient s_activeCallbackClient;
-        static Il2CppCanvasInputSessionAdapter s_activeCallbackSession;
-        static bool s_sessionCallbackSawBusy;
-        static bool s_sessionCallbackTriggerDispose;
-        static bool s_callbackInvoked;
-        static bool s_callbackSawBusyDiag;
-        static bool s_callbackSawBusyShutdown;
-        static bool s_callbackSawBusyKey;
-        static bool s_callbackSawBusyRestoreAll;
-        static bool s_callbackTriggerReentrantDispose;
-        static Il2CppDisposalProbe<UgevrIl2CppCIStatus, UgevrIl2CppCIDiagnosticsNative> s_disposal;
-
-        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        static void ReentrancyNativeCallback()
-        {
-            s_callbackInvoked = true;
-            Il2CppCanvasInputClient client = s_activeCallbackClient;
-            if (client == null) return;
-
-            s_callbackSawBusyDiag = client.ReadDiagnostics(out _) == UgevrIl2CppCIStatus.Busy;
-            s_callbackSawBusyShutdown = client.Shutdown() == UgevrIl2CppCIStatus.Busy;
-            s_callbackSawBusyKey = client.GetKeyInt(32, out _) == UgevrIl2CppCIStatus.Busy;
-            s_callbackSawBusyRestoreAll = client.RestoreAllCanvases(out _) == UgevrIl2CppCIStatus.Busy;
-
-            if (s_callbackTriggerReentrantDispose)
-            {
-                // Arm admission hook ONLY for the concurrent thread after owner-thread Busy checks above.
-                s_disposal.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics);
-            }
-        }
-
-        [UnmanagedCallersOnly(CallConvs = new[] { typeof(CallConvCdecl) })]
-        static void SessionReentrancyNativeCallback()
-        {
-            s_callbackInvoked = true;
-            Il2CppCanvasInputSessionAdapter session = s_activeCallbackSession;
-            if (session == null) return;
-
-            bool b1 = session.ReadDiagnostics(out _) == UgevrIl2CppCIStatus.Busy;
-            bool b2 = session.Shutdown() == UgevrIl2CppCIStatus.Busy;
-            bool b3 = session.GetKeyInt(32, out _) == UgevrIl2CppCIStatus.Busy;
-            bool b4 = session.RestoreAllCanvases(out _) == UgevrIl2CppCIStatus.Busy;
-            s_sessionCallbackSawBusy = b1 && b2 && b3 && b4;
-
-            if (s_sessionCallbackTriggerDispose)
-            {
-                session.Dispose();
-            }
-        }
 
         static void Require(bool condition, string message)
         {
@@ -136,8 +84,7 @@ namespace Ugevr.Il2CppCanvasInputTests
                 }
 
                 uint strBefore = mock.StringAllocCalls();
-                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-                for (int i = 0; i < 1000; i++)
+                NativeMock.CheckSteadyState(label, i =>
                 {
                     if (client.InspectCanvas(mock.OverlayHud(), out _) != UgevrIl2CppCIStatus.Ok ||
                         client.GetAxisRaw("Horizontal", out _) != UgevrIl2CppCIStatus.Ok ||
@@ -148,9 +95,7 @@ namespace Ugevr.Il2CppCanvasInputTests
                     {
                         throw new InvalidOperationException($"{label}: steady-state iteration {i} failed");
                     }
-                }
-                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-                Require(allocDelta == 0L, $"{label}: 1000-frame steady-state allocated {allocDelta} bytes (expected 0)");
+                });
                 Require(mock.StringAllocCalls() == strBefore, $"{label}: steady-state allocated IL2CPP strings");
 
                 Require(client.ResetInputAxes() == UgevrIl2CppCIStatus.Ok && mock.ResetAxesCalls() == 1u,
@@ -205,29 +150,18 @@ namespace Ugevr.Il2CppCanvasInputTests
                 var client = new Il2CppCanvasInputClient(runtimeDllPath);
                 Require(client.Initialize(mock.Handle, marshalFn) == UgevrIl2CppCIStatus.Ok, $"{label}: reentrancy init failed");
 
-                s_disposal = new();
-
-                s_activeCallbackClient = client;
-                s_callbackInvoked = false;
-                s_callbackSawBusyDiag = false;
-                s_callbackSawBusyShutdown = false;
-                s_callbackSawBusyKey = false;
-                s_callbackSawBusyRestoreAll = false;
-                s_callbackTriggerReentrantDispose = true;
-
-                mock.SetReentrancyHook((IntPtr)(delegate* unmanaged[Cdecl]<void>)&ReentrancyNativeCallback);
-                UgevrIl2CppCIStatus axisSt = client.GetAxisRaw("Horizontal", out float val);
-                mock.SetReentrancyHook(IntPtr.Zero);
-                s_activeCallbackClient = null;
-                s_callbackTriggerReentrantDispose = false;
-
-                s_disposal.Join(label);
-                Require(s_disposal.Status == UgevrIl2CppCIStatus.Ok && s_disposal.Output.Initialized == 1,
-                    $"{label}: admitted concurrent ReadDiagnostics failed after reentrant Dispose (status={s_disposal.Status})");
-                Require(axisSt == UgevrIl2CppCIStatus.Ok && MathF.Abs(val - 0.6f) < 1e-4f && s_callbackInvoked,
-                    $"{label}: reentrant callback GetAxisRaw did not complete");
-                Require(s_callbackSawBusyDiag && s_callbackSawBusyShutdown && s_callbackSawBusyKey && s_callbackSawBusyRestoreAll,
-                    $"{label}: expected Busy on reentrant ReadDiagnostics/Shutdown/GetKeyInt/RestoreAllCanvases");
+                var probe = new Il2CppDisposalProbe<UgevrIl2CppCIStatus, UgevrIl2CppCIDiagnosticsNative>();
+                mock.CheckReentrantDispose(label,
+                    () => client.GetAxisRaw("Horizontal", out float val) == UgevrIl2CppCIStatus.Ok && MathF.Abs(val - 0.6f) < 1e-4f,
+                    () => probe.Run(client, ref client.OnDiagnosticsAdmittedForTest, client.ReadDiagnostics),
+                    UgevrIl2CppCIStatus.Busy,
+                    () => client.ReadDiagnostics(out _),
+                    client.Shutdown,
+                    () => client.GetKeyInt(32, out _),
+                    () => client.RestoreAllCanvases(out _));
+                probe.Join(label);
+                Require(probe.Status == UgevrIl2CppCIStatus.Ok && probe.Output.Initialized == 1,
+                    $"{label}: admitted diagnostics failed during reentrant disposal ({probe.Status})");
                 Require(!client.IsDisposed && client.IsDisposePending && client.RetainedNativeLibraryOnDispose,
                     $"{label}: reentrant Dispose must defer final disposal and retain native DLL until cleanup");
                 Require(client.GetAxisRaw("Horizontal", out _) == UgevrIl2CppCIStatus.ShuttingDown,
@@ -314,8 +248,7 @@ namespace Ugevr.Il2CppCanvasInputTests
                     Require(session.ReadDiagnostics(out _) == UgevrIl2CppCIStatus.Ok, $"{label}: warmup diag failed");
                 }
 
-                long allocBefore = GC.GetAllocatedBytesForCurrentThread();
-                for (int f = 0; f < 1000; f++)
+                NativeMock.CheckSteadyState(label, f =>
                 {
                     if (session.InspectCanvas(mock.OverlayHud(), out _) != UgevrIl2CppCIStatus.Ok ||
                         session.GetAxisRaw("Horizontal", out _) != UgevrIl2CppCIStatus.Ok ||
@@ -326,9 +259,7 @@ namespace Ugevr.Il2CppCanvasInputTests
                     {
                         throw new InvalidOperationException($"{label}: 1000-frame steady-state failed at {f}");
                     }
-                }
-                long allocDelta = GC.GetAllocatedBytesForCurrentThread() - allocBefore;
-                Require(allocDelta == 0L, $"{label}: 1000-frame steady-state allocated {allocDelta} bytes (expected 0)");
+                });
 
                 Require(session.ResetInputAxes() == UgevrIl2CppCIStatus.Ok && mock.ResetAxesCalls() == 1u,
                     $"{label}: ResetInputAxes failed");
@@ -373,20 +304,14 @@ namespace Ugevr.Il2CppCanvasInputTests
                 var session = new Il2CppCanvasInputSessionAdapter(runtimeDllPath);
                 Require(session.Initialize(mock.Handle, marshalFn) == UgevrIl2CppCIStatus.Ok, $"{label}: callback init failed");
 
-                s_activeCallbackSession = session;
-                s_callbackInvoked = false;
-                s_sessionCallbackSawBusy = false;
-                s_sessionCallbackTriggerDispose = true;
-
-                mock.SetReentrancyHook((IntPtr)(delegate* unmanaged[Cdecl]<void>)&SessionReentrancyNativeCallback);
-                UgevrIl2CppCIStatus axisSt = session.GetAxisRaw("Horizontal", out float val);
-                mock.SetReentrancyHook(IntPtr.Zero);
-                s_activeCallbackSession = null;
-                s_sessionCallbackTriggerDispose = false;
-
-                Require(axisSt == UgevrIl2CppCIStatus.Ok && MathF.Abs(val - 0.6f) < 1e-4f &&
-                        s_callbackInvoked && s_sessionCallbackSawBusy,
-                    $"{label}: callback reentrancy Busy checks failed");
+                mock.CheckReentrantDispose(label,
+                    () => session.GetAxisRaw("Horizontal", out float val) == UgevrIl2CppCIStatus.Ok && MathF.Abs(val - 0.6f) < 1e-4f,
+                    session.Dispose,
+                    UgevrIl2CppCIStatus.Busy,
+                    () => session.ReadDiagnostics(out _),
+                    session.Shutdown,
+                    () => session.GetKeyInt(32, out _),
+                    () => session.RestoreAllCanvases(out _));
                 Require(!session.IsDisposed && session.IsDisposePending && session.IsDraining && session.RetainedNativeLibraryOnDispose,
                     $"{label}: callback Dispose must defer final disposal without deadlock");
                 Require(session.GetAxisRaw("Horizontal", out _) == UgevrIl2CppCIStatus.ShuttingDown,

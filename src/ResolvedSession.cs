@@ -1,0 +1,199 @@
+using System;
+using System.Globalization;
+
+namespace Ugevr
+{
+    // One Mono activation. Resolve launch-only options once, but sample routing
+    // again when acquiring an input host (including after a suspend).
+    internal sealed partial class ResolvedSession
+    {
+        internal readonly SrpCoordinatorConfig Srp;
+        internal readonly string MetricsPath, LocalAppData;
+        internal readonly bool QuickSettings, FrameStandalone, FrameArm64;
+        readonly string frameRuntime, frameOpenXrId;
+        internal FrameSettings Frame { get; private set; }
+
+        internal readonly struct FrameSettings
+        {
+            internal readonly bool Hud, SinglePass, SharedCull;
+            internal readonly int Interval;
+            internal readonly HdrpVrPerformanceMode Mode;
+            internal readonly float LodBias;
+
+            internal FrameSettings(bool hud, int interval, bool singlePass, bool sharedCull, HdrpVrPerformanceMode mode, float lodBias)
+            {
+                Hud = hud;
+                Interval = HdrpStereoCapability.ClampHudInterval(interval);
+                SinglePass = singlePass;
+                SharedCull = sharedCull;
+                Mode = mode;
+                LodBias = lodBias > 0 && !float.IsInfinity(lodBias) ? Math.Max(0.2f, Math.Min(2f, lodBias)) : 0;
+            }
+        }
+
+        internal void BindFrame(FrameSettings settings)
+        {
+            Frame = settings;
+            Record(SessionFeature.FrameHud, settings.Hud, true, null);
+        }
+
+        readonly string warpOverride, portalMode, portalLock, portalWidth, portalHeight, portalDistance;
+        internal readonly FoveatedRenderingPreset Preset;
+        internal readonly bool EyeTracked, ExtendedPasses, Adaptive;
+        internal readonly float GazeThreshold;
+
+        internal ResolvedSession(SessionRoute route, SrpCoordinatorConfig srp, FoveatedRenderingPreset configured, bool eyeTracked,
+            float gazeThreshold, bool extended, Func<string, string> read = null, Action<string> log = null)
+            : this(route, log, RuntimeSettings.Read("UGEVR_SESSION_ID", read),
+                RuntimeSettings.Read("UGEVR_SESSION_DIRECTORY", read), read)
+        {
+            Srp = srp;
+            FrameStandalone = RuntimeSettings.OptIn("UGEVR_FRAME_STANDALONE", read);
+            if (FrameStandalone)
+            {
+                frameRuntime = RuntimeSettings.Read("UGEVR_FRAME_RUNTIME", read) ?? "openvr";
+                if (frameRuntime == "openxr") frameOpenXrId = RuntimeSettings.Read("UGEVR_FRAME_OPENXR_ID", read);
+            }
+            FrameArm64 = route.Name == SessionRoute.OpenVr && FrameStandalone &&
+                string.Equals(RuntimeSettings.Read("UGEVR_LINUX_HOST_ARCH", read), "arm64", StringComparison.OrdinalIgnoreCase);
+            MetricsPath = RuntimeSettings.Read(FrameTimeTracker.MetricsPathEnvironmentKey, read);
+            LocalAppData = RuntimeSettings.Read("LOCALAPPDATA", read);
+            QuickSettings = RuntimeSettings.OptIn(GamePreset.QuickSettingsEnvironmentKey, read);
+            if (route.Name == SessionRoute.OpenVr)
+            {
+                string Portal(string key) => RuntimeSettings.Read(PortalModeSettings.EnvironmentKey(key), read);
+                portalMode = Portal(PortalModeSettings.Mode);
+                portalLock = Portal(PortalModeSettings.Lock);
+                portalWidth = Portal(PortalModeSettings.Width);
+                portalHeight = Portal(PortalModeSettings.Height);
+                portalDistance = Portal(PortalModeSettings.Distance);
+            }
+            if (route.Name == SessionRoute.OpenXr)
+            {
+                warpOverride = RuntimeSettings.Read("UGEVR_OPENXR_SPACE_WARP", read);
+                // The standalone runtime owns its swapchains. The external provider
+                // cannot borrow this session or submit a second set of layers.
+                Record(SessionFeature.DepthMotion, RuntimeSettings.OptIn(OpenXrDepthMotionBridge.OptInEnvironmentKey, read),
+                    false, "external_provider_unavailable");
+            }
+            bool v5 = route.Name == SessionRoute.V5;
+            Preset = FoveatedRenderingConfig.Resolve(configured, v5, read);
+            EyeTracked = route.Name == SessionRoute.OpenXr && eyeTracked && Preset != FoveatedRenderingPreset.Off;
+            GazeThreshold = gazeThreshold;
+            ExtendedPasses = !v5 && FoveatedRenderingConfig.ResolveExtendedPasses(extended, Preset, read);
+            Adaptive = !v5 && Preset != FoveatedRenderingPreset.Off && SrpVrsPolicyWiring.IsEnabled(configured, read);
+        }
+
+        internal void ReportPipeline(SrpCoordinatorRuntimeHost host, bool changed = false)
+        {
+            bool active = host != null && host.Active;
+            Record(SessionFeature.Coordinator, Srp.Enabled, active, host == null ? "startup_failed" : "inactive");
+            Record(SessionFeature.Culling, Srp.SharedStereoCulling, active && !changed && host.CullBridgeReady,
+                changed ? "pipeline_changed" : "cull_bridge_unavailable");
+            Record(SessionFeature.Shadows, Srp.StereoShadowReuse, active && !changed && host.ShadowBridgeReady,
+                changed ? "pipeline_changed" : "shadow_bridge_unavailable");
+            Record(SessionFeature.SingleContext, Srp.SingleContextStereo, active && !changed && host.SingleContextStereoReady,
+                changed ? "pipeline_changed" : "hook_unavailable");
+        }
+
+        internal void ReportVrs(bool available, bool srp, bool adaptive)
+        {
+            Record(SessionFeature.Vrs, Preset != FoveatedRenderingPreset.Off, available,
+                Route.Name == SessionRoute.V5 ? "unity_v5_scene_command_list_unavailable" : "d3d11_host_unavailable");
+            Record(SessionFeature.ExtendedVrs, ExtendedPasses, available && !srp,
+                srp ? "requires_builtin" : "vrs_unavailable");
+            Record(SessionFeature.AdaptiveVrs, Adaptive, adaptive,
+                available ? "srp_policy_unavailable" : "vrs_unavailable");
+        }
+
+        internal InjectorSession CreateReporter(int processId, string frameId = null)
+        {
+            return new InjectorSession(frameId ?? LaunchId, Directory, processId, read)
+            {
+                FeatureSummary = Summary,
+                OpenXrFrame = frameId != null
+            };
+        }
+
+        internal string FrameReportingId()
+        {
+            if (!FrameStandalone) return null;
+            string requested = frameRuntime;
+            if (requested == "openvr" && Route.Name == SessionRoute.OpenVr) return null;
+            if (requested != "openxr" || Route.Name != SessionRoute.OpenXr)
+                throw new InvalidOperationException("Frame runtime does not match the explicit OpenXR loader selection.");
+            string id = frameOpenXrId;
+            if (String.IsNullOrEmpty(id) || String.IsNullOrEmpty(Directory))
+                throw new InvalidOperationException("Missing Frame OpenXR reporting identity.");
+            return id;
+        }
+
+        internal bool PortalRequested(bool configured)
+        {
+            bool requested = portalMode == null ? configured : portalMode == "1";
+            if (requested && Route.Name == SessionRoute.OpenVr) return true;
+            return Record(SessionFeature.Portal, requested, false, "requires_openvr");
+        }
+
+        internal PortalModeHost Portal(Func<string, float, float> bind, string lockMode)
+        {
+            float Meters(string key, string value, float fallback)
+            {
+                float configured = bind(key, fallback);
+                return Single.Parse(PortalModeSettings.ValidateMeters(value ??
+                    configured.ToString("R", CultureInfo.InvariantCulture)), CultureInfo.InvariantCulture);
+            }
+            return new PortalModeHost(
+                Meters(PortalModeSettings.Width, portalWidth, PortalModeSettings.DefaultWidth),
+                Meters(PortalModeSettings.Height, portalHeight, PortalModeSettings.DefaultHeight),
+                Meters(PortalModeSettings.Distance, portalDistance, PortalModeSettings.DefaultDistance),
+                PortalModeSettings.ValidateLock(portalLock ?? lockMode) == PortalModeSettings.RecenterOnCommand);
+        }
+
+        internal bool AllowPortal(bool builtIn, bool stacked, bool shader)
+        {
+            return Record(SessionFeature.Portal, true, Route.Name == SessionRoute.OpenVr && builtIn && !stacked && shader,
+                !builtIn ? "requires_builtin" : stacked ? "camera_stack" : "shader_unavailable");
+        }
+
+        internal bool SpaceWarp(bool configured, bool builtin, bool motionVectors)
+        {
+            bool requested = OpenXRSpaceWarp.Enabled(configured, warpOverride);
+            return Record(SessionFeature.SpaceWarp, requested, Route.Name == SessionRoute.OpenXr && builtin && motionVectors,
+                Route.Name != SessionRoute.OpenXr ? "unsupported_route" : !builtin ? "requires_builtin" : "missing_motion_vectors");
+        }
+
+        internal NativeInputRoutingConfig Routing(string configured, bool motion)
+        {
+            var routing = NativeInputRoutingConfig.Resolve(configured,
+                RuntimeSettings.Read(NativeInputRoutingConfig.RoutingEnvironmentKey, read));
+            if (!routing.Enabled && motion) routing.Profile = NativeInputRoutingProfile.GamepadFirst;
+            return routing;
+        }
+
+        internal string RouteLabel => Route.Name == SessionRoute.OpenVr ? "openvr" :
+            Route.Name == SessionRoute.V5 ? "v5" : "openxr";
+
+        internal NativeInputSessionOptions InputOptions(MotionSettings motion) => new NativeInputSessionOptions(read, motion);
+
+        internal void Input(InputAdmission admission, NativeInputSessionOptions requests = default,
+            NativeInputRuntimeHost host = null, bool profiles = false)
+        {
+            bool requested = admission != InputAdmission.Off;
+            bool active = admission == InputAdmission.Enabled && host?.Active == true;
+            Record(SessionFeature.Input, requested, active, admission == InputAdmission.NoActions ? "missing_action_route" :
+                admission == InputAdmission.GripInUse ? "grip_in_use" : "bridge_unavailable");
+            void Result(SessionFeature feature, bool wanted, bool available, string reason)
+            {
+                Record(feature, requested && wanted, active && available, active ? reason : "input_unavailable");
+            }
+            Result(SessionFeature.Poses, requests.Poses, host?.SixDofEnabled == true, "missing_pose_feed");
+            Result(SessionFeature.Haptics, requests.Haptics, host?.HapticsEnabled == true, "missing_haptics_output");
+            Result(SessionFeature.Profiles, requests.Profiles, profiles, "profile_unavailable");
+            Result(SessionFeature.Comfort, requests.Comfort, host?.ComfortEnabled == true, "attach_refused");
+            Result(SessionFeature.WeaponMount, requests.WeaponMount, host?.WeaponMountEnabled == true, "attach_refused");
+            Result(SessionFeature.Height, requests.Height, host?.HeightCalibrationEnabled == true, "attach_refused");
+            Result(SessionFeature.Pointer, requests.Pointer, host?.PointerRayEnabled == true, "attach_refused");
+        }
+    }
+}

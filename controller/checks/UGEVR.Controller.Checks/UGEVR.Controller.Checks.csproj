@@ -15,6 +15,7 @@
     <Compile Include="../../../src/SpectatorSettings.cs" Link="SpectatorSettings.cs" />
     <Compile Include="../../../src/CameraMotionSettings.cs" Link="CameraMotionSettings.cs" />
     <Compile Include="../../../src/MotionSettings.cs" Link="MotionSettings.cs" />
+    <Compile Include="../../../src/RuntimeSettings.cs" Link="RuntimeSettings.cs" />
     <Compile Include="../../../src/InjectorSession.cs" Link="InjectorSession.cs" />
     <Compile Include="../../../src/EngineCallbacks.cs" Link="EngineCallbacks.cs" />
     <Compile Include="../../../src/SessionTimeline.cs" Link="SessionTimeline.cs" />

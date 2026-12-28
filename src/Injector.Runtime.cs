@@ -12,23 +12,11 @@ using UnityEngine;
 public partial class Injector
 {
     readonly EngineCallbacks callbacks = new EngineCallbacks();
-    string launchId, launchDirectory;
 
     void Awake()
     {
         try
         {
-            foveatedRendering = Config.Bind("Rendering", "FoveatedRendering", FoveatedRenderingPreset.Off,
-                FoveatedRenderingConfig.Description).Value;
-            foveatedAlphaAndPostFx = Config.Bind("Rendering", "FoveatedAlphaAndPostFx", false,
-                FoveatedRenderingConfig.ExtendedPassesDescription).Value;
-            eyeTracked = Config.Bind("FoveatedRendering", "EyeTracked", true,
-                "Use OpenXR eye gaze when foveated rendering is enabled. Falls back to centered fixed shading. Restart required.").Value;
-            gazeDirtyThreshold = Config.Bind("FoveatedRendering", "DirtyThreshold", FoveatedRenderingConfig.DefaultDirtyThreshold,
-                "Minimum UV distance from the last shading-rate image center before updating it (0 to 0.1).").Value;
-            launchId = RuntimeSettings.Read("UGEVR_SESSION_ID");
-            launchDirectory = RuntimeSettings.Read("UGEVR_SESSION_DIRECTORY");
-            frameTimeMetricsPath = RuntimeSettings.Read(FrameTimeTracker.MetricsPathEnvironmentKey);
             var args = Environment.GetCommandLineArgs();
             eyeFarClip = EyeFarClipLimit.Parse(args);
             singleViewScript = SingleViewScript.Parse(args);
@@ -37,9 +25,42 @@ public partial class Injector
         catch (Exception error) { Logger.LogError(error); }
     }
 
+    ResolvedSession ResolveSession(SessionRoute route)
+    {
+        var foveatedRendering = Config.Bind("Rendering", "FoveatedRendering", FoveatedRenderingPreset.Off,
+            FoveatedRenderingConfig.Description).Value;
+        bool eyeTracked = Config.Bind("FoveatedRendering", "EyeTracked", true,
+            "Use OpenXR eye gaze when foveated rendering is enabled. Falls back to centered fixed shading. Restart required.").Value;
+        float gazeDirtyThreshold = Config.Bind("FoveatedRendering", "DirtyThreshold", FoveatedRenderingConfig.DefaultDirtyThreshold,
+            "Minimum UV distance from the last shading-rate image center before updating it (0 to 0.1).").Value;
+        bool extended = Config.Bind("Rendering", "FoveatedAlphaAndPostFx", false,
+            FoveatedRenderingConfig.ExtendedPassesDescription).Value;
+        var options = new ResolvedSession(route, BindSrpSettings(), foveatedRendering, eyeTracked, gazeDirtyThreshold,
+            extended, log: message => Logger.LogInfo(message));
+        frameTimeMetricsPath = options.MetricsPath;
+        return options;
+    }
+
+    SrpCoordinatorConfig BindSrpSettings()
+    {
+        bool reuse = Config.Bind("Rendering", "EnableSrpStereoReuse", false,
+            "Opt into URP/HDRP culling and shadow reuse. UGEVR_SRP_STEREO_REUSE=0 disables both.").Value;
+        return SrpCoordinatorConfig.Resolve(
+            Config.Bind("Rendering", "EnableSrpCoordinator", false,
+                "Opt-in unified SRP stereo coordinator (dispatch chokepoint, Post-FX neutralization, shared culling, shadow reuse). Off by default.").Value,
+            Config.Bind("Rendering", "SrpNeutralizePostFx", true,
+                "Neutralize VR-breaking full-screen post-FX while EnableSrpCoordinator is active.").Value,
+            reuse || Config.Bind("Rendering", "SrpSharedStereoCulling", false,
+                "Requires a cull bridge. UGEVR_SRP_STEREO_REUSE=1 requests both reuse paths with the coordinator enabled.").Value,
+            reuse || Config.Bind("Rendering", "SrpStereoShadowReuse", false,
+                "Requires a shadow handoff and generation-only suppressor.").Value,
+            configSingleContextStereo: Config.Bind("Rendering", "SrpSingleContextStereo", true,
+                "Render both URP/HDRP stereo eyes inside one ScriptableRenderContext when EnableSrpCoordinator and EnableSrpStereoReuse are enabled. Overridden by UGEVR_SRP_SINGLE_CONTEXT_STEREO=1/0.").Value);
+    }
+
     bool QuickSettingsEnabled()
     {
-        return RuntimeSettings.OptIn(GamePreset.QuickSettingsEnvironmentKey) ||
+        return resolved.QuickSettings ||
             Config.Bind("Input", "EnableQuickSettings", false,
                 "Open Quick Settings with F10, both OpenXR primary buttons or OpenVR left stick click + right menu.").Value;
     }
@@ -80,8 +101,8 @@ public partial class Injector
             "Experimental Unity 2019.4.31f1 URP 7 base camera. Requires CameraViewport, no post-processing.").Value;
         bool hdrp = Config.Bind("Rendering", "UseHighDefinitionCameraPass", false,
             "Experimental Unity 2019.4.31f1 HDRP 7. Requires one CameraViewport and separate history cameras.").Value;
-        if (!urp && !hdrp && launch.Name == SessionRoute.OpenVr) return null;
-        string refusal = SessionRoute.CameraPassRefusal(launch.Name, urp, hdrp, viewport != null,
+        if (!urp && !hdrp && resolved.Route.Name == SessionRoute.OpenVr) return null;
+        string refusal = SessionRoute.CameraPassRefusal(resolved.Route.Name, urp, hdrp, viewport != null,
             viewport != null && viewport.Stacked, overlaySettings.CaptureOverlayCanvases || useEyeCullingMatrix ||
             restoreBorrowedCameraCurrent || useDesktopJitter || outerTaa != null);
         if (refusal.Length != 0) throw new InvalidOperationException(refusal);
@@ -274,7 +295,7 @@ public partial class Injector
         if (!resumed || !callbacks.EnterWork()) return;
         try
         {
-            StartOpenVrServices();
+            StartFrameServices(InitializeNativeInputHost);
             if (runtimeReady) StartCoroutine(EndFrames(callbacks.Epoch));
             Publish(true);
         }

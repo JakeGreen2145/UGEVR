@@ -9,6 +9,22 @@ using Object = UnityEngine.Object;
 
 namespace Ugevr
 {
+    internal interface IHdrpStereoRenderer : IDisposable
+    {
+        bool Ready { get; }
+        bool RenderStereoPair(
+            Camera camera,
+            RenderTexture leftEye,
+            RenderTexture rightEye,
+            RigidPose leftPose, Vector3 leftPos, Quaternion leftRot, Matrix4x4 leftProj,
+            RigidPose rightPose, Vector3 rightPos, Quaternion rightRot, Matrix4x4 rightProj,
+            bool stripShadowCulling,
+            bool stripProbeCulling,
+            IntPtr timingEvent,
+            bool measurePair,
+            Action recordOwnedPose);
+    }
+
     // Reversible Unity 6 HDRP FrameSettings VR performance profile.
     // Snapshots HDAdditionalCameraData before eye rendering and restores exact
     // original structs on End() so desktop/non-VR rendering stays untouched.
@@ -69,7 +85,11 @@ namespace Ugevr
         // Session-scoped reversible QualitySettings tuning (restored on pause/drain/dispose).
         bool sessionQualityApplied;
         bool sessionQualityLogged;
-        SkinWeights savedSkinWeights;
+        // Unity 2017 loads the profile type even on Built-in. Its CoreModule
+        // predates SkinWeights, so resolve the optional enum only on HDRP.
+        readonly PropertyInfo skinWeightsProp;
+        readonly object twoBones;
+        object savedSkinWeights;
         AnisotropicFiltering savedAniso;
         bool savedSoftParticles;
         bool savedRealtimeProbes;
@@ -198,6 +218,10 @@ namespace Ugevr
                 var pipeline = UnityPipelineAccess.GetPipeline?.Invoke();
                 if (pipeline == null || pipeline.GetType().FullName != "UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset")
                     return;
+                skinWeightsProp = typeof(QualitySettings).GetProperty("skinWeights", pubStat);
+                if (skinWeightsProp != null && skinWeightsProp.CanRead && skinWeightsProp.CanWrite &&
+                    skinWeightsProp.PropertyType.IsEnum && Enum.IsDefined(skinWeightsProp.PropertyType, "TwoBones"))
+                    twoBones = Enum.Parse(skinWeightsProp.PropertyType, "TwoBones");
                 var asm = pipeline.GetType().Assembly;
                 additionalType = asm.GetType("UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData", false);
                 var fieldEnumType = asm.GetType("UnityEngine.Rendering.HighDefinition.FrameSettingsField", false);
@@ -339,7 +363,7 @@ namespace Ugevr
                 return;
             try
             {
-                savedSkinWeights = QualitySettings.skinWeights;
+                if (twoBones != null) savedSkinWeights = skinWeightsProp.GetValue(null, null);
                 savedAniso = QualitySettings.anisotropicFiltering;
                 savedSoftParticles = QualitySettings.softParticles;
                 savedRealtimeProbes = QualitySettings.realtimeReflectionProbes;
@@ -355,7 +379,7 @@ namespace Ugevr
 
                 // Arm rollback before the first mutation so any partial failure restores every field.
                 sessionQualityApplied = true;
-                QualitySettings.skinWeights = SkinWeights.TwoBones;
+                if (twoBones != null) skinWeightsProp.SetValue(null, twoBones, null);
                 QualitySettings.anisotropicFiltering = AnisotropicFiltering.Disable;
                 QualitySettings.softParticles = false;
                 QualitySettings.realtimeReflectionProbes = false;
@@ -369,7 +393,7 @@ namespace Ugevr
                 if (!sessionQualityLogged)
                 {
                     sessionQualityLogged = true;
-                    log?.Invoke("HDRP_VR_SESSION_QUALITY active skin=" + QualitySettings.skinWeights +
+                    log?.Invoke("HDRP_VR_SESSION_QUALITY active skin=" + (twoBones ?? "unchanged") +
                         " origSkin=" + savedSkinWeights + " lod=" + QualitySettings.lodBias.ToString("0.##") +
                         " maxLod=" + QualitySettings.maximumLODLevel);
                 }
@@ -385,7 +409,7 @@ namespace Ugevr
         {
             if (!sessionQualityApplied) return;
             sessionQualityApplied = false;
-            try { QualitySettings.skinWeights = savedSkinWeights; } catch { }
+            try { if (savedSkinWeights != null) skinWeightsProp.SetValue(null, savedSkinWeights, null); } catch { }
             try { QualitySettings.anisotropicFiltering = savedAniso; } catch { }
             try { QualitySettings.softParticles = savedSoftParticles; } catch { }
             try { QualitySettings.realtimeReflectionProbes = savedRealtimeProbes; } catch { }
@@ -548,7 +572,7 @@ namespace Ugevr
     // Runs ONE camera.Render() call containing two XRPass instances (multipassId 0 and 1)
     // that share cullingPassId = 0 with a conservative stereo union frustum while rendering
     // directly into separate Texture2D eye targets (preserving mobile TBDR GMEM binning).
-    internal sealed class HdrpSharedStereoCull : IDisposable
+    internal sealed class HdrpSharedStereoCull : IHdrpStereoRenderer
     {
         const string HarmonyOwner = "dev.codex.unityvrinjector.hdrp.multipass";
 
@@ -616,7 +640,7 @@ namespace Ugevr
         bool faulted;
         bool loggedActive;
 
-        internal bool Ready => patched && !faulted;
+        public bool Ready => patched && !faulted;
 
         internal static HdrpSharedStereoCull TryCreate(bool useOcclusionMesh, Action<string> log)
         {
@@ -879,7 +903,7 @@ namespace Ugevr
             return m;
         }
 
-        internal bool RenderStereoPair(
+        public bool RenderStereoPair(
             Camera camera,
             RenderTexture leftEye,
             RenderTexture rightEye,
@@ -1034,7 +1058,7 @@ namespace Ugevr
     }
 
     // Unity 6 HDRP Single-Pass Instanced (SPI) Stereo route (opt-in).
-    internal sealed class HdrpSinglePassStereo : IDisposable
+    internal sealed class HdrpSinglePassStereo : IHdrpStereoRenderer
     {
         const string HarmonyOwner = "dev.codex.unityvrinjector.hdrp.spi";
 
@@ -1116,7 +1140,7 @@ namespace Ugevr
         bool faulted;
         bool loggedActive;
 
-        internal bool Ready => patched && !faulted;
+        public bool Ready => patched && !faulted;
 
         internal static bool IsHdrpPipelineActive()
         {
@@ -1584,7 +1608,7 @@ namespace Ugevr
             unionProj = MatrixFromColumnMajor(projBuf16);
         }
 
-        internal bool RenderStereoPair(
+        public bool RenderStereoPair(
             Camera camera,
             RenderTexture leftEye,
             RenderTexture rightEye,

@@ -41,8 +41,8 @@ public partial class Injector
     internal int? LocalMenuReleasedFrame { get; private set; }
     partial void SelectPairedActions(string[] args)
     {
-        if (launch.Name == SessionRoute.OpenXr) BindMotionSettings();
-        pairedActions = launch.PairedActions;
+        if (resolved.Route.Name == SessionRoute.OpenXr) BindMotionSettings();
+        pairedActions = resolved.Route.PairedActions;
         actionSelection = OpenXRActionSelection.Parse(args, pairedActions, () => {
             var entry = Config.Bind("Input", "OpenXRBindingGameId", "",
                 "Independent game ID for explicit paired action bindings. Changing it requires a player restart.");
@@ -51,7 +51,7 @@ public partial class Injector
             unsubscribeBinding = () => entry.SettingChanged -= changed;
             return entry.Value;
         });
-        if (launch.Name != SessionRoute.OpenXr) return;
+        if (resolved.Route.Name != SessionRoute.OpenXr) return;
         if (pairedActions && motion.Controls)
             throw new InvalidOperationException("Scripted actions and live Motion controls require separate sessions.");
         if (!pairedActions && !motion.Controls) return;
