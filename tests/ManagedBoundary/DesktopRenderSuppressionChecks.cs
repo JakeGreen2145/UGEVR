@@ -147,5 +147,21 @@ internal static class DesktopRenderSuppressionChecks
         offscreenSuppression.Restore();
         check(offscreenMain.cullingMask==0x48808317 && offscreenMain.clearFlags==CameraClearFlags.Skybox,
             "offscreen Camera.main mask and clear flags restore cleanly");
+
+        using var faultLifetime=new CameraLifetime(new RenderActivity());
+        var faultSuppression=new DesktopRenderSuppression();
+        var faultCamera=Live();
+        long faultToken=faultLifetime.Select(faultCamera);
+        faultSuppression.AfterPair(faultCamera,faultToken,1);
+        faultSuppression.BeforeDesktop(faultCamera,false);
+        faultCamera.MaskSetter=()=>throw new InvalidOperationException("persistent mask restore fault");
+        bool threw=false;
+        try { faultSuppression.Restore(); }
+        catch(InvalidOperationException error) when(error.Message=="persistent mask restore fault") { threw=true; }
+        check(threw && faultCamera.clearFlags==CameraClearFlags.Skybox,
+            "mask restore fault still restores clearFlags via finally");
+        // Retrying Restore during Fail/OnDisable must not rethrow on the same broken camera.
+        faultSuppression.Restore();
+        faultCamera.MaskSetter=null;
     }
 }

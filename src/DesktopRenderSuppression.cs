@@ -52,12 +52,14 @@ namespace Ugevr
 
         // Release fields independently. A foreign write to either yields
         // both for the rest of this camera selection and VR generation.
+        // Clear ownership up front so a persistent setter fault cannot trap
+        // shutdown or failure cleanup in a retry loop.
         public void Restore()
         {
             pending=null;
             var camera=owned;
-            if(ReferenceEquals(camera,null)) return;
-            if(camera==null) { owned=null; return; }
+            owned=null;
+            if(ReferenceEquals(camera,null) || camera==null) return;
             try
             {
                 if(camera.cullingMask==0) camera.cullingMask=mask;
@@ -68,7 +70,6 @@ namespace Ugevr
                 if(camera.clearFlags==CameraClearFlags.Nothing) camera.clearFlags=clear;
                 else yielded=true;
             }
-            owned=null;
         }
     }
 }

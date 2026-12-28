@@ -116,6 +116,11 @@ namespace Ugevr
             unity.HasTick = pairs.HasTick = false;
         }
 
+        public void ResetVrPairClock()
+        {
+            pairs.HasTick = false;
+        }
+
         public bool TryComputeSummary(out FrameTimeSummary summary, long nowTicks = 0L)
         {
             summary = default(FrameTimeSummary);

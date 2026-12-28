@@ -1574,6 +1574,7 @@ public partial class Injector : BaseUnityPlugin
             if (!active)
             {
                 ++generation; frameId=0; phase=0; skippedSkewedPairs=0; active=true; tracking.Reset(); ClearTrackingDiagnostic(); AcquireBackground();
+                frameTimeTracker.ResetVrPairClock();
                 if(allowDualResume && gamepadBinding!=null) gamepadBinding.RequestDualResume();
                 if(allowRewiredResume && rewiredFiveDiagnostic!=null)
                 {
@@ -1591,7 +1592,8 @@ public partial class Injector : BaseUnityPlugin
         }
         else if (active)
         {
-            desktopSuppression?.Restore();
+            RestoreDesktopSuppressionSafely();
+            frameTimeTracker.ResetVrPairClock();
             ReleasePacing();
             CancelRewiredDiagnostic("session_disabled");
             active=false; renderActivity.Interrupt(); poseCommands.CancelShortcut();
@@ -1644,7 +1646,8 @@ public partial class Injector : BaseUnityPlugin
 
     void BeginDrain()
     {
-        desktopSuppression?.Restore();
+        RestoreDesktopSuppressionSafely();
+        frameTimeTracker.ResetVrPairClock();
         ResetPanel();
         ResetDisplayTransitions();
         if (!active || quitting) ClosePoseHost();
@@ -2440,7 +2443,8 @@ public partial class Injector : BaseUnityPlugin
 
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)
     {
-        desktopSuppression?.Restore();
+        RestoreDesktopSuppressionSafely();
+        frameTimeTracker.ResetVrPairClock();
         if(runtimePacing!=null) runtimePacing.Suspend();
         if (disposition==PoseCallbackDisposition.RetryPose) SuspendPanelTracking();
         else ResetPanel();
@@ -2588,7 +2592,9 @@ public partial class Injector : BaseUnityPlugin
     {
         if(viewport!=null) return viewport.Find();
         Camera camera=Camera.main;
-        if (CameraLifetime.PreferredMain(camera) || CameraLifetime.OffscreenSceneMain(camera)) return camera;
+        bool allowOffscreenMain=!openXRRequested;
+        if (cameras!=null && cameras.MatchesSelectedMain(camera,allowOffscreenMain)) return camera;
+        if (CameraLifetime.PreferredMain(camera) || (allowOffscreenMain && CameraLifetime.OffscreenSceneMain(camera))) return camera;
         int count=Camera.allCamerasCount;
         if (count<=0) return null;
         if (count>fallbackCameras.Length) fallbackCameras=new Camera[count];
@@ -2672,6 +2678,11 @@ public partial class Injector : BaseUnityPlugin
         catch { getKeyDown=null; Logger.LogWarning("Legacy keyboard toggle is unavailable; use the session interface."); return false; }
     }
     void AcquireBackground() { if (!ownsBackground) { oldBackground=Application.runInBackground; Application.runInBackground=true; ownsBackground=true; } }
+    void RestoreDesktopSuppressionSafely()
+    {
+        try { if(desktopSuppression!=null) desktopSuppression.Restore(); }
+        catch(Exception error) { Logger.LogError("Desktop render suppression restoration failed: "+error); }
+    }
     void ReleasePacing()
     {
         try { if(runtimePacing!=null) runtimePacing.Disable(); }
@@ -2684,7 +2695,8 @@ public partial class Injector : BaseUnityPlugin
     }
     void Fail(Exception error,bool initialization)
     {
-        desktopSuppression?.Restore();
+        RestoreDesktopSuppressionSafely();
+        frameTimeTracker.ResetVrPairClock();
         ReleasePacing();
         Logger.LogError(error);
         if (session!=null)
@@ -2747,7 +2759,8 @@ public partial class Injector : BaseUnityPlugin
 
     void OnDisable()
     {
-        desktopSuppression?.Restore();
+        RestoreDesktopSuppressionSafely();
+        frameTimeTracker.ResetVrPairClock();
         if(openXRRequested) { StopOpenXR(); return; }
         DisposeSrpCoordinator();
         ShutdownOpenVrVrsHost("component_disabled");
@@ -2778,7 +2791,8 @@ public partial class Injector : BaseUnityPlugin
 
     void StopOwnedWork()
     {
-        desktopSuppression?.Restore();
+        RestoreDesktopSuppressionSafely();
+        frameTimeTracker.ResetVrPairClock();
         if(openXRRequested) { StopOpenXR(); return; }
         DisposeSrpCoordinator();
         ShutdownOpenVrVrsHost("game_lifecycle_end");

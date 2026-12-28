@@ -13,7 +13,7 @@ namespace Ugevr
         Scene scene;
         int instanceId;
         long selection;
-        bool disposed, lost;
+        bool disposed, lost, currentUiName;
         public event Action Releasing;
 
         public CameraLifetime(RenderActivity activity)
@@ -46,20 +46,33 @@ namespace Ugevr
             return TryScene(candidate,out ignored) && candidate.targetTexture==null && !candidate.orthographic;
         }
 
-        // UI hints outweigh clear mode. A depth-only world camera can still
-        // be the best source, and menu-only scenes retain a usable fallback.
-        static int SceneRank(Camera candidate)
+        static bool HasUiName(Camera candidate)
         {
             string name=candidate.name ?? String.Empty;
-            bool ui=candidate.cullingMask==(1<<5) ||
-                name.StartsWith("UICamera",StringComparison.OrdinalIgnoreCase) ||
+            return name.StartsWith("UICamera",StringComparison.OrdinalIgnoreCase) ||
                 name.StartsWith("UI Camera",StringComparison.OrdinalIgnoreCase) ||
                 name.Equals("UI",StringComparison.OrdinalIgnoreCase) ||
                 name.StartsWith("HUD",StringComparison.OrdinalIgnoreCase) ||
                 name.StartsWith("Overlay",StringComparison.OrdinalIgnoreCase);
+        }
+
+        static bool ClearsColor(Camera candidate)
+        {
             var flags=candidate.clearFlags;
-            bool clearsColor=flags==CameraClearFlags.Skybox || flags==CameraClearFlags.SolidColor;
-            return (ui ? 0 : 2)+(clearsColor ? 1 : 0);
+            return flags==CameraClearFlags.Skybox || flags==CameraClearFlags.SolidColor;
+        }
+
+        static bool IsSceneSizedTarget(RenderTexture target)
+        {
+            return target!=null && target.IsCreated() && target.width>=256 && target.height>=256;
+        }
+
+        // UI hints outweigh clear mode. A depth-only world camera can still
+        // be the best source, and menu-only scenes retain a usable fallback.
+        static int SceneRank(Camera candidate)
+        {
+            bool ui=candidate.cullingMask==(1<<5) || HasUiName(candidate);
+            return (ui ? 0 : 2)+(ClearsColor(candidate) ? 1 : 0);
         }
 
         public static bool PreferredMain(Camera candidate)
@@ -75,8 +88,28 @@ namespace Ugevr
         {
             Scene ignored;
             if(!TryScene(candidate,out ignored) || candidate.orthographic) return false;
+            return IsSceneSizedTarget(candidate.targetTexture) && SceneRank(candidate)==3;
+        }
+
+        // Restrict offscreen Camera.main admission to routes that borrow and
+        // restore targetTexture (OpenVR). OpenXR and V5 require DesktopCandidate.
+        public static Camera SelectAutomatic(Camera main,Camera[] candidates,int count,bool allowOffscreenMain)
+        {
+            if(PreferredMain(main) || (allowOffscreenMain && OffscreenSceneMain(main))) return main;
+            return Fallback(candidates,count);
+        }
+
+        // Allocation-free steady-state check for the currently tracked camera:
+        // reuses the cached name classification while re-evaluating mutable
+        // rendering properties (enabled/scene/orthographic/target/mask/clear).
+        public bool MatchesSelectedMain(Camera candidate,bool allowOffscreenMain)
+        {
+            if(ReferenceEquals(candidate,null) || !ReferenceEquals(candidate,camera)) return false;
+            Validate();
+            if(!ReferenceEquals(candidate,camera) || candidate.orthographic || currentUiName ||
+               candidate.cullingMask==(1<<5) || !ClearsColor(candidate)) return false;
             var target=candidate.targetTexture;
-            return target!=null && target.IsCreated() && target.width>=256 && target.height>=256 && SceneRank(candidate)==3;
+            return target==null || (allowOffscreenMain && IsSceneSizedTarget(target));
         }
 
         public static Camera Fallback(Camera[] candidates)
@@ -131,6 +164,7 @@ namespace Ugevr
             camera=candidate;
             scene=next;
             instanceId=id;
+            currentUiName=HasUiName(candidate);
             return ++selection;
         }
 
@@ -153,6 +187,7 @@ namespace Ugevr
             camera=null;
             scene=default(Scene);
             instanceId=0;
+            currentUiName=false;
             activity.Interrupt();
         }
 

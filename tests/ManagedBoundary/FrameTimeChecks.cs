@@ -38,5 +38,25 @@ internal static class FrameTimeChecks
         single.RecordVrPairTimestamp(1);
         assert(single.TryComputeSummary(out summary) && summary.VrPairSamples == 0 &&
             summary.VrPairsFps == 0, "One pair cannot establish cadence");
+
+        // Pausing VR and resetting only the pair clock must not inject the pause duration
+        // into VR cadence while keeping Unity frame timing continuous.
+        var paused = new FrameTimeTracker(10, 0.1, 1000);
+        for (int t = 0; t <= 40; t += 10)
+        {
+            paused.RecordTimestamp(t);
+            paused.RecordVrPairTimestamp(t);
+        }
+        paused.ResetVrPairClock();
+        // Unity keeps ticking every 10 ms during a 50 ms VR pause (no VR pairs).
+        for (int t = 50; t <= 90; t += 10) paused.RecordTimestamp(t);
+        // VR resumes at t=100, then t=110.
+        paused.RecordTimestamp(100);
+        paused.RecordVrPairTimestamp(100);
+        paused.RecordTimestamp(110);
+        paused.RecordVrPairTimestamp(110);
+        assert(paused.TryComputeSummary(out summary) && summary.SampleCount == 10 &&
+            summary.Fps == 100 && summary.VrPairSamples == 5 && summary.VrPairsFps == 100 &&
+            summary.VrPairAvgMs == 10, "ResetVrPairClock drops VR pause gap while preserving Unity continuity");
     }
 }

@@ -289,6 +289,40 @@ internal static class CameraLifetimeChecks
         offscreenMain.name = "UICamera";
         assert(!CameraLifetime.OffscreenSceneMain(offscreenMain), "Offscreen UI camera does not qualify as scene main");
 
+        offscreenMain.name = "MainCamera";
+        var desktopScene = Live();
+        desktopScene.name = "SceneCamera";
+        desktopScene.clearFlags = CameraClearFlags.Skybox;
+        desktopScene.cullingMask = -1;
+        var mixed = new[] { desktopScene, overlay };
+        assert(CameraLifetime.SelectAutomatic(offscreenMain, mixed, mixed.Length, true) == offscreenMain,
+            "OpenVR route selects scene-sized offscreen Camera.main");
+        assert(CameraLifetime.SelectAutomatic(offscreenMain, mixed, mixed.Length, false) == desktopScene,
+            "OpenXR and V5 routes fall back to a desktop camera when Camera.main is offscreen");
+
+        using (var cachedLifetime = new CameraLifetime(new RenderActivity()))
+        {
+            var steady = Live();
+            steady.name = "Main Camera";
+            steady.clearFlags = CameraClearFlags.Skybox;
+            steady.cullingMask = -1;
+            cachedLifetime.Select(steady);
+            int nameQueries = steady.NameQueries;
+            assert(cachedLifetime.MatchesSelectedMain(steady, true) && steady.NameQueries == nameQueries,
+                "Steady-state main-camera check avoids recurring Unity name reads");
+            steady.clearFlags = CameraClearFlags.Depth;
+            assert(!cachedLifetime.MatchesSelectedMain(steady, true),
+                "Cached name check still reacts to mutable clearFlags changes");
+            steady.clearFlags = CameraClearFlags.Skybox;
+            steady.cullingMask = 1 << 5;
+            assert(!cachedLifetime.MatchesSelectedMain(steady, true),
+                "Cached name check still reacts to mutable cullingMask changes");
+            steady.cullingMask = -1;
+            steady.targetTexture = new RenderTexture { width = 1280, height = 720, created = true };
+            assert(cachedLifetime.MatchesSelectedMain(steady, true) && !cachedLifetime.MatchesSelectedMain(steady, false),
+                "Cached main-camera check honors route offscreen target policy");
+        }
+
         var first = Live();
         int id = first.GetInstanceID();
         long token = lifetime.Select(first);

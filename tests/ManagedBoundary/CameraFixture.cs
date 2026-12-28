@@ -11,7 +11,9 @@ namespace UnityEngine
         public static implicit operator bool(Object value) => value!=null;
         public int? InstanceIdOverride;
         public int InstanceIdQueries;
-        public string name="fixture";
+        public int NameQueries;
+        string savedName="fixture";
+        public string name {get {++NameQueries;return savedName;} set {savedName=value;}}
         public HideFlags hideFlags;
         public int GetInstanceID() { ++InstanceIdQueries;return InstanceIdOverride ?? id; }
         public static Object[] FindObjectsOfType(System.Type type) { return type==typeof(Canvas)?Canvas.Instances.ToArray():new Object[0]; }
@@ -363,7 +365,10 @@ namespace UnityEngine
         CameraClearFlags savedClear;
         public System.Action ClearSetter;
         public CameraClearFlags clearFlags {get {return savedClear;} set {ClearSetter?.Invoke();savedClear=value;}}
-        public int cullingMask=-1,targetDisplay;
+        int savedMask=-1;
+        public System.Action MaskSetter;
+        public int cullingMask {get {return savedMask;} set {MaskSetter?.Invoke();savedMask=value;}}
+        public int targetDisplay;
         public StereoTargetEyeMask stereoTargetEye=StereoTargetEyeMask.Both;
         public float nearClipPlane=1;
         float farPlane=2500;
