@@ -14,10 +14,11 @@ namespace Ugevr
             public void Dispose() { }
         }
         internal bool FailBegin;
-        internal Lease Begin(UnityEngine.Camera scene, int index, UnityEngine.Matrix4x4 projection)
+        internal Lease Begin(UnityEngine.Camera scene, int index, UnityEngine.Matrix4x4 projection,
+            UnityEngine.Camera ignoredSibling = null, bool alreadyBegun = false)
         {
             if (FailBegin) throw new ApplicationException("VRS setup failed");
-            return default;
+            return default(Lease);
         }
         public void Dispose() { }
     }
@@ -70,6 +71,28 @@ static class D3D11NvapiVrsChecks
             check(FoveatedRenderingConfig.Resolve(Preset.Off, d3d12, _ => "invalid") == Preset.Off, "Invalid opt-in");
             check(FoveatedRenderingConfig.Resolve((Preset)99, d3d12, _ => null) == Preset.Off, "Invalid preset");
         }
+        // Extended Built-in VRS pass resolution (ForwardAlpha + ImageEffectsOpaque + ImageEffects).
+        check(!FoveatedRenderingConfig.ResolveExtendedPasses(true, Preset.Off, _ => "1"),
+            "Extended Built-in VRS stays off when VRS preset is Off");
+        check(!FoveatedRenderingConfig.ResolveExtendedPasses(true, (Preset)99, _ => "1"),
+            "Extended Built-in VRS rejects invalid preset");
+        check(!FoveatedRenderingConfig.ResolveExtendedPasses(false, Preset.Conservative, _ => null) &&
+            !FoveatedRenderingConfig.ResolveExtendedPasses(false, Preset.Balanced, _ => null),
+            "Conservative and Balanced stay opaque-only by default");
+        check(FoveatedRenderingConfig.ResolveExtendedPasses(false, Preset.Performance, _ => null),
+            "Performance automatically enables extended Built-in VRS passes");
+        check(FoveatedRenderingConfig.ResolveExtendedPasses(true, Preset.Conservative, _ => null) &&
+            FoveatedRenderingConfig.ResolveExtendedPasses(true, Preset.Balanced, _ => null),
+            "Explicit config enables extended Built-in VRS on Conservative and Balanced");
+        check(FoveatedRenderingConfig.ResolveExtendedPasses(false, Preset.Balanced,
+            k => k == FoveatedRenderingConfig.ExtendedPassesEnvironmentKey ? "1" : null),
+            "UGEVR_VRS_EXTENDED_PASSES=1 enables extended passes");
+        check(!FoveatedRenderingConfig.ResolveExtendedPasses(true, Preset.Performance,
+            k => k == FoveatedRenderingConfig.ExtendedPassesEnvironmentKey ? "0" : null),
+            "UGEVR_VRS_EXTENDED_PASSES=0 disables extended passes even under Performance");
+        check(!FoveatedRenderingConfig.ResolveExtendedPasses(true, Preset.Performance,
+            k => k == FoveatedRenderingConfig.ExtendedPassesEnvironmentKey ? "invalid" : null),
+            "Invalid UGEVR_VRS_EXTENDED_PASSES value fails closed");
         check(Marshal.SizeOf<D3D11VrsEye>() == 60 && Marshal.OffsetOf<D3D11VrsEye>("Left").ToInt32() == 28,
             "D3D11 VRS eye ABI layout");
         var fake = new Fake();
@@ -129,12 +152,30 @@ static class D3D11NvapiVrsChecks
 
         int gbufferRestore = source.IndexOf("camera.AddCommandBuffer(after, end)", StringComparison.Ordinal);
         int lightingRestore = source.IndexOf("camera.AddCommandBuffer(CameraEvent.AfterLighting, end)", StringComparison.Ordinal);
+        int opaqueFxRestore = source.IndexOf("camera.AddCommandBuffer(CameraEvent.AfterImageEffectsOpaque, end)", StringComparison.Ordinal);
+        int alphaRestore = source.IndexOf("camera.AddCommandBuffer(CameraEvent.AfterForwardAlpha, end)", StringComparison.Ordinal);
+        int postFxRestore = source.IndexOf("camera.AddCommandBuffer(CameraEvent.AfterImageEffects, end)", StringComparison.Ordinal);
         int gbufferBegin = source.IndexOf("camera.AddCommandBuffer(before, begin)", StringComparison.Ordinal);
         int lightingBegin = source.IndexOf("camera.AddCommandBuffer(CameraEvent.BeforeLighting, begin)", StringComparison.Ordinal);
-        check(gbufferRestore >= 0 && gbufferRestore < lightingRestore && lightingRestore < gbufferBegin &&
-            gbufferBegin < lightingBegin &&
+        int opaqueFxBegin = source.IndexOf("camera.AddCommandBuffer(CameraEvent.BeforeImageEffectsOpaque, begin)", StringComparison.Ordinal);
+        int alphaBegin = source.IndexOf("camera.AddCommandBuffer(CameraEvent.BeforeForwardAlpha, begin)", StringComparison.Ordinal);
+        int postFxBegin = source.IndexOf("camera.AddCommandBuffer(CameraEvent.BeforeImageEffects, begin)", StringComparison.Ordinal);
+        check(gbufferRestore >= 0 && gbufferRestore < lightingRestore && lightingRestore < opaqueFxRestore &&
+            opaqueFxRestore < alphaRestore && alphaRestore < postFxRestore && postFxRestore < gbufferBegin &&
+            gbufferBegin < lightingBegin && lightingBegin < opaqueFxBegin && opaqueFxBegin < alphaBegin &&
+            alphaBegin < postFxBegin,
+            "Built-in VRS registers all 5 restore points strictly before all 5 begin points");
+        check(source.Contains("camera.RemoveCommandBuffer(before, begin)") &&
             source.Contains("camera.RemoveCommandBuffer(CameraEvent.BeforeLighting, begin)") &&
-            source.Contains("camera.RemoveCommandBuffer(CameraEvent.AfterLighting, end)"),
-            "Deferred camera registers both restores before either begin and removes both lighting buffers");
+            source.Contains("camera.RemoveCommandBuffer(CameraEvent.BeforeImageEffectsOpaque, begin)") &&
+            source.Contains("camera.RemoveCommandBuffer(CameraEvent.BeforeForwardAlpha, begin)") &&
+            source.Contains("camera.RemoveCommandBuffer(CameraEvent.BeforeImageEffects, begin)") &&
+            source.Contains("camera.RemoveCommandBuffer(after, end)") &&
+            source.Contains("camera.RemoveCommandBuffer(CameraEvent.AfterLighting, end)") &&
+            source.Contains("camera.RemoveCommandBuffer(CameraEvent.AfterImageEffectsOpaque, end)") &&
+            source.Contains("camera.RemoveCommandBuffer(CameraEvent.AfterForwardAlpha, end)") &&
+            source.Contains("camera.RemoveCommandBuffer(CameraEvent.AfterImageEffects, end)") &&
+            source.Contains("attachedExtended = false;"),
+            "Built-in VRS removes all 10 attached CommandBuffers with exception safety and resets state");
     }
 }

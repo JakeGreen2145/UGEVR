@@ -122,6 +122,8 @@ namespace Ugevr
 
         void Render(OpenXRStereo pair)
         {
+            if (width != pair.Width || height != pair.Height)
+                throw new InvalidOperationException("Unexpected prediction extent");
             if (!origin.Initialized) origin.Recenter("true", pair.Head);
             // D3D12 Mono submits a raw texture. Flip the hidden camera's vertical
             // bounds (including off-axis bias) and winding, never the runtime FOV.
@@ -141,7 +143,11 @@ namespace Ugevr
             finally { currentScope.ReleaseReferences(); }
         }
 
-        protected override void PreparePair(OpenXRStereo pair, float near, float far)
+        // V5Copy owns the explicit resolve of bindTextureMS sources.
+        protected override bool CanScale { get { return !resolve4x; } }
+
+        protected override void PreparePair(OpenXRStereo pair, float near, float far,
+            RenderTexture drawLeft, RenderTexture drawRight)
         {
 #if UGEVR_V5_MONO
             if (resolve4x) eye.allowMSAA = true;
@@ -149,6 +155,12 @@ namespace Ugevr
             if (width != pair.Width || height != pair.Height)
                 throw new InvalidOperationException("Unexpected prediction extent");
             currentScope.AllowUiCamera(eye);
+        }
+
+        protected override void PrepareEye(int index, RenderTexture target, OpenXRStereo pair)
+        {
+            CheckLease();
+            currentScope.MarkRender(eye);
         }
 
         protected override bool PairCurrent(Camera desktop)

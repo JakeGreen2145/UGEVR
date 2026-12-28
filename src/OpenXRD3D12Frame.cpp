@@ -54,9 +54,36 @@ bool D3D12Frame::WriteStereo(const Frame& frame, uint32_t index) noexcept {
 
 void D3D12Frame::ChainExtensions(const Frame& frame, detail::Projection& projection) noexcept {
     if ((!owner.depthExtensionEnabled && !owner.spaceWarpExtensionEnabled) || !source) return;
+    const auto prior = previous;
+    previous = {};
     D3D12ProjectionExtensions ext{};
     if (!source->FillProjectionExtensions(frame, ext) ||
         !ext.Admit(owner.session, frame.displayTime, owner.depthExtensionEnabled, owner.spaceWarpExtensionEnabled)) return;
+    if (ext.enableSpaceWarp) {
+        const bool extentOk = trackingContinuous && !ext.appSpaceDelta.frameSkip &&
+            owner.warpExtent.width > 0 && owner.warpExtent.height > 0 &&
+            ext.motionRect.offset.x == 0 && ext.motionRect.offset.y == 0 &&
+            ext.motionRect.extent.width == owner.warpExtent.width &&
+            ext.motionRect.extent.height == owner.warpExtent.height &&
+            ext.motion[0].target.width == static_cast<uint32_t>(owner.warpExtent.width) &&
+            ext.motion[0].target.height == static_cast<uint32_t>(owner.warpExtent.height) &&
+            ext.motion[1].target.width == static_cast<uint32_t>(owner.warpExtent.width) &&
+            ext.motion[1].target.height == static_cast<uint32_t>(owner.warpExtent.height);
+        XrCompositionLayerSpaceWarpInfoFB probe{};
+        const bool probeOk = extentOk && ugevr::depth::BuildSpaceWarpLayerInfo(
+            ext.depth[0], ext.motion[0], ext.appSpaceDelta, ext.depthSwapchain, ext.motionSwapchain,
+            0, ext.depthRect, ext.motionRect, probe);
+        if (probeOk) {
+            previous = frame;
+            ext.enableSpaceWarp = detail::Consecutive(prior, frame) && ViewsContinuous() &&
+                detail::ContinuousPose({{0, 0, 0, 1}, {}}, probe.appSpaceDeltaPose) &&
+                previousNear == probe.nearZ && previousFar == probe.farZ;
+            previousNear = probe.nearZ;
+            previousFar = probe.farZ;
+        } else {
+            ext.enableSpaceWarp = false;
+        }
+    }
     (void)projection.extensions.AttachToViews(projection.pair, ext);
 }
 

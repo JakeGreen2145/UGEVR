@@ -1,5 +1,8 @@
 using System;
 using System.Collections;
+using System.Collections.Generic;
+using System.IO;
+using System.Runtime.CompilerServices;
 using BepInEx.Configuration;
 using Ugevr;
 using UnityEngine;
@@ -17,6 +20,8 @@ public partial class Injector
         {
             foveatedRendering = Config.Bind("Rendering", "FoveatedRendering", FoveatedRenderingPreset.Off,
                 FoveatedRenderingConfig.Description).Value;
+            foveatedAlphaAndPostFx = Config.Bind("Rendering", "FoveatedAlphaAndPostFx", false,
+                FoveatedRenderingConfig.ExtendedPassesDescription).Value;
             eyeTracked = Config.Bind("FoveatedRendering", "EyeTracked", true,
                 "Use OpenXR eye gaze when foveated rendering is enabled. Falls back to centered fixed shading. Restart required.").Value;
             gazeDirtyThreshold = Config.Bind("FoveatedRendering", "DirtyThreshold", FoveatedRenderingConfig.DefaultDirtyThreshold,
@@ -129,27 +134,115 @@ public partial class Injector
         try
         {
             TryEarlyPose();
-            if (desktopSuppression == null || !desktopSuppression.Pending) return;
-            // Check once without waiting or advancing the pose scheduler.
-            if (!active || !runtimeReady || tracking.Paused || draining || quitting ||
-                (phase != 1 && (phase != 2 || !TryReadCompletedSubmit(out _))))
-                desktopSuppression.Restore();
-            else desktopSuppression.BeforeDesktop(SelectCamera(), displayTransitions != null && displayTransitions.Flat);
         }
         catch (Exception error) { Fail(error); }
         finally { callbacks.LeaveWork(); }
     }
 
+    void SuppressDesktopAfterLateUpdate()
+    {
+        if (desktopSuppression == null || !desktopSuppression.Pending || !callbacks.EnterWork()) return;
+        try
+        {
+            // Check once without waiting or advancing the pose scheduler.
+            // On legacy runtimes without PlayerLoop, only suppress while EndFrames
+            // is running so WaitForEndOfFrame restores camera.enabled before next FixedUpdate.
+            if (openXRRequested ? (stopXR || !desktopLoopInstalled) :
+                !active || !runtimeReady || tracking.Paused || draining || quitting ||
+                (!desktopLoopInstalled && !endFramesRunning) ||
+                (phase != 1 && (phase != 2 || !TryReadCompletedSubmit(out _))))
+                desktopSuppression.Restore();
+            else desktopSuppression.BeforeDesktop(SelectCamera(), displayTransitions != null && displayTransitions.Flat);
+        }
+        catch (Exception error)
+        {
+            if (openXRRequested) FailStandalone(error);
+            else Fail(error);
+        }
+        finally { callbacks.LeaveWork(); }
+    }
+
+    // MonoBehaviour execution order applies to both Update and LateUpdate.
+    // Use the player loop on Unity 2019.3+ to run after all LateUpdates and before any FixedUpdates.
+    // On older OpenVR runtimes without UnityEngine.LowLevel.PlayerLoop (e.g. Unity 2017.4),
+    // fall back to Application.onBeforeRender (invoked strictly post-LateUpdate / pre-Camera.Render,
+    // never by Canvas.ForceUpdateCanvases) paired with unconditional WaitForEndOfFrame restoration.
+    bool desktopLoopInstalled, desktopLoopUnavailable, desktopBeforeRenderHooked, endFramesRunning;
+
+    void SetDesktopLoop(bool install)
+    {
+        if (desktopSuppression == null) return;
+        if (!install)
+        {
+            if (desktopBeforeRenderHooked)
+            {
+                Application.onBeforeRender -= SuppressDesktopAfterLateUpdate;
+                desktopBeforeRenderHooked = false;
+            }
+            if (desktopLoopInstalled)
+            {
+                try { DesktopPlayerLoop.Set(false, null, null, Logger.LogWarning); }
+                catch (Exception error) { Logger.LogWarning("Desktop player loop cleanup failed: " + error.Message); }
+                desktopLoopInstalled = false;
+            }
+            return;
+        }
+        if (desktopLoopInstalled || desktopBeforeRenderHooked) return;
+        if (!desktopLoopUnavailable)
+        {
+            try
+            {
+                if (DesktopPlayerLoop.Set(true, RestoreDesktopBeforeGameplay, SuppressDesktopAfterLateUpdate, Logger.LogWarning))
+                {
+                    desktopLoopInstalled = true;
+                    return;
+                }
+            }
+            catch (TypeLoadException) { desktopLoopUnavailable = true; }
+            catch (MissingMethodException) { desktopLoopUnavailable = true; }
+            catch (MissingFieldException) { desktopLoopUnavailable = true; }
+            catch (FileNotFoundException) { desktopLoopUnavailable = true; }
+            if (desktopLoopUnavailable && !openXRRequested)
+                Logger.LogInfo("Desktop suppression PlayerLoop API unavailable on this Unity runtime; using Application.onBeforeRender fallback.");
+        }
+        if (!openXRRequested)
+        {
+            Application.onBeforeRender += SuppressDesktopAfterLateUpdate;
+            desktopBeforeRenderHooked = true;
+        }
+    }
+
+    void RestoreDesktopBeforeGameplay()
+    {
+        if (desktopSuppression == null) return;
+        try { desktopSuppression.BeforeUpdate(); }
+        catch (Exception error)
+        {
+            if (openXRRequested) FailStandalone(error);
+            else Fail(error);
+        }
+    }
+
     IEnumerator EndFrames(long epoch)
     {
-        var end=new WaitForEndOfFrame();
-        while (callbacks.Running)
+        var end = new WaitForEndOfFrame();
+        endFramesRunning = true;
+        try
         {
-            yield return end;
-            if (!callbacks.EndFrame(epoch) || !callbacks.EnterWork()) yield break;
-            try { Tick(); }
-            catch (Exception ex) { Fail(ex); }
-            finally { callbacks.LeaveWork(); }
+            while (callbacks.Running)
+            {
+                yield return end;
+                RestoreDesktopBeforeGameplay();
+                if (!callbacks.EndFrame(epoch) || !callbacks.EnterWork()) yield break;
+                try { Tick(); }
+                catch (Exception ex) { Fail(ex); }
+                finally { callbacks.LeaveWork(); }
+            }
+        }
+        finally
+        {
+            endFramesRunning = false;
+            RestoreDesktopSuppressionSafely();
         }
     }
 
@@ -157,13 +250,7 @@ public partial class Injector
     {
         try { desktopSuppression?.SetPaused(paused); }
         catch(Exception error) { Logger.LogError(error); }
-        if (!openXRRequested && dynamicEyes != null && paused)
-        {
-            frameTimeTracker.ResetVrPairClock();
-            DisposePerformancePresets();
-            resumePerformance = true;
-        }
-        performancePaused = paused;
+        PausePerformance(paused);
     }
 
     void OnApplicationQuit()
@@ -180,7 +267,9 @@ public partial class Injector
     {
         // Only a suspended OpenVR session may resume. Standalone stops
         // are terminal, even if the render thread still owes a fence.
-        if (!callbacks.Resume() || !callbacks.EnterWork()) return;
+        bool resumed = callbacks.Resume();
+        if (callbacks.Running) SetDesktopLoop(true);
+        if (!resumed || !callbacks.EnterWork()) return;
         try
         {
             StartOpenVrServices();
@@ -193,6 +282,8 @@ public partial class Injector
 
     void OnDisable()
     {
+        RestoreDesktopSuppressionSafely();
+        SetDesktopLoop(false);
         if (openXRRequested) StopOpenXR();
         else StopOpenVr(false);
     }
@@ -210,9 +301,53 @@ public partial class Injector
 
     void StopOwnedWork()
     {
+        RestoreDesktopSuppressionSafely();
+        SetDesktopLoop(false);
         if (openXRRequested) StopOpenXR();
         else StopOpenVr(true);
         if (!FrameTimeTracker.DrainAsyncWrites(2000))
             Logger.LogWarning("Frame time async write pending at shutdown.");
+    }
+}
+
+namespace Ugevr
+{
+    // Isolated in its own type so Unity 2017.4-2019.2 runtimes that lack
+    // UnityEngine.LowLevel.PlayerLoop never fail JIT while compiling Injector.
+    internal static class DesktopPlayerLoop
+    {
+        sealed class RestoreDesktopCamera { }
+        sealed class SuppressDesktopCamera { }
+
+        [MethodImpl(MethodImplOptions.NoInlining)]
+        internal static bool Set(bool install, Action restore, Action suppress, Action<string> warn)
+        {
+            var loop = UnityEngine.LowLevel.PlayerLoop.GetCurrentPlayerLoop();
+            var phases = loop.subSystemList ?? new UnityEngine.LowLevel.PlayerLoopSystem[0];
+            int early = Array.FindIndex(phases, phase => phase.type == typeof(UnityEngine.PlayerLoop.EarlyUpdate));
+            int late = Array.FindIndex(phases, phase => phase.type == typeof(UnityEngine.PlayerLoop.PreLateUpdate));
+            if (install && (early < 0 || late < 0))
+            {
+                if (warn != null)
+                    warn("Desktop suppression requires the EarlyUpdate and PreLateUpdate player loop phases.");
+                return false;
+            }
+            if (early >= 0) SetPhase(ref phases[early], typeof(RestoreDesktopCamera),
+                install && restore != null ? new UnityEngine.LowLevel.PlayerLoopSystem.UpdateFunction(restore) : null, true);
+            if (late >= 0) SetPhase(ref phases[late], typeof(SuppressDesktopCamera),
+                install && suppress != null ? new UnityEngine.LowLevel.PlayerLoopSystem.UpdateFunction(suppress) : null, false);
+            UnityEngine.LowLevel.PlayerLoop.SetPlayerLoop(loop);
+            return install;
+        }
+
+        static void SetPhase(ref UnityEngine.LowLevel.PlayerLoopSystem phase, Type type,
+            UnityEngine.LowLevel.PlayerLoopSystem.UpdateFunction callback, bool first)
+        {
+            var steps = new List<UnityEngine.LowLevel.PlayerLoopSystem>(phase.subSystemList ?? new UnityEngine.LowLevel.PlayerLoopSystem[0]);
+            steps.RemoveAll(step => step.type == type);
+            if (callback != null)
+                steps.Insert(first ? 0 : steps.Count, new UnityEngine.LowLevel.PlayerLoopSystem { type = type, updateDelegate = callback });
+            phase.subSystemList = steps.ToArray();
+        }
     }
 }

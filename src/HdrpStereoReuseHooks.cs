@@ -620,7 +620,7 @@ namespace Ugevr
     // Verified against:
     //   1) Unity.RenderPipelines.HighDefinition.Runtime.dll (HDRP 7, Unity 2019.4, non-RenderGraph):
     //      HDRenderPipeline.RenderShadowMaps -> HDShadowManager.RenderShadows -> PushShadowGlobalParams -> SyncData + BindResources.
-    //   2) Unity.RenderPipelines.HighDefinition.Runtime.dll (HDRP 14.0.12, Unity 2022.3.62f2 / Lethal Company, RenderGraph):
+    //   2) Unity.RenderPipelines.HighDefinition.Runtime.dll (HDRP 14.0.12, Unity 2022.3.62f2, RenderGraph):
     //      HDShadowManager.PrepareGPUShadowDatas(CullingResults, HDCamera) uploads m_ShadowDataBuffer / m_DirectionalShadowDataBuffer,
     //      HDRenderPipeline.ExecuteWithRenderGraph -> HDShadowManager.RenderShadows(RenderGraph, in ShaderVariablesGlobal, HDCamera, CullingResults, ref ShadowResult)
     //      -> m_CascadeAtlas (m_UseSharedTexture == true, m_BlurAlgorithm == None) -> HDShadowAtlas.RenderShadowMaps -> RenderFunc callback.
@@ -900,7 +900,7 @@ namespace Ugevr
                 return;
             }
 
-            // Otherwise try HDRP 14 RenderGraph path (Lethal Company HDRP 14.0.12 verified).
+            // Otherwise try HDRP 14 RenderGraph path (HDRP 14.0.12 verified).
             isRenderGraphMode = true;
             readDirectionalLightIndex = BindDirectionalLightIndex(mgrType, true);
             if (readDirectionalLightIndex == null) return;
@@ -1897,6 +1897,9 @@ namespace Ugevr
         public static Action<TSkyManager, THdCamera> UpdateSkySettings;
 #pragma warning restore 0649
 
+        static TContext capturedContext;
+        static long capturedGeneration;
+
         public static bool Intercept(
             Camera camera,
             THdCamera hdCamera,
@@ -1907,25 +1910,44 @@ namespace Ugevr
             ref THdCullResults cullingResults)
         {
             var capture = ActiveContext;
-            if (capture != null && capture.TryReuse(out var reused))
+            if (capture != null && capture.RightEyeBound)
             {
-                if (CopyReused != null &&
-                    !ReferenceEquals(cullingResults, null) &&
-                    !ReferenceEquals(reused, null))
+                if (capture.Generation == capturedGeneration &&
+                    SrpContextEquality<TContext>.AreEqual(ref renderContext, ref capturedContext) &&
+                    capture.TryReuse(out var reused, camera))
                 {
-                    CopyReused(reused, cullingResults);
+                    if (CopyReused != null &&
+                        !ReferenceEquals(cullingResults, null) &&
+                        !ReferenceEquals(reused, null))
+                    {
+                        CopyReused(reused, cullingResults);
+                    }
+                    else
+                    {
+                        cullingResults = reused;
+                    }
+                    if (UpdateSkySettings != null && !ReferenceEquals(skyManager, null))
+                        UpdateSkySettings(skyManager, hdCamera);
+                    return true;
                 }
-                else
-                {
-                    cullingResults = reused;
-                }
-                if (UpdateSkySettings != null && !ReferenceEquals(skyManager, null))
-                    UpdateSkySettings(skyManager, hdCamera);
-                return true;
+                capture.Invalidate();
             }
 
             bool ok = Original(camera, hdCamera, renderContext, skyManager, cullingParams, hdrp, ref cullingResults);
-            if (ok && capture != null) capture.Record(cullingResults);
+            if (ok && capture != null)
+            {
+                if (capture.CanRecord(camera))
+                {
+                    capturedContext = renderContext;
+                    capturedGeneration = capture.Generation;
+                    capture.Record(cullingResults, camera);
+                }
+                else
+                {
+                    capture.ObserveNativeCull(camera);
+                    capture.Record(cullingResults, camera);
+                }
+            }
             return ok;
         }
     }
@@ -1935,7 +1957,7 @@ namespace Ugevr
     //   - Unity.RenderPipelines.HighDefinition.Runtime.dll (HDRP 7, Unity 2019.4):
     //       HDRenderPipeline.Render(ctx, Camera[]) calling TryCull(..., ref struct HDCullingResults)
     //       + XRSystem.SetCustomLayout / SetupFrame
-    //   - Unity.RenderPipelines.HighDefinition.Runtime.dll (HDRP 14.0.12, Lethal Company):
+    //   - Unity.RenderPipelines.HighDefinition.Runtime.dll (HDRP 14.0.12, Unity 2022.3):
     //       HDRenderPipeline.Render(ctx, List<Camera>) -> PrepareAndCullCamera(...) calling TryCull(..., ref class HDCullingResults)
     //       + UnityEngine.Experimental.Rendering.XRSystem.SetLayoutOverride / XRPass
     //
@@ -1943,7 +1965,7 @@ namespace Ugevr
     // across separate Camera.Render() calls), copies reference-type HDCullingResults fields safely into
     // Eye 1's own pooled container (avoiding m_CullingResultsPool double-release), and protects
     // XRSystem custom layout / layout override callbacks from external null wipes.
-    public sealed class HdrpCullResultsBridge : ISrpCullResultsBridge, IDisposable
+    public sealed class HdrpCullResultsBridge : ISrpCullResultsBridge, ISrpSingleContextCullNotifier, IDisposable
     {
         static HdrpCullResultsBridge activeInstance;
 
@@ -1962,6 +1984,8 @@ namespace Ugevr
         public bool HasActiveCustomLayout => IsValid && layout != null && layout.Active;
         public bool UsesSeparateTryCullCaller => tryCullCallerMethod != null && !ReferenceEquals(tryCullCallerMethod, renderMethod);
         public long CullCallsSkipped => capture.CullCallsSkipped;
+        public long LeftCullCount => capture.LeftCullCount;
+        public long RightCullCount => capture.RightCullCount;
         public long CrossContextRefusals => capture.CrossContextRefusals;
         public long SetupFrameWipesBlocked => setupFrameWipesBlocked;
 
@@ -2116,6 +2140,32 @@ namespace Ugevr
         public void RestoreRightEyeCull() => capture.Restore();
 
         public void ReleaseCullHandle(ref object capturedHandle) => capture.Release(ref capturedHandle);
+
+        void ISrpSingleContextCullNotifier.SetLeftEyeRecordedCallback(Action callback)
+        {
+            if (hook != null && capture != null)
+                capture.OnRecorded = callback;
+        }
+
+        void ISrpSingleContextCullNotifier.AuthorizeCameras(Camera left, Camera right, bool disableOcclusion)
+        {
+            if (hook != null && capture != null)
+                capture.AuthorizeCameras(left, right, disableOcclusion);
+        }
+
+        void ISrpSingleContextCullNotifier.ClearAuthorizedCameras()
+        {
+            if (hook != null && capture != null)
+                capture.ClearAuthorizedCameras();
+        }
+
+        void ISrpSingleContextCullNotifier.OnCameraBegin(Camera camera)
+        {
+            if (hook != null && capture != null)
+                capture.NotifyTwoPhaseCameraBegin(camera);
+        }
+
+        void ISrpSingleContextCullNotifier.OnCameraEnd() { }
 
         public void Dispose()
         {

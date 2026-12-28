@@ -4,7 +4,7 @@ using UnityEngine;
 namespace Ugevr
 {
     // Restore every borrowed GL setting even if Unity rejects an earlier restore.
-    internal readonly struct RenderTargetScope : IDisposable
+    internal struct RenderTargetScope : IDisposable
     {
         readonly RenderTexture target;
         readonly bool write, invert, matrix;

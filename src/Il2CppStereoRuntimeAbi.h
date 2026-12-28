@@ -173,6 +173,42 @@ static_assert(sizeof(UgevrIl2CppDiagnosticsC) == 120u, "UgevrIl2CppDiagnosticsC 
 
 // Version-gated, noexcept C-ABI surface for stripped-IL2CPP native stereo runtime.
 // Zero DllMain, zero static constructors, zero global hooks.
+struct UgevrIl2CppEyeEventsC {
+    void* hiddenAreaCallback;
+    void* vrsCallback;
+    int32_t hiddenAreaEvent;
+    int32_t vrsBeginEvent;
+    int32_t vrsEndEvent;
+    int32_t vrsRetireEvent;
+    int32_t vrsCleanupEvent;
+};
+
+// Called on the owner thread. Install events for this eye's Camera.Render
+// when afterRender is 0. Schedule hidden area after depth clear and before
+// depth/opaque draws, and VRS only around opaque draws. When afterRender is 1,
+// detach the hooks and enqueue retirement followed by cleanup after all eye
+// work, even on failure. A zero VRS event ID means no event.
+// All supplied events must execute via the graphics command stream.
+using UgevrIl2CppScheduleEyeFn = void (__cdecl *)(void* user, void* camera, uint32_t eye,
+    uint32_t afterRender, const UgevrIl2CppEyeEventsC* events);
+
+struct UgevrIl2CppPerformanceOptionsC {
+    uint32_t structSize;
+    uint32_t abiVersion;
+    float eyeScale;
+    uint32_t foveatedRendering;
+    uint32_t d3d11;
+    uint32_t reversedZ;
+    const float* leftHiddenAreaXY;
+    const float* rightHiddenAreaXY;
+    uint32_t leftHiddenAreaFloatCount;
+    uint32_t rightHiddenAreaFloatCount;
+    void* scheduleEye;
+    void* scheduleUser;
+};
+static_assert(sizeof(UgevrIl2CppEyeEventsC) == 40u, "UgevrIl2CppEyeEventsC layout mismatch");
+static_assert(sizeof(UgevrIl2CppPerformanceOptionsC) == 64u, "UgevrIl2CppPerformanceOptionsC layout mismatch");
+
 UGEVR_IL2CPP_STEREO_API uint32_t __cdecl UgevrIl2Cpp_GetAbiVersion() noexcept;
 
 UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_Initialize(
@@ -183,6 +219,14 @@ UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_PollSrp(
 
 UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_RenderStereoFrame(
     const UgevrIl2CppFrameDescC* frameDesc,
+    UgevrIl2CppSubmissionC* outSubmission) noexcept;
+
+// The options and clip-space XY triangle lists are borrowed for this call.
+// Eye scale is 0.5 to 1.0. Foveated rendering is 0 Off, 1 Quality,
+// 2 Balanced, or 3 Performance. Set d3d11 only for live D3D11 eye resources.
+UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_RenderStereoFrameWithPerformance(
+    const UgevrIl2CppFrameDescC* frameDesc,
+    const UgevrIl2CppPerformanceOptionsC* options,
     UgevrIl2CppSubmissionC* outSubmission) noexcept;
 
 UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_RetireFrameLease(

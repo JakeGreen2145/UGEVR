@@ -42,7 +42,8 @@ $build = [IO.Path]::GetFullPath((Join-Path $repo 'build'))
 $output = New-Item -ItemType Directory -Path (Join-Path $build ("il2cpp-" + [guid]::NewGuid()))
 Push-Location $output.FullName
 try {
-    $env:INCLUDE = $tools.Include
+    $um = $tools.Include.Split(';') | Where-Object { (Split-Path $_ -Leaf) -eq 'um' }
+    $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $um -Parent) 'winrt')
     $env:LIB = $tools.Lib
     $env:MSBUILDDISABLENODEREUSE = '1'
     if ($Mode -eq 'Bridge') {
@@ -53,6 +54,7 @@ try {
             Build-MockPair $Mock $Mock
         }
         $inputs = @($Sources | ForEach-Object { "$repo\src\Il2Cpp$_.cpp" })
+        if ($Name -eq 'StereoRuntimeHost') { $inputs += "$repo\src\D3D11HiddenAreaDepth.cpp", 'd3d11.lib' }
         $inputs += "$repo\tests\native\Il2Cpp$($Name)Contract.cpp"
         Build-ContractBinary "Il2Cpp$($Name)Contract.exe" $inputs
         $mockPaths = @()

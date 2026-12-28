@@ -40,8 +40,8 @@ struct MockApi {
     uint32_t (*rtGcHandles)() = Symbol<decltype(rtGcHandles)>(mod, "MockRtGcHandles");
     uint32_t (*renderCalls)() = Symbol<decltype(renderCalls)>(mod, "MockRenderCalls");
     uint32_t (*deadIcallCount)() = Symbol<decltype(deadIcallCount)>(mod, "MockDeadIcallCount");
+    void (*setD3D11EyeTextures)(void*, void*) = Symbol<decltype(setD3D11EyeTextures)>(mod, "MockSetD3D11EyeTextures");
 };
-
 void* UnmarshallViaRuntimeApi(void* managedObj, void* user) {
     auto* api = static_cast<Il2CppRuntimeApi*>(user);
     void* nativePtr = nullptr;
@@ -315,8 +315,33 @@ int RunAbiSuite(HMODULE mod, bool isUnity6000) {
         if (!BindBridge(mod, isUnity6000, api, mock, failRenderBridge, &fb)) { return 52; }
         if (host.Initialize(api, failRenderBridge) != Il2CppStereoHostStatus::Ok) { return 52; }
 
+        Microsoft::WRL::ComPtr<ID3D11Device> device;
+        Microsoft::WRL::ComPtr<ID3D11Texture2D> left, right;
+        const CD3D11_TEXTURE2D_DESC color(DXGI_FORMAT_R8G8B8A8_UNORM, 2048, 2048,
+            1, 1, D3D11_BIND_RENDER_TARGET);
+        if (FAILED(D3D11CreateDevice(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr, 0,
+                D3D11_SDK_VERSION, &device, nullptr, nullptr)) ||
+            FAILED(device->CreateTexture2D(&color, nullptr, &left)) ||
+            FAILED(device->CreateTexture2D(&color, nullptr, &right))) { return 76; }
+        mock.setD3D11EyeTextures(left.Get(), right.Get());
+        const float triangle[] = {-1, 1, 0, 1, -1, 0};
+        UgevrIl2CppPerformanceOptionsC performance{};
+        performance.eyeScale = 1.0f;
+        performance.d3d11 = 1;
+        performance.reversedZ = 1;
+        performance.leftHiddenAreaXY = performance.rightHiddenAreaXY = triangle;
+        performance.leftHiddenAreaFloatCount = performance.rightHiddenAreaFloatCount = 6;
+        unsigned phase = 0;
+        performance.scheduleUser = &phase;
+        performance.scheduleEye = reinterpret_cast<void*>(+[](void* user, void* camera, uint32_t eye,
+                uint32_t after, const UgevrIl2CppEyeEventsC* events) {
+            auto& phase = *static_cast<unsigned*>(user);
+            if (camera && eye == 0 && after == phase && events->hiddenAreaCallback &&
+                events->hiddenAreaEvent == 2 && !events->vrsCallback) ++phase;
+        });
         Il2CppStereoSubmission firstEyeFailSub{};
-        if (host.RenderStereoFrame(desc2k, &firstEyeFailSub) != Il2CppStereoHostStatus::RenderFailed) {
+        if (host.RenderStereoFrame(desc2k, &firstEyeFailSub, &performance) != Il2CppStereoHostStatus::RenderFailed ||
+            phase != 2) {
             return 53;
         }
         if (failCtx.queuedGpuWorkCount != 1u ||
@@ -354,6 +379,57 @@ int RunAbiSuite(HMODULE mod, bool isUnity6000) {
     if (host.Initialize(api, strippedBridge) != Il2CppStereoHostStatus::MissingCapabilities ||
         host.IsInitialized() || host.Diagnostics().hasStereoCoordinator) {
         return 57;
+    }
+
+    // Scale changes share the normal lease path. An equivalent step cannot
+    // write to a leased pair and a different step uses distinct resources.
+    mock.resetAll(0u);
+    if (host.Initialize(api, bridge) != Il2CppStereoHostStatus::Ok) { return 70; }
+    {
+        auto frame = MakeFrameDesc(1600, 1200);
+        UgevrIl2CppPerformanceOptionsC options{};
+        options.eyeScale = 0.76f;
+        options.foveatedRendering = 2;
+        options.d3d11 = 1;
+        unsigned scheduled = 0;
+        options.scheduleUser = &scheduled;
+        options.scheduleEye = reinterpret_cast<void*>(+[](void* user, void*, uint32_t, uint32_t,
+                const UgevrIl2CppEyeEventsC*) { ++*static_cast<unsigned*>(user); });
+        Il2CppStereoSubmission first{}, second{}, base{};
+        if (host.RenderStereoFrame(frame, &first, &options) != Il2CppStereoHostStatus::Ok ||
+            first.width != 1200 || first.height != 900 || !first.hasValidLease || scheduled != 0) {
+            return 71;
+        }
+        options.eyeScale = 0.74f;
+        if (host.RenderStereoFrame(frame, &second, &options) != Il2CppStereoHostStatus::InFlightLeaseActive) {
+            return 72;
+        }
+        options.eyeScale = 0.85f;
+        if (host.RenderStereoFrame(frame, &second, &options) != Il2CppStereoHostStatus::Ok ||
+            second.width != 1360 || second.height != 1020 || first.leftNativeTexturePtr == second.leftNativeTexturePtr ||
+            mock.liveGpuResources() != 4u) {
+            return 73;
+        }
+        options.eyeScale = 0.95f;
+        if (host.RenderStereoFrame(frame, &base, &options) != Il2CppStereoHostStatus::PoolError ||
+            base.poolStatus != Il2CppEyeTexturePoolStatus::ScaledBudgetExceeded || mock.liveGpuResources() != 4u) {
+            return 74;
+        }
+        options.eyeScale = 0.84f;
+        const auto generation = second.textureGeneration;
+        if (host.RetireFrameLease(second.leaseToken) != Il2CppStereoHostStatus::Ok ||
+            host.RenderStereoFrame(frame, &second, &options) != Il2CppStereoHostStatus::Ok ||
+            second.reallocatedTextures || second.textureGeneration != generation) {
+            return 77;
+        }
+        if (host.RenderStereoFrame(frame, &base) != Il2CppStereoHostStatus::Ok ||
+            base.width != 1600 || base.height != 1200 || mock.liveGpuResources() != 6u ||
+            host.RetireFrameLease(second.leaseToken) != Il2CppStereoHostStatus::Ok ||
+            host.RetireFrameLease(first.leaseToken) != Il2CppStereoHostStatus::Ok ||
+            host.RetireFrameLease(base.leaseToken) != Il2CppStereoHostStatus::Ok ||
+            host.Shutdown() != Il2CppStereoHostStatus::Ok || mock.liveGpuResources() != 0u) {
+            return 75;
+        }
     }
 
     // --- 7. Destructor-while-leased custody: retains strong GC handles & GPU textures for leased pair ---

@@ -21,7 +21,10 @@ function Get-Il2CppModules {
         $header = Get-Content -Raw -LiteralPath "$il2cppRoot\src\Il2Cpp$($key)Abi.h"
         if ($header -cnotmatch '(?m)^#ifdef (UGEVR_IL2CPP_\w+_ABI_EXPORTS)\b') { throw "Missing export definition for $key." }
         $module.Defines = @("/D$($Matches[1])")
-        if ($key -eq 'StereoRuntime') { $module.Defines += '/DUGEVR_IL2CPP_ICALL_NO_GLOBAL_EXPORTS' }
+        if ($key -eq 'StereoRuntime') {
+            $module.Defines += '/DUGEVR_IL2CPP_ICALL_NO_GLOBAL_EXPORTS'
+            $module.Sources += "$il2cppRoot\src\D3D11HiddenAreaDepth.cpp"
+        }
         $module.Exports = @([regex]::Matches($header, '(?m)^UGEVR_IL2CPP_\w+_API\s+\w+\s+__cdecl\s+(UgevrIl2Cpp\w+)\(') |
             ForEach-Object { $_.Groups[1].Value })
         if (!$module.Exports.Count) { throw "Missing export declarations for $key." }

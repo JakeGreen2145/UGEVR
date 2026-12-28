@@ -438,7 +438,9 @@ namespace UnityEngine
             get { return farPlane; }
             set { ++FarWrites; farPlane=value; AfterFarWrite?.Invoke(value); }
         }
-        public bool enabled;
+        bool savedEnabled;
+        public System.Action EnabledSetter;
+        public bool enabled {get {return savedEnabled;} set {EnabledSetter?.Invoke();savedEnabled=value;}}
         public RenderingPath renderingPath;
         public DepthTextureMode depthTextureMode;
         public bool allowMSAA;

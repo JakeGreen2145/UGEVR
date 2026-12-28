@@ -16,7 +16,8 @@ bool Matches(ID3D11Device* device, const XrGraphicsRequirementsD3D11KHR& require
 }
 
 bool D3D11Session::Create(XrInstance owner, XrSystemId system, ID3D11Device* graphics,
-                          uint32_t width, uint32_t height, DXGI_FORMAT format, SceneColor scene, bool depthEnabled) {
+                          uint32_t width, uint32_t height, DXGI_FORMAT format, SceneColor scene, bool depthEnabled,
+                          XrExtent2Di warpExtent) {
     if (instance || status.stopped || status.reason != Stage::None) return false;
     if (!owner || !system || !graphics || !width || !height ||
         width > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D11_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
@@ -34,12 +35,49 @@ bool D3D11Session::Create(XrInstance owner, XrSystemId system, ID3D11Device* gra
     binding.device = graphics;
     XrGraphicsBindingD3D11KHR gpu{XR_TYPE_GRAPHICS_BINDING_D3D11_KHR, nullptr, graphics};
     detail::Targets targets{width, height, format, 0, scene != SceneColor::Exact,
-                            depthEnabled ? &binding.depth : nullptr};
+                            depthEnabled ? &binding.depth : nullptr,
+                            warpExtent.width > 0 && warpExtent.height > 0 ? &binding.warpFormat : nullptr};
     if (!detail::SessionCore::Create(*this, binding, system, &gpu, targets, binding.format)) return false;
     if (format != DXGI_FORMAT_UNKNOWN && format != binding.format) binding.fallback = scene;
     binding.width = width;
     binding.height = height;
     status.depthEnabled = binding.depth != nullptr;
+    binding.warpExtent = warpExtent;
+    return true;
+}
+
+void D3D11Session::DestroyWarpTargets() noexcept {
+    if (binding.warpDepth) status.destroyWarpDepth = xr.destroyColor(binding.warpDepth);
+    if (binding.motion) status.destroyMotion = xr.destroyColor(binding.motion);
+    binding.warpDepth = binding.motion = XR_NULL_HANDLE;
+}
+
+bool D3D11Session::CreateWarpTargets() {
+    XrSwapchainCreateInfo info{XR_TYPE_SWAPCHAIN_CREATE_INFO, nullptr, 0,
+        XR_SWAPCHAIN_USAGE_COLOR_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT,
+        DXGI_FORMAT_R16G16B16A16_FLOAT, 1, static_cast<uint32_t>(binding.warpExtent.width),
+        static_cast<uint32_t>(binding.warpExtent.height), 1, 2, 1};
+    auto create = [&](XrSwapchain& target) {
+        XrSwapchain handle{};
+        auto result = detail::CreateHandle(xr.createColor, binding.session, info, handle);
+        if (handle && (handle == binding.color || handle == binding.depth || handle == binding.motion))
+            return XR_ERROR_RUNTIME_FAILURE;
+        target = handle;
+        return result;
+    };
+    auto result = create(binding.motion);
+    if (result == XR_SUCCESS) {
+        info.usageFlags = XR_SWAPCHAIN_USAGE_DEPTH_STENCIL_ATTACHMENT_BIT | XR_SWAPCHAIN_USAGE_SAMPLED_BIT;
+        info.format = binding.warpFormat;
+        result = create(binding.warpDepth);
+    }
+    if (result != XR_SUCCESS) {
+        DestroyWarpTargets();
+        if (result == XR_ERROR_INSTANCE_LOST || result == XR_ERROR_SESSION_LOST ||
+            result == XR_SESSION_LOSS_PENDING || status.destroyMotion.value_or(XR_SUCCESS) != XR_SUCCESS ||
+            status.destroyWarpDepth.value_or(XR_SUCCESS) != XR_SUCCESS)
+            return Retire(Stage::Depth, result);
+    }
     return true;
 }
 
@@ -57,6 +95,7 @@ void D3D11Session::Invalidate() noexcept {
 void D3D11Session::Close() noexcept {
     Invalidate();
     detail::SessionCore::CloseInput(input, status);
+    DestroyWarpTargets();
     if (binding.depth) status.destroyDepth = xr.destroyColor(binding.depth);
     detail::SessionCore::DestroyTargets(xr, binding, status);
     binding = {};
@@ -75,9 +114,18 @@ void D3D11Session::Stop() noexcept {
 }
 
 bool D3D11Session::StartFrames() {
+    if (binding.warpFormat != DXGI_FORMAT_UNKNOWN && !CreateWarpTargets())
+        return false;
     frame.emplace(xr.frames, binding, counter + 1);
     frame->localChange = localChange;
     const auto result = frame->Initialize();
+    status.warpEnabled = frame->WarpEnabled();
+    status.warpSubmitted = false;
+    if (result == XR_SUCCESS && !status.warpEnabled && binding.motion) {
+        DestroyWarpTargets();
+        if (status.destroyMotion != XR_SUCCESS || status.destroyWarpDepth != XR_SUCCESS)
+            return Retire(Stage::Depth, XR_ERROR_RUNTIME_FAILURE);
+    }
     return result == XR_SUCCESS || Retire(Stage::Images, result,
         result == XR_ERROR_GRAPHICS_DEVICE_INVALID ? Restart::Device : Restart::Session);
 }
@@ -85,7 +133,14 @@ bool D3D11Session::StartFrames() {
 bool D3D11Session::EndFrames() noexcept {
     Invalidate();
     const auto result = xr.end(binding.session);
-    return result == XR_SUCCESS || Retire(Stage::End, result);
+    if (result != XR_SUCCESS) return Retire(Stage::End, result);
+    if (status.warpEnabled) {
+        DestroyWarpTargets();
+        status.warpEnabled = false;
+        if (status.destroyMotion != XR_SUCCESS || status.destroyWarpDepth != XR_SUCCESS)
+            return Retire(Stage::Depth, XR_ERROR_RUNTIME_FAILURE);
+    }
+    return true;
 }
 
 bool D3D11Session::ReferenceChange(XrTime time) {
@@ -97,7 +152,10 @@ bool D3D11Session::ReferenceChange(XrTime time) {
 }
 
 bool D3D11Session::Poll() {
-    return binding.session && detail::SessionCore::Poll(*this, binding.session, input.get(), frame.has_value());
+    const auto previous = status.state;
+    bool polled = binding.session && detail::SessionCore::Poll(*this, binding.session, input.get(), frame.has_value());
+    if (frame && status.state != previous) frame->ResetWarpHistory();
+    return polled;
 }
 
 Report D3D11Session::Predict(uint64_t generation, uint64_t number, std::array<XrView, 2>& views) noexcept {
@@ -129,6 +187,7 @@ StereoReport D3D11Session::Run(uint64_t generation, uint64_t number, StereoSourc
 
 StereoReport D3D11Session::Observe(StereoReport report) noexcept {
     const auto& p = report.protocol;
+    if (frame && p.outcome == Outcome::Submitted && frame->WarpSubmitted()) status.warpSubmitted = true;
     if (p.teardownRequired) {
         detail::SessionCore::FailFrame(*this, p, report.transfer == TransferResult::DeviceLost);
     } else if (frame && localChange && p.outcome == Outcome::Skipped && p.frame.displayTime >= localChange) {

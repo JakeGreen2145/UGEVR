@@ -1,8 +1,22 @@
 #include "Il2CppEyeTexturePool.h"
+#include <algorithm>
+#include <cmath>
 
 #include "Il2CppBridgeSupport.h"
 
 namespace ugevr::il2cpp {
+namespace {
+
+constexpr uint64_t kScaledPoolBudget = 192ull * 1024 * 1024;
+
+uint64_t EstimatePairBytes(const Il2CppEyeTextureDesc& desc) noexcept {
+    // Up to RGBA32F color and a 64-bit depth/stencil surface per sample,
+    // plus the resolved color surface when multisampling is used.
+    const int bytesPerPixel = 24 * desc.antiAliasing + (desc.antiAliasing > 1 ? 16 : 0);
+    return 2ull * desc.width * desc.height * bytesPerPixel;
+}
+
+} // namespace
 
 const char* Il2CppEyeTexturePool::StatusName(Il2CppEyeTexturePoolStatus status) noexcept {
     switch (status) {
@@ -17,8 +31,17 @@ const char* Il2CppEyeTexturePool::StatusName(Il2CppEyeTexturePoolStatus status) 
     case Il2CppEyeTexturePoolStatus::InFlightLeaseActive: return "InFlightLeaseActive";
     case Il2CppEyeTexturePoolStatus::QuarantineFull: return "QuarantineFull";
     case Il2CppEyeTexturePoolStatus::LeaseCapacityReached: return "LeaseCapacityReached";
+    case Il2CppEyeTexturePoolStatus::ScaledBudgetExceeded: return "ScaledBudgetExceeded";
     default: return "Unknown";
     }
+}
+
+bool Il2CppEyeTexturePool::ApplyScale(Il2CppEyeTextureDesc& desc, float scale) noexcept {
+    if (!IsValidDesc(desc) || !std::isfinite(scale) || scale < 0.5f || scale > 1.0f) return false;
+    const int step = static_cast<int>(std::round(scale * 20.0f));
+    desc.width = (std::max)(1, (desc.width * step + 10) / 20);
+    desc.height = (std::max)(1, (desc.height * step + 10) / 20);
+    return true;
 }
 
 bool Il2CppEyeTexturePool::IsValidDesc(const Il2CppEyeTextureDesc& desc) noexcept {
@@ -128,6 +151,7 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::ReleaseLease(uint64_t leaseToke
         if (!pair.leaseCount) {
             DestroySlot(pair.left);
             DestroySlot(pair.right);
+            pair.estimatedBytes = 0;
             --diagnostics_.quarantinedPairCount;
             ++diagnostics_.quarantineRetirements;
         }
@@ -368,7 +392,8 @@ bool Il2CppEyeTexturePool::IsCurrent(uint32_t generation) const noexcept {
 
 Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquirePair(
     const Il2CppEyeTextureDesc& desc,
-    Il2CppEyeTexturePair* outPair) noexcept {
+    Il2CppEyeTexturePair* outPair,
+    bool scaled) noexcept {
     if (!outPair) {
         return Il2CppEyeTexturePoolStatus::InvalidArgument;
     }
@@ -383,11 +408,22 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquirePair(
 
     using Status = Il2CppEyeTexturePoolStatus;
     if (!Supports(desc)) return Status::MissingExport;
+    const uint64_t scaledBytes = scaled ? EstimatePairBytes(desc) : 0;
+    uint64_t quarantinedBytes = 0;
+    if (scaled) {
+        for (const auto& pair : quarantine_) {
+            if (pair.leaseCount) quarantinedBytes += pair.estimatedBytes;
+        }
+        if (scaledBytes + quarantinedBytes > kScaledPoolBudget) return Status::ScaledBudgetExceeded;
+    }
     const bool wasActive = HasActivePair();
     bool destroyed = false;
     if (wasActive && desc == activeDesc_ && Current(destroyed)) {
+        if (scaled) active_.estimatedBytes = scaledBytes;
         ++diagnostics_.steadyStateReuses;
     } else {
+        if (scaled && active_.leaseCount && scaledBytes + quarantinedBytes + active_.estimatedBytes > kScaledPoolBudget)
+            return Status::ScaledBudgetExceeded;
         const auto release = ReleasePair();
         if (release != Status::Ok && release != Status::DeferredInFlight) return release;
 
@@ -420,6 +456,7 @@ Il2CppEyeTexturePoolStatus Il2CppEyeTexturePool::AcquirePair(
         }
 
         activeDesc_ = desc;
+        active_.estimatedBytes = scaledBytes;
         diagnostics_.hasActivePair = true;
         if (++diagnostics_.generation == 0) ++diagnostics_.generation;
         ++diagnostics_.allocations;

@@ -23,6 +23,7 @@ namespace Ugevr
     public sealed class UnitySrpRightEyeCullConsumer : ISrpRightEyeCullConsumer, IDisposable
     {
         readonly ISrpCullResultsBridge bridge;
+        internal ISrpCullResultsBridge Bridge => bridge;
 
         object capturedHandle;
         ulong capturedCullToken;

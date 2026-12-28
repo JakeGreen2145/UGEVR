@@ -6,9 +6,10 @@ namespace {
 struct CompletedEyes final : StereoSource {
     Microsoft::WRL::ComPtr<ID3D11Texture2D> left, right, depthLeft, depthRight;
     DepthPair depth{};
+    WarpSample warp{};
     EyeEncoding encoding = EyeEncoding::Typed;
     Eyes Render(const Frame&, const std::array<XrView, 2>&) noexcept override {
-        return {left.Get(), right.Get(), encoding, depth};
+        return {left.Get(), right.Get(), encoding, depth, warp};
     }
 };
 }
@@ -53,6 +54,18 @@ bool D3D11Handoff::Take(Prediction& output) noexcept {
     return true;
 }
 
+void D3D11Handoff::CaptureMotion(uint64_t number, unsigned eye) noexcept {
+    if (GetCurrentThreadId() != owner) return;
+    Frame frame{};
+    {
+        std::lock_guard guard(mutex);
+        if ((state != State::Taken && state != State::Queued) || prediction.frame.number != number) return;
+        frame = prediction.frame;
+    }
+    if (instance.session && instance.session->frame)
+        instance.session->frame->CaptureMotion(frame, eye);
+}
+
 int D3D11Handoff::Queue(const Frame& id, Eyes eyes) noexcept {
     std::lock_guard guard(mutex);
     const auto& expected = prediction.frame;
@@ -60,7 +73,7 @@ int D3D11Handoff::Queue(const Frame& id, Eyes eyes) noexcept {
         id.number != expected.number || id.displayTime != expected.displayTime ||
         (!eyes.left != !eyes.right) || (eyes.left && eyes.left == eyes.right)) return 0;
     const auto& z = eyes.depth;
-    if (eyes.left && instance.Session()->depthEnabled) {
+    if (eyes.left && (instance.Session()->depthEnabled || instance.Session()->warpEnabled)) {
         if (!z.left || !z.right || z.left == z.right ||
             z.left == eyes.left || z.left == eyes.right || z.right == eyes.left || z.right == eyes.right ||
             !(z.nearMeters > 0 && z.farMeters > z.nearMeters && std::isfinite(z.farMeters)) ||
@@ -71,6 +84,7 @@ int D3D11Handoff::Queue(const Frame& id, Eyes eyes) noexcept {
     depthLeft = z.left;
     depthRight = z.right;
     calibration = z;
+    warp = eyes.warp;
     encoding = eyes.encoding;
     state = State::Queued;
     return ++serial;
@@ -89,6 +103,8 @@ bool D3D11Handoff::Resolve(int ticket) noexcept {
         source.depthLeft.Swap(depthLeft);
         source.depthRight.Swap(depthRight);
         source.depth = calibration;
+        source.warp = warp;
+        warp = {};
         calibration = {};
         source.encoding = encoding;
         id = prediction.frame;

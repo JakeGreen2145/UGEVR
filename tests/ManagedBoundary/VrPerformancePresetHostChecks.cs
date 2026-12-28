@@ -66,6 +66,50 @@ static class VrPerformancePresetHostChecks
         CheckExplicitEyes(check, new HDRenderPipelineAsset());
         CheckEyeLifetime(check);
         CheckResolve(check);
+        CheckOpenXrPairs(check);
+    }
+
+    static void CheckOpenXrPairs(Action<bool, string> check)
+    {
+        var options = VrPerformanceConfig.Resolve(true, getEnv: NoEnv);
+        var allocator = new EyeAllocator();
+        using var pool = new DynamicEyeTargets(options.Dynamic, 16, allocator.Create, allocator.Release);
+        using var host = new VrPerformancePresetHost(options, () => null, eyeScale: pool);
+        var submission = allocator.Create(new EyeTargetSize(1200, 900, "1", 4096));
+        var left = submission.Eyes[0];
+        var right = submission.Eyes[1];
+        left.sRGB = right.sRGB = false;
+        long time = 1000000000;
+        host.CompletedPair(0, displayTime: time);
+        for (int i = 0; i < 65; ++i)
+        {
+            host.CompletedPair(10, displayTime: time += 8333333);
+            pool.BeginPair(1200, 900, 4096)?.ResolveTo(left, right);
+        }
+        check(Math.Abs(host.Quality.TargetRefreshHz - 120) < .01 && pool.Size.Width == 1140,
+            "OpenXR uses display interval for the budget and completed-pair duration for pressure");
+        long before = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; ++i)
+        {
+            host.CompletedPair(i < 340 ? 20 : 4, displayTime: time += 8333333);
+            pool.BeginPair(1200, 900, 4096)?.ResolveTo(left, right);
+        }
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - before;
+        check(bytes == 0, "1,000 OpenXR feedback, selection and resolve ticks allocated " + bytes + " B");
+        check(pool.Current == null && host.Quality.StepDownCount >= 6 && host.Quality.StepUpCount >= 6 &&
+            allocator.Created == 7 && Graphics.Destination == right, "pooled OpenXR recovery to the original lease");
+        host.Dispose();
+        pool.Dispose();
+        check(pool.BeginPair(1200, 900, 4096) == null && allocator.Released == 6 &&
+            left.created && right.created, "retired pool never reallocates or destroys the submission pair");
+        Graphics.Source = Graphics.Destination = null;
+
+        using var replacement = new DynamicEyeTargets(options.Dynamic, 16, allocator.Create, allocator.Release);
+        using var configured = new VrPerformancePresetHost(VrPerformanceConfig.Resolve(true, targetHz: 72,
+            getEnv: NoEnv), () => null, eyeScale: replacement);
+        configured.CompletedPair(0, displayTime: time);
+        configured.CompletedPair(10, displayTime: time + 8333333);
+        check(configured.Quality.TargetRefreshHz == 72, "explicit budget overrides the OpenXR display interval");
     }
 
     sealed class EyeAllocator

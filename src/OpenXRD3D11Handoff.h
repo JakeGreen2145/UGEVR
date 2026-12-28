@@ -20,8 +20,9 @@ static_assert(sizeof(Frame) == 24 && sizeof(PredictedEye) == 44 && sizeof(Predic
 // managed calls and queued Unity events have drained, including after Stop.
 class D3D11Handoff final {
 public:
-    explicit D3D11Handoff(uint64_t& counter, bool requestDepth = false, bool requestEyeGaze = false) noexcept
-        : instance(counter, requestDepth, requestEyeGaze) {}
+    explicit D3D11Handoff(uint64_t& counter, bool requestDepth = false, bool requestWarp = false,
+                          bool requestEyeGaze = false) noexcept
+        : instance(counter, requestDepth, requestWarp, requestEyeGaze) {}
     ~D3D11Handoff() { Stop(); }
     // Owner only. Configure and poll between frames.
     bool Open(PFN_xrGetInstanceProcAddr get, PFN_xrDestroyInstance destroy) {
@@ -34,6 +35,7 @@ public:
         return GetCurrentThreadId() == owner && instance.CreateSession(device, format, scene);
     }
     bool Poll();
+    void CaptureMotion(uint64_t number, unsigned eye) noexcept;
     [[nodiscard]] bool AttachInput(std::unique_ptr<SessionInput> input) noexcept {
         return GetCurrentThreadId() == owner && instance.AttachInput(std::move(input));
     }
@@ -59,6 +61,7 @@ private:
     int serial = 0;
     Microsoft::WRL::ComPtr<ID3D11Texture2D> left, right, depthLeft, depthRight;
     DepthPair calibration{};
+    WarpSample warp{};
     EyeEncoding encoding = EyeEncoding::Typed;
     StereoReport last{};
 };

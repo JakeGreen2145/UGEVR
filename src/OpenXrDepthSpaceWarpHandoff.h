@@ -26,7 +26,8 @@ struct SpaceWarpConvertOptions {
 // Uses a private D3D11 deferred context so Unity's immediate context state is preserved.
 class D3D11SpaceWarpMotionConverter final {
 public:
-    D3D11SpaceWarpMotionConverter() noexcept = default;
+    using Finish = HRESULT (*)(ID3D11DeviceContext*, ID3D11CommandList**);
+    explicit D3D11SpaceWarpMotionConverter(Finish finish = nullptr) noexcept : finish_(finish) {}
     ~D3D11SpaceWarpMotionConverter() = default;
     D3D11SpaceWarpMotionConverter(const D3D11SpaceWarpMotionConverter&) = delete;
     D3D11SpaceWarpMotionConverter& operator=(const D3D11SpaceWarpMotionConverter&) = delete;
@@ -49,9 +50,12 @@ public:
         UINT destArraySlice,
         const SpaceWarpConvertOptions& options,
         ugevr::depth::MotionVectorCaptureDescriptor& outDescriptor,
-        bool& outFrameSkip) noexcept;
+        bool& outFrameSkip,
+        ID3D11Texture2D* destDepth = nullptr,
+        DXGI_FORMAT depthFormat = DXGI_FORMAT_UNKNOWN) noexcept;
 
 private:
+    const Finish finish_;
     bool EnsureScratchDepthSrv(
         ID3D11Device* device,
         const D3D11_TEXTURE2D_DESC& depthDesc,
@@ -64,6 +68,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D11VertexShader> vs_;
     Microsoft::WRL::ComPtr<ID3D11PixelShader> ps_;
     Microsoft::WRL::ComPtr<ID3D11Buffer> paramsCb_;
+    Microsoft::WRL::ComPtr<ID3D11DepthStencilState> writeDepth_;
     Microsoft::WRL::ComPtr<ID3D11SamplerState> pointClamp_;
     Microsoft::WRL::ComPtr<ID3D11DeviceContext> deferred_;
 

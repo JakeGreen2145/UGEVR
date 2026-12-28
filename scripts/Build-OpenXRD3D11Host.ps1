@@ -11,8 +11,8 @@ try {
     $um = $tools.Include.Split(';') | Where-Object { (Split-Path $_ -Leaf) -eq 'um' }
     $env:INCLUDE = $tools.Include + ';' + (Join-Path (Split-Path $um -Parent) 'winrt')
     $env:LIB = $tools.Lib
-    $sources = 'OpenXRD3D11Transfer', 'OpenXRFrame', 'OpenXRD3D11Frame', 'OpenXRD3D11Session',
-        'OpenXRD3D11Instance', 'OpenXRD3D11Handoff', 'OpenXRD3D11Host' |
+    $sources = 'OpenXRD3D11Transfer', 'OpenXRFrame', 'OpenXRD3D11SpaceWarp', 'OpenXrDepthSpaceWarpHandoff', 'OpenXRD3D11Frame', 'OpenXRD3D11Session',
+        'OpenXRD3D11Instance', 'OpenXRD3D11Handoff', 'OpenXRD3D11Host', 'D3D11HiddenAreaDepth' |
         ForEach-Object { Join-Path $repo "src\$_.cpp" }
     $pose = @()
     if ($IncludeActions) {
@@ -34,12 +34,16 @@ try {
     $dumpbin = Join-Path (Split-Path $tools.Compiler -Parent) 'dumpbin.exe'
     $exports = & $dumpbin /nologo /exports UGEVR.OpenXR.dll
     if ($LASTEXITCODE) { throw 'Cannot inspect native host exports.' }
+    foreach ($name in 'UgevrReadHiddenAreaMesh','UgevrGetHiddenAreaRenderEventFunc','UgevrPrepareHiddenAreaD3D11') {
+        if (!($exports -match ("\s" + $name + "\s*$"))) { throw "Missing host export $name" }
+    }
     foreach ($name in 'EnableActions','EnableBoundActions','ReadActions','EnableMotion','Haptic') {
         if ([bool]($exports -match ("\sUgevrXr11" + $name + "\s*$")) -ne [bool]$IncludeActions) {
             throw "Unexpected action export status UgevrXr11$name"
         }
     }
-    foreach ($name in 'Event','Create','Tick','Take','Queue','QueueWithDepth','QueueWithSrpDepth','Stop','Read','Release') {
+    foreach ($name in 'Event','Create','Tick','Take','Queue','QueueWithDepth','QueueWithSrpDepth','Stop','Read','Release',
+        'CreateWithSpaceWarp','SpaceWarpEvent','SpaceWarpState','QueueWithSpaceWarp') {
         if (!($exports -match ("\sUgevrXr11" + $name + "\s*$"))) { throw "Missing host export UgevrXr11$name" }
     }
     foreach ($name in 'UgevrXr11EnableEyeGaze','UgevrOpenXrGazeAvailable','UgevrReadOpenXrGaze') {

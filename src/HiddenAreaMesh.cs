@@ -18,6 +18,10 @@ namespace Ugevr
         static extern IntPtr UgevrGetHiddenAreaRenderEventFunc();
         [DllImport("UnityVRRenderBridge.dll", CallingConvention=CallingConvention.Cdecl)]
         static extern int UgevrPrepareHiddenAreaD3D11(int eye, int reversedZ);
+        [DllImport("UGEVR.OpenXR.dll", EntryPoint="UgevrGetHiddenAreaRenderEventFunc", CallingConvention=CallingConvention.Cdecl)]
+        static extern IntPtr OpenXrRenderEvent();
+        [DllImport("UGEVR.OpenXR.dll", EntryPoint="UgevrPrepareHiddenAreaD3D11", CallingConvention=CallingConvention.Cdecl)]
+        static extern int OpenXrPrepare(int eye, int reversedZ);
 
         sealed class Eye
         {
@@ -62,7 +66,7 @@ namespace Ugevr
 
         internal HiddenAreaMeshPass(bool openXr, bool enabled, Action<string> logInfo = null, RenderPipelineKind pipeline = RenderPipelineKind.BuiltIn)
             : this(openXr ? new Reader(OpenXr) : new Reader(OpenVr), enabled, logInfo,
-                openXr ? null : new Func<int, int, IntPtr>(PrepareNative)) { this.pipeline = pipeline; }
+                openXr ? new Func<int, int, IntPtr>(PrepareOpenXr) : PrepareNative) { this.pipeline = pipeline; }
 
         internal HiddenAreaMeshPass(Reader read, bool enabled, Action<string> logInfo = null,
             Func<int, int, IntPtr> prepareNative = null)
@@ -75,14 +79,16 @@ namespace Ugevr
 
         static IntPtr PrepareNative(int eye, int reversedZ)
         {
-            try
-            {
-                var callback = UgevrGetHiddenAreaRenderEventFunc();
-                return callback != IntPtr.Zero && UgevrPrepareHiddenAreaD3D11(eye, reversedZ) == 1
-                    ? callback : IntPtr.Zero;
-            }
-            catch (DllNotFoundException) { return IntPtr.Zero; }
-            catch (EntryPointNotFoundException) { return IntPtr.Zero; }
+            var callback = UgevrGetHiddenAreaRenderEventFunc();
+            return callback != IntPtr.Zero && UgevrPrepareHiddenAreaD3D11(eye, reversedZ) == 1
+                ? callback : IntPtr.Zero;
+        }
+
+        static IntPtr PrepareOpenXr(int eye, int reversedZ)
+        {
+            var callback = OpenXrRenderEvent();
+            return callback != IntPtr.Zero && OpenXrPrepare(eye, reversedZ) == 1
+                ? callback : IntPtr.Zero;
         }
 
         // Players cannot compile ShaderLab at runtime. Only load our embedded
@@ -158,7 +164,9 @@ namespace Ugevr
             {
                 if (prepareNative == null || SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11)
                     return Stop("shader_unavailable");
-                eye.Callback = prepareNative(index, reversedZ);
+                try { eye.Callback = prepareNative(index, reversedZ); }
+                catch (DllNotFoundException) { return Stop("shader_unavailable"); }
+                catch (EntryPointNotFoundException) { return Stop("shader_unavailable"); }
                 if (eye.Callback == IntPtr.Zero) return Stop("shader_unavailable");
                 eye.EventId = index | (reversedZ << 1);
                 eye.NativeTarget = expected;

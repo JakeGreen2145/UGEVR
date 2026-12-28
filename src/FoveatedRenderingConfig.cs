@@ -6,6 +6,7 @@ namespace Ugevr
 
     public static class FoveatedRenderingConfig
     {
+        public const string ExtendedPassesEnvironmentKey = "UGEVR_VRS_EXTENDED_PASSES";
         public const float DefaultDirtyThreshold = 0.005f;
         public static float Threshold(float value)
         {
@@ -17,6 +18,11 @@ namespace Ugevr
             "Conservative keeps the widest sharp region. Performance reduces more peripheral detail. Unity 2019 V5 can only probe D3D12 support. " +
             "UGEVR_D3D11_VRS or UGEVR_D3D12_VRS overrides the selected API (0 disables, 1 enables). Restart required.";
 
+        public const string ExtendedPassesDescription =
+            "Extend Built-in D3D11 VRS to transparent (ForwardAlpha) and post-processing (ImageEffectsOpaque, ImageEffects) stages. " +
+            "Active automatically under Performance; Conservative and Balanced remain opaque-only unless enabled here. " +
+            "UGEVR_VRS_EXTENDED_PASSES overrides this (0 disables, 1 enables). Restart required.";
+
         public static FoveatedRenderingPreset Resolve(FoveatedRenderingPreset configured, bool d3d12,
             Func<string, string> getEnv = null)
         {
@@ -26,6 +32,17 @@ namespace Ugevr
             if (string.IsNullOrEmpty(raw)) return configured;
             if (raw != "1") return FoveatedRenderingPreset.Off;
             return configured == FoveatedRenderingPreset.Off ? FoveatedRenderingPreset.Balanced : configured;
+        }
+
+        public static bool ResolveExtendedPasses(bool configured, FoveatedRenderingPreset resolvedPreset,
+            Func<string, string> getEnv = null)
+        {
+            if (resolvedPreset == FoveatedRenderingPreset.Off || (uint)resolvedPreset > 3)
+                return false;
+            string raw = RuntimeSettings.Read(ExtendedPassesEnvironmentKey, getEnv);
+            if (!string.IsNullOrEmpty(raw))
+                return RuntimeSettings.ParseFlag(raw) == true;
+            return configured || resolvedPreset == FoveatedRenderingPreset.Performance;
         }
     }
 }

@@ -27,6 +27,8 @@ namespace Ugevr.Il2Cpp
         public Il2CppMat4 RightWorldToCameraMatrix;
         public Il2CppMat4 RightProjectionMatrix;
         public bool PollSrpThisFrame;
+        public UgevrIl2CppPerformanceOptionsNative? Performance;
+        public Il2CppScheduleEyeEvents ScheduleEyeEvents;
     }
 
     public struct Il2CppStereoSessionFrameResult
@@ -239,7 +241,8 @@ namespace Ugevr.Il2Cpp
                 nativeDesc.RightWorldToCameraMatrix = request.RightWorldToCameraMatrix;
                 nativeDesc.RightProjectionMatrix = request.RightProjectionMatrix;
 
-                renderStatus = client.RenderStereoFrame(ref nativeDesc, out result.Submission, request.RigRootName);
+                renderStatus = client.RenderStereoFrame(ref nativeDesc, out result.Submission,
+                    request.Performance, request.ScheduleEyeEvents, request.RigRootName);
                 return renderStatus;
             }
             finally

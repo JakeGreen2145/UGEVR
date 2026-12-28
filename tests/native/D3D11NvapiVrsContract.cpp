@@ -114,6 +114,29 @@ void CheckEvents(ID3D11Device* device, const Dispatch& api) {
     assert(pixels[4 * 32 + 24] == kShadingRate1x1 && pixels[8 * 32 + 16] != kShadingRate1x1);
     render(second + 2); // skipped AfterForwardOpaque
     assert(!enabled && !bound);
+    // Verify 5 repeated Built-in brackets (GBuffer, Lighting, ImageEffectsOpaque,
+    // ForwardAlpha, ImageEffects) share one cached ticket cleanly before retirement.
+    int multi{};
+    assert(UgevrNv_QueueEye(token, &input, &multi) == 0);
+    const int createsBeforeMulti = creates;
+    for (int bracket = 0; bracket < 5; ++bracket) {
+        render(multi);
+        assert(enabled && bound);
+        render(multi + 1);
+        assert(!enabled && !bound);
+    }
+    assert(creates == createsBeforeMulti);
+    render(multi);
+    render(multi); // skipped intermediate end keeps active VRS without re-entering Begin
+    assert(enabled && bound);
+    render(multi + 1);
+    render(multi + 1); // redundant end is a safe no-op
+    assert(!enabled && !bound);
+    render(multi);
+    render(multi + 2); // final retirement restores 1x1 and clears slot
+    assert(!enabled && !bound);
+    render(multi); // stale ticket after retirement cannot re-bind
+    assert(!enabled && !bound);
     assert(UgevrNv_QueueEye(token, &input, &first) == 0);
     render(first);
     // Regression: consecutive restore failures through BOTH end (first + 1) AND final
