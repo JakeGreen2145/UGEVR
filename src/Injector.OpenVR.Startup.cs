@@ -79,7 +79,7 @@ public partial class Injector
         session.EnableCalibrationReporting();
         cameras=new CameraLifetime(renderActivity);
         cameras.Releasing += RestoreStereoCamera;
-        if (motion.Enabled) cameras.Releasing += SuspendMotion;
+        if (motion.Enabled || motionModes.Automatic) cameras.Releasing += SuspendMotion;
         viewport=BindViewport();
         session.UseBackgroundFiles();
         if(session.Available) Application.logMessageReceived+=OnUnityLog;

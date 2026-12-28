@@ -61,7 +61,7 @@ namespace Ugevr
             bool left = pair.Left.Connected != 0 && poses.LeftHand.IsTracked && poses.LeftHand.PoseValid;
             bool right = pair.Right.Connected != 0 && poses.RightHand.IsTracked && poses.RightHand.PoseValid;
             if (!poses.Hmd.PoseValid || !poses.Hmd.IsTracked || devices == 0 ||
-                (Settings.Turn != "off" && !right) ||
+                (!left && !right) || (Settings.Turn != "off" && !Settings.AutomaticTurn && !right) ||
                 (Settings.Movement != "off" && !left) || (Settings.Movement == "right" && !right) ||
                 (Settings.Aim != "off" && !(Settings.Left ? left : right)))
             {
@@ -73,6 +73,9 @@ namespace Ugevr
                 armed = Neutral(pair.Left) && Neutral(pair.Right);
                 if (!armed) return false;
             }
+            // Automatic turn must not block an explicitly selected left hand
+            // or generate snaps from a connected but untracked right hand.
+            if (Settings.AutomaticTurn && !right) pair.Right = default;
             Admitted = true;
             Hands = pair;
             if (Settings.Movement != "off")

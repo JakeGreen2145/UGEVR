@@ -65,7 +65,7 @@ void UniversalNativeInputCoordinator::ApplyEffectiveConfigsLocked() noexcept {
         break;
     case UniversalInputRoutingProfile::GamepadFirst:
         if (xCfg.mode == XInputFallbackMode::Disabled) {
-            xCfg.mode = XInputFallbackMode::FallbackWhenUnplugged;
+            xCfg.mode = XInputFallbackMode::MergeWithPhysical;
         }
         rCfg.enabled = false;
         uCfg.enabled = config_.unityInput.enabled;
@@ -77,7 +77,7 @@ void UniversalNativeInputCoordinator::ApplyEffectiveConfigsLocked() noexcept {
         break;
     case UniversalInputRoutingProfile::HybridAll:
         if (xCfg.mode == XInputFallbackMode::Disabled) {
-            xCfg.mode = XInputFallbackMode::FallbackWhenUnplugged;
+            xCfg.mode = XInputFallbackMode::MergeWithPhysical;
         }
         rCfg.enabled = true;
         uCfg.enabled = config_.unityInput.enabled;

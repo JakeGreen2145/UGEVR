@@ -504,7 +504,7 @@ namespace Ugevr
             var routed = pairBuffer;
             if (Motion != null)
             {
-                if (!sampled || !gameplay)
+                if (!sampled || !gameplay || !hasLastSixDofSnapshot)
                 {
                     Motion.Suspend();
                     gameplay = false;
@@ -514,6 +514,8 @@ namespace Ugevr
             bool deliver = sampled && (Motion == null || gameplay);
             if (deliver || !sentNeutralAfterPause)
             {
+                // Release only the VR contribution. The native slot can still
+                // be serving a physical pad during tracking loss or UI capture.
                 if (!deliver) routed = default;
                 if (!bridge.UpdateVrControllers(ref routed, dt))
                 {
@@ -568,7 +570,7 @@ namespace Ugevr
                 else
                 {
                     float turn = pairBuffer.Right.ThumbstickX;
-                    if (pairBuffer.Right.Connected == 0)
+                    if (pairBuffer.Right.Connected == 0 || (Motion != null && Motion.Hands.Right.Connected == 0))
                     {
                         comfortAwaitingCenter = true;
                         turn = 0.0f;

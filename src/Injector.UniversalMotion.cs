@@ -6,6 +6,10 @@ using UnityEngine.SceneManagement;
 
 public partial class Injector
 {
+    // Unity 2017 has colliders but no PhysicsScene. Do not JIT the scene
+    // query path there, so tracked aim and held models remain available.
+    static readonly bool worldPhysicsAvailable =
+        typeof(Collider).Assembly.GetType("UnityEngine.PhysicsScene") != null;
     UniversalWorldInteraction interactions;
     int interactionFrame = -1;
     readonly LineRenderer[] motionMarkers = new LineRenderer[4];
@@ -28,6 +32,7 @@ public partial class Injector
         if (motionMarkerMaterial) Destroy(motionMarkerMaterial);
     }
 
+    [System.Runtime.CompilerServices.MethodImpl(System.Runtime.CompilerServices.MethodImplOptions.NoInlining)]
     void UpdateWorldInteraction(Camera camera, NativeInputRuntimeHost host, RigidPose anchor,
         TrackingOrigin calibration, float scale, bool tilt)
     {

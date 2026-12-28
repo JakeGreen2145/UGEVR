@@ -13,9 +13,9 @@ namespace Ugevr
             "AutoHeldAttachment", "VisibleSurfaceSnapping", "HandBumpInteraction", "HandBumpHaptics", "HandBumpAction"
         };
 
-        internal readonly string Aim, AimTarget, Movement, Turn;
+        internal readonly string Aim, AimTarget, Movement, Turn, HapticsMode;
         internal readonly float MoveSpeed, SnapDegrees, SmoothDegreesPerSecond;
-        internal readonly bool Haptics, Roomscale;
+        internal readonly bool Haptics, Roomscale, AutomaticTurn;
         internal readonly bool AutoHeldAttachment, VisibleSurfaceSnapping, HandBumpInteraction, HandBumpHaptics;
         internal readonly string HandBumpAction;
         internal readonly int BlockingLayers;
@@ -26,14 +26,16 @@ namespace Ugevr
 
         internal MotionSettings(Func<string, string, string> read)
         {
-            Aim = Validate("Aim", read("Aim", "off"));
+            Aim = Validate("Aim", read("Aim", "auto"));
             AimTarget = Validate("AimTarget", read("AimTarget", "adapter"));
-            Movement = Validate("Movement", read("Movement", "off"));
+            Movement = Validate("Movement", read("Movement", "auto"));
             MoveSpeed = Number("MoveSpeed", read("MoveSpeed", "0"));
-            Turn = Validate("Turn", read("Turn", "off"));
+            Turn = Validate("Turn", read("Turn", "auto"));
+            AutomaticTurn = Turn == "auto";
             SnapDegrees = Number("SnapDegrees", read("SnapDegrees", "30"));
             SmoothDegreesPerSecond = Number("SmoothDegreesPerSecond", read("SmoothDegreesPerSecond", "120"));
-            Haptics = Validate("Haptics", read("Haptics", "false")) == "true";
+            HapticsMode = Validate("Haptics", read("Haptics", "auto"));
+            Haptics = HapticsMode == "true";
             AutoHeldAttachment = Validate("AutoHeldAttachment", read("AutoHeldAttachment", "true")) == "true";
             VisibleSurfaceSnapping = Validate("VisibleSurfaceSnapping", read("VisibleSurfaceSnapping", "true")) == "true";
             HandBumpInteraction = Validate("HandBumpInteraction", read("HandBumpInteraction", "true")) == "true";
@@ -50,8 +52,10 @@ namespace Ugevr
             Movement = movement;
             MoveSpeed = current.MoveSpeed;
             Turn = turn;
+            AutomaticTurn = current.AutomaticTurn;
             SnapDegrees = snap;
             SmoothDegreesPerSecond = smooth;
+            HapticsMode = current.HapticsMode;
             Haptics = current.Haptics;
             AutoHeldAttachment = current.AutoHeldAttachment;
             VisibleSurfaceSnapping = current.VisibleSurfaceSnapping;
@@ -62,6 +66,17 @@ namespace Ugevr
             BlockingLayers = current.BlockingLayers;
         }
 
+        // Build both variants once. Auto movement leaves the game's stick route
+        // intact and never opts into CharacterController.Move.
+        internal MotionSettings(MotionSettings current, bool tracked)
+            : this(current, current.Movement == "auto" ? "off" : current.Movement,
+                current.Turn == "auto" ? (tracked ? "snap" : "off") : current.Turn,
+                current.SnapDegrees, current.SmoothDegreesPerSecond)
+        {
+            if (Aim == "auto") Aim = tracked ? "right" : "off";
+            if (HapticsMode == "auto") Haptics = tracked;
+        }
+
         static float Number(string key, string value)
         {
             return float.Parse(Validate(key, value), CultureInfo.InvariantCulture);
@@ -69,6 +84,8 @@ namespace Ugevr
 
         internal static string Validate(string key, string value)
         {
+            if (value == "auto" && (key == "Aim" || key == "Movement" || key == "Turn" || key == "Haptics"))
+                return value;
             switch (key)
             {
                 case "Aim":

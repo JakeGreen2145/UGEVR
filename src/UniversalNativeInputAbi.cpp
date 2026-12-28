@@ -2,6 +2,7 @@
 #include "UniversalNativeInputAbi.h"
 #include "UniversalNativeInputCoordinator.h"
 #include <cmath>
+#pragma comment(lib, "xinput.lib")
 
 namespace {
 
@@ -12,7 +13,8 @@ UniversalNativeInputCoordinator& Coordinator() noexcept {
         UniversalInputConfig cfg{};
         cfg.profile = UniversalInputRoutingProfile::Disabled; // Fail-closed by default
         return cfg;
-    }());
+    }(), RealXInputDispatch{XInputGetState});
+    // SetVibration is an offer to the VR hands. The adapter owns physical rumble.
     return instance;
 }
 
@@ -142,7 +144,7 @@ extern "C" __declspec(dllexport) int32_t __cdecl UgevrInput_ReadGamepad(
     uint32_t abiVersion, uint32_t slot, void* state, uint32_t size) noexcept {
     if (abiVersion != UGEVR_INPUT_ABI_VERSION) return UGEVR_INPUT_UNSUPPORTED_VERSION;
     if (!state || size != sizeof(XINPUT_STATE)) return UGEVR_INPUT_INVALID_ARGUMENT;
-    return Coordinator().XInput().GetState(slot, static_cast<XINPUT_STATE*>(state)) == ERROR_SUCCESS
+    return Coordinator().XInput().ReadTarget(slot, static_cast<XINPUT_STATE*>(state)) == ERROR_SUCCESS
         ? UGEVR_INPUT_OK : UGEVR_INPUT_INVALID_ARGUMENT;
 }
 

@@ -92,17 +92,28 @@ public partial class Injector
         if (stopXR) return;
         StartOpenXrUi();
         if (stopXR) return;
-        if (motion.Enabled)
-        {
+        if (motion.Enabled || (motionModes.Automatic && !pairedActions))
             openXR.OnCameraRelease(SuspendMotion);
-            if (motion.Controls)
-            {
-                liveXr = new OpenXrMotionRoute(openXR.MotionToken, motion.Haptics);
-                OpenXrHapticsOutput = liveXr;
-                OpenXrSixDofPoseFeed = liveXr.Poses;
-            }
-        }
         if (!TryBeginNativeInput("openxr_resume_retry", out var routing)) return;
+        StartOpenXrInput(routing);
+    }
+
+    void StartOpenXrInput(NativeInputRoutingConfig routing)
+    {
+        if (motion.Controls)
+        {
+            try { liveXr = xrMenuRoute ?? new OpenXrMotionRoute(openXR.MotionToken, motion.Haptics); }
+            catch (Exception error) when (motionModes.Automatic &&
+                (error is EntryPointNotFoundException || error is InvalidOperationException))
+            {
+                motion = motionModes.Resolve(false);
+                resolved.Input(InputAdmission.NoActions, inputOptions);
+                return;
+            }
+            OpenXrHapticsOutput = liveXr;
+            OpenXrSixDofPoseFeed = liveXr.Poses;
+            openXR.MotionOwner = this;
+        }
         bool hasActionRoute = liveXr != null || (openXR != null && openXR.ActionRoute != null);
         var candidateSource = new OpenXrNativeInputControllerSource();
         var hapticsRouter = NativeInputHapticsWiring.TryCreateOpenXrRouter(
@@ -128,6 +139,9 @@ public partial class Injector
         OpenXrSixDofPoseFeed = null;
     }
 
+    static string OpenXrProfile(ActionPair sample) => sample.Profile == 1
+        ? "/interaction_profiles/oculus/touch_controller" : "/interaction_profiles/valve/index_controller";
+
     internal RigidPose PrepareOpenXrMotion(Camera camera, long selection, OpenXRStereo pair,
         TrackingOrigin calibration, double scale, bool tilt, bool focused)
     {
@@ -148,8 +162,7 @@ public partial class Injector
                     if (xrProfilePending)
                     {
                         SuspendMotion();
-                        ResolveControllerProfile(sample.Profile == 1 ? "/interaction_profiles/oculus/touch_controller"
-                            : "/interaction_profiles/valve/index_controller");
+                        ResolveControllerProfile(OpenXrProfile(sample));
                         ReportActiveInput();
                         xrProfilePending = false;
                     }
