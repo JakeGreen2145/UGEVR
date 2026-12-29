@@ -27,6 +27,9 @@ public static class SteamOsBridge
         WriteIndented = false
     };
 
+    public static void ApplyDesktopProfile(Dictionary<string, string> session, ProfileStore store, string executable) =>
+        Program.ApplyDesktopProfile(session, store, executable);
+
     public static SteamOsPlayerSummary InspectPlayer(string executablePath)
     {
         string full = Path.GetFullPath(executablePath);
@@ -56,8 +59,7 @@ public static class SteamOsBridge
             : route == AdapterLaunch.MonoCandidate
                 ? "mono"
                 : null;
-        bool supported = (route == AdapterLaunch.MonoCandidate && arch == "x64") ||
-            (route == AdapterLaunch.Il2CppCandidate && arch is "x64" or "x86");
+        bool supported = backend != null && arch is "x64" or "x86" && adapter?.Launch.Pin != null;
         return new(full, route, backend, arch, adapter?.InputsSha256, adapter?.NextStep, supported);
     }
 
@@ -85,6 +87,8 @@ public static class SteamOsBridge
         return found ? path : null;
     }
 
+    public static bool HasMonoX86Payload(string directory) => PlayerInspection.HasMonoX86Payload(directory);
+
     public static void DeployPayload(
         string gameRoot,
         string sessionDirectory,
@@ -93,6 +97,8 @@ public static class SteamOsBridge
         string? playerArchitecture = null)
     {
         string source = Path.GetFullPath(distributionRoot);
+        if (playerArchitecture == "x86" && File.Exists(Path.Join(source, "winhttp.dll")) && !HasMonoX86Payload(source))
+            throw new IOException("Expected a complete x86 Mono payload with the pinned x86 loader and native DLLs.");
         string? staged = null;
         try
         {

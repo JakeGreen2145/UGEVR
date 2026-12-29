@@ -8,18 +8,16 @@ UGEVR adds stereo rendering and head tracking to compatible Windows Unity games.
 
 [Releases](https://github.com/JakeGreen2145/UGEVR/releases) &middot; [User guide](docs/user-guide.md) &middot; [Architecture](docs/architecture.md) &middot; [Developer guide](docs/README.md) &middot; [Test results](docs/software-status.md) &middot; [Roadmap](https://github.com/JakeGreen2145/UGEVR/issues/24) &middot; [MIT license](LICENSE)
 
-![UGEVR Play screen with a sample game, launch profile and comfort settings](docs/images/desktop-play.png)
-
-*Windows desktop app with a fictional game and sample inspection data.*
+The desktop app shares its library, launch screen and profile editor across Windows and [Linux with Steam Proton](docs/linux-proton.md).
 
 ## Start a session
 
-1. Prepare a compatible VR runtime and back up your saves. On the [releases page](https://github.com/JakeGreen2145/UGEVR/releases), download `UGEVR-win-x64.zip` under **Assets**. Extract it outside the game folder.
-2. Open `controller/UGEVR.Frontend.exe`. Select a game in **Library** or use **Add game** to pick the Unity player executable.
-3. Check **Details** and the launch profile on **Play**. Choose **Launch in VR** to review the plan. Confirm only after checking the executable and proposed file changes.
-4. Look for **VR rendering**, then check both eyes and tracking. Exit the game normally and wait for cleanup before moving the package.
+1. Prepare a compatible VR runtime and back up your saves. Extract a [Windows release](https://github.com/JakeGreen2145/UGEVR/releases) or [Linux package](docs/linux-proton.md) outside the game folder.
+2. Open `controller/UGEVR.Frontend.exe` on Windows or `./bin/ugevr-steamos-app.sh` on Linux. Choose a game in **Library**.
+3. Review the selected player on **Play** and choose **Launch in VR**.
+4. Check both eyes and tracking. Exit the game normally and wait for cleanup before moving the package.
 
-The [illustrated guide](docs/user-guide.md) covers profile editing, live controls, preflight failures and recovery. For a read-only check, [inspect a game without launching it](#inspect-a-game-without-launching-it).
+The [user guide](docs/user-guide.md) covers profile editing, live controls, preflight failures and recovery. For a read-only check, [inspect a game without launching it](#inspect-a-game-without-launching-it).
 
 ## Architecture
 
@@ -68,7 +66,7 @@ The [inspector](docs/installed-player-inspection.md) reads files without startin
 Use a clean test copy of a game you own. **A copied game can still write to your personal saves.** Back up personal saves and use a separate save profile for testing.
 
 1. [Build a development package](docs/development-distribution.md#build-once-and-package) with PowerShell 7, the .NET 10 SDK, MSVC x64 tools, a Windows SDK and a compatible game's managed Unity assemblies. The repository does not distribute game files.
-2. Configure SteamVR and start the game from the [desktop library](docs/console-frontend.md#windows-desktop-library) in the extracted package, the [console launch prompt](docs/console-frontend.md#launch-a-selected-player) or the [packaged controller](docs/development-distribution.md#extracted-session-operation). Choose a fresh session directory outside the game. [Per-launch deployment](docs/session-deployment.md) records which files it owns and restores unchanged files after exit.
+2. Configure SteamVR and start the game from the [desktop library](docs/console-frontend.md#desktop-library) in the extracted package, the [console launch prompt](docs/console-frontend.md#launch-a-selected-player) or the [packaged controller](docs/development-distribution.md#extracted-session-operation). Choose a fresh session directory outside the game. [Per-launch deployment](docs/session-deployment.md) records which files it owns and restores unchanged files after exit.
 3. Use the [console frontend](docs/console-frontend.md) to check readiness, [edit saved settings](docs/console-frontend.md#edit-saved-settings), review live changes, disable VR or request a graceful exit. See [game presets](docs/session-controller.md#test-game-presets) and [calibration](docs/session-controller.md#calibration) before changing rendering or tracking.
 
 Where the game exposes Unity's legacy keyboard input, **F8** toggles VR rendering and **F9** requests recentering.

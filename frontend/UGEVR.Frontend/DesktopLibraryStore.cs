@@ -39,7 +39,7 @@ internal sealed class DesktopLibraryStore(string path)
                 !Path.IsPathFullyQualified(game.Executable) || Path.GetFullPath(game.Executable) != game.Executable ||
                 !game.Executable.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
                 !ValidIdentity(game.GameId) ||
-                game.Store is not (null or "Epic Games Store" or "GOG Galaxy") ||
+                game.Store is not (null or "Epic Games Store" or "GOG Galaxy" or "Xbox") ||
                 !seenExecutables.Add(game.Executable) ||
                 !seenGameIds.Add(game.GameId))
                 throw new FormatException("The saved library is invalid.");

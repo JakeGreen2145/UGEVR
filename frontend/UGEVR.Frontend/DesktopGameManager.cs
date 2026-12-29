@@ -21,7 +21,7 @@ internal sealed record SteamOsInstallReceipt(
     string? PreviousLaunchOptions,
     string InstalledUtc);
 
-internal sealed record SteamOsGameOptions(
+internal sealed record ProtonGameOptions(
     string VrRuntime = "openvr",
     string GraphicsApi = "d3d11",
     string? Proton = null,
@@ -31,8 +31,9 @@ internal sealed record SteamOsGameOptions(
     bool? FexTsoEnabled = null,
     string? RenderScale = null);
 
-internal sealed class SteamOsGameManager
+internal sealed class DesktopGameManager
 {
+    internal Program.WindowsSession? Windows { get; }
     readonly string dataRoot;
     readonly string payloadBaseRoot;
     readonly string? explicitSteamRoot;
@@ -67,12 +68,13 @@ internal sealed class SteamOsGameManager
         internal bool Restored { get; set; }
     }
 
-    internal SteamOsGameManager(string dataRoot, string payloadBaseRoot, string? steamRoot = null, Architecture? hostArch = null)
+    internal DesktopGameManager(string dataRoot, string payloadBaseRoot, string? steamRoot = null, Architecture? hostArch = null, bool? windows = null)
     {
         this.dataRoot = Path.GetFullPath(dataRoot);
         this.payloadBaseRoot = Path.GetFullPath(payloadBaseRoot);
         explicitSteamRoot = string.IsNullOrWhiteSpace(steamRoot) ? null : Path.GetFullPath(steamRoot);
         this.hostArch = hostArch ?? RuntimeInformation.ProcessArchitecture;
+        if (windows ?? OperatingSystem.IsWindows()) Windows = new(SessionsRoot, ProfilesRoot);
         libraryStore = new DesktopLibraryStore(Path.Combine(this.dataRoot, "Frontend", "library.json"));
     }
 
@@ -80,41 +82,70 @@ internal sealed class SteamOsGameManager
     internal string InstallsRoot => Path.Combine(dataRoot, "steamos-installs");
     internal string SessionsRoot => Path.Combine(dataRoot, "sessions");
     internal Architecture HostArchitecture => hostArch;
-    internal string? ResolveSteamRoot() => SteamOsBridge.ResolveSteamRoot(explicitSteamRoot);
+    internal string? ResolveSteamRoot()
+    {
+        if (Windows == null) return SteamOsBridge.ResolveSteamRoot(explicitSteamRoot);
+        return explicitSteamRoot ?? Program.WindowsSession.SteamRoot();
+    }
+
+    internal sealed record Game(LibraryGame Library, string Name, uint? AppId)
+    {
+        internal string Executable => Library.Executable;
+        internal string GameId => Library.GameId;
+    }
+
+    // Use the same game identity for selection, profiles, diagnostics and launch.
+    // A saved manual profile keeps its ID when a store later discovers the same path.
+    Game[] DiscoverGames(string? steamRoot, DesktopLibraryState saved)
+    {
+        var byExe = new Dictionary<string, Game>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var game in saved.Games)
+        {
+            uint? appId = TryParseSteamAppId(game.GameId, out uint id) ? id : null;
+            byExe.Add(game.Executable, new(game, Path.GetFileNameWithoutExtension(game.Executable), appId));
+            seen.Add(game.GameId);
+        }
+        void Add(string executable, string gameId, string name, uint? appId, string? store)
+        {
+            if (byExe.TryGetValue(executable, out var existing))
+            {
+                if (existing.AppId == null || existing.AppId == appId)
+                    byExe[executable] = new(existing.Library with { Store = store ?? existing.Library.Store }, name, appId);
+            }
+            else if (seen.Add(gameId))
+                byExe.Add(executable, new(new(executable, gameId) { Store = store }, name, appId));
+        }
+        foreach (var game in SteamGameDiscovery.Discover(steamRoot))
+            Add(game.Executable, game.GameId, game.Name, game.AppId, null);
+        if (Windows != null)
+            foreach (var game in Program.WindowsSession.OtherStores(explicitSteamRoot != null))
+                if (!byExe.TryGetValue(game.Executable, out var entry) || entry.AppId == null)
+                    Add(game.Executable, game.GameId, game.Name, null, game.Store);
+        return byExe.Values.ToArray();
+    }
 
     internal object GetLibrarySnapshot()
     {
         string? steamRoot = ResolveSteamRoot();
-        var discovered = SteamGameDiscovery.Discover(steamRoot);
         var saved = SafeReadLibrary();
-        var byExe = new Dictionary<string, (LibraryGame Game, string Name, uint? AppId, string? ArtworkRoot)>(StringComparer.OrdinalIgnoreCase);
-
-        foreach (var game in saved.Games)
-        {
-            uint? appId = TryParseSteamAppId(game.GameId, out uint id) ? id : null;
-            byExe[game.Executable] = (game, Path.GetFileNameWithoutExtension(game.Executable), appId, null);
-        }
-        foreach (var steam in discovered)
-        {
-            var entry = new LibraryGame(steam.Executable, steam.GameId);
-            byExe[steam.Executable] = (entry, steam.Name, steam.AppId, steam.ArtworkRoot);
-        }
-
+        var games = DiscoverGames(steamRoot, saved);
         var receipts = ReadAllInstallReceipts();
-        var items = byExe.Values
+        var items = games
             .OrderBy(v => v.Name, StringComparer.OrdinalIgnoreCase)
             .Select(v =>
             {
-                receipts.TryGetValue(v.Game.GameId, out var receipt);
+                receipts.TryGetValue(v.Library.GameId, out var receipt);
                 bool hasArtwork = v.AppId.HasValue && FindArtworkPath(steamRoot, v.AppId.Value) != null;
                 return new
                 {
-                    game_id = v.Game.GameId,
+                    game_id = v.Library.GameId,
                     app_id = v.AppId,
                     name = v.Name,
-                    executable = v.Game.Executable,
-                    store = v.AppId.HasValue ? "Steam" : (v.Game.Store ?? "Local"),
+                    executable = v.Library.Executable,
+                    store = v.AppId.HasValue ? "Steam" : (v.Library.Store ?? "Local"),
                     has_artwork = hasArtwork,
+                    has_banner = v.AppId.HasValue && FindArtworkPath(steamRoot, v.AppId.Value, banner: true) != null,
                     steam_vr_enabled = receipt != null,
                     installed_backend = receipt?.Backend,
                     installed_arch = receipt?.PlayerArchitecture,
@@ -125,8 +156,8 @@ internal sealed class SteamOsGameManager
             .ToArray();
 
         string? selectedGameId = null;
-        if (saved.Selected != null && byExe.TryGetValue(saved.Selected, out var sel))
-            selectedGameId = sel.Game.GameId;
+        if (saved.Selected != null && games.FirstOrDefault(g => string.Equals(g.Executable, saved.Selected, StringComparison.OrdinalIgnoreCase)) is { } sel)
+            selectedGameId = sel.GameId;
         else if (items.Length > 0)
             selectedGameId = items[0].game_id;
 
@@ -134,13 +165,15 @@ internal sealed class SteamOsGameManager
         return new
         {
             host_arch = hostArch == Architecture.Arm64 ? "arm64" : "x64",
-            host_profile = hostArch == Architecture.Arm64 ? "Steam Frame (ARM64)" : "SteamOS / Linux (x64)",
+            platform = Windows == null ? "linux" : "windows",
+            host_profile = Windows != null ? $"Windows ({hostArch.ToString().ToLowerInvariant()})" : hostArch == Architecture.Arm64 ? "Steam Frame (ARM64)" : "SteamOS / Linux (x64)",
             steam_root = steamRoot,
             steam_running = SteamOsSteamConfig.IsSteamRunningOnLinux(),
             steam_accounts = accounts.Length,
             larger_text = DisplayPreferences.LoadLargerDesktopText(),
             available_payloads = new
             {
+                mono_x86 = ResolvePayloadDirectory("mono", "x86") != null,
                 mono_x64 = ResolvePayloadDirectory("mono", "x64") != null,
                 il2cpp_x64 = ResolvePayloadDirectory("il2cpp", "x64") != null,
                 il2cpp_x86 = ResolvePayloadDirectory("il2cpp", "x86") != null
@@ -150,31 +183,17 @@ internal sealed class SteamOsGameManager
         };
     }
 
-    internal (string Executable, uint? AppId, string Name)? FindGame(string gameId)
-    {
-        string? steamRoot = ResolveSteamRoot();
-        foreach (var steam in SteamGameDiscovery.Discover(steamRoot))
-        {
-            if (string.Equals(steam.GameId, gameId, StringComparison.OrdinalIgnoreCase))
-                return (steam.Executable, steam.AppId, steam.Name);
-        }
-        var saved = SafeReadLibrary();
-        foreach (var entry in saved.Games)
-        {
-            if (string.Equals(entry.GameId, gameId, StringComparison.OrdinalIgnoreCase))
-            {
-                uint? appId = TryParseSteamAppId(entry.GameId, out uint id) ? id : null;
-                return (entry.Executable, appId, Path.GetFileNameWithoutExtension(entry.Executable));
-            }
-        }
-        return null;
-    }
+    internal Game? FindGame(string gameId) =>
+        DiscoverGames(ResolveSteamRoot(), SafeReadLibrary()).SingleOrDefault(game =>
+            string.Equals(game.GameId, gameId, StringComparison.Ordinal));
 
     internal object AddLocalGame(string executablePath)
     {
         string full = Path.GetFullPath(executablePath);
         var summary = SteamOsBridge.InspectPlayer(full);
-        var added = libraryStore.Select(full, add: true);
+        var known = DiscoverGames(ResolveSteamRoot(), SafeReadLibrary()).FirstOrDefault(g =>
+            string.Equals(full, g.Executable, StringComparison.OrdinalIgnoreCase));
+        var added = libraryStore.Select(full, add: true, discoveredGameId: known?.GameId, store: known?.Library.Store);
         return new
         {
             game_id = added.GameId,
@@ -186,12 +205,13 @@ internal sealed class SteamOsGameManager
     internal void SelectGame(string gameId)
     {
         var found = FindGame(gameId) ?? throw new KeyNotFoundException("Game not found in library.");
-        libraryStore.Select(found.Executable, add: true, discoveredGameId: found.AppId.HasValue ? gameId : null);
+        libraryStore.Select(found.Executable, add: true, discoveredGameId: found.GameId, store: found.Library.Store);
     }
 
-    internal object InspectGame(string gameId, SteamOsGameOptions options)
+    internal async Task<object> InspectGame(string gameId, ProtonGameOptions options)
     {
         var found = FindGame(gameId) ?? throw new KeyNotFoundException("Game not found in library.");
+        if (Windows != null) return await Windows.InspectAsync(found);
         var player = SteamOsBridge.InspectPlayer(found.Executable);
         string? steamRoot = ResolveSteamRoot();
         var args = BuildLinuxProtonArgs(steamRoot, found.Executable, found.AppId, options);
@@ -244,8 +264,9 @@ internal sealed class SteamOsGameManager
         };
     }
 
-    internal object EnableSteamVr(string gameId, SteamOsGameOptions options)
+    internal object EnableSteamVr(string gameId, ProtonGameOptions options)
     {
+        if (Windows != null) throw new InvalidOperationException("Steam Proton integration requires Linux.");
         var found = FindGame(gameId) ?? throw new KeyNotFoundException("Game not found in library.");
         if (!found.AppId.HasValue)
             throw new InvalidOperationException("Enable VR in Steam requires a Steam game with a valid App ID.");
@@ -325,6 +346,7 @@ internal sealed class SteamOsGameManager
 
     internal object DisableSteamVr(string gameId)
     {
+        if (Windows != null) throw new InvalidOperationException("Steam Proton integration requires Linux.");
         var receipt = ReadInstallReceipt(gameId)
             ?? throw new InvalidOperationException("VR is not currently installed for this game.");
 
@@ -364,7 +386,7 @@ internal sealed class SteamOsGameManager
         };
     }
 
-    internal object LaunchDirect(string gameId, SteamOsGameOptions options)
+    internal object LaunchDirect(string gameId, ProtonGameOptions options)
     {
         if (!OperatingSystem.IsLinux())
             throw new InvalidOperationException("Direct Proton VR launch is only available on Linux / SteamOS.");
@@ -432,6 +454,8 @@ internal sealed class SteamOsGameManager
                 optionArgs.AddRange(["--fex-tso-enabled", options.FexTsoEnabled.Value ? "true" : "false"]);
 
             Directory.CreateDirectory(compatData);
+            if (options.VrRuntime == "openvr")
+                SteamOsBridge.ApplyDesktopProfile(sessionFields, new ProfileStore(ProfilesRoot, gameId), found.Executable);
             var startInfo = SteamOsBridge.BuildProtonStart(optionArgs.ToArray(), found.Executable, appId, compatData, sessionDir, sessionFields, hostArch);
             var process = Process.Start(startInfo) ?? throw new IOException("Could not start Steam Linux Runtime / Proton.");
 
@@ -604,6 +628,11 @@ internal sealed class SteamOsGameManager
         var store = new ProfileStore(ProfilesRoot, gameId);
         if (!ProfileModel.Settings.TryGetValue(settingKey, out var descriptor))
             throw new ArgumentException($"Unknown profile setting: {settingKey}");
+        if (!reset && settingKey == "Tracking.CameraSlot")
+        {
+            store.SelectLaunchProfile(value ?? "");
+            return new { saved = true, message = "Launch profile saved for the next session." };
+        }
         if (reset)
         {
             var preview = store.PreviewEdit("personal", settingKey, null);
@@ -618,6 +647,7 @@ internal sealed class SteamOsGameManager
 
     internal object RegisterUgevrInSteam()
     {
+        if (Windows != null) throw new InvalidOperationException("Steam Proton integration requires Linux.");
         string? steamRoot = ResolveSteamRoot() ?? throw new IOException("Steam installation directory not found.");
         var accounts = SteamOsSteamConfig.DiscoverUserAccounts(steamRoot);
         if (accounts.Length == 0)
@@ -646,38 +676,17 @@ internal sealed class SteamOsGameManager
         };
     }
 
-    internal string? FindArtworkPath(string? steamRoot, uint appId)
+    internal string? FindArtworkPath(string? steamRoot, uint appId, bool banner = false)
     {
         if (string.IsNullOrWhiteSpace(steamRoot)) return null;
-        string cache = Path.Combine(steamRoot, "appcache", "librarycache");
-        if (!Directory.Exists(cache)) return null;
-        string id = appId.ToString(CultureInfo.InvariantCulture);
-        string[] candidates =
-        [
-            Path.Combine(cache, $"{id}_library_600x900.jpg"),
-            Path.Combine(cache, $"{id}_library_600x900.png"),
-            Path.Combine(cache, $"{id}_header.jpg"),
-            Path.Combine(cache, id, "library_600x900.jpg"),
-            Path.Combine(cache, id, "library_capsule.jpg"),
-            Path.Combine(cache, id, "header.jpg")
-        ];
-        foreach (string candidate in candidates)
-        {
-            if (File.Exists(candidate))
-            {
-                var info = new FileInfo(candidate);
-                if (info.Length is > 0 and <= 8 * 1024 * 1024)
-                    return candidate;
-            }
-        }
-        return null;
+        return SteamTileArtwork.Find(Path.Combine(steamRoot, "appcache", "librarycache"), appId, banner);
     }
 
     internal string? ResolvePayloadDirectory(string backend, string architecture)
     {
         string folder = backend == "il2cpp"
             ? (architecture == "x86" ? "payload-il2cpp-x86" : "payload-il2cpp")
-            : "payload";
+            : (architecture == "x86" ? "payload-x86" : "payload");
         string[] roots = [payloadBaseRoot, Path.GetFullPath(Path.Combine(payloadBaseRoot, ".."))];
         foreach (string root in roots)
         {
@@ -687,6 +696,11 @@ internal sealed class SteamOsGameManager
                 File.Exists(Path.Combine(candidate, "version.dll")) &&
                 File.Exists(Path.Combine(candidate, "UGEVR", "UgevrIl2CppPlayer.dll")))
                 return candidate;
+            if (backend == "mono" && architecture == "x86")
+            {
+                if (SteamOsBridge.HasMonoX86Payload(candidate)) return candidate;
+                continue;
+            }
             if (backend == "mono" &&
                 File.Exists(Path.Combine(candidate, "winhttp.dll")) &&
                 File.Exists(Path.Combine(candidate, "UnityVRRenderBridge.dll")))
@@ -695,7 +709,7 @@ internal sealed class SteamOsGameManager
         return null;
     }
 
-    string[] BuildLinuxProtonArgs(string? steamRoot, string executable, uint? appId, SteamOsGameOptions options)
+    string[] BuildLinuxProtonArgs(string? steamRoot, string executable, uint? appId, ProtonGameOptions options)
     {
         var args = new List<string>
         {

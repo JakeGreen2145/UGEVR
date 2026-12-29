@@ -8,7 +8,7 @@ See the [desktop walkthrough](user-guide.md) for game selection, launch review a
 
 Download the Windows x64 ZIP from GitHub Releases, extract it outside the game
 directory, and open `controller/UGEVR.Frontend.exe`. The default release includes
-the .NET 10 Desktop Runtime and uses the controller's native session deployment.
+the .NET 10 runtime and uses the controller's native session deployment.
 Windows x64, the Visual C++ runtime, and a configured OpenVR runtime are required
 for a compatible Mono Unity game.
 
@@ -24,7 +24,7 @@ the injector against the [public reference stubs](../src/UnityReferenceStubs/REA
 and uses x64 native DLLs from `build/runtimes/` and Win32 IL2CPP DLLs from
 `build/runtimes/x86/`. It builds both sets if any DLL is missing.
 Use `-BuildNative` to rebuild all native outputs, or `-FrameworkDependent` to produce a
-smaller ZIP for machines with .NET 10 Desktop Runtime already installed.
+smaller ZIP for machines with .NET 10 runtime already installed.
 GitHub Actions builds self-contained release ZIPs on `v*` tags and manual runs.
 The ZIP stores ordinally sorted paths with fixed timestamps. Its manifest
 contains SHA-256 hashes of the shipped files.
@@ -74,13 +74,13 @@ The first baseline requires this one `UnityVRInjector.dll` and one native bridge
 | `symbols/` | Optional portable PDBs for the three shipped managed binaries |
 | `docs/`, `README.txt`, `THIRD_PARTY_NOTICES.md`, `vendor/` | Operating contracts, provenance and preserved BepInEx/OpenVR licenses and installed .NET host notices |
 
-Normal operation needs Windows x64, the .NET 10 x64 Desktop Runtime, PowerShell 7 accessible as `pwsh.exe`, and the Visual C++ runtime required by the native `/MD` build. Game injection currently needs a compatible Windows x64 Mono Unity build, D3D11 and a configured OpenVR runtime. The controller is framework-dependent; the package does not contain a .NET runtime. The game uses its own Mono runtime, not the controller's .NET runtime.
+Normal operation needs Windows x64, the .NET 10 x64 runtime, PowerShell 7 accessible as `pwsh.exe`, and the Visual C++ runtime required by the native `/MD` build. Game injection currently needs a compatible Windows x64 Mono Unity build, D3D11 and a configured OpenVR runtime. The controller is framework-dependent; the package does not contain a .NET runtime. The game uses its own Mono runtime, not the controller's .NET runtime.
 
 No Frame Testbench executable, dependency or code is included. It remains an external testing integration. Game assemblies, game executables/assets, generated interop, development captures, runtime settings and personal paths are excluded. The manifest identifies UGEVR as MIT licensed. The [packaged notices](../THIRD_PARTY_NOTICES.md) include the copyright and permission notice. Dependencies retain their own licenses.
 
 ## Extracted session operation
 
-Open `controller/UGEVR.Frontend.exe` to review and launch a compatible Mono game from the [desktop library](console-frontend.md#windows-desktop-library). Keep the extracted package in place through game exit and cleanup. The same executable accepts the console commands.
+Open `controller/UGEVR.Frontend.exe` to review and launch a compatible Mono game from the [desktop library](console-frontend.md#desktop-library). Keep the extracted package in place through game exit and cleanup. The same executable accepts the console commands.
 
 The desktop session bar saves **Spectator mode** in the selected game's personal profile. Restart the game to apply it. While the window is following a session or after that session ends, **Export support bundle** lets you choose a local ZIP destination. It contains up to 128 timeline transitions and the last recorded eye dimensions and per-eye submission results when present. The report marks unavailable timing and submission data. Logs, captures, paths, saves and camera identifiers stay local. Open the ZIP to review it before sharing.
 
@@ -125,13 +125,13 @@ For source-side verification, put Python 3 on PATH so the test can generate a di
 
 The verification extracts to a fresh test directory, checks declared hashes and file omissions, matches each optional PDB to its binary, starts the extracted controller CLI, and exercises deployment/restoration through the extracted script with a controlled child executable. The child represents a live injector handshake and does not launch Unity, SteamVR, a game or a headset. It verifies that no developer-only source path is needed by the extracted CLI or deployment operation.
 
-The archive check includes a WinForms test. To repeat just that test from a Windows desktop with the .NET 10 SDK, Python and PowerShell 7 on PATH, use a trusted extracted package.
+The archive check includes a headless desktop launch test. To repeat just that test from a Windows desktop with the .NET 10 SDK, Python and PowerShell 7 on PATH, use a trusted extracted package.
 
 ```powershell
 ./tests/Test-DesktopLaunchLifecycle.ps1 -PackageRoot ./dist/UGEVR-development-new
 ```
 
-The test saves a personal profile through the packaged frontend, then hosts the packaged library form with disposable data and an empty Steam root. It selects a synthetic player, cancels the review, and tests an early exit before the first stereo submission. Two fresh launches exercise approval, simulated rendering, natural exit and restoration. A second library window checks session discovery. During the first successful launch the test cancels a live profile update, approves it on a fresh review and checks the injector acknowledgment. The next launch must start with the saved value. The synthetic player reports injector heartbeats without loading Unity or the deployed plugins.
+The test runs the packaged desktop host with disposable data and an empty Steam root. It exercises review rejection, profile edits, launch approval, session discovery, simulated stereo rendering, live profile updates and restoration after exit. The synthetic player reports injector heartbeats without loading Unity or the deployed plugins.
 
 The checks keep functional package behavior separate from the physical gate. Native/compositor/GPU behavior, actual game lifetime, headset stream readiness and 3 to 5 minutes of physical gameplay remain required evidence.
 

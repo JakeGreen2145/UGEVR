@@ -13,6 +13,7 @@ from test_inspect_cli import CLI, ROOT, WRAPPERS, build_managed, native, write
 UI = ROOT / 'frontend/UGEVR.Frontend/bin/Release/net10.0/UGEVR.Frontend.exe'
 
 
+@unittest.skipUnless(os.name == "nt", "Fixture requires a runnable Windows PE apphost")
 class Launch(unittest.TestCase):
     def test_inspect_confirm_and_revalidate(self):
         with tempfile.TemporaryDirectory(prefix='UGEVR launch ') as folder:

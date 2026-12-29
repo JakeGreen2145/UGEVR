@@ -1,67 +1,54 @@
-# UGEVR user guide for Windows
+# UGEVR desktop user guide
 
 [Project home](../README.md) · [Launch review](#3-review-and-launch) · [Profiles](#4-change-a-profile) · [Troubleshooting](#troubleshooting)
 
-This guide takes you from an extracted Windows x64 package to a first stereo session and back to the original game installation. The screenshots show the Windows app with fictional games and a sample inspection result.
+Windows and Linux share the **Library**, **Play** and **Profiles** views. Launch and session controls depend on the host and the selected player.
 
 ## 1. Prepare the game and runtime
 
-- Start with a game you own that runs normally on the desktop. Close it, back up its saves and use a separate save profile for testing. A copied installation can still write to your personal saves.
-- Install the x64 Visual C++ runtime and configure your VR runtime. For a 32-bit IL2CPP game, also install the x86 Visual C++ runtime and check that your VR runtime supports 32-bit applications. For the most exercised route, start SteamVR and check that it recognizes the headset.
-- Extract the entire Windows x64 ZIP from [Releases](https://github.com/JakeGreen2145/UGEVR/releases) to a writable folder outside the game. If there is no suitable ZIP, use the [package build instructions](development-distribution.md#windows-user-release). The self-contained ZIP includes the .NET 10 Desktop Runtime. A framework-dependent build requires that runtime separately.
-- Start `controller\UGEVR.Frontend.exe` from the extracted folder. Keep the other files alongside it until the session ends. For standalone Steam Frame use the [SteamOS guide](steam-frame.md).
+Use a game you own that runs normally on the desktop. Close it and back up your saves. A copied installation can still write to your personal saves.
+
+- **Windows** — Install the Visual C++ runtime and configure your VR runtime. Extract a trusted [Windows release](https://github.com/JakeGreen2145/UGEVR/releases) outside the game folder and open `controller/UGEVR.Frontend.exe`. The [self-contained release](development-distribution.md#windows-user-release) includes .NET 10.
+- **Linux** — Install the Windows version of the game with Steam, select Proton and run the game once to initialize its prefix. Follow the [Linux setup instructions](linux-proton.md) to prepare your VR runtime and extract the correct package. Run `./bin/ugevr-steamos-app.sh`.
+
+The app opens in a dedicated window or the default browser. Keep the local URL private. Use **Quit** to shut down the desktop host.
 
 ## 2. Choose the Unity player
 
-![Library with search, store filters, Add game and sample Steam tiles](images/desktop-library.png)
+The app opens in **Library**. Select a cover to check the game and open its detail screen. **Back to Library** returns to your search, filters and scroll position. Both platforms discover Steam games. Windows can also discover Epic, GOG and Xbox games.
 
-In **Library**, search by name or filter by store. Select a tile to open **Play**. Selecting a game starts inspection without launching it.
-
-If the game is missing, choose **Add game** and select the actual player, for example `Example.exe` beside `Example_Data` and `UnityPlayer.dll`. Avoid store shortcuts and launcher executables. Use **Switch game** to return to the library.
-
-| Status | What to do |
-| --- | --- |
-| Detected | Select the tile so UGEVR can inspect the files. |
-| Ready for review | Open **Details** to confirm the executable and adapter. Runtime support still needs a launch check. |
-| Needs attention | Read the reason in **Details**. Check the path, file permissions and installed loader before retrying. |
-
-A Mono candidate uses the managed injector. The [experimental IL2CPP route](installed-player-inspection.md#experimental-native-il2cpp-sessions) requires an eligible build and a matching native payload. The desktop launcher requests D3D11 for that route. Keep conflicting loaders intact and try a clean installation instead.
+If the game is missing, expand the manual entry below the library, paste the absolute path to the player and choose **Add Game**. Look for an executable beside a matching `*_Data` folder and `UnityPlayer.dll`. Avoid store shortcuts and launcher executables.
 
 ## 3. Review and launch
 
-![Play screen with Launch in VR, Details, profile selection, turning and movement options](images/desktop-play.png)
-
-1. Start with **Personal + defaults** and leave the comfort options at **Game default**. Choose **View settings** to see what the selected profile supplies.
-2. Select **Launch in VR**. Check the game, profile and runtime in the review. Use **Show Details** to inspect paths and temporary setup. Cancel if the selected build or destination is wrong.
-3. For temporary deployment, confirm **Set up and launch in VR**. A prepared installation can offer **Launch in VR** instead. Leave the package and game files in place while playing.
-4. Watch the session bar. **VR connected** means the runtime is ready and waiting for stereo submissions. **VR rendering** means the active session has reported a submitted pair. Check that both eyes display the correct view and that head movement is comfortable before continuing.
+1. Check the executable, detected backend and setup details. **Re-check setup** repeats the checks without launching the game or installing files. Read any preflight messages before proceeding. Leave conflicting loaders intact and use a clean game installation instead.
+2. On Windows, choose **Launch in VR** and review the profile and proposed temporary setup. Cancel if the game or destination is wrong. The [experimental IL2CPP route](installed-player-inspection.md#experimental-native-il2cpp-sessions) requires a matching native payload.
+3. On Linux, check the Proton and VR runtime options before choosing **Launch in VR** for one session. UGEVR restores temporary files after exit. To launch from Steam in future, **Enable VR in Steam** installs files and edits Steam launch options. Read the [Proton guide](linux-proton.md) before making this persistent change.
+4. Keep the package and game files in place. Submitted stereo pairs mean that the game reported frames. Check both eyes and head tracking on the headset before continuing.
 
 ## 4. Change a profile
 
-![Profiles showing the selected launch profile, editing tools and live and restart-only settings](images/desktop-profiles.png)
+On the game screen, choose **Default**, **Seated** (+15 cm) or **Standing** (−5 cm) under **Launch profile**. These use the original camera or saved camera positions 1 and 2. Custom offsets take precedence. **Comfort** saves turning and movement reference separately for each game. On Linux, use **Launch in VR** with OpenVR for those settings. Persistent Steam launches and OpenXR use their own configuration.
 
-Open **Profiles** for the selected game. Choose **Add alternate** to try a separate setup, then **Edit profile**. Use **Review** to check the values and select the intended **Launch profile** before the next run.
+For additional settings, open **Profiles** and choose a category. Changes are saved per game. On Windows, **Review saved plan** checks which changes can be applied to a running session. Wait for the injector acknowledgment after approving a live change.
 
-- **World scale, camera slot and tilt** can be live settings. Wait for confirmation from the running game. A saved value alone applies to a future launch.
 - **Render scale, near clip and spectator mode** require a restart. If rendering is too slow, try lowering render scale one step and compare the same scene after restarting.
 - **Turning and movement reference** depend on compatible game input. For example, **Snap** changes turning in steps and **Head** makes movement relative to your view. These controls may be unavailable for the selected build.
-- **Import ZIP** opens a package for review. Check its target build and proposed changes. Use **Export shared** for shareable settings. See [profile packages](profile-packages.md) and [personal calibration](profiles.md).
+- For shared ZIP import, conversion and component review, use the [console commands](console-frontend.md#review-a-shared-package). See [profile packages](profile-packages.md) and [personal calibration](profiles.md).
 
 ## 5. Recenter, stop and clean up
 
-Use **Recenter** while looking forward. When available, **Session controls** offers more specific adjustments such as height and yaw. On the legacy Unity keyboard path, F8 toggles VR and F9 requests recentering.
+On Windows, choose **Recenter** while looking forward. Open **Session controls** for individual adjustments. **Turn off VR** leaves the game running. Use **Resume VR** when offered. **Agent Studio** connects to the active Windows session. Starting a provider can send game context and chat to that provider and incur charges. Review any eye capture before including it in a message.
 
-**Turn off VR** leaves the game running. Use **Resume VR** when offered. **Stop** requests that the game exit, so save your progress first. You can also exit normally from the game.
-
-Wait for cleanup before moving files or starting another session. Temporary setup restores unchanged files it owns. A persistent installation has a [separate removal procedure](persistent-installation.md).
+Save your progress before choosing **Stop Session** or exiting the game normally. Wait for cleanup before moving files or starting another session. Temporary setup restores unchanged files it owns. A persistent installation has a [separate removal procedure](persistent-installation.md).
 
 ## Troubleshooting
 
 | Symptom | Next step |
 | --- | --- |
-| Preflight refused | Correct the reported condition. **Retry preflight** inspects the game again and opens a fresh review. |
-| Connected but no stereo | Check runtime readiness and **Details**. A menu may use a different camera. Stop if either eye stays blank or tracking is wrong. |
-| A VR command was cancelled | If offered, choose **Turn VR off to recover** before resuming. |
+| Preflight refused | Correct the reported condition. Choose **Re-check** to inspect the game again. |
+| Connected but no stereo | Check runtime readiness and the status on **Play**. A menu may use a different camera. Stop if either eye stays blank or tracking is wrong. |
+| A VR command was cancelled | If offered, choose **Turn off VR to recover** before resuming. |
 | Temporary setup needs recovery | Close the game. Keep the original session directory and deployment receipt. Follow [deployment recovery](session-deployment.md) before relaunching. Preserve any files changed outside UGEVR. |
 | A problem persists | Use **Export support bundle** when available. Review the contents for private paths and follow the [reporting guide](../CONTRIBUTING.md#report-a-compatibility-problem). |
 

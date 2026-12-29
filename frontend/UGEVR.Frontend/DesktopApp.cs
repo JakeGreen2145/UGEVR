@@ -10,7 +10,7 @@ using UGEVR.Controller;
 
 namespace UGEVR.Frontend;
 
-internal sealed class SteamOsApp : IDisposable
+internal sealed class DesktopApp : IDisposable
 {
     const int MaxRequestBytes = 256 * 1024;
     static readonly JsonSerializerOptions JsonOptions = new()
@@ -19,7 +19,8 @@ internal sealed class SteamOsApp : IDisposable
         WriteIndented = false
     };
 
-    readonly SteamOsGameManager manager;
+    readonly DesktopGameManager manager;
+    readonly DesktopAgent agent = new();
     readonly TcpListener listener;
     readonly string token;
     readonly CancellationTokenSource lifetime = new();
@@ -29,7 +30,7 @@ internal sealed class SteamOsApp : IDisposable
     internal string Token => token;
     internal string Url => $"http://127.0.0.1:{Port}/?token={token}";
 
-    internal SteamOsApp(SteamOsGameManager manager, int port = 0)
+    internal DesktopApp(DesktopGameManager manager, int port = 0)
     {
         this.manager = manager;
         token = Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(16));
@@ -89,13 +90,13 @@ internal sealed class SteamOsApp : IDisposable
                     Console.WriteLine("UGEVR.Frontend [app|steamos-app] [--no-open] [--port N] [--steam-root DIR] [--data-root DIR] [--payload-root DIR] [--host-arch x64|arm64] [--add-to-steam]");
                     return 0;
                 default:
-                    throw new ArgumentException($"Unknown SteamOS app option: {args[i]}");
+                    throw new ArgumentException($"Unknown desktop option: {args[i]}");
             }
         }
 
         dataRoot ??= Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR");
         payloadRoot ??= AppContext.BaseDirectory;
-        var manager = new SteamOsGameManager(dataRoot, payloadRoot, steamRoot, hostArch);
+        var manager = new DesktopGameManager(dataRoot, payloadRoot, steamRoot, hostArch);
 
         if (addToSteamOnly)
         {
@@ -104,9 +105,9 @@ internal sealed class SteamOsApp : IDisposable
             return 0;
         }
 
-        using var app = new SteamOsApp(manager, port);
+        using var app = new DesktopApp(manager, port);
         app.Start();
-        Console.WriteLine($"UGEVR SteamOS App running at {app.Url}");
+        Console.WriteLine($"UGEVR Desktop running at {app.Url}");
 
         ConsoleCancelEventHandler cancelHandler = (_, e) =>
         {
@@ -150,6 +151,30 @@ internal sealed class SteamOsApp : IDisposable
 
     static Process? TryOpenAppWindow(string url, string profileDir)
     {
+        if (OperatingSystem.IsWindows())
+        {
+            foreach (var location in new[] { Environment.SpecialFolder.ProgramFilesX86,
+                Environment.SpecialFolder.ProgramFiles, Environment.SpecialFolder.LocalApplicationData })
+            {
+                string root = Environment.GetFolderPath(location);
+                if (string.IsNullOrEmpty(root)) continue;
+                foreach (var relative in new[] { @"Microsoft\Edge\Application\msedge.exe", @"Google\Chrome\Application\chrome.exe" })
+                {
+                    string browser = Path.Combine(root, relative);
+                    if (!File.Exists(browser)) continue;
+                    try
+                    {
+                        var start = new ProcessStartInfo(browser) { UseShellExecute = false };
+                        start.ArgumentList.Add("--app=" + url);
+                        start.ArgumentList.Add("--user-data-dir=" + profileDir);
+                        start.ArgumentList.Add("--no-first-run");
+                        start.ArgumentList.Add("--window-size=1180,740");
+                        if (Process.Start(start) is { } process) return process;
+                    }
+                    catch (System.ComponentModel.Win32Exception) { }
+                }
+            }
+        }
         if (!OperatingSystem.IsLinux())
         {
             try
@@ -362,7 +387,7 @@ internal sealed class SteamOsApp : IDisposable
 
         if (req.Method == "GET" && req.Path == "/icon.svg")
         {
-            await WriteBytesAsync(stream, 200, "image/svg+xml; charset=utf-8", Encoding.UTF8.GetBytes(SteamOsAppUi.SvgIcon), ct);
+            await WriteBytesAsync(stream, 200, "image/svg+xml; charset=utf-8", Encoding.UTF8.GetBytes(DesktopAppUi.SvgIcon), ct);
             return;
         }
 
@@ -373,7 +398,7 @@ internal sealed class SteamOsApp : IDisposable
                 await WriteJsonAsync(stream, 403, new { error = "Missing or invalid session token." }, ct);
                 return;
             }
-            string html = SteamOsAppUi.RenderHtml(token);
+            string html = DesktopAppUi.RenderHtml(token);
             await WriteBytesAsync(stream, 200, "text/html; charset=utf-8", Encoding.UTF8.GetBytes(html), ct);
             return;
         }
@@ -393,7 +418,17 @@ internal sealed class SteamOsApp : IDisposable
             }
             if (req.Method == "GET" && req.Path == "/api/session")
             {
-                await WriteJsonAsync(stream, 200, manager.GetSessionStatus(), ct);
+                var status = manager.Windows != null ? await manager.Windows.StatusAsync() : manager.GetSessionStatus();
+                agent.RetainOnly(manager.Windows?.ActiveRun);
+                await WriteJsonAsync(stream, 200, status, ct);
+                return;
+            }
+            if (manager.Windows != null && req.Method == "GET" && req.Path is "/api/agent" or "/api/agent/eye")
+            {
+                var target = manager.Windows.AgentTarget(req.Query.GetValueOrDefault("run_id", ""));
+                if (req.Path == "/api/agent/eye")
+                    await WriteBytesAsync(stream, 200, "image/png", DesktopAgent.ReadEye(target), ct);
+                else await WriteJsonAsync(stream, 200, agent.Snapshot(target), ct);
                 return;
             }
             if (req.Method == "GET" && req.Path.StartsWith("/api/artwork/", StringComparison.Ordinal))
@@ -404,21 +439,21 @@ internal sealed class SteamOsApp : IDisposable
                     await WriteJsonAsync(stream, 400, new { error = "Invalid App ID." }, ct);
                     return;
                 }
-                string? artPath = manager.FindArtworkPath(manager.ResolveSteamRoot(), appId);
+                string? artPath = manager.FindArtworkPath(manager.ResolveSteamRoot(), appId, req.Query.GetValueOrDefault("kind") == "banner");
                 if (artPath == null)
                 {
                     await WriteJsonAsync(stream, 404, new { error = "Artwork not found." }, ct);
                     return;
                 }
                 string mime = artPath.EndsWith(".png", StringComparison.OrdinalIgnoreCase) ? "image/png" : "image/jpeg";
-                await WriteBytesAsync(stream, 200, mime, await File.ReadAllBytesAsync(artPath, ct), ct);
+                await WriteBytesAsync(stream, 200, mime, SteamTileArtwork.Read(artPath) ?? throw new IOException("Artwork changed."), ct);
                 return;
             }
             if (req.Method == "GET" && req.Path.StartsWith("/api/game/", StringComparison.Ordinal) && req.Path.EndsWith("/inspect", StringComparison.Ordinal))
             {
                 string gameId = Uri.UnescapeDataString(req.Path["/api/game/".Length..^"/inspect".Length]);
                 var opts = ParseQueryOptions(req.Query);
-                await WriteJsonAsync(stream, 200, manager.InspectGame(gameId, opts), ct);
+                await WriteJsonAsync(stream, 200, await manager.InspectGame(gameId, opts), ct);
                 return;
             }
             if (req.Method == "GET" && req.Path.StartsWith("/api/profile/", StringComparison.Ordinal))
@@ -435,6 +470,14 @@ internal sealed class SteamOsApp : IDisposable
                     : JsonDocument.Parse(req.Body);
                 var body = doc.RootElement;
 
+                if (manager.Windows != null && req.Path == "/api/agent")
+                {
+                    var target = manager.Windows.AgentTarget(RequiredString(body, "run_id"));
+                    agent.Action(target, RequiredString(body, "operation"), OptionalString(body, "provider"),
+                        OptionalString(body, "message"), OptionalBool(body, "include_eyes") == true);
+                    await WriteJsonAsync(stream, 200, new { ok = true }, ct);
+                    return;
+                }
                 if (req.Path == "/api/library/select")
                 {
                     manager.SelectGame(RequiredString(body, "game_id"));
@@ -465,7 +508,18 @@ internal sealed class SteamOsApp : IDisposable
                 }
                 if (req.Path == "/api/launch")
                 {
-                    var res = manager.LaunchDirect(RequiredString(body, "game_id"), ParseBodyOptions(body));
+                    string gameId = RequiredString(body, "game_id");
+                    var res = manager.Windows != null
+                        ? await manager.Windows.LaunchAsync(manager.FindGame(gameId) ?? throw new KeyNotFoundException("Unknown game."),
+                            RequiredString(body, "review_id"), OptionalBool(body, "quick_settings") == true)
+                        : manager.LaunchDirect(gameId, ParseBodyOptions(body));
+                    await WriteJsonAsync(stream, 200, res, ct);
+                    return;
+                }
+                if (manager.Windows != null && req.Path is "/api/session/stop" or "/api/session/command")
+                {
+                    string operation = req.Path == "/api/session/stop" ? "stop" : RequiredString(body, "operation");
+                    var res = await manager.Windows.CommandAsync(operation, RequiredString(body, "run_id"), OptionalString(body, "revision"), OptionalString(body, "digest"), OptionalString(body, "value"));
                     await WriteJsonAsync(stream, 200, res, ct);
                     return;
                 }
@@ -504,7 +558,7 @@ internal sealed class SteamOsApp : IDisposable
         {
             await WriteJsonAsync(stream, 404, new { error = e.Message }, ct);
         }
-        catch (Exception e) when (e is ArgumentException or FormatException or InvalidOperationException or IOException or UnauthorizedAccessException or JsonException)
+        catch (Exception e) when (e is ArgumentException or FormatException or InvalidOperationException or IOException or UnauthorizedAccessException or JsonException or System.ComponentModel.Win32Exception)
         {
             await WriteJsonAsync(stream, 400, new { error = e.Message }, ct);
         }
@@ -525,7 +579,7 @@ internal sealed class SteamOsApp : IDisposable
         obj.TryGetProperty(name, out var prop) && prop.ValueKind is JsonValueKind.True or JsonValueKind.False
             ? prop.GetBoolean() : null;
 
-    static SteamOsGameOptions ParseBodyOptions(JsonElement body) => new(
+    static ProtonGameOptions ParseBodyOptions(JsonElement body) => new(
         VrRuntime: OptionalString(body, "vr_runtime") ?? "openvr",
         GraphicsApi: OptionalString(body, "graphics_api") ?? "d3d11",
         Proton: OptionalString(body, "proton"),
@@ -535,7 +589,7 @@ internal sealed class SteamOsApp : IDisposable
         FexTsoEnabled: OptionalBool(body, "fex_tso_enabled"),
         RenderScale: OptionalString(body, "render_scale"));
 
-    static SteamOsGameOptions ParseQueryOptions(Dictionary<string, string> query)
+    static ProtonGameOptions ParseQueryOptions(Dictionary<string, string> query)
     {
         bool? fex = query.TryGetValue("fex_tso_enabled", out var rawFex) && bool.TryParse(rawFex, out var parsed) ? parsed : null;
         return new(
@@ -580,6 +634,7 @@ internal sealed class SteamOsApp : IDisposable
         RequestShutdown();
         try { listener.Stop(); } catch { }
         try { serverLoop?.Wait(1000); } catch { }
+        agent.Dispose();
         lifetime.Dispose();
     }
 }

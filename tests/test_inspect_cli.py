@@ -538,11 +538,20 @@ class Inspect(unittest.TestCase):
         write(self.root/'UGEVR/UgevrIl2CppStereoRuntime.dll', native(0x14c, dll=True))
         self.assertTrue(self.cli()['engine_adapter']['il2_cpp']['native_runtime_readiness']['stereo_runtime_dll_observed'])
 
-    def test_x86_mono_remains_unsupported(self):
+    def test_x86_mono_requires_distinct_loader_and_matching_runtime(self):
         write(self.exe, native(0x14c))
         self.mono(0x14c)
         self.core('wrappers')
-        self.assert_launch_refused('architecture_unsupported', 'Mono requires an x64 Windows player')
+        report = self.cli()
+        self.assertEqual(report['engine_adapter']['route'], 'mono_candidate')
+        self.assertTrue(report['engine_adapter']['launch_supported'])
+        self.assertEqual(report['loader']['intended_product'], 'BepInEx_win_x86_5.4.23.5')
+        self.assertEqual(report['startup_route'], 'unvalidated_x86_file_candidate')
+        write(self.root/'winhttp.dll', native(0x8664, dll=True))
+        self.assertFalse(self.cli()['engine_adapter']['launch_supported'])
+        (self.root/'winhttp.dll').unlink()
+        self.mono(0x8664)
+        self.assertEqual(self.cli()['engine_adapter']['route'], 'architecture_conflict')
 
     def test_il2cpp_mixed_player_architectures(self):
         for machine, other in ((0x14c, 0x8664), (0x8664, 0x14c)):

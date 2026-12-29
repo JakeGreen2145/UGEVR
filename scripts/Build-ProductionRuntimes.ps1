@@ -2,6 +2,7 @@
 [CmdletBinding()]
 param(
     [string]$OutputDirectory,
+    [switch]$IncludeMonoX86,
     [string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion
 )
 $ErrorActionPreference = 'Stop'
@@ -43,12 +44,13 @@ $modules = Get-Il2CppModules
 $outputFiles = @($abi.Keys) + @($modules.Values | ForEach-Object { $_.File }) +
     @('UgevrIl2CppProxy.dll', 'UgevrIl2CppPlayer.dll')
 $x86Files = 'UgevrIl2CppProxy.dll','UgevrIl2CppPlayer.dll',$modules.StereoRuntime.File,'UgevrUnityD3D12.dll','UGEVR.OpenXR.dll'
+$allowedX86Files = $x86Files + 'UnityVRRenderBridge.dll'
 $x86Destination = Join-Path $destination 'x86'
 if (Test-Path -LiteralPath $destination) {
     foreach ($entry in Get-ChildItem -LiteralPath $destination -Force) {
         if ($entry.Name -eq 'x86' -and $entry.PSIsContainer -and !($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             foreach ($file in Get-ChildItem -LiteralPath $entry.FullName -Force) {
-                if ($file.Name -notin $x86Files -or $file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                if ($file.Name -notin $allowedX86Files -or $file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
                     throw "Unexpected x86 runtime output entry: $file"
                 }
             }
@@ -182,9 +184,17 @@ try {
     $win32 = New-Item -ItemType Directory -Path 'x86'
     Push-Location $win32.FullName
     try {
+        if ($IncludeMonoX86) {
+            $bridge32 = $bridge | ForEach-Object {
+                if ((Split-Path $_ -Leaf) -eq 'openvr_api.lib') { "$repo\vendor\win32\openvr_api.lib" } else { $_ }
+            }
+            Build-Runtime 'UnityVRRenderBridge.dll' $bridge32 @('/EHs',"/I$repo\sdk\include","/I$repo\sdk\host")
+            Test-Runtime 'UnityVRRenderBridge.dll' $abi['UnityVRRenderBridge.dll']
+        }
         Build-PlayerRuntimes $win32.FullName "$repo\vendor\win32\openvr_api.lib"
     } finally { Pop-Location }
     [void][IO.Directory]::CreateDirectory($x86Destination)
+    if ($IncludeMonoX86) { $x86Files = $allowedX86Files }
     foreach ($name in $x86Files) { Copy-Item -LiteralPath "x86\$name" -Destination $x86Destination -Force }
     foreach ($name in $outputFiles) { Copy-Item -LiteralPath $name -Destination $destination -Force }
 } finally {

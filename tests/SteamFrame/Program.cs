@@ -145,6 +145,24 @@ Require(forward.ArgumentList.SequenceEqual(["-ugevrOpenXR", @"Z:\home\Trusted Lo
     "forward trusted Windows loader, preserve Linux runtime and separate reporting identity");
 Refuses(() => Host.ApplyFrameOpenXr(forward, "/home/invalid:mount/openxr_loader.dll", id), "reject ambiguous mounts");
 Refuses(() => Host.ApplyFrameOpenXr(forward, "/openxr_loader.dll", id), "reject root loader mount");
+var dredge = new Dictionary<string,string>(session)
+{
+    ["steam_app_id"] = "1562430", ["player_architecture"] = "x86",
+    ["executable_sha256"] = "64707769579ec19306dd3e0882ff518f781777b5c748c848165f089ff11e544e"
+};
+var quit = Status(id);
+quit["application_quit"] = "true";
+quit["engine_callback_state"] = "stopped";
+quit["engine_ready"] = quit["runtime_ready"] = quit["rendering_active"] = "false";
+quit["last_error"] = quit["initialization_error"] = "";
+quit["left_submit_error"] = quit["right_submit_error"] = "0";
+Require(Host.DredgeQuit(dredge, quit), "recognized DREDGE Unity quit after rendering");
+foreach (var (key, value) in new[] { ("application_quit", "false"), ("engine_callback_state", "running"),
+    ("last_error", "renderer failed"), ("left_submit_error", "1"), ("right_submit_error", "1"), ("submitted_pairs", "0") })
+    Require(!Host.DredgeQuit(dredge, new(quit) { [key] = value }), "preserve DREDGE failure with " + key);
+Require(!Host.DredgeQuit(new(dredge) { ["executable_sha256"] = "other" }, quit) &&
+    !Host.DredgeQuit(new(dredge) { ["steam_app_id"] = "1" }, quit), "preserve exit for other games and builds");
+
 var xrSession = new Dictionary<string, string> {
     ["run_id"] = id, ["requested_runtime"] = "openxr", ["requested_render_scale"] = "1", ["requested_render_preset"] = ""
 };
@@ -176,7 +194,7 @@ try
     var o = new Options(["--steam-root", root]);
     string sessionPath = OperatingSystem.IsLinux() ? root : "/home/steamos/Frame game";
     ProcessStartInfo Build() => Host.ProtonStart(o, Path.Join(root, "Game Name.exe"), "383870",
-        Path.Join(root, "compatdata"), sessionPath, session);
+        Path.Join(root, "compatdata"), sessionPath, session, Architecture.Arm64);
     var start = Build();
     Require(Path.GetFullPath(start.FileName) == Path.GetFullPath(entry) &&
         Path.GetFullPath(start.ArgumentList[2]) == Path.GetFullPath(Path.Join(proton, "proton"))
@@ -196,7 +214,7 @@ try
         string loader = Path.Join(root, "openxr_loader.dll");
         File.WriteAllText(loader, "test");
         var xrOptions = new Options(["--steam-root",root,"--vr-runtime","openxr","--openxr-loader",loader]);
-        var xr = Host.ProtonStart(xrOptions, Path.Join(root, "Game Name.exe"), "383870", compat, root, xrSession);
+        var xr = Host.ProtonStart(xrOptions, Path.Join(root, "Game Name.exe"), "383870", compat, root, xrSession, Architecture.Arm64);
         Require(xr.ArgumentList[^2] == "-ugevrOpenXR" && xr.ArgumentList[^1] == @"Z:" + loader.Replace('/', '\\') &&
             xr.Environment["UGEVR_FRAME_RUNTIME"] == "openxr" && xr.Environment["UGEVR_FRAME_OPENXR_ID"] == id &&
             !xr.Environment.ContainsKey("UGEVR_SESSION_ID") && !xr.Environment.ContainsKey("UGEVR_RENDER_SCALE"),
@@ -500,6 +518,21 @@ try
         x64Start.Environment["UGEVR_LINUX_HOST_ARCH"] == "x64" &&
         x64Start.Environment["UGEVR_LINUX_TRANSLATION_LAYER"] == "vkd3d-proton",
         "x64 desktop Linux D3D12/VKD3D-Proton launch selects Sniper + x64 Proton and strips ambient pollution");
+
+    string runtime4 = Directory.CreateDirectory(Path.Join(common, "SteamLinuxRuntime_4")).FullName;
+    File.WriteAllText(Path.Join(runtime4, "_v2-entry-point"), "#!/bin/sh\n");
+    var desktopProton = LinuxProton.InspectProtonDirectory(protonX64);
+    Refuses(() => LinuxProton.SelectSteamRuntime(new Options([]), steamRoot, Architecture.X64, true, desktopProton),
+        "do not guess between Sniper and Runtime 4 without a Proton dependency");
+    string toolManifest = Path.Join(protonX64, "toolmanifest.vdf");
+    File.WriteAllText(toolManifest, "\"require_tool_appid\" \"4183110\"\n");
+    File.WriteAllText(Path.Join(steamRoot, "steamapps/appmanifest_4183110.acf"), "\"installdir\"\t\"SteamLinuxRuntime_4\"\n");
+    Require(LinuxProton.SelectSteamRuntime(new Options([]), steamRoot, Architecture.X64, true, desktopProton).Path == runtime4,
+        "select Runtime 4 from Proton's Steam dependency when Sniper is also installed");
+    Require(LinuxProton.SelectSteamRuntime(new Options(["--runtime", runtimeSniper]), steamRoot, Architecture.X64, true, desktopProton).Path == runtimeSniper,
+        "explicit runtime overrides Proton's Steam dependency");
+    File.Delete(toolManifest);
+    Directory.Delete(runtime4, true);
 
     var arm64Start = Host.ProtonStart(
         new Options(["--steam-root", steamRoot, "--fex-tso-enabled", "false"]),
@@ -937,6 +970,15 @@ try
         !il2cppArmStart.Environment.ContainsKey("FEX_MONOHACKS") &&
         !il2cppArmStart.ArgumentList.Contains("-ugevrRuntimePacing"),
         "ProtonStart configures x86 IL2CPP OpenVR with version=n,b, UGEVR_IL2CPP_STEREO=1, and no Mono-only flags");
+
+    var mono32Session = new Dictionary<string, string>(session) { ["player_architecture"] = "x86" };
+    var mono32Start = Host.ProtonStart(new Options(["--steam-root", steamRoot, "--proton", protonX64, "--runtime", runtimeSniper]),
+        Path.Join(lpRoot, "Game.exe"), "383870", compatWin64, "/home/user/session", mono32Session,
+        hostArchitecture: Architecture.X64, environment: x64Env);
+    Require(mono32Start.Environment["UGEVR_HIDDEN_AREA_MESH"] == "0" &&
+        !il2cppArmStart.Environment.ContainsKey("UGEVR_HIDDEN_AREA_MESH") &&
+        !x64Start.Environment.ContainsKey("UGEVR_HIDDEN_AREA_MESH"),
+        "disable hidden-area mesh queries only for 32-bit Mono on Proton");
 
     // StageFrameD3D12Plugin stages x86 UgevrUnityD3D12.dll into <Game>_Data/Plugins/x86
     string stageX86 = Directory.CreateDirectory(Path.Join(lpRoot, "stage-x86")).FullName;

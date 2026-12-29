@@ -1,224 +1,155 @@
 using System.Diagnostics;
-using System.Reflection;
+using System.Net.Http.Json;
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using UGEVR.Controller;
 
 static class DesktopLaunchLifecycle
 {
-    [STAThread]
-    static int Main(string[] args)
+    sealed class App : IAsyncDisposable
+    {
+        readonly Process process;
+        readonly HttpClient client = new() { Timeout = TimeSpan.FromSeconds(70) };
+
+        internal App(string controller, string data)
+        {
+            var start = new ProcessStartInfo(Path.Combine(controller, "UGEVR.Frontend.exe"))
+                { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
+            foreach (string arg in new[] { "desktop", "--no-open", "--data-root", data, "--steam-root", Path.Combine(data, "empty-steam") })
+                start.ArgumentList.Add(arg);
+            process = Process.Start(start)!;
+            string line = process.StandardOutput.ReadLine() ?? throw new IOException("Desktop did not start.");
+            var uri = new Uri(line.Split(' ')[^1]);
+            client.BaseAddress = uri;
+            client.DefaultRequestHeaders.Add("X-UGEVR-Token", uri.Query["?token=".Length..]);
+            _ = process.StandardOutput.ReadToEndAsync();
+        }
+
+        internal Task<JsonElement> Get(string path) => client.GetFromJsonAsync<JsonElement>("/api/" + path);
+
+        internal async Task<JsonElement> Post(string path, object value, bool expectSuccess = true)
+        {
+            using var body = new StringContent(JsonSerializer.Serialize(value), Encoding.UTF8, "application/json");
+            using var response = await client.PostAsync("/api/" + path, body);
+            if (response.IsSuccessStatusCode != expectSuccess)
+                throw new IOException(path + " failed " + await response.Content.ReadAsStringAsync());
+            return await response.Content.ReadFromJsonAsync<JsonElement>();
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            try
+            {
+                if (!process.HasExited) await Post("quit", new { });
+                await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
+            }
+            finally
+            {
+                if (!process.HasExited) process.Kill();
+                process.Dispose();
+                client.Dispose();
+            }
+        }
+    }
+
+    static async Task Main(string[] args)
     {
         var controller = Path.GetFullPath(args[0]);
         var data = Path.GetFullPath(args[1]);
         var player = Path.GetFullPath(args[2]);
-        Environment.SetEnvironmentVariable("UGEVR_STEAM_ROOT", Path.Combine(data, "empty-steam"));
-        // Host the shipped form on an STA with an isolated library. Its normal
-        // launch delegate resolves the controller and payload beside the DLL.
-        AppContext.SetData("APP_CONTEXT_BASE_DIRECTORY", controller + Path.DirectorySeparatorChar);
-        Assembly.LoadFrom(Path.Combine(controller, "UGEVR.Controller.dll"));
-        var frontend = Assembly.LoadFrom(Path.Combine(controller, "UGEVR.Frontend.dll"));
-        var type = frontend.GetType("UGEVR.Frontend.Program+DesktopLibrary", throwOnError: true)!;
-        Form OpenLibrary() => (Form)Activator.CreateInstance(type, BindingFlags.Instance | BindingFlags.NonPublic,
-            null, [data], null)!;
-
-        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.ThrowException);
-        Application.EnableVisualStyles();
-        Application.SetCompatibleTextRenderingDefault(false);
-        Exception? failure = null;
-        bool completed = false;
-        using var form = OpenLibrary();
-        form.Shown += async (_, _) =>
-        {
-            try
-            {
-                await Exercise(form, data, player, OpenLibrary);
-                completed = true;
-            }
-            catch (Exception error) { failure = error; }
-            finally
-            {
-                foreach (var dialog in form.OwnedForms) dialog.Close();
-                form.Close();
-            }
-        };
-        Application.Run(form);
-        if (!completed)
-        {
-            // Even a controller still starting its child will see this marker.
-            var sessions = Path.Combine(data, "sessions");
-            Directory.CreateDirectory(sessions);
-            File.WriteAllText(Path.Combine(sessions, "fixture-abort"), "");
-            Console.Error.WriteLine(failure?.ToString() ?? "Library closed before the lifecycle completed.");
-            return 1;
-        }
-        Console.WriteLine("PASS packaged desktop lifecycle with simulated injector heartbeats. No Unity, SteamVR or headset.");
-        return 0;
-    }
-
-    static async Task Exercise(Form library, string data, string player, Func<Form> openLibrary)
-    {
         var sessions = Path.Combine(data, "sessions");
-        var executable = Path.Combine(player, "Example.exe");
         var original = Inventory(player);
-        var launch = ButtonNamed(library, "Launch in VR");
-        string units = "2";
-        Check(!launch.Enabled, "no initial selection");
-        async Task Review(Button button, bool approve)
-        {
-            Check(button.Enabled, "review is available");
-            library.BeginInvoke(button.PerformClick);
-            await Until(library, () => library.OwnedForms.Length == 1, "open review");
-            var review = library.OwnedForms.Single();
-            Check(review.Text == "Launch in VR" && HasLabel(review, executable) &&
-                HasLabel(review, "Temporary setup for this launch"), "review identifies game and temporary setup");
-            var setting = Controls(review).OfType<TextBox>().Single(box => box.AccessibleName == "Tracking.UnitsPerMeter");
-            Check(setting.Text.Split(' ', StringSplitOptions.RemoveEmptyEntries).SequenceEqual(["Tracking.UnitsPerMeter", "Next", "launch:", units, "(personal)"]),
-                "saved personal value appears before approval");
-            ButtonNamed(review, approve ? "Set up and launch in VR" : "Cancel").PerformClick();
-        }
-
-        ButtonNamed(library, "Example").PerformClick();
-        await Until(library, () => launch.Enabled, "select the saved game");
-        await Review(launch, false);
-        await Until(library, () => launch.Enabled && HasLabel(library, "Launch cancelled"), "cancel");
-        using var saved = JsonDocument.Parse(File.ReadAllText(Path.Combine(data, "Frontend", "library.json")));
-        Check(saved.RootElement.GetProperty("Selected").GetString() == executable, "tile selection persisted");
-        Check(!Directory.Exists(sessions) && original.SequenceEqual(Inventory(player)), "cancel leaves player and sessions untouched");
-
-        var directories = new HashSet<string>();
-        async Task<string> StartPlayer()
-        {
-            await Review(launch, true);
-            await Until(library, () => Directory.Exists(sessions) && Directory.GetDirectories(sessions)
-                .Any(path => !directories.Contains(path) && File.Exists(Path.Combine(path, "injector-status.yaml"))), "first heartbeat");
-            var directory = Directory.GetDirectories(sessions).Single(path => !directories.Contains(path));
-            directories.Add(directory);
-            return directory;
-        }
-
-        async Task ExitPlayer(string directory)
-        {
-            File.WriteAllText(Path.Combine(directory, "fixture-exit"), "");
-            await Until(library, () => launch.Enabled && HasLabel(library, "Temporary setup restored"), "exit and restoration");
-            Check(original.SequenceEqual(Inventory(player)) && HasLabel(library, "No VR session") &&
-                !Controls(library).OfType<Button>().Any(b => b.Visible && b.Text is "Turn off VR" or "Resume VR"),
-                "game tree and save restored, live controls cleared");
-        }
-
-        var early = await StartPlayer();
-        await ExitPlayer(early);
-        Check(HasLabel(library, "VR rendering was never confirmed"), "exit before the first submission remains visible after cleanup");
-        var runs = new HashSet<string> { FlatYaml.Read(Path.Combine(early, "session.yaml"))["run_id"] };
-        for (int attempt = 1; attempt <= 2; attempt++)
-        {
-            var directory = await StartPlayer();
-            using var reopened = openLibrary();
-            reopened.Show();
-            await Until(reopened, () => HasLabel(reopened, "VR connected"), "runtime ready before first stereo submission");
-            Check(!ButtonNamed(reopened, "Launch in VR").Enabled && !Rendering(reopened) &&
-                HasLabel(library, "Starting the game") && !launch.Enabled,
-                "both windows wait for stereo submissions and block duplicate launches");
-            File.WriteAllText(Path.Combine(directory, "fixture-render"), "");
-            await Until(library, () => Rendering(library), "fresh rendering and live controls");
-            await Until(reopened, () => Rendering(reopened), "rediscover active game after reopening");
-            reopened.Close();
-            Check(!launch.Enabled, "no duplicate launch while playing");
-            var receipt = Path.Combine(directory, "session.yaml");
-            var active = FlatYaml.Read(receipt);
-            var heartbeat = FlatYaml.Read(Path.Combine(directory, "injector-status.yaml"));
-            Check(runs.Add(active["run_id"]) && active["executable"] == executable &&
-                active["state"] == "active" && active["owned_process"] == "true" &&
-                active["prepared_mode"] == "false" && active["cleanup_complete"] == "false" &&
-                active["adapter_route"] == "mono_candidate" && active["profile_game_id"] == "steam:100" &&
-                active["profile_personal_revision"] == attempt.ToString() && active["requested_Tracking_UnitsPerMeter"] == units,
-                $"run {attempt} has a new owned session and the reviewed profile");
-            Check(heartbeat["run_id"] == active["run_id"] && heartbeat["process_id"] == active["process_id"] &&
-                heartbeat["Tracking_UnitsPerMeter"] == units && heartbeat["rendering_active"] == "true" &&
-                ulong.Parse(heartbeat["submitted_pairs"]) > 0, "synthetic player reports the requested startup value and pairs");
-            Check(File.Exists(Path.Combine(player, "BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll")) &&
-                File.Exists(Path.Combine(player, "winhttp.dll")), "temporary deployment is present during play");
-            if (attempt == 1)
-            {
-                await ApplySavedUnits(library, data, directory);
-                units = "3";
-            }
-            await ExitPlayer(directory);
-            Check(!HasLabel(library, "VR rendering was never confirmed"), "successful launch clears the early-exit warning");
-            var stopped = FlatYaml.Read(receipt);
-            Check(stopped["run_id"] == active["run_id"] && stopped["state"] == "stopped" &&
-                stopped["exit_code"] == "0" && stopped["cleanup_complete"] == "true" && stopped["deployment_restored"] == "true" &&
-                File.ReadLines(Path.Combine(directory, "deployment-receipt.yaml")).Contains("state: \"restored\""),
-                "supervisor and deployment receipts agree on restoration");
-        }
-    }
-
-    static async Task ApplySavedUnits(Form library, string data, string directory)
-    {
-        var start = new ProcessStartInfo(Path.Combine(AppContext.BaseDirectory, "UGEVR.Controller.exe"))
-            { UseShellExecute = false, CreateNoWindow = true };
-        foreach (var arg in new[] { "profile", "save", "--storage-root", Path.Combine(data, "profiles"),
-            "--game-id", "steam:100", "--scope", "personal", "--expected-revision", "1",
-            "--setting", "Tracking.UnitsPerMeter", "--value", "3" }) start.ArgumentList.Add(arg);
-        using var save = Process.Start(start)!;
-        await save.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
-        Check(save.ExitCode == 0, "stage a saved live change on the running game");
-        library.BeginInvoke(ButtonNamed(library, "Edit profile").PerformClick);
-        await Until(library, () => library.OwnedForms.Length == 1, "open profile editor");
-        var editor = library.OwnedForms.Single();
+        const string inspect = "game/steam:100/inspect";
+        const string game = "steam:100";
+        await using var app = new App(controller, data);
         try
         {
-            var review = ButtonNamed(editor, "&Review saved plan");
-            foreach (bool approve in new[] { false, true })
+            await app.Post("library/select", new { game_id = game });
+            var review = await app.Get(inspect);
+            Check(review.GetProperty("executable").GetString() == Path.Combine(player, "Example.exe") &&
+                review.GetProperty("temporary_setup").GetBoolean(), "review identifies player and temporary setup");
+            await app.Post("launch", new { game_id = game, review_id = "unreviewed" }, false);
+            Check(!Directory.Exists(sessions) && original.SequenceEqual(Inventory(player)), "invalid review never writes game files");
+
+            var directories = new HashSet<string>();
+            var runs = new HashSet<string>();
+            for (int attempt = 0; attempt <= 2; attempt++)
             {
-                review.PerformClick();
-                await Until(editor, () => editor.OwnedForms.Length == 1 || review.Enabled, "review live plan");
-                if (editor.OwnedForms.Length != 1)
-                    throw new InvalidOperationException(string.Join(" | ", Controls(editor).OfType<Label>().Select(l => l.Text)));
-                var prompt = editor.OwnedForms.Single();
-                Check(HasLabel(prompt, "Game units per meter: 2 → 3"), "review compares the running value with the saved value");
-                ButtonNamed(prompt, approve ? "Apply live" : "Cancel").PerformClick();
-                await Until(editor, () => review.Enabled, "complete live review");
-                if (!approve)
-                    Check(!File.Exists(Path.Combine(directory, "command.txt")), "cancel sends no live command");
-                else
+                string units = attempt == 2 ? "3" : "2";
+                review = await app.Get(inspect);
+                Check(review.GetProperty("settings").EnumerateArray().Any(s =>
+                    s.GetProperty("name").GetString() == "Tracking.UnitsPerMeter" && s.GetProperty("value").GetString() == units),
+                    "personal setting appears before approval");
+                var launch = app.Post("launch", new { game_id = game, review_id = review.GetProperty("review_id").GetString() }, attempt != 0);
+                await Until(() => Directory.Exists(sessions) && Directory.GetDirectories(sessions)
+                    .Any(d => !directories.Contains(d) && File.Exists(Path.Combine(d, "injector-status.yaml"))));
+                var dir = Directory.GetDirectories(sessions).Single(d => directories.Add(d));
+                var receipt = Path.Combine(dir, "session.yaml");
+                var heartbeat = Path.Combine(dir, "injector-status.yaml");
+                if (attempt != 0)
                 {
-                    var sample = FlatYaml.Read(Path.Combine(directory, "injector-status.yaml"));
-                    Check((HasLabel(editor, "Injector acknowledged the saved changes at revision 1") ||
-                           Controls(editor).OfType<TextBox>().Any(t => t.Visible && t.Text.Contains("Injector acknowledged the saved changes at revision 1"))) &&
-                        sample["acknowledged_revision"] == "1" && sample["tracking_revision"] == "1" &&
-                        sample["Tracking_UnitsPerMeter"] == "2" && sample["live_Tracking_UnitsPerMeter"] == "3",
-                        "the injector acknowledged the approved value exactly once");
+                    await using var reopened = new App(controller, data);
+                    var blocked = await reopened.Get(inspect);
+                    Check(!blocked.GetProperty("preflight_ready").GetBoolean(), "reopened desktop blocks duplicate launch");
+                    File.WriteAllText(Path.Combine(dir, "fixture-render"), "");
+                    await launch;
+                    await Until(() => FlatYaml.Read(receipt).GetValueOrDefault("state") == "active");
+                    var active = FlatYaml.Read(receipt);
+                    string run = active["run_id"];
+                    Check(runs.Add(run) && active["owned_process"] == "true" && active["prepared_mode"] == "false" &&
+                        active["profile_game_id"] == game && active["requested_Tracking_UnitsPerMeter"] == units,
+                        "fresh session uses the approved game and profile");
+                    Check(File.Exists(Path.Combine(player, "winhttp.dll")) &&
+                        File.Exists(Path.Combine(player, "BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll")),
+                        "temporary deployment is present during play");
+                    foreach (var window in new[] { app, reopened })
+                    {
+                        var status = await window.Get("session");
+                        Check(status.GetProperty("submitted_pairs").GetUInt64() > 0 &&
+                            status.GetProperty("run_id").GetString() == run, "both windows observe matching stereo submissions");
+                    }
+                    if (attempt == 1)
+                    {
+                        await app.Post("profile/" + game, new { setting = "Tracking.UnitsPerMeter", value = "3" });
+                        var plan = await app.Post("session/command", new { operation = "preview", run_id = run, revision = "0" });
+                        Check(plan.GetProperty("changes").GetString()!.Contains("2 → 3") && !File.Exists(Path.Combine(dir, "command.txt")),
+                            "preview compares values without applying them");
+                        await app.Post("session/command", new { operation = "apply", run_id = run,
+                            revision = "0", digest = plan.GetProperty("digest").GetString() });
+                        var sample = FlatYaml.Read(heartbeat);
+                        Check(sample["acknowledged_revision"] == "1" && sample["live_Tracking_UnitsPerMeter"] == "3",
+                            "one live change is acknowledged");
+                    }
                 }
+                File.WriteAllText(Path.Combine(dir, "fixture-exit"), "");
+                await launch;
+                await Until(() => FlatYaml.Read(receipt).GetValueOrDefault("cleanup_complete") == "true");
+                Check(FlatYaml.Read(receipt)["deployment_restored"] == "true" && original.SequenceEqual(Inventory(player)),
+                    "supervisor restores the original player and save");
             }
         }
-        finally { editor.Close(); }
+        catch
+        {
+            Directory.CreateDirectory(sessions);
+            File.WriteAllText(Path.Combine(sessions, "fixture-abort"), "");
+            throw;
+        }
+    }
+
+    static async Task Until(Func<bool> ready)
+    {
+        var elapsed = Stopwatch.StartNew();
+        while (!ready())
+        {
+            if (elapsed.Elapsed > TimeSpan.FromSeconds(55)) throw new TimeoutException("Waiting for the synthetic player.");
+            await Task.Delay(75);
+        }
     }
 
     static string[] Inventory(string root) => Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories)
         .Order().Select(path => Path.GetRelativePath(root, path) + (Directory.Exists(path) ? "/" :
             ":" + Convert.ToHexString(SHA256.HashData(File.ReadAllBytes(path))))).ToArray();
-
-    static IEnumerable<Control> Controls(Control parent) =>
-        parent.Controls.Cast<Control>().SelectMany(child => Controls(child).Prepend(child));
-
-    static Button ButtonNamed(Form form, string name) => Controls(form).OfType<Button>().Single(b => b.Text == name);
-
-    static bool HasLabel(Form form, string text) => Controls(form).OfType<Label>().Any(l => l.Visible && l.Text.Contains(text));
-
-    static bool Rendering(Form form) => Controls(form).OfType<Label>().Any(l => l.Visible && l.Text.StartsWith("VR rendering")) &&
-        Controls(form).OfType<Button>().Any(b => b.Text == "Turn off VR" && b.Enabled && b.Visible);
-
-    static async Task Until(Form form, Func<bool> ready, string step)
-    {
-        var elapsed = Stopwatch.StartNew();
-        while (!ready())
-        {
-            if (elapsed.Elapsed > TimeSpan.FromSeconds(55))
-                throw new TimeoutException(step + " — " + string.Join(" | ", Controls(form).OfType<Label>().Select(l => l.Text)));
-            await Task.Delay(50);
-        }
-    }
 
     static void Check(bool condition, string message)
     {

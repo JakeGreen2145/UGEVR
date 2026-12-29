@@ -28,8 +28,10 @@ internal static partial class Program
 
     static async Task<(int Exit, string Text)> Query(int seconds, string[] arguments)
     {
-        var command = new ProcessStartInfo("dotnet") { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
-        command.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "UGEVR.Controller.dll"));
+        var host = Path.Combine(AppContext.BaseDirectory, "UGEVR.Controller.exe");
+        bool bundled = OperatingSystem.IsWindows() && File.Exists(host);
+        var command = new ProcessStartInfo(bundled ? host : "dotnet") { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true };
+        if (!bundled) command.ArgumentList.Add(Path.Combine(AppContext.BaseDirectory, "UGEVR.Controller.dll"));
         foreach (var argument in arguments) command.ArgumentList.Add(argument);
         using var child = Process.Start(command) ?? throw new IOException("Cannot start the controller.");
         var output = child.StandardOutput.ReadToEndAsync();
@@ -493,7 +495,7 @@ internal static partial class Program
         if (approveDesktop != null)
         {
             if (retry) throw new InvalidOperationException("Desktop launch requires a fresh review.");
-            options.Allow("exe", "session-dir", "game-id", "storage-root", "wait-for-render");
+            options.Allow("exe", "session-dir", "game-id", "storage-root", "wait-for-render", "expected-adapter-sha256");
         }
         List<string>? details = approveDesktop == null ? null : new();
         Identity? target = null;
@@ -644,13 +646,8 @@ internal static partial class Program
     [STAThread]
     static async Task<int> Main(string[] args)
     {
-#if WINDOWS
-        if (args.Length == 0 || args is ["desktop"]) return ShowDesktopLibrary();
-        if (args.FirstOrDefault() is "steamos-app") return await SteamOsApp.RunAsync(args[1..]);
-#else
         if (args.Length == 0 || args[0] is "app" or "steamos" or "steamos-app" or "desktop")
-            return await SteamOsApp.RunAsync(args.Length > 0 ? args[1..] : []);
-#endif
+            return await DesktopApp.RunAsync(args.Length > 0 ? args[1..] : []);
         bool managing = args.FirstOrDefault() == "preferences";
         try
         {

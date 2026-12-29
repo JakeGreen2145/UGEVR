@@ -433,6 +433,18 @@ public sealed class ProfileStore
         var values = ProfileModel.Resolve(("global", global), ("shared", shared), ("personal", personal), ("session", session));
         return new(values, metadata, global.Revision, personal.Revision);
     }
+    // Seed only unused camera slots. Imported and personally edited positions take precedence.
+    public void SelectLaunchProfile(string slot)
+    {
+        slot = ProfileModel.Validate("Tracking.CameraSlot", slot);
+        var profile = Resolve(null, null);
+        var changes = new Dictionary<string, string> { ["Tracking.CameraSlot"] = slot };
+        string key = "Tracking.CameraPreset" + slot;
+        if (slot is "1" or "2" && profile.Values[key].Source == "built_in")
+            changes[key] = slot == "1" ? "0,150,0" : "0,-50,0";
+        SavePersonalSettings(profile.PersonalRevision, changes);
+    }
+
     public long Edit(string scope, long expectedRevision, string? key, string? value, bool reset)
     {
         if (expectedRevision < 0) throw new ArgumentException("Expected revision cannot be negative.");

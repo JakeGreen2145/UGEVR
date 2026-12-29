@@ -1,6 +1,6 @@
 # Linux and Steam Proton runtime layer
 
-UGEVR includes a **SteamOS / Linux App** (`UGEVR.Frontend`) alongside the Linux controller CLI for launching Windows **x64 Unity Mono** and **x64 / x86 Unity IL2CPP** games under Steam Proton on **SteamOS / Steam Deck**, **x86_64 desktop Linux**, and **ARM64 Steam Frame**.
+UGEVR includes a **shared Windows and Linux desktop app** (`UGEVR.Frontend`) alongside the Linux controller CLI for launching Windows **x64 / x86 Unity Mono** and **x64 / x86 Unity IL2CPP** games under Steam Proton on **SteamOS / Steam Deck**, **x86_64 desktop Linux**, and **ARM64 Steam Frame**.
 
 ## SteamOS App (Recommended)
 
@@ -14,9 +14,9 @@ cd "$HOME/ugevr-linux/ugevr"
 ./bin/ugevr-steamos-app.sh
 ```
 
-The SteamOS App gives the same visual experience as the Windows Desktop App — with full **gamepad / controller navigation** for Gaming Mode:
+The desktop app uses the same Library, Play and Profiles views on Windows and Linux. On Linux it includes **gamepad / controller navigation** for Gaming Mode and the following Proton features:
 
-- **Automatic Steam Library Discovery**: finds installed Unity games across all Steam libraries (including microSD cards) with Steam cover art, and automatically identifies Mono x64, IL2CPP x64, and IL2CPP x86 builds.
+- **Automatic Steam Library Discovery**: finds installed Unity games across all Steam libraries (including microSD cards) with Steam cover art, and automatically identifies x64 and x86 Mono and IL2CPP builds.
 - **One-Click Launch in VR**: deploys the matched payload safely with SHA-256 receipts, launches through Steam Linux Runtime + Proton with the right `WINEDLLOVERRIDES` (`winhttp=n,b` or `version=n,b`), monitors live VR stereo pairs, and restores the game directory cleanly on exit.
 - **One-Click Enable / Remove VR in Steam**: installs the matched payload and updates Steam's `localconfig.vdf` Launch Options automatically (with `.ugevr.bak` backup and clean 1-click uninstall back to vanilla) so you can launch directly from Steam's Play button.
 - **Profiles & Gaming Mode Integration**: edit per-game VR profiles (`Runtime & Graphics`, `Motion & Interaction`, `HUD & Tracking`), toggle Larger Text, and register UGEVR directly into Steam Gaming Mode (`shortcuts.vdf`).
@@ -32,7 +32,7 @@ python scripts/package_linux_proton.py --rid linux-arm64 --self-contained --outp
 
 Add `--self-contained` to either build to include the .NET runtime. A framework-dependent package requires the .NET 10 runtime for the target architecture, with `dotnet` on the Steam session's `PATH`. Both packages contain the Linux Controller and Frontend CLI, the Steam wrapper, documentation, licenses and `manifest.json`. The manifest lists the SHA-256 of each other archive file relative to the `ugevr/` directory. The packager also prints the archive's SHA-256.
 
-Add `--windows-payload dist/dev` to include the Windows payloads from a release or development distribution (if `payload-il2cpp/` and/or `payload-il2cpp-x86/` sit beside `payload/`, they are bundled automatically, or supply them separately with `--il2cpp-payload` / `--il2cpp-x86-payload`). See [Package on the coding machine](steam-frame.md#package-on-the-coding-machine) for the distribution build. For OpenXR, build the distribution with `-IncludeOpenXRHost`.
+Add `--windows-payload dist/dev` to include the Windows payloads from a release or development distribution (if `payload-x86/`, `payload-il2cpp/` or `payload-il2cpp-x86/` sit beside `payload/`, they are bundled automatically, or supply them separately with `--mono-x86-payload` / `--il2cpp-payload` / `--il2cpp-x86-payload`). See [Package on the coding machine](steam-frame.md#package-on-the-coding-machine) for the distribution build. For OpenXR, build the distribution with `-IncludeOpenXRHost`.
 
 Extract the archive for your host to a stable directory accessible to Steam. For example, on Steam Deck or x64 desktop Linux:
 
@@ -44,11 +44,28 @@ cd "$HOME/ugevr-linux/ugevr"
 ./UGEVR.Frontend preferences show
 ```
 
-On Steam Frame, use `ugevr-linux-arm64.tar.gz` in the extraction command. When using a bundled payload with `linux-proton prepare`, the controller inspects the target player executable and selects `payload/` (x64 Mono), `payload-il2cpp/` (x64 IL2CPP), or `payload-il2cpp-x86/` (x86 IL2CPP) automatically.
+On Steam Frame, use `ugevr-linux-arm64.tar.gz` in the extraction command. When using a bundled payload with `linux-proton prepare`, the controller inspects the target player executable and selects `payload/` (x64 Mono), `payload-x86/` (x86 Mono), `payload-il2cpp/` (x64 IL2CPP), or `payload-il2cpp-x86/` (x86 IL2CPP) automatically.
+
+### Experimental x86 Mono support
+
+For a 32-bit Mono game such as DREDGE, use **OpenVR and D3D11**. UGEVR disables hidden-area mesh queries on this route because the 32-bit Proton OpenVR bridge can abort during the query. The app selects `payload-x86/` and checks the pinned x86 BepInEx 5.4.23.5 loader, managed injector and 32-bit OpenVR and render bridge DLLs. For CLI launch options, supply `--exe /path/to/DREDGE.exe` or `--backend mono --player-arch x86`. Preflight checks for 32-bit DXVK and `vrclient.dll` and sets `winhttp=n,b`.
+
+On Windows, pass `-IncludeMonoX86` to `scripts/Package-Release.ps1` to build and bundle the x86 Mono payload.
+
+To add this payload to an extracted Windows release under `dist/preview1`, install Debian’s `g++-mingw-w64-i686-posix`, the .NET 10 SDK and Python 3.11 or newer. Run from the repository root with network access for dependency downloads.
+
+```sh
+python3 scripts/build_linux_mono_x86.py --output dist/preview1/payload-x86
+python3 scripts/package_linux_proton.py --rid linux-x64 --self-contained --windows-payload dist/preview1 --output dist/ugevr-linux-x64.tar.gz
+```
+
+### Desktop runtime selection
+
+When multiple x64 Steam Linux Runtimes are installed, UGEVR checks the selected Proton build’s `require_tool_appid` in `toolmanifest.vdf` and matches its Steam app manifest to an installed runtime. This lets Proton Experimental select Runtime 4 even when Sniper is also installed. If the choice is still ambiguous, select **Steam Linux Runtime** in the app or pass `--runtime DIR` on the CLI. An explicit selection takes priority.
 
 ## Generate Steam Launch Options
 
-1. Install the UGEVR Windows x64 payload in a compatible game's directory. Enable Proton in the game's **Properties → Compatibility** and select the Proton version you intend to use. Start the game once to initialize its prefix, then exit. For OpenVR, start SteamVR in the same Linux or SteamOS session.
+1. Install the matching UGEVR Windows payload in a compatible game's directory. Enable Proton in the game's **Properties → Compatibility** and select the Proton version you intend to use. Start the game once to initialize its prefix, then exit. For OpenVR, start SteamVR in the same Linux or SteamOS session.
 2. From the extracted UGEVR directory, generate the line for your game's Steam app ID. Add `--steam-root DIR` if autodetection misses Steam. If Steam uses a secondary library, pass its actual prefix directory with `--compat-data "/path/to/SteamLibrary/steamapps/compatdata/383870"`. When multiple Proton or Steam Linux Runtime versions are installed, use `--proton DIR` and `--runtime DIR` to match the tools Steam uses for this game.
 
    ```sh
@@ -78,7 +95,7 @@ Use `--format json` for automation. On success, `launch_options` contains the sa
 
 ## Supported hosts and runtime discovery
 
-The controller detects the host architecture (`x64` or `arm64`) and refuses 32-bit hosts, 32-bit Wine/Proton prefixes (`#arch=win32`), and 32-bit Mono/non-IL2CPP players before launch. Standard 64-bit WoW64 Proton prefixes (`#arch=win64`) run both x64 and x86 IL2CPP players.
+The controller detects the host architecture (`x64` or `arm64`) and refuses 32-bit hosts and 32-bit Wine/Proton prefixes (`#arch=win32`). Use a 64-bit WoW64 Proton prefix (`#arch=win64`) for x64 and x86 players.
 
 | Host profile | Architecture | Proton expectation | Steam Linux Runtime | Optional host flags |
 | --- | --- | --- | --- | --- |
@@ -117,7 +134,7 @@ Run read-only preflight checks before launching a game. `inspect` writes no file
 
 ### OpenVR via SteamVR Linux (default)
 
-`--vr-runtime openvr` discovers SteamVR through `$XDG_CONFIG_HOME/openvr/openvrpaths.vrpath` (or `--openvr-paths PATH`, falling back to `<steam-root>/steamapps/common/SteamVR` in diagnostics) and checks for a Linux `vrcompositor` and Proton's `vrclient_x64.dll` (x64 players) or `vrclient.dll` (32-bit x86 IL2CPP players) bridge.
+`--vr-runtime openvr` discovers SteamVR through `$XDG_CONFIG_HOME/openvr/openvrpaths.vrpath` (or `--openvr-paths PATH`, falling back to `<steam-root>/steamapps/common/SteamVR` in diagnostics) and checks for a Linux `vrcompositor` and Proton's `vrclient_x64.dll` (x64 players) or `vrclient.dll` (32-bit x86 players) bridge.
 
 ```sh
 ./UGEVR.Controller linux-proton prepare --exe "$HOME/games/Firewatch/Firewatch.exe" --steam-app-id 383870 --workspace "$HOME/firewatch-vr"
@@ -171,4 +188,4 @@ For ARM64 standalone packaging and headset session details, see [Steam Frame sta
 
 ## Validation limits
 
-Offline checks verify host/architecture detection, Proton and Steam Linux Runtime resolution, `openvrpaths.vrpath` and OpenXR manifest parsing, `PRESSURE_VESSEL_FILESYSTEMS_RO` and `WINEDLLOVERRIDES` composition, prefix and 32-bit player refusal, and heartbeat identity contracts. Live Vulkan/DXVK/VKD3D-Proton rendering, `wineopenxr` compositor handoff under SteamVR/Monado/WiVRn, Gamescope display routing, and real headset optics require validation on physical Linux x64 and ARM64 Steam Frame hardware.
+Offline checks verify host/architecture detection, Proton and Steam Linux Runtime resolution, `openvrpaths.vrpath` and OpenXR manifest parsing, `PRESSURE_VESSEL_FILESYSTEMS_RO` and `WINEDLLOVERRIDES` composition, prefix and player architecture checks, and heartbeat identity contracts. Live Vulkan/DXVK/VKD3D-Proton rendering, `wineopenxr` compositor handoff under SteamVR/Monado/WiVRn, Gamescope display routing, and real headset optics require validation on physical Linux x64 and ARM64 Steam Frame hardware.

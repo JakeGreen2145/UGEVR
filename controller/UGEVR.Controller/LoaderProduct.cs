@@ -28,6 +28,9 @@ internal sealed partial class PlayerInspection
         ["BepInEx/core/MonoMod.RuntimeDetour.dll"] = "40e49bb314391cd7bddc2644f8553eeba92c194b940836b103df16955c464e0c",
         ["BepInEx/core/MonoMod.Utils.dll"] = "9d1495f147ac93c4f81f84538c1a326e8f8a6aefc78d6289d798f3ce1162c5e9",
     };
+    // BepInEx_win_x86_5.4.23.5.zip shares all managed files and configuration with x64.
+    const string MonoX86BootstrapHash = "cc643b54484f694a8e0e6641cac79d74141009afc9e24d826f6fd7fd48fd182a";
+
     static readonly string[] StartupFileNames =
     [
         "BepInEx", "winhttp.dll", "doorstop_config.ini", ".doorstop_version", "MelonLoader", "dotnet/coreclr.dll"
@@ -212,7 +215,8 @@ internal sealed partial class PlayerInspection
             else
             {
                 allAbsent = false;
-                if (f.State != "observed" || f.Sha256 != MonoLoader[f.Path])
+                string expectedHash = machine == "x86" && f.Path == "winhttp.dll" ? MonoX86BootstrapHash : MonoLoader[f.Path];
+                if (f.State != "observed" || f.Sha256 != expectedHash)
                     mismatchList.Add(f.Path);
             }
         }
@@ -222,7 +226,7 @@ internal sealed partial class PlayerInspection
         string[] missing = missingList.Count == 0 ? [] : missingList.ToArray();
         string[] mismatch = mismatchList.Count == 0 ? [] : mismatchList.ToArray();
         return new(missing.Length == 0 && mismatch.Length == 0 ? AdapterLaunch.MonoPinned : "partial_or_unknown",
-                   AdapterLaunch.MonoProduct, missing, mismatch);
+                   AdapterLaunch.MonoProduct(machine), missing, mismatch);
     }
 
     // Only the distribution probe may see two injector variants. The deployed
@@ -232,6 +236,20 @@ internal sealed partial class PlayerInspection
     static bool IsNativeComponent(ArtifactFacts artifact, string machine, string? payloadPath = null) =>
         artifact.NativeDll is { } dll && dll.Machine == machine &&
         NativePayload.TryGetValue(payloadPath ?? artifact.Path, out var marker) && dll.RetainedExportNames.Contains(marker);
+
+    internal static bool HasMonoX86Payload(string directory)
+    {
+        try
+        {
+            var launch = new AdapterLaunch(AdapterLaunch.MonoCandidate, null, null, null, "x86");
+            RequirePayload(launch, directory, true, RuntimeSelection.DefaultInjector, "");
+            return true;
+        }
+        catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
 
     static string[] RequirePayload(AdapterLaunch launch, string directory, bool distribution, string? injector, string executable)
     {
@@ -243,14 +261,20 @@ internal sealed partial class PlayerInspection
                 throw new InvalidOperationException($"{launch.LoaderPrefix} preflight refused player backend files in the distribution.");
             if (!launch.IsIl2Cpp)
             {
-                var loader = probe.ReadProduct();
+                var loader = probe.ReadProduct(machine: launch.PlayerArchitecture!);
+                if (launch.IsX86)
+                {
+                    foreach (string native in new[] { "UnityVRRenderBridge.dll", "openvr_api.dll" })
+                        if (probe.Inspect(native, "mono_native_runtime_candidate").NativeDll?.Machine != "x86")
+                            throw new InvalidOperationException($"Expected x86 Mono native DLL: {native}.");
+                }
                 bool legacy = injector == RuntimeSelection.LegacyInjector;
                 var selected = legacy && distribution ? RuntimeSelection.LegacyPath : Injector;
                 if (loader.State == AdapterLaunch.MonoPinned &&
                     probe.Inspect(selected, "injector", "pe") is { State: "observed", Pe.Managed.AssemblyName: { } name } &&
                     (name == "UnityVRInjector" || legacy && name == "UnityVRInjector.V5"))
                     return [];
-                throw new InvalidOperationException($"Loader preflight refused ({loader.State}). Supply the complete pinned x64 Mono distribution with its injector.");
+                throw new InvalidOperationException($"Loader preflight refused ({loader.State}). Supply the complete pinned {launch.PlayerArchitecture} Mono distribution with its injector.");
             }
 
             if (distribution)

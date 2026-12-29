@@ -22,6 +22,14 @@ public partial class Injector
             eyeFarClip = EyeFarClipLimit.Parse(args);
             singleViewScript = SingleViewScript.Parse(args);
             StartRuntime(args);
+            // DREDGE can terminate its own process before every component receives
+            // OnApplicationQuit. Listen for Unity's non-cancellable notification too.
+            if (IntPtr.Size == 4 && Application.productName == "DREDGE" &&
+                Environment.GetEnvironmentVariable("UGEVR_FRAME_STANDALONE") == "1")
+            {
+                quitEvent = typeof(Application).GetEvent("quitting");
+                if (quitEvent != null) quitEvent.AddEventHandler(null, new Action(OnApplicationQuit));
+            }
         }
         catch (Exception error) { Logger.LogError(error); }
     }
@@ -339,8 +347,20 @@ public partial class Injector
         PausePerformance(paused);
     }
 
+    System.Reflection.EventInfo quitEvent;
+
+    void UnsubscribeQuit()
+    {
+        if (quitEvent == null) return;
+        quitEvent.RemoveEventHandler(null, new Action(OnApplicationQuit));
+        quitEvent = null;
+    }
+
     void OnApplicationQuit()
     {
+        UnsubscribeQuit();
+        if (session != null && session.ApplicationQuit) return;
+        if (session != null) session.ApplicationQuit = true;
         try
         {
             if(orderedCloudShutdown && cloudGuard!=null) cloudGuard.PrepareForQuit();
@@ -348,7 +368,7 @@ public partial class Injector
         catch(Exception error) { Logger.LogError("Ordered Outer Wilds shutdown failed: "+error); }
         finally { StopOwnedWork(); }
     }
-    void OnDestroy() { StopOwnedWork(); }
+    void OnDestroy() { UnsubscribeQuit(); StopOwnedWork(); }
     void OnEnable()
     {
         // Only a suspended OpenVR session may resume. Standalone stops

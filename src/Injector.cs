@@ -2074,7 +2074,8 @@ public partial class Injector : BaseUnityPlugin
         if(engineInputExperiment!=null) {engineInputExperiment.Cancel(DateTime.UtcNow,Stopwatch.GetTimestamp(),"game_lifecycle_end");engineInputExperiment=null;}
         if(overlayCamera!=null) {overlayCamera.enabled=false;overlayCamera.targetTexture=null;}
         DrainOpenVr();
-        if (session!=null) session.LastError="Process teardown: queued native work and GPU completion cannot be acknowledged after the final engine callback.";
+        if (session!=null && !session.ApplicationQuit)
+            session.LastError="Process teardown: queued native work and GPU completion cannot be acknowledged after the final engine callback.";
         Publish(true);
         if(session!=null && session.Files!=null && !session.Files.Flush(2000))
             Logger.LogWarning("Final session status write unconfirmed.");

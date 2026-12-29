@@ -1,50 +1,15 @@
-# UGEVR console frontend
+# UGEVR desktop and console frontend
 
-For screenshots and a first session, see the [Windows user guide](user-guide.md). The console uses the public controller commands and the shared flat YAML parser. Build with the .NET 10 SDK on Windows. Use absolute paths for player executables and game session directories.
+Build the frontend with the .NET 10 SDK on Windows or Linux. The same executable handles desktop and console commands. Use absolute paths for player executables and session directories.
 
-## Windows desktop library
+## Desktop library
 
-Open `controller/UGEVR.Frontend.exe` in a trusted, extracted [development distribution](development-distribution.md).
-The library offers Steam, Epic, GOG, Xbox and Manual filters. Steam discovery reads local library and install manifests and looks for a unique
-executable with `UnityPlayer.dll` and a matching `*_Data` directory. Discovery
-does not establish runtime support. Use **Add game** for ambiguous installs
-or when Steam is absent. A tile can use bounded local cached JPEG artwork.
+Run UGEVR.Frontend with no arguments or with `app`. The launcher opens the [desktop interface](user-guide.md) in an app window or the default browser. It listens on loopback and prints a private URL with a per-process token. Use `app --no-open` to start it without opening a window. Choose **Quit** to stop the host.
 
-For a different Steam install or a disposable test fixture, set
-`UGEVR_STEAM_ROOT` to its absolute local path for the desktop frontend process.
-Discovery never starts Steam or writes its files. Selecting a detected
-executable already in the library preserves its existing game profile.
+Use `--steam-root DIR` or `UGEVR_STEAM_ROOT` for another Steam installation. Discovery reads local manifests and looks for a unique executable with UnityPlayer.dll and a matching *_Data directory. Selecting a detected executable already in the library preserves its game profile. Discovery alone does not establish runtime support.
 
-For a clean Mono candidate, review the selected game and profile. **Set up and launch in VR**
-uses the package's [temporary deployment](session-deployment.md) for this launch.
-**Show Details** identifies the deployment plan. Cancel leaves the game untouched.
-The launcher checks the package manifest. Windows releases use native deployment. Script-based packages require PowerShell 7.
-These checks catch installation errors and do not authenticate the publisher.
-The controller refuses conflicting files and restores unchanged files it added after exit.
-If restoration fails, check the session's deployment receipt and resolve the conflict
-before launching that copy again. External edits are preserved.
-
-The session bar shows **VR connected** while a ready runtime waits for stereo
-submissions. **VR rendering** requires an active session, a fresh matching
-injector report and at least one submitted stereo pair. It does not verify
-headset delivery. **Turn off VR** leaves the game running. Exit the game
-normally and wait for cleanup. After temporary setup is restored, choose
-**Launch in VR** to review the saved profile again.
-
-After a supervisor crash, close the game and [restore the temporary deployment](session-deployment.md)
-using the original session directory. The library checks that both recorded processes
-have exited and that the receipt shows restoration for the same game folder. Prepared
-games need only the process checks. A fresh launch review leaves the old session intact.
-
-An existing pinned Mono installation uses **Launch in VR** with no deployment.
-A standalone build with `-p:UgevrDesktop=true` can use prepared games. It needs the
-extracted package layout to set up a clean game. For an eligible IL2CPP player, desktop setup verifies the separate native `payload-il2cpp` directory and keeps the player's default graphics API (D3D11 or D3D12). See [native IL2CPP sessions](installed-player-inspection.md#experimental-native-il2cpp-sessions).
-
-If preflight refuses before a session is created, the library displays the reason
-and enables **Retry preflight**. Correct the reported condition, then choose
-that action to inspect the selected executable again and review a fresh launch.
-The first refusal stays visible during recovery and in the new review's details.
-If a session already exists, use its status and recovery controls.
+- On Windows, run the frontend under the controller directory in a trusted [extracted package](development-distribution.md). The launcher verifies the package manifest for [temporary setup](session-deployment.md). These checks catch installation errors and do not authenticate the publisher. A pinned Mono player can launch without setup. An eligible [native IL2CPP player](installed-player-inspection.md#experimental-native-il2cpp-sessions) uses the matching native payload and keeps the player's graphics API.
+- On Linux, use the [Proton package](linux-proton.md) for runtime selection, Steam integration and temporary launch. The `steamos-app` command remains an alias for `app`.
 
 ## Review a shared package
 
