@@ -123,6 +123,120 @@ static class VrPerformancePresetHostChecks
         configured.CompletedPair(0, displayTime: time);
         configured.CompletedPair(10, displayTime: time + 8333333);
         check(configured.Quality.TargetRefreshHz == 72, "explicit budget overrides the OpenXR display interval");
+
+        CheckOpenXrAutoRefreshDetection(check);
+    }
+
+    static void CheckOpenXrAutoRefreshDetection(Action<bool, string> check)
+    {
+        var options = VrPerformanceConfig.Resolve(true, getEnv: NoEnv);
+        var allocator = new EyeAllocator();
+
+        // Pair 1 with positive elapsedMs and OpenXR displayTime must wait for pair 2
+        // instead of locking onto the 90 Hz default on pair 1.
+        string startLog = null;
+        using (var pool = new DynamicEyeTargets(options.Dynamic, 16, allocator.Create, allocator.Release))
+        using (var host = new VrPerformancePresetHost(options, () => null,
+            msg => { if (msg.Contains("VR_PERFORMANCE start")) startLog = msg; }, eyeScale: pool))
+        {
+            long t = 1_000_000_000L;
+            host.CompletedPair(13.9f, displayTime: t);
+            check(!host.Quality.Enabled && startLog == null,
+                "OpenXR pair 1 with positive elapsedMs defers start until a displayTime interval exists");
+            host.CompletedPair(13.9f, displayTime: t + 13_888_889L);
+            check(host.Quality.Enabled && Math.Abs(host.Quality.TargetRefreshHz - 72f) < 0.05f &&
+                startLog != null && startLog.Contains("hz=72"),
+                "OpenXR pair 2 resolves 72 Hz Steam Frame refresh rate instead of 90 Hz");
+        }
+
+        // Dropped/slow startup frames on 72 Hz (36 Hz, 24 Hz < 45 Hz invalid) must defer
+        // until a healthy 72 Hz interval arrives instead of locking onto 90 Hz.
+        startLog = null;
+        using (var pool = new DynamicEyeTargets(options.Dynamic, 16, allocator.Create, allocator.Release))
+        using (var host = new VrPerformancePresetHost(options, () => null,
+            msg => { if (msg.Contains("VR_PERFORMANCE start")) startLog = msg; }, eyeScale: pool))
+        {
+            long t = 2_000_000_000L;
+            host.CompletedPair(0f, displayTime: t);
+            host.CompletedPair(28f, displayTime: t += 27_777_778L); // 36 Hz (2x 72 Hz period)
+            host.CompletedPair(42f, displayTime: t += 41_666_667L); // 24 Hz (3x 72 Hz period)
+            check(!host.Quality.Enabled && startLog == null,
+                "OpenXR startup dropped frames (<45 Hz) defer auto-Hz start");
+            host.CompletedPair(13.9f, displayTime: t += 13_888_889L); // 72 Hz
+            check(host.Quality.Enabled && Math.Abs(host.Quality.TargetRefreshHz - 72f) < 0.05f &&
+                startLog != null && startLog.Contains("hz=72"),
+                "OpenXR resolves 72 Hz after initial dropped startup frames");
+        }
+
+        // Initial 3x slow frame on 144 Hz (48 Hz) defers and locks onto 144 Hz on next healthy interval.
+        using (var pool = new DynamicEyeTargets(options.Dynamic, 16, allocator.Create, allocator.Release))
+        using (var host = new VrPerformancePresetHost(options, () => null, eyeScale: pool))
+        {
+            long t = 3_000_000_000L;
+            host.CompletedPair(0f, displayTime: t);
+            host.CompletedPair(21f, displayTime: t += 20_833_333L); // 48 Hz (3x 144 Hz period)
+            check(!host.Quality.Enabled, "OpenXR sub-59 Hz first delta defers to confirm true panel refresh");
+            host.CompletedPair(6.9f, displayTime: t += 6_944_444L); // 144 Hz
+            check(host.Quality.Enabled && Math.Abs(host.Quality.TargetRefreshHz - 144f) < 0.1f,
+                "OpenXR recovers 144 Hz after an initial 48 Hz 3x-period frame");
+        }
+
+        // Backwards/restarted timestamp recovers cleanly on the next positive delta.
+        using (var pool = new DynamicEyeTargets(options.Dynamic, 16, allocator.Create, allocator.Release))
+        using (var host = new VrPerformancePresetHost(options, () => null, eyeScale: pool))
+        {
+            host.CompletedPair(14f, displayTime: 9_000_000_000L);
+            host.CompletedPair(14f, displayTime: 1_000_000_000L); // epoch jump backwards
+            check(!host.Quality.Enabled, "Backwards OpenXR timestamp re-anchors without locking 90 Hz");
+            host.CompletedPair(13.9f, displayTime: 1_013_888_889L); // 72 Hz
+            check(host.Quality.Enabled && Math.Abs(host.Quality.TargetRefreshHz - 72f) < 0.05f,
+                "OpenXR resolves 72 Hz cleanly after timestamp epoch reset");
+        }
+
+        // Broken/frozen displayTime falls back to 90 Hz after bounded wait limit.
+        using (var pool = new DynamicEyeTargets(options.Dynamic, 16, allocator.Create, allocator.Release))
+        using (var host = new VrPerformancePresetHost(options, () => null, eyeScale: pool))
+        {
+            const long frozen = 5_000_000_000L;
+            host.CompletedPair(0f, displayTime: frozen);
+            for (int i = 0; i < VrPerformancePresetHost.MaxDisplayTimeAutoHzWaitPairs - 1; ++i)
+                host.CompletedPair(14f, displayTime: frozen);
+            check(!host.Quality.Enabled, "Frozen OpenXR displayTime waits up to bounded pair limit");
+            host.CompletedPair(14f, displayTime: frozen);
+            check(host.Quality.Enabled && host.Quality.TargetRefreshHz == 90f && host.Quality.ValidSamples == 1,
+                "Frozen OpenXR displayTime falls back to 90 Hz at bounded wait limit");
+        }
+
+        // Genuine 50 Hz displayTime stream settles at 50 Hz at the bounded wait limit.
+        using (var pool = new DynamicEyeTargets(options.Dynamic, 16, allocator.Create, allocator.Release))
+        using (var host = new VrPerformancePresetHost(options, () => null, eyeScale: pool))
+        {
+            long t = 6_000_000_000L;
+            host.CompletedPair(0f, displayTime: t);
+            for (int i = 0; i < VrPerformancePresetHost.MaxDisplayTimeAutoHzWaitPairs; ++i)
+                host.CompletedPair(19f, displayTime: t += 20_000_000L); // 50 Hz
+            check(host.Quality.Enabled && Math.Abs(host.Quality.TargetRefreshHz - 50f) < 0.05f,
+                "Genuine 50 Hz OpenXR stream locks onto 50 Hz at wait limit instead of 90 Hz");
+        }
+
+        // OpenVR (runtimeHz > 0, displayTime == 0) and explicit TargetHz > 0 still start immediately on pair 1.
+        using (var pool = new DynamicEyeTargets(options.Dynamic, 16, allocator.Create, allocator.Release))
+        using (var openVr = new VrPerformancePresetHost(options, () => null, eyeScale: pool))
+        {
+            openVr.CompletedPair(12.5f, runtimeHz: 80f, displayTime: 0);
+            check(openVr.Quality.Enabled && openVr.Quality.TargetRefreshHz == 80f && openVr.Quality.ValidSamples == 1,
+                "OpenVR with runtimeHz > 0 and displayTime == 0 still starts immediately on pair 1");
+        }
+
+        using (var pool = new DynamicEyeTargets(options.Dynamic, 16, allocator.Create, allocator.Release))
+        using (var explicitTarget = new VrPerformancePresetHost(
+            VrPerformanceConfig.Resolve(true, targetHz: 72f, getEnv: NoEnv), () => null, eyeScale: pool))
+        {
+            explicitTarget.CompletedPair(13.9f, runtimeHz: 0f, displayTime: 7_000_000_000L);
+            check(explicitTarget.Quality.Enabled && explicitTarget.Quality.TargetRefreshHz == 72f &&
+                explicitTarget.Quality.ValidSamples == 1,
+                "Explicit TargetHz > 0 still starts immediately on pair 1 even with displayTime > 0");
+        }
     }
 
     sealed class EyeAllocator
