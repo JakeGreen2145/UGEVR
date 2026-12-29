@@ -646,6 +646,10 @@ internal static partial class Program
     {
 #if WINDOWS
         if (args.Length == 0 || args is ["desktop"]) return ShowDesktopLibrary();
+        if (args.FirstOrDefault() is "steamos-app") return await SteamOsApp.RunAsync(args[1..]);
+#else
+        if (args.Length == 0 || args[0] is "app" or "steamos" or "steamos-app" or "desktop")
+            return await SteamOsApp.RunAsync(args.Length > 0 ? args[1..] : []);
 #endif
         bool managing = args.FirstOrDefault() == "preferences";
         try

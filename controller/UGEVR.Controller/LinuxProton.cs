@@ -1943,6 +1943,15 @@ internal static class LinuxProton
         return string.Join(' ', words);
     }
 
+    internal static (object Report, int ExitCode, string? LaunchOptions) BuildSteamLaunchOptions(
+        Options options,
+        LinuxProtonEnvironment? environment = null)
+    {
+        var (report, exit) = InspectCore(options, environment ?? LinuxProtonEnvironment.Current(), "linux-proton launch-options", true, out var plan);
+        string? line = plan == null ? null : FormatSteamLaunchOptions(options, plan);
+        return (report, exit, line);
+    }
+
     internal static int RunLaunchOptionsCli(string[] args)
     {
         const string command = "linux-proton launch-options";
