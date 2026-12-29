@@ -34,16 +34,36 @@ public static class ProfileModel
         ApplyRequirement.Restart, PluginDefault, value => value == PluginDefault ? value : Ugevr.LiveComponents.Validate("Rendering_" + key, value));
     internal static readonly Dictionary<string, string> PerformanceEnvironment = new()
     {
-        ["Rendering.DynamicResolution"] = "UGEVR_SRP_DYNAMIC_RESOLUTION",
+        ["Rendering.PerformancePreset"] = "UGEVR_PERFORMANCE_PRESET",
+        ["Rendering.DynamicResolution"] = "UGEVR_DYNAMIC_RESOLUTION",
+        ["Rendering.DynamicResolutionUpscaler"] = "UGEVR_DYNAMIC_RESOLUTION_UPSCALER",
+        ["Rendering.DynamicResolutionMinScale"] = "UGEVR_DYNAMIC_RESOLUTION_MIN_SCALE",
+        ["Rendering.DynamicResolutionSharpness"] = "UGEVR_DYNAMIC_RESOLUTION_SHARPNESS",
         ["Rendering.VrQualityPreset"] = "UGEVR_VR_QUALITY_PRESET",
+        ["Rendering.OpenXrSpaceWarp"] = "UGEVR_OPENXR_SPACE_WARP",
+        ["Rendering.BuiltInShadowReuse"] = "UGEVR_BUILTIN_SHADOW_REUSE",
+        ["Rendering.HiddenAreaMesh"] = "UGEVR_HIDDEN_AREA_MESH",
         ["FoveatedRendering.Mode"] = "UGEVR_FOVEATED_MODE",
-        ["FoveatedRendering.EyeTracked"] = "UGEVR_FOVEATED_EYE_TRACKED"
+        ["FoveatedRendering.EyeTracked"] = "UGEVR_FOVEATED_EYE_TRACKED",
+        ["FoveatedRendering.PassScope"] = "UGEVR_VRS_PASS_SCOPE"
     };
 
     static ProfileSetting Choice(string key, ProfileValueType type, params string[] choices) =>
         new(key, type, ApplyRequirement.Restart, choices[0], value =>
             choices.FirstOrDefault(choice => choice.Equals(value, StringComparison.OrdinalIgnoreCase))
                 ?? throw new FormatException($"{key} requires one of {string.Join(", ", choices)}."));
+
+    static ProfileSetting BoundedFloat(string key, string fallback, decimal min, decimal max) =>
+        new(key, ProfileValueType.Single, ApplyRequirement.Restart, fallback, value =>
+        {
+            if (value.Equals(fallback, StringComparison.OrdinalIgnoreCase)) return fallback;
+            if (string.IsNullOrEmpty(value) || value.Length > 16 ||
+                !decimal.TryParse(value, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var number) ||
+                number < min || number > max || !float.IsFinite((float)number))
+                throw new FormatException(
+                    $"{key} requires {fallback} or a decimal from {min.ToString("0.###############", CultureInfo.InvariantCulture)} to {max.ToString("0.###############", CultureInfo.InvariantCulture)}.");
+            return number.ToString("0.###############", CultureInfo.InvariantCulture);
+        });
 
     static ProfileSetting Motion(string key) => new("Motion." + key, ProfileValueType.Motion,
         ApplyRequirement.Restart, PluginDefault, value => value == PluginDefault || (key == "Aim" && value == "auto")
@@ -57,10 +77,18 @@ public static class ProfileModel
         {
             [RuntimeSelection.Setting] = new(RuntimeSelection.Setting, ProfileValueType.Runtime, ApplyRequirement.Restart,
                 "auto", RuntimeDiscovery.Validate),
+            ["Rendering.PerformancePreset"] = Choice("Rendering.PerformancePreset", ProfileValueType.Preset, "auto", "quality", "balanced", "performance", "custom"),
             ["Rendering.DynamicResolution"] = Choice("Rendering.DynamicResolution", ProfileValueType.Boolean, "auto", "true", "false"),
+            ["Rendering.DynamicResolutionUpscaler"] = Choice("Rendering.DynamicResolutionUpscaler", ProfileValueType.Preset, "auto", "cas", "bilinear"),
+            ["Rendering.DynamicResolutionMinScale"] = BoundedFloat("Rendering.DynamicResolutionMinScale", "auto", 0.5m, 1m),
+            ["Rendering.DynamicResolutionSharpness"] = BoundedFloat("Rendering.DynamicResolutionSharpness", PluginDefault, 0m, 1m),
             ["Rendering.VrQualityPreset"] = Choice("Rendering.VrQualityPreset", ProfileValueType.Preset, "auto", "off", "quality", "balanced", "performance"),
+            ["Rendering.OpenXrSpaceWarp"] = Choice("Rendering.OpenXrSpaceWarp", ProfileValueType.Boolean, "auto", "true", "false"),
+            ["Rendering.BuiltInShadowReuse"] = Choice("Rendering.BuiltInShadowReuse", ProfileValueType.Boolean, "auto", "true", "false"),
+            ["Rendering.HiddenAreaMesh"] = Choice("Rendering.HiddenAreaMesh", ProfileValueType.Boolean, PluginDefault, "true", "false"),
             ["FoveatedRendering.Mode"] = Choice("FoveatedRendering.Mode", ProfileValueType.Preset, "auto", "off", "conservative", "balanced", "performance"),
             ["FoveatedRendering.EyeTracked"] = Choice("FoveatedRendering.EyeTracked", ProfileValueType.Boolean, PluginDefault, "true", "false"),
+            ["FoveatedRendering.PassScope"] = Choice("FoveatedRendering.PassScope", ProfileValueType.Preset, "auto", "opaque", "safe", "full"),
             ["Motion.Aim"] = Motion("Aim"),
             ["Motion.AimTarget"] = Motion("AimTarget"),
             ["Motion.AutoHeldAttachment"] = Motion("AutoHeldAttachment"),

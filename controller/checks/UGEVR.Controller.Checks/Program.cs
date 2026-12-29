@@ -1,7 +1,9 @@
+extern alias AgentController;
 using System.Diagnostics;
 using System.IO.Compression;
 using UGEVR.Controller;
 using System.Text.Json;
+using ControllerModel = AgentController::UGEVR.Controller;
 
 if (args is ["--native-deployment"]) return NativeDeploymentChecks.Run();
 
@@ -51,7 +53,28 @@ if (args.FirstOrDefault() == "child")
         File.WriteAllText(Path.Combine(directory, "graphics-profile.txt"), string.Join("/", foveation,
             Environment.GetEnvironmentVariable("UGEVR_FOVEATED_EYE_TRACKED"),
             Environment.GetEnvironmentVariable("UGEVR_VR_QUALITY_PRESET"),
-            Environment.GetEnvironmentVariable("UGEVR_SRP_DYNAMIC_RESOLUTION")));
+            Environment.GetEnvironmentVariable("UGEVR_DYNAMIC_RESOLUTION")));
+    if (mode == "profile")
+    {
+        var perfKeys = new[]
+        {
+            "UGEVR_PERFORMANCE_PRESET",
+            "UGEVR_DYNAMIC_RESOLUTION",
+            "UGEVR_SRP_DYNAMIC_RESOLUTION",
+            "UGEVR_DYNAMIC_RESOLUTION_UPSCALER",
+            "UGEVR_DYNAMIC_RESOLUTION_MIN_SCALE",
+            "UGEVR_DYNAMIC_RESOLUTION_SHARPNESS",
+            "UGEVR_VR_QUALITY_PRESET",
+            "UGEVR_OPENXR_SPACE_WARP",
+            "UGEVR_BUILTIN_SHADOW_REUSE",
+            "UGEVR_HIDDEN_AREA_MESH",
+            "UGEVR_FOVEATED_MODE",
+            "UGEVR_FOVEATED_EYE_TRACKED",
+            "UGEVR_VRS_PASS_SCOPE"
+        };
+        File.WriteAllLines(Path.Combine(directory, "performance-env.txt"),
+            perfKeys.Select(k => k + "=" + (Environment.GetEnvironmentVariable(k) ?? "<unset>")));
+    }
     if (Motion("Aim") != null || Motion("Movement") != null)
         File.WriteAllText(Path.Combine(directory, "motion-profile.txt"), string.Join("/", Motion("Aim"),
             Motion("Movement"), Motion("Turn"),
@@ -610,6 +633,236 @@ async Task CheckMotion()
     Require(wrong.Code != 0 && Field(wrong.Output, "requested_Tracking_BaseZHalfLifeMs", "10"),
         "refuse unacknowledged motion");
     Require((await Cli("stop", "--session-dir", wrong.Directory, "--force", "true")).Code == 0, "stop wrong motion child");
+}
+async Task CheckPerformanceStandardization()
+{
+    // 1. Canonical PerformanceEnvironment map
+    var expectedEnv = new Dictionary<string, string>(StringComparer.Ordinal)
+    {
+        ["Rendering.PerformancePreset"] = "UGEVR_PERFORMANCE_PRESET",
+        ["Rendering.DynamicResolution"] = "UGEVR_DYNAMIC_RESOLUTION",
+        ["Rendering.DynamicResolutionUpscaler"] = "UGEVR_DYNAMIC_RESOLUTION_UPSCALER",
+        ["Rendering.DynamicResolutionMinScale"] = "UGEVR_DYNAMIC_RESOLUTION_MIN_SCALE",
+        ["Rendering.DynamicResolutionSharpness"] = "UGEVR_DYNAMIC_RESOLUTION_SHARPNESS",
+        ["Rendering.VrQualityPreset"] = "UGEVR_VR_QUALITY_PRESET",
+        ["Rendering.OpenXrSpaceWarp"] = "UGEVR_OPENXR_SPACE_WARP",
+        ["Rendering.BuiltInShadowReuse"] = "UGEVR_BUILTIN_SHADOW_REUSE",
+        ["Rendering.HiddenAreaMesh"] = "UGEVR_HIDDEN_AREA_MESH",
+        ["FoveatedRendering.Mode"] = "UGEVR_FOVEATED_MODE",
+        ["FoveatedRendering.EyeTracked"] = "UGEVR_FOVEATED_EYE_TRACKED",
+        ["FoveatedRendering.PassScope"] = "UGEVR_VRS_PASS_SCOPE"
+    };
+    Require(ControllerModel.ProfileModel.PerformanceEnvironment.Count == expectedEnv.Count &&
+        expectedEnv.All(pair => ControllerModel.ProfileModel.PerformanceEnvironment.TryGetValue(pair.Key, out var actual) && actual == pair.Value) &&
+        !ControllerModel.ProfileModel.PerformanceEnvironment.Values.Contains("UGEVR_SRP_DYNAMIC_RESOLUTION"),
+        "PerformanceEnvironment maps all 12 performance settings to canonical UGEVR_* env vars");
+
+    // 2. Settings metadata and HotReloadTier classification
+    var expectedMeta = new (string Key, ControllerModel.ProfileValueType Type, string DefaultValue)[]
+    {
+        ("Rendering.PerformancePreset", ControllerModel.ProfileValueType.Preset, "auto"),
+        ("Rendering.DynamicResolutionUpscaler", ControllerModel.ProfileValueType.Preset, "auto"),
+        ("Rendering.DynamicResolutionMinScale", ControllerModel.ProfileValueType.Single, "auto"),
+        ("Rendering.DynamicResolutionSharpness", ControllerModel.ProfileValueType.Single, ControllerModel.ProfileModel.PluginDefault),
+        ("Rendering.OpenXrSpaceWarp", ControllerModel.ProfileValueType.Boolean, "auto"),
+        ("Rendering.BuiltInShadowReuse", ControllerModel.ProfileValueType.Boolean, "auto"),
+        ("Rendering.HiddenAreaMesh", ControllerModel.ProfileValueType.Boolean, ControllerModel.ProfileModel.PluginDefault),
+        ("FoveatedRendering.PassScope", ControllerModel.ProfileValueType.Preset, "auto")
+    };
+    foreach (var (key, expectedType, expectedDefault) in expectedMeta)
+    {
+        var setting = ControllerModel.ProfileModel.Settings[key];
+        Require(setting.Type == expectedType && setting.Apply == ControllerModel.ApplyRequirement.Restart && setting.DefaultValue == expectedDefault,
+            $"profile descriptor for {key}");
+    }
+    Require(expectedEnv.Keys.All(key => ControllerModel.ProfileHotReload.ClassifyProfileSetting(key) == ControllerModel.HotReloadTier.GameRestart) &&
+        ControllerModel.ProfileHotReload.ClassifySet(expectedEnv.Keys, []).SequenceEqual([ControllerModel.HotReloadTier.GameRestart]),
+        "all performance profile settings classify as HotReloadTier.GameRestart");
+
+    // 3. Valid normalization and Parse/Serialize round-trip
+    foreach (var (key, input, normalized) in new[]
+    {
+        ("Rendering.PerformancePreset", "Auto", "auto"),
+        ("Rendering.PerformancePreset", "Quality", "quality"),
+        ("Rendering.PerformancePreset", "Balanced", "balanced"),
+        ("Rendering.PerformancePreset", "Performance", "performance"),
+        ("Rendering.PerformancePreset", "Custom", "custom"),
+        ("Rendering.DynamicResolutionUpscaler", "Auto", "auto"),
+        ("Rendering.DynamicResolutionUpscaler", "CAS", "cas"),
+        ("Rendering.DynamicResolutionUpscaler", "Bilinear", "bilinear"),
+        ("Rendering.DynamicResolutionMinScale", "Auto", "auto"),
+        ("Rendering.DynamicResolutionMinScale", "0.50", "0.5"),
+        ("Rendering.DynamicResolutionMinScale", "0.750", "0.75"),
+        ("Rendering.DynamicResolutionMinScale", "1.0", "1"),
+        ("Rendering.DynamicResolutionSharpness", "Plugin", "plugin"),
+        ("Rendering.DynamicResolutionSharpness", "0.0", "0"),
+        ("Rendering.DynamicResolutionSharpness", "0.6250", "0.625"),
+        ("Rendering.DynamicResolutionSharpness", "1.00", "1"),
+        ("Rendering.OpenXrSpaceWarp", "Auto", "auto"),
+        ("Rendering.OpenXrSpaceWarp", "True", "true"),
+        ("Rendering.OpenXrSpaceWarp", "False", "false"),
+        ("Rendering.BuiltInShadowReuse", "Auto", "auto"),
+        ("Rendering.BuiltInShadowReuse", "True", "true"),
+        ("Rendering.BuiltInShadowReuse", "False", "false"),
+        ("Rendering.HiddenAreaMesh", "Plugin", "plugin"),
+        ("Rendering.HiddenAreaMesh", "True", "true"),
+        ("Rendering.HiddenAreaMesh", "False", "false"),
+        ("FoveatedRendering.PassScope", "Auto", "auto"),
+        ("FoveatedRendering.PassScope", "Opaque", "opaque"),
+        ("FoveatedRendering.PassScope", "Safe", "safe"),
+        ("FoveatedRendering.PassScope", "Full", "full")
+    })
+    {
+        Require(ControllerModel.ProfileModel.Validate(key, input) == normalized, $"validate {key}={input} -> {normalized}");
+    }
+
+    var perfLayerText =
+        "[Rendering]\n" +
+        "PerformancePreset=Balanced\n" +
+        "DynamicResolution=True\n" +
+        "DynamicResolutionUpscaler=CAS\n" +
+        "DynamicResolutionMinScale=0.750\n" +
+        "DynamicResolutionSharpness=0.50\n" +
+        "VrQualityPreset=Performance\n" +
+        "OpenXrSpaceWarp=True\n" +
+        "BuiltInShadowReuse=False\n" +
+        "HiddenAreaMesh=False\n" +
+        "[FoveatedRendering]\n" +
+        "Mode=Balanced\n" +
+        "EyeTracked=True\n" +
+        "PassScope=Safe\n";
+    var parsedPerf = ControllerModel.ProfileModel.Parse(perfLayerText);
+    var roundTripped = ControllerModel.ProfileModel.Parse(ControllerModel.ProfileModel.Serialize(parsedPerf));
+    Require(parsedPerf.Values.Count == 12 &&
+        roundTripped.Values.SequenceEqual(parsedPerf.Values.OrderBy(pair => pair.Key, StringComparer.Ordinal)) &&
+        roundTripped.Values["Rendering.DynamicResolutionMinScale"] == "0.75" &&
+        roundTripped.Values["Rendering.DynamicResolutionSharpness"] == "0.5",
+        "all 12 performance settings parse and serialize cleanly on round-trip");
+
+    // 4. Reject malformed, NaN, Infinity, out-of-range, and wrong-sentinel values
+    foreach (var (key, bad) in new[]
+    {
+        ("Rendering.PerformancePreset", "off"),
+        ("Rendering.PerformancePreset", "plugin"),
+        ("Rendering.PerformancePreset", "ultra"),
+        ("Rendering.DynamicResolutionUpscaler", "fsr"),
+        ("Rendering.DynamicResolutionUpscaler", "plugin"),
+        ("Rendering.DynamicResolutionMinScale", "0.49"),
+        ("Rendering.DynamicResolutionMinScale", "0.49999999"),
+        ("Rendering.DynamicResolutionMinScale", "1.01"),
+        ("Rendering.DynamicResolutionMinScale", "0"),
+        ("Rendering.DynamicResolutionMinScale", "-0.5"),
+        ("Rendering.DynamicResolutionMinScale", "+0.5"),
+        ("Rendering.DynamicResolutionMinScale", "NaN"),
+        ("Rendering.DynamicResolutionMinScale", "Infinity"),
+        ("Rendering.DynamicResolutionMinScale", "-Infinity"),
+        ("Rendering.DynamicResolutionMinScale", "0,75"),
+        ("Rendering.DynamicResolutionMinScale", "7.5e-1"),
+        ("Rendering.DynamicResolutionMinScale", "plugin"),
+        ("Rendering.DynamicResolutionMinScale", ""),
+        ("Rendering.DynamicResolutionSharpness", "-0.01"),
+        ("Rendering.DynamicResolutionSharpness", "-0"),
+        ("Rendering.DynamicResolutionSharpness", "1.01"),
+        ("Rendering.DynamicResolutionSharpness", "NaN"),
+        ("Rendering.DynamicResolutionSharpness", "Infinity"),
+        ("Rendering.DynamicResolutionSharpness", "-Infinity"),
+        ("Rendering.DynamicResolutionSharpness", "0,5"),
+        ("Rendering.DynamicResolutionSharpness", "5e-1"),
+        ("Rendering.DynamicResolutionSharpness", "auto"),
+        ("Rendering.DynamicResolutionSharpness", ""),
+        ("Rendering.OpenXrSpaceWarp", "plugin"),
+        ("Rendering.OpenXrSpaceWarp", "1"),
+        ("Rendering.OpenXrSpaceWarp", "always"),
+        ("Rendering.BuiltInShadowReuse", "plugin"),
+        ("Rendering.BuiltInShadowReuse", "0"),
+        ("Rendering.HiddenAreaMesh", "auto"),
+        ("Rendering.HiddenAreaMesh", "1"),
+        ("FoveatedRendering.PassScope", "plugin"),
+        ("FoveatedRendering.PassScope", "extended"),
+        ("FoveatedRendering.PassScope", "0")
+    })
+    {
+        bool rejected = false;
+        try { ControllerModel.ProfileModel.Validate(key, bad); }
+        catch (FormatException) { rejected = true; }
+        Require(rejected, $"reject invalid {key}='{bad}'");
+    }
+
+    // 5. End-to-end CLI save/resolve, canonical env forwarding, default suppression, and preview restart diff
+    string[] perfProfile = ["--storage-root", Path.Combine(root, "perf-standardization"), "--game-id", "steam:305"];
+    Require((await Cli(["profile", "save", ..perfProfile, "--scope", "personal", "--setting", "Rendering.DynamicResolutionMinScale",
+        "--value", "0.49", "--expected-revision", "0"])).Code == 2, "CLI profile save rejects out-of-range min scale");
+    Require((await Cli(["profile", "save", ..perfProfile, "--scope", "personal", "--setting", "Rendering.PerformancePreset",
+        "--value", "Quality", "--expected-revision", "0"])).Code == 0, "CLI profile save persists Rendering.PerformancePreset");
+    var explicitLayer = Path.Combine(root, "perf-explicit.txt");
+    File.WriteAllText(explicitLayer, perfLayerText);
+    string[] perfSelection = [..perfProfile, "--session-config", explicitLayer];
+    var resolvedExplicit = await Cli(["profile", "resolve", ..perfSelection]);
+    Require(resolvedExplicit.Code == 0 &&
+        Field(resolvedExplicit.Output, "Rendering_PerformancePreset", "balanced") &&
+        Field(resolvedExplicit.Output, "Rendering_DynamicResolutionUpscaler", "cas") &&
+        Field(resolvedExplicit.Output, "Rendering_DynamicResolutionMinScale", "0.75") &&
+        Field(resolvedExplicit.Output, "Rendering_DynamicResolutionSharpness", "0.5") &&
+        Field(resolvedExplicit.Output, "Rendering_OpenXrSpaceWarp", "true") &&
+        Field(resolvedExplicit.Output, "Rendering_BuiltInShadowReuse", "false") &&
+        Field(resolvedExplicit.Output, "Rendering_HiddenAreaMesh", "false") &&
+        Field(resolvedExplicit.Output, "FoveatedRendering_PassScope", "safe"),
+        "profile resolve reports normalized values for all new performance settings");
+
+    var explicitChild = await Launch("profile", [..perfSelection, "--render-scale", "auto"]);
+    Require(explicitChild.Code == 0, "launch child with explicit standardized performance settings");
+    var explicitEnv = File.ReadAllLines(Path.Combine(explicitChild.Directory, "performance-env.txt"))
+        .Select(line => line.Split('=', 2)).ToDictionary(parts => parts[0], parts => parts[1], StringComparer.Ordinal);
+    Require(
+        explicitEnv["UGEVR_PERFORMANCE_PRESET"] == "balanced" &&
+        explicitEnv["UGEVR_DYNAMIC_RESOLUTION"] == "true" &&
+        explicitEnv["UGEVR_SRP_DYNAMIC_RESOLUTION"] == "<unset>" &&
+        explicitEnv["UGEVR_DYNAMIC_RESOLUTION_UPSCALER"] == "cas" &&
+        explicitEnv["UGEVR_DYNAMIC_RESOLUTION_MIN_SCALE"] == "0.75" &&
+        explicitEnv["UGEVR_DYNAMIC_RESOLUTION_SHARPNESS"] == "0.5" &&
+        explicitEnv["UGEVR_VR_QUALITY_PRESET"] == "performance" &&
+        explicitEnv["UGEVR_OPENXR_SPACE_WARP"] == "true" &&
+        explicitEnv["UGEVR_BUILTIN_SHADOW_REUSE"] == "false" &&
+        explicitEnv["UGEVR_HIDDEN_AREA_MESH"] == "false" &&
+        explicitEnv["UGEVR_FOVEATED_MODE"] == "balanced" &&
+        explicitEnv["UGEVR_FOVEATED_EYE_TRACKED"] == "true" &&
+        explicitEnv["UGEVR_VRS_PASS_SCOPE"] == "safe",
+        "explicit performance profile forwards all 12 canonical env vars and omits legacy UGEVR_SRP_DYNAMIC_RESOLUTION");
+
+    // Mutate session config back to defaults and verify profile preview requires restart for every changed performance key
+    File.WriteAllText(explicitLayer,
+        "[Rendering]\nPerformancePreset=auto\nDynamicResolutionUpscaler=auto\nDynamicResolutionMinScale=auto\n" +
+        "DynamicResolutionSharpness=plugin\nOpenXrSpaceWarp=auto\nBuiltInShadowReuse=auto\nHiddenAreaMesh=plugin\n" +
+        "[FoveatedRendering]\nPassScope=auto\n");
+    var perfPreview = await Cli(["profile", "preview", ..perfSelection, "--session-dir", explicitChild.Directory]);
+    Require(perfPreview.Code == 0 &&
+        Field(perfPreview.Output, "operation_result", "restart_required") &&
+        Field(perfPreview.Output, "current_Rendering_PerformancePreset", "balanced") &&
+        Field(perfPreview.Output, "desired_Rendering_PerformancePreset", "auto") &&
+        Field(perfPreview.Output, "Rendering_PerformancePreset_apply", "restart") &&
+        Field(perfPreview.Output, "current_Rendering_DynamicResolutionMinScale", "0.75") &&
+        Field(perfPreview.Output, "desired_Rendering_DynamicResolutionMinScale", "auto") &&
+        Field(perfPreview.Output, "current_Rendering_DynamicResolutionSharpness", "0.5") &&
+        Field(perfPreview.Output, "desired_Rendering_DynamicResolutionSharpness", "plugin") &&
+        Field(perfPreview.Output, "current_Rendering_OpenXrSpaceWarp", "true") &&
+        Field(perfPreview.Output, "desired_Rendering_OpenXrSpaceWarp", "auto") &&
+        Field(perfPreview.Output, "current_Rendering_BuiltInShadowReuse", "false") &&
+        Field(perfPreview.Output, "desired_Rendering_BuiltInShadowReuse", "auto") &&
+        Field(perfPreview.Output, "current_Rendering_HiddenAreaMesh", "false") &&
+        Field(perfPreview.Output, "desired_Rendering_HiddenAreaMesh", "plugin") &&
+        Field(perfPreview.Output, "current_FoveatedRendering_PassScope", "safe") &&
+        Field(perfPreview.Output, "desired_FoveatedRendering_PassScope", "auto"),
+        "profile preview marks all changed performance settings as restart_required");
+    Require((await Cli("stop", "--session-dir", explicitChild.Directory, "--force", "true")).Code == 0, "stop explicit performance child");
+
+    // Launch with default auto/plugin values and confirm none are forwarded as env vars
+    var defaultChild = await Launch("profile", [..perfSelection, "--render-scale", "auto"]);
+    Require(defaultChild.Code == 0, "launch child with default auto/plugin performance settings");
+    var defaultEnv = File.ReadAllLines(Path.Combine(defaultChild.Directory, "performance-env.txt"))
+        .Select(line => line.Split('=', 2)).ToDictionary(parts => parts[0], parts => parts[1], StringComparer.Ordinal);
+    Require(defaultEnv.Values.All(v => v == "<unset>"),
+        "default auto and plugin performance values are not forwarded to child environment");
+    Require((await Cli("stop", "--session-dir", defaultChild.Directory, "--force", "true")).Code == 0, "stop default performance child");
 }
 async Task CheckDepthControls()
 {
@@ -1452,6 +1705,7 @@ try
     await CheckSnapshot();
     await CheckSpectator();
     await CheckMotion();
+    await CheckPerformanceStandardization();
     await CheckPoseWait();
     await CheckEyeControls();
     {
