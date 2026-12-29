@@ -23,7 +23,7 @@ using namespace d3d12;
 using namespace openxr;
 using Microsoft::WRL::ComPtr;
 
-template<class T> T Symbol(HMODULE module, const char* name) {
+template<class T> T TransportSymbol(HMODULE module, const char* name) {
     return reinterpret_cast<T>(GetProcAddress(module, name));
 }
 
@@ -31,7 +31,7 @@ struct Host11 {
     void* token{};
     void* (*create)(const wchar_t*, ID3D11Texture2D*, DXGI_FORMAT){};
     UnityRenderingEventAndData (*event)(){};
-    int (*tick)(void*){}, (*stop)(void*){}, (*release)(void*){}, (*gaze)(void*){};
+    int (*tick)(void*){}, (*stop)(void*){}, (*release)(void*){}, (UNITY_INTERFACE_API *gaze)(void*){};
     int (*take)(void*, Prediction*){};
     int (*read)(void*, Snapshot*){};
     int (*queue)(void*, const Frame*, ID3D11Texture2D*, ID3D11Texture2D*){};
@@ -47,7 +47,7 @@ struct Host11 {
 
     bool Bind(HMODULE module) {
         if (!module) return false;
-#define XR11(field, name) field = Symbol<decltype(field)>(module, "UgevrXr11" #name)
+#define XR11(field, name) field = TransportSymbol<decltype(field)>(module, "UgevrXr11" #name)
         XR11(create, Create);
         XR11(event, Event);
         XR11(tick, Tick);
@@ -81,10 +81,10 @@ struct Plugin12 {
     decltype(&UgevrD3D12XR) xr{};
     decltype(&UgevrD3D12XRFinishWarp) finishWarp{};
     decltype(&UgevrD3D12XRStatus) report{};
-    RenderRequest (*motion)(uint64_t, const XROwner*){};
-    RenderRequest (*gaze)(uint64_t, XRStep, const XROwner*){};
-    bool (*actions)(const Frame*, ActionPair*){};
-    bool (*haptic)(unsigned, float, int64_t){};
+    RenderRequest (UNITY_INTERFACE_API *motion)(uint64_t, const XROwner*){};
+    RenderRequest (UNITY_INTERFACE_API *gaze)(uint64_t, XRStep, const XROwner*){};
+    bool (UNITY_INTERFACE_API *actions)(const Frame*, ActionPair*){};
+    bool (UNITY_INTERFACE_API *haptic)(unsigned, float, int64_t){};
     uint64_t generation{};
     int eventId{};
     XROwner owner{};
@@ -98,7 +98,7 @@ struct Plugin12 {
 
     bool Bind(HMODULE module) {
         if (!module) return false;
-#define PLUGIN(field, name) field = Symbol<decltype(field)>(module, "UgevrD3D12" #name)
+#define PLUGIN(field, name) field = TransportSymbol<decltype(field)>(module, "UgevrD3D12" #name)
         PLUGIN(status, Status);
         PLUGIN(copy, Copy);
         PLUGIN(poll, Poll);
@@ -262,8 +262,8 @@ bool Xr12(Session& s, Tracking& t) {
     auto& d = s.plugin;
     auto& p = s.prediction;
     if (!d.started) {
-        d.owner = {Symbol<PFN_xrGetInstanceProcAddr>(s.loader, "xrGetInstanceProcAddr"),
-                   Symbol<PFN_xrDestroyInstance>(s.loader, "xrDestroyInstance"), &d,
+        d.owner = {TransportSymbol<PFN_xrGetInstanceProcAddr>(s.loader, "xrGetInstanceProcAddr"),
+                   TransportSymbol<PFN_xrDestroyInstance>(s.loader, "xrDestroyInstance"), &d,
             [](void* context, ID3D12CommandQueue* queue, const Frame&, const Texture* eyes) {
                 auto& plugin = *static_cast<Plugin12*>(context);
                 if (!plugin.queue) plugin.queue = queue;
@@ -479,10 +479,15 @@ HMODULE UnityPluginModule() {
     const auto extension = path.find_last_of(L'.');
     if (extension == std::wstring::npos || extension <= path.find_last_of(L'\\')) return nullptr;
     path.resize(extension);
+#if defined(_M_IX86)
+    path += L"_Data\\Plugins\\x86\\UgevrUnityD3D12.dll";
+#else
     path += L"_Data\\Plugins\\x86_64\\UgevrUnityD3D12.dll";
+#endif
     return LoadLibraryExW(path.c_str(), nullptr, LOAD_LIBRARY_SEARCH_DLL_LOAD_DIR | LOAD_LIBRARY_SEARCH_SYSTEM32);
 }
 
+// Keep the process-default system directory and registry view for WOW64 players.
 std::wstring LoaderPath() {
     wchar_t path[32768]{};
     auto n = GetEnvironmentVariableW(L"UGEVR_OPENXR_LOADER", path, 32768);

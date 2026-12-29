@@ -1,3 +1,4 @@
+using Ugevr;
 using Ugevr.Il2Cpp;
 
 namespace UGEVR.Controller;
@@ -54,15 +55,12 @@ internal sealed partial class PlayerInspection
     };
     internal static readonly string[] Il2CppNativeRuntimeFileNames =
         Array.ConvertAll(Il2CppModules.Modules, module => module.File);
-    internal static readonly string[] ShippedXrPluginRelativePaths =
-    [
-        "Plugins/x86_64/UnityOpenXR.dll",
-        "Plugins/x86_64/openxr_loader.dll",
-        "Plugins/x86_64/openvr_api.dll",
-        "Plugins/UnityOpenXR.dll",
-        "Plugins/openxr_loader.dll",
-        "Plugins/openvr_api.dll",
-    ];
+    static IEnumerable<string> ShippedXrPluginRelativePaths(string machine)
+    {
+        foreach (var directory in new[] { "Plugins/" + RuntimeSelection.PluginArchitecture(machine), "Plugins" })
+            foreach (var name in new[] { "UnityOpenXR.dll", "openxr_loader.dll", "openvr_api.dll" })
+                yield return directory + "/" + name;
+    }
     LoaderProduct product = new("incomplete", null, [], []);
 
     internal static bool HasStartupFiles(string root)
@@ -87,7 +85,7 @@ internal sealed partial class PlayerInspection
         return probe.Entries(directory).Any(PlayerFile) || !probe.discoveryComplete;
     }
 
-    LoaderProduct ReadProduct(bool directPlayer = false)
+    LoaderProduct ReadProduct(bool directPlayer = false, string machine = "x64")
     {
         var core = Entries(Path.Combine(root, "BepInEx", "core"));
         var extraList = new List<string>();
@@ -127,7 +125,7 @@ internal sealed partial class PlayerInspection
         for (int i = 0; i < ForeignLoaderPaths.Length; ++i)
         {
             var f = Read(ForeignLoaderPaths[i]);
-            if (directPlayer && f.Path == "version.dll" && IsNativeComponent(f)) continue;
+            if (directPlayer && f.Path == "version.dll" && IsNativeComponent(f, machine)) continue;
             if (f.State != "absent") foreignList.Add(f.Path);
         }
         var foreign = foreignList.Count == 0 ? [] : foreignList.ToArray();
@@ -164,10 +162,10 @@ internal sealed partial class PlayerInspection
             bool clean = !v6 && extra.Length == 0 && files.All(f => f.State == "absent");
             var bootstrap = Read("winhttp.dll");
             var clr = Read("dotnet/coreclr.dll");
-            if ((clean || hosted) && (bootstrap.State == "absent" || bootstrap.IsNativeX64Dll) &&
-                (clr.State == "absent" || clr.IsNativeX64Dll))
-                return new(IsNativeComponent(Read("version.dll")) ? AdapterLaunch.Il2CppNative : AdapterLaunch.Il2CppCandidate,
-                           AdapterLaunch.Il2CppProduct, [], []);
+            if ((clean || hosted) && (bootstrap.State == "absent" || bootstrap.NativeDll?.Machine == machine) &&
+                (clr.State == "absent" || clr.NativeDll?.Machine == machine))
+                return new(IsNativeComponent(Read("version.dll"), machine) ? AdapterLaunch.Il2CppNative : AdapterLaunch.Il2CppCandidate,
+                           AdapterLaunch.Il2CppProduct(machine), [], []);
         }
         if (legacy.Count != 0)
             return new(interop ? "mixed_or_foreign" : "partial_or_unknown", null, [], legacy.ToArray());
@@ -231,11 +229,11 @@ internal sealed partial class PlayerInspection
     // loader must still see exactly one canonical plugin.
     bool AllowInjectorVariants { get; init; }
 
-    static bool IsNativeComponent(ArtifactFacts artifact) =>
-        artifact.IsNativeX64Dll && NativePayload.TryGetValue(artifact.Path, out var marker) &&
-        artifact.Pe!.RetainedExportNames.Contains(marker);
+    static bool IsNativeComponent(ArtifactFacts artifact, string machine, string? payloadPath = null) =>
+        artifact.NativeDll is { } dll && dll.Machine == machine &&
+        NativePayload.TryGetValue(payloadPath ?? artifact.Path, out var marker) && dll.RetainedExportNames.Contains(marker);
 
-    static string[] RequirePayload(AdapterLaunch launch, string directory, bool distribution, string? injector = null)
+    static string[] RequirePayload(AdapterLaunch launch, string directory, bool distribution, string? injector, string executable)
     {
         var probe = new PlayerInspection(Path.Combine(directory, launch.IsIl2Cpp ? "version.dll" : "winhttp.dll"))
             { AllowInjectorVariants = distribution && !launch.IsIl2Cpp };
@@ -270,13 +268,25 @@ internal sealed partial class PlayerInspection
             foreach (string path in NativePayload.Keys)
             {
                 var artifact = probe.Inspect(path, "il2cpp_native_runtime_candidate");
+                if (!distribution && path == RuntimeDiscovery.D3D12)
+                {
+                    // A prepared player can also have an adjacent plugin. Check both locations.
+                    if (artifact.State != "absent") RequireComponent(path, artifact);
+                    artifact = probe.Inspect(RuntimeSelection.PluginPath(executable, launch.PlayerArchitecture!),
+                        "il2cpp_native_runtime_candidate");
+                }
                 if (artifact.State == "absent" && path is "UGEVR/UGEVR.OpenXR.dll" or "UgevrUnityD3D12.dll") continue;
                 if (artifact.State == "absent")
                     throw new InvalidOperationException($"IL2CPP loader preflight refused (missing_native_runtime): {path} is required.");
-                if (!IsNativeComponent(artifact))
-                    throw new InvalidOperationException($"IL2CPP loader preflight refused (invalid_native_runtime): expected x64 native {path} with {NativePayload[path]}.");
+                RequireComponent(path, artifact);
             }
             return [Il2CppStereoRuntimeDllName];
+
+            void RequireComponent(string path, ArtifactFacts artifact)
+            {
+                if (!IsNativeComponent(artifact, launch.PlayerArchitecture!, path))
+                    throw new InvalidOperationException($"IL2CPP loader preflight refused (invalid_native_runtime): expected {launch.PlayerArchitecture} native {artifact.Path} with {NativePayload[path]}.");
+            }
         }
         catch (InspectionRefusal error)
         {

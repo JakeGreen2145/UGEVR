@@ -114,6 +114,7 @@ UGEVR_IL2CPP_STEREO_API uint32_t __cdecl UgevrIl2Cpp_GetAbiVersion() noexcept {
 UGEVR_IL2CPP_STEREO_API int32_t __cdecl UgevrIl2Cpp_Initialize(
     const UgevrIl2CppInitParams* params) noexcept {
     if (const auto status = abi.ValidateInit(params); status != UgevrIl2CppAbi_Ok) return status;
+    if (params->cameraArrayDataOffset > SIZE_MAX) return UgevrIl2CppAbi_InvalidArgument;
     return abi.Initialize(params->gameAssemblyModule, [&](AbiRuntimeState* state) {
         state->userMarshalFn = params->marshalObject;
         state->userMarshalCtx = params->marshalUser;

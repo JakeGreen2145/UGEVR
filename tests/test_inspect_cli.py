@@ -140,12 +140,12 @@ class Inspect(unittest.TestCase):
     def core(self,variant='core',filename=None):
         source=self.managed[variant];write(self.data/'Managed'/(filename or source.name),source.read_bytes())
     def mono(self,machine=0x8664):write(self.root/'MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll',native(machine,exports=['mono_get_root_domain','mono_runtime_invoke'],dll=True))
-    def il2cpp(self, *, direct=False):
+    def il2cpp(self, *, direct=False, machine=0x8664, metadata=24):
         exports = ['il2cpp_domain_get', 'il2cpp_runtime_invoke']
         if direct:
             exports.extend(['il2cpp_resolve_icall', 'il2cpp_object_new', 'il2cpp_gchandle_new', 'il2cpp_gchandle_free'])
-        write(self.root/'GameAssembly.dll', native(exports=exports, dll=True))
-        write(self.data/'il2cpp_data/Metadata/global-metadata.dat',struct.pack('<II',0xfab11baf,24))
+        write(self.root/'GameAssembly.dll', native(machine, exports=exports, dll=True))
+        write(self.data/'il2cpp_data/Metadata/global-metadata.dat',struct.pack('<II',0xfab11baf,metadata))
     def adapter(self, route, *, mono=False, interop=False):
         adapter = self.cli()['engine_adapter']
         self.assertEqual(adapter['route'], route)
@@ -517,10 +517,63 @@ class Inspect(unittest.TestCase):
         write(self.root/'UGEVR/UgevrIl2CppStereoRuntime.dll', native(exports=['UgevrIl2Cpp_RenderStereoFrame'], dll=True))
         self.assert_launch_refused('missing_native_runtime', 'openvr_api.dll', prepared=True)
 
-    def test_il2cpp_architecture_action_precedes_loader(self):
-        self.il2cpp()
+    def test_x86_native_il2cpp_and_shipped_xr(self):
         write(self.exe, native(0x14c))
-        self.assert_launch_refused('architecture_unsupported', 'x64 Windows player')
+        write(self.root/'UnityPlayer.dll', native(0x14c, ['UnityMain'], (6000, 0, 1, 0), dll=True))
+        self.il2cpp(direct=True, machine=0x14c, metadata=31)
+        plugins = ['UnityOpenXR.dll', 'openxr_loader.dll', 'openvr_api.dll']
+        for name in plugins:
+            write(self.data/'Plugins/x86'/name, native(0x14c, dll=True))
+        write(self.data/'Plugins/x86_64/openvr_api.dll', native(dll=True))
+        report = self.cli()
+        adapter = report['engine_adapter']
+        self.assertEqual(adapter['player_architecture'], 'x86')
+        self.assertEqual(adapter['route'], 'il2cpp_candidate')
+        self.assertTrue(adapter['launch_supported'])
+        self.assertEqual(report['loader']['intended_product'], 'UGEVR_IL2CPP_native_x86')
+        self.assertEqual(report['startup_route'], 'unvalidated_x86_file_candidate')
+        readiness = adapter['il2_cpp']['native_runtime_readiness']
+        self.assertCountEqual(readiness['shipped_xr_plugins'], ['Game_Data/Plugins/x86/' + name for name in plugins])
+        self.assertIn('Deploy x86', readiness['next_step'])
+        write(self.root/'UGEVR/UgevrIl2CppStereoRuntime.dll', native(0x14c, dll=True))
+        self.assertTrue(self.cli()['engine_adapter']['il2_cpp']['native_runtime_readiness']['stereo_runtime_dll_observed'])
+
+    def test_x86_mono_remains_unsupported(self):
+        write(self.exe, native(0x14c))
+        self.mono(0x14c)
+        self.core('wrappers')
+        self.assert_launch_refused('architecture_unsupported', 'Mono requires an x64 Windows player')
+
+    def test_il2cpp_mixed_player_architectures(self):
+        for machine, other in ((0x14c, 0x8664), (0x8664, 0x14c)):
+            write(self.exe, native(machine))
+            self.il2cpp(direct=True, machine=machine)
+            write(self.root/'UnityPlayer.dll', native(other, ['UnityMain'], dll=True))
+            self.assert_launch_refused('architecture_conflict')
+            write(self.root/'UnityPlayer.dll', native(machine, ['UnityMain'], dll=True))
+            self.il2cpp(direct=True, machine=other)
+            self.assert_launch_refused('architecture_conflict')
+
+    def test_native_payload_requires_matching_architecture_for_every_component(self):
+        files = {
+            'version.dll': 'UgevrIl2CppProxy',
+            'UGEVR/UgevrIl2CppPlayer.dll': 'UgevrIl2CppTick',
+            'UGEVR/UgevrIl2CppStereoRuntime.dll': 'UgevrIl2Cpp_RenderStereoFrame',
+            'UGEVR/openvr_api.dll': 'VR_InitInternal',
+            'UGEVR/UGEVR.OpenXR.dll': 'UgevrXr11Create',
+            'UgevrUnityD3D12.dll': 'UgevrD3D12Status',
+        }
+        for machine, other, arch in ((0x14c, 0x8664, 'x86'), (0x8664, 0x14c, 'x64')):
+            write(self.exe, native(machine))
+            self.il2cpp(direct=True, machine=machine)
+            for name, marker in files.items():
+                write(self.scope/'dummy payload'/name, native(machine, [marker], dll=True))
+            for name, marker in files.items():
+                with self.subTest(arch=arch, name=name):
+                    path = self.scope/'dummy payload'/name
+                    write(path, native(other, [marker], dll=True))
+                    self.assert_launch_refused('invalid_native_runtime', f'expected {arch} native {name}')
+                    write(path, native(machine, [marker], dll=True))
 
     def test_partial_interop_refuses_mono_before_session(self):
         self.mono()

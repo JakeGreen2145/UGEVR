@@ -8,7 +8,7 @@
 namespace ugevr::il2cpp {
 namespace {
 
-static_assert(sizeof(void*) == 8u, "Il2CppCameraDiscovery targets Windows x64 IL2CPP.");
+static_assert(sizeof(void*) == 8u || sizeof(void*) == 4u, "Il2CppCameraDiscovery targets Windows x64 or x86 IL2CPP.");
 
 inline char ToLowerAscii(char c) noexcept {
     return (c >= 'A' && c <= 'Z') ? static_cast<char>(c | 0x20) : c;
@@ -303,12 +303,8 @@ void Il2CppCameraDiscovery::InspectCameraHandle(
         ? nativePtr
         : static_cast<void*>(managedObject);
 
-    if (abiMode_ == Il2CppCameraAbiMode::Marshalled6000) {
-        outInfo.isMainCamera = (mainCameraRaw != nullptr && mainCameraRaw == nativePtr);
-    } else {
-        outInfo.isMainCamera = (mainCameraRaw != nullptr &&
-                                (mainCameraRaw == static_cast<void*>(managedObject) || mainCameraRaw == nativePtr));
-    }
+    outInfo.isMainCamera = (mainCameraRaw != nullptr &&
+                            (mainCameraRaw == static_cast<void*>(managedObject) || mainCameraRaw == nativePtr));
 
     outInfo.isActiveAndEnabled = getIsActiveAndEnabled_ ? (getIsActiveAndEnabled_(callTarget) != 0u) : true;
     outInfo.depth = getDepth_ ? getDepth_(callTarget) : 0.0f;
@@ -491,8 +487,29 @@ Il2CppRuntimeStatus Il2CppCameraDiscovery::Discover(Il2CppCameraDiscoverySnapsho
             if (mainCameraRaw) {
                 outSnapshot.reportedCameraCount = 1u;
                 if (abiMode_ == Il2CppCameraAbiMode::Marshalled6000) {
-                    outSnapshot.cameras.emplace_back();
-                    InspectCameraHandle(nullptr, mainCameraRaw, mainCameraRaw, outSnapshot.cameras.back());
+                    // Unity 6 get_main_Injected returns a managed Camera scripting wrapper
+                    // (or GCHandle-backed wrapper), not the raw native Camera*. Unmarshal to
+                    // the real m_CachedPtr before calling _Injected instance getters.
+                    Il2CppObject* camObj = reinterpret_cast<Il2CppObject*>(mainCameraRaw);
+                    void* nativePtr = nullptr;
+                    if (ValidateManagedCamera(camObj, &nativePtr)) {
+                        outSnapshot.cameras.emplace_back();
+                        InspectCameraHandle(camObj, nativePtr, nativePtr, outSnapshot.cameras.back());
+                    } else {
+                        const MethodInfo* getMainMethod = nullptr;
+                        Il2CppObject* invoked = nullptr;
+                        if (cameraClass_ &&
+                            api_->FindMethod(cameraClass_, "get_main", 0, &getMainMethod, false) == Il2CppRuntimeStatus::Ok &&
+                            getMainMethod &&
+                            api_->InvokeMethod(getMainMethod, nullptr, nullptr, &invoked) == Il2CppRuntimeStatus::Ok &&
+                            invoked && ValidateManagedCamera(invoked, &nativePtr)) {
+                            outSnapshot.cameras.emplace_back();
+                            InspectCameraHandle(invoked, nativePtr, nativePtr, outSnapshot.cameras.back());
+                        } else {
+                            outSnapshot.cameras.emplace_back();
+                            InspectCameraHandle(nullptr, mainCameraRaw, mainCameraRaw, outSnapshot.cameras.back());
+                        }
+                    }
                 } else {
                     auto* camObj = reinterpret_cast<Il2CppObject*>(mainCameraRaw);
                     void* nativePtr = nullptr;

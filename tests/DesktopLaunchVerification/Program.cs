@@ -49,6 +49,9 @@ try
     Refuses(() => DesktopDeployment.Resolve(clean, controller), "missing distribution cannot trigger setup");
     var manifest = new List<string> { "source_files:", "files:" };
     foreach (var item in new[] {
+        "payload-il2cpp-x86/version.dll", "payload-il2cpp-x86/UgevrUnityD3D12.dll",
+        "payload-il2cpp-x86/UGEVR/UgevrIl2CppPlayer.dll", "payload-il2cpp-x86/UGEVR/UgevrIl2CppStereoRuntime.dll",
+        "payload-il2cpp-x86/UGEVR/openvr_api.dll", "payload-il2cpp-x86/UGEVR/UGEVR.OpenXR.dll",
         "payload-il2cpp/version.dll", "payload-il2cpp/UGEVR/UgevrIl2CppPlayer.dll",
         "payload-il2cpp/UGEVR/UgevrIl2CppStereoRuntime.dll", "payload-il2cpp/UGEVR/openvr_api.dll",
         "payload/BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll", "payload/UnityVRRenderBridge.dll", "payload/openvr_api.dll" })
@@ -70,6 +73,24 @@ try
         Check(launch.Arguments(path).SequenceEqual(["--game-root", root.FullName, "--distribution-root",
             Path.Combine(package, "payload-il2cpp")]), state + " uses the native payload and preserves the player's graphics API");
     }
+    var report = JsonSerializer.SerializeToElement(new
+    {
+        evidence_complete = true,
+        engine_adapter = new { route = AdapterLaunch.Il2CppCandidate, inputs_sha256 = digest, next_step = "", player_architecture = "x86" },
+        loader = new { product = new { state = AdapterLaunch.Il2CppCandidate } }
+    });
+    var x86 = AdapterLaunch.FromReport(report);
+    var win32 = DesktopDeployment.Resolve(x86, controller)!;
+    Check(x86.IsX86 && win32.Payload == Path.Combine(package, "payload-il2cpp-x86"), "x86 inspection selects Win32 IL2CPP");
+    win32.Verify();
+    var plugin = Path.Combine(win32.Payload, "UgevrUnityD3D12.dll");
+    var originalPlugin = File.ReadAllBytes(plugin);
+    File.AppendAllText(plugin, "changed");
+    Refuses(win32.Verify, "changed Win32 plugin rejected");
+    File.Delete(plugin);
+    Refuses(win32.Verify, "missing Win32 plugin rejected");
+    File.WriteAllBytes(plugin, originalPlugin);
+    Refuses(() => DesktopDeployment.Resolve(clean with { PlayerArchitecture = "x86" }, controller), "no x86 Mono deployment");
     var setup = DesktopDeployment.Resolve(clean, controller + Path.DirectorySeparatorChar)!;
     setup.Verify();
     Check(setup.Arguments(path).SequenceEqual(["--game-root", root.FullName, "--distribution-root",
@@ -92,11 +113,12 @@ try
     Refuses(legacySetup.Verify, "changed legacy script rejected after review");
     Check(!Directory.Exists(session), "setup review creates no session");
 
-    if (args is [var extractedController])
+    if (args is [var extractedController, ..])
     {
         DesktopDeployment.Resolve(clean, extractedController)!.Verify();
         DesktopDeployment.Resolve(new AdapterLaunch(AdapterLaunch.Il2CppCandidate, digest, null, AdapterLaunch.Il2CppCandidate),
             extractedController)!.Verify();
+        if (args.Contains("--require-x86")) DesktopDeployment.Resolve(x86, extractedController)!.Verify();
         Check(true, "the extracted package contains complete Mono and IL2CPP deployments");
     }
 

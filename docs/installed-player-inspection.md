@@ -29,7 +29,7 @@ The eight binary hashes for BepInEx Unity.IL2CPP win-x64 6.0.0-be.794+54792c7 re
 
 | Refusal | Next action |
 | --- | --- |
-| `architecture_unsupported` or `architecture_conflict` | Select the native Windows x64 executable with matching runtime modules from one build. |
+| `architecture_unsupported` or `architecture_conflict` | Use matching Windows player and runtime modules from one build. Mono requires x64. IL2CPP accepts x64 or x86. |
 | `il2cpp_metadata_unavailable` | Check access to the matching `<game>_Data/il2cpp_data/Metadata/global-metadata.dat` and inspect again. |
 | `il2cpp_exports_unavailable` or `il2cpp_unconfirmed` | Verify the original GameAssembly and metadata together. Filenames alone cannot identify the backend. |
 | `backend_conflict` | Select a clean build. Partial IL2CPP files or a hosted IL2CPP loader also prevent automatic Mono selection. |
@@ -42,7 +42,7 @@ The optional `engine_adapter.openxr_scheduler` field reports the [D3D11 schedule
 
 ## Evidence and interpretation
 
-`selected_executable` records SHA-256, size, PE machine, optional-header format and image kind. Managed images also expose metadata assembly identity, version, MVID and COR architecture flags. These are file observations. They do not establish the architecture of a future running process. A managed launcher requires separate validation; a non-x64 image is outside the current x64 startup route.
+`selected_executable` records SHA-256, size, PE machine, optional-header format and image kind. Managed images also expose metadata assembly identity, version, MVID and COR architecture flags. These are file observations. They do not establish the architecture of a future running process. A managed launcher requires separate validation. The controller records the native player architecture in `engine_adapter.player_architecture`.
 
 Every artifact has a role and a state: `observed`, `absent`, `inaccessible`, `malformed` or `refused`. Failures have stable reason codes. An unreadable file is not reported absent. Hashing and parsing share one opened read-only handle with `FileShare.Read`. Length and modification-time checks detect some concurrent changes. This does not prevent hostile filesystem replacement races or prove that the installation was observed atomically.
 
@@ -54,7 +54,7 @@ Pipeline output retains identified Core/URP/HDRP runtime assemblies and referenc
 
 Known loader files are inventoried and hashed. Managed BepInEx and MelonLoader identities together produce `potential_loader_conflict`. Presence never authorizes reuse or repair. Native proxy filenames do not identify their implementation. The command chooses no conflict remedy.
 
-### Choose the x64 loader
+### Choose the matching loader
 
 Read `engine_adapter.route`, `loader.intended_product` and
 `loader.product.state` together. A Managed directory alone does not select
@@ -67,7 +67,7 @@ evidence. The loader inventory is independent of this backend decision.
   Doorstop version and configuration, and all core DLL hashes from the
   pinned release. The launch payload also needs the UnityVRInjector
   assembly. This identity check does not authenticate arbitrary plugin code.
-* For `il2cpp_candidate`, the intended product is `UGEVR_IL2CPP_native_x64`.
+* For `il2cpp_candidate`, the intended product is `UGEVR_IL2CPP_native_x64` or `UGEVR_IL2CPP_native_x86`.
   The loader product state is `il2cpp_candidate` for a clean player or a
   recognized BepInEx 6 IL2CPP or Unhollower host, and `il2cpp_native` for
   the UGEVR version proxy. The launcher verifies the selected payload and
@@ -89,12 +89,17 @@ of every original file. It does not establish live loader initialization.
 
 ### Experimental native IL2CPP sessions
 
-The desktop launcher selects `payload-il2cpp/` and keeps the player's default
-graphics API (D3D11 or D3D12). For controller launches, use that directory as
-`--distribution-root` and omit graphics API overrides. The deployment receipt
-covers `version.dll` beside the executable and three private files
-in `UGEVR/` (`UgevrIl2CppPlayer.dll`, `UgevrIl2CppStereoRuntime.dll` and
-`openvr_api.dll`). Conflicting files are never replaced by this route.
+The desktop launcher selects `payload-il2cpp/` for x64 or `payload-il2cpp-x86/`
+for x86 and keeps the player's default graphics API (D3D11 or D3D12).
+For controller launches, pass that directory as `--distribution-root`.
+The player, UnityPlayer, GameAssembly and payload DLLs must match in architecture.
+An x86 player needs the x86 Visual C++ runtime and a compatible 32-bit VR runtime.
+
+The deployment receipt covers `version.dll` beside the executable and the private
+player, stereo, OpenXR and OpenVR DLLs in `UGEVR/`. The controller stages
+`UgevrUnityD3D12.dll` under the player's `_Data/Plugins/x86/` or
+`_Data/Plugins/x86_64/` directory. Native deployment restores the plugin and
+any session changes to `boot.config` on exit. It preserves an existing XR pre-init provider.
 
 The proxy must be loaded by the player. It starts the driver only for an
 enabled controller session, after UnityPlayer and GameAssembly load and a
@@ -128,7 +133,7 @@ The fixed root candidates are `UnityPlayer.dll`, `GameAssembly.dll`, the Mono ru
   The native route also checks legacy host PE metadata.
 - `BepInEx/interop/UnityEngine.CoreModule.dll` and the fixed dependency candidates `Il2CppInterop.Runtime.dll`, `Il2CppInterop.Common.dll`, `Il2CppInterop.Generator.dll`, `BepInEx.Unity.IL2CPP.dll`, `BepInEx.Core.dll` and `0Harmony.dll` under `BepInEx/core`. These six dependencies, `dotnet/coreclr.dll` and the root `winhttp.dll` are the diagnostic loader comparison set.
 
-Within the selected Data directory, discovery checks `il2cpp_data/Metadata/global-metadata.dat`, Mono runtime names under `Mono`, `Mono/EmbedRuntime` and `MonoBleedingEdge/EmbedRuntime`, then top-level `Managed/*.dll`. For IL2CPP it also checks the native payload, legacy native modules under `BepInEx/plugins/UnityVRInjector`, and UnityOpenXR, openxr_loader and openvr_api DLLs under `Plugins/` and `Plugins/x86_64/`. It does not inspect serialized scenes or resources. Inventory completeness refers only to this documented set.
+Within the selected Data directory, discovery checks `il2cpp_data/Metadata/global-metadata.dat`, Mono runtime names under `Mono`, `Mono/EmbedRuntime` and `MonoBleedingEdge/EmbedRuntime`, then top-level `Managed/*.dll`. For IL2CPP it also checks the native payload, legacy native modules under `BepInEx/plugins/UnityVRInjector`, and UnityOpenXR, openxr_loader and openvr_api DLLs under `Plugins/` and the matching `Plugins/x86/` or `Plugins/x86_64/` directory. It does not inspect serialized scenes or resources. Inventory completeness refers only to this documented set.
 
 The report exposes these fixed bounds:
 

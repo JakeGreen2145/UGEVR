@@ -1,4 +1,5 @@
-param([string]$CompilerRoot,[string]$SdkRoot,[string]$SdkVersion)
+param([string]$CompilerRoot,[string]$SdkRoot,[string]$SdkVersion,
+    [ValidateSet('x64','x86')][string]$Architecture = 'x64')
 $ErrorActionPreference = 'Stop'
 if (-not $CompilerRoot) {
     $vswhere = Join-Path ${env:ProgramFiles(x86)} 'Microsoft Visual Studio\Installer\vswhere.exe'
@@ -16,11 +17,11 @@ if (-not $SdkVersion) {
         Where-Object { Test-Path -LiteralPath (Join-Path $_.FullName 'ucrt') } |
         Sort-Object { [version]$_.Name } -Descending | Select-Object -First 1).Name
 }
-$compiler = Join-Path $CompilerRoot 'bin\Hostx64\x64\cl.exe'
-if (-not (Test-Path -LiteralPath $compiler)) { throw "Missing x64 compiler: $compiler" }
-if (-not (Test-Path -LiteralPath (Join-Path $SdkRoot "Lib\$SdkVersion\um\x64"))) { throw 'The selected Windows SDK has no x64 libraries.' }
+$compiler = Join-Path $CompilerRoot "bin\Hostx64\$Architecture\cl.exe"
+if (-not (Test-Path -LiteralPath $compiler)) { throw "Missing $Architecture compiler: $compiler" }
+if (-not (Test-Path -LiteralPath (Join-Path $SdkRoot "Lib\$SdkVersion\um\$Architecture"))) { throw "The selected Windows SDK has no $Architecture libraries." }
 [pscustomobject]@{
     Compiler=$compiler
     Include="$CompilerRoot\include;$SdkRoot\Include\$SdkVersion\ucrt;$SdkRoot\Include\$SdkVersion\shared;$SdkRoot\Include\$SdkVersion\um"
-    Lib="$CompilerRoot\lib\x64;$SdkRoot\Lib\$SdkVersion\ucrt\x64;$SdkRoot\Lib\$SdkVersion\um\x64"
+    Lib="$CompilerRoot\lib\$Architecture;$SdkRoot\Lib\$SdkVersion\ucrt\$Architecture;$SdkRoot\Lib\$SdkVersion\um\$Architecture"
 }

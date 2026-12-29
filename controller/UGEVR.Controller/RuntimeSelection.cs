@@ -32,6 +32,10 @@ internal sealed record RuntimeSelection(string Runtime, string NativePlugin, str
         };
     }
 
+    internal static string PluginArchitecture(string machine) => machine == "x86" ? "x86" : "x86_64";
+    internal static string PluginPath(string executable, string machine) =>
+        $"{Path.GetFileNameWithoutExtension(executable)}_Data/Plugins/{PluginArchitecture(machine)}/{RuntimeDiscovery.D3D12}";
+
     internal static bool RequestsD3D12(IEnumerable<string> arguments)
     {
         var flags = arguments.ToHashSet(StringComparer.OrdinalIgnoreCase);
@@ -42,10 +46,10 @@ internal sealed record RuntimeSelection(string Runtime, string NativePlugin, str
     }
 
     internal static RuntimeSelection Select(string root, string requested, bool d3d12, string? injector,
-        string? explicitLoader = null, string? executable = null)
+        string? explicitLoader = null, string? executable = null, bool x86 = false)
     {
         string? dataPath = executable == null ? null : Path.Combine(root, Path.GetFileNameWithoutExtension(executable) + "_Data");
-        string? loader = RuntimeDiscovery.Resolve(requested, root, d3d12, explicitLoader, dataPath);
+        string? loader = RuntimeDiscovery.Resolve(requested, root, d3d12, explicitLoader, dataPath, x86);
         return new(loader == null ? "openvr" : "openxr", RuntimeDiscovery.Plugin(d3d12, loader != null), injector);
     }
 
@@ -77,12 +81,13 @@ internal sealed record RuntimeSelection(string Runtime, string NativePlugin, str
             if (!options.Has("runtime") && explicitLoader == null && requested == "auto" &&
                 Environment.GetEnvironmentVariable("UGEVR_VR_RUNTIME") is { Length: > 0 } preference)
                 requested = RuntimeDiscovery.Validate(preference);
+            var machine = launch["player_architecture"];
             bool plugin = File.Exists(Path.Combine(payload, RuntimeDiscovery.D3D12)) ||
-                File.Exists(Path.Combine(data, "Plugins/x86_64", RuntimeDiscovery.D3D12));
+                File.Exists(Path.Combine(payload, PluginPath(launch["executable"], machine)));
             if (dx12 && !plugin) throw new FileNotFoundException("Missing Unity D3D12 plugin.");
             bool usePlugin = dx12 || (plugin && !File.Exists(Path.Combine(privateRoot, RuntimeDiscovery.Host)) &&
                 !args.Contains("-force-d3d11", StringComparer.OrdinalIgnoreCase));
-            string? loader = RuntimeDiscovery.Resolve(requested, usePlugin ? payload : privateRoot, usePlugin, explicitLoader, data);
+            string? loader = RuntimeDiscovery.Resolve(requested, usePlugin ? payload : privateRoot, usePlugin, explicitLoader, data, machine == "x86");
             if (loader != null) launch["il2cpp_openxr_loader"] = loader;
             launch["requested_runtime"] = loader == null ? "openvr" : "openxr";
             launch["requested_runtime_preference"] = requested;
@@ -145,7 +150,7 @@ internal sealed class RuntimePayload : IDisposable
     readonly DirectoryInfo stage = Directory.CreateTempSubdirectory("UGEVR-runtime-");
     internal string Root => stage.FullName;
 
-    internal static RuntimePayload? Prepare(string source, string? injector, string executable)
+    internal static RuntimePayload? Prepare(string source, string? injector, string executable, string machine = "x64")
     {
         bool native = injector == null && File.Exists(Path.Combine(source, "UGEVR", "UgevrIl2CppPlayer.dll"));
         if (injector == null && !native) return null;
@@ -182,7 +187,7 @@ internal sealed class RuntimePayload : IDisposable
                 }
                 else if (legacy && relative.Equals(canonical, StringComparison.OrdinalIgnoreCase)) continue;
                 else if (relative.Equals(RuntimeDiscovery.D3D12, StringComparison.OrdinalIgnoreCase))
-                    relative = Path.GetFileNameWithoutExtension(executable) + "_Data/Plugins/x86_64/" + RuntimeDiscovery.D3D12;
+                    relative = RuntimeSelection.PluginPath(executable, machine);
                 var target = Path.Combine(payload.Root, relative);
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);
                 File.Copy(entry.FullName, target);

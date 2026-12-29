@@ -13,7 +13,7 @@ struct MockManagedObject {
     void* monitor;
     void* cachedPtr;
 };
-static_assert(offsetof(MockManagedObject, cachedPtr) == 16u, "m_CachedPtr must be at offset 16");
+static_assert(offsetof(MockManagedObject, cachedPtr) == 2 * sizeof(void*), "m_CachedPtr follows the object header");
 
 MockField g_cachedPtrField{"m_CachedPtr", offsetof(MockManagedObject, cachedPtr)};
 MockClass g_systemObjectClass{"System", "Object", nullptr};

@@ -20,6 +20,16 @@
     "sha256": "bab8ac6ef64e68a9ca53315b0014d131088584b2efdfa6db511d67ec03cfcb4a"
   },
   {
+    "path": "win32/openvr_api.lib",
+    "source": "https://raw.githubusercontent.com/ValveSoftware/openvr/0924064316de3effbcd1acf1e309182a2deb1c05/lib/win32/openvr_api.lib",
+    "sha256": "9ec5921313d97eb88d7fb98371e31cc0eb73f792266f8ea4ef387031fe0d3a3d"
+  },
+  {
+    "path": "win32/openvr_api.dll",
+    "source": "https://raw.githubusercontent.com/ValveSoftware/openvr/0924064316de3effbcd1acf1e309182a2deb1c05/bin/win32/openvr_api.dll",
+    "sha256": "ab696e4f218a95b3e396bc310f9fe6485df48c99c0969762083212b1e1f025a6"
+  },
+  {
     "path": "openxr/openxr.h",
     "source": "https://raw.githubusercontent.com/KhronosGroup/OpenXR-SDK/7f9285bce1ce8b69bb75554bf788666579d0c35e/include/openxr/openxr.h",
     "sha256": "df412d0088098c91f28ac3f6eff45d88d17bf50e14197370c3e51ce97be1f323"

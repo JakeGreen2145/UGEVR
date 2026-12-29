@@ -43,7 +43,6 @@ internal sealed record ArtifactFacts(string Path, string Role, string State, lon
     string? Sha256 = null, PeFileFacts? Pe = null, int? Il2CppMetadataVersion = null, string? ReasonCode = null)
 {
     internal PeFileFacts? NativeDll => State == "observed" && Pe is { Managed: null, ImageKind: "dll" } ? Pe : null;
-    internal bool IsNativeX64Dll => NativeDll?.Machine == "x64";
 }
 internal sealed record EvidenceVersion(string Artifact, string Source, string Value, string? Family, string? ReleaseTag);
 
@@ -336,7 +335,7 @@ internal sealed partial class PlayerInspection
         if (helper) return new(adapter, "development_helper", backend, [], inspection.injectorPayload);
         if (gameRoot != null && !Path.TrimEndingDirectorySeparator(gameRoot).Equals(inspection.root, StringComparison.OrdinalIgnoreCase))
             throw new InvalidOperationException("Deploy the loader beside the selected player executable.");
-        var modules = RequirePayload(launch, distribution ?? inspection.root, distribution != null, inspection.injectorPayload);
+        var modules = RequirePayload(launch, distribution ?? inspection.root, distribution != null, inspection.injectorPayload, path);
         return new(adapter, launch.IntendedProduct, backend, modules, inspection.injectorPayload);
     }
 
@@ -455,7 +454,9 @@ internal sealed partial class PlayerInspection
                     foreach (string path in Entries(Path.Combine(root, data, "Managed")))
                         if (string.Equals(Path.GetExtension(path), ".dll", StringComparison.OrdinalIgnoreCase)) Inspect(Relative(path), "managed_inventory");
                 }
-                product = ReadProduct(gameAssembly.IsNativeX64Dll && Il2CppPreflight.Describe(artifacts)?.SupportsDirectPlayer == true);
+                var machine = selected.Pe.Machine;
+                product = ReadProduct(machine is "x64" or "x86" && gameAssembly.NativeDll?.Machine == machine &&
+                    Il2CppPreflight.Describe(artifacts)?.SupportsDirectPlayer == true, machine);
                 if (gameAssembly.State == "observed")
                 {
                     foreach (string path in NativePayload.Keys.Where(path => path != "version.dll"))
@@ -464,7 +465,8 @@ internal sealed partial class PlayerInspection
                         Inspect(Il2CppPluginDirectoryPrefix + dll, "il2cpp_native_runtime_candidate");
                     if (data != null)
                     {
-                        foreach (string xrPlugin in ShippedXrPluginRelativePaths)
+                        Inspect(RuntimeSelection.PluginPath(executable, machine), "il2cpp_native_runtime_candidate");
+                        foreach (string xrPlugin in ShippedXrPluginRelativePaths(machine))
                             Inspect(data + "/" + xrPlugin, "shipped_xr_plugin_candidate");
                     }
                 }
@@ -480,14 +482,17 @@ internal sealed partial class PlayerInspection
             .SelectMany(a => (a.Pe?.FixedProductVersions ?? []).Select(v => VersionEvidence(a.Path, "pe_fixed_product_version", v)).Concat((a.Pe?.Managed?.VersionAttributes ?? []).Select(v => VersionEvidence(a.Path, "managed_version_attribute", v)))).ToArray();
         var families = versions.Select(v => v.Family).Where(v => v != null).Distinct(StringComparer.Ordinal).ToArray();
         bool versionConflict=families.Length>1 || versions.Where(v=>v.ReleaseTag!=null).Select(v=>v.Family+":"+v.ReleaseTag).Distinct(StringComparer.Ordinal).Count()>1;
-        bool architectureConflict=selected?.Pe!=null && artifacts.Any(a=>a.State=="observed" && a.Pe!=null && a.Pe.Managed==null && (a.Role is "unity_player_module" or "mono_runtime_candidate" or "il2cpp_native_candidate" or "il2cpp_native_runtime_candidate") && a.Pe.MachineCode!=selected.Pe.MachineCode);
+        bool architectureConflict = selected?.Pe is { } player && artifacts.Any(a =>
+            a.State == "observed" && a.Pe is { Managed: null } module &&
+            a.Role is "unity_player_module" or "mono_runtime_candidate" or "il2cpp_native_candidate" or "il2cpp_native_runtime_candidate" &&
+            module.MachineCode != player.MachineCode);
         var pipeline = artifacts.Where(a => a.State == "observed" && a.Role == "managed_inventory" && a.Pe?.Managed != null).Select(a => new { Artifact = a.Path, Identity = a.Pe!.Managed!.AssemblyName, a.Pe.Managed.AssemblyVersion, References = a.Pe.Managed.PipelineReferences })
             .Where(a => PlayerFileReader.PipelineName(a.Identity) || a.References.Length != 0).ToArray();
         var loaders = artifacts.Where(a => a.Role == "loader_or_deployment_inventory" && a.State != "absent").Select(a => new { a.Path, a.State, a.Sha256, ManagedIdentity = a.Pe?.Managed?.AssemblyName }).ToArray();
         bool conflict = loaders.Any(a => a.ManagedIdentity?.StartsWith("BepInEx", StringComparison.Ordinal) == true) && loaders.Any(a => a.ManagedIdentity == "MelonLoader");
         bool mainOk = selected?.State == "observed" && selected.Pe != null;
         bool complete = discoveryComplete && artifacts.All(a => a.State is "observed" or "absent");
-        injectorPayload = RuntimeSelection.MonoInjector(mono && preflight == null && !versionConflict && !architectureConflict && complete,
+        injectorPayload = RuntimeSelection.MonoInjector(selected?.Pe?.Machine == "x64" && mono && preflight == null && !versionConflict && !architectureConflict && complete,
             families.Length == 1 ? families[0] : null);
         Adapter = EngineAdapterFacts.Describe(artifacts, selected?.Pe, complete, mono, preflight, architectureConflict, versionConflict, conflict, product.State);
         bool observedLoader = product.State is not ("absent" or AdapterLaunch.Il2CppCandidate) ||
@@ -498,7 +503,7 @@ internal sealed partial class PlayerInspection
             SchemaVersion = 1, Command = "inspect", State = mainOk && discoveryComplete ? "completed" : "refused", InstallationRoot = root,
             RuntimeSupportEstablished = false, TestedCompatibilityEstablished = false, WritesPerformed = false,
             EngineAdapter = Adapter,
-            RuntimeSelection = runtime == null ? null : RuntimeSelection.Select(root, runtime, d3d12, injectorPayload, executable: executable),
+            RuntimeSelection = runtime == null ? null : RuntimeSelection.Select(root, runtime, d3d12, injectorPayload, executable: executable, x86: Adapter.Launch.IsX86),
             SelectedExecutable = selected, DiscoveryComplete = discoveryComplete, EvidenceComplete = complete,
             Scope = new { DataDirectory = data, AdjacentDataCandidates = dataCandidates, RecursiveSearch = false, MaximumArtifacts = InspectionBudget.MaximumFiles, MaximumDirectoryEntries = InspectionBudget.MaximumDirectoryEntries, MaximumArtifactBytes = InspectionBudget.MaximumFileBytes, MaximumTotalReadBytes = InspectionBudget.MaximumTotalBytes, MaximumOutputBytes = InspectionBudget.MaximumOutput, ElapsedBudgetSeconds = InspectionBudget.MaximumSeconds, FilesAttempted = budget.Files, BytesCharged = budget.Bytes },
             Unity = new { Interpretation = !discoveryComplete ? "unknown_incomplete_inventory" : engine ? "unity_content_candidate" : "unconfirmed", RuntimeUnityVersion="unobserved", VersionState = versionConflict ? "conflicting_version_evidence" : families.Length == 1 ? "version_family_evidence" : "unknown", VersionFamily = !versionConflict&&families.Length == 1 ? families[0] : null, VersionEvidence = versions },
@@ -506,7 +511,9 @@ internal sealed partial class PlayerInspection
             Pipeline = new { ActivePipeline = "unknown", RetainedArtifacts = pipeline, AbsenceProvesBuiltIn = false },
             Loader = new { Interpretation = conflict ? "potential_loader_conflict" : observedLoader ? "present_unverified" : "no_known_artifacts_observed", Compatibility = "unknown", Adapter.Launch.IntendedProduct, Product = product, Files = loaders },
             ActiveGraphicsApi = "unknown", VrRuntimeState = "unobserved", Artifacts = artifacts, Issues = issues.Distinct().Order(StringComparer.Ordinal).ToArray(),
-            StartupRoute=selected?.Pe?.Managed?.IlOnly==true?"managed_launcher_requires_separate_validation":selected?.Pe?.Machine!="x64"?"not_current_x64_startup_route":"unvalidated_x64_file_candidate",
+            StartupRoute = selected?.Pe?.Managed?.IlOnly == true ? "managed_launcher_requires_separate_validation" :
+                Adapter.Launch is { IsIl2Cpp: true, IsX86: true } ? "unvalidated_x86_file_candidate" :
+                selected?.Pe?.Machine == "x64" ? "unvalidated_x64_file_candidate" : "unsupported_player_architecture",
             NextSteps = new[] { "Use file evidence to select a separately validated adapter; no supported-player verdict is made.", "Resolve inaccessible/refused/conflicting observations before relying on a complete inventory.", "Validate exact engine/backend/pipeline, graphics, loader ownership and recurring callbacks in a separately authorized runtime probe." },
             Limits = new[] { "Artifact and export/metadata presence does not prove active use, safe loader reuse, retained callable code or compatibility.", "Missing inspected files do not prove an implementation was stripped. Native product versions are build evidence, not an inferred Unity release tag.", "Hash and parsing share one opened handle; length/time checks detect some changes, not hostile filesystem races. The elapsed budget is checked between I/O calls and cannot interrupt a blocked OS read." }
         };

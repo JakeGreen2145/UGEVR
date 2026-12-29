@@ -122,6 +122,12 @@ int TestUnity6000MarshalledStack(HMODULE mod) {
     }
     if (snap.cameras[3].role != Il2CppCameraRole::ViewmodelOverlay) return 56;
 
+    // Unity 6 get_main_Injected returns a managed scripting wrapper pointer.
+    ctrl.SetMainRawPointer(ctrl.GetManagedCamera(2));
+    if (discovery.Discover(snap) != Il2CppRuntimeStatus::Ok) return 60;
+    primary = snap.PrimaryCamera();
+    if (!primary || !primary->isMainCamera || primary->nativePtr != ctrl.GetNativeCamera(2)) return 61;
+
     // Retail player mode skips injected object names. Without a tag or name
     // bonus, the active perspective view still outranks the HUD and overlay.
     ctrl.SetMainIndex(-1);

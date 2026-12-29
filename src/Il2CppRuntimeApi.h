@@ -105,7 +105,7 @@ struct Il2CppRuntimeExports {
     void (*field_static_get_value)(FieldInfo* field, void* value) = nullptr;
     void (*field_static_set_value)(FieldInfo* field, void* value) = nullptr;
     Il2CppClass* (*object_get_class)(Il2CppObject* obj) = nullptr;
-    Il2CppObject* (*runtime_invoke)(const MethodInfo* method, void* obj, void** params, Il2CppException** exc) = nullptr;
+    Il2CppObject* (__cdecl *runtime_invoke)(const MethodInfo* method, void* obj, void** params, Il2CppException** exc) = nullptr;
     Il2CppThread* (*thread_current)() = nullptr;
     Il2CppThread* (*thread_attach)(Il2CppDomain* domain) = nullptr;
     void (*thread_detach)(Il2CppThread* thread) = nullptr;
@@ -118,7 +118,7 @@ struct Il2CppRuntimeExports {
     int32_t (*string_length)(Il2CppString* str) = nullptr;
 
     // Optional Unity bridge operations. A stripped export disables only its consumers.
-    void* (*resolve_icall)(const char*) = nullptr;
+    void* (__cdecl *resolve_icall)(const char*) = nullptr;
     Il2CppString* (*string_new)(const char*) = nullptr;
     Il2CppArray* (*array_new)(Il2CppClass*, uintptr_t) = nullptr;
     uint32_t (*array_length)(const Il2CppArray*) = nullptr;
@@ -129,7 +129,8 @@ struct Il2CppRuntimeExports {
 
 class Il2CppRuntimeApi final {
 public:
-    static constexpr size_t kMinCachedPtrOffset = 16u;
+    // The class and monitor precede all instance fields. Resolve the actual field via metadata.
+    static constexpr size_t kMinCachedPtrOffset = 2u * sizeof(void*);
     static constexpr size_t kMaxCachedPtrOffset = 256u;
     static constexpr int kMaxInheritanceDepth = 64;
 

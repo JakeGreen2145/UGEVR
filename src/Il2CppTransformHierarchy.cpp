@@ -52,7 +52,7 @@ struct FlatPtrSet {
     size_t count = 0u;
 
     static size_t HashPtr(void* p) noexcept {
-        uintptr_t x = reinterpret_cast<uintptr_t>(p);
+        uint64_t x = reinterpret_cast<uintptr_t>(p);
         x ^= x >> 33;
         x *= 0xff51afd7ed558ccdULL;
         x ^= x >> 33;

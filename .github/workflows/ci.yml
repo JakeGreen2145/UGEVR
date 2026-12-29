@@ -43,6 +43,9 @@ jobs:
       - run: ./scripts/Test-Il2CppIcallBridge.ps1
       - run: ./scripts/Test-Il2CppVrSessionOrchestrator.ps1
       - run: ./scripts/Fetch-Dependencies.ps1
+      - run: ./scripts/Test-Il2CppCameraDiscovery.ps1 -Architecture x86
+      - run: ./scripts/Test-Il2CppRenderTextureBridge.ps1 -Architecture x86
+      - run: ./scripts/Test-Il2CppParity.ps1 -Architecture x86
       - run: ./scripts/Test-NativeDepthMotionClassifier.ps1
       - run: ./scripts/Test-OpenXRBuiltInEyes.ps1
       - run: ./scripts/Test-OpenXRInjectorRecovery.ps1

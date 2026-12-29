@@ -112,8 +112,9 @@ internal static partial class Program
         Field("Loader", loader!, "Loader evidence");
         if (!report.GetProperty("evidence_complete").GetBoolean())
             Line("Inventory incomplete. Review inaccessible or refused files in the inspect report.");
-        if (machine != "x64" || pe.GetProperty("image_kind").GetString() != "executable_image")
-            Line("Select the x64 player executable for the startup route.");
+        if (machine is not ("x64" or "x86") || pe.GetProperty("image_kind").GetString() != "executable_image" ||
+            machine == "x86" && backend == "mono_content_candidate")
+            Line("Select an x64 Mono or x64/x86 IL2CPP Windows player executable.");
         if (unity != "unity_content_candidate" || pe.GetProperty("managed").ValueKind != JsonValueKind.Null)
             Line("Check the actual Unity player path. Provider handoff requires a trusted cooperative launcher and a prepared player.");
         if (!hasAdapter)

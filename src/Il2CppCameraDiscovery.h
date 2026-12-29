@@ -76,7 +76,8 @@ struct Il2CppCameraDiscoverySnapshot {
 class Il2CppCameraDiscovery final {
 public:
     static constexpr uint32_t kMaxCameras = 256u;
-    static constexpr size_t kDefaultArrayDataOffset = 0x20u;
+    // Object header, bounds pointer and native-sized max_length.
+    static constexpr size_t kDefaultArrayDataOffset = 4u * sizeof(void*);
 
     Il2CppCameraDiscovery() = default;
     ~Il2CppCameraDiscovery() noexcept { Reset(); }

@@ -166,5 +166,9 @@ struct MonoSession {
         return true;
     }
 };
+#ifdef _WIN64
 static_assert(sizeof(MonoInput) == 64 && sizeof(MonoOutput) == 152);
+#else
+static_assert(sizeof(MonoInput) == 36 && sizeof(MonoOutput) == 100);
+#endif
 }

@@ -162,7 +162,8 @@ internal static partial class Program
             motionSupported = inspectionBuild != null && adapter.Pin != null && adapter.Route == AdapterLaunch.MonoCandidate;
             string reason = adapter.Route switch
             {
-                "architecture_unsupported" or "architecture_conflict" => "Select the 64-bit Windows game executable.",
+                "architecture_unsupported" => "Mono requires a 64-bit Windows game. IL2CPP supports both 32-bit and 64-bit games.",
+                "architecture_conflict" => "Verify the game installation. The player and runtime DLLs must match in architecture.",
                 "loader_conflict" or "backend_conflict" => "Conflicting game files found. Verify the game installation.",
                 "mono_wrapper_gap" or "il2cpp_host_unavailable" => "This build lacks the VR support UGEVR needs.",
                 "unknown" or "managed_launcher" or null => "Select the game itself instead of a launcher.",

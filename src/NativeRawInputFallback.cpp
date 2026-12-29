@@ -7,8 +7,13 @@ namespace ugevr::input {
 
 namespace {
 
+#ifdef _WIN64
 constexpr uintptr_t kSyntheticHandleMarker = uintptr_t{0x5547560000000000ULL};
 constexpr uintptr_t kSyntheticHandleMask = uintptr_t{0xFFFFFF0000000000ULL};
+#else
+constexpr uintptr_t kSyntheticHandleMarker = 0x55470000u;
+constexpr uintptr_t kSyntheticHandleMask = 0xffff0000u;
+#endif
 
 float Clamp(float v, float lo, float hi) noexcept {
     if (!std::isfinite(v)) return 0.0f;
@@ -130,8 +135,9 @@ void NativeRawInputFallback::SyncHeldMaskLocked() noexcept {
 }
 
 HRAWINPUT NativeRawInputFallback::AllocateSyntheticHandleLocked() noexcept {
-    const uintptr_t tag = (nextHandleTag_++ & uintptr_t{0x000000FFFFFFFFFFULL});
-    return reinterpret_cast<HRAWINPUT>(kSyntheticHandleMarker | (tag ? tag : 1u));
+    uintptr_t tag = nextHandleTag_++ & ~kSyntheticHandleMask;
+    if (!tag) tag = nextHandleTag_++ & ~kSyntheticHandleMask;
+    return reinterpret_cast<HRAWINPUT>(kSyntheticHandleMarker | tag);
 }
 
 bool NativeRawInputFallback::IsSyntheticHandle(HRAWINPUT handle) const noexcept {

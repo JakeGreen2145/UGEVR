@@ -27,7 +27,7 @@ void WINAPI Event(int id, void*) {
     else if (id < 0) ++ticks;
     else ++submitted;
 }
-void WINAPI Deliver(void (WINAPI* callback)(int), int id) { callback(id); }
+void __cdecl Deliver(void (WINAPI* callback)(int), int id) { callback(id); }
 void Setup(Transport& transport, bool dx12) {
     session = new Session;
     session->issue = Deliver;
@@ -190,7 +190,7 @@ MOCK const char* il2cpp_class_from_type(const char* name) { return name; }
 MOCK const char* il2cpp_object_get_class(void*) { return "Object"; }
 MOCK bool il2cpp_class_is_subclass_of(void*,void*,bool) { return true; }
 MOCK void* il2cpp_class_get_field_from_name(void*,const char*) { return &a; }
-MOCK size_t il2cpp_field_get_offset(void*) { return 16; }
+MOCK size_t il2cpp_field_get_offset(void*) { return offsetof(MockObject, native); }
 MOCK void* il2cpp_object_unbox(void* obj) { return obj; }
 MOCK uint32_t il2cpp_array_length(void*) { return 1; }
 MOCK uint32_t il2cpp_gchandle_new(void* obj,bool) { handles[++nextHandle] = obj; return nextHandle; }
@@ -362,7 +362,7 @@ void ExtensionChecks(HMODULE mock) {
     frame.viewMatrixRestoreMode = frame.projectionMatrixRestoreMode = 1;
     UgevrIl2CppSubmissionC out{sizeof(out), 1};
     // A v1 user pointer is opaque, even if it does not point to readable data.
-    UgevrIl2CppPerformanceOptionsC options{64, 1, .85f};
+    UgevrIl2CppPerformanceOptionsC options{sizeof(options), 1, .85f};
     options.scheduleUser = reinterpret_cast<void*>(1);
     auto render = [&] { return UgevrIl2Cpp_RenderStereoFrameWithPerformance(&frame, &options, &out); };
     assert(render() == UgevrIl2CppAbi_Ok && out.width == 34);

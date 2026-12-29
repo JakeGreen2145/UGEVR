@@ -68,7 +68,8 @@ internal static class NativeDeploymentChecks
             Check(File.ReadAllLines(receiptPath).Contains("state: \"restored\""), "restore records completion");
             CheckRollback(work);
             CheckLoaderConfig(work);
-            CheckUnityPreInit(work);
+            CheckUnityPreInit(Path.Combine(work, "win64"), "x86_64");
+            CheckUnityPreInit(Path.Combine(work, "win32"), "x86");
             if (OperatingSystem.IsWindows()) CheckRestoreWithTransientLocks(work);
             Console.WriteLine("Native deployment checks passed (selector, preflight, SHA-256 receipt, backup, conflicts, rollback and byte-exact restore).");
             return 0;
@@ -114,7 +115,7 @@ internal static class NativeDeploymentChecks
         CheckBytes(game, config, user);
     }
 
-    private static void CheckUnityPreInit(string work)
+    private static void CheckUnityPreInit(string work, string architecture)
     {
         const string boot = "Player_Data/boot.config";
         var game = Directory.CreateDirectory(Path.Combine(work, "il2cpp")).FullName;
@@ -125,11 +126,13 @@ internal static class NativeDeploymentChecks
         Check(!File.Exists(Path.Combine(game, boot)), "no boot changes without the plugin");
         NativeSessionDeployment.Restore(game, session);
 
-        Write(payload, "Player_Data/Plugins/x86_64/UgevrUnityD3D12.dll", [2]);
+        var plugin = $"Player_Data/Plugins/{architecture}/UgevrUnityD3D12.dll";
+        Write(payload, plugin, [2]);
         var setting = "xrsdk-pre-init-library=UgevrUnityD3D12\n"u8.ToArray();
         session += "-new";
         NativeSessionDeployment.Deploy(game, session, payload, []);
         CheckBytes(game, boot, setting);
+        CheckBytes(game, plugin, [2]);
         Check(!Directory.Exists(Path.Combine(game, "BepInEx")), "native payload has no Mono config");
         NativeSessionDeployment.Restore(game, session);
         Check(!Directory.Exists(Path.Combine(game, "Player_Data")), "generated boot file restored");
@@ -149,6 +152,7 @@ internal static class NativeDeploymentChecks
         Write(game, boot, deployed);
         NativeSessionDeployment.Restore(game, session);
         CheckBytes(game, boot, original);
+        Check(!File.Exists(Path.Combine(game, plugin)), "restored " + plugin);
 
         foreach (var existing in new[] { setting, "xrsdk-pre-init-library=ExistingProvider\r\n"u8.ToArray() })
         {

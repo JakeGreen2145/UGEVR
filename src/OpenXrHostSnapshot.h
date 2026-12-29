@@ -16,6 +16,6 @@ struct Snapshot {
     int failure = absent, color = absent, space = absent, session = absent, instance = absent;
     const char* failedCall = nullptr;
 };
-static_assert(sizeof(Snapshot) == 80 && sizeof(void*) == 8);
+static_assert(sizeof(Snapshot) == 80 && (sizeof(void*) == 8 || sizeof(void*) == 4));
 
 }

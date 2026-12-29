@@ -251,6 +251,7 @@ internal static partial class Program
                 prepared ? null : payload, prepared ? null : Path.GetFullPath(o.Required("game-root")), il2cppOptIn);
             injector = plan.InjectorPayload;
             launch["loader_product"] = plan.Loader;
+            launch["player_architecture"] = plan.Adapter.PlayerArchitecture!;
             launch["adapter_route"] = plan.Adapter.Route;
             launch["adapter_inputs_sha256"] = plan.Adapter.InputsSha256!;
             if (plan.Modules.Length > 0)
@@ -339,7 +340,7 @@ internal static partial class Program
             {
                 nativeDeployment = NativeSessionDeployment.UsesNativeBackend(o);
                 using var payload = RuntimePayload.Prepare(Path.GetFullPath(o.Required("distribution-root")),
-                    plan?.InjectorPayload, session["executable"]);
+                    plan?.InjectorPayload, session["executable"], plan?.Adapter.PlayerArchitecture ?? "x64");
                 await Deployment(o, directory, "Deploy", 0, nativeDeployment, payload?.Root);
             }
             if (plan != null && !prepared)

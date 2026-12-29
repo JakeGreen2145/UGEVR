@@ -83,14 +83,15 @@ internal sealed record Il2CppNativeRuntimeReadiness(
         foreach (string name in required)
             (Array.IndexOf(exports, name) >= 0 ? observedExports : missingExports).Add(name);
 
+        var machine = files.Find(a => a.Role == "selected_executable")?.Pe?.Machine;
         var shippedXr = new List<string>();
         var nativeRuntimeDlls = new List<string>();
         bool stereoDllObserved = false;
         foreach (var a in files)
         {
-            if (a.Role == "shipped_xr_plugin_candidate" && a.NativeDll != null)
+            if (a.Role == "shipped_xr_plugin_candidate" && a.NativeDll is { } plugin && plugin.Machine == machine)
                 shippedXr.Add(a.Path);
-            if (a.Role != "il2cpp_native_runtime_candidate" || !a.IsNativeX64Dll) continue;
+            if (a.Role != "il2cpp_native_runtime_candidate" || a.NativeDll is not { } dll || dll.Machine != machine) continue;
             nativeRuntimeDlls.Add(a.Path);
             if (a.Path.EndsWith("/" + PlayerInspection.Il2CppStereoRuntimeDllName, StringComparison.OrdinalIgnoreCase))
                 stereoDllObserved = true;
@@ -102,7 +103,7 @@ internal sealed record Il2CppNativeRuntimeReadiness(
         if (!exportPairObserved)
         {
             state = "missing_exports";
-            nextStep = "Verify x64 GameAssembly.dll with retained il2cpp_domain_get and il2cpp_runtime_invoke exports.";
+            nextStep = $"Verify {machine} GameAssembly.dll with retained il2cpp_domain_get and il2cpp_runtime_invoke exports.";
         }
         else if (!metadataHeaderVersion.HasValue)
         {
@@ -118,13 +119,13 @@ internal sealed record Il2CppNativeRuntimeReadiness(
         else if (!stereoDllObserved)
         {
             state = "missing_native_runtime";
-            nextStep = "Deploy x64 " + PlayerInspection.Il2CppStereoRuntimeDllName +
+            nextStep = $"Deploy {machine} " + PlayerInspection.Il2CppStereoRuntimeDllName +
                 " with the native IL2CPP player payload.";
         }
         else
         {
             state = "ready";
-            nextStep = "Direct-icall exports, metadata and x64 stereo runtime observed. Verify the native payload and test stereo output on this build.";
+            nextStep = $"Direct-icall exports, metadata and {machine} stereo runtime observed. Verify the native payload and test stereo output on this build.";
         }
 
         if (shippedXr.Count > 0)
@@ -241,6 +242,7 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
 {
     // Describe only fingerprints a complete inventory with a readable executable.
     internal required AdapterLaunch Launch { get; init; }
+    public string? PlayerArchitecture => Launch.PlayerArchitecture;
     public bool LaunchSupported => Launch.Pin != null;
 
     private static readonly string[] Required = ["camera_render", "camera_main", "object_equality"];
@@ -401,9 +403,11 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
         {
             (null, _, _) => ("unknown", "Select a readable Unity player executable."),
             ({ Managed: not null }, _, _) => ("managed_launcher", "Select the native Unity player executable."),
-            ({ Machine: not "x64" } or { ImageKind: not "executable_image" }, _, _) =>
-                ("architecture_unsupported", "Select an x64 Windows player executable."),
-            _ when architectureConflict => ("architecture_conflict", "Select a matching Windows x64 player and runtime from the same build."),
+            ({ Machine: not ("x64" or "x86") } or { ImageKind: not "executable_image" }, _, _) =>
+                ("architecture_unsupported", "Select an x64 or x86 Windows Unity player executable."),
+            ({ Machine: "x86" }, true, _) or ({ Machine: "x86" }, _, null) =>
+                ("architecture_unsupported", "Mono requires an x64 Windows player. Only IL2CPP supports x86."),
+            _ when architectureConflict => ("architecture_conflict", "Select a player and runtime DLLs of the same architecture from the same build."),
             (_, true, { PartialInterop: true }) => ("loader_conflict", "Partial IL2CPP interop installation detected. Select a clean x64 Mono build with its validated BepInEx 5 loader."),
             (_, true, not null) => ("backend_conflict", "Select a clean x64 Mono build without conflicting IL2CPP files or host."),
             (_, _, { ExportPairObserved: true, MetadataHeaderVersion: null }) =>
@@ -462,7 +466,7 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
             SHA256.HashData(buffer.GetBuffer().AsSpan(0, (int)buffer.Length), digest);
             fingerprint = Convert.ToHexStringLower(digest);
         }
-        var launch = new AdapterLaunch(route, fingerprint, action, loaderState);
+        var launch = new AdapterLaunch(route, fingerprint, action, loaderState, image?.Machine);
         if (route is AdapterLaunch.MonoCandidate or AdapterLaunch.Il2CppCandidate && launch.Pin == null)
             launch = launch with { NextStep = launch.Refusal };
         return new(route, launch.NextStep!, fingerprint, managed, generated, markers, Surface("managed_inventory", Scheduler),

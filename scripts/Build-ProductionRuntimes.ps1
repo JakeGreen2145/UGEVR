@@ -10,6 +10,7 @@ $repo = Split-Path $PSScriptRoot -Parent
 if (!$OutputDirectory) { $OutputDirectory = Join-Path $repo 'build\runtimes' }
 $destination = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($OutputDirectory)
 & "$PSScriptRoot\Restore-VrSdk.ps1"
+$architecture = 'x64'
 $tools = & "$PSScriptRoot\Resolve-BuildTools.ps1" -CompilerRoot $CompilerRoot -SdkRoot $SdkRoot -SdkVersion $SdkVersion
 $dumpbin = Join-Path (Split-Path $tools.Compiler -Parent) 'dumpbin.exe'
 $inputAbi = 'UgevrInput_SetRoutingProfile','UgevrInput_SetSixDofOwnership','UgevrInput_UpdateVrControllers',
@@ -27,6 +28,7 @@ $abi = [ordered]@{
         'UgevrD3D12Poll','UgevrD3D12Cancel','UgevrD3D12Drain','UgevrD3D12OpenVR','UgevrD3D12Outcome',
         'UgevrD3D12OpenVRBinding','UgevrD3D12XR','UgevrD3D12XRStatus','UgevrD3D12XRFinishWarp','UgevrD3D12StartXRWithGaze',
         'UgevrD3D12SyncXRHam','UgevrD3D12ReadXRHam',
+        'UgevrD3D12StartMotion','UgevrD3D12ReadActions','UgevrD3D12Haptic',
         'UgevrD3D12HamUpload','UgevrD3D12HamQueue','UgevrD3D12HamClear','UgevrD3D12CasIsAvailable',
         'UgevrD3D12CasFailed','UgevrD3D12CasQueuePair','UgevrD3D12CancelPass',
         'UgevrD3D12VrsAvailable','UgevrD3D12VrsQueue','UgevrD3D12VrsQueueGaze','UgevrD3D12VrsStatus',
@@ -40,8 +42,18 @@ $abi = [ordered]@{
 $modules = Get-Il2CppModules
 $outputFiles = @($abi.Keys) + @($modules.Values | ForEach-Object { $_.File }) +
     @('UgevrIl2CppProxy.dll', 'UgevrIl2CppPlayer.dll')
+$x86Files = 'UgevrIl2CppProxy.dll','UgevrIl2CppPlayer.dll',$modules.StereoRuntime.File,'UgevrUnityD3D12.dll','UGEVR.OpenXR.dll'
+$x86Destination = Join-Path $destination 'x86'
 if (Test-Path -LiteralPath $destination) {
     foreach ($entry in Get-ChildItem -LiteralPath $destination -Force) {
+        if ($entry.Name -eq 'x86' -and $entry.PSIsContainer -and !($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            foreach ($file in Get-ChildItem -LiteralPath $entry.FullName -Force) {
+                if ($file.Name -notin $x86Files -or $file.PSIsContainer -or ($file.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                    throw "Unexpected x86 runtime output entry: $file"
+                }
+            }
+            continue
+        }
         if ($entry.Name -notin $outputFiles -or $entry.PSIsContainer -or ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
             throw "Choose an empty or previous runtime output directory. Unexpected entry: $entry"
         }
@@ -53,21 +65,60 @@ function Get-PinnedSource($Url, $Name, $Digest) {
     if ((Get-FileHash -LiteralPath $Name -Algorithm SHA256).Hash -ne $Digest) { throw "Unexpected digest for $Name" }
 }
 function Build-Runtime($Name, $Sources, $Flags, $LinkOptions = @()) {
-    & $tools.Compiler /nologo /LD /std:c++17 /MD /O2 /WX @Flags @Sources "/Fe$Name" /link /MACHINE:X64 /Brepro @LinkOptions
+    & $tools.Compiler /nologo /LD /std:c++17 /MD /O2 /WX @Flags @Sources "/Fe$Name" /link "/MACHINE:$architecture" /Brepro @LinkOptions
     if ($LASTEXITCODE) { throw "Compilation failed for $Name" }
 }
 function Test-Runtime($Name, $Expected) {
     if (!(Test-Path -LiteralPath $Name -PathType Leaf)) { throw "Missing $Name" }
     $headers = & $dumpbin /nologo /headers $Name
-    if ($LASTEXITCODE -or !($headers -match '^\s*8664 machine \(x64\)') -or !($headers -match '^\s*DLL\s*$')) {
-        throw "Expected an x64 PE DLL: $Name"
+    $machine = if ($architecture -eq 'x86') { '14C' } else { '8664' }
+    $format = if ($architecture -eq 'x86') { '10B' } else { '20B' }
+    if ($LASTEXITCODE -or !($headers -match "^\s*$machine machine \($architecture\)") -or
+        !($headers -match "^\s*$format magic #") -or !($headers -match '^\s*DLL\s*$')) {
+        throw "Expected an $architecture PE DLL: $Name"
     }
     $exports = & $dumpbin /nologo /exports $Name
     if ($LASTEXITCODE) { throw "Cannot inspect $Name" }
-    foreach ($symbol in $Expected) {
-        if (!($exports -cmatch "\s$symbol\s*$")) { throw "Missing $symbol in $Name" }
+    if ($Name -eq 'UgevrIl2CppProxy.dll') {
+        if (!($exports -match '^\s*18 number of names$')) { throw "Unexpected proxy exports in $Name" }
+        for ($index = 0; $index -lt $Expected.Count; ++$index) {
+            $ordinal = $index + 1
+            $symbol = $Expected[$index]
+            $target = if ($ordinal -in 12,13,18) { '[0-9A-F]+\s+' + $symbol } else {
+                "$symbol \(forwarded to KERNELBASE\.$symbol\)"
+            }
+            if (!($exports -cmatch "^\s*$ordinal\s+[0-9A-F]+\s+$target\s*$")) {
+                throw "Expected $symbol at ordinal $ordinal in $Name"
+            }
+        }
+    } else {
+        foreach ($symbol in $Expected) {
+            if (!($exports -cmatch "\s$symbol\s*$")) { throw "Missing $symbol in $Name" }
+        }
     }
-    Write-Output "Verified x64 DLL and exports: $Name"
+    Write-Output "Verified $architecture DLL and exports: $Name"
+}
+
+function Build-PlayerRuntimes($Directory, $OpenVrLib) {
+    $linkFlags = "/MACHINE:$architecture", '/Brepro'
+    $plugin = & "$PSScriptRoot\Get-UnityD3D12Sources.ps1"
+    $plugin += "$repo\src\D3D12HiddenAreaDepth.cpp", "$repo\src\D3D12SpatialUpscaler.cpp"
+    $pluginLink = @('/DELAYLOAD:D3DCOMPILER_47.dll')
+    if ($architecture -eq 'x86') { $pluginLink += "/DEF:$repo\src\UnityD3D12Plugin.x86.def" }
+    Build-Runtime 'UgevrUnityD3D12.dll' $plugin @('/EHsc','/W4',"/I$work") $pluginLink
+    & "$PSScriptRoot\Build-OpenXRD3D11Host.ps1" -Tools $tools -OutputDirectory "$Directory\xr" -IncludePoseSdk -IncludeActions
+    Copy-Item -LiteralPath 'xr\UGEVR.OpenXR.dll' -Destination .
+    Build-Il2CppModule $modules.StereoRuntime $tools.Compiler $Directory $linkFlags -RequireDumpbin
+    Build-Il2CppPlayer $tools.Compiler $Directory $linkFlags $OpenVrLib
+
+    $proxy = 'GetFileVersionInfoA','GetFileVersionInfoByHandle','GetFileVersionInfoExA','GetFileVersionInfoExW',
+        'GetFileVersionInfoSizeA','GetFileVersionInfoSizeExA','GetFileVersionInfoSizeExW','GetFileVersionInfoSizeW',
+        'GetFileVersionInfoW','VerFindFileA','VerFindFileW','VerInstallFileA','VerInstallFileW','VerLanguageNameA',
+        'VerLanguageNameW','VerQueryValueA','VerQueryValueW','UgevrIl2CppProxy'
+    Test-Runtime 'UgevrIl2CppProxy.dll' $proxy
+    Test-Runtime 'UgevrIl2CppPlayer.dll' 'UgevrIl2CppTick'
+    Test-Runtime $modules.StereoRuntime.File $modules.StereoRuntime.Exports
+    foreach ($name in 'UgevrUnityD3D12.dll','UGEVR.OpenXR.dll') { Test-Runtime $name $abi[$name] }
 }
 
 $oldInclude, $oldLib = $env:INCLUDE, $env:LIB
@@ -114,18 +165,27 @@ try {
     $vrs12 = 'FoveatedShadingRateImage','D3D12ShadingRateImageUploader','D3D12FoveatedVrsBridge','D3D12FoveatedVrsAbi' |
         ForEach-Object { "$repo\src\$_.cpp" }
     Build-Runtime 'UgevrD3D12FoveatedVrs.dll' ($vrs12 + @('d3d12.lib','dxgi.lib')) @('/EHsc','/W4')
-    $plugin = & "$PSScriptRoot\Get-UnityD3D12Sources.ps1"
-    $plugin += "$repo\src\D3D12HiddenAreaDepth.cpp", "$repo\src\D3D12SpatialUpscaler.cpp"
-    Build-Runtime 'UgevrUnityD3D12.dll' $plugin @('/EHsc','/W4','/I.') @('/DELAYLOAD:D3DCOMPILER_47.dll')
-    & "$PSScriptRoot\Build-OpenXRD3D11Host.ps1" -Tools $tools -OutputDirectory "$work\xr" -IncludePoseSdk -IncludeActions
-    Copy-Item -LiteralPath 'xr\UGEVR.OpenXR.dll' -Destination .
-    foreach ($name in $abi.Keys) { Test-Runtime $name $abi[$name] }
-    $linkFlags = '/MACHINE:X64', '/Brepro'
-    foreach ($module in $modules.Values) {
-        Build-Il2CppModule $module $tools.Compiler $work.FullName $linkFlags -RequireDumpbin
+    foreach ($name in $abi.Keys) {
+        if ($name -notin $x86Files) { Test-Runtime $name $abi[$name] }
     }
-    Build-Il2CppPlayer $tools.Compiler $work.FullName $linkFlags
-    [void][IO.Directory]::CreateDirectory($destination)
+    foreach ($module in $modules.Values) {
+        if ($module.File -ne $modules.StereoRuntime.File) {
+            Build-Il2CppModule $module $tools.Compiler $work.FullName @('/MACHINE:X64','/Brepro') -RequireDumpbin
+            Test-Runtime $module.File $module.Exports
+        }
+    }
+    Build-PlayerRuntimes $work.FullName "$repo\vendor\openvr_api.lib"
+
+    $architecture = 'x86'
+    $tools = & "$PSScriptRoot\Resolve-BuildTools.ps1" -CompilerRoot $CompilerRoot -SdkRoot $SdkRoot -SdkVersion $SdkVersion -Architecture $architecture
+    $env:LIB = $tools.Lib
+    $win32 = New-Item -ItemType Directory -Path 'x86'
+    Push-Location $win32.FullName
+    try {
+        Build-PlayerRuntimes $win32.FullName "$repo\vendor\win32\openvr_api.lib"
+    } finally { Pop-Location }
+    [void][IO.Directory]::CreateDirectory($x86Destination)
+    foreach ($name in $x86Files) { Copy-Item -LiteralPath "x86\$name" -Destination $x86Destination -Force }
     foreach ($name in $outputFiles) { Copy-Item -LiteralPath $name -Destination $destination -Force }
 } finally {
     $env:INCLUDE, $env:LIB = $oldInclude, $oldLib

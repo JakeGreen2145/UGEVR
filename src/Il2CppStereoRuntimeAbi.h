@@ -4,8 +4,8 @@
 
 #include <cstdint>
 
-#ifndef _M_X64
-#error Il2CppStereoRuntimeAbi requires Windows x64
+#if !defined(_M_X64) && !defined(_M_IX86)
+#error Il2CppStereoRuntimeAbi requires Windows x64 or x86
 #endif
 
 #ifdef UGEVR_IL2CPP_STEREO_ABI_EXPORTS
@@ -52,10 +52,10 @@ struct UgevrIl2CppInitParams {
     // Required on Unity 6000 for icalls returning UnityEngine.Object* and SRP asset marshalling.
     Il2CppMarshalObjectFn marshalObject;
     void* marshalUser;
-    // 0 selects Il2CppCameraDiscovery::kDefaultArrayDataOffset (0x20).
+    // 0 selects Il2CppCameraDiscovery::kDefaultArrayDataOffset (four pointers).
     uint64_t cameraArrayDataOffset;
 };
-static_assert(sizeof(UgevrIl2CppInitParams) == 64u, "UgevrIl2CppInitParams layout mismatch");
+static_assert(sizeof(UgevrIl2CppInitParams) == (sizeof(void*) == 8 ? 64u : 40u), "UgevrIl2CppInitParams layout mismatch");
 
 struct UgevrIl2CppSrpInfoC {
     uint32_t structSize;
@@ -75,7 +75,7 @@ struct UgevrIl2CppSrpInfoC {
     char classNamespace[128];
     char className[128];
 };
-static_assert(sizeof(UgevrIl2CppSrpInfoC) == 312u, "UgevrIl2CppSrpInfoC layout mismatch");
+static_assert(sizeof(UgevrIl2CppSrpInfoC) == (sizeof(void*) == 8 ? 312u : 300u), "UgevrIl2CppSrpInfoC layout mismatch");
 
 struct UgevrIl2CppFrameDescC {
     uint32_t structSize;
@@ -104,7 +104,7 @@ struct UgevrIl2CppFrameDescC {
     Il2CppMat4 rightWorldToCameraMatrix;
     Il2CppMat4 rightProjectionMatrix;
 };
-static_assert(sizeof(UgevrIl2CppFrameDescC) == 328u, "UgevrIl2CppFrameDescC layout mismatch");
+static_assert(sizeof(UgevrIl2CppFrameDescC) == (sizeof(void*) == 8 ? 328u : 316u), "UgevrIl2CppFrameDescC layout mismatch");
 
 struct UgevrIl2CppSubmissionC {
     uint32_t structSize;
@@ -142,7 +142,7 @@ struct UgevrIl2CppSubmissionC {
     char cameraName[64];
     char rigRootName[64];
 };
-static_assert(sizeof(UgevrIl2CppSubmissionC) == 272u, "UgevrIl2CppSubmissionC layout mismatch");
+static_assert(sizeof(UgevrIl2CppSubmissionC) == (sizeof(void*) == 8 ? 272u : 248u), "UgevrIl2CppSubmissionC layout mismatch");
 
 struct UgevrIl2CppDiagnosticsC {
     uint32_t structSize;
@@ -208,10 +208,10 @@ struct UgevrIl2CppPerformanceOptionsC {
     void* scheduleEye;
     void* scheduleUser;
 };
-static_assert(sizeof(UgevrIl2CppEyeEventsC) == 40u, "UgevrIl2CppEyeEventsC layout mismatch");
-static_assert(sizeof(UgevrIl2CppPerformanceOptionsC) == 64u, "UgevrIl2CppPerformanceOptionsC layout mismatch");
+static_assert(sizeof(UgevrIl2CppEyeEventsC) == (sizeof(void*) == 8 ? 40u : 28u), "UgevrIl2CppEyeEventsC layout mismatch");
+static_assert(sizeof(UgevrIl2CppPerformanceOptionsC) == (sizeof(void*) == 8 ? 64u : 48u), "UgevrIl2CppPerformanceOptionsC layout mismatch");
 
-// The v1 entry point validates an exact 64-byte header. Set this bit in
+// The v1 entry point validates an exact options size. Set this bit in
 // foveatedRendering to pass a versioned extension through scheduleUser.
 // The extension carries the original callback user. Legacy callers never
 // opt in and an older runtime rejects the unknown preset before rendering.
@@ -243,7 +243,7 @@ struct UgevrIl2CppPerformanceResultC {
     void* leftMotionTexturePtr;
     void* rightMotionTexturePtr;
 };
-static_assert(sizeof(UgevrIl2CppPerformanceResultC) == 56u, "UgevrIl2CppPerformanceResultC layout mismatch");
+static_assert(sizeof(UgevrIl2CppPerformanceResultC) == (sizeof(void*) == 8 ? 56u : 48u), "UgevrIl2CppPerformanceResultC layout mismatch");
 
 struct UgevrIl2CppPerformanceExtensionC {
     uint32_t structSize;
@@ -274,7 +274,7 @@ struct UgevrIl2CppPerformanceExtensionC {
     void* scheduleVrs;
     UgevrIl2CppPerformanceResultC* result;
 };
-static_assert(sizeof(UgevrIl2CppPerformanceExtensionC) == 120u, "UgevrIl2CppPerformanceExtensionC layout mismatch");
+static_assert(sizeof(UgevrIl2CppPerformanceExtensionC) == (sizeof(void*) == 8 ? 120u : 88u), "UgevrIl2CppPerformanceExtensionC layout mismatch");
 
 UGEVR_IL2CPP_STEREO_API uint32_t __cdecl UgevrIl2Cpp_GetAbiVersion() noexcept;
 
