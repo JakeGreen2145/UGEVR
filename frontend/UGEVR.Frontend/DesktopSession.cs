@@ -58,7 +58,6 @@ internal static partial class Program
 
             line.Controls.Add(exportSupport);
             footer.Controls.Add(line);
-            spectator.DropDown += (_, _) => ReadSpectatorChoice();
             spectator.SelectionChangeCommitted += (_, _) => SaveSpectatorChoice();
             exportSupport.Click += async (_, _) => await ExportSelectedSupport();
             toggleVr.Click += async (_, _) => await ChangeVr();

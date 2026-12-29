@@ -66,6 +66,21 @@ try
     EpicItem("incomplete", "Win64/Player.exe", true);
     EpicItem("outside", "../Player.exe", false);
     File.WriteAllText(Path.Combine(epic, "corrupt.item"), "{");
+    var installations = Path.Combine(temp.FullName, "installations.jsonl");
+    var modernExe = Player(temp.FullName, "Modern", "ModernPlayer");
+    var modernInstall = Path.GetDirectoryName(modernExe)!;
+    File.WriteAllLines(Path.Combine(modernInstall, "ModernPlayer_Data", "app.info"), ["Studio", "Modern Title"]);
+    string Installation(string id, string dir, string launch, bool complete = true, string platform = "Windows") =>
+        System.Text.Json.JsonSerializer.Serialize(new { artifactId = id, dir, launchExecutable = launch, complete, platform });
+    var records = new[]
+    {
+        "{", Installation("incomplete", modernInstall, "ModernPlayer.exe", false),
+        Installation("other", modernInstall, "ModernPlayer.exe", platform: "Mac"),
+        Installation("outside", modernInstall, "../ModernPlayer.exe"),
+        Installation("player", epicInstall, "Win64/Player.exe"),
+        Installation("modern", modernInstall, "ModernPlayer.exe")
+    };
+    File.WriteAllLines(installations, [System.Text.Json.JsonSerializer.Serialize(new { version = 1, entries = records.Length }), .. records]);
     var gogExe = Player(temp.FullName, "GOG game", "GogPlayer");
     var gog = Path.GetDirectoryName(gogExe)!;
     File.WriteAllText(Path.Combine(gog, "goggame-12345678901.info"),
@@ -75,6 +90,17 @@ try
     var legacyGog = Path.GetDirectoryName(Player(temp.FullName, "GOG offline", "Offline"))!;
     var beforeDiscovery = Snapshot(temp.FullName);
     var epicGame = StoreGameDiscovery.DiscoverEpic(epic).Single();
+    var modern = StoreGameDiscovery.DiscoverEpic(Path.Combine(temp.FullName, "absent"), installations);
+    var combined = StoreGameDiscovery.DiscoverEpic(epic, installations);
+    Check(modern.Length == 2 && modern[0].Executable == epicExe && modern[0].GameId == epicGame.GameId &&
+        modern[1].Executable == modernExe && modern[1].Name == "Modern Title" &&
+        combined.SequenceEqual(new[] { epicGame, modern[1] }),
+        "Epic JSONL discovery supports nested players, stable IDs, readable names and mixed launcher versions");
+    var invalid = Path.Combine(temp.FullName, "invalid.jsonl");
+    File.WriteAllLines(invalid, ["""{"version":1,"entries":4}""", .. records.Take(4)]);
+    Check(StoreGameDiscovery.DiscoverEpic(epic, invalid).SequenceEqual(new[] { epicGame }),
+        "malformed, incomplete, non-Windows and traversal records cannot add games");
+    File.Delete(invalid);
     var gogGame = StoreGameDiscovery.DiscoverGog([new(gog), new(nonUnity), new(gog)]).Single();
     Check(StoreGameDiscovery.DiscoverGog([new(legacyGog, "123", "GOG offline")]).Single().Name == "GOG offline",
         "GOG registry metadata can identify an offline install without a Galaxy manifest");
@@ -171,10 +197,28 @@ try
     var vdf = $"\"libraryfolders\" {{ // libraries\n \"0\" {{ \"path\" {Quote(steam)} }} " +
         $"\"1\" {{ \"path\" {Quote(secondary)} \"apps\" {{ \"200\" \"123\" }} }} \"2\" {Quote(legacy)} }}";
     File.WriteAllText(libraries, vdf);
-    var discovery = SteamGameDiscovery.Discover(steam).ToDictionary(game => game.AppId);
+    var streamed = new List<SteamUnityGame>();
+    var discovery = SteamGameDiscovery.Discover(steam, onDetected: streamed.Add).ToDictionary(game => game.AppId);
     Check(discovery.Count == 3 && discovery[100].Executable == first && discovery[200].Executable == second &&
         discovery[300].Executable == third && discovery[100].Name == "Puzzle \"Quoted\" Game",
         "modern and legacy libraries discover only unambiguous Unity players and deduplicate Steam IDs");
+    Check(streamed.SequenceEqual(discovery.Values), "each accepted game is reported exactly once");
+    using (var stop = new CancellationTokenSource())
+    {
+        var reported = new List<uint>();
+        try
+        {
+            SteamGameDiscovery.Discover(steam, onDetected: game =>
+            {
+                reported.Add(game.AppId);
+                stop.Cancel();
+            }, token: stop.Token);
+            throw new InvalidOperationException("Discovery ignored cancellation.");
+        }
+        catch (OperationCanceledException error) when (error.CancellationToken == stop.Token) { }
+        Check(reported.SequenceEqual(new uint[] { 100 }),
+            "the first game can be shown and discovery cancelled before scanning secondary libraries");
+    }
     File.WriteAllText(libraries, "\"libraryfolders\" {");
     Check(SteamGameDiscovery.Discover(steam).Select(game => game.AppId).SequenceEqual(new uint[] { 100 }),
         "malformed library list retains default Steam library");
@@ -222,16 +266,27 @@ try
     var header = Path.Combine(game.ArtworkRoot, "100_header.jpg");
     source.Save(header, ImageFormat.Jpeg);
     using (var fallback = SteamTileArtwork.Load(game))
-        Check(fallback is { Width: 72, Height: 42 }, "a corrupt poster falls through to a valid bounded header");
+        Check(fallback is { Width: 120, Height: 70 }, "a corrupt poster falls through to a valid bounded header");
     using (var oversized = new Bitmap(2049, 8))
         oversized.Save(poster, ImageFormat.Jpeg);
     using (var bounded = SteamTileArtwork.Load(game))
-        Check(bounded is { Width: 72, Height: 42 }, "oversized JPEG is refused before decoding and falls back");
+        Check(bounded is { Width: 120, Height: 70 }, "oversized JPEG is refused before decoding and falls back");
     File.Delete(poster);
-    using var portrait = new Bitmap(60, 90);
+    using var portrait = new Bitmap(600, 900);
     portrait.Save(poster, ImageFormat.Jpeg);
     using (var preferred = SteamTileArtwork.Load(game))
-        Check(preferred is { Width: 52, Height: 78 }, "valid local poster takes precedence over header");
+        Check(preferred is { Width: 300, Height: 450 }, "cover art is bounded and takes precedence over headers");
+    using (var fallback = SteamTileArtwork.LoadBanner(game))
+        Check(fallback is { Width: 120, Height: 70 }, "the detail banner falls back to the wide header");
+    File.Delete(poster);
+    var assets = Directory.CreateDirectory(Path.Combine(game.ArtworkRoot, "100", new string('b', 40))).FullName;
+    portrait.Save(Path.Combine(assets, "library_capsule.jpg"), ImageFormat.Jpeg);
+    using (var hero = new Bitmap(1920, 620))
+        hero.Save(Path.Combine(assets, "library_hero.jpg"), ImageFormat.Jpeg);
+    using (var cover = SteamTileArtwork.Load(game))
+    using (var banner = SteamTileArtwork.LoadBanner(game))
+        Check(cover is { Width: 300, Height: 450 } && banner is { Width: 1920, Height: 620 },
+            "Steam's hashed cache supplies separate portrait and full-width banner artwork");
     var before = Snapshot(steam);
     _ = SteamGameDiscovery.Discover(steam);
     using var image = SteamTileArtwork.Load(game);
