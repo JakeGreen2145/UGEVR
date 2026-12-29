@@ -433,6 +433,33 @@ public sealed class ProfileStore
         var values = ProfileModel.Resolve(("global", global), ("shared", shared), ("personal", personal), ("session", session));
         return new(values, metadata, global.Revision, personal.Revision);
     }
+    // A launch choice is one personal revision. Preserve authored camera and window geometry.
+    public void SelectLaunchProfile(string slot, bool selectView = true)
+    {
+        var profile = Resolve(null, null);
+        var changes = new Dictionary<string, string>();
+        if (slot == "stereo-portal")
+        {
+            foreach (string key in ProfileModel.PortalKeys)
+            {
+                string name = "Rendering." + key;
+                if (profile.Values[name].Source == "built_in")
+                    changes[name] = ProfileModel.Settings[name].DefaultValue;
+            }
+            changes["Rendering.PortalMode"] = "true";
+        }
+        else
+        {
+            changes["Tracking.CameraSlot"] = ProfileModel.Validate("Tracking.CameraSlot", slot);
+            string key = "Tracking.CameraPreset" + slot;
+            if (slot is "1" or "2" && profile.Values[key].Source == "built_in")
+                changes[key] = slot == "1" ? "0,150,0" : "0,-50,0";
+            if (selectView && profile.Values["Rendering.PortalMode"].Value == "true")
+                changes["Rendering.PortalMode"] = "false";
+        }
+        SavePersonalSettings(profile.PersonalRevision, changes);
+    }
+
     public long Edit(string scope, long expectedRevision, string? key, string? value, bool reset)
     {
         if (expectedRevision < 0) throw new ArgumentException("Expected revision cannot be negative.");

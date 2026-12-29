@@ -492,7 +492,7 @@ internal sealed partial class PlayerInspection
         bool conflict = loaders.Any(a => a.ManagedIdentity?.StartsWith("BepInEx", StringComparison.Ordinal) == true) && loaders.Any(a => a.ManagedIdentity == "MelonLoader");
         bool mainOk = selected?.State == "observed" && selected.Pe != null;
         bool complete = discoveryComplete && artifacts.All(a => a.State is "observed" or "absent");
-        injectorPayload = RuntimeSelection.MonoInjector(selected?.Pe?.Machine == "x64" && mono && preflight == null && !versionConflict && !architectureConflict && complete,
+        injectorPayload = RuntimeSelection.MonoInjector(selected?.Pe?.Machine is "x64" or "x86" && mono && preflight == null && !versionConflict && !architectureConflict && complete,
             families.Length == 1 ? families[0] : null);
         Adapter = EngineAdapterFacts.Describe(artifacts, selected?.Pe, complete, mono, preflight, architectureConflict, versionConflict, conflict, product.State);
         bool observedLoader = product.State is not ("absent" or AdapterLaunch.Il2CppCandidate) ||
@@ -512,7 +512,7 @@ internal sealed partial class PlayerInspection
             Loader = new { Interpretation = conflict ? "potential_loader_conflict" : observedLoader ? "present_unverified" : "no_known_artifacts_observed", Compatibility = "unknown", Adapter.Launch.IntendedProduct, Product = product, Files = loaders },
             ActiveGraphicsApi = "unknown", VrRuntimeState = "unobserved", Artifacts = artifacts, Issues = issues.Distinct().Order(StringComparer.Ordinal).ToArray(),
             StartupRoute = selected?.Pe?.Managed?.IlOnly == true ? "managed_launcher_requires_separate_validation" :
-                Adapter.Launch is { IsIl2Cpp: true, IsX86: true } ? "unvalidated_x86_file_candidate" :
+                Adapter.Launch is { IsX86: true, Route: AdapterLaunch.MonoCandidate or AdapterLaunch.Il2CppCandidate } ? "unvalidated_x86_file_candidate" :
                 selected?.Pe?.Machine == "x64" ? "unvalidated_x64_file_candidate" : "unsupported_player_architecture",
             NextSteps = new[] { "Use file evidence to select a separately validated adapter; no supported-player verdict is made.", "Resolve inaccessible/refused/conflicting observations before relying on a complete inventory.", "Validate exact engine/backend/pipeline, graphics, loader ownership and recurring callbacks in a separately authorized runtime probe." },
             Limits = new[] { "Artifact and export/metadata presence does not prove active use, safe loader reuse, retained callable code or compatibility.", "Missing inspected files do not prove an implementation was stripped. Native product versions are build evidence, not an inferred Unity release tag.", "Hash and parsing share one opened handle; length/time checks detect some changes, not hostile filesystem races. The elapsed budget is checked between I/O calls and cannot interrupt a blocked OS read." }

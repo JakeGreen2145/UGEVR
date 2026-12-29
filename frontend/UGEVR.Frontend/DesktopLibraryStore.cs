@@ -39,7 +39,7 @@ internal sealed class DesktopLibraryStore(string path)
                 !Path.IsPathFullyQualified(game.Executable) || Path.GetFullPath(game.Executable) != game.Executable ||
                 !game.Executable.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ||
                 !ValidIdentity(game.GameId) ||
-                game.Store is not (null or "Epic Games Store" or "GOG Galaxy") ||
+                game.Store is not (null or "Epic Games Store" or "GOG Galaxy" or "Xbox") ||
                 !seenExecutables.Add(game.Executable) ||
                 !seenGameIds.Add(game.GameId))
                 throw new FormatException("The saved library is invalid.");
@@ -63,7 +63,7 @@ internal sealed class DesktopLibraryStore(string path)
         return id.TryFormat(formatted, out int written, "D") && guidPart.SequenceEqual(formatted[..written]);
     }
 
-    internal LibraryGame Select(string executable, bool add, string? discoveredGameId = null, string? store = null)
+    internal LibraryGame Select(string executable, bool add, string? discoveredGameId = null, string? store = null, bool relocatedSteamGame = false)
     {
         if (!Path.IsPathFullyQualified(executable) || Path.GetFullPath(executable) != executable ||
             !executable.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
@@ -82,6 +82,11 @@ internal sealed class DesktopLibraryStore(string path)
                 game = state.Games[i];
                 break;
             }
+        }
+        if (game == null && relocatedSteamGame && discoveredGameId?.StartsWith("steam:", StringComparison.Ordinal) == true)
+        {
+            int index = Array.FindIndex(state.Games, g => g.GameId == discoveredGameId);
+            if (index >= 0) game = state.Games[index] = state.Games[index] with { Executable = executable };
         }
         if (game == null)
         {

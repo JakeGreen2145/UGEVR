@@ -165,6 +165,7 @@ namespace Ugevr
             if (motion != null) trackingStatus += "base_motion_ms: " + Scalar(motion) + "\n";
             return true;
         }
+        public bool ApplicationQuit;
         public string LastError = "";
         // Terminal setup failure survives warning replacement and command acknowledgments.
         public string InitializationError = "";
@@ -500,6 +501,7 @@ namespace Ugevr
               .Append("\nrendering_active: ").Append(renderingActive ? "true" : "false")
               .Append("\nsubmitted_pairs: ").Append(submittedPairs.ToString(CultureInfo.InvariantCulture))
               .Append("\nacknowledged_revision: ").Append(AcknowledgedRevision.ToString(CultureInfo.InvariantCulture));
+            if (ApplicationQuit) sb.Append("\napplication_quit: true");
             if (AttachmentHost) sb.Append(AttachmentLoaded ? "\nattachment_host: loaded" : "\nattachment_host: empty");
             if (LuaHost) sb.Append("\nlua_host: available");
             if (extensionStatus!=null) sb.Append(extensionStatus);

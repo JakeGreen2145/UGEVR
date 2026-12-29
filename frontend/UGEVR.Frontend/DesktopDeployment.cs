@@ -11,7 +11,7 @@ internal sealed class DesktopDeployment
     readonly string root;
     readonly byte[] manifest;
     readonly string payloadName;
-    static readonly string[] PayloadFolders = ["payload", "payload-il2cpp", "payload-il2cpp-x86"];
+    static readonly string[] PayloadFolders = ["payload", "payload-x86", "payload-il2cpp", "payload-il2cpp-x86"];
     internal string Payload => Path.Combine(root, payloadName);
     const string Incomplete = "Open UGEVR.Frontend.exe from the controller folder of a complete, extracted UGEVR package to set up this game.";
 
@@ -32,7 +32,7 @@ internal sealed class DesktopDeployment
         var folder = new DirectoryInfo(frontendDirectory);
         if (!folder.Name.Equals("controller", StringComparison.OrdinalIgnoreCase) || folder.Parent == null)
             throw new IOException(Incomplete);
-        return new DesktopDeployment(folder.Parent.FullName, !launch.IsIl2Cpp ? "payload" :
+        return new DesktopDeployment(folder.Parent.FullName, !launch.IsIl2Cpp ? (launch.IsX86 ? "payload-x86" : "payload") :
             launch.IsX86 ? "payload-il2cpp-x86" : "payload-il2cpp");
     }
 
@@ -62,7 +62,7 @@ internal sealed class DesktopDeployment
                 if (!expected.TryAdd(name, hash)) throw new IOException(Incomplete);
             }
         }
-        string[] required = payloadName == "payload"
+        string[] required = payloadName is "payload" or "payload-x86"
             ? ["BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll", "UnityVRRenderBridge.dll", "openvr_api.dll"]
             : ["version.dll", "UGEVR/UgevrIl2CppPlayer.dll", "UGEVR/UgevrIl2CppStereoRuntime.dll", "UGEVR/openvr_api.dll"];
         // Older x64 development packages can omit the optional graphics hosts.

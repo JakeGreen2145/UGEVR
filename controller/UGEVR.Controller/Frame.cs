@@ -59,7 +59,7 @@ internal static partial class Program
     {
         string folderName = isIl2Cpp
             ? (playerArch == "x86" ? "payload-il2cpp-x86" : "payload-il2cpp")
-            : "payload";
+            : (playerArch == "x86" ? "payload-x86" : "payload");
         if (explicitRoot == null)
             return Path.Join(AppContext.BaseDirectory, folderName);
 
@@ -341,7 +341,9 @@ internal static partial class Program
             ["requested_translation_layer"] = LinuxProton.TranslationLayerName(launch.TranslationLayer),
             ["requested_render_scale"] = runtime == "openxr" ? "1" : scale,
             ["requested_render_preset"] = (runtime == "openxr" || isIl2Cpp) ? "" : Ugevr.RenderPreset.CopyEyeFov,
-            ["player_architecture"] = playerArch
+            ["player_architecture"] = playerArch,
+            ["steam_app_id"] = appId,
+            ["executable_sha256"] = Field("executable_sha256")
         };
         if (isIl2Cpp)
             session["il2cpp_bootstrap_enabled"] = "true";

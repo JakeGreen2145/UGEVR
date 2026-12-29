@@ -129,9 +129,9 @@ def tree_files(directory):
     return files
 
 
-def il2cpp_files(directory, prefix):
+def payload_tree(directory, prefix, required):
     files = {f"{prefix}/{name}": path for name, path in tree_files(directory).items()}
-    missing = {f"{prefix}/{name}" for name in IL2CPP_FILES} - files.keys()
+    missing = {f"{prefix}/{name}" for name in required} - files.keys()
     if missing:
         raise ValueError(f"Missing {prefix} files: " + ", ".join(sorted(missing)))
     return files
@@ -150,17 +150,17 @@ def windows_files(directory):
     missing = {"payload/" + name for name in WINDOWS_FILES} - files.keys()
     if missing:
         raise ValueError("Missing Windows payload files: " + ", ".join(sorted(missing)))
-    for folder in ("payload-il2cpp", "payload-il2cpp-x86"):
+    for folder in ("payload-x86", "payload-il2cpp", "payload-il2cpp-x86"):
         candidate = directory / folder
         if candidate.is_dir():
-            files.update(il2cpp_files(candidate, folder))
+            files.update(payload_tree(candidate, folder, WINDOWS_FILES if folder == "payload-x86" else IL2CPP_FILES))
     return files
 
 
 def publish(project, rid, self_contained, output):
     subprocess.run(
         ["dotnet", "publish", PROJECTS[project], "-c", "Release", "-f", "net10.0",
-         "-r", rid, "--self-contained", str(self_contained).lower(), "-p:UgevrDesktop=false",
+         "-r", rid, "--self-contained", str(self_contained).lower(),
          f"-p:UseAppHost={str(self_contained).lower()}", "-p:DebugType=None",
          "-p:UseSharedCompilation=false", "-nr:false", "-o", str(output)],
         cwd=REPO, check=True,
@@ -202,6 +202,9 @@ def write_archive(output, files, scripts, rid, self_contained, static_generated=
         with tarfile.open(fileobj=compressed, mode="w", format=tarfile.PAX_FORMAT) as archive:
             for name in sorted(files.keys() | generated.keys()):
                 info = tarfile.TarInfo("ugevr/" + name)
+                # Older Unity Mono rejects assemblies with a zero file time under Proton.
+                # Match the deterministic date used by the Windows distribution.
+                info.mtime = 946684800  # 2000-01-01 UTC
                 executable = name in scripts or name in PROJECTS or name == NATIVE_FRONTEND or name.endswith(".so")
                 info.mode = 0o755 if executable else 0o644
                 if name in generated:
@@ -213,16 +216,18 @@ def write_archive(output, files, scripts, rid, self_contained, static_generated=
                         archive.addfile(info, source)
 
 
-def package(rid, output, self_contained=False, windows_payload=None, il2cpp_payload=None, il2cpp_x86_payload=None):
+def package(rid, output, self_contained=False, windows_payload=None, il2cpp_payload=None, il2cpp_x86_payload=None, mono_x86_payload=None):
     if rid not in ELF_MACHINES:
         raise ValueError(f"Unsupported Linux RID: {rid}")
     files = {name: REPO / name for name in DOCUMENTS}
     if windows_payload is not None:
         files.update(windows_files(windows_payload))
+    if mono_x86_payload is not None:
+        files.update(payload_tree(mono_x86_payload, "payload-x86", WINDOWS_FILES))
     if il2cpp_payload is not None:
-        files.update(il2cpp_files(il2cpp_payload, "payload-il2cpp"))
+        files.update(payload_tree(il2cpp_payload, "payload-il2cpp", IL2CPP_FILES))
     if il2cpp_x86_payload is not None:
-        files.update(il2cpp_files(il2cpp_x86_payload, "payload-il2cpp-x86"))
+        files.update(payload_tree(il2cpp_x86_payload, "payload-il2cpp-x86", IL2CPP_FILES))
     scripts = {
         LAUNCHER: STEAM_LAUNCHER,
         STEAMOS_APP_LAUNCHER: STEAMOS_APP_SCRIPT,
@@ -258,12 +263,13 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--self-contained", action="store_true")
     parser.add_argument("--windows-payload", type=Path, metavar="DIR")
+    parser.add_argument("--mono-x86-payload", type=Path, metavar="DIR")
     parser.add_argument("--il2cpp-payload", type=Path, metavar="DIR")
     parser.add_argument("--il2cpp-x86-payload", type=Path, metavar="DIR")
     args = parser.parse_args()
     try:
         package(args.rid, args.output, args.self_contained, args.windows_payload,
-                args.il2cpp_payload, args.il2cpp_x86_payload)
+                args.il2cpp_payload, args.il2cpp_x86_payload, args.mono_x86_payload)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"{parser.prog}: {exc}\n")
     print(args.output, file_digest(args.output))

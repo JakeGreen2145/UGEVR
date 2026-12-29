@@ -49,6 +49,7 @@ try
     Refuses(() => DesktopDeployment.Resolve(clean, controller), "missing distribution cannot trigger setup");
     var manifest = new List<string> { "source_files:", "files:" };
     foreach (var item in new[] {
+        "payload-x86/BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll", "payload-x86/UnityVRRenderBridge.dll", "payload-x86/openvr_api.dll",
         "payload-il2cpp-x86/version.dll", "payload-il2cpp-x86/UgevrUnityD3D12.dll",
         "payload-il2cpp-x86/UGEVR/UgevrIl2CppPlayer.dll", "payload-il2cpp-x86/UGEVR/UgevrIl2CppStereoRuntime.dll",
         "payload-il2cpp-x86/UGEVR/openvr_api.dll", "payload-il2cpp-x86/UGEVR/UGEVR.OpenXR.dll",
@@ -90,7 +91,14 @@ try
     File.Delete(plugin);
     Refuses(win32.Verify, "missing Win32 plugin rejected");
     File.WriteAllBytes(plugin, originalPlugin);
-    Refuses(() => DesktopDeployment.Resolve(clean with { PlayerArchitecture = "x86" }, controller), "no x86 Mono deployment");
+    var mono32 = DesktopDeployment.Resolve(clean with { PlayerArchitecture = "x86" }, controller)!;
+    Check(mono32.Payload == Path.Combine(package, "payload-x86"), "x86 Mono selects Win32 payload");
+    mono32.Verify();
+    var bridge = Path.Combine(mono32.Payload, "UnityVRRenderBridge.dll");
+    var originalBridge = File.ReadAllBytes(bridge);
+    File.Delete(bridge);
+    Refuses(mono32.Verify, "missing Win32 Mono bridge rejected");
+    File.WriteAllBytes(bridge, originalBridge);
     var setup = DesktopDeployment.Resolve(clean, controller + Path.DirectorySeparatorChar)!;
     setup.Verify();
     Check(setup.Arguments(path).SequenceEqual(["--game-root", root.FullName, "--distribution-root",

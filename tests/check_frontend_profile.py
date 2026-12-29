@@ -1,5 +1,6 @@
 """Run the real console frontend against a disposable controller test child."""
 from pathlib import Path
+import os
 import subprocess
 import tempfile
 import time
@@ -11,8 +12,9 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 BIN = ROOT / "frontend/UGEVR.Frontend/bin/Release/net10.0"
-UI = BIN / "UGEVR.Frontend.exe"
-CLI = BIN / "UGEVR.Controller.exe"
+SUFFIX = ".exe" if os.name == "nt" else ""
+UI = BIN / ("UGEVR.Frontend" + SUFFIX)
+CLI = BIN / ("UGEVR.Controller" + SUFFIX)
 CHILD = ROOT / "controller/checks/UGEVR.Controller.Checks/bin/Release/net10.0/UGEVR.Controller.Checks.exe"
 
 
@@ -117,6 +119,7 @@ class ProfileReview(unittest.TestCase):
             state = yaml.safe_load(self.call(CLI, "profile", "resolve", *selection))
             self.assertEqual((state["personal_revision"], state["Tracking_BaseYHalfLifeMs"]), ("2", "120"))
 
+    @unittest.skipUnless(os.name == "nt", "Requires the Windows desktop session supervisor")
     def test_launch_profile_digest(self):
         import hashlib
         with tempfile.TemporaryDirectory(prefix="UGEVR launch review ") as root:
@@ -146,6 +149,7 @@ class ProfileReview(unittest.TestCase):
             finally:
                 if (session / "session.yaml").exists():
                     self.call(CLI, "stop", "--session-dir", session, "--force", "true", "--timeout-seconds", "5")
+    @unittest.skipUnless(os.name == "nt", "Requires the Windows desktop session supervisor")
     def test_live_acknowledgment_failure(self):
         with tempfile.TemporaryDirectory(prefix="UGEVR pending ") as root:
             session = Path(root) / "session"
@@ -171,6 +175,7 @@ class ProfileReview(unittest.TestCase):
             finally:
                 if (session / "session.yaml").exists():
                     self.call(CLI, "stop", "--session-dir", session, "--force", "true", "--timeout-seconds", "5")
+    @unittest.skipUnless(os.name == "nt", "Requires the Windows desktop session supervisor")
     def test_review(self):
         with tempfile.TemporaryDirectory(prefix="UGEVR profile ") as root:
             session = Path(root) / "session"

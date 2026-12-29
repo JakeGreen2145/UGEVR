@@ -1,6 +1,6 @@
 namespace UGEVR.Frontend;
 
-internal static class SteamOsAppUi
+internal static class DesktopAppUi
 {
     internal const string SvgIcon = """
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
@@ -21,7 +21,7 @@ internal static class SteamOsAppUi
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width,initial-scale=1">
-        <title>UGEVR — SteamOS VR Launcher</title>
+        <title>UGEVR — VR Launcher</title>
         <link rel="icon" type="image/svg+xml" href="/icon.svg">
         <style>
           :root {
@@ -44,6 +44,22 @@ internal static class SteamOsAppUi
             --danger-ink: #FFB3B8;
             --font-scale: 1;
           }
+          [hidden], body:not(.windows) .native, body:not(.linux) .proton { display: none !important; }
+          .panel, .hero > div, .profile-row > div { min-width: 0; overflow-wrap: anywhere; }
+          #tools { margin-bottom: 16px; }
+          #tools details { margin-top: 8px; }
+          #tools .toolbar { margin: 12px 0 0; }
+          #agentTranscript { max-height: 18rem; overflow-y: auto; }
+          #agentEye { width: min(100%, 380px); max-height: 240px; object-fit: contain; }
+          #agentText { min-width: 10em; flex: 1; }
+          .input, select { max-width: 100%; }
+          #tools .input, #tools select { min-width: 0; }
+          .toast { overflow-wrap: anywhere; }
+          .toast span { min-width: 0; }
+          .setting-preview { display: flex; justify-content: space-between; gap: 10px; padding: 6px 0; border-bottom: 1px solid var(--edge); }
+          .setting-preview span { color: var(--muted); }
+          .settings-summary { margin: 12px 0; }
+          .checks { white-space: pre-wrap; font-size: .86em; }
           body.large-text { --font-scale: 1.22; }
           * { box-sizing: border-box; }
           html, body {
@@ -85,7 +101,7 @@ internal static class SteamOsAppUi
           }
           .tab:hover { background: var(--card); color: var(--ink); }
           .tab.active {
-            background: var(--card); color: var(--ink); border-color: var(--accent);
+            background: transparent; color: var(--ink); border-bottom: 3px solid var(--accent); border-radius: 0;
           }
           .spacer { flex: 1; }
           .btn {
@@ -125,7 +141,7 @@ internal static class SteamOsAppUi
           }
           .pill.active { border-color: var(--accent); color: var(--ink); background: #2B2320; }
           .grid {
-            display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 14px;
+            display: grid; grid-template-columns: repeat(auto-fill, minmax(min(170px, 43%), 1fr)); gap: 14px;
           }
           .game-card {
             display: flex; flex-direction: column; text-align: left;
@@ -135,11 +151,11 @@ internal static class SteamOsAppUi
           .game-card:hover { transform: translateY(-2px); border-color: #6B7082; }
           .game-card.selected { border-color: var(--accent); }
           .game-art {
-            width: 100%; height: 132px; background: #191B21; object-fit: cover;
+            width: 100%; aspect-ratio: 2 / 3; background: #191B21;
             display: flex; align-items: center; justify-content: center; color: var(--muted); font-weight: 700;
           }
-          .game-art img { width: 100%; height: 100%; object-fit: cover; display: block; }
-          .game-body { padding: 12px; display: flex; flex-direction: column; gap: 6px; }
+          .game-art img { width: 100%; height: 100%; object-fit: contain; display: block; }
+          .game-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; }
           .game-title { font-weight: 700; font-size: 1.02em; word-break: break-word; }
           .badges { display: flex; flex-wrap: wrap; gap: 6px; }
           .badge {
@@ -149,18 +165,27 @@ internal static class SteamOsAppUi
           .badge.live { background: var(--live); color: var(--live-ink); border-color: #3A6B63; }
           .badge.warn { background: var(--warn); color: var(--warn-ink); border-color: #6D503C; }
           .hero {
-            display: grid; grid-template-columns: 220px 1fr; gap: 20px;
-            background: var(--card); border: 1px solid var(--edge); border-radius: 14px;
-            padding: 18px; margin-bottom: 18px;
+            position: relative; isolation: isolate; overflow: hidden; border-radius: 14px;
+            background: linear-gradient(125deg, #35313b, #202127); margin: 12px 0 16px;
+            display: flex; align-items: center; min-height: clamp(195px, 26vw, 340px);
           }
-          @media (max-width: 720px) { .hero { grid-template-columns: 1fr; } }
-          .hero-art {
-            width: 100%; height: 160px; border-radius: 10px; overflow: hidden;
-            background: #181A20; display: flex; align-items: center; justify-content: center;
-            color: var(--muted); font-weight: 700; font-size: 1.2em;
-          }
+          .hero-art, .hero-art::after { position: absolute; inset: 0; }
+          .hero-art { z-index: -1; }
+          .hero-art::after { content: ""; background: linear-gradient(90deg, #100e14ef, transparent 85%), linear-gradient(0deg, #111218a8, transparent 60%); }
           .hero-art img { width: 100%; height: 100%; object-fit: cover; }
-          .hero h1 { margin: 0 0 6px 0; font-size: 1.55em; }
+          .hero-info, .profile-bar, .comfort-row { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+          .hero-info { width: 100%; flex-direction: column; align-items: start; gap: 20px; padding: clamp(16px, 3vw, 32px); }
+          .hero h1 { margin: 0; font-size: clamp(1.6em, 3vw, 2.5em); line-height: 1.12; text-shadow: 0 2px 10px #111; }
+          #btnLaunchDirect { padding: 12px 22px; font-size: 1.08em; }
+          #backLibrary { background: transparent; border: 0; padding-left: 0; color: var(--muted); }
+          #launchProfile { margin-bottom: 16px; }
+          #launchProfile h2 { margin: 0; }
+          .profile-bar { padding-bottom: 12px; }
+          .comfort-row { padding: 12px 0; border-top: 1px solid var(--edge); }
+          .comfort-row select { min-width: min(220px, 100%); }
+          .profile-bar .btn { margin-left: auto; }
+          .tab[data-tab="play"] { max-width: 30vw; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+          .action-help { color: var(--muted); font-size: .9em; margin: 8px 0 14px; }
           .mono-path { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.82em; color: var(--muted); word-break: break-all; }
           .cta-row { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
           .cta-row .btn { padding: 11px 20px; font-size: 1.02em; }
@@ -209,18 +234,18 @@ internal static class SteamOsAppUi
         <div class="shell">
           <header class="topbar">
             <div class="brand">
-              <img src="/icon.svg" alt="UGEVR">
+              <svg width="32" height="26" viewBox="0 0 32 26" fill="var(--accent)" aria-hidden="true"><path d="M4 2h7L7 15l5 5 6-18h6l-8 23H8L0 17ZM26 2h6l-8 23h-6Z"/></svg>
               <span>UGEVR</span>
-              <span id="hostPill" class="host-pill">SteamOS</span>
+              <span id="hostPill" class="host-pill">Desktop</span>
             </div>
             <nav class="tabs" role="tablist">
-              <button class="tab active" data-tab="play" role="tab">Play</button>
-              <button class="tab" data-tab="library" role="tab">Library</button>
+              <button class="tab active" data-tab="library" role="tab">Library</button>
+              <button class="tab" data-tab="play" role="tab">Play</button>
               <button class="tab" data-tab="profiles" role="tab">Profiles</button>
             </nav>
             <div class="spacer"></div>
             <button id="btnTextSize" class="btn" title="Toggle larger text">Larger text</button>
-            <button id="btnAddSteam" class="btn" title="Add UGEVR to Steam Gaming Mode">Add to Steam</button>
+            <button id="btnAddSteam" class="btn proton" title="Add UGEVR to Steam Gaming Mode">Add to Steam</button>
             <button id="btnQuit" class="btn">Quit</button>
           </header>
 
@@ -235,33 +260,88 @@ internal static class SteamOsAppUi
                 <strong id="sessionTitle">VR Session Active</strong>
                 <div id="sessionMetrics" class="hint" style="color:var(--live-ink)">Waiting for headset frames...</div>
               </div>
+              <button class="btn native" id="btnToggleVr">Turn off VR</button>
+              <button class="btn native" id="btnRecenter">Recenter</button>
+              <button class="btn native" id="btnPlan">Review saved plan</button>
+              <button class="btn native" id="btnExport">Export support bundle</button>
               <button id="btnStopSession" class="btn danger">Stop Session</button>
             </div>
 
+            <div id="tools" class="native" hidden>
+              <details class="advanced" id="controls">
+                <summary>Session controls</summary>
+                <div class="toolbar">
+                  <select id="liveCommand" aria-label="Adjustment"></select>
+                  <select id="liveChoice" aria-label="Value"></select>
+                  <input class="input" id="liveValue" aria-label="Custom value" hidden>
+                  <button class="btn" id="btnAdjust">Apply</button>
+                </div>
+              </details>
+              <details class="advanced" id="studio">
+                <summary>Agent Studio</summary>
+                <div class="toolbar">
+                  <select id="agentProvider" aria-label="Model provider">
+                    <option value="openai">OpenAI</option>
+                    <option value="anthropic">Anthropic</option>
+                  </select>
+                  <button class="btn" id="agentStart">Start local agent</button>
+                  <button class="btn" id="agentStop">Stop local agent</button>
+                  <button class="btn" id="agentCopy">Copy MCP configuration</button>
+                </div>
+                <p class="hint" id="agentStatus" role="status"></p>
+                <div id="agentSelection" class="mono-path"></div>
+                <img id="agentEye" alt="Latest eye capture" hidden>
+                <div id="agentPath" class="mono-path"></div>
+                <pre class="code" id="agentTranscript" aria-label="Agent conversation"></pre>
+                <form id="agentForm" class="toolbar">
+                  <input class="input" required id="agentText" maxlength="8192" placeholder="Message the agent" aria-label="Message the agent">
+                  <label><input type="checkbox" id="agentInclude"> Include eye view</label>
+                  <button class="btn primary" id="agentSend">Send</button>
+                </form>
+              </details>
+            </div>
             <!-- PLAY TAB -->
-            <section id="view-play" class="view active">
+            <section id="view-play" class="view">
               <div id="playEmpty" class="panel" style="display:none">
                 <h2>No game selected</h2>
-                <p class="hint">Pick an installed Steam Unity game from the Library tab (or add a local Windows .exe) to enable VR in one click.</p>
+                <p class="hint">Choose a Unity game from your library or add a local Windows executable.</p>
                 <button class="btn primary" onclick="switchTab('library')">Open Library</button>
               </div>
               <div id="playContent" style="display:none">
+                <button id="backLibrary" class="btn" onclick="switchTab('library')">← Back to Library</button>
                 <div class="hero">
-                  <div id="heroArt" class="hero-art">VR</div>
-                  <div>
+                  <div id="heroArt" class="hero-art" aria-hidden="true"></div>
+                  <div class="hero-info">
                     <h1 id="heroTitle">Game</h1>
-                    <div id="heroPath" class="mono-path"></div>
-                    <div id="heroBadges" class="badges" style="margin-top:8px"></div>
-                    <div class="cta-row">
-                      <button id="btnLaunchDirect" class="btn primary">Launch in VR</button>
-                      <button id="btnSteamToggle" class="btn success">Enable VR in Steam</button>
-                      <button id="btnRefreshInspect" class="btn">Re-check</button>
-                    </div>
+                    <button id="btnLaunchDirect" class="btn primary" title="Start this game now for one VR session">Launch in VR</button>
                   </div>
+                </div>
+                <div class="panel" id="launchProfile">
+                  <div class="profile-bar">
+                    <h2><label for="cameraSlot">Launch profile</label></h2>
+                    <select id="cameraSlot" aria-describedby="portalHelp" disabled></select>
+                    <button class="btn" onclick="switchTab('profiles')">View settings</button>
+                  </div>
+                  <p id="portalHelp" class="action-help" role="status" hidden></p>
+                  <h2>Comfort</h2>
+                  <div class="action-help">Saved for this game’s next launch. <span class="proton">Use Launch in VR with OpenVR to apply these settings. Steam launch options are separate.</span></div>
+                  <label class="comfort-row">Turning<select id="turnMode" disabled></select></label>
+                  <label class="comfort-row">Movement reference<select id="movementRef" disabled></select></label>
+                </div>
+                <div class="panel proton" style="margin-bottom:16px">
+                  <button id="btnSteamToggle" class="btn success proton">Enable VR in Steam</button>
+                  <div id="steamHelp" class="action-help"></div>
                 </div>
 
                 <div class="panel-grid">
-                  <div class="panel">
+                  <div class="panel native">
+                    <h2>Launch review</h2>
+                    <div id="deploymentSummary" class="hint"></div>
+                    <div id="settingPreview" class="settings-summary"></div>
+                    <label id="quickLabel" hidden><input type="checkbox" id="quickSettings"> In-game Quick Settings</label>
+                    <div class="cta-row"><button class="btn" onclick="switchTab('profiles')">Edit profile</button></div>
+                  </div>
+                  <div class="panel proton">
                     <h2>Proton &amp; VR Setup</h2>
                     <div class="field">
                       <label for="optVrRuntime">VR Runtime</label>
@@ -306,9 +386,18 @@ internal static class SteamOsAppUi
                   </div>
 
                   <div class="panel">
-                    <h2>Readiness &amp; Diagnostics</h2>
+                    <div class="profile-bar"><h2>Readiness</h2>
+                      <button id="btnRefreshInspect" class="btn">Re-check setup</button>
+                    </div>
+                    <div class="hint">Checks compatibility and installed files without starting the game.</div>
+                    <div id="heroBadges" class="badges" style="margin:8px 0"></div>
+                    <div id="heroPath" class="mono-path"></div>
                     <ul id="readinessList" class="status-list"></ul>
-                    <details class="advanced" id="advancedBox">
+                    <details class="advanced native">
+                      <summary>File inspection</summary>
+                      <pre class="checks" id="fileChecks"></pre>
+                    </details>
+                    <details class="advanced proton" id="advancedBox">
                       <summary>Steam Launch Options (auto-applied by Enable VR in Steam)</summary>
                       <pre id="launchOptionsCode" class="code">Select a ready game to preview launch options.</pre>
                       <button id="btnCopyLaunch" class="btn">Copy Launch Options</button>
@@ -319,13 +408,18 @@ internal static class SteamOsAppUi
             </section>
 
             <!-- LIBRARY TAB -->
-            <section id="view-library" class="view">
+            <section id="view-library" class="view active">
+              <h1>Detected games</h1>
               <div class="toolbar">
                 <input id="searchBox" class="input" placeholder="Search Unity games...">
                 <div class="pills" id="filterPills">
                   <button class="pill active" data-filter="all">All</button>
-                  <button class="pill" data-filter="enabled">VR Enabled</button>
-                  <button class="pill" data-filter="steam">Steam</button>
+                  <button class="pill proton" data-filter="enabled">VR Enabled</button>
+                  <button class="pill" data-filter="Steam">Steam</button>
+                  <button class="pill native" data-filter="Epic Games Store">Epic</button>
+                  <button class="pill native" data-filter="GOG Galaxy">GOG</button>
+                  <button class="pill native" data-filter="Xbox">Xbox</button>
+                  <button class="pill" data-filter="Local">Manual</button>
                 </div>
                 <div class="spacer"></div>
                 <button id="btnReloadLib" class="btn">Refresh Library</button>
@@ -343,6 +437,7 @@ internal static class SteamOsAppUi
             <!-- PROFILES TAB -->
             <section id="view-profiles" class="view">
               <div class="toolbar">
+                <button class="btn" onclick="switchTab('play')">← Back to game</button>
                 <strong id="profileGameLabel">Game Profile</strong>
                 <div class="pills" id="profileCats">
                   <button class="pill active" data-cat="All">All</button>
@@ -367,7 +462,8 @@ internal static class SteamOsAppUi
         <script>
         const TOKEN = "__UGEVR_TOKEN__";
         const state = {
-          tab: "play",
+          tab: "library",
+          libraryScroll: 0,
           library: null,
           selectedGameId: null,
           inspect: null,
@@ -376,6 +472,9 @@ internal static class SteamOsAppUi
           filter: "all",
           search: "",
           largeText: false,
+          windows: false,
+          inspection: 0,
+          session: null,
           busy: false
         };
 
@@ -400,10 +499,16 @@ internal static class SteamOsAppUi
         function hideToast() { document.getElementById("toast").className = "toast"; }
 
         function switchTab(tab) {
+          if (state.tab === "library") state.libraryScroll = window.scrollY;
           state.tab = tab;
           document.querySelectorAll(".tab").forEach(b => b.classList.toggle("active", b.dataset.tab === tab));
           document.querySelectorAll(".view").forEach(v => v.classList.toggle("active", v.id === "view-" + tab));
           if (tab === "profiles" && state.selectedGameId) loadProfile();
+          if (tab === "play" && state.selectedGameId) { inspectSelected(); loadProfile(); }
+          if (tab === "library") {
+            document.querySelector(".game-card.selected")?.focus({ preventScroll: true });
+            window.scrollTo(0, state.libraryScroll);
+          } else window.scrollTo(0, 0);
         }
 
         document.querySelectorAll(".tab").forEach(b => b.addEventListener("click", () => switchTab(b.dataset.tab)));
@@ -421,10 +526,20 @@ internal static class SteamOsAppUi
           };
         }
 
-        async function loadLibrary(keepSelection) {
+        let libraryTimer, libraryRequest = 0;
+        async function loadLibrary(keepSelection, refresh = false, polling = false) {
+          clearTimeout(libraryTimer);
+          const request = ++libraryRequest;
           try {
-            const data = await api("GET", "/api/library");
+            const data = await api("GET", "/api/library?stream=1" + (refresh ? "&refresh=1" : ""));
+            if (request !== libraryRequest) return;
+            if (data.scanning) libraryTimer = setTimeout(() => loadLibrary(true, false, true), 1500);
+            const previous = state.selectedGameId;
             state.library = data;
+            state.windows = data.platform === "windows";
+            document.body.classList.toggle("windows", state.windows);
+            document.body.classList.toggle("linux", !state.windows);
+            if (state.windows) document.getElementById("addGamePath").placeholder = "C:\\Games\\Game\\Game.exe";
             state.largeText = !!data.larger_text;
             document.body.classList.toggle("large-text", state.largeText);
             document.getElementById("btnTextSize").textContent = state.largeText ? "Default text" : "Larger text";
@@ -432,14 +547,16 @@ internal static class SteamOsAppUi
             document.getElementById("fieldFex").style.display = data.host_arch === "arm64" ? "flex" : "none";
             document.getElementById("footerStatus").textContent =
               (data.games.length) + " Unity game" + (data.games.length === 1 ? "" : "s") +
-              (data.steam_root ? " · Steam found" : " · Steam not found");
+              (data.steam_root ? " · Steam found" : " · Steam not found") + (data.scanning ? " · Scanning…" : "");
 
             if (!keepSelection || !data.games.some(g => g.game_id === state.selectedGameId)) {
               state.selectedGameId = data.selected_game_id || (data.games[0] ? data.games[0].game_id : null);
             }
             renderLibrary();
-            if (state.selectedGameId) await inspectSelected();
-            else renderPlayEmpty();
+            if (polling && previous === state.selectedGameId) return;
+            if (!state.selectedGameId) renderPlayEmpty();
+            else if (state.tab === "play") { await inspectSelected(); await loadProfile(); }
+            else if (state.tab === "profiles") await loadProfile();
           } catch (e) {
             showToast(e.message, true);
           }
@@ -450,36 +567,37 @@ internal static class SteamOsAppUi
           const q = state.search.trim().toLowerCase();
           const games = (state.library?.games || []).filter(g => {
             if (state.filter === "enabled" && !g.steam_vr_enabled) return false;
-            if (state.filter === "steam" && g.store !== "Steam") return false;
+            if (!["all", "enabled"].includes(state.filter) && g.store !== state.filter) return false;
             if (q && !g.name.toLowerCase().includes(q) && !g.executable.toLowerCase().includes(q)) return false;
             return true;
           });
           grid.innerHTML = "";
           if (games.length === 0) {
-            grid.innerHTML = '<div class="panel">No Unity games matched. Install a Unity game in Steam or add one manually below.</div>';
+            grid.innerHTML = state.library?.scanning ? '<div class="panel">Scanning libraries…</div>' : '<div class="panel">No Unity games matched. Install a Unity game in Steam or add one manually below.</div>';
             return;
           }
           for (const g of games) {
             const card = document.createElement("button");
             card.className = "game-card" + (g.game_id === state.selectedGameId ? " selected" : "");
             card.onclick = async () => {
+              if (state.busy) return;
+              try { await api("POST", "/api/library/select", { game_id: g.game_id }); }
+              catch (error) { showToast(error.message, true); return; }
               state.selectedGameId = g.game_id;
               renderLibrary();
-              await api("POST", "/api/library/select", { game_id: g.game_id }).catch(() => {});
               switchTab("play");
-              await inspectSelected();
             };
             const artHtml = g.has_artwork && g.app_id
               ? `<img src="/api/artwork/${g.app_id}?token=${encodeURIComponent(TOKEN)}" alt="" loading="lazy">`
               : `<span>${escapeHtml(g.name.slice(0, 2).toUpperCase())}</span>`;
             const vrBadge = g.steam_vr_enabled
               ? `<span class="badge live">VR Enabled (${escapeHtml((g.installed_backend || "").toUpperCase())} ${escapeHtml(g.installed_arch || "")})</span>`
-              : `<span class="badge">${escapeHtml(g.store)}</span>`;
+              : "";
             card.innerHTML = `
               <div class="game-art">${artHtml}</div>
               <div class="game-body">
                 <div class="game-title">${escapeHtml(g.name)}</div>
-                <div class="badges">${vrBadge}</div>
+                ${vrBadge}
               </div>`;
             grid.appendChild(card);
           }
@@ -491,7 +609,14 @@ internal static class SteamOsAppUi
         }
 
         async function inspectSelected() {
+          const ticket = ++state.inspection;
+          state.inspect = null;
           if (!state.selectedGameId) { renderPlayEmpty(); return; }
+          document.getElementById("btnLaunchDirect").disabled = true;
+          document.getElementById("btnSteamToggle").disabled = true;
+          document.getElementById("heroTitle").textContent = "Checking game…";
+          for (const id of ["heroPath", "heroBadges", "heroArt", "readinessList", "settingPreview", "fileChecks", "deploymentSummary", "launchOptionsCode"])
+            document.getElementById(id).textContent = "";
           document.getElementById("playEmpty").style.display = "none";
           document.getElementById("playContent").style.display = "block";
           document.getElementById("openXrFields").style.display =
@@ -507,7 +632,9 @@ internal static class SteamOsAppUi
             if (opts.openxr_runtime_json) qs.set("openxr_runtime_json", opts.openxr_runtime_json);
             if (opts.fex_tso_enabled !== null) qs.set("fex_tso_enabled", String(opts.fex_tso_enabled));
             const data = await api("GET", "/api/game/" + encodeURIComponent(state.selectedGameId) + "/inspect?" + qs.toString());
+            if (ticket !== state.inspection || data.game_id !== state.selectedGameId) return;
             state.inspect = data;
+            document.getElementById("quickSettings").checked = false;
             renderPlay();
           } catch (e) {
             showToast(e.message, true);
@@ -534,10 +661,11 @@ internal static class SteamOsAppUi
           document.getElementById("heroPath").textContent = d.executable;
           const gameMeta = (state.library?.games || []).find(g => g.game_id === d.game_id);
           const heroArt = document.getElementById("heroArt");
-          if (gameMeta?.has_artwork && d.app_id) {
-            heroArt.innerHTML = `<img src="/api/artwork/${d.app_id}?token=${encodeURIComponent(TOKEN)}" alt="">`;
+          document.querySelector('[data-tab="play"]').textContent = d.name;
+          if (gameMeta?.has_banner && d.app_id) {
+            heroArt.innerHTML = `<img src="/api/artwork/${d.app_id}?kind=banner&token=${encodeURIComponent(TOKEN)}" alt="">`;
           } else {
-            heroArt.textContent = d.name.slice(0, 2).toUpperCase();
+            heroArt.textContent = "";
           }
 
           const badges = [];
@@ -546,16 +674,33 @@ internal static class SteamOsAppUi
           } else if (d.player?.architecture) {
             badges.push(`<span class="badge warn">${escapeHtml(d.player.route || "unsupported")} · ${escapeHtml(d.player.architecture)}</span>`);
           }
-          if (d.payload_available) badges.push(`<span class="badge">Payload: ${escapeHtml(d.payload_folder)}</span>`);
-          else badges.push(`<span class="badge warn">Payload not bundled</span>`);
+          if (!state.windows && d.payload_available) badges.push(`<span class="badge">Payload: ${escapeHtml(d.payload_folder)}</span>`);
+          else if (!state.windows) badges.push(`<span class="badge warn">Payload not bundled</span>`);
           if (d.steam_vr_enabled) badges.push(`<span class="badge live">VR Enabled in Steam</span>`);
           document.getElementById("heroBadges").innerHTML = badges.join("");
 
+          updateProfileLaunch();
+          if (state.windows) {
+            document.getElementById("deploymentSummary").textContent = !d.preflight_ready ? "Resolve the checks before launch." :
+              d.temporary_setup ? "Temporary setup adds the VR loader beside the game and removes unchanged files after exit." :
+              "UGEVR will verify your existing installation before launch.";
+            document.getElementById("settingPreview").innerHTML = (d.settings || []).map(s =>
+              `<div class="setting-preview"><span>${escapeHtml(s.name.split(".").pop())}</span><strong>${escapeHtml(s.value)}</strong></div>`).join("");
+            document.getElementById("quickLabel").hidden = !d.quick_settings;
+            document.getElementById("readinessList").innerHTML = d.preflight_ready
+              ? '<li class="status-item ok">Ready for launch review</li>'
+              : d.preflight.next_steps.map(step => `<li class="status-item bad">${escapeHtml(step)}</li>`).join("");
+            document.getElementById("fileChecks").textContent = d.preflight.diagnostics.join("\n");
+            return;
+          }
           const steamRoot = d.preflight?.steam?.root || state.library?.steam_root;
           populateSelect("optProton", d.preflight?.proton?.candidates, d.preflight?.proton?.selected, steamRoot);
           populateSelect("optRuntime", d.preflight?.steam_linux_runtime?.candidates, d.preflight?.steam_linux_runtime?.selected, steamRoot);
 
           const btnSteam = document.getElementById("btnSteamToggle");
+          element("steamHelp").textContent = d.steam_vr_enabled
+            ? "Steam launches this game in VR. Remove VR to restore your previous Steam launch options."
+            : "Launch in VR starts one session and restores temporary files afterward. Enable VR in Steam installs VR files and sets Steam launch options for future starts.";
           if (d.steam_vr_enabled) {
             btnSteam.textContent = "Remove VR from Steam";
             btnSteam.className = "btn danger";
@@ -565,7 +710,6 @@ internal static class SteamOsAppUi
             btnSteam.className = "btn success";
             btnSteam.disabled = state.busy || !d.preflight_ready || !d.payload_available || !d.app_id;
           }
-          document.getElementById("btnLaunchDirect").disabled = state.busy || !d.preflight_ready || !d.payload_available;
 
           const list = document.getElementById("readinessList");
           list.innerHTML = "";
@@ -573,7 +717,7 @@ internal static class SteamOsAppUi
             list.innerHTML = `<li class="status-item ok">Ready for VR (${escapeHtml(d.preflight.proton?.name || "Proton")} · ${escapeHtml(d.preflight.graphics?.translation_layer || "DXVK")} · ${escapeHtml(d.preflight.requested?.vr_runtime || "OpenVR")})</li>`;
           } else {
             const steps = [...(d.preflight?.next_steps || [])];
-            if (!d.payload_available) steps.unshift("Extract the complete UGEVR bundle containing payload / payload-il2cpp / payload-il2cpp-x86.");
+            if (!d.payload_available) steps.unshift("Extract the complete UGEVR bundle containing payload / payload-x86 / payload-il2cpp / payload-il2cpp-x86.");
             if (steps.length === 0) steps.push("Check Proton, Steam Linux Runtime, Vulkan, and VR runtime setup.");
             for (const step of steps) {
               const li = document.createElement("li");
@@ -586,11 +730,78 @@ internal static class SteamOsAppUi
             d.launch_options_preview || d.current_steam_launch_options || "Resolve readiness items above to generate Steam Launch Options.";
         }
 
+        const quickFields = [
+          ["cameraSlot", "Tracking.CameraSlot", ["Default", "Seated · +15 cm", "Standing · −5 cm", "Custom"]],
+          ["turnMode", "Motion.Turn", ["Game default", "Off", "Snap", "Smooth"]],
+          ["movementRef", "Motion.Movement", ["Game default", "Off", "Body", "Head", "Left hand", "Right hand"]]
+        ];
+        function updateProfileLaunch() {
+          const data = state.profile?.game_id === state.selectedGameId ? state.profile : null;
+          const setting = name => data?.settings.find(s => s.name === name)?.value;
+          const portal = setting("Rendering.PortalMode") === "true";
+          const openXr = (state.windows ? setting("Rendering.Runtime") : element("optVrRuntime").value) === "openxr";
+          const d = state.inspect;
+          const unsupported = d?.player?.backend === "il2cpp" ? "Stereo portal is available for Mono games only."
+            : openXr ? "Select OpenVR to use Stereo portal." : "";
+          const option = element("cameraSlot").querySelector('option[value="stereo-portal"]');
+          if (option) option.disabled = !!unsupported;
+          const help = element("portalHelp");
+          help.hidden = !portal && !unsupported;
+          help.textContent = unsupported || (portal
+            ? `Stereo window · ${setting("Rendering.PortalWidthMeters")} × ${setting("Rendering.PortalHeightMeters")} m · ${setting("Rendering.PortalDistanceMeters")} m away · ${setting("Rendering.PortalLockMode")}. Requires OpenVR and a single Built-in pipeline camera. Restart the game to apply.`
+            : "");
+          element("btnLaunchDirect").disabled = state.busy || !d?.preflight_ready || !d.payload_available ||
+            !!state.session?.active || (portal && !!unsupported);
+        }
+        function renderComfort(data) {
+          for (const [id, key, labels] of quickFields) {
+            const field = data.settings.find(s => s.name === key);
+            const select = element(id);
+            if (!field?.choices?.length) continue;
+            select.replaceChildren(...field.choices.map((value, i) => {
+              let label = labels[i] ?? value;
+              if (key === "Tracking.CameraSlot" && i > 0) {
+                const preset = data.settings.find(s => s.name === "Tracking.CameraPreset" + value);
+                if (preset && preset.source !== "built_in" && preset.value !== ["", "0,150,0", "0,-50,0"][i])
+                  label = "Custom " + value + " · " + preset.value + " mm";
+              }
+              return new Option(label, value, false, value === field.value);
+            }));
+            const launch = key === "Tracking.CameraSlot";
+            if (launch) {
+              const portal = data.settings.some(s => s.name === "Rendering.PortalMode" && s.value === "true");
+              select.add(new Option("Stereo portal", "stereo-portal"));
+              if (portal) select.value = "stereo-portal";
+            }
+            const saved = select.value;
+            select.disabled = false;
+            select.onchange = async () => {
+              if (state.busy || data.game_id !== state.selectedGameId) { select.value = saved; return; }
+              state.busy = true;
+              for (const [name] of quickFields) element(name).disabled = true;
+              element("btnLaunchDirect").disabled = true;
+              try {
+                await api("POST", "/api/profile/" + encodeURIComponent(data.game_id), {setting:launch ? "LaunchProfile" : key, value:select.value});
+                if (state.windows) await inspectSelected();
+              } catch (error) { showToast(error.message, true); }
+              finally {
+                state.busy = false;
+                await loadProfile();
+                renderPlay();
+              }
+            };
+          }
+          updateProfileLaunch();
+        }
+
         async function loadProfile() {
           if (!state.selectedGameId) return;
+          for (const [name] of quickFields) { element(name).disabled = true; element(name).replaceChildren(); }
           try {
             const data = await api("GET", "/api/profile/" + encodeURIComponent(state.selectedGameId));
+            if (data.game_id !== state.selectedGameId) return;
             state.profile = data;
+            renderComfort(data);
             const g = (state.library?.games || []).find(x => x.game_id === state.selectedGameId);
             document.getElementById("profileGameLabel").textContent = "Profile · " + (g ? g.name : state.selectedGameId);
             renderProfile();
@@ -600,6 +811,7 @@ internal static class SteamOsAppUi
         }
 
         function renderProfile() {
+          const gameId = state.profile?.game_id;
           const list = document.getElementById("profileList");
           list.innerHTML = "";
           const settings = (state.profile?.settings || []).filter(s =>
@@ -629,7 +841,8 @@ internal static class SteamOsAppUi
             const input = row.querySelector(".prof-input");
             row.querySelector(".prof-save").onclick = async () => {
               try {
-                const res = await api("POST", "/api/profile/" + encodeURIComponent(state.selectedGameId), {
+                if (!gameId || gameId !== state.selectedGameId) return;
+                const res = await api("POST", "/api/profile/" + encodeURIComponent(gameId), {
                   setting: s.name, value: input.value, reset: false
                 });
                 showToast(res.message || "Profile saved.");
@@ -638,7 +851,8 @@ internal static class SteamOsAppUi
             };
             row.querySelector(".prof-reset").onclick = async () => {
               try {
-                const res = await api("POST", "/api/profile/" + encodeURIComponent(state.selectedGameId), {
+                if (!gameId || gameId !== state.selectedGameId) return;
+                const res = await api("POST", "/api/profile/" + encodeURIComponent(gameId), {
                   setting: s.name, reset: true
                 });
                 showToast(res.message || "Reset to default.");
@@ -652,28 +866,56 @@ internal static class SteamOsAppUi
         async function pollSession() {
           try {
             const s = await api("GET", "/api/session");
+            const wasActive = !!state.session?.active;
+            if (state.session?.run_id !== s.run_id) resetTools();
+            state.session = s;
+            element("tools").hidden = !s.active;
+            element("controls").hidden = !s.can_change || s.resume || s.recover;
+            if (s.active && element("studio").open) await refreshStudio();
+            if (wasActive !== !!s.active) {
+              if (!s.active && state.windows) await inspectSelected();
+              else renderPlay();
+              if (!s.active && s.restored === false) showToast("Game closed. Check the session receipt for cleanup.", true);
+            }
             const banner = document.getElementById("sessionBanner");
             if (s.active) {
               banner.className = "session-banner show";
-              document.getElementById("sessionTitle").textContent = "Playing in VR · " + (s.game_name || "Game");
+              document.getElementById("sessionTitle").textContent = (s.submitted_pairs > 0 ? "Playing in VR · " : "Session · ") + (s.game_name || "Game");
+              document.getElementById("btnStopSession").disabled = state.windows && !s.can_stop;
+              document.getElementById("btnToggleVr").disabled = !s.can_change;
+              document.getElementById("btnToggleVr").textContent = s.recover ? "Turn off VR to recover" : s.resume ? "Resume VR" : "Turn off VR";
+              document.getElementById("btnPlan").disabled = !s.can_change || s.resume || s.recover;
+              document.getElementById("btnRecenter").disabled = !s.can_change || s.resume || s.recover;
               const resText = s.eye_width > 0 ? (` · ${s.eye_width}x${s.eye_height}/eye`) : "";
-              const pairsText = s.submitted_pairs > 0 ? (`${s.submitted_pairs} stereo pairs submitted${resText}`) : "Starting Proton & waiting for headset...";
+              const pairsText = s.submitted_pairs > 0 ? (`${s.submitted_pairs} stereo pairs submitted${resText}`) : (s.resume ? "VR off · Game running" : "Waiting for the headset…");
               document.getElementById("sessionMetrics").textContent = s.error ? ("Error: " + s.error) : pairsText;
             } else {
               banner.className = "session-banner";
             }
-          } catch {}
+          } catch (e) { if (state.session?.active) showToast(e.message, true); }
         }
 
         document.getElementById("btnLaunchDirect").onclick = async () => {
           if (!state.selectedGameId || state.busy) return;
           state.busy = true; renderPlay();
           try {
-            await api("POST", "/api/launch", { game_id: state.selectedGameId, ...currentOptions() });
-            showToast("Launching game in VR via Proton...");
+            const d = state.inspect;
+            if (!d || d.game_id !== state.selectedGameId || !d.preflight_ready) return;
+            if (state.windows && !confirm(["Launch " + d.name + " in VR?", d.executable,
+              document.getElementById("deploymentSummary").textContent, ...(d.settings || []).map(s => s.name + " · " + s.value)].join("\n"))) return;
+            const options = state.windows
+              ? { review_id: d.review_id, quick_settings: document.getElementById("quickSettings").checked }
+              : currentOptions();
+            showToast("Launching " + d.name + "…");
+            const result = await api("POST", "/api/launch", { game_id: d.game_id, ...options });
+            showToast(result.message || "Launching game in VR via Proton…");
             await pollSession();
           } catch (e) { showToast(e.message, true); }
-          finally { state.busy = false; renderPlay(); }
+          finally {
+            state.busy = false;
+            if (state.windows) await inspectSelected();
+            else renderPlay();
+          }
         };
 
         document.getElementById("btnSteamToggle").onclick = async () => {
@@ -692,16 +934,126 @@ internal static class SteamOsAppUi
           finally { state.busy = false; renderPlay(); }
         };
 
-        document.getElementById("btnStopSession").onclick = async () => {
+        const element = id => document.getElementById(id);
+        const adjustments = [
+          ["recenter", "Recenter view", ["position", "horizontal", "height", "yaw", "horizon", "rotation", "reset-horizon"]],
+          ["camera-preset", "Camera slot", ["0", "1", "2", "3"]],
+          ["retain-game-tilt", "Retain game tilt", ["false", "true"]],
+          ["units-per-meter", "World scale", "Units per meter"],
+          ["inspect", "Inspect target"], ["attachment-reload", "Reload attachment"], ["attachment-detach", "Detach"],
+          ["lua-status", "Lua status"], ["lua-disable", "Disable Lua"], ["lua-reload", "Reload Lua", "Reviewed SHA-256"]
+        ];
+        for (const [operation, label] of adjustments) element("liveCommand").add(new Option(label, operation));
+        element("liveCommand").onchange = () => {
+          const choice = element("liveChoice"), input = element("liveValue");
+          const values = adjustments[element("liveCommand").selectedIndex][2];
+          choice.hidden = !Array.isArray(values);
+          input.hidden = typeof values !== "string";
+          choice.replaceChildren();
+          input.value = "";
+          if (!choice.hidden) for (const value of values) choice.add(new Option(value, value));
+          if (!input.hidden) input.placeholder = values;
+        };
+        element("liveCommand").onchange();
+        element("btnAdjust").onclick = () => {
+          const operation = element("liveCommand").value;
+          const value = element("liveChoice").hidden ? element("liveValue").value.trim() : element("liveChoice").value;
+          if (operation === "lua-reload" && !confirm("Execute the reviewed Lua in " + state.session.game_name + "?\nSHA-256 " + value)) return;
+          sessionCommand(operation, value);
+        };
+        function resetTools() {
+          for (const id of ["controls", "studio"]) element(id).open = false;
+          element("agentText").value = "";
+          element("agentInclude").checked = false;
+          element("agentEye").hidden = true;
+          element("agentEye").removeAttribute("src");
+          element("liveCommand").selectedIndex = 0;
+          element("liveCommand").onchange();
+          for (const id of ["agentPath", "agentSelection", "agentTranscript", "agentStatus"]) element(id).textContent = "";
+          state.agentConfig = null;
+        }
+        async function refreshStudio() {
+          const run = state.session?.run_id;
+          if (!run || !element("studio").open) return;
           try {
-            await api("POST", "/api/session/stop", {});
-            showToast("VR session stopped and game directory restored.");
-            await pollSession();
-          } catch (e) { showToast(e.message, true); }
+            const data = await api("GET", "/api/agent?run_id=" + encodeURIComponent(run));
+            if (run !== state.session?.run_id) return;
+            element("agentStatus").textContent = data.status;
+            element("agentSelection").textContent = data.selection || "No object selected";
+            element("agentProvider").disabled = element("agentStart").disabled = data.running;
+            element("agentStop").disabled = !data.running;
+            const output = element("agentTranscript");
+            const content = data.rows.map(row => row.author + "\n" + row.text).join("\n\n");
+            if (output.textContent !== content) {
+              const follow = output.scrollHeight - output.scrollTop - output.clientHeight < 18;
+              output.textContent = content;
+              if (follow) output.scrollTop = output.scrollHeight;
+            }
+            if (element("agentPath").textContent !== (data.eye || "")) {
+              element("agentPath").textContent = data.eye || "";
+              element("agentEye").hidden = !data.eye;
+              if (data.eye) element("agentEye").src = "/api/agent/eye?run_id=" + encodeURIComponent(run) + "&token=" + encodeURIComponent(TOKEN) + "&v=" + Date.now();
+            }
+            state.agentConfig = data.config;
+          } catch (error) { element("agentStatus").textContent = error.message; }
+        }
+        async function agentAction(operation) {
+          const run = state.session?.run_id;
+          if (!run || state.agentBusy) return;
+          state.agentBusy = true;
+          try {
+            const provider = element("agentProvider").value;
+            if (operation === "start" && !confirm("Start a local agent for " + state.session.game_name +
+              "? The selected provider receives chat and game context. API usage may incur charges.")) return;
+            await api("POST", "/api/agent", { run_id: run, operation, provider,
+              message: operation === "send" ? element("agentText").value : null,
+              include_eyes: operation === "send" && element("agentInclude").checked });
+            if (operation === "send" && run === state.session?.run_id) {
+              element("agentText").value = "";
+              element("agentInclude").checked = false;
+            }
+            await refreshStudio();
+          } catch (error) { showToast(error.message, true); }
+          finally { state.agentBusy = false; }
+        }
+        element("studio").ontoggle = refreshStudio;
+        element("agentStart").onclick = () => agentAction("start");
+        element("agentStop").onclick = () => agentAction("stop");
+        element("agentForm").onsubmit = e => { e.preventDefault(); agentAction("send"); };
+        element("agentCopy").onclick = async () => {
+          if (!state.agentConfig) return;
+          try {
+            await navigator.clipboard.writeText(JSON.stringify(state.agentConfig, null, 2));
+            showToast("MCP configuration copied.");
+          } catch (error) { showToast(error.message, true); }
         };
 
+        async function sessionCommand(operation, value = null) {
+          const s = state.session;
+          if (!s?.active || state.busy) return;
+          if (operation === "stop" && !confirm("Stop " + s.game_name + "? Save your progress first.")) return;
+          state.busy = true;
+          try {
+            let result = await api("POST", operation === "stop" ? "/api/session/stop" : "/api/session/command",
+              { operation, value, run_id: s.run_id, revision: s.revision });
+            if (operation === "preview" && result.digest) {
+              if (!confirm("Apply saved changes to " + s.game_name + "?\n\n" + result.changes)) return;
+              result = await api("POST", "/api/session/command",
+                { operation: "apply", run_id: s.run_id, revision: s.revision, digest: result.digest });
+            }
+            showToast(result.message || "Session stopped.");
+            await pollSession();
+          } catch (e) { showToast(e.message, true); }
+          finally { state.busy = false; renderPlay(); }
+        }
+        document.getElementById("btnStopSession").onclick = () => sessionCommand("stop");
+        document.getElementById("btnToggleVr").onclick = () => sessionCommand(state.session?.resume ? "resume" : "disable");
+        document.getElementById("btnRecenter").onclick = () => sessionCommand("recenter");
+        document.getElementById("btnPlan").onclick = () => sessionCommand("preview");
+        document.getElementById("btnExport").onclick = () => sessionCommand("export");
+
         document.getElementById("btnRefreshInspect").onclick = () => inspectSelected();
-        document.getElementById("btnReloadLib").onclick = () => loadLibrary(true);
+        document.getElementById("btnReloadLib").onclick = () => loadLibrary(true, true);
         document.getElementById("btnCopyLaunch").onclick = async () => {
           const text = document.getElementById("launchOptionsCode").textContent;
           try { await navigator.clipboard.writeText(text); showToast("Copied Steam Launch Options."); }
@@ -769,7 +1121,7 @@ internal static class SteamOsAppUi
         let lastGpMove = 0;
         let lastGpBtn = {};
         function focusables() {
-          return Array.from(document.querySelectorAll(".view.active button:not(:disabled), .view.active select:not(:disabled), .view.active input:not(:disabled), .topbar button:not(:disabled)"))
+          return Array.from(document.querySelectorAll("#tools summary, #tools button:not(:disabled), #tools input:not(:disabled), #tools select:not(:disabled), .session-banner button:not(:disabled), .view.active button:not(:disabled), .view.active select:not(:disabled), .view.active input:not(:disabled), .topbar button:not(:disabled)"))
             .filter(el => el.offsetParent !== null);
         }
         function moveFocus(delta) {
@@ -794,7 +1146,7 @@ internal static class SteamOsAppUi
               lastGpBtn[idx] = cur;
               return hit;
             };
-            const tabs = ["play", "library", "profiles"];
+            const tabs = ["library", "play", "profiles"];
             if (justPressed(4)) switchTab(tabs[(tabs.indexOf(state.tab) + 2) % 3]); // LB
             if (justPressed(5)) switchTab(tabs[(tabs.indexOf(state.tab) + 1) % 3]); // RB
             if (justPressed(1) && state.tab !== "library") switchTab("library");    // B
@@ -810,7 +1162,11 @@ internal static class SteamOsAppUi
         requestAnimationFrame(pollGamepad);
 
         loadLibrary(false);
-        setInterval(pollSession, 1200);
+        async function monitor() {
+          await pollSession();
+          setTimeout(monitor, 1500);
+        }
+        monitor();
         </script>
         </body>
         </html>

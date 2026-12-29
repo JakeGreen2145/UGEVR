@@ -1,7 +1,7 @@
 ﻿"""Offline V1 desktop acceptance checks using only temporary files and synthetic children."""
-import argparse
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -23,18 +23,20 @@ def run(*command):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--winforms", action="store_true", help="Run the STA forms smoke on an interactive Windows desktop.")
-    options = parser.parse_args()
-    if options.winforms:
-        run("dotnet", "run", "--project", "tests/DesktopFormsSmoke", *BUILD_FLAGS)
+    # Apphosts installed outside the system .NET directories need the same SDK root as dotnet on PATH.
+    if os.name != "nt" and (dotnet := shutil.which("dotnet")):
+        os.environ.setdefault("DOTNET_ROOT", str(Path(dotnet).resolve().parent))
+    run("dotnet", "run", "--project", "tests/DesktopSmoke", *BUILD_FLAGS)
     with tempfile.TemporaryDirectory(prefix="ugevr-v1-frontend-") as folder:
         os.environ["UGEVR_FRONTEND_HOME"] = folder
         run("dotnet", "build", FRONTEND, *BUILD_FLAGS)
-        run("dotnet", "build", CHECKS, *BUILD_FLAGS)
         run("dotnet", "run", "--project", LIBRARY, *BUILD_FLAGS)
-        run("dotnet", "run", "--project", CHECKS, "--no-build", "-c", "Release",
-            "--", str(CONTROLLER), "--desktop-session-only")
+        if os.name == "nt":
+            run("dotnet", "build", CHECKS, *BUILD_FLAGS)
+            run("dotnet", "run", "--project", CHECKS, "--no-build", "-c", "Release",
+                "--", str(CONTROLLER), "--desktop-session-only")
+        else:
+            run("dotnet", "run", "--project", "tests/SteamFrame", *BUILD_FLAGS)
         suite = unittest.TestSuite(
             unittest.defaultTestLoader.loadTestsFromTestCase(case)
             for case in (Launch, ProfileReview)

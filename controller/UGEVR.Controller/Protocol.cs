@@ -198,7 +198,7 @@ internal readonly record struct AdapterLaunch(string? Route, string? InputsSha25
 {
     internal const string MonoCandidate = "mono_candidate";
     internal const string Il2CppCandidate = "il2cpp_candidate";
-    internal const string MonoProduct = "BepInEx_win_x64_5.4.23.5";
+    internal static string MonoProduct(string architecture) => $"BepInEx_win_{architecture}_5.4.23.5";
     internal static string Il2CppProduct(string architecture) => "UGEVR_IL2CPP_native_" + architecture;
     internal const string MonoPinned = "mono_pinned";
     internal const string Il2CppNative = "il2cpp_native";
@@ -212,12 +212,12 @@ internal readonly record struct AdapterLaunch(string? Route, string? InputsSha25
     internal bool IsX86 => PlayerArchitecture == "x86";
     internal string? Pin => (Route, LoaderState, PlayerArchitecture) switch
     {
-        (MonoCandidate, "absent" or MonoPinned, "x64") or
+        (MonoCandidate, "absent" or MonoPinned, "x64" or "x86") or
         (Il2CppCandidate, Il2CppCandidate or Il2CppNative, "x64" or "x86") =>
             Identity(Route, InputsSha256),
         _ => null
     };
-    internal string IntendedProduct => Pin == null ? "unavailable" : IsIl2Cpp ? Il2CppProduct(PlayerArchitecture!) : MonoProduct;
+    internal string IntendedProduct => Pin == null ? "unavailable" : IsIl2Cpp ? Il2CppProduct(PlayerArchitecture!) : MonoProduct(PlayerArchitecture!);
     internal string LoaderPrefix => IsIl2Cpp ? "IL2CPP loader" : "Loader";
     internal string Refusal => Identity(Route, InputsSha256) != null
         ? $"{LoaderPrefix} preflight refused ({LoaderState ?? "incomplete"}). Use a clean copy or a compatible installation. Leave existing loaders intact."

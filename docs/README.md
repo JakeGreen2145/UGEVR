@@ -1,6 +1,6 @@
 # UGEVR developer guide
 
-For a first launch, see the [illustrated Windows guide](user-guide.md). For code changes, start with the [architecture diagram and ownership guide](architecture.md). The [project overview](../README.md) explains what has run in games. The [glossary](../GLOSSARY.md) defines the terms used in the design notes.
+For a first launch, see the [Windows and Linux desktop guide](user-guide.md). For code changes, start with the [architecture diagram and ownership guide](architecture.md). The [project overview](../README.md) explains what has run in games. The [glossary](../GLOSSARY.md) defines the terms used in the design notes.
 
 ## Browse open work
 

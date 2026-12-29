@@ -1,8 +1,4 @@
-﻿#if WINDOWS
-using System.Drawing;
-using System.Drawing.Drawing2D;
 using System.Globalization;
-using System.Runtime.InteropServices;
 using UGEVR.Controller;
 
 namespace UGEVR.Frontend;
@@ -10,80 +6,61 @@ namespace UGEVR.Frontend;
 internal static class SteamTileArtwork
 {
     const int MaximumBytes = 4 * 1024 * 1024, MaximumDimension = 2048;
-    internal static Bitmap? Load(SteamUnityGame game) =>
-        Load(game, 300, 450, ["library_600x900.jpg", "library_capsule.jpg", "library_header.jpg", "header.jpg"]);
 
-    internal static Bitmap? LoadBanner(SteamUnityGame game) =>
-        Load(game, 1920, 720, ["library_hero.jpg", "library_header.jpg", "header.jpg"]);
-
-    static IEnumerable<string> Candidates(SteamUnityGame game, string[] names)
+    internal static string? Find(string cache, uint appId, bool banner = false)
     {
-        var id = game.AppId.ToString(CultureInfo.InvariantCulture);
-        var folder = Path.Combine(game.ArtworkRoot, id);
-        string[]? hashes = null;
-        foreach (var name in names)
-        {
-            yield return Path.Combine(folder, name);
-            yield return Path.Combine(game.ArtworkRoot, id + "_" + name);
-            // Recent Steam clients keep each asset under a separate content hash.
-            hashes ??= AssetFolders(folder);
-            foreach (var hash in hashes) yield return Path.Combine(hash, name);
-        }
-    }
-
-    static string[] AssetFolders(string folder)
-    {
+        string id = appId.ToString(CultureInfo.InvariantCulture);
+        string folder = Path.Combine(cache, id);
+        // Steam stores some assets one level deeper in a content-addressed directory.
+        // Search only the current app and prefer the intended artwork over header fallbacks.
+        string[] versions = [];
         try
         {
-            if (!Directory.Exists(folder)) return [];
-            ProfileStore.CheckPath(folder);
-            return new DirectoryInfo(folder).EnumerateDirectories().Take(32)
-                .Where(dir => dir.Name.Length == 40 && dir.Name.All(char.IsAsciiHexDigit) &&
-                    !dir.Attributes.HasFlag(FileAttributes.ReparsePoint))
-                .Select(dir => dir.FullName).ToArray();
+            if (Directory.Exists(folder))
+            {
+                ProfileStore.CheckPath(folder);
+                versions = Directory.EnumerateDirectories(folder).Take(64)
+                    .Where(path => Path.GetFileName(path) is { Length: 40 } hash && hash.All(Uri.IsHexDigit))
+                    .OrderByDescending(Directory.GetLastWriteTimeUtc).ToArray();
+            }
         }
-        catch (Exception error) when (SteamGameDiscovery.Unavailable(error)) { return []; }
-    }
+        catch (Exception error) when (SteamGameDiscovery.Unavailable(error)) { }
 
-    static Bitmap? Load(SteamUnityGame game, int maxWidth, int maxHeight, string[] names)
-    {
-        foreach (var path in Candidates(game, names))
+        string[] names = banner
+            ? ["library_hero.jpg", "library_header.jpg", "header.jpg"]
+            : ["library_600x900.jpg", "library_capsule.jpg", "library_600x900.png", "library_header.jpg", "header.jpg"];
+        foreach (var name in names)
+        foreach (var path in new[] { Path.Combine(cache, id + "_" + name), Path.Combine(folder, name) }
+            .Concat(versions.Select(dir => Path.Combine(dir, name))))
         {
             try
             {
-                if (!File.Exists(path)) continue;
-                ProfileStore.CheckPath(path);
-                using var file = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read);
-                if (file.Length is < 4 or > MaximumBytes) continue;
-                var bytes = new byte[(int)file.Length];
-                file.ReadExactly(bytes);
-                if (file.ReadByte() != -1 || !BoundedJpeg(bytes)) continue;
-                using var input = new MemoryStream(bytes, writable: false);
-                using var image = Image.FromStream(input, useEmbeddedColorManagement: false, validateImageData: true);
-                if (image.Width > MaximumDimension || image.Height > MaximumDimension) continue;
-                double scale = Math.Min(1, Math.Min((double)maxWidth / image.Width, (double)maxHeight / image.Height));
-                var result = new Bitmap(Math.Max(1, (int)Math.Round(image.Width * scale)),
-                    Math.Max(1, (int)Math.Round(image.Height * scale)));
-                try
-                {
-                    using var graphics = Graphics.FromImage(result);
-                    graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
-                    graphics.DrawImage(image, 0, 0, result.Width, result.Height);
-                    return result;
-                }
-                catch
-                {
-                    result.Dispose();
-                    throw;
-                }
+                if (File.Exists(path) && Read(path) != null) return path;
             }
-            catch (Exception error) when (SteamGameDiscovery.Unavailable(error) ||
-                                          error is ExternalException or OutOfMemoryException) { }
+            catch (Exception error) when (SteamGameDiscovery.Unavailable(error)) { }
         }
         return null;
     }
 
-    // Check compressed dimensions before GDI+ loads or allocates the image.
+    internal static byte[]? Read(string path)
+    {
+        ProfileStore.CheckPath(path);
+        using var file = File.OpenRead(path);
+        if (file.Length is < 4 or > MaximumBytes) return null;
+        byte[] data = new byte[(int)file.Length];
+        file.ReadExactly(data);
+        if (file.ReadByte() != -1) return null;
+        if (path.EndsWith(".png", StringComparison.OrdinalIgnoreCase))
+        {
+            if (data.Length < 24 || !data.AsSpan(0, 8).SequenceEqual(new byte[] { 137, 80, 78, 71, 13, 10, 26, 10 })) return null;
+            int width = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(16));
+            int height = System.Buffers.Binary.BinaryPrimitives.ReadInt32BigEndian(data.AsSpan(20));
+            return width is >= 1 and <= MaximumDimension && height is >= 1 and <= MaximumDimension ? data : null;
+        }
+        return BoundedJpeg(data) ? data : null;
+    }
+
+    // Check dimensions before sending local artwork to the desktop.
     static bool BoundedJpeg(byte[] bytes)
     {
         if (bytes[0] != 0xff || bytes[1] != 0xd8) return false;
@@ -112,4 +89,3 @@ internal static class SteamTileArtwork
         return false;
     }
 }
-#endif

@@ -98,8 +98,8 @@ public partial class Injector
         string launchScale=session.StartupValue(EyeTargetSize.EnvironmentKey);
         renderScale=EyeTargetSize.ValidateScale(launchScale ?? Config.Bind("Rendering","RenderScale","auto",
             "Per-axis multiplier of the runtime recommendation (0.25 to 2). 1 uses native recommendation. auto retains the 1400-pixel cap. Use profile preview and apply to resize live.").Value);
-        if (IntPtr.Size!=8 || SystemInfo.graphicsDeviceType.ToString()!="Direct3D11")
-            throw new InvalidOperationException("This adapter requires Windows x64 D3D11. No native texture pointers were passed to the bridge. Select -force-d3d11 or use a supported adapter.");
+        if ((IntPtr.Size!=8 && IntPtr.Size!=4) || SystemInfo.graphicsDeviceType.ToString()!="Direct3D11")
+            throw new InvalidOperationException("This adapter requires Windows x86 or x64 D3D11. No native texture pointers were passed to the bridge. Select -force-d3d11 or use a supported adapter.");
         ExistingXr.RequireInactive();
         if(Config.Bind("Extensions","EnableControlledRecenterPanel",false,
             "Built-in OpenVR only. Allow a trusted in-process host to open the panel with its own exclusive pointer. No automatic activation or device binding.").Value)

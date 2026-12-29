@@ -672,11 +672,49 @@ internal static class LinuxProton
         return candidates[0];
     }
 
+    // Proton names its runtime by Steam app ID. Only disambiguate already discovered
+    // candidates, so a manifest cannot supply a new executable path.
+    static SteamRuntimeCandidateInfo[] PreferDesktopRuntime(
+        SteamRuntimeCandidateInfo[] candidates, string steamRoot, ProtonCandidateInfo? proton)
+    {
+        if (candidates.Length < 2) return candidates;
+        if (proton != null)
+        {
+            try
+            {
+                string? appId = ManifestValue(Path.Join(proton.Path, "toolmanifest.vdf"), "require_tool_appid");
+                if (uint.TryParse(appId, NumberStyles.None, CultureInfo.InvariantCulture, out uint id))
+                {
+                    string? name = ManifestValue(Path.Join(steamRoot, "steamapps", $"appmanifest_{id}.acf"), "installdir");
+                    var matches = candidates.Where(c => c.Name == name).ToArray();
+                    if (matches.Length == 1) return matches;
+                }
+            }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        var sniper = candidates.Where(c => c.Kind == "sniper").ToArray();
+        return sniper.Length == 1 && candidates.All(c => c.Kind is "sniper" or "soldier" or "scout")
+            ? sniper : candidates;
+
+        static string? ManifestValue(string path, string key)
+        {
+            foreach (string line in File.ReadLines(path))
+            {
+                string[] fields = line.Split('"');
+                if (fields.Length >= 5 && fields[1].Equals(key, StringComparison.OrdinalIgnoreCase))
+                    return fields[3];
+            }
+            return null;
+        }
+    }
+
     internal static SteamRuntimeCandidateInfo SelectSteamRuntime(
         Options options,
         string steamRoot,
         Architecture hostArch,
-        bool strictX64 = false)
+        bool strictX64 = false, ProtonCandidateInfo? proton = null)
     {
         if (options.Has("runtime"))
         {
@@ -704,13 +742,7 @@ internal static class LinuxProton
             if (strictX64 || nonArm64.Length > 0)
                 candidates = nonArm64;
 
-            if (candidates.Length > 1)
-            {
-                var sniper = candidates.Where(c => c.Kind == "sniper").ToArray();
-                bool othersAreLegacy = candidates.Where(c => c.Kind != "sniper").All(c => c.Kind is "soldier" or "scout");
-                if (sniper.Length == 1 && othersAreLegacy)
-                    candidates = sniper;
-            }
+            candidates = PreferDesktopRuntime(candidates, steamRoot, proton);
         }
 
         if (candidates.Length == 0)
@@ -1403,14 +1435,7 @@ internal static class LinuxProton
                 var x64 = filtered.Where(c => !c.IsArm64).ToArray();
                 if (x64.Length > 0)
                 {
-                    filtered = x64;
-                    if (filtered.Length > 1)
-                    {
-                        var sniper = filtered.Where(c => c.Kind == "sniper").ToArray();
-                        bool othersAreLegacy = filtered.Where(c => c.Kind != "sniper").All(c => c.Kind is "soldier" or "scout");
-                        if (sniper.Length == 1 && othersAreLegacy)
-                            filtered = sniper;
-                    }
+                    filtered = PreferDesktopRuntime(x64, steamRoot, selectedProton);
                 }
                 else if (filtered.Length > 0)
                 {
@@ -1508,8 +1533,6 @@ internal static class LinuxProton
             explicitPlayerArch = options.Required("player-arch").ToLowerInvariant();
             if (explicitPlayerArch is not ("x64" or "x86"))
                 throw new ArgumentException("Use --player-arch x64 or x86.");
-            if (explicitPlayerArch == "x86" && explicitBackend == "mono")
-                throw new ArgumentException("32-bit (x86) players are only supported with --backend il2cpp.");
         }
 
         string? exePath = options.Has("exe")
@@ -1525,7 +1548,7 @@ internal static class LinuxProton
         bool? playerSupported = null;
         bool? openXrHostPresent = null;
         bool isIl2Cpp = string.Equals(playerBackend, "il2cpp", StringComparison.OrdinalIgnoreCase);
-        bool isX86Il2Cpp = isIl2Cpp && string.Equals(playerArch, "x86", StringComparison.OrdinalIgnoreCase);
+        bool isX86Player = string.Equals(playerArch, "x86", StringComparison.OrdinalIgnoreCase);
 
         if (exePath != null)
         {
@@ -1558,7 +1581,7 @@ internal static class LinuxProton
                 {
                     playerBackend = "il2cpp";
                     isIl2Cpp = true;
-                    isX86Il2Cpp = playerArch == "x86";
+                    isX86Player = playerArch == "x86";
                     if (explicitBackend == "mono")
                     {
                         playerSupported = false;
@@ -1576,22 +1599,28 @@ internal static class LinuxProton
                         playerSupported = true;
                     }
                 }
-                else if (playerArch == "x86")
+                else if (playerArch == "x86" && playerAdapterRoute != AdapterLaunch.MonoCandidate)
                 {
                     playerSupported = false;
                     blocking.Add("unsupported_32bit_player");
-                    nextSteps.Add("32-bit (x86) Unity players require the native IL2CPP backend (GameAssembly.dll). 32-bit Mono or non-IL2CPP builds are unsupported under UGEVR Proton launch.");
+                    nextSteps.Add("Select a recognized x86 Unity Mono or IL2CPP player. Inspect its backend and loader files.");
                 }
                 else if (playerAdapterRoute == AdapterLaunch.MonoCandidate)
                 {
                     playerBackend = "mono";
                     isIl2Cpp = false;
-                    isX86Il2Cpp = false;
+                    isX86Player = playerArch == "x86";
                     if (explicitBackend == "il2cpp")
                     {
                         playerSupported = false;
                         blocking.Add("player_backend_mismatch");
                         nextSteps.Add("Selected player is a Mono build; omit --backend or pass --backend mono.");
+                    }
+                    else if (explicitPlayerArch != null && explicitPlayerArch != playerArch)
+                    {
+                        playerSupported = false;
+                        blocking.Add("player_architecture_mismatch");
+                        nextSteps.Add($"Selected player is {playerArch}; pass --player-arch {playerArch} or omit --player-arch.");
                     }
                     else
                     {
@@ -1626,7 +1655,13 @@ internal static class LinuxProton
         {
             playerBackend = "il2cpp";
             isIl2Cpp = true;
-            isX86Il2Cpp = true;
+            isX86Player = true;
+        }
+
+        if (isX86Player && !isIl2Cpp && (graphicsApi != LinuxGraphicsApi.D3D11 || vrRuntime != "openvr"))
+        {
+            blocking.Add("mono_x86_requires_openvr_d3d11");
+            nextSteps.Add("Select OpenVR and D3D11 for x86 Mono.");
         }
 
         // Graphics translation layer & Vulkan ICD check
@@ -1640,10 +1675,10 @@ internal static class LinuxProton
 
         bool translationDllsFound = translationLayer switch
         {
-            LinuxTranslationLayer.Dxvk => isX86Il2Cpp
+            LinuxTranslationLayer.Dxvk => isX86Player
                 ? (selectedProton?.HasDxvkX86 == true)
                 : (selectedProton?.HasDxvk == true),
-            LinuxTranslationLayer.Vkd3dProton => isX86Il2Cpp
+            LinuxTranslationLayer.Vkd3dProton => isX86Player
                 ? (selectedProton is { HasVkd3dProtonX86: true, HasVkd3dProtonCoreX86: true })
                 : (selectedProton is { HasVkd3dProton: true, HasVkd3dProtonCore: true }),
             _ => false
@@ -1653,7 +1688,7 @@ internal static class LinuxProton
             blocking.Add(translationLayer == LinuxTranslationLayer.Dxvk
                 ? "missing_dxvk_libraries"
                 : "missing_vkd3d_proton_libraries");
-            string archLabel = isX86Il2Cpp ? "32-bit (x86) " : "";
+            string archLabel = isX86Player ? "32-bit (x86) " : "";
             nextSteps.Add(translationLayer == LinuxTranslationLayer.Dxvk
                 ? $"Selected Proton installation is missing {archLabel}DXVK (d3d11.dll / dxgi.dll)."
                 : $"Selected Proton installation is missing {archLabel}VKD3D-Proton (d3d12.dll / d3d12core.dll).");
@@ -1664,7 +1699,7 @@ internal static class LinuxProton
         string? overrideError = null;
         try
         {
-            composedOverrides = ComposeWineDllOverrides(env.GetEnv("WINEDLLOVERRIDES"), translationLayer, vrRuntime, isIl2Cpp, isX86Il2Cpp);
+            composedOverrides = ComposeWineDllOverrides(env.GetEnv("WINEDLLOVERRIDES"), translationLayer, vrRuntime, isIl2Cpp, isX86Player);
         }
         catch (ArgumentException e)
         {
@@ -1675,14 +1710,14 @@ internal static class LinuxProton
         }
 
         // VR runtime inspection (never silently fall back from OpenXR to OpenVR)
-        var openVrInfo = InspectOpenVrRuntime(options, steamRoot, selectedProton, env, isX86Il2Cpp);
-        var openXrInfo = InspectOpenXrRuntime(options, selectedProton, env, isX86Il2Cpp);
+        var openVrInfo = InspectOpenVrRuntime(options, steamRoot, selectedProton, env, isX86Player);
+        var openXrInfo = InspectOpenXrRuntime(options, selectedProton, env, isX86Player);
         if (vrRuntime == "openvr")
         {
             foreach (string issue in openVrInfo.Issues)
                 blocking.Add(issue);
             if (!openVrInfo.Available)
-                nextSteps.Add(isX86Il2Cpp
+                nextSteps.Add(isX86Player
                     ? "Ensure SteamVR for Linux is installed and openvrpaths.vrpath points to a valid runtime with 32-bit vrclient.dll (Proton i386-windows/vrclient.dll)."
                     : "Ensure SteamVR for Linux is installed and openvrpaths.vrpath points to a valid runtime with vrclient_x64.dll.");
         }
@@ -1691,7 +1726,7 @@ internal static class LinuxProton
             foreach (string issue in openXrInfo.Issues)
                 blocking.Add(issue);
             if (!openXrInfo.Available)
-                nextSteps.Add(isX86Il2Cpp
+                nextSteps.Add(isX86Player
                     ? "32-bit (x86) OpenXR requires 32-bit Proton wineopenxr.dll and a trusted x86 openxr_loader.dll. Standard Proton ships 64-bit wineopenxr only; use --vr-runtime openvr for 32-bit players."
                     : "Provide a valid Linux OpenXR runtime (XR_RUNTIME_JSON for SteamVR/Monado/WiVRn), Proton wineopenxr support, and a trusted x64 openxr_loader.dll. Silent OpenVR fallback is disabled.");
         }
@@ -1700,7 +1735,7 @@ internal static class LinuxProton
         {
             plan = CreateSteamLaunchPlan(env, steamRoot, selectedProton!.Path, selectedRuntime!.Path,
                 prefixInfo!.CompatDataPath, vrRuntime, openXrInfo, composedOverrides!, graphicsApi, nvapi,
-                vkd3dConfig, fexTso, isIl2Cpp, hostArch, translationLayer);
+                vkd3dConfig, fexTso, isIl2Cpp, isX86Player, hostArch, translationLayer);
         }
 
         var distinctBlocking = blocking.Distinct(StringComparer.Ordinal).ToArray();
@@ -1845,7 +1880,7 @@ internal static class LinuxProton
     static SteamLaunchPlan CreateSteamLaunchPlan(
         LinuxProtonEnvironment env, string steamRoot, string proton, string runtime, string compatData,
         string vrRuntime, OpenXrLinuxInfo openXr, string overrides, LinuxGraphicsApi graphicsApi,
-        bool? nvapi, string? vkd3dConfig, bool? fexTso, bool isIl2Cpp, Architecture hostArch,
+        bool? nvapi, string? vkd3dConfig, bool? fexTso, bool isIl2Cpp, bool isX86Player, Architecture hostArch,
         LinuxTranslationLayer translationLayer)
     {
         var variables = new Dictionary<string, string?>
@@ -1859,6 +1894,9 @@ internal static class LinuxProton
             ["WINEDLLOVERRIDES"] = overrides,
             ["STEAM_COMPAT_DATA_PATH"] = compatData
         };
+        // Proton's i386 OpenVR bridge can abort on GetHiddenAreaMesh.
+        if (isX86Player && !isIl2Cpp)
+            variables["UGEVR_HIDDEN_AREA_MESH"] = "0";
         if (isIl2Cpp)
         {
             variables["UGEVR_IL2CPP_STEREO"] = "1";

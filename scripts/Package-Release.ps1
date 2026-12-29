@@ -5,6 +5,7 @@ param(
     [string]$Version,
     [switch]$FrameworkDependent,
     [switch]$BuildNative,
+    [switch]$IncludeMonoX86,
     [string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion
 )
 $ErrorActionPreference = 'Stop'
@@ -49,6 +50,16 @@ if (!(Test-Path -LiteralPath $loaderArchive -PathType Leaf) -or
 $loaderHash = '82f9878551030f54657792c0740d9d51a09500eeae1fba21106b0c441e6732c4'
 if ((FileSha256 $loaderArchive) -ne $loaderHash) { throw 'Unexpected BepInEx archive digest.' }
 
+if ($IncludeMonoX86) {
+    $loaderX86Name = 'BepInEx_win_x86_5.4.23.5.zip'
+    $loaderX86Archive = Join-Path $repo "downloads/$loaderX86Name"
+    if (!(Test-Path -LiteralPath $loaderX86Archive -PathType Leaf)) {
+        Invoke-WebRequest "https://github.com/BepInEx/BepInEx/releases/download/v5.4.23.5/$loaderX86Name" -OutFile $loaderX86Archive
+    }
+    $loaderX86Hash = '37651c79e40d6f909572a4f461ac25350bb3ef8fe7fbd29f1aa8791a33b84c82'
+    if ((FileSha256 $loaderX86Archive) -ne $loaderX86Hash) { throw 'Unexpected x86 BepInEx archive digest.' }
+}
+
 $stage = Join-Path $repo ('build/release-stage-' + [guid]::NewGuid().ToString('N'))
 $null = New-Item -ItemType Directory -Path $stage
 $temporaryZip = "$archive.$([guid]::NewGuid().ToString('N')).tmp"
@@ -82,12 +93,13 @@ try {
     $nativeDirectory = Join-Path $repo 'build/runtimes'
     $playerFiles = $il2cppFiles + 'UgevrIl2CppStereoRuntime.dll','UgevrUnityD3D12.dll','UGEVR.OpenXR.dll'
     $nativeFiles = $requiredRuntimes + $il2cppFiles + @($playerFiles | ForEach-Object { "x86/$_" })
+    if ($IncludeMonoX86) { $nativeFiles += 'x86/UnityVRRenderBridge.dll' }
     if ($BuildNative -or @($nativeFiles | Where-Object {
         !(Test-Path -LiteralPath (Join-Path $nativeDirectory $_) -PathType Leaf)
     }).Count -gt 0) {
         $nativeDirectory = Join-Path $stage 'runtimes'
         $toolArguments = @{ CompilerRoot = $CompilerRoot; SdkRoot = $SdkRoot; SdkVersion = $SdkVersion }
-        & "$PSScriptRoot/Build-ProductionRuntimes.ps1" @toolArguments -OutputDirectory $nativeDirectory
+        & "$PSScriptRoot/Build-ProductionRuntimes.ps1" @toolArguments -OutputDirectory $nativeDirectory -IncludeMonoX86:$IncludeMonoX86
     }
 
     $publishedController = Join-Path $stage 'controller'
@@ -96,8 +108,7 @@ try {
     $selfContained = if ($FrameworkDependent) { 'false' } else { 'true' }
     $publishFlags = @('-c', 'Release', '-r', 'win-x64', '--self-contained', $selfContained, '-warnaserror') + $managedFlags
     Invoke-DotNet (@('publish', (Join-Path $repo 'controller/UGEVR.Controller/UGEVR.Controller.csproj'), '-o', $publishedController) + $publishFlags)
-    Invoke-DotNet (@('publish', (Join-Path $repo 'frontend/UGEVR.Frontend/UGEVR.Frontend.csproj'), '-o', $publishedFrontend,
-        '-p:UgevrDesktop=true', '-p:DisableWinExeOutputInference=true') + $publishFlags)
+    Invoke-DotNet (@('publish', (Join-Path $repo 'frontend/UGEVR.Frontend/UGEVR.Frontend.csproj'), '-o', $publishedFrontend) + $publishFlags)
 
     $null = New-Item -ItemType Directory -Path $package
     $payload = Join-Path $package 'payload'
@@ -121,6 +132,17 @@ try {
         Copy-Item -LiteralPath (Join-Path $nativeDirectory $name) -Destination $payload
     }
 
+    if ($IncludeMonoX86) {
+        # The injector is AnyCPU. Only the x86 OpenVR/D3D11 bridge is supported here.
+        $mono32 = Join-Path $package 'payload-x86'
+        Expand-Archive -LiteralPath $loaderX86Archive -DestinationPath $mono32
+        Remove-Item -LiteralPath (Join-Path $mono32 'changelog.txt')
+        Copy-Item -LiteralPath (Join-Path $payload 'BepInEx/plugins') -Destination (Join-Path $mono32 'BepInEx') -Recurse
+        Copy-Item -LiteralPath $config -Destination (Join-Path $mono32 'BepInEx/config') -Recurse
+        Copy-Item -LiteralPath (Join-Path $nativeDirectory 'x86/UnityVRRenderBridge.dll'),
+            (Join-Path $repo 'vendor/win32/openvr_api.dll') -Destination $mono32
+    }
+
     foreach ($arch in 'x64','x86') {
         $win32 = $arch -eq 'x86'
         $folder = if ($win32) { 'payload-il2cpp-x86' } else { 'payload-il2cpp' }
@@ -135,8 +157,7 @@ try {
             (Join-Path $source 'UgevrIl2CppStereoRuntime.dll'), (Join-Path $source 'UGEVR.OpenXR.dll'), $api -Destination $privateDir
     }
 
-    # The desktop publish supplies the complete runtime, including desktop
-    # variants of some assemblies from the core-only controller publish.
+    # The desktop publish supplies the shared .NET runtime for both executables.
     foreach ($item in Get-ChildItem -LiteralPath $publishedFrontend -Force) {
         Copy-Item -LiteralPath $item.FullName -Destination $app -Recurse
     }
@@ -166,8 +187,8 @@ try {
     Copy-Item -LiteralPath (Join-Path $dotnetRoot 'LICENSE.txt') -Destination (Join-Path $notices 'DotNet-LICENSE.txt')
     Copy-Item -LiteralPath (Join-Path $dotnetRoot 'ThirdPartyNotices.txt') -Destination (Join-Path $notices 'DotNet-ThirdPartyNotices.txt')
 
-    $runtimeInstructions = if ($FrameworkDependent) { 'Install the .NET 10 Desktop Runtime (x64).' }
-        else { 'The .NET 10 Desktop Runtime is included. No PowerShell installation is required.' }
+    $runtimeInstructions = if ($FrameworkDependent) { 'Install the .NET 10 Runtime (x64).' }
+        else { 'The .NET 10 Runtime is included. No PowerShell installation is required.' }
     $readme = @(
         "UGEVR $Version", '',
         '1. Extract the whole ZIP to a folder outside your game directory.',
@@ -177,7 +198,8 @@ try {
         'Windows x64, the Visual C++ runtime, and a compatible VR runtime are required.',
         $runtimeInstructions, '',
         'The controller deploys the payload for each session and restores owned files after the game exits.',
-        'Leave game files alone during the session so the controller can verify and restore them.',
+        'Leave game files alone during the session so the controller can verify and restore them.'
+        if ($IncludeMonoX86) { 'For x86 Mono, use payload-x86 with OpenVR and D3D11.' }
         'For command-line use, run controller\UGEVR.Controller.exe help and pass payload (x64 Mono), payload-il2cpp (x64 IL2CPP) or payload-il2cpp-x86 (x86 IL2CPP) as --distribution-root.'
     ) -join "`n"
     [IO.File]::WriteAllText((Join-Path $package 'README.txt'), "$readme`n", $utf8)
@@ -192,6 +214,7 @@ try {
         'unity_references: "public-stubs"'
         'loader_version: "5.4.23.5"'
         "loader_sha256: `"$loaderHash`""
+        if ($IncludeMonoX86) { "loader_x86_sha256: `"$loaderX86Hash`"" }
         'native_runtimes:'
         foreach ($name in $runtimes) { "  - `"$name`"" }
         'files:'

@@ -171,7 +171,7 @@ try {
     & (Join-Path $repo 'tests/Test-DesktopConsole.ps1') -ControllerDirectory (Join-Path $extracted 'controller')
     $frontend=Join-Path $extracted 'controller/UGEVR.Frontend.Cli.exe'
     $frontendRuntime=Get-Content -Raw -LiteralPath (Join-Path $extracted 'controller/UGEVR.Frontend.runtimeconfig.json') | ConvertFrom-Json
-    Assert ($frontendRuntime.runtimeOptions.frameworks.name -contains 'Microsoft.WindowsDesktop.App') 'The packaged frontend must include the desktop library.'
+    Assert ($frontendRuntime.runtimeOptions.framework.name -eq 'Microsoft.NETCore.App') 'The desktop uses the shared .NET runtime.'
     & dotnet run --project (Join-Path $repo 'tests/DesktopLaunchVerification') -c Release -- (Join-Path $extracted 'controller')
     Assert ($LASTEXITCODE -eq 0) 'The desktop launcher refused its own package.'
     & (Join-Path $repo 'tests/Test-DesktopLaunchLifecycle.ps1') -PackageRoot $extracted

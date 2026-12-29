@@ -94,7 +94,7 @@ class LinuxProtonPackage(unittest.TestCase):
                 self.assertEqual(archive.getmember("ugevr/" + name).mode, 0o755)
         for member in archive:
             self.assertTrue(member.isfile())
-            self.assertEqual((member.uid, member.gid, member.mtime), (0, 0, 0))
+            self.assertEqual((member.uid, member.gid, member.mtime), (0, 0, 946684800))
         manifest = json.loads(read("manifest.json"))
         self.assertEqual(manifest["rid"], rid)
         self.assertEqual(manifest["self_contained"], self_contained)
@@ -266,6 +266,21 @@ class LaunchOptionsCli(unittest.TestCase):
             "unsafe_winedlloverrides", "incompatible_32bit_prefix", "openvr_linux_compositor_missing",
         })
 
+    def test_mono_x86_uses_doorstop_and_requires_openvr_d3d11(self):
+        args = ("--backend", "mono", "--player-arch", "x86")
+        words, report = self.options(*args)
+        self.assertIn("WINEDLLOVERRIDES=unrelated=b;dxgi=n;d3d11=n;winhttp=n,b", words)
+        self.assertNotIn("UGEVR_IL2CPP_STEREO=1", words)
+        self.assertIn("UGEVR_HIDDEN_AREA_MESH=0", words)
+        self.assertEqual(report["player"]["backend"], "mono")
+        self.assertEqual(report["player"]["architecture"], "x86")
+        for option, value in (("--graphics-api", "d3d12"), ("--vr-runtime", "openxr")):
+            refusal = self.cli(*args, option, value, "--format", "json")
+            self.assertEqual(refusal.returncode, 2, refusal.stderr)
+            self.assertIn("mono_x86_requires_openvr_d3d11", json.loads(refusal.stdout)["preflight"]["blocking_issues"])
+        self.env["WINEDLLOVERRIDES"] = "vrclient="
+        self.assertEqual(self.cli(*args).returncode, 2)
+
     def test_il2cpp_x86_and_x64_launch_options(self):
         words, report = self.options("--backend", "il2cpp", "--player-arch", "x86")
         self.assertIn("WINEDLLOVERRIDES=unrelated=b;dxgi=n;d3d11=n;version=n,b", words)
@@ -287,7 +302,7 @@ class LaunchOptionsCli(unittest.TestCase):
         self.assertEqual(xr_words[-2:], ["%command%", "-force-d3d12"])
         self.assertEqual(xr_report["player"]["backend"], "il2cpp")
 
-    def test_package_bundles_optional_il2cpp_payloads(self):
+    def test_package_bundles_optional_player_payloads(self):
         def fixture_publish(project, rid, self_contained, output):
             fixture_file(output / f"{project}.dll", f"{project} {rid}".encode())
 
@@ -296,6 +311,7 @@ class LaunchOptionsCli(unittest.TestCase):
             release = root / "release"
             for name in packager.WINDOWS_FILES:
                 fixture_file(release / "payload" / name, name.encode())
+                fixture_file(release / "payload-x86" / name, name.encode())
             for folder in ("payload-il2cpp", "payload-il2cpp-x86"):
                 for name in packager.IL2CPP_FILES:
                     fixture_file(release / folder / name, f"{folder}/{name}".encode())
@@ -304,6 +320,8 @@ class LaunchOptionsCli(unittest.TestCase):
                 packager.package("linux-x64", archive_path, False, release)
             with tarfile.open(archive_path) as archive:
                 names = set(archive.getnames())
+                for name in packager.WINDOWS_FILES:
+                    self.assertIn(f"ugevr/payload-x86/{name}", names)
                 for folder in ("payload-il2cpp", "payload-il2cpp-x86"):
                     for name in packager.IL2CPP_FILES:
                         self.assertIn(f"ugevr/{folder}/{name}", names)
@@ -346,14 +364,14 @@ def pe_with_exports(x64, is_dll, exports):
     return bytes(image)
 
 
-class SteamOsAppTests(unittest.TestCase):
+class DesktopAppTests(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls.build_dir = tempfile.TemporaryDirectory()
         cls.addClassCleanup(cls.build_dir.cleanup)
         cls.output = Path(cls.build_dir.name)
         subprocess.run(
-            ["dotnet", "build", "frontend/UGEVR.Frontend", "-c", "Release", "-p:UgevrDesktop=false", "-o", str(cls.output)],
+            ["dotnet", "build", "frontend/UGEVR.Frontend", "-c", "Release", "-o", str(cls.output)],
             cwd=packager.REPO, check=True, capture_output=True,
         )
 
@@ -378,7 +396,7 @@ class SteamOsAppTests(unittest.TestCase):
             fixture_file(common / "SteamLinuxRuntime_sniper/_v2-entry-point")
             fixture_file(common / "SteamVR/bin/linux64/vrcompositor")
             fixture_file(steam / "steamapps/compatdata/420001/pfx/system.reg", b"#arch=win64\n")
-            fixture_file(steam / "appcache/librarycache/420001_library_600x900.jpg", b"\xff\xd8\xff\xe0MOCKJPEG")
+            fixture_file(steam / "appcache/librarycache/420001_library_600x900.jpg", b"\xff\xd8\xff\xc0\x00\x08\x08\x00\x5a\x00\x3c\x01\xff\xda")
 
             game_dir = common / "SampleIl2Cpp32"
             fixture_file(game_dir / "SampleIl2Cpp32.exe", pe_with_exports(False, False, []))
@@ -465,7 +483,7 @@ class SteamOsAppTests(unittest.TestCase):
                 self.assertTrue(lib["available_payloads"]["il2cpp_x86"])
 
                 _, art = call("GET", "/api/artwork/420001")
-                self.assertEqual(art, b"\xff\xd8\xff\xe0MOCKJPEG")
+                self.assertEqual(art, b"\xff\xd8\xff\xc0\x00\x08\x08\x00\x5a\x00\x3c\x01\xff\xda")
 
                 # Inspect x86 IL2CPP game
                 _, raw_insp = call("GET", "/api/game/steam:420001/inspect?vr_runtime=openvr&graphics_api=d3d11")

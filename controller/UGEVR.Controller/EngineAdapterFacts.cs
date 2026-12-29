@@ -405,11 +405,9 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
             ({ Managed: not null }, _, _) => ("managed_launcher", "Select the native Unity player executable."),
             ({ Machine: not ("x64" or "x86") } or { ImageKind: not "executable_image" }, _, _) =>
                 ("architecture_unsupported", "Select an x64 or x86 Windows Unity player executable."),
-            ({ Machine: "x86" }, true, _) or ({ Machine: "x86" }, _, null) =>
-                ("architecture_unsupported", "Mono requires an x64 Windows player. Only IL2CPP supports x86."),
             _ when architectureConflict => ("architecture_conflict", "Select a player and runtime DLLs of the same architecture from the same build."),
-            (_, true, { PartialInterop: true }) => ("loader_conflict", "Partial IL2CPP interop installation detected. Select a clean x64 Mono build with its validated BepInEx 5 loader."),
-            (_, true, not null) => ("backend_conflict", "Select a clean x64 Mono build without conflicting IL2CPP files or host."),
+            (_, true, { PartialInterop: true }) => ("loader_conflict", "Partial IL2CPP interop installation detected. Select a clean Mono build with its validated BepInEx 5 loader."),
+            (_, true, not null) => ("backend_conflict", "Select a clean Mono build without conflicting IL2CPP files or host."),
             (_, _, { ExportPairObserved: true, MetadataHeaderVersion: null }) =>
                 ("il2cpp_metadata_unavailable", $"Metadata {il2cpp.MetadataState}. Verify the matching <game>_Data/il2cpp_data/Metadata/global-metadata.dat from this build and inspect again. IL2CPP launch remains unsupported."),
             (_, _, { MetadataHeaderVersion: not null, ExportPairObserved: false }) =>

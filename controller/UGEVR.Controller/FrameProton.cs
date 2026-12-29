@@ -271,9 +271,11 @@ internal static partial class Program
         var (steam, _, _) = LinuxProton.ResolveSteamRoot(o, envProbe, probeStandardPaths: false);
         bool strictX64 = envProbe.IsLinuxHost && hostArch == Architecture.X64;
         var proton = LinuxProton.SelectProton(o, steam, hostArch, strictX64);
-        var runtime = LinuxProton.SelectSteamRuntime(o, steam, hostArch, strictX64);
+        var runtime = LinuxProton.SelectSteamRuntime(o, steam, hostArch, strictX64, proton);
         bool isIl2Cpp = session.GetValueOrDefault("il2cpp_bootstrap_enabled") == "true";
         bool isX86Player = session.GetValueOrDefault("player_architecture") == "x86";
+        if (isX86Player && !isIl2Cpp && (launch.GraphicsApi != LinuxGraphicsApi.D3D11 || launch.VrRuntime != "openvr"))
+            throw new IOException("Select OpenVR and D3D11 for x86 Mono.");
         string game = Path.GetDirectoryName(exe)!;
         var start = new ProcessStartInfo(Path.Join(runtime.Path, "_v2-entry-point"))
         {
@@ -361,6 +363,9 @@ internal static partial class Program
         env["UGEVR_LINUX_GRAPHICS_API"] = LinuxProton.GraphicsApiName(launch.GraphicsApi);
         env["UGEVR_LINUX_TRANSLATION_LAYER"] = LinuxProton.TranslationLayerName(launch.TranslationLayer);
         env["UGEVR_SESSION_DIRECTORY"] = WinePath(directory);
+        // Match Steam launch options for the i386 OpenVR hidden-area mesh workaround.
+        if (isX86Player && !isIl2Cpp)
+            env["UGEVR_HIDDEN_AREA_MESH"] = "0";
         if (isIl2Cpp)
         {
             env["UGEVR_IL2CPP_STEREO"] = "1";
@@ -457,6 +462,37 @@ internal static partial class Program
         return pairs;
     }
 
+    internal static void ApplyDesktopProfile(Dictionary<string, string> session, ProfileStore store, string executable)
+    {
+        var profile = store.Resolve(null, HashFileSha256Lower(executable));
+        session["profile_game_id"] = store.GameId;
+        foreach (var (key, setting) in profile.Values)
+            if (key.StartsWith("Tracking.", StringComparison.Ordinal) || key.StartsWith("Motion.", StringComparison.Ordinal))
+                session["requested_" + key.Replace('.', '_')] = setting.Value;
+        foreach (string key in ProfileModel.PortalKeys)
+        {
+            var setting = profile.Values["Rendering." + key];
+            if (setting.Source != "built_in")
+                session["requested_Rendering_" + key] = setting.Value;
+        }
+        session["requested_camera_offset"] = Preset(session, session["requested_Tracking_CameraSlot"]).ToString();
+    }
+
+    // This DREDGE build terminates itself with -1 (Proton 255) even without a loader.
+    // Only accept an observed Unity quit after a verified, rendering session.
+    internal static bool DredgeQuit(Dictionary<string,string> session, Dictionary<string,string> status) =>
+        session.GetValueOrDefault("steam_app_id") == "1562430" &&
+        session.GetValueOrDefault("executable_sha256") == "64707769579ec19306dd3e0882ff518f781777b5c748c848165f089ff11e544e" &&
+        session.GetValueOrDefault("player_architecture") == "x86" &&
+        status.GetValueOrDefault("application_quit") == "true" &&
+        status.GetValueOrDefault("engine_callback_state") == "stopped" &&
+        status.GetValueOrDefault("engine_ready") == "false" &&
+        status.GetValueOrDefault("rendering_active") == "false" &&
+        status.GetValueOrDefault("runtime_ready") == "false" &&
+        status.GetValueOrDefault("last_error") == "" && status.GetValueOrDefault("initialization_error") == "" &&
+        status.GetValueOrDefault("left_submit_error") == "0" && status.GetValueOrDefault("right_submit_error") == "0" &&
+        new SessionStatus(status).TryReadPairs(out var count) && count > 0;
+
     internal static async Task<int> MonitorFrame(ProcessStartInfo start, string directory, Dictionary<string, string> session)
     {
         string runtime = session.GetValueOrDefault("requested_runtime") == "openxr" ? "OpenXR" : "OpenVR";
@@ -471,7 +507,7 @@ internal static partial class Program
 
         using var process = Process.Start(start) ?? throw new IOException("The Steam runtime did not start.");
         var exit = process.WaitForExitAsync();
-        bool rendered = false, failed = false;
+        bool rendered = false, failed = false, confirmedQuit = false;
         while (true)
         {
             bool done = exit.IsCompleted;
@@ -490,6 +526,8 @@ internal static partial class Program
                 {
                     var status = FlatYaml.ReadHeartbeat(path, out var modified);
                     ulong pairs = FramePairs(status, session, modified);
+                    confirmedQuit = rendered && done && process.ExitCode == 255 &&
+                        (DateTime.UtcNow - modified).TotalSeconds is >= -1 and <= 10 && DredgeQuit(session, status);
                     if (!rendered && pairs > 0)
                     {
                         Console.WriteLine($"{runtime} stereo pairs submitted: {pairs} at {session["eye_width"]}x{session["eye_height"]} per eye.");
@@ -507,6 +545,11 @@ internal static partial class Program
         }
         await exit;
         if (!rendered) Console.Error.WriteLine($"No active {runtime} stereo submission observed. Check {directory}/player.log and SteamVR.");
+        if (!failed && confirmedQuit)
+        {
+            Console.WriteLine("DREDGE reported Unity shutdown after stereo rendering (Proton exit 255).");
+            return 0;
+        }
         return process.ExitCode != 0 ? process.ExitCode : rendered && !failed ? 0 : 3;
     }
 
