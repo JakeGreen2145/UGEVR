@@ -1,6 +1,25 @@
 # Linux and Steam Proton runtime layer
 
-The Linux controller prepares and launches Windows **x64 Unity Mono** and **x64 / x86 Unity IL2CPP** players under Steam Proton on both **x86_64 desktop Linux** (including Steam Deck) and **ARM64 Steam Frame**. The `frame` alias supports `prepare`, `inspect`, and `run`. Use `linux-proton launch-options` for games started by the Steam client.
+UGEVR includes a **SteamOS / Linux App** (`UGEVR.Frontend`) alongside the Linux controller CLI for launching Windows **x64 Unity Mono** and **x64 / x86 Unity IL2CPP** games under Steam Proton on **SteamOS / Steam Deck**, **x86_64 desktop Linux**, and **ARM64 Steam Frame**.
+
+## SteamOS App (Recommended)
+
+After extracting `ugevr-linux-arm64.tar.gz` (Steam Frame) or `ugevr-linux-x64.tar.gz` (Steam Deck / desktop Linux):
+
+```sh
+mkdir -p "$HOME/ugevr-linux"
+tar -xzf dist/ugevr-linux-arm64.tar.gz -C "$HOME/ugevr-linux"
+cd "$HOME/ugevr-linux/ugevr"
+./install-steamos.sh   # Installs Desktop launcher & adds UGEVR to Steam Gaming Mode
+./bin/ugevr-steamos-app.sh
+```
+
+The SteamOS App gives the same visual experience as the Windows Desktop App — with full **gamepad / controller navigation** for Gaming Mode:
+
+- **Automatic Steam Library Discovery**: finds installed Unity games across all Steam libraries (including microSD cards) with Steam cover art, and automatically identifies Mono x64, IL2CPP x64, and IL2CPP x86 builds.
+- **One-Click Launch in VR**: deploys the matched payload safely with SHA-256 receipts, launches through Steam Linux Runtime + Proton with the right `WINEDLLOVERRIDES` (`winhttp=n,b` or `version=n,b`), monitors live VR stereo pairs, and restores the game directory cleanly on exit.
+- **One-Click Enable / Remove VR in Steam**: installs the matched payload and updates Steam's `localconfig.vdf` Launch Options automatically (with `.ugevr.bak` backup and clean 1-click uninstall back to vanilla) so you can launch directly from Steam's Play button.
+- **Profiles & Gaming Mode Integration**: edit per-game VR profiles (`Runtime & Graphics`, `Motion & Interaction`, `HUD & Tracking`), toggle Larger Text, and register UGEVR directly into Steam Gaming Mode (`shortcuts.vdf`).
 
 ## Build and extract a Linux package
 

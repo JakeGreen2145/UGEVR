@@ -73,18 +73,21 @@ class LinuxProtonPackage(unittest.TestCase):
                 return source.read()
 
         names = [
-            *packager.DOCUMENTS, packager.LAUNCHER, "manifest.json",
+            *packager.DOCUMENTS, packager.LAUNCHER, packager.STEAMOS_APP_LAUNCHER,
+            packager.STEAMOS_INSTALLER, packager.STEAMOS_ICON, "manifest.json",
             "UGEVR.Controller", "UGEVR.Frontend", "UGEVR.Controller.dll", "UGEVR.Frontend.dll",
             *("payload/" + name for name in packager.WINDOWS_FILES),
         ]
         if self_contained:
             names += ["libcoreclr.so", "vendor/dotnet-LICENSE.TXT", packager.NATIVE_FRONTEND, "bin/dotnet"]
         self.assertEqual(archive.getnames(), sorted("ugevr/" + name for name in names))
-        launcher = archive.getmember("ugevr/" + packager.LAUNCHER)
-        self.assertEqual(launcher.mode, 0o755)
-        body = read(packager.LAUNCHER)
-        self.assertTrue(body.startswith(b"#!/bin/sh\n"))
-        self.assertNotIn(b"\r", body)
+        for script_name in (packager.LAUNCHER, packager.STEAMOS_APP_LAUNCHER, packager.STEAMOS_INSTALLER):
+            member = archive.getmember("ugevr/" + script_name)
+            self.assertEqual(member.mode, 0o755)
+            body = read(script_name)
+            self.assertTrue(body.startswith(b"#!/bin/sh\n"))
+            self.assertNotIn(b"\r", body)
+        self.assertEqual(archive.getmember("ugevr/" + packager.STEAMOS_ICON).mode, 0o644)
         self.assertEqual(archive.getmember("ugevr/UGEVR.Frontend").mode, 0o755)
         if self_contained:
             for name in (packager.NATIVE_FRONTEND, "bin/dotnet"):
@@ -304,6 +307,227 @@ class LaunchOptionsCli(unittest.TestCase):
                 for folder in ("payload-il2cpp", "payload-il2cpp-x86"):
                     for name in packager.IL2CPP_FILES:
                         self.assertIn(f"ugevr/{folder}/{name}", names)
+
+
+def pe_with_exports(x64, is_dll, exports):
+    image = bytearray(0x1000)
+    image[:2] = b"MZ"
+    pe_off = 0x80
+    struct.pack_into("<I", image, 60, pe_off)
+    machine = 0x8664 if x64 else 0x014C
+    opt_size = 240 if x64 else 224
+    chars = 0x2002 if is_dll else 0x0002
+    struct.pack_into("<4sHH12xHH", image, pe_off, b"PE\0\0", machine, 1, opt_size, chars)
+    opt = pe_off + 24
+    struct.pack_into("<H", image, opt, 0x20B if x64 else 0x10B)
+    struct.pack_into("<II", image, opt + 32, 0x1000, 0x200)
+    struct.pack_into("<II", image, opt + 56, 0x2000, 0x200)
+    struct.pack_into("<I", image, opt + (108 if x64 else 92), 16)
+    sec = opt + opt_size
+    struct.pack_into("<8sIIII", image, sec, b".text", 0x0E00, 0x1000, 0x0E00, 0x200)
+    if exports:
+        file_base, rva_base = 0x200, 0x1000
+        data_dir = opt + (112 if x64 else 96)
+        struct.pack_into("<II", image, data_dir, rva_base, 0x0C00)
+        funcs_rva = rva_base + 40
+        names_rva = funcs_rva + 4 * len(exports)
+        ords_rva = names_rva + 4 * len(exports)
+        strings_rva = ords_rva + 2 * len(exports)
+        code_rva = rva_base + 0xD00
+        struct.pack_into("<IIIIII", image, file_base + 16, 1, len(exports), len(exports), funcs_rva, names_rva, ords_rva)
+        cursor = strings_rva
+        for idx, name in enumerate(exports):
+            struct.pack_into("<I", image, file_base + (funcs_rva - rva_base) + idx * 4, code_rva + idx)
+            struct.pack_into("<I", image, file_base + (names_rva - rva_base) + idx * 4, cursor)
+            struct.pack_into("<H", image, file_base + (ords_rva - rva_base) + idx * 2, idx)
+            raw = name.encode("ascii") + b"\0"
+            image[file_base + (cursor - rva_base):file_base + (cursor - rva_base) + len(raw)] = raw
+            cursor += len(raw)
+    return bytes(image)
+
+
+class SteamOsAppTests(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.build_dir = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(cls.build_dir.cleanup)
+        cls.output = Path(cls.build_dir.name)
+        subprocess.run(
+            ["dotnet", "build", "frontend/UGEVR.Frontend", "-c", "Release", "-p:UgevrDesktop=false", "-o", str(cls.output)],
+            cwd=packager.REPO, check=True, capture_output=True,
+        )
+
+    def test_steamos_app_end_to_end_library_steam_vr_profiles_and_shortcuts(self):
+        import re
+        import urllib.error
+        import urllib.request
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            steam = root / "steam"
+            common = steam / "steamapps/common"
+            proton = common / "Proton 9.0"
+            for rel in (
+                "proton", "files/bin/wine64",
+                "files/lib64/wine/dxvk/d3d11.dll", "files/lib64/wine/dxvk/dxgi.dll",
+                "files/lib/wine/dxvk/d3d11.dll", "files/lib/wine/dxvk/dxgi.dll",
+                "files/lib64/wine/x86_64-windows/vrclient_x64.dll",
+                "files/lib/wine/i386-windows/vrclient.dll",
+            ):
+                fixture_file(proton / rel)
+            fixture_file(common / "SteamLinuxRuntime_sniper/_v2-entry-point")
+            fixture_file(common / "SteamVR/bin/linux64/vrcompositor")
+            fixture_file(steam / "steamapps/compatdata/420001/pfx/system.reg", b"#arch=win64\n")
+            fixture_file(steam / "appcache/librarycache/420001_library_600x900.jpg", b"\xff\xd8\xff\xe0MOCKJPEG")
+
+            game_dir = common / "SampleIl2Cpp32"
+            fixture_file(game_dir / "SampleIl2Cpp32.exe", pe_with_exports(False, False, []))
+            fixture_file(game_dir / "UnityPlayer.dll", pe_with_exports(False, True, []))
+            fixture_file(game_dir / "GameAssembly.dll", pe_with_exports(False, True, [
+                "il2cpp_domain_get", "il2cpp_runtime_invoke", "il2cpp_resolve_icall",
+                "il2cpp_object_new", "il2cpp_gchandle_new", "il2cpp_gchandle_free",
+            ]))
+            fixture_file(
+                game_dir / "SampleIl2Cpp32_Data/il2cpp_data/Metadata/global-metadata.dat",
+                struct.pack("<II8x", 0xFAB11BAF, 31),
+            )
+            fixture_file(steam / "steamapps/appmanifest_420001.acf", (
+                '"AppState"\n{\n\t"appid"\t\t"420001"\n\t"name"\t\t"Sample IL2CPP 32"\n'
+                '\t"StateFlags"\t\t"4"\n\t"installdir"\t\t"SampleIl2Cpp32"\n}\n'
+            ).encode())
+            localconfig = fixture_file(steam / "userdata/12345/config/localconfig.vdf", (
+                '"UserLocalConfigStore"\n{\n\t"Software"\n\t{\n\t\t"Valve"\n\t\t{\n\t\t\t"Steam"\n\t\t\t{\n'
+                '\t\t\t\t"apps"\n\t\t\t\t{\n\t\t\t\t\t"420001"\n\t\t\t\t\t{\n'
+                '\t\t\t\t\t\t"LaunchOptions"\t\t"MANGOHUD=1 %command%"\n\t\t\t\t\t}\n'
+                '\t\t\t\t}\n\t\t\t}\n\t\t}\n\t}\n}\n'
+            ).encode())
+
+            payload_root = root / "bundle"
+            x86_payload = payload_root / "payload-il2cpp-x86"
+            fixture_file(x86_payload / "version.dll", pe_with_exports(False, True, ["UgevrIl2CppProxy"]))
+            fixture_file(x86_payload / "UGEVR/UgevrIl2CppPlayer.dll", pe_with_exports(False, True, ["UgevrIl2CppTick"]))
+            fixture_file(x86_payload / "UGEVR/UgevrIl2CppStereoRuntime.dll", pe_with_exports(False, True, ["UgevrIl2Cpp_RenderStereoFrame"]))
+            fixture_file(x86_payload / "UGEVR/openvr_api.dll", pe_with_exports(False, True, ["VR_InitInternal"]))
+            fixture_file(x86_payload / "UgevrUnityD3D12.dll", pe_with_exports(False, True, ["UnityPluginLoad", "UgevrD3D12Status"]))
+
+            icd = fixture_file(root / "icd.json", b"{}")
+            data_root = root / "data"
+            env = dict(os.environ, VK_DRIVER_FILES=str(icd), UGEVR_FRONTEND_HOME=str(data_root / "Frontend"))
+            env.pop("WINEDLLOVERRIDES", None)
+
+            proc = subprocess.Popen(
+                ["dotnet", str(self.output / "UGEVR.Frontend.dll"), "steamos-app",
+                 "--no-open", "--port", "0", "--steam-root", str(steam),
+                 "--data-root", str(data_root), "--payload-root", str(payload_root), "--host-arch", "x64"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env,
+            )
+            try:
+                line = proc.stdout.readline().strip()
+                match = re.search(r"(http://127\.0\.0\.1:\d+)/\?token=([0-9a-f]+)", line)
+                self.assertIsNotNone(match, f"Unexpected startup output: {line}")
+                base_url, token = match.group(1), match.group(2)
+
+                def call(method, path, payload=None, tok=token, extra_headers=None):
+                    headers = {}
+                    if tok is not None:
+                        headers["X-UGEVR-Token"] = tok
+                    data = None
+                    if payload is not None:
+                        headers["Content-Type"] = "application/json"
+                        data = json.dumps(payload).encode()
+                    if extra_headers:
+                        headers.update(extra_headers)
+                    req = urllib.request.Request(base_url + path, data=data, headers=headers, method=method)
+                    with urllib.request.urlopen(req, timeout=10) as resp:
+                        return resp.status, resp.read()
+
+                # Auth & origin checks
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    call("GET", "/api/library", tok=None)
+                self.assertEqual(ctx.exception.code, 403)
+                with self.assertRaises(urllib.error.HTTPError) as ctx:
+                    call("POST", "/api/steam/enable", {"game_id": "steam:420001"}, extra_headers={"Origin": "https://evil.example"})
+                self.assertEqual(ctx.exception.code, 403)
+
+                # UI HTML, SVG icon, library discovery, and Steam artwork
+                code, html = call("GET", f"/?token={token}", tok=None)
+                self.assertEqual(code, 200)
+                self.assertIn(b"UGEVR", html)
+                code, svg = call("GET", "/icon.svg", tok=None)
+                self.assertEqual(code, 200)
+                self.assertIn(b"<svg", svg)
+
+                _, raw_lib = call("GET", "/api/library")
+                lib = json.loads(raw_lib)
+                self.assertEqual(len(lib["games"]), 1)
+                self.assertEqual(lib["games"][0]["game_id"], "steam:420001")
+                self.assertTrue(lib["games"][0]["has_artwork"])
+                self.assertTrue(lib["available_payloads"]["il2cpp_x86"])
+
+                _, art = call("GET", "/api/artwork/420001")
+                self.assertEqual(art, b"\xff\xd8\xff\xe0MOCKJPEG")
+
+                # Inspect x86 IL2CPP game
+                _, raw_insp = call("GET", "/api/game/steam:420001/inspect?vr_runtime=openvr&graphics_api=d3d11")
+                insp = json.loads(raw_insp)
+                self.assertTrue(insp["preflight_ready"])
+                self.assertEqual(insp["player"]["backend"], "il2cpp")
+                self.assertEqual(insp["player"]["architecture"], "x86")
+                self.assertEqual(insp["payload_folder"], "payload-il2cpp-x86")
+                self.assertIn("version=n,b", insp["launch_options_preview"])
+
+                # One-click Enable VR in Steam (deploys x86 payload + updates localconfig.vdf + boot.config)
+                _, raw_en = call("POST", "/api/steam/enable", {
+                    "game_id": "steam:420001", "vr_runtime": "openvr", "graphics_api": "d3d11",
+                })
+                en = json.loads(raw_en)
+                self.assertTrue(en["enabled"])
+                self.assertTrue(en["wrote_steam_config"])
+                self.assertTrue((game_dir / "version.dll").is_file())
+                self.assertTrue((game_dir / "UGEVR/UgevrIl2CppPlayer.dll").is_file())
+                self.assertTrue((game_dir / "SampleIl2Cpp32_Data/Plugins/x86/UgevrUnityD3D12.dll").is_file())
+                self.assertIn("xrsdk-pre-init-library=UgevrUnityD3D12", (game_dir / "SampleIl2Cpp32_Data/boot.config").read_text())
+                self.assertTrue((localconfig.parent / "localconfig.vdf.ugevr.bak").is_file())
+                vdf_after = localconfig.read_text()
+                self.assertIn("UGEVR_IL2CPP_STEREO", vdf_after)
+                self.assertIn("version=n,b", vdf_after)
+
+                # Profile edit & reset
+                _, raw_prof = call("POST", "/api/profile/steam:420001", {
+                    "setting": "Rendering.RenderScale", "value": "0.85", "reset": False,
+                })
+                self.assertEqual(json.loads(raw_prof)["value"], "0.85")
+                _, raw_reset = call("POST", "/api/profile/steam:420001", {
+                    "setting": "Rendering.RenderScale", "reset": True,
+                })
+                self.assertTrue(json.loads(raw_reset)["saved"])
+
+                # Add UGEVR to Steam Gaming Mode (shortcuts.vdf)
+                _, raw_sc = call("POST", "/api/steam/register-app", {})
+                self.assertTrue(json.loads(raw_sc)["added"])
+                shortcuts_bytes = (steam / "userdata/12345/config/shortcuts.vdf").read_bytes()
+                self.assertIn(b"UGEVR\x00", shortcuts_bytes)
+
+                # One-click Remove VR from Steam (restores vanilla game dir & previous LaunchOptions)
+                _, raw_dis = call("POST", "/api/steam/disable", {"game_id": "steam:420001"})
+                dis = json.loads(raw_dis)
+                self.assertFalse(dis["enabled"])
+                self.assertTrue(dis["restored_steam_config"])
+                self.assertFalse((game_dir / "version.dll").exists())
+                self.assertFalse((game_dir / "UGEVR").exists())
+                self.assertIn("MANGOHUD=1 %command%", localconfig.read_text())
+
+                # Clean quit
+                call("POST", "/api/quit", {})
+                self.assertEqual(proc.wait(timeout=10), 0)
+            finally:
+                if proc.poll() is None:
+                    proc.terminate()
+                    proc.wait(timeout=5)
+                if proc.stdout:
+                    proc.stdout.close()
+                if proc.stderr:
+                    proc.stderr.close()
 
 
 if __name__ == "__main__":

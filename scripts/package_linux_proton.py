@@ -46,6 +46,9 @@ IL2CPP_FILES = {
     "UGEVR/openvr_api.dll",
 }
 LAUNCHER = "bin/ugevr-proton-launch.sh"
+STEAMOS_APP_LAUNCHER = "bin/ugevr-steamos-app.sh"
+STEAMOS_INSTALLER = "install-steamos.sh"
+STEAMOS_ICON = "UGEVR.svg"
 NATIVE_FRONTEND = "UGEVR.Frontend.native"
 SHELL_HEADER = """#!/bin/sh
 set -eu
@@ -53,6 +56,39 @@ script_dir=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
 """
 STEAM_LAUNCHER = (
     SHELL_HEADER + 'exec "$script_dir/../UGEVR.Controller" linux-proton steam-launch "$@"\n'
+).encode()
+STEAMOS_APP_SCRIPT = (
+    SHELL_HEADER + 'exec "$script_dir/../UGEVR.Frontend" app "$@"\n'
+).encode()
+STEAMOS_INSTALLER_SCRIPT = (SHELL_HEADER + """apps_dir="${XDG_DATA_HOME:-$HOME/.local/share}/applications"
+mkdir -p "$apps_dir"
+desktop="$apps_dir/ugevr.desktop"
+cat > "$desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=UGEVR
+Comment=Universal Unity VR launcher for SteamOS and Linux Proton
+Exec="$script_dir/bin/ugevr-steamos-app.sh"
+Path=$script_dir
+Icon=$script_dir/UGEVR.svg
+Terminal=false
+Categories=Game;Utility;
+EOF
+chmod 0644 "$desktop"
+printf 'Installed desktop entry: %s\\n' "$desktop"
+if [ "${1-}" != "--no-steam" ]; then
+    "$script_dir/UGEVR.Frontend" app --add-to-steam || true
+fi
+""").encode()
+STEAMOS_ICON_SVG = (
+    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">'
+    '<rect width="128" height="128" rx="28" fill="#141519"/>'
+    '<rect x="6" y="6" width="116" height="116" rx="22" fill="none" stroke="#3D3F48" stroke-width="4"/>'
+    '<rect x="20" y="38" width="88" height="52" rx="18" fill="#202127" stroke="#FF9155" stroke-width="6"/>'
+    '<circle cx="47" cy="64" r="12" fill="#FF9155"/>'
+    '<circle cx="81" cy="64" r="12" fill="#FF9155"/>'
+    '<path d="M56 78 C60 72, 68 72, 72 78" fill="none" stroke="#141519" stroke-width="6" stroke-linecap="round"/>'
+    '</svg>\n'
 ).encode()
 SELF_CONTAINED_FRONTEND = (SHELL_HEADER + f"""export PATH="$script_dir/bin${{PATH:+:$PATH}}"
 exec "$script_dir/{NATIVE_FRONTEND}" "$@"
@@ -147,7 +183,8 @@ def runtime_notices(published, rid):
     return {"vendor/dotnet-" + name: runtime / name for name in ("LICENSE.TXT", "THIRD-PARTY-NOTICES.TXT")}
 
 
-def write_archive(output, files, scripts, rid, self_contained):
+def write_archive(output, files, scripts, rid, self_contained, static_generated=None):
+    static_generated = static_generated or {}
     manifest = {
         "schema_version": 1,
         "rid": rid,
@@ -155,8 +192,10 @@ def write_archive(output, files, scripts, rid, self_contained):
         "files": {name: file_digest(path) for name, path in files.items()},
     }
     manifest["files"].update({name: hashlib.sha256(body).hexdigest() for name, body in scripts.items()})
+    manifest["files"].update({name: hashlib.sha256(body).hexdigest() for name, body in static_generated.items()})
     generated = {
         **scripts,
+        **static_generated,
         "manifest.json": (json.dumps(manifest, indent=2, sort_keys=True) + "\n").encode("utf-8"),
     }
     with output.open("wb") as target, gzip.GzipFile(filename="", fileobj=target, mode="wb", mtime=0) as compressed:
@@ -184,7 +223,12 @@ def package(rid, output, self_contained=False, windows_payload=None, il2cpp_payl
         files.update(il2cpp_files(il2cpp_payload, "payload-il2cpp"))
     if il2cpp_x86_payload is not None:
         files.update(il2cpp_files(il2cpp_x86_payload, "payload-il2cpp-x86"))
-    scripts = {LAUNCHER: STEAM_LAUNCHER}
+    scripts = {
+        LAUNCHER: STEAM_LAUNCHER,
+        STEAMOS_APP_LAUNCHER: STEAMOS_APP_SCRIPT,
+        STEAMOS_INSTALLER: STEAMOS_INSTALLER_SCRIPT,
+    }
+    static_generated = {STEAMOS_ICON: STEAMOS_ICON_SVG}
     output.parent.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
         staging = Path(temp).resolve()
@@ -204,7 +248,7 @@ def package(rid, output, self_contained=False, windows_payload=None, il2cpp_payl
             files[NATIVE_FRONTEND] = files.pop("UGEVR.Frontend")
             scripts.update({"UGEVR.Frontend": SELF_CONTAINED_FRONTEND, "bin/dotnet": CONTROLLER_DOTNET})
         archive = staging / "bundle.tar.gz"
-        write_archive(archive, files, scripts, rid, self_contained)
+        write_archive(archive, files, scripts, rid, self_contained, static_generated)
         archive.replace(output)
 
 
