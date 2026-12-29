@@ -118,6 +118,11 @@ namespace Ugevr
 
         [DllImport(Library, ExactSpelling = true)]
         [return: MarshalAs(UnmanagedType.I1)]
+        static extern bool UgevrD3D12SyncXRHam();
+        [DllImport(Library, ExactSpelling = true)]
+        internal static extern int UgevrD3D12ReadXRHam(int eye, IntPtr pairs, int capacity, out int count, out ulong generation);
+        [DllImport(Library, ExactSpelling = true)]
+        [return: MarshalAs(UnmanagedType.I1)]
         static extern bool UgevrD3D12HamUpload(uint eye, [In] float[] xy, uint vertexCount, ulong generation);
         [DllImport(Library, ExactSpelling = true)]
         static extern Request UgevrD3D12HamQueue(uint eye, IntPtr depth, [MarshalAs(UnmanagedType.I1)] bool reversedZ);
@@ -134,6 +139,13 @@ namespace Ugevr
         [DllImport(Library, ExactSpelling = true)]
         [return: MarshalAs(UnmanagedType.I1)]
         static extern bool UgevrD3D12CancelPass(IntPtr ticket);
+
+        internal static bool SyncXRHam()
+        {
+            if (stopping) return false;
+            try { RequireIssuer(); return UgevrD3D12SyncXRHam(); }
+            catch (Exception) { return false; }
+        }
 
         internal static bool HamUpload(uint eye, float[] xy, ulong meshGeneration)
         {

@@ -91,6 +91,9 @@ UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12VrsQueueG
 UGEVR_PLUGIN int UNITY_INTERFACE_API UgevrD3D12VrsStatus(uint32_t* tileSize, uint32_t* etfrActive);
 // One-shot events on Unity's recording list. Supply live resources from the
 // current binding. The depth attachment must already be in DEPTH_WRITE.
+UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12SyncXRHam();
+UGEVR_PLUGIN int UNITY_INTERFACE_API UgevrD3D12ReadXRHam(
+    int eye, float* pairs, int capacity, int* count, uint64_t* generation);
 UGEVR_PLUGIN bool UNITY_INTERFACE_API UgevrD3D12HamUpload(
     unsigned eye, const float* xy, unsigned vertexCount, uint64_t meshGeneration);
 UGEVR_PLUGIN ugevr::d3d12::RenderRequest UNITY_INTERFACE_API UgevrD3D12HamQueue(

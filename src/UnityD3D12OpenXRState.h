@@ -14,6 +14,9 @@ struct XRState {
     bool requestEyeGaze = false;
     std::optional<bool> monoWarp;
     DXGI_FORMAT* monoColorFormat = nullptr;
+    const HiddenAreaMesh* Mask(unsigned eye) const noexcept {
+        return instance && report.phase == XRPhase::Predicted ? instance->Mask(eye) : nullptr;
+    }
     bool WarpAvailable() const noexcept { return warp != nullptr; }
     openxr::ActionMailbox motion;
     std::optional<SteamXRFixture> steam;

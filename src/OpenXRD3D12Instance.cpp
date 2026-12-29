@@ -23,6 +23,7 @@ bool D3D12Instance::IsDepthHandoffEnvEnabled() noexcept {
 
 D3D12Instance::D3D12Instance(uint64_t& lastGeneration, bool requestDepthHandoff, bool requestEyeGaze, bool forceWarp)
     : counter(lastGeneration), state(std::make_unique<State>()) {
+    state->requestVisibilityMask = true;
     state->requestEyeGaze = requestEyeGaze;
     state->requestDepth = requestDepthHandoff;
     wchar_t value[8]{};
@@ -66,7 +67,7 @@ bool D3D12Instance::Open(PFN_xrGetInstanceProcAddr get, PFN_xrDestroyInstance re
 bool D3D12Instance::CreateSession(ID3D12Device* device, ID3D12CommandQueue* queue, DXGI_FORMAT format,
                                   unsigned flightSlots, bool allowSrgbFallback) {
     if (!state->status.ready || state->session) return false;
-    auto& session = state->session.emplace(state->api, counter);
+    auto& session = state->session.emplace(state->api, counter, state->getVisibilityMask);
     return session.Create(state->instance, state->system, device, queue,
                           state->status.width, state->status.height, format,
                           state->status.depthEnabled, state->status.spaceWarpEnabled, flightSlots,
@@ -124,6 +125,10 @@ d3d12::Result D3D12Instance::SlotReady() noexcept {
 D3D12StereoReport D3D12Instance::Run(uint64_t generation, uint64_t number, D3D12StereoSource& source) noexcept {
     if (state->session) return state->session->Run(generation, number, source);
     return {{{generation, number, 0}}, {}, {}};
+}
+
+const HiddenAreaMesh* D3D12Instance::Mask(unsigned eye) const noexcept {
+    return state->session ? state->session->Mask(eye) : nullptr;
 }
 
 const InstanceStatus& D3D12Instance::Status() const noexcept { return state->status; }

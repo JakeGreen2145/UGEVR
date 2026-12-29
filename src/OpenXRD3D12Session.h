@@ -1,6 +1,7 @@
 #pragma once
 #include "OpenXRD3D12Frame.h"
 #include "OpenXRSession.h"
+#include "OpenXRHiddenAreaMesh.h"
 #include <memory>
 
 namespace ugevr::openxr {
@@ -58,7 +59,8 @@ struct D3D12SessionStatus : detail::SessionState {
 // Keep the monotonic counter alive across replacement owners.
 class D3D12Session final {
 public:
-    D3D12Session(D3D12SessionDispatch, uint64_t& lastGeneration) noexcept;
+    D3D12Session(D3D12SessionDispatch, uint64_t& lastGeneration,
+                 PFN_xrGetVisibilityMaskKHR getMask = nullptr) noexcept;
     ~D3D12Session();
     D3D12Session(const D3D12Session&) = delete;
     D3D12Session& operator=(const D3D12Session&) = delete;
@@ -88,6 +90,10 @@ public:
     [[nodiscard]] bool Stop() noexcept;
     // Reap a destroyed owner's resources on this same thread before instance teardown.
     [[nodiscard]] static bool Collect(XrInstance, D3D12SessionStatus&) noexcept;
+    const HiddenAreaMesh* Mask(unsigned eye) const noexcept {
+        return eye < 2 && status.generation && !masks[eye].dirty &&
+            masks[eye].sessionGeneration == status.generation ? &masks[eye].mesh : nullptr;
+    }
     const D3D12SessionStatus& Status() const noexcept { return status; }
 
 private:
@@ -96,12 +102,14 @@ private:
     bool StartFrames();
     bool EndFrames() noexcept;
     bool ReferenceChange(XrTime) noexcept { return Retire(Stage::ReferenceChange); }
-    void MaskChanged(uint32_t) noexcept {}
+    void MaskChanged(uint32_t eye) noexcept { masks[eye].dirty = true; }
     bool Drain() noexcept;
     bool Retire(D3D12Stage, std::optional<XrResult> = {}, D3D12Restart = D3D12Restart::Session) noexcept;
 
     const D3D12SessionDispatch xr;
     uint64_t& counter;
+    PFN_xrGetVisibilityMaskKHR getVisibilityMask;
+    VisibilityMask masks[2];
     D3D12SessionStatus status{};
     XrInstance instance{};
     struct Resources;

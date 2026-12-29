@@ -26,6 +26,7 @@ $abi = [ordered]@{
     'UgevrUnityD3D12.dll' = 'UnityPluginLoad','UnityPluginUnload','XRSDKPreInit','UgevrD3D12Status','UgevrD3D12Copy',
         'UgevrD3D12Poll','UgevrD3D12Cancel','UgevrD3D12Drain','UgevrD3D12OpenVR','UgevrD3D12Outcome',
         'UgevrD3D12OpenVRBinding','UgevrD3D12XR','UgevrD3D12XRStatus','UgevrD3D12XRFinishWarp','UgevrD3D12StartXRWithGaze',
+        'UgevrD3D12SyncXRHam','UgevrD3D12ReadXRHam',
         'UgevrD3D12HamUpload','UgevrD3D12HamQueue','UgevrD3D12HamClear','UgevrD3D12CasIsAvailable',
         'UgevrD3D12CasFailed','UgevrD3D12CasQueuePair','UgevrD3D12CancelPass',
         'UgevrD3D12VrsAvailable','UgevrD3D12VrsQueue','UgevrD3D12VrsQueueGaze','UgevrD3D12VrsStatus',
