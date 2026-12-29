@@ -93,6 +93,7 @@ internal static partial class Program
             ("Tracking.UnitsPerMeter", "World scale", "Changes how large the world feels relative to your body."),
             ("Tracking.CameraSlot", "Camera preset", "Switch between camera positions already loaded for this game."),
             ("Tracking.RetainGamePitchAndRoll", "Follow game tilt", "Let the game tilt your view up, down or sideways."),
+            ("Rendering.PerformancePreset", "Performance preset", "Coordinates dynamic resolution, foveated shading, shadow reuse and quality caps."),
             ("Rendering.RenderScale", "Render scale", "Higher eye resolution needs more GPU time."),
             ("Rendering.EyeNearClipLimitMeters", "Near clip", "Objects closer than this distance disappear from view."),
             ("Tracking.CameraPreset1", "Stored camera position 1", "Horizontal, vertical and depth offset in millimeters."),
