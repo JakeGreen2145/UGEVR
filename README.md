@@ -1,12 +1,12 @@
 # UGEVR
 
-[![Download UGEVR for Windows x64 (ZIP)](https://img.shields.io/badge/Download-Windows%20x64-167447?style=for-the-badge&logo=github)](https://github.com/JakeGreen2145/UGEVR/releases/download/v0.1.0-preview.1/UGEVR-win-x64.zip)
+[![Download UGEVR for Windows x64 (ZIP)](https://img.shields.io/badge/Download-Windows%20x64-167447?style=for-the-badge&logo=github)](https://github.com/JakeGreen2145/UGEVR/releases)
 
 UGEVR adds stereo rendering and head tracking to compatible Windows Unity games. It uses the game's camera to render a different view for each eye, restores the camera, and submits the eye textures to a VR runtime. The game can run without a Unity XR provider.
 
 **Windows x64 &middot; Development preview.** Mono with Direct3D 11 and SteamVR is the most exercised route. Game compatibility varies by build. Physical headset gameplay and comfort remain unverified.
 
-[Latest release](https://github.com/JakeGreen2145/UGEVR/releases/tag/v0.1.0-preview.1) &middot; [User guide](docs/user-guide.md) &middot; [Architecture](docs/architecture.md) &middot; [Developer guide](docs/README.md) &middot; [Test results](docs/software-status.md) &middot; [Roadmap](https://github.com/JakeGreen2145/UGEVR/issues/24) &middot; [MIT license](LICENSE)
+[Releases](https://github.com/JakeGreen2145/UGEVR/releases) &middot; [User guide](docs/user-guide.md) &middot; [Architecture](docs/architecture.md) &middot; [Developer guide](docs/README.md) &middot; [Test results](docs/software-status.md) &middot; [Roadmap](https://github.com/JakeGreen2145/UGEVR/issues/24) &middot; [MIT license](LICENSE)
 
 ![UGEVR Play screen with a sample game, launch profile and comfort settings](docs/images/desktop-play.png)
 
@@ -14,7 +14,7 @@ UGEVR adds stereo rendering and head tracking to compatible Windows Unity games.
 
 ## Start a session
 
-1. Prepare a compatible VR runtime and back up your saves. Download the Windows x64 ZIP from the [releases page](https://github.com/JakeGreen2145/UGEVR/releases/latest) and extract it outside the game folder.
+1. Prepare a compatible VR runtime and back up your saves. On the [releases page](https://github.com/JakeGreen2145/UGEVR/releases), download `UGEVR-win-x64.zip` under **Assets**. Extract it outside the game folder.
 2. Open `controller/UGEVR.Frontend.exe`. Select a game in **Library** or use **Add game** to pick the Unity player executable.
 3. Check **Details** and the launch profile on **Play**. Choose **Launch in VR** to review the plan. Confirm only after checking the executable and proposed file changes.
 4. Look for **VR rendering**, then check both eyes and tracking. Exit the game normally and wait for cleanup before moving the package.
