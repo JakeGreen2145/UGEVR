@@ -45,12 +45,17 @@ internal static partial class Program
         readonly CancellationTokenSource libraryLifetime = new();
 
         internal DesktopLibrary() : this(
-            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR")) { }
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "UGEVR"),
+            Launch, ScanSteam, StoreGameDiscovery.DiscoverEpic,
+            () => StoreGameDiscovery.DiscoverGog(StoreGameDiscovery.GogInstalls()),
+            StoreGameDiscovery.DiscoverXbox) { }
 
         internal DesktopLibrary(string dataRoot) : this(dataRoot, Launch) { }
 
         internal DesktopLibrary(string dataRoot,
-            Func<string[], bool, ApproveDesktopLaunch?, Task<int>> launchGame)
+            Func<string[], bool, ApproveDesktopLaunch?, Task<int>> launchGame,
+            Func<CancellationToken, ChannelReader<SteamUnityGame>>? scanSteam = null,
+            params Func<StoreUnityGame[]>[] storeScans)
         {
             DataRoot = dataRoot;
             library = new(Path.Combine(dataRoot, "Frontend", "library.json"));
@@ -66,7 +71,7 @@ internal static partial class Program
             edit.Click += (_, _) => EditSelectedProfile();
             launch.Click += async (_, _) => await LaunchSelected();
             retryPreflight.Click += async (_, _) => await LaunchSelected();
-            Shown += async (_, _) => await LoadStoreGames();
+            Shown += async (_, _) => await LoadStoreGames(scanSteam ?? ScanSteam, storeScans);
             Disposed += ReleaseLibrary;
             void ReleaseLibrary(object? sender, EventArgs args)
             {
@@ -235,26 +240,13 @@ internal static partial class Program
             return results.Reader;
         }
 
-        async Task LoadStoreGames()
+        async Task LoadStoreGames(Func<CancellationToken, ChannelReader<SteamUnityGame>> scanSteam,
+            Func<StoreUnityGame[]>[] storeScans)
         {
             var token = libraryLifetime.Token;
             try
             {
                 FilterGames();
-                var detected = ScanSteam(token);
-                var stores = Task.Run(() =>
-                {
-                    if (!string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("UGEVR_STEAM_ROOT")))
-                    {
-                        var epicOverride = Environment.GetEnvironmentVariable("UGEVR_EPIC_MANIFESTS");
-                        return string.IsNullOrWhiteSpace(epicOverride)
-                            ? Array.Empty<StoreUnityGame>()
-                            : StoreGameDiscovery.DiscoverEpic(epicOverride);
-                    }
-                    return StoreGameDiscovery.DiscoverEpic()
-                        .Concat(StoreGameDiscovery.DiscoverGog(StoreGameDiscovery.GogInstalls()))
-                        .Concat(StoreGameDiscovery.DiscoverXbox()).ToArray();
-                }, token);
                 var saved = library.Read().Games;
                 var savedByGameId = new Dictionary<string, string?>(saved.Length, StringComparer.Ordinal);
                 foreach (var entry in saved)
@@ -262,52 +254,10 @@ internal static partial class Program
                         !string.Equals(existing, entry.Executable, StringComparison.OrdinalIgnoreCase)
                         ? null : entry.Executable;
 
-                while (await detected.WaitToReadAsync(token))
-                {
-                    if (IsDisposed || token.IsCancellationRequested) return;
-                    var pendingArtwork = new List<(SteamUnityGame Game, DesktopGameTile Tile)>();
-                    games.SuspendLayout();
-                    try
-                    {
-                        while (detected.TryRead(out var game))
-                        {
-                            if (savedByGameId.TryGetValue(game.GameId, out var savedExe) &&
-                                !string.Equals(savedExe, game.Executable, StringComparison.OrdinalIgnoreCase))
-                                continue;
-                            discovered[game.Executable] = game;
-                            var tile = AddTile(new LibraryGame(game.Executable, game.GameId));
-                            tile.Store = "Steam";
-                            tile.Text = Display(game.Name);
-                            pendingArtwork.Add((game, tile));
-                        }
-                    }
-                    finally { games.ResumeLayout(); }
-                    FilterGames();
-                    BindTitle();
-                    await LoadArtwork(pendingArtwork, token);
-                }
-                var storeGames = await stores;
-                if (IsDisposed || token.IsCancellationRequested) return;
-                games.SuspendLayout();
-                try
-                {
-                    foreach (var game in storeGames)
-                    {
-                        if (discovered.ContainsKey(game.Executable) || otherStores.ContainsKey(game.Executable) ||
-                            (savedByGameId.TryGetValue(game.GameId, out var savedExe) &&
-                             !string.Equals(savedExe, game.Executable, StringComparison.OrdinalIgnoreCase)))
-                            continue;
-                        otherStores.Add(game.Executable, game);
-                        var tile = AddTile(new LibraryGame(game.Executable, game.GameId) { Store = game.Store });
-                        tile.Store = StoreLabel(game.Store);
-                        tile.Text = TileLabel(game.Name, game.Store);
-                        tile.FitText();
-                    }
-                }
-                finally { games.ResumeLayout(); }
-
-                FilterGames();
-                BindTitle();
+                // Each scan resumes on the UI thread as soon as it has results.
+                var scans = storeScans.Select(scan => LoadStore(scan, savedByGameId, token)).ToList();
+                scans.Add(LoadSteam(scanSteam(token), savedByGameId, token));
+                await Task.WhenAll(scans);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested) { }
             catch (Exception error) when (IsLibraryError(error))
@@ -322,6 +272,71 @@ internal static partial class Program
                     FilterGames();
                 }
             }
+        }
+
+        async Task LoadSteam(ChannelReader<SteamUnityGame> detected,
+            Dictionary<string, string?> savedByGameId, CancellationToken token)
+        {
+            while (await detected.WaitToReadAsync(token))
+            {
+                if (IsDisposed || token.IsCancellationRequested) return;
+                var pendingArtwork = new List<(SteamUnityGame Game, DesktopGameTile Tile)>();
+                games.SuspendLayout();
+                try
+                {
+                    while (detected.TryRead(out var game))
+                    {
+                        if (savedByGameId.TryGetValue(game.GameId, out var savedExe) &&
+                            !string.Equals(savedExe, game.Executable, StringComparison.OrdinalIgnoreCase))
+                            continue;
+                        otherStores.Remove(game.Executable);
+                        discovered[game.Executable] = game;
+                        var tile = AddTile(new LibraryGame(game.Executable, game.GameId));
+                        tile.Store = "Steam";
+                        tile.Text = Display(game.Name);
+                        pendingArtwork.Add((game, tile));
+                    }
+                }
+                finally { games.ResumeLayout(); }
+                FilterGames();
+                BindTitle();
+                await LoadArtwork(pendingArtwork, token);
+            }
+        }
+
+        // Preserve the original Steam > Epic > GOG > Xbox precedence regardless of scan order.
+        static int StorePriority(string store) => store switch
+        {
+            "Epic Games Store" => 0, "GOG Galaxy" => 1, _ => 2
+        };
+
+        async Task LoadStore(Func<StoreUnityGame[]> scan,
+            Dictionary<string, string?> savedByGameId, CancellationToken token)
+        {
+            var storeGames = await Task.Run(scan, token);
+            if (IsDisposed || token.IsCancellationRequested) return;
+            games.SuspendLayout();
+            try
+            {
+                foreach (var game in storeGames)
+                {
+                    if (discovered.ContainsKey(game.Executable) ||
+                        (otherStores.TryGetValue(game.Executable, out var current) &&
+                         StorePriority(current.Store) <= StorePriority(game.Store)) ||
+                        (savedByGameId.TryGetValue(game.GameId, out var savedExe) &&
+                         !string.Equals(savedExe, game.Executable, StringComparison.OrdinalIgnoreCase)))
+                        continue;
+                    otherStores[game.Executable] = game;
+                    var tile = AddTile(new LibraryGame(game.Executable, game.GameId) { Store = game.Store });
+                    tile.Store = StoreLabel(game.Store);
+                    tile.Text = TileLabel(game.Name, game.Store);
+                    tile.FitText();
+                }
+            }
+            finally { games.ResumeLayout(); }
+
+            FilterGames();
+            BindTitle();
         }
 
         async Task LoadArtwork(List<(SteamUnityGame Game, DesktopGameTile Tile)> pendingArtwork, CancellationToken token)

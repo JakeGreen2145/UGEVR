@@ -13,9 +13,12 @@ dotnet build frontend/UGEVR.Frontend -c Release -p:UgevrDesktop=true
 ```
 
 You can also double-click that executable to open the library without a terminal.
+For commands and scripts, use the adjacent `UGEVR.Frontend.Cli.exe` so the shell
+waits for completion and reports the command's exit code.
 The default build in `net10.0` provides the console commands and the SteamOS app.
 
-Steam games appear as the scan finds them. You can search or select games while
+Steam games appear as the scan finds them. Epic, GOG and Xbox results appear
+as each store finishes, even while Steam is loading artwork. You can search or select games while
 **Scanning for games…** is visible. Network libraries can take longer to finish.
 The library offers Steam, Epic, GOG, Xbox and Manual filters. Steam discovery reads local library and install manifests and looks for a unique
 executable with `UnityPlayer.dll` and a matching `*_Data` directory. Discovery
@@ -29,6 +32,8 @@ player before listing a game. The same game in both formats appears once.
 
 For a different Steam install or a disposable test fixture, set
 `UGEVR_STEAM_ROOT` to its absolute local path for the desktop frontend process.
+This changes only the Steam scan. To limit Epic discovery to a specific directory
+of `.item` manifests, set `UGEVR_EPIC_MANIFESTS` to that directory.
 Discovery never starts Steam or writes its files. Selecting a detected
 executable already in the library preserves its existing game profile.
 
@@ -96,7 +101,7 @@ Use [select-object](object-authoring.md#select-a-camera-object-from-the-desktop)
 
 ## Read-only views
 
-In an extracted development package use `controller/UGEVR.Frontend.exe`. For [optional persistent installation](persistent-installation.md) use the separate maintenance script. The following build commands are for a source checkout.
+In an extracted development package use `controller/UGEVR.Frontend.Cli.exe`. For [optional persistent installation](persistent-installation.md) use the separate maintenance script. The following build commands are for a source checkout.
 
 ```powershell
 dotnet build frontend/UGEVR.Frontend -c Release
@@ -122,7 +127,7 @@ Press **R** and Enter to compare consecutive running samples. **Since refresh** 
 From an extracted [development package](development-distribution.md), choose a clean game copy and a fresh session directory outside the game. Review the executable, loader evidence, deployment paths and any explicit replacements. The console shows the number of game arguments without echoing their contents.
 
 ```powershell
-./controller/UGEVR.Frontend.exe launch `
+./controller/UGEVR.Frontend.Cli.exe launch `
     --exe 'C:\Games\Example\Example.exe' `
     --game-root 'C:\Games\Example' `
     --session-dir 'C:\UGEVR\sessions\example-new' `

@@ -18,6 +18,8 @@ internal static class StoreGameDiscovery
 
     internal static StoreUnityGame[] DiscoverEpic()
     {
+        var manifestOverride = Environment.GetEnvironmentVariable("UGEVR_EPIC_MANIFESTS");
+        if (!string.IsNullOrWhiteSpace(manifestOverride)) return DiscoverEpic(manifestOverride);
         var manifests = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
             "Epic", "EpicGamesLauncher", "Data", "Manifests");
         var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
