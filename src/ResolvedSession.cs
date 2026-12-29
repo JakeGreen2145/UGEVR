@@ -74,7 +74,7 @@ namespace Ugevr
             }
             if (route.Name == SessionRoute.OpenXr)
             {
-                warpOverride = RuntimeSettings.Read("UGEVR_OPENXR_SPACE_WARP", read);
+                warpOverride = RuntimeSettings.Read(OpenXRSpaceWarp.EnvironmentKey, read);
                 // The standalone runtime owns its swapchains. The external provider
                 // cannot borrow this session or submit a second set of layers.
                 Record(SessionFeature.DepthMotion, RuntimeSettings.OptIn(OpenXrDepthMotionBridge.OptInEnvironmentKey, read),
@@ -137,6 +137,9 @@ namespace Ugevr
                 frameHdrpOwned ? "frame_hdrp_owned" : changed ? "pipeline_changed" : "cull_bridge_unavailable");
             Record(SessionFeature.Shadows, Srp.StereoShadowReuse, active && !changed && host.ShadowBridgeReady,
                 frameHdrpOwned ? "frame_hdrp_owned" : changed ? "pipeline_changed" : "shadow_bridge_unavailable");
+            Record(SessionFeature.SrpXrLayout, Srp.AllowSharedLayout,
+                active && !changed && host.XrLayout?.IsValid == true,
+                frameHdrpOwned ? "frame_hdrp_owned" : changed ? "pipeline_changed" : "layout_unavailable");
             Record(SessionFeature.SingleContext, Srp.SingleContextStereo, active && !changed && host.SingleContextStereoReady,
                 frameHdrpOwned ? "frame_hdrp_owned" : changed ? "pipeline_changed" : "hook_unavailable");
         }
@@ -148,7 +151,7 @@ namespace Ugevr
                 Route.Name == SessionRoute.V5 ? "d3d12_host_unavailable" :
                 !Pipeline.Supported ? Pipeline.Refusal :
                 isD3D12 ? "d3d12_vrs_unavailable" : "d3d11_host_unavailable");
-            Record(SessionFeature.ExtendedVrs, ExtendedPasses, available,
+            Record(SessionFeature.ExtendedVrs, VrsPassScope >= FoveatedVrsPassScope.SafeExtended, available,
                 !Pipeline.Supported ? Pipeline.Refusal : "vrs_unavailable");
             Record(SessionFeature.AdaptiveVrs, Adaptive, available && adaptive,
                 available ? "srp_policy_unavailable" : "vrs_unavailable");
@@ -216,23 +219,26 @@ namespace Ugevr
         internal bool SpaceWarp(string configured, bool supportedPipeline, bool motionVectors)
         {
             bool requested = OpenXRSpaceWarp.Resolve(configured, warpOverride, FrameArm64 && Route.Name == SessionRoute.OpenXr);
-            return Record(SessionFeature.SpaceWarp, requested, Route.Name == SessionRoute.OpenXr && supportedPipeline && motionVectors,
-                Route.Name != SessionRoute.OpenXr ? "unsupported_route" : !supportedPipeline ? "unsupported_pipeline" : "missing_motion_vectors");
+            return AdmitSpaceWarp(requested ? OpenXrSpaceWarpMode.Always : OpenXrSpaceWarpMode.Off,
+                supportedPipeline, motionVectors, "missing_motion_vectors") != OpenXrSpaceWarpMode.Off;
         }
 
         internal OpenXrSpaceWarpMode ResolveSpaceWarp(string configured, bool supportedPipeline, bool motionVectors)
         {
-            var requestedMode = OpenXRSpaceWarp.ResolveMode(configured, warpOverride);
+            return AdmitSpaceWarp(OpenXRSpaceWarp.ResolveMode(configured, warpOverride),
+                supportedPipeline, motionVectors, "motion_vectors_unsupported");
+        }
+
+        OpenXrSpaceWarpMode AdmitSpaceWarp(OpenXrSpaceWarpMode requestedMode, bool supportedPipeline,
+            bool motionVectors, string motionRefusal)
+        {
             SpaceWarpConfiguredMode = requestedMode;
             bool requested = requestedMode != OpenXrSpaceWarpMode.Off;
-            bool eligible = Route.Name == SessionRoute.OpenXr && supportedPipeline && motionVectors;
             string refusal = !requested ? "disabled_by_config" :
                 Route.Name != SessionRoute.OpenXr ? "unsupported_route" :
                 !supportedPipeline ? "unsupported_pipeline" :
-                !motionVectors ? "motion_vectors_unsupported" : null;
-            bool admitted = Record(SessionFeature.SpaceWarp, requested, eligible,
-                Route.Name != SessionRoute.OpenXr ? "unsupported_route" :
-                !supportedPipeline ? "unsupported_pipeline" : "motion_vectors_unsupported");
+                !motionVectors ? motionRefusal : null;
+            bool admitted = Record(SessionFeature.SpaceWarp, requested, refusal == null, refusal);
             SpaceWarpMode = admitted ? requestedMode : OpenXrSpaceWarpMode.Off;
             SpaceWarpUnavailableReason = admitted ? null : refusal;
             return SpaceWarpMode;

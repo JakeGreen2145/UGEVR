@@ -16,6 +16,7 @@ static class UnifiedPerformancePresetChecks
 
     public static void Run(Action<bool, string> check)
     {
+        CheckLaunchSettings(check);
         CheckDefaultAndAllTiers(check);
         CheckSteamFrameArm64Isolation(check);
         CheckExplicitConfigOverridePrecedence(check);
@@ -24,6 +25,41 @@ static class UnifiedPerformancePresetChecks
         CheckInvalidEnvironmentFailClosed(check);
         CheckStartupLogFormat(check);
         CheckZeroSteadyStateAllocations(check);
+    }
+
+    static void CheckLaunchSettings(Action<bool, string> check)
+    {
+        var input = UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Performance);
+        const string scope = "UGEVR_VRS_PASS_SCOPE";
+        const string min = "UGEVR_DYNAMIC_RESOLUTION_MIN_SCALE";
+        input.FoveatedPassScope = "Auto";
+        check(UnifiedPerformancePreset.Resolve(input, Env((scope, "auto"))).VrsPassScope == FoveatedVrsPassScope.FullExtended,
+            "Auto pass scope inherits the preset");
+        input.FoveatedAlphaAndPostFxOverride = false;
+        check(UnifiedPerformancePreset.Resolve(input, NoEnv).VrsPassScope == FoveatedVrsPassScope.OpaqueOnly,
+            "Auto pass scope respects the legacy config");
+        foreach (var token in new[] { "safe", " SafeExtended ", "SaFe" })
+        {
+            input.FoveatedPassScope = token;
+            check(UnifiedPerformancePreset.Resolve(input, Env((scope, " AUTO "))).VrsPassScope == FoveatedVrsPassScope.SafeExtended,
+                "Explicit pass scope overrides legacy config for " + token);
+        }
+        foreach (var token in new[] { "opaque", "OpaqueOnly", "invalid" })
+            check(UnifiedPerformancePreset.Resolve(input, Env((scope, token))).VrsPassScope == FoveatedVrsPassScope.OpaqueOnly,
+                "Opaque or invalid launch scope overrides safe config");
+        foreach (var token in new[] { "FULL", "FullExtended" })
+            check(UnifiedPerformancePreset.Resolve(input, Env((scope, token))).VrsPassScope == FoveatedVrsPassScope.FullExtended,
+                "Full launch scope overrides safe config");
+        input.DynamicResolutionMinScaleOverride = .76f;
+        foreach (var token in new[] { "auto", "NaN", "Infinity", ".49", "1.01", "0,8", "invalid" })
+            check(UnifiedPerformancePreset.Resolve(input, Env((min, token))).DynamicResolutionMinScale == .76f,
+                "Invalid or automatic minimum retains configured scale for " + token);
+        foreach (float value in new[] { .5f, .93f, 1f })
+            check(UnifiedPerformancePreset.Resolve(input, Env((min, value.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                ("UGEVR_DYNRES_MIN_SCALE", ".64"))).DynamicResolutionMinScale == value,
+                "Canonical minimum overrides config and legacy launch value");
+        var auto = UnifiedPerformancePreset.Resolve(input, Env(("UGEVR_PERFORMANCE_PRESET", "auto")));
+        check(auto.Profile == VrPerformanceProfile.Auto && !auto.InvalidEnvironmentPreset, "Launch preset accepts auto");
     }
 
     static void CheckDefaultAndAllTiers(Action<bool, string> check)

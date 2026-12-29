@@ -43,6 +43,7 @@ namespace Ugevr
         // Explicit per-feature user config overrides (take precedence over unified preset tiers,
         // while explicit environment variable overrides still take highest precedence).
         public FoveatedRenderingPreset? FoveatedRenderingOverride;
+        public string FoveatedPassScope;
         public bool? FoveatedAlphaAndPostFxOverride;
         public bool? EnableSrpCoordinatorOverride;
         public bool? EnableSrpStereoReuseOverride;
@@ -529,7 +530,7 @@ namespace Ugevr
 
             FoveatedRenderingPreset resolvedFfr = FoveatedRenderingConfig.Resolve(baseFfr, input.IsD3D12, getEnv);
             FoveatedVrsPassScope resolvedVrsPassScope = FoveatedRenderingConfig.ResolvePassScope(
-                baseVrsPassScope, resolvedFfr, input.FoveatedAlphaAndPostFxOverride, getEnv);
+                baseVrsPassScope, resolvedFfr, input.FoveatedAlphaAndPostFxOverride, getEnv, input.FoveatedPassScope);
             bool resolvedFfrExtended = resolvedVrsPassScope == FoveatedVrsPassScope.FullExtended;
 
             bool autoSrp = !input.SuppressAutoSrp && profile != VrPerformanceProfile.Custom && isSupportedSrp;
@@ -598,7 +599,9 @@ namespace Ugevr
                 baseVrQuality = ValidVrQuality(input.VrQualityPresetOverride.Value);
 
             float resolvedMinScale = ClampMinScale(baseMinScale);
-            string rawMinScale = RuntimeSettings.Read(DynResMinScaleEnvironmentKey, getEnv);
+            string rawMinScale = RuntimeSettings.Read("UGEVR_DYNAMIC_RESOLUTION_MIN_SCALE", getEnv);
+            if (string.IsNullOrEmpty(rawMinScale) || TrimIfNeeded(rawMinScale).Length == 0)
+                rawMinScale = RuntimeSettings.Read(DynResMinScaleEnvironmentKey, getEnv);
             if (!string.IsNullOrEmpty(rawMinScale))
             {
                 string trimmedMin = TrimIfNeeded(rawMinScale);

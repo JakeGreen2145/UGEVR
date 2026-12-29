@@ -291,21 +291,28 @@ public partial class Injector : BaseUnityPlugin
         var envCheck = BuiltInShadowReuseConfig.Resolve(false);
         if (envCheck.InvalidEnvironmentValue)
         {
+            resolved?.ReportBuiltInShadows(true, false, "invalid_environment");
             Logger.LogWarning("BUILTIN_SHADOW_REUSE disabled due to invalid " + BuiltInShadowReuseConfig.EnvEnable + " value.");
             return;
         }
         var shadowConfig = new BuiltInShadowReuseConfig(resolved != null && resolved.BuiltInShadowReuse, false);
-        if (!shadowConfig.Enabled) return;
+        if (!shadowConfig.Enabled)
+        {
+            resolved?.ReportBuiltInShadows(false, false, null);
+            return;
+        }
         var bridge = SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11
             ? D3D11BuiltInShadowBridge.TryCreate() : null;
         var shadowInstance = new BuiltInShadowReuse(shadowConfig, bridge, Logger.LogInfo);
         if (!shadowInstance.IsBackendReady)
         {
             shadowInstance.Dispose();
+            resolved.ReportBuiltInShadows(true, false, "source_attachment_unverified");
             Logger.LogInfo("BUILTIN_SHADOW_REUSE_UNAVAILABLE reason=source_attachment_unverified");
             return;
         }
         builtInShadowReuse = shadowInstance;
+        resolved.ReportBuiltInShadows(true, true, null);
         Logger.LogInfo("BUILTIN_SHADOW_REUSE_ENABLED");
     }
 
