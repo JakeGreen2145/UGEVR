@@ -138,14 +138,14 @@ public partial class Injector
         openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, resolved.Route.Depth, callbacks,
             resolved.SpaceWarpConfiguredMode, resolved.SpaceWarpUnavailableReason)
         {
-            CoordinatorHost = srpCoordinator, ClipLimits = clips
+            CoordinatorHost = srpCoordinator, BuiltInShadows = builtInShadowReuse, ClipLimits = clips
         };
         Logger.LogInfo("OPENXR_SPACE_WARP_INIT " + openXR.ReadSpaceWarpDiagnostics().FormatSummary());
 #else
         InitializeOpenXrHdrpProfile(pipeline, false);
         openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, resolved.Route.Depth, callbacks, false)
         {
-            CoordinatorHost = srpCoordinator, ClipLimits = clips
+            CoordinatorHost = srpCoordinator, BuiltInShadows = builtInShadowReuse, ClipLimits = clips
         };
 #endif
         openXR.HiddenArea = BindHiddenArea();
@@ -542,6 +542,7 @@ public partial class Injector
         {
             // Unpatch managed rendering even if native custody must be retained.
             openXR.CoordinatorHost = null;
+            openXR.BuiltInShadows = null;
             DisposeOpenXrHdrpProfile();
             DisposeSrpCoordinator();
         }
