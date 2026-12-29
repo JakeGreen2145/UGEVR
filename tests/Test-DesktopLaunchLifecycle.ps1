@@ -30,7 +30,7 @@ try {
     if (Get-Command pwsh.exe -CommandType Application -ErrorAction SilentlyContinue) {
         throw 'Desktop lifecycle must run without pwsh.exe on PATH.'
     }
-    'SAVE personal 0' | & (Join-Path $controller 'UGEVR.Frontend.exe') edit-profile --storage-root (Join-Path $data 'profiles') --game-id $game.GameId --scope personal --setting Tracking.UnitsPerMeter --value 2
+    'SAVE personal 0' | & (Join-Path $controller 'UGEVR.Frontend.Cli.exe') edit-profile --storage-root (Join-Path $data 'profiles') --game-id $game.GameId --scope personal --setting Tracking.UnitsPerMeter --value 2
     if ($LASTEXITCODE) { throw 'Could not save the synthetic player profile.' }
     & dotnet run --project (Join-Path $PSScriptRoot 'DesktopLaunchLifecycle') -c Release -- $controller $data $player
     if ($LASTEXITCODE) { throw 'Packaged desktop lifecycle failed.' }

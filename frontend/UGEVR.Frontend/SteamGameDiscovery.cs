@@ -20,7 +20,8 @@ internal static class SteamGameDiscovery
     static readonly SearchValues<char> InvalidDirNameChars = SearchValues.Create(
         Path.GetInvalidFileNameChars().Concat(['/', '\\', ':']).Distinct().ToArray());
 
-    internal static SteamUnityGame[] Discover(string? steamRoot, Func<string, string>? mapLibrary = null)
+    internal static SteamUnityGame[] Discover(string? steamRoot, Func<string, string>? mapLibrary = null,
+        Action<SteamUnityGame>? onDetected = null, CancellationToken token = default)
     {
         if (steamRoot == null || !IsDiscoveryPath(steamRoot)) return [];
         var games = new List<SteamUnityGame>();
@@ -49,17 +50,20 @@ internal static class SteamGameDiscovery
             catch (Exception error) when (Unavailable(error)) { }
             foreach (var library in libraries)
             {
+                token.ThrowIfCancellationRequested();
                 try
                 {
                     var apps = Path.Combine(library, "steamapps");
                     foreach (var manifest in Directory.EnumerateFiles(apps, "appmanifest_*.acf").Take(MaxManifests))
                     {
+                        token.ThrowIfCancellationRequested();
                         if (games.Count == MaxGames) return games.ToArray();
                         var game = ReadGame(manifest, apps, root);
                         if (game != null && !ids.Contains(game.AppId) && executables.Add(game.Executable))
                         {
                             ids.Add(game.AppId);
                             games.Add(game);
+                            onDetected?.Invoke(game);
                         }
                     }
                 }

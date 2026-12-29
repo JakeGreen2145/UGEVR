@@ -54,3 +54,5 @@ jobs:
       - run: ./scripts/Test-FrameSdk.ps1 -Net10Only
       - run: dotnet run --project tests/ManagedBoundary -c Release
       - run: dotnet build frontend/UGEVR.Frontend -c Release
+      - run: dotnet publish frontend/UGEVR.Frontend -c Release -r win-x64 --self-contained false -p:UgevrDesktop=true -o build/desktop
+      - run: ./tests/Test-DesktopConsole.ps1 -ControllerDirectory build/desktop

@@ -16,8 +16,30 @@ internal static class StoreGameDiscovery
     const int MaxInstalls = 2048;
     const int MaxGames = 256;
 
-    internal static StoreUnityGame[] DiscoverEpic(string manifests) =>
-        Discover("Epic Games Store", Entries(manifests, "*.item").Select(ReadEpic).Select(FindStorePlayer));
+    internal static StoreUnityGame[] DiscoverEpic()
+    {
+        var manifestOverride = Environment.GetEnvironmentVariable("UGEVR_EPIC_MANIFESTS");
+        if (!string.IsNullOrWhiteSpace(manifestOverride)) return DiscoverEpic(manifestOverride);
+        var manifests = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.CommonApplicationData),
+            "Epic", "EpicGamesLauncher", "Data", "Manifests");
+        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+            "com.epicgames.eglv2");
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                using var launcher = Registry.CurrentUser.OpenSubKey(@"Software\Epic Games\EpicGamesLauncher");
+                if (launcher?.GetValue("AppDataPath") is string path && SteamGameDiscovery.IsDiscoveryPath(path))
+                    root = path;
+            }
+            catch (Exception error) when (Unavailable(error)) { }
+        }
+        return DiscoverEpic(manifests, Path.Combine(root, "installations.jsonl"));
+    }
+
+    internal static StoreUnityGame[] DiscoverEpic(string manifests, string? installations = null) =>
+        Discover("Epic Games Store", Entries(manifests, "*.item").Select(ReadEpic).Select(FindStorePlayer)
+            .Concat(ReadEpicInstallations(installations)));
 
     internal static StoreUnityGame[] DiscoverGog(IEnumerable<GogInstall> installs) =>
         Discover("GOG Galaxy", installs.Take(MaxInstalls).SelectMany(ReadGog).Select(FindStorePlayer));
@@ -202,6 +224,55 @@ internal static class StoreGameDiscovery
         {
             var executable = SteamGameDiscovery.FindPlayer(Path.GetFullPath(game.Install), game.Launch);
             return executable == null ? null : (game.Id, game.Name, executable);
+        }
+        catch (Exception error) when (Unavailable(error)) { return null; }
+    }
+
+    static IEnumerable<(string Id, string Name, string Executable)?> ReadEpicInstallations(string? path)
+    {
+        if (path == null || !SteamGameDiscovery.IsDiscoveryPath(path)) yield break;
+        byte[] bytes;
+        try { bytes = ReadMetadata(path, 8 * 1024 * 1024); }
+        catch (Exception error) when (Unavailable(error)) { yield break; }
+
+        // EGL v2 starts with a format/version record, followed by one install per line.
+        using var reader = new StreamReader(new MemoryStream(bytes));
+        int count;
+        try
+        {
+            using var header = JsonDocument.Parse(reader.ReadLine() ?? "");
+            var root = header.RootElement;
+            if (root.ValueKind != JsonValueKind.Object ||
+                !root.TryGetProperty("version", out var version) || version.ValueKind != JsonValueKind.Number ||
+                !version.TryGetInt32(out var number) || number != 1 ||
+                !root.TryGetProperty("entries", out var entries) || entries.ValueKind != JsonValueKind.Number ||
+                !entries.TryGetInt32(out count)) yield break;
+        }
+        catch (JsonException) { yield break; }
+        for (int i = 0; i < Math.Min(count, MaxInstalls) && reader.ReadLine() is { } line; i++)
+        {
+            if (line.Length is 0 or > 256 * 1024) continue;
+            yield return ReadEpicInstallation(line);
+        }
+    }
+
+    static (string Id, string Name, string Executable)? ReadEpicInstallation(string line)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(line, new JsonDocumentOptions { MaxDepth = 16 });
+            var item = document.RootElement;
+            if (item.ValueKind != JsonValueKind.Object ||
+                !item.TryGetProperty("complete", out var complete) || complete.ValueKind != JsonValueKind.True ||
+                !string.Equals(Text(item, "platform"), "Windows", StringComparison.OrdinalIgnoreCase) ||
+                Text(item, "artifactId") is not { Length: > 0 } id ||
+                Text(item, "dir") is not { } install ||
+                Text(item, "launchExecutable") is not { } launch ||
+                !SteamGameDiscovery.IsRelativeDiscoveryPath(launch)) return null;
+            var display = DisplayName(Text(item, "displayName"));
+            var name = display ?? Path.GetFileName(Path.TrimEndingDirectorySeparator(install));
+            if (FindStorePlayer((id, name, install, launch)) is not { } game) return null;
+            return (game.Id, display ?? UnityProductName(game.Executable) ?? game.Name, game.Executable);
         }
         catch (Exception error) when (Unavailable(error)) { return null; }
     }
