@@ -240,6 +240,7 @@ public partial class Injector
             quickKeyboard = ControlledPanelNavigation.None;
             recenterQuickTracking = head => {
                 calibration.Recenter("true", head);
+                portalMode?.Recenter();
                 (quickHudPlacement ?? overlayPlacement)?.Clear();
                 ResetPanel();
             };

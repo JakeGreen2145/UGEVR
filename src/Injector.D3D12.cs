@@ -43,11 +43,18 @@ public partial class Injector
         BindTracking();
         cameras = new CameraLifetime(renderActivity);
         eyes12 = new UnityD3D12Eyes(cameras, origin, () => callbacks.Running && isActiveAndEnabled);
+        BindPortalMode();
+        if (portalMode != null)
+        {
+            BindStereoHud();
+            eyes12.Portal = RenderPredictedPortal;
+        }
         eyes12.ClipLimits = BindEyeClips(null, false, out _);
         if (!openXRRequested) eyes12.Editor = BeginEditor12;
         if (!resolved.Pipeline.Supported) throw new InvalidOperationException("Unsupported D3D12 render pipeline.");
         viewport = BindViewport();
-        if (!resolved.Pipeline.IsBuiltIn)
+        if (GeneralPortalPipeline) eyes12.Pipeline = new PortalPipeline(resolved.Pipeline);
+        else if (!resolved.Pipeline.IsBuiltIn)
         {
             srpCamera = CreateCameraPass(resolved.Pipeline.Kind == RenderPipelineKind.Universal);
             try { eyes12.Pipeline = new OpenXrSrpEyes(srpCamera); }
@@ -480,12 +487,28 @@ public partial class Injector
             if (!S.TryDrain(false)) return;
             session.RecordEyeSubmission(vrFrame12.Generation, vrFrame12.Number, (int)outcome.Status, outcome.Left, outcome.Right);
             if (outcome.Frame.Number != vrFrame12.Number || outcome.Frame.Generation != vrFrame12.Generation ||
-                outcome.Frame.Revision != vrFrame12.Revision || outcome.Status != S.Submission.Submitted)
+                outcome.Frame.Revision != vrFrame12.Revision)
+                throw new InvalidOperationException("OpenVR submission identity changed.");
+            if (portalMode != null && outcome.Status == S.Submission.Rejected &&
+                PortalOpenVrTracking.FocusLost((int)EVRCompositorError.DoNotHaveFocus, outcome.Left, outcome.Right))
+            {
+                submission.Discard();
+                SuspendOpenVrPortal("submit_focus");
+                return;
+            }
+            if (outcome.Status != S.Submission.Submitted)
                 throw new InvalidOperationException("OpenVR submit failed: " + outcome.Left + "," + outcome.Right);
             Confirm12(vrFrame12.Generation, vrFrame12.Number);
         }
+        if (portalMode != null && (mono12.Output.Tracked == 0 ||
+            !PortalOpenVrTracking.Valid(mono12.Output.Head) || PortalCovered()))
+        {
+            SuspendOpenVrPortal("dashboard_or_tracking");
+            return;
+        }
         if (mono12.Output.Tracked == 0) { runtimePacing?.Suspend(); return; }
         var head = StereoOptics.Pose(mono12.Output.Head);
+        if (portalMode != null && !AcceptOpenVrPortal(head)) return;
         var optics = new StereoOptics(system);
         uint width = 0, height = 0;
         system.GetRecommendedRenderTargetSize(ref width, ref height);
@@ -544,7 +567,11 @@ public partial class Injector
         if (command.Camera != null) origin.Offset = session.AppliedCamera = command.Camera;
         if (command.Units.HasValue) unitsPerMeter = command.Units.Value;
         if (command.Tilt.HasValue) retainGameTilt = command.Tilt.Value;
-        if (command.Recenter != null) origin.Recenter(command.Recenter, head);
+        if (command.Recenter != null)
+        {
+            origin.Recenter(command.Recenter, head);
+            portalMode?.Recenter();
+        }
         session.Acknowledge(command);
     }
 
@@ -617,6 +644,7 @@ public partial class Injector
             mono12.Dispose();
             if (syncPixel12) Destroy(syncPixel12);
             OpenXREyeTarget.Retire(syncTarget12);
+            StopPredictedPortal();
             eyes12?.Dispose();
             if (scaledTargets12 != null) DestroyPrivateTargets(scaledTargets12);
             scaledTargets12 = null;

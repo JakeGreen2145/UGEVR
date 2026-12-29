@@ -24,10 +24,10 @@ namespace Ugevr
         }
 
         internal void Draw(RenderTexture left, RenderTexture right, RenderTexture[] eyes, StereoOptics optics,
-            RigidPose head, RigidPose anchor, double halfWidth, double halfHeight)
+            RigidPose head, RigidPose anchor, double halfWidth, double halfHeight, bool flipY = false)
         {
             material.mainTexture = left;
-            try { StereoQuad.Draw(material, eyes, optics, head, anchor, halfWidth, halfHeight, null, right); }
+            try { StereoQuad.Draw(material, eyes, optics, head, anchor, halfWidth, halfHeight, null, right, flipY); }
             finally { if (material) material.mainTexture = null; }
         }
 

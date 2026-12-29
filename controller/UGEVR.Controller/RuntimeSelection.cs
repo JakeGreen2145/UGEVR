@@ -53,6 +53,12 @@ internal sealed record RuntimeSelection(string Runtime, string NativePlugin, str
         return new(loader == null ? "openvr" : "openxr", RuntimeDiscovery.Plugin(d3d12, loader != null), injector);
     }
 
+    internal static bool RequiresOpenVrProfile(ProfileResolution? profile) =>
+        profile?.Values.Any(p => p.Key != Setting && !ProfileModel.PerformanceEnvironment.ContainsKey(p.Key) &&
+                !ProfileModel.PortalKeys.Any(key => p.Key == "Rendering." + key) &&
+                p.Value.Source != "built_in" &&
+                p.Value.Value != ProfileModel.Settings[p.Key].DefaultValue) == true;
+
     internal static void Plan(Options options, Dictionary<string, string> launch, string payload,
         string? injector, ProfileResolution? profile)
     {
@@ -95,12 +101,11 @@ internal sealed record RuntimeSelection(string Runtime, string NativePlugin, str
             return;
         }
 
+        // Portal geometry is consumed at startup on both runtimes.
         // The standalone reporter has no OpenVR command channel or preset acknowledgement.
         bool openVrOnly = options.Has("provider-exe") || options.Has("game-preset") || options.Has("render-preset") ||
             options.Has("render-scale") || options.Boolean("snapshot-camera", false) ||
-            profile?.Values.Any(p => p.Key != Setting && !ProfileModel.PerformanceEnvironment.ContainsKey(p.Key) &&
-                p.Value.Source != "built_in" &&
-                p.Value.Value != ProfileModel.Settings[p.Key].DefaultValue) == true;
+            RequiresOpenVrProfile(profile);
         if (openVrOnly && requested == "openxr")
             throw new ArgumentException("Standalone OpenXR cannot apply OpenVR launch settings, presets or providers.");
         var selected = Select(payload, openVrOnly ? "openvr" : requested, RequestsD3D12(args), injector, explicitLoader, launch["executable"]);

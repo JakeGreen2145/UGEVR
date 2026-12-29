@@ -6,6 +6,21 @@ internal static class OverlayPresentationChecks
 {
     public static void Run(Action<bool,string> check)
     {
+        var preset = new OverlayStartup();
+        preset.ApplyPreset(RenderPreset.CopyEyeFov);
+        check(preset.SupportsFixedPanel, "slice-copy preset permits an isolated world-locked panel");
+        check(!preset.NeedsOverlayCamera(true, true, false, 0),
+            "URP fixed menus share the game eye so a second Base camera cannot clear the world");
+        check(preset.NeedsOverlayCamera(false, true, false, 0) &&
+            preset.NeedsOverlayCamera(true, false, false, 0) &&
+            preset.NeedsOverlayCamera(true, true, true, 0) &&
+            preset.NeedsOverlayCamera(true, true, false, 32),
+            "Built-in, following, stacked and hidden-layer panels retain isolated rendering");
+        preset.CaptureBeforeUi = true;
+        check(preset.NeedsOverlayCamera(true, true, false, 0), "Pre-UI diagnostics require two distinct draws");
+        preset.CaptureBeforeUi = false;
+        preset.CaptureUncroppedUi = true;
+        check(!preset.SupportsFixedPanel, "explicit uncropped capture keeps its original slice");
         CheckMultiRootOpacity(check);
         CheckRestorationContinuesAfterAlphaFailure(check);
         var head=new RigidPose(new Position(0,0,0),Orientation.Identity);
@@ -65,6 +80,45 @@ internal static class OverlayPresentationChecks
                 }
             }
 
+            // A 1.6:1 desktop in a 3:1 opening must fit the height, and its
+            // virtual depth must match the physical portal in game units.
+            var menuCamera = new Camera {enabled=true, rect=new Rect(.5f, 0, .5f, 1)};
+            var menuRect = new RectTransform {sizeDelta=new Vector2(400,500),pivot=new Vector2(.5f,.5f),
+                localScale=new Vector3(1,1,1),localRotation=new Quaternion(0,0,0,1)};
+            var menu = new Canvas {renderMode=RenderMode.ScreenSpaceCamera, worldCamera=menuCamera, Rects=new[]{menuRect}};
+            Canvas.Instances.Add(menu);
+            using (var scope = new OverlayCanvasScope(camera, 2, 1.5, false, 3, false, null, false,
+                0, UiPanelClipping.None, null, screenCameraCanvases: true, portalHeightMeters: 1))
+            {
+                scope.SetCommonHead(head);
+                scope.ApplyEye(0);
+                var first = root.position;
+                check(Math.Abs(first.z - 3) < .00001 && Math.Abs(root.localScale.x * 800 - 3.2) < .00001 &&
+                    Math.Abs(root.localScale.y * 500 - 2) < .00001, "menu fits inside the portal without stretching");
+                check(scope.SelectedCount == 2 && Math.Abs(menuRect.position.x - .8) < .00001 &&
+                    Math.Abs(menuRect.localScale.x * 400 - 1.6) < .00001 && menuRect.position.z == first.z,
+                    "screen-camera menu keeps its right-half viewport on the same portal plane");
+                scope.ApplyEye(1);
+                check(first.Equals(root.position), "portal eyes share a single in-window menu plane");
+            }
+            check(root.position.Equals(desktopPosition) && hud.renderMode == RenderMode.ScreenSpaceOverlay,
+                "portal menu restores the desktop canvas");
+            check(menu.worldCamera == menuCamera && menu.renderMode == RenderMode.ScreenSpaceCamera,
+                "portal restores screen-camera ownership");
+            Canvas.Instances.Remove(menu);
+            var projection = new Matrix4x4();
+            projection[0,0] = .125f;
+            projection[1,1] = .2f;
+            var ortho = new Camera { nearClipPlane=.05f, farClipPlane=100, orthographic=true, projectionMatrix=projection };
+            using (var scope = new OverlayCanvasScope(ortho, 2, 1.5, false, 3, false, null, false,
+                0, UiPanelClipping.None, null, portalHeightMeters: 1))
+            {
+                scope.SetCommonHead(head);
+                scope.ApplyEye();
+                check(Math.Abs(root.localScale.x * 800 - 16) < .00001 &&
+                    Math.Abs(root.localScale.y * 500 - 10) < .00001,
+                    "orthographic portal menu fills the game projection before the flat blit");
+            }
             var original=Present(head,1);
             var fixedMoved=Present(locked,.5f);
             var followMoved=Present(following,0);

@@ -15,6 +15,19 @@ namespace Ugevr
         internal int OverlaySceneScanLimit = OverlayLayerInventory.DefaultScanLimit;
         internal string FullViewCanvas;
 
+        // Fixed panels can leave the eye frustum. Use layer isolation in place
+        // of parallel-eye slicing/cropping unless a feature needs that path.
+        internal bool SupportsFixedPanel => CaptureOverlayCanvases &&
+            PanelClipping == UiPanelClipping.None &&
+            String.IsNullOrEmpty(FullViewCanvas) && !CaptureUncroppedUi;
+
+        // A second URP Base camera can clear the world even with Depth set.
+        // Draw the borrowed fixed canvas in the scene, as for portal eyes.
+        internal bool NeedsOverlayCamera(bool universal, bool fixedPanel, bool stacked, int hiddenLayers) =>
+            OverlayAfterImageEffects && !(universal && fixedPanel && SupportsFixedPanel && DepthSlice &&
+                !stacked && (hiddenLayers == 0 || IncludeOverlayLayers) &&
+                !CaptureBeforeUi && !CaptureScreenCameraCanvases);
+
         internal void ApplyPreset(string preset)
         {
             RenderPreset.Validate(preset);

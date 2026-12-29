@@ -44,6 +44,15 @@ namespace Ugevr
 
     internal static class FlatDisplayCapture
     {
+        // Use nominal coverage so leaning toward the portal does not resize
+        // the temporary targets every frame. Leave sampling margin for motion.
+        internal static int PortalExtent(int pixels, double metres, double distance, double eyeSpan)
+        {
+            if (!(eyeSpan > 0 && distance > 0)) return pixels;
+            double coverage = metres / (distance * eyeSpan);
+            return (int)Math.Ceiling(pixels * Math.Min(1, Math.Max(.5, 1.25 * coverage)));
+        }
+
         // Preserve the desktop aspect when constrained to the eye allocation.
         internal static void Fit(double aspect, int maxWidth, int maxHeight, out int width, out int height)
         {

@@ -56,6 +56,7 @@ public partial class Injector
         internal ulong Pairs;
         internal bool Continuous = true;
         internal Func<int, int, EyeTargetSet> SelectTargets;
+        internal OpenXRPredictedCamera.PortalDraw Portal;
         internal V5RenderTransport.Identity LastRetired;
         internal long SelectionToken { get { return token; } }
         internal bool Submitting { get { return eyes != null && eyes.Submitting; } }
@@ -90,7 +91,7 @@ public partial class Injector
             if (Time.realtimeSinceStartup > deadline) throw new TimeoutException("V5 startup or stereo pair timed out.");
             if (eyes == null)
             {
-                if (!Transport.Initialized() || !CameraLifetime.DesktopCandidate(camera)) return false;
+                if (!Transport.Initialized() || !CameraLifetime.DesktopCandidate(camera, Portal != null)) return false;
                 if (camera.clearFlags != CameraClearFlags.SolidColor && camera.clearFlags != CameraClearFlags.Skybox)
                     throw new NotSupportedException("V5 requires a color-clearing desktop camera.");
                 token = selection.Select(camera);
@@ -103,6 +104,7 @@ public partial class Injector
                     delegate { return (int)Screen.fullScreenMode; })
                 {
                     CoordinatorHost = coordinatorHost,
+                    Portal = Portal,
                     SelectTargets = SelectTargets
                 };
                 eyes.Bind(width, height);
@@ -168,6 +170,13 @@ public partial class Injector
         BindStandalonePresentation();
         resolved.ReportVrs(false, false);
         v5 = retainedV5 = new V5Lease(path, resolved.Route.Resolve4x, resolved.Route.ScaleMilli, srpCoordinator);
+        BindPortalMode();
+        if (portalMode != null)
+        {
+            BindTracking();
+            BindStereoHud();
+            v5.Portal = RenderPredictedPortal;
+        }
         v5.SelectTargets = SelectOpenXrTargets;
         v5.Start(desktopSuppression);
         StartFrameServices(InitializeV5NativeInputHost);

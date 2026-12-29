@@ -64,6 +64,11 @@ namespace Ugevr
     // admission, depth and resource retirement. This camera owns neither target.
     internal abstract class OpenXRPredictedCamera : IStereoCameraDraw<RenderTexture>
     {
+        internal delegate bool PortalDraw(OpenXRPredictedCamera renderer, Camera source, OpenXRStereo pair,
+            RenderTexture left, RenderTexture right, bool flipY);
+        internal PortalDraw Portal { get; set; }
+        internal bool PortalCurrent(Camera source) { return PairCurrent(source); }
+
         internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
         internal Func<int, int, EyeTargetSet> SelectTargets { get; set; }
         internal Func<EyeTargetSize> SelectSubRect { get; set; }
@@ -229,6 +234,11 @@ namespace Ugevr
         protected bool RenderPair(Camera source, OpenXRStereo pair, TrackingOrigin origin, double scale,
             bool retainTilt, RenderTexture left, RenderTexture right, bool flipY)
         {
+            if (Portal != null)
+            {
+                ActiveSubRectWidth = ActiveSubRectHeight = 0;
+                return PairCurrent(source) && Portal(this, source, pair, left, right, flipY) && PairCurrent(source);
+            }
             var transform = source.transform;
             var position = transform.position;
             var rotation = transform.rotation;

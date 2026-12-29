@@ -147,11 +147,11 @@ static class ResolvedSessionChecks
         values["UGEVR_PORTAL_WIDTH_METERS"] = "3.25";
         var portal = Resolve(vr.Route);
         values.Clear();
-        assert(portal.PortalRequested(false) && !xr.PortalRequested(true) &&
+        assert(portal.PortalRequested(false) && xr.PortalRequested(true) &&
             portal.Portal((_, fallback) => fallback, PortalModeSettings.WorldLocked).Width == 3.25 &&
-            !portal.AllowPortal(false, false, true) && !portal.AllowPortal(true, true, true) &&
-            !portal.AllowPortal(true, false, false) && portal.AllowPortal(true, false, true),
-            "Portal uses launch geometry and rechecks pipeline, camera stack and shader");
+            !portal.AllowPortal(false) && portal.AllowPortal(true) && xr.AllowPortal(true) &&
+            !xr.SpaceWarp(true, true, true) && xr.SpaceWarpUnavailableReason == "portal_color_only",
+            "OpenVR and OpenXR portals use launch geometry and require a shader without submitting scene motion");
         assert(!xr.Performance("Auto").Dynamic.Enabled, "Initial performance owner uses the launch snapshot");
         values["UGEVR_SRP_DYNAMIC_RESOLUTION"] = "1";
         assert(xr.Performance("Auto").Dynamic.Enabled,

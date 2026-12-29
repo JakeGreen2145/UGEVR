@@ -1,0 +1,106 @@
+{
+  "actions": [
+    {
+      "name": "/actions/game/in/dpad_down",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/dpad_up",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/dpad_left",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/dpad_right",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/view",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/left_bumper",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/left_click",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/left_stick",
+      "type": "vector2",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/left_trigger",
+      "type": "vector1",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/a",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/b",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/x",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/y",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/menu",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/right_bumper",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/right_click",
+      "type": "boolean",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/right_stick",
+      "type": "vector2",
+      "requirement": "optional"
+    },
+    {
+      "name": "/actions/game/in/right_trigger",
+      "type": "vector1",
+      "requirement": "optional"
+    }
+  ],
+  "action_sets": [
+    {
+      "name": "/actions/game",
+      "usage": "leftright"
+    }
+  ],
+  "default_bindings": [
+    {
+      "controller_type": "frame_controller",
+      "binding_url": "frame.json"
+    }
+  ]
+}

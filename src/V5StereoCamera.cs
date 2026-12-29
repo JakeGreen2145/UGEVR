@@ -40,13 +40,14 @@ namespace Ugevr
 
         internal V5StereoCamera(Camera desktop, RenderTexture left, RenderTexture right, ulong textureRevision,
                                 TrackingOrigin tracking, double unitsPerMeter, IV5StereoTransport dispatch, Func<bool> ownership = null,
-                                bool resolve4x = false)
+                                bool resolve4x = false, PortalDraw portal = null)
         {
             if (!desktop || !left || !right || left == right || textureRevision == 0 || tracking == null ||
                 dispatch == null || !(unitsPerMeter > 0) || Double.IsInfinity(unitsPerMeter))
                 throw new ArgumentException("Invalid stereo binding");
             source = desktop;
             this.resolve4x = resolve4x;
+            Portal = portal;
             stillOwned = ownership;
             transport = dispatch;
             pacing = dispatch as IV5StereoPacing;
@@ -63,7 +64,7 @@ namespace Ugevr
 
         void CheckLease()
         {
-            if ((stillOwned != null && !stillOwned()) || !source || !source.enabled || source.targetTexture || source.orthographic ||
+            if ((stillOwned != null && !stillOwned()) || !source || !source.enabled || source.targetTexture || (source.orthographic && Portal == null) ||
                 (source.clearFlags != CameraClearFlags.SolidColor && source.clearFlags != CameraClearFlags.Skybox) ||
                 GraphicsSettings.renderPipelineAsset != null)
                 throw new InvalidOperationException("Desktop camera or eye binding changed");

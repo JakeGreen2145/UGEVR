@@ -59,6 +59,30 @@ python3 scripts/build_linux_mono_x86.py --output dist/preview1/payload-x86
 python3 scripts/package_linux_proton.py --rid linux-x64 --self-contained --windows-payload dist/preview1 --output dist/ugevr-linux-x64.tar.gz
 ```
 
+### Stereo portal on Linux
+
+Select **Stereo portal** and use **Launch in VR**. The desktop launcher forwards window geometry and captured menu placement to both Mono and IL2CPP on OpenVR and OpenXR. The same architecture and graphics restrictions as regular launch apply. A perspective camera provides two views through the window. An orthographic-only view retains its original projection inside the window. Games that strip required Unity rendering methods may fail to initialize the portal.
+
+Proton portal launches pass `-vrmode none` to prevent legacy Unity VR from taking over the headset and moving the tracking origin. Ordinary launches leave the game’s native VR choice unchanged.
+
+To rebuild the x64 IL2CPP player from Linux, install Clang and Debian’s `g++-mingw-w64-x86-64-posix`. Use an extracted Windows distribution containing the matching stereo runtime and OpenVR libraries. Run this before packaging the Linux archive.
+
+```sh
+python3 scripts/build_linux_il2cpp_player.py dist/preview1/payload-il2cpp dist/preview1/payload-il2cpp/UGEVR
+```
+
+### Steam Frame controllers in a portal
+
+Start with **Use Gamepad Inputs** in Steam’s controller settings for the game. If the game still gets no input, turn that setting off before trying **Map Frame controllers to a gamepad for this launch** under **Proton & VR Setup**. Using both can send duplicate actions. The optional Linux x64 helper reads separate Frame D-pad and gamepad actions through SteamVR. It creates a virtual controller for the current Steam game, releases controls when SteamVR displays its dashboard or changes scene applications, and exits with the launch session. It requires OpenVR, SteamVR in the main Steam library, and write access to `/dev/uinput`.
+
+To include the helper in a Linux x64 build, set `STEAMVR` to the SteamVR installation directory. Compile it from the repository root, then add `--frame-gamepad dist/ugevr-frame-gamepad` to the Linux package command.
+
+```sh
+g++ -std=c++17 -O2 -Ivendor src/SteamFrameGamepad.cpp -L"$STEAMVR/bin/linux64" -lopenvr_api -o dist/ugevr-frame-gamepad
+```
+
+For Mono and IL2CPP portal launches on OpenVR, the desktop app defaults to the headset’s recommended output resolution. Adjust **Rendering.RenderScale** to trade detail for speed. The game view inside the window uses a separate resolution based on the window’s size and distance.
+
 ### Desktop runtime selection
 
 When multiple x64 Steam Linux Runtimes are installed, UGEVR checks the selected Proton build’s `require_tool_appid` in `toolmanifest.vdf` and matches its Steam app manifest to an installed runtime. This lets Proton Experimental select Runtime 4 even when Sniper is also installed. If the choice is still ambiguous, select **Steam Linux Runtime** in the app or pass `--runtime DIR` on the CLI. An explicit selection takes priority.

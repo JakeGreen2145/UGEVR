@@ -22,6 +22,7 @@ jobs:
           dotnet-version: '10.0.x'
       - run: dotnet build controller/checks/UGEVR.Controller.Checks -c Release
       - run: dotnet run --project tests/SteamFrame -c Release
+      - run: python3 -B -m unittest tests.test_steam_frame_gamepad
       - run: |
           dotnet publish controller/UGEVR.Controller -c Release -r linux-arm64 --self-contained -o build/frame
           build/frame/UGEVR.Controller frame help

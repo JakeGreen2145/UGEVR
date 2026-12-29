@@ -34,7 +34,8 @@ struct Methods {
     const Il2CppType* (*param)(Method, uint32_t) = Export<decltype(param)>("il2cpp_method_get_param");
     Il2CppClass* (*klass)(const Il2CppType*) = Export<decltype(klass)>("il2cpp_class_from_type");
 
-    Method Find(const char* type, const char* method, int args = 0, const char* first = nullptr) const {
+    Method Find(const char* type, const char* method, int args = 0, const char* first = nullptr,
+                const char* last = nullptr) const {
         auto c = api.FindUnityClass(type);
         if (!c) return nullptr;
         if (first) {
@@ -44,7 +45,12 @@ struct Methods {
             while (auto m = next(c, &iterator)) {
                 if (count(m) != static_cast<uint32_t>(args) || strcmp(name(m), method)) continue;
                 auto argument = klass(param(m, 0));
-                if (argument && !strcmp(get(argument), first)) return m;
+                if (!argument || strcmp(get(argument), first)) continue;
+                if (last) {
+                    auto tail = klass(param(m,static_cast<uint32_t>(args-1)));
+                    if (!tail || strcmp(get(tail),last)) continue;
+                }
+                return m;
             }
             return nullptr;
         }

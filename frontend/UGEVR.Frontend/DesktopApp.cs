@@ -209,6 +209,13 @@ internal sealed class DesktopApp : IDisposable
             if (file == "flatpak" && !FlatpakAppInstalled(args[1])) continue;
             try
             {
+                // Brave treats each isolated app window as a first run. Opt this
+                // temporary profile out of product analytics before it starts.
+                if (file == "brave-browser")
+                {
+                    using var state = File.Open(Path.Combine(profileDir, "Local State"), FileMode.CreateNew);
+                    JsonSerializer.Serialize(state, new { brave = new { p3a = new { enabled = false, notice_acknowledged = true } } });
+                }
                 var psi = new ProcessStartInfo(file)
                 {
                     UseShellExecute = false
@@ -592,7 +599,8 @@ internal sealed class DesktopApp : IDisposable
         OpenXrLoader: OptionalString(body, "openxr_loader"),
         OpenXrRuntimeJson: OptionalString(body, "openxr_runtime_json"),
         FexTsoEnabled: OptionalBool(body, "fex_tso_enabled"),
-        RenderScale: OptionalString(body, "render_scale"));
+        RenderScale: OptionalString(body, "render_scale"),
+        FrameGamepad: OptionalBool(body, "frame_gamepad") == true);
 
     static ProtonGameOptions ParseQueryOptions(Dictionary<string, string> query)
     {

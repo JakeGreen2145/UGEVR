@@ -481,7 +481,7 @@ internal static partial class Program
         }
     }
 
-    private static void ApplyInjectorSettings(ProcessStartInfo start, Dictionary<string, string> session)
+    private static void ApplyPresentationSettings(ProcessStartInfo start, Dictionary<string, string> session)
     {
         foreach (var field in Ugevr.LiveComponents.Overlay)
         {
@@ -490,12 +490,6 @@ internal static partial class Program
             if (session.TryGetValue("requested_" + field, out var value) && value != ProfileModel.PluginDefault)
                 start.Environment[name] = Ugevr.LiveComponents.Validate(field, value);
         }
-        foreach (var (key, environment) in ProfileModel.PerformanceEnvironment)
-        {
-            var value = session.GetValueOrDefault("requested_" + key.Replace('.', '_'));
-            if (value is not (null or "auto" or ProfileModel.PluginDefault))
-                start.Environment[environment] = ProfileModel.Validate(key, value);
-        }
         foreach (var key in ProfileModel.PortalKeys)
         {
             start.Environment.Remove(Ugevr.PortalModeSettings.EnvironmentKey(key));
@@ -503,6 +497,25 @@ internal static partial class Program
                 start.Environment[Ugevr.PortalModeSettings.EnvironmentKey(key)] = key == Ugevr.PortalModeSettings.Mode
                     ? (ProfileModel.Validate("Rendering." + key, portal) == "true" ? "1" : "0")
                     : ProfileModel.Validate("Rendering." + key, portal);
+        }
+        // Legacy Unity players can start a second OpenVR client during scene
+        // loading, resetting the origin after the portal has been anchored.
+        if (start.Environment.TryGetValue("UGEVR_PORTAL_MODE", out var portalMode) && portalMode == "1" &&
+            !start.ArgumentList.Contains("-vrmode", StringComparer.OrdinalIgnoreCase))
+        {
+            start.ArgumentList.Add("-vrmode");
+            start.ArgumentList.Add("none");
+        }
+    }
+
+    private static void ApplyInjectorSettings(ProcessStartInfo start, Dictionary<string, string> session)
+    {
+        ApplyPresentationSettings(start, session);
+        foreach (var (key, environment) in ProfileModel.PerformanceEnvironment)
+        {
+            var value = session.GetValueOrDefault("requested_" + key.Replace('.', '_'));
+            if (value is not (null or "auto" or ProfileModel.PluginDefault))
+                start.Environment[environment] = ProfileModel.Validate(key, value);
         }
         foreach (var key in Ugevr.MotionSettings.Keys)
         {

@@ -392,6 +392,7 @@ internal static partial class Program
                 env["XR_RUNTIME_JSON"] = fullJson;
             }
             ApplyFrameOpenXr(start, loader, session["run_id"], isIl2Cpp);
+            ApplyPresentationSettings(start, session);
         }
         else
         {
@@ -466,9 +467,22 @@ internal static partial class Program
     {
         var profile = store.Resolve(null, HashFileSha256Lower(executable));
         session["profile_game_id"] = store.GameId;
+        // The portal only occupies part of each submitted eye. Half-resolution
+        // output makes menu text unreadable even at a high source resolution.
+        if (session.GetValueOrDefault("requested_runtime") != "openxr" &&
+            string.IsNullOrWhiteSpace(session.GetValueOrDefault("requested_render_scale")))
+        {
+            string scale = profile.Values["Rendering.RenderScale"].Value;
+            session["requested_render_scale"] = scale != ProfileModel.PluginScale ? scale :
+                profile.Values["Rendering.PortalMode"].Value == "true" ? "1" :
+                session.GetValueOrDefault("il2cpp_bootstrap_enabled") == "true" ? "auto" : "0.5";
+        }
         foreach (var (key, setting) in profile.Values)
-            if (key.StartsWith("Tracking.", StringComparison.Ordinal) || key.StartsWith("Motion.", StringComparison.Ordinal))
+            if (key.StartsWith("Tracking.", StringComparison.Ordinal) || key.StartsWith("Motion.", StringComparison.Ordinal) ||
+                (setting.Source != "built_in" && ProfileModel.PerformanceEnvironment.ContainsKey(key)))
                 session["requested_" + key.Replace('.', '_')] = setting.Value;
+        foreach (string field in Ugevr.LiveComponents.Overlay)
+            session["requested_" + field] = profile.Values[field.Replace('_', '.')].Value;
         foreach (string key in ProfileModel.PortalKeys)
         {
             var setting = profile.Values["Rendering." + key];

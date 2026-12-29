@@ -25,6 +25,13 @@ The producer must not infer callback completion from a native texture pointer qu
 
 ## Steady-state OpenVR handoff
 
+The Mono producer allows up to 30 seconds for its first submit callback
+to complete during render pipeline startup. Other submits, pose callbacks,
+handoffs and drains keep the five-second watchdog. Aborting a submission
+or replacing eye targets does not renew this startup allowance. Run
+`dotnet run --project tests/ManagedBoundary -c Release -- --openvr-frame-schedule`
+to check the deadlines.
+
 The Mono injector defaults to `Rendering.SteadyStatePose = true`. Startup and retries use event 0. For an ordinary pair, event 6 replaces event 1. It publishes the same submit acknowledgment for frame N, then calls `WaitGetPoses` once for N+1 only after both eyes succeed. The wait runs outside the producer mutex. The submitted frame and errors remain visible until the producer claims the result. This allows one pair per Unity frame when the render thread keeps up.
 
 After checking the submit, call `ClaimNextPose(generation, N+1, timeoutMs)` instead of advancing the native frame or issuing event 0. Zero means pending, negative means stale or invalid, and one means the claim advanced the frame and published the pose diagnostics, including any wait or tracking error. Check those diagnostics before reading `GetLastPoses`. A claim is single-use. Changing the identity or texture revision, or draining, discards even an in-flight reservation. A timeout leaves it pending. The producer polls at end of frame even with a zero wait budget.

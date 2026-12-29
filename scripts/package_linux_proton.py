@@ -205,7 +205,7 @@ def write_archive(output, files, scripts, rid, self_contained, static_generated=
                 # Older Unity Mono rejects assemblies with a zero file time under Proton.
                 # Match the deterministic date used by the Windows distribution.
                 info.mtime = 946684800  # 2000-01-01 UTC
-                executable = name in scripts or name in PROJECTS or name == NATIVE_FRONTEND or name.endswith(".so")
+                executable = name in scripts or name in PROJECTS or name in (NATIVE_FRONTEND, "bin/steam-frame-gamepad/ugevr-frame-gamepad") or name.endswith(".so")
                 info.mode = 0o755 if executable else 0o644
                 if name in generated:
                     info.size = len(generated[name])
@@ -216,10 +216,18 @@ def write_archive(output, files, scripts, rid, self_contained, static_generated=
                         archive.addfile(info, source)
 
 
-def package(rid, output, self_contained=False, windows_payload=None, il2cpp_payload=None, il2cpp_x86_payload=None, mono_x86_payload=None):
+def package(rid, output, self_contained=False, windows_payload=None, il2cpp_payload=None, il2cpp_x86_payload=None, mono_x86_payload=None, frame_gamepad=None):
     if rid not in ELF_MACHINES:
         raise ValueError(f"Unsupported Linux RID: {rid}")
     files = {name: REPO / name for name in DOCUMENTS}
+    if frame_gamepad is not None:
+        with frame_gamepad.open("rb") as src:
+            header = src.read(20)
+        if rid != "linux-x64" or header[:6] != b"\x7fELF\x02\x01" or int.from_bytes(header[18:20], "little") != ELF_MACHINES[rid]:
+            raise ValueError("Frame gamepad requires a linux-x64 ELF executable")
+        files["bin/steam-frame-gamepad/ugevr-frame-gamepad"] = frame_gamepad
+        for name in ("actions.json", "frame.json"):
+            files["bin/steam-frame-gamepad/" + name] = REPO / "scripts/steam-frame-gamepad" / name
     if windows_payload is not None:
         files.update(windows_files(windows_payload))
     if mono_x86_payload is not None:
@@ -262,6 +270,7 @@ def main():
     parser.add_argument("--rid", required=True, choices=ELF_MACHINES)
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--self-contained", action="store_true")
+    parser.add_argument("--frame-gamepad", type=Path, metavar="EXE")
     parser.add_argument("--windows-payload", type=Path, metavar="DIR")
     parser.add_argument("--mono-x86-payload", type=Path, metavar="DIR")
     parser.add_argument("--il2cpp-payload", type=Path, metavar="DIR")
@@ -269,7 +278,7 @@ def main():
     args = parser.parse_args()
     try:
         package(args.rid, args.output, args.self_contained, args.windows_payload,
-                args.il2cpp_payload, args.il2cpp_x86_payload, args.mono_x86_payload)
+                args.il2cpp_payload, args.il2cpp_x86_payload, args.mono_x86_payload, args.frame_gamepad)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"{parser.prog}: {exc}\n")
     print(args.output, file_digest(args.output))

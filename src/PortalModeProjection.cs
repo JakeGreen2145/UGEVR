@@ -12,6 +12,7 @@ namespace Ugevr
         {
             internal RigidPose Pose;
             internal Matrix4x4 Projection;
+            internal EyeFrustum Frustum;
         }
 
         internal static bool TryCreate(RigidPose window, double widthMeters, double heightMeters, Position eye,
@@ -52,6 +53,7 @@ namespace Ugevr
 
             result.Pose = new RigidPose(eye, rotation);
             result.Projection = projection;
+            result.Frustum = new EyeFrustum(left, right, bottom, top, nearClip, farClip);
             return true;
         }
 

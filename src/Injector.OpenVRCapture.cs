@@ -24,6 +24,46 @@ public partial class Injector
         internal int CopiedEyes;
     }
 
+    bool PortalWriterReady()
+    {
+        bool ready = captureWriter.Ready(out var error);
+        if (error != null) Logger.LogWarning("CAPTURE_WRITE_FAILED " + error);
+        return ready;
+    }
+
+    // Capture the final eye targets, including the surround, after both views
+    // have been resolved. Source-camera textures cannot prove window placement.
+    void CapturePortalOutput(RigidPose head, PortalModeHost portal, PortalEyes pass)
+    {
+        Texture2D staging = null;
+        try
+        {
+            File.Delete(captureRequestPath);
+            var targets = this.targets.Current.Eyes;
+            var images = new[] { CaptureEye(ref staging, targets[0], "eye-0"),
+                                 CaptureEye(ref staging, targets[1], "eye-1") };
+            string receipt = "{\"evidenceVersion\":1,\"mode\":\"portal\",\"frame\":" + rendered +
+                ",\"vrFrameId\":" + frameId + ",\"generation\":" + generation +
+                ",\"correlation\":" + session.CaptureCorrelationJson() + ",\"uiOverlayRoots\":" + pass.hudRoots +
+                ",\"head\":" + VectorJson(head.Position) + ",\"rotation\":" + QuaternionJson(head.Rotation) +
+                ",\"window\":" + VectorJson(portal.Window.Position) +
+                ",\"windowRotation\":" + QuaternionJson(portal.Window.Rotation) +
+                ",\"widthMeters\":" + Number(portal.Width) + ",\"heightMeters\":" + Number(portal.Height) + "}";
+            if (File.Exists(Path.Combine(evidenceDir, "capture-portal-cameras")))
+            {
+                try
+                {
+                    CameraDiagnostics.Write(evidenceDir, rendered, system, pass.camera,
+                        new[] { pass.left.Projection, pass.right.Projection }, null);
+                }
+                catch (Exception error) { Logger.LogWarning("Capture diagnostics unavailable: " + error.Message); }
+            }
+            captureWriter.Start(evidenceDir, rendered.ToString(CultureInfo.InvariantCulture), images, receipt);
+        }
+        catch (Exception error) { Logger.LogWarning("PORTAL_CAPTURE_FAILED " + error.Message); }
+        finally { if (staging != null) Destroy(staging); }
+    }
+
     void AdmitCapture(ref PairCapture capture, Camera camera, bool captureHud, Vector3 basePosition, Quaternion baseRotation)
     {
         capture.Started = Stopwatch.GetTimestamp();
@@ -77,6 +117,8 @@ public partial class Injector
     {
         if (!ConsumeCapture(ref capture)) return;
         var cameraPoseDetails = capture.Pose;
+        bool resolvedOnly = File.Exists(Path.Combine(evidenceDir,"capture-eyes-only"));
+        var captureEyes = resolvedOnly ? targets.Current.Eyes : eyes;
         long readStartTicks=Stopwatch.GetTimestamp();
         var snapshots=new System.Collections.Generic.List<EyeSnapshot>(7);
         Texture2D staging=null;
@@ -85,9 +127,9 @@ public partial class Injector
         try
         {
             if(cameraPoseDetails!=null)cameraPoseDetails.EyeCaptureAttempts=1;
-            snapshots.Add(CaptureEye(ref staging,eyes[0],"eye-0"));
+            snapshots.Add(CaptureEye(ref staging,captureEyes[0],"eye-0"));
             if(cameraPoseDetails!=null)cameraPoseDetails.EyeCaptureAttempts=2;
-            snapshots.Add(CaptureEye(ref staging,eyes[1],"eye-1"));
+            snapshots.Add(CaptureEye(ref staging,captureEyes[1],"eye-1"));
             if(cameraPoseDetails!=null)cameraPoseDetails.EyeCapturesReturned=true;
             if(capture.CopiedEyes==2)
             {
@@ -114,13 +156,15 @@ public partial class Injector
             CameraRestorationComparison.Evaluate(camera,basePosition,baseRotation,cameraPoseDetails);
         if(cameraPoseDetails!=null)cameraPoseDetails.ExistingGameCameraRestored=gameCameraRestored;
         if(eyeBodyFilter!=null) Logger.LogInfo("EYE_BODY_FILTER frame="+rendered+" status="+eyeBodyFilter.Status);
-        string receipt=CaptureJson(head,rawAnchor,anchor,pairActualEyes,gameCameraRestored,eyeView,capture.Hierarchy,capture.CopiedEyes==2 && overlaySettings.CaptureUncroppedUi);
+        string receipt=CaptureJson(head,rawAnchor,anchor,pairActualEyes,captureEyes[0],gameCameraRestored,eyeView,capture.Hierarchy,capture.CopiedEyes==2 && overlaySettings.CaptureUncroppedUi);
         try { CameraDiagnostics.Write(evidenceDir,rendered,system,camera,pairBeforeRenderProjection,overlays==null?null:overlays.DiagnosticJson(),captureNearbyRenderers?(float)unitsPerMeter:0); }
         catch (Exception diagnosticError) { Logger.LogWarning("Capture diagnostics unavailable: "+diagnosticError.Message); }
         long diagnosticEndTicks=Stopwatch.GetTimestamp();
-        ulong ticket=bitmapDir==null ? 0 : BeginDeferredMirrorCapture(Path.Combine(bitmapDir,"compositor-left-"+rendered+".bmp"),
+        // A simulator may support eye submission without compositor mirror readback.
+        bool mirror=bitmapDir!=null && !resolvedOnly;
+        ulong ticket=!mirror ? 0 : BeginDeferredMirrorCapture(Path.Combine(bitmapDir,"compositor-left-"+rendered+".bmp"),
             Path.Combine(bitmapDir,"compositor-right-"+rendered+".bmp"),generation,frameId);
-        if(bitmapDir==null)
+        if(!mirror)
             captureWriter.Start(evidenceDir,rendered.ToString(CultureInfo.InvariantCulture),snapshots.ToArray(),receipt);
         else if(ticket==0) Logger.LogWarning("CAPTURE_WRITE_FAILED mirror capture already pending");
         else
@@ -186,7 +230,7 @@ public partial class Injector
         var p=coverage.Runs[0];
         return "["+p.Left+","+p.Bottom+","+p.Width+","+p.Height+"]";
     }
-    string CaptureJson(RigidPose head,RigidPose rawAnchor,RigidPose anchor,RigidPose[] eye,bool restored,EyeView eyeView,string[] hierarchy,bool hasUncroppedUi)
+    string CaptureJson(RigidPose head,RigidPose rawAnchor,RigidPose anchor,RigidPose[] eye,RenderTexture captureEye,bool restored,EyeView eyeView,string[] hierarchy,bool hasUncroppedUi)
     {
         return "{\"evidenceVersion\":2,\"frame\":"+rendered+",\"vrFrameId\":"+frameId+",\"generation\":"+generation+
             ",\"correlation\":"+session.CaptureCorrelationJson()+
@@ -195,10 +239,10 @@ public partial class Injector
             ",\"poseCompletionWaitMs\":"+poseCompletionWaitMs+",\"poseWaitAttempts\":"+schedule.WaitAttempts+
             ",\"poseWaitHits\":"+schedule.WaitHits+",\"poseWaitTotalMs\":"+Number(schedule.WaitTotalMs)+
             ",\"earlyPose\":"+earlyPose.ToString().ToLowerInvariant()+",\"poseRequestFrame\":"+schedule.PoseFrame+
-            ",\"renderScale\":\""+session.EyeTarget.Scale+"\",\"eyeWidth\":"+eyes[0].width+",\"eyeHeight\":"+eyes[0].height+
+            ",\"renderScale\":\""+session.EyeTarget.Scale+"\",\"eyeWidth\":"+captureEye.width+",\"eyeHeight\":"+captureEye.height+
             (hasUncroppedUi?((copiedPanels[0].Oblique || copiedPanels[1].Oblique)?
                 ",\"panelCopyRegionsBottomLeft\":[":",\"panelCopyXYWHBottomLeft\":[")+PanelJson(copiedPanels[0])+","+PanelJson(copiedPanels[1])+"]":"")+
-            ",\"copyPanelOnly\":"+overlaySettings.CopyPanelOnly.ToString().ToLowerInvariant()+
+            ",\"copyPanelOnly\":"+UseOverlayCopy.ToString().ToLowerInvariant()+
             ",\"matchEyeFov\":"+overlaySettings.MatchEyeFov.ToString().ToLowerInvariant()+
             ",\"retainGameTilt\":"+retainGameTilt.ToString().ToLowerInvariant()+
             ",\"originPosition\":"+VectorJson(origin.Center)+",\"originRotation\":"+QuaternionJson(origin.Rotation)+

@@ -357,6 +357,7 @@ internal static class DesktopAppUi
                         <option value="d3d12">Direct3D 12 (VKD3D-Proton)</option>
                       </select>
                     </div>
+                    <label id="framePadField" hidden><input type="checkbox" id="framePad"> Map Frame controllers to a gamepad for this launch</label>
                     <div class="field" id="fieldProton">
                       <label for="optProton">Proton Version</label>
                       <select id="optProton"><option value="">Auto-detect</option></select>
@@ -739,19 +740,18 @@ internal static class DesktopAppUi
           const data = state.profile?.game_id === state.selectedGameId ? state.profile : null;
           const setting = name => data?.settings.find(s => s.name === name)?.value;
           const portal = setting("Rendering.PortalMode") === "true";
-          const openXr = (state.windows ? setting("Rendering.Runtime") : element("optVrRuntime").value) === "openxr";
           const d = state.inspect;
-          const unsupported = d?.player?.backend === "il2cpp" ? "Stereo portal is available for Mono games only."
-            : openXr ? "Select OpenVR to use Stereo portal." : "";
-          const option = element("cameraSlot").querySelector('option[value="stereo-portal"]');
-          if (option) option.disabled = !!unsupported;
+          const framePad = element("framePad");
+          if (!d?.frame_gamepad_available || framePad.dataset.game !== d.game_id) framePad.checked = false;
+          framePad.dataset.game = d?.game_id ?? "";
+          element("framePadField").hidden = !d?.frame_gamepad_available;
           const help = element("portalHelp");
-          help.hidden = !portal && !unsupported;
-          help.textContent = unsupported || (portal
-            ? `Stereo window · ${setting("Rendering.PortalWidthMeters")} × ${setting("Rendering.PortalHeightMeters")} m · ${setting("Rendering.PortalDistanceMeters")} m away · ${setting("Rendering.PortalLockMode")}. Requires OpenVR and a single Built-in pipeline camera. Restart the game to apply.`
-            : "");
-          element("btnLaunchDirect").disabled = state.busy || !d?.preflight_ready || !d.payload_available ||
-            !!state.session?.active || (portal && !!unsupported);
+          help.hidden = !portal;
+          help.textContent = portal
+            ? `Stereo window · ${setting("Rendering.PortalWidthMeters")} × ${setting("Rendering.PortalHeightMeters")} m · ${setting("Rendering.PortalDistanceMeters")} m away · ${setting("Rendering.PortalLockMode")}. Restart the game to apply.`
+            : "";
+          element("btnLaunchDirect").disabled = state.busy || !data || !d?.preflight_ready || !d.payload_available ||
+            !!state.session?.active;
         }
         function renderComfort(data) {
           for (const [id, key, labels] of quickFields) {
@@ -888,7 +888,10 @@ internal static class DesktopAppUi
               document.getElementById("btnRecenter").disabled = !s.can_change || s.resume || s.recover;
               const resText = s.eye_width > 0 ? (` · ${s.eye_width}x${s.eye_height}/eye`) : "";
               const pairsText = s.submitted_pairs > 0 ? (`${s.submitted_pairs} stereo pairs submitted${resText}`) : (s.resume ? "VR off · Game running" : "Waiting for the headset…");
-              document.getElementById("sessionMetrics").textContent = s.error ? ("Error: " + s.error) : pairsText;
+              const portal = s.feature_admission?.match(/(?:^| )Portal=([a-z0-9_]+)/)?.[1];
+              const mode = !portal || portal === "off" ? "" : portal === "enabled" && s.submitted_pairs > 0
+                ? "Stereo portal · " : portal === "enabled" ? "Starting portal · " : "Portal unavailable (" + portal.replaceAll("_", " ") + ") · ";
+              document.getElementById("sessionMetrics").textContent = s.error ? ("Error: " + s.error) : mode + pairsText;
             } else {
               banner.className = "session-banner";
             }
@@ -905,9 +908,10 @@ internal static class DesktopAppUi
               document.getElementById("deploymentSummary").textContent, ...(d.settings || []).map(s => s.name + " · " + s.value)].join("\n"))) return;
             const options = state.windows
               ? { review_id: d.review_id, quick_settings: document.getElementById("quickSettings").checked }
-              : currentOptions();
+              : { ...currentOptions(), frame_gamepad: !!d.frame_gamepad_available && element("framePad").checked };
             showToast("Launching " + d.name + "…");
             const result = await api("POST", "/api/launch", { game_id: d.game_id, ...options });
+            element("framePad").checked = false;
             showToast(result.message || "Launching game in VR via Proton…");
             await pollSession();
           } catch (e) { showToast(e.message, true); }

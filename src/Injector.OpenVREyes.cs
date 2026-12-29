@@ -370,7 +370,7 @@ public partial class Injector
             }
             currentContext.MarkRender(owner.overlayCamera);
             if (eyeView != null) eyeView.SliceEye = i;
-            if (owner.overlaySettings.CopyPanelOnly || overlays.UsesScreenPanel)
+            if (owner.UseOverlayCopy || overlays.UsesScreenPanel)
                 owner.RenderPanelRegion(overlays, i, canted, captureAdmission.CaptureBeforeUi && owner.overlaySettings.CaptureUncroppedUi);
             else overlays.RenderUiEye(i);
             if (eyeView != null) eyeView.SliceEye = -1;

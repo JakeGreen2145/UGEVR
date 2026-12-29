@@ -6,6 +6,10 @@ internal static class FlatDisplayChecks
 {
     public static void Run(Action<bool,string> check)
     {
+        check(FlatDisplayCapture.PortalExtent(3000, 1.8, 2, 2.5) == 1500 &&
+            FlatDisplayCapture.PortalExtent(3000, 2, 2, 2) == 1875 &&
+            FlatDisplayCapture.PortalExtent(3000, 4, 1, 2) == 3000,
+            "portal source follows projected coverage without shrinking the output eye");
         var mode=new DisplayTransitions();
         check(mode.CapturesHud(true) && !mode.Flat && !mode.CapturesHud(false),"default presentation and capture gate");
         check(!mode.ToggleFlat(false) && !mode.Flat,"unsupported route cannot enter flat mode");

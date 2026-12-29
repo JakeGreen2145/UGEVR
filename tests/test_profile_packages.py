@@ -645,6 +645,16 @@ class AdaptationRoundTrip(unittest.TestCase):
         build = "a" * 64
         settings = {
             "Rendering": {
+                "Runtime": "openvr",
+                "PerformancePreset": "balanced",
+                "DynamicResolution": "true",
+                "DynamicResolutionUpscaler": "cas",
+                "DynamicResolutionMinScale": "0.75",
+                "DynamicResolutionSharpness": "0.6",
+                "VrQualityPreset": "quality",
+                "OpenXrSpaceWarp": "false",
+                "BuiltInShadowReuse": "true",
+                "HiddenAreaMesh": "false",
                 "RenderScale": "0.75",
                 "OverlayPlaneDistanceMeters": "2",
                 "OverlayPanelWidthMeters": "1.8",
@@ -658,6 +668,11 @@ class AdaptationRoundTrip(unittest.TestCase):
                 "PortalHeightMeters": "1.35",
                 "PortalDistanceMeters": "3",
                 "PortalLockMode": "recenter-on-command",
+            },
+            "FoveatedRendering": {
+                "Mode": "conservative",
+                "EyeTracked": "false",
+                "PassScope": "safe",
             },
             "Tracking": {
                 "BaseXHalfLifeMs": "15",

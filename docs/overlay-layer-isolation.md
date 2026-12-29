@@ -68,13 +68,19 @@ With `CopyPanelOnly` and parallel eyes, an edge skew over 0.25 pixels makes the 
 
 ## Overlay placement and opacity
 
-The ordinary Built-in captured screen-overlay route supports explicit
-`[UI] OverlayFollow = HeadFollow|Fixed` and `OverlayOpacity = 0–1`.
-HeadFollow and 1 are the defaults. Fixed uses the tracked head pose from the
+Mono captured screen overlays default to `[UI] OverlayFollow = Fixed` and
+`OverlayOpacity = 1`. Existing configurations that specify `HeadFollow`
+keep that behavior. Change the setting to `Fixed` to anchor a menu. Fixed uses the tracked head pose from the
 first accepted captured frame for the current camera and render generation.
 The game camera anchor and current calibration still map that pose into each
 eye's world. A new camera or generation, or a frame without a captured root,
 retires the fixed pose.
+
+On Mono OpenVR with the Universal Render Pipeline, fixed menus from the
+slice presets share the game camera when it renders all selected layers.
+This keeps a second Base camera from clearing the scene. Scene effects
+and depth testing can affect the menu. Camera stacks, separate screen
+camera capture and before-UI diagnostics retain the separate pass.
 
 Opacity multiplies the existing alpha of each borrowed screen-overlay root's
 active CanvasGroup. Nondefault opacity requires exactly one active group at
@@ -87,8 +93,13 @@ Both eyes use the same multiplication, then the scope restores the original
 alpha. A foreign edit to the borrowed value is preserved and prevents
 submission. Separate world-space UI stays outside this borrow.
 
-These overrides require regular Built-in overlay capture. Depth slices,
-panel-only copies and panel clipping are outside this settings route. Run
+For a fixed panel, OpenVR uses the isolated UI camera in place of depth
+slicing and panel-only copies. This lets you turn away from the panel.
+Explicit fullscreen fade, panel clipping and uncropped diagnostic capture
+keep their original placement constraints. Opacity overrides require
+regular Built-in overlay capture. In portal mode the desktop canvas plane
+fits inside the portal at the window distance regardless of follow mode.
+Run
 `dotnet run --project tests/ManagedBoundary -c Release -- --overlay-presentation`
 for authored motion, opacity, refusal, and restoration checks with managed
 stand-ins. Screen-camera, world-space and IMGUI extraction remain outside

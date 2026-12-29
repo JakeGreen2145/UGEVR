@@ -46,7 +46,7 @@ Each tier has its own command revision. The controller checks the saved settings
 
 ### Live components on Mono OpenVR
 
-A session advertises settings only for adapters it already owns. To change a captured HUD, set `Rendering.OverlayPlaneDistanceMeters` or `Rendering.OverlayPanelWidthMeters` from 0.25 to 5. Regular Built-in overlay capture also supports `Rendering.OverlayFollow` with `head` or `fixed`. These settings require compatible overlay capture enabled at startup.
+A session advertises settings only for adapters it already owns. To change a captured HUD, set `Rendering.OverlayPlaneDistanceMeters` or `Rendering.OverlayPanelWidthMeters` from 0.25 to 5. Mono screen-overlay capture supports `Rendering.OverlayFollow` with `head` or `fixed`. Portal mode fits the HUD inside the window and uses its distance and dimensions. These settings require compatible overlay capture enabled at startup.
 
 With motion input configured, `Motion.Movement` can switch between active reference frames. Turning supports `Motion.Turn`, `Motion.SnapDegrees` and `Motion.SmoothDegreesPerSecond` on an active motion turn adapter. Release the controls to neutral after applying. Changes to adapter ownership, direct movement speed, roomscale or targeting require a launch. Offline metadata is conservative. Use the running session preview for actual availability.
 

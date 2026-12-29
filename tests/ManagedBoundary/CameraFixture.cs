@@ -282,8 +282,29 @@ namespace UnityEngine
         public Vector3 DerivedLocalReadOffset;
         public int AnchoredWrites;
         public int LocalReads;
-        public Vector2 anchoredPosition {get {return new Vector2(anchored.x,anchored.y);} }
-        public Vector3 anchoredPosition3D {get {return new Vector3(anchored.x,anchored.y,localPosition.z);} set {++AnchoredWrites;anchored=value;local=new Vector3(value.x+AnchorReference.x,value.y+AnchorReference.y,value.z);} }
+        public bool RoundTripLocalOn3DWrite;
+        public bool QuantizeAnchors;
+        public Vector2 anchoredPosition
+        {
+            get {return new Vector2(anchored.x,anchored.y);}
+            set
+            {
+                ++AnchoredWrites;
+                anchored=new Vector3(value.x,value.y,local.z);
+                local=new Vector3(value.x+AnchorReference.x,value.y+AnchorReference.y,local.z);
+                if(QuantizeAnchors) localPosition=local;
+            }
+        }
+        public Vector3 anchoredPosition3D
+        {
+            get {return new Vector3(anchored.x,anchored.y,localPosition.z);}
+            set
+            {
+                anchoredPosition=new Vector2(value.x,value.y);
+                if(RoundTripLocalOn3DWrite) localPosition=new Vector3(local.x,local.y,value.z);
+                else local=new Vector3(local.x,local.y,value.z);
+            }
+        }
         public override Vector3 localPosition {get {++LocalReads;return new Vector3(local.x+DerivedLocalReadOffset.x,local.y+DerivedLocalReadOffset.y,local.z+DerivedLocalReadOffset.z);} set {local=value;anchored=new Vector3(value.x-AnchorReference.x,value.y-AnchorReference.y,value.z);} }
         public override Vector3 position
         {

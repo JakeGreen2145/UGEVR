@@ -20,9 +20,9 @@ namespace Ugevr
 
         internal const string CameraUnityVersion = "2019.4.31f1", CameraPipelineMajor = "7";
 
-        // Both Mono routes use the same SRP pass. Only OpenVR can draw a URP stack.
+        // The portal uses the same borrowed URP stack on both Mono routes.
         internal static string CameraPassRefusal(string route, bool universal, bool highDefinition,
-            bool hasViewport, bool stacked, bool conflictingAdapters)
+            bool hasViewport, bool stacked, bool conflictingAdapters, bool portal = false)
         {
             RequireKnown(route);
             if (route != OpenVr && route != OpenXr)
@@ -30,7 +30,7 @@ namespace Ugevr
             if (universal == highDefinition) return "Select exactly one URP or HDRP camera pass.";
             if (!hasViewport || conflictingAdapters)
                 return "An SRP camera pass requires CameraViewport without UI, culling, current-camera or jitter adapters.";
-            if (stacked && (highDefinition || route == OpenXr))
+            if (stacked && (highDefinition || (route == OpenXr && !portal)))
                 return "This camera pass requires one CameraViewport without a stack.";
             return String.Empty;
         }

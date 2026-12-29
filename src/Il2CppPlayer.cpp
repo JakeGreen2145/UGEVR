@@ -7,7 +7,10 @@
 #include "Il2CppSrpDiscovery.h"
 #include "Il2CppMotionInput.h"
 #include "Il2CppScreenUi.h"
+#include "Il2CppPlayerPerformance.h"
 #include <optional>
+#include <charconv>
+#include <string_view>
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -27,7 +30,10 @@ struct Player {
     IssueEvent issue = nullptr;
     GetInt frameCount = nullptr;
     GetBool xrActive = nullptr;
-    ReadView readView = nullptr;
+    ReadView readView = nullptr, readProjection = nullptr;
+    Portal portal;
+    uint64_t recenterRevision{}, nextRecenterPoll{};
+    std::wstring commandPath;
     const MethodInfo* getTarget = nullptr;
     void* (*nativeTarget)(void*) = nullptr;
     const char* pipeline = "unknown";
@@ -46,6 +52,7 @@ struct Player {
     LARGE_INTEGER qpcFreq{}, lastTickStamp{};
     float lastFrameTimeMs = 0.0f;
     UgevrIl2CppPerformanceResultC perfResult{};
+    PlayerPerformance performance;
     int lastFrame = -1;
     bool initialized = false, active = false, stopped = false, retainTilt = false, standalone = false;
     bool wantDynamicRes = true;
@@ -72,7 +79,8 @@ struct Player {
     Player() {
         QueryPerformanceFrequency(&qpcFreq);
         bool canonicalSet = false;
-        wantDynamicRes = ReadFlagEnv("UGEVR_SRP_DYNAMIC_RESOLUTION", true, &canonicalSet);
+        wantDynamicRes = ReadFlagEnv("UGEVR_DYNAMIC_RESOLUTION", true, &canonicalSet);
+        if (!canonicalSet) wantDynamicRes = ReadFlagEnv("UGEVR_SRP_DYNAMIC_RESOLUTION", true, &canonicalSet);
         if (!canonicalSet) wantDynamicRes = ReadFlagEnv("UGEVR_DYNRES_ENABLED", true);
         standalone = ReadFlagEnv("UGEVR_FRAME_STANDALONE", false);
         wchar_t directory[32768]{};
@@ -83,8 +91,10 @@ struct Player {
             hasRun = GetEnvironmentVariableA("UGEVR_FRAME_OPENXR_ID", run, 37) == 36 &&
                 strspn(run, "0123456789abcdef-") == 36;
         }
-        if (n && n < 32768 && hasRun)
+        if (n && n < 32768 && hasRun) {
             statusPath = std::wstring(directory) + L"\\injector-status.yaml";
+            commandPath = std::wstring(directory) + L"\\command.txt";
+        }
         char value[32]{};
         if (GetEnvironmentVariableA("UGEVR_TRACKING_UNITS", value, 32) < 32 && value[0]) {
             units = std::strtof(value, nullptr);
@@ -99,6 +109,39 @@ struct Player {
         if (length && length < sizeof(scale)) strcpy_s(scale, value);
     }
 
+    // Only acknowledge a standalone recenter for this session. Never
+    // acknowledge unrelated live-edit commands the native player cannot apply.
+    uint64_t RecenterRequest() {
+        if (!portal.enabled || !portal.recenter || commandPath.empty() || GetTickCount64() < nextRecenterPoll)
+            return 0;
+        nextRecenterPoll = GetTickCount64() + 250;
+        FILE* file{};
+        if (_wfopen_s(&file, commandPath.c_str(), L"rb")) return 0;
+        char data[1024]{};
+        const auto n = fread(data,1,sizeof(data),file);
+        fclose(file);
+        if (!n || n == sizeof(data)) return 0;
+        std::string_view text(data,n);
+        bool id{}, enabled{}, recenter{};
+        uint64_t revision{};
+        while (!text.empty()) {
+            auto pos = text.find('\n');
+            auto line = text.substr(0,pos);
+            text.remove_prefix(pos == text.npos ? text.size() : pos+1);
+            if (!line.empty() && line.back() == '\r') line.remove_suffix(1);
+            if (line.empty()) continue;
+            if (!id && line.substr(0,7) == "run_id=" && line.substr(7) == run) id = true;
+            else if (!enabled && line == "enabled=true") enabled = true;
+            else if (!recenter && line == "recenter=true") recenter = true;
+            else if (!revision && line.substr(0,9) == "revision=") {
+                auto end = line.data()+line.size();
+                auto parsed = std::from_chars(line.data()+9,end,revision);
+                if (parsed.ec != std::errc() || parsed.ptr != end || !revision) return 0;
+            } else return 0;
+        }
+        return id && enabled && recenter && revision > recenterRevision ? revision : 0;
+    }
+
     void Report(const char* error = "") {
         const auto now = GetTickCount64();
         if (statusPath.empty() || (!*error && now - lastHeartbeat < 500)) return;
@@ -109,9 +152,12 @@ struct Player {
         const char* ready = started && width && !stopped ? "true" : "false";
         fprintf(file, "schema_version: 1\nrun_id: %s\nprocess_id: %lu\nruntime: %s\n"
             "engine_ready: %s\nruntime_ready: %s\nrendering_active: %s\nsubmitted_pairs: %llu\n"
-            "acknowledged_revision: 0\nunity_version: \"%s\"\ninitialization_error: \"%s\"\n",
+            "acknowledged_revision: %llu\nunity_version: \"%s\"\ninitialization_error: \"%s\"\n",
             run, GetCurrentProcessId(), transport.backend == Backend::OpenXR ? "openxr" : "openvr", initialized ? "true" : "false", ready,
-            active && !stopped ? "true" : "false", pairs, version, error);
+            active && !stopped ? "true" : "false", pairs, recenterRevision, version, error);
+        if (portal.enabled && active && !stopped)
+            fprintf(file, "feature_admission: '%s Portal=enabled'\n",
+                transport.backend == Backend::OpenXR ? "openxr" : "openvr");
         fprintf(file, "render_pipeline: %s\n", pipeline);
         if (started && width && !stopped)
             fprintf(file, "Tracking_UnitsPerMeter: %s\nTracking_RetainGamePitchAndRoll: %s\n"
@@ -223,6 +269,7 @@ struct Player {
         issue = ResolveSingle<IssueEvent>(resolve, "UnityEngine.GL::GLIssuePluginEvent");
         // IssuePluginEvent(int) is a different, obsolete ABI.
         if (!issue) issue = ResolveSingle<IssueEvent>(resolve, "UnityEngine.GL::GLIssuePluginEvent(System.IntPtr,System.Int32)");
+        readProjection = ResolveSingle<ReadView>(resolve, "UnityEngine.Camera::get_projectionMatrix_Injected");
         readView = ResolveSingle<ReadView>(resolve, "UnityEngine.Camera::get_worldToCameraMatrix_Injected");
         // Unity 6 can return names through an injected span instead of a
         // managed string. Camera selection does not require object names.
@@ -338,13 +385,14 @@ struct Player {
             if (lastFrame == frameNumber) return;
             lastFrame = frameNumber;
         }
-        if (cameras.Discover(snapshot) != Status::Ok || !snapshot.PrimaryCamera()) {
+        auto chosen = cameras.Discover(snapshot) == Status::Ok ? portal.Select(snapshot) : nullptr;
+        if (!chosen) {
             active = false;
             motion.Feed({}, 0);
             if (started && !transport.bootstrap) transport.Schedule();
             return;
         }
-        const auto& camera = *snapshot.PrimaryCamera();
+        const auto& camera = *chosen;
         auto* managed = camera.managedObject;
         if (!managed) {
             void* ptr = nullptr;
@@ -393,6 +441,7 @@ struct Player {
         Il2CppMat4 base{};
         readView(modern ? camera.nativePtr : managed, &base);
         bool overlay = false;
+        frame.overrideCamera = managed;
         if (transport.bootstrap) {
             // The XR11 host needs an actual Unity texture to identify the device.
             // This pair is never submitted as a predicted frame.
@@ -406,15 +455,39 @@ struct Player {
             for (int i = 12; i < 15; ++i) head.m[i] *= units;
             if (!head.IsFinite()) { transport.Schedule(); return; }
             if (!origin.m[15]) origin = t.head;
+            const auto revision = RecenterRequest();
+            if (portal.enabled) {
+                const bool accepted = portal.Track(t.head,revision != 0);
+                if (!portal.viewer.m[15]) { transport.Schedule(); return; }
+                if (revision && accepted) recenterRevision = revision;
+                if (camera.orthographic) {
+                    if (!readProjection) { Stop("Orthographic portal projection unavailable"); return; }
+                    readProjection(modern ? camera.nativePtr : managed,&frame.leftProjectionMatrix);
+                    frame.rightProjectionMatrix = frame.leftProjectionMatrix;
+                    frame.leftWorldToCameraMatrix = frame.rightWorldToCameraMatrix = base;
+                } else if (!portal.Eye(t.eyes[0],base,units,camera.nearClip,camera.farClip,
+                                frame.leftWorldToCameraMatrix,frame.leftProjectionMatrix) ||
+                           !portal.Eye(t.eyes[1],base,units,camera.nearClip,camera.farClip,
+                                frame.rightWorldToCameraMatrix,frame.rightProjectionMatrix)) {
+                    transport.Schedule();
+                    return;
+                }
+            }
             motion.Begin(api, managed, transport, origin, units, modern);
             auto scaled = origin;
             for (int i = 12; i < 15; ++i) scaled.m[i] *= units;
             const auto world = view::Product(scaled, retainTilt ? base : view::LevelCamera(base));
-            Eye(0, world, camera, frame.leftWorldToCameraMatrix, frame.leftProjectionMatrix);
-            Eye(1, world, camera, frame.rightWorldToCameraMatrix, frame.rightProjectionMatrix);
-            overlay = ui->Capture(snapshot, frame, view::Product(view::InverseRigid(head),world), units);
+            if (!portal.enabled) {
+                Eye(0, world, camera, frame.leftWorldToCameraMatrix, frame.leftProjectionMatrix);
+                Eye(1, world, camera, frame.rightWorldToCameraMatrix, frame.rightProjectionMatrix);
+            }
+            const bool captured = ui->Capture(snapshot, frame, view::Product(view::InverseRigid(head),world), units);
+            overlay = ui->Prepare(portal,t,captured);
+            if (portal.enabled && !overlay) {
+                Stop("Portal requires retained Unity GL and texture composition methods");
+                return;
+            }
         }
-        frame.overrideCamera = managed;
         UgevrIl2CppSubmissionC result{};
         result.structSize = sizeof(result);
         result.abiVersion = frame.abiVersion;
@@ -423,9 +496,9 @@ struct Player {
         ext.abiVersion = frame.abiVersion;
         ext.scheduleUser = overlay ? &*ui : nullptr;
         ext.upscalerMode = UgevrIl2CppUpscaler_Bilinear;
-        // Enable adaptive dynamic resolution only on OpenVR D3D11 where scaled eye
-        // textures submit directly without violating fixed OpenXR/D3D12 swapchain extents.
-        ext.dynamicResolutionEnabled = (!transport.d3d12 && transport.backend == Backend::OpenVR &&
+        // Keep portal text at the requested resolution. Only ordinary OpenVR
+        // D3D11 eyes can opt into adaptive scaling.
+        ext.dynamicResolutionEnabled = (!portal.enabled && !transport.d3d12 && transport.backend == Backend::OpenVR &&
                                         wantDynamicRes && !transport.bootstrap) ? 1u : 0u;
         ext.minScale = 0.85f;
         ext.maxScale = 1.0f;
@@ -437,21 +510,30 @@ struct Player {
         options.structSize = sizeof(options);
         options.abiVersion = frame.abiVersion;
         options.eyeScale = 1.0f;
-        options.foveatedRendering = UGEVR_IL2CPP_PERFORMANCE_EXTENDED;
         options.d3d11 = 0u;
-        options.scheduleUser = &ext;
         options.scheduleEye = overlay ? reinterpret_cast<void*>(ScreenUi::Composite) : nullptr;
-        auto status = UgevrIl2Cpp_RenderStereoFrameWithPerformance(&frame, &options, &result);
+        auto status = performance.Submit(options, ext, result, [&] {
+            return UgevrIl2Cpp_RenderStereoFrameWithPerformance(&frame, &options, &result);
+        });
         ui->End();
         motion.Restore();
         if (result.hasValidLease) lease = result.leaseToken;
+        if (portal.enabled && !transport.bootstrap && status == UgevrIl2CppAbi_Ok && ui->composed != 3) {
+            Stop("Portal composition failed before stereo submission");
+            return;
+        }
         if (lease && status == UgevrIl2CppAbi_Ok && result.restoredCleanly &&
             result.leftNativeTexturePtr && result.rightNativeTexturePtr)
             transport.Schedule(result.leftNativeTexturePtr, result.rightNativeTexturePtr);
         else if (!transport.bootstrap) transport.Schedule();
         if (status != UgevrIl2CppAbi_Ok && status != UgevrIl2CppAbi_DestroyedObject &&
-            status != UgevrIl2CppAbi_NoPrimaryCamera)
-            Stop("Stereo rendering failed or pipeline does not support camera rendering");
+            status != UgevrIl2CppAbi_NoPrimaryCamera) {
+            char message[192]{};
+            sprintf_s(message, "Stereo rendering failed (ABI %d, host %d, pool %d, coordinator %d, eyes %u/%u)",
+                status, result.hostStatus, result.poolStatus, result.coordinatorStatus,
+                static_cast<unsigned>(result.leftEyeRendered), static_cast<unsigned>(result.rightEyeRendered));
+            Stop(message);
+        }
     }
 };
 } // namespace

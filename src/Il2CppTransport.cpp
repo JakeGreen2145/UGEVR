@@ -9,6 +9,7 @@
 #include "OpenXRActions.h"
 #include "UnityD3D12OpenXR.h"
 #include <algorithm>
+#include <cstring>
 
 namespace ugevr::il2cpp {
 Backend SelectBackend(const std::string& preference, bool manifest, bool available) {
@@ -171,6 +172,9 @@ struct Session {
     std::wstring path;
     Prediction prediction{};
     vr::IVRSystem* system{};
+#ifdef __MINGW32__
+    vr::HmdMatrix34_t (WINAPI* eyeToHead)(vr::EVREye){};
+#endif
     vr::IVRCompositor* compositor{};
     vr::TrackedDeviceIndex_t devices[2]{vr::k_unTrackedDeviceIndexInvalid, vr::k_unTrackedDeviceIndexInvalid};
 };
@@ -318,6 +322,16 @@ bool StartVr(Session& s) {
     if (!s.system) return false;
     s.compositor = vr::VRCompositor();
     if (!s.compositor) { vr::VR_Shutdown(); s.system = nullptr; return false; }
+#ifdef __MINGW32__
+    // MSVC and MinGW disagree on the order of 'this' and the hidden
+    // matrix return buffer. The flat API has no implicit object argument.
+    // Slot 5 of IVRSystem_026 matches the vendored OpenVR C# binding.
+    const auto* table = static_cast<const unsigned char*>(
+        vr::VR_GetGenericInterface("FnTable:IVRSystem_026", &error));
+    if (table && error == vr::VRInitError_None)
+        std::memcpy(&s.eyeToHead, table + 5 * sizeof(s.eyeToHead), sizeof(s.eyeToHead));
+    if (!s.eyeToHead) { vr::VR_Shutdown(); s.system = nullptr; return false; }
+#endif
     auto& t = s.client->tracking;
     s.system->GetRecommendedRenderTargetSize(&t.width, &t.height);
     return true;
@@ -332,7 +346,12 @@ void SampleVr(Session& s, Tracking& t) {
     t.valid = true;
     for (int i = 0; i < 2; ++i) {
         auto eye = static_cast<vr::EVREye>(i);
-        t.eyes[i] = view::Product(t.head, view::Pose(s.system->GetEyeToHeadTransform(eye), 1));
+#ifdef __MINGW32__
+        const auto transform = s.eyeToHead(eye);
+#else
+        const auto transform = s.system->GetEyeToHeadTransform(eye);
+#endif
+        t.eyes[i] = view::Product(t.head, view::Pose(transform, 1));
         auto& b = t.bounds[i];
         s.system->GetProjectionRaw(eye, b, b+1, b+2, b+3);
         if (!s.motion) continue;
@@ -441,6 +460,9 @@ bool Close(Session& s, bool final) {
         s.compositor->ClearLastSubmittedFrame();
         vr::VR_Shutdown();
         s.system = nullptr;
+#ifdef __MINGW32__
+        s.eyeToHead = nullptr;
+#endif
     }
     return true;
 }

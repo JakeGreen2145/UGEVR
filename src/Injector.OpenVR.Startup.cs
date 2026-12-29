@@ -22,6 +22,7 @@ public partial class Injector
         string launchScale = BindOpenVrSession();
         BindCaptureSettings();
         var compatibility = BindGameplayInput();
+        BindPortalMode();
         bool hasPreset = BindRenderSettings(compatibility, launchScale);
         InitializeCaptureServices(processId, compatibility);
         BindKeyboard();
@@ -31,9 +32,11 @@ public partial class Injector
         BindFrameRenderingSettings();
         hiddenArea = BindHiddenArea();
         BindEyeOverrides(hasPreset, resolved.Route.DisableEyeHdr);
-        BindPortalMode();
         Publish(true);
         if (!callbacks.Running) return;
+        if (resolved.FrameStandalone && session.Available && portalMode != null &&
+            OpenVrImport.Bind(Application.dataPath))
+            Logger.LogInfo("OPENVR_IMPORT standalone portal using shared render bridge SDK");
         InitializeOpenVr();
         if (!isActiveAndEnabled) OnDisable();
         else if (callbacks.Running && runtimeReady) StartCoroutine(EndFrames(callbacks.Epoch));
@@ -58,12 +61,12 @@ public partial class Injector
         session.EyeTarget=size;
         session.StartupRenderScale=renderScale;
         session.ReadLiveComponents=ReportLiveComponents;
-        if (resolved.Frame.Hud)
+        if (resolved.Frame.Hud && portalMode == null && (quickHudPlacement ?? overlayPlacement)?.Fixed != true)
         {
             frameHud=new FrameHud(this, resolved.Frame.Interval);
             if(desktopSuppression!=null) desktopSuppression.Override=frameHud;
         }
-        if(frameHud==null && resolved.FrameArm64 && session.Available && ViewmodelPass.BuiltIn &&
+        if(portalMode==null && frameHud==null && resolved.FrameArm64 && session.Available && ViewmodelPass.BuiltIn &&
             overlaySettings.CaptureOverlayCanvases && !overlaySettings.CaptureScreenCameraCanvases &&
             overlaySettings.PanelClipping == UiPanelClipping.None &&
             String.IsNullOrEmpty(overlaySettings.FullViewCanvas) &&
@@ -383,6 +386,9 @@ public partial class Injector
     void ApplyRenderPreset(string preset, bool profileTracking)
     {
         overlaySettings.ApplyPreset(preset);
+        if (portalMode != null)
+            portalScreenCanvases = RuntimeAutoDetect.Enabled(Preference("UI", "CaptureScreenCameraCanvases",
+                "auto, true or false. Include desktop screen-space camera canvases in the portal."), true);
         // Set runtime fields only. Do not persist a preset to the game's config.
         earlyPose=true;
         if(!profileTracking) { unitsPerMeter=1; retainGameTilt=true; }
@@ -515,7 +521,7 @@ public partial class Injector
         }
         if(viewport!=null && viewport.Stacked && (useDesktopJitter || outerTaa!=null || restoreBorrowedCameraCurrent))
             throw new InvalidOperationException("CameraStack requires unjittered eyes without the Camera.current experiment.");
-        if(viewport!=null && viewport.Stacked && overlaySettings.CaptureOverlayCanvases && !overlaySettings.OverlayAfterImageEffects)
+        if(portalMode==null && viewport!=null && viewport.Stacked && overlaySettings.CaptureOverlayCanvases && !overlaySettings.OverlayAfterImageEffects)
             throw new InvalidOperationException("CameraStack requires OverlayAfterImageEffects when borrowing overlay canvases.");
     }
 

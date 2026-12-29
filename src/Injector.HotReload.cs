@@ -140,8 +140,7 @@ public partial class Injector
         {
             ReportMeters("Rendering_OverlayPlaneDistanceMeters",overlaySettings.OverlayPlaneMeters);
             ReportMeters("Rendering_OverlayPanelWidthMeters",overlaySettings.OverlayWidthMeters);
-            if (srpCamera == null && ViewmodelPass.BuiltIn && !overlaySettings.DepthSlice &&
-                !overlaySettings.CopyPanelOnly && overlaySettings.PanelClipping==UiPanelClipping.None)
+            if (overlaySettings.SupportsFixedPanel)
                 values["Rendering_OverlayFollow"]=(quickHudPlacement ?? overlayPlacement)?.Fixed==true ? "fixed" : "head";
         }
         if (motionFault || !HasActiveInput) return;

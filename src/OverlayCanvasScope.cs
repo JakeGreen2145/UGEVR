@@ -84,6 +84,8 @@ namespace Ugevr
         }
         List<string> errors;
         List<string> rectMismatches;
+        readonly bool portalPanel;
+        Dictionary<RectState,Vector3> roundedAnchors;
         readonly UiLayoutDiagnostics layoutInputs;
         DesktopLayoutFlush desktopLayoutFlush;
         CameraCurrentScope currentCameraRestoration;
@@ -139,6 +141,7 @@ namespace Ugevr
         public int UnexpectedGeometryChanges { get; private set; }
         public int SelectedCameraRectRestorations { get; private set; }
         public int InactiveCanvasValidationPasses {get;private set;}
+        internal bool PortalWorldUi { get; private set; }
         public int SelectedCount { get { return canvases.Count; } }
         internal bool HasUi { get { return SelectedCount != 0 || screenCameraCount != 0; } }
         internal bool HasSeparateUi { get { return UiMask != 0 || (UsesScreenPanel && HasUi); } }
@@ -367,7 +370,7 @@ namespace Ugevr
                 ScreenUiCameraStack.ValidViewport(canvas.worldCamera.rect);
         }
 
-        internal OverlayCanvasScope(Camera camera,double unitsPerMeter,double planeDistanceMeters,bool includeLayers,double panelWidthMeters,bool captureLayoutInputs,string layoutInputRootRectIds,bool captureNativeUiState,int nativeUiRendererLimit,UiPanelClipping panelClipping,Func<Canvas[],UiPanelClipScope> clipFactory,bool captureUiGraphicDetails=false,RectBuffer buffer=null,bool depthSliceOnly=false,bool screenCameraCanvases=false,Camera desktopCamera=null)
+        internal OverlayCanvasScope(Camera camera,double unitsPerMeter,double planeDistanceMeters,bool includeLayers,double panelWidthMeters,bool captureLayoutInputs,string layoutInputRootRectIds,bool captureNativeUiState,int nativeUiRendererLimit,UiPanelClipping panelClipping,Func<Canvas[],UiPanelClipScope> clipFactory,bool captureUiGraphicDetails=false,RectBuffer buffer=null,bool depthSliceOnly=false,bool screenCameraCanvases=false,Camera desktopCamera=null,double portalHeightMeters=0)
         {
             // A depth slice needs the renderer mask, but never borrows object layers.
             if(!depthSliceOnly) isolatedObjects=buffer==null?new List<GameObject>():buffer.IsolatedObjects;
@@ -377,8 +380,21 @@ namespace Ugevr
             if(captureLayoutInputs) layoutInputs=new UiLayoutDiagnostics(layoutInputRootRectIds);
             if(captureNativeUiState) nativeUiState=new NativeUiStateDiagnostics(camera,nativeUiRendererLimit,captureUiGraphicDetails);
             this.camera=camera; this.includeLayers=includeLayers;
+            portalPanel=portalHeightMeters>0;
             desktopCamera=desktopCamera ?? camera;
             int display=desktopCamera.targetDisplay;
+            if (portalHeightMeters > 0 && camera.orthographic)
+            {
+                // The portal displays an orthographic source as a single flat
+                // image. Fit its existing world extents before compositing it.
+                var projection = camera.projectionMatrix;
+                double x = Math.Abs(projection[0,0]), y = Math.Abs(projection[1,1]);
+                if (x > 0 && y > 0 && !Double.IsInfinity(x) && !Double.IsInfinity(y))
+                {
+                    panelWidthMeters = 2 / x / unitsPerMeter;
+                    portalHeightMeters = 2 / y / unitsPerMeter;
+                }
+            }
             this.unitsPerMeter=unitsPerMeter;this.panelWidthMeters=panelWidthMeters;
             OriginalMask=camera.cullingMask; AppliedMask=OriginalMask;
             double near=camera.nearClipPlane,far=camera.farClipPlane;
@@ -408,6 +424,8 @@ namespace Ugevr
             foreach (Canvas canvas in UnityEngine.Object.FindObjectsOfType(typeof(Canvas)))
             {
                 if (canvas==null || !canvas.isActiveAndEnabled || !canvas.isRootCanvas) continue;
+                if (portalPanel && screenCameraCanvases && canvas.renderMode==RenderMode.WorldSpace &&
+                    canvas.gameObject.layer==PortalUiCamera.Layer) PortalWorldUi=true;
                 if (!IsScreenRoot(canvas,display,screenCameraCanvases)) continue;
                 if (canvases.Count==RootLimit) throw new InvalidOperationException("Overlay UI exceeds 64 active roots; an explicit profile selection is required.");
                 RectTransform root=canvas.transform as RectTransform;
@@ -499,8 +517,20 @@ namespace Ugevr
             if (screenCameraCanvases)
             {
                 canvases.Sort(ParentFirst.Order);
-                screenCameras.Discover(desktopCamera);
+                // A portal borrows Canvas roots directly into the game camera.
+                // Dedicated camera-only UI belongs to the isolated stereo pass.
+                if (portalHeightMeters == 0) screenCameras.Discover(desktopCamera);
                 screenCameraCount=screenCameras.Count;
+            }
+            if (portalHeightMeters > 0)
+            {
+                // Fit one shared desktop inside the opening. Keep every root at
+                // the same scale, including split-screen camera viewports.
+                if (screenCameraCanvases)
+                    this.panelWidthMeters = Math.Min(this.panelWidthMeters, portalHeightMeters * desktopAspect);
+                foreach (var root in canvases)
+                    if (root.Mode == RenderMode.ScreenSpaceOverlay)
+                        this.panelWidthMeters = Math.Min(this.panelWidthMeters, portalHeightMeters * root.Width / root.Height);
             }
             if(layoutInputs!=null) layoutInputs.FinishAdmission();
             CaptureLayoutPhase(0);
@@ -714,7 +744,7 @@ namespace Ugevr
                 // In the opt-in slice pass many inactive descendants are unchanged.
                 // Avoid dirtying their layout. The final post-rebuild check still
                 // covers every rectangle, including these exact matches.
-                if(DepthSlice && state!=guardedCameraRect && state!=guardedParentRect)
+                if((DepthSlice || portalPanel) && state!=guardedCameraRect && state!=guardedParentRect)
                 {
                     try {if(MatchesSnapshot(state,rect)) continue;}
                     catch(Exception error) {Conflict("Read before rect restoration: "+error.Message);}
@@ -786,13 +816,20 @@ namespace Ugevr
             catch (Exception error) { Conflict("rect rotation: "+error.Message); }
             try { NoteGuardedWrite(state,false); rect.localScale=state.LocalScale; NoteGuardedWriteReturned(state,false); }
             catch (Exception error) { Conflict("rect scale: "+error.Message); }
-            // Anchored and local position are coupled. Assigning local XY after
-            // anchored XY subtracts the anchor reference again and loses bits.
-            // Restore the authoritative anchored value once, including Z.
-            try { NoteGuardedWrite(state,false); rect.anchoredPosition3D=state.AnchoredPosition; NoteGuardedWriteReturned(state,false); }
+            try { NoteGuardedWrite(state,false); RestoreAnchored(rect,state.AnchoredPosition); NoteGuardedWriteReturned(state,false); }
             catch (Exception error) { Conflict("rect anchored position: "+error.Message); }
-            try { VerifyRect(state,rect); }
+            try { VerifyRect(state,rect,true); }
             catch (Exception error) { Conflict("verify rect restoration "+state.DiagnosticName()+": "+error.Message); }
+        }
+        // The 3D setter can write localPosition after anchoredPosition. That
+        // round trip subtracts the anchor reference and loses bits in XY.
+        // Finish with canonical anchored XY and keep exact verification.
+        static void RestoreAnchored(RectTransform rect,Vector3 anchored)
+        {
+            var local=rect.localPosition;
+            if(local.z!=anchored.z)
+                rect.localPosition=new Vector3(local.x,local.y,anchored.z);
+            rect.anchoredPosition=new Vector2(anchored.x,anchored.y);
         }
         void RestoreCameraRect(RectState state,RectTransform cameraRect)
         {
@@ -802,7 +839,7 @@ namespace Ugevr
             // local pose last; no changed local value is accepted as roundoff.
             try { NoteGuardedWrite(state,true); cameraRect.localRotation=state.LocalRotation; NoteGuardedWriteReturned(state,true); }
             catch (Exception error) { Conflict("final selected camera rect rotation "+state.DiagnosticName()+": "+error.Message); }
-            try { NoteGuardedWrite(state,true); cameraRect.anchoredPosition3D=state.AnchoredPosition; NoteGuardedWriteReturned(state,true); }
+            try { NoteGuardedWrite(state,true); RestoreAnchored(cameraRect,state.AnchoredPosition); NoteGuardedWriteReturned(state,true); }
             catch (Exception error) { Conflict("final selected camera rect anchored position "+state.DiagnosticName()+": "+error.Message); }
             ++SelectedCameraRectRestorations;
         }
@@ -1175,17 +1212,47 @@ namespace Ugevr
                 Exact(s.AnchoredPosition,ReadPositions(r,out local)) && Exact(s.LocalPosition,local) &&
                 Exact(s.LocalScale,r.localScale) && ExactUnit(s.LocalRotation,r.localRotation);
         }
+        // A portal's layout conversion can quantize an anchored coordinate
+        // even on the canonical write. Require corroborating local coordinates
+        // and exactly the same readback after the desktop rebuild. Never grant
+        // a tolerance to a change first observed during that rebuild.
+        const double AnchorRoundoffLimit = .0001;
+        static bool SameLayoutAxis(float anchor,float observed,float local,float actual)
+        {
+            double delta=(double)observed-anchor;
+            // Subtracting a large anchor reference can lose many ULPs near
+            // zero. Bound the absolute error in UI units instead. Local
+            // position still has its independent four-ULP requirement.
+            return Math.Abs(delta)<=AnchorRoundoffLimit &&
+                (actual==local || ((double)actual-local==delta && Math.Abs(delta)<=4*Math.Max(Ulp(local),Ulp(actual))));
+        }
+        bool RoundedAnchor(RectState state,Vector3 observed,Vector3 local,bool immediate)
+        {
+            if(!portalPanel || state==guardedCameraRect || state==guardedParentRect ||
+                state.Rect==camera.transform || observed.z!=state.AnchoredPosition.z ||
+                !SameLayoutAxis(state.AnchoredPosition.x,observed.x,state.LocalPosition.x,local.x) ||
+                !SameLayoutAxis(state.AnchoredPosition.y,observed.y,state.LocalPosition.y,local.y))
+                return false;
+            if(!immediate)
+                return roundedAnchors!=null && roundedAnchors.TryGetValue(state,out var saved) && Exact(saved,observed);
+            if(roundedAnchors==null) roundedAnchors=new Dictionary<RectState,Vector3>();
+            roundedAnchors.Add(state,observed);
+            return true;
+        }
         // Two verification passes over thousands of rectangles. Allocate the
         // diagnostic arrays and compute ULP bounds only when components differ.
-        void VerifyRect(RectState state,RectTransform rect)
+        void VerifyRect(RectState state,RectTransform rect,bool immediate=false)
         {
             Verify(state,"anchorMin",state.AnchorMin,rect.anchorMin);
             Verify(state,"anchorMax",state.AnchorMax,rect.anchorMax);
             Verify(state,"pivot",state.Pivot,rect.pivot);
             Verify(state,"sizeDelta",state.Size,rect.sizeDelta);
             Vector3 local;
-            Verify(state,"anchoredPosition3D",state.AnchoredPosition,ReadPositions(rect,out local));
-            Verify(state,"localPosition",state.LocalPosition,local,true);
+            var anchored=ReadPositions(rect,out local);
+            if(!Exact(anchored,state.AnchoredPosition))
+                Verify(state,"anchoredPosition3D",Values(state.AnchoredPosition),Values(anchored),
+                    absoluteTolerance:RoundedAnchor(state,anchored,local,immediate)?AnchorRoundoffLimit:0);
+            Verify(state,"localPosition",state.LocalPosition,local,4);
             Verify(state,"localScale",state.LocalScale,rect.localScale);
             Quaternion a=state.LocalRotation,b=rect.localRotation;
             if(ExactUnit(a,b)) return;
@@ -1196,9 +1263,9 @@ namespace Ugevr
         {
             if(!Exact(a,b)) Verify(state,field,Values(a),Values(b));
         }
-        void Verify(RectState state,string field,Vector3 a,Vector3 b,bool derivedPosition=false)
+        void Verify(RectState state,string field,Vector3 a,Vector3 b,int ulps=0)
         {
-            if(!Exact(a,b)) Verify(state,field,Values(a),Values(b),derivedPosition);
+            if(!Exact(a,b)) Verify(state,field,Values(a),Values(b),ulps);
         }
         static float[] Values(Vector2 value) { return new[]{value.x,value.y}; }
         static float[] Values(Vector3 value) { return new[]{value.x,value.y,value.z}; }
@@ -1215,7 +1282,7 @@ namespace Ugevr
             int exponent=(bits>>23)&255;
             return exponent==0?Math.Pow(2,-149):Math.Pow(2,exponent-127-23);
         }
-        void Verify(RectState state,string field,float[] expected,float[] observed,bool derivedPosition=false)
+        void Verify(RectState state,string field,float[] expected,float[] observed,int ulps=0,double absoluteTolerance=0)
         {
             bool mismatch=false,finite=true,accepted=true;double maximum=0,tolerance=0;
             for (int i=0;i<expected.Length;++i)
@@ -1223,7 +1290,7 @@ namespace Ugevr
                 mismatch|=expected[i]!=observed[i];
                 finite&=!Single.IsNaN(expected[i]) && !Single.IsInfinity(expected[i]) && !Single.IsNaN(observed[i]) && !Single.IsInfinity(observed[i]);
                 double componentDelta=Math.Abs((double)expected[i]-observed[i]);
-                double componentTolerance=derivedPosition?4*Math.Max(Ulp(expected[i]),Ulp(observed[i])):0;
+                double componentTolerance=ulps>0?ulps*Math.Max(Ulp(expected[i]),Ulp(observed[i])):absoluteTolerance;
                 maximum=Math.Max(maximum,componentDelta);tolerance=Math.Max(tolerance,componentTolerance);
                 accepted&=componentDelta<=componentTolerance;
             }

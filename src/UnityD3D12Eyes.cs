@@ -239,7 +239,7 @@ namespace Ugevr
         // Caller has retired the previous Unity producer, copy and runtime lease.
         internal bool Draw(Camera source, Xr.Prediction prediction, double units, bool retainTilt, bool enableWarp)
         {
-            token = selection.Select(CameraLifetime.DesktopCandidate(source) ? source : null);
+            token = selection.Select(CameraLifetime.DesktopCandidate(source, Portal != null) ? source : null);
             if (!selection.Valid(token)) return false;
             var pair = new OpenXRStereo(prediction);
             scale = units;
@@ -327,7 +327,7 @@ namespace Ugevr
         protected override bool PairCurrent(Camera source)
         {
             return running() && selection.Valid(token) &&
-                ReferenceEquals(selection.Current, source) && CameraLifetime.DesktopCandidate(source) &&
+                ReferenceEquals(selection.Current, source) && CameraLifetime.DesktopCandidate(source, Portal != null) &&
                 (source.clearFlags == CameraClearFlags.Skybox || source.clearFlags == CameraClearFlags.SolidColor) &&
                 (Pipeline == null ? ViewmodelPass.BuiltIn : Pipeline.Current) &&
                 OpenXREyeTarget.Current(left, right, handles, (int)Input.Width, (int)Input.Height, false);

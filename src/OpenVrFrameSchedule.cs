@@ -33,6 +33,7 @@ namespace Ugevr
         Stage stage;
         float started;
         bool spent;
+        bool firstSubmit = true;
         public ulong Generation { get; private set; } = 1;
         public ulong Frame { get; private set; }
         public long Camera { get; private set; }
@@ -44,7 +45,10 @@ namespace Ugevr
         public bool AwaitingPose => stage == Stage.Pose || Handoff;
         public bool CanAdvanceEarly => stage == Stage.Submit || stage == Stage.SubmitAndWait;
         public bool AwaitingSubmit => CanAdvanceEarly || stage == Stage.Mirror;
-        public bool Expired(float now) => !Idle && now - started > 5;
+        // Initial pipeline creation can keep the render thread busy for several
+        // seconds before its first submit event. Keep pose, handoff and drain
+        // deadlines short and never rearm this allowance on a target resize.
+        public bool Expired(float now) => !Idle && now - started > (firstSubmit && AwaitingSubmit ? 30 : 5);
 
         public void Restart()
         {
@@ -58,6 +62,7 @@ namespace Ugevr
         public bool BeginDrain(float now)
         {
             if (Draining) return false;
+            if (AwaitingSubmit) firstSubmit = false;
             ++Generation;
             ++Frame;
             stage = Stage.Drain;
@@ -123,12 +128,14 @@ namespace Ugevr
         public void CompleteSubmit()
         {
             if (!AwaitingSubmit) throw new InvalidOperationException("No pending OpenVR submission.");
+            firstSubmit = false;
             stage = stage == Stage.SubmitAndWait ? Stage.ReadyHandoff : Stage.Idle;
         }
 
         public void AbortSubmit()
         {
             if (!AwaitingSubmit) throw new InvalidOperationException("No pending OpenVR submission.");
+            firstSubmit = false;
             stage = Stage.Idle;
         }
 

@@ -67,11 +67,75 @@ static class OverlayPairPreparationChecks
             RenderChecks(check,false,true);RenderChecks(check,true,true);
             LazyFirstEyeShowsRisk(check);
             SnapshotReuse(check);
+            CoupledAnchorRestore(check);
+            PortalAnchorChecks(check);
             CanvasSettings(check);
             ContextSampling(check);
             FailureChecks(check,false);FailureChecks(check,true);ZeroAndAdmissionChecks(check);ClipChecks(check);
         }
         finally {Canvas.Instances.Clear();Canvas.ForceAction=null;Resources.Extras.Clear();LayerMask.Name=null;}
+    }
+    static void CoupledAnchorRestore(Action<bool,string> check)
+    {
+        Canvas.Instances.Clear();Canvas.ForceAction=null;
+        var camera=new Camera {nearClipPlane=.1f,farClipPlane=100};
+        var rect=Root();
+        rect.AnchorReference=new Vector3(24.6f,-24.6f,0);
+        rect.RoundTripLocalOn3DWrite=true;
+        var saved=new Vector3(2.3f,-2.3f,-4);
+        rect.anchoredPosition3D=saved;
+        check(rect.anchoredPosition3D.x!=saved.x && rect.anchoredPosition3D.y!=saved.y,
+            "Writing local Z last loses anchored XY precision in a coupled 3D setter");
+        rect.anchoredPosition=new Vector2(saved.x,saved.y);
+        Canvas.Instances.Add(new Canvas {Rects=new[]{rect},renderMode=RenderMode.ScreenSpaceOverlay});
+        var overlay=new OverlayCanvasScope(camera,1,2,false);
+        using(overlay)
+        {
+            overlay.SetCommonHead(new RigidPose(new Position(0,0,0),Orientation.Identity));
+            overlay.PrepareForPair();
+            rect.localPosition=new Vector3(4,5,6);
+        }
+        check(overlay.RestorationConflicts==0 && Exact(rect.anchoredPosition3D,saved),
+            "Restore local Z before writing canonical anchored XY");
+        rect.anchoredPosition=new Vector2(MathF.BitIncrement(saved.x),saved.y);
+        overlay.RebuildRestoredGeometry();
+        check(overlay.RestorationConflicts>0 && overlay.RestorationError.Contains("anchoredPosition3D"),
+            "A genuine one-ULP anchored change after restore still fails verification");
+    }
+    static void PortalAnchorChecks(Action<bool,string> check)
+    {
+        void Run(float reference,bool quantize,float localOffset,bool changeAfterRestore,bool accepted)
+        {
+            Canvas.Instances.Clear();Canvas.ForceAction=null;
+            var camera=new Camera {nearClipPlane=.1f,farClipPlane=100};
+            var rect=Root();
+            var child=Root();
+            rect.AnchorReference=new Vector3(reference,0,0);
+            rect.anchoredPosition=new Vector2(2.3f,0);
+            Canvas.Instances.Add(new Canvas {Rects=new[]{rect,child},renderMode=RenderMode.ScreenSpaceOverlay});
+            var overlay=new OverlayCanvasScope(camera,1,2,false,1.8,false,null,false,128,UiPanelClipping.None,
+                null,portalHeightMeters:1.0125);
+            using(overlay)
+            {
+                overlay.SetCommonHead(new RigidPose(new Position(0,0,0),Orientation.Identity));
+                overlay.PrepareForPair();
+                rect.localPosition=new Vector3(4,5,6);
+                rect.QuantizeAnchors=quantize;
+                rect.DerivedLocalReadOffset=new Vector3(localOffset,0,0);
+            }
+            if(changeAfterRestore) rect.anchoredPosition=new Vector2(MathF.BitDecrement(2.3f),0);
+            overlay.RebuildRestoredGeometry();
+            check(child.AnchoredWrites==0,"Unchanged portal descendants skip layout writes");
+            check((overlay.RestorationConflicts==0)==accepted,
+                "Portal tolerates only an immediate, corroborated and stable subpixel readback");
+            if(accepted) check(overlay.DerivedPositionRoundoff==2,"Both portal readback checks report roundoff");
+        }
+        Run(2,true,0,false,true);
+        Run(24.6f,true,0,false,true);
+        Run(64,true,0,false,true);
+        Run(16384,true,0,false,false);
+        Run(2,true,.00000048f,false,false);
+        Run(2,false,0,true,false);
     }
     static void CanvasSettings(Action<bool,string> check)
     {
