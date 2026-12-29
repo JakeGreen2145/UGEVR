@@ -530,6 +530,7 @@ namespace Ugevr
             }
             if (trimmed == "1" ||
                 String.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase) ||
                 String.Equals(trimmed, "on", StringComparison.OrdinalIgnoreCase) ||
                 String.Equals(trimmed, "always", StringComparison.OrdinalIgnoreCase))
             {
@@ -538,6 +539,7 @@ namespace Ugevr
             }
             if (trimmed == "0" ||
                 String.Equals(trimmed, "false", StringComparison.OrdinalIgnoreCase) ||
+                String.Equals(trimmed, "no", StringComparison.OrdinalIgnoreCase) ||
                 String.Equals(trimmed, "off", StringComparison.OrdinalIgnoreCase))
             {
                 mode = OpenXrSpaceWarpMode.Off;
@@ -574,42 +576,10 @@ namespace Ugevr
         // Unrecognized non-empty values fail closed to false.
         internal static bool Resolve(string configured, string envOverride, bool frameArm64)
         {
-            bool resolved;
-            if (TryResolveSetting(envOverride, frameArm64, out resolved)) return resolved;
-            if (TryResolveSetting(configured, frameArm64, out resolved)) return resolved;
-            return frameArm64;
-        }
-
-        static bool TryResolveSetting(string raw, bool autoValue, out bool resolved)
-        {
-            resolved = false;
-            if (String.IsNullOrEmpty(raw)) return false;
-            string trimmed = raw.Trim();
-            if (trimmed.Length == 0) return false;
-            if (String.Equals(trimmed, AutoSettingToken, StringComparison.OrdinalIgnoreCase))
-            {
-                resolved = autoValue;
-                return true;
-            }
-            if (trimmed == "1" ||
-                String.Equals(trimmed, "true", StringComparison.OrdinalIgnoreCase) ||
-                String.Equals(trimmed, "on", StringComparison.OrdinalIgnoreCase) ||
-                String.Equals(trimmed, "yes", StringComparison.OrdinalIgnoreCase))
-            {
-                resolved = true;
-                return true;
-            }
-            if (trimmed == "0" ||
-                String.Equals(trimmed, "false", StringComparison.OrdinalIgnoreCase) ||
-                String.Equals(trimmed, "off", StringComparison.OrdinalIgnoreCase) ||
-                String.Equals(trimmed, "no", StringComparison.OrdinalIgnoreCase))
-            {
-                resolved = false;
-                return true;
-            }
-            // Fail closed on unrecognized explicit values.
-            resolved = false;
-            return true;
+            // The legacy flag treats whitespace as absent and gates Auto on Frame.
+            var mode = ResolveMode(configured == null ? null : configured.Trim(),
+                envOverride == null ? null : envOverride.Trim());
+            return mode == OpenXrSpaceWarpMode.Always || (mode == OpenXrSpaceWarpMode.Auto && frameArm64);
         }
 
         // Evaluate the same transform as the rendered eyes at LOCAL identity.

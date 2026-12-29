@@ -8,6 +8,66 @@ static class ResolvedSessionChecks
     sealed class HDRenderPipelineAsset { }
     sealed class UniversalRenderPipelineAsset { }
 
+    static void CheckLaunchFeatures(SessionRoute route, Action<bool, string> assert)
+    {
+        var env = new Dictionary<string, string>();
+        var logs = new List<string>();
+        var session = new ResolvedSession(route,
+            (kind, arm) => UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Balanced, kind),
+            false, 0, key => env.GetValueOrDefault(key), logs.Add);
+        session.RefreshPipeline(() => null);
+        session.ReportVrs(true, false);
+        assert(!session.ExtendedPasses && session.VrsPassScope == FoveatedVrsPassScope.SafeExtended &&
+            session.Summary().Contains("ExtendedVrs=enabled"), "Safe passes count as extended without full-pass opt-in");
+
+        const string mesh = "UGEVR_HIDDEN_AREA_MESH";
+        foreach (var token in new[] { "1", "TRUE", " On " })
+        {
+            env[mesh] = token;
+            session.BindHiddenArea(false);
+            assert(session.HiddenArea, "Launch setting enables mesh for " + token);
+        }
+        foreach (var token in new[] { "0", "False", "OFF", "invalid", "yes" })
+        {
+            env[mesh] = token;
+            session.BindHiddenArea(true);
+            assert(!session.HiddenArea, "Disabled or malformed launch setting refuses mesh for " + token);
+        }
+        env[mesh] = "  ";
+        session.BindHiddenArea(true);
+        assert(session.HiddenArea, "Blank mesh setting defers to config");
+
+        const string sharpness = "UGEVR_DYNAMIC_RESOLUTION_SHARPNESS";
+        foreach (var token in new[] { "NaN", "Infinity", "-.01", "1.01", "invalid", "0,5" })
+        {
+            env[sharpness] = token;
+            assert(session.ResolveSharpness(.4f) == .4f, "Invalid sharpness preserves config for " + token);
+        }
+        foreach (float value in new[] { 0f, .82f, 1f })
+        {
+            env[sharpness] = value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            assert(session.ResolveSharpness(.4f) == value, "Invariant sharpness overrides config");
+        }
+
+        logs.Clear();
+        session.ReportBuiltInShadows(true, true, null);
+        session.ReportSpatialUpscaler(true, true, "Cas");
+        session.ReportSpatialUpscaler(true, true, "Cas");
+        assert(logs.Count == 2 && logs[0].Contains("feature=BuiltInShadows requested=1 effective=1") &&
+            logs[1].Contains("feature=SpatialUpscaler requested=1 effective=1") &&
+            session.Summary().Contains("BuiltInShadows=enabled SpatialUpscaler=Cas"),
+            "Active shadow reuse and spatial mode publish once");
+        session.ReportBuiltInShadows(true, false, "source_attachment_unverified");
+        session.ReportSpatialUpscaler(true, false, "cas_native_unavailable");
+        assert(session.Summary().Contains("BuiltInShadows=source_attachment_unverified SpatialUpscaler=cas_native_unavailable"),
+            "Refusals replace active outcomes");
+        session.ReportBuiltInShadows(false, false, null);
+        session.ReportSpatialUpscaler(false, false, null);
+        session.ReportPipeline(null);
+        assert(session.Summary().Contains("BuiltInShadows=off SpatialUpscaler=off SrpXrLayout="),
+            "Disabled features clear stale outcomes and layout reports independently");
+    }
+
     static void PipelineChanges(ResolvedSession session, Action<bool, string> assert)
     {
         object asset = new HDRenderPipelineAsset();
@@ -63,6 +123,7 @@ static class ResolvedSessionChecks
         ResolvedSession Resolve(SessionRoute target) => new ResolvedSession(target,
             (kind, arm) => UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Custom, kind, isFrameArm64: arm),
             true, .01f, key => values.GetValueOrDefault(key));
+        CheckLaunchFeatures(route, assert);
         var xr = Resolve(route);
         var vr = Resolve(new SessionRoute(new[] { "game" }));
         assert(!vr.EyeTracked && !vr.SpaceWarp(true, true, true) && xr.EyeTracked && xr.SpaceWarp(true, true, true) &&

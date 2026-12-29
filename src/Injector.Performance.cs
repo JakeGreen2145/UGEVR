@@ -39,11 +39,13 @@ public partial class Injector
         configuredUpscaler = dynamicUpscalerSetting.Value;
         configuredSharpness = DynamicResolutionUpscalerConfig.ClampSharpness(dynamicSharpnessSetting.Value);
         var options = resolved.Performance(configuredDynamicRaw);
+        if (!options.Dynamic.Enabled) resolved.ReportSpatialUpscaler(false, false, null);
         if (!options.Enabled) return;
         readPerformanceRefresh = options.TargetHz == 0 && !openXRRequested;
         performanceRefreshHz = 0;
         if (options.Dynamic.Enabled)
         {
+            float sharpness = resolved.ResolveSharpness(configuredSharpness);
             var presetUpscaler = DynamicResolutionUpscaler.Auto;
             ResolvePresetUpscaler(ref presetUpscaler);
             var effectiveConfiguredUpscaler = configuredUpscaler == DynamicResolutionUpscaler.Auto &&
@@ -65,7 +67,7 @@ public partial class Injector
             if (predicted)
             {
                 dynamicEyes = new DynamicEyeTargets(options.Dynamic, 16, AllocateOpenXrTargets, DestroyPrivateTargets,
-                    requestedUpscaler, configuredSharpness, nativeUpscaler, admission);
+                    requestedUpscaler, sharpness, nativeUpscaler, admission);
             }
             else
             {
@@ -73,8 +75,9 @@ public partial class Injector
                 int bytes = 16 + (overlaySettings.CaptureBeforeUi ? 8 : 0) +
                     (overlaySettings.CaptureUncroppedUi ? 8 : 0) + (captureOpaqueLeft ? 4 : 0);
                 dynamicEyes = new DynamicEyeTargets(options.Dynamic, bytes, AllocateTargets, DestroyPrivateTargets,
-                    requestedUpscaler, configuredSharpness, nativeUpscaler, admission);
+                    requestedUpscaler, sharpness, nativeUpscaler, admission);
             }
+            ReportSpatialUpscaler();
             Logger.LogInfo("VR_DYNRES_UPSCALER requested=" + dynamicEyes.RequestedUpscaler +
                 " effective=" + dynamicEyes.EffectiveUpscaler +
                 " sharpness=" + dynamicEyes.Sharpness.ToString("0.##", System.Globalization.CultureInfo.InvariantCulture) +
@@ -127,11 +130,22 @@ public partial class Injector
         return context;
     }
 
+    void ReportSpatialUpscaler()
+    {
+        bool requested = dynamicEyes.RequestedUpscaler != DynamicResolutionUpscaler.Bilinear;
+        bool active = dynamicEyes.EffectiveUpscaler != DynamicResolutionUpscaler.Bilinear;
+        resolved.ReportSpatialUpscaler(requested, active,
+            active ? dynamicEyes.EffectiveUpscaler.ToString() : dynamicEyes.UpscalerReason);
+    }
+
     void RefreshDynamicAdmission()
     {
         if (dynamicEyes == null) return;
         var admission = BuildSubRectAdmissionContext(dynamicEyes.HasNativeUpscaler);
-        if (dynamicEyes.UpdateAdmission(admission))
+        string previousReason = dynamicEyes.UpscalerReason;
+        bool changed = dynamicEyes.UpdateAdmission(admission);
+        if (changed || previousReason != dynamicEyes.UpscalerReason) ReportSpatialUpscaler();
+        if (changed)
         {
             if (!dynamicEyes.IsSubRectMode) ResetOpenVrEyeTextureBounds();
             Logger.LogInfo("VR_DYNRES_UPSCALER transition requested=" + dynamicEyes.RequestedUpscaler +
@@ -232,6 +246,8 @@ public partial class Injector
 
     void DisableDynamicEyes(string reason)
     {
+        resolved.ReportSpatialUpscaler(dynamicEyes != null &&
+            dynamicEyes.RequestedUpscaler != DynamicResolutionUpscaler.Bilinear, false, "target_unavailable");
         resolved.Record(SessionFeature.DynamicResolution, true, false, "target_unavailable");
         Logger.LogWarning("VR_PERFORMANCE falling back to base eye targets: " + reason);
         DisposePerformancePresets();

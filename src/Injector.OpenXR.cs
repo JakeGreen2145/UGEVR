@@ -151,12 +151,7 @@ public partial class Injector
         openXR.HiddenArea = BindHiddenArea();
         StartOpenXRServices();
 #if UGEVR_OPENXR_DEPTH
-        if (!openXR.WarpRequested)
-        {
-            loggedOpenXrWarpState = -2;
-            Logger.LogInfo("OPENXR_SPACEWARP route=d3d11 requested=0 runtimeEnabled=0 active=0");
-        }
-        else loggedOpenXrWarpState = -1;
+        loggedOpenXrWarpState = -1;
 #endif
         Logger.LogInfo("OpenXR D3D11 selected. Pipeline=" + (pipeline == null ? "Built-in" : "SRP") + ".");
         PublishFrameStatus(false, null, false);
