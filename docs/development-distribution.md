@@ -80,7 +80,7 @@ No Frame Testbench executable, dependency or code is included. It remains an ext
 
 ## Extracted session operation
 
-Open `controller/UGEVR.Frontend.exe` to review and launch a compatible Mono game from the [desktop library](console-frontend.md#desktop-library). Keep the extracted package in place through game exit and cleanup. The same executable accepts the console commands.
+Open `controller/UGEVR.Frontend.exe` to review and launch a compatible Mono game from the [desktop library](console-frontend.md#desktop-library). Keep the extracted package in place through game exit and cleanup. Use the adjacent `UGEVR.Frontend.Cli.exe` for console commands.
 
 The desktop session bar saves **Spectator mode** in the selected game's personal profile. Restart the game to apply it. While the window is following a session or after that session ends, **Export support bundle** lets you choose a local ZIP destination. It contains up to 128 timeline transitions and the last recorded eye dimensions and per-eye submission results when present. The report marks unavailable timing and submission data. Logs, captures, paths, saves and camera identifiers stay local. Open the ZIP to review it before sharing.
 

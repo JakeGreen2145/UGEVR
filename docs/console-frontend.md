@@ -1,10 +1,12 @@
 # UGEVR desktop and console frontend
 
-Build the frontend with the .NET 10 SDK on Windows or Linux. The same executable handles desktop and console commands. Use absolute paths for player executables and session directories.
+Build the frontend with the .NET 10 SDK on Windows or Linux. The desktop and console share one frontend. Use absolute paths for player executables and session directories.
 
 ## Desktop library
 
 Run UGEVR.Frontend with no arguments or with `app`. The launcher opens the [desktop interface](user-guide.md) in an app window or the default browser. It listens on loopback and prints a private URL with a per-process token. Use `app --no-open` to start it without opening a window. Choose **Quit** to stop the host.
+
+On Windows, open `UGEVR.Frontend.exe` for the desktop window. Use the adjacent `UGEVR.Frontend.Cli.exe` for commands and scripts so the shell waits for completion and displays output.
 
 Use `--steam-root DIR` or `UGEVR_STEAM_ROOT` for another Steam installation. Discovery reads local manifests and looks for a unique executable with UnityPlayer.dll and a matching *_Data directory. Selecting a detected executable already in the library preserves its game profile. Discovery alone does not establish runtime support.
 
@@ -25,7 +27,7 @@ For a v2 ZIP, `import-profile` lists executable component paths, byte counts and
 
 After explicitly selecting the Lua component, use `request-lua-component --storage-root PATH --game-id ID --build-sha256 HASH --profile-id GUID --archive PATH.zip --host-id HASH` for an approved controlled host. Review the exact host, package, and Lua digests and type `ISSUE LUA REQUEST` to receive one request ID. Give it to that host through its manual approval prompt. The console only issues the request. See [controlled Lua host requests](profile-packages.md#issue-one-request-to-a-controlled-lua-host).
 
-In a source checkout set `$ui` to `frontend/UGEVR.Frontend/bin/Release/net10.0/UGEVR.Frontend.exe`.
+In a source checkout set `$ui` to `frontend/UGEVR.Frontend/bin/Release/net10.0/UGEVR.Frontend.Cli.exe`.
 
 ```powershell
 $scope = @('--storage-root', 'C:\VR\player', '--game-id', 'steam:383870', '--archive', 'C:\VR\components.zip')
@@ -44,11 +46,11 @@ Use [select-object](object-authoring.md#select-a-camera-object-from-the-desktop)
 
 ## Read-only views
 
-In an extracted development package use `controller/UGEVR.Frontend.exe`. For [optional persistent installation](persistent-installation.md) use the separate maintenance script. The following build commands are for a source checkout.
+In an extracted development package use `controller/UGEVR.Frontend.Cli.exe`. For [optional persistent installation](persistent-installation.md) use the separate maintenance script. The following build commands are for a source checkout.
 
 ```powershell
 dotnet build frontend/UGEVR.Frontend -c Release
-$ui = 'frontend/UGEVR.Frontend/bin/Release/net10.0/UGEVR.Frontend.exe'
+$ui = 'frontend/UGEVR.Frontend/bin/Release/net10.0/UGEVR.Frontend.Cli.exe'
 & $ui inspect 'X:\Games\Example\Example.exe'
 & $ui session 'X:\Sessions\Example'
 ```
@@ -70,7 +72,7 @@ Press **R** and Enter to compare consecutive running samples. **Since refresh** 
 From an extracted [development package](development-distribution.md), choose a clean game copy and a fresh session directory outside the game. Review the executable, loader evidence, deployment paths and any explicit replacements. The console shows the number of game arguments without echoing their contents.
 
 ```powershell
-./controller/UGEVR.Frontend.exe launch `
+./controller/UGEVR.Frontend.Cli.exe launch `
     --exe 'C:\Games\Example\Example.exe' `
     --game-root 'C:\Games\Example' `
     --session-dir 'C:\UGEVR\sessions\example-new' `
