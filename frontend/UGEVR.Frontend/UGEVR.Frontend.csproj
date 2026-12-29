@@ -10,6 +10,26 @@
     <TargetFramework>net10.0-windows</TargetFramework>
     <UseWindowsForms>true</UseWindowsForms>
   </PropertyGroup>
+  <!-- Both Windows launchers run the same assembly. Shells wait for the console
+       host and receive its exit code even when output is not redirected. -->
+  <Target Name="IncludeDesktopConsoleHost" BeforeTargets="AssignTargetPaths"
+          Condition="'$(UgevrDesktop)' == 'true' and '$(UseAppHost)' == 'true'">
+    <ItemGroup>
+      <None Include="$(IntermediateOutputPath)$(AssemblyName).Cli.exe" TargetPath="$(AssemblyName).Cli.exe"
+            CopyToOutputDirectory="PreserveNewest" CopyToPublishDirectory="PreserveNewest" />
+      <FileWrites Include="$(IntermediateOutputPath)$(AssemblyName).Cli.exe" />
+    </ItemGroup>
+  </Target>
+  <Target Name="CreateDesktopConsoleHost" AfterTargets="_CreateAppHost"
+          Condition="'$(UgevrDesktop)' == 'true' and '$(UseAppHost)' == 'true' and '$(AppHostSourcePath)' != ''"
+          Inputs="@(IntermediateAssembly);$(AppHostSourcePath)"
+          Outputs="$(IntermediateOutputPath)$(AssemblyName).Cli.exe">
+    <CreateAppHost AppHostSourcePath="$(AppHostSourcePath)"
+                   AppHostDestinationPath="$(IntermediateOutputPath)$(AssemblyName).Cli.exe"
+                   AppBinaryName="$(AssemblyName)$(TargetExt)"
+                   IntermediateAssembly="@(IntermediateAssembly->'%(FullPath)')"
+                   WindowsGraphicalUserInterface="false" />
+  </Target>
   <ItemGroup>
     <ProjectReference Include="../../controller/UGEVR.Controller/UGEVR.Controller.csproj" />
     <Compile Include="../../controller/UGEVR.Controller/Protocol.cs" Link="Protocol.cs" />

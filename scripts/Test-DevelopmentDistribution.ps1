@@ -168,7 +168,8 @@ try {
     $null=& $deploy -Operation Restore -GameRoot $game -SessionDirectory $session
     Assert (@(Get-ChildItem -LiteralPath $game -Force).Count -eq 1 -and [IO.File]::ReadAllText((Join-Path $game 'save.fixture')) -eq 'preserved') 'Extracted deployment did not restore the fixture.'
 
-    $frontend=Join-Path $extracted 'controller/UGEVR.Frontend.exe'
+    & (Join-Path $repo 'tests/Test-DesktopConsole.ps1') -ControllerDirectory (Join-Path $extracted 'controller')
+    $frontend=Join-Path $extracted 'controller/UGEVR.Frontend.Cli.exe'
     $frontendRuntime=Get-Content -Raw -LiteralPath (Join-Path $extracted 'controller/UGEVR.Frontend.runtimeconfig.json') | ConvertFrom-Json
     Assert ($frontendRuntime.runtimeOptions.frameworks.name -contains 'Microsoft.WindowsDesktop.App') 'The packaged frontend must include the desktop library.'
     & dotnet run --project (Join-Path $repo 'tests/DesktopLaunchVerification') -c Release -- (Join-Path $extracted 'controller')

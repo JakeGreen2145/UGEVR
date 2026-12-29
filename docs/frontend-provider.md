@@ -8,7 +8,7 @@ new launch. File inspection supplies a preflight result. It establishes neither
 loader compatibility nor runtime readiness.
 
 ```powershell
-$ui = './controller/UGEVR.Frontend.exe'
+$ui = './controller/UGEVR.Frontend.Cli.exe'
 & $ui launch --prepared true --provider-exe 'C:\Tools\CooperativeLauncher.exe' `
     --exe 'C:\Games\Example\Example.exe' --session-dir 'C:\UGEVR\sessions\cooperative-1' `
     --timeout-seconds 45 --wait-for-render true

@@ -163,6 +163,7 @@ static class DesktopLaunchLifecycle
         using var save = Process.Start(start)!;
         await save.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(10));
         Check(save.ExitCode == 0, "stage a saved live change on the running game");
+        ButtonNamed(library, "Profiles").PerformClick();
         library.BeginInvoke(ButtonNamed(library, "Edit profile").PerformClick);
         await Until(library, () => library.OwnedForms.Length == 1, "open profile editor");
         var editor = library.OwnedForms.Single();
@@ -184,8 +185,9 @@ static class DesktopLaunchLifecycle
                 else
                 {
                     var sample = FlatYaml.Read(Path.Combine(directory, "injector-status.yaml"));
-                    Check((HasLabel(editor, "Injector acknowledged the saved changes at revision 1") ||
-                           Controls(editor).OfType<TextBox>().Any(t => t.Visible && t.Text.Contains("Injector acknowledged the saved changes at revision 1"))) &&
+                    const string acknowledgement = "Injector acknowledged live changes at revision 1.";
+                    Check((HasLabel(editor, acknowledgement) ||
+                           Controls(editor).OfType<TextBox>().Any(t => t.Visible && t.Text.Contains(acknowledgement))) &&
                         sample["acknowledged_revision"] == "1" && sample["tracking_revision"] == "1" &&
                         sample["Tracking_UnitsPerMeter"] == "2" && sample["live_Tracking_UnitsPerMeter"] == "3",
                         "the injector acknowledged the approved value exactly once");
@@ -193,6 +195,7 @@ static class DesktopLaunchLifecycle
             }
         }
         finally { editor.Close(); }
+        ButtonNamed(library, "Play").PerformClick();
     }
 
     static string[] Inventory(string root) => Directory.EnumerateFileSystemEntries(root, "*", SearchOption.AllDirectories)

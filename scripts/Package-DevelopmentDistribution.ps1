@@ -126,7 +126,7 @@ if($DisableBepInExDiskLog) { $loaderConfig=$loaderConfig.Replace('Enabled = true
 foreach($item in Get-ChildItem -LiteralPath $published -File) {
     if($item.Extension -in '.exe','.dll','.json') { Copy-Item -LiteralPath $item.FullName -Destination (Join-Path $package 'controller') }
 }
-foreach($name in 'UGEVR.Frontend.exe','UGEVR.Frontend.dll','UGEVR.Frontend.deps.json','UGEVR.Frontend.runtimeconfig.json') {
+foreach($name in 'UGEVR.Frontend.exe','UGEVR.Frontend.Cli.exe','UGEVR.Frontend.dll','UGEVR.Frontend.deps.json','UGEVR.Frontend.runtimeconfig.json') {
     Copy-Item -LiteralPath (Join-Path $frontend $name) -Destination (Join-Path $package 'controller')
 }
 if ($IncludeSymbols) {
@@ -157,6 +157,7 @@ $instructions=@(
     'Requirements: Windows x64, .NET 10 Desktop Runtime, PowerShell 7 on PATH, compatible',
     'Mono or IL2CPP Unity game, Visual C++ runtime, D3D11 and a configured OpenVR runtime.','',
     'Open controller/UGEVR.Frontend.exe for the game library and per-launch setup.',
+    'Use controller/UGEVR.Frontend.Cli.exe for console commands.',
     'Optional installation is described in docs/persistent-installation.md.',
     'Use controller/UGEVR.Controller.exe. Pass payload/ as --distribution-root and',
     'scripts/Deploy-Session.ps1 as --deployment-script for Mono. For IL2CPP use',

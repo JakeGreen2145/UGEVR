@@ -172,6 +172,7 @@ try {
         "UGEVR $Version", '',
         '1. Extract the whole ZIP to a folder outside your game directory.',
         '2. Start controller\UGEVR.Frontend.exe and select your Unity game.',
+        '   For console commands, run controller\UGEVR.Frontend.Cli.exe.',
         '3. Review the launch and keep this folder in place until the game exits.', '',
         'Windows x64, the Visual C++ runtime, and a compatible VR runtime are required.',
         $runtimeInstructions, '',

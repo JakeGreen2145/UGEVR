@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Reflection;
 using System.Runtime.InteropServices;
+using System.Threading.Channels;
 using UGEVR.Controller;
 using UGEVR.Frontend;
 using Frontend = UGEVR.Frontend.Program;
@@ -35,6 +36,7 @@ static class DesktopFormsSmoke
                 Environment.SetEnvironmentVariable("UGEVR_FRONTEND_HOME", preferences);
                 if (args is [] or ["--library-only"])
                 {
+                    await ExerciseStoreDiscovery(Path.Combine(root.FullName, "stores"), exe);
                     await ExerciseLibraryReturn(Path.Combine(root.FullName, "return"));
                     if (args.Length > 0) return;
                 }
@@ -102,6 +104,47 @@ static class DesktopFormsSmoke
             ? "PASS desktop profile edit identity, switching, and saved-state explanations"
             : "PASS WinForms STA layout, keyboard launch and focus restoration, help, artwork and disposal");
         return 0;
+    }
+
+    static async Task ExerciseStoreDiscovery(string root, string exe)
+    {
+        var steam = Channel.CreateUnbounded<SteamUnityGame>();
+        string manifests = Directory.CreateDirectory(Path.Combine(root, "Epic")).FullName;
+        File.WriteAllText(Path.Combine(manifests, "fixture.item"), System.Text.Json.JsonSerializer.Serialize(new
+        {
+            AppName = "fixture", DisplayName = "Epic fixture",
+            InstallLocation = Path.GetDirectoryName(exe), LaunchExecutable = Path.GetFileName(exe)
+        }));
+        var previous = Environment.GetEnvironmentVariable("UGEVR_EPIC_MANIFESTS");
+        Environment.SetEnvironmentVariable("UGEVR_EPIC_MANIFESTS", manifests);
+        try
+        {
+            string gog = Path.Combine(Path.GetDirectoryName(exe)!, "..", "Missing");
+            using var form = new Frontend.DesktopLibrary(root, (_, _, _) => throw new InvalidOperationException(),
+                _ => steam.Reader, StoreGameDiscovery.DiscoverEpic,
+                () => StoreGameDiscovery.DiscoverGog([new(Path.GetFullPath(gog), "123", "GOG fixture")]),
+                () => [new("assigned:" + Guid.NewGuid(), "Xbox fixture", Path.Combine(root, "Xbox.exe"), "Xbox")]);
+            form.Show();
+            IEnumerable<DesktopGameTile> Tiles() => Descendants(form).OfType<DesktopGameTile>();
+            await Until(() => Tiles().Any(t => t.Store == "Epic") && Tiles().Any(t => t.Store == "GOG") &&
+                Tiles().Any(t => t.Store == "Xbox"), "other stores while Steam is pending with a custom root");
+            var tile = Tiles().Single(t => t.Store == "Epic");
+            Check(tile.Visible, "Epic is selectable before Steam finishes");
+            steam.Writer.TryWrite(new SteamUnityGame(100, "Steam fixture", exe, root));
+            steam.Writer.Complete();
+            await Until(() => tile.Store == "Steam", "late Steam match takes precedence");
+            Check(Tiles().Count() == 3 && tile.Text == "Steam fixture", "one tile per executable");
+            tile.PerformClick();
+            var library = new DesktopLibraryStore(Path.Combine(root, "Frontend", "library.json"));
+            Check(library.Read().Games.Single() is { GameId: "steam:100", Store: null },
+                "selection uses the winning identity without a stale Epic label");
+            Console.WriteLine("PASS independent storefront scans, custom Steam root and late Steam precedence");
+        }
+        finally
+        {
+            steam.Writer.TryComplete();
+            Environment.SetEnvironmentVariable("UGEVR_EPIC_MANIFESTS", previous);
+        }
     }
 
     static async Task ExerciseLibraryReturn(string root)
