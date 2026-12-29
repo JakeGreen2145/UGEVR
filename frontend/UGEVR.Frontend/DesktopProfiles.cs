@@ -13,6 +13,7 @@ internal static partial class Program
         {
             public override string ToString() => Label;
         }
+        LaunchChoice? activeLaunchChoice;
 
         void LoadChoices(ProfileStore store, ProfileResolution saved)
         {
@@ -37,9 +38,19 @@ internal static partial class Program
 
         async Task SelectLaunchProfile()
         {
-            if (busy || selected is not { } game || profile == null || !launchProfile.Enabled ||
-                launchProfile.SelectedItem is not LaunchChoice choice ||
-                choice.Target == profile.Metadata.GetValueOrDefault("shared_alternate", "default")) return;
+            if (busy || selected is not { } game || activeLaunchChoice == null || !launchProfile.Enabled) return;
+            if (launchProfile.SelectedItem is string)
+            {
+                // Restore the real selection before opening the editor. The action
+                // is never a profile and must not replace the current launch choice.
+                launchProfile.SelectedItem = activeLaunchChoice;
+                BeginInvoke(() =>
+                {
+                    if (!IsDisposed && selected == game && launchProfile.Enabled) EditSelectedProfile();
+                });
+                return;
+            }
+            if (launchProfile.SelectedItem is not LaunchChoice choice || choice == activeLaunchChoice) return;
             busy = true;
             add.Enabled = false;
             RefreshLaunchActions();

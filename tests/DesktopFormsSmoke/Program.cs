@@ -33,6 +33,11 @@ static class DesktopFormsSmoke
                 var preferences = Path.Combine(root.FullName, "preferences");
                 Directory.CreateDirectory(preferences);
                 Environment.SetEnvironmentVariable("UGEVR_FRONTEND_HOME", preferences);
+                if (args is [] or ["--library-only"])
+                {
+                    await ExerciseLibraryReturn(Path.Combine(root.FullName, "return"));
+                    if (args.Length > 0) return;
+                }
                 if (args is ["--cancelled-vr-only"])
                 {
                     ExerciseCancelledVrRecovery(root.FullName);
@@ -97,6 +102,43 @@ static class DesktopFormsSmoke
             ? "PASS desktop profile edit identity, switching, and saved-state explanations"
             : "PASS WinForms STA layout, keyboard launch and focus restoration, help, artwork and disposal");
         return 0;
+    }
+
+    static async Task ExerciseLibraryReturn(string root)
+    {
+        var library = new DesktopLibraryStore(Path.Combine(root, "Frontend", "library.json"));
+        for (int i = 0; i < 30; i++)
+            library.Select(Path.Combine(root, $"Puzzle {i}.exe"), true);
+        using var form = new Frontend.DesktopLibrary(root);
+        form.Show();
+        await Until(() => Descendants(form).OfType<DesktopGameTile>().Any(t => t.Text == "Artwork"), "Steam discovery");
+        var search = Descendants(form).OfType<TextBox>().Single(box => box.AccessibleName == "Search games");
+        search.Text = "puz";
+        Click(form, "Manual");
+        var tile = Descendants(form).OfType<DesktopGameTile>().Single(t => t.Text == "Puzzle 13");
+        var grid = (FlowLayoutPanel)tile.Parent!;
+        grid.AutoScrollPosition = new Point(0, tile.Top - 35);
+        int scroll = grid.AutoScrollPosition.Y;
+        Check(scroll < 0 && tile.Focus(), "library scroll fixture has a visible game below the first row");
+        tile.PerformClick();
+        var picker = Descendants(form).OfType<ComboBox>().Single(box => box.AccessibleName == "Launch profile");
+        Check(picker.Enabled && picker.Items.Count == 2 && picker.Items[1] is "Edit profile…",
+            "a single launch profile has an actionable editor entry");
+        picker.DroppedDown = true;
+        Check(picker.DroppedDown, "single-profile picker opens");
+        picker.SelectedIndex = 1;
+        SendMessage(picker.Handle, 0x0100, (nint)Keys.Escape, 1);
+        Check(!picker.DroppedDown && picker.SelectedIndex == 0, "Escape restores the saved launch profile");
+        Click(form, "Profiles");
+        Click(form, "← Back to library");
+        await Task.Yield();
+        Check(tile.Focused && grid.AutoScrollPosition.Y == scroll && search.Text == "puz" &&
+            Descendants(form).OfType<Button>().Single(b => b.Text == "Manual").AccessibleDescription == "Selected filter",
+            "Back restores the same scroll offset, focused game, filter and search from Profiles");
+        Click(form, "Play");
+        Click(form, "← Back to library");
+        Check(grid.AutoScrollPosition.Y == scroll && tile.Focused, "Back from Play restores the scrolled library");
+        Console.WriteLine("PASS scrolled library return from Play and Profiles");
     }
 
     static async Task ExerciseAgentStudio(Form owner, string root)
@@ -181,7 +223,9 @@ static class DesktopFormsSmoke
             Check(help.GetToolTip(picker) == "" && help.GetToolTip(turn)!.Length > 0 && help.GetToolTip(move)!.Length > 0,
                 "only the individual comfort settings have help");
             await Until(() => controls.OfType<Label>().Any(c => c.Text.Contains("Needs attention")), "unsupported route");
-            Check(!turn.Enabled && !move.Enabled, "unsupported routes cannot edit comfort");
+            Check(!turn.Enabled && !move.Enabled && !turn.Visible && !move.Visible &&
+                controls.OfType<Label>().Count(label => label.Visible && label.Text == "Game controls input") == 2,
+                "unsupported routes show why the game controls input instead of inert dropdowns");
             using var supported = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new
             {
                 evidence_complete = true, selected_executable = new { sha256 = build },
@@ -189,13 +233,19 @@ static class DesktopFormsSmoke
                 loader = new { product = new { state = "absent" } }
             }));
             form.PresentInspection(supported.RootElement);
-            Check(turn.Enabled && move.Enabled, "motion route enables comfort settings");
+            foreach (var box in new[] { turn, move, Choice("Spectator mode"), picker })
+            {
+                Check(box.Visible && box.Enabled, $"{box.AccessibleName} is available on the motion route");
+                box.DroppedDown = true;
+                Check(box.DroppedDown, $"{box.AccessibleName} opens");
+                box.DroppedDown = false;
+            }
             Choose(turn, turn.Items.IndexOf("Snap"));
             Choose(move, move.Items.IndexOf("Left controller"));
             var saved = store.Resolve(null, build);
             Check(saved.Values["Motion.Turn"].Value == "snap" && saved.Values["Motion.Movement"].Value == "left",
                 "comfort saves real controller settings");
-            Check(picker.Enabled && picker.Items.Count == 2, "alternate launch profile available");
+            Check(picker.Enabled && picker.Items.Count == 3, "alternate launch profile and editor available");
             foreach (bool accept in new[] { false, true })
             {
                 bool reviewed = false;
@@ -584,7 +634,8 @@ static class DesktopFormsSmoke
         var buttons = Descendants(form).OfType<Button>().ToArray();
         var tile = buttons.Single(button => button.Text == "Artwork");
         var image = (Bitmap)tile.Image!;
-        Check(image.Width is > 0 and <= 72 && image.Height is > 0 and <= 78, "artwork is bounded");
+        Check(image.Width is > 0 and <= 300 && image.Height is > 0 and <= 450 && tile.Height == tile.Width * 3 / 2,
+            "bounded artwork fills a portrait tile");
         foreach (var fallback in buttons.Where(button => button.Text is "Missing" or "Corrupt"))
             Check(fallback is DesktopGameTile { Store: "Steam", Image: null } && fallback.BackColor == DesktopTheme.Card,
                 "fallback retains a themed card and Steam chip without changing the button label");
@@ -595,6 +646,17 @@ static class DesktopFormsSmoke
         SendMessage(tile.Handle, 0x0101, (nint)Keys.Space, unchecked((nint)0xC0000001));
         var launch = buttons.Single(button => button.Text == "Launch in VR");
         Check(reviews == 0 && launch.Visible && launch.Focused, "tile opens Play and focuses launch without starting a review");
+        var banner = Descendants(form).OfType<DesktopBanner>().Single();
+        await Until(() => banner.Artwork is { Width: 620, Height: 200 }, "dedicated game banner");
+        var hero = banner.Artwork!;
+        int invalidations = 0;
+        void TrackPaint(object? sender, InvalidateEventArgs args) => invalidations++;
+        banner.Invalidated += TrackPaint;
+        var refresh = form.GetType().GetMethod("RefreshSession", BindingFlags.Instance | BindingFlags.NonPublic)!;
+        await (Task)refresh.Invoke(form, null)!;
+        await (Task)refresh.Invoke(form, null)!;
+        banner.Invalidated -= TrackPaint;
+        Check(invalidations == 0, "idle session refreshes leave the banner intact");
         Click(form, "Details");
         var details = Descendants(form).OfType<TextBox>().Single(box => box.AccessibleName == "Technical details");
         Check(details.Visible && details.Text.Contains(executable), "Details discloses the selected executable");
@@ -610,7 +672,7 @@ static class DesktopFormsSmoke
         Check(Frontend.DesktopProfiles.Operations.All(name => buttons.Any(button => button.Text == name && button.Visible)),
             "all package commands are available from Profiles");
         Click(form, "Play");
-        Click(form, "Switch game");
+        Click(form, "← Back to library");
         Check(tile.Focused, "returning to Library restores focus to the selected game");
         var search = Descendants(form).OfType<TextBox>().Single(box => box.AccessibleName == "Search games");
         search.Text = "ART";
@@ -638,6 +700,8 @@ static class DesktopFormsSmoke
         }
         form.Close();
         form.Dispose();
+        try { _ = hero.GetPixel(0, 0); throw new InvalidOperationException("Banner remained readable after disposal."); }
+        catch (ArgumentException) { }
         try { _ = image.GetPixel(0, 0); }
         catch (ArgumentException) { return; }
         throw new InvalidOperationException("Tile bitmap is still readable after library disposal.");
@@ -1082,8 +1146,10 @@ static class DesktopFormsSmoke
                 $"\"AppState\" {{ \"appid\" \"{id}\" \"name\" \"{name}\" \"installdir\" \"{name}\" \"StateFlags\" \"4\" }}");
             if (id == 100) first = exe;
         }
-        using var bitmap = new Bitmap(80, 40);
+        using var bitmap = new Bitmap(200, 300);
         bitmap.Save(Path.Combine(cache, "100_library_600x900.jpg"), System.Drawing.Imaging.ImageFormat.Jpeg);
+        using var hero = new Bitmap(620, 200);
+        hero.Save(Path.Combine(cache, "100_library_hero.jpg"), System.Drawing.Imaging.ImageFormat.Jpeg);
         File.WriteAllText(Path.Combine(cache, "102_library_600x900.jpg"), "Corrupt JPEG");
         return first;
     }

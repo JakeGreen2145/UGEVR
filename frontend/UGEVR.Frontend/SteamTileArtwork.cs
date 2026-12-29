@@ -10,16 +10,44 @@ namespace UGEVR.Frontend;
 internal static class SteamTileArtwork
 {
     const int MaximumBytes = 4 * 1024 * 1024, MaximumDimension = 2048;
-    internal static Bitmap? Load(SteamUnityGame game)
+    internal static Bitmap? Load(SteamUnityGame game) =>
+        Load(game, 300, 450, ["library_600x900.jpg", "library_capsule.jpg", "library_header.jpg", "header.jpg"]);
+
+    internal static Bitmap? LoadBanner(SteamUnityGame game) =>
+        Load(game, 1920, 720, ["library_hero.jpg", "library_header.jpg", "header.jpg"]);
+
+    static IEnumerable<string> Candidates(SteamUnityGame game, string[] names)
     {
         var id = game.AppId.ToString(CultureInfo.InvariantCulture);
         var folder = Path.Combine(game.ArtworkRoot, id);
-        foreach (var path in new[] {
-            Path.Combine(game.ArtworkRoot, id + "_library_600x900.jpg"),
-            Path.Combine(folder, "library_600x900.jpg"),
-            Path.Combine(game.ArtworkRoot, id + "_header.jpg"),
-            Path.Combine(folder, "header.jpg")
-        })
+        string[]? hashes = null;
+        foreach (var name in names)
+        {
+            yield return Path.Combine(folder, name);
+            yield return Path.Combine(game.ArtworkRoot, id + "_" + name);
+            // Recent Steam clients keep each asset under a separate content hash.
+            hashes ??= AssetFolders(folder);
+            foreach (var hash in hashes) yield return Path.Combine(hash, name);
+        }
+    }
+
+    static string[] AssetFolders(string folder)
+    {
+        try
+        {
+            if (!Directory.Exists(folder)) return [];
+            ProfileStore.CheckPath(folder);
+            return new DirectoryInfo(folder).EnumerateDirectories().Take(32)
+                .Where(dir => dir.Name.Length == 40 && dir.Name.All(char.IsAsciiHexDigit) &&
+                    !dir.Attributes.HasFlag(FileAttributes.ReparsePoint))
+                .Select(dir => dir.FullName).ToArray();
+        }
+        catch (Exception error) when (SteamGameDiscovery.Unavailable(error)) { return []; }
+    }
+
+    static Bitmap? Load(SteamUnityGame game, int maxWidth, int maxHeight, string[] names)
+    {
+        foreach (var path in Candidates(game, names))
         {
             try
             {
@@ -33,7 +61,7 @@ internal static class SteamTileArtwork
                 using var input = new MemoryStream(bytes, writable: false);
                 using var image = Image.FromStream(input, useEmbeddedColorManagement: false, validateImageData: true);
                 if (image.Width > MaximumDimension || image.Height > MaximumDimension) continue;
-                double scale = Math.Min(72d / image.Width, 78d / image.Height);
+                double scale = Math.Min(1, Math.Min((double)maxWidth / image.Width, (double)maxHeight / image.Height));
                 var result = new Bitmap(Math.Max(1, (int)Math.Round(image.Width * scale)),
                     Math.Max(1, (int)Math.Round(image.Height * scale)));
                 try

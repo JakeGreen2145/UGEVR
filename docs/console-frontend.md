@@ -5,10 +5,27 @@ For screenshots and a first session, see the [Windows user guide](user-guide.md)
 ## Windows desktop library
 
 Open `controller/UGEVR.Frontend.exe` in a trusted, extracted [development distribution](development-distribution.md).
+To build and open the desktop app from the repository root on Windows, run
+
+```powershell
+dotnet build frontend/UGEVR.Frontend -c Release -p:UgevrDesktop=true
+.\frontend\UGEVR.Frontend\bin\Release\net10.0-windows\UGEVR.Frontend.exe
+```
+
+You can also double-click that executable to open the library without a terminal.
+The default build in `net10.0` provides the console commands and the SteamOS app.
+
+Steam games appear as the scan finds them. You can search or select games while
+**Scanning for games…** is visible. Network libraries can take longer to finish.
 The library offers Steam, Epic, GOG, Xbox and Manual filters. Steam discovery reads local library and install manifests and looks for a unique
 executable with `UnityPlayer.dll` and a matching `*_Data` directory. Discovery
 does not establish runtime support. Use **Add game** for ambiguous installs
-or when Steam is absent. A tile can use bounded local cached JPEG artwork.
+or when Steam is absent. The library reads portrait covers and wide game banners
+from Steam's local JPEG cache. Games without artwork show their titles instead.
+
+Epic discovery checks both legacy `.item` manifests and the launcher’s per-user
+`installations.jsonl` list. It skips incomplete installs and checks for a Unity
+player before listing a game. The same game in both formats appears once.
 
 For a different Steam install or a disposable test fixture, set
 `UGEVR_STEAM_ROOT` to its absolute local path for the desktop frontend process.

@@ -641,11 +641,19 @@ internal static partial class Program
         return exit;
     }
 
+#if WINDOWS
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")]
+    static extern bool AttachConsole(uint processId);
+#endif
+
     [STAThread]
     static async Task<int> Main(string[] args)
     {
 #if WINDOWS
         if (args.Length == 0 || args is ["desktop"]) return ShowDesktopLibrary();
+        // The desktop apphost has no console. Keep interactive commands usable
+        // from an existing terminal without allocating a new window.
+        AttachConsole(uint.MaxValue); // ATTACH_PARENT_PROCESS
         if (args.FirstOrDefault() is "steamos-app") return await SteamOsApp.RunAsync(args[1..]);
 #else
         if (args.Length == 0 || args[0] is "app" or "steamos" or "steamos-app" or "desktop")

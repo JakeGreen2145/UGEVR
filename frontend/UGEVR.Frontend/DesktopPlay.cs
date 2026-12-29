@@ -18,6 +18,7 @@ internal static partial class Program
         readonly TableLayoutPanel settings = new() { Dock = DockStyle.Top, AutoSize = true,
             ColumnCount = 2, Padding = new(20, 6, 20, 16), Visible = false };
         readonly Label comfortNote = Caption("");
+        readonly Label turnStatus = Caption(""), moveStatus = Caption("");
         readonly Dictionary<string, Label> summaryValues = new();
         static readonly string[] TurnValues = ["plugin", "off", "snap", "smooth"];
         static readonly string[] MoveValues = ["plugin", "off", "body", "head", "left", "right"];
@@ -32,7 +33,21 @@ internal static partial class Program
 
         void BuildSettings()
         {
-            foreach (var box in new[] { launchProfile, turning, movement, spectator }) DesktopTheme.Style(box);
+            spectator.DropDown += (_, _) => ReadSpectatorChoice();
+            foreach (var box in new[] { launchProfile, turning, movement, spectator })
+            {
+                DesktopTheme.Style(box);
+                // Native list navigation can leave the last highlighted item in the
+                // field after Escape, even though no selection was committed.
+                object? original = null;
+                box.DropDown += (_, _) => original = box.SelectedItem;
+                box.SelectionChangeCommitted += (_, _) => original = null;
+                box.DropDownClosed += (_, _) =>
+                {
+                    if (original != null && box.Items.Contains(original)) box.SelectedItem = original;
+                    original = null;
+                };
+            }
             turning.Items.AddRange(["Game default", "Off", "Snap", "Smooth"]);
             movement.Items.AddRange(["Game default", "Off", "Body", "Head", "Left controller", "Right controller"]);
             turning.SelectionChangeCommitted += (_, _) => SaveComfort(turning, "Motion.Turn", TurnValues);
@@ -53,7 +68,16 @@ internal static partial class Program
                 choice.Margin = new(4, 10, 4, 10);
                 choice.Anchor = AnchorStyles.Right;
                 comfort.Controls.Add(label, 0, comfort.RowCount++);
-                comfort.Controls.Add(choice, 1, comfort.RowCount - 1);
+                if (choice == spectator)
+                    comfort.Controls.Add(choice, 1, comfort.RowCount - 1);
+                else
+                {
+                    var unavailable = choice == turning ? turnStatus : moveStatus;
+                    var cell = new FlowLayoutPanel { AutoSize = true, Anchor = AnchorStyles.Right,
+                        Margin = Padding.Empty, WrapContents = false };
+                    cell.Controls.AddRange([choice, unavailable]);
+                    comfort.Controls.Add(cell, 1, comfort.RowCount - 1);
+                }
             }
             comfort.CellPaint += (_, e) =>
             {
@@ -121,6 +145,11 @@ internal static partial class Program
         {
             control.AccessibleDescription = hint + (control == spectator ? " Requires restarting the game." : "");
             help.SetToolTip(control, hint);
+            if (control is ComboBox box)
+            {
+                box.DropDown += (_, _) => help.Hide(box);
+                return;
+            }
             control.Enter += (_, _) => help.Show(hint, control, 0, control.Height, 4000);
             control.Leave += (_, _) => help.Hide(control);
         }
@@ -195,6 +224,7 @@ internal static partial class Program
 
         void BindProfile()
         {
+            activeLaunchChoice = null;
             launchProfile.Items.Clear();
             profile = null;
             turning.SelectedIndex = movement.SelectedIndex = -1;
@@ -207,6 +237,8 @@ internal static partial class Program
                 turning.SelectedIndex = Array.IndexOf(TurnValues, profile.Values["Motion.Turn"].Value);
                 movement.SelectedIndex = Array.IndexOf(MoveValues, profile.Values["Motion.Movement"].Value);
                 LoadChoices(store, profile);
+                activeLaunchChoice = (LaunchChoice)launchProfile.SelectedItem!;
+                launchProfile.Items.Add("Edit profile…");
             }
             catch (Exception error) when (IsLibraryError(error))
             {
@@ -223,10 +255,20 @@ internal static partial class Program
         void UpdateSummary()
         {
             bool running = observedSession?.Game == selected;
+            bool available = motionSupported && profile != null && !running;
+            turning.Visible = movement.Visible = available;
+            turnStatus.Visible = moveStatus.Visible = !available;
+            if (!available)
+            {
+                string message = running ? "Game running" : profile == null ? "Profile unavailable" :
+                    inspection.Length == 0 ? "Checking game…" : "Game controls input";
+                turnStatus.Text = moveStatus.Text = message;
+            }
             comfortNote.Text = running ? "Close the game before changing launch options." :
                 profile == null ? "Check Details to resolve the profile problem." :
                 motionSupported ? "Saved for next launch. Movement requires compatible game input." :
-                "Motion controls require a compatible game and controller input.";
+                inspection.Length == 0 ? "Checking whether this game supports motion controls…" :
+                "Turning and movement are unavailable for this build. See Details for the inspection result.";
             foreach (var (key, value) in summaryValues)
             {
                 string? saved = profile?.Values[key].Value;

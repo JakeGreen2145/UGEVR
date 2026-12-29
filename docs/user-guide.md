@@ -15,9 +15,11 @@ This guide takes you from an extracted Windows x64 package to a first stereo ses
 
 ![Library with search, store filters, Add game and sample Steam tiles](images/desktop-library.png)
 
-In **Library**, search by name or filter by store. Select a tile to open **Play**. Selecting a game starts inspection without launching it.
+In **Library**, search by name or filter by store. Hover over a cover or focus it with the keyboard to see the game title, store and status. Select a cover to open **Play** and inspect the game without launching it.
 
-If the game is missing, choose **Add game** and select the actual player, for example `Example.exe` beside `Example_Data` and `UnityPlayer.dll`. Avoid store shortcuts and launcher executables. Use **Switch game** to return to the library.
+From **Play** or **Profiles**, choose **← Back to library**, press **Alt+Left** or press **Esc**. The library keeps your search, store filter and scroll position.
+
+If the game is missing, choose **Add game** and select the actual player, for example `Example.exe` beside `Example_Data` and `UnityPlayer.dll`. Avoid store shortcuts and launcher executables.
 
 | Status | What to do |
 | --- | --- |
@@ -41,6 +43,8 @@ A Mono candidate uses the managed injector. The [experimental IL2CPP route](inst
 ![Profiles showing the selected launch profile, editing tools and live and restart-only settings](images/desktop-profiles.png)
 
 Open **Profiles** for the selected game. Choose **Add alternate** to try a separate setup, then **Edit profile**. Use **Review** to check the values and select the intended **Launch profile** before the next run.
+
+On **Play**, you can also choose **Edit profile…** from **Launch profile**, even with only one profile. When you see **Game controls input** in place of the turning and movement menus, UGEVR hasn't verified motion control support for that build.
 
 - **World scale, camera slot and tilt** can be live settings. Wait for confirmation from the running game. A saved value alone applies to a future launch.
 - **Render scale, near clip and spectator mode** require a restart. If rendering is too slow, try lowering render scale one step and compare the same scene after restarting.

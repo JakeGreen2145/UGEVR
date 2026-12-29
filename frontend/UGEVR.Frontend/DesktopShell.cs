@@ -10,7 +10,7 @@ internal static partial class Program
     {
         readonly Button play = ActionButton("Play"), browse = ActionButton("Library"), profiles = ActionButton("Profiles");
         readonly Button expand = ActionButton("Details");
-        readonly Button viewSettings = ActionButton("View settings"), changeGame = ActionButton("Switch game");
+        readonly Button viewSettings = ActionButton("View settings"), back = ActionButton("← Back to library");
         readonly Panel libraryPage = new() { Dock = DockStyle.Fill };
         readonly Panel gamePage = new() { Dock = DockStyle.Fill, AutoScroll = true };
         readonly DesktopBanner banner = new() { Dock = DockStyle.Top };
@@ -20,6 +20,7 @@ internal static partial class Program
         readonly TextBox search = new() { PlaceholderText = "Search games", AccessibleName = "Search games" };
         readonly FlowLayoutPanel filters = Row();
         readonly Label empty = new() { AutoSize = true, Padding = new(10), UseMnemonic = false };
+        readonly Label scanning = Caption("Scanning for games…");
         readonly TextBox details = new() { Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Vertical,
             Visible = false, Dock = DockStyle.Top, AccessibleName = "Technical details" };
         readonly FlowLayoutPanel profileActions = Row(), heroActions = Row();
@@ -27,6 +28,7 @@ internal static partial class Program
             ColumnCount = 2, Padding = new(20, 6, 20, 10) };
         readonly ToolTip help = new();
         Button? currentTab;
+        int libraryScroll;
         string filter = "All";
         bool viewingSettings;
 
@@ -37,7 +39,7 @@ internal static partial class Program
         void BuildShell()
         {
             DesktopTheme.Apply(this);
-            foreach (var button in new[] { play, browse, profiles, edit, largerText, changeGame,
+            foreach (var button in new[] { play, browse, profiles, edit, largerText, back,
                 viewSettings, expand, exportSupport, recenter, stop })
                 DesktopTheme.Style(button);
             foreach (var button in new[] { launch, retryPreflight, toggleVr, add }) DesktopTheme.Style(button, primary: true);
@@ -47,6 +49,9 @@ internal static partial class Program
                 new(0, (brand.Height - LogicalToDeviceUnits(26)) / 2, LogicalToDeviceUnits(32), LogicalToDeviceUnits(26)),
                 DesktopTheme.Accent);
             header.Controls.Add(brand);
+            back.Click += (_, _) => Navigate(browse);
+            help.SetToolTip(back, "Back to library (Alt+Left or Esc)");
+            header.Controls.Add(back);
             foreach (var button in new[] { play, browse, profiles })
             {
                 button.Click += (_, _) => Navigate(button);
@@ -64,6 +69,7 @@ internal static partial class Program
             header.Layout += (_, _) =>
             {
                 int room = header.ClientSize.Width - header.Padding.Horizontal - brand.Width - brand.Margin.Horizontal;
+                if (back.Visible) room -= back.Width + back.Margin.Horizontal;
                 foreach (var item in new[] { browse, profiles, largerText })
                     room -= item.Width + item.Margin.Horizontal;
                 play.Margin = new Padding(Math.Max(3, room - play.Width - 4), 3, 3, 3);
@@ -78,6 +84,7 @@ internal static partial class Program
             DesktopTheme.Style(search);
             tools.Controls.Add(search);
             tools.Controls.Add(add);
+            tools.Controls.Add(scanning);
             search.TextChanged += (_, _) => FilterGames();
             foreach (var name in new[] { "All", "Steam", "Epic", "GOG", "Xbox", "Manual" })
             {
@@ -93,8 +100,7 @@ internal static partial class Program
             heroActions.BackColor = Color.Transparent;
             heroActions.Dock = DockStyle.Bottom;
             heroActions.Padding = new(20, 4, 20, 18);
-            heroActions.Controls.AddRange([launch, retryPreflight, changeGame, expand]);
-            changeGame.Click += (_, _) => Navigate(browse);
+            heroActions.Controls.AddRange([launch, retryPreflight, expand]);
             banner.Controls.AddRange([title, badge, heroActions]);
             banner.SizeChanged += (_, _) => FitBanner();
             expand.Click += (_, _) =>
@@ -142,10 +148,25 @@ internal static partial class Program
             Navigate(browse);
         }
 
+        protected override bool ProcessCmdKey(ref Message msg, Keys keyData)
+        {
+            if (currentTab != browse && keyData is (Keys.Alt | Keys.Left) or Keys.BrowserBack or Keys.Escape &&
+                ActiveControl is not ComboBox { DroppedDown: true })
+            {
+                Navigate(browse);
+                return true;
+            }
+            return base.ProcessCmdKey(ref msg, keyData);
+        }
+
         void Navigate(Button tab)
         {
             if (tab != browse && selected == null) return;
+            bool returning = currentTab != null && currentTab != browse && tab == browse;
+            if (currentTab == browse && tab != browse)
+                libraryScroll = -games.AutoScrollPosition.Y;
             currentTab = tab;
+            back.Visible = tab != browse;
             ShowSessionControls();
             foreach (var item in new[] { play, browse, profiles })
             {
@@ -162,7 +183,15 @@ internal static partial class Program
             if (tab == browse)
             {
                 FilterGames();
-                if (banner.Tile is { CanFocus: true } tile) tile.Focus();
+                if (returning)
+                {
+                    games.AutoScrollPosition = new Point(0, libraryScroll);
+                    if (banner.Tile is { CanFocus: true } tile && games.ClientRectangle.IntersectsWith(tile.Bounds))
+                        tile.Focus();
+                    else search.Focus();
+                    // WinForms scrolls focused buttons fully into view, even partially visible covers.
+                    games.AutoScrollPosition = new Point(0, libraryScroll);
+                }
                 else if (Visible) search.Focus();
                 return;
             }
@@ -208,16 +237,16 @@ internal static partial class Program
                 }
             }
             empty.Text = tiles.Count == 0 ? "Choose Add game to inspect a game executable." : "No matching games. Try another store or search.";
-            empty.Visible = count == 0;
+            empty.Visible = count == 0 && !scanning.Visible;
             FitTiles();
             games.ResumeLayout();
         }
 
         void FitTiles()
         {
-            int width = games.ClientSize.Width - games.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth;
+            int width = games.Width - games.Padding.Horizontal - SystemInformation.VerticalScrollBarWidth;
             if (width <= 0) return;
-            int columns = Math.Max(1, width / Math.Max(LogicalToDeviceUnits(310), Font.Height * 16));
+            int columns = Math.Max(1, width / Math.Max(LogicalToDeviceUnits(160), Font.Height * 10));
             games.SuspendLayout();
             foreach (var tile in tiles.Values)
             {
@@ -254,28 +283,39 @@ internal static partial class Program
             title.Bounds = new(x, x, Math.Max(1, banner.Width * 62 / 100 - x), title.Font.Height + 6);
             badge.Location = new(x, title.Bottom + 6);
             badge.MaximumSize = new(Math.Max(1, banner.Width - 2 * x), 0);
-            banner.Height = badge.Bottom + x + (currentTab == play ? heroActions.PreferredSize.Height : 0);
+            int required = badge.Bottom + x + (currentTab == play ? heroActions.PreferredSize.Height : 0);
+            banner.Height = Math.Max(required, Math.Min(banner.Width / 4, ClientSize.Height * 2 / 5));
         }
 
         void BindTitle()
         {
             if (selected == null) return;
             var tile = tiles[selected.Executable];
-            banner.Tile = tile;
-            banner.Invalidate();
+            if (banner.Tile != tile)
+            {
+                banner.Tile = tile;
+                banner.Invalidate(true);
+            }
+            _ = LoadBanner(discovered.GetValueOrDefault(selected.Executable));
             title.Text = tile.Title + (currentTab == profiles ? " profiles" : "");
             bool blocked = firstPreflightRefusals.ContainsKey(selected);
             string state = observedSession?.Game == selected ? "Session detected" : blocked ? "Launch blocked" : tile.State;
-            badge.Text = tile.Store + "   ·   " + state +
+            // Session polls also run while idle. Assign the final text once so the
+            // auto-sized badge doesn't shrink and expand over the banner on every tick.
+            var summary = tile.Store + "   ·   " + state +
                 (tile.State == "Needs attention" && observedSession?.Game != selected ? "   ·   " + tile.AccessibleDescription : "");
             if (profile != null && currentTab == play)
             {
                 var runtime = trackingView?.GetValueOrDefault("requested_runtime") ?? profile.Values["Rendering.Runtime"].Value;
-                if (adapterRoute != null) badge.Text += "   ·   " + Display(adapterRoute.Replace('_', ' '));
+                if (adapterRoute != null) summary += "   ·   " + Display(adapterRoute.Replace('_', ' '));
                 var aim = motionSupported ? Friendly(profile.Values["Motion.Aim"].Value) : "unverified";
-                badge.Text += $"   ·   VR {Display(runtime)}   ·   6DOF aim {aim}   ·   {launchProfile.Text}";
+                summary += $"   ·   VR {Display(runtime)}   ·   6DOF aim {aim}   ·   {activeLaunchChoice?.Label}";
             }
-            FitBanner();
+            if (badge.Text != summary)
+            {
+                badge.Text = summary;
+                FitBanner();
+            }
             badge.BackColor = blocked || tile.State == "Needs attention" ? DesktopTheme.Restart : DesktopTheme.Live;
             UpdateDetails();
         }
