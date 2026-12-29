@@ -26,12 +26,13 @@ struct Portal {
         return primary;
     }
 
-    void Track(const Il2CppMat4& head, bool requested) {
-        if (viewer.m[15] && !(requested && recenter)) return;
+    bool Track(const Il2CppMat4& head, bool requested) {
+        if (viewer.m[15] && !(requested && recenter)) return true;
         const float length = std::hypot(head.m[8], head.m[10]);
-        if (length < .0001f || !head.IsFinite()) return;
+        if (length < .0001f || !head.IsFinite()) return false;
         const float x = head.m[8]/length, z = head.m[10]/length;
         viewer = {{z,0,-x,0, 0,1,0,0, x,0,z,0, head.m[12],head.m[13],head.m[14],1}};
+        return true;
     }
 
     bool Eye(const Il2CppMat4& eye, const Il2CppMat4& base, float units, float n, float f,

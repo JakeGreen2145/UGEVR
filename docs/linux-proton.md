@@ -81,7 +81,7 @@ To include the helper in a Linux x64 build, set `STEAMVR` to the SteamVR install
 g++ -std=c++17 -O2 -Ivendor src/SteamFrameGamepad.cpp -L"$STEAMVR/bin/linux64" -lopenvr_api -o dist/ugevr-frame-gamepad
 ```
 
-For Mono portal launches on OpenVR, the desktop app defaults to the headset’s recommended output resolution. Adjust **Rendering.RenderScale** to trade detail for speed. The game view inside the window uses a separate resolution based on the window’s size and distance.
+For Mono and IL2CPP portal launches on OpenVR, the desktop app defaults to the headset’s recommended output resolution. Adjust **Rendering.RenderScale** to trade detail for speed. The game view inside the window uses a separate resolution based on the window’s size and distance.
 
 ### Desktop runtime selection
 

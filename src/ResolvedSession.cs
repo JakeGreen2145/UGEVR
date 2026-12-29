@@ -63,15 +63,12 @@ namespace Ugevr
             MetricsPath = RuntimeSettings.Read(FrameTimeTracker.MetricsPathEnvironmentKey, read);
             LocalAppData = RuntimeSettings.Read("LOCALAPPDATA", read);
             QuickSettings = RuntimeSettings.OptIn(GamePreset.QuickSettingsEnvironmentKey, read);
-            if (route.Name == SessionRoute.OpenVr)
-            {
-                string Portal(string key) => RuntimeSettings.Read(PortalModeSettings.EnvironmentKey(key), read);
-                portalMode = Portal(PortalModeSettings.Mode);
-                portalLock = Portal(PortalModeSettings.Lock);
-                portalWidth = Portal(PortalModeSettings.Width);
-                portalHeight = Portal(PortalModeSettings.Height);
-                portalDistance = Portal(PortalModeSettings.Distance);
-            }
+            string Portal(string key) => RuntimeSettings.Read(PortalModeSettings.EnvironmentKey(key), read);
+            portalMode = Portal(PortalModeSettings.Mode);
+            portalLock = Portal(PortalModeSettings.Lock);
+            portalWidth = Portal(PortalModeSettings.Width);
+            portalHeight = Portal(PortalModeSettings.Height);
+            portalDistance = Portal(PortalModeSettings.Distance);
             if (route.Name == SessionRoute.OpenXr)
             {
                 warpOverride = RuntimeSettings.Read(OpenXRSpaceWarp.EnvironmentKey, read);

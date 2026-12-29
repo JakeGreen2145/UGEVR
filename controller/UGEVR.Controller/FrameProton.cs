@@ -470,12 +470,12 @@ internal static partial class Program
         // The portal only occupies part of each submitted eye. Half-resolution
         // output makes menu text unreadable even at a high source resolution.
         if (session.GetValueOrDefault("requested_runtime") != "openxr" &&
-            session.GetValueOrDefault("il2cpp_bootstrap_enabled") != "true" &&
             string.IsNullOrWhiteSpace(session.GetValueOrDefault("requested_render_scale")))
         {
             string scale = profile.Values["Rendering.RenderScale"].Value;
             session["requested_render_scale"] = scale != ProfileModel.PluginScale ? scale :
-                profile.Values["Rendering.PortalMode"].Value == "true" ? "1" : "0.5";
+                profile.Values["Rendering.PortalMode"].Value == "true" ? "1" :
+                session.GetValueOrDefault("il2cpp_bootstrap_enabled") == "true" ? "auto" : "0.5";
         }
         foreach (var (key, setting) in profile.Values)
             if (key.StartsWith("Tracking.", StringComparison.Ordinal) || key.StartsWith("Motion.", StringComparison.Ordinal) ||

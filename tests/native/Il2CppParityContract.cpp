@@ -395,7 +395,12 @@ void UiChecks(Il2CppRuntimeApi& api) {
     portal.Track(tracking.head,true);
     assert(portal.viewer.m[12] == 0);
     portal.recenter = true;
-    portal.Track(tracking.head,true);
+    auto vertical = tracking.head;
+    vertical.m[10] = vertical.m[5] = 0;
+    vertical.m[9] = 1;
+    vertical.m[6] = -1;
+    assert(!portal.Track(vertical,true) && portal.viewer.m[12] == 0);
+    assert(portal.Track(tracking.head,true));
     assert(portal.viewer.m[12] == 1);
     auto crossing = identity;
     crossing.m[14] = -2;

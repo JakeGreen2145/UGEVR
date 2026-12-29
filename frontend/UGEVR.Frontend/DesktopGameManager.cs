@@ -493,15 +493,12 @@ internal sealed class DesktopGameManager
         try
         {
             bool isIl2Cpp = player.Backend == "il2cpp";
-            string scale = string.IsNullOrWhiteSpace(options.RenderScale)
-                ? (isIl2Cpp ? "auto" : "")
-                : options.RenderScale;
             var sessionFields = new Dictionary<string, string>
             {
                 ["run_id"] = runId,
                 ["requested_runtime"] = options.VrRuntime,
                 ["requested_graphics_api"] = options.GraphicsApi,
-                ["requested_render_scale"] = options.VrRuntime == "openxr" ? "1" : scale,
+                ["requested_render_scale"] = options.VrRuntime == "openxr" ? "1" : options.RenderScale ?? "",
                 ["requested_render_preset"] = (options.VrRuntime == "openxr" || isIl2Cpp) ? "" : "slice-copy-tilt-fov-v1",
                 ["player_architecture"] = player.Architecture
             };

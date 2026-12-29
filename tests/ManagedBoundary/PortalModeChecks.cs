@@ -5,8 +5,42 @@ using Valve.VR;
 
 internal static class PortalModeChecks
 {
+    static void LaunchSettings(Action<bool, string> check)
+    {
+        // The loader argument parser requires Windows filesystem semantics.
+        // On Linux isolate the post-selection settings from loader discovery.
+        var route = OperatingSystem.IsWindows()
+            ? new SessionRoute(new[] { "game", "-ugevrOpenXR", @"C:\xr\openxr_loader.dll" })
+            : new SessionRoute(new[] { "game" });
+        if (!OperatingSystem.IsWindows())
+            typeof(SessionRoute).GetField(nameof(SessionRoute.Name),
+                System.Reflection.BindingFlags.NonPublic | System.Reflection.BindingFlags.Instance)
+                .SetValue(route, SessionRoute.OpenXr);
+        var settings = new System.Collections.Generic.Dictionary<string, string> {
+            ["UGEVR_PORTAL_MODE"] = "1", ["UGEVR_PORTAL_WIDTH_METERS"] = "3.25",
+            ["UGEVR_PORTAL_HEIGHT_METERS"] = "1.5", ["UGEVR_PORTAL_DISTANCE_METERS"] = "2.5",
+            ["UGEVR_PORTAL_LOCK_MODE"] = "recenter-on-command"
+        };
+        ResolvedSession Resolve() => new ResolvedSession(route,
+            (kind, arm) => UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Custom, kind),
+            false, 0, key => settings.TryGetValue(key, out var value) ? value : null);
+        var enabled = Resolve();
+        settings["UGEVR_PORTAL_MODE"] = "0";
+        var disabled = Resolve();
+        settings.Clear();
+        check(enabled.PortalRequested(false) && !disabled.PortalRequested(true),
+            "OpenXR snapshots both portal mode overrides before reading plugin defaults");
+        var portal = enabled.Portal((_, fallback) => fallback, PortalModeSettings.WorldLocked);
+        check(portal.Width == 3.25 && portal.Height == 1.5 && portal.Distance == 2.5,
+            "OpenXR portal uses launch geometry");
+        portal.Track(new RigidPose(new Position(), Orientation.Identity), 0);
+        portal.Track(new RigidPose(new Position(1, 0, 0), Orientation.Identity), 1);
+        check(portal.Window.Position.X == 1, "OpenXR portal uses the launch lock mode");
+    }
+
     internal static void Run(Action<bool, string> check)
     {
+        LaunchSettings(check);
         var orientation = Orientation.Yaw(.6) * new Orientation(Math.Sin(.2), 0, 0, Math.Cos(.2));
         var window = new RigidPose(new Position(4, 2, 3), orientation);
         Position Point(double x, double y, double z) => window.Position + orientation.Rotate(new Position(x, y, z));

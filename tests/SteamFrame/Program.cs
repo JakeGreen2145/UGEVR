@@ -217,6 +217,11 @@ try
             Path.Join(root, "compatdata"), sessionPath, portalFields, Architecture.Arm64);
     }
     Require(!PortalStart().Environment.ContainsKey("UGEVR_PORTAL_MODE"), "untouched profile preserves plugin defaults");
+    portalFields["il2cpp_bootstrap_enabled"] = "true";
+    portalFields["requested_render_scale"] = "";
+    Require(PortalStart().Environment["UGEVR_RENDER_SCALE"] == "auto", "regular IL2CPP keeps automatic sizing");
+    portalFields.Remove("il2cpp_bootstrap_enabled");
+    portalFields["requested_render_scale"] = "0.5";
     portalStore.SelectLaunchProfile("stereo-portal");
     Require(!RuntimeSelection.RequiresOpenVrProfile(portalStore.Resolve(null, null)),
         "Windows Mono portal geometry alone permits OpenXR");
@@ -229,6 +234,12 @@ try
     Require(portalEnv["UGEVR_PORTAL_MODE"] == "1" && portalEnv["UGEVR_PORTAL_WIDTH_METERS"] == "1.8" &&
         portalEnv["UGEVR_PORTAL_HEIGHT_METERS"] == "1.0125" && portalEnv["UGEVR_PORTAL_DISTANCE_METERS"] == "2" &&
         portalEnv["UGEVR_PORTAL_LOCK_MODE"] == "world-locked", "forward stereo portal geometry to Proton");
+    portalFields["il2cpp_bootstrap_enabled"] = "true";
+    portalFields["requested_render_scale"] = "";
+    Require(PortalStart().Environment["UGEVR_RENDER_SCALE"] == "1", "IL2CPP portal defaults to native eye size");
+    portalFields["requested_render_scale"] = "auto";
+    Require(PortalStart().Environment["UGEVR_RENDER_SCALE"] == "auto", "explicit IL2CPP auto scale overrides portal sizing");
+    portalFields.Remove("il2cpp_bootstrap_enabled");
     portalStore.Edit("personal", 1, "Rendering.OverlayFollow", "fixed", false);
     portalStore.Edit("personal", 2, "Rendering.RenderScale", "0.8", false);
     portalFields.Remove("requested_render_scale");
@@ -238,7 +249,9 @@ try
     portalStore.Edit("personal", 3, "Rendering.DynamicResolution", "false", false);
     Require(PortalStart().Environment["UGEVR_DYNAMIC_RESOLUTION"] == "false", "honor saved dynamic resolution override");
     portalFields["il2cpp_bootstrap_enabled"] = "true";
+    portalFields.Remove("requested_render_scale");
     var nativePortal = PortalStart().Environment;
+    Require(nativePortal["UGEVR_RENDER_SCALE"] == "0.8", "use saved IL2CPP portal render scale");
     Require(nativePortal["UGEVR_IL2CPP_STEREO"] == "1" && nativePortal["UGEVR_PORTAL_MODE"] == "1" &&
         nativePortal["UGEVR_Rendering_OverlayFollow"] == "fixed", "forward portal and menu placement to IL2CPP");
     portalStore.SelectLaunchProfile("0");

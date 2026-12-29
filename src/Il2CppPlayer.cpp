@@ -457,9 +457,9 @@ struct Player {
             if (!origin.m[15]) origin = t.head;
             const auto revision = RecenterRequest();
             if (portal.enabled) {
-                portal.Track(t.head,revision != 0);
+                const bool accepted = portal.Track(t.head,revision != 0);
                 if (!portal.viewer.m[15]) { transport.Schedule(); return; }
-                if (revision) recenterRevision = revision;
+                if (revision && accepted) recenterRevision = revision;
                 if (camera.orthographic) {
                     if (!readProjection) { Stop("Orthographic portal projection unavailable"); return; }
                     readProjection(modern ? camera.nativePtr : managed,&frame.leftProjectionMatrix);
