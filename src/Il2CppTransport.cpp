@@ -502,8 +502,21 @@ bool Manifest() {
     auto n = GetEnvironmentVariableW(L"XR_RUNTIME_JSON", path, 32768);
     if (n >= 32768 || (!n && RegGetValueW(HKEY_LOCAL_MACHINE, L"SOFTWARE\\Khronos\\OpenXR\\1",
             L"ActiveRuntime", RRF_RT_REG_SZ, nullptr, path, &bytes) != ERROR_SUCCESS)) return false;
-    return path[1] == L':' && (path[2] == L'\\' || path[2] == L'/') && wcslen(path) > 5 &&
-        !_wcsicmp(path + wcslen(path) - 5, L".json") && GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+    const auto len = wcslen(path);
+    if (len <= 5 || _wcsicmp(path + len - 5, L".json")) return false;
+    if (path[1] == L':' && (path[2] == L'\\' || path[2] == L'/'))
+        return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+    // Under Linux/Proton, XR_RUNTIME_JSON is a POSIX path exposed on Wine's Z: drive.
+    if (path[0] == L'/') {
+        std::wstring winePath = L"Z:";
+        winePath.reserve(len + 2);
+        for (size_t i = 0; i < len; ++i)
+            winePath.push_back(path[i] == L'/' ? L'\\' : path[i]);
+        if (GetFileAttributesW(winePath.c_str()) != INVALID_FILE_ATTRIBUTES) return true;
+        if (auto ntdll = GetModuleHandleW(L"ntdll.dll"); ntdll && GetProcAddress(ntdll, "wine_get_version"))
+            return true;
+    }
+    return false;
 }
 } // namespace
 
@@ -525,6 +538,10 @@ bool Transport::Start(int graphics, IssueEvent issue, bool motion, bool spaceWar
     char value[16]{};
     auto n = GetEnvironmentVariableA("UGEVR_VR_RUNTIME", value, sizeof(value));
     if (n >= sizeof(value)) return false;
+    if (!n) {
+        n = GetEnvironmentVariableA("UGEVR_FRAME_RUNTIME", value, sizeof(value));
+        if (n >= sizeof(value)) return false;
+    }
     std::string preference = n ? value : "auto";
     s.automatic = preference == "auto";
     bool manifest = Manifest();

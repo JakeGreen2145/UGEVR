@@ -1,6 +1,6 @@
 # Linux and Steam Proton runtime layer
 
-The Linux controller prepares and launches Windows x64 Unity Mono players under Steam Proton on both **x86_64 desktop Linux** (including Steam Deck) and **ARM64 Steam Frame**. The `frame` alias supports `prepare`, `inspect`, and `run`. Use `linux-proton launch-options` for games started by the Steam client.
+The Linux controller prepares and launches Windows **x64 Unity Mono** and **x64 / x86 Unity IL2CPP** players under Steam Proton on both **x86_64 desktop Linux** (including Steam Deck) and **ARM64 Steam Frame**. The `frame` alias supports `prepare`, `inspect`, and `run`. Use `linux-proton launch-options` for games started by the Steam client.
 
 ## Build and extract a Linux package
 
@@ -13,7 +13,7 @@ python scripts/package_linux_proton.py --rid linux-arm64 --self-contained --outp
 
 Add `--self-contained` to either build to include the .NET runtime. A framework-dependent package requires the .NET 10 runtime for the target architecture, with `dotnet` on the Steam session's `PATH`. Both packages contain the Linux Controller and Frontend CLI, the Steam wrapper, documentation, licenses and `manifest.json`. The manifest lists the SHA-256 of each other archive file relative to the `ugevr/` directory. The packager also prints the archive's SHA-256.
 
-Add `--windows-payload dist/dev` to include the injector from a standard Windows x64 Mono development distribution, or pass its `payload` directory directly. See [Package on the coding machine](steam-frame.md#package-on-the-coding-machine) for the distribution build. For OpenXR, build the distribution with `-IncludeOpenXRHost`.
+Add `--windows-payload dist/dev` to include the Windows payloads from a release or development distribution (if `payload-il2cpp/` and/or `payload-il2cpp-x86/` sit beside `payload/`, they are bundled automatically, or supply them separately with `--il2cpp-payload` / `--il2cpp-x86-payload`). See [Package on the coding machine](steam-frame.md#package-on-the-coding-machine) for the distribution build. For OpenXR, build the distribution with `-IncludeOpenXRHost`.
 
 Extract the archive for your host to a stable directory accessible to Steam. For example, on Steam Deck or x64 desktop Linux:
 
@@ -25,7 +25,7 @@ cd "$HOME/ugevr-linux/ugevr"
 ./UGEVR.Frontend preferences show
 ```
 
-On Steam Frame, use `ugevr-linux-arm64.tar.gz` in the extraction command. When using a bundled payload with `linux-proton prepare`, the controller finds `payload/` in the extracted directory automatically.
+On Steam Frame, use `ugevr-linux-arm64.tar.gz` in the extraction command. When using a bundled payload with `linux-proton prepare`, the controller inspects the target player executable and selects `payload/` (x64 Mono), `payload-il2cpp/` (x64 IL2CPP), or `payload-il2cpp-x86/` (x86 IL2CPP) automatically.
 
 ## Generate Steam Launch Options
 
@@ -34,6 +34,14 @@ On Steam Frame, use `ugevr-linux-arm64.tar.gz` in the extraction command. When u
 
    ```sh
    ./UGEVR.Controller linux-proton launch-options --steam-app-id 383870 --vr-runtime openvr --graphics-api d3d11
+   ```
+
+   For an IL2CPP game (64-bit x64 or 32-bit x86), pass `--exe "/path/to/Game.exe"` (or `--backend il2cpp --player-arch x86`) so the launch options compose `version=n,b`, `UGEVR_IL2CPP_STEREO=1`, and the matching 32-bit or 64-bit VR bridge checks:
+
+   ```sh
+   ./UGEVR.Controller linux-proton launch-options --steam-app-id 123456 \
+     --exe "$HOME/.local/share/Steam/steamapps/common/Game/Game.exe" \
+     --vr-runtime openvr --graphics-api d3d11
    ```
 
    For VKD3D-Proton and OpenXR, supply the trusted Windows loader and the native Linux OpenXR manifest:
@@ -51,7 +59,7 @@ Use `--format json` for automation. On success, `launch_options` contains the sa
 
 ## Supported hosts and runtime discovery
 
-The controller detects the host architecture (`x64` or `arm64`) and refuses 32-bit hosts, 32-bit Wine/Proton prefixes (`#arch=win32`), and 32-bit Windows players (`x86` PE binaries) before launch.
+The controller detects the host architecture (`x64` or `arm64`) and refuses 32-bit hosts, 32-bit Wine/Proton prefixes (`#arch=win32`), and 32-bit Mono/non-IL2CPP players before launch. Standard 64-bit WoW64 Proton prefixes (`#arch=win64`) run both x64 and x86 IL2CPP players.
 
 | Host profile | Architecture | Proton expectation | Steam Linux Runtime | Optional host flags |
 | --- | --- | --- | --- | --- |
@@ -90,7 +98,7 @@ Run read-only preflight checks before launching a game. `inspect` writes no file
 
 ### OpenVR via SteamVR Linux (default)
 
-`--vr-runtime openvr` discovers SteamVR through `$XDG_CONFIG_HOME/openvr/openvrpaths.vrpath` (or `--openvr-paths PATH`, falling back to `<steam-root>/steamapps/common/SteamVR` in diagnostics) and checks for a Linux `vrcompositor` and `vrclient_x64.dll` bridge.
+`--vr-runtime openvr` discovers SteamVR through `$XDG_CONFIG_HOME/openvr/openvrpaths.vrpath` (or `--openvr-paths PATH`, falling back to `<steam-root>/steamapps/common/SteamVR` in diagnostics) and checks for a Linux `vrcompositor` and Proton's `vrclient_x64.dll` (x64 players) or `vrclient.dll` (32-bit x86 IL2CPP players) bridge.
 
 ```sh
 ./UGEVR.Controller linux-proton prepare --exe "$HOME/games/Firewatch/Firewatch.exe" --steam-app-id 383870 --workspace "$HOME/firewatch-vr"
@@ -118,12 +126,12 @@ Run read-only preflight checks before launching a game. `inspect` writes no file
 
 Select the Direct3D translation mode with `--graphics-api`:
 
-- **`d3d11` (default, DXVK)**: passes `-force-d3d11` to Unity and composes `dxgi=n;d3d11=n;winhttp=n,b` in `WINEDLLOVERRIDES`.
-- **`d3d12` (VKD3D-Proton)**: passes `-force-d3d12` to Unity and composes `dxgi=n;d3d12=n;d3d12core=n;winhttp=n,b` in `WINEDLLOVERRIDES`.
+- **`d3d11` (default, DXVK)**: passes `-force-d3d11` to Unity and composes `dxgi=n;d3d11=n;winhttp=n,b` (Mono) or `dxgi=n;d3d11=n;version=n,b` (IL2CPP) in `WINEDLLOVERRIDES`.
+- **`d3d12` (VKD3D-Proton)**: passes `-force-d3d12` to Unity and composes `dxgi=n;d3d12=n;d3d12core=n;winhttp=n,b` (Mono) or `dxgi=n;d3d12=n;d3d12core=n;version=n,b` (IL2CPP) in `WINEDLLOVERRIDES`.
 
 Environment rules:
 
-- Unrelated user `WINEDLLOVERRIDES` entries are preserved; conflicting `winhttp` entries are replaced by `winhttp=n,b` for Doorstop; malformed modes or conflicting overrides that disable or force builtin WineD3D/VR bridges (such as `d3d11=b`, `d3d12=`, `dxgi=b`, `wineopenxr=`, `vrclient_x64=`) are refused.
+- Unrelated user `WINEDLLOVERRIDES` entries are preserved; conflicting `winhttp` (Mono) or `version` (IL2CPP) entries are replaced by `=n,b`; malformed modes or conflicting overrides that disable or force builtin WineD3D/VR bridges (such as `d3d11=b`, `d3d12=`, `dxgi=b`, `wineopenxr=`, `vrclient_x64=`, `vrclient=`) are refused.
 - Ambient `PROTON_USE_WINED3D`, `WINEPREFIX`, `DOORSTOP_DISABLE`, `PROTON_ENABLE_NVAPI`, `VKD3D_CONFIG`, and `STEAM_FEX_TSOENABLED` are stripped from the child environment unless explicitly opted in through CLI flags:
   - `--proton-enable-nvapi true|false` (x64 only; sets `PROTON_ENABLE_NVAPI=1` when `true`).
   - `--vkd3d-config FLAGS` (D3D12/VKD3D-Proton only; validated comma-separated option tokens forwarded to `VKD3D_CONFIG`).

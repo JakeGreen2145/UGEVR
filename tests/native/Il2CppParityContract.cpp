@@ -674,5 +674,9 @@ int main(int argc, char** argv) {
     UiChecks(api);
     MotionChecks(api);
     for (void* handle : handles) assert(!handle);
+    // Verify Manifest() accepts a valid Windows path and rejects non-json POSIX paths without Wine.
+    SetEnvironmentVariableW(L"XR_RUNTIME_JSON", L"/usr/share/openxr/1/not_json.txt");
+    assert(!Manifest());
+    SetEnvironmentVariableW(L"XR_RUNTIME_JSON", nullptr);
     puts("IL2CPP runtime selection, stereo, fences, controls, 6DOF and HUD rollback passed.");
 }

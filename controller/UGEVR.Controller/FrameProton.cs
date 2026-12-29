@@ -96,7 +96,8 @@ internal static partial class Program
         IDictionary<string, string?> env,
         Architecture hostArch,
         LinuxTranslationLayer translationLayer,
-        bool? fexTsoEnabled)
+        bool? fexTsoEnabled,
+        bool isIl2Cpp = false)
     {
         if (hostArch != Architecture.Arm64)
             return;
@@ -120,7 +121,8 @@ internal static partial class Program
         SetDefault(env, "STEAM_FEX_MULTIBLOCK", "1");
         SetDefault(env, "FEX_X87REDUCEDPRECISION", "1");
         SetDefault(env, "FEX_MULTIBLOCK", "1");
-        SetDefault(env, "FEX_MONOHACKS", "1");
+        if (!isIl2Cpp)
+            SetDefault(env, "FEX_MONOHACKS", "1");
         if (translationLayer == LinuxTranslationLayer.Dxvk)
             SetDefault(env, "DXVK_CONFIG", "dxgi.syncInterval=0; d3d11.maxFrameLatency=1; d3d11.cachedDynamicResources=a");
     }
@@ -270,14 +272,19 @@ internal static partial class Program
         bool strictX64 = envProbe.IsLinuxHost && hostArch == Architecture.X64;
         var proton = LinuxProton.SelectProton(o, steam, hostArch, strictX64);
         var runtime = LinuxProton.SelectSteamRuntime(o, steam, hostArch, strictX64);
+        bool isIl2Cpp = session.GetValueOrDefault("il2cpp_bootstrap_enabled") == "true";
+        bool isX86Player = session.GetValueOrDefault("player_architecture") == "x86";
         string game = Path.GetDirectoryName(exe)!;
         var start = new ProcessStartInfo(Path.Join(runtime.Path, "_v2-entry-point"))
         {
             UseShellExecute = false, WorkingDirectory = game,
             ArgumentList = { "--verb=waitforexitandrun", "--", Path.Join(proton.Path, "proton"), "waitforexitandrun",
-                             exe, LinuxProton.UnityGraphicsArgument(launch.GraphicsApi), "-ugevrRuntimePacing",
-                             "-logFile", WinePath(directory) + @"\player.log" }
+                             exe, LinuxProton.UnityGraphicsArgument(launch.GraphicsApi) }
         };
+        if (!isIl2Cpp)
+            start.ArgumentList.Add("-ugevrRuntimePacing");
+        start.ArgumentList.Add("-logFile");
+        start.ArgumentList.Add(WinePath(directory) + @"\player.log");
         var env = start.Environment;
         if (environment != null)
         {
@@ -328,7 +335,8 @@ internal static partial class Program
         string? currentOverrides = environment != null
             ? envProbe.GetEnv("WINEDLLOVERRIDES")
             : Environment.GetEnvironmentVariable("WINEDLLOVERRIDES");
-        env["WINEDLLOVERRIDES"] = LinuxProton.ComposeWineDllOverrides(currentOverrides, launch.TranslationLayer, selected);
+        env["WINEDLLOVERRIDES"] = LinuxProton.ComposeWineDllOverrides(
+            currentOverrides, launch.TranslationLayer, selected, isIl2Cpp, isX86Player);
 
         if (launch.ProtonEnableNvapi == true)
             env["PROTON_ENABLE_NVAPI"] = "1";
@@ -353,19 +361,24 @@ internal static partial class Program
         env["UGEVR_LINUX_GRAPHICS_API"] = LinuxProton.GraphicsApiName(launch.GraphicsApi);
         env["UGEVR_LINUX_TRANSLATION_LAYER"] = LinuxProton.TranslationLayerName(launch.TranslationLayer);
         env["UGEVR_SESSION_DIRECTORY"] = WinePath(directory);
-        ApplyFrameRuntimeTuning(env, hostArch, launch.TranslationLayer, effectiveFexTso);
+        if (isIl2Cpp)
+        {
+            env["UGEVR_IL2CPP_STEREO"] = "1";
+            env["UGEVR_VR_RUNTIME"] = selected;
+        }
+        ApplyFrameRuntimeTuning(env, hostArch, launch.TranslationLayer, effectiveFexTso, isIl2Cpp);
         if (selected == "openxr")
         {
             string loader = Path.GetFullPath(launch.OpenXrLoader!);
             RejectReparsePoints(loader);
             if (!File.Exists(loader) || !Path.GetFileName(loader).Equals("openxr_loader.dll", StringComparison.OrdinalIgnoreCase))
-                throw new IOException("Expected a trusted Windows x64 openxr_loader.dll.");
+                throw new IOException($"Expected a trusted Windows {(isX86Player ? "x86" : "x64")} openxr_loader.dll.");
             if (launch.OpenXrRuntimeJson is { } explicitRuntimeJson)
             {
                 string fullJson = Path.GetFullPath(explicitRuntimeJson);
                 var xrInfo = LinuxProton.InspectOpenXrRuntime(
                     new Options(["--openxr-runtime-json", fullJson, "--openxr-loader", loader]),
-                    proton, envProbe);
+                    proton, envProbe, isX86Player);
                 if (xrInfo.Issues.Contains("openxr_runtime_json_not_found") ||
                     xrInfo.Issues.Contains("openxr_runtime_json_dangling_link") ||
                     xrInfo.Issues.Contains("openxr_runtime_json_invalid") ||
@@ -373,7 +386,7 @@ internal static partial class Program
                     throw new IOException("Invalid OpenXR runtime JSON: " + string.Join(", ", xrInfo.Issues));
                 env["XR_RUNTIME_JSON"] = fullJson;
             }
-            ApplyFrameOpenXr(start, loader, session["run_id"]);
+            ApplyFrameOpenXr(start, loader, session["run_id"], isIl2Cpp);
         }
         else
         {
@@ -386,21 +399,28 @@ internal static partial class Program
     static void AppendMount(ProcessStartInfo start, string directory) =>
         LinuxProton.AppendColonPath(start.Environment, "STEAM_COMPAT_MOUNTS", directory);
 
-    internal static void ApplyFrameOpenXr(ProcessStartInfo start, string loader, string runId)
+    internal static void ApplyFrameOpenXr(ProcessStartInfo start, string loader, string runId, bool isIl2Cpp = false)
     {
         string wineLoader = WinePath(loader);
         var env = start.Environment;
         // Use a Linux mount for the container and one Windows path argument
-        // for the loader. Preserve XR_RUNTIME_JSON for the native runtime and
-        // expose its runtime paths read-only inside pressure-vessel.
+        // (or UGEVR_OPENXR_LOADER for native IL2CPP). Preserve XR_RUNTIME_JSON
+        // for the native runtime and expose its runtime paths read-only inside pressure-vessel.
         AppendMount(start, loader[..loader.LastIndexOf('/')]);
         if (env.TryGetValue("XR_RUNTIME_JSON", out var xrRuntimeJson) && !string.IsNullOrWhiteSpace(xrRuntimeJson))
             LinuxProton.AppendOpenXrRuntimeMounts(start, xrRuntimeJson);
         // Heartbeats only. Never expose an OpenVR command session to OpenXR.
         env.Remove("UGEVR_SESSION_ID");
         env["UGEVR_FRAME_OPENXR_ID"] = runId;
-        start.ArgumentList.Add("-ugevrOpenXR");
-        start.ArgumentList.Add(wineLoader);
+        if (isIl2Cpp)
+        {
+            env["UGEVR_OPENXR_LOADER"] = wineLoader;
+        }
+        else
+        {
+            start.ArgumentList.Add("-ugevrOpenXR");
+            start.ArgumentList.Add(wineLoader);
+        }
     }
 
     static string WinePath(string path)

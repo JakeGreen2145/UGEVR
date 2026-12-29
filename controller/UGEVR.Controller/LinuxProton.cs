@@ -56,7 +56,12 @@ internal sealed record ProtonCandidateInfo(
     bool HasVkd3dProton,
     bool HasVkd3dProtonCore,
     bool HasVrClientBridge,
-    bool HasWineOpenXr);
+    bool HasWineOpenXr,
+    bool HasDxvkX86 = false,
+    bool HasVkd3dProtonX86 = false,
+    bool HasVkd3dProtonCoreX86 = false,
+    bool HasVrClientBridgeX86 = false,
+    bool HasWineOpenXrX86 = false);
 
 internal sealed record SteamRuntimeCandidateInfo(
     string Path,
@@ -118,7 +123,7 @@ internal static class LinuxProton
 {
     internal const string Usage = """
         UGEVR linux-proton prepare --exe PATH --workspace NEW_DIR --steam-app-id ID [--distribution-root PAYLOAD]
-        UGEVR linux-proton inspect [--workspace DIR] [--exe PATH] [--steam-root DIR] [--runtime DIR] [--proton DIR] [--compat-data DIR] [--steam-app-id ID] [--vr-runtime openvr|openxr] [--openxr-loader PATH] [--openxr-runtime-json PATH] [--openvr-paths PATH] [--graphics-api d3d11|d3d12] [--proton-enable-nvapi true|false] [--vkd3d-config FLAGS] [--fex-tso-enabled true|false] [--host-arch x64|arm64] [--format yaml|json]
+        UGEVR linux-proton inspect [--workspace DIR] [--exe PATH] [--backend mono|il2cpp] [--player-arch x64|x86] [--steam-root DIR] [--runtime DIR] [--proton DIR] [--compat-data DIR] [--steam-app-id ID] [--vr-runtime openvr|openxr] [--openxr-loader PATH] [--openxr-runtime-json PATH] [--openvr-paths PATH] [--graphics-api d3d11|d3d12] [--proton-enable-nvapi true|false] [--vkd3d-config FLAGS] [--fex-tso-enabled true|false] [--host-arch x64|arm64] [--format yaml|json]
         UGEVR linux-proton launch-options (--steam-app-id ID | --compat-data DIR) [inspect options] [--format text|json]
         UGEVR linux-proton run --workspace DIR [--steam-root DIR] [--runtime DIR] [--proton DIR] [--compat-data DIR] [--vr-runtime openvr|openxr] [--openxr-loader PATH] [--openxr-runtime-json PATH] [--graphics-api d3d11|d3d12] [--render-scale 0.5] [--game-preset NAME] [--proton-enable-nvapi true|false] [--vkd3d-config FLAGS] [--fex-tso-enabled true|false]
         """;
@@ -281,11 +286,14 @@ internal static class LinuxProton
     internal static string ComposeWineDllOverrides(
         string? current,
         LinuxTranslationLayer layer = LinuxTranslationLayer.None,
-        string? vrRuntime = null)
+        string? vrRuntime = null,
+        bool isIl2Cpp = false,
+        bool x86Player = false)
     {
         if (current != null && current.Any(char.IsControl))
             throw new ArgumentException("WINEDLLOVERRIDES cannot contain control characters.");
 
+        string loaderDll = isIl2Cpp ? "version" : "winhttp";
         string[] managedTranslationDlls = layer switch
         {
             LinuxTranslationLayer.Dxvk => ["dxgi", "d3d11"],
@@ -295,7 +303,7 @@ internal static class LinuxProton
         string[] requiredVrDlls = vrRuntime switch
         {
             "openxr" => ["wineopenxr", "openxr_loader"],
-            "openvr" => ["vrclient_x64", "openvr_api"],
+            "openvr" => [x86Player ? "vrclient" : "vrclient_x64", "openvr_api"],
             _ => []
         };
 
@@ -319,7 +327,7 @@ internal static class LinuxProton
                 if (canonical.Length == 0)
                     throw new ArgumentException("Malformed WINEDLLOVERRIDES DLL name.");
 
-                if (canonical == "winhttp")
+                if (canonical == loaderDll)
                     continue;
 
                 if (Array.IndexOf(managedTranslationDlls, canonical) >= 0)
@@ -347,7 +355,7 @@ internal static class LinuxProton
 
         foreach (string dll in managedTranslationDlls)
             groups.Add(dll + "=n");
-        groups.Add("winhttp=n,b");
+        groups.Add(loaderDll + "=n,b");
         return string.Join(';', groups);
     }
 
@@ -485,7 +493,36 @@ internal static class LinuxProton
             "dist/lib64/wine/x86_64-windows/wineopenxr.dll",
             "dist/lib64/wine/x86_64-unix/wineopenxr.so");
 
-        return new(full, name, family, major, hasArm64, hasX64, hasDxvk, hasVkd3d, hasVkd3dCore, hasVrClient, hasWineOpenXr);
+        bool hasDxvkX86 = AnyFileExists(full,
+            "files/lib/wine/dxvk/d3d11.dll",
+            "files/lib/wine/dxvk/i386-windows/d3d11.dll",
+            "dist/lib/wine/dxvk/d3d11.dll") &&
+            AnyFileExists(full,
+            "files/lib/wine/dxvk/dxgi.dll",
+            "files/lib/wine/dxvk/i386-windows/dxgi.dll",
+            "dist/lib/wine/dxvk/dxgi.dll");
+
+        bool hasVkd3dX86 = AnyFileExists(full,
+            "files/lib/wine/vkd3d-proton/d3d12.dll",
+            "files/lib/wine/vkd3d-proton/i386-windows/d3d12.dll",
+            "dist/lib/wine/vkd3d-proton/d3d12.dll");
+
+        bool hasVkd3dCoreX86 = AnyFileExists(full,
+            "files/lib/wine/vkd3d-proton/d3d12core.dll",
+            "files/lib/wine/vkd3d-proton/i386-windows/d3d12core.dll",
+            "dist/lib/wine/vkd3d-proton/d3d12core.dll");
+
+        bool hasVrClientX86 = AnyFileExists(full,
+            "files/lib/wine/i386-windows/vrclient.dll",
+            "files/lib/wine/fakedlls/vrclient.dll",
+            "dist/lib/wine/i386-windows/vrclient.dll");
+
+        bool hasWineOpenXrX86 = AnyFileExists(full,
+            "files/lib/wine/i386-windows/wineopenxr.dll",
+            "dist/lib/wine/i386-windows/wineopenxr.dll");
+
+        return new(full, name, family, major, hasArm64, hasX64, hasDxvk, hasVkd3d, hasVkd3dCore, hasVrClient, hasWineOpenXr,
+            hasDxvkX86, hasVkd3dX86, hasVkd3dCoreX86, hasVrClientX86, hasWineOpenXrX86);
     }
 
     static (string Family, int? Major) ClassifyProton(string fullPath, string name)
@@ -753,7 +790,8 @@ internal static class LinuxProton
         Options options,
         string steamRoot,
         ProtonCandidateInfo? proton,
-        LinuxProtonEnvironment env)
+        LinuxProtonEnvironment env,
+        bool x86Player = false)
     {
         var issues = new List<string>();
         string? vrPathsFile = null;
@@ -825,10 +863,12 @@ internal static class LinuxProton
             "bin/linux64/vrcompositor",
             "bin/linuxarm64/vrcompositor",
             "bin/vrstartup.sh");
-        bool vrClientInRuntime = runtimeDirExists && AnyFileExists(runtimePath!,
-            "bin/win64/vrclient_x64.dll",
-            "bin/vrclient_x64.dll");
-        bool vrClientBridgeFound = (proton?.HasVrClientBridge == true) || vrClientInRuntime;
+        bool vrClientInRuntime = runtimeDirExists && (x86Player
+            ? AnyFileExists(runtimePath!, "bin/win32/vrclient.dll", "bin/vrclient.dll")
+            : AnyFileExists(runtimePath!, "bin/win64/vrclient_x64.dll", "bin/vrclient_x64.dll"));
+        bool vrClientBridgeFound = (x86Player
+            ? (proton?.HasVrClientBridgeX86 == true)
+            : (proton?.HasVrClientBridge == true)) || vrClientInRuntime;
 
         if (!runtimeDirExists)
             issues.Add("openvr_runtime_not_found");
@@ -845,7 +885,8 @@ internal static class LinuxProton
     internal static OpenXrLinuxInfo InspectOpenXrRuntime(
         Options options,
         ProtonCandidateInfo? proton,
-        LinuxProtonEnvironment env)
+        LinuxProtonEnvironment env,
+        bool x86Player = false)
     {
         var issues = new List<string>();
         string source = "not_found";
@@ -944,9 +985,11 @@ internal static class LinuxProton
             }
         }
 
-        bool wineOpenXrFound = proton?.HasWineOpenXr == true;
+        bool wineOpenXrFound = x86Player
+            ? (proton?.HasWineOpenXrX86 == true)
+            : (proton?.HasWineOpenXr == true);
         if (!wineOpenXrFound)
-            issues.Add("openxr_wineopenxr_missing");
+            issues.Add(x86Player ? "openxr_wineopenxr_x86_missing" : "openxr_wineopenxr_missing");
 
         string? loaderPath = options.Has("openxr-loader") ? Path.GetFullPath(options.Required("openxr-loader")) : null;
         bool loaderValid = false;
@@ -957,7 +1000,7 @@ internal static class LinuxProton
         }
         else
         {
-            loaderValid = ValidateOpenXrLoaderForInspect(loaderPath, out loaderArch, out var loaderIssue);
+            loaderValid = ValidateOpenXrLoaderForInspect(loaderPath, x86Player ? "x86" : "x64", out loaderArch, out var loaderIssue);
             if (!loaderValid && loaderIssue != null)
                 issues.Add(loaderIssue);
         }
@@ -980,7 +1023,7 @@ internal static class LinuxProton
             issues.Distinct(StringComparer.Ordinal).ToArray());
     }
 
-    static bool ValidateOpenXrLoaderForInspect(string loaderPath, out string? arch, out string? issue)
+    static bool ValidateOpenXrLoaderForInspect(string loaderPath, string expectedArch, out string? arch, out string? issue)
     {
         arch = null;
         issue = null;
@@ -1023,9 +1066,9 @@ internal static class LinuxProton
                 issue = "openxr_loader_not_dll";
                 return false;
             }
-            if (pe.Machine != "x64")
+            if (pe.Machine != expectedArch)
             {
-                issue = "openxr_loader_not_x64";
+                issue = expectedArch == "x86" ? "openxr_loader_not_x86" : "openxr_loader_not_x64";
                 return false;
             }
             return true;
@@ -1182,7 +1225,7 @@ internal static class LinuxProton
         bool steamLaunch, out SteamLaunchPlan? plan)
     {
         options.Allow(
-            "workspace", "exe", "steam-root", "runtime", "proton", "compat-data", "steam-app-id",
+            "workspace", "exe", "backend", "player-arch", "steam-root", "runtime", "proton", "compat-data", "steam-app-id",
             "vr-runtime", "openxr-loader", "openxr-runtime-json", "openvr-paths",
             "graphics-api", "proton-enable-nvapi", "vkd3d-config", "fex-tso-enabled",
             "host-arch", "format");
@@ -1451,65 +1494,24 @@ internal static class LinuxProton
             }
         }
 
-        // Graphics translation layer & Vulkan ICD check
-        var vulkanIcds = DiscoverVulkanIcdFiles(env);
-        bool vulkanAvailable = vulkanIcds.Length > 0;
-        if (!vulkanAvailable)
+        // Optional player binary inspection & backend/architecture resolution
+        string? explicitBackend = null;
+        if (options.Has("backend"))
         {
-            blocking.Add("missing_vulkan_icd");
-            nextSteps.Add("Install a Vulkan ICD driver (or configure VK_DRIVER_FILES / VK_ICD_FILENAMES) for DXVK / VKD3D-Proton.");
+            explicitBackend = options.Required("backend").ToLowerInvariant();
+            if (explicitBackend is not ("mono" or "il2cpp"))
+                throw new ArgumentException("Use --backend mono or il2cpp.");
+        }
+        string? explicitPlayerArch = null;
+        if (options.Has("player-arch"))
+        {
+            explicitPlayerArch = options.Required("player-arch").ToLowerInvariant();
+            if (explicitPlayerArch is not ("x64" or "x86"))
+                throw new ArgumentException("Use --player-arch x64 or x86.");
+            if (explicitPlayerArch == "x86" && explicitBackend == "mono")
+                throw new ArgumentException("32-bit (x86) players are only supported with --backend il2cpp.");
         }
 
-        bool translationDllsFound = translationLayer switch
-        {
-            LinuxTranslationLayer.Dxvk => selectedProton?.HasDxvk == true,
-            LinuxTranslationLayer.Vkd3dProton => selectedProton is { HasVkd3dProton: true, HasVkd3dProtonCore: true },
-            _ => false
-        };
-        if (selectedProton != null && !translationDllsFound)
-        {
-            blocking.Add(translationLayer == LinuxTranslationLayer.Dxvk
-                ? "missing_dxvk_libraries"
-                : "missing_vkd3d_proton_libraries");
-            nextSteps.Add(translationLayer == LinuxTranslationLayer.Dxvk
-                ? "Selected Proton installation is missing DXVK (d3d11.dll / dxgi.dll)."
-                : "Selected Proton installation is missing VKD3D-Proton (d3d12.dll / d3d12core.dll).");
-        }
-
-        string? composedOverrides = null;
-        bool overridesValid = true;
-        string? overrideError = null;
-        try
-        {
-            composedOverrides = ComposeWineDllOverrides(env.GetEnv("WINEDLLOVERRIDES"), translationLayer, vrRuntime);
-        }
-        catch (ArgumentException e)
-        {
-            overridesValid = false;
-            overrideError = e.Message;
-            blocking.Add("unsafe_winedlloverrides");
-            nextSteps.Add("Fix or clear conflicting WINEDLLOVERRIDES entries: " + e.Message);
-        }
-
-        // VR runtime inspection (never silently fall back from OpenXR to OpenVR)
-        var openVrInfo = InspectOpenVrRuntime(options, steamRoot, selectedProton, env);
-        var openXrInfo = InspectOpenXrRuntime(options, selectedProton, env);
-        if (vrRuntime == "openvr")
-        {
-            foreach (string issue in openVrInfo.Issues)
-                blocking.Add(issue);
-            if (!openVrInfo.Available)
-                nextSteps.Add("Ensure SteamVR for Linux is installed and openvrpaths.vrpath points to a valid runtime with vrclient_x64.dll.");
-        }
-        else
-        {
-            foreach (string issue in openXrInfo.Issues)
-                blocking.Add(issue);
-            if (!openXrInfo.Available)
-                nextSteps.Add("Provide a valid Linux OpenXR runtime (XR_RUNTIME_JSON for SteamVR/Monado/WiVRn), Proton wineopenxr support, and a trusted x64 openxr_loader.dll. Silent OpenVR fallback is disabled.");
-        }
-
-        // Optional player binary inspection (detects 32-bit players before launch)
         string? exePath = options.Has("exe")
             ? Path.GetFullPath(options.Required("exe"))
             : workspace != null && receipt != null && receipt.TryGetValue("executable", out var receiptExe)
@@ -1517,10 +1519,13 @@ internal static class LinuxProton
                 : null;
 
         bool playerInspected = false;
-        string? playerArch = null;
+        string? playerArch = explicitPlayerArch ?? receipt?.GetValueOrDefault("player_architecture");
+        string? playerBackend = explicitBackend ?? receipt?.GetValueOrDefault("backend");
         string? playerAdapterRoute = null;
         bool? playerSupported = null;
         bool? openXrHostPresent = null;
+        bool isIl2Cpp = string.Equals(playerBackend, "il2cpp", StringComparison.OrdinalIgnoreCase);
+        bool isX86Il2Cpp = isIl2Cpp && string.Equals(playerArch, "x86", StringComparison.OrdinalIgnoreCase);
 
         if (exePath != null)
         {
@@ -1549,42 +1554,153 @@ internal static class LinuxProton
                     playerArch = "unreadable";
                 }
 
-                if (playerArch == "x86")
+                if (playerAdapterRoute == AdapterLaunch.Il2CppCandidate && playerArch is "x64" or "x86")
+                {
+                    playerBackend = "il2cpp";
+                    isIl2Cpp = true;
+                    isX86Il2Cpp = playerArch == "x86";
+                    if (explicitBackend == "mono")
+                    {
+                        playerSupported = false;
+                        blocking.Add("player_backend_mismatch");
+                        nextSteps.Add("Selected player is an IL2CPP build; omit --backend or pass --backend il2cpp.");
+                    }
+                    else if (explicitPlayerArch != null && explicitPlayerArch != playerArch)
+                    {
+                        playerSupported = false;
+                        blocking.Add("player_architecture_mismatch");
+                        nextSteps.Add($"Selected player is {playerArch}; pass --player-arch {playerArch} or omit --player-arch.");
+                    }
+                    else
+                    {
+                        playerSupported = true;
+                    }
+                }
+                else if (playerArch == "x86")
                 {
                     playerSupported = false;
                     blocking.Add("unsupported_32bit_player");
-                    nextSteps.Add("32-bit (x86) Unity players are unsupported under UGEVR Proton launch. Select a 64-bit Windows x64 build.");
+                    nextSteps.Add("32-bit (x86) Unity players require the native IL2CPP backend (GameAssembly.dll). 32-bit Mono or non-IL2CPP builds are unsupported under UGEVR Proton launch.");
                 }
-                else if (playerAdapterRoute != AdapterLaunch.MonoCandidate)
+                else if (playerAdapterRoute == AdapterLaunch.MonoCandidate)
+                {
+                    playerBackend = "mono";
+                    isIl2Cpp = false;
+                    isX86Il2Cpp = false;
+                    if (explicitBackend == "il2cpp")
+                    {
+                        playerSupported = false;
+                        blocking.Add("player_backend_mismatch");
+                        nextSteps.Add("Selected player is a Mono build; omit --backend or pass --backend mono.");
+                    }
+                    else
+                    {
+                        playerSupported = true;
+                    }
+                }
+                else
                 {
                     playerSupported = false;
                     blocking.Add("player_adapter_refused");
                     if (adapter?.NextStep != null)
                         nextSteps.Add(adapter.NextStep);
                 }
-                else
-                {
-                    playerSupported = true;
-                }
 
                 if (workspace != null && vrRuntime == "openxr")
                 {
-                    string hostDll = Path.Join(workspace, "game", "UGEVR.OpenXR.dll");
+                    string hostDll = isIl2Cpp
+                        ? Path.Join(workspace, "game", PlayerInspection.NativeDirectory, "UGEVR.OpenXR.dll")
+                        : Path.Join(workspace, "game", "UGEVR.OpenXR.dll");
                     openXrHostPresent = File.Exists(hostDll) && receipt?.ContainsKey("openxr_sha256") == true;
                     if (openXrHostPresent == false)
                     {
                         blocking.Add("openxr_host_missing");
-                        nextSteps.Add("Prepare a fresh workspace from a distribution built with -IncludeOpenXRHost.");
+                        nextSteps.Add(isIl2Cpp
+                            ? "Prepare a fresh workspace from an IL2CPP payload containing UGEVR/UGEVR.OpenXR.dll."
+                            : "Prepare a fresh workspace from a distribution built with -IncludeOpenXRHost.");
                     }
                 }
             }
+        }
+        else if (explicitPlayerArch == "x86" && explicitBackend == null)
+        {
+            playerBackend = "il2cpp";
+            isIl2Cpp = true;
+            isX86Il2Cpp = true;
+        }
+
+        // Graphics translation layer & Vulkan ICD check
+        var vulkanIcds = DiscoverVulkanIcdFiles(env);
+        bool vulkanAvailable = vulkanIcds.Length > 0;
+        if (!vulkanAvailable)
+        {
+            blocking.Add("missing_vulkan_icd");
+            nextSteps.Add("Install a Vulkan ICD driver (or configure VK_DRIVER_FILES / VK_ICD_FILENAMES) for DXVK / VKD3D-Proton.");
+        }
+
+        bool translationDllsFound = translationLayer switch
+        {
+            LinuxTranslationLayer.Dxvk => isX86Il2Cpp
+                ? (selectedProton?.HasDxvkX86 == true)
+                : (selectedProton?.HasDxvk == true),
+            LinuxTranslationLayer.Vkd3dProton => isX86Il2Cpp
+                ? (selectedProton is { HasVkd3dProtonX86: true, HasVkd3dProtonCoreX86: true })
+                : (selectedProton is { HasVkd3dProton: true, HasVkd3dProtonCore: true }),
+            _ => false
+        };
+        if (selectedProton != null && !translationDllsFound)
+        {
+            blocking.Add(translationLayer == LinuxTranslationLayer.Dxvk
+                ? "missing_dxvk_libraries"
+                : "missing_vkd3d_proton_libraries");
+            string archLabel = isX86Il2Cpp ? "32-bit (x86) " : "";
+            nextSteps.Add(translationLayer == LinuxTranslationLayer.Dxvk
+                ? $"Selected Proton installation is missing {archLabel}DXVK (d3d11.dll / dxgi.dll)."
+                : $"Selected Proton installation is missing {archLabel}VKD3D-Proton (d3d12.dll / d3d12core.dll).");
+        }
+
+        string? composedOverrides = null;
+        bool overridesValid = true;
+        string? overrideError = null;
+        try
+        {
+            composedOverrides = ComposeWineDllOverrides(env.GetEnv("WINEDLLOVERRIDES"), translationLayer, vrRuntime, isIl2Cpp, isX86Il2Cpp);
+        }
+        catch (ArgumentException e)
+        {
+            overridesValid = false;
+            overrideError = e.Message;
+            blocking.Add("unsafe_winedlloverrides");
+            nextSteps.Add("Fix or clear conflicting WINEDLLOVERRIDES entries: " + e.Message);
+        }
+
+        // VR runtime inspection (never silently fall back from OpenXR to OpenVR)
+        var openVrInfo = InspectOpenVrRuntime(options, steamRoot, selectedProton, env, isX86Il2Cpp);
+        var openXrInfo = InspectOpenXrRuntime(options, selectedProton, env, isX86Il2Cpp);
+        if (vrRuntime == "openvr")
+        {
+            foreach (string issue in openVrInfo.Issues)
+                blocking.Add(issue);
+            if (!openVrInfo.Available)
+                nextSteps.Add(isX86Il2Cpp
+                    ? "Ensure SteamVR for Linux is installed and openvrpaths.vrpath points to a valid runtime with 32-bit vrclient.dll (Proton i386-windows/vrclient.dll)."
+                    : "Ensure SteamVR for Linux is installed and openvrpaths.vrpath points to a valid runtime with vrclient_x64.dll.");
+        }
+        else
+        {
+            foreach (string issue in openXrInfo.Issues)
+                blocking.Add(issue);
+            if (!openXrInfo.Available)
+                nextSteps.Add(isX86Il2Cpp
+                    ? "32-bit (x86) OpenXR requires 32-bit Proton wineopenxr.dll and a trusted x86 openxr_loader.dll. Standard Proton ships 64-bit wineopenxr only; use --vr-runtime openvr for 32-bit players."
+                    : "Provide a valid Linux OpenXR runtime (XR_RUNTIME_JSON for SteamVR/Monado/WiVRn), Proton wineopenxr support, and a trusted x64 openxr_loader.dll. Silent OpenVR fallback is disabled.");
         }
 
         if (steamLaunch && blocking.Count == 0)
         {
             plan = CreateSteamLaunchPlan(env, steamRoot, selectedProton!.Path, selectedRuntime!.Path,
                 prefixInfo!.CompatDataPath, vrRuntime, openXrInfo, composedOverrides!, graphicsApi, nvapi,
-                vkd3dConfig, fexTso);
+                vkd3dConfig, fexTso, isIl2Cpp, hostArch, translationLayer);
         }
 
         var distinctBlocking = blocking.Distinct(StringComparer.Ordinal).ToArray();
@@ -1635,6 +1751,11 @@ internal static class LinuxProton
                 HasVkd3dProtonCore = selectedProton?.HasVkd3dProtonCore ?? false,
                 HasVrclientBridge = selectedProton?.HasVrClientBridge ?? false,
                 HasWineopenxr = selectedProton?.HasWineOpenXr ?? false,
+                HasDxvkX86 = selectedProton?.HasDxvkX86 ?? false,
+                HasVkd3dProtonX86 = selectedProton?.HasVkd3dProtonX86 ?? false,
+                HasVkd3dProtonCoreX86 = selectedProton?.HasVkd3dProtonCoreX86 ?? false,
+                HasVrclientBridgeX86 = selectedProton?.HasVrClientBridgeX86 ?? false,
+                HasWineopenxrX86 = selectedProton?.HasWineOpenXrX86 ?? false,
                 Candidates = allProtons.Select(c => c.Name).ToArray()
             },
             SteamLinuxRuntime = new
@@ -1707,6 +1828,7 @@ internal static class LinuxProton
             {
                 Inspected = playerInspected,
                 Executable = exePath,
+                Backend = playerBackend,
                 Architecture = playerArch,
                 AdapterRoute = playerAdapterRoute,
                 Supported = playerSupported,
@@ -1723,7 +1845,8 @@ internal static class LinuxProton
     static SteamLaunchPlan CreateSteamLaunchPlan(
         LinuxProtonEnvironment env, string steamRoot, string proton, string runtime, string compatData,
         string vrRuntime, OpenXrLinuxInfo openXr, string overrides, LinuxGraphicsApi graphicsApi,
-        bool? nvapi, string? vkd3dConfig, bool? fexTso)
+        bool? nvapi, string? vkd3dConfig, bool? fexTso, bool isIl2Cpp, Architecture hostArch,
+        LinuxTranslationLayer translationLayer)
     {
         var variables = new Dictionary<string, string?>
         {
@@ -1736,6 +1859,16 @@ internal static class LinuxProton
             ["WINEDLLOVERRIDES"] = overrides,
             ["STEAM_COMPAT_DATA_PATH"] = compatData
         };
+        if (isIl2Cpp)
+        {
+            variables["UGEVR_IL2CPP_STEREO"] = "1";
+            variables["UGEVR_FRAME_STANDALONE"] = "1";
+            variables["UGEVR_FRAME_RUNTIME"] = vrRuntime;
+            variables["UGEVR_VR_RUNTIME"] = vrRuntime;
+            variables["UGEVR_LINUX_HOST_ARCH"] = ArchitectureName(hostArch);
+            variables["UGEVR_LINUX_GRAPHICS_API"] = GraphicsApiName(graphicsApi);
+            variables["UGEVR_LINUX_TRANSLATION_LAYER"] = TranslationLayerName(translationLayer);
+        }
         var unityArguments = new List<string> { UnityGraphicsArgument(graphicsApi) };
         string? xrJson = null;
         string? loader = null;
@@ -1751,8 +1884,16 @@ internal static class LinuxProton
             AppendColonPath(variables, mounts, Path.GetDirectoryName(loader)!);
             foreach (string path in new[] { xrJson, openXr.ResolvedRuntimeJsonPath!, openXr.LibraryPath! })
                 AppendColonPath(variables, readOnly, Path.GetDirectoryName(path)!);
-            unityArguments.Add("-ugevrOpenXR");
-            unityArguments.Add(OperatingSystem.IsWindows() ? loader : "Z:" + loader.Replace('/', '\\'));
+            string wineLoader = OperatingSystem.IsWindows() ? loader : "Z:" + loader.Replace('/', '\\');
+            if (isIl2Cpp)
+            {
+                variables["UGEVR_OPENXR_LOADER"] = wineLoader;
+            }
+            else
+            {
+                unityArguments.Add("-ugevrOpenXR");
+                unityArguments.Add(wineLoader);
+            }
         }
         return new(steamRoot, proton, runtime, compatData, xrJson, loader, variables, unityArguments.ToArray());
     }
@@ -1781,7 +1922,7 @@ internal static class LinuxProton
             foreach (string key in new[] { "workspace", "exe", "openvr-paths" })
                 if (options.Has(key))
                     args.AddRange(["--" + key, SteamShellQuote(Path.GetFullPath(options.Required(key)))]);
-            foreach (string key in new[] { "graphics-api", "vr-runtime", "host-arch", "fex-tso-enabled", "proton-enable-nvapi", "vkd3d-config" })
+            foreach (string key in new[] { "backend", "player-arch", "graphics-api", "vr-runtime", "host-arch", "fex-tso-enabled", "proton-enable-nvapi", "vkd3d-config" })
                 if (options.Has(key))
                     args.AddRange(["--" + key, SteamShellQuote(options.Required(key))]);
             if (plan.OpenXrRuntimeJson != null)

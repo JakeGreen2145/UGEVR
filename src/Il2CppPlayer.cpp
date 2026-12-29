@@ -47,7 +47,7 @@ struct Player {
     float lastFrameTimeMs = 0.0f;
     UgevrIl2CppPerformanceResultC perfResult{};
     int lastFrame = -1;
-    bool initialized = false, active = false, stopped = false, retainTilt = false;
+    bool initialized = false, active = false, stopped = false, retainTilt = false, standalone = false;
     bool wantDynamicRes = true;
     char version[32]{}, unitsText[32]{"1"}, scale[24]{"auto"};
     float units = 1;
@@ -74,10 +74,16 @@ struct Player {
         bool canonicalSet = false;
         wantDynamicRes = ReadFlagEnv("UGEVR_SRP_DYNAMIC_RESOLUTION", true, &canonicalSet);
         if (!canonicalSet) wantDynamicRes = ReadFlagEnv("UGEVR_DYNRES_ENABLED", true);
+        standalone = ReadFlagEnv("UGEVR_FRAME_STANDALONE", false);
         wchar_t directory[32768]{};
         auto n = GetEnvironmentVariableW(L"UGEVR_SESSION_DIRECTORY", directory, 32768);
-        if (n && n < 32768 && GetEnvironmentVariableA("UGEVR_SESSION_ID", run, 37) == 36 &&
-            strspn(run, "0123456789abcdef-") == 36)
+        bool hasRun = GetEnvironmentVariableA("UGEVR_SESSION_ID", run, 37) == 36 &&
+            strspn(run, "0123456789abcdef-") == 36;
+        if (!hasRun) {
+            hasRun = GetEnvironmentVariableA("UGEVR_FRAME_OPENXR_ID", run, 37) == 36 &&
+                strspn(run, "0123456789abcdef-") == 36;
+        }
+        if (n && n < 32768 && hasRun)
             statusPath = std::wstring(directory) + L"\\injector-status.yaml";
         char value[32]{};
         if (GetEnvironmentVariableA("UGEVR_TRACKING_UNITS", value, 32) < 32 && value[0]) {
@@ -86,7 +92,8 @@ struct Player {
             else units = 1;
         }
         retainTilt = GetEnvironmentVariableA("UGEVR_TRACKING_TILT", value, 32) == 4 && !strcmp(value, "true");
-        if (GetEnvironmentVariableA("UGEVR_VR_RUNTIME",value,32) == 6 && !strcmp(value,"openxr"))
+        if ((GetEnvironmentVariableA("UGEVR_VR_RUNTIME", value, 32) == 6 && !strcmp(value, "openxr")) ||
+            (GetEnvironmentVariableA("UGEVR_FRAME_RUNTIME", value, 32) == 6 && !strcmp(value, "openxr")))
             transport.backend = Backend::OpenXR;
         const auto length = GetEnvironmentVariableA("UGEVR_RENDER_SCALE", value, 32);
         if (length && length < sizeof(scale)) strcpy_s(scale, value);
@@ -109,7 +116,8 @@ struct Player {
         if (started && width && !stopped)
             fprintf(file, "Tracking_UnitsPerMeter: %s\nTracking_RetainGamePitchAndRoll: %s\n"
                 "render_scale: %s\nrecommended_width: %u\nrecommended_height: %u\neye_width: %d\neye_height: %d\n",
-                unitsText, retainTilt ? "true" : "false", scale, width, height, frame.width, frame.height);
+                unitsText, retainTilt ? "true" : "false",
+                transport.backend == Backend::OpenXR ? "1" : scale, width, height, frame.width, frame.height);
         if (fclose(file)) return;
         // A status reader can briefly deny delete sharing. Regular heartbeats
         // have another opportunity, but Stop publishes the final error once.
@@ -453,7 +461,7 @@ extern "C" __declspec(dllexport) void __cdecl UgevrIl2CppTick(bool stopping) noe
     static Player* player = nullptr;
     try {
         if (!player) player = new Player;
-        if (player->stopped || player->statusPath.empty()) return;
+        if (player->stopped || (!player->standalone && player->statusPath.empty())) return;
         if (stopping) player->Stop("");
         else {
             player->Tick();
