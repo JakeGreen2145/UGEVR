@@ -303,6 +303,157 @@ static partial class Contract
                 Check(!RenderTexture.allocated[i].created, "D3D12 target leak");
         }
         MonoAdaptiveSpaceWarpAndVrs(source, p);
+        MonoSpaceWarpCircuitBreakerContract(source, p);
         Camera.onPreRender -= listener;
+    }
+
+    static void MonoSpaceWarpCircuitBreakerContract(Camera source, Xr.Prediction p)
+    {
+        double period90 = OpenXrSpaceWarpAdaptiveController.DefaultRefreshPeriodMs;
+        p.Id.Generation = 1;
+        p.Id.Number = 1;
+        p.Id.DisplayTime = 2000000000L;
+
+        // 1. Built-in D3D12: Frame 1 seed must NOT trigger native_motion_rejected;
+        //    3 consecutive Frame 2 native_motion_rejected engagements latch off with 0 B latched overhead.
+        int startBuiltIn = RenderTexture.allocated.Count;
+        using (var producer = new UnityD3D12Eyes(new CameraLifetime(new RenderActivity()), new TrackingOrigin(), () => true))
+        {
+            int scaleSelections = 0;
+            producer.SelectTargets = delegate(int w, int h) { ++scaleSelections; return null; };
+            producer.ConfigureSpaceWarp(OpenXrSpaceWarpMode.Auto, null);
+
+            Action<double, bool> pumpBuiltIn = delegate(double frameMs, bool nativeOutputReady) {
+                ++Time.frameCount;
+                ++p.Id.Number;
+                p.Id.DisplayTime += 11111111L;
+                Check(producer.Draw(source, p, 1, true, true), "Built-in breaker draw");
+                var output = nativeOutputReady
+                    ? new S.MonoOutput { DepthLeft = new IntPtr(1), DepthRight = new IntPtr(2),
+                        MotionLeft = new IntPtr(3), MotionRight = new IntPtr(4) }
+                    : default(S.MonoOutput);
+                var snap = producer.Snapshot(new S.XRFrame { Number = p.Id.Number }, output);
+                if (producer.SpaceWarpExpectsSnapshot && !snap.HasValue)
+                    producer.NotifySpaceWarpFault("native_motion_rejected");
+                producer.ObserveSpaceWarpFrameTimingMs(frameMs, period90);
+            };
+
+            for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultWarmupFrames; ++i)
+                pumpBuiltIn(6.0, false);
+
+            for (int attempt = 1; attempt <= OpenXrSpaceWarpAdaptiveController.DefaultMaxConsecutiveEngagementFaults; ++attempt)
+            {
+                for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+                    pumpBuiltIn(13.0, false);
+                Check(producer.SpaceWarpEngaged, "Built-in engaged on attempt " + attempt);
+                // Frame 1 (seed): SpaceWarpExpectsSnapshot MUST be false -> stays engaged!
+                pumpBuiltIn(13.0, false);
+                Check(producer.SpaceWarpEngaged && !producer.SpaceWarpExpectsSnapshot && producer.Input.History == 0,
+                    "Built-in seed frame must NOT false-fault on attempt " + attempt);
+                // Frame 2 (native output zero handles -> native_motion_rejected): disengages!
+                pumpBuiltIn(13.0, false);
+                Check(!producer.SpaceWarpEngaged, "Built-in Frame 2 rejected native handles disengaged on attempt " + attempt);
+            }
+
+            var diag = producer.ReadSpaceWarpDiagnostics();
+            Check(diag.FaultLatched && diag.Reason == "native_motion_fault_latched" &&
+                diag.Engagements == 3 && diag.Disengagements == 3 && diag.FallbackFrames == 3,
+                "Built-in D3D12 latched after 3 native_motion_rejected engagements: " + diag.FormatSummary());
+
+            int scalesBeforeLatched = scaleSelections;
+            long allocStart = GC.GetAllocatedBytesForCurrentThread();
+            for (int i = 0; i < 200; ++i)
+            {
+                pumpBuiltIn(15.0, false);
+                if (producer.SpaceWarpEngaged) throw new Exception("Latched Built-in re-engaged");
+            }
+            long latchedBytes = GC.GetAllocatedBytesForCurrentThread() - allocStart;
+            Check(latchedBytes == 0 && scaleSelections == scalesBeforeLatched + 200 &&
+                producer.ReadSpaceWarpDiagnostics().Engagements == 3,
+                "Latched Built-in D3D12 stays Dormant with CanScale active and 0 B allocated (" + latchedBytes + " B)");
+
+            // Camera switch resets circuit breaker cleanly so new camera can run healthy SpaceWarp.
+            var newCam = new GameObject("gameplay").AddComponent<Camera>();
+            newCam.transform.position = new Vector3(10, 0, 0);
+            ++Time.frameCount;
+            ++p.Id.Number;
+            p.Id.DisplayTime += 11111111L;
+            Check(producer.Draw(newCam, p, 1, true, true), "New camera draw");
+            producer.ObserveSpaceWarpFrameTimingMs(13.0, period90);
+            Check(!producer.ReadSpaceWarpDiagnostics().FaultLatched,
+                "Camera switch resets D3D12 fault circuit breaker");
+            for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+            {
+                ++Time.frameCount;
+                ++p.Id.Number;
+                p.Id.DisplayTime += 11111111L;
+                Check(producer.Draw(newCam, p, 1, true, true), "New camera engage draw");
+                producer.ObserveSpaceWarpFrameTimingMs(13.0, period90);
+            }
+            Check(producer.SpaceWarpEngaged, "New camera re-engages after circuit breaker reset");
+            UnityEngine.Object.Destroy(newCam.gameObject);
+        }
+        for (int i = startBuiltIn; i < RenderTexture.allocated.Count; ++i)
+            Check(!RenderTexture.allocated[i].created, "Built-in breaker target leak");
+
+        // 2. HDRP D3D12: persistent missing motion vectors (motion_vector_invalid) latches after 3 engagements,
+        //    restores Single-Context stereo + CanScale, and resets cleanly on OpenXR generation change.
+        int startHdrp = RenderTexture.allocated.Count;
+        var hdrp = new SrpEyes { Current = true, Kind = RenderPipelineKind.HighDefinition, missing = true,
+            Outcome = SrpSingleContextOutcome.CompletedBothEyes };
+        var coordinator = new SrpCoordinatorRuntimeHost { SingleContextStereoReady = true };
+        using (var producer = new UnityD3D12Eyes(new CameraLifetime(new RenderActivity()), new TrackingOrigin(), () => true))
+        {
+            producer.Pipeline = hdrp;
+            producer.CoordinatorHost = coordinator;
+            producer.ConfigureSpaceWarp(OpenXrSpaceWarpMode.Auto, null);
+
+            Action<double> pumpHdrp = delegate(double frameMs) {
+                ++Time.frameCount;
+                ++p.Id.Number;
+                p.Id.DisplayTime += 11111111L;
+                Check(producer.Draw(source, p, 1, true, true), "HDRP breaker draw");
+                producer.ObserveSpaceWarpFrameTimingMs(frameMs, period90);
+            };
+
+            for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultWarmupFrames; ++i)
+                pumpHdrp(6.0);
+
+            for (int attempt = 1; attempt <= OpenXrSpaceWarpAdaptiveController.DefaultMaxConsecutiveEngagementFaults; ++attempt)
+            {
+                for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+                    pumpHdrp(25.0);
+                Check(producer.SpaceWarpEngaged, "HDRP engaged on attempt " + attempt);
+                // First engaged draw fails FreshVectors -> motion_vector_invalid immediately disengages.
+                pumpHdrp(25.0);
+                Check(!producer.SpaceWarpEngaged && producer.Input.DepthLeft == IntPtr.Zero &&
+                    !producer.SpaceWarpExpectsSnapshot,
+                    "HDRP missing motion vectors disengages cleanly without false snapshot expectation");
+            }
+
+            var diag = producer.ReadSpaceWarpDiagnostics();
+            Check(diag.FaultLatched && diag.Reason == "motion_vector_fault_latched" &&
+                diag.Engagements == 3 && diag.Disengagements == 3 && diag.FallbackFrames == 3,
+                "HDRP D3D12 latched after 3 motion_vector_invalid engagements: " + diag.FormatSummary());
+
+            int singleContextBefore = hdrp.Attempts;
+            for (int i = 0; i < 100; ++i)
+            {
+                pumpHdrp(25.0);
+                Check(!producer.SpaceWarpEngaged, "Latched HDRP stays Dormant under sustained pressure");
+            }
+            Check(hdrp.Attempts == singleContextBefore + 100 && producer.ReadSpaceWarpDiagnostics().Engagements == 3,
+                "Latched HDRP restores Single-Context stereo with zero thrashing");
+
+            // OpenXR session generation change resets circuit breaker.
+            hdrp.missing = false;
+            ++p.Id.Generation;
+            pumpHdrp(6.0);
+            Check(!producer.ReadSpaceWarpDiagnostics().FaultLatched,
+                "OpenXR generation change resets HDRP fault circuit breaker");
+        }
+        for (int i = startHdrp; i < RenderTexture.allocated.Count; ++i)
+            Check(!RenderTexture.allocated[i].created, "HDRP breaker target leak");
+        Console.WriteLine("D3D12 SpaceWarp seed-frame and fault circuit breaker contract passed");
     }
 }
