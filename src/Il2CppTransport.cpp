@@ -23,7 +23,7 @@ using namespace d3d12;
 using namespace openxr;
 using Microsoft::WRL::ComPtr;
 
-template<class T> T Symbol(HMODULE module, const char* name) {
+template<class T> T TransportSymbol(HMODULE module, const char* name) {
     return reinterpret_cast<T>(GetProcAddress(module, name));
 }
 
@@ -47,7 +47,7 @@ struct Host11 {
 
     bool Bind(HMODULE module) {
         if (!module) return false;
-#define XR11(field, name) field = Symbol<decltype(field)>(module, "UgevrXr11" #name)
+#define XR11(field, name) field = TransportSymbol<decltype(field)>(module, "UgevrXr11" #name)
         XR11(create, Create);
         XR11(event, Event);
         XR11(tick, Tick);
@@ -98,7 +98,7 @@ struct Plugin12 {
 
     bool Bind(HMODULE module) {
         if (!module) return false;
-#define PLUGIN(field, name) field = Symbol<decltype(field)>(module, "UgevrD3D12" #name)
+#define PLUGIN(field, name) field = TransportSymbol<decltype(field)>(module, "UgevrD3D12" #name)
         PLUGIN(status, Status);
         PLUGIN(copy, Copy);
         PLUGIN(poll, Poll);
@@ -262,8 +262,8 @@ bool Xr12(Session& s, Tracking& t) {
     auto& d = s.plugin;
     auto& p = s.prediction;
     if (!d.started) {
-        d.owner = {Symbol<PFN_xrGetInstanceProcAddr>(s.loader, "xrGetInstanceProcAddr"),
-                   Symbol<PFN_xrDestroyInstance>(s.loader, "xrDestroyInstance"), &d,
+        d.owner = {TransportSymbol<PFN_xrGetInstanceProcAddr>(s.loader, "xrGetInstanceProcAddr"),
+                   TransportSymbol<PFN_xrDestroyInstance>(s.loader, "xrDestroyInstance"), &d,
             [](void* context, ID3D12CommandQueue* queue, const Frame&, const Texture* eyes) {
                 auto& plugin = *static_cast<Plugin12*>(context);
                 if (!plugin.queue) plugin.queue = queue;
