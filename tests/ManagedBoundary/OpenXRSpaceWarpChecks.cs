@@ -633,11 +633,11 @@ static class OpenXRSpaceWarpChecks
         assert(healthyCtrl.IsEngaged && healthyCtrl.ConsecutiveEngagementFaults == 0 && !healthyCtrl.FaultLatched,
             "Sustained healthy active run resets consecutive engagement fault counter");
 
-        // 4. Repeated transient events (teleport, camera_cut, vr_paused, target_resize, session_unfocused)
+        // 4. Repeated transient events (teleport, camera_cut, vr_paused, target_resize, session_unfocused, frame_gap)
         //    must NEVER trip the persistent-fault circuit breaker.
         var transientCtrl = new OpenXrSpaceWarpAdaptiveController(OpenXrSpaceWarpMode.Auto, warmupFrames: 0);
         transientCtrl.SetRuntimeAvailability(true);
-        string[] transientReasons = { "camera_teleport", "camera_cut", "vr_paused", "target_resize", "session_unfocused", "frame_skipped" };
+        string[] transientReasons = { "camera_teleport", "camera_cut", "vr_paused", "target_resize", "session_unfocused", "frame_skipped", "frame_gap" };
         for (int t = 0; t < transientReasons.Length; ++t)
         {
             for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
@@ -650,6 +650,24 @@ static class OpenXRSpaceWarpChecks
             transientCtrl.FailClosed(transientReasons[t], true);
             assert(!transientCtrl.FaultLatched && transientCtrl.ConsecutiveEngagementFaults == 0,
                 "Transient event " + transientReasons[t] + " must not increment persistent fault streak");
+        }
+
+        // 5. Repeated consecutive frame_gap interruptions (>= DefaultMaxConsecutiveEngagementFaults + 1)
+        //    must never latch Auto SpaceWarp when motion vectors are otherwise valid.
+        var gapCtrl = new OpenXrSpaceWarpAdaptiveController(OpenXrSpaceWarpMode.Auto, warmupFrames: 0);
+        gapCtrl.SetRuntimeAvailability(true);
+        for (int attempt = 0; attempt < OpenXrSpaceWarpAdaptiveController.DefaultMaxConsecutiveEngagementFaults + 2; ++attempt)
+        {
+            for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+            {
+                gapCtrl.BeginFrame();
+                gapCtrl.EvaluateFrame(14.0, period90);
+            }
+            assert(gapCtrl.IsEngaged, "Engaged before repeated frame_gap attempt " + attempt);
+            gapCtrl.BeginFrame();
+            gapCtrl.FailClosed("frame_gap", true);
+            assert(!gapCtrl.FaultLatched && gapCtrl.ConsecutiveEngagementFaults == 0 && gapCtrl.Reason == "frame_gap",
+                "Repeated frame_gap must not latch Auto SpaceWarp on attempt " + attempt);
         }
     }
 

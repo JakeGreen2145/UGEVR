@@ -10,8 +10,13 @@ namespace Ugevr
     internal sealed class HighDefinitionCameraPass : SrpCameraPass
     {
         static readonly object BoxedTrue = true;
+        static readonly bool CameraDynamicResolutionApiPresent;
+        static readonly bool CameraDynamicResolutionBindFailed;
         static readonly Func<object, bool> CameraDynamicResolution;
         static readonly Action<object, bool> SetCameraDynamicResolution;
+        readonly bool cameraDynamicResolutionBindFailed;
+        readonly Func<object, bool> cameraDynamicResolution;
+        readonly Action<object, bool> setCameraDynamicResolution;
         readonly Func<object,bool> getCustom;
         readonly Action<object,object> copyTo;
         readonly Func<object, bool> dynamicResolution, passthrough;
@@ -30,25 +35,35 @@ namespace Ugevr
 
         static HighDefinitionCameraPass()
         {
-            try
-            {
-                BindBoolControl(typeof(Camera), "allowDynamicResolution",
-                    out CameraDynamicResolution, out SetCameraDynamicResolution);
-            }
-            catch
-            {
-                CameraDynamicResolution = null;
-                SetCameraDynamicResolution = null;
-            }
+            CameraDynamicResolutionBindFailed = !TryBindOptionalBoolControl(
+                typeof(Camera), "allowDynamicResolution",
+                out CameraDynamicResolutionApiPresent,
+                out CameraDynamicResolution,
+                out SetCameraDynamicResolution);
         }
 
         public HighDefinitionCameraPass() : this(
             "UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData, Unity.RenderPipelines.HighDefinition.Runtime",
-            "UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset", null) { }
+            "UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset", null, null) { }
 
-        internal HighDefinitionCameraPass(string data, string assetName, Type manager)
+        internal HighDefinitionCameraPass(string data, string assetName, Type manager, Type cameraControlType = null)
             : base("HDRP", data, assetName, manager)
         {
+            if (cameraControlType == null)
+            {
+                cameraDynamicResolutionBindFailed = CameraDynamicResolutionBindFailed;
+                cameraDynamicResolution = CameraDynamicResolution;
+                setCameraDynamicResolution = SetCameraDynamicResolution;
+            }
+            else
+            {
+                bool unusedPresent;
+                cameraDynamicResolutionBindFailed = !TryBindOptionalBoolControl(
+                    cameraControlType, "allowDynamicResolution",
+                    out unusedPresent,
+                    out cameraDynamicResolution,
+                    out setCameraDynamicResolution);
+            }
             var copy=additional.GetMethod("CopyTo",new[]{additional});
             var persistent = Field("hasPersistentHistory");
             if (!BindBoolControl(additional, "allowDynamicResolution", out dynamicResolution, out setDynamicResolution))
@@ -141,10 +156,33 @@ namespace Ugevr
             return false;
         }
 
+        internal static bool TryBindOptionalBoolControl(Type type, string name,
+            out bool apiPresent, out Func<object, bool> getter, out Action<object, bool> setter)
+        {
+            apiPresent = false;
+            getter = null;
+            setter = null;
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+            try
+            {
+                apiPresent = type.GetMember(name, MemberTypes.Field | MemberTypes.Property, flags).Length > 0;
+                if (!apiPresent) return true;
+                return BindBoolControl(type, name, out getter, out setter);
+            }
+            catch
+            {
+                apiPresent = true;
+                getter = null;
+                setter = null;
+                return false;
+            }
+        }
+
         bool CanDisableDynamicResolution(Camera source, Component data)
         {
+            if (cameraDynamicResolutionBindFailed) return false;
             if (setDynamicResolution == null && dynamicResolution(data)) return false;
-            if (SetCameraDynamicResolution == null && CameraDynamicResolution != null && CameraDynamicResolution(source))
+            if (setCameraDynamicResolution == null && cameraDynamicResolution != null && cameraDynamicResolution(source))
                 return false;
             return true;
         }
@@ -309,8 +347,10 @@ namespace Ugevr
             if (eyes[eye] == null) eyes[eye] = Create(eye);
             var camera = eyes[eye];
             eyeView.PreparePrivate(source, camera, false);
-            if (SetCameraDynamicResolution != null) SetCameraDynamicResolution(camera, false);
-            if (CameraDynamicResolution != null && CameraDynamicResolution(camera))
+            if (cameraDynamicResolutionBindFailed)
+                throw new InvalidOperationException("HDRP cannot bind dynamic resolution control on private eye camera.");
+            if (setCameraDynamicResolution != null) setCameraDynamicResolution(camera, false);
+            if (cameraDynamicResolution != null && cameraDynamicResolution(camera))
                 throw new InvalidOperationException("HDRP cannot disable dynamic resolution on private eye camera.");
             // HDRP normally asks Unity for previous model matrices during
             // the motion pass. Set the flags before culling on owned eyes,

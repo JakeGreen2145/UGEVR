@@ -55,6 +55,9 @@ namespace Ugevr
         bool active, requireFullCleanup;
         ulong calibratedGeneration;
         long pumpToken;
+#if UGEVR_OPENXR_DEPTH
+        long lastWarpCameraToken;
+#endif
         OpenXRD3D11Handoff.Frame pumpScheduled;
 
         internal bool Stopping { get; private set; }
@@ -233,6 +236,14 @@ namespace Ugevr
                 if (scheduler.Read(out status) && status.State == Host.Phase.Failed)
                     throw new Scheduler.HostFailed(status);
                 pumpToken = selection.Select(CameraLifetime.DesktopCandidate(candidate) ? candidate : null);
+#if UGEVR_OPENXR_DEPTH
+                if (pumpToken != 0 && pumpToken != lastWarpCameraToken)
+                {
+                    if (lastWarpCameraToken != 0)
+                        scheduler.ResetWarpFaultCircuitBreaker();
+                    lastWarpCameraToken = pumpToken;
+                }
+#endif
                 pumpScheduled = new OpenXRD3D11Handoff.Frame();
                 var pass = scheduler.Pump(recordOwnerEyes);
                 LastPass = pass;

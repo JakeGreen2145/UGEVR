@@ -161,6 +161,13 @@ namespace Ugevr
             InvalidateWarpFrame(reason ?? "submission_fault");
         }
 
+        internal void ResetWarpFaultCircuitBreaker()
+        {
+            if (warpController == null) return;
+            warpController.ResetFaultCircuitBreaker();
+            LogSpaceWarpTransitionIfChanged();
+        }
+
         partial void OverrideWarpFrameTimingMs(ref double effectiveMs);
 
         internal void ObserveWarpFrameTiming(double frameDurationMs, double refreshPeriodMs = 0.0)

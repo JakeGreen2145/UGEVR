@@ -361,6 +361,46 @@ internal static class HighDefinitionCameraPassChecks
                 assert(rejected && eyes[0] == null && eyes[1] == null,
                     "HDRP fails closed if private HDAdditionalCameraData refuses allowDynamicResolution=false");
             }
+
+            // 6. Camera.allowDynamicResolution optional binding distinguishes absent API (admitted)
+            //    from present-but-unbindable API (fails closed on Prepare).
+            {
+                bool absentPresent;
+                Func<object, bool> absentGet;
+                Action<object, bool> absentSet;
+                assert(HighDefinitionCameraPass.TryBindOptionalBoolControl(
+                    typeof(CameraWithoutDynResApi), "allowDynamicResolution",
+                    out absentPresent, out absentGet, out absentSet) &&
+                    !absentPresent && absentGet == null && absentSet == null,
+                    "Absent Camera.allowDynamicResolution API is reported cleanly without bind failure");
+
+                bool brokenPresent;
+                Func<object, bool> brokenGet;
+                Action<object, bool> brokenSet;
+                assert(!HighDefinitionCameraPass.TryBindOptionalBoolControl(
+                    typeof(CameraWithUnbindableDynResApi), "allowDynamicResolution",
+                    out brokenPresent, out brokenGet, out brokenSet) &&
+                    brokenPresent && brokenGet == null && brokenSet == null,
+                    "Present but unbindable Camera.allowDynamicResolution API reports bind failure");
+
+                using (var pass = new HighDefinitionCameraPass(
+                    typeof(WritableFieldHdData).AssemblyQualifiedName,
+                    pipeline.GetType().FullName,
+                    typeof(PipelineEvents),
+                    typeof(CameraWithUnbindableDynResApi)))
+                {
+                    var eyes = GetPrivateEyes(pass);
+                    var cam = new Camera { enabled = true, rect = new Rect(0, 0, 1, 1) };
+                    cam.AttachedComponents = new Component[] { new WritableFieldHdData { allowDynamicResolution = false } };
+                    bool rejected = false;
+                    cam.targetTexture = left;
+                    try { pass.Render(cam, null, pipeline, 0); }
+                    catch (InvalidOperationException) { rejected = true; }
+                    finally { cam.targetTexture = null; }
+                    assert(rejected && eyes[0] == null && eyes[1] == null,
+                        "HDRP fails closed when Camera.allowDynamicResolution API is present but unbindable");
+                }
+            }
         }
         finally
         {
@@ -368,5 +408,12 @@ internal static class HighDefinitionCameraPassChecks
             Application.unityVersion = previousVersion;
             GraphicsSettings.currentRenderPipeline = previousPipeline;
         }
+    }
+
+    sealed class CameraWithoutDynResApi { }
+
+    sealed class CameraWithUnbindableDynResApi
+    {
+        public int allowDynamicResolution = 0;
     }
 }

@@ -541,6 +541,7 @@ namespace Ugevr
                 !String.Equals(failReason, "session_unfocused", StringComparison.Ordinal) &&
                 !String.Equals(failReason, "frame_skipped", StringComparison.Ordinal) &&
                 !String.Equals(failReason, "frame_pending", StringComparison.Ordinal) &&
+                !String.Equals(failReason, "frame_gap", StringComparison.Ordinal) &&
                 !String.Equals(failReason, "camera_cut", StringComparison.Ordinal) &&
                 !String.Equals(failReason, "camera_teleport", StringComparison.Ordinal) &&
                 !String.Equals(failReason, "camera_unavailable", StringComparison.Ordinal) &&

@@ -76,6 +76,7 @@ namespace Ugevr
     internal sealed class VrPerformancePresetHost : IDisposable
     {
         internal const int MaxDisplayTimeAutoHzWaitPairs = 12;
+        internal const int AutoHzConfirmValidIntervals = 3;
         const float ImmediateAutoHzFloor = 59f;
 
         readonly VrPerformanceConfig config;
@@ -90,6 +91,7 @@ namespace Ugevr
         SrpStereoQualityPresetController controller;
         long previousDisplayTime;
         float detectedDisplayHz;
+        int validDisplayIntervals;
         int displayTimeAutoHzWaitPairs;
         bool started, stopped;
 
@@ -123,13 +125,12 @@ namespace Ugevr
                     long prior = previousDisplayTime;
                     previousDisplayTime = hasDisplayTime ? displayTime : 0;
 
-                    float measuredHz = 0f;
                     if (prior > 0 && hasDisplayTime && displayTime > prior)
                     {
                         float candidateHz = (float)(1e9 / (displayTime - prior));
                         if (VrPerformanceConfig.ValidHz(candidateHz))
                         {
-                            measuredHz = candidateHz;
+                            ++validDisplayIntervals;
                             if (candidateHz > detectedDisplayHz)
                                 detectedDisplayHz = candidateHz;
                         }
@@ -140,17 +141,18 @@ namespace Ugevr
                     bool hasExplicitHz = config.TargetHz > 0 || VrPerformanceConfig.ValidHz(runtimeHz);
                     if (!hasExplicitHz && (hasDisplayTime || prior > 0))
                     {
-                        float autoHz = measuredHz > detectedDisplayHz ? measuredHz : detectedDisplayHz;
-                        if (autoHz >= ImmediateAutoHzFloor && VrPerformanceConfig.ValidHz(autoHz))
+                        if (validDisplayIntervals >= AutoHzConfirmValidIntervals &&
+                            detectedDisplayHz >= ImmediateAutoHzFloor &&
+                            VrPerformanceConfig.ValidHz(detectedDisplayHz))
                         {
-                            runtimeHz = autoHz;
+                            runtimeHz = detectedDisplayHz;
                         }
                         else
                         {
                             ++displayTimeAutoHzWaitPairs;
                             if (displayTimeAutoHzWaitPairs < MaxDisplayTimeAutoHzWaitPairs) return;
-                            if (VrPerformanceConfig.ValidHz(autoHz))
-                                runtimeHz = autoHz;
+                            if (VrPerformanceConfig.ValidHz(detectedDisplayHz))
+                                runtimeHz = detectedDisplayHz;
                         }
                     }
 
