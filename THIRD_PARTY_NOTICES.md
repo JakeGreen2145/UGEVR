@@ -36,7 +36,7 @@ The three headers restored by [the SDK installer](scripts/Restore-VrSdk.ps1) com
 
 ## OpenVR
 
-The OpenVR headers, C# bindings, import library and runtime DLL come from [ValveSoftware/openvr](https://github.com/ValveSoftware/openvr), commit `0924064316de3effbcd1acf1e309182a2deb1c05`.
+The OpenVR headers, C# bindings, x64 and Win32 import libraries and runtime DLLs come from [ValveSoftware/openvr](https://github.com/ValveSoftware/openvr), commit `0924064316de3effbcd1acf1e309182a2deb1c05`.
 
 The upstream license is retained in [vendor/Valve-OpenVR-LICENSE](vendor/Valve-OpenVR-LICENSE).
 

@@ -7,7 +7,7 @@ This guide takes you from an extracted Windows x64 package to a first stereo ses
 ## 1. Prepare the game and runtime
 
 - Start with a game you own that runs normally on the desktop. Close it, back up its saves and use a separate save profile for testing. A copied installation can still write to your personal saves.
-- Install the x64 Visual C++ runtime and configure your VR runtime. For the most exercised route, start SteamVR and check that it recognizes the headset.
+- Install the x64 Visual C++ runtime and configure your VR runtime. For a 32-bit IL2CPP game, also install the x86 Visual C++ runtime and check that your VR runtime supports 32-bit applications. For the most exercised route, start SteamVR and check that it recognizes the headset.
 - Extract the entire Windows x64 ZIP from [Releases](https://github.com/JakeGreen2145/UGEVR/releases) to a writable folder outside the game. If there is no suitable ZIP, use the [package build instructions](development-distribution.md#windows-user-release). The self-contained ZIP includes the .NET 10 Desktop Runtime. A framework-dependent build requires that runtime separately.
 - Start `controller\UGEVR.Frontend.exe` from the extracted folder. Keep the other files alongside it until the session ends. For standalone Steam Frame use the [SteamOS guide](steam-frame.md).
 

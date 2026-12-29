@@ -32,8 +32,13 @@ static HMODULE SystemVersion() {
     if (!n || n >= MAX_PATH || wcscat_s(path, L"\\version.dll")) return nullptr;
     return LoadLibraryW(path);
 }
+#ifdef _M_IX86
+#define INSTALL_SYMBOL(suffix) "=_Install" #suffix "@32"
+#else
+#define INSTALL_SYMBOL(suffix) "=Install" #suffix
+#endif
 #define INSTALL_API(suffix, type, ordinal) \
-    __pragma(comment(linker, "/export:VerInstallFile" #suffix "=Install" #suffix ",@" #ordinal)) \
+    __pragma(comment(linker, "/export:VerInstallFile" #suffix INSTALL_SYMBOL(suffix) ",@" #ordinal)) \
     extern "C" DWORD WINAPI Install##suffix(DWORD flags, const type* a, const type* b, const type* c, \
         const type* d, const type* e, type* temp, UINT* size) { \
         static const auto module = SystemVersion(); \
@@ -44,7 +49,7 @@ static HMODULE SystemVersion() {
 INSTALL_API(A, char, 12)
 INSTALL_API(W, wchar_t, 13)
 
-extern "C" __declspec(dllexport) DWORD UgevrIl2CppProxy() { return 1; }
+extern "C" __declspec(dllexport) DWORD __cdecl UgevrIl2CppProxy() { return 1; }
 
 namespace {
 using Tick = void (__cdecl*)(bool);

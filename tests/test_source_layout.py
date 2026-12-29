@@ -28,6 +28,6 @@ class SourceLayout(unittest.TestCase):
         self.assertTrue(items)
         self.assertEqual(len(items), len({item["path"] for item in items}))
         for item in items:
-            self.assertRegex(item["path"], r"^(openxr/)?\w+\.(h|cs|lib|dll)$")
+            self.assertRegex(item["path"], r"^((openxr|win32)/)?\w+\.(h|cs|lib|dll)$")
             self.assertRegex(item["source"], r"^https://raw\.githubusercontent\.com/[^/]+/[^/]+/[0-9a-f]{40}/")
             self.assertRegex(item["sha256"], r"^[0-9a-f]{64}$")

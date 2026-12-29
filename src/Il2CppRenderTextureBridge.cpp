@@ -3,7 +3,7 @@
 
 namespace ugevr::il2cpp {
 
-static_assert(sizeof(void*) == 8u, "Il2CppRenderTextureBridge targets Windows x64 IL2CPP.");
+static_assert(sizeof(void*) == 8u || sizeof(void*) == 4u, "Il2CppRenderTextureBridge targets Windows x64 or x86 IL2CPP.");
 
 const char* Il2CppRenderTextureBridge::SlotName(Il2CppRenderTextureIcallSlot slot) noexcept {
     switch (slot) {

@@ -33,7 +33,8 @@ bool D3D12HiddenAreaDepth::Upload(UINT eye, const float* xy, UINT count, uint64_
     D3D12_RESOURCE_DESC desc{};
     desc.Dimension = D3D12_RESOURCE_DIMENSION_BUFFER;
     desc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    desc.Width = 2 * count * sizeof(float);
+    const size_t bytes = 2 * count * sizeof(float);
+    desc.Width = bytes;
     desc.Height = desc.DepthOrArraySize = desc.MipLevels = 1;
     desc.SampleDesc.Count = 1;
     Ptr<ID3D12Resource> vertices;
@@ -42,7 +43,7 @@ bool D3D12HiddenAreaDepth::Upload(UINT eye, const float* xy, UINT count, uint64_
     const D3D12_RANGE noRead{};
     void* mapped{};
     if (FAILED(vertices->Map(0, &noRead, &mapped))) return false;
-    std::memcpy(mapped, xy, desc.Width);
+    std::memcpy(mapped, xy, bytes);
     vertices->Unmap(0, nullptr);
     // Never overwrite an upload. Each recorded draw owns its old immutable
     // buffer and attachment until the original frame fence retires.

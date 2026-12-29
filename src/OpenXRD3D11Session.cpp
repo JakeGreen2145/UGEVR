@@ -42,7 +42,7 @@ bool D3D11Session::Create(XrInstance owner, XrSystemId system, ID3D11Device* gra
     if (format != DXGI_FORMAT_UNKNOWN && format != binding.format) binding.fallback = scene;
     binding.width = width;
     binding.height = height;
-    status.depthEnabled = binding.depth != nullptr;
+    status.depthEnabled = binding.depth != XR_NULL_HANDLE;
     binding.warpExtent = warpExtent;
     return true;
 }

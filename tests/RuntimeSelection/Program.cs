@@ -105,6 +105,23 @@ try
     Require(Selection.MonoInjector(true, "5.6.7") == Selection.LegacyInjector &&
         Selection.MonoInjector(true, "2019.4.31") == Selection.DefaultInjector &&
         Selection.MonoInjector(false, "5.6.7") == null, "Mono injector family");
+    if (OperatingSystem.IsWindows() && Environment.Is64BitOperatingSystem)
+    {
+        // PE fixtures only. Discovery must never load either DLL.
+        string vendor = Put(@"programs\Steam\steamapps\common\SteamVR\bin\win32\openxr_loader.dll");
+        File.Copy(Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.SystemX86), "version.dll"), vendor, true);
+        File.Copy(Path.Combine(Environment.SystemDirectory, "version.dll"), loader, true);
+        Require(RuntimeDiscovery.FindLoader(root, system, programs, null, x86: true) == vendor,
+            "x86 discovery skips incompatible and invalid loaders");
+        Refuses<FileNotFoundException>(() => RuntimeDiscovery.Resolve("openxr", root, false, loader, x86: true));
+        Put("UGEVR/UgevrIl2CppPlayer.dll");
+        using var native = RuntimePayload.Prepare(root, null, "Fixture.exe", "x86")!;
+        var data = Path.Combine(native.Root, "Fixture_Data");
+        Require(File.Exists(Path.Combine(data, "Plugins/x86", RuntimeDiscovery.D3D12)) &&
+            !Directory.Exists(Path.Combine(data, "Plugins/x86_64")), "stage only the Win32 plugin");
+        Require(RuntimeDiscovery.Resolve("openxr", native.Root, true, vendor, data, x86: true) == vendor,
+            "x86 D3D12 resolves its staged plugin and matching loader");
+    }
     Put(Selection.LegacyPath, "legacy");
     const string canonical = Selection.PluginDirectory + Selection.DefaultInjector;
     Put(canonical, "normal");

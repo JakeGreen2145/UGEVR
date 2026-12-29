@@ -169,7 +169,7 @@ private:
         const void* begin;
         int32_t length;
     };
-    static_assert(sizeof(ManagedSpanWrapper) == 16u, "ManagedSpanWrapper layout mismatch");
+    static_assert(sizeof(ManagedSpanWrapper) == 2 * sizeof(void*), "ManagedSpanWrapper layout mismatch");
 
     using GetInt32Fn = int32_t (*)(void*);
     using SetInt32Fn = void (*)(void*, int32_t);

@@ -3,8 +3,8 @@
 #include <cstdint>
 #include <cmath>
 
-#ifndef _M_X64
-#error Il2CppIcallBridge requires Windows x64
+#if !defined(_M_X64) && !defined(_M_IX86)
+#error Il2CppIcallBridge requires Windows x64 or x86
 #endif
 
 #ifdef UGEVR_IL2CPP_ICALL_EXPORTS

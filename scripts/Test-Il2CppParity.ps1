@@ -1,6 +1,9 @@
+param([ValidateSet('x64','x86')][string]$Architecture = 'x64')
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
-$tools = & "$PSScriptRoot/Resolve-BuildTools.ps1"
+$tools = & "$PSScriptRoot/Resolve-BuildTools.ps1" -Architecture $Architecture
+$vendor = if ($Architecture -eq 'x86') { "$repo/vendor/win32" } else { "$repo/vendor" }
+$pluginsArch = if ($Architecture -eq 'x86') { 'x86' } else { 'x86_64' }
 . "$PSScriptRoot/Il2CppModules.ps1"
 $oldInclude = $env:INCLUDE
 $oldLib = $env:LIB
@@ -17,12 +20,12 @@ try {
     $sources += $stereo.Sources
     $sources += "$repo/tests/native/Il2CppParityContract.cpp"
     $defines = $stereo.Defines
-    & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /MD /O2 /MP /FeParity.exe @defines @sources "$repo/vendor/openvr_api.lib" advapi32.lib d3d11.lib d3d12.lib dxgi.lib
+    & $tools.Compiler /nologo /EHsc /std:c++17 /W4 /WX /MD /O2 /MP /FeParity.exe @defines @sources "$vendor/openvr_api.lib" advapi32.lib d3d11.lib d3d12.lib dxgi.lib
     if ($LASTEXITCODE) { throw 'IL2CPP parity contract compilation failed.' }
-    Copy-Item "$repo/vendor/openvr_api.dll" .
+    Copy-Item "$vendor/openvr_api.dll" .
     # A loadable DLL without Unity graphics registration must never start VR.
-    $plugins = New-Item -ItemType Directory -Force 'Parity_Data/Plugins/x86_64'
-    Copy-Item "$repo/vendor/openvr_api.dll" "$plugins/UgevrUnityD3D12.dll"
+    $plugins = New-Item -ItemType Directory -Force "Parity_Data/Plugins/$pluginsArch"
+    Copy-Item "$vendor/openvr_api.dll" "$plugins/UgevrUnityD3D12.dll"
     & .\Parity.exe
     if ($LASTEXITCODE) { throw "IL2CPP parity contract failed ($LASTEXITCODE)." }
     # The optional DLL lookup is cached for the lifetime of each process.

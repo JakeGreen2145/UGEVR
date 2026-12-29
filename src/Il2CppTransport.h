@@ -12,7 +12,7 @@ struct MotionCapture {
     void* token{};
     int tick{};
 };
-using IssueEvent = void (*)(void (WINAPI*)(int), int);
+using IssueEvent = void (__cdecl *)(void (WINAPI*)(int), int);
 enum class Backend { Invalid, OpenVR, OpenXR };
 Backend SelectBackend(const std::string& preference, bool manifest, bool available);
 struct Tracking {

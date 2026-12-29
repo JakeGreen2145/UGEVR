@@ -185,7 +185,7 @@ static class DesktopFormsSmoke
             using var supported = System.Text.Json.JsonDocument.Parse(System.Text.Json.JsonSerializer.Serialize(new
             {
                 evidence_complete = true, selected_executable = new { sha256 = build },
-                engine_adapter = new { route = "mono_candidate", inputs_sha256 = build, next_step = "Check startup" },
+                engine_adapter = new { player_architecture = "x64", route = "mono_candidate", inputs_sha256 = build, next_step = "Check startup" },
                 loader = new { product = new { state = "absent" } }
             }));
             form.PresentInspection(supported.RootElement);

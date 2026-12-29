@@ -13,7 +13,7 @@ Windows x64, the Visual C++ runtime, and a configured OpenVR runtime are require
 for a compatible Mono Unity game.
 
 On a Windows build machine with the x64 .NET 10 SDK, PowerShell 7, and the Visual
-Studio C++ x64 tools and Windows SDK, run:
+Studio C++ x64 and x86 tools and Windows SDK, run:
 
 ```powershell
 ./scripts/Package-Release.ps1 -Destination ./build/UGEVR-win-x64
@@ -21,17 +21,17 @@ Studio C++ x64 tools and Windows SDK, run:
 
 The release packager restores the pinned dependencies on first use, compiles
 the injector against the [public reference stubs](../src/UnityReferenceStubs/README.md),
-and uses native DLLs from `build/runtimes/` or `build/`. It builds the required
-native bridge and VRS DLLs when missing. Use `-BuildNative` to rebuild those
-outputs and include the OpenXR host, or `-FrameworkDependent` to produce a
+and uses x64 native DLLs from `build/runtimes/` and Win32 IL2CPP DLLs from
+`build/runtimes/x86/`. It builds both sets if any DLL is missing.
+Use `-BuildNative` to rebuild all native outputs, or `-FrameworkDependent` to produce a
 smaller ZIP for machines with .NET 10 Desktop Runtime already installed.
 GitHub Actions builds self-contained release ZIPs on `v*` tags and manual runs.
 The ZIP stores ordinally sorted paths with fixed timestamps. Its manifest
 contains SHA-256 hashes of the shipped files.
 
-At the command line, pass the extracted `payload/` directory for Mono or
-`payload-il2cpp/` for [eligible IL2CPP builds](installed-player-inspection.md#experimental-native-il2cpp-sessions) as
-`--distribution-root`. Omitting `--deployment-script` or passing
+At the command line, set `--distribution-root` to `payload/` for x64 Mono.
+For [eligible IL2CPP builds](installed-player-inspection.md#experimental-native-il2cpp-sessions),
+use `payload-il2cpp/` for x64 or `payload-il2cpp-x86/` for x86. Omitting `--deployment-script` or passing
 `--deployment-script native` selects native deployment. The release frontend
 uses the packaged native deployment marker. Existing explicit PowerShell script
 paths continue to use PowerShell 7. Native deployment writes the same version 1

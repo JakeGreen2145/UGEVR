@@ -140,7 +140,7 @@ internal static class NativeSessionDeployment
     {
         // RuntimePayload stages the plugin under the selected executable's data directory.
         var plugin = receipt.Files.SingleOrDefault(file => Regex.IsMatch(file.Relative.Replace('\\', '/'),
-            @"^[^/]+_Data/Plugins/x86_64/UgevrUnityD3D12\.dll$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
+            @"^[^/]+_Data/Plugins/x86(?:_64)?/UgevrUnityD3D12\.dll$", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant));
         if (plugin == null) return;
         var relative = Path.Combine(plugin.Relative.Split(Path.DirectorySeparatorChar)[0], "boot.config");
         if (receipt.Files.Any(file => PathComparer.Equals(file.Relative, relative)))

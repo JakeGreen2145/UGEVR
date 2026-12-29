@@ -80,7 +80,8 @@ try {
     $requiredRuntimes += (Get-Il2CppModules).Values | ForEach-Object { $_.File }
     $il2cppFiles = 'UgevrIl2CppProxy.dll', 'UgevrIl2CppPlayer.dll'
     $nativeDirectory = Join-Path $repo 'build/runtimes'
-    $nativeFiles = $requiredRuntimes + $il2cppFiles
+    $playerFiles = $il2cppFiles + 'UgevrIl2CppStereoRuntime.dll','UgevrUnityD3D12.dll','UGEVR.OpenXR.dll'
+    $nativeFiles = $requiredRuntimes + $il2cppFiles + @($playerFiles | ForEach-Object { "x86/$_" })
     if ($BuildNative -or @($nativeFiles | Where-Object {
         !(Test-Path -LiteralPath (Join-Path $nativeDirectory $_) -PathType Leaf)
     }).Count -gt 0) {
@@ -120,14 +121,19 @@ try {
         Copy-Item -LiteralPath (Join-Path $nativeDirectory $name) -Destination $payload
     }
 
-    $il2cpp = Join-Path $package 'payload-il2cpp'
-    $il2cppPlayer = Join-Path $il2cpp 'UGEVR'
-    $null = New-Item -ItemType Directory -Path $il2cppPlayer -Force
-    Copy-Item -LiteralPath (Join-Path $nativeDirectory 'UgevrIl2CppProxy.dll') -Destination (Join-Path $il2cpp 'version.dll')
-    Copy-Item -LiteralPath (Join-Path $nativeDirectory 'UgevrIl2CppPlayer.dll'),
-        (Join-Path $nativeDirectory 'UgevrIl2CppStereoRuntime.dll'), $openvr -Destination $il2cppPlayer
-
-    Copy-Item -LiteralPath (Join-Path $nativeDirectory 'UgevrUnityD3D12.dll') -Destination $il2cpp
+    foreach ($arch in 'x64','x86') {
+        $win32 = $arch -eq 'x86'
+        $folder = if ($win32) { 'payload-il2cpp-x86' } else { 'payload-il2cpp' }
+        $source = if ($win32) { Join-Path $nativeDirectory 'x86' } else { $nativeDirectory }
+        $api = if ($win32) { Join-Path $repo 'vendor/win32/openvr_api.dll' } else { $openvr }
+        $il2cpp = Join-Path $package $folder
+        $privateDir = Join-Path $il2cpp 'UGEVR'
+        $null = New-Item -ItemType Directory -Path $privateDir -Force
+        Copy-Item -LiteralPath (Join-Path $source 'UgevrIl2CppProxy.dll') -Destination (Join-Path $il2cpp 'version.dll')
+        Copy-Item -LiteralPath (Join-Path $source 'UgevrUnityD3D12.dll') -Destination $il2cpp
+        Copy-Item -LiteralPath (Join-Path $source 'UgevrIl2CppPlayer.dll'),
+            (Join-Path $source 'UgevrIl2CppStereoRuntime.dll'), (Join-Path $source 'UGEVR.OpenXR.dll'), $api -Destination $privateDir
+    }
 
     # The desktop publish supplies the complete runtime, including desktop
     # variants of some assemblies from the core-only controller publish.
@@ -171,7 +177,7 @@ try {
         $runtimeInstructions, '',
         'The controller deploys the payload for each session and restores owned files after the game exits.',
         'Leave game files alone during the session so the controller can verify and restore them.',
-        'For command-line use, run controller\UGEVR.Controller.exe help and pass payload (Mono) or payload-il2cpp (IL2CPP) as --distribution-root.'
+        'For command-line use, run controller\UGEVR.Controller.exe help and pass payload (x64 Mono), payload-il2cpp (x64 IL2CPP) or payload-il2cpp-x86 (x86 IL2CPP) as --distribution-root.'
     ) -join "`n"
     [IO.File]::WriteAllText((Join-Path $package 'README.txt'), "$readme`n", $utf8)
 

@@ -57,6 +57,18 @@ int main() {
     const auto eye = Product(InverseRigid(Pose(offset, 2)), camera);
     assert(std::abs(eye.m[12] + 1.06f) < 1e-5f);
 
+#ifdef TEST_STAGED_PLUGIN
+    {
+#ifdef _M_IX86
+        constexpr auto plugin = L".\\Player_Data\\Plugins\\x86\\UgevrUnityD3D12.dll";
+#else
+        constexpr auto plugin = L".\\Player_Data\\Plugins\\x86_64\\UgevrUnityD3D12.dll";
+#endif
+        auto graphics = LoadLibraryW(plugin);
+        assert(graphics && GetProcAddress(graphics, "UnityPluginLoad") && GetProcAddress(graphics, "XRSDKPreInit"));
+        assert(FreeLibrary(graphics));
+    }
+#endif
     auto game = LoadLibraryW(L".\\GameAssembly.dll");
     assert(game && LoadLibraryW(L".\\UnityPlayer.dll"));
     reinterpret_cast<void (*)(uint32_t)>(GetProcAddress(game, "MockResetAll"))(stereo_mock::kNoPrimaryCamera);

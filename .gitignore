@@ -13,6 +13,8 @@
 /vendor/openvr_api.cs
 /vendor/openvr_api.lib
 /vendor/openvr_api.dll
+/vendor/win32/openvr_api.dll
+/vendor/win32/openvr_api.lib
 /vendor/openxr/openxr.h
 /vendor/openxr/openxr_platform.h
 /vendor/openxr/openxr_platform_defines.h

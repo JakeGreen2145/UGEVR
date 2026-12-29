@@ -193,12 +193,13 @@ internal static class FlatYaml
 #nullable enable
 // The controller and frontend share this file. A digest identifies inspected
 // files even for unsupported routes, so it cannot authorize a launch by itself.
-internal readonly record struct AdapterLaunch(string? Route, string? InputsSha256, string? NextStep, string? LoaderState)
+internal readonly record struct AdapterLaunch(string? Route, string? InputsSha256, string? NextStep, string? LoaderState,
+    string? PlayerArchitecture = "x64")
 {
     internal const string MonoCandidate = "mono_candidate";
     internal const string Il2CppCandidate = "il2cpp_candidate";
     internal const string MonoProduct = "BepInEx_win_x64_5.4.23.5";
-    internal const string Il2CppProduct = "UGEVR_IL2CPP_native_x64";
+    internal static string Il2CppProduct(string architecture) => "UGEVR_IL2CPP_native_" + architecture;
     internal const string MonoPinned = "mono_pinned";
     internal const string Il2CppNative = "il2cpp_native";
     internal static bool ValidFingerprint(string? value) => value is { Length: 64 } && value.All(Uri.IsHexDigit);
@@ -208,13 +209,15 @@ internal readonly record struct AdapterLaunch(string? Route, string? InputsSha25
     static string? Identity(string? route, string? hash) =>
         route is MonoCandidate or Il2CppCandidate && ValidFingerprint(hash) ? hash : null;
     internal bool IsIl2Cpp => Route == Il2CppCandidate;
-    internal string? Pin => (Route, LoaderState) switch
+    internal bool IsX86 => PlayerArchitecture == "x86";
+    internal string? Pin => (Route, LoaderState, PlayerArchitecture) switch
     {
-        (MonoCandidate, "absent" or MonoPinned) or (Il2CppCandidate, Il2CppCandidate or Il2CppNative) =>
+        (MonoCandidate, "absent" or MonoPinned, "x64") or
+        (Il2CppCandidate, Il2CppCandidate or Il2CppNative, "x64" or "x86") =>
             Identity(Route, InputsSha256),
         _ => null
     };
-    internal string IntendedProduct => Pin == null ? "unavailable" : IsIl2Cpp ? Il2CppProduct : MonoProduct;
+    internal string IntendedProduct => Pin == null ? "unavailable" : IsIl2Cpp ? Il2CppProduct(PlayerArchitecture!) : MonoProduct;
     internal string LoaderPrefix => IsIl2Cpp ? "IL2CPP loader" : "Loader";
     internal string Refusal => Identity(Route, InputsSha256) != null
         ? $"{LoaderPrefix} preflight refused ({LoaderState ?? "incomplete"}). Use a clean copy or a compatible installation. Leave existing loaders intact."
@@ -229,7 +232,10 @@ internal readonly record struct AdapterLaunch(string? Route, string? InputsSha25
         return new(adapter.GetProperty("route").GetString(),
             report.GetProperty("evidence_complete").GetBoolean() ? adapter.GetProperty("inputs_sha256").GetString() : null,
             adapter.GetProperty("next_step").GetString(),
-            report.GetProperty("loader").GetProperty("product").GetProperty("state").GetString());
+            report.GetProperty("loader").GetProperty("product").GetProperty("state").GetString(),
+            adapter.TryGetProperty("player_architecture", out var architecture) ? architecture.GetString() :
+            report.TryGetProperty("selected_executable", out var selected) && selected.TryGetProperty("pe", out var pe) &&
+                pe.ValueKind == JsonValueKind.Object ? pe.GetProperty("machine").GetString() : null);
     }
 
     internal static string? ReceiptPin(IReadOnlyDictionary<string, string> receipt)

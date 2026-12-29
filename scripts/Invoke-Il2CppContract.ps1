@@ -1,13 +1,14 @@
 # The session test expects DLLs in this order, then 2021 mocks, then 6000 mocks.
 param(
     [string]$CompilerRoot, [string]$SdkRoot, [string]$SdkVersion,
+    [ValidateSet('x64','x86')][string]$Architecture = 'x64',
     [Parameter(Mandatory)] [string]$Name,
     [ValidateSet('Bridge','Abi','Client','Session')] [string]$Mode = 'Bridge',
     [string]$Mock, [string[]]$Sources, [switch]$SkipManaged
 )
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path $PSScriptRoot -Parent
-$tools = & "$PSScriptRoot\Resolve-BuildTools.ps1" -CompilerRoot $CompilerRoot -SdkRoot $SdkRoot -SdkVersion $SdkVersion
+$tools = & "$PSScriptRoot\Resolve-BuildTools.ps1" -CompilerRoot $CompilerRoot -SdkRoot $SdkRoot -SdkVersion $SdkVersion -Architecture $Architecture
 . "$PSScriptRoot\Il2CppModules.ps1"
 $abi = Get-Il2CppModules
 

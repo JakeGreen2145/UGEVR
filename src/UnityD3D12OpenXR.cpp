@@ -18,7 +18,7 @@ struct Source final : openxr::D3D12StereoSource {
 };
 }
 
-static_assert(sizeof(XRSpaceWarpFrame) == 120);
+static_assert(sizeof(XRSpaceWarpFrame) == (sizeof(void*) == 8 ? 120 : 104));
 
 bool XRState::StageWarp(const XRSpaceWarpFrame& input, const Texture* eyes) noexcept {
     const auto& id = report.frame;

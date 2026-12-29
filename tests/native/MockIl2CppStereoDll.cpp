@@ -32,7 +32,7 @@ struct MockCameraArray {
     uintptr_t maxLength;
     MockManagedObject* items[16];
 };
-static_assert(offsetof(MockCameraArray, items) == 0x20u, "Array data offset must be 0x20");
+static_assert(offsetof(MockCameraArray, items) == 4 * sizeof(void*), "Array header layout");
 
 struct MockNativeTransform {
     MockManagedObject* managedSelf;

@@ -21,7 +21,7 @@ struct alignas(8) MockObjectHeader {
     MockClass* klass = nullptr;
     void* monitor = nullptr;
 };
-static_assert(sizeof(MockObjectHeader) == 16u);
+static_assert(sizeof(MockObjectHeader) == 2 * sizeof(void*));
 
 struct MockNativeCamera {
     float depth = 0.0f;
@@ -42,7 +42,7 @@ struct alignas(8) MockIl2CppArray {
     uintptr_t maxLength = 0u;
     void* elements[256]{};
 };
-static_assert(offsetof(MockIl2CppArray, elements) == 0x20u);
+static_assert(offsetof(MockIl2CppArray, elements) == 4 * sizeof(void*));
 
 int gDummyRtMarker = 0x9999;
 int gDummyTransformNative = 0x7777;

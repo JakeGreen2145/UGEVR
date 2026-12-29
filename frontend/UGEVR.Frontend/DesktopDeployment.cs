@@ -11,6 +11,7 @@ internal sealed class DesktopDeployment
     readonly string root;
     readonly byte[] manifest;
     readonly string payloadName;
+    static readonly string[] PayloadFolders = ["payload", "payload-il2cpp", "payload-il2cpp-x86"];
     internal string Payload => Path.Combine(root, payloadName);
     const string Incomplete = "Open UGEVR.Frontend.exe from the controller folder of a complete, extracted UGEVR package to set up this game.";
 
@@ -31,7 +32,8 @@ internal sealed class DesktopDeployment
         var folder = new DirectoryInfo(frontendDirectory);
         if (!folder.Name.Equals("controller", StringComparison.OrdinalIgnoreCase) || folder.Parent == null)
             throw new IOException(Incomplete);
-        return new DesktopDeployment(folder.Parent.FullName, launch.IsIl2Cpp ? "payload-il2cpp" : "payload");
+        return new DesktopDeployment(folder.Parent.FullName, !launch.IsIl2Cpp ? "payload" :
+            launch.IsX86 ? "payload-il2cpp-x86" : "payload-il2cpp");
     }
 
     internal string[] Arguments(string executable) =>
@@ -54,21 +56,23 @@ internal sealed class DesktopDeployment
                 JsonSerializer.Deserialize<string>(entry[filePrefix.Length..]) is not { } name ||
                 JsonSerializer.Deserialize<string>(digest[hashPrefix.Length..]) is not { } hash)
                 throw new IOException(Incomplete);
-            if (name.StartsWith("payload/", StringComparison.Ordinal) ||
-                name.StartsWith("payload-il2cpp/", StringComparison.Ordinal) ||
+            if (PayloadFolders.Any(folder => name.StartsWith(folder + "/", StringComparison.Ordinal)) ||
                 name is "scripts/Deploy-Session.ps1" or "scripts/Deployment-Receipt.ps1")
             {
                 if (!expected.TryAdd(name, hash)) throw new IOException(Incomplete);
             }
         }
-        string[] required = payloadName == "payload-il2cpp"
-            ? ["version.dll", "UGEVR/UgevrIl2CppPlayer.dll", "UGEVR/UgevrIl2CppStereoRuntime.dll", "UGEVR/openvr_api.dll"]
-            : ["BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll", "UnityVRRenderBridge.dll", "openvr_api.dll"];
+        string[] required = payloadName == "payload"
+            ? ["BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll", "UnityVRRenderBridge.dll", "openvr_api.dll"]
+            : ["version.dll", "UGEVR/UgevrIl2CppPlayer.dll", "UGEVR/UgevrIl2CppStereoRuntime.dll", "UGEVR/openvr_api.dll"];
+        // Older x64 development packages can omit the optional graphics hosts.
+        if (payloadName == "payload-il2cpp-x86")
+            required = [.. required, "UgevrUnityD3D12.dll", "UGEVR/UGEVR.OpenXR.dll"];
         if (required.Any(file => !expected.ContainsKey(payloadName + "/" + file))) throw new IOException(Incomplete);
         foreach (var script in new[] { "scripts/Deploy-Session.ps1", "scripts/Deployment-Receipt.ps1" })
             if (expected.ContainsKey(script)) CheckFile(Path.Combine(root, script));
 
-        foreach (var folder in new[] { "payload", "payload-il2cpp" })
+        foreach (var folder in PayloadFolders)
         {
             var payload = Path.Combine(root, folder);
             ProfileStore.CheckPath(payload);

@@ -8,7 +8,7 @@
 namespace ugevr::il2cpp {
 namespace {
 
-static_assert(sizeof(void*) == 8u, "Il2CppCameraDiscovery targets Windows x64 IL2CPP.");
+static_assert(sizeof(void*) == 8u || sizeof(void*) == 4u, "Il2CppCameraDiscovery targets Windows x64 or x86 IL2CPP.");
 
 inline char ToLowerAscii(char c) noexcept {
     return (c >= 'A' && c <= 'Z') ? static_cast<char>(c | 0x20) : c;

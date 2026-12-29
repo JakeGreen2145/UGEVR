@@ -1,7 +1,7 @@
 #pragma once
 #include "OpenVRD3D12Submission.h"
 #ifdef UGEVR_IL2CPP_PLUGIN_CLIENT
-// The x64 consumer only needs Unity's event calling convention.
+// The IL2CPP consumer only needs Unity's event calling convention.
 #define UNITY_INTERFACE_API __stdcall
 using UnityRenderingEventAndData = void (__stdcall *)(int, void*);
 #else
@@ -10,7 +10,7 @@ using UnityRenderingEventAndData = void (__stdcall *)(int, void*);
 
 namespace ugevr::d3d12 {
 
-// Native x64 ABI. Use a fresh snapshot after each delivered event.
+// Native plugin ABI. Use a fresh snapshot after each delivered event.
 struct PluginStatus {
     uint64_t generation; // zero when unbound
     int eventId;

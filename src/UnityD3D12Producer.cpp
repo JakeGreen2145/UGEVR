@@ -166,7 +166,7 @@ struct Recorder {
         UINT rows{};
         UINT64 rowBytes{};
         device->GetCopyableFootprints(&source, 0, 1, 0, &footprints[eye], &rows, &rowBytes, &readbackBytes[eye]);
-        if (!readbackBytes[eye] || readbackBytes[eye] == UINT64_MAX || rows != source.Height ||
+        if (!readbackBytes[eye] || readbackBytes[eye] >= SIZE_MAX || rows != source.Height ||
             rowBytes != source.Width * 4) return false;
         D3D12_HEAP_PROPERTIES heap{};
         heap.Type = D3D12_HEAP_TYPE_READBACK;
@@ -199,13 +199,13 @@ struct Recorder {
     bool ReadEye(unsigned eye, uint8_t* output, unsigned bytes) noexcept {
         const auto& layout = footprints[eye];
         const auto row = uint64_t{layout.Footprint.Width} * 4;
-        if (!output || !readbacks[eye] || row * layout.Footprint.Height != bytes) return false;
-        const D3D12_RANGE range{0, readbackBytes[eye]};
+        if (!output || !readbacks[eye] || row > bytes || row * layout.Footprint.Height != bytes) return false;
+        const D3D12_RANGE range{0, static_cast<SIZE_T>(readbackBytes[eye])};
         void* mapped{};
         if (FAILED(readbacks[eye]->Map(0, &range, &mapped)) || !mapped) return false;
         const auto* data = static_cast<const uint8_t*>(mapped) + layout.Offset;
         for (unsigned y = 0; y < layout.Footprint.Height; ++y)
-            std::memcpy(output + y * row, data + y * uint64_t{layout.Footprint.RowPitch}, row);
+            std::memcpy(output + y * row, data + y * uint64_t{layout.Footprint.RowPitch}, static_cast<size_t>(row));
         const D3D12_RANGE noWrite{0, 0};
         readbacks[eye]->Unmap(0, &noWrite);
         return true;

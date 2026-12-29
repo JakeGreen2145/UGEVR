@@ -193,7 +193,10 @@ def client_binding(source, client, status, init, diagnostics):
     api = client.removesuffix("Client") + "Api"
     checks = []
     for name in re.findall(r"^struct\s+(UgevrIl2Cpp\w+)\s*\{", source, re.M):
-        size, = re.findall(rf"static_assert\(sizeof\({name}\)\s*==\s*(\d+)u,", source)
+        (size, win32), = re.findall(
+            rf"static_assert\(sizeof\({name}\)\s*==\s*(?:\(sizeof\(void\*\) == 8 \? )?(\d+)u(?: : (\d+)u\))?,", source)
+        if win32:
+            size = f"(IntPtr.Size == 8 ? {size} : {win32})"
         checks.append(f"        if (sizeof({struct_name(name)}) != {size}) "
                       f'throw new InvalidOperationException("{name} layout mismatch.");')
     return f"""public sealed unsafe partial class {client}

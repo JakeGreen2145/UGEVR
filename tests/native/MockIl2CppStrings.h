@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <cstddef>
 
 namespace {
 
@@ -13,6 +14,8 @@ struct MockIl2CppString {
     int32_t length;
     wchar_t chars[MOCK_STRING_CAPACITY];
 };
+
+static_assert(offsetof(MockIl2CppString, chars) == 2 * sizeof(void*) + sizeof(int32_t));
 
 inline void InitString(MockIl2CppString& dst, const wchar_t* text, void* klass = nullptr) {
     dst.klass = klass;

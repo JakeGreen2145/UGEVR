@@ -18,6 +18,7 @@ foreach ($file in $files) {
     if (!$Fetch -and !$FromVendor) {
         throw "Missing or changed $($file.path). Run scripts/Fetch-Dependencies.ps1 first."
     }
+    [void][IO.Directory]::CreateDirectory((Split-Path $target -Parent))
     $pending = "$target.$([guid]::NewGuid()).tmp"
     try {
         if ($Fetch) {

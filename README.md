@@ -49,7 +49,7 @@ Physical headset gameplay, comfort and sustained 90 FPS remain unverified. A sim
 
 ## Which Unity builds can I launch?
 
-The controller inspects the executable, Unity files and installed loader. A compatible Mono game can use temporary setup or an existing supported installation. Eligible IL2CPP builds can use the [experimental native route](docs/installed-player-inspection.md#experimental-native-il2cpp-sessions) when the package includes `payload-il2cpp`. Desktop IL2CPP launch requests Direct3D 11. A candidate result still requires a successful launch review and runtime checks.
+The controller inspects the executable, Unity files and installed loader. A compatible Mono game can use temporary setup or an existing supported installation. Eligible IL2CPP builds can use the [experimental native route](docs/installed-player-inspection.md#experimental-native-il2cpp-sessions) with the matching x64 or x86 payload. Mono requires an x64 player. A candidate result still requires a successful launch review and runtime checks.
 
 ## Inspect a game without launching it
 
