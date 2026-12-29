@@ -72,6 +72,7 @@ internal static partial class Program
                 string pin = adapter.Pin ?? throw new IOException(adapter.Refusal);
                 var profile = DesktopLaunchReview.Resolve(profilesRoot, game.Library, build);
                 deployment = DesktopDeployment.Resolve(adapter, AppContext.BaseDirectory);
+                deployment?.Verify();
                 var previous = await FindAsync(game);
                 if (previous != null)
                 {

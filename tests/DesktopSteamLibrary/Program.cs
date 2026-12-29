@@ -260,6 +260,11 @@ try
     Check(detected.GameId == "steam:200" && store.Read().Games.Length == 2 &&
         store.Read().Selected == second, "selected Steam tile persists with the canonical Steam profile ID");
 
+    var movedPath = Path.Combine(temp.FullName, "Moved.exe");
+    store.Select(movedPath, add: true, discoveredGameId: detected.GameId, relocatedSteamGame: true);
+    Check(store.Read().Games.Single(g => g.GameId == detected.GameId).Executable == movedPath &&
+        store.Read().Games.Length == 2, "moved Steam executable retains the saved profile");
+
     var game = discovery[100];
     Directory.CreateDirectory(game.ArtworkRoot);
     string? Find() => SteamTileArtwork.Find(game.ArtworkRoot, game.AppId);

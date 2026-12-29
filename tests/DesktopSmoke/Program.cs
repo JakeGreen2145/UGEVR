@@ -52,6 +52,15 @@ static class DesktopSmoke
                 var library = await http.GetFromJsonAsync<JsonElement>("/api/library");
                 Check(library.GetProperty("platform").GetString() == (windows ? "windows" : "linux"), "platform capabilities");
                 Check(library.GetProperty("games")[0].GetProperty("game_id").GetString() == "steam:100", "fixture game discovery");
+                var manifest = Path.Combine(apps.FullName, "appmanifest_100.acf");
+                var original = File.ReadAllText(manifest);
+                File.WriteAllText(manifest, original.Replace("Example", "Moved"));
+                Check(manager.FindGame("steam:100") != null, "selection reuses the discovery snapshot");
+                var refreshed = await http.GetFromJsonAsync<JsonElement>("/api/library?refresh=1");
+                Check(refreshed.GetProperty("games").GetArrayLength() == 0, "refresh invalidates stale discovery");
+                File.WriteAllText(manifest, original);
+                await http.GetFromJsonAsync<JsonElement>("/api/library?stream=1&refresh=1");
+                await http.GetFromJsonAsync<JsonElement>("/api/library");
                 var selected = new { game_id = "steam:100" };
                 (await Post("/api/library/select", selected)).EnsureSuccessStatusCode();
                 var profile = await http.GetFromJsonAsync<JsonElement>("/api/profile/steam:100");

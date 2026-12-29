@@ -94,6 +94,22 @@ internal sealed class DesktopGameManager
         internal string GameId => Library.GameId;
     }
 
+    readonly object discoveryGate = new();
+    volatile Game[]? discovered;
+    Task<Game[]>? discovery;
+
+    Game[] Games(bool stream = false, bool refresh = false)
+    {
+        Task<Game[]> task;
+        lock (discoveryGate)
+        {
+            if (discovery == null || (refresh && discovery.IsCompleted))
+                discovery = Task.Run(() => DiscoverGames(ResolveSteamRoot(), SafeReadLibrary()));
+            task = discovery;
+        }
+        return stream && !task.IsCompleted ? discovered ?? [] : task.GetAwaiter().GetResult();
+    }
+
     // Use the same game identity for selection, profiles, diagnostics and launch.
     // A saved manual profile keeps its ID when a store later discovers the same path.
     Game[] DiscoverGames(string? steamRoot, DesktopLibraryState saved)
@@ -116,20 +132,33 @@ internal sealed class DesktopGameManager
             else if (seen.Add(gameId))
                 byExe.Add(executable, new(new(executable, gameId) { Store = store }, name, appId));
         }
-        foreach (var game in SteamGameDiscovery.Discover(steamRoot))
+        discovered = byExe.Values.ToArray();
+        SteamGameDiscovery.Discover(steamRoot, onDetected: game =>
+        {
+            if (seen.Contains(game.GameId) && !byExe.ContainsKey(game.Executable))
+            {
+                var previous = byExe.Values.First(g => g.GameId == game.GameId);
+                byExe.Remove(previous.Executable);
+                seen.Remove(game.GameId);
+            }
             Add(game.Executable, game.GameId, game.Name, game.AppId, null);
+            discovered = byExe.Values.ToArray();
+        });
         if (Windows != null)
             foreach (var game in Program.WindowsSession.OtherStores(explicitSteamRoot != null))
                 if (!byExe.TryGetValue(game.Executable, out var entry) || entry.AppId == null)
                     Add(game.Executable, game.GameId, game.Name, null, game.Store);
-        return byExe.Values.ToArray();
+        return discovered = byExe.Values.ToArray();
     }
 
-    internal object GetLibrarySnapshot()
+    internal object GetLibrarySnapshot(bool stream = false, bool refresh = false)
     {
         string? steamRoot = ResolveSteamRoot();
         var saved = SafeReadLibrary();
-        var games = DiscoverGames(steamRoot, saved);
+        var games = Games(stream, refresh);
+        bool scanning;
+        lock (discoveryGate) scanning = discovery is { IsCompleted: false };
+        if (!scanning && stream) games = Games();
         var receipts = ReadAllInstallReceipts();
         var items = games
             .OrderBy(v => v.Name, StringComparer.OrdinalIgnoreCase)
@@ -179,21 +208,30 @@ internal sealed class DesktopGameManager
                 il2cpp_x86 = ResolvePayloadDirectory("il2cpp", "x86") != null
             },
             selected_game_id = selectedGameId,
+            scanning,
             games = items
         };
     }
 
     internal Game? FindGame(string gameId) =>
-        DiscoverGames(ResolveSteamRoot(), SafeReadLibrary()).SingleOrDefault(game =>
+        (discovered ?? Games()).SingleOrDefault(game =>
             string.Equals(game.GameId, gameId, StringComparison.Ordinal));
 
     internal object AddLocalGame(string executablePath)
     {
         string full = Path.GetFullPath(executablePath);
         var summary = SteamOsBridge.InspectPlayer(full);
-        var known = DiscoverGames(ResolveSteamRoot(), SafeReadLibrary()).FirstOrDefault(g =>
+        var known = Games().FirstOrDefault(g =>
             string.Equals(full, g.Executable, StringComparison.OrdinalIgnoreCase));
-        var added = libraryStore.Select(full, add: true, discoveredGameId: known?.GameId, store: known?.Library.Store);
+        var added = libraryStore.Select(full, add: true, discoveredGameId: known?.GameId, store: known?.Library.Store, relocatedSteamGame: known?.AppId != null);
+        if (known == null)
+        {
+            lock (discoveryGate)
+            {
+                discovered = [.. discovered ?? [], new Game(added, Path.GetFileNameWithoutExtension(full), null)];
+                discovery = Task.FromResult(discovered);
+            }
+        }
         return new
         {
             game_id = added.GameId,
@@ -205,7 +243,7 @@ internal sealed class DesktopGameManager
     internal void SelectGame(string gameId)
     {
         var found = FindGame(gameId) ?? throw new KeyNotFoundException("Game not found in library.");
-        libraryStore.Select(found.Executable, add: true, discoveredGameId: found.GameId, store: found.Library.Store);
+        libraryStore.Select(found.Executable, add: true, discoveredGameId: found.GameId, store: found.Library.Store, relocatedSteamGame: found.AppId != null);
     }
 
     internal async Task<object> InspectGame(string gameId, ProtonGameOptions options)

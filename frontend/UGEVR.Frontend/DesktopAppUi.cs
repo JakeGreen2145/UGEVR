@@ -526,9 +526,15 @@ internal static class DesktopAppUi
           };
         }
 
-        async function loadLibrary(keepSelection) {
+        let libraryTimer, libraryRequest = 0;
+        async function loadLibrary(keepSelection, refresh = false, polling = false) {
+          clearTimeout(libraryTimer);
+          const request = ++libraryRequest;
           try {
-            const data = await api("GET", "/api/library");
+            const data = await api("GET", "/api/library?stream=1" + (refresh ? "&refresh=1" : ""));
+            if (request !== libraryRequest) return;
+            if (data.scanning) libraryTimer = setTimeout(() => loadLibrary(true, false, true), 1500);
+            const previous = state.selectedGameId;
             state.library = data;
             state.windows = data.platform === "windows";
             document.body.classList.toggle("windows", state.windows);
@@ -541,12 +547,13 @@ internal static class DesktopAppUi
             document.getElementById("fieldFex").style.display = data.host_arch === "arm64" ? "flex" : "none";
             document.getElementById("footerStatus").textContent =
               (data.games.length) + " Unity game" + (data.games.length === 1 ? "" : "s") +
-              (data.steam_root ? " · Steam found" : " · Steam not found");
+              (data.steam_root ? " · Steam found" : " · Steam not found") + (data.scanning ? " · Scanning…" : "");
 
             if (!keepSelection || !data.games.some(g => g.game_id === state.selectedGameId)) {
               state.selectedGameId = data.selected_game_id || (data.games[0] ? data.games[0].game_id : null);
             }
             renderLibrary();
+            if (polling && previous === state.selectedGameId) return;
             if (!state.selectedGameId) renderPlayEmpty();
             else if (state.tab === "play") { await inspectSelected(); await loadProfile(); }
             else if (state.tab === "profiles") await loadProfile();
@@ -566,7 +573,7 @@ internal static class DesktopAppUi
           });
           grid.innerHTML = "";
           if (games.length === 0) {
-            grid.innerHTML = '<div class="panel">No Unity games matched. Install a Unity game in Steam or add one manually below.</div>';
+            grid.innerHTML = state.library?.scanning ? '<div class="panel">Scanning libraries…</div>' : '<div class="panel">No Unity games matched. Install a Unity game in Steam or add one manually below.</div>';
             return;
           }
           for (const g of games) {
@@ -1046,7 +1053,7 @@ internal static class DesktopAppUi
         document.getElementById("btnExport").onclick = () => sessionCommand("export");
 
         document.getElementById("btnRefreshInspect").onclick = () => inspectSelected();
-        document.getElementById("btnReloadLib").onclick = () => loadLibrary(true);
+        document.getElementById("btnReloadLib").onclick = () => loadLibrary(true, true);
         document.getElementById("btnCopyLaunch").onclick = async () => {
           const text = document.getElementById("launchOptionsCode").textContent;
           try { await navigator.clipboard.writeText(text); showToast("Copied Steam Launch Options."); }

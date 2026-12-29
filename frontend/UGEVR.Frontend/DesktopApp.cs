@@ -116,10 +116,11 @@ internal sealed class DesktopApp : IDisposable
         };
         Console.CancelKeyPress += cancelHandler;
         Process? browserProcess = null;
+        string profileDir = Path.Combine(dataRoot, "Frontend", "browser-" + Guid.NewGuid().ToString("N"));
         try
         {
             if (!noOpen)
-                browserProcess = TryOpenAppWindow(app.Url, Path.Combine(dataRoot, "Frontend", "app-browser-profile"));
+                browserProcess = TryOpenAppWindow(app.Url, profileDir);
 
             if (browserProcess != null)
             {
@@ -137,6 +138,11 @@ internal sealed class DesktopApp : IDisposable
         finally
         {
             Console.CancelKeyPress -= cancelHandler;
+            if (browserProcess == null || browserProcess.HasExited)
+            {
+                try { Directory.Delete(profileDir, recursive: true); }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException) { }
+            }
             browserProcess?.Dispose();
             manager.StopActiveSession();
         }
@@ -205,11 +211,10 @@ internal sealed class DesktopApp : IDisposable
             {
                 var psi = new ProcessStartInfo(file)
                 {
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true
+                    UseShellExecute = false
                 };
                 foreach (string a in args) psi.ArgumentList.Add(a);
+                if (file == "flatpak") psi.ArgumentList.Add("--user-data-dir=/tmp/" + Path.GetFileName(profileDir));
                 var proc = Process.Start(psi);
                 if (proc != null)
                 {
@@ -413,7 +418,7 @@ internal sealed class DesktopApp : IDisposable
         {
             if (req.Method == "GET" && req.Path == "/api/library")
             {
-                await WriteJsonAsync(stream, 200, manager.GetLibrarySnapshot(), ct);
+                await WriteJsonAsync(stream, 200, manager.GetLibrarySnapshot(req.Query.ContainsKey("stream"), req.Query.ContainsKey("refresh")), ct);
                 return;
             }
             if (req.Method == "GET" && req.Path == "/api/session")
