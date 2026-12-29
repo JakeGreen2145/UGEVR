@@ -55,6 +55,7 @@ namespace Ugevr
 
     internal static partial class DynamicResolutionUpscalerConfig
     {
+        internal const string CanonicalEnvUpscaler = "UGEVR_DYNAMIC_RESOLUTION_UPSCALER";
         internal const string EnvUpscaler = "UGEVR_DYNRES_UPSCALER";
         internal const float DefaultSharpness = 0.6f;
 
@@ -86,7 +87,9 @@ namespace Ugevr
             string raw = null;
             try
             {
-                raw = getEnv != null ? getEnv(EnvUpscaler) : Environment.GetEnvironmentVariable(EnvUpscaler);
+                raw = getEnv != null ? getEnv(CanonicalEnvUpscaler) : Environment.GetEnvironmentVariable(CanonicalEnvUpscaler);
+                if (String.IsNullOrEmpty(raw))
+                    raw = getEnv != null ? getEnv(EnvUpscaler) : Environment.GetEnvironmentVariable(EnvUpscaler);
             }
             catch (Exception) { }
             if (!String.IsNullOrEmpty(raw))

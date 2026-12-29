@@ -61,7 +61,10 @@ namespace Ugevr
             int cooldownFrames = DefaultCooldownFrames,
             Func<string, string> getEnv = null)
         {
-            bool enabled = RuntimeSettings.Flag(EnvEnableDynamicResolution, configEnabled, getEnv);
+            string canonical = RuntimeSettings.Read("UGEVR_DYNAMIC_RESOLUTION", getEnv);
+            bool enabled = !string.IsNullOrEmpty(canonical)
+                ? (RuntimeSettings.ParseFlag(canonical) ?? configEnabled)
+                : RuntimeSettings.Flag(EnvEnableDynamicResolution, configEnabled, getEnv);
             return new SrpStereoDynamicResolutionConfig(
                 enabled,
                 minScale,

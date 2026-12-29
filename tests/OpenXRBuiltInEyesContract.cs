@@ -338,6 +338,32 @@ static partial class Contract
         Check(shadows.Eye1Begins == 2 && shadows.Eye1Completes == 1 && shadows.Eye1Ends == 2 &&
             shadows.ActivePairs == 0 && shadows.ActiveEyes == 0,
             "Eye 1 failure unwound cleanly before re-render");
+
+        // 3b. W6 R1 P1 #3: When Eye 1 replacement verification fails AND the pair or target
+        // became invalid during Eye 1's first render, abort without issuing an ordinary fallback render.
+        eyeDraws = 0;
+        Camera.during = delegate(Camera c) {
+            ++eyeDraws;
+            if (c.targetTexture == right)
+                selection.Select(new GameObject("invalidated").AddComponent<Camera>());
+        };
+        Graphics.trace = "";
+        Check(producer.Pump(token) == Pass.Skipped && Graphics.trace == "LR23" && eyeDraws == 2 &&
+            shadows.ActivePairs == 0 && shadows.ActiveEyes == 0,
+            "Invalidated selection during unverified Eye 1 aborts without extra fallback render");
+        token = selection.Select(source);
+
+        eyeDraws = 0;
+        Camera.during = delegate(Camera c) {
+            ++eyeDraws;
+            if (c.targetTexture == right)
+                right.pointer = new IntPtr(99);
+        };
+        Graphics.trace = "";
+        Check(producer.Pump(token) == Pass.Skipped && Graphics.trace == "LR23" && eyeDraws == 2 &&
+            shadows.ActivePairs == 0 && shadows.ActiveEyes == 0,
+            "Recreated target during unverified Eye 1 aborts without extra fallback render");
+        right.pointer = new IntPtr(2);
         shadows.FailEye1Complete = false;
 
         // 4. Fail-closed on mid-pair camera change.

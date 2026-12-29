@@ -94,6 +94,7 @@ namespace Ugevr
     {
         public const string AutoSettingToken = "Auto";
         public const string EnvironmentKey = "UGEVR_PERFORMANCE_PRESET";
+        public const string CanonicalDynResEnabledEnvironmentKey = "UGEVR_DYNAMIC_RESOLUTION";
         public const string DynResEnabledEnvironmentKey = "UGEVR_DYNRES_ENABLED";
         public const string DynResMinScaleEnvironmentKey = "UGEVR_DYNRES_MIN_SCALE";
         public const string HdrpModeEnvironmentKey = "UGEVR_HDRP_VR_PERFORMANCE_MODE";
@@ -528,6 +529,21 @@ namespace Ugevr
             if (input.FoveatedRenderingOverride.HasValue)
                 baseFfr = input.FoveatedRenderingOverride.Value;
 
+            string rawEnvFfr = RuntimeSettings.Read("UGEVR_FOVEATED_MODE", getEnv);
+            if (!string.IsNullOrEmpty(rawEnvFfr))
+            {
+                string trimmedEnvFfr = TrimIfNeeded(rawEnvFfr);
+                if (trimmedEnvFfr.Length == 0)
+                {
+                    baseFfr = FoveatedRenderingPreset.Off;
+                }
+                else if (!string.Equals(trimmedEnvFfr, AutoSettingToken, StringComparison.OrdinalIgnoreCase))
+                {
+                    FoveatedRenderingPreset parsedFfr;
+                    baseFfr = ParseFoveatedRenderingSetting(trimmedEnvFfr, out parsedFfr) ?? FoveatedRenderingPreset.Off;
+                }
+            }
+
             FoveatedRenderingPreset resolvedFfr = FoveatedRenderingConfig.Resolve(baseFfr, input.IsD3D12, getEnv);
             FoveatedVrsPassScope resolvedVrsPassScope = FoveatedRenderingConfig.ResolvePassScope(
                 baseVrsPassScope, resolvedFfr, input.FoveatedAlphaAndPostFxOverride, getEnv, input.FoveatedPassScope);
@@ -598,6 +614,21 @@ namespace Ugevr
             if (input.VrQualityPresetOverride.HasValue)
                 baseVrQuality = ValidVrQuality(input.VrQualityPresetOverride.Value);
 
+            string rawEnvVrQuality = RuntimeSettings.Read("UGEVR_VR_QUALITY_PRESET", getEnv);
+            if (!string.IsNullOrEmpty(rawEnvVrQuality))
+            {
+                string trimmedEnvQuality = TrimIfNeeded(rawEnvVrQuality);
+                if (trimmedEnvQuality.Length == 0)
+                {
+                    baseVrQuality = VrQualityPreset.Off;
+                }
+                else if (!string.Equals(trimmedEnvQuality, AutoSettingToken, StringComparison.OrdinalIgnoreCase))
+                {
+                    VrQualityPreset parsedQuality;
+                    baseVrQuality = ParseVrQualitySetting(trimmedEnvQuality, out parsedQuality) ?? VrQualityPreset.Off;
+                }
+            }
+
             float resolvedMinScale = ClampMinScale(baseMinScale);
             string rawMinScale = RuntimeSettings.Read("UGEVR_DYNAMIC_RESOLUTION_MIN_SCALE", getEnv);
             if (string.IsNullOrEmpty(rawMinScale) || TrimIfNeeded(rawMinScale).Length == 0)
@@ -616,15 +647,23 @@ namespace Ugevr
                 }
             }
 
+            resolvedUpscaler = DynamicResolutionUpscalerConfig.ResolveMode(resolvedUpscaler, getEnv);
+
             bool resolvedDynamicRes = baseDynamicRes;
-            string rawDynRes = RuntimeSettings.Read(SrpStereoDynamicResolutionConfig.EnvEnableDynamicResolution, getEnv);
-            if (!string.IsNullOrEmpty(rawDynRes))
-                resolvedDynamicRes = RuntimeSettings.ParseFlag(rawDynRes) == true;
+            string rawCanonicalDynRes = RuntimeSettings.Read(CanonicalDynResEnabledEnvironmentKey, getEnv);
+            if (!string.IsNullOrEmpty(rawCanonicalDynRes))
+                resolvedDynamicRes = RuntimeSettings.ParseFlag(rawCanonicalDynRes) == true;
             else
             {
-                string rawDynResAlias = RuntimeSettings.Read(DynResEnabledEnvironmentKey, getEnv);
-                if (!string.IsNullOrEmpty(rawDynResAlias))
-                    resolvedDynamicRes = RuntimeSettings.ParseFlag(rawDynResAlias) == true;
+                string rawDynRes = RuntimeSettings.Read(SrpStereoDynamicResolutionConfig.EnvEnableDynamicResolution, getEnv);
+                if (!string.IsNullOrEmpty(rawDynRes))
+                    resolvedDynamicRes = RuntimeSettings.ParseFlag(rawDynRes) == true;
+                else
+                {
+                    string rawDynResAlias = RuntimeSettings.Read(DynResEnabledEnvironmentKey, getEnv);
+                    if (!string.IsNullOrEmpty(rawDynResAlias))
+                        resolvedDynamicRes = RuntimeSettings.ParseFlag(rawDynResAlias) == true;
+                }
             }
 
             var performance = VrPerformanceConfig.Resolve(resolvedDynamicRes, resolvedMinScale,

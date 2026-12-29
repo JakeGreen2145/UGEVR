@@ -637,13 +637,13 @@ namespace Ugevr
             return new ShadowEyeScope(shadows, eyeToken, isEye1Reuse);
         }
 
-        bool TryRenderBuiltInShadowEye(int index, RenderTexture target)
+        CustomEyeResult TryRenderBuiltInShadowEye(int index, RenderTexture target)
         {
             if (activeShadows == null || activeShadowPairToken == 0L)
-                return false;
+                return CustomEyeResult.Unhandled;
             ShadowEyeScope shadow = BeginShadowEye(index);
             if (!shadow.Active)
-                return false;
+                return CustomEyeResult.Unhandled;
             Matrix4x4 projection = eye.projectionMatrix;
             bool rerenderUnverifiedEye1 = false;
             using (shadow)
@@ -658,17 +658,19 @@ namespace Ugevr
             }
             // If Eye 1 shadow reuse failed replacement proof, all light/buffer/global
             // mutations have now been unwound; re-render Eye 1 normally so shadows are never missing.
+            // If the pair or view became invalid during the first Eye 1 render, abort instead of
+            // returning Unhandled (which would trigger an ordinary camera render on the invalid eye).
             if (rerenderUnverifiedEye1)
             {
                 if (!PairCurrent(selection.Current) || !ViewCurrent())
-                    return false;
+                    return CustomEyeResult.Aborted;
                 using (DrawFeatures.Begin(eye, target, index, projection))
                 {
                     eye.Render();
                 }
             }
             DrawHudEye(index, target);
-            return true;
+            return CustomEyeResult.Rendered;
         }
 
         protected override bool PairCurrent(Camera source)
@@ -743,7 +745,7 @@ namespace Ugevr
                 source, leftView, rightView, DrawFeatures, frame);
         }
 
-        protected override bool TryRenderCustomEye(int index, RenderTexture target, StereoFrameExecutor frame)
+        protected override CustomEyeResult TryRenderCustomEye(int index, RenderTexture target, StereoFrameExecutor frame)
         {
             if (Pipeline == null) return TryRenderBuiltInShadowEye(index, target);
 #if UGEVR_OPENXR_DEPTH
@@ -761,11 +763,11 @@ namespace Ugevr
                         scheduler.InvalidateWarpFrame("motion_vector_invalid");
                 }
                 finally { srpMotion.Restore(); }
-                return true;
+                return CustomEyeResult.Rendered;
             }
 #endif
             Pipeline.Draw(selection.Current, eye, index, DrawFeatures, frame, false);
-            return true;
+            return CustomEyeResult.Rendered;
         }
 
         protected override void RenderEye(int index, RenderTexture target, Matrix4x4 projection)

@@ -107,6 +107,14 @@ static class DynamicEyeTargetsChecks
                 key => key == DynamicResolutionUpscalerConfig.EnvUpscaler ? "bilinear" : null) == DynamicResolutionUpscaler.Bilinear,
             "UGEVR_DYNRES_UPSCALER=bilinear forces Bilinear");
         check(DynamicResolutionUpscalerConfig.ResolveMode(DynamicResolutionUpscaler.Cas,
+                key => key == DynamicResolutionUpscalerConfig.CanonicalEnvUpscaler ? "bilinear" :
+                       key == DynamicResolutionUpscalerConfig.EnvUpscaler ? "cas" : null) == DynamicResolutionUpscaler.Bilinear,
+            "Canonical UGEVR_DYNAMIC_RESOLUTION_UPSCALER overrides legacy UGEVR_DYNRES_UPSCALER");
+        check(DynamicResolutionUpscalerConfig.ResolveMode(DynamicResolutionUpscaler.Cas,
+                key => key == DynamicResolutionUpscalerConfig.CanonicalEnvUpscaler ? "unknown-mode" :
+                       key == DynamicResolutionUpscalerConfig.EnvUpscaler ? "bilinear" : null) == DynamicResolutionUpscaler.Cas,
+            "Malformed canonical UGEVR_DYNAMIC_RESOLUTION_UPSCALER blocks legacy fallback");
+        check(DynamicResolutionUpscalerConfig.ResolveMode(DynamicResolutionUpscaler.Cas,
                 key => key == DynamicResolutionUpscalerConfig.EnvUpscaler ? "unknown-mode" : null) == DynamicResolutionUpscaler.Cas,
             "Unknown env override falls back to configured mode");
         check(DynamicResolutionUpscalerConfig.ResolveMode((DynamicResolutionUpscaler)99, NoEnv) == DynamicResolutionUpscaler.Auto,

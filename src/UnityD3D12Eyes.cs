@@ -405,9 +405,9 @@ namespace Ugevr
             }
         }
 
-        protected override bool TryRenderCustomEye(int i, RenderTexture target, StereoFrameExecutor frame)
+        protected override CustomEyeResult TryRenderCustomEye(int i, RenderTexture target, StereoFrameExecutor frame)
         {
-            if (Pipeline == null) return false;
+            if (Pipeline == null) return CustomEyeResult.Unhandled;
             var projection = eye.projectionMatrix;
             if (warp)
             {
@@ -443,7 +443,7 @@ namespace Ugevr
                 try { if (vrs != null) vrs.EndSrpEye(); }
                 finally { if (armed) motion.Restore(); }
             }
-            return true;
+            return CustomEyeResult.Rendered;
         }
 
         void RenderBuiltInEye(int i, RenderTexture target, Matrix4x4 projection, ID3D12VrsEyeBracket vrs, bool attachMotion)
