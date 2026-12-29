@@ -125,6 +125,8 @@ namespace Ugevr
         internal double LastFrameMs;
         internal double RefreshPeriodMs;
         internal double EmaRatio;
+        internal int ConsecutiveFaults;
+        internal bool FaultLatched;
 
         internal string FormatSummary()
         {
@@ -156,6 +158,8 @@ namespace Ugevr
         internal const int DefaultDisengageConsecutiveFrames = 120;
         internal const int DefaultMinDwellFrames = 180;
         internal const int DefaultWarmupFrames = 30;
+        internal const int DefaultMaxConsecutiveEngagementFaults = 3;
+        internal const int DefaultHealthyRunFrames = 30;
         internal const double EmaSampleRatioCap = 2.5;
         internal const double PacedIntervalTolerance = 1.08;
 
@@ -168,6 +172,8 @@ namespace Ugevr
         readonly double disengageRatioThreshold;
         readonly int disengageConsecutiveFrames;
         readonly int minDwellFrames;
+        readonly int maxConsecutiveEngagementFaults;
+        readonly int healthyRunFrames;
         readonly double emaAlpha;
 
         OpenXrSpaceWarpState state;
@@ -177,6 +183,7 @@ namespace Ugevr
         bool hasObservedRefreshPeriod;
         bool frameSuppressed;
         bool frameFallbackCounted;
+        bool faultLatched;
 
         double refreshPeriodMs;
         double lastFrameMs;
@@ -186,6 +193,8 @@ namespace Ugevr
         int consecutiveOverBudget;
         int consecutiveRecovered;
         int dwellRemaining;
+        int consecutiveEngagementFaults;
+        int activeFramesSinceEngage;
 
         long engagements;
         long disengagements;
@@ -204,7 +213,9 @@ namespace Ugevr
             int engageEmaWindowFrames = DefaultEngageEmaWindowFrames,
             double disengageRatioThreshold = DefaultDisengageRatioThreshold,
             int disengageConsecutiveFrames = DefaultDisengageConsecutiveFrames,
-            int minDwellFrames = DefaultMinDwellFrames)
+            int minDwellFrames = DefaultMinDwellFrames,
+            int maxConsecutiveEngagementFaults = DefaultMaxConsecutiveEngagementFaults,
+            int healthyRunFrames = DefaultHealthyRunFrames)
         {
             this.mode = mode;
             this.warmupFrames = warmupFrames < 0 ? 0 : warmupFrames;
@@ -215,6 +226,8 @@ namespace Ugevr
             this.disengageRatioThreshold = disengageRatioThreshold;
             this.disengageConsecutiveFrames = disengageConsecutiveFrames < 1 ? 1 : disengageConsecutiveFrames;
             this.minDwellFrames = minDwellFrames < 0 ? 0 : minDwellFrames;
+            this.maxConsecutiveEngagementFaults = maxConsecutiveEngagementFaults < 0 ? 0 : maxConsecutiveEngagementFaults;
+            this.healthyRunFrames = healthyRunFrames < 1 ? 1 : healthyRunFrames;
             this.emaAlpha = 2.0 / (this.engageEmaWindowFrames + 1.0);
             this.refreshPeriodMs = IsValidRefreshPeriodMs(refreshPeriodMs) ? refreshPeriodMs : DefaultRefreshPeriodMs;
             this.warmupRemaining = this.warmupFrames;
@@ -245,6 +258,8 @@ namespace Ugevr
         internal string Reason { get { return reason; } }
         internal bool RuntimeAvailable { get { return runtimeAvailable; } }
         internal bool IsEngaged { get { return state == OpenXrSpaceWarpState.Active && !frameSuppressed; } }
+        internal bool FaultLatched { get { return faultLatched; } }
+        internal int ConsecutiveEngagementFaults { get { return consecutiveEngagementFaults; } }
         internal double RefreshPeriodMs { get { return refreshPeriodMs; } }
         internal int StateVersion { get { return stateVersion; } }
 
@@ -299,10 +314,14 @@ namespace Ugevr
                 if (state == OpenXrSpaceWarpState.Active)
                     ++disengagements;
                 state = OpenXrSpaceWarpState.Unavailable;
+                activeFramesSinceEngage = 0;
                 ResetHysteresis();
                 SetReason(String.IsNullOrEmpty(unavailableReason) ? "runtime_extension_unavailable" : unavailableReason);
                 return;
             }
+            faultLatched = false;
+            consecutiveEngagementFaults = 0;
+            activeFramesSinceEngage = 0;
             if (mode == OpenXrSpaceWarpMode.Always)
             {
                 if (state != OpenXrSpaceWarpState.Active)
@@ -319,9 +338,23 @@ namespace Ugevr
             SetReason(warmupRemaining > 0 ? "warmup" : "headroom_ok");
         }
 
+        internal void ResetFaultCircuitBreaker()
+        {
+            consecutiveEngagementFaults = 0;
+            activeFramesSinceEngage = 0;
+            if (faultLatched)
+            {
+                faultLatched = false;
+                ResetHysteresis();
+                if (mode == OpenXrSpaceWarpMode.Auto && runtimeAvailable && state == OpenXrSpaceWarpState.Dormant)
+                    SetReason(warmupRemaining > 0 ? "warmup" : "headroom_ok");
+            }
+        }
+
         internal void ResetObservedRefreshPeriod()
         {
             hasObservedRefreshPeriod = false;
+            ResetFaultCircuitBreaker();
         }
 
         internal bool ObserveDisplayPeriodMs(double periodMs)
@@ -366,10 +399,16 @@ namespace Ugevr
                 }
                 return state;
             }
-            if (!validDuration) return state;
+            if (!validDuration || frameSuppressed) return state;
 
             lastFrameMs = frameDurationMs;
             ++evaluatedFrames;
+
+            if (faultLatched)
+            {
+                ResetHysteresis();
+                return state;
+            }
 
             if (warmupRemaining > 0)
             {
@@ -399,6 +438,7 @@ namespace Ugevr
                     state = OpenXrSpaceWarpState.Active;
                     ++engagements;
                     dwellRemaining = minDwellFrames;
+                    activeFramesSinceEngage = 0;
                     consecutiveOverBudget = 0;
                     consecutiveRecovered = 0;
                     SetReason(streakTriggered ? "sustained_frame_pressure" : "ema_frame_pressure");
@@ -406,6 +446,9 @@ namespace Ugevr
             }
             else if (state == OpenXrSpaceWarpState.Active)
             {
+                if (activeFramesSinceEngage < int.MaxValue) ++activeFramesSinceEngage;
+                if (consecutiveEngagementFaults > 0 && activeFramesSinceEngage >= healthyRunFrames)
+                    consecutiveEngagementFaults = 0;
                 if (dwellRemaining > 0) --dwellRemaining;
                 if (ratio < disengageRatioThreshold)
                 {
@@ -421,6 +464,7 @@ namespace Ugevr
                 {
                     state = OpenXrSpaceWarpState.Dormant;
                     ++disengagements;
+                    activeFramesSinceEngage = 0;
                     ResetHysteresis();
                     SetReason("headroom_recovered");
                 }
@@ -443,7 +487,20 @@ namespace Ugevr
             {
                 state = OpenXrSpaceWarpState.Dormant;
                 ++disengagements;
-                SetReason(String.IsNullOrEmpty(failReason) ? "fail_closed" : failReason);
+                activeFramesSinceEngage = 0;
+                string effectiveReason = String.IsNullOrEmpty(failReason) ? "fail_closed" : failReason;
+                if (IsPersistentFaultReason(effectiveReason))
+                {
+                    ++consecutiveEngagementFaults;
+                    if (maxConsecutiveEngagementFaults > 0 &&
+                        consecutiveEngagementFaults >= maxConsecutiveEngagementFaults)
+                    {
+                        faultLatched = true;
+                        SetReason(LatchedReasonFor(effectiveReason));
+                        return;
+                    }
+                }
+                SetReason(effectiveReason);
             }
         }
 
@@ -471,8 +528,34 @@ namespace Ugevr
                 EvaluatedFrames = evaluatedFrames,
                 LastFrameMs = lastFrameMs,
                 RefreshPeriodMs = refreshPeriodMs,
-                EmaRatio = emaRatio
+                EmaRatio = emaRatio,
+                ConsecutiveFaults = consecutiveEngagementFaults,
+                FaultLatched = faultLatched
             };
+        }
+
+        static bool IsPersistentFaultReason(string failReason)
+        {
+            if (String.IsNullOrEmpty(failReason)) return true;
+            return !String.Equals(failReason, "vr_paused", StringComparison.Ordinal) &&
+                !String.Equals(failReason, "session_unfocused", StringComparison.Ordinal) &&
+                !String.Equals(failReason, "frame_skipped", StringComparison.Ordinal) &&
+                !String.Equals(failReason, "frame_pending", StringComparison.Ordinal) &&
+                !String.Equals(failReason, "frame_gap", StringComparison.Ordinal) &&
+                !String.Equals(failReason, "camera_cut", StringComparison.Ordinal) &&
+                !String.Equals(failReason, "camera_teleport", StringComparison.Ordinal) &&
+                !String.Equals(failReason, "camera_unavailable", StringComparison.Ordinal) &&
+                !String.Equals(failReason, "target_resize", StringComparison.Ordinal) &&
+                !String.Equals(failReason, "origin_changed", StringComparison.Ordinal);
+        }
+
+        static string LatchedReasonFor(string failReason)
+        {
+            if (String.Equals(failReason, "motion_vector_invalid", StringComparison.Ordinal))
+                return "motion_vector_fault_latched";
+            if (String.Equals(failReason, "native_motion_rejected", StringComparison.Ordinal))
+                return "native_motion_fault_latched";
+            return "fault_circuit_breaker";
         }
 
         void ResetHysteresis()

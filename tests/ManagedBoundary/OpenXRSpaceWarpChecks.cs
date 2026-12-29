@@ -15,6 +15,7 @@ static class OpenXRSpaceWarpChecks
         CheckAutoEmaEngagement(assert);
         CheckFailClosedEventsAndDiscontinuities(assert);
         CheckHeadroomRecoveryReengagementAndNativeRejection(assert);
+        CheckConsecutiveFaultCircuitBreakerAndReset(assert);
         CheckAlwaysAndOffModes(assert);
         CheckZeroAllocationsSteadyState(assert);
     }
@@ -522,6 +523,152 @@ static class OpenXRSpaceWarpChecks
                 allocCtrl.EvaluateFrame(11.0, period90);
             }
         });
+    }
+
+    static void CheckConsecutiveFaultCircuitBreakerAndReset(Action<bool, string> assert)
+    {
+        double period90 = OpenXrSpaceWarpAdaptiveController.DefaultRefreshPeriodMs;
+
+        // 1. 3 consecutive motion_vector_invalid faults on engagement latch off Auto SpaceWarp.
+        var mvCtrl = new OpenXrSpaceWarpAdaptiveController(OpenXrSpaceWarpMode.Auto, warmupFrames: 0);
+        mvCtrl.SetRuntimeAvailability(true);
+        for (int attempt = 1; attempt <= OpenXrSpaceWarpAdaptiveController.DefaultMaxConsecutiveEngagementFaults; ++attempt)
+        {
+            for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+            {
+                mvCtrl.BeginFrame();
+                mvCtrl.EvaluateFrame(14.0, period90);
+            }
+            assert(mvCtrl.IsEngaged && mvCtrl.State == OpenXrSpaceWarpState.Active,
+                "Circuit breaker test engaged on attempt " + attempt);
+            mvCtrl.BeginFrame();
+            mvCtrl.FailClosed("motion_vector_invalid", true);
+            mvCtrl.EvaluateFrame(14.0, period90); // Same faulted frame must not count toward re-engage.
+            assert(!mvCtrl.IsEngaged && mvCtrl.State == OpenXrSpaceWarpState.Dormant,
+                "Disengaged on motion_vector_invalid attempt " + attempt);
+            if (attempt < OpenXrSpaceWarpAdaptiveController.DefaultMaxConsecutiveEngagementFaults)
+                assert(!mvCtrl.FaultLatched && mvCtrl.ConsecutiveEngagementFaults == attempt,
+                    "Not yet latched before threshold at attempt " + attempt);
+        }
+        var mvDiag = mvCtrl.ReadDiagnostics();
+        assert(mvCtrl.FaultLatched && mvDiag.FaultLatched &&
+            mvDiag.ConsecutiveFaults == OpenXrSpaceWarpAdaptiveController.DefaultMaxConsecutiveEngagementFaults &&
+            mvDiag.State == OpenXrSpaceWarpState.Dormant &&
+            mvDiag.Reason == "motion_vector_fault_latched" &&
+            mvDiag.Engagements == 3 && mvDiag.Disengagements == 3 && mvDiag.FallbackFrames == 3,
+            "3 consecutive motion_vector_invalid engagements latch off: " + mvDiag.FormatSummary());
+
+        // Sustained pressure across 500 frames stays strictly Dormant with 0 new engagements and 0 B alloc.
+        NoAllocations.OnCurrentThread(assert, 500, _ =>
+        {
+            mvCtrl.BeginFrame();
+            mvCtrl.EvaluateFrame(18.0, period90);
+            if (mvCtrl.IsEngaged || mvCtrl.State != OpenXrSpaceWarpState.Dormant)
+                throw new Exception("Latched circuit breaker re-engaged unexpectedly");
+        });
+        assert(mvCtrl.ReadDiagnostics().Engagements == 3, "Zero re-engagements while fault circuit breaker is latched");
+
+        // Session/camera reset cleanly unlatches the circuit breaker.
+        mvCtrl.ResetFaultCircuitBreaker();
+        assert(!mvCtrl.FaultLatched && mvCtrl.ConsecutiveEngagementFaults == 0 && mvCtrl.Reason == "headroom_ok",
+            "ResetFaultCircuitBreaker clears latch and restores headroom_ok");
+        for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+        {
+            mvCtrl.BeginFrame();
+            mvCtrl.EvaluateFrame(14.0, period90);
+        }
+        assert(mvCtrl.IsEngaged && mvCtrl.State == OpenXrSpaceWarpState.Active,
+            "Auto re-engages cleanly after circuit breaker reset");
+
+        // 2. 3 consecutive native_motion_rejected engagements latch off with native_motion_fault_latched,
+        //    and ResetObservedRefreshPeriod (session generation change) clears the latch.
+        var nativeCtrl = new OpenXrSpaceWarpAdaptiveController(OpenXrSpaceWarpMode.Auto, warmupFrames: 0);
+        nativeCtrl.SetRuntimeAvailability(true);
+        for (int attempt = 0; attempt < OpenXrSpaceWarpAdaptiveController.DefaultMaxConsecutiveEngagementFaults; ++attempt)
+        {
+            for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+            {
+                nativeCtrl.BeginFrame();
+                nativeCtrl.EvaluateFrame(14.0, period90);
+            }
+            assert(nativeCtrl.IsEngaged, "Native rejection test engaged");
+            // Simulate 1 seed frame before Frame 2 native rejection.
+            nativeCtrl.BeginFrame();
+            nativeCtrl.EvaluateFrame(14.0, period90);
+            nativeCtrl.BeginFrame();
+            nativeCtrl.FailClosed("native_motion_rejected", true);
+        }
+        assert(nativeCtrl.FaultLatched && nativeCtrl.Reason == "native_motion_fault_latched" &&
+            !nativeCtrl.IsEngaged && nativeCtrl.State == OpenXrSpaceWarpState.Dormant,
+            "3 consecutive native_motion_rejected engagements latch off with native_motion_fault_latched");
+        nativeCtrl.ResetObservedRefreshPeriod();
+        assert(!nativeCtrl.FaultLatched && nativeCtrl.ConsecutiveEngagementFaults == 0,
+            "Session generation refresh-period reset clears fault circuit breaker");
+
+        // 3. A sustained healthy run (>= DefaultHealthyRunFrames active frames) resets the consecutive fault streak.
+        var healthyCtrl = new OpenXrSpaceWarpAdaptiveController(OpenXrSpaceWarpMode.Auto, warmupFrames: 0);
+        healthyCtrl.SetRuntimeAvailability(true);
+        for (int attempt = 0; attempt < 2; ++attempt)
+        {
+            for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+            {
+                healthyCtrl.BeginFrame();
+                healthyCtrl.EvaluateFrame(14.0, period90);
+            }
+            healthyCtrl.BeginFrame();
+            healthyCtrl.FailClosed("native_motion_rejected", true);
+        }
+        assert(healthyCtrl.ConsecutiveEngagementFaults == 2 && !healthyCtrl.FaultLatched,
+            "Two faults accumulate streak without latching");
+        for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+        {
+            healthyCtrl.BeginFrame();
+            healthyCtrl.EvaluateFrame(14.0, period90);
+        }
+        for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultHealthyRunFrames; ++i)
+        {
+            healthyCtrl.BeginFrame();
+            healthyCtrl.EvaluateFrame(14.0, period90);
+        }
+        assert(healthyCtrl.IsEngaged && healthyCtrl.ConsecutiveEngagementFaults == 0 && !healthyCtrl.FaultLatched,
+            "Sustained healthy active run resets consecutive engagement fault counter");
+
+        // 4. Repeated transient events (teleport, camera_cut, vr_paused, target_resize, session_unfocused, frame_gap)
+        //    must NEVER trip the persistent-fault circuit breaker.
+        var transientCtrl = new OpenXrSpaceWarpAdaptiveController(OpenXrSpaceWarpMode.Auto, warmupFrames: 0);
+        transientCtrl.SetRuntimeAvailability(true);
+        string[] transientReasons = { "camera_teleport", "camera_cut", "vr_paused", "target_resize", "session_unfocused", "frame_skipped", "frame_gap" };
+        for (int t = 0; t < transientReasons.Length; ++t)
+        {
+            for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+            {
+                transientCtrl.BeginFrame();
+                transientCtrl.EvaluateFrame(14.0, period90);
+            }
+            assert(transientCtrl.IsEngaged, "Engaged before transient " + transientReasons[t]);
+            transientCtrl.BeginFrame();
+            transientCtrl.FailClosed(transientReasons[t], true);
+            assert(!transientCtrl.FaultLatched && transientCtrl.ConsecutiveEngagementFaults == 0,
+                "Transient event " + transientReasons[t] + " must not increment persistent fault streak");
+        }
+
+        // 5. Repeated consecutive frame_gap interruptions (>= DefaultMaxConsecutiveEngagementFaults + 1)
+        //    must never latch Auto SpaceWarp when motion vectors are otherwise valid.
+        var gapCtrl = new OpenXrSpaceWarpAdaptiveController(OpenXrSpaceWarpMode.Auto, warmupFrames: 0);
+        gapCtrl.SetRuntimeAvailability(true);
+        for (int attempt = 0; attempt < OpenXrSpaceWarpAdaptiveController.DefaultMaxConsecutiveEngagementFaults + 2; ++attempt)
+        {
+            for (int i = 0; i < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++i)
+            {
+                gapCtrl.BeginFrame();
+                gapCtrl.EvaluateFrame(14.0, period90);
+            }
+            assert(gapCtrl.IsEngaged, "Engaged before repeated frame_gap attempt " + attempt);
+            gapCtrl.BeginFrame();
+            gapCtrl.FailClosed("frame_gap", true);
+            assert(!gapCtrl.FaultLatched && gapCtrl.ConsecutiveEngagementFaults == 0 && gapCtrl.Reason == "frame_gap",
+                "Repeated frame_gap must not latch Auto SpaceWarp on attempt " + attempt);
+        }
     }
 
     static void CheckAlwaysAndOffModes(Action<bool, string> assert)

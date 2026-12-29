@@ -455,6 +455,7 @@ public partial class Injector
             if (callbacks.Running)
             {
                 eyes12.NotifySpaceWarpPaused("frame_skipped");
+                eyes12.ResetHistory();
                 mono12.XR(S.XRStep.Skip, frame);
             }
         }

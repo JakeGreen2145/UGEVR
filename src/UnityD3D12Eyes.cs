@@ -56,6 +56,7 @@ namespace Ugevr
         OpenXrSpaceWarpAdaptiveController warpController;
         Xr.Frame lastPredictedFrame;
         long lastSubmittedTimestamp;
+        long lastCameraToken;
         int loggedWarpVersion = -1;
 
         internal UnityD3D12Eyes(CameraLifetime cameras, TrackingOrigin tracking, Func<bool> active)
@@ -72,7 +73,11 @@ namespace Ugevr
         {
             get
             {
-                return warp && captured && Input.History != 0 &&
+                return warp && captured &&
+                    (warpController == null || warpController.IsEngaged) &&
+                    Input.History != 0 &&
+                    Input.DepthLeft != IntPtr.Zero && Input.DepthRight != IntPtr.Zero &&
+                    Input.MotionLeft != IntPtr.Zero && Input.MotionRight != IntPtr.Zero &&
                     draws[0] >= 2 && draws[1] >= 2 &&
                     Time.timeScale > 0 && Application.isFocused;
             }
@@ -83,6 +88,7 @@ namespace Ugevr
             warpController = new OpenXrSpaceWarpAdaptiveController(mode, unavailableReason);
             lastPredictedFrame = default(Xr.Frame);
             lastSubmittedTimestamp = 0;
+            lastCameraToken = 0;
             loggedWarpVersion = -1;
         }
 
@@ -241,6 +247,9 @@ namespace Ugevr
         {
             token = selection.Select(CameraLifetime.DesktopCandidate(source) ? source : null);
             if (!selection.Valid(token)) return false;
+            if (lastCameraToken != 0 && lastCameraToken != token && warpController != null)
+                warpController.ResetFaultCircuitBreaker();
+            lastCameraToken = token;
             var pair = new OpenXRStereo(prediction);
             scale = units;
             tilt = retainTilt;
@@ -297,7 +306,7 @@ namespace Ugevr
 
         internal S.XRSpaceWarpFrame? Snapshot(S.XRFrame frame, S.MonoOutput output)
         {
-            if (!captured || Input.History == 0 || draws[0] < 2 || draws[1] < 2 ||
+            if (!warp || !captured || Input.History == 0 || draws[0] < 2 || draws[1] < 2 ||
                 output.DepthLeft == IntPtr.Zero || output.DepthRight == IntPtr.Zero ||
                 output.MotionLeft == IntPtr.Zero || output.MotionRight == IntPtr.Zero ||
                 !(Time.timeScale > 0) || !Application.isFocused) return null;
@@ -374,6 +383,17 @@ namespace Ugevr
             {
                 captured = false;
                 if (warpController != null) InvalidateWarpFrame("motion_vector_invalid");
+                Input.History = 0;
+                draws[i] = 0;
+                previous[i] = null;
+                return;
+            }
+            if (!captured)
+            {
+                Input.History = 0;
+                draws[i] = 0;
+                previous[i] = null;
+                return;
             }
             // Count consecutive verified camera renders for this eye.
             if (previous[i] != rendered || delta.Continuity != 2)
@@ -429,12 +449,16 @@ namespace Ugevr
                 if (warp)
                 {
                     Observe(i, rendered, projection);
-                    var fresh = armed ? OpenXRSrpMotion.FreshVectors(target) : null;
-                    if (fresh) Graphics.Blit(fresh, vectors[i]);
-                    else
+                    if (captured)
                     {
-                        captured = false;
-                        if (warpController != null) InvalidateWarpFrame("motion_vector_invalid");
+                        var fresh = armed ? OpenXRSrpMotion.FreshVectors(target) : null;
+                        if (fresh) Graphics.Blit(fresh, vectors[i]);
+                        else
+                        {
+                            captured = false;
+                            if (warpController != null) InvalidateWarpFrame("motion_vector_invalid");
+                            else ResetHistory();
+                        }
                     }
                 }
             }

@@ -33,7 +33,8 @@ namespace UnityEngine.Rendering.HighDefinition
         LODBias = 12,
         MaximumLODLevelMode = 13,
         MaximumLODLevel = 14,
-        MaterialQualityLevel = 15
+        MaterialQualityLevel = 15,
+        Antialiasing = 16
     }
 
     public enum LitShaderMode { Forward, Deferred, Both }
@@ -93,7 +94,7 @@ namespace UnityEngine.Rendering.HighDefinition
 
     public sealed class HDAdditionalCameraData : Component
     {
-        public enum AntialiasingMode { None, TemporalAntialiasing }
+        public enum AntialiasingMode { None, FastApproximateAntialiasing, TemporalAntialiasing }
         public bool hasCustomRender { get; set; }
         public bool allowDynamicResolution;
         public bool fullscreenPassthrough;
@@ -273,9 +274,11 @@ static class FrameOpenXrSpaceWarpChecks
         var data = new UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData
         {
             customRenderingSettings = false,
+            antialiasing = UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData.AntialiasingMode.TemporalAntialiasing,
             m_RenderingPathCustomFrameSettings = initialSettings,
             renderingPathCustomFrameSettingsOverrideMask = default
         };
+        var balancedProfile = new HdrpVrFrameProfile(asset, HdrpVrPerformanceMode.Balanced, 0f, logs.Add, preserveMotionVectors: false);
         var camera = new Camera { AttachedComponents = new Component[] { data } };
 
         var origShadows = QualitySettings.shadows;
@@ -314,16 +317,29 @@ static class FrameOpenXrSpaceWarpChecks
                     "Default profile disables TransparentsWriteMotionVector");
                 assert(!fs.IsEnabled(UnityEngine.Rendering.HighDefinition.FrameSettingsField.SSR) &&
                     !fs.IsEnabled(UnityEngine.Rendering.HighDefinition.FrameSettingsField.ShadowMaps) &&
-                    !fs.IsEnabled(UnityEngine.Rendering.HighDefinition.FrameSettingsField.CustomPass),
-                    "Default profile disables other HDRP VR fields");
+                    !fs.IsEnabled(UnityEngine.Rendering.HighDefinition.FrameSettingsField.CustomPass) &&
+                    !fs.IsEnabled(UnityEngine.Rendering.HighDefinition.FrameSettingsField.Antialiasing),
+                    "Default profile disables other HDRP VR fields including Antialiasing");
+                assert(data.antialiasing == UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData.AntialiasingMode.None,
+                    "PerformanceLite reversibly sets antialiasing=None while FrameSettings.Antialiasing is disabled");
                 assert(QualitySettings.shadows == ShadowQuality.Disable && QualitySettings.shadowDistance == 0f,
                     "PerformanceLite disables shadows during Begin");
             }
             assert(!data.customRenderingSettings &&
+                data.antialiasing == UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData.AntialiasingMode.TemporalAntialiasing &&
                 data.m_RenderingPathCustomFrameSettings.IsEnabled(UnityEngine.Rendering.HighDefinition.FrameSettingsField.MotionVectors) &&
                 data.renderingPathCustomFrameSettingsOverrideMask.mask.Bits == 0 &&
                 QualitySettings.shadows == ShadowQuality.All && QualitySettings.shadowDistance == 120f,
-                "End restores exact original HDAdditionalCameraData and shadow settings");
+                "End restores exact original HDAdditionalCameraData, antialiasing, and shadow settings");
+
+            // Balanced mode does not disable FrameSettings.Antialiasing, so it leaves antialiasing untouched.
+            using (balancedProfile.Begin(camera))
+            {
+                assert(data.antialiasing == UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData.AntialiasingMode.TemporalAntialiasing,
+                    "Balanced profile preserves antialiasing mode when FrameSettings.Antialiasing stays enabled");
+            }
+            assert(data.antialiasing == UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData.AntialiasingMode.TemporalAntialiasing,
+                "Balanced profile End preserves antialiasing mode");
 
             // With preserveMotionVectors=true: motion vector fields stay enabled while other VR speedups remain active.
             using (warpProfile.Begin(camera))

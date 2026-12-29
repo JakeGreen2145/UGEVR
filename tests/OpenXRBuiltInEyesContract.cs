@@ -855,6 +855,59 @@ static partial class Contract
         Host.drained = true;
         Check(replaced.TryDrain(), "Replaced BuiltInShadows owner drain");
 
+#if UGEVR_SRP_WARP_CONTRACT
+        // D3D11 OpenXRBuiltInOwner resets a latched SpaceWarp fault circuit breaker on valid camera switches,
+        // including while Dormant, without resetting on repeated same-camera or null pumps.
+        textures.Clear();
+        Host.drained = false;
+        Host.mockWarpEnabled = true;
+        try
+        {
+            var warpOwner = new OpenXRBuiltInOwner(loader, () => true, 1, true, null, null, null, OpenXrSpaceWarpMode.Auto, null);
+            var schedulerField = typeof(OpenXRBuiltInOwner).GetField("scheduler",
+                System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic);
+            var ownerScheduler = (OpenXRD3D11Scheduler)schedulerField.GetValue(warpOwner);
+            var ownerCtrl = ownerScheduler.SpaceWarpController;
+            var camA = new Camera();
+            var camB = new Camera();
+            Check(warpOwner.Pump(camA) == Pass.Submitted, "D3D11 SpaceWarp camera A initial pump");
+            // Drive 3 consecutive engagement faults on camA to latch the breaker Dormant.
+            ownerCtrl.SetRuntimeAvailability(true);
+            for (int w = 0; w < OpenXrSpaceWarpAdaptiveController.DefaultWarmupFrames; ++w)
+            {
+                ownerCtrl.BeginFrame();
+                ownerCtrl.EvaluateFrame(5.0, 11.111);
+            }
+            for (int attempt = 0; attempt < OpenXrSpaceWarpAdaptiveController.DefaultMaxConsecutiveEngagementFaults; ++attempt)
+            {
+                for (int f = 0; f < OpenXrSpaceWarpAdaptiveController.DefaultEngageConsecutiveFrames; ++f)
+                {
+                    ownerCtrl.BeginFrame();
+                    ownerCtrl.EvaluateFrame(14.0, 11.111);
+                }
+                Check(ownerCtrl.IsEngaged, "D3D11 SpaceWarp engaged before fault " + attempt);
+                ownerCtrl.BeginFrame();
+                ownerCtrl.FailClosed("motion_vector_invalid", true);
+            }
+            Check(warpOwner.ReadSpaceWarpDiagnostics().FaultLatched &&
+                warpOwner.ReadSpaceWarpDiagnostics().State == OpenXrSpaceWarpState.Dormant,
+                "D3D11 SpaceWarp circuit breaker latched Dormant on camA");
+            // Same camera and null camera must keep the circuit breaker latched.
+            Check(warpOwner.Pump(camA) == Pass.Submitted && warpOwner.ReadSpaceWarpDiagnostics().FaultLatched,
+                "Same camera pump preserves D3D11 SpaceWarp fault latch");
+            Check(warpOwner.Pump(null) == Pass.Skipped && warpOwner.ReadSpaceWarpDiagnostics().FaultLatched,
+                "Invalid/null camera pump preserves D3D11 SpaceWarp fault latch");
+            // Switching to a distinct valid camera while Dormant must reset the circuit breaker.
+            Check(warpOwner.Pump(camB) == Pass.Submitted &&
+                !warpOwner.ReadSpaceWarpDiagnostics().FaultLatched &&
+                warpOwner.ReadSpaceWarpDiagnostics().ConsecutiveFaults == 0,
+                "Valid camera change while Dormant resets D3D11 SpaceWarp fault circuit breaker");
+            Host.drained = true;
+            Check(warpOwner.TryDrain(), "D3D11 SpaceWarp camera-reset owner drain");
+        }
+        finally { Host.mockWarpEnabled = false; }
+#endif
+
         Check(injector.StartInjector() && injector.Stop(), "domain reservation leaked after drain");
         textures.Clear();
         Reject<InvalidOperationException>(() => start());

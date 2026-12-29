@@ -19,6 +19,9 @@ namespace Ugevr
         readonly FieldInfo customRenderingSettingsField;
         readonly FieldInfo customFrameSettingsField;
         readonly FieldInfo overrideMaskField;
+        readonly FieldInfo antialiasingField;
+        readonly object noneAntialiasing;
+        readonly bool disablesAntialiasing;
         readonly FieldInfo maskBitArrayField;
         readonly MethodInfo setBitMethod;
         readonly MethodInfo setEnabledMethod;
@@ -55,6 +58,8 @@ namespace Ugevr
         bool savedCustom;
         object savedSettings;
         object savedMask;
+        bool savedAntialiasingOverride;
+        object savedAntialiasing;
         bool savedShadowOverride;
         ShadowQuality savedShadows;
         float savedShadowDistance;
@@ -222,6 +227,12 @@ namespace Ugevr
                 customFrameSettingsField = additionalType.GetField("m_RenderingPathCustomFrameSettings", inst)
                     ?? additionalType.GetField("renderingPathCustomFrameSettings", inst);
                 overrideMaskField = additionalType.GetField("renderingPathCustomFrameSettingsOverrideMask", inst);
+                antialiasingField = additionalType.GetField("antialiasing", inst);
+                if (antialiasingField != null && !antialiasingField.IsStatic && !antialiasingField.IsInitOnly &&
+                    antialiasingField.FieldType.IsEnum && Enum.IsDefined(antialiasingField.FieldType, "None"))
+                    noneAntialiasing = Enum.Parse(antialiasingField.FieldType, "None");
+                else
+                    antialiasingField = null;
                 if (customRenderingSettingsField == null || customFrameSettingsField == null || overrideMaskField == null)
                     return;
 
@@ -314,6 +325,7 @@ namespace Ugevr
                 for (int i = 0; i < names.Count; ++i)
                 {
                     if (!Enum.IsDefined(fieldEnumType, names[i])) continue;
+                    if (names[i] == "Antialiasing") disablesAntialiasing = true;
                     var e = Enum.Parse(fieldEnumType, names[i]);
                     enums.Add(e);
                     bits.Add(Convert.ToUInt32(e));
@@ -431,6 +443,13 @@ namespace Ugevr
                 savedCustom = (bool)customRenderingSettingsField.GetValue(data);
                 savedSettings = customFrameSettingsField.GetValue(data);
                 savedMask = overrideMaskField.GetValue(data);
+                savedAntialiasingOverride = false;
+                savedAntialiasing = null;
+                if (disablesAntialiasing && antialiasingField != null && noneAntialiasing != null)
+                {
+                    savedAntialiasing = antialiasingField.GetValue(data);
+                    savedAntialiasingOverride = true;
+                }
                 activeData = data;
 
                 if (cachedSettings == null || cachedMask == null)
@@ -498,6 +517,10 @@ namespace Ugevr
                 customRenderingSettingsField.SetValue(data, true);
                 customFrameSettingsField.SetValue(data, cachedSettings);
                 overrideMaskField.SetValue(data, cachedMask);
+                // Keep HDAdditionalCameraData.antialiasing consistent with disabled FrameSettings.Antialiasing
+                // so HDRP eye passes do not validate TAA history that HDRP will not populate.
+                if (savedAntialiasingOverride)
+                    antialiasingField.SetValue(data, noneAntialiasing);
 
                 if (mode != HdrpVrPerformanceMode.Balanced)
                 {
@@ -542,6 +565,10 @@ namespace Ugevr
             }
             var data = activeData;
             activeData = null;
+            bool restoreAa = savedAntialiasingOverride;
+            var aaValue = savedAntialiasing;
+            savedAntialiasingOverride = false;
+            savedAntialiasing = null;
             if (data == null) return;
             try
             {
@@ -554,6 +581,10 @@ namespace Ugevr
             {
                 savedSettings = null;
                 savedMask = null;
+            }
+            if (restoreAa && aaValue != null && antialiasingField != null)
+            {
+                try { antialiasingField.SetValue(data, aaValue); } catch { }
             }
         }
     }

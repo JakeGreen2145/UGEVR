@@ -62,7 +62,10 @@ namespace Ugevr
             return new VrPerformanceConfig(dynamic, preset, ValidHz(targetHz) ? targetHz : 0);
         }
 
-        static bool ValidHz(float hz) => hz >= 45f && hz <= 240f;
+        internal static bool ValidHz(float hz)
+        {
+            return hz >= 45f && hz <= 240f;
+        }
 
         internal float ResolveHz(float runtimeHz) => TargetHz > 0 ? TargetHz :
             ValidHz(runtimeHz) ? runtimeHz : SrpStereoQualityPresetConfig.DefaultTargetRefreshHz;
@@ -72,6 +75,10 @@ namespace Ugevr
     // session. A swap restores the old asset and never enrolls its replacement.
     internal sealed class VrPerformancePresetHost : IDisposable
     {
+        internal const int MaxDisplayTimeAutoHzWaitPairs = 12;
+        internal const int AutoHzConfirmValidIntervals = 3;
+        const float ImmediateAutoHzFloor = 59f;
+
         readonly VrPerformanceConfig config;
         readonly Func<object> pipeline;
         readonly Action<string> log;
@@ -83,6 +90,9 @@ namespace Ugevr
         SrpStereoDynamicResolutionAdapter scale;
         SrpStereoQualityPresetController controller;
         long previousDisplayTime;
+        float detectedDisplayHz;
+        int validDisplayIntervals;
+        int displayTimeAutoHzWaitPairs;
         bool started, stopped;
 
         internal long PairSamples { get; private set; }
@@ -111,11 +121,41 @@ namespace Ugevr
             {
                 if (!started)
                 {
+                    bool hasDisplayTime = displayTime > 0;
                     long prior = previousDisplayTime;
-                    previousDisplayTime = displayTime;
+                    previousDisplayTime = hasDisplayTime ? displayTime : 0;
+
+                    if (prior > 0 && hasDisplayTime && displayTime > prior)
+                    {
+                        float candidateHz = (float)(1e9 / (displayTime - prior));
+                        if (VrPerformanceConfig.ValidHz(candidateHz))
+                        {
+                            ++validDisplayIntervals;
+                            if (candidateHz > detectedDisplayHz)
+                                detectedDisplayHz = candidateHz;
+                        }
+                    }
+
                     if (!(elapsedMs > 0) || float.IsInfinity(elapsedMs)) return;
-                    if (prior > 0 && displayTime > prior)
-                        runtimeHz = (float)(1e9 / (displayTime - prior));
+
+                    bool hasExplicitHz = config.TargetHz > 0 || VrPerformanceConfig.ValidHz(runtimeHz);
+                    if (!hasExplicitHz && (hasDisplayTime || prior > 0))
+                    {
+                        if (validDisplayIntervals >= AutoHzConfirmValidIntervals &&
+                            detectedDisplayHz >= ImmediateAutoHzFloor &&
+                            VrPerformanceConfig.ValidHz(detectedDisplayHz))
+                        {
+                            runtimeHz = detectedDisplayHz;
+                        }
+                        else
+                        {
+                            ++displayTimeAutoHzWaitPairs;
+                            if (displayTimeAutoHzWaitPairs < MaxDisplayTimeAutoHzWaitPairs) return;
+                            if (VrPerformanceConfig.ValidHz(detectedDisplayHz))
+                                runtimeHz = detectedDisplayHz;
+                        }
+                    }
+
                     if (!Start(config.ResolveHz(runtimeHz))) return;
                 }
 
