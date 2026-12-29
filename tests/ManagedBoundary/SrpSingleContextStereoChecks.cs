@@ -650,6 +650,31 @@ static class SrpSingleContextStereoChecks
         public void CopyTo(FakeHdAdditionalCameraData destination)
         {
             destination.copiedToken = copiedToken;
+            destination.allowDynamicResolution = allowDynamicResolution;
+            destination.fullscreenPassthrough = fullscreenPassthrough;
+        }
+    }
+
+    sealed class FakeReadOnlyDynResHdAdditionalCameraData : Component
+    {
+        public enum Mode { None, TemporalAntialiasing }
+        public Mode antialiasing = Mode.None;
+        public readonly bool allowDynamicResolution;
+        public bool fullscreenPassthrough = false;
+        public int SMAAQuality = 0, flipYMode = 0, probeLayerMask = -1;
+        public bool invertFaceCulling = false;
+        public bool hasCustomRender { get; set; }
+        public float taaSharpenStrength = 0.5f;
+        public bool stopNaNs = true;
+        public bool hasPersistentHistory = false;
+
+        public FakeReadOnlyDynResHdAdditionalCameraData() : this(false) { }
+        public FakeReadOnlyDynResHdAdditionalCameraData(bool allowDynamicResolution) =>
+            this.allowDynamicResolution = allowDynamicResolution;
+
+        public void CopyTo(FakeReadOnlyDynResHdAdditionalCameraData destination)
+        {
+            destination.fullscreenPassthrough = fullscreenPassthrough;
         }
     }
 
@@ -1812,9 +1837,13 @@ static class SrpSingleContextStereoChecks
                 try
                 {
                     Application.unityVersion = "2022.3.40f1";
-                    using var adapter = new OpenXrSrpEyes(new HighDefinitionCameraPass(typeof(FakeHdAdditionalCameraData).AssemblyQualifiedName,
-                        asset.GetType().FullName, typeof(OpenXrCameraEvents)));
-                    var source = new Camera { useOcclusionCulling = true, AttachedComponents = new Component[] { new FakeHdAdditionalCameraData() } };
+                    var hdrpPass = new HighDefinitionCameraPass(typeof(FakeHdAdditionalCameraData).AssemblyQualifiedName,
+                        asset.GetType().FullName, typeof(OpenXrCameraEvents));
+                    var hdrpEyeAdditional = (Component[])typeof(HighDefinitionCameraPass)
+                        .GetField("eyeAdditional", BindingFlags.Instance | BindingFlags.NonPublic).GetValue(hdrpPass);
+                    using var adapter = new OpenXrSrpEyes(hdrpPass);
+                    var sourceData = new FakeHdAdditionalCameraData();
+                    var source = new Camera { useOcclusionCulling = true, AttachedComponents = new Component[] { sourceData } };
                     var pair = new OpenXrPair { Adapter = adapter, Source = source, Left = Predicted(5), Right = Predicted(6) };
                     int renders = 0;
                     bool redirect = false;
@@ -1848,12 +1877,35 @@ static class SrpSingleContextStereoChecks
                         pair.Current && renders == 1 && hdrpCull.CullCallsSkipped == 2,
                         "OpenXR HDRP shares a scene cull across private history cameras");
 
+                    // Desktop allowDynamicResolution=true is admitted on single-context HDRP while
+                    // private eyes have allowDynamicResolution forced false and desktop stays untouched.
+                    source.allowDynamicResolution = true;
+                    sourceData.allowDynamicResolution = true;
+                    int desktopDynResWrites = source.DynResWrites;
+                    hd0.camera.allowDynamicResolution = true;
+                    hd1.camera.allowDynamicResolution = true;
+                    assert(pair.Run(host) && pair.Outcome == SrpSingleContextOutcome.CompletedBothEyes &&
+                        pair.Current && renders == 2 && hdrpCull.CullCallsSkipped == 3,
+                        "OpenXR HDRP single-context admits desktop allowDynamicResolution=true");
+                    var scEye0Data = (FakeHdAdditionalCameraData)hdrpEyeAdditional[0];
+                    var scEye1Data = (FakeHdAdditionalCameraData)hdrpEyeAdditional[1];
+                    assert(source.allowDynamicResolution && source.DynResWrites == desktopDynResWrites &&
+                        sourceData.allowDynamicResolution,
+                        "OpenXR HDRP single-context leaves desktop allowDynamicResolution untouched");
+                    assert(!hd0.camera.allowDynamicResolution && !hd1.camera.allowDynamicResolution &&
+                        scEye0Data != null && scEye1Data != null &&
+                        !scEye0Data.allowDynamicResolution && !scEye1Data.allowDynamicResolution,
+                        "OpenXR HDRP single-context forces private eye allowDynamicResolution=false");
+
+                    sourceData.allowDynamicResolution = false;
+                    source.allowDynamicResolution = false;
+
                     // Rotate both targets to force a fresh HDRP camera and event session generation.
                     var previousRight = hd1.camera;
                     pair.Left = Predicted(7);
                     pair.Right = Predicted(8);
                     assert(pair.Run(host) && pair.Outcome == SrpSingleContextOutcome.CompletedBothEyes &&
-                        pair.Current && renders == 2 && hdrpCull.CullCallsSkipped == 3 &&
+                        pair.Current && renders == 3 && hdrpCull.CullCallsSkipped == 4 &&
                         !ReferenceEquals(hd1.camera, previousRight) && hd1.camera.targetTexture == null,
                         "HDRP resets camera history and rebinds the session after target replacement");
 
@@ -1862,7 +1914,7 @@ static class SrpSingleContextStereoChecks
                     pair.Left.rect = subRect;
                     pair.Right.rect = subRect;
                     assert(pair.Run(host) && pair.Outcome == SrpSingleContextOutcome.CompletedBothEyes &&
-                        pair.Current && renders == 3 && hdrpCull.CullCallsSkipped == 4,
+                        pair.Current && renders == 4 && hdrpCull.CullCallsSkipped == 5,
                         "OpenXR HDRP single-context accepts matching reduced SubRect");
                     pair.Right.rect = new Rect(0f, 0f, 1f, 1f);
                     assert(!pair.Run(host) && pair.Outcome == SrpSingleContextOutcome.FailedMidPair,
@@ -1871,8 +1923,43 @@ static class SrpSingleContextStereoChecks
 
                     redirect = true;
                     assert(!pair.Run(host) && pair.Outcome == SrpSingleContextOutcome.FailedMidPair &&
-                        hdrpCull.CullCallsSkipped == 4 && pair.SequentialDraws == 0,
+                        hdrpCull.CullCallsSkipped == 5 && pair.SequentialDraws == 0,
                         "HDRP rejects a temporary redirect before authorizing Eye 1 culling");
+                    redirect = false;
+
+                    bool DeclinedAndFailedClosed(ref OpenXrPair candidate)
+                    {
+                        try { candidate.Run(host); return false; }
+                        catch (InvalidOperationException)
+                        {
+                            return candidate.Outcome == SrpSingleContextOutcome.NotAttempted;
+                        }
+                    }
+
+                    // Passthrough and customRender still decline single-context and fail closed on fallback.
+                    sourceData.fullscreenPassthrough = true;
+                    assert(DeclinedAndFailedClosed(ref pair),
+                        "OpenXR HDRP single-context declines fullscreenPassthrough and fails closed");
+                    sourceData.fullscreenPassthrough = false;
+                    sourceData.hasCustomRender = true;
+                    assert(DeclinedAndFailedClosed(ref pair),
+                        "OpenXR HDRP single-context declines hasCustomRender and fails closed");
+                    sourceData.hasCustomRender = false;
+
+                    // Missing dynamic resolution setter declines single-context and fails closed when source enables it.
+                    using (var readOnlyAdapter = new OpenXrSrpEyes(new HighDefinitionCameraPass(
+                        typeof(FakeReadOnlyDynResHdAdditionalCameraData).AssemblyQualifiedName,
+                        asset.GetType().FullName, typeof(OpenXrCameraEvents))))
+                    {
+                        var roSource = new Camera
+                        {
+                            useOcclusionCulling = true,
+                            AttachedComponents = new Component[] { new FakeReadOnlyDynResHdAdditionalCameraData(true) }
+                        };
+                        var roPair = new OpenXrPair { Adapter = readOnlyAdapter, Source = roSource, Left = Predicted(5), Right = Predicted(6) };
+                        assert(DeclinedAndFailedClosed(ref roPair),
+                            "OpenXR HDRP single-context declines allowDynamicResolution=true when setter is unavailable and fails closed");
+                    }
                 }
                 finally
                 {

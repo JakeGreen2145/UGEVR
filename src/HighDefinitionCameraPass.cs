@@ -10,9 +10,12 @@ namespace Ugevr
     internal sealed class HighDefinitionCameraPass : SrpCameraPass
     {
         static readonly object BoxedTrue = true;
+        static readonly Func<object, bool> CameraDynamicResolution;
+        static readonly Action<object, bool> SetCameraDynamicResolution;
         readonly Func<object,bool> getCustom;
         readonly Action<object,object> copyTo;
         readonly Func<object, bool> dynamicResolution, passthrough;
+        readonly Action<object, bool> setDynamicResolution;
         readonly Func<object, int> antialiasing;
         readonly int taaMode, noneMode;
         readonly Action<object,object> copyExtraAndPersistent;
@@ -25,6 +28,20 @@ namespace Ugevr
         bool usingTaa;
         public bool ResetHistoryOnFrameGap { get; set; }
 
+        static HighDefinitionCameraPass()
+        {
+            try
+            {
+                BindBoolControl(typeof(Camera), "allowDynamicResolution",
+                    out CameraDynamicResolution, out SetCameraDynamicResolution);
+            }
+            catch
+            {
+                CameraDynamicResolution = null;
+                SetCameraDynamicResolution = null;
+            }
+        }
+
         public HighDefinitionCameraPass() : this(
             "UnityEngine.Rendering.HighDefinition.HDAdditionalCameraData, Unity.RenderPipelines.HighDefinition.Runtime",
             "UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset", null) { }
@@ -34,7 +51,8 @@ namespace Ugevr
         {
             var copy=additional.GetMethod("CopyTo",new[]{additional});
             var persistent = Field("hasPersistentHistory");
-            dynamicResolution = SrpReflection.BindFieldGetter<bool>(Field("allowDynamicResolution"));
+            if (!BindBoolControl(additional, "allowDynamicResolution", out dynamicResolution, out setDynamicResolution))
+                throw new MissingFieldException(additional.FullName, "allowDynamicResolution");
             passthrough = SrpReflection.BindFieldGetter<bool>(Field("fullscreenPassthrough"));
             var mode = Field("antialiasing");
             taaMode = Convert.ToInt32(Enum.Parse(mode.FieldType, "TemporalAntialiasing"));
@@ -85,6 +103,50 @@ namespace Ugevr
         FieldInfo Field(string name)
         {
             return additional.GetField(name) ?? throw new MissingFieldException(additional.FullName,name);
+        }
+
+        static bool BindBoolControl(Type type, string name,
+            out Func<object, bool> getter, out Action<object, bool> setter)
+        {
+            getter = null;
+            setter = null;
+            const BindingFlags flags = BindingFlags.Instance | BindingFlags.Public;
+            var field = type.GetField(name, flags);
+            if (field != null && !field.IsStatic && field.FieldType == typeof(bool))
+            {
+                getter = SrpReflection.BindFieldGetter<bool>(field);
+                if (!field.IsInitOnly)
+                {
+                    try { setter = SrpReflection.BindBoolFieldSetter(field); }
+                    catch { setter = null; }
+                }
+                return true;
+            }
+            var prop = type.GetProperty(name, flags);
+            if (prop != null && prop.PropertyType == typeof(bool) && prop.GetIndexParameters().Length == 0)
+            {
+                var getMethod = prop.GetGetMethod(false);
+                if (getMethod != null && !getMethod.IsStatic)
+                {
+                    getter = SrpReflection.BindGetter<bool>(prop.DeclaringType, prop);
+                    var setMethod = prop.GetSetMethod(false);
+                    if (setMethod != null && !setMethod.IsStatic)
+                    {
+                        try { setter = SrpReflection.BindBoolSetter(setMethod); }
+                        catch { setter = null; }
+                    }
+                    return true;
+                }
+            }
+            return false;
+        }
+
+        bool CanDisableDynamicResolution(Camera source, Component data)
+        {
+            if (setDynamicResolution == null && dynamicResolution(data)) return false;
+            if (SetCameraDynamicResolution == null && CameraDynamicResolution != null && CameraDynamicResolution(source))
+                return false;
+            return true;
         }
 
         internal override RenderPipelineKind Pipeline => RenderPipelineKind.HighDefinition;
@@ -220,8 +282,10 @@ namespace Ugevr
         {
             if (!ReferenceEquals(overlay, null)) throw new InvalidOperationException("HDRP requires one camera.");
             var data=(owner==source && ownerAdditional!=null)?ownerAdditional:source.GetComponent(additional);
-            if (data == null || getCustom(data) || dynamicResolution(data) || passthrough(data))
-                throw new InvalidOperationException("HDRP requires standard HD camera data without dynamic resolution or passthrough.");
+            if (data == null || getCustom(data) || passthrough(data))
+                throw new InvalidOperationException("HDRP requires standard HD camera data without passthrough.");
+            if (!CanDisableDynamicResolution(source, data))
+                throw new InvalidOperationException("HDRP requires writable dynamic resolution control on private eye cameras.");
             int mode = antialiasing(data);
             bool taa = mode == taaMode;
             if (!taa && mode != noneMode) throw new InvalidOperationException("HDRP requires None or TAA.");
@@ -245,6 +309,9 @@ namespace Ugevr
             if (eyes[eye] == null) eyes[eye] = Create(eye);
             var camera = eyes[eye];
             eyeView.PreparePrivate(source, camera, false);
+            if (SetCameraDynamicResolution != null) SetCameraDynamicResolution(camera, false);
+            if (CameraDynamicResolution != null && CameraDynamicResolution(camera))
+                throw new InvalidOperationException("HDRP cannot disable dynamic resolution on private eye camera.");
             // HDRP normally asks Unity for previous model matrices during
             // the motion pass. Set the flags before culling on owned eyes,
             // including AA=None SpaceWarp draws where RequestMotion is true.
@@ -257,6 +324,9 @@ namespace Ugevr
             var hd = eyeAdditional[eye] != null ? eyeAdditional[eye] : camera.GetComponent(additional);
             copyTo(data, hd);
             copyExtraAndPersistent(data, hd);
+            if (setDynamicResolution != null) setDynamicResolution(hd, false);
+            if (dynamicResolution(hd))
+                throw new InvalidOperationException("HDRP cannot disable dynamic resolution on private eye camera data.");
             if (usingTaa && ResetHistoryOnFrameGap) temporal.Prepare(camera, eye);
             return camera;
         }
@@ -277,7 +347,7 @@ namespace Ugevr
                 return SrpSingleContextOutcome.NotAttempted;
             int mode=antialiasing(data);
             bool taa=mode==taaMode;
-            if(dynamicResolution(data) || passthrough(data) || (!taa && mode!=noneMode))
+            if(!CanDisableDynamicResolution(source, data) || passthrough(data) || (!taa && mode!=noneMode))
                 return SrpSingleContextOutcome.NotAttempted;
 
             try
