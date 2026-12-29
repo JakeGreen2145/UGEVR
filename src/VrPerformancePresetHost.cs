@@ -23,9 +23,7 @@ namespace Ugevr
         {
             string canonical = RuntimeSettings.Read(UnifiedPerformancePreset.CanonicalDynResEnabledEnvironmentKey, getEnv);
             if (!string.IsNullOrEmpty(canonical))
-                return failClosedOnInvalid
-                    ? RuntimeSettings.ParseFlag(canonical) == true
-                    : (RuntimeSettings.ParseFlag(canonical) ?? configured);
+                return RuntimeSettings.ParseFlag(canonical) == true;
             string raw = RuntimeSettings.Read(SrpStereoDynamicResolutionConfig.EnvEnableDynamicResolution, getEnv);
             if (!string.IsNullOrEmpty(raw))
                 return failClosedOnInvalid

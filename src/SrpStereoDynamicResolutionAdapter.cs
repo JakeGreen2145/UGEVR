@@ -63,7 +63,7 @@ namespace Ugevr
         {
             string canonical = RuntimeSettings.Read("UGEVR_DYNAMIC_RESOLUTION", getEnv);
             bool enabled = !string.IsNullOrEmpty(canonical)
-                ? (RuntimeSettings.ParseFlag(canonical) ?? configEnabled)
+                ? RuntimeSettings.ParseFlag(canonical) == true
                 : RuntimeSettings.Flag(EnvEnableDynamicResolution, configEnabled, getEnv);
             return new SrpStereoDynamicResolutionConfig(
                 enabled,
