@@ -750,6 +750,225 @@ try
     File.WriteAllBytes(strayRootDll, MinimalPeImage(x64: true, isDll: true));
     Require(Host.StageFrameD3D12Plugin(stageNoData, "Sample.exe") == null && !File.Exists(strayRootDll),
         "StageFrameD3D12Plugin removes root copy when <Game>_Data is absent");
+
+    // 5k. IL2CPP (x64 & x86) Proton breadth checks: WINEDLLOVERRIDES, 32-bit vrclient/DXVK/VKD3D, inspect, prepare, ProtonStart, D3D12 x86 staging
+    Require(LinuxProton.ComposeWineDllOverrides("custom=b;VERSION,extra=n;dxgi=n", LinuxTranslationLayer.Dxvk, "openvr", isIl2Cpp: true, x86Player: true) ==
+        "custom=b;extra=n;dxgi=n;d3d11=n;version=n,b",
+        "IL2CPP DXVK override composition sets version=n,b and preserves unrelated overrides");
+    Require(LinuxProton.ComposeWineDllOverrides("custom=b;d3d12=n", LinuxTranslationLayer.Vkd3dProton, "openxr", isIl2Cpp: true, x86Player: false) ==
+        "custom=b;dxgi=n;d3d12=n;d3d12core=n;version=n,b",
+        "IL2CPP VKD3D-Proton override composition sets version=n,b with VKD3D overrides");
+    Refuses(() => LinuxProton.ComposeWineDllOverrides("vrclient=", LinuxTranslationLayer.Dxvk, "openvr", isIl2Cpp: true, x86Player: true),
+        "refuse disabled 32-bit vrclient override for x86 IL2CPP OpenVR");
+
+    static byte[] MinimalPeImageWithExports(bool x64, bool isDll, string[] exports)
+    {
+        byte[] bytes = new byte[0x1000];
+        bytes[0] = (byte)'M';
+        bytes[1] = (byte)'Z';
+        const int peOffset = 0x80;
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(60), peOffset);
+        bytes[peOffset] = (byte)'P';
+        bytes[peOffset + 1] = (byte)'E';
+        ushort machine = x64 ? (ushort)0x8664 : (ushort)0x014c;
+        ushort optionalSize = x64 ? (ushort)240 : (ushort)224;
+        ushort characteristics = isDll ? (ushort)0x2002 : (ushort)0x0002;
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(peOffset + 4), machine);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(peOffset + 6), 1);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(peOffset + 20), optionalSize);
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(peOffset + 22), characteristics);
+
+        int opt = peOffset + 24;
+        BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(opt), x64 ? (ushort)0x020b : (ushort)0x010b);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(opt + 32), 0x1000);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(opt + 36), 0x0200);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(opt + 56), 0x2000);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(opt + 60), 0x0200);
+        int dataDirStart = opt + (x64 ? 112 : 96);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(opt + (x64 ? 108 : 92)), 16);
+
+        // Section .text at file offset 0x200, RVA 0x1000, size 0xE00
+        int sec = opt + optionalSize;
+        ".text"u8.CopyTo(bytes.AsSpan(sec));
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(sec + 8), 0x0E00);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(sec + 12), 0x1000);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(sec + 16), 0x0E00);
+        BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(sec + 20), 0x0200);
+
+        if (exports.Length > 0)
+        {
+            const int fileBase = 0x200;
+            const uint rvaBase = 0x1000;
+            uint dirRva = rvaBase;
+            uint funcsRva = dirRva + 40;
+            uint namesRva = funcsRva + (uint)(exports.Length * 4);
+            uint ordsRva = namesRva + (uint)(exports.Length * 4);
+            uint stringsRva = ordsRva + (uint)(exports.Length * 2);
+            uint codeRva = rvaBase + 0xD00;
+
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(dataDirStart), dirRva);
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(dataDirStart + 4), 0x0C00);
+
+            int dirOff = fileBase;
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(dirOff + 16), 1); // OrdinalBase
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(dirOff + 20), (uint)exports.Length);
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(dirOff + 24), (uint)exports.Length);
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(dirOff + 28), funcsRva);
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(dirOff + 32), namesRva);
+            BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(dirOff + 36), ordsRva);
+
+            uint cursor = stringsRva;
+            for (int i = 0; i < exports.Length; ++i)
+            {
+                BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(fileBase + (int)(funcsRva - rvaBase) + i * 4), codeRva + (uint)i);
+                BinaryPrimitives.WriteUInt32LittleEndian(bytes.AsSpan(fileBase + (int)(namesRva - rvaBase) + i * 4), cursor);
+                BinaryPrimitives.WriteUInt16LittleEndian(bytes.AsSpan(fileBase + (int)(ordsRva - rvaBase) + i * 2), (ushort)i);
+                byte[] utf8 = System.Text.Encoding.ASCII.GetBytes(exports[i]);
+                utf8.CopyTo(bytes.AsSpan(fileBase + (int)(cursor - rvaBase)));
+                cursor += (uint)(utf8.Length + 1);
+            }
+        }
+        return bytes;
+    }
+
+    static string CreateSyntheticIl2CppGame(string rootDir, string name, bool x64)
+    {
+        string dir = Directory.CreateDirectory(rootDir).FullName;
+        string exe = Path.Join(dir, name + ".exe");
+        File.WriteAllBytes(exe, MinimalPeImageWithExports(x64, isDll: false, []));
+        File.WriteAllBytes(Path.Join(dir, "UnityPlayer.dll"), MinimalPeImageWithExports(x64, isDll: true, []));
+        File.WriteAllBytes(Path.Join(dir, "GameAssembly.dll"), MinimalPeImageWithExports(x64, isDll: true, [
+            "il2cpp_domain_get", "il2cpp_runtime_invoke", "il2cpp_resolve_icall",
+            "il2cpp_object_new", "il2cpp_gchandle_new", "il2cpp_gchandle_free"
+        ]));
+        string metaDir = Directory.CreateDirectory(Path.Join(dir, name + "_Data", "il2cpp_data", "Metadata")).FullName;
+        byte[] metadata = new byte[16];
+        BinaryPrimitives.WriteUInt32LittleEndian(metadata.AsSpan(0), 0xFAB11BAF);
+        BinaryPrimitives.WriteInt32LittleEndian(metadata.AsSpan(4), 31);
+        File.WriteAllBytes(Path.Join(metaDir, "global-metadata.dat"), metadata);
+        return exe;
+    }
+
+    // Add 32-bit DXVK, VKD3D-Proton, and vrclient.dll to x64 Proton 9.0 and ARM64 Proton 11.0
+    Directory.CreateDirectory(Path.Join(protonX64, "files/lib/wine/dxvk"));
+    File.WriteAllText(Path.Join(protonX64, "files/lib/wine/dxvk/d3d11.dll"), "");
+    File.WriteAllText(Path.Join(protonX64, "files/lib/wine/dxvk/dxgi.dll"), "");
+    Directory.CreateDirectory(Path.Join(protonX64, "files/lib/wine/vkd3d-proton"));
+    File.WriteAllText(Path.Join(protonX64, "files/lib/wine/vkd3d-proton/d3d12.dll"), "");
+    File.WriteAllText(Path.Join(protonX64, "files/lib/wine/vkd3d-proton/d3d12core.dll"), "");
+    Directory.CreateDirectory(Path.Join(protonX64, "files/lib/wine/i386-windows"));
+    File.WriteAllText(Path.Join(protonX64, "files/lib/wine/i386-windows/vrclient.dll"), "");
+    Directory.CreateDirectory(Path.Join(protonArm64, "files/lib/wine/i386-windows"));
+    File.WriteAllText(Path.Join(protonArm64, "files/lib/wine/i386-windows/vrclient.dll"), "");
+
+    var p9Info = LinuxProton.InspectProtonDirectory(protonX64);
+    Require(p9Info.HasDxvkX86 && p9Info.HasVkd3dProtonX86 && p9Info.HasVkd3dProtonCoreX86 &&
+        p9Info.HasVrClientBridgeX86 && !p9Info.HasWineOpenXrX86,
+        "InspectProtonDirectory detects 32-bit DXVK, VKD3D-Proton, and vrclient.dll alongside 64-bit");
+
+    string il2cppX86Exe = CreateSyntheticIl2CppGame(Path.Join(lpRoot, "il2cpp-x86-game"), "SampleIl2Cpp32", x64: false);
+    string il2cppX64Exe = CreateSyntheticIl2CppGame(Path.Join(lpRoot, "il2cpp-x64-game"), "ModernIl2Cpp", x64: true);
+
+    var (x86Il2CppObj, x86Il2CppExit) = LinuxProton.Inspect(
+        new Options(["--steam-root", steamRoot, "--proton", protonX64, "--compat-data", compatWin64,
+                     "--openvr-paths", vrPathsFile, "--exe", il2cppX86Exe, "--host-arch", "x64"]),
+        x64Env);
+    var x86Il2CppRep = SerializeReport(x86Il2CppObj);
+    Require(x86Il2CppExit == 0 &&
+        x86Il2CppRep.GetProperty("ready").GetBoolean() &&
+        x86Il2CppRep.GetProperty("player").GetProperty("backend").GetString() == "il2cpp" &&
+        x86Il2CppRep.GetProperty("player").GetProperty("architecture").GetString() == "x86" &&
+        x86Il2CppRep.GetProperty("player").GetProperty("supported").GetBoolean() &&
+        x86Il2CppRep.GetProperty("graphics").GetProperty("winedlloverrides_preview").GetString() == "custom=b;dxgi=n;d3d11=n;version=n,b",
+        "inspect accepts 32-bit x86 IL2CPP player on x64 Proton OpenVR with version=n,b");
+
+    var (x86ArmObj, x86ArmExit) = LinuxProton.Inspect(
+        new Options(["--steam-root", steamRoot, "--compat-data", compatWin64,
+                     "--openvr-paths", vrPathsFile, "--exe", il2cppX86Exe, "--host-arch", "arm64"]),
+        arm64Env);
+    var x86ArmRep = SerializeReport(x86ArmObj);
+    Require(x86ArmExit == 0 &&
+        x86ArmRep.GetProperty("ready").GetBoolean() &&
+        x86ArmRep.GetProperty("player").GetProperty("backend").GetString() == "il2cpp" &&
+        x86ArmRep.GetProperty("player").GetProperty("architecture").GetString() == "x86",
+        "inspect accepts 32-bit x86 IL2CPP player on ARM64 Steam Frame OpenVR");
+
+    var (x86XrObj, x86XrExit) = LinuxProton.Inspect(
+        new Options(["--steam-root", steamRoot, "--proton", protonX64, "--compat-data", compatWin64,
+                     "--vr-runtime", "openxr", "--openxr-runtime-json", monadoJson, "--openxr-loader", loaderX86,
+                     "--exe", il2cppX86Exe, "--host-arch", "x64"]),
+        x64Env);
+    var x86XrRep = SerializeReport(x86XrObj);
+    Require(x86XrExit == 2 &&
+        HasIssue(x86XrRep, "openxr_wineopenxr_x86_missing") &&
+        x86XrRep.GetProperty("vr_runtime").GetProperty("openxr").GetProperty("loader_valid").GetBoolean() &&
+        x86XrRep.GetProperty("vr_runtime").GetProperty("openxr").GetProperty("loader_architecture").GetString() == "x86",
+        "inspect validates x86 OpenXR loader and flags missing 32-bit wineopenxr.dll");
+
+    var (x64Il2CppXrObj, x64Il2CppXrExit) = LinuxProton.Inspect(
+        new Options(["--steam-root", steamRoot, "--proton", protonX64, "--compat-data", compatWin64,
+                     "--vr-runtime", "openxr", "--openxr-runtime-json", monadoJson, "--openxr-loader", loaderX64,
+                     "--graphics-api", "d3d12", "--exe", il2cppX64Exe, "--host-arch", "x64"]),
+        x64Env);
+    var x64Il2CppXrRep = SerializeReport(x64Il2CppXrObj);
+    Require(x64Il2CppXrExit == 0 &&
+        x64Il2CppXrRep.GetProperty("ready").GetBoolean() &&
+        x64Il2CppXrRep.GetProperty("player").GetProperty("backend").GetString() == "il2cpp" &&
+        x64Il2CppXrRep.GetProperty("graphics").GetProperty("winedlloverrides_preview").GetString() == "custom=b;dxgi=n;d3d12=n;d3d12core=n;version=n,b",
+        "inspect accepts 64-bit IL2CPP player on Proton VKD3D-Proton OpenXR with version=n,b");
+
+    // ProtonStart for x86 IL2CPP OpenVR sets UGEVR_IL2CPP_STEREO=1, version=n,b, and omits -ugevrRuntimePacing / FEX_MONOHACKS
+    var il2cppSession = new Dictionary<string, string>
+    {
+        ["run_id"] = id,
+        ["requested_runtime"] = "openvr",
+        ["requested_render_scale"] = "auto",
+        ["requested_render_preset"] = "",
+        ["il2cpp_bootstrap_enabled"] = "true",
+        ["player_architecture"] = "x86"
+    };
+    var il2cppArmStart = Host.ProtonStart(
+        new Options(["--steam-root", steamRoot]),
+        il2cppX86Exe, "420001", compatWin64, "/home/steamos/il2cpp-session", il2cppSession,
+        hostArchitecture: Architecture.Arm64, environment: arm64Env);
+    Require(il2cppArmStart.Environment["WINEDLLOVERRIDES"] == "custom=b;dxgi=n;d3d11=n;version=n,b" &&
+        il2cppArmStart.Environment["UGEVR_IL2CPP_STEREO"] == "1" &&
+        il2cppArmStart.Environment["UGEVR_VR_RUNTIME"] == "openvr" &&
+        !il2cppArmStart.Environment.ContainsKey("FEX_MONOHACKS") &&
+        !il2cppArmStart.ArgumentList.Contains("-ugevrRuntimePacing"),
+        "ProtonStart configures x86 IL2CPP OpenVR with version=n,b, UGEVR_IL2CPP_STEREO=1, and no Mono-only flags");
+
+    // StageFrameD3D12Plugin stages x86 UgevrUnityD3D12.dll into <Game>_Data/Plugins/x86
+    string stageX86 = Directory.CreateDirectory(Path.Join(lpRoot, "stage-x86")).FullName;
+    Directory.CreateDirectory(Path.Join(stageX86, "SampleIl2Cpp32_Data"));
+    string stagedX86RootDll = Path.Join(stageX86, "UgevrUnityD3D12.dll");
+    File.WriteAllBytes(stagedX86RootDll, MinimalPeImage(x64: false, isDll: true));
+    string? stagedX86Hash = Host.StageFrameD3D12Plugin(stageX86, "SampleIl2Cpp32.exe", "x86");
+    string stagedX86Dest = Path.Join(stageX86, "SampleIl2Cpp32_Data", "Plugins", "x86", "UgevrUnityD3D12.dll");
+    Require(!string.IsNullOrEmpty(stagedX86Hash) && !File.Exists(stagedX86RootDll) && File.Exists(stagedX86Dest),
+        "StageFrameD3D12Plugin moves x86 UgevrUnityD3D12.dll into <Game>_Data/Plugins/x86");
+
+    // PrepareFrame end-to-end with synthetic x86 IL2CPP game + synthetic x86 IL2CPP payload + D3D12 boot.config
+    string x86PayloadRoot = Directory.CreateDirectory(Path.Join(lpRoot, "release-root", "payload-il2cpp-x86")).FullName;
+    Directory.CreateDirectory(Path.Join(x86PayloadRoot, "UGEVR"));
+    File.WriteAllBytes(Path.Join(x86PayloadRoot, "version.dll"), MinimalPeImageWithExports(false, true, ["UgevrIl2CppProxy"]));
+    File.WriteAllBytes(Path.Join(x86PayloadRoot, "UGEVR", "UgevrIl2CppPlayer.dll"), MinimalPeImageWithExports(false, true, ["UgevrIl2CppTick"]));
+    File.WriteAllBytes(Path.Join(x86PayloadRoot, "UGEVR", "UgevrIl2CppStereoRuntime.dll"), MinimalPeImageWithExports(false, true, ["UgevrIl2Cpp_Initialize", "UgevrIl2Cpp_RenderStereoFrame"]));
+    File.WriteAllBytes(Path.Join(x86PayloadRoot, "UGEVR", "openvr_api.dll"), MinimalPeImageWithExports(false, true, ["VR_InitInternal"]));
+    File.WriteAllBytes(Path.Join(x86PayloadRoot, "UgevrUnityD3D12.dll"), MinimalPeImageWithExports(false, true, ["UnityPluginLoad", "UgevrD3D12Status"]));
+    string x86Workspace = Path.Join(lpRoot, "ws-il2cpp-x86");
+    Host.PrepareFrame(x86Workspace, il2cppX86Exe, Path.Join(lpRoot, "release-root"), "420001");
+    var x86Receipt = FlatYaml.Read(Path.Join(x86Workspace, "frame.yaml"));
+    string x86BootConfig = File.ReadAllText(Path.Join(x86Workspace, "game", "SampleIl2Cpp32_Data", "boot.config"));
+    Require(x86Receipt["backend"] == "il2cpp" &&
+        x86Receipt["player_architecture"] == "x86" &&
+        x86Receipt.ContainsKey("proxy_sha256") &&
+        x86Receipt.ContainsKey("il2cpp_player_sha256") &&
+        x86Receipt.ContainsKey("il2cpp_stereo_sha256") &&
+        x86Receipt.ContainsKey("d3d12_plugin_sha256") &&
+        File.Exists(Path.Join(x86Workspace, "game", "SampleIl2Cpp32_Data", "Plugins", "x86", "UgevrUnityD3D12.dll")) &&
+        x86BootConfig.Contains("xrsdk-pre-init-library=UgevrUnityD3D12", StringComparison.Ordinal),
+        "PrepareFrame auto-selects payload-il2cpp-x86, stages Plugins/x86 D3D12 plugin, writes boot.config and IL2CPP receipt");
 }
 finally { Directory.Delete(lpRoot, true); }
 return 0;

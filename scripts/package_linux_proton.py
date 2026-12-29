@@ -39,6 +39,12 @@ WINDOWS_FILES = {
     "openvr_api.dll",
     "BepInEx/plugins/UnityVRInjector/UnityVRInjector.dll",
 }
+IL2CPP_FILES = {
+    "version.dll",
+    "UGEVR/UgevrIl2CppPlayer.dll",
+    "UGEVR/UgevrIl2CppStereoRuntime.dll",
+    "UGEVR/openvr_api.dll",
+}
 LAUNCHER = "bin/ugevr-proton-launch.sh"
 NATIVE_FRONTEND = "UGEVR.Frontend.native"
 SHELL_HEADER = """#!/bin/sh
@@ -87,17 +93,31 @@ def tree_files(directory):
     return files
 
 
+def il2cpp_files(directory, prefix):
+    files = {f"{prefix}/{name}": path for name, path in tree_files(directory).items()}
+    missing = {f"{prefix}/{name}" for name in IL2CPP_FILES} - files.keys()
+    if missing:
+        raise ValueError(f"Missing {prefix} files: " + ", ".join(sorted(missing)))
+    return files
+
+
 def windows_files(directory):
     if (directory / "distribution.yaml").is_file():
         payload = directory / "payload"
         files = {"payload/" + name: path for name, path in tree_files(payload).items()}
         if files != payload_files(directory):
             raise ValueError("Windows payload does not match distribution.yaml")
+    elif (directory / "payload").is_dir():
+        files = {"payload/" + name: path for name, path in tree_files(directory / "payload").items()}
     else:
         files = {"payload/" + name: path for name, path in tree_files(directory).items()}
     missing = {"payload/" + name for name in WINDOWS_FILES} - files.keys()
     if missing:
         raise ValueError("Missing Windows payload files: " + ", ".join(sorted(missing)))
+    for folder in ("payload-il2cpp", "payload-il2cpp-x86"):
+        candidate = directory / folder
+        if candidate.is_dir():
+            files.update(il2cpp_files(candidate, folder))
     return files
 
 
@@ -154,12 +174,16 @@ def write_archive(output, files, scripts, rid, self_contained):
                         archive.addfile(info, source)
 
 
-def package(rid, output, self_contained=False, windows_payload=None):
+def package(rid, output, self_contained=False, windows_payload=None, il2cpp_payload=None, il2cpp_x86_payload=None):
     if rid not in ELF_MACHINES:
         raise ValueError(f"Unsupported Linux RID: {rid}")
     files = {name: REPO / name for name in DOCUMENTS}
     if windows_payload is not None:
         files.update(windows_files(windows_payload))
+    if il2cpp_payload is not None:
+        files.update(il2cpp_files(il2cpp_payload, "payload-il2cpp"))
+    if il2cpp_x86_payload is not None:
+        files.update(il2cpp_files(il2cpp_x86_payload, "payload-il2cpp-x86"))
     scripts = {LAUNCHER: STEAM_LAUNCHER}
     output.parent.mkdir(exist_ok=True, parents=True)
     with tempfile.TemporaryDirectory(dir=output.parent) as temp:
@@ -190,9 +214,12 @@ def main():
     parser.add_argument("--output", required=True, type=Path)
     parser.add_argument("--self-contained", action="store_true")
     parser.add_argument("--windows-payload", type=Path, metavar="DIR")
+    parser.add_argument("--il2cpp-payload", type=Path, metavar="DIR")
+    parser.add_argument("--il2cpp-x86-payload", type=Path, metavar="DIR")
     args = parser.parse_args()
     try:
-        package(args.rid, args.output, args.self_contained, args.windows_payload)
+        package(args.rid, args.output, args.self_contained, args.windows_payload,
+                args.il2cpp_payload, args.il2cpp_x86_payload)
     except (OSError, ValueError, subprocess.CalledProcessError) as exc:
         parser.exit(1, f"{parser.prog}: {exc}\n")
     print(args.output, file_digest(args.output))

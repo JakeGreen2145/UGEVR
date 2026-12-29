@@ -8,7 +8,7 @@ internal static partial class Program
 {
     const string FrameUsage = """
         UGEVR frame prepare --exe PATH --workspace NEW_DIR --steam-app-id ID [--distribution-root PAYLOAD]
-        UGEVR frame inspect [--workspace DIR] [--exe PATH] [--steam-root DIR] [--runtime DIR] [--proton DIR] [--compat-data DIR] [--steam-app-id ID] [--vr-runtime openvr|openxr] [--openxr-loader PATH] [--openxr-runtime-json PATH] [--openvr-paths PATH] [--graphics-api d3d11|d3d12] [--proton-enable-nvapi true|false] [--vkd3d-config FLAGS] [--fex-tso-enabled true|false] [--host-arch x64|arm64] [--format yaml|json]
+        UGEVR frame inspect [--workspace DIR] [--exe PATH] [--backend mono|il2cpp] [--player-arch x64|x86] [--steam-root DIR] [--runtime DIR] [--proton DIR] [--compat-data DIR] [--steam-app-id ID] [--vr-runtime openvr|openxr] [--openxr-loader PATH] [--openxr-runtime-json PATH] [--openvr-paths PATH] [--graphics-api d3d11|d3d12] [--proton-enable-nvapi true|false] [--vkd3d-config FLAGS] [--fex-tso-enabled true|false] [--host-arch x64|arm64] [--format yaml|json]
         UGEVR frame run --workspace DIR [--steam-root DIR] [--runtime DIR] [--proton DIR] [--compat-data DIR] [--vr-runtime openvr|openxr] [--openxr-loader PATH] [--openxr-runtime-json PATH] [--graphics-api d3d11|d3d12] [--render-scale 0.5] [--game-preset NAME] [--proton-enable-nvapi true|false] [--vkd3d-config FLAGS] [--fex-tso-enabled true|false]
         """;
 
@@ -33,9 +33,8 @@ internal static partial class Program
         {
             case "prepare":
                 options.Allow("workspace", "exe", "distribution-root", "steam-app-id");
-                var payload = options.Has("distribution-root") ? Path.GetFullPath(options.Required("distribution-root"))
-                    : Path.Join(AppContext.BaseDirectory, "payload");
-                PrepareFrame(workspace, Path.GetFullPath(options.Required("exe")), payload, options.Required("steam-app-id"));
+                string? distributionRoot = options.Has("distribution-root") ? Path.GetFullPath(options.Required("distribution-root")) : null;
+                PrepareFrame(workspace, Path.GetFullPath(options.Required("exe")), distributionRoot, options.Required("steam-app-id"));
                 Console.WriteLine($"Prepared local game in {workspace}");
                 return 0;
             case "run":
@@ -56,29 +55,70 @@ internal static partial class Program
             throw new ArgumentException("Expected a positive Steam app ID.");
     }
 
+    static string ResolveFramePayloadRoot(string? explicitRoot, bool isIl2Cpp, string playerArch)
+    {
+        string folderName = isIl2Cpp
+            ? (playerArch == "x86" ? "payload-il2cpp-x86" : "payload-il2cpp")
+            : "payload";
+        if (explicitRoot == null)
+            return Path.Join(AppContext.BaseDirectory, folderName);
+
+        bool DirectMatch(string dir) => isIl2Cpp
+            ? File.Exists(Path.Join(dir, "version.dll")) && File.Exists(Path.Join(dir, PlayerInspection.NativeDirectory, "UgevrIl2CppPlayer.dll"))
+            : File.Exists(Path.Join(dir, "UnityVRRenderBridge.dll")) && PlayerInspection.HasStartupFiles(dir);
+
+        if (DirectMatch(explicitRoot))
+            return explicitRoot;
+        string nested = Path.Join(explicitRoot, folderName);
+        if (Directory.Exists(nested))
+            return nested;
+        return explicitRoot;
+    }
+
     // Keep the Steam installation read-only. Publish a separate, reusable copy
-    // only once both the source and the deployed Mono adapter pass inspection.
-    static void PrepareFrame(string workspace, string exe, string payload, string appId)
+    // only once both the source and the deployed Mono or IL2CPP adapter pass inspection.
+    internal static void PrepareFrame(string workspace, string exe, string? distributionRoot, string appId)
     {
         CheckAppId(appId);
         RejectReparsePoints(exe);
-        RejectReparsePoints(payload);
         string source = Path.GetDirectoryName(exe)!;
         if (Path.Exists(workspace) || !Directory.Exists(Path.GetDirectoryName(workspace)))
             throw new IOException("Choose a new workspace under an existing directory.");
+
+        var probe = new PlayerInspection(exe);
+        probe.Run();
+        var probeAdapter = probe.Adapter;
+        bool isIl2Cpp = probeAdapter?.Route == AdapterLaunch.Il2CppCandidate;
+        string playerArch = probeAdapter?.PlayerArchitecture ?? "x64";
+        string payload = ResolveFramePayloadRoot(distributionRoot, isIl2Cpp, playerArch);
+        RejectReparsePoints(payload);
+
         foreach (var root in new[] { source, payload })
         {
             string relative = Path.GetRelativePath(root, workspace);
             if (!Path.IsPathRooted(relative) && !relative.StartsWith(".." + Path.DirectorySeparatorChar, StringComparison.Ordinal))
                 throw new IOException("Keep the workspace outside the game and payload.");
         }
-        if (!File.Exists(Path.Join(payload, "UnityVRRenderBridge.dll")) ||
-            !File.Exists(Path.Join(payload, "openvr_api.dll")) || !PlayerInspection.HasStartupFiles(payload))
-            throw new IOException("Expected a complete OpenVR distribution payload.");
-        if (PlayerInspection.HasStartupFiles(source))
-            throw new IOException("Select a clean game without a loader.");
+        if (isIl2Cpp)
+        {
+            if (!File.Exists(Path.Join(payload, "version.dll")) ||
+                !File.Exists(Path.Join(payload, PlayerInspection.NativeDirectory, "UgevrIl2CppPlayer.dll")) ||
+                !File.Exists(Path.Join(payload, PlayerInspection.NativeDirectory, "UgevrIl2CppStereoRuntime.dll")) ||
+                !File.Exists(Path.Join(payload, PlayerInspection.NativeDirectory, "openvr_api.dll")))
+                throw new IOException($"Expected a complete {playerArch} IL2CPP distribution payload.");
+            if (PlayerInspection.HasStartupFiles(source) || File.Exists(Path.Join(source, "version.dll")))
+                throw new IOException("Select a clean game without a loader.");
+        }
+        else
+        {
+            if (!File.Exists(Path.Join(payload, "UnityVRRenderBridge.dll")) ||
+                !File.Exists(Path.Join(payload, "openvr_api.dll")) || !PlayerInspection.HasStartupFiles(payload))
+                throw new IOException("Expected a complete OpenVR distribution payload.");
+            if (PlayerInspection.HasStartupFiles(source))
+                throw new IOException("Select a clean game without a loader.");
+        }
         string hash = HashFileSha256Lower(exe);
-        var before = PlayerInspection.CheckLaunch(exe, hash, null, payload, source);
+        var before = PlayerInspection.CheckLaunch(exe, hash, isIl2Cpp ? probeAdapter?.InputsSha256 : null, payload, source, il2cppOptIn: isIl2Cpp);
         bool payloadHasD3D12 = File.Exists(Path.Join(payload, "UgevrUnityD3D12.dll"));
         string staging = workspace + ".preparing-" + Guid.NewGuid().ToString("N");
         string game = Path.Join(staging, "game");
@@ -88,18 +128,45 @@ internal static partial class Program
             CopyFrameTree(source, game);
             CopyFrameTree(payload, game);
             string name = Path.GetFileName(exe);
-            var after = PlayerInspection.CheckLaunch(Path.Join(game, name), hash, null, null, game);
+            string? d3d12Hash = payloadHasD3D12 ? StageFrameD3D12Plugin(game, name, playerArch) : null;
+            if (isIl2Cpp && d3d12Hash != null)
+                EnsureFrameIl2CppBootConfig(game, name);
+            string? afterExpected = null;
+            if (isIl2Cpp)
+            {
+                var afterProbe = new PlayerInspection(Path.Join(game, name));
+                afterProbe.Run();
+                afterExpected = afterProbe.Adapter?.InputsSha256;
+            }
+            var after = PlayerInspection.CheckLaunch(Path.Join(game, name), hash, afterExpected, null, game, il2cppOptIn: isIl2Cpp);
             if (!before.Backend.SequenceEqual(after.Backend)) throw new IOException("Player inputs changed during copy.");
             var receipt = new Dictionary<string, string>()
             {
-                ["executable"] = name, ["steam_app_id"] = appId, ["executable_sha256"] = hash,
+                ["executable"] = name,
+                ["steam_app_id"] = appId,
+                ["executable_sha256"] = hash,
                 ["adapter_sha256"] = after.Adapter.InputsSha256!,
-                ["bridge_sha256"] = HashFileSha256Lower(Path.Join(game, "UnityVRRenderBridge.dll")),
-                ["openvr_sha256"] = HashFileSha256Lower(Path.Join(game, "openvr_api.dll"))
+                ["backend"] = isIl2Cpp ? "il2cpp" : "mono",
+                ["player_architecture"] = playerArch
             };
-            if (File.Exists(Path.Join(payload, "UGEVR.OpenXR.dll")))
-                receipt["openxr_sha256"] = HashFileSha256Lower(Path.Join(game, "UGEVR.OpenXR.dll"));
-            if (payloadHasD3D12 && StageFrameD3D12Plugin(game, name) is { } d3d12Hash)
+            if (isIl2Cpp)
+            {
+                string nativeDir = Path.Join(game, PlayerInspection.NativeDirectory);
+                receipt["proxy_sha256"] = HashFileSha256Lower(Path.Join(game, "version.dll"));
+                receipt["il2cpp_player_sha256"] = HashFileSha256Lower(Path.Join(nativeDir, "UgevrIl2CppPlayer.dll"));
+                receipt["il2cpp_stereo_sha256"] = HashFileSha256Lower(Path.Join(nativeDir, "UgevrIl2CppStereoRuntime.dll"));
+                receipt["openvr_sha256"] = HashFileSha256Lower(Path.Join(nativeDir, "openvr_api.dll"));
+                if (File.Exists(Path.Join(nativeDir, "UGEVR.OpenXR.dll")))
+                    receipt["openxr_sha256"] = HashFileSha256Lower(Path.Join(nativeDir, "UGEVR.OpenXR.dll"));
+            }
+            else
+            {
+                receipt["bridge_sha256"] = HashFileSha256Lower(Path.Join(game, "UnityVRRenderBridge.dll"));
+                receipt["openvr_sha256"] = HashFileSha256Lower(Path.Join(game, "openvr_api.dll"));
+                if (File.Exists(Path.Join(payload, "UGEVR.OpenXR.dll")))
+                    receipt["openxr_sha256"] = HashFileSha256Lower(Path.Join(game, "UGEVR.OpenXR.dll"));
+            }
+            if (d3d12Hash != null)
                 receipt["d3d12_plugin_sha256"] = d3d12Hash;
             FlatYaml.Write(Path.Join(staging, "frame.yaml"), receipt);
             Directory.Move(staging, workspace);
@@ -109,6 +176,33 @@ internal static partial class Program
             Console.Error.WriteLine($"Incomplete copy retained at {staging}");
             throw;
         }
+    }
+
+    static void EnsureFrameIl2CppBootConfig(string game, string exeName)
+    {
+        string dataDir = Path.Join(game, Path.GetFileNameWithoutExtension(exeName) + "_Data");
+        if (!Directory.Exists(dataDir)) return;
+        RejectReparsePoints(dataDir);
+        string bootConfig = Path.Join(dataDir, "boot.config");
+        if (Path.Exists(bootConfig))
+            RejectReparsePoints(bootConfig);
+        byte[]? original = null;
+        if (File.Exists(bootConfig))
+        {
+            var info = new FileInfo(bootConfig);
+            if (info.Length > 1024 * 1024)
+                throw new IOException("Unity boot.config exceeds size limit.");
+            original = File.ReadAllBytes(bootConfig);
+            string text = new System.Text.UTF8Encoding(false, true).GetString(original).TrimStart('\uFEFF');
+            if (text.Contains('\0'))
+                throw new IOException("Unsupported Unity boot.config encoding.");
+            if (System.Text.RegularExpressions.Regex.IsMatch(text, @"(?im)^[ \t]*xrsdk-pre-init-library[ \t]*="))
+                return;
+        }
+        const string setting = "xrsdk-pre-init-library=UgevrUnityD3D12\n";
+        string separator = original is { Length: > 0 } && original[^1] != '\n' ? "\n" : "";
+        byte[] updated = [.. original ?? [], .. System.Text.Encoding.UTF8.GetBytes(separator + setting)];
+        File.WriteAllBytes(bootConfig, updated);
     }
 
     static string? FindCaseInsensitiveEntry(string parentDir, string expectedName, bool requireExactDirectory)
@@ -129,10 +223,10 @@ internal static partial class Program
         return match;
     }
 
-    // Unity loads native rendering plugins from <Game>_Data/Plugins/x86_64/.
+    // Unity loads native rendering plugins from <Game>_Data/Plugins/<x86_64|x86>/.
     // Move the payload's UgevrUnityD3D12.dll there so only one instance exists
     // on disk; a duplicate copy in the game root breaks P/Invoke device state.
-    internal static string? StageFrameD3D12Plugin(string game, string exeName)
+    internal static string? StageFrameD3D12Plugin(string game, string exeName, string playerArchitecture = "x64")
     {
         string d3d12CopiedRoot = Path.Join(game, "UgevrUnityD3D12.dll");
         if (!File.Exists(d3d12CopiedRoot)) return null;
@@ -143,14 +237,15 @@ internal static partial class Program
             return null;
         }
         RejectReparsePoints(dataDir);
+        string pluginArch = RuntimeSelection.PluginArchitecture(playerArchitecture);
         string? existingPlugins = FindCaseInsensitiveEntry(dataDir, "Plugins", requireExactDirectory: true);
         if (existingPlugins != null)
         {
-            string? existingArch = FindCaseInsensitiveEntry(existingPlugins, "x86_64", requireExactDirectory: true);
+            string? existingArch = FindCaseInsensitiveEntry(existingPlugins, pluginArch, requireExactDirectory: true);
             if (existingArch != null)
                 FindCaseInsensitiveEntry(existingArch, "UgevrUnityD3D12.dll", requireExactDirectory: false);
         }
-        string pluginsDir = Path.Join(dataDir, "Plugins", "x86_64");
+        string pluginsDir = Path.Join(dataDir, "Plugins", pluginArch);
         Directory.CreateDirectory(pluginsDir);
         string d3d12PluginDest = Path.Join(pluginsDir, "UgevrUnityD3D12.dll");
         File.Move(d3d12CopiedRoot, d3d12PluginDest);
@@ -198,8 +293,20 @@ internal static partial class Program
         if (name != Path.GetFileName(name) || !name.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
             throw new FormatException("Expected a local Windows player name.");
         string game = Path.Join(workspace, "game"), exe = Path.Join(game, name);
-        PlayerInspection.CheckLaunch(exe, Field("executable_sha256"), Field("adapter_sha256"), null, game);
-        if (HashFileSha256Lower(Path.Join(game, "UnityVRRenderBridge.dll")) != Field("bridge_sha256") ||
+        bool isIl2Cpp = string.Equals(receipt.GetValueOrDefault("backend"), "il2cpp", StringComparison.OrdinalIgnoreCase);
+        string playerArch = receipt.GetValueOrDefault("player_architecture", "x64");
+        string pluginArch = RuntimeSelection.PluginArchitecture(playerArch);
+        PlayerInspection.CheckLaunch(exe, Field("executable_sha256"), Field("adapter_sha256"), null, game, il2cppOptIn: isIl2Cpp);
+        if (isIl2Cpp)
+        {
+            string nativeDir = Path.Join(game, PlayerInspection.NativeDirectory);
+            if (HashFileSha256Lower(Path.Join(game, "version.dll")) != Field("proxy_sha256") ||
+                HashFileSha256Lower(Path.Join(nativeDir, "UgevrIl2CppPlayer.dll")) != Field("il2cpp_player_sha256") ||
+                HashFileSha256Lower(Path.Join(nativeDir, "UgevrIl2CppStereoRuntime.dll")) != Field("il2cpp_stereo_sha256") ||
+                HashFileSha256Lower(Path.Join(nativeDir, "openvr_api.dll")) != Field("openvr_sha256"))
+                throw new IOException("Frame IL2CPP runtime libraries changed. Prepare a fresh copy.");
+        }
+        else if (HashFileSha256Lower(Path.Join(game, "UnityVRRenderBridge.dll")) != Field("bridge_sha256") ||
             HashFileSha256Lower(Path.Join(game, "openvr_api.dll")) != Field("openvr_sha256"))
             throw new IOException("Frame render libraries changed. Prepare a fresh copy.");
 
@@ -207,21 +314,25 @@ internal static partial class Program
         string runtime = launch.VrRuntime;
         if (runtime == "openxr")
         {
-            string host = Path.Join(game, "UGEVR.OpenXR.dll");
+            string host = isIl2Cpp
+                ? Path.Join(game, PlayerInspection.NativeDirectory, "UGEVR.OpenXR.dll")
+                : Path.Join(game, "UGEVR.OpenXR.dll");
             RejectReparsePoints(host);
             if (!receipt.TryGetValue("openxr_sha256", out var expected) || !File.Exists(host) ||
                 HashFileSha256Lower(host) != expected)
-                throw new IOException("Missing or changed OpenXR host. Prepare a fresh copy built with -IncludeOpenXRHost.");
+                throw new IOException(isIl2Cpp
+                    ? "Missing or changed IL2CPP OpenXR host. Prepare a fresh copy containing UGEVR/UGEVR.OpenXR.dll."
+                    : "Missing or changed OpenXR host. Prepare a fresh copy built with -IncludeOpenXRHost.");
         }
         if (launch.GraphicsApi == LinuxGraphicsApi.D3D12)
         {
-            string d3d12Plugin = Path.Join(game, Path.GetFileNameWithoutExtension(name) + "_Data", "Plugins", "x86_64", "UgevrUnityD3D12.dll");
+            string d3d12Plugin = Path.Join(game, Path.GetFileNameWithoutExtension(name) + "_Data", "Plugins", pluginArch, "UgevrUnityD3D12.dll");
             RejectReparsePoints(d3d12Plugin);
             if (!receipt.TryGetValue("d3d12_plugin_sha256", out var expectedD3D12) || !File.Exists(d3d12Plugin) ||
                 HashFileSha256Lower(d3d12Plugin) != expectedD3D12)
                 throw new IOException("Missing or changed D3D12 Unity plugin. Prepare a fresh copy with UgevrUnityD3D12.dll in the payload.");
         }
-        string scale = o.Has("render-scale") ? Ugevr.EyeTargetSize.ValidateScale(o.Required("render-scale")) : "0.5";
+        string scale = o.Has("render-scale") ? Ugevr.EyeTargetSize.ValidateScale(o.Required("render-scale")) : (isIl2Cpp ? "auto" : "0.5");
         var session = new Dictionary<string, string>
         {
             ["run_id"] = Guid.NewGuid().ToString("D"),
@@ -229,8 +340,11 @@ internal static partial class Program
             ["requested_graphics_api"] = LinuxProton.GraphicsApiName(launch.GraphicsApi),
             ["requested_translation_layer"] = LinuxProton.TranslationLayerName(launch.TranslationLayer),
             ["requested_render_scale"] = runtime == "openxr" ? "1" : scale,
-            ["requested_render_preset"] = runtime == "openxr" ? "" : Ugevr.RenderPreset.CopyEyeFov
+            ["requested_render_preset"] = (runtime == "openxr" || isIl2Cpp) ? "" : Ugevr.RenderPreset.CopyEyeFov,
+            ["player_architecture"] = playerArch
         };
+        if (isIl2Cpp)
+            session["il2cpp_bootstrap_enabled"] = "true";
         if (o.Has("game-preset"))
         {
             var preset = Ugevr.GamePreset.Parse(o.Required("game-preset"));

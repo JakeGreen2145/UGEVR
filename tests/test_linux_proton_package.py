@@ -163,7 +163,9 @@ class LaunchOptionsCli(unittest.TestCase):
             proton = common / proton_name
             for name in (
                 "proton", "files/lib64/wine/dxvk/d3d11.dll", "files/lib64/wine/dxvk/dxgi.dll",
+                "files/lib/wine/dxvk/d3d11.dll", "files/lib/wine/dxvk/dxgi.dll",
                 "files/lib64/wine/x86_64-windows/vrclient_x64.dll",
+                "files/lib/wine/i386-windows/vrclient.dll",
             ):
                 fixture_file(proton / name)
             if architecture == "arm64":
@@ -172,6 +174,7 @@ class LaunchOptionsCli(unittest.TestCase):
                 for name in (
                     "files/bin/wine64", "files/lib64/wine/vkd3d-proton/d3d12.dll",
                     "files/lib64/wine/vkd3d-proton/d3d12core.dll", "files/lib64/wine/x86_64-windows/wineopenxr.dll",
+                    "files/lib/wine/vkd3d-proton/d3d12.dll", "files/lib/wine/vkd3d-proton/d3d12core.dll",
                 ):
                     fixture_file(proton / name)
             fixture_file(common / runtime_name / "_v2-entry-point")
@@ -259,6 +262,48 @@ class LaunchOptionsCli(unittest.TestCase):
         self.assertEqual(set(report["preflight"]["blocking_issues"]), {
             "unsafe_winedlloverrides", "incompatible_32bit_prefix", "openvr_linux_compositor_missing",
         })
+
+    def test_il2cpp_x86_and_x64_launch_options(self):
+        words, report = self.options("--backend", "il2cpp", "--player-arch", "x86")
+        self.assertIn("WINEDLLOVERRIDES=unrelated=b;dxgi=n;d3d11=n;version=n,b", words)
+        self.assertIn("UGEVR_IL2CPP_STEREO=1", words)
+        self.assertIn("UGEVR_FRAME_STANDALONE=1", words)
+        self.assertIn("UGEVR_VR_RUNTIME=openvr", words)
+        self.assertEqual(words[-2:], ["%command%", "-force-d3d11"])
+        self.assertEqual(report["player"]["backend"], "il2cpp")
+        self.assertEqual(report["player"]["architecture"], "x86")
+
+        xr_words, xr_report = self.options(
+            "--backend", "il2cpp", "--graphics-api", "d3d12", "--vr-runtime", "openxr",
+            "--openxr-loader", str(self.loader), "--openxr-runtime-json", str(self.manifest),
+        )
+        self.assertIn("WINEDLLOVERRIDES=unrelated=b;dxgi=n;d3d12=n;d3d12core=n;version=n,b", xr_words)
+        self.assertIn("UGEVR_IL2CPP_STEREO=1", xr_words)
+        self.assertIn("UGEVR_VR_RUNTIME=openxr", xr_words)
+        self.assertTrue(any(w.startswith("UGEVR_OPENXR_LOADER=") and w.endswith(r"\loader\openxr_loader.dll") for w in xr_words))
+        self.assertEqual(xr_words[-2:], ["%command%", "-force-d3d12"])
+        self.assertEqual(xr_report["player"]["backend"], "il2cpp")
+
+    def test_package_bundles_optional_il2cpp_payloads(self):
+        def fixture_publish(project, rid, self_contained, output):
+            fixture_file(output / f"{project}.dll", f"{project} {rid}".encode())
+
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            release = root / "release"
+            for name in packager.WINDOWS_FILES:
+                fixture_file(release / "payload" / name, name.encode())
+            for folder in ("payload-il2cpp", "payload-il2cpp-x86"):
+                for name in packager.IL2CPP_FILES:
+                    fixture_file(release / folder / name, f"{folder}/{name}".encode())
+            archive_path = root / "bundle.tar.gz"
+            with patch.object(packager, "publish", side_effect=fixture_publish):
+                packager.package("linux-x64", archive_path, False, release)
+            with tarfile.open(archive_path) as archive:
+                names = set(archive.getnames())
+                for folder in ("payload-il2cpp", "payload-il2cpp-x86"):
+                    for name in packager.IL2CPP_FILES:
+                        self.assertIn(f"ugevr/{folder}/{name}", names)
 
 
 if __name__ == "__main__":

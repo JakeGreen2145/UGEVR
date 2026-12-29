@@ -133,9 +133,14 @@ DWORD WINAPI Start(void* self) {
 BOOL WINAPI DllMain(HINSTANCE self, DWORD reason, LPVOID) {
     if (reason == DLL_PROCESS_ATTACH) {
         wchar_t enabled[2]{};
-        if (GetEnvironmentVariableW(L"UGEVR_IL2CPP_STEREO", enabled, 2) == 1 && enabled[0] == L'1' &&
-            GetEnvironmentVariableW(L"UGEVR_SESSION_ID", nullptr, 0) == 37 &&
-            GetEnvironmentVariableW(L"UGEVR_SESSION_DIRECTORY", nullptr, 0)) {
+        wchar_t standalone[2]{};
+        const bool stereo = GetEnvironmentVariableW(L"UGEVR_IL2CPP_STEREO", enabled, 2) == 1 && enabled[0] == L'1';
+        const bool hasSession = GetEnvironmentVariableW(L"UGEVR_SESSION_DIRECTORY", nullptr, 0) > 0 &&
+            (GetEnvironmentVariableW(L"UGEVR_SESSION_ID", nullptr, 0) == 37 ||
+             GetEnvironmentVariableW(L"UGEVR_FRAME_OPENXR_ID", nullptr, 0) == 37);
+        const bool frameStandalone = GetEnvironmentVariableW(L"UGEVR_FRAME_STANDALONE", standalone, 2) == 1 &&
+            standalone[0] == L'1';
+        if (stereo && (hasSession || frameStandalone)) {
             HMODULE pinned = nullptr;
             if (GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_PIN,
                     reinterpret_cast<LPCWSTR>(self), &pinned)) {
