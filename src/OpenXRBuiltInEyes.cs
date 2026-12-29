@@ -9,6 +9,19 @@ using Prediction = Ugevr.OpenXRD3D11Handoff.Prediction;
 
 namespace Ugevr
 {
+    // Zero-allocation contract bridging OpenXR Built-in eye rendering to
+    // BuiltInShadowReuse without coupling standalone C# 5 fixtures to it.
+    internal interface IOpenXrBuiltInShadowReuse
+    {
+        bool IsEnabled { get; }
+        bool BeginOpenXrPair(Camera camera, RigidPose leftPose, EyeFrustum leftFrustum,
+            RigidPose rightPose, EyeFrustum rightFrustum, bool allowUnionCulling, out long pairToken);
+        void EndOpenXrPair(long pairToken);
+        bool BeginOpenXrEye(int eyeIndex, Camera camera, out long eyeToken, out bool isEye1Reuse);
+        bool CompleteOpenXrEye(long eyeToken);
+        void EndOpenXrEye(long eyeToken);
+    }
+
     // The controlled player owns the route reservation and drives this on the Unity thread.
     internal sealed partial class OpenXRBuiltInOwner
     {
@@ -68,6 +81,7 @@ namespace Ugevr
         internal string Failure { get; private set; }
         internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
         internal D3D11VrsCamera VrsCamera { get; set; }
+        internal IOpenXrBuiltInShadowReuse BuiltInShadows { get; set; }
 
         internal OpenXRBuiltInOwner(string trustedLoader, Func<bool> ownsExclusiveRoute,
             double unitsPerMeter, bool retainGameTilt, IOpenXRSrpEyes pipeline = null, DepthSettings? depth = null,
@@ -292,7 +306,8 @@ namespace Ugevr
                     SelectSubRect = SelectSubRect,
                     Pipeline = srp,
                     OwnsSession = exclusive,
-                    CoordinatorHost = CoordinatorHost
+                    CoordinatorHost = CoordinatorHost,
+                    BuiltInShadows = BuiltInShadows
                 };
             }
             else if (eyes.CoordinatorHost != CoordinatorHost)
@@ -302,6 +317,7 @@ namespace Ugevr
             eyes.SelectSubRect = SelectSubRect;
             eyes.ClipLimits = ClipLimits;
             eyes.VrsCamera = VrsCamera;
+            eyes.BuiltInShadows = BuiltInShadows;
             PrepareEyeGaze(pair);
             PrepareMotion(pair);
             CheckLease();
@@ -379,7 +395,8 @@ namespace Ugevr
                 {
                     HiddenArea = HiddenArea,
                     ClipLimits = ClipLimits,
-                    CoordinatorHost = CoordinatorHost
+                    CoordinatorHost = CoordinatorHost,
+                    BuiltInShadows = BuiltInShadows
                 };
             }
             catch
@@ -435,6 +452,7 @@ namespace Ugevr
         internal IOpenXRSrpEyes Pipeline { get; set; }
         internal Func<bool> OwnsSession { get; set; }
         internal D3D11VrsCamera VrsCamera { get; set; }
+        internal IOpenXrBuiltInShadowReuse BuiltInShadows { get; set; }
 
         readonly CameraLifetime selection;
         readonly TrackingOrigin origin;
@@ -444,6 +462,39 @@ namespace Ugevr
         long activeSelectionToken;
         Prediction prediction;
         StereoHandles handles;
+        IOpenXrBuiltInShadowReuse activeShadows;
+        long activeShadowPairToken;
+
+        struct ShadowEyeScope : IDisposable
+        {
+            IOpenXrBuiltInShadowReuse owner;
+            readonly long token;
+            internal readonly bool IsEye1Reuse;
+
+            internal bool Active { get { return owner != null; } }
+
+            internal ShadowEyeScope(IOpenXrBuiltInShadowReuse owner, long token, bool isEye1Reuse)
+            {
+                this.owner = owner;
+                this.token = token;
+                IsEye1Reuse = isEye1Reuse;
+            }
+
+            internal bool CompleteEye()
+            {
+                return owner == null || owner.CompleteOpenXrEye(token);
+            }
+
+            public void Dispose()
+            {
+                if (owner != null)
+                {
+                    IOpenXrBuiltInShadowReuse current = owner;
+                    owner = null;
+                    current.EndOpenXrEye(token);
+                }
+            }
+        }
 
         internal OpenXRBuiltInEyes(Scheduler scheduler, CameraLifetime selection, TrackingOrigin origin,
             double unitsPerMeter, bool retainGameTilt, RenderTexture left, RenderTexture right)
@@ -534,8 +585,90 @@ namespace Ugevr
                 if (rendered) scheduler.SetSubRect(ActiveSubRectWidth, ActiveSubRectHeight);
             }
             catch (ScreenUiChangedException) { return false; }
-            finally { RestoreHud(ref hudRejected); }
+            finally
+            {
+                try { EndShadowPair(); }
+                finally { RestoreHud(ref hudRejected); }
+            }
             return !hudRejected && rendered;
+        }
+
+        void BeginShadowPair(OpenXRStereo pair, float near, float far)
+        {
+            EndShadowPair();
+            IOpenXrBuiltInShadowReuse shadows = BuiltInShadows;
+            // Activate only on Built-in pipeline with a single shared eye camera
+            // (SpaceWarp engages SeparateEyes, which uses distinct left/right cameras).
+            if (shadows == null || !shadows.IsEnabled || Pipeline != null ||
+                SeparateEyes || CoordinatorHost != null || !ViewmodelPass.BuiltIn)
+                return;
+            RigidPose leftPose = pair.ComposeEye(0, AppAnchor, origin, scale, retainTilt);
+            RigidPose rightPose = pair.ComposeEye(1, AppAnchor, origin, scale, retainTilt);
+            EyeFrustum leftFrustum = pair.Left.Frustum(near, far);
+            EyeFrustum rightFrustum = pair.Right.Frustum(near, far);
+            long pairToken;
+            if (shadows.BeginOpenXrPair(eye, leftPose, leftFrustum, rightPose, rightFrustum, true, out pairToken) &&
+                pairToken != 0L)
+            {
+                activeShadows = shadows;
+                activeShadowPairToken = pairToken;
+            }
+        }
+
+        void EndShadowPair()
+        {
+            IOpenXrBuiltInShadowReuse shadows = activeShadows;
+            long pairToken = activeShadowPairToken;
+            activeShadows = null;
+            activeShadowPairToken = 0L;
+            if (shadows != null && pairToken != 0L)
+                shadows.EndOpenXrPair(pairToken);
+        }
+
+        ShadowEyeScope BeginShadowEye(int index)
+        {
+            IOpenXrBuiltInShadowReuse shadows = activeShadows;
+            if (shadows == null || activeShadowPairToken == 0L)
+                return default(ShadowEyeScope);
+            long eyeToken;
+            bool isEye1Reuse;
+            if (!shadows.BeginOpenXrEye(index, eye, out eyeToken, out isEye1Reuse) || eyeToken == 0L)
+                return default(ShadowEyeScope);
+            return new ShadowEyeScope(shadows, eyeToken, isEye1Reuse);
+        }
+
+        bool TryRenderBuiltInShadowEye(int index, RenderTexture target)
+        {
+            if (activeShadows == null || activeShadowPairToken == 0L)
+                return false;
+            ShadowEyeScope shadow = BeginShadowEye(index);
+            if (!shadow.Active)
+                return false;
+            Matrix4x4 projection = eye.projectionMatrix;
+            bool rerenderUnverifiedEye1 = false;
+            using (shadow)
+            {
+                BeforeHudEye(index);
+                using (DrawFeatures.Begin(eye, target, index, projection))
+                {
+                    eye.Render();
+                }
+                if (!shadow.CompleteEye() && shadow.IsEye1Reuse)
+                    rerenderUnverifiedEye1 = true;
+            }
+            // If Eye 1 shadow reuse failed replacement proof, all light/buffer/global
+            // mutations have now been unwound; re-render Eye 1 normally so shadows are never missing.
+            if (rerenderUnverifiedEye1)
+            {
+                if (!PairCurrent(selection.Current) || !ViewCurrent())
+                    return false;
+                using (DrawFeatures.Begin(eye, target, index, projection))
+                {
+                    eye.Render();
+                }
+            }
+            DrawHudEye(index, target);
+            return true;
         }
 
         protected override bool PairCurrent(Camera source)
@@ -565,8 +698,15 @@ namespace Ugevr
             }
             else if (capture != null) capture.Clear();
 #endif
-            if (Pipeline != null) Pipeline.BeginPair(drawLeft, drawRight);
-            else BeginHud(pair);
+            if (Pipeline != null)
+            {
+                Pipeline.BeginPair(drawLeft, drawRight);
+            }
+            else
+            {
+                BeginHud(pair);
+                BeginShadowPair(pair, near, far);
+            }
         }
 
 #if UGEVR_OPENXR_DEPTH
@@ -605,7 +745,7 @@ namespace Ugevr
 
         protected override bool TryRenderCustomEye(int index, RenderTexture target, StereoFrameExecutor frame)
         {
-            if (Pipeline == null) return false;
+            if (Pipeline == null) return TryRenderBuiltInShadowEye(index, target);
 #if UGEVR_OPENXR_DEPTH
             if (scheduler.DepthSubmissionRequired || scheduler.WarpEngaged)
                 scheduler.PrepareSrpDepth(target);
