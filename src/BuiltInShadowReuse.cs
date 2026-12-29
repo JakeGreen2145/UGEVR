@@ -1183,7 +1183,11 @@ namespace Ugevr
     // stereo union frustum, fingerprint, and Eye 0 execution proof succeeds. Guarantees atomic
     // restoration of all Camera, Light, CommandBuffer, and shader state in finally blocks,
     // with 0 B steady-state heap allocations per stereo pair.
+#if !NETCOREAPP
+    public sealed class BuiltInShadowReuse : IDisposable, IOpenXrBuiltInShadowReuse
+#else
     public sealed class BuiltInShadowReuse : IDisposable
+#endif
     {
         public const double MaxOvercullVolumeRatio = 8.0;
         public const double MinForwardCosine = 0.5;
@@ -1262,6 +1266,7 @@ namespace Ugevr
             readonly long generation;
 
             public bool Active => owner != null;
+            internal long Generation => generation;
 
             internal PairLease(BuiltInShadowReuse owner, long generation)
             {
@@ -1288,6 +1293,7 @@ namespace Ugevr
 
             public bool Active => owner != null &&
                 (Action == BuiltInShadowReuseAction.CaptureEye0 || Action == BuiltInShadowReuseAction.ReuseEye1);
+            internal long Generation => generation;
 
             internal EyeLease(BuiltInShadowReuse owner, long generation, BuiltInShadowReuseAction action)
             {
@@ -1408,6 +1414,83 @@ namespace Ugevr
             eye0Verified = false;
             try { backend?.InvalidateCapture(); } catch { pairEligible = false; }
         }
+
+        internal bool BeginOpenXrPair(
+            Camera camera,
+            RigidPose leftPose,
+            EyeFrustum leftFrustum,
+            RigidPose rightPose,
+            EyeFrustum rightFrustum,
+            bool allowUnionCulling,
+            out long pairToken)
+        {
+            var lease = BeginPair(camera, leftPose, leftFrustum, rightPose, rightFrustum, allowUnionCulling);
+            pairToken = lease.Active ? lease.Generation : 0L;
+            return lease.Active;
+        }
+
+        internal void EndOpenXrPair(long pairToken)
+        {
+            if (pairToken != 0L) EndPair(pairToken);
+        }
+
+        internal bool BeginOpenXrEye(int eyeIndex, Camera camera, out long eyeToken, out bool isEye1Reuse)
+        {
+            var lease = BeginEye(eyeIndex, camera);
+            if (!lease.Active)
+            {
+                eyeToken = 0L;
+                isEye1Reuse = false;
+                return false;
+            }
+            eyeToken = lease.Generation;
+            isEye1Reuse = lease.Action == BuiltInShadowReuseAction.ReuseEye1;
+            return true;
+        }
+
+        internal bool CompleteOpenXrEye(long eyeToken)
+        {
+            return eyeToken == 0L || CompleteActiveEye(eyeToken);
+        }
+
+        internal void EndOpenXrEye(long eyeToken)
+        {
+            if (eyeToken != 0L) EndEye(eyeToken);
+        }
+
+#if !NETCOREAPP
+        bool IOpenXrBuiltInShadowReuse.BeginOpenXrPair(
+            Camera camera,
+            RigidPose leftPose,
+            EyeFrustum leftFrustum,
+            RigidPose rightPose,
+            EyeFrustum rightFrustum,
+            bool allowUnionCulling,
+            out long pairToken)
+        {
+            return BeginOpenXrPair(camera, leftPose, leftFrustum, rightPose, rightFrustum, allowUnionCulling, out pairToken);
+        }
+
+        void IOpenXrBuiltInShadowReuse.EndOpenXrPair(long pairToken)
+        {
+            EndOpenXrPair(pairToken);
+        }
+
+        bool IOpenXrBuiltInShadowReuse.BeginOpenXrEye(int eyeIndex, Camera camera, out long eyeToken, out bool isEye1Reuse)
+        {
+            return BeginOpenXrEye(eyeIndex, camera, out eyeToken, out isEye1Reuse);
+        }
+
+        bool IOpenXrBuiltInShadowReuse.CompleteOpenXrEye(long eyeToken)
+        {
+            return CompleteOpenXrEye(eyeToken);
+        }
+
+        void IOpenXrBuiltInShadowReuse.EndOpenXrEye(long eyeToken)
+        {
+            EndOpenXrEye(eyeToken);
+        }
+#endif
 
         public PairLease BeginPair(
             Camera camera,

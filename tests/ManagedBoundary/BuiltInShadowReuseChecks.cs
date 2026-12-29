@@ -480,6 +480,7 @@ static class BuiltInShadowReuseChecks
             CheckSceneInvalidationAndDisposeCleanup(check);
             CheckInterruptedPairs(check);
             CheckZeroAllocSteadyState(check);
+            CheckOpenXrAdapterLifecycleAndZeroAlloc(check);
         }
         finally
         {
@@ -1614,6 +1615,198 @@ static class BuiltInShadowReuseChecks
 
             check(reuse.Eye1ReusesCompleted - beforeReuses == 1000,
                 "All 1,000 steady-state stereo pairs completed Eye 1 shadow reuse");
+        }
+    }
+
+    static void CheckOpenXrAdapterLifecycleAndZeroAlloc(Action<bool, string> check)
+    {
+        ConfigureValidBuiltInQuality();
+        Shader.ResetGlobalsForTest();
+        Time.frameCount = 900;
+
+        // OpenXRPredictedCamera uses a dedicated disabled eye camera (enabled == false).
+        var predictedEye = CreatePerspectiveCamera();
+        predictedEye.enabled = false;
+        var separateRightEye = CreatePerspectiveCamera();
+        separateRightEye.enabled = false;
+        var light = CreatePrimaryDirectionalLight();
+        var originalLayerDistances = new float[32];
+        originalLayerDistances[4] = 55f;
+        light.layerShadowCullDistances = originalLayerDistances;
+        var lights = new[] { light };
+        RenderSettings.sun = light;
+
+        var matrices = CreateValidShadowMatrices();
+        var spheres = CreateEnclosingCascadeSpheres();
+        PublishValidEye0ShadowGlobals(matrices, spheres);
+
+        using (var backend = CreateVerifiedBackend())
+        using (var reuse = new BuiltInShadowReuse(
+            new BuiltInShadowReuseConfig(true),
+            backend: backend,
+            findLights: () => lights))
+        {
+            // 1. Full Eye 0 capture -> Eye 1 reuse via OpenXR token helpers on a disabled predicted camera.
+            long pairToken;
+            check(reuse.BeginOpenXrPair(predictedEye, LeftPose, LeftFrustum, RightPose, RightFrustum, true, out pairToken) &&
+                pairToken != 0L, "OpenXR BeginOpenXrPair accepts disabled predicted camera");
+            try
+            {
+                long eye0Token;
+                bool eye0IsReuse;
+                check(reuse.BeginOpenXrEye(0, predictedEye, out eye0Token, out eye0IsReuse) &&
+                    eye0Token != 0L && !eye0IsReuse && !predictedEye.AutomaticCulling,
+                    "OpenXR Eye 0 arms capture and widens predicted camera cullingMatrix");
+                try
+                {
+                    ExecuteFullEye0ShadowPass(predictedEye, light);
+                    PublishValidEye0ShadowGlobals(matrices, spheres);
+                    check(reuse.CompleteOpenXrEye(eye0Token), "OpenXR Eye 0 capture verified");
+                }
+                finally
+                {
+                    reuse.EndOpenXrEye(eye0Token);
+                }
+                check(predictedEye.AutomaticCulling && light.TotalAttachedBuffers == 0,
+                    "OpenXR Eye 0 end restores automatic cullingMatrix and detaches light buffers");
+
+                long eye1Token;
+                bool eye1IsReuse;
+                check(reuse.BeginOpenXrEye(1, predictedEye, out eye1Token, out eye1IsReuse) &&
+                    eye1Token != 0L && eye1IsReuse && light.shadowCustomResolution == 64 &&
+                    light.layerShadowCullDistances[0] == UnityBuiltInShadowBackend.SuppressedLayerShadowDistance,
+                    "OpenXR Eye 1 arms generation-only shadow reuse");
+                try
+                {
+                    Camera.onPreRender?.Invoke(predictedEye);
+                    light.ExecuteCommandBufferEvent(LightEvent.BeforeScreenspaceMask);
+                    light.ExecuteCommandBufferEvent(LightEvent.AfterScreenspaceMask);
+                    check(reuse.CompleteOpenXrEye(eye1Token), "OpenXR Eye 1 reuse verified");
+                }
+                finally
+                {
+                    reuse.EndOpenXrEye(eye1Token);
+                }
+            }
+            finally
+            {
+                reuse.EndOpenXrPair(pairToken);
+            }
+            check(reuse.Eye0CapturesVerified == 1 && reuse.Eye1ReusesCompleted == 1 &&
+                !reuse.IsPairActive && !reuse.IsEyeScopeActive && light.TotalAttachedBuffers == 0 &&
+                light.shadowCustomResolution == 2048 && light.layerShadowCullDistances[4] == 55f &&
+                light.layerShadowCullDistances[0] == 0f,
+                "OpenXR Eye 0 -> Eye 1 cycle restores all light/camera state");
+
+            // 2. Eye 0 exception fails closed and restores cullingMatrix + light buffers cleanly.
+            Time.frameCount = 901;
+            check(reuse.BeginOpenXrPair(predictedEye, LeftPose, LeftFrustum, RightPose, RightFrustum, true, out pairToken),
+                "OpenXR pair started for Eye 0 exception check");
+            bool threw = false;
+            try
+            {
+                long eye0Token;
+                bool unusedReuse;
+                check(reuse.BeginOpenXrEye(0, predictedEye, out eye0Token, out unusedReuse), "Eye 0 armed before throw");
+                try { throw new InvalidOperationException("Simulated OpenXR Eye 0 fault"); }
+                finally { reuse.EndOpenXrEye(eye0Token); }
+            }
+            catch (InvalidOperationException) { threw = true; }
+            finally { reuse.EndOpenXrPair(pairToken); }
+            check(threw && predictedEye.AutomaticCulling && light.TotalAttachedBuffers == 0 &&
+                !reuse.IsPairActive && !reuse.IsEyeScopeActive && reuse.LastFallbackReason == "eye0_aborted",
+                "OpenXR Eye 0 exception restores cullingMatrix and leaks no leases");
+
+            // 3. Camera change between Eye 0 and Eye 1 (e.g. separate right camera) fails closed.
+            Time.frameCount = 902;
+            check(reuse.BeginOpenXrPair(predictedEye, LeftPose, LeftFrustum, RightPose, RightFrustum, true, out pairToken),
+                "OpenXR pair started for camera-change check");
+            try
+            {
+                long eye0Token;
+                bool unusedReuse;
+                check(reuse.BeginOpenXrEye(0, predictedEye, out eye0Token, out unusedReuse), "Eye 0 armed before camera swap");
+                try
+                {
+                    ExecuteFullEye0ShadowPass(predictedEye, light);
+                    PublishValidEye0ShadowGlobals(matrices, spheres);
+                    check(reuse.CompleteOpenXrEye(eye0Token), "Eye 0 verified before camera swap");
+                }
+                finally { reuse.EndOpenXrEye(eye0Token); }
+
+                long eye1Token;
+                bool eye1IsReuse;
+                check(!reuse.BeginOpenXrEye(1, separateRightEye, out eye1Token, out eye1IsReuse) &&
+                    eye1Token == 0L && !eye1IsReuse && reuse.LastFallbackReason == "camera_changed" &&
+                    light.TotalAttachedBuffers == 0 && light.shadows == LightShadows.Soft,
+                    "OpenXR camera change on Eye 1 fails closed cleanly");
+            }
+            finally { reuse.EndOpenXrPair(pairToken); }
+
+            // 4. SRP pipeline fails closed via OpenXR adapter helpers.
+            Time.frameCount = 903;
+            GraphicsSettings.currentRenderPipeline = new object();
+            check(reuse.BeginOpenXrPair(predictedEye, LeftPose, LeftFrustum, RightPose, RightFrustum, true, out pairToken),
+                "OpenXR pair returns cleanup token on SRP fallback");
+            try
+            {
+                long eye0Token;
+                bool unusedReuse;
+                check(!reuse.BeginOpenXrEye(0, predictedEye, out eye0Token, out unusedReuse) &&
+                    eye0Token == 0L && reuse.LastFallbackReason == "srp_pipeline" &&
+                    light.TotalAttachedBuffers == 0,
+                    "OpenXR SRP pipeline refuses shadow reuse cleanly");
+            }
+            finally { reuse.EndOpenXrPair(pairToken); }
+            GraphicsSettings.currentRenderPipeline = null;
+
+            // 5. 1,000 steady-state stereo pairs via OpenXR adapter helpers allocate strictly 0 B.
+            Action<int> runOpenXrPair = frame =>
+            {
+                Time.frameCount = frame;
+                long pt;
+                if (!reuse.BeginOpenXrPair(predictedEye, LeftPose, LeftFrustum, RightPose, RightFrustum, true, out pt))
+                    return;
+                try
+                {
+                    long e0;
+                    bool e0Reuse;
+                    if (reuse.BeginOpenXrEye(0, predictedEye, out e0, out e0Reuse))
+                    {
+                        try
+                        {
+                            ExecuteFullEye0ShadowPass(predictedEye, light);
+                            reuse.CompleteOpenXrEye(e0);
+                        }
+                        finally { reuse.EndOpenXrEye(e0); }
+                    }
+                    long e1;
+                    bool e1Reuse;
+                    if (reuse.BeginOpenXrEye(1, predictedEye, out e1, out e1Reuse))
+                    {
+                        try
+                        {
+                            Camera.onPreRender?.Invoke(predictedEye);
+                            light.ExecuteCommandBufferEvent(LightEvent.BeforeScreenspaceMask);
+                            light.ExecuteCommandBufferEvent(LightEvent.AfterScreenspaceMask);
+                            reuse.CompleteOpenXrEye(e1);
+                        }
+                        finally { reuse.EndOpenXrEye(e1); }
+                    }
+                }
+                finally { reuse.EndOpenXrPair(pt); }
+            };
+
+            for (int w = 910; w < 915; ++w)
+                runOpenXrPair(w);
+
+            long reusesBefore = reuse.Eye1ReusesCompleted;
+            NoAllocations.OnCurrentThread(check, 1000, runOpenXrPair, start: 2000);
+            check(reuse.Eye1ReusesCompleted - reusesBefore == 1000 &&
+                !reuse.IsPairActive && !reuse.IsEyeScopeActive &&
+                light.TotalAttachedBuffers == 0 && light.shadowCustomResolution == 2048 &&
+                light.layerShadowCullDistances[4] == 55f && predictedEye.AutomaticCulling,
+                "All 1,000 OpenXR Built-in shadow reuse pairs allocated 0 B and restored state");
         }
     }
 }
