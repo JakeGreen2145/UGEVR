@@ -105,8 +105,8 @@ public partial class Injector
             return null;
         var selected = viewport ?? (automatic ? CameraViewport.Parse("0,0,0,1,1") : null);
         string refusal = SessionRoute.CameraPassRefusal(resolved.Route.Name, urp, hdrp, selected != null,
-            viewport != null && viewport.Stacked, overlaySettings.CaptureOverlayCanvases || useEyeCullingMatrix ||
-            restoreBorrowedCameraCurrent || useDesktopJitter || outerTaa != null);
+            viewport != null && viewport.Stacked, (portalMode == null && overlaySettings.CaptureOverlayCanvases) || useEyeCullingMatrix ||
+            restoreBorrowedCameraCurrent || useDesktopJitter || outerTaa != null, portal: portalMode != null);
         if (automatic && !openXRRequested && refusal.Length != 0) return null;
         if (refusal.Length != 0) throw new InvalidOperationException(refusal);
         if (selected != null && selected.Stacked && Application.unityVersion != SessionRoute.CameraUnityVersion)
@@ -143,11 +143,14 @@ public partial class Injector
             Preference("UI", "CaptureScreenUiMode", "auto, on or off. Project safe Built-in screen-space HUDs into both eyes."),
             Preference("UI", "CaptureOverlayCanvases", "auto, true or false. Borrow screen overlay canvases and restore desktop state."),
             Preference("UI", "CaptureScreenCameraCanvases", "auto, true or false. Project screen-space Canvas roots and dedicated orthographic NGUI cameras in a cropped Built-in stereo UI pass."),
-            eligible);
+            eligible || portalMode != null);
+        // Portal passes render directly into the window sources on every pipeline.
+        // The isolated stereo screen-camera pass is only used outside a portal.
+        portalScreenCanvases = portalMode != null && hud.Screen;
         automaticHud = hud.Automatic;
-        overlaySettings.CaptureScreenCameraCanvases = hud.Screen;
-        overlaySettings.CaptureOverlayCanvases = hud.Overlay && (!openXRRequested || hud.Screen);
-        overlaySettings.OverlayAfterImageEffects |= hud.Screen;
+        overlaySettings.CaptureScreenCameraCanvases = portalMode == null && hud.Screen;
+        overlaySettings.CaptureOverlayCanvases = hud.Overlay && (portalMode != null || !openXRRequested || hud.Screen);
+        overlaySettings.OverlayAfterImageEffects |= overlaySettings.CaptureScreenCameraCanvases;
         overlaySettings.OverlayPlaneMeters=Config.Bind("UI","OverlayPlaneDistanceMeters",2f,"Experimental overlay camera plane distance in physical meters; bounded by game camera clipping.").Value;
         overlaySettings.OverlayWidthMeters=Config.Bind("UI","OverlayPanelWidthMeters",1.8f,"Experimental common physical panel width; desktop aspect/layout retained independently of game FOV.").Value;
         if (openXRRequested && !overlaySettings.CaptureScreenCameraCanvases) return;

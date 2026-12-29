@@ -29,7 +29,8 @@ internal sealed record ProtonGameOptions(
     string? OpenXrLoader = null,
     string? OpenXrRuntimeJson = null,
     bool? FexTsoEnabled = null,
-    string? RenderScale = null);
+    string? RenderScale = null,
+    bool FrameGamepad = false);
 
 internal sealed class DesktopGameManager
 {
@@ -59,6 +60,8 @@ internal sealed class DesktopGameManager
         internal required bool NeedsRestore { get; init; }
         internal string State { get; set; } = "starting";
         internal string? Error { get; set; }
+        internal Process? FrameGamepad { get; init; }
+        internal string? FeatureAdmission { get; set; }
         internal ulong SubmittedPairs { get; set; }
         internal int EyeWidth { get; set; }
         internal int EyeHeight { get; set; }
@@ -290,6 +293,7 @@ internal sealed class DesktopGameManager
                 supported = player.Supported,
                 next_step = player.NextStep
             },
+            frame_gamepad_available = found.AppId.HasValue && options.VrRuntime == "openvr" && FrameGamepadStart(steamRoot, found.AppId.Value.ToString(CultureInfo.InvariantCulture)) != null,
             payload_available = payloadPath != null,
             payload_folder = payloadPath == null ? null : Path.GetFileName(payloadPath),
             steam_vr_enabled = receipt != null,
@@ -424,6 +428,31 @@ internal sealed class DesktopGameManager
         };
     }
 
+    static ProcessStartInfo? FrameGamepadStart(string? steamRoot, string appId)
+    {
+        if (steamRoot == null || !OperatingSystem.IsLinux()) return null;
+        string folder = Path.Join(AppContext.BaseDirectory, "bin", "steam-frame-gamepad");
+        string exe = Path.Join(folder, "ugevr-frame-gamepad");
+        string manifest = Path.Join(folder, "actions.json");
+        string library = Path.Join(steamRoot, "steamapps", "common", "SteamVR", "bin", "linux64");
+        if (!File.Exists(exe) || !File.Exists(manifest) || !File.Exists(Path.Join(folder, "frame.json")) ||
+            !File.Exists(Path.Join(library, "libopenvr_api.so"))) return null;
+        var start = new ProcessStartInfo(exe) { UseShellExecute = false, ArgumentList = { manifest, appId } };
+        start.Environment["LD_LIBRARY_PATH"] = library;
+        return start;
+    }
+
+    static void StopFrameGamepad(Process? pad)
+    {
+        if (pad == null) return;
+        using (pad)
+        {
+            try { if (!pad.HasExited) pad.Kill(); }
+            catch (InvalidOperationException) { }
+            catch (System.ComponentModel.Win32Exception e) { Console.Error.WriteLine(e.Message); }
+        }
+    }
+
     internal object LaunchDirect(string gameId, ProtonGameOptions options)
     {
         if (!OperatingSystem.IsLinux())
@@ -447,6 +476,10 @@ internal sealed class DesktopGameManager
         string sessionDir = Path.Combine(SessionsRoot, runId);
         Directory.CreateDirectory(sessionDir);
 
+        Process? pad = null;
+        var gamepadStart = !options.FrameGamepad ? null :
+            (options.VrRuntime == "openvr" && found.AppId.HasValue ? FrameGamepadStart(steamRoot, appId) : null)
+            ?? throw new IOException("The Frame gamepad needs a Steam game, OpenVR and the Linux SteamVR helper.");
         var existingInstall = ReadInstallReceipt(gameId);
         bool needsRestore = existingInstall == null;
         string gameRoot = Path.GetDirectoryName(found.Executable)!;
@@ -461,7 +494,7 @@ internal sealed class DesktopGameManager
         {
             bool isIl2Cpp = player.Backend == "il2cpp";
             string scale = string.IsNullOrWhiteSpace(options.RenderScale)
-                ? (isIl2Cpp ? "auto" : "0.5")
+                ? (isIl2Cpp ? "auto" : "")
                 : options.RenderScale;
             var sessionFields = new Dictionary<string, string>
             {
@@ -492,9 +525,10 @@ internal sealed class DesktopGameManager
                 optionArgs.AddRange(["--fex-tso-enabled", options.FexTsoEnabled.Value ? "true" : "false"]);
 
             Directory.CreateDirectory(compatData);
-            if (options.VrRuntime == "openvr")
-                SteamOsBridge.ApplyDesktopProfile(sessionFields, new ProfileStore(ProfilesRoot, gameId), found.Executable);
+            SteamOsBridge.ApplyDesktopProfile(sessionFields, new ProfileStore(ProfilesRoot, gameId), found.Executable);
             var startInfo = SteamOsBridge.BuildProtonStart(optionArgs.ToArray(), found.Executable, appId, compatData, sessionDir, sessionFields, hostArch);
+            if (gamepadStart != null)
+                pad = Process.Start(gamepadStart) ?? throw new IOException("Could not start the Steam Frame gamepad.");
             var process = Process.Start(startInfo) ?? throw new IOException("Could not start Steam Linux Runtime / Proton.");
 
             var session = new ActiveSteamOsSession
@@ -511,6 +545,7 @@ internal sealed class DesktopGameManager
                 Architecture = player.Architecture,
                 SessionFields = sessionFields,
                 Process = process,
+                FrameGamepad = pad,
                 NeedsRestore = needsRestore
             };
             lock (sessionGate) { activeSession = session; }
@@ -519,6 +554,7 @@ internal sealed class DesktopGameManager
         }
         catch
         {
+            StopFrameGamepad(pad);
             if (needsRestore && File.Exists(Path.Combine(sessionDir, "deployment-receipt.yaml")))
             {
                 try { SteamOsBridge.RestorePayload(gameRoot, sessionDir); }
@@ -543,6 +579,8 @@ internal sealed class DesktopGameManager
                         session.EngineReady = status.GetValueOrDefault("engine_ready") == "true";
                         session.RuntimeReady = status.GetValueOrDefault("runtime_ready") == "true";
                         session.RenderingActive = status.GetValueOrDefault("rendering_active") == "true";
+                        session.FeatureAdmission = status.GetValueOrDefault("feature_admission");
+                        session.Error = status.GetValueOrDefault("last_error");
                         if (pairs > 0)
                         {
                             session.SubmittedPairs = pairs;
@@ -562,6 +600,7 @@ internal sealed class DesktopGameManager
         }
         finally
         {
+            StopFrameGamepad(session.FrameGamepad);
             if (session.NeedsRestore && !session.Restored && File.Exists(Path.Combine(session.SessionDirectory, "deployment-receipt.yaml")))
             {
                 try
@@ -599,10 +638,12 @@ internal sealed class DesktopGameManager
                 runtime_ready = activeSession.RuntimeReady,
                 rendering_active = activeSession.RenderingActive,
                 submitted_pairs = activeSession.SubmittedPairs,
+                feature_admission = activeSession.FeatureAdmission,
                 eye_width = activeSession.EyeWidth,
                 eye_height = activeSession.EyeHeight,
                 restored = activeSession.Restored,
-                error = activeSession.Error
+                error = alive && activeSession.FrameGamepad is { HasExited: true } && string.IsNullOrEmpty(activeSession.Error)
+                    ? "Frame gamepad stopped. Check SteamVR and /dev/uinput access." : activeSession.Error
             };
         }
     }

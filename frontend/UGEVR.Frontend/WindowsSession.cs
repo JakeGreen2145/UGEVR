@@ -161,6 +161,7 @@ internal static partial class Program
             {
                 active = true, game_name = session.Game.Name, game_id = session.Game.GameId, run_id = session.Target.Run,
                 state = view.GetValueOrDefault("state"), submitted_pairs = rendered ? pairs : 0,
+                feature_admission = view.GetValueOrDefault("feature_admission"),
                 error = view.GetValueOrDefault("last_error"), revision, resume, recover,
                 can_change = recover || status.CanChange(revision, resume),
                 can_stop = status.Owned && view.GetValueOrDefault("process_identity") == "matched" &&

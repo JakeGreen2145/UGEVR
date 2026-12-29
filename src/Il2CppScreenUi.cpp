@@ -28,6 +28,20 @@ ScreenUi::Rect ScreenUi::Project(const Il2CppMat4& view, const Il2CppMat4& proje
     return {left,top,width,height};
 }
 
+bool ScreenUi::Mode(Object* root, int mode) {
+    if (setMode) return m.Set(setMode,root,&mode);
+    if (!writeMode) return false;
+    writeMode(root,mode);
+    return true;
+}
+
+bool ScreenUi::Distance(Object* root, float distanceValue) {
+    if (setDistance) return m.Set(setDistance,root,&distanceValue);
+    if (!writePlane) return false;
+    writePlane(root,distanceValue);
+    return true;
+}
+
 bool ScreenUi::Capture(const Il2CppCameraDiscoverySnapshot& snapshot, const UgevrIl2CppFrameDescC& frame,
                        const Il2CppMat4& headView, float units) {
     End();
@@ -41,12 +55,20 @@ bool ScreenUi::Capture(const Il2CppCameraDiscoverySnapshot& snapshot, const Ugev
     auto getMode = m.Find("Canvas","get_renderMode");
     auto getCamera = m.Find("Canvas","get_worldCamera");
     auto getDistance = m.Find("Canvas","get_planeDistance");
+    // Some IL2CPP builds retain the canvas getters but strip their C#
+    // setters. Only legacy icalls accept a managed object directly.
+    auto resolve = exports.resolve_icall;
+    if (resolve && snapshot.abiMode == Il2CppCameraAbiMode::Direct2018To2023) {
+        if (!getDistance) readPlane = reinterpret_cast<decltype(readPlane)>(resolve("UnityEngine.Canvas::get_planeDistance"));
+        if (!writePlane) writePlane = reinterpret_cast<decltype(writePlane)>(resolve("UnityEngine.Canvas::set_planeDistance"));
+        if (!writeMode) writeMode = reinterpret_cast<decltype(writeMode)>(resolve("UnityEngine.Canvas::set_renderMode"));
+    }
     auto active = m.Find("Behaviour","get_isActiveAndEnabled");
     auto getObject = m.Find("Component","get_gameObject");
     auto layer = m.Find("GameObject","get_layer");
     size_t count = 0;
     int mask = 0;
-    if (exports.array_length && find && canvasType && getRoot && getMode && getCamera && getDistance && active) {
+    if (exports.array_length && find && canvasType && getRoot && getMode && getCamera && (getDistance || readPlane) && active) {
         roots = ScopedIl2CppGcHandle(api, m.Get(find, nullptr, canvasType));
         if (auto array = roots.Target()) {
             auto n = exports.array_length(reinterpret_cast<Il2CppArray*>(array));
@@ -58,7 +80,9 @@ bool ScreenUi::Capture(const Il2CppCameraDiscoverySnapshot& snapshot, const Ugev
                 int index{};
                 if (!item.root || !m.Read(getRoot,item.root,root) || !m.Read(active,item.root,live) ||
                     !m.Read(getMode,item.root,item.mode) || !Eligible(item.mode,root,live) ||
-                    !m.Read(getDistance,item.root,item.distance) || !m.Call(getCamera,item.root,nullptr,&item.camera)) continue;
+                    !m.Call(getCamera,item.root,nullptr,&item.camera)) continue;
+                if (!getDistance) item.distance = readPlane(item.root);
+                else if (!m.Read(getDistance,item.root,item.distance)) continue;
                 auto object = m.Get(getObject,item.root);
                 if (!object || !m.Read(layer,object,index) || index < 0 || index > 31) continue;
                 mask |= static_cast<int>(1u << index);
@@ -68,14 +92,9 @@ bool ScreenUi::Capture(const Il2CppCameraDiscoverySnapshot& snapshot, const Ugev
     }
     Object* camera{};
     for (const auto& info : snapshot.cameras)
-        if (Dedicated(info) && (info.cullingMask & mask) == mask) { camera = info.managedObject; break; }
+        if (info.managedObject != frame.overrideCamera && Dedicated(info) && (info.cullingMask & mask) == mask) { camera = info.managedObject; break; }
     if (!camera && !count) return false;
 
-    auto temporary = m.Find("RenderTexture","GetTemporary",3,"Int32");
-    release = m.Find("RenderTexture","ReleaseTemporary",1);
-    getActive = m.Find("RenderTexture","get_active");
-    setActive = m.Find("RenderTexture","set_active",1);
-    getTarget = m.Find("Camera","get_targetTexture");
     auto setTarget = m.Find("Camera","set_targetTexture",1);
     auto getClear = m.Find("Camera","get_clearFlags");
     auto setClear = m.Find("Camera","set_clearFlags",1);
@@ -86,13 +105,9 @@ bool ScreenUi::Capture(const Il2CppCameraDiscoverySnapshot& snapshot, const Ugev
     setCamera = m.Find("Canvas","set_worldCamera",1);
     setDistance = m.Find("Canvas","set_planeDistance",1);
     force = m.Find("Canvas","ForceUpdateCanvases");
-    push = m.Find("GL","PushMatrix");
-    pop = m.Find("GL","PopMatrix");
-    pixel = m.Find("GL","LoadPixelMatrix",4);
-    draw = m.Find("Graphics","DrawTexture",2,"Rect");
-    if (!temporary || !release || !getActive || !setActive || !getTarget || !setTarget ||
-        !getClear || !setClear || !getBackground || !setBackground || !render ||
-        !push || !pop || !pixel || !draw || (count && (!force || !setMode || !setCamera || !setDistance))) return false;
+    if (!BindComposition() || !setTarget || !getClear || !setClear || !getBackground || !setBackground || !render ||
+        (!pixel && !CanProject()) ||
+        (count && (!force || (!setMode && !writeMode) || !setCamera || (!setDistance && !writePlane)))) return false;
     int w{}, h{}, depth = 24;
     if (!m.Read(m.Find("Screen","get_width"),nullptr,w) || !m.Read(m.Find("Screen","get_height"),nullptr,h) ||
         w <= 0 || h <= 0 || w > 8192 || h > 8192) return false;
@@ -139,21 +154,79 @@ bool ScreenUi::Capture(const Il2CppCameraDiscoverySnapshot& snapshot, const Ugev
     float plane = 1;
     while (ok && changed < count) {
         auto root = saved[changed++].root;
-        ok = m.Set(setMode,root,&screenCamera) && m.Set(setCamera,root,camera) && m.Set(setDistance,root,&plane);
+        ok = Mode(root,screenCamera) && m.Set(setCamera,root,camera) && Distance(root,plane);
     }
     ok = ok && (!count || m.Call(force)) && m.Call(render,camera);
     m.Set(setBackground,camera,background);
     m.Set(setClear,camera,&clear);
     m.Set(setTarget,camera,oldTarget);
     if (!ok) { End(); return false; }
-    if (follow || !anchor.m[15]) anchor = view::InverseRigid(headView);
-    auto aspect = static_cast<float>(w)/h;
+    if (follow || !fallbackAnchor.m[15]) fallbackAnchor = view::InverseRigid(headView);
+    uiAspect = static_cast<float>(w)/h;
     for (int i = 0; i < 2; ++i) {
         const auto& v = i ? frame.rightWorldToCameraMatrix : frame.leftWorldToCameraMatrix;
         const auto& p = i ? frame.rightProjectionMatrix : frame.leftProjectionMatrix;
-        rects[i] = Project(view::Product(v,anchor),p,width*units,distance*units,aspect,frame.width,frame.height);
+        rects[i] = Project(view::Product(v,fallbackAnchor),p,width*units,distance*units,uiAspect,frame.width,frame.height);
     }
     return true;
+}
+
+bool ScreenUi::BindComposition() {
+    if (bound) return true;
+    temporary = m.Find("RenderTexture","GetTemporary",3,"Int32");
+    release = m.Find("RenderTexture","ReleaseTemporary",1);
+    getActive = m.Find("RenderTexture","get_active");
+    setActive = m.Find("RenderTexture","set_active",1);
+    getTarget = m.Find("Camera","get_targetTexture");
+    push = m.Find("GL","PushMatrix");
+    pop = m.Find("GL","PopMatrix");
+    pixel = m.Find("GL","LoadPixelMatrix",4);
+    draw = m.Find("Graphics","DrawTexture",2,"Rect");
+    if (!draw) draw = m.Find("Graphics","DrawTexture",8,"Rect","Color");
+    identity = m.Find("GL","LoadIdentity");
+    if (!identity) modelView = m.Find("GL","set_modelview",1);
+    projection = m.Find("GL","LoadProjectionMatrix",1);
+    bound = temporary && release && getActive && setActive && getTarget && push && pop && draw;
+    return bound;
+}
+
+bool ScreenUi::ResetModelView() {
+    if (identity) return m.Call(identity);
+    // Some players strip LoadIdentity but retain the managed GL.modelview
+    // setter. Both operate on the matrix stack bracketed by Push/PopMatrix.
+    Il2CppMat4 value{{1,0,0,0, 0,1,0,0, 0,0,1,0, 0,0,0,1}};
+    return m.Set(modelView,nullptr,&value);
+}
+
+bool ScreenUi::Prepare(const Portal& window, const Tracking& t, bool captured) {
+    portal = window.enabled;
+    capturedUi = captured;
+    composed = 0;
+    if (!portal && !captured) return false;
+    // Scene composition is independent of canvas availability.
+    if (!BindComposition()) return false;
+    projected = CanProject();
+    if (portal) {
+        if (!blit) blit = m.Find("Graphics","Blit",2,"Texture");
+        if (!clearTarget) clearTarget = m.Find("GL","Clear",3);
+        if (!projected || !blit || !clearTarget || !m.unbox) return false;
+    }
+    if (!projected) return true;
+    if (!portal && (follow || !anchor.m[15])) anchor = t.head;
+    for (int i = 0; i < 2; ++i) {
+        panel[i] = Portal::Panel(t.eyes[i],portal ? window.viewer : anchor,t.bounds[i],
+            portal ? window.width : width,portal ? window.height : width/uiAspect,portal ? window.distance : distance);
+        if (!panel[i].IsFinite()) return false;
+    }
+    return true;
+}
+
+bool ScreenUi::Draw(Rect rect, Object* source) {
+    Rect uv{0,0,1,1};
+    int border = 0;
+    float tint[]{.5f,.5f,.5f,.5f}; // Unity's default DrawTexture modulation
+    void* args[]{&rect,source,&uv,&border,&border,&border,&border,tint};
+    return source && m.Call(draw,nullptr,args);
 }
 
 void __cdecl ScreenUi::Composite(void* user, void* camera, uint32_t eye, uint32_t after,
@@ -161,29 +234,51 @@ void __cdecl ScreenUi::Composite(void* user, void* camera, uint32_t eye, uint32_
     if (!after || eye > 1) return;
     auto& ui = *static_cast<ScreenUi*>(user);
     auto& m = ui.m;
-    auto& rect = ui.rects[eye];
     Object* previous{};
     auto target = m.Get(ui.getTarget,static_cast<Object*>(camera));
-    if (!target || !(rect.width > 0) || !m.Call(ui.getActive,nullptr,nullptr,&previous)) return;
-    int w{},h{};
-    if (!m.Read(m.Find("Texture","get_width"),target,w) || !m.Read(m.Find("Texture","get_height"),target,h)) return;
-    float zero{}, right = static_cast<float>(w), bottom = static_cast<float>(h);
-    void* coords[]{&zero,&right,&bottom,&zero};
-    void* args[]{&rect,ui.texture.Target()};
-    if (args[1] && m.Set(ui.setActive,nullptr,target) && m.Call(ui.push)) {
-        if (m.Call(ui.pixel,nullptr,coords)) m.Call(ui.draw,nullptr,args);
-        m.Call(ui.pop);
+    if (!target || !m.Call(ui.getActive,nullptr,nullptr,&previous)) return;
+    int w{},h{},depth{};
+    if (!m.Read(m.Find("Texture","get_width"),target,w) || !m.Read(m.Find("Texture","get_height"),target,h) ||
+        w <= 0 || h <= 0) return;
+    // Never sample the active eye while writing it. Copy the game image
+    // before clearing the surround, then draw the HUD on the same plane.
+    Object* scene{};
+    if (ui.portal) {
+        void* args[]{&w,&h,&depth};
+        if (!m.Call(ui.temporary,nullptr,args,&scene) || !scene) return;
     }
-    m.Set(ui.setActive,nullptr,previous);
+    void* copy[]{target,scene};
+    bool ok = !scene || m.Call(ui.blit,nullptr,copy);
+    if (ok && m.Set(ui.setActive,nullptr,target) && m.Call(ui.push)) {
+        if (ui.projected) {
+            ok = ui.ResetModelView() && m.Set(ui.projection,nullptr,&ui.panel[eye]);
+            if (scene) {
+                bool yes = true;
+                float black[]{0,0,0,1};
+                void* clear[]{&yes,&yes,black};
+                ok = ok && m.Call(ui.clearTarget,nullptr,clear) && ui.Draw({0,0,1,1},scene);
+            }
+            if (ui.capturedUi) ok = ok && ui.Draw({0,0,1,1},ui.texture.Target());
+        } else {
+            float zero{}, right = static_cast<float>(w), bottom = static_cast<float>(h);
+            void* coords[]{&zero,&right,&bottom,&zero};
+            ok = ui.rects[eye].width > 0 && m.Call(ui.pixel,nullptr,coords) &&
+                ui.Draw(ui.rects[eye],ui.texture.Target());
+        }
+        ok = m.Call(ui.pop) && ok;
+    } else ok = false;
+    ok = m.Set(ui.setActive,nullptr,previous) && ok;
+    if (scene) ok = m.Set(ui.release,nullptr,scene) && ok;
+    if (ok) ui.composed |= 1u << eye;
 }
 
 void ScreenUi::End() {
     const bool update = changed != 0;
     while (changed) {
         auto& item = saved[--changed];
-        m.Set(setDistance,item.root,&item.distance);
+        Distance(item.root,item.distance);
         m.Set(setCamera,item.root,item.camera);
-        m.Set(setMode,item.root,&item.mode);
+        Mode(item.root,item.mode);
     }
     if (update) m.Call(force);
     if (auto rt = texture.Target()) m.Set(release,nullptr,rt);

@@ -34,6 +34,56 @@ namespace UnityEngine
 
 internal static class DesktopRenderSuppressionChecks
 {
+    internal static void PortalStack(Action<bool,string> check)
+    {
+        var previous = GraphicsSettings.currentRenderPipeline;
+        try
+        {
+            var asset = GraphicsSettings.currentRenderPipeline = new UniversalRenderPipelineAsset();
+            var scene = Live();
+            scene.transform.rotation = new Quaternion(0, 0, 0, 1);
+            var child = Live();
+            child.nearClipPlane = .05f;
+            child.farClipPlane = 5;
+            child.depth = 1;
+            child.clearFlags = CameraClearFlags.Depth;
+            child.cullingMask = 32;
+            child.transform.parent = scene.transform;
+            child.transform.localRotation = new Quaternion(0, 0, 0, 1);
+            var data = new UrpData();
+            data.cameraStack.Add(child);
+            scene.AttachedComponents = new Component[] { data };
+            child.AttachedComponents = new Component[] { new UrpData { renderType = CameraRole.Overlay } };
+            using var urp = new UniversalCameraPass(typeof(UrpData).AssemblyQualifiedName,
+                asset.GetType().FullName, typeof(PipelineEvents));
+            var target = new RenderTexture();
+            var portal = new PortalModeHost(2, 1, 2, false);
+            var head = new RigidPose(default, Orientation.Identity);
+            portal.Track(head, 1);
+            int draws = 0;
+            scene.RenderAction = () =>
+            {
+                check(child.targetTexture == target && scene.targetTexture == target &&
+                    Math.Abs(child.projectionMatrix[0, 2] - scene.projectionMatrix[0, 2]) < 1e-6 &&
+                    child.projectionMatrix[2, 3] != scene.projectionMatrix[2, 3],
+                    "Portal URP overlay uses the off-axis parent view and its own clips");
+                PipelineEvents.Draw(scene);
+                PipelineEvents.Draw(child);
+                ++draws;
+            };
+            for (int i = 0; i < 2; ++i)
+            {
+                var offset = new RigidPose(new Position(i == 0 ? -.03 : .03, 0, 0), Orientation.Identity);
+                check(portal.TryEye(head, offset, .1, 100, out var eye), "Portal stack eye exists");
+                portal.RenderEye(scene, target, eye, 1, CameraCurrentScope.Disabled, i, urp, asset, child);
+                check(scene.targetTexture == null && child.targetTexture == null && child.AutomaticView,
+                    "Portal URP restores both cameras between eyes");
+            }
+            check(draws == 2, "Portal URP draws each eye once");
+        }
+        finally { GraphicsSettings.currentRenderPipeline = previous; }
+    }
+
     static Camera Live()
     {
         var camera=new Camera {enabled=true,cullingMask=27,clearFlags=CameraClearFlags.Skybox};

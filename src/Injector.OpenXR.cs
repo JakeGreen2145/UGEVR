@@ -18,6 +18,9 @@ public partial class Injector
     static OpenXRBuiltInOwner retainedXR;
 #endif
     partial void SelectFrameRuntime();
+    partial void BindOpenXrPortal(ref DepthSettings depth);
+    partial void StartOpenXrPortal();
+    partial void StopPredictedPortal();
     partial void BindOpenXrPipeline(ref IOpenXRSrpEyes pipeline, ref EyeClipLimits clips);
     partial void InitializeOpenXrHdrpProfile(IOpenXRSrpEyes pipeline, bool preserveMotionVectors);
     partial void RestoreOpenXrHdrpSessionQuality();
@@ -128,6 +131,8 @@ public partial class Injector
         BindPoseHost();
         IOpenXRSrpEyes pipeline = null;
         var clips = default(EyeClipLimits);
+        var depth = resolved.Route.Depth;
+        BindOpenXrPortal(ref depth);
         BindOpenXrPipeline(ref pipeline, ref clips);
         BindStandalonePresentation();
 #if UGEVR_OPENXR_DEPTH
@@ -135,7 +140,7 @@ public partial class Injector
             OpenXRSpaceWarp.ConfigDescription).Value;
         var warpMode = resolved.ResolveSpaceWarp(configuredWarp, OpenXRBuiltInOwner.SupportsWarp(pipeline), SystemInfo.supportsMotionVectors);
         InitializeOpenXrHdrpProfile(pipeline, warpMode != OpenXrSpaceWarpMode.Off);
-        openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, resolved.Route.Depth, callbacks,
+        openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, depth, callbacks,
             resolved.SpaceWarpConfiguredMode, resolved.SpaceWarpUnavailableReason)
         {
             CoordinatorHost = srpCoordinator, BuiltInShadows = builtInShadowReuse, ClipLimits = clips
@@ -143,7 +148,7 @@ public partial class Injector
         Logger.LogInfo("OPENXR_SPACE_WARP_INIT " + openXR.ReadSpaceWarpDiagnostics().FormatSummary());
 #else
         InitializeOpenXrHdrpProfile(pipeline, false);
-        openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, resolved.Route.Depth, callbacks, false)
+        openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, depth, callbacks, false)
         {
             CoordinatorHost = srpCoordinator, BuiltInShadows = builtInShadowReuse, ClipLimits = clips
         };
@@ -463,6 +468,7 @@ public partial class Injector
 
     void StartOpenXRServices()
     {
+        StartOpenXrPortal();
         openXR.SelectTargets = SelectOpenXrTargets;
         openXR.SelectSubRect = SelectOpenXrSubRect;
         if (desktopSuppression != null) openXR.OnCameraRelease(desktopSuppression.Restore);
@@ -476,6 +482,7 @@ public partial class Injector
 
     void StopOpenXRServices(bool replacing)
     {
+        StopPredictedPortal();
         if (!replacing) FlushFrameTimeBaseline(System.Diagnostics.Stopwatch.GetTimestamp(), true);
         if (replacing) RestoreOpenXrHdrpSessionQuality();
         else DisposeOpenXrHdrpProfile();

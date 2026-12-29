@@ -1120,6 +1120,7 @@ public partial class Injector : BaseUnityPlugin
         if (!active || quitting)
         {
             portalMode?.Reset();
+            portalPauseReported = portalFrameCleared = false;
             SuspendAuthoringSessionCommands();
             ClosePoseHost();
         }
@@ -1283,7 +1284,7 @@ public partial class Injector : BaseUnityPlugin
     {
         if (!schedule.ReadSubmit(submission, out diag)) return false;
         session?.RecordEyeSubmission(generation, frameId, diag.Status, diag.LeftSubmitError, diag.RightSubmitError);
-        if (diag.Status==BridgeSpatialUpscaleFailed) return true;
+        if (diag.Status==BridgeSpatialUpscaleFailed || PortalFocusLost(diag)) return true;
         if (diag.Status!=0) throw new InvalidOperationException("Native bridge rejected submit: "+diag.Status);
         if (diag.LeftSubmitError!=0 || diag.RightSubmitError!=0)
             throw new InvalidOperationException("OpenVR submit failed: "+diag.LeftSubmitError+","+diag.RightSubmitError);
@@ -1296,6 +1297,15 @@ public partial class Injector : BaseUnityPlugin
         {
             NativeFrameDiagnostics diag;
             if (!TryReadCompletedSubmit(out diag)) { CheckPhaseTimeout(); return; }
+            if (PortalFocusLost(diag))
+            {
+                // Even a one-eye rejection consumes this wait. Never retry that
+                // pair or claim the prefetched pose of a failed submission.
+                submission.Discard();
+                schedule.AbortSubmit();
+                SuspendOpenVrPortal("submit_focus");
+                return;
+            }
             if (diag.Status==BridgeSpatialUpscaleFailed)
             {
                 Logger.LogWarning("VR_DYNRES_UPSCALER native CAS upscale failed on render thread; discarding pair and resuming with Bilinear");
@@ -1414,6 +1424,15 @@ public partial class Injector : BaseUnityPlugin
         bool poseAcknowledged = schedule.PollPose(poseCompletionWaitMs, Time.frameCount, flushPose, out var poseDiag);
         int waitError = poseDiag.PoseWaitError;
         int poseBridgeStatus = poseDiag.Status;
+        if (portalMode != null && poseAcknowledged &&
+            ((waitError == (int)EVRCompositorError.DoNotHaveFocus && poseBridgeStatus == waitError) ||
+             (waitError == 0 && (poseBridgeStatus == 0 || poseBridgeStatus == (int)NativePoseCallbackStatus.InvalidPose) &&
+                PortalCovered())))
+        {
+            if (tracking.Recovering) tracking.Reset();
+            SuspendOpenVrPortal("dashboard_or_focus");
+            return false;
+        }
         var disposition=tracking.Observe(poseAcknowledged,waitError,(NativePoseCallbackStatus)poseBridgeStatus,Time.realtimeSinceStartup);
         if (disposition==PoseCallbackDisposition.AwaitCallback) { CheckPhaseTimeout(); return false; }
         if (disposition==PoseCallbackDisposition.RetryPose || disposition==PoseCallbackDisposition.PauseTracking)
@@ -1436,14 +1455,22 @@ public partial class Injector : BaseUnityPlugin
             pairTiming.RenderUnityFrame=Time.frameCount;
         }
         var poseResult=compositor.GetLastPoses(poses,gamePoses);
+        if (portalMode != null && poseResult == EVRCompositorError.DoNotHaveFocus)
+        {
+            SuspendOpenVrPortal("pose_focus");
+            return false;
+        }
         if (poseResult!=EVRCompositorError.None) throw new InvalidOperationException("OpenVR GetLastPoses failed: "+poseResult);
         var hmd=poses[OpenVR.k_unTrackedDeviceIndex_Hmd];
-        if (!hmd.bPoseIsValid || !hmd.bDeviceIsConnected)
+        if (!hmd.bPoseIsValid || !hmd.bDeviceIsConnected ||
+            (portalMode != null && (hmd.eTrackingResult != ETrackingResult.Running_OK ||
+                !PortalOpenVrTracking.Valid(hmd.mDeviceToAbsoluteTracking))))
         {
             HandleTrackingInterruption(tracking.Observe(true,0,NativePoseCallbackStatus.InvalidPose,Time.realtimeSinceStartup)); return false;
         }
         head=StereoOptics.Pose(hmd.mDeviceToAbsoluteTracking);
         tracking.ConfirmValidPose(); ClearTrackingDiagnostic();
+        if (portalMode != null && !AcceptOpenVrPortal(head)) return false;
         if (enablePoseHost)
         {
             if (PoseHost == null) PoseHost = new OpenVrPoseHost();
@@ -1514,7 +1541,7 @@ public partial class Injector : BaseUnityPlugin
         OverlayCanvasScope overlays=null;
         try
         {
-            if (captureHud) overlays=new OverlayCanvasScope(camera,unitsPerMeter,overlaySettings.OverlayPlaneMeters,overlaySettings.IncludeOverlayLayers,overlaySettings.OverlayWidthMeters,captureLayoutInputs,layoutInputRootRectIds,capture.Admission.CaptureNativeUiState,nativeUiRendererLimit,overlaySettings.PanelClipping,null,captureUiGraphicDetails,rectBuffer,depthSliceOnly:overlaySettings.DepthSlice,screenCameraCanvases:overlaySettings.CaptureScreenCameraCanvases);
+            if (captureHud) overlays=new OverlayCanvasScope(camera,unitsPerMeter,overlaySettings.OverlayPlaneMeters,overlaySettings.IncludeOverlayLayers,overlaySettings.OverlayWidthMeters,captureLayoutInputs,layoutInputRootRectIds,capture.Admission.CaptureNativeUiState,nativeUiRendererLimit,overlaySettings.PanelClipping,null,captureUiGraphicDetails,rectBuffer,depthSliceOnly:UseOverlayDepthSlice,screenCameraCanvases:overlaySettings.CaptureScreenCameraCanvases);
         }
         catch (InvalidOperationException error) when (automaticHud) { RefuseAutomaticHud(error); }
         if(measurePair) pairTiming.InventoryTicks=Stopwatch.GetTimestamp()-inventoryStart;
@@ -1523,7 +1550,9 @@ public partial class Injector : BaseUnityPlugin
         if(measurePair && overlays!=null) pairTiming.Overlay=overlays.WallTiming;
         if(overlays!=null) overlays.SetDesktopLayoutFlush(desktopFlush);
         SetOverlayPresentation(overlays,anchor,head,selection);
-        if (overlays!=null && overlays.HasUi && overlaySettings.OverlayAfterImageEffects)
+        if (overlays!=null && overlays.HasUi &&
+            overlaySettings.NeedsOverlayCamera(resolved.Pipeline.Kind == RenderPipelineKind.Universal, FixedPanel,
+                viewport != null && viewport.Stacked, overlays.OverlayLayerMask & ~overlays.OriginalMask))
         {
             if(overlayCamera==null)
             {
@@ -1532,7 +1561,7 @@ public partial class Injector : BaseUnityPlugin
             }
             try
             {
-                if(overlaySettings.DepthSlice) overlays.UseDepthSlice(overlayCamera);
+                if(UseOverlayDepthSlice) overlays.UseDepthSlice(overlayCamera);
                 else overlays.UseAfterEffectsCamera(overlayCamera,overlaySettings.OverlayIsolationLayer,overlaySettings.OverlaySceneScanLimit);
             }
             catch(OverlayLayerSelectionException selectionError)
@@ -1721,6 +1750,7 @@ public partial class Injector : BaseUnityPlugin
 
     void HandleTrackingInterruption(PoseCallbackDisposition disposition)
     {
+        portalMode?.Tracking.Pause();
         RestoreStereoCamera();
         frameHud?.Hide();
         builtInFrameHud?.Hide();
@@ -1902,18 +1932,22 @@ public partial class Injector : BaseUnityPlugin
     }
     Camera SelectCamera()
     {
-        if(viewport!=null) return viewport.Find();
+        if(viewport!=null)
+        {
+            viewport.AllowOrthographic = portalMode != null;
+            return viewport.Find();
+        }
         Camera camera=Camera.main;
         bool allowOffscreenMain=!openXRRequested;
         if (cameras!=null && cameras.MatchesSelectedMain(camera,allowOffscreenMain)) return camera;
-        if (CameraLifetime.PreferredMain(camera) || (allowOffscreenMain && CameraLifetime.OffscreenSceneMain(camera))) return camera;
+        if (CameraLifetime.PreferredMain(camera, portalMode != null) || (allowOffscreenMain && CameraLifetime.OffscreenSceneMain(camera))) return camera;
         int count=Camera.allCamerasCount;
         if (count<=0) return null;
         if (count>fallbackCameras.Length) fallbackCameras=new Camera[count];
         try
         {
             count=Camera.GetAllCameras(fallbackCameras);
-            return CameraLifetime.Fallback(fallbackCameras,count);
+            return CameraLifetime.Fallback(fallbackCameras,count, portalMode != null);
         }
         finally { Array.Clear(fallbackCameras,0,fallbackCameras.Length); }
     }

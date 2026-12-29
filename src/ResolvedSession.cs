@@ -179,11 +179,12 @@ namespace Ugevr
             return id;
         }
 
+        bool portalEnabled;
         internal bool PortalRequested(bool configured)
         {
             bool requested = portalMode == null ? configured : portalMode == "1";
-            if (requested && Route.Name == SessionRoute.OpenVr) return true;
-            return Record(SessionFeature.Portal, requested, false, "requires_openvr");
+            portalEnabled = requested;
+            return requested || Record(SessionFeature.Portal, false, false, "disabled_by_config");
         }
 
         internal PortalModeHost Portal(Func<string, float, float> bind, string lockMode)
@@ -201,10 +202,9 @@ namespace Ugevr
                 PortalModeSettings.ValidateLock(portalLock ?? lockMode) == PortalModeSettings.RecenterOnCommand);
         }
 
-        internal bool AllowPortal(bool builtIn, bool stacked, bool shader)
+        internal bool AllowPortal(bool shader)
         {
-            return Record(SessionFeature.Portal, true, Route.Name == SessionRoute.OpenVr && builtIn && !stacked && shader,
-                !builtIn ? "requires_builtin" : stacked ? "camera_stack" : "shader_unavailable");
+            return Record(SessionFeature.Portal, true, shader, "shader_unavailable");
         }
 
         internal OpenXrSpaceWarpMode SpaceWarpConfiguredMode { get; private set; }
@@ -236,6 +236,7 @@ namespace Ugevr
             bool requested = requestedMode != OpenXrSpaceWarpMode.Off;
             string refusal = !requested ? "disabled_by_config" :
                 Route.Name != SessionRoute.OpenXr ? "unsupported_route" :
+                portalEnabled ? "portal_color_only" :
                 !supportedPipeline ? "unsupported_pipeline" :
                 !motionVectors ? motionRefusal : null;
             bool admitted = Record(SessionFeature.SpaceWarp, requested, refusal == null, refusal);

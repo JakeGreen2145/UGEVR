@@ -205,6 +205,7 @@ namespace Ugevr
         bool stopping, busy;
         internal ulong Revision { get; private set; }
         internal SrpCoordinatorRuntimeHost CoordinatorHost { get; set; }
+        internal OpenXRPredictedCamera.PortalDraw Portal { get; set; }
         internal Func<int, int, EyeTargetSet> SelectTargets { get; set; }
 
         internal V5CameraBinding(V5RenderTransport transport, UnityEngine.Camera desktop, Func<bool> owned,
@@ -237,7 +238,7 @@ namespace Ugevr
             if (width != transport.AllocatedWidth || height != transport.AllocatedHeight)
                 throw new InvalidOperationException("V5 managed and native eye dimensions disagree.");
             eyes = new V5StereoCamera(desktop, left, right, Revision, new TrackingOrigin(), 1, transport,
-                delegate { return owned() && SameMode(); }, transport.Resolve4x)
+                delegate { return owned() && SameMode(); }, transport.Resolve4x, Portal)
             {
                 CoordinatorHost = CoordinatorHost,
                 SelectTargets = SelectTargets

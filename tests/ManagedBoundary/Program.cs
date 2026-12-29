@@ -143,6 +143,12 @@ class Program
             Console.WriteLine("Screen-camera HUD checks passed: " + checks);
             return;
         }
+        if (args.Length == 1 && args[0] == "--openvr-frame-schedule")
+        {
+            RunSuites("OpenVrFrameSchedule");
+            Console.WriteLine("OpenVR schedule checks passed: " + checks);
+            return;
+        }
         if (args.Length == 1 && args[0] == "--overlay-presentation")
         {
             OverlayPresentationChecks.Run(Assert);

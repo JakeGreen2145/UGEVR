@@ -48,29 +48,35 @@ namespace Ugevr
     // tracking space. Only overlays supply a separate depth attachment.
     internal static class StereoQuad
     {
-        public static bool Supported
+        // SRP players frequently strip the legacy Unlit shader. Unity's built-in
+        // copy pass samples _MainTex with the supplied UVs and does not blend
+        // the source alpha, which may be zero after SRP post-processing.
+        static Shader FindTextureShader()
         {
-            get
-            {
-                var shader = Shader.Find("Unlit/Texture");
-                return shader && shader.isSupported;
-            }
+            var shader = Shader.Find("Unlit/Texture");
+            if (shader && shader.isSupported) return shader;
+            shader = Shader.Find("Hidden/BlitCopy");
+            if (shader && shader.isSupported) return shader;
+            shader = Shader.Find("Hidden/Internal-GUITexture");
+            return shader && shader.isSupported ? shader : null;
         }
+
+        public static bool Supported { get { return FindTextureShader() != null; } }
 
         internal static Material CreateMaterial()
         {
-            var shader = Shader.Find("Unlit/Texture");
-            if (!shader || !shader.isSupported) throw new InvalidOperationException("Stereo display requires Unlit/Texture.");
+            var shader = FindTextureShader();
+            if (!shader) throw new InvalidOperationException("Stereo display requires a supported texture shader.");
             return new Material(shader);
         }
 
         internal static void Draw(Material material, RenderTexture[] eyes, StereoOptics optics,
             RigidPose head, RigidPose anchor, double halfWidth, double halfHeight, RenderTexture overlayDepth,
-            RenderTexture rightSource = null)
+            RenderTexture rightSource = null, bool flipY = false)
         {
             using (new RenderTargetScope(pushMatrix: true))
             {
-                GL.invertCulling = false;
+                GL.invertCulling = flipY;
                 for (int i = 0; i < 2; ++i)
                 {
                     var target = eyes[i];
@@ -79,13 +85,13 @@ namespace Ugevr
                     GL.sRGBWrite = target.sRGB;
                     GL.Clear(true, !overlayDepth, Color.black);
                     if (i == 1 && rightSource) material.mainTexture = rightSource;
-                    DrawEye(material, optics[i], head, anchor, halfWidth, halfHeight);
+                    DrawEye(material, optics[i], head, anchor, halfWidth, halfHeight, flipY);
                 }
             }
         }
 
         static void DrawEye(Material material, StereoOptics.Eye eye, RigidPose head,
-            RigidPose anchor, double halfWidth, double halfHeight)
+            RigidPose anchor, double halfWidth, double halfHeight, bool flipY)
         {
             var offset = eye.EyeToHead;
             var inverse = (head.Rotation * offset.Rotation).Inverse();
@@ -95,7 +101,13 @@ namespace Ugevr
             var y = rotation.Rotate(new Position(0, halfHeight, 0));
             float far = (float)Math.Max(100, center.Z + Math.Abs(x.Z) + Math.Abs(y.Z) + 1);
             GL.modelview = Matrix4x4.identity;
-            GL.LoadProjectionMatrix(EyeCameraProjection.Projection(eye, .01f, far));
+            var projection = EyeCameraProjection.Projection(eye, .01f, far);
+            if (flipY)
+            {
+                projection[1, 1] *= -1;
+                projection[1, 2] *= -1;
+            }
+            GL.LoadProjectionMatrix(projection);
             if (!material.SetPass(0)) throw new InvalidOperationException("Stereo quad material pass unavailable.");
             GL.Begin(GL.QUADS);
             try

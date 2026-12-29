@@ -50,6 +50,7 @@ namespace Ugevr
         internal HiddenAreaMeshPass HiddenArea { get; set; }
         internal Func<int, int, EyeTargetSet> SelectTargets { get; set; }
         internal Func<EyeTargetSize> SelectSubRect { get; set; }
+        internal OpenXRPredictedCamera.PortalDraw Portal { get; set; }
         RenderTexture bootstrap, left, right;
         StereoHandles handles;
         bool active, requireFullCleanup;
@@ -232,7 +233,7 @@ namespace Ugevr
                 Host.Status status;
                 if (scheduler.Read(out status) && status.State == Host.Phase.Failed)
                     throw new Scheduler.HostFailed(status);
-                pumpToken = selection.Select(CameraLifetime.DesktopCandidate(candidate) ? candidate : null);
+                pumpToken = selection.Select(CameraLifetime.DesktopCandidate(candidate, Portal != null) ? candidate : null);
                 pumpScheduled = new OpenXRD3D11Handoff.Frame();
                 var pass = scheduler.Pump(recordOwnerEyes);
                 LastPass = pass;
@@ -314,6 +315,7 @@ namespace Ugevr
             {
                 eyes.CoordinatorHost = CoordinatorHost;
             }
+            eyes.Portal = Portal;
             eyes.SelectSubRect = SelectSubRect;
             eyes.ClipLimits = ClipLimits;
             eyes.VrsCamera = VrsCamera;
@@ -563,7 +565,7 @@ namespace Ugevr
         {
             return (OwnsSession == null || OwnsSession()) && selection.Valid(token) &&
                 ReferenceEquals(source, selection.Current) &&
-                CameraLifetime.DesktopCandidate(source) && (Pipeline == null ? ViewmodelPass.BuiltIn : Pipeline.Current) &&
+                CameraLifetime.DesktopCandidate(source, Portal != null) && (Pipeline == null ? ViewmodelPass.BuiltIn : Pipeline.Current) &&
                 (source.clearFlags == CameraClearFlags.Skybox || source.clearFlags == CameraClearFlags.SolidColor) &&
                 Ready(left, p) && Ready(right, p) && left != right &&
                 left.format == right.format && left.sRGB == right.sRGB;

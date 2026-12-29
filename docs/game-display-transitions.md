@@ -25,8 +25,8 @@ recenter and session commands retain their normal meaning.
 
 The flat path requires Built-in OpenVR on D3D11, a single perspective camera
 covering the desktop viewport, and the `Unlit/Texture` shader. It refuses
-stacked cameras, after-effects HUD passes, nondefault HUD presentation
-(`OverlayFollow` other than `HeadFollow` or `OverlayOpacity` other than 1),
+stacked cameras, after-effects HUD passes, live HUD placement overrides,
+`OverlayOpacity` other than 1,
 and stereo camera overrides
 listed in `SupportsFlatDisplay`. It does not consume stereo capture requests
 while active. The optional desktop spectator mirror continues using the
@@ -41,3 +41,22 @@ Run `dotnet run --project tests/ManagedBoundary -c Release -- --display-transiti
 to check the capture decision, one authored mono render, camera and HUD
 restoration after success and render failure, world-space UI preservation,
 and unchanged tracking calibration. The stand-ins do not render pixels.
+
+## Inspecting submitted images
+
+For a managed OpenVR session with `Diagnostics.CaptureImages` enabled,
+create an empty `capture-request` in the session's `UnityVR-evidence`
+directory. Wait for a new `capture-<frame>.json` before reading the
+corresponding `eye-0-<frame>.png` and `eye-1-<frame>.png`. Portal captures
+include the resolved window and its surround, the tracked head pose, window
+transform, configured dimensions, UI root count and session correlation.
+For camera and canvas diagnostics, add a `capture-portal-cameras` marker
+to the same evidence directory before requesting the pair.
+
+Ordinary stereo captures request compositor mirrors by default. Create
+the `capture-eyes-only` marker to read the resolved submission targets
+and skip the mirror request when the runtime does not implement it.
+Remove the marker to restore mirror capture.
+
+These images cover application output before headset composition, passthrough,
+stream compression and display processing. Check those stages on hardware.

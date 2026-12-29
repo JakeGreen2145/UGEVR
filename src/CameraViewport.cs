@@ -10,6 +10,7 @@ namespace Ugevr
         readonly int display;
         readonly Rect rect;
         readonly string sceneName,viewmodelName;
+        public bool AllowOrthographic { get; set; }
         public bool UniversalStack { get; set; }
         public Camera Viewmodel { get; private set; }
         public bool Stacked { get { return sceneName!=null; } }
@@ -77,7 +78,7 @@ namespace Ugevr
                 for(int i=0;i<count;++i)
                 {
                     Camera candidate=candidates[i];
-                    if(!CameraLifetime.DesktopCandidate(candidate) || candidate.targetDisplay!=display) continue;
+                    if(!CameraLifetime.DesktopCandidate(candidate, AllowOrthographic && !Stacked) || candidate.targetDisplay!=display) continue;
                     Rect r=candidate.rect;
                     if(r.x!=rect.x || r.y!=rect.y || r.width!=rect.width || r.height!=rect.height) continue;
                     if(Stacked && candidate.name==viewmodelName)

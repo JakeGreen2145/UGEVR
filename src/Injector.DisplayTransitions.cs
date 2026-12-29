@@ -37,7 +37,7 @@ public partial class Injector
         if (srpCamera != null || !ViewmodelPass.BuiltIn ||
             SystemInfo.graphicsDeviceType != GraphicsDeviceType.Direct3D11 ||
             !CameraLifetime.DesktopCandidate(camera) || (viewport != null && viewport.Stacked) ||
-            !DisplayTransitions.SupportsOverlayPresentation(quickHudPlacement ?? overlayPlacement) || overlaySettings.CaptureScreenCameraCanvases ||
+            !DisplayTransitions.SupportsOverlayPresentation(quickHudPlacement) || overlayOpacity != 1 || overlaySettings.CaptureScreenCameraCanvases ||
             overlaySettings.OverlayAfterImageEffects || baseMotion != null || useDesktopJitter ||
             refineEyeView || refineEyePosition || rootEye != null || useEyeCullingMatrix ||
             eyeClips.FarMeters > 0 || eyeClips.NearMeters > 0 || outerTaa != null ||
@@ -62,14 +62,13 @@ public partial class Injector
             }
         }
 
+        bool capturePortal = portal != null && capturesEnabled && session.Available &&
+            System.IO.File.Exists(captureRequestPath) && PortalWriterReady();
         var pair = new OpenVrFrame(this, selection);
         var optics = new StereoOptics(system);
         RestoreStereoCamera();
-        var pass = new PortalEyes { pair = pair, camera = camera, portal = portal };
-        portal?.Track(head, poseCommands.RecenterRevision);
-        float near = camera.nearClipPlane, far = camera.farClipPlane;
-        if (portal != null && (!portal.TryEye(head, optics[0].EyeToHead, near, far, out pass.left) ||
-                               !portal.TryEye(head, optics[1].EyeToHead, near, far, out pass.right)))
+        var pass = new PortalEyes { owner = this, output = eyes, pair = pair, camera = camera, portal = portal };
+        if (portal != null && !pass.Prepare(head, optics))
         {
             if (!DisplayCurrent(pair)) return true;
             ClearDisplay(eyes[0]);
@@ -77,9 +76,22 @@ public partial class Injector
         }
         else if (!CaptureDisplay(ref pass, optics, head, captureHud)) return true;
 
+        // Steam can take scene focus during either camera render.
+        if (portal != null && PortalCovered())
+        {
+            SuspendOpenVrPortal("dashboard_during_render");
+            return true;
+        }
         var untimed = default(StereoFrameWork);
-        if (TryQueueStereoPair(pair, optics, head, false, false, ref untimed))
+        if (TryQueueStereoPair(pair, optics, head, capturePortal, false, ref untimed))
+        {
+            if (capturePortal) CapturePortalOutput(head, portal, pass);
             PresentDesktop(pair.Generation, pair.Number);
+            if (portal != null && ReportDue())
+                Report("VR_FRAME portal=1 rendered=" + rendered + " submitted=" + submittedPairs +
+                    " frame=" + frameId + " generation=" + generation + " uiOverlayRoots=" + pass.hudRoots +
+                    " orthographic=" + (camera.orthographic ? 1 : 0));
+        }
         return true;
     }
 
@@ -90,14 +102,26 @@ public partial class Injector
     {
         var camera = pass.camera;
         var portal = pass.portal;
-        double aspect = portal == null ? (double)camera.pixelWidth / camera.pixelHeight : portal.Width / portal.Height;
-        FlatDisplayCapture.Fit(aspect, eyes[0].width, eyes[0].height, out int width, out int height);
+        var output = pass.output;
+        bool stereo = portal != null && !camera.orthographic;
+        double aspect = stereo ? portal.Width / portal.Height : (double)camera.pixelWidth / camera.pixelHeight;
+        int maxWidth = output[0].width, maxHeight = output[0].height;
+        if (portal != null)
+        {
+            var l = optics[0].Frustum(1, 100);
+            var r = optics[1].Frustum(1, 100);
+            maxWidth = FlatDisplayCapture.PortalExtent(maxWidth, portal.Width, portal.Distance,
+                Math.Min(l.Right - l.Left, r.Right - r.Left));
+            maxHeight = FlatDisplayCapture.PortalExtent(maxHeight, portal.Height, portal.Distance,
+                Math.Min(l.Top - l.Bottom, r.Top - r.Bottom));
+        }
+        FlatDisplayCapture.Fit(aspect, maxWidth, maxHeight, out int width, out int height);
         RenderTexture left = null, right = null;
         try
         {
             left = RenderTexture.GetTemporary(width, height, 24, RenderTextureFormat.ARGB32);
             ClearDisplay(left);
-            if (portal != null)
+            if (stereo)
             {
                 right = RenderTexture.GetTemporary(width, height, 24, RenderTextureFormat.ARGB32);
                 ClearDisplay(right);
@@ -110,10 +134,13 @@ public partial class Injector
             {
                 if (current.Conflict) throw new InvalidOperationException("Display camera context conflict: " + current.Outcome);
                 var desktop = new RigidPose(Position(camera.transform.position), Rotation(camera.transform.rotation));
-                pass.hud = captureHud ? new OverlayCanvasScope(camera, unitsPerMeter, overlaySettings.OverlayPlaneMeters,
-                    overlaySettings.IncludeOverlayLayers, overlaySettings.OverlayWidthMeters, false, null, false,
-                    NativeUiStateDiagnostics.DefaultRendererLimit, UiPanelClipping.None, null, false, rectBuffer) : null;
-                if (portal == null) FlatDisplayCapture.Render(camera, left, pass.hud, desktop, current);
+                try { pass.hud = captureHud ? CreateDisplayHud(camera, portal, rectBuffer) : null; }
+                catch (InvalidOperationException error) when (portal != null && automaticHud)
+                {
+                    RefuseAutomaticHud(error);
+                }
+                pass.hudRoots = pass.hud?.SelectedCount ?? 0;
+                if (!stereo) FlatDisplayCapture.Render(camera, left, pass.hud, desktop, current);
                 else
                 {
                     rendered = pass.Render(left, right, desktop);
@@ -122,17 +149,26 @@ public partial class Injector
                 }
             }
             if (current.Conflict) throw new InvalidOperationException("Display camera context conflict: " + current.Outcome);
-            if (!rendered && pass.pair.Running) schedule.DropPose();
-            if (!rendered || !DisplayCurrent(pass.pair))
+            if (pass.predicted != null)
+            {
+                if (!rendered || !pass.Current) return false;
+            }
+            else if (!rendered && pass.pair.Running) schedule.DropPose();
+            if (pass.predicted == null && (!rendered || !DisplayCurrent(pass.pair)))
             {
                 if (portal == null && !cameras.Valid(pass.pair.Selection)) Report("FLAT_CAMERA_CHANGED_DURING_CAPTURE");
                 return false;
             }
-            if (!left || !left.IsCreated() || (portal != null && (!right || !right.IsCreated())))
+            if (!left || !left.IsCreated() || (stereo && (!right || !right.IsCreated())))
                 throw new InvalidOperationException("Display capture lost a temporary target.");
             var flatDisplay = displayTransitions.Renderer;
             if (portal == null) flatDisplay.Draw(left, eyes, optics);
-            else flatDisplay.Draw(left, right, eyes, optics, head, portal.Window, portal.Width * .5, portal.Height * .5);
+            else
+            {
+                double windowWidth = stereo ? portal.Width : Math.Min(portal.Width, portal.Height * aspect);
+                flatDisplay.Draw(left, right, output, optics, head, portal.Window, windowWidth * .5,
+                    windowWidth * .5 / aspect, pass.flipY);
+            }
             return true;
         }
         finally
@@ -144,7 +180,8 @@ public partial class Injector
 
     static void ClearDisplay(RenderTexture target)
     {
-        if (!target || !target.IsCreated()) throw new InvalidOperationException("Display render target unavailable.");
+        if (!target || (!target.IsCreated() && !target.Create()))
+            throw new InvalidOperationException("Display render target unavailable.");
         using (new RenderTargetScope(pushMatrix: false))
         {
             RenderTexture.active = target;

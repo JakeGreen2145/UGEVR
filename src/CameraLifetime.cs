@@ -40,10 +40,10 @@ namespace Ugevr
             return result.IsValid() && result.isLoaded;
         }
 
-        public static bool DesktopCandidate(Camera candidate)
+        public static bool DesktopCandidate(Camera candidate, bool allowOrthographic = false)
         {
             Scene ignored;
-            return TryScene(candidate,out ignored) && candidate.targetTexture==null && !candidate.orthographic;
+            return TryScene(candidate,out ignored) && candidate.targetTexture==null && (allowOrthographic || !candidate.orthographic);
         }
 
         static bool HasUiName(Camera candidate)
@@ -75,9 +75,9 @@ namespace Ugevr
             return (ui ? 0 : 2)+(ClearsColor(candidate) ? 1 : 0);
         }
 
-        public static bool PreferredMain(Camera candidate)
+        public static bool PreferredMain(Camera candidate, bool allowOrthographic = false)
         {
-            return DesktopCandidate(candidate) && SceneRank(candidate)==3;
+            return DesktopCandidate(candidate, allowOrthographic) && SceneRank(candidate)==3;
         }
 
         // Some games (e.g. Escape Simulator) render Camera.main into a full-size
@@ -117,7 +117,7 @@ namespace Ugevr
             return candidates==null ? null : Fallback(candidates,candidates.Length);
         }
 
-        public static Camera Fallback(Camera[] candidates,int count)
+        public static Camera Fallback(Camera[] candidates,int count, bool allowOrthographic = false)
         {
             if(candidates==null) return null;
             int limit=count<candidates.Length ? count : candidates.Length;
@@ -126,8 +126,10 @@ namespace Ugevr
             for(int i=0;i<limit;++i)
             {
                 Camera candidate=candidates[i];
-                if(!DesktopCandidate(candidate)) continue;
-                int rank=SceneRank(candidate);
+                if(!DesktopCandidate(candidate, allowOrthographic)) continue;
+                // A portal can display 2D scenes. Avoid picking a HUD or minimap over
+                // the regular perspective scene when both cameras are present.
+                int rank=SceneRank(candidate) * 2 + (candidate.orthographic ? 0 : 1);
                 if(rank>best || (rank==best && candidate.depth>selected.depth))
                 {
                     selected=candidate;

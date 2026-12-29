@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Reflection;
 using System.Reflection.Emit;
 using Ugevr;
@@ -41,6 +42,7 @@ internal static class ExistingXrChecks
 
     internal static void Run()
     {
+        CheckBundledRuntime();
         ExistingXr.RequireInactive();
         ExistingXr.CheckSettings(null);
         ExistingXr.CheckSettings(typeof(Missing));
@@ -83,5 +85,43 @@ internal static class ExistingXrChecks
         catch (InvalidOperationException error) when (error.InnerException == null &&
             error.Message.Contains("UnityEngine.XR.XRSettings.isDeviceActive")) { return; }
         throw new Exception("Startup missed an active device in the loaded VR module");
+    }
+
+    static void CheckBundledRuntime()
+    {
+        var root = Directory.CreateTempSubdirectory();
+        try
+        {
+            string data = Path.Combine(root.FullName, "Game_Data");
+            string sdk = Path.Combine(root.FullName, "openvr_api.dll");
+            foreach (int pointerSize in new[] { 8, 4 })
+            {
+                string folder = pointerSize == 8 ? "x86_64" : "x86";
+                string plugins = Directory.CreateDirectory(Path.Combine(data, "Plugins", folder)).FullName;
+                string bundled = Path.Combine(plugins, "openvr_api.dll");
+                File.WriteAllText(bundled, "game-owned copy");
+                if (OpenVrImport.Target(data, pointerSize) != null)
+                    throw new Exception("A missing SDK must not request a remap.");
+                File.WriteAllText(sdk, "untrusted replacement");
+                if (OpenVrImport.Target(data, 12 - pointerSize) != null)
+                    throw new Exception("A mismatched plugin architecture triggered a remap.");
+                bool rejected = false;
+                try { OpenVrImport.Target(data, pointerSize); }
+                catch (InvalidOperationException) { rejected = true; }
+                if (!rejected) throw new Exception("Unverified OpenVR DLL was admitted.");
+                string verified = Path.Combine("vendor", pointerSize == 8 ? "" : "win32", "openvr_api.dll");
+                if (File.Exists(verified))
+                {
+                    File.Copy(verified, sdk, true);
+                    if (OpenVrImport.Target(data, pointerSize) != sdk)
+                        throw new Exception("The pinned root OpenVR SDK was not selected.");
+                }
+                if (File.ReadAllText(bundled) != "game-owned copy")
+                    throw new Exception("The game's bundled OpenVR plugin was modified.");
+                File.Delete(sdk);
+                File.Delete(bundled);
+            }
+        }
+        finally { root.Delete(true); }
     }
 }

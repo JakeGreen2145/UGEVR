@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import struct
@@ -37,6 +38,50 @@ def pe_loader():
 
 
 class LinuxProtonPackage(unittest.TestCase):
+    def test_il2cpp_mingw_eye_transform_abi(self):
+        # The C++ header exposes virtual methods, while the generated C#
+        # bindings describe the flat table used by MinGW for struct returns.
+        root = Path(__file__).resolve().parents[1]
+        binding = root / "vendor/openvr_api.cs"
+        if not binding.is_file():
+            self.skipTest("Restore the pinned OpenVR SDK for ABI checks")
+        sdk = binding.read_text(encoding="utf-8-sig")
+        version = re.search(r'IVRSystem_Version\s*=\s*"(IVRSystem_\d+)"', sdk)[1]
+        table = sdk.split("public struct IVRSystem\n", 1)[1].split("\n}", 1)[0]
+        slots = re.findall(r'internal _\w+ (\w+);', table)
+        index = slots.index("GetEyeToHeadTransform")
+        self.assertRegex(table, r'delegate HmdMatrix34_t _GetEyeToHeadTransform\(EVREye \w+\)')
+        player = (root / "src/Il2CppTransport.cpp").read_text(encoding="utf-8")
+        self.assertIn(f'"FnTable:{version}"', player)
+        self.assertIn(f'table + {index} * sizeof(s.eyeToHead)', player)
+        self.assertIn("s.eyeToHead(eye)", player)
+
+    def test_frame_gamepad_package(self):
+        def publish(project, rid, self_contained, output):
+            fixture_file(output / f"{project}.dll", b"fixture")
+
+        with tempfile.TemporaryDirectory() as temp, patch.object(packager, "publish", side_effect=publish):
+            root = Path(temp)
+            helper = fixture_file(root / "gamepad", b"\x7fELF\x02\x01" + bytes(12) + struct.pack("<H", 62))
+            bundle = root / "linux.tar.gz"
+            with self.assertRaises(ValueError):
+                packager.package("linux-arm64", bundle, frame_gamepad=helper)
+            packager.package("linux-x64", bundle, frame_gamepad=helper)
+            prefix = "ugevr/bin/steam-frame-gamepad/"
+            with tarfile.open(bundle) as archive:
+                self.assertEqual(archive.getmember(prefix + "ugevr-frame-gamepad").mode, 0o755)
+                actions = json.load(archive.extractfile(prefix + "actions.json"))
+                binding = actions["default_bindings"][0]
+                self.assertEqual(binding["controller_type"], "frame_controller")
+                frame = json.load(archive.extractfile(prefix + binding["binding_url"]))
+                sources = frame["bindings"]["/actions/game"]["sources"]
+                outputs = {item["output"] for source in sources for item in source["inputs"].values()}
+                self.assertEqual(outputs, {action["name"] for action in actions["actions"]})
+                for direction in ("up", "down", "left", "right"):
+                    path = "/user/hand/left/input/dpad_" + direction
+                    pad = next(source for source in sources if source["path"] == path)
+                    self.assertEqual(pad["inputs"]["click"]["output"], "/actions/game/in/dpad_" + direction)
+
     def test_archive_layout_integrity_and_determinism(self):
         def fixture_publish(project, rid, self_contained, output):
             fixture_file(output / f"{project}.dll", f"{project} {rid}".encode())

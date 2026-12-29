@@ -3,6 +3,7 @@
 #include "../../src/Il2CppTransport.cpp"
 #include "../../src/Il2CppMotionInput.h"
 #include "../../src/Il2CppScreenUi.h"
+#include "../../src/Il2CppPlayerPerformance.h"
 #include "../../src/D3D11SpatialUpscaler.h"
 #include "AllocationProbe.h"
 #include <dxgi1_4.h>
@@ -162,14 +163,17 @@ void* array[5]{nullptr,nullptr,nullptr,nullptr,&canvas};
 void* handles[32]{};
 uint32_t nextHandle{};
 struct Metadata { const char* name; uint32_t count; const char* type; };
-Metadata methods[]{{"FindObjectsOfType",1,"Type"},{"GetTemporary",3,"Int32"},{"DrawTexture",2,"Rect"},
+Metadata methods[]{{"FindObjectsOfType",1,"Type"},{"GetTemporary",3,"Int32"},{"DrawTexture",2,"Rect"},{"Blit",2,"Texture"},
                    {"GetComponentInChildren",1,"Type"}};
 int mode{}, uiLayer = 5, size = 800, clear = 4, one = 1, draws{}, renders{}, releases{}, matrixDepth{};
 float plane = 4, color[4]{1,1,1,1};
 void* worldCamera = &oldCamera;
 void* activeTarget = &a;
 void* target{};
-bool stripped{}, failRender{}, excluded{};
+bool stripped{}, failRender{}, excluded{}, failBlit{};
+bool stripIdentity{}, stripModelView{};
+int modelViewWrites{};
+int copies{}, clears{};
 UnityPose pose{{1,2,3},{}};
 void GetPosition(void*,Il2CppVec3f* v) { *v = pose.position; }
 void GetRotation(void*,Il2CppQuatf* q) { *q = pose.rotation; }
@@ -197,6 +201,8 @@ MOCK uint32_t il2cpp_gchandle_new(void* obj,bool) { handles[++nextHandle] = obj;
 MOCK void* il2cpp_gchandle_get_target(uint32_t id) { return handles[id]; }
 MOCK void il2cpp_gchandle_free(uint32_t id) { handles[id] = nullptr; }
 MOCK const char* il2cpp_class_get_method_from_name(void*,const char* name,int) {
+    if ((stripIdentity && !strcmp(name,"LoadIdentity")) ||
+        (stripModelView && !strcmp(name,"set_modelview"))) return nullptr;
     return stripped && !strcmp(name,"Render") ? nullptr : name;
 }
 MOCK Metadata* il2cpp_class_get_methods(void*,void** iterator) {
@@ -243,6 +249,22 @@ MOCK void* il2cpp_runtime_invoke(void* method,void* self,void** args,void** erro
     if (name == "set_active") activeTarget = *args;
     if (name == "PushMatrix") ++matrixDepth;
     if (name == "PopMatrix") --matrixDepth;
+    if (name == "set_modelview") {
+        assert(matrixDepth == 1 && !self && args && args[0]);
+        const auto& value = *static_cast<const Il2CppMat4*>(args[0]);
+        for (int i = 0; i < 16; ++i) assert(value.m[i] == (i % 5 == 0 ? 1.f : 0.f));
+        ++modelViewWrites;
+    }
+    if (name == "Blit") {
+        assert(args[0] == &b && args[1] == &renderTexture);
+        ++copies;
+        activeTarget = args[1];
+        if (failBlit) *error = &a;
+    }
+    if (name == "Clear") {
+        assert(activeTarget == &b && matrixDepth == 1);
+        ++clears;
+    }
     if (name == "DrawTexture") {
         assert(activeTarget == &b && matrixDepth == 1 && args[1] == &renderTexture);
         ++draws;
@@ -255,7 +277,47 @@ MOCK void* il2cpp_runtime_invoke(void* method,void* self,void** args,void** erro
     return nullptr;
 }
 
+void PlayerPerformanceChecks() {
+    UgevrIl2CppPerformanceOptionsC options{};
+    UgevrIl2CppPerformanceExtensionC ext{};
+    UgevrIl2CppPerformanceResultC perf{};
+    UgevrIl2CppSubmissionC result{};
+    ext.result = &perf;
+    ext.scheduleUser = &a;
+    int calls = 0;
+    auto legacy = [&] {
+        ++calls;
+        if (options.foveatedRendering) {
+            assert(options.scheduleUser == &ext);
+            return UgevrIl2CppAbi_InvalidArgument;
+        }
+        assert(options.scheduleUser == &a);
+        return UgevrIl2CppAbi_Ok;
+    };
+    PlayerPerformance player;
+    assert(player.Submit(options,ext,result,legacy) == UgevrIl2CppAbi_Ok && calls == 1);
+    ext.dynamicResolutionEnabled = 1;
+    assert(player.Submit(options,ext,result,legacy) == UgevrIl2CppAbi_Ok && calls == 3);
+    assert(player.Submit(options,ext,result,legacy) == UgevrIl2CppAbi_Ok && calls == 4);
+    PlayerPerformance current;
+    auto consumed = [&] {
+        assert(options.foveatedRendering == UGEVR_IL2CPP_PERFORMANCE_EXTENDED);
+        ++calls;
+        perf.currentScale = 0;
+        return UgevrIl2CppAbi_InvalidArgument;
+    };
+    assert(current.Submit(options,ext,result,consumed) == UgevrIl2CppAbi_InvalidArgument && calls == 5);
+    PlayerPerformance pending;
+    result.leftEyeRenderAttempted = 1;
+    assert(pending.Submit(options,ext,result,legacy) == UgevrIl2CppAbi_InvalidArgument && calls == 6);
+    PlayerPerformance leased;
+    result.leftEyeRenderAttempted = 0;
+    result.leaseToken = 1;
+    assert(leased.Submit(options,ext,result,legacy) == UgevrIl2CppAbi_InvalidArgument && calls == 7);
+}
+
 void UiChecks(Il2CppRuntimeApi& api) {
+    PlayerPerformanceChecks();
     ScreenUi ui(api);
     Il2CppCameraDiscoverySnapshot cameras;
     auto& camera = cameras.cameras.emplace_back();
@@ -288,6 +350,79 @@ void UiChecks(Il2CppRuntimeApi& api) {
     assert(!ui.Capture(cameras,frame,identity,1));
     ui.Stop();
     assert(draws == 4 && releases == 3 && !target && clear == 4 && plane == 4 && worldCamera == &oldCamera);
+
+    failRender = false;
+    Portal portal;
+    portal.enabled = true;
+    portal.recenter = false;
+    portal.width = 2;
+    portal.height = 1;
+    portal.distance = 2;
+    portal.Track(identity,false);
+    Tracking tracking{};
+    tracking.head = identity;
+    for (int i = 0; i < 2; ++i) {
+        auto& eye = tracking.eyes[i];
+        eye = identity;
+        eye.m[12] = i ? .03f : -.03f;
+        auto& bounds = tracking.bounds[i];
+        bounds[0] = bounds[2] = -1;
+        bounds[1] = bounds[3] = 1;
+        Il2CppMat4 source{}, projection{};
+        assert(portal.Eye(eye,identity,2,.1f,100,source,projection));
+        assert(source.m[12] == -2*eye.m[12] && std::abs(projection.m[8]+eye.m[12]) < 1e-5f);
+        assert(projection.m[0] == 2 && projection.m[5] == 4);
+    }
+    assert(ui.Capture(cameras,frame,identity,1));
+    portal.enabled = false;
+    ui.follow = false;
+    assert(ui.Prepare(portal,tracking,true));
+    auto fixedPanel = ui.panel[0];
+    tracking.head.m[12] += .5f;
+    tracking.eyes[0].m[12] += .5f;
+    assert(ui.Prepare(portal,tracking,true));
+    assert(ui.anchor.m[12] == 0 && std::abs(ui.panel[0].m[12]-fixedPanel.m[12]+.5f) < 1e-5f);
+    tracking.head = identity;
+    tracking.eyes[0].m[12] = -.03f;
+    portal.enabled = true;
+    assert(ui.Prepare(portal,tracking,true));
+    assert(ui.panel[0].m[12] > ui.panel[1].m[12]);
+    for (uint32_t i : {0u,1u}) ui.Composite(&ui,&scene,i,1,nullptr);
+    ui.End();
+    assert(copies == 2 && clears == 2 && draws == 8 && releases == 6 && ui.composed == 3);
+    assert(!matrixDepth && activeTarget == &a && plane == 4 && worldCamera == &oldCamera);
+    tracking.head.m[12] = 1;
+    portal.Track(tracking.head,true);
+    assert(portal.viewer.m[12] == 0);
+    portal.recenter = true;
+    portal.Track(tracking.head,true);
+    assert(portal.viewer.m[12] == 1);
+    auto crossing = identity;
+    crossing.m[14] = -2;
+    Il2CppMat4 source{}, projection{};
+    assert(!portal.Eye(crossing,identity,1,.1f,100,source,projection));
+    camera.orthographic = true;
+    assert(portal.Select(cameras) == &camera);
+    camera.targetTexture = &a;
+    assert(!portal.Select(cameras));
+    failBlit = true;
+    assert(ui.Prepare(portal,tracking,false));
+    ui.Composite(&ui,&scene,0,1,nullptr);
+    assert(!ui.composed && !matrixDepth && activeTarget == &a && releases == 7 && clears == 2);
+    failBlit = false;
+    ui.Stop();
+    assert(modelViewWrites == 0);
+    stripIdentity = true;
+    ScreenUi fallback(api);
+    assert(fallback.Prepare(portal,tracking,false));
+    for (uint32_t i : {0u,1u}) fallback.Composite(&fallback,&scene,i,1,nullptr);
+    assert(fallback.composed == 3 && modelViewWrites == 2 && !matrixDepth && activeTarget == &a);
+    fallback.Stop();
+    stripModelView = true;
+    ScreenUi unavailable(api);
+    assert(!unavailable.Prepare(portal,tracking,false));
+    unavailable.Stop();
+    stripIdentity = stripModelView = false;
 }
 
 DWORD WINAPI Physical(DWORD,XINPUT_STATE* state) {

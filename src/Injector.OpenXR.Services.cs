@@ -81,8 +81,13 @@ public partial class Injector
         clips = BindEyeClips(null, false, out _);
         if (!resolved.Pipeline.Supported)
             throw new NotSupportedException("OpenXR render pipeline is unavailable or unsupported.");
+        if (!resolved.Pipeline.IsBuiltIn || portalMode != null) viewport = BindViewport();
         if (resolved.Pipeline.IsBuiltIn) return;
-        viewport = BindViewport();
+        if (GeneralPortalPipeline)
+        {
+            pipeline = new PortalPipeline(resolved.Pipeline);
+            return;
+        }
         srpCamera = BindCameraPass();
         pipeline = new OpenXrSrpEyes(srpCamera);
     }
