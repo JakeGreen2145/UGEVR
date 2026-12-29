@@ -5,7 +5,7 @@ namespace Ugevr
     internal enum InputAdmission { Off, Enabled, NoBridge, NoActions, GripInUse }
     internal enum SessionFeature { Pacing, Desktop, HiddenArea, Coordinator, Culling, Shadows, SingleContext, Vrs,
         AdaptiveVrs, ExtendedVrs, DepthMotion, SpaceWarp, DynamicResolution, Quality, Portal,
-        Input, Poses, Haptics, Profiles, Comfort, WeaponMount, Height, Pointer, FrameHud, HdrpProfile, HdrpSinglePass, HdrpMultiPass, HdrpMotionBlurSuppression, Count }
+        BuiltInShadows, SpatialUpscaler, SrpXrLayout, Input, Poses, Haptics, Profiles, Comfort, WeaponMount, Height, Pointer, FrameHud, HdrpProfile, HdrpSinglePass, HdrpMultiPass, HdrpMotionBlurSuppression, Count }
 
     // The live asset can change with quality level even when the camera adapter
     // is unchanged. A failed read must never enable Built-in-only work.
@@ -47,8 +47,37 @@ namespace Ugevr
 
         internal void BindHiddenArea(bool requested)
         {
+            string raw = ReadSetting("UGEVR_HIDDEN_AREA_MESH");
+            if (!String.IsNullOrEmpty(raw))
+                requested = raw == "1" || String.Equals(raw, "true", StringComparison.OrdinalIgnoreCase) ||
+                    String.Equals(raw, "on", StringComparison.OrdinalIgnoreCase);
             hiddenAreaRequested = requested;
             HiddenArea = Record(SessionFeature.HiddenArea, requested, Pipeline.Supported, Pipeline.Refusal);
+        }
+
+        string ReadSetting(string key)
+        {
+            string raw = read == null ? Environment.GetEnvironmentVariable(key) : read(key);
+            return raw == null ? null : raw.Trim();
+        }
+
+        internal float ResolveSharpness(float configured)
+        {
+            string raw = ReadSetting("UGEVR_DYNAMIC_RESOLUTION_SHARPNESS");
+            float value;
+            return Single.TryParse(raw, System.Globalization.NumberStyles.Float,
+                System.Globalization.CultureInfo.InvariantCulture, out value) && value >= 0 && value <= 1
+                ? value : DynamicResolutionUpscalerConfig.ClampSharpness(configured);
+        }
+
+        internal void ReportBuiltInShadows(bool requested, bool active, string refusal)
+        {
+            Record(SessionFeature.BuiltInShadows, requested, active, refusal);
+        }
+
+        internal void ReportSpatialUpscaler(bool requested, bool active, string modeOrRefusal)
+        {
+            Record(SessionFeature.SpatialUpscaler, requested, active, modeOrRefusal, modeOrRefusal);
         }
 
         internal void ReportHiddenArea(string refusal)
@@ -86,9 +115,9 @@ namespace Ugevr
                 " error=" + error.GetType().Name + " action=" + (startup ? "refuse" : "stop"));
         }
 
-        internal bool Record(SessionFeature feature, bool requested, bool available, string reason)
+        internal bool Record(SessionFeature feature, bool requested, bool available, string reason, string mode = null)
         {
-            string outcome = !requested ? "off" : available ? "enabled" : reason;
+            string outcome = !requested ? "off" : available ? (mode ?? "enabled") : reason;
             int index = (int)feature;
             bool enabled = requested && available;
             if (outcomes[index] == outcome) return enabled;

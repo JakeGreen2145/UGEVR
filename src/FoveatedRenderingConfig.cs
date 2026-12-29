@@ -80,23 +80,28 @@ namespace Ugevr
             return false;
         }
 
+        static FoveatedVrsPassScope? PassScopeOverride(string raw)
+        {
+            if (string.IsNullOrEmpty(raw)) return null;
+            string value = TrimIfNeeded(raw);
+            if (value.Length == 0 || string.Equals(value, "auto", StringComparison.OrdinalIgnoreCase)) return null;
+            FoveatedVrsPassScope parsed;
+            return TryParsePassScope(value, out parsed) ? parsed : FoveatedVrsPassScope.OpaqueOnly;
+        }
+
         public static FoveatedVrsPassScope ResolvePassScope(
             FoveatedVrsPassScope defaultScope,
             FoveatedRenderingPreset resolvedPreset,
             bool? legacyExtendedOverride = null,
-            Func<string, string> getEnv = null)
+            Func<string, string> getEnv = null,
+            string configuredScope = null)
         {
             if (resolvedPreset == FoveatedRenderingPreset.Off || (uint)resolvedPreset > 3)
                 return FoveatedVrsPassScope.OpaqueOnly;
 
-            string rawScope = RuntimeSettings.Read(PassScopeEnvironmentKey, getEnv);
-            if (!string.IsNullOrEmpty(rawScope) && TrimIfNeeded(rawScope).Length > 0)
-            {
-                FoveatedVrsPassScope parsed;
-                return TryParsePassScope(rawScope, out parsed)
-                    ? parsed
-                    : FoveatedVrsPassScope.OpaqueOnly;
-            }
+            var scope = PassScopeOverride(RuntimeSettings.Read(PassScopeEnvironmentKey, getEnv)) ??
+                PassScopeOverride(configuredScope);
+            if (scope.HasValue) return scope.Value;
 
             string rawExtended = RuntimeSettings.Read(ExtendedPassesEnvironmentKey, getEnv);
             if (!string.IsNullOrEmpty(rawExtended) && TrimIfNeeded(rawExtended).Length > 0)
@@ -124,20 +129,9 @@ namespace Ugevr
         public static bool ResolveExtendedPasses(bool configured, FoveatedRenderingPreset resolvedPreset,
             bool? explicitOverride, Func<string, string> getEnv = null)
         {
-            if (resolvedPreset == FoveatedRenderingPreset.Off || (uint)resolvedPreset > 3)
-                return false;
-            string rawScope = RuntimeSettings.Read(PassScopeEnvironmentKey, getEnv);
-            if (!string.IsNullOrEmpty(rawScope) && TrimIfNeeded(rawScope).Length > 0)
-            {
-                FoveatedVrsPassScope parsed;
-                return TryParsePassScope(rawScope, out parsed) && parsed == FoveatedVrsPassScope.FullExtended;
-            }
-            string raw = RuntimeSettings.Read(ExtendedPassesEnvironmentKey, getEnv);
-            if (!string.IsNullOrEmpty(raw))
-                return RuntimeSettings.ParseFlag(raw) == true;
-            if (explicitOverride.HasValue)
-                return explicitOverride.Value;
-            return configured || resolvedPreset == FoveatedRenderingPreset.Performance;
+            var fallback = configured || resolvedPreset == FoveatedRenderingPreset.Performance
+                ? FoveatedVrsPassScope.FullExtended : FoveatedVrsPassScope.OpaqueOnly;
+            return ResolvePassScope(fallback, resolvedPreset, explicitOverride, getEnv) == FoveatedVrsPassScope.FullExtended;
         }
 
         internal static FoveatedVrsPassScope ResolveCameraPassScope(bool extendedPasses)

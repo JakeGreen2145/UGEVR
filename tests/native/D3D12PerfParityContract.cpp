@@ -3,7 +3,8 @@
 #include <d3d12sdklayers.h>
 #include <limits>
 #ifdef UGEVR_TEST_PLUGIN
-#include "../../src/UnityD3D12Plugin.h"
+#include "../../src/UnityD3D12OpenXR.h"
+#include "OpenXRD3D12SessionScript.h"
 #include <IUnityGraphicsD3D12.h>
 #endif
 
@@ -36,7 +37,7 @@ struct Warp : Commands {
         OK(list->Reset(allocator.Get(), nullptr));
     }
 
-    Resource Image(UINT w, UINT h, DXGI_FORMAT format, D3D12_RESOURCE_STATES state = rt, UINT samples = 1) {
+    Resource Image(UINT w, UINT h, DXGI_FORMAT imageFormat, D3D12_RESOURCE_STATES state = rt, UINT samples = 1) {
         D3D12_HEAP_PROPERTIES heap{};
         heap.Type = D3D12_HEAP_TYPE_DEFAULT;
         D3D12_RESOURCE_DESC desc{};
@@ -44,7 +45,7 @@ struct Warp : Commands {
         desc.Width = w;
         desc.Height = h;
         desc.DepthOrArraySize = desc.MipLevels = 1;
-        desc.Format = format;
+        desc.Format = imageFormat;
         desc.SampleDesc.Count = samples;
         desc.Flags = state == depthWrite ? D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL : D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
         Resource texture;
@@ -145,6 +146,129 @@ struct Warp : Commands {
 };
 
 #ifdef UGEVR_TEST_PLUGIN
+bool advertiseMask, maskChanged;
+unsigned maskQueries[2];
+enum class MaskData { Valid, Empty, Invalid } maskData;
+
+XrResult XRAPI_CALL MaskExtensions(const char* layer, uint32_t n, uint32_t* count, XrExtensionProperties* out) {
+    auto result = Extensions(layer, n, count, out);
+    if (n && advertiseMask) strcpy_s(out[0].extensionName, XR_KHR_VISIBILITY_MASK_EXTENSION_NAME);
+    return result;
+}
+
+XrResult XRAPI_CALL MaskCreate(const XrInstanceCreateInfo* info, XrInstance* out) {
+    if (!advertiseMask) return Create(info, out);
+    CHECK(info->enabledExtensionCount == 2 &&
+        !strcmp(info->enabledExtensionNames[1], XR_KHR_VISIBILITY_MASK_EXTENSION_NAME));
+    auto base = *info;
+    base.enabledExtensionCount = 1;
+    return Create(&base, out);
+}
+
+XrResult XRAPI_CALL MaskPoll(XrInstance owner, XrEventDataBuffer* event) {
+    if (!maskChanged) return Poll(owner, event);
+    maskChanged = false;
+    XrEventDataVisibilityMaskChangedKHR change{XR_TYPE_EVENT_DATA_VISIBILITY_MASK_CHANGED_KHR,
+        nullptr, session, XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO, 1};
+    memcpy(event, &change, sizeof(change));
+    return XR_SUCCESS;
+}
+
+XrResult XRAPI_CALL QueryMask(XrSession s, XrViewConfigurationType type, uint32_t eye,
+                              XrVisibilityMaskTypeKHR kind, XrVisibilityMaskKHR* mask) {
+    CHECK(advertiseMask && s == session && type == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO &&
+        eye < 2 && kind == XR_VISIBILITY_MASK_TYPE_HIDDEN_TRIANGLE_MESH_KHR);
+    Header(mask, XR_TYPE_VISIBILITY_MASK_KHR);
+    ++maskQueries[eye];
+    if (eye && maskData == MaskData::Empty) return XR_SUCCESS;
+    mask->vertexCountOutput = mask->indexCountOutput = 3;
+    if (mask->vertexCapacityInput) {
+        CHECK(mask->vertexCapacityInput == 3 && mask->indexCapacityInput == 3);
+        const auto& f = script.pair[eye].fov;
+        const float l = std::tan(f.angleLeft), u = std::tan(f.angleUp);
+        mask->vertices[0] = {l, u};
+        mask->vertices[1] = {(l + std::tan(f.angleRight)) / 2, u};
+        mask->vertices[2] = {l, (u + std::tan(f.angleDown)) / 2};
+        mask->indices[0] = 0;
+        mask->indices[1] = 1;
+        mask->indices[2] = eye && maskData == MaskData::Invalid ? 3 : 2;
+    }
+    return XR_SUCCESS;
+}
+
+XrResult XRAPI_CALL MaskGet(XrInstance i, const char* name, PFN_xrVoidFunction* out) {
+    auto set = [&](auto fn) { memcpy(out, &fn, sizeof(fn)); };
+    if (!strcmp(name, "xrEnumerateInstanceExtensionProperties")) set(MaskExtensions);
+    else if (!strcmp(name, "xrCreateInstance")) set(MaskCreate);
+    else if (!strcmp(name, "xrPollEvent")) set(MaskPoll);
+    else if (!strcmp(name, "xrGetVisibilityMaskKHR")) { CHECK(advertiseMask); set(QueryMask); }
+    else return Get(i, name, out);
+    return XR_SUCCESS;
+}
+
+void CheckXRHam(Warp& w, ID3D12Resource* depth) {
+    expectedDevice = w.device;
+    expectedQueue = w.queue.Get();
+    auto a = Texture2D(w.device, 2), b = Texture2D(w.device, 2);
+    script.images[0] = a.Get();
+    script.images[1] = b.Get();
+    XROwner host{MaskGet, Fallback, nullptr,
+        [](void*, ID3D12CommandQueue* q, const Frame&, const Texture*) { return q == expectedQueue; },
+        [](void*, void*) { return true; }};
+    auto step = [&](XRStep action) {
+        auto frame = UgevrD3D12XRStatus().frame;
+        if (action == XRStep::Predict) { ++frame.number; script.time += 100; }
+        auto r = UgevrD3D12XR(UgevrD3D12Status().generation, action, &frame, nullptr,
+            action == XRStep::Start ? &host : nullptr);
+        CHECK(r.callback && r.token);
+        r.callback(r.eventId, r.token);
+    };
+    for (bool enabled : {false, true}) {
+        advertiseMask = enabled;
+        nextState = XR_SESSION_STATE_READY;
+        step(XRStep::Start);
+        nextState = XR_SESSION_STATE_FOCUSED;
+        step(XRStep::Predict);
+        CHECK(UgevrD3D12XRStatus().phase == XRPhase::Predicted);
+        CHECK(UgevrD3D12SyncXRHam() == enabled);
+        if (enabled) {
+            float xy[6]{};
+            int count{};
+            uint64_t first{}, current{};
+            CHECK(UgevrD3D12ReadXRHam(1, xy, 3, &count, &first) && count == 3 && first);
+            // Asymmetric FOV, upper left in tangent space -> (-1,+1) in NDC -> top row in D3D12.
+            CHECK(std::abs(xy[0] + 1) < 1e-5f && std::abs(xy[1] - 1) < 1e-5f &&
+                std::abs(xy[2]) < 1e-5f && std::abs(xy[5]) < 1e-5f);
+            w.ClearDepth(depth);
+            auto draw = UgevrD3D12HamQueue(1, depth, true);
+            CHECK(draw.callback);
+            draw.callback(draw.eventId, draw.token);
+            auto pixels = w.Read<float>(depth, depthWrite);
+            CHECK(pixels[0] == 1 && pixels[63 * 64] == .5f);
+            step(XRStep::Skip);
+            step(XRStep::Predict);
+            CHECK(UgevrD3D12SyncXRHam() && maskQueries[0] == 2 && maskQueries[1] == 2);
+            CHECK(UgevrD3D12ReadXRHam(1, nullptr, 0, &count, &current) && current == first);
+            for (auto data : {MaskData::Valid, MaskData::Empty, MaskData::Invalid, MaskData::Valid}) {
+                step(XRStep::Skip);
+                maskChanged = true;
+                maskData = data;
+                step(XRStep::Predict);
+                CHECK(UgevrD3D12ReadXRHam(1, nullptr, 0, &count, &current) && current > first);
+                first = current;
+                CHECK(maskQueries[0] == 2 && count == (data == MaskData::Valid ? 3 : 0));
+                CHECK(UgevrD3D12SyncXRHam() == (count != 0));
+                if (!count) CHECK(!UgevrD3D12HamQueue(0, depth, true).callback);
+            }
+            CHECK(maskQueries[1] == 9);
+        }
+        step(XRStep::Skip);
+        step(XRStep::Stop);
+        CHECK(UgevrD3D12XRStatus().phase == XRPhase::Closed && UgevrD3D12Drain(false));
+        CHECK(!UgevrD3D12HamQueue(1, depth, true).callback);
+    }
+}
+
 void CheckPlugin(Warp& w) {
     static Warp* active;
     static IUnityGraphics graphics{};
@@ -181,6 +305,7 @@ void CheckPlugin(Warp& w) {
     UnityPluginLoad(&registry);
     CHECK(notify && UgevrD3D12CasIsAvailable());
     auto depth = w.Image(64, 64, DXGI_FORMAT_R32_TYPELESS, depthWrite);
+    CheckXRHam(w, depth.Get());
     const float triangle[]{-1, 1, 0, 1, -1, 0};
     CHECK(!UgevrD3D12HamUpload(0, triangle, 2, 1));
     CHECK(UgevrD3D12HamUpload(0, triangle, 3, 1));

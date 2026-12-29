@@ -79,8 +79,9 @@ struct D3D12Session::Resources {
 
 thread_local D3D12Session::Resources* D3D12Session::retired = nullptr;
 
-D3D12Session::D3D12Session(D3D12SessionDispatch api, uint64_t& lastGeneration) noexcept
-    : xr(api), counter(lastGeneration) {}
+D3D12Session::D3D12Session(D3D12SessionDispatch api, uint64_t& lastGeneration,
+                           PFN_xrGetVisibilityMaskKHR getMask) noexcept
+    : xr(api), counter(lastGeneration), getVisibilityMask(getMask) {}
 
 D3D12Session::~D3D12Session() {
     if (!Stop()) {
@@ -230,6 +231,13 @@ Report D3D12Session::Predict(uint64_t generation, uint64_t number, std::array<Xr
     if (positionTracked) *positionTracked = false;
     if (!status.generation || resources->exitRequested) return {{generation, number, 0}};
     auto report = resources->frame->Predict(generation, number, views, positionTracked);
+    if (report.outcome == Outcome::Predicted) {
+        // VisibilityMask maps down/up to NDC -1/+1. UnityD3D12Eyes calls RenderPair
+        // with flipY=false for OpenXR and the depth VS passes XY through unchanged.
+        // Only OpenVR's inverted submission bounds require UploadOpenVrHam12's Y flip.
+        for (unsigned eye = 0; eye < 2; ++eye)
+            masks[eye].Update(getVisibilityMask, resources->binding.session, generation, eye, views[eye].fov);
+    }
     return Observe({report, {}, {}}).protocol;
 }
 

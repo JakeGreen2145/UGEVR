@@ -457,7 +457,11 @@ void UNITY_INTERFACE_API Render(int id, void* data) {
         reinterpret_cast<uintptr_t>(data) != lastToken) return;
     status.callbackOutstanding = false;
     if (xr) {
+        const auto previousSession = xr->report.frame.generation;
         xr->Render(adapter ? &*adapter : nullptr, id, ticket ? ticket->pair : Stereo{}, xrGeneration);
+        if (passes && (xr->report.frame.generation != previousSession ||
+            xr->report.phase == XRPhase::Closing || xr->report.phase == XRPhase::Closed))
+            passes->ham.Clear();
         const auto result = xr->report.transfer;
         if (status.generation == xr->generation &&
             (result == Result::WrongQueue || result == Result::WrongDevice || result == Result::InvalidBinding ||
@@ -887,6 +891,35 @@ bool UNITY_INTERFACE_API UgevrD3D12ParkWarmup(const OpenVRFrame* frame, void* fi
 OpenVROutcome UNITY_INTERFACE_API UgevrD3D12Outcome() {
     std::lock_guard lock(mutex);
     return outcome;
+}
+
+int UNITY_INTERFACE_API UgevrD3D12ReadXRHam(int eye, float* pairs, int capacity, int* count, uint64_t* generation) {
+    std::lock_guard lock(mutex);
+    const auto* mesh = xr && !status.callbackOutstanding ? xr->Mask(static_cast<unsigned>(eye)) : nullptr;
+    if (mesh) return mesh->Read(pairs, capacity, count, generation);
+    if (count) *count = 0;
+    if (generation) *generation = 0;
+    return 0;
+}
+
+bool UNITY_INTERFACE_API UgevrD3D12SyncXRHam() {
+    std::lock_guard lock(mutex);
+    if (!xr || status.callbackOutstanding || !EnsurePasses()) return false;
+    auto& ham = passes->ham;
+    const auto* left = xr->Mask(0);
+    const auto* right = xr->Mask(1);
+    if (!left || !right || left->xy.empty() || right->xy.empty()) {
+        if (ham.Generation(0) || ham.Generation(1)) ham.Clear();
+        return false;
+    }
+    for (unsigned eye = 0; eye < 2; ++eye) {
+        const auto* mesh = eye ? right : left;
+        if (ham.Generation(eye) != mesh->generation && !ham.Upload(eye, *mesh)) {
+            ham.Clear();
+            return false;
+        }
+    }
+    return true;
 }
 
 bool UNITY_INTERFACE_API UgevrD3D12HamUpload(unsigned eye, const float* xy, unsigned count, uint64_t generation) {

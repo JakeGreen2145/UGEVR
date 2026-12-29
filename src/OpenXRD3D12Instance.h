@@ -44,6 +44,7 @@ public:
     [[nodiscard]] bool Stop() noexcept;
     // Reap abandoned owners. False while any still have outstanding work.
     [[nodiscard]] static bool Collect() noexcept;
+    const HiddenAreaMesh* Mask(unsigned eye) const noexcept;
     const InstanceStatus& Status() const noexcept;
     const D3D12SessionStatus* Session() const noexcept;
 

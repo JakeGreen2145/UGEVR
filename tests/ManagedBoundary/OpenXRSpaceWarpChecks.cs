@@ -31,14 +31,18 @@ static class OpenXRSpaceWarpChecks
         assert(OpenXRSpaceWarp.ResolveMode("Auto", null) == OpenXrSpaceWarpMode.Auto, "Auto config parses");
         assert(OpenXRSpaceWarp.ResolveMode("  aUtO  ", null) == OpenXrSpaceWarpMode.Auto, "Auto config is case-insensitive and trimmed");
 
-        foreach (string token in new[] { "true", "TRUE", "1", "on", "ON", "always", " Always " })
+        foreach (string token in new[] { "true", "TRUE", "1", "on", "ON", "always", " Always ", "yes", " YeS " })
         {
+            assert(OpenXRSpaceWarp.Resolve("false", token, false) && OpenXRSpaceWarp.Enabled(false, token),
+                "Legacy APIs agree on enabled token " + token);
             assert(OpenXRSpaceWarp.ResolveMode(token, null) == OpenXrSpaceWarpMode.Always, "Config token " + token + " -> Always");
             assert(OpenXRSpaceWarp.ResolveMode("false", token) == OpenXrSpaceWarpMode.Always, "Env token " + token + " overrides false -> Always");
         }
 
-        foreach (string token in new[] { "false", "FALSE", "0", "off", "OFF", " Off " })
+        foreach (string token in new[] { "false", "FALSE", "0", "off", "OFF", " Off ", "no", " No " })
         {
+            assert(!OpenXRSpaceWarp.Resolve("true", token, true) && !OpenXRSpaceWarp.Enabled(true, token),
+                "Legacy APIs agree on disabled token " + token);
             assert(OpenXRSpaceWarp.ResolveMode(token, null) == OpenXrSpaceWarpMode.Off, "Config token " + token + " -> Off");
             assert(OpenXRSpaceWarp.ResolveMode("Auto", token) == OpenXrSpaceWarpMode.Off, "Env token " + token + " overrides Auto -> Off");
             assert(OpenXRSpaceWarp.ResolveMode("true", token) == OpenXrSpaceWarpMode.Off, "Env token " + token + " overrides true -> Off");
@@ -48,7 +52,7 @@ static class OpenXRSpaceWarpChecks
         assert(OpenXRSpaceWarp.ResolveMode("true", "AUTO") == OpenXrSpaceWarpMode.Auto, "Env AUTO overrides true");
 
         // Fail-closed on invalid config or env values.
-        foreach (string invalid in new[] { "invalid", "yes", "no", "2", "-1", "   ", "enabled" })
+        foreach (string invalid in new[] { "invalid", "2", "-1", "   ", "enabled" })
         {
             assert(OpenXRSpaceWarp.ResolveMode(invalid, null) == OpenXrSpaceWarpMode.Off, "Invalid config " + invalid + " fails closed to Off");
             assert(OpenXRSpaceWarp.ResolveMode("Auto", invalid) == OpenXrSpaceWarpMode.Off, "Invalid env " + invalid + " overrides Auto and fails closed to Off");
@@ -72,6 +76,15 @@ static class OpenXRSpaceWarpChecks
         ResolvedSession Resolve(SessionRoute route) => new ResolvedSession(route,
             (kind, arm) => UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Custom, kind, isFrameArm64: arm),
             false, .01f, key => env.TryGetValue(key, out string v) ? v : null);
+
+        var logs = new List<string>();
+        var shared = new ResolvedSession(xrRoute, (kind, arm) => UnifiedPerformancePresetInput.Default(),
+            false, 0, key => null, logs.Add);
+        logs.Clear();
+        assert(shared.SpaceWarp("yes", true, true) &&
+            shared.ResolveSpaceWarp("always", true, true) == OpenXrSpaceWarpMode.Always &&
+            logs.Count == 1 && logs[0].Contains("feature=SpaceWarp requested=1 effective=1"),
+            "Both APIs share a single admission record");
 
         var xrAuto = Resolve(xrRoute);
         assert(xrAuto.ResolveSpaceWarp("Auto", true, true) == OpenXrSpaceWarpMode.Auto &&

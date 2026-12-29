@@ -50,9 +50,22 @@ static class VrPerformancePresetHostChecks
         check(!disabled.Enabled && disabled.Dynamic.MinScale == .5f && disabled.Dynamic.MaxScale == .5f &&
             disabled.ResolveHz(0) == 90, "Force-off and inverted bounds respect the ceiling");
         var invalid = VrPerformanceConfig.Resolve(true, float.NaN, float.PositiveInfinity,
-            (VrQualityPreset)99, float.NaN, key => "invalid");
+            (VrQualityPreset)99, float.NaN,
+            key => key == UnifiedPerformancePreset.CanonicalDynResEnabledEnvironmentKey ? null : "invalid");
         check(invalid.Dynamic.Enabled && invalid.Dynamic.MinScale == .7f && invalid.Dynamic.MaxScale == 1 &&
-            invalid.Preset == VrQualityPreset.Off && invalid.ResolveHz(72) == 72, "Invalid values fall back safely");
+            invalid.Preset == VrQualityPreset.Off && invalid.ResolveHz(72) == 72,
+            "Invalid legacy values fall back safely when canonical UGEVR_DYNAMIC_RESOLUTION is absent");
+
+        foreach (string malformed in new[] { "invalid", "   ", "\t" })
+        {
+            Func<string, string> canonicalMalformedEnv = key =>
+                key == UnifiedPerformancePreset.CanonicalDynResEnabledEnvironmentKey ? malformed :
+                key == SrpStereoDynamicResolutionConfig.EnvEnableDynamicResolution ? "1" : null;
+            var hostMalformed = VrPerformanceConfig.Resolve(true, getEnv: canonicalMalformedEnv);
+            var adapterMalformed = SrpStereoDynamicResolutionConfig.Resolve(true, getEnv: canonicalMalformedEnv);
+            check(!hostMalformed.Dynamic.Enabled && !adapterMalformed.Enabled,
+                "Malformed canonical UGEVR_DYNAMIC_RESOLUTION='" + malformed + "' fails closed in VrPerformanceConfig and SrpStereoDynamicResolutionConfig");
+        }
         var mixed = VrPerformanceConfig.Resolve(true, 1.1f, 1.25f, VrQualityPreset.Quality,
             getEnv: key => key == SrpStereoDynamicResolutionConfig.EnvEnableDynamicResolution ? "0" : null);
         check(!mixed.Dynamic.Enabled && mixed.Preset == VrQualityPreset.Quality && mixed.Dynamic.MinScale == 1,

@@ -138,25 +138,20 @@ public partial class Injector
         openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, resolved.Route.Depth, callbacks,
             resolved.SpaceWarpConfiguredMode, resolved.SpaceWarpUnavailableReason)
         {
-            CoordinatorHost = srpCoordinator, ClipLimits = clips
+            CoordinatorHost = srpCoordinator, BuiltInShadows = builtInShadowReuse, ClipLimits = clips
         };
         Logger.LogInfo("OPENXR_SPACE_WARP_INIT " + openXR.ReadSpaceWarpDiagnostics().FormatSummary());
 #else
         InitializeOpenXrHdrpProfile(pipeline, false);
         openXR = new OpenXRBuiltInOwner(loader, OwnsOpenXR, 1.0, true, pipeline, resolved.Route.Depth, callbacks, false)
         {
-            CoordinatorHost = srpCoordinator, ClipLimits = clips
+            CoordinatorHost = srpCoordinator, BuiltInShadows = builtInShadowReuse, ClipLimits = clips
         };
 #endif
         openXR.HiddenArea = BindHiddenArea();
         StartOpenXRServices();
 #if UGEVR_OPENXR_DEPTH
-        if (!openXR.WarpRequested)
-        {
-            loggedOpenXrWarpState = -2;
-            Logger.LogInfo("OPENXR_SPACEWARP route=d3d11 requested=0 runtimeEnabled=0 active=0");
-        }
-        else loggedOpenXrWarpState = -1;
+        loggedOpenXrWarpState = -1;
 #endif
         Logger.LogInfo("OpenXR D3D11 selected. Pipeline=" + (pipeline == null ? "Built-in" : "SRP") + ".");
         PublishFrameStatus(false, null, false);
@@ -547,6 +542,7 @@ public partial class Injector
         {
             // Unpatch managed rendering even if native custody must be retained.
             openXR.CoordinatorHost = null;
+            openXR.BuiltInShadows = null;
             DisposeOpenXrHdrpProfile();
             DisposeSrpCoordinator();
         }

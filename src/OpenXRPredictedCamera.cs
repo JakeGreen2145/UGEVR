@@ -361,7 +361,8 @@ namespace Ugevr
         protected virtual void PrepareEye(int index, RenderTexture target, OpenXRStereo pair) {}
         protected abstract bool PairCurrent(Camera source);
         protected abstract void RenderEye(int index, RenderTexture target, Matrix4x4 projection);
-        protected virtual bool TryRenderCustomEye(int index, RenderTexture target, StereoFrameExecutor frame) { return false; }
+        protected enum CustomEyeResult { Unhandled, Rendered, Aborted }
+        protected virtual CustomEyeResult TryRenderCustomEye(int index, RenderTexture target, StereoFrameExecutor frame) { return CustomEyeResult.Unhandled; }
         protected virtual bool ViewCurrent() { return true; }
 
         bool DrawUnchanged()
@@ -392,7 +393,9 @@ namespace Ugevr
             try
             {
                 if (!ViewCurrent()) return false;
-                if (TryRenderCustomEye(index, target, frame)) return DrawUnchanged();
+                CustomEyeResult custom = TryRenderCustomEye(index, target, frame);
+                if (custom == CustomEyeResult.Aborted) return false;
+                if (custom == CustomEyeResult.Rendered) return DrawUnchanged();
                 var renderer = this;
                 return frame.RenderCamera(ref renderer, target, index, eye) && DrawUnchanged();
             }

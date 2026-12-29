@@ -16,6 +16,7 @@ static class UnifiedPerformancePresetChecks
 
     public static void Run(Action<bool, string> check)
     {
+        CheckLaunchSettings(check);
         CheckDefaultAndAllTiers(check);
         CheckSteamFrameArm64Isolation(check);
         CheckExplicitConfigOverridePrecedence(check);
@@ -24,6 +25,41 @@ static class UnifiedPerformancePresetChecks
         CheckInvalidEnvironmentFailClosed(check);
         CheckStartupLogFormat(check);
         CheckZeroSteadyStateAllocations(check);
+    }
+
+    static void CheckLaunchSettings(Action<bool, string> check)
+    {
+        var input = UnifiedPerformancePresetInput.Default(VrPerformanceProfile.Performance);
+        const string scope = "UGEVR_VRS_PASS_SCOPE";
+        const string min = "UGEVR_DYNAMIC_RESOLUTION_MIN_SCALE";
+        input.FoveatedPassScope = "Auto";
+        check(UnifiedPerformancePreset.Resolve(input, Env((scope, "auto"))).VrsPassScope == FoveatedVrsPassScope.FullExtended,
+            "Auto pass scope inherits the preset");
+        input.FoveatedAlphaAndPostFxOverride = false;
+        check(UnifiedPerformancePreset.Resolve(input, NoEnv).VrsPassScope == FoveatedVrsPassScope.OpaqueOnly,
+            "Auto pass scope respects the legacy config");
+        foreach (var token in new[] { "safe", " SafeExtended ", "SaFe" })
+        {
+            input.FoveatedPassScope = token;
+            check(UnifiedPerformancePreset.Resolve(input, Env((scope, " AUTO "))).VrsPassScope == FoveatedVrsPassScope.SafeExtended,
+                "Explicit pass scope overrides legacy config for " + token);
+        }
+        foreach (var token in new[] { "opaque", "OpaqueOnly", "invalid" })
+            check(UnifiedPerformancePreset.Resolve(input, Env((scope, token))).VrsPassScope == FoveatedVrsPassScope.OpaqueOnly,
+                "Opaque or invalid launch scope overrides safe config");
+        foreach (var token in new[] { "FULL", "FullExtended" })
+            check(UnifiedPerformancePreset.Resolve(input, Env((scope, token))).VrsPassScope == FoveatedVrsPassScope.FullExtended,
+                "Full launch scope overrides safe config");
+        input.DynamicResolutionMinScaleOverride = .76f;
+        foreach (var token in new[] { "auto", "NaN", "Infinity", ".49", "1.01", "0,8", "invalid" })
+            check(UnifiedPerformancePreset.Resolve(input, Env((min, token))).DynamicResolutionMinScale == .76f,
+                "Invalid or automatic minimum retains configured scale for " + token);
+        foreach (float value in new[] { .5f, .93f, 1f })
+            check(UnifiedPerformancePreset.Resolve(input, Env((min, value.ToString(System.Globalization.CultureInfo.InvariantCulture)),
+                ("UGEVR_DYNRES_MIN_SCALE", ".64"))).DynamicResolutionMinScale == value,
+                "Canonical minimum overrides config and legacy launch value");
+        var auto = UnifiedPerformancePreset.Resolve(input, Env(("UGEVR_PERFORMANCE_PRESET", "auto")));
+        check(auto.Profile == VrPerformanceProfile.Auto && !auto.InvalidEnvironmentPreset, "Launch preset accepts auto");
     }
 
     static void CheckDefaultAndAllTiers(Action<bool, string> check)
@@ -896,6 +932,90 @@ static class UnifiedPerformancePresetChecks
         var gamePresetSuppressed = UnifiedPerformancePreset.Resolve(gameInput, NoEnv).Srp;
         check(!gamePresetSuppressed.Enabled && !gamePresetSuppressed.SharedStereoCulling && !gamePresetSuppressed.StereoShadowReuse,
             "GamePreset suppression keeps Auto SRP disabled when not explicitly opted in");
+
+        // W6 R1 P1 #1 & #2 end-to-end controller-emitted environment dictionary checks.
+        // Mirrors ProfileModel.PerformanceEnvironment keys emitted by UGEVR.Controller.
+        var controllerBalancedDynResOffEnv = Env(
+            ("UGEVR_PERFORMANCE_PRESET", "balanced"),
+            ("UGEVR_DYNAMIC_RESOLUTION", "false"),
+            ("UGEVR_DYNAMIC_RESOLUTION_UPSCALER", "bilinear"),
+            ("UGEVR_DYNAMIC_RESOLUTION_MIN_SCALE", "0.75"),
+            ("UGEVR_DYNAMIC_RESOLUTION_SHARPNESS", "0.4"),
+            ("UGEVR_VR_QUALITY_PRESET", "quality"),
+            ("UGEVR_OPENXR_SPACE_WARP", "false"),
+            ("UGEVR_BUILTIN_SHADOW_REUSE", "false"),
+            ("UGEVR_HIDDEN_AREA_MESH", "false"),
+            ("UGEVR_FOVEATED_MODE", "conservative"),
+            ("UGEVR_VRS_PASS_SCOPE", "full"),
+            ("UGEVR_FOVEATED_EYE_TRACKED", "false"));
+        var balancedOptOut = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(
+                VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: true),
+            controllerBalancedDynResOffEnv);
+        check(balancedOptOut.Profile == VrPerformanceProfile.Balanced &&
+              !balancedOptOut.DynamicResolution &&
+              balancedOptOut.DynamicResolutionUpscaler == DynamicResolutionUpscaler.Bilinear &&
+              Math.Abs(balancedOptOut.DynamicResolutionMinScale - 0.75f) < 0.001f &&
+              balancedOptOut.VrQualityPreset == VrQualityPreset.Quality &&
+              !balancedOptOut.BuiltInShadowReuse &&
+              balancedOptOut.FoveatedRendering == FoveatedRenderingPreset.Conservative &&
+              balancedOptOut.VrsPassScope == FoveatedVrsPassScope.FullExtended,
+            "Controller-emitted canonical env dictionary overrides Balanced preset across all performance keys");
+
+        // Canonical UGEVR_DYNAMIC_RESOLUTION takes precedence over legacy aliases and fails closed when invalid.
+        var canonicalOverLegacy = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(
+                VrPerformanceProfile.Balanced, RenderPipelineKind.BuiltIn, isD3d11: true),
+            Env(
+                (UnifiedPerformancePreset.CanonicalDynResEnabledEnvironmentKey, "false"),
+                (SrpStereoDynamicResolutionConfig.EnvEnableDynamicResolution, "1"),
+                (UnifiedPerformancePreset.DynResEnabledEnvironmentKey, "1")));
+        check(!canonicalOverLegacy.DynamicResolution,
+            "UGEVR_DYNAMIC_RESOLUTION=false overrides legacy UGEVR_SRP_DYNAMIC_RESOLUTION=1 and UGEVR_DYNRES_ENABLED=1");
+
+        var malformedCanonicalBlocksLegacy = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(
+                VrPerformanceProfile.Balanced, RenderPipelineKind.BuiltIn, isD3d11: true),
+            Env(
+                (UnifiedPerformancePreset.CanonicalDynResEnabledEnvironmentKey, "   "),
+                (SrpStereoDynamicResolutionConfig.EnvEnableDynamicResolution, "1")));
+        check(!malformedCanonicalBlocksLegacy.DynamicResolution,
+            "Malformed/whitespace UGEVR_DYNAMIC_RESOLUTION fails closed and blocks legacy alias fallback");
+
+        // End-to-end ResolvedSession + VrPerformanceConfig.WithDynamic + DynamicEyeTargets honors canonical keys.
+        var xrRoute = new SessionRoute(new[] { "game", "-ugevrOpenXR", @"C:\xr\openxr_loader.dll" });
+        var controllerSession = new ResolvedSession(xrRoute,
+            (kind, arm) => UnifiedPerformancePresetInput.Default(
+                VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: true, isFrameArm64: arm),
+            eyeTracked: RuntimeAutoDetect.Enabled(controllerBalancedDynResOffEnv("UGEVR_FOVEATED_EYE_TRACKED"), true),
+            gazeThreshold: FoveatedRenderingConfig.DefaultDirtyThreshold,
+            read: controllerBalancedDynResOffEnv);
+        controllerSession.BindHiddenArea(true);
+        var firstPerf = controllerSession.Performance("Auto");
+        var secondPerf = controllerSession.Performance("Auto");
+        check(!firstPerf.Dynamic.Enabled && !secondPerf.Dynamic.Enabled &&
+              Math.Abs(controllerSession.ResolveSharpness(0.6f) - 0.4f) < 0.001f &&
+              !controllerSession.HiddenArea &&
+              !controllerSession.EyeTracked &&
+              controllerSession.ResolveSpaceWarp("Auto", true, true) == OpenXrSpaceWarpMode.Off &&
+              controllerSession.DynamicResolutionUpscaler == DynamicResolutionUpscaler.Bilinear,
+            "End-to-end ResolvedSession honors all controller-emitted env keys including repeated Performance() calls");
+
+        // Balanced + UGEVR_DYNAMIC_RESOLUTION_UPSCALER=bilinear forces Bilinear even when native CAS is available.
+        var balancedBilinearEnv = Env(
+            ("UGEVR_PERFORMANCE_PRESET", "balanced"),
+            ("UGEVR_DYNAMIC_RESOLUTION_UPSCALER", "bilinear"));
+        var balancedBilinear = UnifiedPerformancePreset.Resolve(
+            UnifiedPerformancePresetInput.Default(
+                VrPerformanceProfile.Auto, RenderPipelineKind.BuiltIn, isD3d11: true),
+            balancedBilinearEnv);
+        var resolvedMode = DynamicResolutionUpscalerConfig.ResolveMode(balancedBilinear.DynamicResolutionUpscaler, balancedBilinearEnv);
+        var effectiveMode = DynamicResolutionUpscalerConfig.SelectEffective(resolvedMode, true, true, false);
+        check(balancedBilinear.DynamicResolution &&
+              balancedBilinear.DynamicResolutionUpscaler == DynamicResolutionUpscaler.Bilinear &&
+              resolvedMode == DynamicResolutionUpscaler.Bilinear &&
+              effectiveMode == DynamicResolutionUpscaler.Bilinear,
+            "Balanced + UGEVR_DYNAMIC_RESOLUTION_UPSCALER=bilinear resolves Bilinear even when native CAS is available");
     }
 
     static void CheckStartupLogFormat(Action<bool, string> check)

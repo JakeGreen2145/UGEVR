@@ -21,6 +21,9 @@ namespace Ugevr
 
         static bool DynamicEnabled(bool configured, Func<string, string> getEnv, bool failClosedOnInvalid = false)
         {
+            string canonical = RuntimeSettings.Read(UnifiedPerformancePreset.CanonicalDynResEnabledEnvironmentKey, getEnv);
+            if (!string.IsNullOrEmpty(canonical))
+                return RuntimeSettings.ParseFlag(canonical) == true;
             string raw = RuntimeSettings.Read(SrpStereoDynamicResolutionConfig.EnvEnableDynamicResolution, getEnv);
             if (!string.IsNullOrEmpty(raw))
                 return failClosedOnInvalid

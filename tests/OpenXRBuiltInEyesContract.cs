@@ -145,6 +145,292 @@ static partial class Contract
         public void Dispose() { Released = true; }
     }
 
+    sealed class ShadowReuseStub : IOpenXrBuiltInShadowReuse
+    {
+        public bool Enabled = true;
+        public bool RefuseEye0;
+        public bool FailEye0Complete;
+        public bool FailEye1Complete;
+        public bool WidenCullingMatrix = true;
+        public int PairBegins, PairEnds, ActivePairs;
+        public int Eye0Begins, Eye0Completes, Eye0Ends;
+        public int Eye1Begins, Eye1Completes, Eye1Ends;
+        public int ActiveEyes;
+        public Camera LastPairCamera, LastEye0Camera, LastEye1Camera;
+
+        long nextPairToken = 1L;
+        long nextEyeToken = 1L;
+        long activePairToken;
+        long activeEyeToken;
+        int activeEyeIndex = -1;
+        bool eye0Verified;
+
+        public bool IsEnabled { get { return Enabled; } }
+
+        public bool BeginOpenXrPair(Camera camera, RigidPose leftPose, EyeFrustum leftFrustum,
+            RigidPose rightPose, EyeFrustum rightFrustum, bool allowUnionCulling, out long pairToken)
+        {
+            if (!Enabled || !allowUnionCulling || camera == null)
+            {
+                pairToken = 0L;
+                return false;
+            }
+            Check(ActivePairs == 0 && ActiveEyes == 0, "nested shadow pair");
+            Check(!camera.enabled, "OpenXR predicted camera should stay disabled");
+            ++PairBegins;
+            ++ActivePairs;
+            LastPairCamera = camera;
+            eye0Verified = false;
+            activePairToken = nextPairToken++;
+            pairToken = activePairToken;
+            return true;
+        }
+
+        public void EndOpenXrPair(long pairToken)
+        {
+            if (pairToken == 0L || pairToken != activePairToken) return;
+            Check(ActiveEyes == 0, "shadow eye leaked past pair end");
+            activePairToken = 0L;
+            eye0Verified = false;
+            --ActivePairs;
+            ++PairEnds;
+        }
+
+        public bool BeginOpenXrEye(int eyeIndex, Camera camera, out long eyeToken, out bool isEye1Reuse)
+        {
+            eyeToken = 0L;
+            isEye1Reuse = false;
+            if (!Enabled || activePairToken == 0L || camera == null || !ReferenceEquals(camera, LastPairCamera))
+                return false;
+            Check(ActiveEyes == 0, "nested shadow eye");
+            if (eyeIndex == 0)
+            {
+                if (RefuseEye0) return false;
+                ++Eye0Begins;
+                ++ActiveEyes;
+                LastEye0Camera = camera;
+                activeEyeIndex = 0;
+                activeEyeToken = nextEyeToken++;
+                if (WidenCullingMatrix) camera.cullingMatrix.m01 = 1f;
+                eyeToken = activeEyeToken;
+                return true;
+            }
+            if (eyeIndex == 1)
+            {
+                if (!eye0Verified) return false;
+                ++Eye1Begins;
+                ++ActiveEyes;
+                LastEye1Camera = camera;
+                activeEyeIndex = 1;
+                activeEyeToken = nextEyeToken++;
+                eyeToken = activeEyeToken;
+                isEye1Reuse = true;
+                return true;
+            }
+            return false;
+        }
+
+        public bool CompleteOpenXrEye(long eyeToken)
+        {
+            if (eyeToken == 0L || eyeToken != activeEyeToken) return false;
+            if (activeEyeIndex == 0)
+            {
+                if (FailEye0Complete)
+                {
+                    eye0Verified = false;
+                    return false;
+                }
+                ++Eye0Completes;
+                eye0Verified = true;
+                return true;
+            }
+            if (activeEyeIndex == 1)
+            {
+                if (FailEye1Complete) return false;
+                ++Eye1Completes;
+                return true;
+            }
+            return false;
+        }
+
+        public void EndOpenXrEye(long eyeToken)
+        {
+            if (eyeToken == 0L || eyeToken != activeEyeToken) return;
+            int ended = activeEyeIndex;
+            activeEyeToken = 0L;
+            activeEyeIndex = -1;
+            --ActiveEyes;
+            if (ended == 0)
+            {
+                ++Eye0Ends;
+                if (WidenCullingMatrix && LastEye0Camera != null) LastEye0Camera.ResetCullingMatrix();
+            }
+            else if (ended == 1)
+            {
+                ++Eye1Ends;
+                eye0Verified = false;
+            }
+        }
+    }
+
+    static void BuiltInShadowReuseContract(Camera source)
+    {
+        var selection = new CameraLifetime(new RenderActivity());
+        long token = selection.Select(source);
+        var left = new RenderTexture { pointer = new IntPtr(1) };
+        var right = new RenderTexture { pointer = new IntPtr(2) };
+        var scheduler = new OpenXRD3D11Scheduler("test", new Texture(), 28);
+        var origin = new TrackingOrigin();
+        origin.RecenterPosition(new Position(1, 0, 0));
+        var producer = new OpenXRBuiltInEyes(scheduler, selection, origin, 2, true, left, right);
+        var shadows = new ShadowReuseStub();
+        producer.BuiltInShadows = shadows;
+
+        // 1. Eye 0 capture -> Eye 1 reuse lifecycle (with widened Eye 0 cullingMatrix restored cleanly).
+        Host.available = true;
+        Host.drained = false;
+        int eyeDraws = 0;
+        Camera eyeCam = null;
+        Camera.during = delegate(Camera c) {
+            eyeCam = c;
+            if (eyeDraws == 0)
+                Check(c.cullingMatrix.m01 == 1f && shadows.ActivePairs == 1 && shadows.ActiveEyes == 1,
+                    "Eye 0 render should observe widened union cullingMatrix");
+            else
+                Check(c.cullingMatrix.m01 == 0f && shadows.ActivePairs == 1 && shadows.ActiveEyes == 1,
+                    "Eye 1 reuse should observe restored automatic cullingMatrix");
+            ++eyeDraws;
+        };
+        Graphics.trace = "";
+        Check(producer.Pump(token) == Pass.Submitted && Graphics.trace == "LR13" && eyeDraws == 2,
+            "Built-in shadow reuse pair submission");
+        Check(shadows.PairBegins == 1 && shadows.PairEnds == 1 && shadows.ActivePairs == 0 && shadows.ActiveEyes == 0 &&
+            shadows.Eye0Begins == 1 && shadows.Eye0Completes == 1 && shadows.Eye0Ends == 1 &&
+            shadows.Eye1Begins == 1 && shadows.Eye1Completes == 1 && shadows.Eye1Ends == 1 &&
+            ReferenceEquals(shadows.LastPairCamera, shadows.LastEye0Camera) &&
+            ReferenceEquals(shadows.LastPairCamera, shadows.LastEye1Camera) &&
+            eyeCam != null && eyeCam.cullingMatrix.m01 == 0f,
+            "Eye 0 capture -> Eye 1 reuse lifecycle balanced and restored");
+
+        // 2. Eye 0 verification failure falls back to normal Eye 1 render without arming Eye 1 reuse.
+        shadows.FailEye0Complete = true;
+        eyeDraws = 0;
+        Camera.during = delegate(Camera c) { ++eyeDraws; };
+        Graphics.trace = "";
+        Check(producer.Pump(token) == Pass.Submitted && Graphics.trace == "LR13" && eyeDraws == 2,
+            "Eye 0 verification failure falls back cleanly");
+        Check(shadows.Eye0Begins == 2 && shadows.Eye0Completes == 1 && shadows.Eye0Ends == 2 &&
+            shadows.Eye1Begins == 1 && shadows.ActivePairs == 0 && shadows.ActiveEyes == 0,
+            "Eye 1 refused reuse after unverified Eye 0");
+        shadows.FailEye0Complete = false;
+
+        // 3. Eye 1 replacement failure unwinds shadow mutations BEFORE normal Eye 1 re-render.
+        shadows.FailEye1Complete = true;
+        eyeDraws = 0;
+        Camera.during = delegate(Camera c) {
+            if (eyeDraws == 2)
+                Check(shadows.ActiveEyes == 0, "Eye 1 fallback re-render must run after shadow unwind");
+            ++eyeDraws;
+        };
+        Graphics.trace = "";
+        Check(producer.Pump(token) == Pass.Submitted && Graphics.trace == "LRR13" && eyeDraws == 3,
+            "Unverified Eye 1 re-renders normally");
+        Check(shadows.Eye1Begins == 2 && shadows.Eye1Completes == 1 && shadows.Eye1Ends == 2 &&
+            shadows.ActivePairs == 0 && shadows.ActiveEyes == 0,
+            "Eye 1 failure unwound cleanly before re-render");
+
+        // 3b. W6 R1 P1 #3: When Eye 1 replacement verification fails AND the pair or target
+        // became invalid during Eye 1's first render, abort without issuing an ordinary fallback render.
+        eyeDraws = 0;
+        Camera.during = delegate(Camera c) {
+            ++eyeDraws;
+            if (c.targetTexture == right)
+                selection.Select(new GameObject("invalidated").AddComponent<Camera>());
+        };
+        Graphics.trace = "";
+        Check(producer.Pump(token) == Pass.Skipped && Graphics.trace == "LR23" && eyeDraws == 2 &&
+            shadows.ActivePairs == 0 && shadows.ActiveEyes == 0,
+            "Invalidated selection during unverified Eye 1 aborts without extra fallback render");
+        token = selection.Select(source);
+
+        eyeDraws = 0;
+        Camera.during = delegate(Camera c) {
+            ++eyeDraws;
+            if (c.targetTexture == right)
+                right.pointer = new IntPtr(99);
+        };
+        Graphics.trace = "";
+        Check(producer.Pump(token) == Pass.Skipped && Graphics.trace == "LR23" && eyeDraws == 2 &&
+            shadows.ActivePairs == 0 && shadows.ActiveEyes == 0,
+            "Recreated target during unverified Eye 1 aborts without extra fallback render");
+        right.pointer = new IntPtr(2);
+        shadows.FailEye1Complete = false;
+
+        // 4. Fail-closed on mid-pair camera change.
+        int eye1BeginsBefore = shadows.Eye1Begins;
+        Camera.during = delegate(Camera c) {
+            if (c.targetTexture == left) selection.Select(new GameObject("other").AddComponent<Camera>());
+        };
+        Graphics.trace = "";
+        Check(producer.Pump(token) == Pass.Skipped && Graphics.trace == "L23" &&
+            shadows.Eye1Begins == eye1BeginsBefore && shadows.ActivePairs == 0 && shadows.ActiveEyes == 0,
+            "Mid-pair camera change aborts before Eye 1 and cleans up pair");
+        token = selection.Select(source);
+
+        // 5. Eye 0 refusal falls through cleanly to normal per-eye rendering.
+        shadows.RefuseEye0 = true;
+        int eye0BeginsBefore = shadows.Eye0Begins;
+        eye1BeginsBefore = shadows.Eye1Begins;
+        Camera.during = delegate {};
+        Graphics.trace = "";
+        Check(producer.Pump(token) == Pass.Submitted && Graphics.trace == "LR13" &&
+            shadows.Eye0Begins == eye0BeginsBefore && shadows.Eye1Begins == eye1BeginsBefore &&
+            shadows.ActivePairs == 0 && shadows.ActiveEyes == 0,
+            "Refused Eye 0 falls through cleanly to normal rendering");
+        shadows.RefuseEye0 = false;
+
+        // 6. Disabled shadow reuse never activates.
+        shadows.Enabled = false;
+        int pairsBefore = shadows.PairBegins;
+        Camera.during = delegate {};
+        Check(producer.Pump(token) == Pass.Submitted && shadows.PairBegins == pairsBefore,
+            "Disabled shadow reuse does not begin pair");
+        shadows.Enabled = true;
+
+        // 7. Fail-closed cleanup on Eye 0 exception (cullingMatrix + eye + pair leases unwound).
+        int eye0EndsBefore = shadows.Eye0Ends;
+        int pairEndsBefore = shadows.PairEnds;
+        eye1BeginsBefore = shadows.Eye1Begins;
+        Camera.during = delegate(Camera c) {
+            if (c.targetTexture == left) throw new ApplicationException("eye0_fault");
+        };
+        Reject<ApplicationException>(delegate { producer.Pump(token); });
+        Check(shadows.ActivePairs == 0 && shadows.ActiveEyes == 0 &&
+            shadows.Eye0Ends == eye0EndsBefore + 1 && shadows.PairEnds == pairEndsBefore + 1 &&
+            shadows.Eye1Begins == eye1BeginsBefore && eyeCam.cullingMatrix.m01 == 0f,
+            "Eye 0 exception unwound cullingMatrix and shadow leases");
+        Host.drained = true;
+        Check(producer.TryDrain(), "Shadow reuse producer drain after Eye 0 exception");
+
+        // 8. Fail-closed cleanup on Eye 1 exception (fresh scheduler since unhandled Pump fault stops scheduler).
+        Host.drained = false;
+        var faultProducer = new OpenXRBuiltInEyes(new OpenXRD3D11Scheduler("test", new Texture(), 28),
+            selection, origin, 2, true, left, right);
+        faultProducer.BuiltInShadows = shadows;
+        int eye1EndsBefore = shadows.Eye1Ends;
+        pairEndsBefore = shadows.PairEnds;
+        Camera.during = delegate(Camera c) {
+            if (c.targetTexture == right) throw new ApplicationException("eye1_fault");
+        };
+        Reject<ApplicationException>(delegate { faultProducer.Pump(token); });
+        Check(shadows.ActivePairs == 0 && shadows.ActiveEyes == 0 &&
+            shadows.Eye1Ends == eye1EndsBefore + 1 && shadows.PairEnds == pairEndsBefore + 1,
+            "Eye 1 exception unwound shadow leases");
+        Host.drained = true;
+        Check(faultProducer.TryDrain(), "Shadow reuse producer drain after Eye 1 exception");
+        selection.Dispose();
+    }
+
 #if UGEVR_SRP_WARP_CONTRACT
     static void SrpWarp(RenderPipelineKind kind, Camera source, Xr.Prediction prediction)
     {
@@ -205,6 +491,62 @@ static partial class Contract
         Check(producer.TryDrain(), "SRP drain");
         selection.Dispose();
         Console.WriteLine(kind + " SpaceWarp 1000 steady-state eye pairs allocated " + bytes + " B");
+    }
+
+    static void BuiltInShadowReuseZeroAlloc(Camera source, Xr.Prediction prediction)
+    {
+        var selection = new CameraLifetime(new RenderActivity());
+        var token = selection.Select(source);
+        var origin = new TrackingOrigin();
+        origin.RecenterPosition(new Position(1, 0, 0));
+        var left = new RenderTexture { pointer = new IntPtr(1) };
+        var right = new RenderTexture { pointer = new IntPtr(2) };
+
+        // 1. Steady-state 0 B allocations across 1,000 Built-in stereo pairs (SpaceWarp Dormant).
+        var dormantScheduler = new OpenXRD3D11Scheduler("test", new Texture(), 28, false, null,
+            OpenXrSpaceWarpMode.Auto, null);
+        var producer = new OpenXRBuiltInEyes(dormantScheduler, selection, origin, 1, true, left, right);
+        var shadows = new ShadowReuseStub();
+        producer.BuiltInShadows = shadows;
+        Camera.during = delegate {};
+
+        Action renderPair = delegate {
+            prediction.Id.Number = (ulong)++Time.frameCount;
+            dormantScheduler.BeginWarpFixture(prediction.Id, true);
+            Check(producer.Render(token, prediction, new OpenXRStereo(prediction)), "Built-in shadow pair failed");
+        };
+
+        for (int i = 0; i < 20; ++i) renderPair();
+        Check(shadows.Eye0Completes == 20 && shadows.Eye1Completes == 20 &&
+            shadows.ActivePairs == 0 && shadows.ActiveEyes == 0,
+            "Built-in shadow warmup completed Eye 0 -> Eye 1 reuse");
+
+        long start = GC.GetAllocatedBytesForCurrentThread();
+        for (int i = 0; i < 1000; ++i) renderPair();
+        long bytes = GC.GetAllocatedBytesForCurrentThread() - start;
+        Check(bytes == 0, "Built-in OpenXR shadow reuse 1000 eye pairs allocated " + bytes + " B");
+        Check(shadows.Eye0Completes == 1020 && shadows.Eye1Completes == 1020 &&
+            shadows.ActivePairs == 0 && shadows.ActiveEyes == 0,
+            "All 1,000 Built-in OpenXR pairs completed shadow reuse");
+
+        Host.drained = true;
+        Check(producer.TryDrain(), "Built-in shadow zero-alloc drain");
+
+        // 2. When SpaceWarp is actively engaged (SeparateEyes == true), Built-in shadow reuse must stay inactive.
+        Host.drained = false;
+        var activeWarpScheduler = new OpenXRD3D11Scheduler("test", new Texture(), 28, spaceWarp: true);
+        var warpProducer = new OpenXRBuiltInEyes(activeWarpScheduler, selection, origin, 1, true, left, right);
+        var warpShadows = new ShadowReuseStub();
+        warpProducer.BuiltInShadows = warpShadows;
+        prediction.Id.Number = (ulong)++Time.frameCount;
+        activeWarpScheduler.BeginWarpFixture(prediction.Id, true);
+        Check(warpProducer.Render(token, prediction, new OpenXRStereo(prediction)) &&
+            warpShadows.PairBegins == 0 && Graphics.captures == 2,
+            "Built-in shadow reuse stays inactive while SpaceWarp captures motion vectors");
+        Host.drained = true;
+        Check(warpProducer.TryDrain(), "Built-in SpaceWarp shadow drain");
+        selection.Dispose();
+        Console.WriteLine("BuiltIn OpenXR shadow reuse 1000 steady-state eye pairs allocated " + bytes + " B");
     }
 #endif
 
@@ -476,16 +818,43 @@ static partial class Contract
         textures.Clear();
         Host.failed = Host.drained = false;
         ViewmodelPass.BuiltIn = false;
+        var srpShadows = new ShadowReuseStub();
         var pipeline = new SrpEyes { Current = true };
-        route = new OpenXRBuiltInOwner(loader, () => true, 1, true, pipeline);
+        route = new OpenXRBuiltInOwner(loader, () => true, 1, true, pipeline) { BuiltInShadows = srpShadows };
         Camera.during = c => { throw new Exception("Built-in draw on SRP"); };
-        Check(route.Pump(source) == Pass.Submitted && pipeline.Draws == 2, "SRP eye dispatch");
+        Check(route.Pump(source) == Pass.Submitted && pipeline.Draws == 2 &&
+            srpShadows.PairBegins == 0 && srpShadows.Eye0Begins == 0,
+            "SRP eye dispatch never activates Built-in shadow reuse");
         pipeline.Swap = true;
         Reject<InvalidOperationException>(() => route.Pump(source));
         Check(pipeline.Draws == 1 && route.Submitted == 1 && !route.TryDrain(), "SRP swap aborts both-eye submission");
         Host.drained = true;
         Check(route.TryDrain() && pipeline.Released, "SRP release on drain");
         ViewmodelPass.BuiltIn = true;
+
+        // OpenXRBuiltInOwner forwards BuiltInShadows to eyes and preserves it across Replace().
+        textures.Clear();
+        Host.drained = false;
+        var ownerShadows = new ShadowReuseStub();
+        route = start();
+        route.BuiltInShadows = ownerShadows;
+        Camera.during = delegate {};
+        Check(route.Pump(source) == Pass.Submitted && ownerShadows.Eye0Completes == 1 &&
+            ownerShadows.Eye1Completes == 1 && ownerShadows.ActivePairs == 0 && ownerShadows.ActiveEyes == 0,
+            "OpenXRBuiltInOwner BuiltInShadows lifecycle");
+        Host.sample.Width++;
+        Reject<OpenXRBuiltInOwner.ResizeRequired>(() => route.Pump(source));
+        Host.drained = true;
+        var replaced = route.Replace(delegate {}, delegate {});
+        Host.drained = false;
+        Check(ReferenceEquals(replaced.BuiltInShadows, ownerShadows), "Replace preserves BuiltInShadows");
+        Check(replaced.Pump(source) == Pass.Submitted && ownerShadows.Eye0Completes == 2 &&
+            ownerShadows.Eye1Completes == 2 && ownerShadows.ActivePairs == 0 && ownerShadows.ActiveEyes == 0,
+            "Replaced OpenXRBuiltInOwner continues BuiltInShadows reuse");
+        Host.sample.Width--;
+        Host.drained = true;
+        Check(replaced.TryDrain(), "Replaced BuiltInShadows owner drain");
+
         Check(injector.StartInjector() && injector.Stop(), "domain reservation leaked after drain");
         textures.Clear();
         Reject<InvalidOperationException>(() => start());
@@ -522,6 +891,7 @@ static partial class Contract
 #endif
             SrpWarp(RenderPipelineKind.Universal, source, Host.sample);
             SrpWarp(RenderPipelineKind.HighDefinition, source, Host.sample);
+            BuiltInShadowReuseZeroAlloc(source, Host.sample);
             return;
         }
 #endif
@@ -663,6 +1033,7 @@ static partial class Contract
         Host.drained = true;
         Check(producer.TryDrain() && !scratch.gameObject && left && right, "drain ownership");
         selection.Dispose();
+        BuiltInShadowReuseContract(source);
         OwnerChecks(source);
         Console.WriteLine("OpenXR Built-in eye producer checks passed");
     }

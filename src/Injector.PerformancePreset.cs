@@ -5,6 +5,8 @@ using UnityEngine.Rendering;
 
 public partial class Injector
 {
+    bool subRectDiagnostics;
+
     // All restart-only performance preferences belong to the activation.
     // DynamicResolution and the upscaler controls remain live between pairs.
     UnifiedPerformancePresetInput BindPerformancePreset(SessionRoute route, RenderPipelineKind pipelineKind,
@@ -42,6 +44,7 @@ public partial class Injector
         var configuredSrpStereoShadowReuseRaw = Config.Bind("Rendering", "SrpStereoShadowReuse",
             UnifiedPerformancePreset.AutoSettingToken,
             "SRP stereo shadow reuse (Auto, true, false). Auto inherits from PerformancePreset; explicit true/false overrides.").Value;
+        subRectDiagnostics = RuntimeSettings.OptIn("UGEVR_DYNRES_SUBRECT_VERIFIED");
         BindDynamicControls();
         var configuredDynamicMinScaleRaw = Config.Bind("Rendering", "DynamicResolutionMinScale",
             UnifiedPerformancePreset.AutoSettingToken,
@@ -85,6 +88,9 @@ public partial class Injector
             rawHdrpVrPerformanceMode: configuredHdrpModeRaw,
             defaultHdrpMode: frameHdrpDefault ? HdrpVrPerformanceMode.PerformanceLite : HdrpVrPerformanceMode.Off,
             rawBuiltInShadowReuse: configuredBuiltInShadowReuseRaw);
+        input.FoveatedPassScope = Config.Bind("FoveatedRendering", "PassScope",
+            UnifiedPerformancePreset.AutoSettingToken,
+            "Auto, OpaqueOnly, SafeExtended or FullExtended. Auto inherits FoveatedAlphaAndPostFx or PerformancePreset. UGEVR_VRS_PASS_SCOPE overrides this.").Value;
         input.SuppressAutoSrp = gamePreset;
         input.EnvironmentOverrides = environment;
         if (gamePreset && RuntimeAutoDetect.Auto(modeRaw)) input.FoveatedRenderingOverride = FoveatedRenderingPreset.Off;
@@ -134,6 +140,7 @@ public partial class Injector
             vrsActive);
         // Fail closed in production until actual GPU-rendered sub-rect viewport bounds
         // are independently verified on the target Unity version and render path.
-        context.ViewportParityVerified = false;
+        if (!subRectDiagnostics)
+            context.ViewportParityVerified = false;
     }
 }

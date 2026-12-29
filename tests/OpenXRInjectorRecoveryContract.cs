@@ -140,6 +140,7 @@ public partial class Injector : UnityEngine.Object
     Service vrsPolicy = null;
     readonly Service frameTimeTracker = new Service();
     SrpCoordinatorRuntimeHost srpCoordinator = null;
+    IOpenXrBuiltInShadowReuse builtInShadowReuse = null;
     bool servicesStarted;
     void InitializeSrpCoordinator() { servicesStarted = true; }
     bool coordinatorReleased;
