@@ -319,9 +319,10 @@ internal static class DesktopAppUi
                 <div class="panel" id="launchProfile">
                   <div class="profile-bar">
                     <h2><label for="cameraSlot">Launch profile</label></h2>
-                    <select id="cameraSlot" disabled></select>
+                    <select id="cameraSlot" aria-describedby="portalHelp" disabled></select>
                     <button class="btn" onclick="switchTab('profiles')">View settings</button>
                   </div>
+                  <p id="portalHelp" class="action-help" role="status" hidden></p>
                   <h2>Comfort</h2>
                   <div class="action-help">Saved for this game’s next launch. <span class="proton">Use Launch in VR with OpenVR to apply these settings. Steam launch options are separate.</span></div>
                   <label class="comfort-row">Turning<select id="turnMode" disabled></select></label>
@@ -671,7 +672,7 @@ internal static class DesktopAppUi
           if (d.steam_vr_enabled) badges.push(`<span class="badge live">VR Enabled in Steam</span>`);
           document.getElementById("heroBadges").innerHTML = badges.join("");
 
-          document.getElementById("btnLaunchDirect").disabled = state.busy || !d.preflight_ready || !d.payload_available || !!state.session?.active;
+          updateProfileLaunch();
           if (state.windows) {
             document.getElementById("deploymentSummary").textContent = !d.preflight_ready ? "Resolve the checks before launch." :
               d.temporary_setup ? "Temporary setup adds the VR loader beside the game and removes unchanged files after exit." :
@@ -727,6 +728,24 @@ internal static class DesktopAppUi
           ["turnMode", "Motion.Turn", ["Game default", "Off", "Snap", "Smooth"]],
           ["movementRef", "Motion.Movement", ["Game default", "Off", "Body", "Head", "Left hand", "Right hand"]]
         ];
+        function updateProfileLaunch() {
+          const data = state.profile?.game_id === state.selectedGameId ? state.profile : null;
+          const setting = name => data?.settings.find(s => s.name === name)?.value;
+          const portal = setting("Rendering.PortalMode") === "true";
+          const openXr = (state.windows ? setting("Rendering.Runtime") : element("optVrRuntime").value) === "openxr";
+          const d = state.inspect;
+          const unsupported = d?.player?.backend === "il2cpp" ? "Stereo portal is available for Mono games only."
+            : openXr ? "Select OpenVR to use Stereo portal." : "";
+          const option = element("cameraSlot").querySelector('option[value="stereo-portal"]');
+          if (option) option.disabled = !!unsupported;
+          const help = element("portalHelp");
+          help.hidden = !portal && !unsupported;
+          help.textContent = unsupported || (portal
+            ? `Stereo window · ${setting("Rendering.PortalWidthMeters")} × ${setting("Rendering.PortalHeightMeters")} m · ${setting("Rendering.PortalDistanceMeters")} m away · ${setting("Rendering.PortalLockMode")}. Requires OpenVR and a single Built-in pipeline camera. Restart the game to apply.`
+            : "");
+          element("btnLaunchDirect").disabled = state.busy || !d?.preflight_ready || !d.payload_available ||
+            !!state.session?.active || (portal && !!unsupported);
+        }
         function renderComfort(data) {
           for (const [id, key, labels] of quickFields) {
             const field = data.settings.find(s => s.name === key);
@@ -741,14 +760,21 @@ internal static class DesktopAppUi
               }
               return new Option(label, value, false, value === field.value);
             }));
+            const launch = key === "Tracking.CameraSlot";
+            if (launch) {
+              const portal = data.settings.some(s => s.name === "Rendering.PortalMode" && s.value === "true");
+              select.add(new Option("Stereo portal", "stereo-portal"));
+              if (portal) select.value = "stereo-portal";
+            }
+            const saved = select.value;
             select.disabled = false;
             select.onchange = async () => {
-              if (state.busy || data.game_id !== state.selectedGameId) { select.value = field.value; return; }
+              if (state.busy || data.game_id !== state.selectedGameId) { select.value = saved; return; }
               state.busy = true;
               for (const [name] of quickFields) element(name).disabled = true;
               element("btnLaunchDirect").disabled = true;
               try {
-                await api("POST", "/api/profile/" + encodeURIComponent(data.game_id), {setting:key, value:select.value});
+                await api("POST", "/api/profile/" + encodeURIComponent(data.game_id), {setting:launch ? "LaunchProfile" : key, value:select.value});
                 if (state.windows) await inspectSelected();
               } catch (error) { showToast(error.message, true); }
               finally {
@@ -758,6 +784,7 @@ internal static class DesktopAppUi
               }
             };
           }
+          updateProfileLaunch();
         }
 
         async function loadProfile() {

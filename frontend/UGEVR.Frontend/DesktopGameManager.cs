@@ -626,13 +626,14 @@ internal sealed class DesktopGameManager
     {
         Directory.CreateDirectory(ProfilesRoot);
         var store = new ProfileStore(ProfilesRoot, gameId);
-        if (!ProfileModel.Settings.TryGetValue(settingKey, out var descriptor))
-            throw new ArgumentException($"Unknown profile setting: {settingKey}");
-        if (!reset && settingKey == "Tracking.CameraSlot")
+        if (!reset && settingKey is "LaunchProfile" or "Tracking.CameraSlot")
         {
-            store.SelectLaunchProfile(value ?? "");
+            store.SelectLaunchProfile(settingKey == "LaunchProfile" ? value ?? "" :
+                ProfileModel.Validate(settingKey, value ?? ""), selectView: settingKey == "LaunchProfile");
             return new { saved = true, message = "Launch profile saved for the next session." };
         }
+        if (!ProfileModel.Settings.TryGetValue(settingKey, out var descriptor))
+            throw new ArgumentException($"Unknown profile setting: {settingKey}");
         if (reset)
         {
             var preview = store.PreviewEdit("personal", settingKey, null);

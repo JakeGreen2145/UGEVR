@@ -74,6 +74,24 @@ static class DesktopSmoke
                 var values = store.Resolve(null, null).Values;
                 Check(values["Tracking.CameraPreset1"].Value == "0,90,0" &&
                     values["Tracking.CameraPreset2"].Value == "0,-50,0", "preserve personalized heights");
+                Check(html.Contains("Stereo portal") && values["Rendering.PortalMode"].Value == "false",
+                    "stereo portal is an opt-in launch profile");
+                await Save("LaunchProfile", "stereo-portal");
+                values = store.Resolve(null, null).Values;
+                Check(values["Rendering.PortalMode"].Value == "true" &&
+                    values["Rendering.PortalWidthMeters"].Value == "1.8" &&
+                    values["Rendering.PortalHeightMeters"].Value == "1.0125" &&
+                    values["Rendering.PortalDistanceMeters"].Value == "2" &&
+                    values["Rendering.PortalLockMode"].Value == "world-locked", "default stereo portal geometry");
+                await Save("Rendering.PortalDistanceMeters", "3");
+                await Save("LaunchProfile", "0");
+                Check(store.Resolve(null, null).Values["Rendering.PortalMode"].Value == "false",
+                    "switching to a camera profile disables the portal");
+                await Save("LaunchProfile", "stereo-portal");
+                values = store.Resolve(null, null).Values;
+                Check(values["Rendering.PortalDistanceMeters"].Value == "3" &&
+                    values["Tracking.CameraPreset1"].Value == "0,90,0" && values["Motion.Turn"].Value == "smooth",
+                    "portal selection preserves geometry, camera presets and comfort");
                 var inspect = await http.GetFromJsonAsync<JsonElement>("/api/game/steam:100/inspect");
                 Check(!inspect.GetProperty("preflight_ready").GetBoolean(), "invalid player cannot launch");
                 Check(inspect.GetProperty("preflight").TryGetProperty("proton", out _) != windows, "platform-specific inspection");

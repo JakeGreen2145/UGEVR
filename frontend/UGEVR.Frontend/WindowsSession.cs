@@ -87,7 +87,7 @@ internal static partial class Program
                 issues.Add(error.Message);
             }
             var settings = review?.Profile.Values.Where(kv =>
-                kv.Key is "Tracking.UnitsPerMeter" or "Rendering.Runtime" or "Rendering.RenderScale" or "Rendering.Spectator" or "Motion.Turn" or "Motion.Movement")
+                kv.Key is "Tracking.UnitsPerMeter" or "Rendering.Runtime" or "Rendering.RenderScale" or "Rendering.Spectator" or "Rendering.PortalMode" or "Motion.Turn" or "Motion.Movement")
                 .Select(kv => new { name = kv.Key, value = kv.Value.Value, source = kv.Value.Source });
             return new
             {

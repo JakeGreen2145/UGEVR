@@ -30,6 +30,8 @@ If the game is missing, expand the manual entry below the library, paste the abs
 
 On the game screen, choose **Default**, **Seated** (+15 cm) or **Standing** (−5 cm) under **Launch profile**. These use the original camera or saved camera positions 1 and 2. Custom offsets take precedence. **Comfort** saves turning and movement reference separately for each game. On Linux, use **Launch in VR** with OpenVR for those settings. Persistent Steam launches and OpenXR use their own configuration.
 
+Choose **Stereo portal** under **Launch profile** to look through a world-locked 3D window. Its starting size is 1.8 × 1.0125 meters, two meters ahead. This requires OpenVR, a Mono game using Unity’s Built-in pipeline, a single camera and shader support. Games with incompatible cameras or shaders can fall back to regular stereo. Adjust the window under **Profiles → Runtime & Graphics** using the `Rendering.Portal` settings. Restart the game to apply changes. Switching back to a camera profile turns the portal off and keeps its saved dimensions.
+
 For additional settings, open **Profiles** and choose a category. Changes are saved per game. On Windows, **Review saved plan** checks which changes can be applied to a running session. Wait for the injector acknowledgment after approving a live change.
 
 - **Render scale, near clip and spectator mode** require a restart. If rendering is too slow, try lowering render scale one step and compare the same scene after restarting.

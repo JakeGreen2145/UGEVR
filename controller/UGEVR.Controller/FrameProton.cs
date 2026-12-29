@@ -469,6 +469,12 @@ internal static partial class Program
         foreach (var (key, setting) in profile.Values)
             if (key.StartsWith("Tracking.", StringComparison.Ordinal) || key.StartsWith("Motion.", StringComparison.Ordinal))
                 session["requested_" + key.Replace('.', '_')] = setting.Value;
+        foreach (string key in ProfileModel.PortalKeys)
+        {
+            var setting = profile.Values["Rendering." + key];
+            if (setting.Source != "built_in")
+                session["requested_Rendering_" + key] = setting.Value;
+        }
         session["requested_camera_offset"] = Preset(session, session["requested_Tracking_CameraSlot"]).ToString();
     }
 

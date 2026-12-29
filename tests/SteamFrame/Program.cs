@@ -208,6 +208,22 @@ try
     Require(Build().Environment["UGEVR_SUPPRESS_REDUNDANT_DESKTOP_RENDER"] == "false",
         "forward explicit desktop render settings");
     session.Remove("requested_suppress_redundant_desktop_render");
+    var portalStore = new ProfileStore(Path.Join(root, "profiles"), "steam:383870");
+    var portalFields = new Dictionary<string, string>(session);
+    ProcessStartInfo PortalStart()
+    {
+        Host.ApplyDesktopProfile(portalFields, portalStore, entry);
+        return Host.ProtonStart(o, Path.Join(root, "Game Name.exe"), "383870",
+            Path.Join(root, "compatdata"), sessionPath, portalFields, Architecture.Arm64);
+    }
+    Require(!PortalStart().Environment.ContainsKey("UGEVR_PORTAL_MODE"), "untouched profile preserves plugin defaults");
+    portalStore.SelectLaunchProfile("stereo-portal");
+    var portalEnv = PortalStart().Environment;
+    Require(portalEnv["UGEVR_PORTAL_MODE"] == "1" && portalEnv["UGEVR_PORTAL_WIDTH_METERS"] == "1.8" &&
+        portalEnv["UGEVR_PORTAL_HEIGHT_METERS"] == "1.0125" && portalEnv["UGEVR_PORTAL_DISTANCE_METERS"] == "2" &&
+        portalEnv["UGEVR_PORTAL_LOCK_MODE"] == "world-locked", "forward stereo portal geometry to Proton");
+    portalStore.SelectLaunchProfile("0");
+    Require(PortalStart().Environment["UGEVR_PORTAL_MODE"] == "0", "forward explicit portal disable to Proton");
     if (OperatingSystem.IsLinux())
     {
         string compat = Directory.CreateDirectory(Path.Join(root, "compatdata")).FullName;
