@@ -14,6 +14,7 @@ public partial class Injector
     UnityD3D12VrsCamera vrsCamera12;
     HiddenAreaMeshPass hiddenArea12;
     bool nativeHam12;
+    bool? xrHamAvailable12;
     static Injector retained12;
     RenderTexture syncTarget12;
     Texture2D syncPixel12;
@@ -140,8 +141,22 @@ public partial class Injector
         resolved.BindHiddenArea(requested);
         if (!resolved.HiddenArea || eyes12 == null) return;
 
-        bool nativeUploaded = false;
-        if (!openXRRequested && system != null && resolved.Pipeline.IsBuiltIn)
+        if (openXRRequested)
+        {
+            // The first valid FOV arrives with Predict, after startup.
+            if (resolved.Pipeline.IsBuiltIn) nativeHam12 = true;
+            else
+            {
+                hiddenArea12 = new HiddenAreaMeshPass(S.UgevrD3D12ReadXRHam, true, msg => Logger.LogInfo(msg));
+                hiddenArea12.RebindPipeline(resolved.Pipeline.Kind, true);
+                hiddenArea12.ReportAvailability = reason => resolved.ReportHiddenArea(
+                    reason == "no_mesh" ? "openxr_visibility_mask_unavailable" : reason);
+                eyes12.HiddenArea = hiddenArea12;
+            }
+            return;
+        }
+
+        if (system != null && resolved.Pipeline.IsBuiltIn)
         {
             try
             {
@@ -149,7 +164,6 @@ public partial class Injector
                 bool rightOk = leftOk && UploadOpenVrHam12(1u);
                 if (rightOk)
                 {
-                    nativeUploaded = true;
                     nativeHam12 = true;
                     eyes12.NativeHam = true;
                     resolved.ReportHiddenArea(null);
@@ -166,23 +180,26 @@ public partial class Injector
                 Logger.LogWarning("D3D12_HAM_FALLBACK reason=" + error.Message);
             }
         }
-
-        if (!nativeUploaded)
+        else if (!resolved.Pipeline.IsBuiltIn)
         {
-            if (openXRRequested)
+            hiddenArea12 = new HiddenAreaMeshPass(false, true,
+                msg => Logger.LogInfo(msg), resolved.Pipeline.Kind)
             {
-                resolved.ReportHiddenArea("openxr_d3d12_no_mesh_source");
-            }
-            else if (!resolved.Pipeline.IsBuiltIn)
-            {
-                hiddenArea12 = new HiddenAreaMeshPass(false, true,
-                    msg => Logger.LogInfo(msg), resolved.Pipeline.Kind)
-                {
-                    ReportAvailability = resolved.ReportHiddenArea
-                };
-                eyes12.HiddenArea = hiddenArea12;
-            }
+                ReportAvailability = resolved.ReportHiddenArea
+            };
+            eyes12.HiddenArea = hiddenArea12;
         }
+    }
+
+    void SyncOpenXrHam12()
+    {
+        if (!nativeHam12) return;
+        bool available = S.SyncXRHam();
+        eyes12.NativeHam = available;
+        if (xrHamAvailable12 == available) return;
+        xrHamAvailable12 = available;
+        resolved.ReportHiddenArea(available ? null : "openxr_visibility_mask_unavailable");
+        if (available) Logger.LogInfo("D3D12_HAM_ENABLED route=" + resolved.RouteLabel + " mode=native_depth");
     }
 
     bool UploadOpenVrHam12(uint eyeIndex)
@@ -215,6 +232,7 @@ public partial class Injector
         if (nativeHam12)
         {
             nativeHam12 = false;
+            xrHamAvailable12 = null;
             try { S.HamClear(); }
             catch (Exception) { }
         }
@@ -410,6 +428,7 @@ public partial class Injector
         Ready12();
         status = S.UgevrD3D12XRStatus();
         if (status.Phase != S.XRPhase.Predicted) return;
+        SyncOpenXrHam12();
         var frame = status.Frame;
         var size = size12;
         if (size == null || size.RecommendedWidth != status.Width || size.RecommendedHeight != status.Height)
