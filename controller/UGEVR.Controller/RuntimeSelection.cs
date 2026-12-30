@@ -71,20 +71,26 @@ internal sealed record RuntimeSelection(string Runtime, string NativePlugin, str
         return true;
     }
 
-    internal static string? LegacyRefusal(string? injector, string runtime, bool d3d12, WrapperFacts? scheduler)
+    internal static bool ForcesOtherGraphics(IEnumerable<string> arguments) =>
+        arguments.Any(arg => arg.ToLowerInvariant() is "-force-d3d9" or "-force-vulkan" or "-force-opengl"
+            or "-force-gles" or "-force-gles20" or "-force-gles30" or "-force-gles31" or "-force-gles32"
+            || arg.StartsWith("-force-glcore", StringComparison.OrdinalIgnoreCase));
+
+    internal static string? LegacyRefusal(string? injector, string runtime, bool nonD3D11, WrapperFacts? scheduler)
     {
         if (injector != LegacyInjector) return null;
-        if (d3d12) return "The monolithic Mono injector requires D3D11.";
+        if (nonD3D11) return "The monolithic Mono injector requires D3D11.";
         if (runtime == "openxr" && scheduler is not { Missing.Length: 0, Sources.Length: 1 })
             return "OpenXR requires CommandBuffer.IssuePluginEventAndData and Graphics.ExecuteCommandBuffer. Select OpenVR.";
         return null;
     }
 
     internal static RuntimeSelection Select(string root, string requested, bool d3d12, string? injector,
-        string? explicitLoader = null, string? executable = null, bool x86 = false, WrapperFacts? scheduler = null)
+        string? explicitLoader = null, string? executable = null, bool x86 = false, WrapperFacts? scheduler = null,
+        bool otherGraphics = false)
     {
         requested = RuntimeDiscovery.Validate(requested);
-        if (LegacyRefusal(injector, requested, d3d12, scheduler) is { } refusal)
+        if (LegacyRefusal(injector, requested, d3d12 || otherGraphics, scheduler) is { } refusal)
             return new(requested, "unavailable", injector) { Refusal = refusal };
         if (requested == "auto" && LegacyRefusal(injector, "openxr", d3d12, scheduler) != null)
             requested = "openvr";
@@ -149,7 +155,7 @@ internal sealed record RuntimeSelection(string Runtime, string NativePlugin, str
         if (openVrOnly && requested == "openxr")
             throw new ArgumentException("Standalone OpenXR cannot apply OpenVR launch settings, presets or providers.");
         var selected = Select(payload, openVrOnly ? "openvr" : requested, RequestsD3D12(args), injector, explicitLoader,
-            launch["executable"], launch.GetValueOrDefault("player_architecture") == "x86", scheduler);
+            launch["executable"], launch.GetValueOrDefault("player_architecture") == "x86", scheduler, ForcesOtherGraphics(args));
         if (selected.Refusal != null) throw new ArgumentException(selected.Refusal);
         if (selected.Runtime == "openvr" && args.Any(a => a.StartsWith("-ugevrDepth", StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException("Matched depth requires OpenXR.");

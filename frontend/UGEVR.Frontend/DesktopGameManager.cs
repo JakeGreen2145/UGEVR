@@ -263,7 +263,7 @@ internal sealed class DesktopGameManager
             ? ResolvePayloadDirectory(player.Backend, player.Architecture)
             : null;
         var receipt = ReadInstallReceipt(gameId);
-        string? payloadError = null;
+        string? payloadError = player.Supported ? null : player.NextStep ?? "The current player or loader is unsupported.";
         if (player.Supported && (payloadPath != null || receipt != null))
         {
             try
@@ -285,7 +285,8 @@ internal sealed class DesktopGameManager
         }
 
         string? launchOptionsPreview = null;
-        if (exitCode == 0 && payloadError == null && found.AppId.HasValue)
+        bool available = payloadError == null && (payloadPath != null || receipt != null);
+        if (exitCode == 0 && available && found.AppId.HasValue)
         {
             var lo = SteamOsBridge.BuildLaunchOptions(args, hostArch);
             if (lo.Ready) launchOptionsPreview = lo.LaunchOptions;
@@ -306,7 +307,7 @@ internal sealed class DesktopGameManager
                 next_step = player.NextStep
             },
             frame_gamepad_available = found.AppId.HasValue && options.VrRuntime == "openvr" && FrameGamepadStart(steamRoot, found.AppId.Value.ToString(CultureInfo.InvariantCulture)) != null,
-            payload_available = payloadError == null && (payloadPath != null || receipt != null),
+            payload_available = available,
             payload_error = payloadError,
             payload_folder = payloadPath == null ? null : Path.GetFileName(payloadPath),
             steam_vr_enabled = receipt != null,
@@ -314,7 +315,7 @@ internal sealed class DesktopGameManager
             current_steam_launch_options = currentSteamLaunchOptions,
             launch_options_preview = launchOptionsPreview,
             steam_running = SteamOsSteamConfig.IsSteamRunningOnLinux(),
-            preflight_ready = exitCode == 0 && payloadError == null,
+            preflight_ready = exitCode == 0 && available,
             preflight = preflightDoc.RootElement.Clone()
         };
     }

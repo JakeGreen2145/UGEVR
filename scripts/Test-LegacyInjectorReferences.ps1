@@ -41,7 +41,7 @@ try {
         $_.AttributeType.FullName -ceq 'System.Reflection.AssemblyDescriptionAttribute'
     })
     if ($descriptions.Count -ne 1 -or $descriptions[0].ConstructorArguments.Count -ne 1 -or
-        $descriptions[0].ConstructorArguments[0].Value -cne "UGEVR.UnityEngine.SHA256=$engineHash") {
+        $descriptions[0].ConstructorArguments[0].Value -cne "UGEVR.Experimental.UnityEngine.SHA256=$engineHash") {
         throw 'The injector is not bound to the supplied UnityEngine.dll hash.'
     }
 

@@ -45,12 +45,17 @@ namespace Ugevr
             return null;
         }
 
-        internal static Type GraphicsSettingsType =>
+        internal static Type GraphicsSettingsType
+        {
+            get
+            {
 #if UGEVR_UNITY52
-            null;
+                return null;
 #else
-            typeof(UnityEngine.Rendering.GraphicsSettings);
+                return typeof(UnityEngine.Rendering.GraphicsSettings);
 #endif
+            }
+        }
 
         static Func<object> BindPipelineGetter()
         {

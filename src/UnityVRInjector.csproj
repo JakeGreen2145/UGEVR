@@ -89,7 +89,8 @@
     </GetFileHash>
     <ItemGroup>
       <LegacyIdentity Include="System.Reflection.AssemblyDescriptionAttribute">
-        <_Parameter1>UGEVR.UnityEngine.SHA256=$(LegacyEngineHash)</_Parameter1>
+        <_Parameter1 Condition="'$(UnityEarly)' != 'true' and '$(Pre52)' != 'true'">UGEVR.UnityEngine.SHA256=$(LegacyEngineHash)</_Parameter1>
+        <_Parameter1 Condition="'$(UnityEarly)' == 'true' or '$(Pre52)' == 'true'">UGEVR.Experimental.UnityEngine.SHA256=$(LegacyEngineHash)</_Parameter1>
       </LegacyIdentity>
     </ItemGroup>
     <WriteCodeFragment Language="C#" AssemblyAttributes="@(LegacyIdentity)" OutputFile="$(IntermediateOutputPath)LegacyIdentity.cs">

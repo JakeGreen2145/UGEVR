@@ -513,7 +513,7 @@ internal sealed partial class PlayerInspection
         }
         return false;
     }
-    public (object Report, int Exit) Run(string? runtime = null, bool d3d12 = false)
+    public (object Report, int Exit) Run(string? runtime = null, bool d3d12 = false, bool otherGraphics = false)
     {
         ArtifactFacts? selected = null, playerModule = null;string[] dataCandidates = [];string? data = null;
         bool embeddedEngine = false, siblingModule = false;
@@ -630,7 +630,7 @@ internal sealed partial class PlayerInspection
             RuntimeSupportEstablished = false, TestedCompatibilityEstablished = false, WritesPerformed = false,
             EngineAdapter = Adapter,
             RuntimeSelection = runtime == null ? null : RuntimeSelection.Select(root, runtime, d3d12, InjectorPayload,
-                executable: executable, x86: Adapter.Launch.IsX86, scheduler: Adapter.OpenxrScheduler),
+                executable: executable, x86: Adapter.Launch.IsX86, scheduler: Adapter.OpenxrScheduler, otherGraphics: otherGraphics),
             SelectedExecutable = selected, DiscoveryComplete = discoveryComplete, EvidenceComplete = complete,
             Scope = new { DataDirectory = data, AdjacentDataCandidates = dataCandidates, RecursiveSearch = false, MaximumArtifacts = InspectionBudget.MaximumFiles, MaximumDirectoryEntries = InspectionBudget.MaximumDirectoryEntries,
                 MaximumArtifactBytes = InspectionBudget.MaximumFileBytes, MaximumGameAssemblyBytes = InspectionBudget.MaximumGameAssemblyBytes,
@@ -672,7 +672,8 @@ internal static class PlayerInspectionCli
             if (format is not ("yaml" or "json")) throw new InspectionRefusal("unsupported_output_format");
             (report, exit) = new PlayerInspection(options.Required("game-exe")).Run(
                 options.Has("runtime") ? options.Required("runtime") : "auto",
-                RuntimeSelection.RequestsD3D12(options.All("game-arg")));
+                RuntimeSelection.RequestsD3D12(options.All("game-arg")),
+                RuntimeSelection.ForcesOtherGraphics(options.All("game-arg")));
         }
         catch (Exception error) when (error is ArgumentException or InspectionRefusal or IOException or UnauthorizedAccessException or FormatException)
         {report = new { SchemaVersion = 1, Command = "inspect", State = "refused", ReasonCode = error is InspectionRefusal r ? r.Code : "invalid_inspection_arguments_or_path", RuntimeSupportEstablished = false, TestedCompatibilityEstablished = false, WritesPerformed = false };exit = 2;}

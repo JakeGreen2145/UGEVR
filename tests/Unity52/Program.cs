@@ -55,6 +55,7 @@ static class Program
 
         Require(UnityPipelineAccess.GetPipeline == null && !OverlayStartup.CanCopyTextures,
             "Built-in player without GraphicsSettings or CopyTexture");
+        Require(!OverlayStartup.AutomaticHudEligible(false, true), "Portal auto HUD needs scene ownership");
         var overlay = new OverlayStartup
         {
             FullViewCanvas = "", CaptureUncroppedUi = false, CaptureBeforeUi = false,

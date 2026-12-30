@@ -149,7 +149,7 @@ public partial class Injector
             Preference("UI", "CaptureScreenUiMode", "auto, on or off. Project safe Built-in screen-space HUDs into both eyes."),
             Preference("UI", "CaptureOverlayCanvases", "auto, true or false. Borrow screen overlay canvases and restore desktop state."),
             Preference("UI", "CaptureScreenCameraCanvases", "auto, true or false. Project screen-space Canvas roots and dedicated orthographic NGUI cameras in a cropped Built-in stereo UI pass."),
-            eligible || portalMode != null);
+            OverlayStartup.AutomaticHudEligible(eligible, portalMode != null));
         // Portal passes render directly into the window sources on every pipeline.
         // The isolated stereo screen-camera pass is only used outside a portal.
         portalScreenCanvases = portalMode != null && hud.Screen;

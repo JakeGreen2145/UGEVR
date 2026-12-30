@@ -166,6 +166,9 @@ string legacy = Path.Join(payload, plugins, "UnityVRInjector.V5.dll");
 void Deploy(string id, string api = "d3d11") =>
     SteamOsBridge.DeployPayload(SteamOsBridge.InspectPlayer(player), Path.Join(root, id), payload, "openvr", api);
 void Validate() => SteamOsBridge.ValidatePayload(SteamOsBridge.InspectPlayer(player), null, "openvr", "d3d11");
+void Review() => DesktopPayload.ValidateMono(player,
+    Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(player))),
+    SteamOsBridge.InspectPlayer(player).InputsSha256, payload);
 void Check(string id, string expected) {
     Deploy(id);
     if (!File.ReadAllBytes(canonical).SequenceEqual(File.ReadAllBytes(expected)) ||
@@ -174,15 +177,26 @@ void Check(string id, string expected) {
         throw new Exception("Expected one matching injector and the relocated graphics plugin.");
     Validate();
 }
+Refuse(Review);
 Refuse(() => Deploy("stock-only"));
 File.Copy(args[2], legacy);
+Review();
+string api = Path.Join(payload, "openvr_api.dll");
+File.Move(api, api + ".saved");
+Refuse(() => Deploy("missing-native"));
+File.Move(api + ".saved", api);
 Refuse(() => Deploy("wrong-api", "d3d12"));
 byte[] original = File.ReadAllBytes(engine);
 File.AppendAllText(engine, "changed");
+Refuse(Review);
 Refuse(() => Deploy("wrong-engine"));
 if (Directory.Exists(Path.Join(game, "BepInEx"))) throw new Exception("Refusal changed game files.");
 File.WriteAllBytes(engine, original);
 Check("legacy-session", legacy);
+string bridge = Path.Join(game, "UnityVRRenderBridge.dll");
+File.Move(bridge, bridge + ".saved");
+Refuse(Validate);
+File.Move(bridge + ".saved", bridge);
 File.AppendAllText(engine, "updated");
 Refuse(Validate);
 File.WriteAllBytes(engine, original);
@@ -190,6 +204,7 @@ SteamOsBridge.RestorePayload(game, Path.Join(root, "legacy-session"));
 File.Delete(engine);
 File.Copy(args[3], Path.Join(game, "Fixture_Data/Managed/UnityEngine.CoreModule.dll"));
 Check("modular-session", Path.Join(payload, plugins, "UnityVRInjector.dll"));
+Refuse(() => SteamOsBridge.ValidatePayload(SteamOsBridge.InspectPlayer(player), null, "openxr", "d3d11"));
 SteamOsBridge.RestorePayload(game, Path.Join(root, "modular-session"));
 """)
             result = subprocess.run(["dotnet", "run", "--project", str(harness), "-c", "Release", "--",
@@ -218,6 +233,12 @@ SteamOsBridge.RestorePayload(game, Path.Join(root, "modular-session"));
                 self.assertEqual(selection["injector"], "UnityVRInjector.V5.dll")
                 self.assertEqual(selection["native_plugin"], "unavailable")
                 self.assertIn("requires D3D11", selection["refusal"])
+                for flag in ("-force-vulkan", "-force-glcore45", "-force-d3d9"):
+                    other = subprocess.run(
+                        ["dotnet", str(CLI), "inspect", "--game-exe", str(player), "--format", "json",
+                         "--runtime", "openvr", "--game-arg", flag],
+                        text=True, capture_output=True, timeout=15, check=True)
+                    self.assertIn("requires D3D11", json.loads(other.stdout)["runtime_selection"]["refusal"])
                 self.assertEqual(report["active_graphics_api"], "unknown")
                 self.assertFalse(report["runtime_support_established"])
 

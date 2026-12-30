@@ -73,6 +73,8 @@ internal static partial class Program
                 var profile = DesktopLaunchReview.Resolve(profilesRoot, game.Library, build);
                 deployment = DesktopDeployment.Resolve(adapter, AppContext.BaseDirectory);
                 deployment?.Verify();
+                if (adapter.RequiresEngineBinding)
+                    DesktopPayload.ValidateMono(game.Executable, build, pin, deployment?.Payload);
                 var previous = await FindAsync(game);
                 if (previous != null)
                 {

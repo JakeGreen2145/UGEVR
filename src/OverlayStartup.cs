@@ -5,6 +5,15 @@ namespace Ugevr
     // One validated route for both the launch preset and manual BepInEx options.
     internal sealed class OverlayStartup
     {
+        internal static bool AutomaticHudEligible(bool stereo, bool portal)
+        {
+#if UGEVR_UNITY52
+            return false; // No scene inventory for canvas ownership.
+#else
+            return stereo || portal;
+#endif
+        }
+
         internal static bool CanCopyTextures =>
 #if UGEVR_UNITY53
             false;

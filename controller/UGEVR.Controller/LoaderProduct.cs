@@ -6,6 +6,19 @@ namespace UGEVR.Controller;
 // Loader identity is separate from backend evidence. No target assembly is loaded.
 internal sealed record LoaderProduct(string State, string? Product, string[] Missing, string[] Mismatched);
 
+// Desktop review uses the same build pin and engine binding as session startup.
+public static class DesktopPayload
+{
+    public static void ValidateMono(string executable, string build, string adapterPin, string? distribution)
+    {
+        if (!AdapterLaunch.ValidFingerprint(adapterPin))
+            throw new InvalidOperationException("Review the player before selecting a payload.");
+        var plan = PlayerInspection.CheckLaunch(executable, build, adapterPin, distribution, Path.GetDirectoryName(executable));
+        if (plan.Adapter.Launch.IsIl2Cpp || plan.Loader == "development_helper")
+            throw new InvalidOperationException("A complete Mono player and payload are required.");
+    }
+}
+
 internal sealed partial class PlayerInspection
 {
     // Windows x64 release 5.4.23.5, archive SHA-256 82f9878551030f54657792c0740d9d51a09500eeae1fba21106b0c441e6732c4.
@@ -249,6 +262,28 @@ internal sealed partial class PlayerInspection
         {
             return false;
         }
+    }
+
+    internal static void RequireDesktopGraphics(AdapterLaunch launch, string executable, string? distribution,
+        string runtime, bool d3d12)
+    {
+        var directory = distribution ?? Path.GetDirectoryName(executable)!;
+        var probe = new PlayerInspection(Path.Join(directory, Path.GetFileName(executable)));
+        string machine = launch.PlayerArchitecture!;
+        void Require(string path)
+        {
+            if (probe.Inspect(path, "desktop_native_runtime_candidate").NativeDll?.Machine != machine)
+                throw new InvalidOperationException($"Expected {machine} native runtime DLL: {path}.");
+        }
+        if (!launch.IsIl2Cpp)
+        {
+            Require(RuntimeDiscovery.OpenVr);
+            Require("openvr_api.dll");
+        }
+        if (runtime == "openxr")
+            Require(launch.IsIl2Cpp ? NativeDirectory + "/" + RuntimeDiscovery.Host : RuntimeDiscovery.Host);
+        if (d3d12)
+            Require(distribution == null ? RuntimeSelection.PluginPath(executable, machine) : RuntimeDiscovery.D3D12);
     }
 
     static string[] RequirePayload(AdapterLaunch launch, string directory, bool distribution, string? injector, string executable,
