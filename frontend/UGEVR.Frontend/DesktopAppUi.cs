@@ -675,8 +675,8 @@ internal static class DesktopAppUi
           } else if (d.player?.architecture) {
             badges.push(`<span class="badge warn">${escapeHtml(d.player.route || "unsupported")} · ${escapeHtml(d.player.architecture)}</span>`);
           }
-          if (!state.windows && d.payload_available) badges.push(`<span class="badge">Payload: ${escapeHtml(d.payload_folder)}</span>`);
-          else if (!state.windows) badges.push(`<span class="badge warn">Payload not bundled</span>`);
+          if (!state.windows && d.payload_available) badges.push(`<span class="badge">Payload: ${escapeHtml(d.payload_folder || "installed")}</span>`);
+          else if (!state.windows) badges.push(`<span class="badge warn">${d.payload_error ? "Payload check failed" : "Payload not bundled"}</span>`);
           if (d.steam_vr_enabled) badges.push(`<span class="badge live">VR Enabled in Steam</span>`);
           document.getElementById("heroBadges").innerHTML = badges.join("");
 
@@ -718,7 +718,7 @@ internal static class DesktopAppUi
             list.innerHTML = `<li class="status-item ok">Ready for VR (${escapeHtml(d.preflight.proton?.name || "Proton")} · ${escapeHtml(d.preflight.graphics?.translation_layer || "DXVK")} · ${escapeHtml(d.preflight.requested?.vr_runtime || "OpenVR")})</li>`;
           } else {
             const steps = [...(d.preflight?.next_steps || [])];
-            if (!d.payload_available) steps.unshift("Extract the complete UGEVR bundle containing payload / payload-x86 / payload-il2cpp / payload-il2cpp-x86.");
+            if (!d.payload_available) steps.unshift(d.payload_error || "Extract the complete UGEVR bundle containing payload / payload-x86 / payload-il2cpp / payload-il2cpp-x86.");
             if (steps.length === 0) steps.push("Check Proton, Steam Linux Runtime, Vulkan, and VR runtime setup.");
             for (const step of steps) {
               const li = document.createElement("li");

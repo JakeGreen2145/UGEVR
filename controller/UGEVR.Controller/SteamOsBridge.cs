@@ -11,7 +11,10 @@ public sealed record SteamOsPlayerSummary(
     string? Architecture,
     string? InputsSha256,
     string? NextStep,
-    bool Supported);
+    bool Supported)
+{
+    internal string? MonoVersionFamily { get; init; }
+}
 
 public sealed record SteamOsLaunchOptionsResult(
     bool Ready,
@@ -29,6 +32,17 @@ public static class SteamOsBridge
 
     public static void ApplyDesktopProfile(Dictionary<string, string> session, ProfileStore store, string executable) =>
         Program.ApplyDesktopProfile(session, store, executable);
+
+    public static string DefaultRenderPreset(string vrRuntime, SteamOsPlayerSummary player) =>
+        DefaultRenderPreset(vrRuntime, player.Backend == "il2cpp", player.MonoVersionFamily);
+
+    internal static string DefaultRenderPreset(string vrRuntime, bool isIl2Cpp, string? monoVersionFamily)
+    {
+        if (vrRuntime != "openvr" || isIl2Cpp) return "";
+        // The copy preset requires Graphics.CopyTexture, which Unity 5.2 and 5.3 lack.
+        return RuntimeSelection.MonoBuildProfile(monoVersionFamily) is "Unity52" or "Unity53"
+            ? "" : Ugevr.RenderPreset.CopyEyeFov;
+    }
 
     public static SteamOsPlayerSummary InspectPlayer(string executablePath)
     {
@@ -60,7 +74,10 @@ public static class SteamOsBridge
                 ? "mono"
                 : null;
         bool supported = backend != null && arch is "x64" or "x86" && adapter?.Launch.Pin != null;
-        return new(full, route, backend, arch, adapter?.InputsSha256, adapter?.NextStep, supported);
+        return new(full, route, backend, arch, adapter?.InputsSha256, adapter?.NextStep, supported)
+        {
+            MonoVersionFamily = adapter?.MonoVersionFamily
+        };
     }
 
     public static (string Json, int ExitCode) InspectLinuxProton(string[] args, Architecture? hostArchOverride = null)
@@ -89,40 +106,65 @@ public static class SteamOsBridge
 
     public static bool HasMonoX86Payload(string directory) => PlayerInspection.HasMonoX86Payload(directory);
 
-    public static void DeployPayload(
-        string gameRoot,
-        string sessionDirectory,
-        string distributionRoot,
-        string? executableName = null,
-        string? playerArchitecture = null)
+    static PlayerInspection.LaunchPlan CheckPayload(SteamOsPlayerSummary player, string? distribution,
+        string vrRuntime, string graphicsApi, string executableHash)
     {
+        if (!player.Supported || !AdapterLaunch.ValidFingerprint(player.InputsSha256))
+            throw new InvalidOperationException(player.NextStep ?? "Inspect a supported player before deployment.");
+        if (vrRuntime is not ("openvr" or "openxr"))
+            throw new ArgumentException("Use --vr-runtime openvr or openxr.");
+        var graphics = LinuxProton.ParseGraphicsApi(new Options(["--graphics-api", graphicsApi]));
+        var plan = PlayerInspection.CheckLaunch(player.Executable, executableHash, player.InputsSha256, distribution,
+            Path.GetDirectoryName(player.Executable), il2cppOptIn: player.Backend == "il2cpp");
+        if (plan.Loader == "development_helper" || plan.Adapter.Route != player.Route ||
+            plan.Adapter.PlayerArchitecture != player.Architecture)
+            throw new InvalidOperationException("A matching player and complete runtime payload are required.");
+        if (RuntimeSelection.LegacyRefusal(plan.InjectorPayload, vrRuntime,
+            graphics == LinuxGraphicsApi.D3D12, plan.Adapter.OpenxrScheduler) is { } refusal)
+            throw new InvalidOperationException(refusal);
+        if (plan.Adapter.Launch is { IsIl2Cpp: false, IsX86: true } &&
+            (graphics != LinuxGraphicsApi.D3D11 || vrRuntime != "openvr"))
+            throw new InvalidOperationException("Select OpenVR and D3D11 for x86 Mono.");
+        return plan;
+    }
+
+    // A null distribution validates a previously installed canonical payload.
+    public static void ValidatePayload(SteamOsPlayerSummary player, string? distributionRoot, string vrRuntime, string graphicsApi) =>
+        CheckPayload(player, distributionRoot, vrRuntime, graphicsApi, Program.HashFileSha256Lower(player.Executable));
+
+    public static void DeployPayload(string gameRoot, string sessionDirectory, string distributionRoot,
+        string? executableName = null, string? playerArchitecture = null)
+    {
+        if (string.IsNullOrWhiteSpace(executableName) || executableName != Path.GetFileName(executableName))
+            throw new ArgumentException("Deployment requires the selected player filename.");
+        var player = InspectPlayer(Path.Combine(gameRoot, executableName));
+        if (playerArchitecture != null && playerArchitecture != player.Architecture)
+            throw new InvalidOperationException("Player architecture changed before deployment.");
+        DeployPayload(player, sessionDirectory, distributionRoot, "openvr", "d3d11");
+    }
+
+    public static void DeployPayload(SteamOsPlayerSummary player, string sessionDirectory,
+        string distributionRoot, string vrRuntime, string graphicsApi)
+    {
+        string gameRoot = Path.GetDirectoryName(player.Executable)!;
         string source = Path.GetFullPath(distributionRoot);
-        if (playerArchitecture == "x86" && File.Exists(Path.Join(source, "winhttp.dll")) && !HasMonoX86Payload(source))
-            throw new IOException("Expected a complete x86 Mono payload with the pinned x86 loader and native DLLs.");
-        string? staged = null;
+        string executableHash = Program.HashFileSha256Lower(player.Executable);
+        var plan = CheckPayload(player, source, vrRuntime, graphicsApi, executableHash);
+        using var staged = RuntimePayload.Prepare(source, plan.InjectorPayload, player.Executable, player.Architecture!);
+        NativeSessionDeployment.Deploy(gameRoot, sessionDirectory, staged?.Root ?? source, []);
         try
         {
-            string d3d12AtRoot = Path.Combine(source, "UgevrUnityD3D12.dll");
-            if (!string.IsNullOrWhiteSpace(executableName) && File.Exists(d3d12AtRoot))
-            {
-                staged = Path.Combine(Path.GetTempPath(), "ugevr-stage-" + Guid.NewGuid().ToString("N"));
-                CopyDirectory(source, staged);
-                string pluginArch = RuntimeSelection.PluginArchitecture(playerArchitecture ?? "x64");
-                string dataDir = Path.GetFileNameWithoutExtension(executableName) + "_Data";
-                string pluginDir = Path.Combine(staged, dataDir, "Plugins", pluginArch);
-                Directory.CreateDirectory(pluginDir);
-                File.Move(Path.Combine(staged, "UgevrUnityD3D12.dll"), Path.Combine(pluginDir, "UgevrUnityD3D12.dll"));
-                source = staged;
-            }
-            NativeSessionDeployment.Deploy(gameRoot, sessionDirectory, source, []);
+            // The loader changes the fingerprint. Compare the original backend
+            // inventory and verify the canonical injector in its final location.
+            var deployed = PlayerInspection.CheckLaunch(player.Executable, executableHash, null, null, gameRoot);
+            if (deployed.Loader != plan.Loader || !plan.Backend.SequenceEqual(deployed.Backend) ||
+                !plan.Modules.SequenceEqual(deployed.Modules))
+                throw new IOException("Player backend or loader changed during deployment.");
         }
-        finally
+        catch
         {
-            if (staged != null && Directory.Exists(staged))
-            {
-                try { Directory.Delete(staged, true); }
-                catch (IOException) { }
-            }
+            NativeSessionDeployment.Restore(gameRoot, sessionDirectory);
+            throw;
         }
     }
 
@@ -146,18 +188,5 @@ public static class SteamOsBridge
         var status = FlatYaml.ReadHeartbeat(statusPath, out var modified);
         rawStatus = status;
         return Program.FramePairs(status, session, modified);
-    }
-
-    static void CopyDirectory(string source, string destination)
-    {
-        Directory.CreateDirectory(destination);
-        foreach (var entry in new DirectoryInfo(source).EnumerateFileSystemInfos())
-        {
-            if ((entry.Attributes & FileAttributes.ReparsePoint) != 0)
-                throw new IOException($"Refusing linked payload entry: {entry.FullName}");
-            string target = Path.Combine(destination, entry.Name);
-            if (entry is DirectoryInfo) CopyDirectory(entry.FullName, target);
-            else File.Copy(entry.FullName, target);
-        }
     }
 }

@@ -93,7 +93,12 @@ public partial class Injector
             "Auto, OpaqueOnly, SafeExtended or FullExtended. Auto inherits FoveatedAlphaAndPostFx or PerformancePreset. UGEVR_VRS_PASS_SCOPE overrides this.").Value;
         input.SuppressAutoSrp = gamePreset;
         input.EnvironmentOverrides = environment;
+#if UGEVR_UNITY51
+        // Integer render tickets have no VRS callback channel.
+        if (RuntimeAutoDetect.Auto(modeRaw)) input.FoveatedRenderingOverride = FoveatedRenderingPreset.Off;
+#else
         if (gamePreset && RuntimeAutoDetect.Auto(modeRaw)) input.FoveatedRenderingOverride = FoveatedRenderingPreset.Off;
+#endif
         input.DynamicResolutionMaxScale = Config.Bind("Rendering", "DynamicResolutionMaxScale", 1f,
             "Upper eye scale limit (0.5 to 1.5). Values above 1 allow supersampling.").Value;
         input.TargetFrameRateHz = Config.Bind("Rendering", "TargetFrameRateHz", 0f,

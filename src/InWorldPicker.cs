@@ -124,7 +124,13 @@ namespace Ugevr
         static bool CanvasHit(Canvas canvas, RectTransform rect, Camera camera, RigidPose viewer,
             float screenDistance, float screenWidth, Ray ray, float limit, out float t)
         {
+#if UGEVR_UNITY53
+            if (!canvas.isRootCanvas) { t = 0; return false; }
+            var root = canvas;
+#else
             var root = canvas.rootCanvas;
+            if (root == null) { t = 0; return false; }
+#endif
             if (root.renderMode != RenderMode.WorldSpace)
             {
                 t = 0;

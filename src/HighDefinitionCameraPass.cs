@@ -251,8 +251,12 @@ namespace Ugevr
             bool captureMotion = RequestMotion || MotionView != null;
             if (usingTaa || captureMotion)
             {
+#if UGEVR_UNITY53
+                throw new NotSupportedException("Motion vectors require Unity 5.4.");
+#else
                 camera.depthTextureMode |= DepthTextureMode.MotionVectors | DepthTextureMode.Depth;
                 if (captureMotion) camera.nonJitteredProjectionMatrix = eyeView.Projection;
+#endif
             }
             var hd = eyeAdditional[eye] != null ? eyeAdditional[eye] : camera.GetComponent(additional);
             copyTo(data, hd);

@@ -56,7 +56,13 @@ public partial class Injector : BaseUnityPlugin
     readonly EyeCaptureWriter captureWriter = new EyeCaptureWriter();
     const int SubmitAndWaitForNextPose=6;
     bool earlyPose, steadyStatePose;
+#if UGEVR_UNITY53
+    // Only a nonzero pose wait spends the flush budget. ValidateOpenVr
+    // refuses that mode before the native scheduler can start.
+    static readonly Action flushPose = () => throw new NotSupportedException("GL.Flush requires Unity 5.4.");
+#else
     static readonly Action flushPose = GL.Flush;
+#endif
     int poseCompletionWaitMs;
     RuntimePacing runtimePacing;
     readonly TrackedDevicePose_t[] poses=new TrackedDevicePose_t[OpenVR.k_unMaxTrackedDeviceCount];
@@ -143,9 +149,21 @@ public partial class Injector : BaseUnityPlugin
     readonly RigidPose[] pairActualEyes = new RigidPose[2];
     readonly Matrix4x4[] pairBeforeRenderProjection = new Matrix4x4[2];
     string captureRequestPath;
+#if UGEVR_UNITY51
+    LegacyOpenVrEvents legacyEvents;
+    bool RenderEventsReady => legacyEvents != null && legacyEvents.Active;
+    void IssueOpenVrEvent(int id)
+    {
+        try { legacyEvents.Issue(id); }
+        catch { runtimeReady = false; throw; }
+    }
+#else
     IntPtr renderEvent;
-    IntPtr timingEvent;
-    double[] gpuTimes;
+    bool RenderEventsReady => renderEvent != IntPtr.Zero;
+    void IssueOpenVrEvent(int id) => GL.IssuePluginEvent(renderEvent, id);
+#endif
+    IntPtr timingEvent = IntPtr.Zero;
+    double[] gpuTimes = null;
     // Main-thread observations, including scheduling between Unity callbacks.
     // A submit acknowledgement can be observed later than the native return.
     struct PairTiming
@@ -225,7 +243,12 @@ public partial class Injector : BaseUnityPlugin
     SingleViewScript singleViewScript;
     bool farClipReported;
     EyeShadowDistance eyeShadows;
+#if UGEVR_NO_SHADOW_REUSE
+    // The shader globals required to prove and restore a shadow capture are unavailable.
+    IOpenXrBuiltInShadowReuse builtInShadowReuse => null;
+#else
     BuiltInShadowReuse builtInShadowReuse;
+#endif
     EyeHdrOverride eyeHdr;
     EyeJitterScope eyeJitter;
     RootEyeCamera rootEye;
@@ -301,6 +324,9 @@ public partial class Injector : BaseUnityPlugin
             resolved?.ReportBuiltInShadows(false, false, null);
             return;
         }
+#if UGEVR_NO_SHADOW_REUSE
+        resolved.ReportBuiltInShadows(true, false, "shader_globals_unavailable");
+#else
         var bridge = SystemInfo.graphicsDeviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11
             ? D3D11BuiltInShadowBridge.TryCreate() : null;
         var shadowInstance = new BuiltInShadowReuse(shadowConfig, bridge, Logger.LogInfo);
@@ -314,6 +340,7 @@ public partial class Injector : BaseUnityPlugin
         builtInShadowReuse = shadowInstance;
         resolved.ReportBuiltInShadows(true, true, null);
         Logger.LogInfo("BUILTIN_SHADOW_REUSE_ENABLED");
+#endif
     }
 
     partial void ValidatePipeline()
@@ -365,6 +392,7 @@ public partial class Injector : BaseUnityPlugin
             try { reuseToDispose.Dispose(); }
             catch (Exception error) { Logger.LogError("SRP stereo reuse hooks disposal failed: " + error); }
         }
+#if !UGEVR_NO_SHADOW_REUSE
         var builtInShadowsToDispose = builtInShadowReuse;
         builtInShadowReuse = null;
         if (builtInShadowsToDispose != null)
@@ -372,6 +400,7 @@ public partial class Injector : BaseUnityPlugin
             try { builtInShadowsToDispose.Dispose(); }
             catch (Exception error) { Logger.LogError("Built-in shadow reuse disposal failed: " + error); }
         }
+#endif
     }
 
     bool inputClaimed, waitForControllers, automaticInput;
@@ -643,7 +672,13 @@ public partial class Injector : BaseUnityPlugin
                         throw new InvalidOperationException("Before-UI texture allocation did not match the eye.");
                     if(overlaySettings.CaptureUncroppedUi)
                     {
+#if UGEVR_LEGACY_UNITY
+                        var full=set.Uncropped[i]=new RenderTexture(size.Width,size.Height,0,copy.format,
+                            copy.sRGB?RenderTextureReadWrite.sRGB:RenderTextureReadWrite.Linear);
+                        full.antiAliasing=1;
+#else
                         var full=set.Uncropped[i]=new RenderTexture(copy);
+#endif
                         if(!full.Create() || full.width!=size.Width || full.height!=size.Height || full.sRGB!=set.Eyes[i].sRGB)
                             throw new InvalidOperationException("Uncropped UI texture allocation did not match the eye.");
                     }
@@ -1125,9 +1160,9 @@ public partial class Injector : BaseUnityPlugin
             ClosePoseHost();
         }
         if(!active && targets!=null) { targets.Cancel(); resizing=null; }
-        if (renderEvent == IntPtr.Zero || !schedule.BeginDrain(Time.realtimeSinceStartup)) return;
+        if (!RenderEventsReady || !schedule.BeginDrain(Time.realtimeSinceStartup)) return;
         schedule.PublishIdentity();
-        GL.IssuePluginEvent(renderEvent,3);
+        IssueOpenVrEvent(3);
         // Posting this event does not acknowledge render-thread completion or GPU idle.
     }
 
@@ -1139,6 +1174,9 @@ public partial class Injector : BaseUnityPlugin
             ulong acknowledged=OpenVrFrameSchedule.GetCompletedDrainGeneration();
             if (schedule.CompleteDrain(acknowledged))
             {
+#if UGEVR_UNITY51
+                if (RenderEventsReady) legacyEvents.DrainAcknowledged();
+#endif
                 if(CompleteLiveResize(acknowledged)) return;
                 if(active && targets!=null && targets.Pending)
                 {
@@ -1271,7 +1309,7 @@ public partial class Injector : BaseUnityPlugin
         }
         bool handoff = schedule.Submit(frame.Selection, steadyStatePose, capturePending, Time.frameCount,
             Time.realtimeSinceStartup, timingEvent == IntPtr.Zero ? 0 : Stopwatch.GetTimestamp());
-        GL.IssuePluginEvent(renderEvent, handoff ? SubmitAndWaitForNextPose : 1);
+        IssueOpenVrEvent(handoff ? SubmitAndWaitForNextPose : 1);
         ++rendered;
         QueueStereoPair(frame.Generation, frame.Number, ref work);
         agentHead = head;
@@ -1361,7 +1399,7 @@ public partial class Injector : BaseUnityPlugin
             }
             SetEyeTextures(waited.Left, waited.Right);
             if(pairTiming.Start!=0) pairTiming.PoseQueued=Stopwatch.GetTimestamp();
-            GL.IssuePluginEvent(renderEvent,0);
+            IssueOpenVrEvent(0);
             if(pairTiming.Start!=0) GL.IssuePluginEvent(timingEvent,8);
         }
     }
@@ -1617,7 +1655,9 @@ public partial class Injector : BaseUnityPlugin
                         pairActualEyes[i] = TrackingMath.ComposeEye(anchor, head, optics[i].EyeToHead, origin, unitsPerMeter, retainGameTilt);
                     pass.pairPipeline = pairPipeline = srpCamera?.SelectPair(eyes[0], eyes[1]);
                     using (var frame = pass.BeginFrame())
+#if !UGEVR_NO_SHADOW_REUSE
                     using (pass.BeginBuiltInShadowReuse())
+#endif
                     {
                         pass.PreparePanel();
                         renderedBoth = pass.RenderPair(frame, eyes[0], eyes[1], out topDown);
@@ -2002,6 +2042,13 @@ public partial class Injector : BaseUnityPlugin
         DeactivateOpenVr();
         StopOpenVrInput("vr_failure",true);
         DrainOpenVr();
+#if UGEVR_UNITY51
+        if (initialization)
+        {
+            runtimeReady = false;
+            legacyEvents?.Dispose();
+        }
+#endif
         Publish(true);
     }
     void Publish(bool force)
@@ -2059,6 +2106,14 @@ public partial class Injector : BaseUnityPlugin
 
     void RetireOpenVr(bool final)
     {
+#if UGEVR_UNITY51
+        try { RetireOpenVrCore(final); }
+        finally { if (final) legacyEvents?.Dispose(); }
+    }
+
+    void RetireOpenVrCore(bool final)
+    {
+#endif
         quitting = final;
         DeactivateOpenVr();
         if (!final)

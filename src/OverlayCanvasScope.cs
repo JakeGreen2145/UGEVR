@@ -231,7 +231,9 @@ namespace Ugevr
             public float Distance,ScaleFactor,ReferencePixels;
             public int SortingOrder,SortingLayer,TargetDisplay;
             public bool OverrideSorting,PixelPerfect,OverridePixelPerfect;
+#if !UGEVR_UNITY55
             public AdditionalCanvasShaderChannels ShaderChannels;
+#endif
             public RectTransform Root;
             public float Width,Height,ParentScale;
             public Rect Viewport;
@@ -444,7 +446,10 @@ namespace Ugevr
                 state.Canvas=canvas;state.Name=canvas.name;state.Id=canvas.GetInstanceID();state.Mode=canvas.renderMode;
                 state.WorldCamera=canvas.worldCamera;state.Distance=canvas.planeDistance;state.ScaleFactor=canvas.scaleFactor;state.ReferencePixels=canvas.referencePixelsPerUnit;
                 state.SortingOrder=canvas.sortingOrder;state.SortingLayer=canvas.sortingLayerID;state.TargetDisplay=canvas.targetDisplay;
-                state.OverrideSorting=canvas.overrideSorting;state.PixelPerfect=canvas.pixelPerfect;state.OverridePixelPerfect=canvas.overridePixelPerfect;state.ShaderChannels=canvas.additionalShaderChannels;
+                state.OverrideSorting=canvas.overrideSorting;state.PixelPerfect=canvas.pixelPerfect;state.OverridePixelPerfect=canvas.overridePixelPerfect;
+#if !UGEVR_UNITY55
+                state.ShaderChannels=canvas.additionalShaderChannels;
+#endif
                 state.Root=root;state.Width=root.rect.width;state.Height=root.rect.height;state.Pivot=root.pivot;state.ParentScale=parentScale;state.OriginalUiContext=UiContext(canvas);
                 if (screenCameraCanvases)
                 {
@@ -779,7 +784,10 @@ namespace Ugevr
         {
             return canvas.overrideSorting==state.OverrideSorting && canvas.sortingLayerID==state.SortingLayer && canvas.sortingOrder==state.SortingOrder &&
                 canvas.targetDisplay==state.TargetDisplay && canvas.pixelPerfect==state.PixelPerfect && canvas.overridePixelPerfect==state.OverridePixelPerfect &&
-                canvas.additionalShaderChannels==state.ShaderChannels && canvas.scaleFactor==state.ScaleFactor && canvas.referencePixelsPerUnit==state.ReferencePixels;
+#if !UGEVR_UNITY55
+                canvas.additionalShaderChannels==state.ShaderChannels &&
+#endif
+                canvas.scaleFactor==state.ScaleFactor && canvas.referencePixelsPerUnit==state.ReferencePixels;
         }
         // Pass the saved state explicitly so the compiler can reuse each
         // setter delegate. Only format the diagnostic label on failure.
@@ -796,7 +804,9 @@ namespace Ugevr
             SetCanvas(state," display",(c,s)=>c.targetDisplay=s.TargetDisplay);
             SetCanvas(state," pixel perfect",(c,s)=>c.pixelPerfect=s.PixelPerfect);
             SetCanvas(state," pixel perfect override",(c,s)=>c.overridePixelPerfect=s.OverridePixelPerfect);
+#if !UGEVR_UNITY55
             SetCanvas(state," shader channels",(c,s)=>c.additionalShaderChannels=s.ShaderChannels);
+#endif
             SetCanvas(state," scale factor",(c,s)=>c.scaleFactor=s.ScaleFactor);
             SetCanvas(state," reference pixels",(c,s)=>c.referencePixelsPerUnit=s.ReferencePixels);
         }
@@ -862,7 +872,10 @@ namespace Ugevr
             state.Canvas=canvas;state.Name=canvas.name;state.Id=canvas.GetInstanceID();state.Mode=canvas.renderMode;
             state.WorldCamera=canvas.worldCamera;state.Distance=canvas.planeDistance;state.ScaleFactor=canvas.scaleFactor;state.ReferencePixels=canvas.referencePixelsPerUnit;
             state.SortingOrder=canvas.sortingOrder;state.SortingLayer=canvas.sortingLayerID;state.TargetDisplay=canvas.targetDisplay;
-            state.OverrideSorting=canvas.overrideSorting;state.PixelPerfect=canvas.pixelPerfect;state.OverridePixelPerfect=canvas.overridePixelPerfect;state.ShaderChannels=canvas.additionalShaderChannels;
+            state.OverrideSorting=canvas.overrideSorting;state.PixelPerfect=canvas.pixelPerfect;state.OverridePixelPerfect=canvas.overridePixelPerfect;
+#if !UGEVR_UNITY55
+            state.ShaderChannels=canvas.additionalShaderChannels;
+#endif
             state.Root=null;state.Width=0;state.Height=0;state.ParentScale=0;state.Pivot=default(Vector2);state.OriginalUiContext=null;
         }
         bool HasActiveWorldRenderer(Canvas canvas)
@@ -886,7 +899,10 @@ namespace Ugevr
             return canvas.renderMode==state.Mode && canvas.worldCamera==state.WorldCamera && canvas.planeDistance==state.Distance &&
                 canvas.overrideSorting==state.OverrideSorting && canvas.sortingLayerID==state.SortingLayer && canvas.sortingOrder==state.SortingOrder &&
                 canvas.targetDisplay==state.TargetDisplay && canvas.pixelPerfect==state.PixelPerfect && canvas.overridePixelPerfect==state.OverridePixelPerfect &&
-                canvas.additionalShaderChannels==state.ShaderChannels && canvas.scaleFactor==state.ScaleFactor && canvas.referencePixelsPerUnit==state.ReferencePixels;
+#if !UGEVR_UNITY55
+                canvas.additionalShaderChannels==state.ShaderChannels &&
+#endif
+                canvas.scaleFactor==state.ScaleFactor && canvas.referencePixelsPerUnit==state.ReferencePixels;
         }
         public void RebuildRestoredGeometry()
         {

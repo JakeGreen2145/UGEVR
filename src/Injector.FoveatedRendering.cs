@@ -42,6 +42,9 @@ public partial class Injector
 
     void StartD3D11Vrs()
     {
+#if UGEVR_UNITY51
+        resolved.ReportVrs(false, false);
+#else
         if (openXRRequested && openXR == null) return;
         var pipeline = resolved.Pipeline;
         if (!pipeline.Supported)
@@ -74,6 +77,7 @@ public partial class Injector
             vrsPolicy = SrpVrsPolicyWiring.TryCreateForSink(true, srpCoordinator, vrsCamera.Host,
                 resolved.RouteLabel, msg => Logger.LogInfo(msg), msg => Logger.LogWarning(msg));
         resolved.ReportVrs(vrsCamera != null && vrsCamera.Host.IsAvailable, vrsPolicy != null && vrsPolicy.Active);
+#endif
     }
 
     void StopD3D11Vrs()

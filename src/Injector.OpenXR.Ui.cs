@@ -132,7 +132,7 @@ public partial class Injector
             if (overlaySettings.CaptureScreenCameraCanvases)
             {
                 overlaySettings.CaptureOverlayCanvases = overlaySettings.OverlayAfterImageEffects = true;
-                overlaySettings.Validate((SystemInfo.copyTextureSupport & CopyTextureSupport.Basic) != 0);
+                overlaySettings.Validate(OverlayStartup.CanCopyTextures);
                 BindOverlayPresentation();
             }
         }

@@ -1635,6 +1635,13 @@ internal static class LinuxProton
                         nextSteps.Add(adapter.NextStep);
                 }
 
+                if (RuntimeSelection.LegacyRefusal(inspection.InjectorPayload, vrRuntime,
+                    graphicsApi == LinuxGraphicsApi.D3D12, adapter?.OpenxrScheduler) is { } refusal)
+                {
+                    playerSupported = false;
+                    blocking.Add("monolithic_mono_runtime_unsupported");
+                    nextSteps.Add(refusal);
+                }
                 if (workspace != null && vrRuntime == "openxr")
                 {
                     string hostDll = isIl2Cpp

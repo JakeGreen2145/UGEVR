@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <DefineConstants>$(DefineConstants);UGEVR_UNITY51;UGEVR_UNITY50</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/LegacyOpenVrEvents.cs;../../src/Unity51.cs;../../src/Unity50.cs" />
+  </ItemGroup>
+</Project>

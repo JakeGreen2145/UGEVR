@@ -256,12 +256,15 @@ public partial class Injector
             if (item != null) pins.Add(item);
         }
         var scenes = new List<string>();
+        var nearby = new List<AgentJson>();
+#if UGEVR_UNITY52
+        scenes.Add(SceneManager.GetActiveScene().name);
+#else
         for (int i = 0; i < SceneManager.sceneCount; ++i)
         {
             var scene = SceneManager.GetSceneAt(i);
             if (scene.isLoaded) scenes.Add(scene.name);
         }
-        var nearby = new List<AgentJson>();
         if (selected != null || camera != null)
         {
             var center = selected == null ? camera.transform.position : selected.transform.position;
@@ -269,6 +272,7 @@ public partial class Injector
                 unitsPerMeter, AgentMounted, anchor) { Nearby = true };
             nearby = scan.Run();
         }
+#endif
         var size = reporter.EyeTarget;
         var pipeline = resolved.Pipeline.Kind;
         bool rendering = reporter == frameOpenXr ? frameRendering :

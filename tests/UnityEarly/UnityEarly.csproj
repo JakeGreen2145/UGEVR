@@ -1,0 +1,10 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <DefineConstants>$(DefineConstants);UGEVR_UNITY_EARLY;UGEVR_UNITY50</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/EarlyCameraPolicy.cs;../../src/Unity50.cs;../../src/StereoFrameExecutor.cs;../../src/EngineCallbacks.cs" />
+  </ItemGroup>
+</Project>

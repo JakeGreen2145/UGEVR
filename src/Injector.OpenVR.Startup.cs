@@ -44,6 +44,11 @@ public partial class Injector
 
     void InitializeOpenVr()
     {
+#if UGEVR_UNITY51
+        if (resolved.Preset != FoveatedRenderingPreset.Off)
+            throw new NotSupportedException("Variable rate shading requires targeted render callbacks.");
+        legacyEvents = new LegacyOpenVrEvents();
+#endif
         EVRInitError error=EVRInitError.None;
         system=OpenVR.Init(ref error,EVRApplicationType.VRApplication_Scene);
         if (system==null || error!=EVRInitError.None) throw new InvalidOperationException("OpenVR initialization failed: "+error);
@@ -53,9 +58,11 @@ public partial class Injector
         uint width=0,height=0;
         system.GetRecommendedRenderTargetSize(ref width,ref height);
         var size=new EyeTargetSize(width,height,renderScale,SystemInfo.maxTextureSize);
+#if !UGEVR_UNITY51
         renderEvent=GetRenderEventFunc();
         if(gpuTimes!=null) timingEvent=GetEyeTimingEventFunc();
         if (renderEvent==IntPtr.Zero) throw new InvalidOperationException("Native render callback is unavailable.");
+#endif
         targets=new EyeTargetRecovery<EyeTargetSet>(size,AllocateTargets(size));
         nextSizeCheck=Time.realtimeSinceStartup+1;
         session.EyeTarget=size;
@@ -117,13 +124,20 @@ public partial class Injector
         capturesEnabled=Config.Bind("Diagnostics","CaptureImages",false,"Allow explicitly requested eye and compositor images.").Value;
         if(Config.Bind("Diagnostics","MeasureEyeGpuTime",false,
             "Sample D3D11 eye intervals and main-thread frame stages every 15th pose. May affect timing.").Value)
+#if UGEVR_UNITY51
+            throw new NotSupportedException("MeasureEyeGpuTime requires targeted render callbacks.");
+#else
             gpuTimes=new double[7];
+#endif
         overlaySettings.CaptureBeforeUi=Config.Bind("Diagnostics","CaptureBeforeUi",false,"Capture the same eyes before the isolated UI pass. Requires CaptureImages, controller session and isolated after-effects UI.").Value && capturesEnabled && session.Available;
         captureNearbyRenderers=Config.Bind("Diagnostics","CaptureNearbyRenderers",false,"Scan active renderer bounds on image capture and record up to 64 candidates within one meter of the restored camera. May stall the frame.").Value && capturesEnabled;
         captureEyeHierarchy=Config.Bind("Diagnostics","CaptureEyeHierarchy",false,"Record up to 32 camera-to-root local transforms per eye on requested captures. Requires CaptureImages and a controller session.").Value && capturesEnabled && session.Available;
         overlaySettings.CaptureUncroppedUi=Config.Bind("Diagnostics","CaptureUncroppedUi",false,"Save both full UI scratch targets and panel coverage for comparison. Requires CaptureBeforeUi and CopyPanelOnly.").Value && overlaySettings.CaptureBeforeUi;
         captureOpaqueLeft=Config.Bind("Diagnostics","CaptureOpaqueLeft",false,"Also sample the left camera at BeforeImageEffectsOpaque. Requires CaptureBeforeUi. The camera event can change rendering behavior.").Value && overlaySettings.CaptureBeforeUi;
         captureNativeUiState=Config.Bind("Diagnostics","CaptureNativeUiState",false,"Opt-in cached CanvasRenderer cull/clipping/alpha and render-context observations only for capture requests admitted before the eye pair. No native UI state is restored; requires CaptureImages.").Value && capturesEnabled;
+#if UGEVR_UNITY51
+        if (captureNativeUiState) throw new NotSupportedException("CaptureNativeUiState requires CanvasRenderer diagnostics.");
+#endif
         nativeUiRendererLimit=Config.Bind("Diagnostics","NativeUiRendererLimit",NativeUiStateDiagnostics.DefaultRendererLimit,"Explicit native UI diagnostic renderer bound 1024..8192; default 1024. Identity-query occurrences are bounded to eight times this limit. Validated only when CaptureNativeUiState and CaptureImages are enabled.").Value;
         nativeUiRendererLimit=NativeUiStateDiagnostics.ResolveRendererLimit(captureNativeUiState,capturesEnabled,nativeUiRendererLimit);
         captureUiGraphicDetails=Config.Bind("Diagnostics","CaptureUiGraphicDetails",false,"Additional bounded geometry/asset identity observations on already admitted borrowed UI renderers. Requires CaptureImages, CaptureNativeUiState and a pre-pair request; no draw attribution or rendering writes.").Value && captureNativeUiState;
@@ -343,7 +357,7 @@ public partial class Injector
         overlaySettings.FullViewCanvas=Config.Bind("UI","FullViewCanvasName","","Optional exact root overlay canvas name for a dedicated fullscreen fade. Requires DepthSlice without CopyPanelOnly.").Value;
         if (compatibility != null) overlaySettings.FullViewCanvas = compatibility.FullViewCanvas;
         overlaySettings.Validate((overlaySettings.CaptureBeforeUi || overlaySettings.CopyPanelOnly || overlaySettings.CaptureScreenCameraCanvases) &&
-            (SystemInfo.copyTextureSupport & UnityEngine.Rendering.CopyTextureSupport.Basic) != 0);
+            OverlayStartup.CanCopyTextures);
         if (Double.IsNaN(unitsPerMeter) || Double.IsInfinity(unitsPerMeter) || unitsPerMeter <= 0)
             throw new ArgumentException("UnitsPerMeter must be finite and greater than zero.");
         ReportRenderSettings(preset);
@@ -372,6 +386,9 @@ public partial class Injector
         disableOcclusionCulling=Config.Bind("Rendering","DisableOcclusionCulling",false,"Explicit fidelity remedy: disable the selected camera's occlusion culling only during eye rendering.").Value;
         useEyeCullingMatrix=Config.Bind("Rendering","UseEyeCullingMatrix",false,"Explicit fidelity remedy: replace a fixed desktop culling matrix with Unity's automatic per-eye frustum during stereo rendering.").Value;
         useDesktopJitter=Config.Bind("Rendering","UseDesktopJitter",false,"Experimental Built-in perspective projection correction. Preserve one measured desktop jitter sample across both eyes. Does not separate effect histories.").Value;
+#if UGEVR_UNITY54
+        if (useDesktopJitter) Unity55.RequireTemporalProjection(typeof(Camera), separateHistory: false);
+#endif
         overlaySettings.FlushDesktopLayoutBeforeBorrow=Config.Bind("UI","FlushDesktopLayoutBeforeBorrow",false,"Explicit experimental fallback: flush pending desktop canvas layout once before current camera selection and all state snapshots. Runs game canvas callbacks; requires CaptureOverlayCanvases.").Value;
         cameraTransformRestoration=CameraLocalRestoration.Parse(Config.Bind("Rendering","CameraTransformRestoration","world","World retains legacy restoration. Explicit guarded-local restores canonical local pose only under unchanged finite sampled context and exact raw eye ownership; conflicts preserve foreign pose, attempt other camera field cleanup and prevent pair submission. local-with-world-fallback retains the earlier explicit experiment and its ownership limits. Default unchanged; guarded-local requires runtime validation.").Value);
         restoreBorrowedCameraCurrent=Config.Bind("Rendering","RestoreBorrowedCameraCurrent",false,"Explicit experiment: restore a live selected Camera.current after manual eye renders only from null or an owned rendered-camera context. Foreign current is preserved and reported; desktop fidelity remains unvalidated.").Value;
@@ -516,6 +533,9 @@ public partial class Injector
         {
             if(useDesktopJitter || useEyeCullingMatrix || (game!=null && game.Firewatch))
                 throw new InvalidOperationException("Outer Wilds TAA requires its own projection callback without desktop jitter or eye culling overrides.");
+#if UGEVR_UNITY54
+            Unity55.RequireTemporalProjection(typeof(Camera), separateHistory: true);
+#endif
             outerTaa=new OuterTaaAdapter();
             Logger.LogInfo("OUTER_TAA selected; waiting for an active desktop history.");
         }
@@ -537,6 +557,9 @@ public partial class Injector
         if (session.SpectatorMode != null)
             SpectatorSettings.Decode(session.SpectatorMode, out profileEye, out profileOrientation);
         poseCompletionWaitMs=session.ApplyStartupPoseWait(poseCompletionWaitMs);
+#if UGEVR_UNITY53
+        Unity53.ValidateOpenVr(useEyeCullingMatrix, poseCompletionWaitMs);
+#endif
         steadyStatePose=Config.Bind("Rendering","SteadyStatePose",true,
             "On successful OpenVR submission, wait for the next pose on the render thread. Disable to use separate pose callbacks.").Value;
         BindRuntimePacing(steadyStatePose,poseCompletionWaitMs,SyncNativePresentPacing);

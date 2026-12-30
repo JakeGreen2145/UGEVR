@@ -44,6 +44,22 @@ namespace Ugevr
         public readonly double Left,Right,Bottom,Top,Near,Far;
         public EyeFrustum(double left,double right,double bottom,double top,double near,double far)
         { Left=left;Right=right;Bottom=bottom;Top=top;Near=near;Far=far; }
+
+        // Nonzero entries of Unity's asymmetric camera-space projection.
+        internal void ProjectionTerms(bool flipY, out float m00, out float m11, out float m02,
+            out float m12, out float m22, out float m32, out float m23)
+        {
+            double invW = 1.0 / (Right - Left);
+            double invH = (flipY ? -1.0 : 1.0) / (Top - Bottom);
+            double invD = 1.0 / (Far - Near);
+            m00 = (float)(2.0 * Near * invW);
+            m11 = (float)(2.0 * Near * invH);
+            m02 = (float)((Right + Left) * invW);
+            m12 = (float)((Top + Bottom) * invH);
+            m22 = (float)(-(Far + Near) * invD);
+            m32 = -1f;
+            m23 = (float)(-2.0 * Far * Near * invD);
+        }
     }
     public static class EyeProjection
     {

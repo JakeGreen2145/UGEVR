@@ -5,6 +5,26 @@ using System.Text.Json;
 
 namespace UGEVR.Controller;
 
+// The frontend must allow the controller to finish its inventory before
+// enforcing the separate deadline for launch readiness.
+internal static class InspectionTiming
+{
+    internal const int LocalSeconds = 45;
+    internal const int NetworkSeconds = 120;
+
+    internal static int SecondsFor(string executable)
+    {
+        if (!OperatingSystem.IsWindows()) return LocalSeconds;
+        string? root = Path.GetPathRoot(executable);
+        if (root == null) return LocalSeconds;
+        bool unc = root.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) ||
+            (root.StartsWith(@"\\", StringComparison.Ordinal) &&
+             !root.StartsWith(@"\\?\", StringComparison.Ordinal) && !root.StartsWith(@"\\.\", StringComparison.Ordinal));
+        return unc || (root.Length == 3 && new DriveInfo(root).DriveType == DriveType.Network)
+            ? NetworkSeconds : LocalSeconds;
+    }
+}
+
 internal sealed class Options
 {
     public string[] Arguments { get; }

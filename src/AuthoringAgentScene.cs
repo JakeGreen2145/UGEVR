@@ -12,6 +12,10 @@ namespace Ugevr
 
         internal static AgentJson AgentSelector(GameObject obj, AgentSceneQuery query = null)
         {
+#if UGEVR_UNITY52
+            // A level name cannot qualify a path across additive loads.
+            return null;
+#else
             if (obj == null) return null;
             var path = new List<string>();
             var siblings = new List<int>();
@@ -27,6 +31,7 @@ namespace Ugevr
             if (query != null && query.Inspect != null && !query.MatchesSelector(scene, path.ToArray(), siblings.ToArray()))
                 return null;
             return new AgentJson { { "scene", scene }, { "path", path }, { "sibling_indices", siblings } };
+#endif
         }
 
         internal static AgentJson AgentCamera(Camera camera)
@@ -228,7 +233,7 @@ namespace Ugevr
                 return true;
             }
 
-            internal bool Nearby;
+            internal bool Nearby { get; set; }
             bool HasComponent(GameObject obj)
             {
                 if (query.Component.Length == 0) return true;

@@ -126,7 +126,11 @@ internal static partial class Program
         try
         {
             CopyFrameTree(source, game);
-            CopyFrameTree(payload, game);
+            // Select exactly one managed injector. Frame owns D3D12 placement
+            // and its hash in the workspace receipt.
+            using var variants = isIl2Cpp ? null : RuntimePayload.Prepare(payload, before.InjectorPayload, exe, playerArch,
+                stageGraphicsPlugin: false);
+            CopyFrameTree(variants?.Root ?? payload, game);
             string name = Path.GetFileName(exe);
             string? d3d12Hash = payloadHasD3D12 ? StageFrameD3D12Plugin(game, name, playerArch) : null;
             if (isIl2Cpp && d3d12Hash != null)
@@ -296,7 +300,7 @@ internal static partial class Program
         bool isIl2Cpp = string.Equals(receipt.GetValueOrDefault("backend"), "il2cpp", StringComparison.OrdinalIgnoreCase);
         string playerArch = receipt.GetValueOrDefault("player_architecture", "x64");
         string pluginArch = RuntimeSelection.PluginArchitecture(playerArch);
-        PlayerInspection.CheckLaunch(exe, Field("executable_sha256"), Field("adapter_sha256"), null, game, il2cppOptIn: isIl2Cpp);
+        var plan = PlayerInspection.CheckLaunch(exe, Field("executable_sha256"), Field("adapter_sha256"), null, game, il2cppOptIn: isIl2Cpp);
         if (isIl2Cpp)
         {
             string nativeDir = Path.Join(game, PlayerInspection.NativeDirectory);
@@ -312,6 +316,9 @@ internal static partial class Program
 
         var launch = LinuxProton.ParseLaunchOptions(o, RuntimeInformation.ProcessArchitecture, requireOpenXrLoader: true);
         string runtime = launch.VrRuntime;
+        if (RuntimeSelection.LegacyRefusal(plan.InjectorPayload, runtime,
+            launch.GraphicsApi == LinuxGraphicsApi.D3D12, plan.Adapter.OpenxrScheduler) is { } refusal)
+            throw new IOException(refusal);
         if (runtime == "openxr")
         {
             string host = isIl2Cpp
@@ -340,7 +347,7 @@ internal static partial class Program
             ["requested_graphics_api"] = LinuxProton.GraphicsApiName(launch.GraphicsApi),
             ["requested_translation_layer"] = LinuxProton.TranslationLayerName(launch.TranslationLayer),
             ["requested_render_scale"] = runtime == "openxr" ? "1" : scale,
-            ["requested_render_preset"] = (runtime == "openxr" || isIl2Cpp) ? "" : Ugevr.RenderPreset.CopyEyeFov,
+            ["requested_render_preset"] = SteamOsBridge.DefaultRenderPreset(runtime, isIl2Cpp, plan.Adapter.MonoVersionFamily),
             ["player_architecture"] = playerArch,
             ["steam_app_id"] = appId,
             ["executable_sha256"] = Field("executable_sha256")

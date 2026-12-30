@@ -25,6 +25,24 @@ clock.Elapsed += TimeSpan.FromTicks(1);
 try { budget.Check(); throw new InvalidOperationException("Inspection must remain time bounded."); }
 catch (InspectionRefusal error) when (error.Code == "time_budget_exceeded") { }
 
+if (OperatingSystem.IsWindows())
+{
+    int networkSeconds = InspectionTiming.SecondsFor(@"\\server\share\Player.exe");
+    Require(networkSeconds == 120 &&
+        InspectionTiming.SecondsFor(@"\\?\UNC\server\share\Player.exe") == networkSeconds,
+        "Windows share paths receive the network inspection budget");
+    Require(InspectionTiming.SecondsFor(@"\\?\C:\Games\Player.exe") == 45,
+        "extended local paths retain the local inspection budget");
+    var remote = new InspectionBudget(clock, networkSeconds);
+    clock.Elapsed += TimeSpan.FromSeconds(120);
+    remote.Check(InspectionBudget.MaximumTotalBytes);
+    try { remote.Check(1); throw new InvalidOperationException("Network byte limit was relaxed."); }
+    catch (InspectionRefusal error) when (error.Code == "total_read_budget_exceeded") { }
+    clock.Elapsed += TimeSpan.FromTicks(1);
+    try { remote.Check(); throw new InvalidOperationException("Network time limit was relaxed."); }
+    catch (InspectionRefusal error) when (error.Code == "time_budget_exceeded") { }
+}
+
 var temp = Directory.CreateTempSubdirectory("ugevr-selection-");
 var oldManifest = Environment.GetEnvironmentVariable("XR_RUNTIME_JSON");
 try
@@ -102,9 +120,32 @@ try
     foreach (var runtime in new[] { "openxr", "openvr" })
         Require(Plan(runtime, null, "-force-d3d12")["native_plugin"] == RuntimeDiscovery.D3D12, "D3D12 " + runtime);
     Refuses<ArgumentException>(() => Plan("auto", null, "-force-d3d12", "-force-d3d11"));
-    Require(Selection.MonoInjector(true, "5.6.7") == Selection.LegacyInjector &&
+    Require(Selection.MonoInjector(true, "5.1.9") == null &&
+        Selection.MonoInjector(true, "5.2.0") == Selection.LegacyInjector &&
+        Selection.MonoInjector(true, "5.2.9") == Selection.LegacyInjector &&
+        Selection.MonoInjector(true, "5.3.0") == Selection.LegacyInjector &&
+        Selection.MonoInjector(true, "5.3.9") == Selection.LegacyInjector &&
+        Selection.MonoInjector(true, "5.4.0") == Selection.LegacyInjector &&
+        Selection.MonoInjector(true, "5.4.9") == Selection.LegacyInjector &&
+        Selection.MonoInjector(true, "5.5.0") == Selection.LegacyInjector &&
+        Selection.MonoInjector(true, "5.6.7") == Selection.LegacyInjector &&
+        Selection.MonoInjector(true, "2017.1.0") == Selection.LegacyInjector &&
         Selection.MonoInjector(true, "2019.4.31") == Selection.DefaultInjector &&
         Selection.MonoInjector(false, "5.6.7") == null, "Mono injector family");
+    foreach (var (version, expected) in new (string?, string?)[] {
+        ("4.2.1", "UnityEarly"), ("4.7.2", "UnityEarly"), ("5.0.0", "UnityEarly"),
+        ("5.0.1", null), ("5.0.2", "Unity50"), ("5.1.3", "Unity51"),
+        ("4.1.0", null), ("5.2.0", null), ("5.1", null), (null, null) })
+    {
+        Require(Selection.ExperimentalMonoProfile(version) == expected, "offline profile " + version);
+        if (expected != null) Require(Selection.MonoInjector(true, version) == null, "no experimental deployment");
+    }
+    var completeScheduler = new WrapperFacts(["execute_command_buffer", "issue_plugin_event_and_data"], [], ["UnityEngine.dll"]);
+    Require(Selection.Select(root, "auto", false, Selection.LegacyInjector).Runtime == "openvr" &&
+        Selection.Select(root, "openxr", false, Selection.LegacyInjector).Refusal != null &&
+        Selection.Select(root, "openxr", false, Selection.LegacyInjector, scheduler: completeScheduler).Runtime == "openxr" &&
+        Selection.Select(root, "openvr", true, Selection.LegacyInjector, scheduler: completeScheduler).Refusal != null,
+        "Monolithic players require D3D11 and explicit scheduler evidence for OpenXR");
     if (OperatingSystem.IsWindows() && Environment.Is64BitOperatingSystem)
     {
         // PE fixtures only. Discovery must never load either DLL.

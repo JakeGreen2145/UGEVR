@@ -52,12 +52,45 @@ def native(machine=0x8664,exports=(),version=None,dll=False):
 
 def write(path,data):path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(data)
 
+def dual_runtime_player_pe(*, dll=False, version=(2021, 3, 12, 0), pdb=None,
+                           with_import=True, truncated_debug_pointer=False, exports=('UnityMain', 'UnityMain2')):
+    """Data-only x64 fixture with RSDS, and an EXE import or DLL exports."""
+    image = bytearray(native(exports=exports if dll else (), version=version, dll=dll))
+    directories = 0x98 + 112
+
+    def raw(rva):
+        return rva - 0x1000 + 0x200
+
+    if not dll and with_import:
+        struct.pack_into('<II', image, directories + 8, 0x1600, 40)
+        struct.pack_into('<IIIII', image, raw(0x1600), 0x1640, 0, 0, 0x1680, 0x1660)
+        struct.pack_into('<QQ', image, raw(0x1640), 0x16a0, 0)
+        struct.pack_into('<QQ', image, raw(0x1660), 0x16a0, 0)
+        module = b'UnityPlayer.dll\0'
+        symbol = b'\0\0UnityMain2\0'
+        image[raw(0x1680):raw(0x1680) + len(module)] = module
+        image[raw(0x16a0):raw(0x16a0) + len(symbol)] = symbol
+        struct.pack_into('<II', image, directories + 12 * 8, 0x1660, 16)
+
+    if pdb is None:
+        pdb = 'UnityPlayer_Win64_player_il2cpp_x64.pdb' if dll else 'WindowsPlayer_player_Master_il2cpp_x64.pdb'
+    codeview = b'RSDS' + bytes(range(1, 17)) + struct.pack('<I', 1) + pdb.encode('ascii') + b'\0'
+    struct.pack_into('<II', image, directories + 6 * 8, 0x1a00, 28)
+    debug_pointer = len(image) - 4 if truncated_debug_pointer else raw(0x1b00)
+    struct.pack_into('<IIHHIIII', image, raw(0x1a00), 0, 0, 0, 0, 2, len(codeview), 0x1b00, debug_pointer)
+    image[raw(0x1b00):raw(0x1b00) + len(codeview)] = codeview
+    return image
+
 WRAPPERS = """
 namespace UnityEngine {
     public class Camera {
         public void Render() {}
         public static Camera main { get { return null; } }
+        public RenderTexture targetTexture { set {} }
+        public Matrix4x4 projectionMatrix { set {} }
     }
+    public class RenderTexture {}
+    public struct Matrix4x4 {}
     public class Object {
         public static bool operator ==(Object left, Object right) { return ReferenceEquals(left, right); }
         public static bool operator !=(Object left, Object right) { return !ReferenceEquals(left, right); }
@@ -80,8 +113,28 @@ namespace UnityEngine {
 """
 WRONG_SIGNATURES = (WRAPPERS.replace('void Render()', 'void Render(int mode)')
                    .replace('static Camera main', 'static Object main')
-                   .replace('Object left, Object right', 'Object left, int right'))
+                   .replace('Object left, Object right', 'Object left, int right')
+                   .replace('class RenderTexture', 'struct RenderTexture')
+                   .replace('struct Matrix4x4', 'class Matrix4x4'))
 WRAPPER_KEYS = ('camera_render', 'camera_main', 'object_equality')
+SETTER_KEYS = ('camera_set_target_texture', 'camera_set_projection_matrix')
+CAMERA_WITHOUT_RENDER = WRAPPERS.replace('public void Render() {}', '''public void CopyFrom(Camera other) {}
+        public void RenderWithShader(Shader shader, string replacementTag) {}''').replace(
+    'public struct Matrix4x4 {}', 'public struct Matrix4x4 {}\n    public class Shader {}')
+CAMERA_WITHOUT_TARGET_SETTER = WRAPPERS.replace('public RenderTexture targetTexture { set {} }',
+                                               'public RenderTexture targetTexture { get { return null; } }')
+
+LEGACY_RENDER_BRIDGE = '''
+namespace UnityEngine {
+    public class GL {
+        public static void IssuePluginEvent(int id) {}
+        public static void IssuePluginEvent(System.IntPtr callback, int id) {}
+    }
+    public class Texture {
+        public System.IntPtr GetNativeTexturePtr() { return System.IntPtr.Zero; }
+    }
+}
+'''
 
 def build_managed(directory,name,version,info,code):
     directory.mkdir()
@@ -98,6 +151,15 @@ class Inspect(unittest.TestCase):
         cls.managed={}
         definitions=[('core','UnityEngine.CoreModule','2021.3.12.0','2021.3.12f1','public class EngineMarker {}'),
                      ('wrappers','UnityEngine.CoreModule','2021.3.12.0','2021.3.12f1',WRAPPERS + SCHEDULER),
+                     ('no-render','UnityEngine.CoreModule','2021.3.12.0','2021.3.12f1',CAMERA_WITHOUT_RENDER),
+                     ('no-target-setter','UnityEngine.CoreModule','2021.3.12.0','2021.3.12f1',CAMERA_WITHOUT_TARGET_SETTER),
+                     ('wrong-projection-setter','UnityEngine.CoreModule','2021.3.12.0','2021.3.12f1',
+                      WRAPPERS.replace('struct Matrix4x4', 'class Matrix4x4')),
+                     ('old-mono','UnityEngine','5.1.0.0','5.1.0f1',CAMERA_WITHOUT_TARGET_SETTER),
+                     ('mono53-no-target-setter','UnityEngine','5.3.0.0','5.3.0f1',CAMERA_WITHOUT_TARGET_SETTER),
+                     ('wrong-camera','UnityEngine.CoreModule','2021.3.12.0','2021.3.12f1',CAMERA_WITHOUT_RENDER
+                        .replace('Camera other', 'Object other').replace('class RenderTexture', 'struct RenderTexture')
+                        .replace('struct Matrix4x4', 'class Matrix4x4')),
                      ('wrong-signatures','UnityEngine.CoreModule','2021.3.12.0','2021.3.12f1',WRONG_SIGNATURES + SCHEDULER
                         .replace('Rendering.CommandBuffer buffer', 'Object buffer').replace('int id', 'long id')),
                      ('legacy','UnityEngine.CoreModule','2021.3.12.0','2021.3.12f1',WRAPPERS),
@@ -151,9 +213,10 @@ class Inspect(unittest.TestCase):
         self.assertEqual(adapter['route'], route)
         self.assertRegex(adapter['inputs_sha256'], r'^[0-9a-f]{64}$')
         self.assertEqual(adapter['aot_implementations'], 'unobserved')
-        for key, present in (('mono_wrappers', mono), ('interop_wrappers', interop)):
-            self.assertCountEqual(adapter[key]['observed'], WRAPPER_KEYS if present else [])
-            self.assertCountEqual(adapter[key]['missing'], [] if present else WRAPPER_KEYS)
+        for key, present, required in (('mono_wrappers', mono, WRAPPER_KEYS + SETTER_KEYS),
+                                       ('interop_wrappers', interop, WRAPPER_KEYS)):
+            self.assertCountEqual(adapter[key]['observed'], required if present else [])
+            self.assertCountEqual(adapter[key]['missing'], [] if present else required)
         return adapter['inputs_sha256']
     def assert_launch_refused(self, route, action=None, *, il2cpp=False, pin=None, prepared=False):
         session = self.scope/'uncreated session'
@@ -181,8 +244,57 @@ class Inspect(unittest.TestCase):
         self.core()
         scope = self.cli()['scope']
         self.assertEqual(scope['elapsed_budget_seconds'], 45)
-        self.assertEqual(scope['maximum_artifacts'], 384)
+        self.assertEqual(scope['maximum_artifacts'], 512)
         self.assertEqual(scope['maximum_total_read_bytes'], 536870912)
+
+    def test_hash_buffer_boundary_and_truncated_next_artifact(self):
+        image = native(exports=['UnityMain'], dll=True)
+        for length in (65536, 65537):
+            with self.subTest(length=length):
+                module = image.ljust(length, b'\xff')
+                write(self.root/'UnityPlayer.dll', module)
+                write(self.root/'GameAssembly.dll', image[:64])
+                report = self.cli()
+                player = self.artifact(report, 'UnityPlayer.dll')
+                self.assertEqual(player['sha256'], hashlib.sha256(module).hexdigest())
+                self.assertEqual(player['pe']['retained_export_names'], ['UnityMain'])
+                truncated = self.artifact(report, 'GameAssembly.dll')
+                self.assertEqual(truncated['reason_code'], 'truncated_or_invalid_offset')
+                self.assertFalse(report['evidence_complete'])
+                self.assertIsNone(report['engine_adapter']['inputs_sha256'])
+
+    def test_pe_exports_respect_virtual_section_extents(self):
+        marker = 'mono_get_root_domain'
+        image = bytearray(native(dll=True, exports=[marker]))
+        image.extend(bytes(0x200))
+        section_table = 0x98 + 240
+        second_section = section_table + 40
+        struct.pack_into('<H', image, 0x86, 2)
+        # Section one has raw padding covering the second section's RVA range.
+        struct.pack_into('<I', image, section_table + 8, 0x1000)
+        struct.pack_into('<8sIIII', image, second_section, b'.names', 0x100, 0x2000, 0x200, 0x2200)
+        struct.pack_into('<I', image, 0x400, 0x2000)
+        name = marker.encode() + b'\0'
+        image[0x2200:0x2200 + len(name)] = name
+        module = self.root / 'GameAssembly.dll'
+        write(module, image)
+        artifact = self.artifact(self.cli(), module.name)
+        self.assertEqual(artifact['pe']['retained_export_names'], [marker])
+
+        unmapped = bytearray(image)
+        struct.pack_into('<I', unmapped, second_section + 12, 0x3000)
+        write(module, unmapped)
+        self.assertEqual(self.artifact(self.cli(), module.name)['reason_code'], 'rva_outside_backed_section')
+
+        struct.pack_into('<I', image, 0x400, 0x1fff)
+        image[0x11ff:0x1201] = b'X\0'
+        write(module, image)
+        self.assertEqual(self.artifact(self.cli(), module.name)['reason_code'], 'export_name_bound_or_encoding')
+
+        struct.pack_into('<I', unmapped, 0x400, 0x1300)
+        struct.pack_into('<I', unmapped, 0x380, 0x2000)
+        write(module, unmapped)
+        self.assertEqual(self.artifact(self.cli(), module.name)['reason_code'], 'export_address_outside_image')
 
     def test_engine_adapter_mono_signatures_and_preflight(self):
         self.mono()
@@ -193,6 +305,155 @@ class Inspect(unittest.TestCase):
         self.adapter('mono_wrapper_gap')
         self.core('wrappers')
         self.adapter('mono_candidate', mono=True)
+    def test_mono_camera_gap_details_do_not_grant_launch(self):
+        self.mono()
+        for variant, observed in [('no-render', ['camera_copy_from', 'camera_set_target_texture', 'camera_set_projection_matrix']),
+                                  ('wrong-camera', [])]:
+            with self.subTest(variant=variant):
+                self.core(variant)
+                adapter = self.cli()['engine_adapter']
+                self.assertEqual(adapter['route'], 'mono_wrapper_gap')
+                self.assertFalse(adapter['launch_supported'])
+                missing = ['camera_render'] if variant == 'no-render' else ['camera_render', *SETTER_KEYS]
+                self.assertEqual(adapter['mono_wrappers']['missing'], missing,
+                                 'Camera.RenderWithShader does not satisfy the Camera.Render requirement')
+                profile = adapter['mono_stereo_camera']
+                self.assertEqual(profile['sources'], adapter['mono_wrappers']['sources'])
+                self.assertCountEqual(profile['observed'], observed)
+                self.assertIn('camera_render', profile['missing'])
+                bridge = adapter['mono_openvr_bridge']
+                self.assertEqual(bridge['sources'], profile['sources'])
+                self.assertEqual(bridge['observed'], [])
+                self.assertEqual(bridge['missing'], ['gl_issue_plugin_event', 'texture_get_native_texture_ptr'])
+                self.assertNotIn('legacy_render_bridge', adapter)
+        self.core('wrappers')
+        self.assertNotIn('mono_stereo_camera', self.cli()['engine_adapter'])
+
+    def test_mono_requires_both_camera_setters_even_with_render(self):
+        self.mono()
+        for variant, missing in zip(('no-target-setter', 'wrong-projection-setter'), SETTER_KEYS):
+            with self.subTest(variant=variant):
+                self.core(variant)
+                adapter = self.cli()['engine_adapter']
+                self.assertEqual(adapter['route'], 'mono_wrapper_gap')
+                self.assertFalse(adapter['launch_supported'])
+                self.assertIn('camera_render', adapter['mono_wrappers']['observed'])
+                self.assertEqual(adapter['mono_wrappers']['missing'], [missing])
+                self.assert_launch_refused('mono_wrapper_gap', missing)
+
+    def test_unsupported_monolithic_mono_keeps_legacy_refusal(self):
+        self.mono()
+        self.core('old-mono')
+        adapter = self.cli()['engine_adapter']
+        self.assertEqual(adapter['route'], 'mono_legacy_api_gap')
+        self.assertCountEqual(adapter['mono_wrappers']['missing'], ['camera_set_target_texture'])
+
+    def test_unity53_mono_requires_camera_setters(self):
+        self.mono()
+        self.core('mono53-no-target-setter')
+        adapter = self.cli()['engine_adapter']
+        self.assertEqual(adapter['route'], 'mono_wrapper_gap')
+        self.assertFalse(adapter['launch_supported'])
+        self.assertEqual(adapter['mono_wrappers']['missing'], ['camera_set_target_texture'])
+        self.assert_launch_refused('mono_wrapper_gap', 'camera_set_target_texture')
+
+    def test_managed_native_render_signatures(self):
+        wrong_types = (LEGACY_RENDER_BRIDGE.replace('System.IntPtr callback', 'long callback')
+                      .replace('System.IntPtr GetNativeTexturePtr() { return System.IntPtr.Zero; }',
+                               'int GetNativeTexturePtr() { return 0; }'))
+        keys = ['gl_issue_plugin_event', 'texture_get_native_texture_ptr']
+        self.mono()
+        for name, code, expected in [('exact', LEGACY_RENDER_BRIDGE, keys), ('wrong', wrong_types, [])]:
+            with self.subTest(fixture=name):
+                source = build_managed(self.scope / name, 'UnityEngine.CoreModule', '2021.3.12.0', '2021.3.12f1',
+                                       WRAPPERS + code)
+                write(self.data / 'Managed' / source.name, source.read_bytes())
+                report = self.cli()
+                artifact = self.artifact(report, 'Game_Data/Managed/UnityEngine.CoreModule.dll')
+                observed = artifact['pe']['managed']['engine_methods']
+                self.assertCountEqual(observed, [*WRAPPER_KEYS, *SETTER_KEYS, *expected])
+                self.assertEqual(report['engine_adapter']['route'], 'mono_candidate')
+                self.assertNotIn('mono_openvr_bridge', report['engine_adapter'])
+
+    def test_modular_mono_bridge_evidence_cannot_replace_camera_render(self):
+        self.mono()
+        gl, texture = 'gl_issue_plugin_event', 'texture_get_native_texture_ptr'
+        for name, code, observed, missing in [
+                ('exact', LEGACY_RENDER_BRIDGE, [gl, texture], []),
+                ('wrong-callback', LEGACY_RENDER_BRIDGE.replace('System.IntPtr callback', 'long callback'),
+                 [texture], [gl]),
+                ('wrong-texture', LEGACY_RENDER_BRIDGE.replace('public System.IntPtr GetNativeTexturePtr',
+                                                               'public static System.IntPtr GetNativeTexturePtr'),
+                 [gl], [texture])]:
+            with self.subTest(fixture=name):
+                source = build_managed(self.scope / name, 'UnityEngine.CoreModule', '2021.3.12.0', '2021.3.12f1',
+                                       CAMERA_WITHOUT_RENDER + code + SCHEDULER)
+                write(self.data / 'Managed' / source.name, source.read_bytes())
+                adapter = self.cli()['engine_adapter']
+                self.assertEqual(adapter['route'], 'mono_wrapper_gap')
+                self.assertFalse(adapter['launch_supported'])
+                self.assertEqual(adapter['mono_wrappers']['missing'], ['camera_render'])
+                self.assertEqual(adapter['openxr_scheduler']['missing'], [])
+                self.assertEqual(adapter['mono_openvr_bridge'], {
+                    'sources': adapter['mono_wrappers']['sources'], 'observed': observed, 'missing': missing})
+
+    def test_unity52_mono_requires_legacy_render_bridge(self):
+        write(self.data / 'Mono/mono.dll', native(0x14c, dll=True,
+              exports=['mono_get_root_domain', 'mono_runtime_invoke']))
+        gl = 'gl_issue_plugin_event'
+        texture = 'texture_get_native_texture_ptr'
+        legacy_gl_only = LEGACY_RENDER_BRIDGE.replace(
+            'public static void IssuePluginEvent(System.IntPtr callback, int id) {}', '')
+        no_texture_method = LEGACY_RENDER_BRIDGE.replace(
+            'public System.IntPtr GetNativeTexturePtr() { return System.IntPtr.Zero; }', '')
+        with_copy = WRAPPERS.replace('public void Render()', 'public void CopyFrom(Camera source) {} public void Render()')
+        cases = [
+            ('exact', 2, WRAPPERS, LEGACY_RENDER_BRIDGE, 'mono_candidate', []),
+            ('legacy-gl', 2, WRAPPERS, legacy_gl_only, 'mono_legacy_api_gap', [gl]),
+            ('no-texture-method', 2, WRAPPERS, no_texture_method, 'mono_legacy_api_gap', [texture]),
+            ('old-player', 1, WRAPPERS, LEGACY_RENDER_BRIDGE, 'mono_legacy_api_gap', []),
+            ('old-legacy-gl', 1, WRAPPERS, legacy_gl_only, 'mono_legacy_api_gap', [gl]),
+            ('offline-profile', 1, with_copy, legacy_gl_only, 'mono_legacy_api_gap', [gl]),
+            ('no-native-ptr', 1, with_copy, legacy_gl_only.replace('GetNativeTexturePtr', 'Missing'), 'mono_legacy_api_gap', [gl, texture]),
+            ('old-wrong-gl', 1, WRAPPERS, legacy_gl_only.replace('int id', 'long id'), 'mono_legacy_api_gap', [gl]),
+            ('no-camera-setter', 2, CAMERA_WITHOUT_TARGET_SETTER, legacy_gl_only, 'mono_wrapper_gap', [gl]),
+        ]
+        for name, minor, wrappers, bridge, route, missing in cases:
+            with self.subTest(fixture=name):
+                write(self.exe, native(0x14c, version=(5, minor, 0, 1)))
+                assembly = build_managed(self.scope / name, 'UnityEngine', f'5.{minor}.0.0', f'5.{minor}.0f1',
+                                         wrappers + bridge)
+                write(self.data / 'Managed' / assembly.name, assembly.read_bytes())
+                report = self.cli()
+                adapter = report['engine_adapter']
+                self.assertEqual(adapter['route'], route)
+                self.assertEqual(adapter['launch_supported'], route == 'mono_candidate')
+                evidence = adapter['legacy_render_bridge']
+                self.assertCountEqual(evidence['missing'], missing)
+                observed = set((gl, texture)) - set(missing)
+                if name in ('old-player', 'old-legacy-gl', 'offline-profile', 'no-native-ptr'):
+                    observed.add('gl_issue_plugin_event_legacy')
+                self.assertCountEqual(evidence['observed'], observed)
+                self.assertEqual(evidence['sources'], ['Game_Data/Managed/UnityEngine.dll'])
+                self.assertEqual('experimental native bridge' in adapter['next_step'],
+                                 name in ('old-legacy-gl', 'offline-profile', 'no-native-ptr'))
+                if name == 'offline-profile':
+                    self.assertEqual(adapter['experimental_mono_profile'], 'Unity51')
+                    self.assertIsNone(report['runtime_selection']['injector'])
+                    self.assertIn('offline reference checks only', adapter['next_step'])
+                else:
+                    self.assertNotIn('experimental_mono_profile', adapter)
+                if name == 'old-legacy-gl':
+                    self.assertIn('Ownership is unverified', adapter['next_step'])
+                if route == 'mono_candidate':
+                    self.assertEqual(report['runtime_selection']['injector'], 'UnityVRInjector.V5.dll')
+                    self.assertIn('UnityLegacyMono=true and Unity52=true', adapter['next_step'])
+                elif route == 'mono_legacy_api_gap':
+                    for signature in missing:
+                        self.assertIn(signature, adapter['next_step'])
+                else:
+                    self.assertEqual(adapter['mono_wrappers']['missing'], ['camera_set_target_texture'])
+
     def test_engine_adapter_optional_scheduler(self):
         self.mono()
         keys = ['execute_command_buffer', 'issue_plugin_event_and_data']
@@ -353,6 +614,83 @@ class Inspect(unittest.TestCase):
             (self.root/name).write_bytes(original)
         write(self.root/'BepInEx/plugins/Unapproved.dll', self.managed['reference'].read_bytes())
         self.assertEqual(self.cli()['loader']['product']['state'], 'mixed_or_foreign')
+
+    def test_large_clr_metadata_cap_applies_only_to_managed_inventory(self):
+        source = self.managed['reference'].read_bytes()
+        metadata = source[source.index(b'BSJB'):]
+        limit = 40 << 20
+
+        def fixture(path, metadata_size):
+            # Embed a compiled assembly's metadata root in a data-only PE with a padded directory.
+            image = bytearray(native(dll=True))
+            optional = 0x98
+            section = optional + 240
+            virtual_size = 0x200 + metadata_size
+            raw_size = (virtual_size + 0x1ff) & ~0x1ff
+            image_size = (0x1000 + virtual_size + 0xfff) & ~0xfff
+            struct.pack_into('<I', image, optional + 56, image_size)
+            struct.pack_into('<II', image, optional + 112 + 14 * 8, 0x1100, 72)
+            struct.pack_into('<III', image, section + 8, virtual_size, 0x1000, raw_size)
+            struct.pack_into('<IHHIII', image, 0x300, 72, 2, 5, 0x1200, metadata_size, 1)
+            image[0x400:0x400 + len(metadata)] = metadata
+            write(path, image)
+            with path.open('r+b') as stream:
+                stream.truncate(0x200 + raw_size)
+
+        self.mono()
+        self.core('wrappers')
+        inventory = self.data / 'Managed/Large.dll'
+        fixture(inventory, limit)
+        report = self.cli()
+        artifact = self.artifact(report, 'Game_Data/Managed/Large.dll')
+        self.assertEqual(artifact['state'], 'observed')
+        self.assertEqual(artifact['pe']['managed']['assembly_name'], 'RetainedReference')
+        with inventory.open('rb') as stream:
+            self.assertEqual(artifact['sha256'], hashlib.file_digest(stream, 'sha256').hexdigest())
+        self.assertTrue(report['engine_adapter']['launch_supported'])
+
+        fixture(inventory, limit + 1)
+        report = self.cli()
+        self.assertEqual(self.artifact(report, 'Game_Data/Managed/Large.dll')['reason_code'],
+                         'managed_metadata_size_bound')
+        self.assertFalse(report['evidence_complete'])
+        self.assertFalse(report['engine_adapter']['launch_supported'])
+        self.assertIsNone(report['engine_adapter']['inputs_sha256'])
+
+        inventory.unlink()
+        fixture(self.root / 'BepInEx/interop/UnityEngine.CoreModule.dll', (16 << 20) + 1)
+        report = self.cli()
+        self.assertEqual(self.artifact(report, 'BepInEx/interop/UnityEngine.CoreModule.dll')['reason_code'],
+                         'managed_metadata_size_bound')
+
+    def test_il2cpp_large_game_assembly_hashed_to_limit_and_refused_above_it(self):
+        self.il2cpp(direct=True)
+        assembly = self.root/'GameAssembly.dll'
+        limit = 384 << 20
+        with assembly.open('r+b') as stream:
+            stream.seek(limit - 1)
+            stream.write(b'X')
+        report = self.cli()
+        scope = report['scope']
+        self.assertEqual(scope['maximum_artifact_bytes'], 128 << 20)
+        self.assertEqual(scope['maximum_game_assembly_bytes'], limit)
+        self.assertEqual(scope['maximum_total_read_bytes'], 512 << 20)
+        self.assertGreater(scope['bytes_charged'], limit)
+        self.assertEqual(report['engine_adapter']['route'], 'il2cpp_candidate')
+        self.assertTrue(report['engine_adapter']['launch_supported'])
+        with assembly.open('rb') as stream:
+            digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+        self.assertEqual(self.artifact(report, 'GameAssembly.dll')['sha256'], digest)
+
+        with assembly.open('ab') as stream:
+            stream.write(b'X')
+        refused = self.cli()
+        artifact = self.artifact(refused, 'GameAssembly.dll')
+        self.assertEqual(artifact['reason_code'], 'artifact_size_exceeded')
+        self.assertIsNone(artifact['sha256'])
+        self.assertFalse(refused['evidence_complete'])
+        self.assertFalse(refused['engine_adapter']['launch_supported'])
+        self.assertIsNone(refused['engine_adapter']['inputs_sha256'])
 
     def test_il2cpp_metadata_gap(self):
         self.il2cpp()
@@ -618,10 +956,65 @@ class Inspect(unittest.TestCase):
         self.assertNotEqual(original, changed)
         self.assertEqual(changed, self.adapter('il2cpp_host_unavailable', interop=True))
     def test_engine_adapter_conflicting_backends(self):
+        self.il2cpp(direct=True)
+        self.assertEqual(self.cli()['loader']['product']['state'], 'il2cpp_candidate')
         self.mono()
-        self.il2cpp()
-        self.assertEqual(self.cli()['engine_adapter']['route'], 'backend_conflict')
+        self.core('wrappers')
+        report = self.cli()
+        adapter = report['engine_adapter']
+        self.assertEqual(report['backend']['interpretation'], 'ambiguous_mono_and_il2cpp_content')
+        self.assertEqual(adapter['route'], 'backend_conflict')
+        self.assertIn('which scripting backend matches', adapter['next_step'])
+        self.assertFalse(adapter['launch_supported'])
+        self.assertEqual(report['loader']['product']['state'], 'backend_conflict')
+        self.assertIsNone(report['loader']['product']['product'])
+        self.assertEqual(report['loader']['intended_product'], 'unavailable')
+        self.assertIsNone(report['runtime_selection']['injector'])
         self.assert_launch_refused('backend_conflict')
+    def test_dual_runtime_selects_verified_il2cpp_player(self):
+        self.mono()
+        self.core('wrappers')
+        self.il2cpp(direct=True)
+        write(self.exe, dual_runtime_player_pe())
+        write(self.root / 'UnityPlayer.dll', dual_runtime_player_pe(dll=True))
+
+        report = self.cli()
+        self.assertEqual(report['engine_adapter']['route'], 'il2cpp_candidate')
+        self.assertTrue(report['engine_adapter']['launch_supported'])
+        self.assertEqual(report['backend']['interpretation'], 'il2cpp_content_candidate')
+        self.assertIn('dual_runtime_il2cpp_player', report['issues'])
+        self.assertTrue(report['backend']['mono_export_evidence'])
+        self.assertTrue(report['backend']['il2_cpp_export_and_header_evidence'])
+
+    def test_dual_runtime_refuses_incomplete_il2cpp_player_evidence(self):
+        self.mono()
+        self.core('wrappers')
+        module = self.root / 'UnityPlayer.dll'
+        cases = [
+            ('mismatched-mono-pdb', {}, {'pdb': 'UnityPlayer_Win64_player_mono_x64.pdb'}),
+            ('missing-exe-import', {'with_import': False}, {}),
+            ('truncated-codeview', {'truncated_debug_pointer': True}, {}),
+            ('mismatched-version', {'version': (2021, 3, 12, 1)}, {}),
+            ('missing-imported-symbol', {}, {'exports': ('UnityMain',)}),
+            ('wrong-executable-backend', {'pdb': 'WindowsPlayer_player_Master_mono_x64.pdb'}, {}),
+            ('unrecognized-debug-name', {}, {'pdb': 'Custom_il2cpp_x64.pdb'}),
+            ('missing-direct-export', {}, {}),
+        ]
+        for name, exe_options, module_options in cases:
+            with self.subTest(fixture=name):
+                write(self.exe, dual_runtime_player_pe(**exe_options))
+                write(module, dual_runtime_player_pe(dll=True, **module_options))
+                self.il2cpp(direct=True)
+                if name == 'missing-direct-export':
+                    exports = ['il2cpp_domain_get', 'il2cpp_runtime_invoke',
+                               'il2cpp_object_new', 'il2cpp_gchandle_new', 'il2cpp_gchandle_free']
+                    write(self.root / 'GameAssembly.dll', native(dll=True, exports=exports))
+
+                report = self.cli()
+                self.assertEqual(report['engine_adapter']['route'], 'backend_conflict')
+                self.assertFalse(report['engine_adapter']['launch_supported'])
+                self.assertNotIn('dual_runtime_il2cpp_player', report['issues'])
+
     def test_duplicate_core_assemblies_do_not_supply_combined_wrappers(self):
         self.mono()
         self.core('wrappers')
@@ -813,6 +1206,59 @@ class Inspect(unittest.TestCase):
         self.assertEqual(self.artifact(r,'MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll')['reason_code'],'export_ordinal_out_of_range');self.assertEqual(r['backend']['interpretation'],'unknown')
         b=bytearray(native(version=(2021,3,12,0),dll=True));struct.pack_into('<I',b,0xa14,0x8000ffff)
         write(self.root/'UnityPlayer.dll',b);r=self.cli();self.assertEqual(self.artifact(r,'UnityPlayer.dll')['reason_code'],'resource_offset_out_of_range')
+    def test_native_managed_inventory_retains_malformed_version_diagnostic(self):
+        self.mono()
+        self.core('wrappers')
+        inventory = self.data / 'Managed/Utility.dll'
+        relative = 'Game_Data/Managed/Utility.dll'
+        valid = native(exports=['UnityMain'], version=(2021, 3, 12, 0), dll=True)
+        write(inventory, valid)
+        artifact = self.artifact(self.cli(), relative)
+        self.assertEqual(artifact['pe']['fixed_product_versions'], ['2021.3.12.0'])
+        self.assertNotIn('version_resource_issue', artifact['pe'])
+
+        bad = bytearray(valid)
+        struct.pack_into('<H', bad, 0xb00, 0)
+        # A second valid leaf cannot contribute version evidence after the first fails.
+        struct.pack_into('<H', bad, 0xa4e, 2)
+        struct.pack_into('<II', bad, 0xa58, 0x40a, 0x70)
+        struct.pack_into('<IIII', bad, 0xa70, 0x1a00, 92, 0, 0)
+        bad[0xc00:0xc00 + 92] = valid[0xb00:0xb00 + 92]
+        write(inventory, bad)
+        report = self.cli()
+        artifact = self.artifact(report, relative)
+        self.assertEqual(artifact['state'], 'observed')
+        self.assertEqual(artifact['sha256'], hashlib.sha256(bad).hexdigest())
+        self.assertEqual(artifact['pe']['version_resource_issue'], 'version_block_invalid')
+        self.assertEqual(artifact['pe']['fixed_product_versions'], [])
+        self.assertTrue(report['evidence_complete'])
+        self.assertEqual(report['engine_adapter']['route'], 'mono_candidate')
+
+        module = self.root / 'UnityPlayer.dll'
+        write(module, bad)
+        report = self.cli()
+        self.assertEqual(self.artifact(report, module.name)['reason_code'], 'version_block_invalid')
+        self.assertFalse(report['evidence_complete'])
+        module.unlink()
+
+        # The second leaf must still be checked for backing after the first fails.
+        struct.pack_into('<I', bad, 0xa70, 0x4000)
+        write(inventory, bad)
+        report = self.cli()
+        self.assertEqual(self.artifact(report, relative)['reason_code'], 'rva_outside_backed_section')
+        self.assertFalse(report['evidence_complete'])
+
+        # The inventory role alone is insufficient. A CLR-bearing assembly
+        # with the same invalid version block must still be refused.
+        managed = bytearray(self.managed['wrappers'].read_bytes())
+        key = managed.index('VS_VERSION_INFO'.encode('utf-16le'))
+        struct.pack_into('<H', managed, key - 6, 0)
+        write(inventory, managed)
+        report = self.cli()
+        self.assertEqual(self.artifact(report, relative)['reason_code'], 'version_block_invalid')
+        self.assertFalse(report['evidence_complete'])
+        self.assertFalse(report['engine_adapter']['launch_supported'])
+
     def test_zero_fill_exported_data_and_placeholder_version(self):
         # Valid native export tables can contain unrelated data in virtual-only BSS.
         b=bytearray(native(exports=['mono_get_root_domain','mono_runtime_invoke','mono_data'],dll=True))
@@ -832,16 +1278,24 @@ class Inspect(unittest.TestCase):
     def test_mono_inventory_capacity_with_fixed_loader_probes(self):
         self.mono()
         self.core('wrappers')
-        for i in range(335):write(self.data/'Managed'/f'a{i:03}.dll',native(dll=True))
+        assembly = self.managed['bep'].read_bytes()
+        for i in range(463):
+            write(self.data/'Managed'/f'a{i:03}.dll', assembly)
         report=self.cli()
         self.assertTrue(report['discovery_complete'])
         self.assertEqual(report['engine_adapter']['route'],'mono_candidate')
-        self.assertEqual(report['scope']['files_attempted'],384)
-        write(self.data/'Managed'/'overflow.dll',native(dll=True))
-        self.assertIn('artifact_count_exceeded', self.cli(expected=2)['issues'])
+        self.assertEqual(report['scope']['files_attempted'], 512)
+        self.assertEqual(report['scope']['maximum_output_bytes'], 524288)
+        self.assertTrue(report['engine_adapter']['launch_supported'])
+        self.assertEqual(self.artifact(report, 'Game_Data/Managed/a462.dll')['sha256'], hashlib.sha256(assembly).hexdigest())
+        write(self.data/'Managed'/'overflow.dll', assembly)
+        refused = self.cli(expected=2)
+        self.assertIn('artifact_count_exceeded', refused['issues'])
+        self.assertFalse(refused['engine_adapter']['launch_supported'])
+        self.assertIsNone(refused['engine_adapter']['inputs_sha256'])
     def test_bounded_artifact_inventory_is_never_complete_subset(self):
-        for i in range(390):write(self.data/'Managed'/f'a{i:03}.dll',native(dll=True))
-        r=self.cli(expected=2);self.assertFalse(r['discovery_complete']);self.assertIn('artifact_count_exceeded',r['issues']);self.assertLessEqual(r['scope']['files_attempted'],384)
+        for i in range(513):write(self.data/'Managed'/f'a{i:03}.dll',native(dll=True))
+        r=self.cli(expected=2);self.assertFalse(r['discovery_complete']);self.assertIn('artifact_count_exceeded',r['issues']);self.assertEqual(r['scope']['files_attempted'],512)
         self.assertEqual(r['backend']['interpretation'],'unknown_incomplete_inventory')
     def test_directory_count_bound_and_no_implicit_other_data_selection(self):
         self.data.rmdir();(self.root/'Other_Data').mkdir();r=self.cli();self.assertIsNone(r['scope']['data_directory']);self.assertIn('Other_Data',r['scope']['adjacent_data_candidates'])

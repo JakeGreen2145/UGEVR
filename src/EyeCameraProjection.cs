@@ -11,7 +11,11 @@ namespace Ugevr
                 throw new InvalidOperationException("Camera clip distances must be finite, with 0 < near < far. Use an explicit profile remedy for invalid clipping.");
             EyeFrustum bounds=eye.Frustum(near,far);
             if(eyeFov!=null) eyeFov.Apply(bounds);
+#if UGEVR_LEGACY_UNITY
+            var projection=MonolithicUnity.Frustum(bounds,false);
+#else
             var projection=Matrix4x4.Frustum((float)bounds.Left,(float)bounds.Right,(float)bounds.Bottom,(float)bounds.Top,near,far);
+#endif
             if(sliceDepth>0 && (sliceNormal.X!=0 || sliceNormal.Y!=0))
             {
                 // Preserve scene X/Y and W. Unity's camera space looks toward -Z.

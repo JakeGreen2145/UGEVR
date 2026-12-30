@@ -41,24 +41,29 @@ public partial class Injector
 
         // Session-level QualitySettings per-property ownership and restoration state
         bool sessionApplied;
-        bool ownsShadows, ownsShadowRes, ownsCascades, ownsAntiAliasing;
-        bool ownsSoftParticles, ownsRealtimeProbes, ownsAniso, ownsParticleBudget, ownsSkinWeights;
+        bool ownsCascades, ownsAntiAliasing;
+        bool ownsRealtimeProbes, ownsAniso, ownsParticleBudget, ownsSkinWeights;
+#if !UGEVR_LIMITED_QUALITY_SETTINGS
+        bool ownsSoftParticles, ownsShadows, ownsShadowRes;
         ShadowQuality savedShadows;
         ShadowResolution savedShadowRes;
+        bool savedSoftParticles;
+#endif
         int savedCascades;
         int savedAntiAliasing;
-        bool savedSoftParticles;
         bool savedRealtimeProbes;
         AnisotropicFiltering savedAniso;
         int savedParticleBudget;
         object savedSkinWeights;
 
         // Applied session-level values for foreign-edit detection on transitions and restore
+#if !UGEVR_LIMITED_QUALITY_SETTINGS
         ShadowQuality appliedShadows;
         ShadowResolution appliedShadowRes;
+        bool appliedSoftParticles;
+#endif
         int appliedCascades;
         int appliedAntiAliasing;
-        bool appliedSoftParticles;
         bool appliedRealtimeProbes;
         AnisotropicFiltering appliedAniso;
         int appliedParticleBudget;
@@ -206,6 +211,7 @@ public partial class Injector
 
                 // Reconcile any foreign game edits before applying caps so we never
                 // clobber game graphics settings or restore stale values.
+#if !UGEVR_LIMITED_QUALITY_SETTINGS
                 ShadowQuality curShadows = QualitySettings.shadows;
                 if (ownsShadows && curShadows != appliedShadows) ownsShadows = false;
                 ShadowQuality maxShadows = (ShadowQuality)limits.MaxShadowQuality;
@@ -227,6 +233,7 @@ public partial class Injector
                     QualitySettings.shadowResolution = maxRes;
                     appliedShadowRes = QualitySettings.shadowResolution;
                 }
+#endif
 
                 int curCascades = QualitySettings.shadowCascades;
                 if (ownsCascades && curCascades != appliedCascades) ownsCascades = false;
@@ -248,6 +255,7 @@ public partial class Injector
                     appliedAntiAliasing = QualitySettings.antiAliasing;
                 }
 
+#if !UGEVR_LIMITED_QUALITY_SETTINGS
                 bool curSoft = QualitySettings.softParticles;
                 if (ownsSoftParticles && curSoft != appliedSoftParticles) ownsSoftParticles = false;
                 if (limits.DisableSoftParticles && curSoft)
@@ -257,6 +265,7 @@ public partial class Injector
                     QualitySettings.softParticles = false;
                     appliedSoftParticles = QualitySettings.softParticles;
                 }
+#endif
 
                 bool curProbes = QualitySettings.realtimeReflectionProbes;
                 if (ownsRealtimeProbes && curProbes != appliedRealtimeProbes) ownsRealtimeProbes = false;
@@ -315,6 +324,7 @@ public partial class Injector
         {
             if (!sessionApplied) return;
             sessionApplied = false;
+#if !UGEVR_LIMITED_QUALITY_SETTINGS
             if (ownsShadows)
             {
                 ownsShadows = false;
@@ -325,6 +335,7 @@ public partial class Injector
                 ownsShadowRes = false;
                 try { if (QualitySettings.shadowResolution == appliedShadowRes) QualitySettings.shadowResolution = savedShadowRes; } catch { }
             }
+#endif
             if (ownsCascades)
             {
                 ownsCascades = false;
@@ -335,11 +346,13 @@ public partial class Injector
                 ownsAntiAliasing = false;
                 try { if (QualitySettings.antiAliasing == appliedAntiAliasing) QualitySettings.antiAliasing = savedAntiAliasing; } catch { }
             }
+#if !UGEVR_LIMITED_QUALITY_SETTINGS
             if (ownsSoftParticles)
             {
                 ownsSoftParticles = false;
                 try { if (QualitySettings.softParticles == appliedSoftParticles) QualitySettings.softParticles = savedSoftParticles; } catch { }
             }
+#endif
             if (ownsRealtimeProbes)
             {
                 ownsRealtimeProbes = false;
@@ -551,7 +564,9 @@ public partial class Injector
                     loggedCameraId = camId;
                     log("BUILTIN_VR_PROFILE mode=" + mode + " camera=" + camera.name +
                         " path=" + camera.actualRenderingPath + " hdr=" + camera.allowHDR + " msaa=" + camera.allowMSAA +
+#if !UGEVR_LIMITED_QUALITY_SETTINGS
                         " shadows=" + QualitySettings.shadows + " shadowRes=" + QualitySettings.shadowResolution +
+#endif
                         " cascades=" + QualitySettings.shadowCascades + " shadowDist=" + QualitySettings.shadowDistance.ToString("0.#") +
                         " lod=" + QualitySettings.lodBias.ToString("0.##") + " pixelLights=" + QualitySettings.pixelLightCount +
                         " ppLayer=" + (cachedPpLayer != null) + " ppAaDisabled=" + changedPpAaMode +

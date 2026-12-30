@@ -188,8 +188,26 @@ static class Program
         Assert(after == before, "Expected 0 B hot-path allocations across 1,000 stereo pairs, got " + (after - before));
     }
 
+    static void TestAsymmetricProjection()
+    {
+        var bounds = new EyeFrustum(-.08, .12, -.09, .11, .1, 100);
+        foreach (bool flipY in new[] { false, true })
+        {
+            bounds.ProjectionTerms(flipY, out var xx, out var yy, out var xz,
+                out var yz, out var zz, out var wz, out var zw);
+            double sign = flipY ? -1 : 1;
+            Assert(Math.Abs(xx * bounds.Left / bounds.Near - xz + 1) < 1e-6, "left clip edge");
+            Assert(Math.Abs(xx * bounds.Right / bounds.Near - xz - 1) < 1e-6, "right clip edge");
+            Assert(Math.Abs(yy * bounds.Top / bounds.Near - yz - sign) < 1e-6, "top clip edge");
+            Assert(Math.Abs(yy * bounds.Bottom / bounds.Near - yz + sign) < 1e-6, "bottom clip edge");
+            Assert(wz == -1 && Math.Abs(zw / bounds.Near - zz + 1) < 1e-6 &&
+                Math.Abs(zw / bounds.Far - zz - 1) < 1e-6, "camera-space depth range");
+        }
+    }
+
     static int Main()
     {
+        TestAsymmetricProjection();
         TestParallelAndCantedStereoRigs();
         TestSharedStereoCullSessionLifecycle();
         TestZeroAllocationHotPath();

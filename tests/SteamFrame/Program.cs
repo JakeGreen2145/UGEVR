@@ -50,6 +50,24 @@ if (args.Length != 0)
 }
 
 Require(Host.FrameRuntime(new Options([])) == "openvr", "default Frame runtime");
+foreach (var (runtime, backend, version, preset) in new (string, string, string?, string)[]
+{
+    ("openvr", "mono", "5.2.0", ""),
+    ("openvr", "mono", "5.3.8", ""),
+    ("openvr", "mono", "5.4.0", "slice-copy-tilt-fov-v1"),
+    ("openvr", "mono", null, "slice-copy-tilt-fov-v1"),
+    ("openxr", "mono", "2021.3.0", ""),
+    ("openvr", "il2cpp", null, "")
+})
+{
+    var player = new SteamOsPlayerSummary("Game.exe", null, backend, "x86", null, null, true)
+    {
+        MonoVersionFamily = version
+    };
+    Require(SteamOsBridge.DefaultRenderPreset(runtime, player) == preset &&
+        SteamOsBridge.DefaultRenderPreset(runtime, backend == "il2cpp", version) == preset,
+        $"Frame and desktop default render preset for {runtime} {backend} {version ?? "unknown version"}");
+}
 Require(Host.FrameRuntime(new Options(["--vr-runtime","openxr","--openxr-loader","test"])) == "openxr",
     "explicit OpenXR selection");
 foreach (string[] invalid in new string[][] {
@@ -1070,6 +1088,15 @@ try
         File.Exists(Path.Join(x86Workspace, "game", "SampleIl2Cpp32_Data", "Plugins", "x86", "UgevrUnityD3D12.dll")) &&
         x86BootConfig.Contains("xrsdk-pre-init-library=UgevrUnityD3D12", StringComparison.Ordinal),
         "PrepareFrame auto-selects payload-il2cpp-x86, stages Plugins/x86 D3D12 plugin, writes boot.config and IL2CPP receipt");
+    string desktopSession = Path.Join(lpRoot, "desktop-il2cpp-x86");
+    string desktopRoot = Path.GetDirectoryName(il2cppX86Exe)!;
+    var desktopPlayer = SteamOsBridge.InspectPlayer(il2cppX86Exe);
+    SteamOsBridge.DeployPayload(desktopPlayer, desktopSession, x86PayloadRoot, "openvr", "d3d12");
+    SteamOsBridge.ValidatePayload(SteamOsBridge.InspectPlayer(il2cppX86Exe), null, "openvr", "d3d12");
+    Require(File.Exists(Path.Join(desktopRoot, "SampleIl2Cpp32_Data", "Plugins", "x86", "UgevrUnityD3D12.dll")),
+        "Proton desktop validates the installed x86 IL2CPP player and stages the right plugin");
+    SteamOsBridge.RestorePayload(desktopRoot, desktopSession);
+    Require(!File.Exists(Path.Join(desktopRoot, "version.dll")), "Proton desktop restores the IL2CPP player");
 }
 finally { Directory.Delete(lpRoot, true); }
 return 0;

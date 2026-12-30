@@ -65,7 +65,8 @@ internal static partial class Program
             if (details == null) preferences.Field(name, value, help);
             else details.Add($"{name}: {value}");
         }
-        var (exit, text) = await Query("inspect", "--game-exe", path, "--format", "json");
+        var (exit, text) = await Query(InspectionTiming.SecondsFor(path) + 20,
+            ["inspect", "--game-exe", path, "--format", "json"]);
         using var document = JsonDocument.Parse(text);
         var report = document.RootElement;
         if (report.GetProperty("schema_version").GetInt32() != 1 || report.GetProperty("command").GetString() != "inspect")
@@ -609,6 +610,8 @@ internal static partial class Program
                 arguments = [.. arguments, .. menu.Arguments()];
             }
         }
+        // Launch repeats inspection before starting its readiness timer.
+        timeout += InspectionTiming.SecondsFor(exe);
         var (exit, text) = provider == null
             ? await Query(timeout + 20, ["launch", .. arguments])
             : await QueryProviderLaunch(provider, timeout, arguments);

@@ -263,6 +263,18 @@ internal sealed class DesktopGameManager
             ? ResolvePayloadDirectory(player.Backend, player.Architecture)
             : null;
         var receipt = ReadInstallReceipt(gameId);
+        string? payloadError = null;
+        if (player.Supported && (payloadPath != null || receipt != null))
+        {
+            try
+            {
+                SteamOsBridge.ValidatePayload(player, receipt == null ? payloadPath : null, options.VrRuntime, options.GraphicsApi);
+            }
+            catch (Exception error) when (error is InvalidOperationException or IOException or UnauthorizedAccessException or ArgumentException)
+            {
+                payloadError = error.Message;
+            }
+        }
 
         string? currentSteamLaunchOptions = null;
         if (found.AppId.HasValue && steamRoot != null)
@@ -273,7 +285,7 @@ internal sealed class DesktopGameManager
         }
 
         string? launchOptionsPreview = null;
-        if (exitCode == 0 && found.AppId.HasValue)
+        if (exitCode == 0 && payloadError == null && found.AppId.HasValue)
         {
             var lo = SteamOsBridge.BuildLaunchOptions(args, hostArch);
             if (lo.Ready) launchOptionsPreview = lo.LaunchOptions;
@@ -294,14 +306,15 @@ internal sealed class DesktopGameManager
                 next_step = player.NextStep
             },
             frame_gamepad_available = found.AppId.HasValue && options.VrRuntime == "openvr" && FrameGamepadStart(steamRoot, found.AppId.Value.ToString(CultureInfo.InvariantCulture)) != null,
-            payload_available = payloadPath != null,
+            payload_available = payloadError == null && (payloadPath != null || receipt != null),
+            payload_error = payloadError,
             payload_folder = payloadPath == null ? null : Path.GetFileName(payloadPath),
             steam_vr_enabled = receipt != null,
             install_receipt = receipt,
             current_steam_launch_options = currentSteamLaunchOptions,
             launch_options_preview = launchOptionsPreview,
             steam_running = SteamOsSteamConfig.IsSteamRunningOnLinux(),
-            preflight_ready = exitCode == 0,
+            preflight_ready = exitCode == 0 && payloadError == null,
             preflight = preflightDoc.RootElement.Clone()
         };
     }
@@ -330,13 +343,20 @@ internal sealed class DesktopGameManager
         string installSessionDir = Path.Combine(InstallsRoot, SanitizeId(gameId));
         var existingReceipt = ReadInstallReceipt(gameId);
         if (existingReceipt != null && File.Exists(Path.Combine(existingReceipt.SessionDirectory, "deployment-receipt.yaml")))
+        {
+            // Check the replacement before removing a working installation.
+            SteamOsBridge.ValidatePayload(player, payloadDir, options.VrRuntime, options.GraphicsApi);
             SteamOsBridge.RestorePayload(existingReceipt.GameRoot, existingReceipt.SessionDirectory);
+            player = SteamOsBridge.InspectPlayer(found.Executable);
+            if (!player.Supported || player.Backend == null || player.Architecture == null)
+                throw new InvalidOperationException(player.NextStep ?? "Reinspect the restored player.");
+        }
 
         if (Directory.Exists(installSessionDir))
             Directory.Delete(installSessionDir, true);
         Directory.CreateDirectory(installSessionDir);
 
-        SteamOsBridge.DeployPayload(gameRoot, installSessionDir, payloadDir, Path.GetFileName(found.Executable), player.Architecture);
+        SteamOsBridge.DeployPayload(player, installSessionDir, payloadDir, options.VrRuntime, options.GraphicsApi);
 
         string? updatedLocalConfig = null;
         string? previousOptions = existingReceipt?.PreviousLaunchOptions;
@@ -487,8 +507,9 @@ internal sealed class DesktopGameManager
         {
             string payloadDir = ResolvePayloadDirectory(player.Backend, player.Architecture)
                 ?? throw new IOException($"Bundled UGEVR payload for {player.Backend} ({player.Architecture}) is missing.");
-            SteamOsBridge.DeployPayload(gameRoot, sessionDir, payloadDir, Path.GetFileName(found.Executable), player.Architecture);
+            SteamOsBridge.DeployPayload(player, sessionDir, payloadDir, options.VrRuntime, options.GraphicsApi);
         }
+        else SteamOsBridge.ValidatePayload(player, null, options.VrRuntime, options.GraphicsApi);
 
         try
         {
@@ -499,7 +520,7 @@ internal sealed class DesktopGameManager
                 ["requested_runtime"] = options.VrRuntime,
                 ["requested_graphics_api"] = options.GraphicsApi,
                 ["requested_render_scale"] = options.VrRuntime == "openxr" ? "1" : options.RenderScale ?? "",
-                ["requested_render_preset"] = (options.VrRuntime == "openxr" || isIl2Cpp) ? "" : "slice-copy-tilt-fov-v1",
+                ["requested_render_preset"] = SteamOsBridge.DefaultRenderPreset(options.VrRuntime, player),
                 ["player_architecture"] = player.Architecture
             };
             if (isIl2Cpp)

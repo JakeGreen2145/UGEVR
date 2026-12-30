@@ -59,6 +59,166 @@ net10.0 controller, net35 pose SDK, symbols and two separately compiled consumer
   the two built net35 assemblies, with no host implementation sources.
   Neither consumer is linked into the bridge or activated by this check.
 
+## Optional monolithic Mono injector
+
+For a player using a single `UnityEngine.dll` without `UnityEngine.CoreModule.dll`,
+build the managed plugin separately after restoring the normal dependencies.
+Use the target player's own Managed directory and a separate private output
+directory for each build.
+
+```powershell
+dotnet build src/UnityVRInjector.csproj -c Release -p:UnityLegacyMono=true `
+    "-p:GameManaged=$managed" --artifacts-path $output
+```
+
+Use the inspected player version to select the extra build option. The
+engine assembly itself may have a placeholder version.
+
+| Unity player | Extra option |
+| --- | --- |
+| 5.2 | `-p:Unity52=true` |
+| 5.3 | `-p:Unity53=true` |
+| 5.4 | `-p:Unity54=true` |
+| 5.5 | `-p:Unity55=true` |
+| 5.6 or 2017.1 | None |
+
+Unity 5.2 uses the level index, name and load notifications to invalidate
+camera selections on level changes and reloads. This profile cannot identify
+the scene that owns an individual object. Scene inventory, scene-scoped edits
+and isolated canvas capture are unavailable. Use OpenVR on D3D11 and leave
+the render preset empty. See the [render bridge checks](installed-player-inspection.md#engine-adapter-preflight).
+
+Unity 5.3 checks the active scene when using the selected camera because
+the later scene-change events are unavailable. A switch away and back
+between checks can go undetected.
+
+For Unity 5.2 and 5.3, use automatic culling and
+the default asynchronous pose polling. Leave `UseEyeCullingMatrix` off and
+`PoseCompletionWaitMs` at zero. UI and diagnostic modes that require
+`Graphics.CopyTexture` are unavailable.
+
+Unity 5.2 through 5.4 leave shadow quality, shadow resolution and soft particles under
+game control. These profiles disable shadow reuse and hidden-area depth
+masking because the engines lack APIs needed to verify and restore render state.
+Desktop jitter requires a readable and writable non-jittered projection.
+Separate temporal history also requires control of transparent jitter.
+The injector checks these optional features at startup when requested.
+
+The pre-5.6 profiles use older camera HDR and line renderer APIs and
+require single-sample UI targets. They accept input only after a focus
+callback and confirmation that the foreground Unity window belongs to this
+process. Check focus loss and return in a live session before relying on input.
+
+The resulting `UnityVRInjector.V5.dll` records the SHA-256 of its engine reference
+in the assembly description. Rebuild it if that DLL changes. Keep the engine
+files out of the distribution. See [runtime selection](openxr-d3d11-host.md)
+for deployment and runtime requirements.
+
+This profile targets Built-in rendering on D3D11. Offline builds have covered
+Unity 5.2 through 5.6 and 2017.1 references. Earlier releases lack the targeted
+render callback required by the bridge. The profile excludes SRP and D3D12 hooks, desktop camera
+suppression and features requiring separate physics or animation modules.
+Compilation alone does not establish working stereo rendering.
+
+## Existing Mono loader reference checks
+
+Use a separate output directory for each build. Stage verified copies of
+`BepInEx.dll` and `0Harmony.dll` from the same BepInEx 5 core directory
+in `$core`. Set `$bepHash` and `$harmonyHash` from the original inspection
+report. For a modular Unity player using the .NET 4.x API, supply a staged
+copy of its Unity references in `$managed`. This combination targets
+.NET Framework 4.7.1 so that the UI assembly can reference mscorlib 4.
+Omit `GameManaged` for a .NET 3.5 check against the repository Unity stubs.
+
+```powershell
+dotnet build src/UnityVRInjector.csproj -c Release --artifacts-path $output `
+    "-p:ExistingLoaderReferences=$core" "-p:GameManaged=$managed"
+if ($LASTEXITCODE) { throw 'Reference build failed' }
+$plugin = Join-Path $output 'bin/UnityVRInjector/release/UnityVRInjector.dll'
+.\scripts\Test-ExistingLoaderReferences.ps1 -Injector $plugin -LoaderCore $core `
+    -InjectorSha256 (Get-FileHash -LiteralPath $plugin).Hash `
+    -BepInExSha256 $bepHash -HarmonySha256 $harmonyHash -RequireExactIdentity
+```
+
+The verifier reads metadata and checks direct type and member references,
+assembly identities and hashes. Run it in a clean PowerShell process with
+the repository's pinned Cecil dependency. The build does not package loader
+DLLs. A match leaves custom patcher behavior, transitive dependencies and
+runtime binding unverified. It does not authorize automatic deployment.
+
+## Experimental integer-event bridge
+
+Unity 5.1 and earlier expose a [native plugin interface](https://docs.unity3d.com/510/Documentation/Manual/NativePluginInterface.html)
+where the script issues an integer and Unity calls `UnityRenderEvent`.
+The integer carries no plugin address. Another listener could act on the same
+value. Use this bridge only in an isolated test player where the host controls
+all event producers and listeners. The controller continues to refuse automatic
+deployment for these versions.
+
+On Windows, run the following offline tests with the pinned OpenVR SDK,
+MSVC, the Windows SDK, .NET 10 and .NET Framework 4.7.1 reference assemblies.
+
+```powershell
+.\scripts\Test-LegacyRenderBridge.ps1
+```
+
+For x86 and x64, the script checks that the regular bridge omits the legacy
+exports. It builds an experimental `UnityVRRenderBridge.dll` with
+`UGEVR_LEGACY_RENDER_EVENTS` under `build/legacy-render-contract/<architecture>`.
+The native test uses a software D3D11 device and a simulated compositor.
+The managed test exercises the compiled DLL through the real P/Invoke bindings
+and simulates Unity's integer event delivery. Neither test launches Unity or
+starts a VR session. The standard packages omit the experimental plugin.
+
+For offline compilation, read `engine_adapter.experimental_mono_profile`
+from the inspection report. Supply the corresponding option alongside
+`UnityLegacyMono=true` and a private output directory per engine build.
+
+| Profile | Reference coverage |
+| --- | --- |
+| `UnityEarly` | Unity 4.2, 4.3, 4.5, 4.6, 4.7 and 5.0.0 |
+| `Unity50` | Unity 5.0.2 |
+| `Unity51` | Unity 5.1.3 |
+
+For example, the following commands build and verify an early player
+against its own Managed directory. The check reads assembly metadata
+without loading player code. It verifies the embedded engine hash, resolves
+Unity type and member references and checks the integer event overload.
+
+```powershell
+dotnet build src/UnityVRInjector.csproj -c Release -p:UnityLegacyMono=true `
+    -p:UnityEarly=true "-p:GameManaged=$managed" --artifacts-path $output
+.\scripts\Test-LegacyInjectorReferences.ps1 -GameManaged $managed `
+    -Injector "$output\bin\UnityVRInjector\release\UnityVRInjector.V5.dll"
+```
+
+The early profile requires an isolated test host with
+`UGEVR_UNITY_EARLY=1`. It draws through a private camera and uses a
+per-camera post-render callback to check that each eye finished. It selects
+an eligible main camera or a single unambiguous perspective camera. It
+skips orthographic, offscreen and overlay cameras. Level changes invalidate
+the selection. Tracking assumes one game unit per meter. Controller sessions,
+input mapping and optional rendering features are unavailable.
+
+All three profiles require OpenVR on D3D11. The experimental bridge accepts
+live D3D11 texture interfaces or single-mip 2D shader resource views. It
+resolves a view to the underlying texture before checking device ownership
+and rendering. GPU timing events, variable rate shading and native canvas
+diagnostics are unavailable.
+
+Unity must register the same native module that the injector calls. The
+device callback and render callback must arrive on the same thread. A single
+managed issuer stages each operation against a frame and texture revision,
+then posts the resulting one-use ticket through `GL.IssuePluginEvent(int)`.
+The native bridge consumes tickets in order and reuses the OpenVR frame
+handler. A final drain can finish after managed disposal. If shutdown races
+an active submission and resources cannot be released safely, the bridge
+retains them until process exit and refuses another session.
+
+Before enabling a player, verify plugin registration, callback ownership,
+device and thread identity, stereo output and shutdown in a controlled Unity
+run. A passing software-device test leaves those checks open.
+
 ## Evidence limits
 
 On one prepared desktop, two distinct build paths produced identical SHA-256

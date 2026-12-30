@@ -14,7 +14,11 @@ namespace Ugevr
             ui.worldToCameraMatrix=scene.worldToCameraMatrix;ui.projectionMatrix=scene.projectionMatrix;
             ui.targetTexture=scene.targetTexture;ui.rect=scene.rect;
             // CopyFrom can import a desktop-only override into our UI camera.
+#if UGEVR_UNITY53
+            Unity53.RequireMono(ui);
+#else
             ui.ResetCullingMatrix();
+#endif
             ui.cullingMask=isolatedMask;
             ui.clearFlags=CameraClearFlags.Depth;
             ui.backgroundColor=Color.clear;
@@ -27,7 +31,11 @@ namespace Ugevr
                 // for UI depth testing, but skip generating shader textures.
                 ui.depthTextureMode=DepthTextureMode.None;
                 ui.allowHDR=false;
+#if UGEVR_UNITY55
+                Unity55.RequireSingleSample(ui.targetTexture);
+#else
                 ui.allowMSAA=false;
+#endif
             }
         }
         public static void Render(Camera ui)

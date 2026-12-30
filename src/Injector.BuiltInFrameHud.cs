@@ -115,7 +115,11 @@ public partial class Injector
                     hudCamera.backgroundColor = new Color(0f, 0f, 0f, 0f);
                     hudCamera.cullingMask = overlays.UiMask;
                     hudCamera.allowHDR = false;
+#if UGEVR_UNITY55
+                    Unity55.RequireSingleSample(hud);
+#else
                     hudCamera.allowMSAA = false;
+#endif
                     hudCamera.depthTextureMode = DepthTextureMode.None;
                     hudCamera.useOcclusionCulling = false;
                     hudCamera.orthographic = false;

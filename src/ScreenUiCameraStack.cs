@@ -143,6 +143,9 @@ namespace Ugevr
             double distance, double width, double aspect)
         {
             if (entries.Count == 0) return;
+#if UGEVR_UNITY53
+            throw new NotSupportedException("Screen camera HUDs require texture copies.");
+#else
             var eyeView = ui.worldToCameraMatrix;
             var eyeProjection = ui.projectionMatrix;
             var eye = eyeProjection * eyeView;
@@ -212,6 +215,7 @@ namespace Ugevr
                     ui.clearFlags = clear;
                 }
             }
+#endif
         }
 
         // Map orthographic clip XY onto the same physical panel as the uGUI
@@ -260,9 +264,13 @@ namespace Ugevr
 
         internal static void CopyRuns(RenderTexture source, RenderTexture target, PanelCoverage region)
         {
+#if UGEVR_UNITY53
+            throw new NotSupportedException("Screen camera HUDs require texture copies.");
+#else
             foreach (var run in region.Runs)
                 Graphics.CopyTexture(source, 0, 0, run.Left, run.Bottom, run.Width, run.Height,
                     target, 0, 0, run.Left, run.Bottom);
+#endif
         }
     }
 }

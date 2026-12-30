@@ -8,7 +8,7 @@ internal static partial class Program
 {
     private static readonly CancellationTokenSource Cancellation = new();
 
-    private static string HashFileSha256Lower(string path)
+    internal static string HashFileSha256Lower(string path)
     {
         using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, FileOptions.SequentialScan);
         Span<byte> digest = stackalloc byte[32];
@@ -241,6 +241,7 @@ internal static partial class Program
         var parent = Path.GetDirectoryName(executable)!;
         var payload = prepared ? parent : Path.GetFullPath(o.Required("distribution-root"));
         string? injector = null;
+        WrapperFacts? scheduler = null;
         if (il2cppOptIn || expected != null || o.Has("game-preset") ||
             Directory.Exists(Path.Combine(parent, Path.GetFileNameWithoutExtension(executable) + "_Data")) ||
             File.Exists(Path.Combine(parent, "GameAssembly.dll")) ||
@@ -250,6 +251,7 @@ internal static partial class Program
             var plan = PlayerInspection.CheckLaunch(executable, launch["executable_sha256"], expected,
                 prepared ? null : payload, prepared ? null : Path.GetFullPath(o.Required("game-root")), il2cppOptIn);
             injector = plan.InjectorPayload;
+            scheduler = plan.Adapter.OpenxrScheduler;
             launch["loader_product"] = plan.Loader;
             launch["player_architecture"] = plan.Adapter.PlayerArchitecture!;
             launch["adapter_route"] = plan.Adapter.Route;
@@ -260,7 +262,7 @@ internal static partial class Program
                 launch["il2cpp_verified_subsystems"] = string.Join(",", plan.Modules);
             }
         }
-        RuntimeSelection.Plan(o, launch, payload, injector, profile);
+        RuntimeSelection.Plan(o, launch, payload, injector, profile, scheduler);
         Directory.CreateDirectory(directory);
         // CreateNew gives simultaneous launch callers one owner of this directory.
         using (new FileStream(Path.Combine(directory, "launch-owner"), FileMode.CreateNew, FileAccess.Write, FileShare.None)) { }

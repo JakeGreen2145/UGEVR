@@ -8,7 +8,7 @@ Run UGEVR.Frontend with no arguments or with `app`. The launcher opens the [desk
 
 On Windows, open `UGEVR.Frontend.exe` for the desktop window. Use the adjacent `UGEVR.Frontend.Cli.exe` for commands and scripts so the shell waits for completion and displays output.
 
-Use `--steam-root DIR` or `UGEVR_STEAM_ROOT` for another Steam installation. Discovery reads local manifests and looks for a unique executable with UnityPlayer.dll and a matching *_Data directory. Selecting a detected executable already in the library preserves its game profile. Discovery alone does not establish runtime support.
+Use `--steam-root DIR` or `UGEVR_STEAM_ROOT` for another Steam installation. Discovery reads local manifests and looks for a unique executable with a matching `*_Data` directory. It checks for an adjacent `UnityPlayer.dll` or, for older embedded players, both `Managed/UnityEngine.dll` and `Mono/mono.dll` inside that data directory. Selecting a detected executable already in the library preserves its game profile. Discovery alone does not establish runtime support.
 
 - On Windows, run the frontend under the controller directory in a trusted [extracted package](development-distribution.md). The launcher verifies the package manifest for [temporary setup](session-deployment.md). These checks catch installation errors and do not authenticate the publisher. A pinned Mono player can launch without setup. An eligible [native IL2CPP player](installed-player-inspection.md#experimental-native-il2cpp-sessions) uses the matching native payload and keeps the player's graphics API.
 - On Linux, use the [Proton package](linux-proton.md) for runtime selection, Steam integration and temporary launch. The `steamos-app` command remains an alias for `app`.
@@ -55,7 +55,7 @@ $ui = 'frontend/UGEVR.Frontend/bin/Release/net10.0/UGEVR.Frontend.Cli.exe'
 & $ui session 'X:\Sessions\Example'
 ```
 
-Press **R** and Enter to repeat the read. Enter alone exits. A controller read has a 20-second deadline. The first read error remains visible during refresh. Exit 0 indicates a successful read, including partial or unavailable states. Exit 2 indicates a failed read or invalid arguments.
+Press **R** and Enter to repeat the read. Enter alone exits. A session read has a 20-second deadline. For inspection and the preflight repeated at launch, the frontend also allows the [controller's inspection budget](installed-player-inspection.md), including extra time for Windows network libraries. The first read error remains visible during refresh. Exit 0 indicates a successful read, including partial or unavailable states. Exit 2 indicates a failed read or invalid arguments.
 
 Inspection summarizes architecture, Unity, scripting backend and loader evidence. When available, it shows the adapter route, inspected input fingerprint and next step. A Mono candidate still requires runtime verification. Use the [full inspection report](installed-player-inspection.md) for individual files and missing method signatures. Inspection never executes the selected game.
 

@@ -170,7 +170,7 @@ public partial class Injector
         else
         {
             schedule.QueueMirror();
-            GL.IssuePluginEvent(renderEvent,2);
+            IssueOpenVrEvent(2);
             captureWriter.Start(evidenceDir,rendered.ToString(CultureInfo.InvariantCulture),snapshots.ToArray(),receipt,ticket);
         }
         double ms=1000.0/Stopwatch.Frequency;
@@ -213,7 +213,11 @@ public partial class Injector
             else if(image.width!=source.width || image.height!=source.height)
                 throw new InvalidOperationException("Capture targets must match the eye size.");
             image.ReadPixels(new Rect(0,0,image.width,image.height),0,0,false);
+#if UGEVR_UNITY50
+            return new EyeSnapshot(prefix,image.width,image.height,Unity50.ReadRgb24(image));
+#else
             return new EyeSnapshot(prefix,image.width,image.height,image.GetRawTextureData());
+#endif
         }
         finally { RenderTexture.active=old; }
     }

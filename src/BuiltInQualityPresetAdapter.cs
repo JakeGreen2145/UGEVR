@@ -61,15 +61,21 @@ namespace Ugevr
             () => QualitySettings.shadowCascades, v => QualitySettings.shadowCascades = v);
         readonly Setting<int> msaa = new Setting<int>(
             () => QualitySettings.antiAliasing, v => QualitySettings.antiAliasing = v);
+#if !UGEVR_LIMITED_QUALITY_SETTINGS
         readonly Setting<bool> particles = new Setting<bool>(
             () => QualitySettings.softParticles, v => QualitySettings.softParticles = v);
         readonly Setting<ShadowQuality> shadows = new Setting<ShadowQuality>(
             () => QualitySettings.shadows, v => QualitySettings.shadows = v);
+#endif
         readonly Setting<bool> probes = new Setting<bool>(
             () => QualitySettings.realtimeReflectionProbes, v => QualitySettings.realtimeReflectionProbes = v);
         bool started;
 
-        internal bool Dirty => cascades.Owned || msaa.Owned || particles.Owned || shadows.Owned || probes.Owned;
+        internal bool Dirty =>
+#if !UGEVR_LIMITED_QUALITY_SETTINGS
+            particles.Owned || shadows.Owned ||
+#endif
+            cascades.Owned || msaa.Owned || probes.Owned;
 
         internal void Apply(VrQualityPreset preset)
         {
@@ -85,10 +91,14 @@ namespace Ugevr
                 if (preset != VrQualityPreset.Balanced && preset != VrQualityPreset.Performance) return;
                 cascades.Cap(2);
                 msaa.Cap(preset == VrQualityPreset.Performance ? 0 : 2);
+#if !UGEVR_LIMITED_QUALITY_SETTINGS
                 particles.Cap(false);
+#endif
                 if (preset == VrQualityPreset.Performance)
                 {
+#if !UGEVR_LIMITED_QUALITY_SETTINGS
                     shadows.Cap(ShadowQuality.HardOnly);
+#endif
                     probes.Cap(false);
                 }
             }
@@ -103,8 +113,10 @@ namespace Ugevr
         {
             cascades.Observe();
             msaa.Observe();
+#if !UGEVR_LIMITED_QUALITY_SETTINGS
             particles.Observe();
             shadows.Observe();
+#endif
             probes.Observe();
         }
 
@@ -112,8 +124,10 @@ namespace Ugevr
         {
             started = true;
             probes.Restore();
+#if !UGEVR_LIMITED_QUALITY_SETTINGS
             shadows.Restore();
             particles.Restore();
+#endif
             msaa.Restore();
             cascades.Restore();
         }

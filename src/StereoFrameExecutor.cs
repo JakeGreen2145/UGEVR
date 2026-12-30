@@ -99,6 +99,7 @@ namespace Ugevr
         internal void Discard() { number = 0; }
     }
 
+#if !UGEVR_UNITY_EARLY
     internal interface IStereoWorkTiming
     {
         void BeginStereoFrameWork();
@@ -344,6 +345,17 @@ namespace Ugevr
         internal SrpCoordinatorRuntimeHost Host { get { return pair.Active && PairCurrent() ? host : null; } }
         internal bool SingleContextReady { get { return Host != null && host.SingleContextStereoReady; } }
         internal bool DisableOcclusion { get { return disableOcclusion; } }
+        internal bool ShadowsEnabled
+        {
+            get
+            {
+#if UGEVR_LIMITED_QUALITY_SETTINGS
+                return false;
+#else
+                return UseShadows && QualitySettings.shadows != ShadowQuality.Disable;
+#endif
+            }
+        }
         internal bool UseShadows { get { return !requireShadowBridge || (host != null && host.ShadowBridgeReady); } }
 
         internal bool RenderCamera<TDraw, TState>(ref TDraw draw, TState state, int index,
@@ -363,10 +375,11 @@ namespace Ugevr
             bool shadows = UseShadows;
             return host.BeginEye(index, camera, Time.frameCount,
                 shadows ? QualitySettings.shadowDistance : 0, shadows ? QualitySettings.shadowCascades : 0,
-                0UL, shadows && QualitySettings.shadows != ShadowQuality.Disable, disableOcclusion && !preparedCamera);
+                0UL, ShadowsEnabled, disableOcclusion && !preparedCamera);
         }
 
         public void Dispose() { pair.Dispose(); }
     }
+#endif
 }
 #endif

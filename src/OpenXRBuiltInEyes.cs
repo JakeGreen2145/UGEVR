@@ -557,8 +557,13 @@ namespace Ugevr
         internal static bool Ready(RenderTexture target, Prediction p)
         {
             return target && target.IsCreated() && target.width == p.Width && target.height == p.Height &&
+#if UGEVR_UNITY53
+                Unity53.Flat(target) && target.antiAliasing == 1 && !target.useMipMap &&
+                target.depth > 0 && target.format == RenderTextureFormat.ARGB32;
+#else
                 target.dimension == TextureDimension.Tex2D && target.antiAliasing == 1 && !target.useMipMap &&
                 target.depth > 0 && (target.format == RenderTextureFormat.ARGB32 || target.format == RenderTextureFormat.BGRA32);
+#endif
         }
 
         bool Valid(long token, Camera source, Prediction p)

@@ -251,7 +251,8 @@ internal sealed partial class PlayerInspection
         }
     }
 
-    static string[] RequirePayload(AdapterLaunch launch, string directory, bool distribution, string? injector, string executable)
+    static string[] RequirePayload(AdapterLaunch launch, string directory, bool distribution, string? injector, string executable,
+        string? engineHash = null)
     {
         var probe = new PlayerInspection(Path.Combine(directory, launch.IsIl2Cpp ? "version.dll" : "winhttp.dll"))
             { AllowInjectorVariants = distribution && !launch.IsIl2Cpp };
@@ -270,10 +271,18 @@ internal sealed partial class PlayerInspection
                 }
                 bool legacy = injector == RuntimeSelection.LegacyInjector;
                 var selected = legacy && distribution ? RuntimeSelection.LegacyPath : Injector;
-                if (loader.State == AdapterLaunch.MonoPinned &&
-                    probe.Inspect(selected, "injector", "pe") is { State: "observed", Pe.Managed.AssemblyName: { } name } &&
-                    (name == "UnityVRInjector" || legacy && name == "UnityVRInjector.V5"))
-                    return [];
+                if (loader.State == AdapterLaunch.MonoPinned)
+                {
+                    var plugin = probe.Inspect(selected, "injector", "pe").Pe?.Managed;
+                    if (legacy)
+                    {
+                        if (plugin is not { AssemblyName: "UnityVRInjector.V5", UnityEngineSha256: { } reference } ||
+                            !reference.Equals(engineHash, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidOperationException($"Loader preflight refused. Supply {RuntimeSelection.LegacyInjector} built against the selected UnityEngine.dll.");
+                        return [];
+                    }
+                    if (plugin?.AssemblyName == "UnityVRInjector") return [];
+                }
                 throw new InvalidOperationException($"Loader preflight refused ({loader.State}). Supply the complete pinned {launch.PlayerArchitecture} Mono distribution with its injector.");
             }
 

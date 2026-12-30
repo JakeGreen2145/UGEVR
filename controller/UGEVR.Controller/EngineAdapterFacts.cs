@@ -2,6 +2,7 @@ using System.Reflection;
 using System.Reflection.Metadata;
 using System.Security.Cryptography;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Ugevr.Il2Cpp;
 
 namespace UGEVR.Controller;
@@ -242,10 +243,26 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
 {
     // Describe only fingerprints a complete inventory with a readable executable.
     internal required AdapterLaunch Launch { get; init; }
+    internal string? MonoVersionFamily { get; private init; }
     public string? PlayerArchitecture => Launch.PlayerArchitecture;
     public bool LaunchSupported => Launch.Pin != null;
 
-    private static readonly string[] Required = ["camera_render", "camera_main", "object_equality"];
+    private static readonly string[] CommonWrappers = ["camera_render", "camera_main", "object_equality"];
+    private static readonly string[] MonoRequired = [.. CommonWrappers, "camera_set_target_texture", "camera_set_projection_matrix"];
+
+    // Secondary evidence for diagnosing a wrapper gap. These calls vary by stereo path.
+    private static readonly string[] StereoCamera = ["camera_render", "camera_copy_from", "camera_set_target_texture", "camera_set_projection_matrix"];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WrapperFacts? MonoStereoCamera { get; private init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WrapperFacts? MonoOpenvrBridge { get; private init; }
+
+    private const string LegacyGlEvent = "gl_issue_plugin_event_legacy";
+    private static readonly string[] LegacyBridgeMethods = ["gl_issue_plugin_event", "texture_get_native_texture_ptr"];
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public WrapperFacts? LegacyRenderBridge { get; private init; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ExperimentalMonoProfile { get; private init; }
 
     private static readonly string[] Scheduler = ["issue_plugin_event_and_data", "execute_command_buffer"];
 
@@ -255,6 +272,7 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
         var found = new HashSet<string>(StringComparer.Ordinal);
         if (reader.TypeDefinitions.Count > 65536) throw new InspectionRefusal("engine_type_count_bound");
         int methods = 0;
+        bool monolithic = reader.StringComparer.Equals(reader.GetAssemblyDefinition().Name, "UnityEngine");
         TypeDefinitionHandle buffer = default;
         var executeArguments = new HashSet<EntityHandle>();
         int bufferTypes = 0, graphicsTypes = 0;
@@ -273,6 +291,10 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
                 kind = reader.StringComparer.Equals(type.Namespace, "UnityEngine") ? 3 : 0;
             else if (reader.StringComparer.Equals(type.Name, "CommandBuffer"))
                 kind = reader.StringComparer.Equals(type.Namespace, "UnityEngine.Rendering") ? 4 : 0;
+            else if (reader.StringComparer.Equals(type.Name, "GL"))
+                kind = reader.StringComparer.Equals(type.Namespace, "UnityEngine") ? 5 : 0;
+            else if (reader.StringComparer.Equals(type.Name, "Texture"))
+                kind = reader.StringComparer.Equals(type.Namespace, "UnityEngine") ? 6 : 0;
             else
                 continue;
             if (kind == 0 || type.GetGenericParameters().Count != 0) continue;
@@ -298,6 +320,18 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
                         else if (isStatic && arguments == 0 && reader.StringComparer.Equals(method.Name, "get_main") &&
                             LocalClass(ref signature, handle) && signature.RemainingBytes == 0)
                             found.Add("camera_main");
+                        else if (!isStatic && arguments == 1 && signature.ReadByte() == (byte)SignatureTypeCode.Void)
+                        {
+                            if (reader.StringComparer.Equals(method.Name, "CopyFrom") &&
+                                LocalClass(ref signature, handle) && signature.RemainingBytes == 0)
+                                found.Add("camera_copy_from");
+                            else if (reader.StringComparer.Equals(method.Name, "set_targetTexture") &&
+                                LocalEngineArgument(reader, ref signature, SignatureTypeKind.Class, "RenderTexture"))
+                                found.Add("camera_set_target_texture");
+                            else if (reader.StringComparer.Equals(method.Name, "set_projectionMatrix") &&
+                                LocalEngineArgument(reader, ref signature, SignatureTypeKind.ValueType, "Matrix4x4"))
+                                found.Add("camera_set_projection_matrix");
+                        }
                         break;
                     case 2:
                         if (isStatic && arguments == 2 && reader.StringComparer.Equals(method.Name, "op_Equality") &&
@@ -322,6 +356,23 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
                             signature.ReadByte() == (byte)SignatureTypeCode.IntPtr)
                             found.Add("issue_plugin_event_and_data");
                         break;
+                    case 5:
+                        if (!isStatic || !reader.StringComparer.Equals(method.Name, "IssuePluginEvent")) break;
+                        if (arguments == 2 &&
+                            signature.RemainingBytes == 3 && signature.ReadByte() == (byte)SignatureTypeCode.Void &&
+                            signature.ReadByte() == (byte)SignatureTypeCode.IntPtr &&
+                            signature.ReadByte() == (byte)SignatureTypeCode.Int32)
+                            found.Add("gl_issue_plugin_event");
+                        else if (monolithic && arguments == 1 && signature.RemainingBytes == 2 &&
+                            signature.ReadByte() == (byte)SignatureTypeCode.Void &&
+                            signature.ReadByte() == (byte)SignatureTypeCode.Int32)
+                            found.Add(LegacyGlEvent);
+                        break;
+                    case 6:
+                        if (!isStatic && arguments == 0 && reader.StringComparer.Equals(method.Name, "GetNativeTexturePtr") &&
+                            signature.RemainingBytes == 1 && signature.ReadByte() == (byte)SignatureTypeCode.IntPtr)
+                            found.Add("texture_get_native_texture_ptr");
+                        break;
                 }
             }
         }
@@ -339,16 +390,28 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
     static bool LocalClass(ref BlobReader signature, TypeDefinitionHandle handle) =>
         signature.ReadByte() == 0x12 && signature.ReadTypeHandle() == (EntityHandle)handle;
 
-    internal static EngineAdapterFacts Describe(List<ArtifactFacts> artifacts, PeFileFacts? image,
-        bool complete, bool mono, Il2CppPreflight? il2cpp, bool architectureConflict, bool versionConflict, bool loaderConflict, string loaderState)
+    static bool LocalEngineArgument(MetadataReader reader, ref BlobReader signature, SignatureTypeKind kind, string name)
     {
-        WrapperFacts Surface(string role, string[] required)
+        if (signature.ReadByte() != (byte)kind) return false;
+        var handle = signature.ReadTypeHandle();
+        if (signature.RemainingBytes != 0 || handle.IsNil || handle.Kind != HandleKind.TypeDefinition) return false;
+        var type = reader.GetTypeDefinition((TypeDefinitionHandle)handle);
+        return (type.Attributes & TypeAttributes.VisibilityMask) == TypeAttributes.Public &&
+            type.GetGenericParameters().Count == 0 && reader.StringComparer.Equals(type.Namespace, "UnityEngine") &&
+            reader.StringComparer.Equals(type.Name, name);
+    }
+
+    internal static EngineAdapterFacts Describe(List<ArtifactFacts> artifacts, PeFileFacts? image,
+        bool complete, bool mono, Il2CppPreflight? il2cpp, bool architectureConflict, bool versionConflict, bool loaderConflict, string loaderState,
+        string? monoVersion)
+    {
+        WrapperFacts Surface(string role, string identity, string[] required)
         {
             List<ArtifactFacts>? matched = null;
             for (int i = 0; i < artifacts.Count; ++i)
             {
                 var a = artifacts[i];
-                if (a.Role == role && a.Pe?.Managed?.AssemblyName == "UnityEngine.CoreModule")
+                if (a.Role == role && a.Pe?.Managed?.AssemblyName == identity)
                     (matched ??= new List<ArtifactFacts>(2)).Add(a);
             }
             if (matched == null)
@@ -378,8 +441,23 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
             }
             return new(observed, missingList.Count == 0 ? [] : missingList.ToArray(), sourcePaths);
         }
-        var managed = Surface("managed_inventory", Required);
-        var generated = Surface("interop_wrapper_candidate", Required);
+        const string core = "UnityEngine.CoreModule";
+        bool legacy = RuntimeSelection.MonolithicFamily(monoVersion);
+        string engine = legacy ? "UnityEngine" : core;
+        var managed = Surface("managed_inventory", engine, MonoRequired);
+        var generated = Surface("interop_wrapper_candidate", core, CommonWrappers);
+        var legacyBridge = RuntimeSelection.RequiresLegacyRenderBridge(monoVersion)
+            ? Surface("managed_inventory", engine, LegacyBridgeMethods) : null;
+        string legacyGlGuidance = "";
+        if (legacyBridge != null && RuntimeSelection.MonoInjector(true, monoVersion) == null &&
+            Surface("managed_inventory", engine, [LegacyGlEvent]).Observed.Length == 1)
+        {
+            legacyBridge = legacyBridge with { Observed = [.. legacyBridge.Observed, LegacyGlEvent] };
+            if (legacyBridge.Missing.Contains("gl_issue_plugin_event"))
+                legacyGlGuidance = " GL.IssuePluginEvent(int) is present. Validate callback ownership with an experimental native bridge before attempting launch. Ownership is unverified.";
+        }
+        string bridgeGap = legacyBridge is { Missing.Length: > 0 }
+            ? " Missing legacy rendering signatures: " + string.Join(", ", legacyBridge.Missing) + "." : "";
         var markerSet = new SortedSet<string>(StringComparer.Ordinal);
         for (int i = 0; i < artifacts.Count; ++i)
         {
@@ -407,7 +485,7 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
                 ("architecture_unsupported", "Select an x64 or x86 Windows Unity player executable."),
             _ when architectureConflict => ("architecture_conflict", "Select a player and runtime DLLs of the same architecture from the same build."),
             (_, true, { PartialInterop: true }) => ("loader_conflict", "Partial IL2CPP interop installation detected. Select a clean Mono build with its validated BepInEx 5 loader."),
-            (_, true, not null) => ("backend_conflict", "Select a clean Mono build without conflicting IL2CPP files or host."),
+            (_, true, not null) => ("backend_conflict", "Verify which scripting backend matches this player. Inspect a clean copy of that build."),
             (_, _, { ExportPairObserved: true, MetadataHeaderVersion: null }) =>
                 ("il2cpp_metadata_unavailable", $"Metadata {il2cpp.MetadataState}. Verify the matching <game>_Data/il2cpp_data/Metadata/global-metadata.dat from this build and inspect again. IL2CPP launch remains unsupported."),
             (_, _, { MetadataHeaderVersion: not null, ExportPairObserved: false }) =>
@@ -422,10 +500,28 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
             // The payload may supply the stereo DLL after inspection. Validate it before launch.
             (_, _, not null) => (AdapterLaunch.Il2CppCandidate, il2cpp.NativeRuntimeReadiness.NextStep),
             (_, false, _) => ("unknown", "Verify the scripting backend and select a Unity player."),
-            _ when managed.Sources.Length > 1 => ("ambiguous_core", "Resolve duplicate UnityEngine.CoreModule identities."),
-            _ when managed.Missing.Length > 0 => ("mono_wrapper_gap", "Check the player CoreModule for missing signatures: " + string.Join(", ", managed.Missing)),
+            _ when managed.Sources.Length > 1 || legacy && artifacts.Any(a => a.Role == "managed_inventory" && a.Pe?.Managed?.AssemblyName == core)
+                => ("ambiguous_core", $"Resolve duplicate or conflicting {engine} identities."),
+            _ when legacy && RuntimeSelection.MonoInjector(true, monoVersion) == null &&
+                !managed.Missing.Any(method => CommonWrappers.Contains(method)) =>
+                ("mono_legacy_api_gap", $"Unity {monoVersion} predates the monolithic injector's supported API range. Unity 5.2, 5.3, 5.4, 5.5, 5.6 and 2017.1 require a matching injector." + bridgeGap + legacyGlGuidance),
+            _ when managed.Missing.Length > 0 => ("mono_wrapper_gap", $"Check the player {engine} for missing signatures: " + string.Join(", ", managed.Missing)),
+            _ when legacyBridge is { Missing.Length: > 0 } =>
+                ("mono_legacy_api_gap", $"Check the player {engine} for the legacy rendering bridge." + bridgeGap),
+            _ when legacy => (AdapterLaunch.MonoCandidate, $"Supply {RuntimeSelection.LegacyInjector} built against this monolithic UnityEngine.dll and validate stereo output." +
+                (RuntimeSelection.MonoBuildProfile(monoVersion) is { } profile ? $" Build with UnityLegacyMono=true and {profile}=true." : "")),
             _ => (AdapterLaunch.MonoCandidate, "Validate startup, recurring callbacks and stereo output on this exact build.")
         };
+        string? experimentalProfile = null;
+        if (route == "mono_legacy_api_gap" && managed.Missing.Length == 0 &&
+            legacyBridge is { Missing: ["gl_issue_plugin_event"] } &&
+            legacyBridge.Observed.Contains(LegacyGlEvent) &&
+            Surface("managed_inventory", engine, StereoCamera).Missing.Length == 0)
+        {
+            experimentalProfile = RuntimeSelection.ExperimentalMonoProfile(monoVersion);
+            if (experimentalProfile != null)
+                action += $" For offline reference checks only, build with UnityLegacyMono=true and {experimentalProfile}=true. Automatic deployment remains disabled.";
+        }
         // Relative paths and content only. Local configuration is not a binary dependency.
         string? fingerprint = null;
         if (complete && image != null)
@@ -467,8 +563,17 @@ internal sealed record EngineAdapterFacts(string Route, string NextStep, string?
         var launch = new AdapterLaunch(route, fingerprint, action, loaderState, image?.Machine);
         if (route is AdapterLaunch.MonoCandidate or AdapterLaunch.Il2CppCandidate && launch.Pin == null)
             launch = launch with { NextStep = launch.Refusal };
-        return new(route, launch.NextStep!, fingerprint, managed, generated, markers, Surface("managed_inventory", Scheduler),
+        bool cameraGap = route == "mono_wrapper_gap" && managed.Sources.Length == 1;
+        return new(route, launch.NextStep!, fingerprint, managed, generated, markers, Surface("managed_inventory", engine, Scheduler),
             il2cpp == null ? null : il2cpp with { LaunchSupported = launch.IsIl2Cpp && launch.Pin != null })
-            { Launch = launch };
+            {
+                Launch = launch,
+                MonoVersionFamily = monoVersion,
+                LegacyRenderBridge = legacyBridge,
+                ExperimentalMonoProfile = experimentalProfile,
+                MonoStereoCamera = cameraGap ? Surface("managed_inventory", engine, StereoCamera) : null,
+                MonoOpenvrBridge = cameraGap && !legacy
+                    ? Surface("managed_inventory", engine, LegacyBridgeMethods) : null
+            };
     }
 }

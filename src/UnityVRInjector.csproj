@@ -1,8 +1,31 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <TargetFramework>net35</TargetFramework>
+    <!-- Existing-loader probes against modular Unity's .NET 4.x API surface
+         also compile the optional UI module, which references mscorlib 4. -->
+    <TargetFramework Condition="'$(ExistingLoaderReferences)' != '' and '$(GameManaged)' != ''">net471</TargetFramework>
     <LangVersion>latest</LangVersion>
-    <DefineConstants>$(DefineConstants);UGEVR_OPENXR_DEPTH;UGEVR_MONO_D3D12</DefineConstants>
+    <DefineConstants Condition="'$(UnityLegacyMono)' != 'true'">$(DefineConstants);UGEVR_OPENXR_DEPTH;UGEVR_MONO_D3D12</DefineConstants>
+    <DefineConstants Condition="'$(UnityLegacyMono)' == 'true'">$(DefineConstants);UGEVR_LEGACY_UNITY</DefineConstants>
+    <AssemblyName Condition="'$(UnityLegacyMono)' == 'true'">UnityVRInjector.V5</AssemblyName>
+    <!-- Older engines inherit each later profile's restrictions. Deprecated
+         members reject a profile selected against a newer player. -->
+    <Pre52 Condition="'$(Unity51)' == 'true' or '$(Unity50)' == 'true'">true</Pre52>
+    <Pre53 Condition="'$(Unity52)' == 'true' or '$(Pre52)' == 'true'">true</Pre53>
+    <Pre54 Condition="'$(Unity53)' == 'true' or '$(Pre53)' == 'true'">true</Pre54>
+    <Pre55 Condition="'$(Unity54)' == 'true' or '$(Pre54)' == 'true'">true</Pre55>
+    <Pre56 Condition="'$(Unity55)' == 'true' or '$(Pre55)' == 'true'">true</Pre56>
+    <DefineConstants Condition="'$(UnityLegacyMono)' == 'true' and '$(Pre56)' == 'true'">$(DefineConstants);UGEVR_UNITY55</DefineConstants>
+    <DefineConstants Condition="'$(UnityLegacyMono)' == 'true' and '$(Pre55)' == 'true'">$(DefineConstants);UGEVR_UNITY54;UGEVR_NO_SHADOW_REUSE;UGEVR_LIMITED_QUALITY_SETTINGS;UGEVR_NO_DEPTH_CONVENTION</DefineConstants>
+    <DefineConstants Condition="'$(UnityLegacyMono)' == 'true' and '$(Pre54)' == 'true'">$(DefineConstants);UGEVR_UNITY53</DefineConstants>
+    <DefineConstants Condition="'$(UnityLegacyMono)' == 'true' and '$(Pre53)' == 'true'">$(DefineConstants);UGEVR_UNITY52</DefineConstants>
+    <DefineConstants Condition="'$(UnityLegacyMono)' == 'true' and '$(Pre52)' == 'true'">$(DefineConstants);UGEVR_UNITY51</DefineConstants>
+    <DefineConstants Condition="'$(UnityLegacyMono)' == 'true' and '$(Unity50)' == 'true'">$(DefineConstants);UGEVR_UNITY50</DefineConstants>
+    <WarningsAsErrors Condition="'$(UnityLegacyMono)' == 'true' and '$(Pre56)' == 'true'">$(WarningsAsErrors);CS0618</WarningsAsErrors>
+    <!-- Pre-command-buffer players use a camera-only OpenVR host. Keep unsupported
+         rendering and session features out of its assembly entirely. -->
+    <EnableDefaultCompileItems Condition="'$(UnityEarly)' == 'true'">false</EnableDefaultCompileItems>
+    <DefineConstants Condition="'$(UnityEarly)' == 'true'">$(DefineConstants);UGEVR_UNITY_EARLY;UGEVR_UNITY51;UGEVR_UNITY50</DefineConstants>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <PhysicsModule>$(GameManaged)\UnityEngine.PhysicsModule.dll</PhysicsModule>
@@ -12,26 +35,65 @@
     <DefineConstants Condition="'$(GameManaged)' != '' and !Exists('$(AnimationModule)')">$(DefineConstants);UGEVR_NO_ANIMATION</DefineConstants>
     <DefineConstants Condition="'$(GameManaged)' != '' and !Exists('$(PhysicsModule)')">$(DefineConstants);UGEVR_NO_PHYSICS</DefineConstants>
     <DefaultItemExcludes>$(DefaultItemExcludes);UnityReferenceStubs/**</DefaultItemExcludes>
+    <LoaderCore Condition="'$(ExistingLoaderReferences)' == ''">..\vendor\BepInEx\BepInEx\core</LoaderCore>
+    <LoaderCore Condition="'$(ExistingLoaderReferences)' != ''">$(ExistingLoaderReferences)</LoaderCore>
   </PropertyGroup>
+  <!-- A reference-only experiment must not replace a normal distribution build. -->
+  <Target Name="ValidateExistingLoaderReferences" BeforeTargets="PrepareForBuild" Condition="'$(ExistingLoaderReferences)' != ''">
+    <Error Condition="'$(UnityLegacyMono)' == 'true' or '$(ArtifactsPath)' == ''"
+           Text="ExistingLoaderReferences requires a modular Mono build and a separate --artifacts-path." />
+    <Error Condition="!Exists('$(LoaderCore)\BepInEx.dll') or !Exists('$(LoaderCore)\0Harmony.dll')"
+           Text="ExistingLoaderReferences requires both BepInEx.dll and 0Harmony.dll." />
+  </Target>
   <ItemGroup>
-    <EmbeddedResource Include="hiddenarea.bundle" LogicalName="UGEVR.HiddenArea" />
-    <Reference Include="BepInEx"><HintPath>..\vendor\BepInEx\BepInEx\core\BepInEx.dll</HintPath><Private>false</Private></Reference>
-    <Reference Include="0Harmony"><HintPath>..\vendor\BepInEx\BepInEx\core\0Harmony.dll</HintPath><Private>false</Private></Reference>
-    <Compile Include="..\sdk\roomscale\HorizontalRoomscale.cs" Link="HorizontalRoomscale.cs" />
-    <Compile Include="..\sdk\roomscale\CharacterControllerRoomscale.cs;..\sdk\roomscale\HeadContact.cs" Condition="'$(GameManaged)' == '' or Exists('$(PhysicsModule)')" />
+    <Reference Include="BepInEx"><HintPath>$(LoaderCore)\BepInEx.dll</HintPath><Private>false</Private></Reference>
     <Compile Include="..\vendor\openvr_api.cs" Link="OpenVR.cs" />
   </ItemGroup>
-  <ItemGroup Condition="'$(GameManaged)' == ''">
+  <ItemGroup Condition="'$(UnityEarly)' == 'true'">
+    <Compile Include="Injector.Early.cs;EarlyCameraPolicy.cs;EngineCallbacks.cs;ExistingXr.cs;Unity50.cs;LegacyOpenVrEvents.cs;OpenVrFrameSchedule.cs;StereoFrameExecutor.cs" />
+    <Compile Include="TrackingMath.cs;CameraOffset.cs;TrackingReacquisition.cs;StereoOptics.cs;EyeProjection.cs;EyeTargetSize.cs;MonolithicUnity.cs" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(UnityEarly)' != 'true'">
+    <EmbeddedResource Include="hiddenarea.bundle" LogicalName="UGEVR.HiddenArea" />
+    <Reference Include="0Harmony"><HintPath>$(LoaderCore)\0Harmony.dll</HintPath><Private>false</Private></Reference>
+    <Compile Include="..\sdk\roomscale\HorizontalRoomscale.cs" Link="HorizontalRoomscale.cs" />
+    <Compile Include="..\sdk\roomscale\CharacterControllerRoomscale.cs;..\sdk\roomscale\HeadContact.cs" Condition="'$(GameManaged)' == '' or Exists('$(PhysicsModule)')" />
+  </ItemGroup>
+  <ItemGroup Condition="'$(GameManaged)' == '' and '$(UnityLegacyMono)' != 'true'">
     <ProjectReference Include="UnityReferenceStubs/*/*.csproj" Private="false" />
   </ItemGroup>
-  <ItemGroup Condition="'$(GameManaged)' != ''">
+  <ItemGroup Condition="'$(GameManaged)' != '' and '$(UnityLegacyMono)' != 'true'">
     <Reference Include="UnityEngine.AssetBundleModule"><HintPath>$(GameManaged)\UnityEngine.AssetBundleModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.CoreModule"><HintPath>$(GameManaged)\UnityEngine.CoreModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.PhysicsModule" Condition="Exists('$(PhysicsModule)')"><HintPath>$(PhysicsModule)</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.AnimationModule" Condition="Exists('$(AnimationModule)')"><HintPath>$(AnimationModule)</HintPath><Private>false</Private></Reference>
-    <Reference Include="UnityEngine"><HintPath>$(GameManaged)\UnityEngine.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.ImageConversionModule"><HintPath>$(GameManaged)\UnityEngine.ImageConversionModule.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.UIModule"><HintPath>$(GameManaged)\UnityEngine.UIModule.dll</HintPath><Private>false</Private></Reference>
+  </ItemGroup>
+  <ItemGroup Condition="'$(GameManaged)' != ''">
+    <Reference Include="UnityEngine"><HintPath>$(GameManaged)\UnityEngine.dll</HintPath><Private>false</Private></Reference>
     <Reference Include="UnityEngine.UI" Condition="Exists('$(WorldUiModule)')"><HintPath>$(WorldUiModule)</HintPath><Private>false</Private></Reference>
   </ItemGroup>
+  <ItemGroup Condition="'$(UnityLegacyMono)' == 'true'">
+    <Compile Remove="D3D11VrsSrpDraws.cs;D3D11VrsRenderGraphDraws.cs;UnityD3D12VrsCamera.cs;V5StereoCamera.cs;V5RenderTransport.cs" />
+  </ItemGroup>
+  <Target Name="ValidateEarlyProfile" BeforeTargets="CoreCompile" Condition="'$(UnityEarly)' == 'true'">
+    <Error Condition="'$(UnityLegacyMono)' != 'true' or '$(Pre56)' == 'true'" Text="UnityEarly requires UnityLegacyMono and no other legacy profile." />
+  </Target>
+  <Target Name="BindMonolithicEngine" BeforeTargets="CoreCompile" Condition="'$(UnityLegacyMono)' == 'true'">
+    <Error Condition="'$(GameManaged)' == '' or !Exists('$(GameManaged)\UnityEngine.dll') or Exists('$(GameManaged)\UnityEngine.CoreModule.dll')"
+           Text="UnityLegacyMono requires GameManaged pointing to a monolithic UnityEngine.dll without CoreModule." />
+    <Error Condition="('$(Pre55)' == 'true' and '$(Unity55)' == 'true') or ('$(Pre54)' == 'true' and '$(Unity54)' == 'true') or ('$(Pre53)' == 'true' and '$(Unity53)' == 'true') or ('$(Pre52)' == 'true' and '$(Unity52)' == 'true') or ('$(Unity50)' == 'true' and '$(Unity51)' == 'true')" Text="Select only one Unity legacy profile." />
+    <GetFileHash Files="$(GameManaged)\UnityEngine.dll" Algorithm="SHA256">
+      <Output TaskParameter="Hash" PropertyName="LegacyEngineHash" />
+    </GetFileHash>
+    <ItemGroup>
+      <LegacyIdentity Include="System.Reflection.AssemblyDescriptionAttribute">
+        <_Parameter1>UGEVR.UnityEngine.SHA256=$(LegacyEngineHash)</_Parameter1>
+      </LegacyIdentity>
+    </ItemGroup>
+    <WriteCodeFragment Language="C#" AssemblyAttributes="@(LegacyIdentity)" OutputFile="$(IntermediateOutputPath)LegacyIdentity.cs">
+      <Output TaskParameter="OutputFile" ItemName="Compile" />
+    </WriteCodeFragment>
+  </Target>
 </Project>

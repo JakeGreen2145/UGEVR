@@ -192,7 +192,7 @@ namespace Ugevr
             var starts = FindStarts(pass);
             var factory = Require(universalPass ?? pass, universalPass == null ? "CreateDefault" : "Create",
                 Static, pass, info);
-            var builder = typeof(Builder<,,,,>).MakeGenericType(layout, pass, info, view, cull);
+            var builder = BuilderType().MakeGenericType(layout, pass, info, view, cull);
             var result = (XrLayoutBindings)Activator.CreateInstance(builder, system, factory);
             result.AddCamera = RequireHook(add);
             result.Starts = starts;
@@ -209,6 +209,11 @@ namespace Ugevr
             }
             return result;
         }
+
+#if UGEVR_LEGACY_UNITY
+        static Type BuilderType() => throw new NotSupportedException("Monolithic Unity has no SRP XR layout.");
+#else
+        static Type BuilderType() => typeof(Builder<,,,,>);
 
         sealed class Builder<TLayout, TPass, TInfo, TView, TCull> : XrLayoutBindings
             where TLayout : class where TPass : class where TInfo : struct where TView : struct where TCull : struct
@@ -385,5 +390,6 @@ namespace Ugevr
                     throw new InvalidOperationException("xr_pass_disabled_or_incomplete");
             }
         }
+#endif
     }
 }

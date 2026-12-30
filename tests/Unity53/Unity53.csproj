@@ -1,0 +1,11 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <OutputType>Exe</OutputType>
+    <DefineConstants>$(DefineConstants);UGEVR_UNITY53</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../../src/Unity53.cs;../../src/CameraLifetime.cs;../../src/RenderActivity.cs" />
+    <Compile Include="../../src/OverlayStartup.cs;../../src/RenderPreset.cs" />
+  </ItemGroup>
+</Project>

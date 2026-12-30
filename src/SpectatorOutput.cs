@@ -1,5 +1,8 @@
 using System;
 using UnityEngine;
+#if UGEVR_LEGACY_UNITY
+using Graphics = Ugevr.MonolithicUnity;
+#endif
 
 namespace Ugevr
 {

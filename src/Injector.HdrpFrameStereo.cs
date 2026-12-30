@@ -11,6 +11,21 @@ namespace Ugevr
     // original structs on End() so desktop/non-VR rendering stays untouched.
     internal sealed class HdrpVrFrameProfile
     {
+#if UGEVR_LIMITED_QUALITY_SETTINGS
+        // HDRP cannot run on this engine. Keep the shared frame entry points
+        // without loading an implementation that requires newer quality APIs.
+        internal HdrpVrFrameProfile(object pipeline, HdrpVrPerformanceMode mode, float lodBiasOverride,
+            Action<string> log, bool preserveMotionVectors = false) =>
+            throw new NotSupportedException("HDRP requires a scriptable render pipeline.");
+
+        internal bool Valid => false;
+        internal bool DisablesShadows => false;
+        internal bool DisablesProbes => false;
+        internal void EnsureSessionQuality() => throw new NotSupportedException();
+        internal void RestoreSessionQuality() { }
+        internal Scope Begin(Camera camera) => throw new NotSupportedException();
+        internal struct Scope : IDisposable { public void Dispose() { } }
+#else
         readonly HdrpVrPerformanceMode mode;
         readonly float lodBiasOverride;
         readonly bool preserveMotionVectors;
@@ -556,5 +571,6 @@ namespace Ugevr
                 savedMask = null;
             }
         }
+#endif
     }
 }

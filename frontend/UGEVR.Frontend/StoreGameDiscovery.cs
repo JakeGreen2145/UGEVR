@@ -14,7 +14,6 @@ internal sealed record GogInstall(string Path, string? Id = null, string? Name =
 internal static class StoreGameDiscovery
 {
     const int MaxInstalls = 2048;
-    const int MaxGames = 256;
 
     internal static StoreUnityGame[] DiscoverEpic()
     {
@@ -209,7 +208,7 @@ internal static class StoreGameDiscovery
             var digest = SHA256.HashData(Encoding.UTF8.GetBytes(store + "\n" + game.Id));
             games.Add(new("assigned:" + new Guid(digest.AsSpan(0, 16)).ToString("D"),
                 game.Name, game.Executable, store));
-            if (games.Count == MaxGames) break;
+            if (games.Count == DesktopLibraryStore.MaxGames) break;
         }
         return games.ToArray();
     }

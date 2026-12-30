@@ -34,7 +34,11 @@ namespace Ugevr
         {
             if (!target || !target.IsCreated() || target.width != width || target.height != height ||
                 target.depth <= 0 || target.sRGB || target.format != RenderTextureFormat.ARGB32 ||
+#if UGEVR_UNITY53
+                !Unity53.Flat(target) || target.useMipMap ||
+#else
                 target.dimension != TextureDimension.Tex2D || target.useMipMap ||
+#endif
                 target.antiAliasing != (resolve4x ? 4 : 1)) return false;
 #if UGEVR_V5_MONO
             // The native resource may be typeless. Check the actual Unity color view.
@@ -94,7 +98,10 @@ namespace Ugevr
             observing = true;
         }
         RenderTexture drawTarget;
-        Matrix4x4 drawWorldToCamera, drawCulling, drawProjection;
+        Matrix4x4 drawWorldToCamera, drawProjection;
+#if !UGEVR_UNITY53
+        Matrix4x4 drawCulling;
+#endif
         float drawNear, drawFar;
         int drawMask, drawObserved;
         CameraClearFlags drawClear;
@@ -135,9 +142,13 @@ namespace Ugevr
                 if (!Finite(Position.x) || !Finite(Position.y) || !Finite(Position.z) ||
                     (float)bounds.Left >= (float)bounds.Right || (float)bounds.Bottom >= (float)bounds.Top)
                     throw new ArgumentException("Unrepresentable Unity eye view.");
+#if UGEVR_LEGACY_UNITY
+                Projection = MonolithicUnity.Frustum(bounds, flipY);
+#else
                 Projection = Matrix4x4.Frustum((float)bounds.Left, (float)bounds.Right,
                     (float)(flipY ? bounds.Top : bounds.Bottom), (float)(flipY ? bounds.Bottom : bounds.Top),
                     (float)bounds.Near, (float)bounds.Far);
+#endif
                 if (!EyeClipLimits.FiniteDepth(Projection.m22, Projection.m23))
                     throw new ArgumentException("Unity projection lost its finite far plane.");
                 if (!Finite(Projection.m00) || !Finite(Projection.m01) || !Finite(Projection.m02) || !Finite(Projection.m03) ||
@@ -175,7 +186,11 @@ namespace Ugevr
                 renderer.eyeTransform.rotation = view.Rotation;
                 camera.ResetWorldToCameraMatrix();
                 camera.projectionMatrix = view.Projection;
+#if UGEVR_UNITY53
+                Unity53.RequireMono(camera);
+#else
                 camera.ResetCullingMatrix();
+#endif
             }
 
             public bool Draw(int index, RenderTexture target, StereoFrameExecutor frame)
@@ -211,7 +226,11 @@ namespace Ugevr
             {
                 return camera && !camera.enabled && camera.targetTexture == target &&
                     camera.nearClipPlane == renderer.drawNear && camera.farClipPlane == renderer.drawFar &&
+#if UGEVR_UNITY53
+                    !camera.stereoEnabled && !camera.orthographic &&
+#else
                     camera.stereoTargetEye == StereoTargetEyeMask.None && !camera.orthographic &&
+#endif
                     camera.cullingMask == mask && camera.clearFlags == clear &&
                     UnityValue.Same(camera.rect, renderer.activeEyeRect) &&
                     UnityValue.ExactFiniteMatrixEqual(camera.projectionMatrix, view.Projection);
@@ -362,7 +381,11 @@ namespace Ugevr
             eye.enabled = false;
             eye.nearClipPlane = drawNear;
             eye.farClipPlane = drawFar;
+#if UGEVR_UNITY53
+            Unity53.RequireMono(eye);
+#else
             eye.stereoTargetEye = StereoTargetEyeMask.None;
+#endif
             eye.rect = activeEyeRect;
         }
 
@@ -379,9 +402,16 @@ namespace Ugevr
         {
             return eye && eye.targetTexture == drawTarget && !eye.enabled && ViewCurrent() &&
                 eye.nearClipPlane == drawNear && eye.farClipPlane == drawFar &&
+#if UGEVR_UNITY53
+                !eye.stereoEnabled && !eye.orthographic &&
+#else
                 eye.stereoTargetEye == StereoTargetEyeMask.None && !eye.orthographic &&
+#endif
                 eye.cullingMask == drawMask && eye.clearFlags == drawClear && UnityValue.Same(eye.rect, drawRect) &&
-                UnityValue.Same(eye.worldToCameraMatrix, drawWorldToCamera) && UnityValue.Same(eye.cullingMatrix, drawCulling) &&
+                UnityValue.Same(eye.worldToCameraMatrix, drawWorldToCamera) &&
+#if !UGEVR_UNITY53
+                UnityValue.Same(eye.cullingMatrix, drawCulling) &&
+#endif
                 UnityValue.Same(eye.projectionMatrix, drawProjection);
         }
 
@@ -394,7 +424,9 @@ namespace Ugevr
         {
             drawTarget = target;
             drawWorldToCamera = eye.worldToCameraMatrix;
+#if !UGEVR_UNITY53
             drawCulling = eye.cullingMatrix;
+#endif
             drawProjection = view.Projection;
             drawMask = eye.cullingMask;
             drawClear = eye.clearFlags;

@@ -38,6 +38,10 @@ public partial class Injector
         switch (operation)
         {
             case "editor-enable":
+#if UGEVR_UNITY52
+                detail = "The editor requires Unity 5.3 scene ownership.";
+                return false;
+#else
                 if (openXRRequested ? openXR == null ||
                     (liveXr == null && xrMenuRoute == null && openXR.ActionRoute == null) : system == null)
                 {
@@ -52,6 +56,7 @@ public partial class Injector
                     editorStatus = "Waiting for tracked controller";
                 }
                 break;
+#endif
             case "editor-clear-pins":
                 agentPins.Items.Clear();
                 break;
@@ -426,8 +431,8 @@ public partial class Injector
 
     void SetEditorLine(LineRenderer line, Vector3 start, Vector3 end, Color color)
     {
-        line.startWidth = line.endWidth = (float)(unitsPerMeter * .003);
-        line.startColor = line.endColor = color;
+        LineStyle.Width(line, (float)(unitsPerMeter * .003));
+        LineStyle.Color(line, color);
         line.SetPosition(0, start);
         line.SetPosition(1, end);
         line.enabled = true;

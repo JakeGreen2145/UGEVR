@@ -1,6 +1,9 @@
 using System;
 using Ugevr;
 using UnityEngine;
+#if UGEVR_LEGACY_UNITY
+using Graphics = Ugevr.MonolithicUnity;
+#endif
 
 public partial class Injector
 {

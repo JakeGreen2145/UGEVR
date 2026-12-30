@@ -80,7 +80,7 @@ namespace Ugevr
                     SessionRoute.CameraUnityVersion + ", 2022.3, or 6000.x.");
             this.name = name;
             this.assetType = assetType;
-            getCurrentPipeline = SrpReflection.BindPipelineGetter(typeof(UnityEngine.Rendering.GraphicsSettings), allowLegacy: false)
+            getCurrentPipeline = SrpReflection.BindPipelineGetter(UnityPipelineAccess.GraphicsSettingsType, allowLegacy: false)
                 ?? throw new InvalidOperationException("Missing current render pipeline.");
             additional = Type.GetType(cameraData, true);
             eventManager = manager;
@@ -170,8 +170,12 @@ namespace Ugevr
                 Prepare(source, pipeline, eye);
                 if (MotionView && rendering != source)
                 {
+#if UGEVR_UNITY53
+                    throw new NotSupportedException("Motion vectors require Unity 5.4.");
+#else
                     rendering.depthTextureMode |= DepthTextureMode.Depth | DepthTextureMode.MotionVectors;
                     rendering.nonJitteredProjectionMatrix = projection;
+#endif
                 }
                 asset = pipeline;
                 if (!(stableProjection[0, 0] > 0 && stableProjection[1, 1] > 0)) stableProjection = projection;
