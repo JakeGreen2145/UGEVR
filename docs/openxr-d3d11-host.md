@@ -72,15 +72,30 @@ stop are available. Readiness requires a confirmed stereo submission.
 
 ### Unity payload selection
 
-Inspection reports `runtime_selection` separately from compatibility. Unity 5.x
-Mono uses the camera and equality signatures in the monolithic UnityEngine
-assembly. Supply a compatible `UnityVRInjector.V5.dll` alongside
-`UnityVRInjector.dll` in the distribution's `BepInEx/plugins/UnityVRInjector`
-directory. The Windows release uses public modular Unity stubs and does not
-include this legacy assembly. Transient deployment stages only the selected assembly under the
-canonical filename. Prepared installations should already contain only the
-selected assembly. The [V5 transport](v5-mono.md) targets Unity 2019.4.31f1's
-graphics interface and cannot supply the Unity 5.x managed build.
+Inspection reports `runtime_selection` separately from compatibility. For monolithic
+Unity 5.2 through 5.6 or 2017.1 Mono players, [build the optional injector](contributor-build.md#optional-monolithic-mono-injector)
+against the selected player's managed assemblies. The Windows release uses
+modular Unity stubs and omits the legacy assembly. For controller-only use,
+copy the matching Mono payload directory to a private location outside the
+package. In that copy, place `UnityVRInjector.V5.dll` next to `UnityVRInjector.dll`
+under `BepInEx/plugins/UnityVRInjector`. Pass the copy as `--distribution-root`.
+The Windows desktop verifies every file against `distribution.yaml`. Desktop use
+requires a custom package whose generated manifest includes both variants
+and their hashes. Leave the original package and its manifest intact.
+
+The controller compares the injector's recorded
+`UnityEngine.dll` SHA-256 with the inspected build. Transient deployment and
+Frame preparation stage only the selected assembly as `UnityVRInjector.dll`.
+Prepared installations should already contain only the selected assembly.
+
+The monolithic injector requires D3D11. OpenXR also requires both
+[scheduler declarations](installed-player-inspection.md#engine-adapter-preflight)
+in the engine assembly. When these are missing, automatic selection uses
+OpenVR. An explicit unsupported selection reports `runtime_selection.refusal`.
+Proton x86 Mono uses OpenVR and D3D11. On Unity 5.2 and 5.3, Frame and the
+SteamOS desktop leave the default preset empty because the texture-copy
+operation is unavailable. The separate [V5 transport](v5-mono.md)
+targets Unity 2019.4.31f1's graphics interface.
 
 `--game-arg -force-d3d12` previews D3D12 selection. Installed files alone
 cannot establish the live graphics API. Transient Mono deployment places the

@@ -1,6 +1,8 @@
 using System;
 using Ugevr;
 using Valve.VR;
+using UnityEngine;
+using UnityEngine.Rendering;
 
 public partial class Injector
 {
@@ -93,12 +95,12 @@ public partial class Injector
     // - D3D12 invokes the partial TryCreateD3D12SpatialUpscaler hook ready for D3D12SpatialUpscalerBridge.TryCreate().
     ISpatialUpscaler TryCreateSpatialUpscaler()
     {
-        var deviceType = UnityEngine.SystemInfo.graphicsDeviceType;
-        if (deviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11)
+        var deviceType = SystemInfo.graphicsDeviceType;
+        if (deviceType == GraphicsDeviceType.Direct3D11)
         {
             return D3D11NativeSpatialUpscaler.TryCreate(openXRRequested, LogUpscalerWarning);
         }
-        if (deviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D12)
+        if (deviceType == GraphicsDeviceType.Direct3D12)
         {
             ISpatialUpscaler d3d12Upscaler = null;
             TryCreateD3D12SpatialUpscaler(openXRRequested, LogUpscalerWarning, ref d3d12Upscaler);
@@ -114,12 +116,12 @@ public partial class Injector
 
     SubRectAdmissionContext BuildSubRectAdmissionContext(bool nativeCasAvailable)
     {
-        var deviceType = UnityEngine.SystemInfo.graphicsDeviceType;
+        var deviceType = SystemInfo.graphicsDeviceType;
         var context = new SubRectAdmissionContext
         {
             IsOpenVr = !openXRRequested && (resolved == null || resolved.Route.Name == SessionRoute.OpenVr),
-            IsD3D11 = deviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D11,
-            IsD3D12 = deviceType == UnityEngine.Rendering.GraphicsDeviceType.Direct3D12,
+            IsD3D11 = deviceType == GraphicsDeviceType.Direct3D11,
+            IsD3D12 = deviceType == GraphicsDeviceType.Direct3D12,
             NativeCasAvailable = nativeCasAvailable,
             HasScreenSpacePostFx = true,
             MsaaParityVerified = false,

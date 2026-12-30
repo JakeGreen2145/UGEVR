@@ -6,6 +6,19 @@ namespace UGEVR.Controller;
 // Loader identity is separate from backend evidence. No target assembly is loaded.
 internal sealed record LoaderProduct(string State, string? Product, string[] Missing, string[] Mismatched);
 
+// Desktop review uses the same build pin and engine binding as session startup.
+public static class DesktopPayload
+{
+    public static void ValidateMono(string executable, string build, string adapterPin, string? distribution)
+    {
+        if (!AdapterLaunch.ValidFingerprint(adapterPin))
+            throw new InvalidOperationException("Review the player before selecting a payload.");
+        var plan = PlayerInspection.CheckLaunch(executable, build, adapterPin, distribution, Path.GetDirectoryName(executable));
+        if (plan.Adapter.Launch.IsIl2Cpp || plan.Loader == "development_helper")
+            throw new InvalidOperationException("A complete Mono player and payload are required.");
+    }
+}
+
 internal sealed partial class PlayerInspection
 {
     // Windows x64 release 5.4.23.5, archive SHA-256 82f9878551030f54657792c0740d9d51a09500eeae1fba21106b0c441e6732c4.
@@ -251,7 +264,36 @@ internal sealed partial class PlayerInspection
         }
     }
 
-    static string[] RequirePayload(AdapterLaunch launch, string directory, bool distribution, string? injector, string executable)
+    void RequireMonoBridge(string machine)
+    {
+        foreach (string native in new[] { RuntimeDiscovery.OpenVr, "openvr_api.dll" })
+            if (Inspect(native, "mono_native_runtime_candidate").NativeDll?.Machine != machine)
+                throw new InvalidOperationException($"Expected {machine} Mono native DLL: {native}.");
+    }
+
+    internal static void RequireDesktopGraphics(LaunchPlan plan, string executable, string? distribution,
+        string runtime, bool d3d12)
+    {
+        var launch = plan.Adapter.Launch;
+        var directory = distribution ?? Path.GetDirectoryName(executable)!;
+        var probe = new PlayerInspection(Path.Join(directory, Path.GetFileName(executable)));
+        string machine = launch.PlayerArchitecture!;
+        void Require(string path)
+        {
+            if (probe.Inspect(path, "desktop_native_runtime_candidate").NativeDll?.Machine != machine)
+                throw new InvalidOperationException($"Expected {machine} native runtime DLL: {path}.");
+        }
+        // CheckLaunch already checked both bridge files for x86 and monolithic Mono.
+        if (!launch.IsIl2Cpp && !launch.IsX86 && plan.InjectorPayload != RuntimeSelection.LegacyInjector)
+            probe.RequireMonoBridge(machine);
+        if (runtime == "openxr")
+            Require(launch.IsIl2Cpp ? NativeDirectory + "/" + RuntimeDiscovery.Host : RuntimeDiscovery.Host);
+        if (d3d12)
+            Require(distribution == null ? RuntimeSelection.PluginPath(executable, machine) : RuntimeDiscovery.D3D12);
+    }
+
+    static string[] RequirePayload(AdapterLaunch launch, string directory, bool distribution, string? injector, string executable,
+        string? engineHash = null)
     {
         var probe = new PlayerInspection(Path.Combine(directory, launch.IsIl2Cpp ? "version.dll" : "winhttp.dll"))
             { AllowInjectorVariants = distribution && !launch.IsIl2Cpp };
@@ -262,18 +304,22 @@ internal sealed partial class PlayerInspection
             if (!launch.IsIl2Cpp)
             {
                 var loader = probe.ReadProduct(machine: launch.PlayerArchitecture!);
-                if (launch.IsX86)
-                {
-                    foreach (string native in new[] { "UnityVRRenderBridge.dll", "openvr_api.dll" })
-                        if (probe.Inspect(native, "mono_native_runtime_candidate").NativeDll?.Machine != "x86")
-                            throw new InvalidOperationException($"Expected x86 Mono native DLL: {native}.");
-                }
+                if (launch.IsX86) probe.RequireMonoBridge("x86");
                 bool legacy = injector == RuntimeSelection.LegacyInjector;
                 var selected = legacy && distribution ? RuntimeSelection.LegacyPath : Injector;
-                if (loader.State == AdapterLaunch.MonoPinned &&
-                    probe.Inspect(selected, "injector", "pe") is { State: "observed", Pe.Managed.AssemblyName: { } name } &&
-                    (name == "UnityVRInjector" || legacy && name == "UnityVRInjector.V5"))
-                    return [];
+                if (loader.State == AdapterLaunch.MonoPinned)
+                {
+                    var plugin = probe.Inspect(selected, "injector", "pe").Pe?.Managed;
+                    if (legacy)
+                    {
+                        if (plugin is not { AssemblyName: "UnityVRInjector.V5", UnityEngineSha256: { } reference } ||
+                            !reference.Equals(engineHash, StringComparison.OrdinalIgnoreCase))
+                            throw new InvalidOperationException($"Loader preflight refused. Supply {RuntimeSelection.LegacyInjector} built against the selected UnityEngine.dll.");
+                        if (!launch.IsX86) probe.RequireMonoBridge(launch.PlayerArchitecture!);
+                        return [];
+                    }
+                    if (plugin?.AssemblyName == "UnityVRInjector") return [];
+                }
                 throw new InvalidOperationException($"Loader preflight refused ({loader.State}). Supply the complete pinned {launch.PlayerArchitecture} Mono distribution with its injector.");
             }
 

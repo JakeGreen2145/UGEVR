@@ -5,6 +5,21 @@ namespace Ugevr
     // One validated route for both the launch preset and manual BepInEx options.
     internal sealed class OverlayStartup
     {
+        internal static bool AutomaticHudEligible(bool stereo, bool portal)
+        {
+#if UGEVR_UNITY52
+            return false; // No scene inventory for canvas ownership.
+#else
+            return stereo || portal;
+#endif
+        }
+
+        internal static bool CanCopyTextures =>
+#if UGEVR_UNITY53
+            false;
+#else
+            (UnityEngine.SystemInfo.copyTextureSupport & UnityEngine.Rendering.CopyTextureSupport.Basic) != 0;
+#endif
         internal bool CaptureOverlayCanvases, IncludeOverlayLayers, OverlayAfterImageEffects;
         internal bool CaptureScreenCameraCanvases;
         internal bool CopyPanelOnly, DepthSlice, MatchEyeFov, FlushDesktopLayoutBeforeBorrow;
@@ -47,6 +62,12 @@ namespace Ugevr
 
         internal void Validate(bool canCopy)
         {
+#if UGEVR_UNITY52
+            // Layer isolation requires the complete loaded-object inventory,
+            // including inactive objects and excluding prefabs.
+            if (CaptureOverlayCanvases || CaptureScreenCameraCanvases)
+                throw new NotSupportedException("Canvas capture requires Unity 5.3 scene ownership.");
+#endif
             bool isolated = CaptureOverlayCanvases && OverlayAfterImageEffects;
             bool clipped = PanelClipping != UiPanelClipping.None;
             if (!String.IsNullOrEmpty(FullViewCanvas) && (!DepthSlice || CopyPanelOnly))

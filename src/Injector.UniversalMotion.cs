@@ -121,12 +121,13 @@ public partial class Injector
             line.positionCount = 2;
             line.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
             line.receiveShadows = false;
-            line.startColor = line.endColor = index < 2 ? new Color(.3f, .88f, 1f, index == 0 ? .35f : 1f)
+            var color = index < 2 ? new Color(.3f, .88f, 1f, index == 0 ? .35f : 1f)
                 : new Color(1f, .65f, .2f);
+            LineStyle.Color(line, color);
         }
         for (int layer = 0; layer < 32; ++layer)
             if ((camera.cullingMask & (1 << layer)) != 0) { line.gameObject.layer = layer; break; }
-        line.startWidth = line.endWidth = width;
+        LineStyle.Width(line, width);
         line.SetPosition(0, start);
         line.SetPosition(1, end);
         line.enabled = true;

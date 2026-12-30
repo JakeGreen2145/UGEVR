@@ -173,8 +173,37 @@ try
 
     }
     var steam = Path.Combine(temp.FullName, "Steam");
+    var largePath = Path.Combine(temp.FullName, "large-library.json");
+    var largeLibrary = new DesktopLibraryStore(largePath);
+    var many = Enumerable.Range(1, DesktopLibraryStore.MaxGames - 1)
+        .Select(id => new LibraryGame(Path.Combine(temp.FullName, $"Game{id}.exe"), $"steam:{id}")).ToArray();
+    File.WriteAllText(largePath, System.Text.Json.JsonSerializer.Serialize(new DesktopLibraryState(many, null)));
+    var last = largeLibrary.Select(Path.Combine(temp.FullName, "Last.exe"), true, $"steam:{many.Length + 1}");
+    Check(many.Length > 256 && largeLibrary.Read().Games.Last() == last,
+        "a large library can be extended and reopened up to the shared limit");
+    bool rejected = false;
+    try { largeLibrary.Select(Path.Combine(temp.FullName, "Excess.exe"), true); }
+    catch (InvalidOperationException) { rejected = true; }
+    Check(rejected && largeLibrary.Read().Selected == last.Executable,
+        "exceeding the library limit preserves the last saved selection");
     var secondary = Path.Combine(temp.FullName, "Library with spaces");
     var legacy = Path.Combine(temp.FullName, "Legacy");
+    var embedded = Player(temp.FullName, "Embedded", "Player", unity: false, nested: "Win32");
+    var embeddedRoot = Directory.GetParent(Path.GetDirectoryName(embedded)!)!.FullName;
+    var data = Path.Combine(Path.GetDirectoryName(embedded)!, "Player_Data");
+    Directory.CreateDirectory(Path.Combine(data, "Managed"));
+    File.WriteAllText(Path.Combine(data, "Managed", "UnityEngine.dll"), "");
+    Check(SteamGameDiscovery.FindPlayer(embeddedRoot) == null,
+        "a managed assembly alone does not identify an embedded player");
+    Directory.CreateDirectory(Path.Combine(data, "Mono"));
+    File.WriteAllText(Path.Combine(data, "Mono", "mono.dll"), "");
+    Check(SteamGameDiscovery.FindPlayer(embeddedRoot) == embedded,
+        "nested Mono players without UnityPlayer.dll are discoverable");
+    var alternative = PlayerAt(embeddedRoot, "Alternative");
+    Check(SteamGameDiscovery.FindPlayer(embeddedRoot) == null &&
+        SteamGameDiscovery.FindPlayer(embeddedRoot, "Win32/Player.exe") == embedded &&
+        SteamGameDiscovery.FindPlayer(embeddedRoot, "Alternative.exe") == alternative,
+        "mixed player layouts remain ambiguous unless the store identifies a player");
     Check(SteamGameDiscovery.Discover(null).Length == 0 && SteamGameDiscovery.Discover(steam).Length == 0,
         "absent Steam falls back to an empty discovery");
     Manifest(steam, 100, "Puzzle", "Puzzle \"Quoted\" Game");

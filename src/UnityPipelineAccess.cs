@@ -45,11 +45,23 @@ namespace Ugevr
             return null;
         }
 
+        internal static Type GraphicsSettingsType
+        {
+            get
+            {
+#if UGEVR_UNITY52
+                return null;
+#else
+                return typeof(UnityEngine.Rendering.GraphicsSettings);
+#endif
+            }
+        }
+
         static Func<object> BindPipelineGetter()
         {
-            var property=
-                typeof(UnityEngine.Rendering.GraphicsSettings).GetProperty("currentRenderPipeline") ??
-                typeof(UnityEngine.Rendering.GraphicsSettings).GetProperty("renderPipelineAsset");
+            var settings = GraphicsSettingsType;
+            if (settings == null) return null;
+            var property = settings.GetProperty("currentRenderPipeline") ?? settings.GetProperty("renderPipelineAsset");
             if(property==null) return null;
             var getter=property.GetGetMethod(false);
             if(getter!=null && getter.IsStatic && !getter.ReturnType.IsValueType)

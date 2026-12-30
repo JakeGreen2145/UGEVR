@@ -42,6 +42,7 @@ namespace Ugevr
                 if (Mesh) Object.Destroy(Mesh);
                 Mesh = null;
                 Callback = IntPtr.Zero;
+                EventId = 0;
                 NativeTarget = null;
             }
         }
@@ -105,6 +106,7 @@ namespace Ugevr
                 ? callback : IntPtr.Zero;
         }
 
+#if !UGEVR_NO_DEPTH_CONVENTION
         // Players cannot compile ShaderLab at runtime. Only load our embedded
         // D3D shader, and keep its lifetime independent of the bundle container.
         bool CreateMaterial()
@@ -122,6 +124,7 @@ namespace Ugevr
             material = new Material(shader) { hideFlags = HideFlags.HideAndDontSave };
             return material && material.FindPass("HiddenAreaDepth") == 0;
         }
+#endif
 
         bool Stop(string reason)
         {
@@ -142,6 +145,10 @@ namespace Ugevr
 
         bool Prepare(Eye eye, int index, RenderTexture expected)
         {
+#if UGEVR_NO_DEPTH_CONVENTION
+            // Neither the shader pass nor the depth convention can be verified.
+            return Stop("depth_convention_unavailable");
+#else
             int count;
             ulong version;
             if (read(index, IntPtr.Zero, 0, out count, out version) != 1 || version == 0) return false;
@@ -190,6 +197,7 @@ namespace Ugevr
             eye.Generation = version;
             eye.TriangleCount = count / 3;
             return true;
+#endif
         }
 
         unsafe bool BuildMesh(Eye eye, int index, int count, ulong version, int reversedZ)
@@ -231,7 +239,11 @@ namespace Ugevr
             try
             {
                 if (!rendering || !expected || rendering.targetTexture != expected || !expected.IsCreated() ||
+#if UGEVR_UNITY53
+                    expected.depth <= 0 || !Unity53.Flat(expected) ||
+#else
                     expected.depth <= 0 || expected.dimension != TextureDimension.Tex2D ||
+#endif
                     (pipeline == RenderPipelineKind.BuiltIn && !ViewmodelPass.BuiltIn) ||
                     !Prepare(eyes[index], index, expected)) return default(Scope);
                 active = eyes[index];

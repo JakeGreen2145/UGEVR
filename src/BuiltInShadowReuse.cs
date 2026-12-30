@@ -53,6 +53,7 @@ namespace Ugevr
         }
     }
 
+#if !UGEVR_NO_SHADOW_REUSE
     public enum BuiltInShadowReuseAction
     {
         Disabled = 0,
@@ -641,9 +642,15 @@ namespace Ugevr
                 }
                 else
                 {
+#if UGEVR_UNITY55
+                    EndEye0Capture(light);
+                    failReason = "shadow_copy_unsupported";
+                    return false;
+#else
                     eye0CaptureCmd.CopyTexture(
                         new RenderTargetIdentifier(BuiltinRenderTextureType.CurrentActive),
                         new RenderTargetIdentifier(capturedShadowMap));
+#endif
                 }
                 eye0CaptureCmd.SetGlobalTexture(
                     capturedShadowMapPropId,
@@ -2372,4 +2379,5 @@ namespace Ugevr
             }
         }
     }
+#endif
 }

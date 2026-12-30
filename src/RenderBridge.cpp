@@ -1,6 +1,9 @@
 #include <atomic>
 #include <cstdint>
 #include <d3d11.h>
+#ifdef UGEVR_LEGACY_RENDER_EVENTS
+#include <wrl/client.h>
+#endif
 #include <cstdio>
 #include <string>
 #include <mutex>
@@ -537,9 +540,37 @@ static bool ValidTextures(ID3D11Device** output) {
     if(!valid) { if(left) left->Release(); return false; }
     *output=left; return true;
 }
+#ifdef UGEVR_LEGACY_RENDER_EVENTS
+// The legacy D3D11 host supplies live COM interfaces. A view and a resource
+// have different vtables. Resolve a view to its resource before retaining it
+// or dispatching any texture methods. Never reinterpret arbitrary handles.
+static Microsoft::WRL::ComPtr<ID3D11Texture2D> LegacyTexture(void* handle) {
+    using Microsoft::WRL::ComPtr;
+    ComPtr<ID3D11Texture2D> texture;
+    if (!handle) return texture;
+    auto* unknown = static_cast<IUnknown*>(handle);
+    if (SUCCEEDED(unknown->QueryInterface(IID_PPV_ARGS(&texture)))) return texture;
+    ComPtr<ID3D11ShaderResourceView> view;
+    if (FAILED(unknown->QueryInterface(IID_PPV_ARGS(&view)))) return {};
+    D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
+    view->GetDesc(&desc);
+    if (desc.ViewDimension != D3D11_SRV_DIMENSION_TEXTURE2D ||
+        desc.Texture2D.MostDetailedMip != 0 || desc.Texture2D.MipLevels != 1) return {};
+    ComPtr<ID3D11Resource> resource;
+    view->GetResource(&resource);
+    if (!resource || FAILED(resource.As(&texture))) return {};
+    return texture;
+}
+#endif
 EXPORT void SetEyeTextures(void* left, void* right) {
-    std::lock_guard<std::mutex> lock(stateMutex);
+#ifdef UGEVR_LEGACY_RENDER_EVENTS
+    auto l = LegacyTexture(left), r = LegacyTexture(right);
+    auto* a = l.Get(); auto* b = r.Get();
+    if (!a || !b) a = b = nullptr;
+#else
     auto* a=static_cast<ID3D11Texture2D*>(left); auto* b=static_cast<ID3D11Texture2D*>(right);
+#endif
+    std::lock_guard<std::mutex> lock(stateMutex);
     if(a==textures[0] && b==textures[1]) return;
     // The caller must pass live COM pointers. AddRef is safe here; immediate
     // context operations and all bridge-owned Releases occur in RenderEvent.
@@ -549,8 +580,13 @@ EXPORT void SetEyeTextures(void* left, void* right) {
     textures[0]=a; textures[1]=b; ++diag.textureRevision; poseReady=false;
 }
 EXPORT void SetHudOverlayTexture(uint64_t handle, void* texture) {
-    std::lock_guard<std::mutex> lock(stateMutex);
+#ifdef UGEVR_LEGACY_RENDER_EVENTS
+    auto resolved = LegacyTexture(texture);
+    auto* next = resolved.Get();
+#else
     auto* next=static_cast<ID3D11Texture2D*>(texture);
+#endif
+    std::lock_guard<std::mutex> lock(stateMutex);
     if(next!=hudOverlayTexture) {
         if(next) next->AddRef();
         if(hudOverlayTexture) retired.push_back(hudOverlayTexture);
@@ -1024,8 +1060,12 @@ static void CaptureMirror(Runtime& runtime) {
     FinishMirror(ticket,saved,batch);
 #endif
 }
+#ifdef UGEVR_LEGACY_RENDER_EVENTS
+static void RenderEventLocked(int eventId, std::unique_lock<std::mutex>& lock) {
+#else
 static void __stdcall RenderEvent(int eventId) {
     std::unique_lock<std::mutex> lock(stateMutex);
+#endif
 #if defined(UGEVR_IL2CPP_OPENVR_FIXTURE) && !defined(UGEVR_NATIVE_CONTRACT_TEST)
     constexpr int finalEvent=5;
 #elif defined(UGEVR_IL2CPP_OPENVR_FIXTURE)
@@ -1316,4 +1356,8 @@ static void __stdcall RenderEvent(int eventId) {
     poseCompletion.notify_all();
 #endif
 }
+#ifdef UGEVR_LEGACY_RENDER_EVENTS
+#include "LegacyRenderEvents.inl"
+#else
 EXPORT void* GetRenderEventFunc() { return (void*)&RenderEvent; }
+#endif

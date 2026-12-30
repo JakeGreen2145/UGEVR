@@ -54,7 +54,12 @@ public partial class Injector
     {
         desktopSuppression = DesktopRenderSuppression.Bind((section, key, fallback, description) =>
             Config.Bind(section, key, fallback, description).Value, profile);
+#if UGEVR_LEGACY_UNITY
+        resolved.Record(SessionFeature.Desktop, desktopSuppression != null, false, "player_loop_unavailable");
+        desktopSuppression = null;
+#else
         resolved.Record(SessionFeature.Desktop, desktopSuppression != null, true, null);
+#endif
     }
 
     void BindRuntimePacing(bool steadyState = true, int waitMs = 0, Action<bool> ownership = null)

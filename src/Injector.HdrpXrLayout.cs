@@ -38,7 +38,7 @@ namespace Ugevr
         readonly Func<bool> getSinglePass;
         readonly Action<bool> setSinglePass;
         RenderTexture stereoArray;
-        RenderTargetIdentifier stereoArrayRti;
+        RenderTargetIdentifier stereoArrayRti = default;
         int occlusionPollCountdown;
         readonly float[] unionViewBuf = new float[16];
         readonly float[] unionProjBuf = new float[16];
@@ -70,7 +70,11 @@ namespace Ugevr
                 IsHdrp = pipeline != null &&
                     pipeline.GetType().FullName == "UnityEngine.Rendering.HighDefinition.HDRenderPipelineAsset",
                 IsD3D11 = SystemInfo.graphicsDeviceType == GraphicsDeviceType.Direct3D11,
+#if UGEVR_UNITY53
+                Supports2DArray = false,
+#else
                 Supports2DArray = SystemInfo.supports2DArrayTextures && SystemInfo.supportsInstancing,
+#endif
                 SpiRequested = spiRequested,
                 MultiPassRequested = multiPassRequested
             };
@@ -210,9 +214,13 @@ namespace Ugevr
             HdrpXrLayout result = null;
             if (decision.Mode != SrpXrLayoutStereoMode.FallbackSingleContext)
             {
+#if UGEVR_UNITY53
+                bool arrays = false;
+#else
                 const CopyTextureSupport copy = CopyTextureSupport.Basic | CopyTextureSupport.DifferentTypes;
                 bool arrays = request != XrLayoutRequest.Multipass && SystemInfo.supportsInstancing &&
                     SystemInfo.supports2DArrayTextures && (SystemInfo.copyTextureSupport & copy) == copy;
+#endif
                 bool keywords = false;
                 if (arrays)
                 {
@@ -336,6 +344,9 @@ namespace Ugevr
 
         void EnsureTarget(RenderTexture eye)
         {
+#if UGEVR_UNITY53
+            throw new NotSupportedException("Texture arrays require Unity 5.4.");
+#else
             if (stereoArray != null && stereoArray.IsCreated() &&
                 stereoArray.dimension == TextureDimension.Tex2DArray && stereoArray.volumeDepth == 2 &&
                 stereoArray.width == eye.width && stereoArray.height == eye.height &&
@@ -355,7 +366,9 @@ namespace Ugevr
                 rt.volumeDepth = 2;
                 rt.antiAliasing = 1;
                 rt.useMipMap = false;
+#if !UGEVR_UNITY54
                 rt.autoGenerateMips = false;
+#endif
                 if (!rt.Create() || !rt.IsCreated() || rt.dimension != TextureDimension.Tex2DArray ||
                     rt.volumeDepth != 2 || rt.format != eye.format || rt.sRGB != eye.sRGB)
                     throw new InvalidOperationException("xr_array_target_unavailable");
@@ -370,6 +383,7 @@ namespace Ugevr
                 Object.Destroy(rt);
                 throw;
             }
+#endif
         }
 
         void PrepareArray(RenderTexture leftEye)
@@ -427,7 +441,11 @@ namespace Ugevr
             }
             var mesh = new Mesh { hideFlags = HideFlags.HideAndDontSave, name = "UGEVR XR Occlusion " + eye };
             mesh.vertices = verts;
+#if UGEVR_UNITY54
+            mesh.SetIndices(indices, MeshTopology.Triangles, 0);
+#else
             mesh.SetIndices(indices, MeshTopology.Triangles, 0, false);
+#endif
             occlusionMeshes[eye] = mesh;
             return mesh;
         }
@@ -502,11 +520,13 @@ namespace Ugevr
             finally
             {
                 RestoreArraySettings();
+#if !UGEVR_UNITY52
                 if (universal && camera)
                 {
                     camera.ResetStereoProjectionMatrices();
                     camera.ResetStereoViewMatrices();
                 }
+#endif
             }
         }
 
@@ -606,8 +626,12 @@ namespace Ugevr
                             for (int i = 10; i <= 12; ++i) GL.IssuePluginEvent(timingEvent, i);
                         if (SinglePass)
                         {
+#if UGEVR_UNITY53
+                            throw new NotSupportedException("Array slices require Unity 5.4.");
+#else
                             Graphics.CopyTexture(stereoArray, 0, 0, leftEye, 0, 0);
                             Graphics.CopyTexture(stereoArray, 1, 0, rightEye, 0, 0);
+#endif
                         }
                         if (measurePair) GL.IssuePluginEvent(timingEvent, 13);
                         if (measurePair) GL.IssuePluginEvent(timingEvent, 14);

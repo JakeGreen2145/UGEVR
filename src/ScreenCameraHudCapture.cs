@@ -73,7 +73,11 @@ namespace Ugevr
             if (!ViewmodelPass.BuiltIn || camera==null || canvas==null || target==null ||
                 !target.IsCreated() || target.width<=0 || target.height<=0 ||
                 camera.enabled || !camera.gameObject.activeInHierarchy ||
+#if UGEVR_UNITY53
+                camera.stereoEnabled ||
+#else
                 camera.stereoTargetEye!=StereoTargetEyeMask.None ||
+#endif
                 camera.targetTexture!=target || camera.cullingMask!=(1<<layer) ||
                 camera.clearFlags!=CameraClearFlags.Color || !UnityValue.Same(camera.backgroundColor, Color.clear) ||
                 !UnityValue.Same(camera.rect, FullRect))

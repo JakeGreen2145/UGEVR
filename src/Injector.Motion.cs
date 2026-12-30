@@ -10,7 +10,13 @@ public partial class Injector
     MotionSettings motion = new RuntimeAutoDetect.Motion(new MotionSettings((key, fallback) => fallback)).Resolve(false);
     readonly MotionView motionView = new MotionView();
     Camera motionCamera;
+#if UGEVR_UNITY52
+    Scene motionScene;
+#elif UGEVR_LEGACY_UNITY
+    UnityEngine.SceneManagement.Scene motionScene;
+#else
     int motionScene;
+#endif
     long motionSelection;
     ulong motionGeneration;
     int motionFrame = -1, turnFrame = -1;
@@ -194,7 +200,14 @@ public partial class Injector
         motionFrame = Time.frameCount;
         var center = calibration.Center;
         var rotation = calibration.Rotation;
+#if UGEVR_UNITY52
+        var scene = SceneManager.GetActiveScene();
+#elif UGEVR_LEGACY_UNITY
+        // The handle accessor is internal, but the Scene operators compare it.
+        var scene = camera.gameObject.scene;
+#else
         int scene = camera.gameObject.scene.handle;
+#endif
         bool newOwner = motionCamera != camera || selection != motionSelection || epoch != motionGeneration || motionScene != scene;
         bool recentered = motionCenter.X != center.X || motionCenter.Z != center.Z;
         bool rotated = motionRotation.X != rotation.X || motionRotation.Y != rotation.Y ||

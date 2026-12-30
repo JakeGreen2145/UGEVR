@@ -11,6 +11,9 @@ namespace Ugevr
         readonly RenderActivity activity;
         Camera camera;
         Scene scene;
+#if UGEVR_UNITY53 && !UGEVR_UNITY52
+        Scene activeScene;
+#endif
         int instanceId;
         long selection;
         bool disposed, lost, currentUiName;
@@ -19,9 +22,11 @@ namespace Ugevr
         public CameraLifetime(RenderActivity activity)
         {
             this.activity=activity;
+#if !UGEVR_UNITY53
             SceneManager.activeSceneChanged+=ActiveChanged;
             try { SceneManager.sceneUnloaded+=Unloaded; }
             catch { SceneManager.activeSceneChanged-=ActiveChanged; throw; }
+#endif
         }
 
         void ActiveChanged(Scene previous,Scene next) { Clear(); }
@@ -34,10 +39,19 @@ namespace Ugevr
         {
             result=default(Scene);
             if(candidate==null || !candidate.enabled) return false;
+#if UGEVR_UNITY53
+            // There is no per-camera stereoTargetEye override in this profile.
+            if (candidate.stereoEnabled) return false;
+#endif
             GameObject owner=candidate.gameObject;
             if(owner==null || !owner.activeInHierarchy) return false;
+#if UGEVR_UNITY52
+            result = SceneManager.GetActiveScene();
+            return result.IsValid();
+#else
             result=owner.scene;
             return result.IsValid() && result.isLoaded;
+#endif
         }
 
         public static bool DesktopCandidate(Camera candidate, bool allowOrthographic = false)
@@ -142,6 +156,11 @@ namespace Ugevr
         void Validate()
         {
             if(ReferenceEquals(camera,null)) return;
+#if UGEVR_UNITY53 && !UGEVR_UNITY52
+            // 5.3 has no scene events. A persistent camera can stay live
+            // across an active-scene switch, so check both scenes on use.
+            if (activeScene != SceneManager.GetActiveScene()) { Clear(); return; }
+#endif
             Scene current;
             if(!TryScene(camera,out current) || current!=scene || camera.GetInstanceID()!=instanceId)
                 Clear();
@@ -154,6 +173,9 @@ namespace Ugevr
             if(disposed) return 0;
             Scene next;
             if(!TryScene(candidate,out next)) { Clear(); return 0; }
+#if UGEVR_UNITY53
+            Validate();
+#endif
             int id=candidate.GetInstanceID();
             if(ReferenceEquals(candidate,camera) && next==scene && id==instanceId) return selection;
             // Keep an already admitted feed across a normal switch between
@@ -165,6 +187,9 @@ namespace Ugevr
             }
             camera=candidate;
             scene=next;
+#if UGEVR_UNITY53 && !UGEVR_UNITY52
+            activeScene=SceneManager.GetActiveScene();
+#endif
             instanceId=id;
             currentUiName=HasUiName(candidate);
             return ++selection;
@@ -207,8 +232,10 @@ namespace Ugevr
         {
             if(disposed) return;
             disposed=true;
+#if !UGEVR_UNITY53
             SceneManager.activeSceneChanged-=ActiveChanged;
             SceneManager.sceneUnloaded-=Unloaded;
+#endif
             Clear();
         }
     }

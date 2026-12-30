@@ -50,6 +50,10 @@ function Assert-PlayerAdapter {
         $adapter.route -cne 'mono_candidate' -or $adapter.inputs_sha256 -cnotmatch '^[0-9a-f]{64}$') {
         throw "Adapter preflight refused ($($adapter.route)). $($adapter.next_step) Inspect the selected player before installing."
     }
+    if ($report.runtime_selection.injector -eq 'UnityVRInjector.V5.dll' -or
+        (Test-Path -LiteralPath (Join-Path $payload 'BepInEx/plugins/UnityVRInjector/UnityVRInjector.V5.dll'))) {
+        throw 'Injector variants require transient deployment so the controller can verify and select one compatible injector.'
+    }
 }
 function Save-Installation {
     # JSON flow mappings are a YAML 1.2 subset. Replace the whole journal atomically.

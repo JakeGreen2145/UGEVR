@@ -76,7 +76,12 @@ namespace Ugevr
 
         // Keep SRP type resolution off the Built-in path on older Unity versions.
         [MethodImpl(MethodImplOptions.NoInlining)]
+#if UGEVR_LEGACY_UNITY
+        static ID3D11VrsSrpDraws CreateSrpDraws(FoveatedVrsPassScope scope) =>
+            throw new NotSupportedException("Monolithic Unity has no SRP draw callbacks.");
+#else
         static ID3D11VrsSrpDraws CreateSrpDraws(FoveatedVrsPassScope scope) => new D3D11VrsSrpDraws(scope);
+#endif
 
         internal Lease Begin(Camera scene, int index, Matrix4x4 projection, Camera ignoredSibling = null, bool alreadyBegun = false)
         {

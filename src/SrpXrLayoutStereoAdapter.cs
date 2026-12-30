@@ -104,7 +104,11 @@ namespace Ugevr
 
         static bool Matches(Camera camera, ref SrpEyeView eye) =>
             camera && eye.Target && eye.Target.IsCreated() && camera.targetTexture == eye.Target &&
+#if UGEVR_UNITY53
+            Unity53.Flat(eye.Target) &&
+#else
             eye.Target.dimension == TextureDimension.Tex2D &&
+#endif
             UnityValue.ExactFiniteMatrixEqual(camera.worldToCameraMatrix, eye.View) &&
             UnityValue.ExactFiniteMatrixEqual(camera.projectionMatrix, eye.Projection);
 

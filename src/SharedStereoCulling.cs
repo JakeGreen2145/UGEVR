@@ -127,20 +127,9 @@ namespace Ugevr
         {
             if (dst16 == null || dst16.Length < 16)
                 throw new ArgumentException("Destination matrix array must have at least 16 elements.");
-            double l = Frustum.Left, r = Frustum.Right, b = Frustum.Bottom, t = Frustum.Top;
-            double n = Frustum.Near, f = Frustum.Far;
-            double invW = 1.0 / (r - l);
-            double invH = 1.0 / (t - b);
-            double invD = 1.0 / (f - n);
-
             for (int i = 0; i < 16; ++i) dst16[i] = 0f;
-            dst16[0]  = (float)(2.0 * n * invW);
-            dst16[5]  = (float)(2.0 * n * invH);
-            dst16[8]  = (float)((r + l) * invW);
-            dst16[9]  = (float)((t + b) * invH);
-            dst16[10] = (float)(-(f + n) * invD);
-            dst16[11] = -1f;
-            dst16[14] = (float)(-2.0 * f * n * invD);
+            Frustum.ProjectionTerms(false, out dst16[0], out dst16[5], out dst16[8],
+                out dst16[9], out dst16[10], out dst16[11], out dst16[14]);
         }
 
         // Writes the 16 column-major floats of CullingMatrix = Projection * View.

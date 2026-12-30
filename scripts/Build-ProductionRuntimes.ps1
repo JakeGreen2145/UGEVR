@@ -152,10 +152,8 @@ try {
     $objects = $core | ForEach-Object { "l$_.obj" }
     Build-Runtime 'UgevrLuaBridge.dll' ($objects + @("$repo\sdk\lua\Script.cpp","$repo\sdk\lua\Adapter.cpp","$repo\sdk\lua\ActionAdapter.cpp")) @('/EHs','/W4',"/I$lua","/I$repo\sdk\include")
 
-    $nativeInput = 'NativeXInputFallback','NativeRawInputFallback','NativeUnityInputFallback','UniversalNativeInputCoordinator','UniversalNativeInputAbi' |
-        ForEach-Object { "$repo\src\$_.cpp" }
     . "$PSScriptRoot/RenderBridgeSources.ps1"
-    $bridge = $nativeInput + @(Get-RenderBridgeCoreInputs | ForEach-Object { Join-Path $repo $_ })
+    $bridge = Get-RenderBridgeCoreInputs -NativeInput | ForEach-Object { Join-Path $repo $_ }
     Build-Runtime 'UnityVRRenderBridge.dll' $bridge @('/EHs',"/I$repo\sdk\include","/I$repo\sdk\host")
     $vrs = "$repo\src\FoveatedShadingRateImage.cpp","$repo\src\D3D11NvapiVrs.cpp","$repo\src\D3D11NvapiVrsAbi.cpp",'d3d11.lib','dxgi.lib'
     Build-Runtime 'UgevrD3D11NvapiVrs.dll' $vrs @('/EHsc','/W4')
@@ -185,9 +183,7 @@ try {
     Push-Location $win32.FullName
     try {
         if ($IncludeMonoX86) {
-            $bridge32 = $bridge | ForEach-Object {
-                if ((Split-Path $_ -Leaf) -eq 'openvr_api.lib') { "$repo\vendor\win32\openvr_api.lib" } else { $_ }
-            }
+            $bridge32 = Get-RenderBridgeCoreInputs -NativeInput -Architecture x86 | ForEach-Object { Join-Path $repo $_ }
             Build-Runtime 'UnityVRRenderBridge.dll' $bridge32 @('/EHs',"/I$repo\sdk\include","/I$repo\sdk\host")
             Test-Runtime 'UnityVRRenderBridge.dll' $abi['UnityVRRenderBridge.dll']
         }

@@ -33,15 +33,7 @@ try {
     & dotnet @buildArgs
     if ($LASTEXITCODE -ne 0) { throw 'Managed build failed' }
     . "$PSScriptRoot\RenderBridgeSources.ps1"
-    $bridgeInputs = Get-RenderBridgeCoreInputs
-    $prototypeBridgeInputs = $bridgeInputs[0..($bridgeInputs.Length - 2)] + @(
-        'src\NativeXInputFallback.cpp',
-        'src\NativeRawInputFallback.cpp',
-        'src\NativeUnityInputFallback.cpp',
-        'src\UniversalNativeInputCoordinator.cpp',
-        'src\UniversalNativeInputAbi.cpp',
-        $bridgeInputs[$bridgeInputs.Length - 1]
-    )
+    $prototypeBridgeInputs = Get-RenderBridgeCoreInputs -NativeInput
     & $buildTools.Compiler /nologo /LD /EHs /std:c++17 /MD /O2 /Isdk\include /Isdk\host @prototypeBridgeInputs /Febuild\UnityVRRenderBridge.dll /Fobuild/ /link @linkFlags
     if ($LASTEXITCODE -ne 0) { throw 'Native build failed' }
     & $buildTools.Compiler /nologo /LD /EHsc /std:c++17 /W4 /WX /MD /O2 'src\D3D11DepthMotionCapture.cpp' 'src\D3D11DepthMotionSubmitBridge.cpp' 'src\D3D12DepthMotionCapture.cpp' 'src\D3D12DepthMotionSubmitBridge.cpp' 'src\OpenXrDepthSpaceWarpHandoff.cpp' 'src\OpenXrDepthMotionCoordinator.cpp' 'src\OpenXrDepthMotionSessionProvider.cpp' 'src\OpenXrDepthMotionAbi.cpp' d3d11.lib d3d12.lib dxgi.lib d3dcompiler.lib /Febuild\UgevrOpenXrDepthMotion.dll /Fobuild/ /link @linkFlags

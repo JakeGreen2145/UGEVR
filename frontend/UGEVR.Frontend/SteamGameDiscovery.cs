@@ -12,7 +12,7 @@ internal sealed record SteamUnityGame(uint AppId, string Name, string Executable
 
 internal static class SteamGameDiscovery
 {
-    const int MaxLibraries = 32, MaxManifests = 2048, MaxGames = 256;
+    const int MaxLibraries = 32, MaxManifests = 2048;
     const int MaxDirectoriesPerGame = 64, MaxEntriesPerDirectory = 512;
     static readonly UTF8Encoding StrictUtf8 = new(false, true);
     static readonly EnumerationOptions AllEntries = new() { AttributesToSkip = FileAttributes.None, IgnoreInaccessible = false };
@@ -57,7 +57,7 @@ internal static class SteamGameDiscovery
                     foreach (var manifest in Directory.EnumerateFiles(apps, "appmanifest_*.acf").Take(MaxManifests))
                     {
                         token.ThrowIfCancellationRequested();
-                        if (games.Count == MaxGames) return games.ToArray();
+                        if (games.Count == DesktopLibraryStore.MaxGames) return games.ToArray();
                         var game = ReadGame(manifest, apps, root);
                         if (game != null && !ids.Contains(game.AppId) && executables.Add(game.Executable))
                         {
@@ -151,9 +151,9 @@ internal static class SteamGameDiscovery
                     exes.Add((name, fullPath));
                 }
             }
-            if (hasUnityPlayer && exes != null && dataDirs != null &&
-                File.Exists(Path.Combine(current.Path, "UnityPlayer.dll")))
+            if (exes != null && dataDirs != null)
             {
+                bool sharedPlayer = hasUnityPlayer && File.Exists(Path.Combine(current.Path, "UnityPlayer.dll"));
                 foreach (var (name, fullPath) in exes)
                 {
                     var dataName = string.Concat(name.AsSpan(0, name.Length - 4), "_Data");
@@ -161,6 +161,11 @@ internal static class SteamGameDiscovery
                     // Confirm exact filesystem resolution (including per-directory case sensitivity).
                     var dataPath = Path.Combine(current.Path, dataName);
                     if (!Directory.Exists(dataPath) || !File.Exists(fullPath))
+                        continue;
+                    // Older Windows players embed the engine in the executable.
+                    // Keep both Mono markers tied to this specific data directory.
+                    if (!sharedPlayer && !(File.Exists(Path.Combine(dataPath, "Managed", "UnityEngine.dll")) &&
+                                           File.Exists(Path.Combine(dataPath, "Mono", "mono.dll"))))
                         continue;
                     if (preferred != null && string.Equals(preferred, fullPath, StringComparison.OrdinalIgnoreCase))
                         return fullPath;

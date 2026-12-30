@@ -73,6 +73,15 @@ public partial class Injector
             target.DrawOnly(context, hdCamera);
         }
 
+        static bool IsGameCamera(Camera camera)
+        {
+#if UGEVR_UNITY51
+            return false;
+#else
+            return camera.cameraType == CameraType.Game;
+#endif
+        }
+
         public static bool IsSupported()
         {
             if (!Ugevr.HdrpStereoCapability.IsSupportedHdrpUnityVersion(Application.unityVersion) ||
@@ -191,7 +200,7 @@ public partial class Injector
         {
             // Never replace a game's custom renderer or suppress offscreen cameras.
             // The desktop scope removes our delegate before either manual eye render.
-            if((renderHud==null && !renderListPatched) || !visible || camera.targetTexture!=null || camera.cameraType!=CameraType.Game ||
+            if((renderHud==null && !renderListPatched) || !visible || camera.targetTexture!=null || !IsGameCamera(camera) ||
                 camera.targetDisplay!=0 || !ReferenceEquals(owned,null)) return;
             var data=camera.GetComponent(additional);
             if(!data || (hasCustom!=null && (bool)hasCustom.GetValue(data,null))) return;
@@ -263,7 +272,7 @@ public partial class Injector
             if(context==null || !owner.active || owner.draining || owner.quitting || owner.tracking.Paused ||
                 owner.suppressingHudCapture ||
                 fault!=null || drawn==Time.frameCount || !camera || camera.targetTexture!=null ||
-                camera.cameraType!=CameraType.Game || camera.targetDisplay!=0) return;
+                !IsGameCamera(camera) || camera.targetDisplay!=0) return;
             if(interval>1 && visible && hud!=null && hudPtr!=IntPtr.Zero && drawn>=0 &&
                 unchecked(Time.frameCount-drawn)<interval) return;
             try
@@ -282,7 +291,9 @@ public partial class Injector
                 }
                 commands.Clear();
                 commands.SetRenderTarget(hud);
+#if !UGEVR_UNITY55
                 commands.SetViewport(new Rect(0,0,w,h));
+#endif
                 commands.ClearRenderTarget(true,true,Color.clear);
                 cmdArgs[0]=commands;
                 executeCmd.Invoke(context,cmdArgs);

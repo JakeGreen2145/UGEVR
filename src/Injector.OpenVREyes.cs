@@ -170,6 +170,7 @@ public partial class Injector
                 owner.disableOcclusionCulling, requireShadowBridge: true);
         }
 
+#if !UGEVR_NO_SHADOW_REUSE
         internal BuiltInShadowReuse.PairLease BeginBuiltInShadowReuse()
         {
             var reuse = owner.builtInShadowReuse;
@@ -182,6 +183,7 @@ public partial class Injector
                 owner.pairActualEyes[1], optics[1].Frustum(near, far),
                 allowUnionCulling: !owner.useEyeCullingMatrix);
         }
+#endif
 
         internal void PreparePanel()
         {
@@ -262,6 +264,9 @@ public partial class Injector
         public bool Draw(int i, RenderTexture target, StereoFrameExecutor frameExecutor)
         {
             if (owner.eyes[i] != target) return false;
+#if UGEVR_UNITY53
+            Unity53.RequireMono(camera);
+#endif
             var beforeRenderProjection = owner.pairBeforeRenderProjection;
             var eye = optics[i];
             bool canted = Math.Abs(eye.EyeToHead.Rotation.W) < 0.99999999;
@@ -356,7 +361,9 @@ public partial class Injector
                 owner.overlayCamera.nearClipPlane = near;
                 owner.overlayCamera.farClipPlane = far;
                 owner.overlayCamera.projectionMatrix = EyeCameraProjection.Projection(eye, near, far, null, normal, depth);
+#if !UGEVR_UNITY53
                 owner.overlayCamera.ResetCullingMatrix();
+#endif
             }
         }
 
@@ -429,16 +436,19 @@ public partial class Injector
 
         bool IStereoCameraDraw<BorrowedDraw>.Render(int i, BorrowedDraw draw, SrpCoordinatorRuntimeHost.EyeLease lease)
         {
+#if !UGEVR_NO_SHADOW_REUSE
             bool rerenderUnverifiedEye1 = false;
             using (var shadowReuse = owner.builtInShadowReuse == null
                 ? default(BuiltInShadowReuse.EyeLease)
                 : owner.builtInShadowReuse.BeginEye(i, camera))
             {
+#endif
                 using (draw.Features.Begin(camera, draw.Target, i, draw.Projection))
                 {
                     if (draw.CaptureOpaque) owner.RenderWithOpaqueCapture(camera, overlays);
                     else if (overlays != null) overlays.RenderGameEye(i); else camera.Render();
                 }
+#if !UGEVR_NO_SHADOW_REUSE
                 if (shadowReuse.Active && !shadowReuse.CompleteEye() &&
                     shadowReuse.Action == BuiltInShadowReuseAction.ReuseEye1)
                 {
@@ -454,6 +464,7 @@ public partial class Injector
                     if (overlays != null) overlays.RenderGameEye(i); else camera.Render();
                 }
             }
+#endif
             draw.Script.Verify();
             VerifyFarClip(i == 1);
             if (taa != null) taa.VerifyEye();

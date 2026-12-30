@@ -12,6 +12,9 @@ internal sealed record DesktopLibraryState(LibraryGame[] Games, string? Selected
 
 internal sealed class DesktopLibraryStore(string path)
 {
+    internal const int MaxGames = 1024;
+    const int MaxBytes = 1024 * 1024;
+
     internal static bool IsMissingSessionDirectory(string path)
     {
         try { _ = File.GetAttributes(path); return false; }
@@ -25,9 +28,9 @@ internal sealed class DesktopLibraryStore(string path)
         if (!File.Exists(path)) return new([], null);
         ProfileStore.CheckPath(path);
         using var input = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete);
-        if (input.Length > 1024 * 1024) throw new IOException("The saved library is too large.");
+        if (input.Length > MaxBytes) throw new IOException("The saved library is too large.");
         var state = JsonSerializer.Deserialize<DesktopLibraryState>(input);
-        if (state?.Games is null || state.Games.Length > 256)
+        if (state?.Games is null || state.Games.Length > MaxGames)
             throw new FormatException("The saved library is invalid.");
         var seenExecutables = new HashSet<string>(state.Games.Length, StringComparer.OrdinalIgnoreCase);
         var seenGameIds = new HashSet<string>(state.Games.Length, StringComparer.Ordinal);
@@ -90,7 +93,7 @@ internal sealed class DesktopLibraryStore(string path)
         }
         if (game == null)
         {
-            if (!add || state.Games.Length >= 256) throw new InvalidOperationException("The game cannot be added to this library.");
+            if (!add || state.Games.Length >= MaxGames) throw new InvalidOperationException("The game cannot be added to this library.");
             string identity = discoveredGameId ?? "assigned:" + Guid.NewGuid().ToString("D");
             bool duplicateIdentity = false;
             for (int i = 0; i < state.Games.Length; i++)
@@ -110,6 +113,7 @@ internal sealed class DesktopLibraryStore(string path)
             using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             {
                 JsonSerializer.Serialize(output, state with { Selected = game.Executable });
+                if (output.Length > MaxBytes) throw new IOException("The saved library is too large.");
                 output.Flush(true);
             }
             File.Move(temp, path, true);

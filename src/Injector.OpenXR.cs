@@ -51,6 +51,9 @@ public partial class Injector
             requested = Config.Bind("Rendering", "Runtime", "auto",
                 "Runtime selection at startup: auto, openxr or openvr. Restart required.").Value;
         }
+#if UGEVR_UNITY51
+        if (flag < 0 && requested == "auto") requested = "openvr";
+#endif
         string root = Path.GetDirectoryName(Application.dataPath);
         string loader = RuntimeDiscovery.Resolve(requested, root, SystemInfo.graphicsDeviceType.ToString() == "Direct3D12", null, Application.dataPath);
         if (loader == null) return args;
@@ -73,6 +76,9 @@ public partial class Injector
 #endif
             var route = new SessionRoute(args);
             bool standalone = route.Name != SessionRoute.OpenVr;
+#if UGEVR_UNITY51
+            if (standalone) throw new NotSupportedException("Unity before 5.2 supports the D3D11 OpenVR route only.");
+#endif
             Action<bool> retire = standalone ? new Action<bool>(RetireOpenXR) : RetireOpenVr;
             Func<bool> drain = standalone ? new Func<bool>(DrainOpenXR) : null;
 #if UGEVR_MONO_D3D12
@@ -106,7 +112,12 @@ public partial class Injector
 #if UGEVR_V5_MONO
             StartV5Mono();
 #else
-            if (SystemInfo.graphicsDeviceType.ToString() == "Direct3D12") SelectD3D12();
+            if (SystemInfo.graphicsDeviceType.ToString() == "Direct3D12")
+#if UGEVR_LEGACY_UNITY
+                throw new NotSupportedException("Monolithic Unity players require D3D11.");
+#else
+                SelectD3D12();
+#endif
             else if (openXRRequested) StartOpenXR();
             else StartOpenVr();
 #endif

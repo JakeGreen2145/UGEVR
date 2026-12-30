@@ -654,7 +654,7 @@ namespace Ugevr
             if(String.IsNullOrEmpty(xml) || xml.Length>65536) throw new RewiredOperationException("activate_owned_runtime_map","runtime_map_xml_bound_or_empty");
             var document=new XmlDocument();document.XmlResolver=null;
             var settings=new XmlReaderSettings {XmlResolver=null};
-#if NET8_0_OR_GREATER
+#if NET40_OR_GREATER || NET8_0_OR_GREATER
             settings.DtdProcessing=DtdProcessing.Prohibit;
 #else
             settings.ProhibitDtd=true; // net35 has no DtdProcessing property.

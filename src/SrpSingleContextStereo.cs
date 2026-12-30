@@ -453,7 +453,7 @@ namespace Ugevr
                 bool shadows = frame.UseShadows;
                 var result = Execute(frame.Host, bridge, left, right, Time.frameCount,
                     shadows ? QualitySettings.shadowDistance : 0, shadows ? QualitySettings.shadowCascades : 0,
-                    shadows && QualitySettings.shadows != ShadowQuality.Disable, !privateLeft && frame.DisableOcclusion,
+                    frame.ShadowsEnabled, !privateLeft && frame.DisableOcclusion,
                     renderLeft, evidence == null ? null : observe, endDraw, beginRight, endDraw, beginLeft,
                     predictedLeft, predictedRight);
                 if (result == SrpSingleContextOutcome.CompletedBothEyes &&

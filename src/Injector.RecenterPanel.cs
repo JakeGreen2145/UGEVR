@@ -168,6 +168,9 @@ public partial class Injector
 
     void OnApplicationFocus(bool focused)
     {
+#if UGEVR_UNITY55
+        PlayerWindowFocus.Report(focused);
+#endif
         if (focused) return;
         SuspendMotionFromPanel();
         ReleaseProductionPanelInput?.Invoke();

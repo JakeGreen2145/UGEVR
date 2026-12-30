@@ -3,6 +3,9 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using UnityEngine;
 using UnityEngine.Rendering;
+#if UGEVR_LEGACY_UNITY
+using Graphics = Ugevr.MonolithicUnity;
+#endif
 
 namespace Ugevr
 {

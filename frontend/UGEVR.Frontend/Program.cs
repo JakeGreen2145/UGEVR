@@ -65,7 +65,8 @@ internal static partial class Program
             if (details == null) preferences.Field(name, value, help);
             else details.Add($"{name}: {value}");
         }
-        var (exit, text) = await Query("inspect", "--game-exe", path, "--format", "json");
+        var (exit, text) = await Query(InspectionTiming.SecondsFor(path) + 20,
+            ["inspect", "--game-exe", path, "--format", "json"]);
         using var document = JsonDocument.Parse(text);
         var report = document.RootElement;
         if (report.GetProperty("schema_version").GetInt32() != 1 || report.GetProperty("command").GetString() != "inspect")
@@ -114,9 +115,8 @@ internal static partial class Program
         Field("Loader", loader!, "Loader evidence");
         if (!report.GetProperty("evidence_complete").GetBoolean())
             Line("Inventory incomplete. Review inaccessible or refused files in the inspect report.");
-        if (machine is not ("x64" or "x86") || pe.GetProperty("image_kind").GetString() != "executable_image" ||
-            machine == "x86" && backend == "mono_content_candidate")
-            Line("Select an x64 Mono or x64/x86 IL2CPP Windows player executable.");
+        if (machine is not ("x64" or "x86") || pe.GetProperty("image_kind").GetString() != "executable_image")
+            Line("Select an x64 or x86 Windows player executable.");
         if (unity != "unity_content_candidate" || pe.GetProperty("managed").ValueKind != JsonValueKind.Null)
             Line("Check the actual Unity player path. Provider handoff requires a trusted cooperative launcher and a prepared player.");
         if (!hasAdapter)
@@ -609,6 +609,8 @@ internal static partial class Program
                 arguments = [.. arguments, .. menu.Arguments()];
             }
         }
+        // Launch repeats inspection before starting its readiness timer.
+        timeout += InspectionTiming.SecondsFor(exe);
         var (exit, text) = provider == null
             ? await Query(timeout + 20, ["launch", .. arguments])
             : await QueryProviderLaunch(provider, timeout, arguments);

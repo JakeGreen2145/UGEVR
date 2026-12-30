@@ -36,10 +36,15 @@ namespace Ugevr
             {
                 if (!watching)
                 {
+#if UGEVR_UNITY53
+                    Reason = "scene_events_unavailable";
+                    return false;
+#else
                     watching = true;
                     SceneManager.sceneLoaded += SceneLoaded;
                     SceneManager.sceneUnloaded += SceneUnloaded;
                     SceneManager.activeSceneChanged += SceneChanged;
+#endif
                 }
                 if (removeOcclusion)
                 {
@@ -69,7 +74,9 @@ namespace Ugevr
         static bool HasHint(Type type) => type != null && UnityEngine.Object.FindObjectsOfType(type).Length != 0;
 
         void SceneChanged(Scene previous, Scene next) => SceneUnloaded(previous);
+#if !UGEVR_UNITY53
         void SceneLoaded(Scene scene, LoadSceneMode mode) => SceneUnloaded(scene);
+#endif
         void SceneUnloaded(Scene scene)
         {
             ++SceneGeneration;
@@ -81,9 +88,11 @@ namespace Ugevr
         {
             if (!watching) return;
             watching = false;
+#if !UGEVR_UNITY53
             try { SceneManager.sceneLoaded -= SceneLoaded; } catch { }
             try { SceneManager.sceneUnloaded -= SceneUnloaded; } catch { }
             try { SceneManager.activeSceneChanged -= SceneChanged; } catch { }
+#endif
             SceneUnloaded(default);
         }
     }

@@ -13,6 +13,12 @@ public partial class Injector
 {
     readonly EngineCallbacks callbacks = new EngineCallbacks();
 
+#if UGEVR_UNITY52
+    // A callback may arrive inside Camera.Render. Invalidate the token now,
+    // then let the owner unwind and revalidate before submitting either eye.
+    void OnLevelWasLoaded(int level) => SceneManager.LevelLoaded();
+#endif
+
     void Awake()
     {
         try
@@ -138,12 +144,12 @@ public partial class Injector
         bool eligible = resolved.Pipeline.IsBuiltIn && !srpSelection.Universal && !srpSelection.HighDefinition &&
             !overlaySettings.DepthSlice && !overlaySettings.CopyPanelOnly && overlaySettings.PanelClipping == UiPanelClipping.None &&
             singleViewScript == null && eyeFarClip == null && !resolved.Route.DisableEyeHdr &&
-            (SystemInfo.copyTextureSupport & UnityEngine.Rendering.CopyTextureSupport.Basic) != 0;
+            OverlayStartup.CanCopyTextures;
         var hud = new RuntimeAutoDetect.Hud(
             Preference("UI", "CaptureScreenUiMode", "auto, on or off. Project safe Built-in screen-space HUDs into both eyes."),
             Preference("UI", "CaptureOverlayCanvases", "auto, true or false. Borrow screen overlay canvases and restore desktop state."),
             Preference("UI", "CaptureScreenCameraCanvases", "auto, true or false. Project screen-space Canvas roots and dedicated orthographic NGUI cameras in a cropped Built-in stereo UI pass."),
-            eligible || portalMode != null);
+            OverlayStartup.AutomaticHudEligible(eligible, portalMode != null));
         // Portal passes render directly into the window sources on every pipeline.
         // The isolated stereo screen-camera pass is only used outside a portal.
         portalScreenCanvases = portalMode != null && hud.Screen;
@@ -229,6 +235,8 @@ public partial class Injector
         finally { callbacks.LeaveWork(); }
     }
 
+    partial void SetDesktopLoop(bool install);
+#if !UGEVR_LEGACY_UNITY
     void SuppressDesktopAfterLateUpdate()
     {
         if (desktopSuppression == null || !desktopSuppression.Pending || !callbacks.EnterWork()) return;
@@ -259,7 +267,7 @@ public partial class Injector
     // never by Canvas.ForceUpdateCanvases) paired with unconditional WaitForEndOfFrame restoration.
     bool desktopLoopInstalled, desktopLoopUnavailable, desktopBeforeRenderHooked, endFramesRunning;
 
-    void SetDesktopLoop(bool install)
+    partial void SetDesktopLoop(bool install)
     {
         if (desktopSuppression == null) return;
         if (!install)
@@ -302,6 +310,7 @@ public partial class Injector
         }
     }
 
+#endif
     void RestoreDesktopBeforeGameplay()
     {
         if (desktopSuppression == null) return;
@@ -316,7 +325,9 @@ public partial class Injector
     IEnumerator EndFrames(long epoch)
     {
         var end = new WaitForEndOfFrame();
+#if !UGEVR_LEGACY_UNITY
         endFramesRunning = true;
+#endif
         try
         {
             while (callbacks.Running)
@@ -331,7 +342,9 @@ public partial class Injector
         }
         finally
         {
+#if !UGEVR_LEGACY_UNITY
             endFramesRunning = false;
+#endif
             RestoreDesktopSuppressionSafely();
         }
     }
@@ -343,8 +356,10 @@ public partial class Injector
             RestoreStereoCamera();
             RestoreOpenXrHdrpSessionQuality();
         }
+#if !UGEVR_NO_SHADOW_REUSE
         try { builtInShadowReuse?.InvalidateActiveCapture(); }
         catch(Exception error) { Logger.LogError(error); }
+#endif
         try { desktopSuppression?.SetPaused(paused); }
         catch(Exception error) { Logger.LogError(error); }
         PausePerformance(paused);
@@ -391,6 +406,9 @@ public partial class Injector
 
     void OnDisable()
     {
+#if UGEVR_UNITY55
+        PlayerWindowFocus.Report(false);
+#endif
         RestoreDesktopSuppressionSafely();
         SetDesktopLoop(false);
 #if UGEVR_MONO_D3D12
@@ -427,6 +445,7 @@ public partial class Injector
     }
 }
 
+#if !UGEVR_LEGACY_UNITY
 namespace Ugevr
 {
     // Isolated in its own type so Unity 2017.4-2019.2 runtimes that lack
@@ -468,3 +487,4 @@ namespace Ugevr
         }
     }
 }
+#endif

@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Text.Json.Serialization;
 using Ugevr;
 
 namespace UGEVR.Controller;
@@ -10,27 +11,52 @@ internal sealed record RuntimeSelection(string Runtime, string NativePlugin, str
     internal const string DefaultInjector = "UnityVRInjector.dll";
     internal const string PluginDirectory = "BepInEx/plugins/UnityVRInjector/";
     internal const string LegacyPath = PluginDirectory + LegacyInjector;
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Refusal { get; init; }
 
-    internal static string? MonoInjector(bool mono, string? versionFamily) =>
-        !mono ? null : versionFamily?.StartsWith("5.", StringComparison.Ordinal) == true ? LegacyInjector : DefaultInjector;
+    internal static bool MonolithicFamily(string? version) =>
+        version != null && (version.StartsWith("4.", StringComparison.Ordinal) ||
+            version.StartsWith("5.", StringComparison.Ordinal) ||
+            version.StartsWith("2017.1.", StringComparison.Ordinal));
 
-    internal static EngineAdapterFacts CheckLegacyWrappers(EngineAdapterFacts adapter, List<ArtifactFacts> artifacts)
+    internal static string? MonoInjector(bool mono, string? versionFamily)
     {
-        // Unity 5 predates CoreModule. Require the same exact public methods in
-        // one monolithic assembly, preserving all other inspection refusals.
-        if (adapter.Route != "mono_wrapper_gap" || adapter.MonoWrappers.Sources.Length != 0) return adapter;
-        var engines = artifacts.Where(a => a.Role == "managed_inventory" && a.Pe?.Managed?.AssemblyName == "UnityEngine").ToArray();
-        if (engines.Length != 1) return adapter;
-        var methods = engines[0].Pe!.Managed!.EngineMethods;
-        var required = adapter.MonoWrappers.Missing;
-        if (!required.All(methods.Contains)) return adapter;
-        return adapter with
-        {
-            Route = AdapterLaunch.MonoCandidate,
-            MonoWrappers = new(required, [], [engines[0].Path]),
-            NextStep = "Validate the Unity 5 Mono injector and stereo output on this exact build."
-        };
+        if (!mono) return null;
+        if (!MonolithicFamily(versionFamily)) return DefaultInjector;
+        // Earlier monolithic players may expose Camera.Render but lack the
+        // canvas and camera APIs required by the shared injector.
+        return MonoBuildProfile(versionFamily) != null ||
+            versionFamily!.StartsWith("5.6.", StringComparison.Ordinal) ||
+            versionFamily.StartsWith("2017.1.", StringComparison.Ordinal) ? LegacyInjector : null;
     }
+
+    internal static string? MonoBuildProfile(string? versionFamily)
+    {
+        if (versionFamily == null) return null;
+        if (versionFamily.StartsWith("5.2.", StringComparison.Ordinal)) return "Unity52";
+        if (versionFamily.StartsWith("5.3.", StringComparison.Ordinal)) return "Unity53";
+        if (versionFamily.StartsWith("5.4.", StringComparison.Ordinal)) return "Unity54";
+        if (versionFamily.StartsWith("5.5.", StringComparison.Ordinal)) return "Unity55";
+        return null;
+    }
+
+    // Build hints for isolated integer-event tests. Never feed these profiles
+    // into MonoInjector, which controls automatic deployment.
+    internal static string? ExperimentalMonoProfile(string? versionFamily) =>
+        Version.TryParse(versionFamily, out var version) ? version switch
+        {
+            { Major: 4, Minor: >= 2 and <= 7, Build: >= 0 } => "UnityEarly",
+            { Major: 5, Minor: 0, Build: 0 } => "UnityEarly",
+            { Major: 5, Minor: 0, Build: >= 2 } => "Unity50",
+            { Major: 5, Minor: 1, Build: >= 0 } => "Unity51",
+            _ => null
+        } : null;
+
+    internal static bool RequiresLegacyRenderBridge(string? versionFamily) =>
+        versionFamily != null && (versionFamily.StartsWith("4.", StringComparison.Ordinal) ||
+            versionFamily.StartsWith("5.0.", StringComparison.Ordinal) ||
+            versionFamily.StartsWith("5.1.", StringComparison.Ordinal) ||
+            versionFamily.StartsWith("5.2.", StringComparison.Ordinal));
 
     internal static string PluginArchitecture(string machine) => machine == "x86" ? "x86" : "x86_64";
     internal static string PluginPath(string executable, string machine) =>
@@ -45,9 +71,29 @@ internal sealed record RuntimeSelection(string Runtime, string NativePlugin, str
         return true;
     }
 
-    internal static RuntimeSelection Select(string root, string requested, bool d3d12, string? injector,
-        string? explicitLoader = null, string? executable = null, bool x86 = false)
+    internal static bool ForcesOtherGraphics(IEnumerable<string> arguments) =>
+        arguments.Any(arg => arg.ToLowerInvariant() is "-force-d3d9" or "-force-vulkan" or "-force-opengl"
+            or "-force-gles" or "-force-gles20" or "-force-gles30" or "-force-gles31" or "-force-gles32"
+            || arg.StartsWith("-force-glcore", StringComparison.OrdinalIgnoreCase));
+
+    internal static string? LegacyRefusal(string? injector, string runtime, bool nonD3D11, WrapperFacts? scheduler)
     {
+        if (injector != LegacyInjector) return null;
+        if (nonD3D11) return "The monolithic Mono injector requires D3D11.";
+        if (runtime == "openxr" && scheduler is not { Missing.Length: 0, Sources.Length: 1 })
+            return "OpenXR requires CommandBuffer.IssuePluginEventAndData and Graphics.ExecuteCommandBuffer. Select OpenVR.";
+        return null;
+    }
+
+    internal static RuntimeSelection Select(string root, string requested, bool d3d12, string? injector,
+        string? explicitLoader = null, string? executable = null, bool x86 = false, WrapperFacts? scheduler = null,
+        bool otherGraphics = false)
+    {
+        requested = RuntimeDiscovery.Validate(requested);
+        if (LegacyRefusal(injector, requested, d3d12 || otherGraphics, scheduler) is { } refusal)
+            return new(requested, "unavailable", injector) { Refusal = refusal };
+        if (requested == "auto" && LegacyRefusal(injector, "openxr", d3d12, scheduler) != null)
+            requested = "openvr";
         string? dataPath = executable == null ? null : Path.Combine(root, Path.GetFileNameWithoutExtension(executable) + "_Data");
         string? loader = RuntimeDiscovery.Resolve(requested, root, d3d12, explicitLoader, dataPath, x86);
         return new(loader == null ? "openvr" : "openxr", RuntimeDiscovery.Plugin(d3d12, loader != null), injector);
@@ -60,7 +106,7 @@ internal sealed record RuntimeSelection(string Runtime, string NativePlugin, str
                 p.Value.Value != ProfileModel.Settings[p.Key].DefaultValue) == true;
 
     internal static void Plan(Options options, Dictionary<string, string> launch, string payload,
-        string? injector, ProfileResolution? profile)
+        string? injector, ProfileResolution? profile, WrapperFacts? scheduler = null)
     {
         var args = options.All("game-arg").ToArray();
         var requested = options.Has("runtime") ? RuntimeDiscovery.Validate(options.Required("runtime"))
@@ -108,7 +154,9 @@ internal sealed record RuntimeSelection(string Runtime, string NativePlugin, str
             RequiresOpenVrProfile(profile);
         if (openVrOnly && requested == "openxr")
             throw new ArgumentException("Standalone OpenXR cannot apply OpenVR launch settings, presets or providers.");
-        var selected = Select(payload, openVrOnly ? "openvr" : requested, RequestsD3D12(args), injector, explicitLoader, launch["executable"]);
+        var selected = Select(payload, openVrOnly ? "openvr" : requested, RequestsD3D12(args), injector, explicitLoader,
+            launch["executable"], launch.GetValueOrDefault("player_architecture") == "x86", scheduler, ForcesOtherGraphics(args));
+        if (selected.Refusal != null) throw new ArgumentException(selected.Refusal);
         if (selected.Runtime == "openvr" && args.Any(a => a.StartsWith("-ugevrDepth", StringComparison.OrdinalIgnoreCase)))
             throw new ArgumentException("Matched depth requires OpenXR.");
         launch["requested_runtime"] = selected.Runtime;
@@ -155,14 +203,15 @@ internal sealed class RuntimePayload : IDisposable
     readonly DirectoryInfo stage = Directory.CreateTempSubdirectory("UGEVR-runtime-");
     internal string Root => stage.FullName;
 
-    internal static RuntimePayload? Prepare(string source, string? injector, string executable, string machine = "x64")
+    internal static RuntimePayload? Prepare(string source, string? injector, string executable, string machine = "x64",
+        bool stageGraphicsPlugin = true)
     {
         bool native = injector == null && File.Exists(Path.Combine(source, "UGEVR", "UgevrIl2CppPlayer.dll"));
         if (injector == null && !native) return null;
         bool legacy = injector == RuntimeSelection.LegacyInjector;
         bool variants = File.Exists(Path.Combine(source, RuntimeSelection.LegacyPath));
-        if (legacy && !variants) throw new FileNotFoundException("Missing Unity 5 Mono injector payload.");
-        if (!variants && !File.Exists(Path.Combine(source, RuntimeDiscovery.D3D12))) return null;
+        if (legacy && !variants) throw new FileNotFoundException($"Missing {RuntimeSelection.LegacyInjector} payload.");
+        if (!variants && (!stageGraphicsPlugin || !File.Exists(Path.Combine(source, RuntimeDiscovery.D3D12)))) return null;
         var payload = new RuntimePayload();
         try
         {
@@ -191,7 +240,7 @@ internal sealed class RuntimePayload : IDisposable
                     relative = canonical;
                 }
                 else if (legacy && relative.Equals(canonical, StringComparison.OrdinalIgnoreCase)) continue;
-                else if (relative.Equals(RuntimeDiscovery.D3D12, StringComparison.OrdinalIgnoreCase))
+                else if (stageGraphicsPlugin && relative.Equals(RuntimeDiscovery.D3D12, StringComparison.OrdinalIgnoreCase))
                     relative = RuntimeSelection.PluginPath(executable, machine);
                 var target = Path.Combine(payload.Root, relative);
                 Directory.CreateDirectory(Path.GetDirectoryName(target)!);

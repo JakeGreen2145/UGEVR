@@ -5,6 +5,26 @@ using System.Text.Json;
 
 namespace UGEVR.Controller;
 
+// The frontend must allow the controller to finish its inventory before
+// enforcing the separate deadline for launch readiness.
+internal static class InspectionTiming
+{
+    internal const int LocalSeconds = 45;
+    internal const int NetworkSeconds = 120;
+
+    internal static int SecondsFor(string executable)
+    {
+        if (!OperatingSystem.IsWindows()) return LocalSeconds;
+        var root = Path.GetPathRoot(executable);
+        if (root == null) return LocalSeconds;
+        bool unc = root.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) ||
+            (root.StartsWith(@"\\", StringComparison.Ordinal) &&
+             !root.StartsWith(@"\\?\", StringComparison.Ordinal) && !root.StartsWith(@"\\.\", StringComparison.Ordinal));
+        return unc || (root.Length == 3 && new DriveInfo(root).DriveType == DriveType.Network)
+            ? NetworkSeconds : LocalSeconds;
+    }
+}
+
 internal sealed class Options
 {
     public string[] Arguments { get; }
@@ -209,6 +229,7 @@ internal readonly record struct AdapterLaunch(string? Route, string? InputsSha25
     static string? Identity(string? route, string? hash) =>
         route is MonoCandidate or Il2CppCandidate && ValidFingerprint(hash) ? hash : null;
     internal bool IsIl2Cpp => Route == Il2CppCandidate;
+    internal bool RequiresEngineBinding { get; init; }
     internal bool IsX86 => PlayerArchitecture == "x86";
     internal string? Pin => (Route, LoaderState, PlayerArchitecture) switch
     {
@@ -235,7 +256,12 @@ internal readonly record struct AdapterLaunch(string? Route, string? InputsSha25
             report.GetProperty("loader").GetProperty("product").GetProperty("state").GetString(),
             adapter.TryGetProperty("player_architecture", out var architecture) ? architecture.GetString() :
             report.TryGetProperty("selected_executable", out var selected) && selected.TryGetProperty("pe", out var pe) &&
-                pe.ValueKind == JsonValueKind.Object ? pe.GetProperty("machine").GetString() : null);
+                pe.ValueKind == JsonValueKind.Object ? pe.GetProperty("machine").GetString() : null)
+        {
+            RequiresEngineBinding = report.TryGetProperty("runtime_selection", out var selection) &&
+                selection.ValueKind == JsonValueKind.Object && selection.TryGetProperty("injector", out var injector) &&
+                injector.GetString() == "UnityVRInjector.V5.dll"
+        };
     }
 
     internal static string? ReceiptPin(IReadOnlyDictionary<string, string> receipt)
