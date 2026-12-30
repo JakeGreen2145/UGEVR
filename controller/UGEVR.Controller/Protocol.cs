@@ -15,7 +15,7 @@ internal static class InspectionTiming
     internal static int SecondsFor(string executable)
     {
         if (!OperatingSystem.IsWindows()) return LocalSeconds;
-        string? root = Path.GetPathRoot(executable);
+        var root = Path.GetPathRoot(executable);
         if (root == null) return LocalSeconds;
         bool unc = root.StartsWith(@"\\?\UNC\", StringComparison.OrdinalIgnoreCase) ||
             (root.StartsWith(@"\\", StringComparison.Ordinal) &&

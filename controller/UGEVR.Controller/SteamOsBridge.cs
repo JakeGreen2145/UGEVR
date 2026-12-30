@@ -126,7 +126,7 @@ public static class SteamOsBridge
         if (plan.Adapter.Launch is { IsIl2Cpp: false, IsX86: true } &&
             (graphics != LinuxGraphicsApi.D3D11 || vrRuntime != "openvr"))
             throw new InvalidOperationException("Select OpenVR and D3D11 for x86 Mono.");
-        PlayerInspection.RequireDesktopGraphics(plan.Adapter.Launch, player.Executable, distribution,
+        PlayerInspection.RequireDesktopGraphics(plan, player.Executable, distribution,
             vrRuntime, graphics == LinuxGraphicsApi.D3D12);
         return plan;
     }
@@ -160,7 +160,7 @@ public static class SteamOsBridge
             // The loader changes the fingerprint. Compare the original backend
             // inventory and verify the canonical injector in its final location.
             var deployed = PlayerInspection.CheckLaunch(player.Executable, executableHash, null, null, gameRoot);
-            PlayerInspection.RequireDesktopGraphics(deployed.Adapter.Launch, player.Executable, null,
+            PlayerInspection.RequireDesktopGraphics(deployed, player.Executable, null,
                 vrRuntime, graphicsApi.Equals("d3d12", StringComparison.OrdinalIgnoreCase));
             if (deployed.Loader != plan.Loader || !plan.Backend.SequenceEqual(deployed.Backend) ||
                 !plan.Modules.SequenceEqual(deployed.Modules))

@@ -82,6 +82,8 @@ return 0;
                                    f'[assembly: System.Reflection.AssemblyDescription("UGEVR.UnityEngine.SHA256={digest}")]')
             write(plugin / "UnityVRInjector.V5.dll", legacy.read_bytes())
             write(plugin / "UnityVRInjector.dll", b"unselected")
+            for library in ("UnityVRRenderBridge.dll", "openvr_api.dll"):
+                write(payload / library, native(dll=True))
             write(payload / "UgevrUnityD3D12.dll", b"plugin")
             # Refuse before starting the synthetic executable, after the deployer records the selected files.
             write(payload / player.name, b"changed executable")
@@ -196,6 +198,9 @@ Check("legacy-session", legacy);
 string bridge = Path.Join(game, "UnityVRRenderBridge.dll");
 File.Move(bridge, bridge + ".saved");
 Refuse(Validate);
+Refuse(() => DesktopPayload.ValidateMono(player,
+    Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(player))),
+    SteamOsBridge.InspectPlayer(player).InputsSha256, null));
 File.Move(bridge + ".saved", bridge);
 File.AppendAllText(engine, "updated");
 Refuse(Validate);
